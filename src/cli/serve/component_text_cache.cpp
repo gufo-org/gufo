@@ -107,6 +107,51 @@ class FrontierHeadroomRefused final : public std::runtime_error {
 public:
   FrontierHeadroomRefused() : std::runtime_error("frontier capture headroom") {}
 };
+// Where the disk-only capture stopped for lack of room, with the bytes that
+// step asked for (zero when it asked for none). what() is the logged site.
+class DurableCaptureRefused final : public cache::ResourceExhausted {
+public:
+  DurableCaptureRefused(const char* site, std::size_t requested) noexcept
+      : site_(site), requested_(requested) {}
+  [[nodiscard]] const char* what() const noexcept override { return site_; }
+  [[nodiscard]] std::size_t Requested() const noexcept { return requested_; }
+
+private:
+  const char* site_;
+  std::size_t requested_;
+};
+// A capture the cache refused for lack of room, as `capture_refused` logged
+// it. what() is the reason; Site() names where the capture stopped.
+class CaptureRefused final : public cache::ResourceExhausted {
+public:
+  CaptureRefused(const char* reason, const char* site) noexcept
+      : reason_(reason), site_(site) {}
+  [[nodiscard]] const char* what() const noexcept override { return reason_; }
+  [[nodiscard]] const char* Site() const noexcept { return site_; }
+
+private:
+  const char* reason_;
+  const char* site_;
+};
+// The reason and site of a refused frontier capture, appended to its event.
+std::string FrontierRefusal(const std::exception& error) {
+  auto text = std::string("reason=") + error.what();
+  if (const auto* refused = dynamic_cast<const CaptureRefused*>(&error))
+    text += std::string(" site=") + refused->Site();
+  return text;
+}
+// RAM a checkpoint holds at any depth: each private state, plus at most a
+// window and the partial chunk before it for each window component.
+std::size_t FixedCheckpointBytes(
+    std::span<const cache::ComponentDescriptor> components) {
+  std::size_t bytes = 0;
+  for (const auto& d : components)
+    if (d.kind == cache::ComponentKind::kPrivateState)
+      bytes += d.state_bytes;
+    else if (d.kind == cache::ComponentKind::kWindowRows)
+      bytes += (d.window_rows + d.rows_per_chunk - 1) * d.row_bytes;
+  return bytes;
+}
 struct DurableCapture {
   cache::ResourceCharge metadata;
   std::shared_ptr<const void> branch;
@@ -780,13 +825,17 @@ struct ComponentTextCache::Impl {
             const bool was_demoted = id == demotion_id;
             if (was_demoted)
               demotion_id = {};
+            std::size_t tokens = 0;
             for (auto& checkpoint : pending)
-              if (checkpoint && checkpoint->Id() == id)
+              if (checkpoint && checkpoint->Id() == id) {
+                tokens = checkpoint->Tokens().size();
                 checkpoint.reset();
+              }
             std::shared_ptr<DurableCapture> completed;
             for (auto& capture : pending_durable)
               if (capture && capture->manifest.checkpoint == id) {
                 completed = capture;
+                tokens = capture->manifest.tokens.size();
                 capture.reset();
               }
             // Once tracked and indexed, the publication's tokens live only
@@ -802,7 +851,8 @@ struct ComponentTextCache::Impl {
                   "cache",
                   "schema=component-cache-v1 event=persistence_incomplete "
                   "checkpoint_id=" +
-                      std::to_string(id.value));
+                      std::to_string(id.value) +
+                      " tokens=" + std::to_string(tokens));
               return;
             }
             // Over the metadata allowance, older checkpoints retire first.
@@ -881,6 +931,8 @@ struct ComponentTextCache::Impl {
           demotion = std::move(checkpoint);
         }
       });
+    if (ram_enabled && !automatic_ram)
+      WarnBudgetBelowContext();
     Logger::Info(
         "cache",
         "schema=component-cache-v1 event=configured sessions=" +
@@ -1102,20 +1154,36 @@ struct ComponentTextCache::Impl {
     }
     auto job = cache::PersistenceJob(ledger, File(1, private_id), manifest,
                                      std::move(sources));
+    // Log outside the serving mutex.
+    const auto skipped = [&](const char* reason) {
+      try {
+        Logger::Info("cache",
+                     std::string("schema=component-cache-v1 "
+                                 "event=persistence_skipped reason=") +
+                         reason +
+                         " tokens=" + std::to_string(checkpoint->Boundary()) +
+                         " source=" + (demoting ? "demotion" : "checkpoint"));
+      } catch (...) {
+      }
+      return std::size_t{0};
+    };
     std::size_t pending_slot;
     {
       const std::lock_guard lock(mutex);
       auto position = std::find(pending.begin(), pending.end(), nullptr);
-      if (position == pending.end())
-        return 0;
       pending_slot = position - pending.begin();
-      *position = checkpoint;
+      if (position != pending.end())
+        *position = checkpoint;
     }
+    if (pending_slot == pending.size())
+      return skipped("pending_full");
     if (!queue->TrySubmit(std::move(job))) {
-      const std::lock_guard lock(mutex);
-      if (pending[pending_slot] == checkpoint)
-        pending[pending_slot].reset();
-      return 0;
+      {
+        const std::lock_guard lock(mutex);
+        if (pending[pending_slot] == checkpoint)
+          pending[pending_slot].reset();
+      }
+      return skipped("queue_refused");
     }
     return bytes;
   }
@@ -1141,6 +1209,35 @@ struct ComponentTextCache::Impl {
     staging_released.wait_until(
         lock, std::min(deadline, now + std::chrono::milliseconds(20)));
     return true;
+  }
+  // A checkpoint larger than the RAM budget is captured for disk only, so an
+  // explicit budget that cannot hold one of the whole context stops holding
+  // a long conversation's checkpoints in RAM past `covered_tokens`. Rows grow
+  // with the conversation; private states and windows are a fixed charge.
+  // `covered_tokens` is an upper bound: it ignores the metadata the ledger
+  // already charges and assumes one conversation, whatever `--sessions` is.
+  void WarnBudgetBelowContext() const {
+    const auto components = resources->adapter->Components();
+    const auto fixed = FixedCheckpointBytes(components);
+    std::size_t per_token = 0;
+    for (const auto& d : components)
+      if (d.kind == cache::ComponentKind::kAppendRows)
+        per_token += d.row_bytes;
+    const std::size_t context = runner->Descriptor().max_context;
+    if (!per_token || !context)
+      return;
+    const auto covered = budget > fixed ? (budget - fixed) / per_token : 0;
+    if (covered >= context)
+      return;
+    Logger::Warn(
+        "cache",
+        "schema=component-cache-v1 event=ram_budget_below_context "
+        "option=--cache-ram-bytes budget_bytes=" +
+            std::to_string(budget) +
+            " covered_tokens=" + std::to_string(covered) +
+            " context_tokens=" + std::to_string(context) +
+            " bytes_per_token=" + std::to_string(per_token) +
+            " needed_bytes=" + std::to_string(fixed + context * per_token));
   }
   void DiscardUnusedFrontierWrites() {
     if (!queue)
@@ -1218,13 +1315,25 @@ struct ComponentTextCache::Impl {
   std::size_t Persist(std::shared_ptr<DurableCapture> capture) {
     if (capture->sources.empty())
       return 0;
+    const auto skipped = [&](const char* reason) {
+      try {
+        Logger::Info("cache",
+                     std::string("schema=component-cache-v1 "
+                                 "event=persistence_skipped reason=") +
+                         reason + " tokens=" +
+                         std::to_string(capture->manifest.tokens.size()) +
+                         " source=capture");
+      } catch (...) {
+      }
+      return std::size_t{0};
+    };
     // A refused capture lets go of its sources at once: rows it observes
     // in place would otherwise read as a pending write.
     if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input) &&
         capture->manifest.purpose != cache::CheckpointPurpose::kLearned &&
         capture->manifest.purpose != cache::CheckpointPurpose::kGenerated) {
       capture->sources.clear();
-      return 0;
+      return skipped("disk_step");
     }
     // The job's metadata is optional too: a full ledger refuses the write,
     // not the request that captured it.
@@ -1247,16 +1356,22 @@ struct ComponentTextCache::Impl {
           std::find(pending_durable.begin(), pending_durable.end(), nullptr);
       if (position == pending_durable.end()) {
         capture->sources.clear();
-        return 0;
+        pending_slot = pending_durable.size();
+      } else {
+        pending_slot = position - pending_durable.begin();
+        *position = capture;
       }
-      pending_slot = position - pending_durable.begin();
-      *position = capture;
     }
+    // Log outside the serving mutex.
+    if (pending_slot == pending_durable.size())
+      return skipped("pending_full");
     if (!queue->TrySubmit(std::move(*job))) {
-      const std::lock_guard lock(mutex);
-      if (pending_durable[pending_slot] == capture)
-        pending_durable[pending_slot].reset();
-      return 0;
+      {
+        const std::lock_guard lock(mutex);
+        if (pending_durable[pending_slot] == capture)
+          pending_durable[pending_slot].reset();
+      }
+      return skipped("queue_refused");
     }
     return PayloadBytes(capture->manifest);
   }
@@ -1358,7 +1473,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   const bool grid = purpose == SnapshotPurpose::kHistory;
   if (!persist || !cache->queue || !cache->resources->copy_observed_rows ||
       (grid && !DiskGrid(capture_tokens.size())))
-    throw cache::ResourceExhausted();
+    throw DurableCaptureRefused("not_persisted", 0);
   const auto capture_input =
       At(input, std::min(capture_tokens.size(), prompt.size()));
   if (!generated_frontier && purpose != SnapshotPurpose::kBranchPoint &&
@@ -1386,13 +1501,19 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   }
   // Admit metadata before vectors/owners. No append payload allocation is
   // admitted for the native rows: observations may be retired at any guard.
-  auto admission = cache->ledger.Reserve(
-      cache::ResourceCategory::kMetadata,
+  const auto metadata_bytes =
       sizeof(DurableCapture) + sizeof(ComponentSnapshot) +
-          capture_tokens.size() * sizeof(cache::Token) + capture_input.size() +
-          descriptors.size() * sizeof(cache::DiskComponent) +
-          pieces * (sizeof(cache::DiskPayload) +
-                    sizeof(cache::PersistenceSource) + sizeof(Copy) + 256));
+      capture_tokens.size() * sizeof(cache::Token) + capture_input.size() +
+      descriptors.size() * sizeof(cache::DiskComponent) +
+      pieces * (sizeof(cache::DiskPayload) + sizeof(cache::PersistenceSource) +
+                sizeof(Copy) + 256);
+  cache::ResourceReservation admission;
+  try {
+    admission = cache->ledger.Reserve(cache::ResourceCategory::kMetadata,
+                                      metadata_bytes);
+  } catch (const cache::ResourceExhausted&) {
+    throw DurableCaptureRefused("metadata", metadata_bytes);
+  }
   auto durable = std::make_shared<DurableCapture>();
   durable->metadata = admission.Convert();
   std::shared_ptr<const cache::DiskDescription> ancestor;
@@ -1577,17 +1698,25 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
         waited = true;
         continue;
       }
-      if (!cache->ram_enabled)
+      // Staging allocates from the RAM budget when the RAM cache is on, else
+      // from the disk-only backing. A failed log must not replace the refusal.
+      try {
+        const auto backing =
+            cache->ram_enabled ? cache->budget : cache->disk_backing;
         Logger::Info(
             "cache",
             "schema=component-cache-v1 event=staging_exhausted tokens=" +
                 std::to_string(capture_tokens.size()) +
                 " staged_bytes=" + std::to_string(staged) +
                 " held_bytes=" + std::to_string(cache->StagedBytes()) +
-                " backing_bytes=" + std::to_string(cache->disk_backing) +
+                " backing_bytes=" + std::to_string(backing) +
                 " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
-                " frontier=" + (generated_frontier ? "1" : "0"));
-      throw;
+                " frontier=" + (generated_frontier ? "1" : "0") + " ram=" +
+                (cache->ram_enabled ? "1" : "0") + " ancestor_tokens=" +
+                std::to_string(ancestor ? ancestor->TokenCount() : 0));
+      } catch (...) {
+      }
+      throw DurableCaptureRefused("staging", staged);
     }
   }
   if (waited)
@@ -2825,11 +2954,27 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
       cache.resources->adapter->Positions(request.slot.Execution());
   const auto bytes = request.entry->history->NewPayloadBytes(positions);
   const auto retain = request.Retain(request.capture_tokens, bytes);
-  const auto refused = [&] {
-    Logger::Info("cache",
-                 "schema=component-cache-v1 event=capture_refused "
-                 "reason=byte_capacity tokens=" +
-                     std::to_string(request.capture_tokens.size()));
+  // Logs why the capture was refused and returns the exception to throw.
+  // `requested` is what `site` asked for: the payload for RAM, the metadata
+  // or staged bytes for the disk-only path.
+  const auto refused = [&](const char* reason, const char* site,
+                           std::size_t requested) {
+    // A failed log line must not replace the refusal.
+    try {
+      Logger::Info(
+          "cache",
+          std::string(
+              "schema=component-cache-v1 event=capture_refused reason=") +
+              reason +
+              " tokens=" + std::to_string(request.capture_tokens.size()) +
+              " bytes=" + std::to_string(bytes) + " budget_bytes=" +
+              std::to_string(cache.budget) + " site=" + site +
+              " requested_bytes=" + std::to_string(requested) +
+              " ledger_ram_bytes=" +
+              std::to_string(cache.ledger.Snapshot().ram_bytes));
+    } catch (...) {
+    }
+    return CaptureRefused(reason, site);
   };
   const auto failed = [](const std::exception& error) {
     Logger::Info(
@@ -2838,11 +2983,13 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
             error.what());
   };
   if (!cache.ram_enabled || bytes > cache.budget) {
+    const auto reason = cache.ram_enabled ? "over_budget" : "ram_off";
     try {
       return request.CaptureDurable();
+    } catch (const DurableCaptureRefused& error) {
+      throw refused(reason, error.what(), error.Requested());
     } catch (const cache::ResourceExhausted&) {
-      refused();
-      throw;
+      throw refused(reason, "other", 0);
     } catch (const std::exception& error) {
       failed(error);
       throw;
@@ -3033,22 +3180,30 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
       return {};
     } catch (const cache::ResourceExhausted&) {
       if (!reclaim()) {
+        // No disk fallback for this capture: RAM was its only place.
+        const char* site = "ram";
+        std::size_t requested = bytes;
         if (cache.queue && (request.purpose != SnapshotPurpose::kHistory ||
                             request.DiskGrid(request.capture_tokens.size()))) {
+          // The disk fallback returning nothing already holds a checkpoint
+          // within its step of this boundary.
+          site = "disk_step";
+          requested = 0;
           try {
             if (auto durable = request.CaptureDurable())
               return durable;
+          } catch (const DurableCaptureRefused& error) {
+            // Disk staging or its metadata did not fit either.
+            site = error.what();
+            requested = error.Requested();
           } catch (const cache::ResourceExhausted&) {
-            // Staging for disk did not fit either. Refuse below.
+            site = "other";
           } catch (const std::exception& error) {
             failed(error);
             throw;
           }
         }
-        // RAM refused the copy; the disk fallback, when there is one, already
-        // holds a checkpoint within its step of this boundary.
-        refused();
-        throw;
+        throw refused("byte_capacity", site, requested);
       }
     } catch (const std::exception& error) {
       failed(error);
@@ -3167,9 +3322,8 @@ std::size_t ComponentTextCache::Lease::Commit(
       if (auto frontier = Capture())
         (void)PublishSnapshot(live, std::move(frontier), false);
     } catch (const std::exception& error) {
-      Logger::Info(
-          "cache",
-          std::string("event=frontier_capture_refused reason=") + error.what());
+      Logger::Info("cache",
+                   "event=frontier_capture_refused " + FrontierRefusal(error));
     }
   }
   auto positions =
@@ -3278,10 +3432,8 @@ std::size_t ComponentTextCache::Lease::Commit(
               }
               task.impl_->slot.Commit();
             } catch (const std::exception& error) {
-              Logger::Info(
-                  "cache",
-                  std::string("event=frontier_capture_refused reason=") +
-                      error.what());
+              Logger::Info("cache", "event=frontier_capture_refused " +
+                                        FrontierRefusal(error));
             }
             {
               const std::lock_guard lock(cache->mutex);
@@ -3321,15 +3473,9 @@ std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
   if (!impl_->cache->ram_enabled && !impl_->cache->queue)
     return {};
   const auto& adapter = *impl_->cache->resources->adapter;
-  // Each grid checkpoint keeps its private state and at most a window plus a
-  // partial leading chunk. Checkpoints closer than a window share those rows,
-  // so this bound can only plan fewer captures than RAM holds.
-  std::size_t private_bytes = 0;
-  for (const auto& d : adapter.Components())
-    if (d.kind == cache::ComponentKind::kPrivateState)
-      private_bytes += d.state_bytes;
-    else if (d.kind == cache::ComponentKind::kWindowRows)
-      private_bytes += (d.window_rows + d.rows_per_chunk - 1) * d.row_bytes;
+  // Checkpoints closer than a window share their window rows, so this bound
+  // can only plan fewer captures than RAM holds.
+  const auto private_bytes = FixedCheckpointBytes(adapter.Components());
   const auto plan = cache::PlanCaptures(
       adapter, impl_->slot.Execution(),
       {impl_->prompt.size(),
