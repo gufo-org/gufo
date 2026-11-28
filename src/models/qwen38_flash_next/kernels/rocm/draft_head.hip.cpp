@@ -206,7 +206,111 @@ __global__ void QuantizeQ8_0ToQ4KKernel(const Q8_0Block* __restrict__ q8,
   }
 }
 
+/// One block per Q4_K draft head row, one thread per 32-weight group: the
+/// group's dequantized values (get_scale_min_k4, d * sc * q - dmin * m) as
+/// four levels (c - 1.5) * scale. The scale minimizes the group's squared
+/// error among multiples of its RMS and is stored as e in
+/// row_scale * 2^(-e / 16), row_scale being the row's largest group scale.
+/// Codes are packed as DraftSketchGroup documents.
+__global__ void SketchQ4KKernel(const Q4KBlock* q4k, DraftSketchGroup* codes,
+                                std::uint8_t* scales, float* row_scales,
+                                std::uint32_t groups) {
+  __shared__ float largest[kThreads / 32];
+  const std::size_t row = blockIdx.x;
+  const std::uint32_t j_group = threadIdx.x;
+  const bool active = j_group < groups;
+  const std::size_t g = row * groups + (active ? j_group : 0);
+  const Q4KBlock& b = q4k[g / 8];
+  const int j = static_cast<int>(g % 8);
+  const std::uint8_t* s = b.scales;
+  const std::uint8_t sc =
+      j < 4 ? s[j] & 63 : (s[j + 4] & 0xF) | ((s[j - 4] >> 6) << 4);
+  const std::uint8_t m =
+      j < 4 ? s[j + 4] & 63 : (s[j + 4] >> 4) | ((s[j] >> 6) << 4);
+  const float d = __half2float(b.d) * static_cast<float>(sc);
+  const float dm = __half2float(b.dmin) * static_cast<float>(m);
+  float x[32];
+  float sum2 = 0.0F;
+  for (int i = 0; i < 32; ++i) {
+    const std::uint8_t q = b.qs[32 * (j / 2) + i];
+    const int l = j % 2 == 0 ? q & 0xF : q >> 4;
+    x[i] = d * static_cast<float>(l) - dm;
+    sum2 += x[i] * x[i];
+  }
+  const auto code = [](float v, float scale) {
+    return std::max(0, std::min(3, static_cast<int>(floorf(v / scale + 2.0F))));
+  };
+  const auto error_of = [&](float scale) {
+    float error = 0.0F;
+    for (int i = 0; i < 32; ++i) {
+      const float diff =
+          (static_cast<float>(code(x[i], scale)) - 1.5F) * scale - x[i];
+      error += diff * diff;
+    }
+    return error;
+  };
+  const float rms = sqrtf(sum2 / 32.0F);
+  float best_scale = 0.0F;
+  float best_error = INFINITY;
+  for (int step = 0; step <= 16 && rms > 0.0F; ++step) {
+    const float scale = rms * (0.6F + 0.05F * static_cast<float>(step));
+    const float error = error_of(scale);
+    if (error < best_error) {
+      best_error = error;
+      best_scale = scale;
+    }
+  }
+  if (!active)
+    best_scale = 0.0F;
+  float top = best_scale;
+  for (int offset = 16; offset > 0; offset /= 2)
+    top = fmaxf(top, __shfl_xor(top, offset, 32));
+  if (threadIdx.x % 32 == 0)
+    largest[threadIdx.x / 32] = top;
+  __syncthreads();
+  float row_scale = 0.0F;
+  for (unsigned w = 0; w < kThreads / 32; ++w)
+    row_scale = fmaxf(row_scale, largest[w]);
+  if (!active)
+    return;
+  if (threadIdx.x == 0)
+    row_scales[row] = row_scale;
+  // The nearest stored scale by squared error, of the two around log2.
+  int e = 255;
+  float scale = 0.0F;
+  if (best_scale > 0.0F) {
+    const float exact = -16.0F * log2f(best_scale / row_scale);
+    const int lo = std::max(0, std::min(255, static_cast<int>(floorf(exact))));
+    const int hi = std::min(255, lo + 1);
+    const float s_lo = row_scale * exp2f(-static_cast<float>(lo) / 16.0F);
+    const float s_hi = row_scale * exp2f(-static_cast<float>(hi) / 16.0F);
+    e = error_of(s_lo) <= error_of(s_hi) ? lo : hi;
+    scale = e == lo ? s_lo : s_hi;
+  }
+  DraftSketchGroup out{};
+  for (int i = 0; i < 32; ++i) {
+    const int c = scale > 0.0F ? code(x[i], scale) : 0;
+    // Weight 16 h + 4 s + b: word h, byte b, bits 2 s.
+    const int within = i % 16;
+    out.words[i / 16] |= static_cast<std::uint32_t>(c)
+                         << (8 * (within % 4) + 2 * (within / 4));
+  }
+  codes[g] = out;
+  // A zero group decodes through code 0 or 3 times a tiny scale; e = 255
+  // with all codes 0 leaves -1.5 * 2^-16 * row_scale per weight.
+  scales[g] = static_cast<std::uint8_t>(e);
+}
+
 }  // namespace
+
+void SketchQ4K(const void* q4k, void* codes, void* scales, void* row_scales,
+               std::size_t rows, std::uint32_t cols, hipStream_t stream) {
+  hipLaunchKernelGGL(
+      SketchQ4KKernel, dim3(static_cast<unsigned>(rows)), dim3(kThreads), 0,
+      stream, static_cast<const Q4KBlock*>(q4k),
+      static_cast<DraftSketchGroup*>(codes), static_cast<std::uint8_t*>(scales),
+      static_cast<float*>(row_scales), cols / 32);
+}
 
 void QuantizeQ8_0ToQ4K(const void* q8, void* q4k, std::size_t rows,
                        std::uint32_t cols, hipStream_t stream) {

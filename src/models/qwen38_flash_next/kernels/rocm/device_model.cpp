@@ -591,6 +591,32 @@ bool DeviceModel::SetDraftVocab(std::uint32_t prefix_rows,
       return fail("Q4_K draft head quantization failed");
     draft_output_.data = q4k;
     draft_output_.type = core::GgmlType::kQ4_K;
+    // Greedy drafts find their argmax candidates in a two-bit sketch of
+    // these rows and rescore only those (Executor::DraftLogits).
+    if (head.cols <= 3072) {
+      const std::size_t groups = std::size_t{prefix_rows} * (head.cols / 32);
+      void* sketch = nullptr;
+      const std::size_t sketch_bytes =
+          groups * (sizeof(DraftSketchGroup) + 1) +
+          std::size_t{prefix_rows} * sizeof(float) + 2 * sizeof(std::uint32_t);
+      if (hipMalloc(&sketch, sketch_bytes) != hipSuccess)
+        return fail("device allocation failed for the draft head sketch");
+      allocations_.push_back(sketch);
+      bytes_ += sketch_bytes;
+      auto* codes = static_cast<std::uint8_t*>(sketch);
+      auto* row_scales =
+          reinterpret_cast<float*>(codes + groups * sizeof(DraftSketchGroup));
+      auto* counters =
+          reinterpret_cast<std::uint32_t*>(row_scales + prefix_rows);
+      auto* scales = reinterpret_cast<std::uint8_t*>(counters + 2);
+      SketchQ4K(q4k, codes, scales, row_scales, prefix_rows, head.cols,
+                nullptr);
+      if (hipMemsetAsync(counters, 0, 2 * sizeof(std::uint32_t), nullptr) !=
+              hipSuccess ||
+          hipStreamSynchronize(nullptr) != hipSuccess)
+        return fail("draft head sketch failed");
+      draft_sketch_ = {codes, scales, row_scales, counters};
+    }
   }
   draft_specials_ = std::move(specials);
   return true;

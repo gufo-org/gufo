@@ -684,9 +684,149 @@ void CheckQ4KDraftHead() {
                "batch-width invariance passed\n";
 }
 
+// The greedy draft head's sketch route: every row within the margin of the
+// largest sketch logit gets the dense kernel's logit bit for bit, every other
+// row its sketch logit, the counters return to zero, and the argmax matches.
+void CheckQ4KSketch() {
+  // Not a multiple of the sketch kernel's 32 rows per block.
+  constexpr std::uint32_t kRows = 4133, kCols = 2560, kBlocks = kCols / 32;
+  std::uint32_t state = 0x9E3779B9U;
+  const auto next = [&] {
+    state = state * 1664525U + 1013904223U;
+    return state >> 8;
+  };
+  std::vector<std::uint8_t> q8(std::size_t{kRows} * kBlocks * 34);
+  for (std::size_t b = 0; b < std::size_t{kRows} * kBlocks; ++b) {
+    const auto d =
+        static_cast<_Float16>(1.0e-4F * static_cast<float>(1 + next() % 100) *
+                              (b % 53 == 3 ? 0.0F : 1.0F));
+    std::memcpy(&q8[b * 34], &d, 2);
+    for (int i = 0; i < 32; ++i)
+      q8[b * 34 + 2 + i] = static_cast<std::uint8_t>(
+          static_cast<std::int8_t>(static_cast<int>(next() % 255) - 127));
+  }
+  const std::size_t q4_bytes = std::size_t{kRows} * (kCols / 256) * 144;
+  const std::size_t groups = std::size_t{kRows} * kBlocks;
+  auto device_q8 = Allocate<std::uint8_t>(q8.size());
+  auto device_q4 = Allocate<std::uint8_t>(q4_bytes);
+  auto codes = Allocate<q::DraftSketchGroup>(groups);
+  auto scales = Allocate<std::uint8_t>(groups);
+  auto row_scales = Allocate<float>(kRows);
+  auto counters = Allocate<std::uint32_t>(2);
+  CheckHip(
+      hipMemcpy(device_q8.get(), q8.data(), q8.size(), hipMemcpyHostToDevice),
+      "sketch Q8_0 rows");
+  CheckHip(hipMemset(counters.get(), 0, 2 * sizeof(std::uint32_t)),
+           "sketch counters");
+  q::QuantizeQ8_0ToQ4K(device_q8.get(), device_q4.get(), kRows, kCols, nullptr);
+  q::SketchQ4K(device_q4.get(), codes.get(), scales.get(), row_scales.get(),
+               kRows, kCols, nullptr);
+  const std::size_t q8_row = qfn_mmq_q8_1_bytes(1, kCols);
+  auto device_x = Allocate<float>(kCols);
+  auto x_q8 = Allocate<std::uint8_t>(q8_row);
+  auto exact = Allocate<float>(kRows);
+  auto approx = Allocate<float>(kRows);
+  auto mixed = Allocate<float>(kRows);
+  std::vector<float> x(kCols), e(kRows), a(kRows), m(kRows), again(kRows);
+  constexpr float kMargin = 10.0F;
+  std::size_t total_candidates = 0;
+  double error = 0, norm = 0;
+  for (int input = 0; input < 8; ++input) {
+    // Inputs with one dominant direction give the head a clear argmax, as a
+    // confident draft has; the others leave many close logits.
+    const int spike = static_cast<int>(next() % kRows);
+    for (std::uint32_t i = 0; i < kCols; ++i)
+      x[i] =
+          static_cast<float>(static_cast<int>(next() % 2001) - 1000) / 400.0F;
+    if (input % 2 == 0) {
+      for (std::uint32_t i = 0; i < kCols; ++i) {
+        const std::size_t b =
+            (std::size_t{static_cast<std::uint32_t>(spike)} * kBlocks +
+             i / 32) *
+                34 +
+            2 + i % 32;
+        x[i] += 0.05F * static_cast<float>(static_cast<std::int8_t>(q8[b]));
+      }
+    }
+    CheckHip(hipMemcpy(device_x.get(), x.data(), kCols * sizeof(float),
+                       hipMemcpyHostToDevice),
+             "sketch input");
+    if (qfn_mmq_quantize_q8_1(device_x.get(), x_q8.get(), 1, kCols, nullptr) !=
+            0 ||
+        qfn_mmq_q4_K_dense_vec_preq(device_q4.get(), x_q8.get(), exact.get(),
+                                    kRows, 1, kCols, nullptr) != 0 ||
+        qfn_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
+                                     row_scales.get(), device_q4.get(),
+                                     x_q8.get(), approx.get(), counters.get(),
+                                     kRows, kCols, -INFINITY, nullptr) != 0)
+      throw std::runtime_error("sketch reference projections");
+    for (int pass = 0; pass < 2; ++pass) {
+      if (qfn_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
+                                       row_scales.get(), device_q4.get(),
+                                       x_q8.get(), mixed.get(), counters.get(),
+                                       kRows, kCols, kMargin, nullptr) != 0)
+        throw std::runtime_error("sketch projection");
+      CheckHip(hipMemcpy(pass == 0 ? m.data() : again.data(), mixed.get(),
+                         kRows * sizeof(float), hipMemcpyDeviceToHost),
+               "sketch logits");
+    }
+    std::uint32_t words[2];
+    CheckHip(
+        hipMemcpy(words, counters.get(), sizeof(words), hipMemcpyDeviceToHost),
+        "sketch counters");
+    if (words[0] != 0 || words[1] != 0)
+      throw std::runtime_error("sketch counters not cleared");
+    if (std::memcmp(m.data(), again.data(), kRows * sizeof(float)) != 0)
+      throw std::runtime_error("sketch logits differ between passes");
+    CheckHip(hipMemcpy(e.data(), exact.get(), kRows * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "exact logits");
+    CheckHip(hipMemcpy(a.data(), approx.get(), kRows * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "approximate logits");
+    const float top = *std::max_element(a.begin(), a.end());
+    for (std::uint32_t r = 0; r < kRows; ++r) {
+      const bool candidate = a[r] >= top - kMargin;
+      total_candidates += candidate;
+      const float want = candidate ? e[r] : a[r];
+      if (std::memcmp(&m[r], &want, sizeof(float)) != 0)
+        throw std::runtime_error("sketch row " + std::to_string(r) +
+                                 (candidate ? " (candidate)" : "") + ": " +
+                                 std::to_string(m[r]) + " vs " +
+                                 std::to_string(want));
+      error += double(a[r] - e[r]) * (a[r] - e[r]);
+      norm += double(e[r]) * e[r];
+    }
+    // An unbounded margin rescores every row, 32 per wave.
+    if (qfn_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
+                                     row_scales.get(), device_q4.get(),
+                                     x_q8.get(), mixed.get(), counters.get(),
+                                     kRows, kCols, INFINITY, nullptr) != 0)
+      throw std::runtime_error("sketch projection, every row");
+    CheckHip(hipMemcpy(again.data(), mixed.get(), kRows * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "rescored logits");
+    if (std::memcmp(again.data(), e.data(), kRows * sizeof(float)) != 0)
+      throw std::runtime_error("rescoring every row differs from the head");
+    const auto first_max = [](const std::vector<float>& v) {
+      return std::max_element(v.begin(), v.end()) - v.begin();
+    };
+    if (first_max(m) != first_max(e))
+      throw std::runtime_error("sketch argmax differs from the exact head");
+  }
+  if (!(std::sqrt(error / norm) < 0.5))
+    throw std::runtime_error("sketch logit error " +
+                             std::to_string(std::sqrt(error / norm)));
+  std::cout << "Q4_K draft head sketch: exact candidate rows, argmax and "
+               "counters passed (relative error "
+            << std::sqrt(error / norm) << ", " << total_candidates / 8.0
+            << " candidates per input)\n";
+}
+
 int main() {
   try {
     CheckQ4KDraftHead();
+    CheckQ4KSketch();
     CheckRemapDraftIds();
     CheckPenaltyArgmax(257);
     CheckPenaltyArgmax(248320);

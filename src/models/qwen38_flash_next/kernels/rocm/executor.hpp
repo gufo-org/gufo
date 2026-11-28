@@ -845,8 +845,11 @@ private:
   DeviceTensor DraftTable(const Session& session) const noexcept;
   /// Small-head draft logits: prefix rows, then the table rows with empty
   /// slots at -infinity.
+  /// With `sketch` (a greedy draft: only its argmax and confidence are
+  /// read), the prefix rows near the argmax are exact and the rest come
+  /// from DeviceModel::draft_sketch().
   bool DraftLogits(const Session& session, const float* x, float* logits,
-                   std::string* error_msg) const;
+                   bool sketch, std::string* error_msg) const;
   /// Selects the greedy token or compact candidates from MTP draft logits.
   /// With `draft`, the logits come from that session's small head and the
   /// returned IDs are remapped to token IDs.

@@ -98,6 +98,19 @@ resident, so 44 units load their up rows from DRAM after the down tiles.
 MTP cycle boundaries leave about 200 µs of host gaps per cycle (draft to
 verification, verification to rollback, rollback to the next draft).
 
+A seventh pass on `c26a71da`, `gufo bench -p 128 -n 256 -r 1` in fresh
+processes, alternating pairs. Greedy hashes at depth 0, 4,096 and 32,768, the
+seeded sampled hash (temperature 0.7, seed 42) and eight greedy HTTP replies
+stay byte-identical. In an MTP trace a draft step takes 1.53 ms, 0.60 ms of it
+the 141.6 MB Q4_K draft head; verification rows cost what their distinct
+routed experts read (200–220 GB/s on distinct bytes at two to eight rows).
+
+| Experiment | Outcome |
+| --- | --- |
+| Greedy draft head through a two-bit sketch (`SketchQ4K`, `mul_mat_vec_sketch2`, `mul_mat_vec_q4k_rescore`): four levels per weight, one 8-bit log scale per 32 weights under each row's largest, 71.2 MB; every row whose sketch logit lies within 10 of the largest gets `mul_mat_vec_q4k_dense<1>`'s logit | **Retained**: head 602 → 361 µs per draft (sketch 349 µs at 225 GB/s, rescoring 12 µs). MTP 71.27–71.29 → 72.19–72.25 tok/s (+1.3%), 60.20 → 60.96 at d4096 (+1.3%), 134.3 → 134.5 at d32768 (repetitive, mostly copies). Eight HTTP greedy prompts (code, prose, Italian, JSON, C++, math, editing, reasoning; two rounds per arm): +0.7% to +1.6% each, outputs identical. Over 3,520 checked drafts the argmax always matched the dense head's; the exact argmax lay at most 5.9 below the largest sketch logit (mean sketch error 0.66, logits up to 43), and 0.2% of confidence-gate decisions differed, since the gate sums sketch terms for the tail. Sampled drafts keep the dense head. F16 group scales (78.6 MB): 0.2% slower. |
+| Down tiles of the fused mixer loading 40 (one row) or 24 (two to four rows) of their blocks into registers before waiting for the combine | Rejected: −2.1 and −1.0 µs per mixer in `hc_mix_bench` (cold, warm), end to end AR 31.49/31.54 → 31.52/31.46 and MTP 71.26/71.29 → 71.29/71.37: the decode prefetch already leaves these rows in the MALL. Unrolling the whole down loop for eight rows took the mixer to 270 µs. |
+| Remaining measured costs | AR pass in a trace without side streams 32.56 ms (busy 31.26, 670 launch gaps 1.31 ms); d32768 33.25 ms, sparse attention +0.7 ms. MTP host round trips (draft token download, next upload) 1.1% under the profiler. |
+
 ## Decode prefetch and depth tuning (November 27, 2026)
 
 Main `f0733481`, ROCm 10.1, UD-Q4_K_XL, autoregressive, `gufo bench -p 2048 -n 64 -d 0,16384`.

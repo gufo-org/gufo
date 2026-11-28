@@ -175,6 +175,12 @@ constexpr std::uint32_t kPrefetchBlocks = 16;
 /// into the cache once its down tiles are done (HcFusedMix::next).
 /// 512 KiB and 2 MiB measured the same, 3 MiB slower.
 constexpr std::size_t kMixNextBytes = std::size_t{1} << 20;
+/// Draft head rows whose sketch logit lies within this margin of the
+/// largest get their exact logit (DraftLogits). Over 3,500 real greedy
+/// drafts (code, prose, Italian, JSON, reasoning, depth 4,096) the exact
+/// argmax lay at most 5.9 below the largest sketch logit; a row outside the
+/// margin only changes a draft, never verified text.
+constexpr float kDraftSketchMargin = 10.0F;
 /// Most routed slots HcMixQ8Fused sums as the MoE epilogue (kFusedMoeSlots).
 constexpr std::uint32_t kFusedMoeEpilogueSlots = 16;
 std::size_t WeightBytes(const DeviceTensor& w);
@@ -1770,10 +1776,30 @@ DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
 }
 
 bool Executor::DraftLogits(const Session& session, const float* x,
-                           float* logits, std::string* error_msg) const {
+                           float* logits, bool use_sketch,
+                           std::string* error_msg) const {
   const auto& prefix = model_->draft_output();
-  if (!Dense(prefix, x, logits, 1, error_msg) ||
-      !Dense(DraftTable(session), x, logits + prefix.rows, 1, error_msg))
+  const auto& sketch = model_->draft_sketch();
+  if (use_sketch && sketch.codes != nullptr && prefix.type == GgmlType::kQ4_K &&
+      prefix.format_state == nullptr) {
+    // Exact logits for the rows that can hold the argmax, sketch logits for
+    // the rest (DeviceModel::SetDraftVocab): the argmax is the dense head's,
+    // and the confidence gate sums sketch terms for the tail (0.2% of
+    // measured gate decisions differed from the dense head's).
+    Q8Input q;
+    if (!Quantize(x, 1, prefix.cols, &q, error_msg))
+      return false;
+    if (qfn_mmq_q4_K_sketch_vec_preq(
+            sketch.codes, sketch.scales, sketch.row_scales, prefix.data, q.data,
+            logits, sketch.counters, static_cast<int>(prefix.rows),
+            static_cast<int>(prefix.cols), kDraftSketchMargin, stream_) != 0) {
+      AssignError(error_msg, "Q4_K draft head sketch failed");
+      return false;
+    }
+  } else if (!Dense(prefix, x, logits, 1, error_msg)) {
+    return false;
+  }
+  if (!Dense(DraftTable(session), x, logits + prefix.rows, 1, error_msg))
     return false;
   MaskDraftLogits(logits + prefix.rows, session.mtp_.draft_ids,
                   speculative::kDraftVocabExtraRows, stream_);
@@ -4089,7 +4115,8 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                                  : model_->output().rows;
   if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
       !(draft != nullptr
-            ? DraftLogits(*draft, s_.mixed, s_.logits, error_msg)
+            ? DraftLogits(*draft, s_.mixed, s_.logits, token && !candidates,
+                          error_msg)
             : Dense(model_->output(), s_.mixed, s_.logits, 1, error_msg))) {
     return false;
   }

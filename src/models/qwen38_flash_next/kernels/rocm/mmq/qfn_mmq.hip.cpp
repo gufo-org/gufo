@@ -526,6 +526,22 @@ extern "C" int qfn_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8,
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
+extern "C" int qfn_mmq_q4_K_sketch_vec_preq(
+    const void* codes, const void* scales, const float* row_scales,
+    const void* W, const void* X_q8, float* out_f32, uint32_t* counters, int M,
+    int K, float margin, hipStream_t stream) {
+  if (!codes || !scales || !row_scales || !W || !X_q8 || !out_f32 ||
+      !counters || M <= 0 || K <= 0 || K % QK_K != 0 || K > 3072) {
+    fprintf(stderr, "qfn_mmq_q4_K_sketch_vec_preq: bad arguments M=%d K=%d\n",
+            M, K);
+    return -1;
+  }
+  mul_mat_vec_q4k_sketch_dispatch(codes, scales, row_scales, W,
+                                  static_cast<const block_q8_1*>(X_q8), out_f32,
+                                  counters, K, M, margin, stream);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
 extern "C" int qfn_mmq_moe_gated_vec(int weight_type, const void* gate,
                                      const void* up, const float* x,
                                      const int32_t* ids, float* out, int m,

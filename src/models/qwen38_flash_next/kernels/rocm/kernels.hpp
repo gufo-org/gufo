@@ -822,6 +822,20 @@ void VerificationCandidates(const float* logits, GreedyPenaltyRows penalties,
 void QuantizeQ8_0ToQ4K(const void* q8, void* q4k, std::size_t rows,
                        std::uint32_t cols, hipStream_t stream);
 
+/// Two-bit codes of 32 draft-head weights: weight 16 h + 4 s + b is bits
+/// 8 b + 2 s of words[h], so (word >> 2 s) & 0x03030303 holds the codes of
+/// four consecutive weights, in the byte order of their Q8_1 inputs. Code c
+/// stands for (c - 1.5) times the group's scale.
+struct DraftSketchGroup {
+  std::uint32_t words[2];
+};
+
+/// A two-bit sketch of Q4_K rows (cols a multiple of 256, at most 256
+/// groups): per 32 weights one DraftSketchGroup and one byte e, the group's
+/// scale being row_scales[row] * 2^(-e / 16).
+void SketchQ4K(const void* q4k, void* codes, void* scales, void* row_scales,
+               std::size_t rows, std::uint32_t cols, hipStream_t stream);
+
 /// Draft logits of empty table slots (table[i] < 0) become -infinity.
 void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,
                      hipStream_t stream);
