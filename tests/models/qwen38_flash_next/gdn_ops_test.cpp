@@ -1026,8 +1026,7 @@ void CheckPendingRollback(std::uint32_t first, std::uint32_t keep,
     std::vector<float> qkv, z, alpha_beta;
   };
   const auto make_pass = [](std::uint32_t tokens, std::uint32_t seed) {
-    return Pass{tokens,
-                MakeValues(std::size_t{tokens} * kChannels, seed, 1.0F),
+    return Pass{tokens, MakeValues(std::size_t{tokens} * kChannels, seed, 1.0F),
                 MakeValues(std::size_t{tokens} * kZ, seed + 1, 2.0F),
                 MakeValues(std::size_t{tokens} * 2 * kVHeads, seed + 2, 2.0F)};
   };
@@ -1058,9 +1057,9 @@ void CheckPendingRollback(std::uint32_t first, std::uint32_t keep,
     HipBuffer<std::uint32_t> d_keep(1);
     HipBuffer<q::RollbackRows> d_table(2);
     const q::RollbackRows table[] = {state_snapshots, conv_snapshots};
-    CheckHip(hipMemcpy(d_table.get(), table, sizeof(table),
-                       hipMemcpyHostToDevice),
-             "rollback table");
+    CheckHip(
+        hipMemcpy(d_table.get(), table, sizeof(table), hipMemcpyHostToDevice),
+        "rollback table");
     std::vector<std::vector<float>> results;
     std::vector<std::uint8_t> q8;
     for (std::size_t p = 0; p < 2; ++p) {
@@ -1080,30 +1079,29 @@ void CheckPendingRollback(std::uint32_t first, std::uint32_t keep,
       HipBuffer<std::uint8_t> d_q8(q8_bytes);
       CheckHip(hipMemset(d_q8.get(), 0, q8_bytes), "Q8_1 rows");
       const std::uint32_t word = p == 1 && pending ? keep : 0;
-      CheckHip(hipMemcpy(d_keep.get(), &word, sizeof(word),
-                         hipMemcpyHostToDevice),
-               "pending word");
+      CheckHip(
+          hipMemcpy(d_keep.get(), &word, sizeof(word), hipMemcpyHostToDevice),
+          "pending word");
       if (p == 1 && !pending) {
         q::RestoreGdnState(d_state.get(), state_snapshots, keep, kKHeads,
                            kVHeads, nullptr);
         CheckHip(hipMemcpy(d_conv_state.get(), conv_snapshots.rows[keep - 1],
-                           conv_count * sizeof(float),
-                           hipMemcpyDeviceToDevice),
+                           conv_count * sizeof(float), hipMemcpyDeviceToDevice),
                  "history rollback");
       }
       const q::GdnPending args =
           p == 1 ? q::GdnPending{d_keep.get(), d_table.get(), d_table.get() + 1}
                  : q::GdnPending{};
-      if (!q::GatedDeltaNet(
-              d_qkv.get(), kChannels, d_z.get(), kZ, d_alpha_beta.get(),
-              d_conv_w.get(), d_a.get(), d_dt.get(), d_norm_w.get(),
-              d_conv_state.get(), d_scratch.get(), d_qn.get(), d_kn.get(),
-              d_raw.get(), d_state.get(), d_out.get(), nullptr,
-              speculative ? state_snapshots : q::RollbackRows{},
-              speculative ? conv_snapshots : q::RollbackRows{}, n, kKHeads,
-              kVHeads, kDim, kKernel, false, false, kEps, nullptr, nullptr, {},
-              0, d_q8.get(), nullptr, fused_route ? fused.get() : nullptr, {},
-              args))
+      if (!q::GatedDeltaNet(d_qkv.get(), kChannels, d_z.get(), kZ,
+                            d_alpha_beta.get(), d_conv_w.get(), d_a.get(),
+                            d_dt.get(), d_norm_w.get(), d_conv_state.get(),
+                            d_scratch.get(), d_qn.get(), d_kn.get(),
+                            d_raw.get(), d_state.get(), d_out.get(), nullptr,
+                            speculative ? state_snapshots : q::RollbackRows{},
+                            speculative ? conv_snapshots : q::RollbackRows{}, n,
+                            kKHeads, kVHeads, kDim, kKernel, false, false, kEps,
+                            nullptr, nullptr, {}, 0, d_q8.get(), nullptr,
+                            fused_route ? fused.get() : nullptr, {}, args))
         throw std::runtime_error("GDN pass launch failed");
       CheckHip(hipDeviceSynchronize(), "GDN pass synchronization");
       if (p == 0)
@@ -1131,9 +1129,9 @@ void CheckPendingRollback(std::uint32_t first, std::uint32_t keep,
       if (std::memcmp(results[i].data(), reference[i].data(),
                       results[i].size() * sizeof(float)) != 0)
         throw std::runtime_error(
-            "pending GDN rollback changed result " + std::to_string(i) +
-            " (" + std::to_string(first) + " rows kept to " +
-            std::to_string(keep) + ", then " + std::to_string(second) + ")");
+            "pending GDN rollback changed result " + std::to_string(i) + " (" +
+            std::to_string(first) + " rows kept to " + std::to_string(keep) +
+            ", then " + std::to_string(second) + ")");
     if (q8 != reference_q8)
       throw std::runtime_error("pending GDN rollback changed the Q8_1 rows");
   }
