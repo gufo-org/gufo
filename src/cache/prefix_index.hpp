@@ -125,6 +125,10 @@ public:
   void DropResident(IndexEntryId);
   // True only while a complete published copy can still be pinned.
   [[nodiscard]] bool IsDurable(IndexEntryId) const;
+  // The same for any record at the checkpoint's tokens, compatibility, input
+  // identity and purpose: its own entry or a disk-only one. Allocates no
+  // metadata, so it can run while pressure finds the ledger full.
+  [[nodiscard]] bool HasDurableCopy(const Checkpoint&) const;
   // Visit usable generated frontiers with no non-text input identity, in
   // entry order. Spans are valid only during the callback; copy to retain.
   // The visitor may call const members but must not mutate the index.

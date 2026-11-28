@@ -1446,6 +1446,41 @@ void CostIntervals() {
   }
   assert(rejected);
 }
+// A disk-only capture takes ahead of other conversations only the RAM
+// records its tokens extend that have a disk copy (tiered_test covers
+// those). Without one, a record keeps the plain pressure order: a shared
+// tools root that no other branch extends yet outlives another
+// conversation's stale leaf, since the next conversation needs it and
+// evicting it would demote it.
+void DiskCaptureKeepsPrefixesWithoutDiskCopy() {
+  const std::vector<Token> capture{1, 2, 3, 4, 5, 6, 7, 8};
+  // Each run's removals, as positions in the order the records were added.
+  std::vector<std::size_t> orders[2];
+  for (const bool supersedes : {false, true}) {
+    // The fixture has no disk, so no record has a disk copy.
+    Fixture f(8);
+    const auto other = f.Add({9, 9, 9, 9});
+    const auto root = f.Add({1, 2}, RetentionPurpose::kHistory);
+    const auto deeper = f.Add({1, 2, 3, 4});
+    const auto source = f.Add({1, 2, 3, 4, 5, 6});
+    RetentionRequest r{capture, {1},    {},  RetentionPurpose::kContinuation,
+                       0,       source, true};
+    r.new_payload_bytes = 1;
+    const std::array protect{source};
+    r.protected_checkpoints = protect;
+    r.supersedes_prefixes = supersedes;
+    const std::array added{other, root, deeper};
+    auto& order = orders[supersedes];
+    while (f.policy.Reclaim(r)) {
+      assert(f.log.events.back().action == RetentionAction::kRemoved);
+      const auto at = std::ranges::find(added, f.log.events.back().checkpoint);
+      assert(at != added.end());
+      order.push_back(at - added.begin());
+    }
+    assert(order.size() == 3 && order.front() == 0);
+  }
+  assert(orders[0] == orders[1]);
+}
 int main() {
   CostIntervals();
   PressureDemotionRespectsDiskOptOut();
@@ -1484,4 +1519,5 @@ int main() {
   WindowPeersAlignByRow();
   ShortWindowCheckpointsAreCheap();
   RecordTurnoverAdmitsOptionalCopies();
+  DiskCaptureKeepsPrefixesWithoutDiskCopy();
 }

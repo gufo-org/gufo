@@ -926,7 +926,8 @@ struct ComponentTextCache::Impl {
     if (queue && ram_enabled)
       retention.SetDemotion([this](auto checkpoint) {
         if (!demotion_id.value &&
-            checkpoint->Purpose() != cache::CheckpointPurpose::kGrid) {
+            checkpoint->Purpose() != cache::CheckpointPurpose::kGrid &&
+            !OnDisk(*checkpoint)) {
           demotion_id = checkpoint->Id();
           demotion = std::move(checkpoint);
         }
@@ -1199,6 +1200,45 @@ struct ComponentTextCache::Impl {
       held += snapshot.bytes[static_cast<std::size_t>(category)];
     return held;
   }
+  // A RAM copy of a disk checkpoint, such as the one a disk restore
+  // captures again, is already on disk. Demoting it would write it again
+  // and pin its backing until that write ends, so the byte pressure that
+  // evicts it would free nothing meanwhile. The disk copy must have the
+  // same purpose: disk eviction takes a superseded generated copy first and
+  // keeps a learned one as a fork, so a twin of another purpose could lose
+  // the boundary that demotion would have kept. The query allocates nothing,
+  // since pressure runs it on a full ledger. Caller holds `mutex`.
+  bool OnDisk(const cache::Checkpoint& checkpoint) const noexcept {
+    try {
+      return index.HasDurableCopy(checkpoint);
+    } catch (...) {
+      return false;
+    }
+  }
+  enum class Reclaim { kFreed, kNothing, kPendingFull };
+  // Frees what a capture needs: discards unused frontier writes, then
+  // removes one RAM record `retain` may evict. For a disk capture's write
+  // (`disk_write`), it evicts nothing while every pending-write slot is
+  // still taken after that discard, since Persist would then skip the write
+  // (`persistence_skipped reason=pending_full`). This check is defensive:
+  // the queue holds at most kPersistenceDepth + 1 of the 2 * kPersistenceDepth
+  // slots, so all are taken only while about 7 or more captures race
+  // between taking a slot and its completion. No test reaches it. Refusals
+  // Persist decides later, `queue_refused` and `allocation`, are not checked.
+  Reclaim ReclaimFor(const cache::RetentionRequest& retain,
+                     bool disk_write = false) {
+    DiscardUnusedFrontierWrites();
+    bool reclaimed;
+    {
+      const std::lock_guard lock(mutex);
+      if (disk_write &&
+          std::ranges::find(pending_durable, nullptr) == pending_durable.end())
+        return Reclaim::kPendingFull;
+      reclaimed = retention.Reclaim(retain);
+    }
+    DrainDemotion();
+    return reclaimed ? Reclaim::kFreed : Reclaim::kNothing;
+  }
   // Waits up to one short poll for a queued write to release staged backing.
   // False when no capture holds any, or at the deadline.
   bool AwaitStaging(Clock::time_point deadline) {
@@ -1465,6 +1505,26 @@ struct ComponentTextCache::Lease::Impl {
   [[nodiscard]] bool DiskGrid(std::size_t boundary) const noexcept {
     return disk_grid && boundary == disk_grid;
   }
+  using DiskProtected =
+      std::array<cache::CheckpointId, cache::RetentionPolicy::kRecordLimit + 1>;
+  // What a disk-only capture of `tokens` may reclaim for `bytes` of RAM. A
+  // nearby retry copy may replace its source even with preserve_source, but
+  // a disk capture publishes no RAM replacement, so this turn's edit
+  // boundaries and its restored source are protected explicitly; the
+  // request's span points into `protect`.
+  cache::RetentionRequest DiskRetain(std::span<const cache::Token> tokens,
+                                     std::size_t bytes,
+                                     DiskProtected& protect) const {
+    auto retain = Retain(tokens, bytes);
+    retain.preserve_source = true;
+    auto count = retain.protected_checkpoints.size();
+    std::ranges::copy(retain.protected_checkpoints, protect.begin());
+    if (retain.source.value)
+      protect[count++] = retain.source;
+    retain.protected_checkpoints = std::span(protect).first(count);
+    retain.supersedes_prefixes = true;
+    return retain;
+  }
   std::unique_ptr<ContinuationSnapshot> CaptureDurable();
 };
 
@@ -1507,12 +1567,28 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
       descriptors.size() * sizeof(cache::DiskComponent) +
       pieces * (sizeof(cache::DiskPayload) + sizeof(cache::PersistenceSource) +
                 sizeof(Copy) + 256);
+  // A full ledger reclaims RAM checkpoints and retries, as staging does
+  // below; with nothing left to reclaim, or no pending-write slot for the
+  // write (see ReclaimFor), the capture is refused.
+  DiskProtected protected_checkpoints{};
+  const auto metadata_retain =
+      DiskRetain(capture_tokens, metadata_bytes, protected_checkpoints);
   cache::ResourceReservation admission;
-  try {
-    admission = cache->ledger.Reserve(cache::ResourceCategory::kMetadata,
-                                      metadata_bytes);
-  } catch (const cache::ResourceExhausted&) {
-    throw DurableCaptureRefused("metadata", metadata_bytes);
+  while (true) {
+    try {
+      admission = cache->ledger.Reserve(cache::ResourceCategory::kMetadata,
+                                        metadata_bytes);
+      break;
+    } catch (const cache::ResourceExhausted&) {
+      switch (cache->ReclaimFor(metadata_retain, true)) {
+        case ComponentTextCache::Impl::Reclaim::kFreed:
+          continue;
+        case ComponentTextCache::Impl::Reclaim::kPendingFull:
+          throw DurableCaptureRefused("pending_full", metadata_bytes);
+        case ComponentTextCache::Impl::Reclaim::kNothing:
+          throw DurableCaptureRefused("metadata", metadata_bytes);
+      }
+    }
   }
   auto durable = std::make_shared<DurableCapture>();
   durable->metadata = admission.Convert();
@@ -1651,20 +1727,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                ? requests[a].bytes > requests[b].bytes
                : a < b;
   });
-  auto retain = Retain(capture_tokens, staged);
-  retain.preserve_source = true;
-  // Nearby retry copies may replace their source even with preserve_source.
-  // Disk staging publishes no RAM replacement, so protect it explicitly along
-  // with this turn's edit boundaries.
-  std::array<cache::CheckpointId, cache::RetentionPolicy::kRecordLimit + 1>
-      protected_checkpoints{};
-  auto protected_count = retain.protected_checkpoints.size();
-  std::ranges::copy(retain.protected_checkpoints,
-                    protected_checkpoints.begin());
-  if (retain.source.value)
-    protected_checkpoints[protected_count++] = retain.source;
-  retain.protected_checkpoints =
-      std::span(protected_checkpoints).first(protected_count);
+  const auto retain = DiskRetain(capture_tokens, staged, protected_checkpoints);
   // Without the RAM cache the backing retains nothing: it is full only while
   // other captures wait to be written, and each is queued as it is staged
   // (below). Wait for those writes rather than drop this checkpoint (#1260).
@@ -1683,14 +1746,8 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     } catch (const cache::ResourceExhausted&) {
       for (auto& copy : copies)
         copy.buffer = {};
-      cache->DiscardUnusedFrontierWrites();
-      bool reclaimed;
-      {
-        const std::lock_guard lock(cache->mutex);
-        reclaimed = cache->retention.Reclaim(retain);
-      }
-      cache->DrainDemotion();
-      if (reclaimed)
+      const auto reclaim = cache->ReclaimFor(retain, true);
+      if (reclaim == ComponentTextCache::Impl::Reclaim::kFreed)
         continue;
       if (await_staging &&
           cache->AwaitStaging(wait_start +
@@ -1716,7 +1773,11 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                 std::to_string(ancestor ? ancestor->TokenCount() : 0));
       } catch (...) {
       }
-      throw DurableCaptureRefused("staging", staged);
+      throw DurableCaptureRefused(
+          reclaim == ComponentTextCache::Impl::Reclaim::kPendingFull
+              ? "pending_full"
+              : "staging",
+          staged);
     }
   }
   if (waited)
@@ -2996,14 +3057,8 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
     }
   }
   const auto reclaim = [&] {
-    cache.DiscardUnusedFrontierWrites();
-    bool reclaimed;
-    {
-      const std::lock_guard lock(cache.mutex);
-      reclaimed = cache.retention.Reclaim(retain);
-    }
-    cache.DrainDemotion();
-    return reclaimed;
+    return cache.ReclaimFor(retain) ==
+           ComponentTextCache::Impl::Reclaim::kFreed;
   };
   std::shared_ptr<const cache::Checkpoint> checkpoint;
   std::size_t captured_capacity = 0;

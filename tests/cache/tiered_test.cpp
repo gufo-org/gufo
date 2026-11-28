@@ -2089,6 +2089,193 @@ void DurableCheckpointEvictedAheadOfNonDurableUnderPressure() {
   assert(retention.Reclaim(reclaim_req));
   assert(log.events.back().checkpoint == non_durable_id);
 }
+// What a disk-only capture's byte pressure takes, in order, when this
+// conversation's RAM records are on disk.
+struct SupersededCase {
+  bool supersedes{true};
+  // Another conversation also holds an unused generated copy.
+  bool generated{false};
+  // The shallow record is a branch point, or a fork another branch extends.
+  bool branch{false}, fork{false};
+  // The deeper record is one of this turn's edit boundaries.
+  bool edit{false};
+  // The capture has another input identity than the records.
+  bool other_input{false};
+};
+struct SupersededOrder {
+  std::vector<CheckpointId> order;
+  CheckpointId other, generated, shallow, deeper;
+};
+// Each case keeps its own index, policy and slots; the fixture lends its
+// adapter, ledger and disk. Every case has the same tokens, so the first
+// one's disk copies serve the later ones, as disk-only twins. In the first
+// case only, the shallow copy is the record's own entry.
+struct SupersededDisk {
+  std::shared_ptr<const DiskDescription> shallow, deeper;
+};
+SupersededOrder ReclaimForDiskCapture(TieredFixture& f, SupersededDisk& disk,
+                                      const SupersededCase& c) {
+  RetentionLog log;
+  const auto compatibility = f.adapter.CompatibilityIdentity();
+  PrefixIndex index(f.ledger);
+  index.Register(compatibility, f.adapter.Components(), f.digest);
+  RetentionPolicy policy(f.ledger, index, &log);
+  SupersededOrder result;
+  const auto admit = [&](const std::shared_ptr<const Checkpoint>& checkpoint,
+                         RetentionPurpose purpose =
+                             RetentionPurpose::kContinuation) {
+    assert(policy.Admit({checkpoint->Tokens(), compatibility, {}, purpose},
+                        [&] { return checkpoint; }));
+    return checkpoint->Id();
+  };
+  struct Conversation {
+    std::unique_ptr<Slot> slot;
+    ExecutionHistory history;
+    std::vector<Token> tokens;
+  };
+  const auto conversation = [&] {
+    return Conversation{
+        f.adapter.CreateSlot(f.guard),
+        ExecutionHistory::Cold(f.ledger, f.adapter.Components(), compatibility),
+        {}};
+  };
+  const auto append = [&](Conversation& to, Token first, std::size_t count) {
+    std::vector<Token> suffix(count);
+    std::iota(suffix.begin(), suffix.end(), first);
+    f.adapter.Append(*to.slot, suffix, {});
+    to.tokens.insert(to.tokens.end(), suffix.begin(), suffix.end());
+  };
+  const auto capture = [&](Conversation& from, CheckpointPurpose purpose =
+                                                   CheckpointPurpose::kPrompt) {
+    return f.Capture(from.history, *from.slot, from.tokens, purpose);
+  };
+  // Another conversation, in RAM only.
+  auto other = conversation();
+  append(other, 500, 8);
+  result.other = admit(capture(other));
+  if (c.generated) {
+    append(other, 600, 4);
+    result.generated = admit(capture(other, CheckpointPurpose::kGenerated));
+    assert(policy.Rank(result.generated) == 0);
+  }
+  // This conversation: a shallow record with a disk copy (its own entry in
+  // the first case, else a disk-only twin), a deeper one with a disk-only
+  // twin, and the source in RAM only. A disk restore reused the first two,
+  // so plain pressure keeps them longer.
+  auto self = conversation();
+  append(self, 7, 8);
+  const auto shallow = capture(self);
+  result.shallow = admit(shallow, c.branch ? RetentionPurpose::kBranchPoint
+                                           : RetentionPurpose::kContinuation);
+  if (!disk.shallow) {
+    disk.shallow = f.Publish(*shallow, false);
+    auto lookup = index.Lookup(
+        {compatibility, self.tokens, InputIdentity(self.tokens.size()), 0});
+    index.AttachDurable(lookup.selected->entry, disk.shallow);
+  } else {
+    (void)index.Insert(compatibility, disk.shallow);
+  }
+  if (c.fork) {
+    // Another branch from the shallow boundary.
+    auto branch = conversation();
+    branch.tokens = self.tokens;
+    f.adapter.Append(*branch.slot, branch.tokens, {});
+    append(branch, 900, 4);
+    (void)admit(capture(branch));
+  }
+  append(self, 15, 8);
+  const auto deeper = capture(self);
+  result.deeper = admit(deeper);
+  if (!disk.deeper)
+    disk.deeper = f.Publish(*deeper, false);
+  (void)index.Insert(compatibility, disk.deeper);
+  assert(index.HasDurableCopy(*shallow) && index.HasDurableCopy(*deeper));
+  policy.Touch(result.shallow);
+  policy.Touch(result.deeper);
+  append(self, 23, 8);
+  const auto source = capture(self);
+  const auto source_id = admit(source);
+  assert(!index.HasDurableCopy(*source));
+  append(self, 31, 8);
+  const Identity input = c.other_input ? Identity{5} : Identity{};
+  RetentionRequest r{
+      self.tokens, compatibility, input, RetentionPurpose::kContinuation,
+      0,           source_id,     true};
+  r.new_payload_bytes = 1;
+  std::vector<CheckpointId> protect{source_id};
+  if (c.edit)
+    protect.push_back(result.deeper);
+  r.protected_checkpoints = protect;
+  r.supersedes_prefixes = c.supersedes;
+  while (policy.Reclaim(r)) {
+    assert(log.events.back().action == RetentionAction::kRemoved);
+    result.order.push_back(log.events.back().checkpoint);
+  }
+  assert(std::ranges::find(result.order, source_id) == result.order.end());
+  return result;
+}
+std::size_t Position(const SupersededOrder& o, CheckpointId id) {
+  const auto at = std::ranges::find(o.order, id);
+  assert(at != o.order.end());
+  return at - o.order.begin();
+}
+// A disk-only capture supersedes the RAM records its tokens extend that
+// have a disk copy, the record's own or a disk-only twin: the next turn
+// restores the deeper disk checkpoint. Byte pressure for that capture takes
+// them shallowest first, after unused generated copies, before another
+// conversation's records, which plain pressure takes first. It keeps the
+// source and this turn's edit boundaries, and does not take branch points,
+// forks, or a prefix with another input identity ahead of the others.
+void DiskCaptureReclaimsSupersededPrefixesFirst() {
+  TieredFixture f;
+  SupersededDisk disk;
+  // First, so the superseded order takes a record whose own entry is on
+  // disk.
+  {
+    const auto o = ReclaimForDiskCapture(f, disk, {.generated = true});
+    assert((o.order == std::vector{o.generated, o.shallow, o.deeper, o.other}));
+  }
+  {
+    const auto o = ReclaimForDiskCapture(f, disk, {.supersedes = false});
+    assert(o.order.front() == o.other);
+  }
+  {
+    const auto o =
+        ReclaimForDiskCapture(f, disk, {.branch = true, .edit = true});
+    assert(o.order.front() == o.other);
+    assert(std::ranges::find(o.order, o.deeper) == o.order.end());
+  }
+  {
+    const auto o = ReclaimForDiskCapture(f, disk, {.fork = true});
+    assert(o.order.front() == o.deeper);
+    assert(Position(o, o.other) < Position(o, o.shallow));
+  }
+  {
+    const auto o = ReclaimForDiskCapture(f, disk, {.other_input = true});
+    assert(o.order.front() == o.other);
+  }
+}
+// The durable-copy query runs under pressure on a full ledger: it allocates
+// nothing and needs no ledger room.
+void DurableCopyQueryAllocatesNothing() {
+  TieredFixture f;
+  f.Append(8, 0);
+  const auto checkpoint = f.Capture();
+  (void)f.index.Insert(f.adapter.CompatibilityIdentity(),
+                       f.Publish(*checkpoint));
+  // A generated copy of the same tokens is not a copy of the prompt one.
+  const auto generated = f.Capture(CheckpointPurpose::kGenerated);
+  assert(!f.index.HasDurableCopy(*generated));
+  const auto spare =
+      f.ledger.Limits().ram_bytes - f.ledger.Snapshot().ram_bytes;
+  auto occupied =
+      f.ledger.Reserve(ResourceCategory::kMetadata, spare).Convert();
+  watched_allocations = 0;
+  watch_allocations = true;
+  const bool durable = f.index.HasDurableCopy(*checkpoint);
+  watch_allocations = false;
+  assert(durable && watched_allocations == 0);
+}
 }  // namespace
 // `oracle` runs only the token oracle, which CTest runs as a test of its own
 // beside the rest.
@@ -2138,4 +2325,6 @@ int main(int argc, char** argv) {
   EvictionDoesNotWaitForYieldingWriter();
   QuarantineRacingPublication();
   DurableCheckpointEvictedAheadOfNonDurableUnderPressure();
+  DiskCaptureReclaimsSupersededPrefixesFirst();
+  DurableCopyQueryAllocatesNothing();
 }

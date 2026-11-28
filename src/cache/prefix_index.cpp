@@ -5,6 +5,7 @@
 #include <map>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include "src/cache/token_trie.hpp"
@@ -333,11 +334,36 @@ struct PrefixIndex::Impl {
     }
     return result;
   }
+  // A complete published copy that can still be pinned.
+  [[nodiscard]] static bool Durable(const Record& record) {
+    if (!record.durable || !record.availability ||
+        record.durable->Quarantined() || !record.durable->Pin())
+      return false;
+    for (const auto& descriptor : record.tree->descriptors) {
+      const auto found =
+          std::ranges::find(record.availability->components, descriptor.id,
+                            &ComponentAvailability::id);
+      if (found == record.availability->components.end() || !found->durable)
+        return false;
+    }
+    return true;
+  }
+  // Visits each node on the path of `tokens`. A visitor that returns bool
+  // stops the walk by returning true.
   template<class Visit>
   void Path(const Tree& tree, std::span<const Token> tokens,
             Visit visit) const {
+    const auto stop = [&](const auto& node) {
+      if constexpr (std::is_same_v<decltype(visit(node)), bool>)
+        return visit(node);
+      else {
+        visit(node);
+        return false;
+      }
+    };
     auto* node = tree.root.get();
-    visit(*node);
+    if (stop(*node))
+      return;
     while (!tokens.empty()) {
       auto it = node->children.find(tokens.front());
       if (it == node->children.end())
@@ -348,7 +374,8 @@ struct PrefixIndex::Impl {
       if (static_cast<std::size_t>(common) != node->edge.size())
         return;
       tokens = tokens.subspan(node->edge.size());
-      visit(*node);
+      if (stop(*node))
+        return;
     }
   }
 };
@@ -568,19 +595,27 @@ void PrefixIndex::VisitGenerated(
   }
 }
 bool PrefixIndex::IsDurable(IndexEntryId id) const {
-  if (!impl_->directory.contains(id.value))
+  return impl_->directory.contains(id.value) && impl_->Durable(impl_->Get(id));
+}
+bool PrefixIndex::HasDurableCopy(const Checkpoint& checkpoint) const {
+  const auto it = impl_->trees.find(checkpoint.Compatibility());
+  if (it == impl_->trees.end())
     return false;
-  const auto& record = impl_->Get(id);
-  if (!record.durable || !record.availability || !record.durable->Pin())
+  bool found = false;
+  impl_->Path(it->second, checkpoint.Tokens(), [&](const auto& node) {
+    for (const auto& [id, record] : node.records) {
+      (void)id;
+      found = !record.live && record.durable &&
+              record.Boundary() == checkpoint.Boundary() &&
+              record.Input() == checkpoint.Input() &&
+              record.durable->Manifest().purpose == checkpoint.Purpose() &&
+              impl_->Durable(record);
+      if (found)
+        return true;
+    }
     return false;
-  for (const auto& descriptor : record.tree->descriptors) {
-    const auto found =
-        std::ranges::find(record.availability->components, descriptor.id,
-                          &ComponentAvailability::id);
-    if (found == record.availability->components.end() || !found->durable)
-      return false;
-  }
-  return true;
+  });
+  return found;
 }
 void PrefixIndex::DropResident(IndexEntryId id) {
   if (!impl_->directory.contains(id.value))
