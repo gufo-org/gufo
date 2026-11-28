@@ -4121,6 +4121,21 @@ void OverRamCaptureStagesPrivateStateUnderPressure(bool protect) {
   assert(protect ==
          (log.find(" budget_bytes=" + std::to_string(kRam) +
                    " site=staging requested_bytes=") != std::string::npos));
+  // Staging allocates from the RAM budget with the RAM cache on, and this
+  // capture inherits no disk ancestor.
+  const auto exhausted_at = log.find("event=staging_exhausted ");
+  assert(protect == (exhausted_at != std::string::npos));
+  if (protect) {
+    const auto exhausted =
+        log.substr(exhausted_at, log.find('\n', exhausted_at) - exhausted_at);
+    assert(log.find("event=staging_exhausted ", exhausted_at + 1) ==
+           std::string::npos);
+    assert(exhausted.starts_with(
+        "event=staging_exhausted tokens=65536 staged_bytes="));
+    assert(exhausted.find(" backing_bytes=" + std::to_string(kRam) +
+                          " waited_ms=") != std::string::npos);
+    assert(exhausted.ends_with(" frontier=0 ram=1 ancestor_tokens=0"));
+  }
   // Only the other conversation's history is reclaimed. Edit boundaries stay.
   const auto reclaimed =
       "event=retention action=" +
@@ -5141,7 +5156,8 @@ void DiskOnlyCaptureRefusalsNameTheirSite() {
       assert(bytes > kRam);
       assert(lease->TryReserveSnapshot(bytes, prompt.size(), false,
                                        SnapshotPurpose::kContinuation, prompt));
-      // Staging fits; its copy then finds no stream.
+      // With persistence, staging fits and its copy then finds no stream.
+      // Without it, the capture is refused before it needs one.
       runner->refuse_streams = true;
       try {
         (void)lease->Capture();
@@ -5222,6 +5238,50 @@ void RamRefusalNamesRamOrDiskStep() {
                      : " site=ram requested_bytes=" + std::to_string(bytes)) +
             " ledger_ram_bytes=") != std::string::npos);
   }
+}
+// With the RAM cache off a capture is queued for disk as it is taken, and
+// a busy session holds the writer. Branch points are never coalesced, so a
+// queue full of them refuses a later prompt capture, and the event says so.
+// Invalidation then retires the queued branch points' sources.
+void DiskCaptureQueueRefusalIsLogged() {
+  const TemporaryDirectory temp("gufo-component-queue-refused-test");
+  const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                        .capacity_bytes = 1 << 20,
+                                        .min_checkpoint_step_tokens = 1};
+  auto runner = std::make_shared<Runner>();
+  const std::vector<TextRunnerToken> prompt{10, 11, 12, 13, 14, 15, 16, 17};
+  const auto log = CaptureCacheLog([&] {
+    ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, prompt, prompt);
+    std::vector<std::unique_ptr<ContinuationSnapshot>> snapshots;
+    const auto capture = [&](SnapshotPurpose purpose) {
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt.size(),
+                                       false, purpose, prompt));
+      snapshots.push_back(lease->Capture());
+      assert(snapshots.back());
+    };
+    // The queue holds eight jobs.
+    for (int i = 0; i < 8; ++i)
+      capture(SnapshotPurpose::kBranchPoint);
+    const auto queued = lease->Metrics().disk_queued_bytes;
+    assert(queued > 0);
+    capture(SnapshotPurpose::kContinuation);
+    assert(lease->Metrics().disk_queued_bytes == queued);
+    lease->Invalidate();
+  });
+  const auto skipped = LogLines(log, "event=persistence_skipped");
+  assert(skipped.size() == 1);
+  assert(
+      skipped[0].ends_with("event=persistence_skipped reason=queue_refused "
+                           "tokens=8 source=capture"));
+  const auto incomplete = LogLines(log, "event=persistence_incomplete");
+  assert(!incomplete.empty());
+  for (const auto& line : incomplete)
+    assert(line.find("event=persistence_incomplete checkpoint_id=") !=
+               std::string::npos &&
+           line.ends_with(" tokens=8"));
 }
 // An agent conversation outgrowing a tiny RAM budget re-renders its reply
 // every turn. When RAM has no room after eviction, the disk fallback's
@@ -5420,6 +5480,7 @@ int main() {
   OverRamCaptureStagesPrivateStateUnderPressure(true);
   DiskOnlyCaptureRefusalsNameTheirSite();
   RamRefusalNamesRamOrDiskStep();
+  DiskCaptureQueueRefusalIsLogged();
   AgentCaptureRefusalsNameMetadataAdmission();
   RamBudgetBelowContextWarns();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();

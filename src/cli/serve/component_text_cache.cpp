@@ -1154,20 +1154,36 @@ struct ComponentTextCache::Impl {
     }
     auto job = cache::PersistenceJob(ledger, File(1, private_id), manifest,
                                      std::move(sources));
+    // Log outside the serving mutex.
+    const auto skipped = [&](const char* reason) {
+      try {
+        Logger::Info("cache",
+                     std::string("schema=component-cache-v1 "
+                                 "event=persistence_skipped reason=") +
+                         reason +
+                         " tokens=" + std::to_string(checkpoint->Boundary()) +
+                         " source=" + (demoting ? "demotion" : "checkpoint"));
+      } catch (...) {
+      }
+      return std::size_t{0};
+    };
     std::size_t pending_slot;
     {
       const std::lock_guard lock(mutex);
       auto position = std::find(pending.begin(), pending.end(), nullptr);
-      if (position == pending.end())
-        return 0;
       pending_slot = position - pending.begin();
-      *position = checkpoint;
+      if (position != pending.end())
+        *position = checkpoint;
     }
+    if (pending_slot == pending.size())
+      return skipped("pending_full");
     if (!queue->TrySubmit(std::move(job))) {
-      const std::lock_guard lock(mutex);
-      if (pending[pending_slot] == checkpoint)
-        pending[pending_slot].reset();
-      return 0;
+      {
+        const std::lock_guard lock(mutex);
+        if (pending[pending_slot] == checkpoint)
+          pending[pending_slot].reset();
+      }
+      return skipped("queue_refused");
     }
     return bytes;
   }
@@ -1305,7 +1321,8 @@ struct ComponentTextCache::Impl {
                      std::string("schema=component-cache-v1 "
                                  "event=persistence_skipped reason=") +
                          reason + " tokens=" +
-                         std::to_string(capture->manifest.tokens.size()));
+                         std::to_string(capture->manifest.tokens.size()) +
+                         " source=capture");
       } catch (...) {
       }
       return std::size_t{0};
@@ -1681,17 +1698,24 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
         waited = true;
         continue;
       }
-      Logger::Info(
-          "cache",
-          "schema=component-cache-v1 event=staging_exhausted tokens=" +
-              std::to_string(capture_tokens.size()) +
-              " staged_bytes=" + std::to_string(staged) +
-              " held_bytes=" + std::to_string(cache->StagedBytes()) +
-              " backing_bytes=" + std::to_string(cache->disk_backing) +
-              " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
-              " frontier=" + (generated_frontier ? "1" : "0") +
-              " ram=" + (cache->ram_enabled ? "1" : "0") + " ancestor_tokens=" +
-              std::to_string(ancestor ? ancestor->TokenCount() : 0));
+      // Staging allocates from the RAM budget when the RAM cache is on, else
+      // from the disk-only backing. A failed log must not replace the refusal.
+      try {
+        const auto backing =
+            cache->ram_enabled ? cache->budget : cache->disk_backing;
+        Logger::Info(
+            "cache",
+            "schema=component-cache-v1 event=staging_exhausted tokens=" +
+                std::to_string(capture_tokens.size()) +
+                " staged_bytes=" + std::to_string(staged) +
+                " held_bytes=" + std::to_string(cache->StagedBytes()) +
+                " backing_bytes=" + std::to_string(backing) +
+                " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
+                " frontier=" + (generated_frontier ? "1" : "0") + " ram=" +
+                (cache->ram_enabled ? "1" : "0") + " ancestor_tokens=" +
+                std::to_string(ancestor ? ancestor->TokenCount() : 0));
+      } catch (...) {
+      }
       throw DurableCaptureRefused("staging", staged);
     }
   }
