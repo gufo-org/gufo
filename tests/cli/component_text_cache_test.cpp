@@ -4114,9 +4114,13 @@ void OverRamCaptureStagesPrivateStateUnderPressure(bool protect) {
   std::clog.rdbuf(previous_sink);
   Logger::SetLevel(previous_level);
   const auto log = output.str();
+  // Larger than the budget, so disk only; staging found no room to reclaim.
   const auto refused =
-      log.find("event=capture_refused reason=byte_capacity tokens=65536");
+      log.find("event=capture_refused reason=over_budget tokens=65536 bytes=");
   assert(protect == (refused != std::string::npos));
+  assert(protect ==
+         (log.find(" budget_bytes=" + std::to_string(kRam) +
+                   " site=staging requested_bytes=") != std::string::npos));
   // Only the other conversation's history is reclaimed. Edit boundaries stay.
   const auto reclaimed =
       "event=retention action=" +
@@ -5054,6 +5058,183 @@ void SharedStateReclaimWaitsForDiskWrites() {
   }
 }
 
+// Runs `run` with the cache log captured at info level and returns the log.
+template<typename Run>
+std::string CaptureCacheLog(const Run& run) {
+  const auto previous_level = Logger::Level();
+  Logger::SetLevel(LogLevel::kInfo);
+  std::ostringstream output;
+  auto* previous_sink = std::clog.rdbuf(output.rdbuf());
+  try {
+    run();
+  } catch (...) {
+    std::clog.rdbuf(previous_sink);
+    Logger::SetLevel(previous_level);
+    throw;
+  }
+  std::clog.rdbuf(previous_sink);
+  Logger::SetLevel(previous_level);
+  return output.str();
+}
+// The log lines that contain `needle`.
+std::vector<std::string> LogLines(const std::string& log,
+                                  std::string_view needle) {
+  std::vector<std::string> lines;
+  std::istringstream input(log);
+  for (std::string line; std::getline(input, line);)
+    if (line.find(needle) != std::string::npos)
+      lines.push_back(line);
+  return lines;
+}
+// A capture larger than the RAM budget goes to disk only. Without
+// persistence it is refused as over budget, before any staging, and its
+// event says so with the bytes it needed and the budget.
+void OverBudgetCaptureWithoutPersistenceNamesItsSite() {
+  const TemporaryDirectory temp("gufo-component-over-budget-site-test");
+  const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                        .capacity_bytes = 1 << 20,
+                                        .min_checkpoint_step_tokens = 1};
+  auto runner = std::make_shared<Runner>();
+  runner->private_blocks = 2;
+  runner->rows_per_chunk = 4096;
+  constexpr std::size_t kRam = 448 << 10;
+  std::vector<TextRunnerToken> prompt(65536);
+  std::iota(prompt.begin(), prompt.end(), 10);
+  std::size_t bytes{};
+  const char* reason{};
+  const auto log = CaptureCacheLog([&] {
+    ComponentTextCache cache(runner, 1, kRam, disk);
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true, false);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, prompt, prompt);
+    bytes = lease->CaptureBytes();
+    assert(bytes > kRam);
+    assert(lease->TryReserveSnapshot(bytes, prompt.size(), false,
+                                     SnapshotPurpose::kContinuation, prompt));
+    try {
+      (void)lease->Capture();
+    } catch (const cache::ResourceExhausted& error) {
+      reason = error.what();
+    }
+    lease->Invalidate();
+  });
+  assert(reason && std::string_view(reason) == "over_budget");
+  const auto refused = LogLines(log, "event=capture_refused");
+  assert(refused.size() == 1);
+  assert(refused[0].find(
+             "event=capture_refused reason=over_budget "
+             "tokens=65536 bytes=" +
+             std::to_string(bytes) + " budget_bytes=" + std::to_string(kRam) +
+             " site=not_persisted "
+             "requested_bytes=0 ledger_ram_bytes=") != std::string::npos);
+}
+// An agent conversation outgrowing a tiny RAM budget re-renders its reply
+// every turn. When RAM has no room after eviction, the disk fallback's
+// metadata admission refuses the capture too, and both the capture and the
+// frontier events name that site rather than a bare allocation failure.
+void AgentCaptureRefusalsNameMetadataAdmission() {
+  const TemporaryDirectory temp("gufo-component-metadata-site-test");
+  const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                        .capacity_bytes = 1 << 24,
+                                        .min_checkpoint_step_tokens = 64};
+  class LongRunner final : public Runner {
+  public:
+    TextRunnerDescriptor Descriptor() const override {
+      auto d = Runner::Descriptor();
+      d.max_context = 1 << 16;
+      return d;
+    }
+  };
+  auto runner = std::make_shared<LongRunner>();
+  runner->rows_per_chunk = 64;
+  runner->row_backing_bytes = 256;
+  constexpr std::size_t kRam = 256 << 10;
+  const auto log = CaptureCacheLog([&] {
+    TextRunnerPool pool(runner, 1, disk, {.capacity_bytes = kRam});
+    std::vector<TextRunnerToken> history(512);
+    std::iota(history.begin(), history.end(), 1000);
+    TextRunnerToken next = 50000;
+    for (int turn = 0; turn < 12; ++turn) {
+      auto prompt = history;
+      prompt.push_back(40);
+      prompt.push_back(41);
+      auto request = pool.Acquire(prompt, sampling::SamplingConfig{}, {}, {},
+                                  true, history.size());
+      Finish(request, 256);
+      for (int i = 0; i < 16; ++i)
+        (void)Generate(request);
+      (void)request.Commit();
+      // The client re-renders the reply and appends a tool result.
+      history = prompt;
+      for (int i = 0; i < 316; ++i)
+        history.push_back(next++);
+    }
+  });
+  const auto refused = LogLines(log, "event=capture_refused");
+  const auto frontier = LogLines(log, "event=frontier_capture_refused");
+  assert(!refused.empty() && !frontier.empty());
+  for (const auto& line : refused) {
+    // The capture fits the budget, so it is not over budget: RAM had no
+    // room after eviction, then disk metadata admission refused it.
+    assert(line.find("event=capture_refused reason=byte_capacity tokens=") !=
+           std::string::npos);
+    assert(line.find(" budget_bytes=" + std::to_string(kRam) +
+                     " site=metadata requested_bytes=") != std::string::npos);
+    assert(line.find(" requested_bytes=0 ") == std::string::npos);
+  }
+  for (const auto& line : frontier)
+    assert(line.ends_with(
+        "event=frontier_capture_refused reason=byte_capacity site=metadata"));
+}
+// An explicit RAM budget that cannot hold a checkpoint of the whole context
+// warns once at startup with the tokens it covers. A budget that covers the
+// context, or an automatic one, does not warn.
+void RamBudgetBelowContextWarns() {
+  class LongRunner final : public Runner {
+  public:
+    TextRunnerDescriptor Descriptor() const override {
+      auto d = Runner::Descriptor();
+      d.max_context = 1 << 20;
+      return d;
+    }
+  };
+  auto runner = std::make_shared<LongRunner>();
+  const auto warnings = [&](std::size_t ram, bool automatic) {
+    return LogLines(CaptureCacheLog([&] {
+                      ComponentTextCache cache(runner, 1, ram, std::nullopt,
+                                               automatic);
+                    }),
+                    "event=ram_budget_below_context");
+  };
+  const std::size_t context = runner->Descriptor().max_context;
+  std::size_t per_token = 0, fixed = 0;
+  {
+    // The adapter lives as long as the cache that created it.
+    const ComponentTextCache owner(runner, 1, 1 << 22, std::nullopt, true);
+    for (const auto& d : runner->adapter->Components()) {
+      assert(d.kind != cache::ComponentKind::kWindowRows);
+      if (d.kind == cache::ComponentKind::kAppendRows)
+        per_token += d.row_bytes;
+      else
+        fixed += d.state_bytes;
+    }
+  }
+  assert(per_token && fixed);
+  // An automatic budget does not warn.
+  assert(warnings(1 << 22, true).empty());
+  const auto needed = fixed + context * per_token;
+  const auto budget = needed / 2;
+  const auto below = warnings(budget, false);
+  assert(below.size() == 1);
+  assert(below[0].ends_with(
+      "schema=component-cache-v1 event=ram_budget_below_context "
+      "option=--cache-ram-bytes budget_bytes=" +
+      std::to_string(budget) +
+      " covered_tokens=" + std::to_string((budget - fixed) / per_token) +
+      " context_tokens=" + std::to_string(context) + " bytes_per_token=" +
+      std::to_string(per_token) + " needed_bytes=" + std::to_string(needed)));
+  assert(warnings(needed, false).empty());
+}
 int main() {
   TransferProviderCompatibility();
   SharedStateReclaimWaitsForDiskWrites();
@@ -5142,6 +5323,9 @@ int main() {
   }
   OverRamCaptureStagesPrivateStateUnderPressure(false);
   OverRamCaptureStagesPrivateStateUnderPressure(true);
+  OverBudgetCaptureWithoutPersistenceNamesItsSite();
+  AgentCaptureRefusalsNameMetadataAdmission();
+  RamBudgetBelowContextWarns();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();
   RetokenizedAnswerContinuesTheLiveFrontier();
   RamCacheOffWithDiskCommitsOnlyStagingBacking();

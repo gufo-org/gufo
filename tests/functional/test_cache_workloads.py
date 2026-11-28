@@ -277,6 +277,17 @@ class CacheWorkloadsTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 check_unchanged_retry("kept", retry, 7, log, 0, 0)
 
+    def test_component_retry_accepts_a_refusal_with_its_site(self):
+        retry = {"usage": {"prompt_tokens": 169}}
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            for reason, site in (("byte_capacity", "metadata"), ("over_budget", "staging")):
+                log.write_text("schema=component-cache-v1 event=capture_refused "
+                               f"reason={reason} tokens=169 bytes=4096 budget_bytes=2048 "
+                               f"site={site} requested_bytes=512 ledger_ram_bytes=1024\n")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    check_unchanged_retry("refused", retry, 7, log, 0, log.stat().st_size)
+
     def test_component_retry_requires_capacity_refusal_at_its_exact_boundary(self):
         retry = {"usage": {"prompt_tokens": 169}}
         with tempfile.TemporaryDirectory() as directory:
@@ -290,7 +301,10 @@ class CacheWorkloadsTest(unittest.TestCase):
                     ("retention action=2 reason=2", 169, False),
                     ("retention action=1 reason=2", 168, False),
                     ("capture_failed reason=transfer", 169, False),
-                    ("capture_refused reason=byte_capacity", 168, False)):
+                    ("capture_refused reason=byte_capacity", 168, False),
+                    ("capture_refused reason=over_budget", 169, True),
+                    ("capture_refused reason=ram_off", 169, True),
+                    ("capture_refused reason=over_budget", 168, False)):
                 log.write_text(f"schema=component-cache-v1 event={event} tokens={tokens}\n")
                 if accepted:
                     with contextlib.redirect_stderr(io.StringIO()):

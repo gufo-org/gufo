@@ -567,6 +567,16 @@ conversations:
 - Add `--cache-disk` so checkpoints that leave RAM can still be restored from
   disk. Checkpoints of any size stream through the internal buffer.
 
+A checkpoint larger than the whole RAM budget is never held in RAM: it is
+captured for disk only, its completed rows read in place from the session,
+and not kept at all without `--cache-disk`. When the disk capture finds no
+room either, `capture_refused reason=over_budget` names the `site`. So the
+budget bounds the deepest conversation RAM keeps, not just how many: size it
+to at least the bytes per token times the longest conversation, plus the
+private state. Flash-Next takes about 27.5 KiB per token, about 7 GiB for
+262144 tokens. An explicit budget below that for the whole `--context` logs
+`event=ram_budget_below_context` once at startup with the tokens it covers.
+
 Snapshot size scales with retained tokens and differs sharply between models:
 roughly 0.5 GB at 5k tokens on Flash-Next, and 3.7 GB at 24k tokens on
 Qwen3.8-27B **(measured)**.
@@ -873,12 +883,11 @@ a top-level `cache_persist`; see [the server guide](../server.md).
 | `schema=component-cache-v1 event=persistence_refused reason=min_step` | A captured checkpoint is too close to an existing publication; includes `checkpoint_id` and `tokens` |
 | `schema=component-cache-v1 event=persistence_refused reason=allocation` | The disk write's job metadata could not be allocated, for example because metadata filled the byte budget; the reply completes without that checkpoint |
 | `schema=component-cache-v1 event=live_frontier_refused reason=allocation` | The live frontier's index record could not be allocated even after reclaiming; the reply completes and the next turn restores from a retained checkpoint, if any, or prefills |
-| `event=snapshot action=removed reason=entry_capacity` | a retained prefix was evicted because every entry was taken |
-| `event=snapshot action=skipped reason=entry_capacity` | no checkpoint record could be replaced safely for this capture |
-| `event=snapshot action=skipped reason=byte_capacity` | a checkpoint did not fit the RAM budget |
-| `event=disk_cache action=removed reason=lru` | a disk entry was evicted to stay inside `--cache-disk-bytes` |
-| `event=disk_cache action=skipped reason=staging_capacity` | a checkpoint exceeded `--cache-disk-staging-bytes` and was never written |
-| `event=disk_cache action=skipped reason=min_step` | a checkpoint was less than 2048 tokens past a stored prefix; RAM still retains it |
+| `schema=component-cache-v1 event=ram_budget_below_context` | Warning at startup: an explicit `--cache-ram-bytes` cannot hold a checkpoint of the whole context, so deeper checkpoints are captured for disk only (see [Component-cache budgets](#component-cache-budgets)). Reports `budget_bytes`, `covered_tokens` (the deepest checkpoint the budget holds), `context_tokens`, `bytes_per_token` (append rows) and `needed_bytes` for the whole context, private states included |
+| `schema=component-cache-v1 event=retention` | A RAM checkpoint record changed. `action`: 0 admitted, 1 refused, 2 removed, 3 touched; `reason`: 0 captured, 1 byte capacity, 2 record capacity, 3 exact replacement, 4 edited tail, 5 capture failure, 6 cancelled, 7 invalid, 8 explicit, 9 shutdown (`src/cache/retention.hpp`); with `tokens`, `purpose`, `rank`, `unique_bytes_freed` and `ledger_bytes` |
+| `schema=component-cache-v1 event=capture_refused` | A checkpoint capture found no room. `reason` says where it was meant to go: `byte_capacity` (it fit the RAM budget, but RAM had no room after eviction), `over_budget` (larger than the RAM budget, so disk only) or `ram_off` (`--cache-ram-bytes off`, disk only). Then `tokens`, `bytes` (the capture's payload), `budget_bytes` (the RAM budget), `site`, `requested_bytes` (what that site asked for) and `ledger_ram_bytes` (RAM the cache had charged). `site` is where it stopped: `ram` (no disk fallback: no disk cache, or a grid kept in RAM only), `disk_step` (the disk fallback already holds a checkpoint within its step, so only RAM was refused), `not_persisted` (the request is not persisted, the runner cannot lend rows to a disk write, or a grid is not the request's disk grid), `metadata` (the disk capture's metadata admission) or `staging` (staging private states and tails, after eviction and, with the RAM cache off, after waiting) |
+| `event=frontier_capture_refused` | The exact frontier after a reply was not captured. `reason=headroom`: the capture would have left no foreground headroom; otherwise the `reason` and `site` of its `capture_refused`, or the error |
+| `schema=component-cache-v1 event=snapshot_skipped` | A request did not keep a checkpoint at `tokens`. `reason`: 0 byte capacity, 1 capture failure (including a refused capture), 2 reservation mismatch; `bytes` is the capture's payload |
 
 Per-request outcomes appear in the completion log and in `usage.gufo`:
 `cache_hit`, `cache_miss_reason`, `cache_common_prefix_tokens`,
