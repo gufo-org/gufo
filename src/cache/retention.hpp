@@ -115,6 +115,10 @@ struct RetentionRequest {
   bool persistable{true};
   // A speculative generated copy may replace only another unused frontier.
   bool optional_frontier{false};
+  // A disk-only capture of a conversation larger than RAM: the RAM records
+  // its tokens extend are superseded by it, so byte pressure reclaims those
+  // before any other conversation's (see RetentionPolicy).
+  bool supersedes_prefixes{false};
 };
 // Caller serializes policy, index and history operations. Ledger and index
 // outlive this object; sink, if present, does too. Callbacks/sinks cannot

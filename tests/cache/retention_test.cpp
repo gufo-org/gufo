@@ -1446,6 +1446,70 @@ void CostIntervals() {
   }
   assert(rejected);
 }
+// A disk-only capture of a conversation larger than RAM supersedes the RAM
+// records its own tokens extend: the next turn restores the deeper disk
+// checkpoint. Byte pressure for that capture reclaims them, shallowest
+// first, before another conversation's records, which plain pressure takes
+// first. It keeps the source, this turn's edit boundaries, branch points and
+// forks, which other continuations use.
+void DiskCaptureReclaimsSupersededPrefixesFirst() {
+  const std::vector<Token> capture{1, 2, 3, 4, 5, 6, 7, 8};
+  const auto reclaim = [&](Fixture& f, CheckpointId source,
+                           std::span<const CheckpointId> protect,
+                           bool supersedes) {
+    RetentionRequest r{capture, {1},    {},  RetentionPurpose::kContinuation,
+                       0,       source, true};
+    r.new_payload_bytes = 1;
+    r.protected_checkpoints = protect;
+    r.supersedes_prefixes = supersedes;
+    std::vector<CheckpointId> order;
+    while (f.policy.Reclaim(r)) {
+      assert(f.log.events.back().action == RetentionAction::kRemoved);
+      order.push_back(f.log.events.back().checkpoint);
+    }
+    return order;
+  };
+  for (const bool supersedes : {false, true}) {
+    Fixture f(8);
+    const auto other = f.Add({9, 9, 9, 9});
+    const auto shallow = f.Add({1, 2});
+    const auto deeper = f.Add({1, 2, 3, 4});
+    const auto source = f.Add({1, 2, 3, 4, 5, 6});
+    const std::array protect{source};
+    const auto order = reclaim(f, source, protect, supersedes);
+    if (supersedes)
+      assert((order == std::vector{shallow, deeper, other}));
+    else
+      assert(order.size() == 3 && order.front() == other);
+  }
+  {
+    // A learned branch point and this turn's edit boundary stay; another
+    // conversation goes instead.
+    Fixture f(8);
+    const auto other = f.Add({9, 9, 9, 9});
+    const auto learned = f.Add({1, 2}, RetentionPurpose::kBranchPoint);
+    const auto edit = f.Add({1, 2, 3, 4});
+    const auto source = f.Add({1, 2, 3, 4, 5, 6});
+    const std::array protect{source, edit};
+    const auto order = reclaim(f, source, protect, true);
+    assert(!order.empty() && order.front() == other);
+    assert(std::ranges::find(order, edit) == order.end());
+    assert(std::ranges::find(order, learned) == order.end() ||
+           order.back() == learned);
+  }
+  {
+    // A fork that another continuation extends stays too.
+    Fixture f(8);
+    const auto other = f.Add({9, 9, 9, 9});
+    const auto fork = f.Add({1, 2});
+    f.Add({1, 2, 7, 7});
+    const auto source = f.Add({1, 2, 3, 4, 5, 6});
+    const std::array protect{source};
+    const auto order = reclaim(f, source, protect, true);
+    assert(!order.empty() && order.front() != fork);
+    (void)other;
+  }
+}
 int main() {
   CostIntervals();
   PressureDemotionRespectsDiskOptOut();
@@ -1484,4 +1548,5 @@ int main() {
   WindowPeersAlignByRow();
   ShortWindowCheckpointsAreCheap();
   RecordTurnoverAdmitsOptionalCopies();
+  DiskCaptureReclaimsSupersededPrefixesFirst();
 }

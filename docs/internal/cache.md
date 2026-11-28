@@ -572,8 +572,19 @@ conversations:
 A capture whose new payload (`bytes`, the rows and state no RAM checkpoint
 already holds) is larger than the whole RAM budget is never held in RAM: it
 is captured for disk only, its completed rows read in place from the session,
-and not kept at all without `--cache-disk`. When the disk capture finds no
-room either, `capture_refused reason=over_budget` names the `site`. A deeper
+and not kept at all without `--cache-disk`. Its metadata and its staged
+private state and tails both reclaim RAM checkpoints on a full ledger and
+retry. They take first the RAM checkpoints of the same conversation that the
+capture extends, shallowest first, since the next turn restores the deeper
+disk checkpoint. Only then do they take other conversations' checkpoints, in
+the usual pressure order. They never take the checkpoint the turn restored
+from, this turn's edit boundaries, branch points or forks, or a checkpoint a
+disk write still pins. With the RAM cache on, staging does not wait for queued
+writes. A write cannot start while the capturing request keeps the model busy
+until its 500 ms yield runs out. As of November 2026, the CPU agent-loop test
+measured a 544 ms stall from such a wait and no gain in reuse. When the disk
+capture finds no room either, `capture_refused reason=over_budget` names the
+`site`. A deeper
 checkpoint that shares chunks with an earlier one can have a new payload that
 fits the budget and a total that no longer does. It tries RAM, finds no room
 after eviction and logs `reason=byte_capacity`, with the disk fallback's
@@ -766,7 +777,10 @@ retirement immediately removes that preference. A RAM-only victim can be
 queued for demotion from its retained payload, bypassing prompt spacing. Only
 one demotion can pin payload after logical removal; while it is occupied,
 further victims are dropped. Demotion remains optional and never waits for disk.
-Grid checkpoints remain RAM-only.
+A victim whose tokens already have a disk checkpoint is not demoted. An
+example is the RAM copy a disk restore captures again. Writing it again would
+pin its backing until the write ends, so the eviction would free nothing for
+the capture that caused it. Grid checkpoints remain RAM-only.
 
 Disk eviction removes superseded history before another conversation's last
 frontier. A generated frontier supersedes covered entries only after three
