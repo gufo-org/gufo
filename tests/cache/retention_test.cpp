@@ -1446,69 +1446,40 @@ void CostIntervals() {
   }
   assert(rejected);
 }
-// A disk-only capture of a conversation larger than RAM supersedes the RAM
-// records its own tokens extend: the next turn restores the deeper disk
-// checkpoint. Byte pressure for that capture reclaims them, shallowest
-// first, before another conversation's records, which plain pressure takes
-// first. It keeps the source, this turn's edit boundaries, branch points and
-// forks, which other continuations use.
-void DiskCaptureReclaimsSupersededPrefixesFirst() {
+// A disk-only capture takes ahead of other conversations only the RAM
+// records its tokens extend that have a disk copy (tiered_test covers
+// those). Without one, a record keeps the plain pressure order: a shared
+// tools root that no other branch extends yet outlives another
+// conversation's stale leaf, since the next conversation needs it and
+// evicting it would demote it.
+void DiskCaptureKeepsPrefixesWithoutDiskCopy() {
   const std::vector<Token> capture{1, 2, 3, 4, 5, 6, 7, 8};
-  const auto reclaim = [&](Fixture& f, CheckpointId source,
-                           std::span<const CheckpointId> protect,
-                           bool supersedes) {
+  // Each run's removals, as positions in the order the records were added.
+  std::vector<std::size_t> orders[2];
+  for (const bool supersedes : {false, true}) {
+    // The fixture has no disk, so no record has a disk copy.
+    Fixture f(8);
+    const auto other = f.Add({9, 9, 9, 9});
+    const auto root = f.Add({1, 2}, RetentionPurpose::kHistory);
+    const auto deeper = f.Add({1, 2, 3, 4});
+    const auto source = f.Add({1, 2, 3, 4, 5, 6});
     RetentionRequest r{capture, {1},    {},  RetentionPurpose::kContinuation,
                        0,       source, true};
     r.new_payload_bytes = 1;
+    const std::array protect{source};
     r.protected_checkpoints = protect;
     r.supersedes_prefixes = supersedes;
-    std::vector<CheckpointId> order;
+    const std::array added{other, root, deeper};
+    auto& order = orders[supersedes];
     while (f.policy.Reclaim(r)) {
       assert(f.log.events.back().action == RetentionAction::kRemoved);
-      order.push_back(f.log.events.back().checkpoint);
+      const auto at = std::ranges::find(added, f.log.events.back().checkpoint);
+      assert(at != added.end());
+      order.push_back(at - added.begin());
     }
-    return order;
-  };
-  for (const bool supersedes : {false, true}) {
-    Fixture f(8);
-    const auto other = f.Add({9, 9, 9, 9});
-    const auto shallow = f.Add({1, 2});
-    const auto deeper = f.Add({1, 2, 3, 4});
-    const auto source = f.Add({1, 2, 3, 4, 5, 6});
-    const std::array protect{source};
-    const auto order = reclaim(f, source, protect, supersedes);
-    if (supersedes)
-      assert((order == std::vector{shallow, deeper, other}));
-    else
-      assert(order.size() == 3 && order.front() == other);
+    assert(order.size() == 3 && order.front() == 0);
   }
-  {
-    // A learned branch point and this turn's edit boundary stay; another
-    // conversation goes instead.
-    Fixture f(8);
-    const auto other = f.Add({9, 9, 9, 9});
-    const auto learned = f.Add({1, 2}, RetentionPurpose::kBranchPoint);
-    const auto edit = f.Add({1, 2, 3, 4});
-    const auto source = f.Add({1, 2, 3, 4, 5, 6});
-    const std::array protect{source, edit};
-    const auto order = reclaim(f, source, protect, true);
-    assert(!order.empty() && order.front() == other);
-    assert(std::ranges::find(order, edit) == order.end());
-    assert(std::ranges::find(order, learned) == order.end() ||
-           order.back() == learned);
-  }
-  {
-    // A fork that another continuation extends stays too.
-    Fixture f(8);
-    const auto other = f.Add({9, 9, 9, 9});
-    const auto fork = f.Add({1, 2});
-    f.Add({1, 2, 7, 7});
-    const auto source = f.Add({1, 2, 3, 4, 5, 6});
-    const std::array protect{source};
-    const auto order = reclaim(f, source, protect, true);
-    assert(!order.empty() && order.front() != fork);
-    (void)other;
-  }
+  assert(orders[0] == orders[1]);
 }
 int main() {
   CostIntervals();
@@ -1548,5 +1519,5 @@ int main() {
   WindowPeersAlignByRow();
   ShortWindowCheckpointsAreCheap();
   RecordTurnoverAdmitsOptionalCopies();
-  DiskCaptureReclaimsSupersededPrefixesFirst();
+  DiskCaptureKeepsPrefixesWithoutDiskCopy();
 }

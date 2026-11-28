@@ -574,17 +574,28 @@ already holds) is larger than the whole RAM budget is never held in RAM: it
 is captured for disk only, its completed rows read in place from the session,
 and not kept at all without `--cache-disk`. Its metadata and its staged
 private state and tails both reclaim RAM checkpoints on a full ledger and
-retry. They take first the RAM checkpoints of the same conversation that the
-capture extends, shallowest first, since the next turn restores the deeper
-disk checkpoint. Only then do they take other conversations' checkpoints, in
-the usual pressure order. They never take the checkpoint the turn restored
-from, this turn's edit boundaries, branch points or forks, or a checkpoint a
-disk write still pins. With the RAM cache on, staging does not wait for queued
-writes. A write cannot start while the capturing request keeps the model busy
-until its 500 ms yield runs out. As of November 2026, the CPU agent-loop test
-measured a 544 ms stall from such a wait and no gain in reuse. When the disk
-capture finds no room either, `capture_refused reason=over_budget` names the
-`site`. A deeper
+retry. This disk-only capture, and the disk fallback of one that found no RAM
+room after eviction, take RAM checkpoints in this order:
+
+1. Unused generated copies, as any pressure does.
+2. RAM checkpoints whose tokens the capture extends and that already have a
+   disk copy at the same tokens and purpose, shallowest first. The next turn
+   restores the deeper disk checkpoint, and another prompt that reaches one of
+   them restores it from disk.
+3. All other checkpoints, in the usual pressure order. That order keeps a
+   shared system/tools prefix with no disk copy longer than stale leaves.
+
+They never take the checkpoint the turn restored from, this turn's edit
+boundaries, branch points or forks, or a checkpoint a disk write still pins.
+When the ledger is full and every pending-write slot is taken, the metadata
+admission evicts nothing: the write would be skipped anyway, and the capture
+is refused with `site=pending_full`.
+
+With the RAM cache on, staging does not wait for queued writes. A write cannot
+start while the capturing request keeps the model busy until its 500 ms yield
+runs out. As of November 2026, the CPU agent-loop test measured a 544 ms stall
+from such a wait and no gain in reuse. When the disk capture finds no room
+either, `capture_refused reason=over_budget` names the `site`. A deeper
 checkpoint that shares chunks with an earlier one can have a new payload that
 fits the budget and a total that no longer does. It tries RAM, finds no room
 after eviction and logs `reason=byte_capacity`, with the disk fallback's
@@ -777,10 +788,12 @@ retirement immediately removes that preference. A RAM-only victim can be
 queued for demotion from its retained payload, bypassing prompt spacing. Only
 one demotion can pin payload after logical removal; while it is occupied,
 further victims are dropped. Demotion remains optional and never waits for disk.
-A victim whose tokens already have a disk checkpoint is not demoted. An
-example is the RAM copy a disk restore captures again. Writing it again would
-pin its backing until the write ends, so the eviction would free nothing for
-the capture that caused it. Grid checkpoints remain RAM-only.
+A victim whose tokens already have a disk checkpoint of the same purpose is
+not demoted. An example is the RAM copy a disk restore captures again. Writing
+it again would pin its backing until the write ends, so the eviction would free
+nothing for the capture that caused it. A disk copy of another purpose does not
+count: disk eviction ranks generated and grid copies below prompt ones. Grid
+checkpoints remain RAM-only.
 
 Disk eviction removes superseded history before another conversation's last
 frontier. A generated frontier supersedes covered entries only after three
@@ -911,7 +924,7 @@ a top-level `cache_persist`; see [the server guide](../server.md).
 | `schema=component-cache-v1 event=live_frontier_refused reason=allocation` | The live frontier's index record could not be allocated even after reclaiming; the reply completes and the next turn restores from a retained checkpoint, if any, or prefills |
 | `schema=component-cache-v1 event=ram_budget_below_context` | Warning at startup: an explicit `--cache-ram-bytes` cannot hold a checkpoint of the whole context, so deeper checkpoints are captured for disk only (see [Component-cache budgets](#component-cache-budgets)). Reports `budget_bytes`, `covered_tokens` (the deepest checkpoint the budget holds), `context_tokens`, `bytes_per_token` (append rows) and `needed_bytes` for the whole context, private states and windows included. `covered_tokens` is an upper bound: it ignores metadata the ledger already charges and assumes one conversation |
 | `schema=component-cache-v1 event=retention` | A RAM checkpoint record changed. `action`: 0 admitted, 1 refused, 2 removed, 3 touched; `reason`: 0 captured, 1 byte capacity, 2 record capacity, 3 exact replacement, 4 edited tail, 5 capture failure, 6 cancelled, 7 invalid, 8 explicit, 9 shutdown (`src/cache/retention.hpp`); with `tokens`, `purpose`, `rank`, `unique_bytes_freed` and `ledger_bytes` |
-| `schema=component-cache-v1 event=capture_refused` | A checkpoint capture found no room. `reason` says where it was meant to go: `byte_capacity` (its new payload fit the RAM budget, but RAM had no room after eviction), `over_budget` (its new payload is larger than the RAM budget, so disk only) or `ram_off` (`--cache-ram-bytes off`, disk only). Then `tokens`, `bytes` (the capture's payload), `budget_bytes` (the RAM budget), `site`, `requested_bytes` (what that site asked for) and `ledger_ram_bytes` (RAM the cache had charged). `site` is where it stopped: `ram` (no disk fallback: no disk cache, or a grid kept in RAM only), `disk_step` (the disk fallback already holds a checkpoint within its step, so only RAM was refused), `not_persisted` (no disk cache, with `over_budget` or `ram_off` only; the request is not persisted; the runner cannot lend rows to a disk write; or a grid is not the request's disk grid), `metadata` (the disk capture's metadata admission), `staging` (staging private states and tails, after eviction and, with the RAM cache off, after waiting) or `other` (any other resource refusal) |
+| `schema=component-cache-v1 event=capture_refused` | A checkpoint capture found no room. `reason` says where it was meant to go: `byte_capacity` (its new payload fit the RAM budget, but RAM had no room after eviction), `over_budget` (its new payload is larger than the RAM budget, so disk only) or `ram_off` (`--cache-ram-bytes off`, disk only). Then `tokens`, `bytes` (the capture's payload), `budget_bytes` (the RAM budget), `site`, `requested_bytes` (what that site asked for) and `ledger_ram_bytes` (RAM the cache had charged). `site` is where it stopped: `ram` (no disk fallback: no disk cache, or a grid kept in RAM only), `disk_step` (the disk fallback already holds a checkpoint within its step, so only RAM was refused), `not_persisted` (no disk cache, with `over_budget` or `ram_off` only; the request is not persisted; the runner cannot lend rows to a disk write; or a grid is not the request's disk grid), `metadata` (the disk capture's metadata admission), `pending_full` (the metadata admission found the ledger full while every pending-write slot was taken, so it evicted nothing), `staging` (staging private states and tails, after eviction and, with the RAM cache off, after waiting) or `other` (any other resource refusal) |
 | `event=frontier_capture_refused` | The exact frontier after a reply was not captured. `reason=headroom`: the capture would have left no foreground headroom; otherwise the `reason` and `site` of its `capture_refused`, or the error |
 | `schema=component-cache-v1 event=snapshot_skipped` | A request did not keep a checkpoint at `tokens`. `reason`: 0 byte capacity, 1 capture failure (including a refused capture), 2 reservation mismatch; `bytes` is the capture's payload |
 

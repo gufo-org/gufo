@@ -589,10 +589,15 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
       target = i;
     }
   }
-  // A disk-only capture supersedes the RAM records its own conversation
-  // reached on the way: the next turn restores the deeper disk checkpoint.
-  // Take the shallowest of those, which saves the least prefill, before
-  // another conversation's last copy, but after disposable rank-0 copies.
+  // A disk-only capture supersedes the RAM records its tokens extend that
+  // already have a disk copy: the next turn restores the deeper disk
+  // checkpoint, and any other prompt that reaches one of them still
+  // restores it from disk. Take the shallowest of those, which saves the
+  // least prefill, before another conversation's last copy, but after
+  // disposable rank-0 copies. A record with no disk copy keeps the plain
+  // order: it may be a shared system/tools root that the next conversation
+  // needs, or another conversation's leaf that this one extends, and
+  // evicting it would demote it, pinning its backing until the write ends.
   // Forks and branch points serve other continuations and are not taken;
   // the caller protects the source and this turn's edit boundaries.
   if (r.supersedes_prefixes && !record_pressure &&
@@ -606,7 +611,8 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
       if (checkpoint.Compatibility() != r.compatibility ||
           checkpoint.Input() != r.input ||
           checkpoint.Boundary() >= r.tokens.size() ||
-          !Prefix(checkpoint.Tokens(), r.tokens))
+          !Prefix(checkpoint.Tokens(), r.tokens) ||
+          !index_.HasDurableCopy(checkpoint))
         continue;
       if (superseded == limit_ ||
           checkpoint.Boundary() < records_[superseded].checkpoint->Boundary() ||

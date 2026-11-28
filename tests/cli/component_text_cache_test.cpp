@@ -20,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include "src/cache/disk.hpp"
@@ -5296,8 +5297,9 @@ void DiskCaptureQueueRefusalIsLogged() {
 }
 // A disk-only capture admits its metadata as its staging does: on a full
 // ledger it reclaims RAM checkpoints and retries. It takes the RAM
-// checkpoint of its own conversation that it supersedes, not another
-// conversation's, and keeps the checkpoint its turn restored from.
+// checkpoint of its own conversation that it supersedes, which is also on
+// disk, not another conversation's, and keeps the checkpoint its turn
+// restored from.
 void OverBudgetCaptureReclaimsForItsMetadata() {
   constexpr std::size_t kRam = 4 << 20;
   const auto make_runner = [] {
@@ -5373,19 +5375,32 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
   std::unique_ptr<ContinuationSnapshot> snapshot;
   const auto log = CaptureCacheLog([&] {
     ComponentTextCache cache(runner, 1, kRam, disk);
-    // RAM-only checkpoints, so no write changes the ledger meanwhile: another
-    // conversation's, then this one's at 128 and at 256 tokens.
-    for (const auto& [tokens, end] :
-         {std::pair{std::span<const TextRunnerToken>(other), 0},
-          std::pair{std::span<const TextRunnerToken>(prompt).first(128), 0},
-          std::pair{std::span<const TextRunnerToken>(prompt).first(256),
-                    128}}) {
-      auto lease = cache.Acquire(tokens, {}, {}, true, 0, true, false);
+    // Another conversation's checkpoint, then this one's at 128 and at 256
+    // tokens. Only the one at 128 is written to disk, and its write ends
+    // before the capture, so no write changes the ledger meanwhile.
+    for (const auto& [tokens, end, persist] :
+         {std::tuple{std::span<const TextRunnerToken>(other), 0, false},
+          std::tuple{std::span<const TextRunnerToken>(prompt).first(128), 0,
+                     true},
+          std::tuple{std::span<const TextRunnerToken>(prompt).first(256), 128,
+                     false}}) {
+      auto lease = cache.Acquire(tokens, {}, {}, true, 0, true, persist);
       assert(lease->cached_tokens() == static_cast<std::size_t>(end));
       append(*runner, lease, tokens.subspan(end));
       publish(lease, tokens);
       (void)lease->Commit(
           {}, {}, std::vector<TextRunnerToken>(tokens.begin(), tokens.end()));
+      const auto ids = lease->Metrics().captured_checkpoint_ids;
+      assert(ids.size() == 1);
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      const auto pending = [&] {
+        return (persist && cache.PendingPublication(tokens, nullptr, ids[0])) ||
+               runner->ledger->Snapshot().persistence_pinned_bytes != 0;
+      };
+      while (pending() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      assert(!pending());
     }
     auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
     assert(lease->cached_tokens() == 256 && !lease->restored_from_disk());
@@ -5418,7 +5433,12 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
          removed[0].find(" tokens=128 ") != std::string::npos);
 }
 // Waits, as a tool call's gap does, until the turn's disk-only captures have
-// published (as admission waits for them) and no write still pins RAM.
+// published and no write still pins RAM. It waits unconditionally, unlike
+// admission, which waits for a pending write only when it would restore
+// more than 4096 tokens beyond the usable cache and a prefill estimate
+// bounds the wait. A turn of a few hundred tokens, as here, gets no wait
+// in production and can still meet the next-turn race: a restore into the
+// slot that a pending write reads.
 void AwaitTurnWrites(TextRunnerPool& pool, const Runner& runner,
                      std::span<const TextRunnerToken> executed,
                      std::span<const std::uint64_t> captured) {
@@ -5501,12 +5521,13 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint() {
     assert(cached[turn] >= 512 + 318 * (turn - 1));
   for (std::size_t turn = 5; turn < cached.size(); ++turn)
     assert(from_disk[turn]);
-  // No capture past the budget was refused, and none for metadata. The turn
-  // that crosses the budget may still refuse an in-budget copy two tokens
-  // past its history checkpoint, while that checkpoint's write pins RAM.
+  // No capture past the budget was refused. The turn that crosses the budget
+  // may still refuse an in-budget copy two tokens past its history
+  // checkpoint, while that checkpoint's write pins RAM. Metadata admission
+  // never finds the ledger full here; OverBudgetCaptureReclaimsForItsMetadata
+  // covers it.
   for (const auto& line : LogLines(log, "event=capture_refused"))
-    assert(line.find("reason=over_budget") == std::string::npos &&
-           line.find("site=metadata") == std::string::npos);
+    assert(line.find("reason=over_budget") == std::string::npos);
   // No disk checkpoint was written twice.
   std::set<std::string> published;
   for (const auto& line : LogLines(log, "event=published tokens=")) {

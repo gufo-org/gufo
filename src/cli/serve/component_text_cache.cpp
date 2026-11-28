@@ -1203,19 +1203,23 @@ struct ComponentTextCache::Impl {
   // A RAM copy of a disk checkpoint, such as the one a disk restore
   // captures again, is already on disk. Demoting it would write it again
   // and pin its backing until that write ends, so the byte pressure that
-  // evicts it would free nothing meanwhile. Caller holds `mutex`; a lookup
-  // the ledger refuses demotes as before.
-  bool OnDisk(const cache::Checkpoint& checkpoint) noexcept {
+  // evicts it would free nothing meanwhile. The disk copy must have the
+  // same purpose: disk eviction ranks a generated or grid copy below a
+  // prompt one, so a twin of another purpose could lose the boundary that
+  // demotion would have kept. The query allocates nothing, since pressure
+  // runs it on a full ledger. Caller holds `mutex`.
+  bool OnDisk(const cache::Checkpoint& checkpoint) const noexcept {
     try {
-      const auto found = index.Lookup(
-          {identity, checkpoint.Tokens(),
-           cache::InputIdentity(checkpoint.Boundary(), checkpoint.Input())});
-      return std::ranges::any_of(found.candidates, [&](const auto& candidate) {
-        return candidate.durable && candidate.boundary == checkpoint.Boundary();
-      });
+      return index.HasDurableCopy(checkpoint);
     } catch (...) {
       return false;
     }
+  }
+  // Whether a disk-only capture's write could take a pending slot now. With
+  // none, Persist skips it (`persistence_skipped reason=pending_full`).
+  bool PendingSlotFree() {
+    const std::lock_guard lock(mutex);
+    return std::ranges::find(pending_durable, nullptr) != pending_durable.end();
   }
   // Frees what a capture needs: discards unused frontier writes, then
   // removes one RAM record `retain` may evict. False when none may go.
@@ -1558,7 +1562,9 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
       pieces * (sizeof(cache::DiskPayload) + sizeof(cache::PersistenceSource) +
                 sizeof(Copy) + 256);
   // A full ledger reclaims RAM checkpoints and retries, as staging does
-  // below; with nothing left to reclaim the capture is refused.
+  // below; with nothing left to reclaim the capture is refused. So is one
+  // whose write no pending slot could take: evicting for it would free RAM
+  // for a write that Persist then skips.
   DiskProtected protected_checkpoints{};
   const auto metadata_retain =
       DiskRetain(capture_tokens, metadata_bytes, protected_checkpoints);
@@ -1569,6 +1575,8 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                                         metadata_bytes);
       break;
     } catch (const cache::ResourceExhausted&) {
+      if (!cache->PendingSlotFree())
+        throw DurableCaptureRefused("pending_full", metadata_bytes);
       if (!cache->ReclaimFor(metadata_retain))
         throw DurableCaptureRefused("metadata", metadata_bytes);
     }

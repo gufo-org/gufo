@@ -333,6 +333,20 @@ struct PrefixIndex::Impl {
     }
     return result;
   }
+  // A complete published copy that can still be pinned.
+  [[nodiscard]] static bool Durable(const Record& record) {
+    if (!record.durable || !record.availability ||
+        record.durable->Quarantined() || !record.durable->Pin())
+      return false;
+    for (const auto& descriptor : record.tree->descriptors) {
+      const auto found =
+          std::ranges::find(record.availability->components, descriptor.id,
+                            &ComponentAvailability::id);
+      if (found == record.availability->components.end() || !found->durable)
+        return false;
+    }
+    return true;
+  }
   template<class Visit>
   void Path(const Tree& tree, std::span<const Token> tokens,
             Visit visit) const {
@@ -568,19 +582,26 @@ void PrefixIndex::VisitGenerated(
   }
 }
 bool PrefixIndex::IsDurable(IndexEntryId id) const {
-  if (!impl_->directory.contains(id.value))
+  return impl_->directory.contains(id.value) && impl_->Durable(impl_->Get(id));
+}
+bool PrefixIndex::HasDurableCopy(const Checkpoint& checkpoint) const {
+  const auto it = impl_->trees.find(checkpoint.Compatibility());
+  if (it == impl_->trees.end())
     return false;
-  const auto& record = impl_->Get(id);
-  if (!record.durable || !record.availability || !record.durable->Pin())
-    return false;
-  for (const auto& descriptor : record.tree->descriptors) {
-    const auto found =
-        std::ranges::find(record.availability->components, descriptor.id,
-                          &ComponentAvailability::id);
-    if (found == record.availability->components.end() || !found->durable)
-      return false;
-  }
-  return true;
+  bool found = false;
+  impl_->Path(it->second, checkpoint.Tokens(), [&](const auto& node) {
+    for (const auto& [id, record] : node.records) {
+      (void)id;
+      if (found)
+        return;
+      found = !record.live && record.durable &&
+              record.Boundary() == checkpoint.Boundary() &&
+              record.Input() == checkpoint.Input() &&
+              record.durable->Manifest().purpose == checkpoint.Purpose() &&
+              impl_->Durable(record);
+    }
+  });
+  return found;
 }
 void PrefixIndex::DropResident(IndexEntryId id) {
   if (!impl_->directory.contains(id.value))
