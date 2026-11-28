@@ -5,6 +5,7 @@
 #include <map>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include "src/cache/token_trie.hpp"
@@ -347,11 +348,22 @@ struct PrefixIndex::Impl {
     }
     return true;
   }
+  // Visits each node on the path of `tokens`. A visitor that returns bool
+  // stops the walk by returning true.
   template<class Visit>
   void Path(const Tree& tree, std::span<const Token> tokens,
             Visit visit) const {
+    const auto stop = [&](const auto& node) {
+      if constexpr (std::is_same_v<decltype(visit(node)), bool>)
+        return visit(node);
+      else {
+        visit(node);
+        return false;
+      }
+    };
     auto* node = tree.root.get();
-    visit(*node);
+    if (stop(*node))
+      return;
     while (!tokens.empty()) {
       auto it = node->children.find(tokens.front());
       if (it == node->children.end())
@@ -362,7 +374,8 @@ struct PrefixIndex::Impl {
       if (static_cast<std::size_t>(common) != node->edge.size())
         return;
       tokens = tokens.subspan(node->edge.size());
-      visit(*node);
+      if (stop(*node))
+        return;
     }
   }
 };
@@ -592,14 +605,15 @@ bool PrefixIndex::HasDurableCopy(const Checkpoint& checkpoint) const {
   impl_->Path(it->second, checkpoint.Tokens(), [&](const auto& node) {
     for (const auto& [id, record] : node.records) {
       (void)id;
-      if (found)
-        return;
       found = !record.live && record.durable &&
               record.Boundary() == checkpoint.Boundary() &&
               record.Input() == checkpoint.Input() &&
               record.durable->Manifest().purpose == checkpoint.Purpose() &&
               impl_->Durable(record);
+      if (found)
+        return true;
     }
+    return false;
   });
   return found;
 }

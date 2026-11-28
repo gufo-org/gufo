@@ -2108,7 +2108,8 @@ struct SupersededOrder {
 };
 // Each case keeps its own index, policy and slots; the fixture lends its
 // adapter, ledger and disk. Every case has the same tokens, so the first
-// one's disk copies serve the later ones, as disk-only twins.
+// one's disk copies serve the later ones, as disk-only twins. In the first
+// case only, the shallow copy is the record's own entry.
 struct SupersededDisk {
   std::shared_ptr<const DiskDescription> shallow, deeper;
 };
@@ -2157,9 +2158,10 @@ SupersededOrder ReclaimForDiskCapture(TieredFixture& f, SupersededDisk& disk,
     result.generated = admit(capture(other, CheckpointPurpose::kGenerated));
     assert(policy.Rank(result.generated) == 0);
   }
-  // This conversation: a shallow record whose own entry is on disk, a
-  // deeper one with a disk-only twin, and the source in RAM only. A disk
-  // restore reused the first two, so plain pressure keeps them longer.
+  // This conversation: a shallow record with a disk copy (its own entry in
+  // the first case, else a disk-only twin), a deeper one with a disk-only
+  // twin, and the source in RAM only. A disk restore reused the first two,
+  // so plain pressure keeps them longer.
   auto self = conversation();
   append(self, 7, 8);
   const auto shallow = capture(self);
@@ -2227,13 +2229,15 @@ std::size_t Position(const SupersededOrder& o, CheckpointId id) {
 void DiskCaptureReclaimsSupersededPrefixesFirst() {
   TieredFixture f;
   SupersededDisk disk;
-  {
-    const auto o = ReclaimForDiskCapture(f, disk, {.supersedes = false});
-    assert(o.order.front() == o.other);
-  }
+  // First, so the superseded order takes a record whose own entry is on
+  // disk.
   {
     const auto o = ReclaimForDiskCapture(f, disk, {.generated = true});
     assert((o.order == std::vector{o.generated, o.shallow, o.deeper, o.other}));
+  }
+  {
+    const auto o = ReclaimForDiskCapture(f, disk, {.supersedes = false});
+    assert(o.order.front() == o.other);
   }
   {
     const auto o =
