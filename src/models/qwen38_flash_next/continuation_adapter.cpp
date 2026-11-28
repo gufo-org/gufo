@@ -204,7 +204,13 @@ public:
   const rocm::PrefillCheckpoint* checkpoint{};
   bool at_boundary{false};
   rocm::Session& CaptureState() const {
-    return checkpoint ? *checkpoint->state : *session->session_;
+    if (checkpoint)
+      return *checkpoint->state;
+    // The recurrent state a rollback left for the next decode pass.
+    std::string error;
+    if (!adapter.model_->executor_->MaterializeGdn(*session->session_, &error))
+      throw std::runtime_error("Flash-Next rollback failed: " + error);
+    return *session->session_;
   }
   struct CaptureDuringGuard {
     explicit CaptureDuringGuard(State& state)

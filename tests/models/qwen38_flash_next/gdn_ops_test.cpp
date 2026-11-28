@@ -1000,6 +1000,145 @@ void CheckFusedDecode(std::uint32_t tokens, bool rollback) {
   }
 }
 
+/// A verification of `first` rows cut back to `keep` rows, then a pass of
+/// `second` rows: the rollback applied before the pass (RestoreGdnState and
+/// the history copy) against the pass rebuilding it from the rollback rows
+/// itself (GdnPending), fused and separate launches. Every byte of the
+/// outputs, Q8_1 rows, both states, the raw rows and all rollback rows.
+void CheckPendingRollback(std::uint32_t first, std::uint32_t keep,
+                          std::uint32_t second, bool fused_route) {
+  constexpr std::uint32_t kRows = 7;
+  const std::size_t state_count = std::size_t{kVHeads} * kDim * kDim;
+  const std::size_t conv_count = std::size_t{kKernel - 1} * kChannels;
+  const auto conv_w =
+      MakeValues(std::size_t{kChannels} * kKernel, 0xC0471234U, 0.5F);
+  const auto a = MakeValues(kVHeads, 0xC0FFEE11U, 1.0F, -1.5F);
+  const auto dt = MakeValues(kVHeads, 0xFEEDFACEU, 1.0F);
+  const auto norm_w = MakeValues(kDim, 0x600DCAFEU, 0.5F, 1.0F);
+  HipBuffer<float> d_conv_w(conv_w.size()), d_a(kVHeads), d_dt(kVHeads),
+      d_norm_w(kDim);
+  Upload(&d_conv_w, conv_w);
+  Upload(&d_a, a);
+  Upload(&d_dt, dt);
+  Upload(&d_norm_w, norm_w);
+  struct Pass {
+    std::uint32_t tokens;
+    std::vector<float> qkv, z, alpha_beta;
+  };
+  const auto make_pass = [](std::uint32_t tokens, std::uint32_t seed) {
+    return Pass{tokens,
+                MakeValues(std::size_t{tokens} * kChannels, seed, 1.0F),
+                MakeValues(std::size_t{tokens} * kZ, seed + 1, 2.0F),
+                MakeValues(std::size_t{tokens} * 2 * kVHeads, seed + 2, 2.0F)};
+  };
+  const Pass passes[] = {make_pass(first, 0x1234567U + first),
+                         make_pass(second, 0x7654321U + second)};
+  std::vector<std::vector<float>> reference;
+  std::vector<std::uint8_t> reference_q8;
+  for (const bool pending : {false, true}) {
+    HipBuffer<std::uint8_t> fused(q::GdnFusedStateBytes());
+    CheckHip(hipMemset(fused.get(), 0, fused.bytes()), "fused state");
+    HipBuffer<float> d_conv_state(conv_count), d_state(state_count);
+    Upload(&d_conv_state, MakeValues(conv_count, 0x13579BDFU, 1.0F));
+    Upload(&d_state, MakeValues(state_count, 0x2468ACE0U, 0.1F));
+    std::vector<std::unique_ptr<HipBuffer<float>>> state_rows, conv_rows;
+    q::RollbackRows state_snapshots, conv_snapshots;
+    for (std::uint32_t t = 0; t < kRows; ++t) {
+      state_rows.push_back(std::make_unique<HipBuffer<float>>(
+          q::GdnRollbackRowFloats(t, kKHeads, kVHeads, kDim)));
+      conv_rows.push_back(std::make_unique<HipBuffer<float>>(conv_count));
+      CheckHip(
+          hipMemset(state_rows.back()->get(), 0, state_rows.back()->bytes()),
+          "rollback rows");
+      CheckHip(hipMemset(conv_rows.back()->get(), 0, conv_rows.back()->bytes()),
+               "rollback rows");
+      state_snapshots.rows[t] = state_rows.back()->get();
+      conv_snapshots.rows[t] = conv_rows.back()->get();
+    }
+    HipBuffer<std::uint32_t> d_keep(1);
+    HipBuffer<q::RollbackRows> d_table(2);
+    const q::RollbackRows table[] = {state_snapshots, conv_snapshots};
+    CheckHip(hipMemcpy(d_table.get(), table, sizeof(table),
+                       hipMemcpyHostToDevice),
+             "rollback table");
+    std::vector<std::vector<float>> results;
+    std::vector<std::uint8_t> q8;
+    for (std::size_t p = 0; p < 2; ++p) {
+      const Pass& pass = passes[p];
+      const std::uint32_t n = pass.tokens;
+      const bool speculative = p == 0 || n > 1;
+      HipBuffer<float> d_qkv(pass.qkv.size()), d_z(pass.z.size()),
+          d_alpha_beta(pass.alpha_beta.size()), d_out(pass.z.size());
+      Upload(&d_qkv, pass.qkv);
+      Upload(&d_z, pass.z);
+      Upload(&d_alpha_beta, pass.alpha_beta);
+      HipBuffer<float> d_scratch(std::size_t{n + kKernel} * kChannels);
+      HipBuffer<float> d_qn(std::size_t{n} * kKHeads * kDim);
+      HipBuffer<float> d_kn(std::size_t{n} * kKHeads * kDim);
+      HipBuffer<float> d_raw(std::size_t{n} * kVHeads * kDim);
+      const std::size_t q8_bytes = pass.z.size() / 32 * 36;
+      HipBuffer<std::uint8_t> d_q8(q8_bytes);
+      CheckHip(hipMemset(d_q8.get(), 0, q8_bytes), "Q8_1 rows");
+      const std::uint32_t word = p == 1 && pending ? keep : 0;
+      CheckHip(hipMemcpy(d_keep.get(), &word, sizeof(word),
+                         hipMemcpyHostToDevice),
+               "pending word");
+      if (p == 1 && !pending) {
+        q::RestoreGdnState(d_state.get(), state_snapshots, keep, kKHeads,
+                           kVHeads, nullptr);
+        CheckHip(hipMemcpy(d_conv_state.get(), conv_snapshots.rows[keep - 1],
+                           conv_count * sizeof(float),
+                           hipMemcpyDeviceToDevice),
+                 "history rollback");
+      }
+      const q::GdnPending args =
+          p == 1 ? q::GdnPending{d_keep.get(), d_table.get(), d_table.get() + 1}
+                 : q::GdnPending{};
+      if (!q::GatedDeltaNet(
+              d_qkv.get(), kChannels, d_z.get(), kZ, d_alpha_beta.get(),
+              d_conv_w.get(), d_a.get(), d_dt.get(), d_norm_w.get(),
+              d_conv_state.get(), d_scratch.get(), d_qn.get(), d_kn.get(),
+              d_raw.get(), d_state.get(), d_out.get(), nullptr,
+              speculative ? state_snapshots : q::RollbackRows{},
+              speculative ? conv_snapshots : q::RollbackRows{}, n, kKHeads,
+              kVHeads, kDim, kKernel, false, false, kEps, nullptr, nullptr, {},
+              0, d_q8.get(), nullptr, fused_route ? fused.get() : nullptr, {},
+              args))
+        throw std::runtime_error("GDN pass launch failed");
+      CheckHip(hipDeviceSynchronize(), "GDN pass synchronization");
+      if (p == 0)
+        continue;
+      results.push_back(Download(&d_out, pass.z.size()));
+      results.push_back(Download(&d_raw, d_raw.bytes() / sizeof(float)));
+      q8.resize(q8_bytes);
+      CheckHip(
+          hipMemcpy(q8.data(), d_q8.get(), q8_bytes, hipMemcpyDeviceToHost),
+          "Q8_1 rows download");
+    }
+    results.push_back(Download(&d_state, state_count));
+    results.push_back(Download(&d_conv_state, conv_count));
+    for (std::uint32_t t = 0; t < kRows; ++t) {
+      results.push_back(Download(state_rows[t].get(),
+                                 state_rows[t]->bytes() / sizeof(float)));
+      results.push_back(Download(conv_rows[t].get(), conv_count));
+    }
+    if (!pending) {
+      reference = std::move(results);
+      reference_q8 = std::move(q8);
+      continue;
+    }
+    for (std::size_t i = 0; i < results.size(); ++i)
+      if (std::memcmp(results[i].data(), reference[i].data(),
+                      results[i].size() * sizeof(float)) != 0)
+        throw std::runtime_error(
+            "pending GDN rollback changed result " + std::to_string(i) +
+            " (" + std::to_string(first) + " rows kept to " +
+            std::to_string(keep) + ", then " + std::to_string(second) + ")");
+    if (q8 != reference_q8)
+      throw std::runtime_error("pending GDN rollback changed the Q8_1 rows");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1018,6 +1157,13 @@ int main() {
       CheckFusedDecode(n, false);
       CheckFusedDecode(n, true);
     }
+    // Every kept prefix of a full verification, before a one-row pass and
+    // before another full verification, fused and separate.
+    for (const bool fused : {true, false})
+      for (std::uint32_t keep = 1; keep < 8; ++keep)
+        for (std::uint32_t second : {1u, 3u, 8u})
+          CheckPendingRollback(8, keep, second, fused);
+    CheckPendingRollback(3, 2, 2, true);
     for (const auto mode :
          {SplitOutput::kF32, SplitOutput::kHalf, SplitOutput::kQ8})
       CheckSplitPasses(99, mode, {1U, 7U, 8U, 9U, 40U});

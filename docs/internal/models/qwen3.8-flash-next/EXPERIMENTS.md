@@ -78,6 +78,26 @@ launches against 43 µs on 6 below 2,048 tokens; the indexer fusion removes
 five of the launches. MTP host gaps at cycle boundaries take 0.6% of MTP time
 and `RestoreGdnLayersKernel` 1.0% (19 restores per 128 tokens, 1.03 ms each).
 
+A sixth pass on `8c821a5e`, same commands, two alternating MTP pairs at depth
+0 and one pair elsewhere. Greedy hashes at depth 0 and 4,096 stay
+byte-identical. In an MTP trace the fused mixer takes 10.7% of the time
+(2,999 launches, median 54.6 µs; 45.6 µs for one row, 51.7–72.9 µs for two
+to eight). Per-block timestamps in `hc_mix_bench` replays, with the down
+weights in the MALL as the decode prefetch leaves them: one row spans
+27.8 µs (combine done at 4.1, down tiles at 15.7, units at 26.3), eight rows
+46.8 µs with 20 µs of up phase. At 159–174 VGPRs only 80 of the 120 blocks are
+resident, so 44 units load their up rows from DRAM after the down tiles.
+
+| Experiment | Outcome |
+| --- | --- |
+| Deferred recurrent rollback (`GdnPending`): `Rollback` leaves the kept-row count in the session's control block, and the next decode pass's fused Gated DeltaNet launch rebuilds the state and convolution history from the rollback rows in registers, with `RestoreGdnState`'s arithmetic | **Retained**: the 224 MB restore no longer runs between cycles. MTP 70.61–70.68 → 71.23–71.28 tok/s (+0.85%), 59.61 → 60.17 at d4096 (+0.9%); AR 31.56 → 31.56, 30.77 → 30.79 at d4096. The rollback rows' keys, decays and betas, which other blocks of the next pass would overwrite while it replays them, are now stored by the epilogue blocks. The row addresses come from a per-session device table, so graphs recorded before deeper rows existed still find them. Prefill, batched and wide passes, snapshots, checkpoints and continuation captures apply the rollback first (`Executor::MaterializeGdn`); extension stages keep the eager restore. |
+| Down tiles of the fused mixer reading 10, 8, 5 or 4 blocks ahead (by row count) instead of 4 or 2 | Rejected: with the down weights in the MALL the down phase stays 9 µs, about 390 GB/s, so it is bandwidth-bound, not latency-bound; eight rows 52.1 → 56.5 µs in the bench. |
+| Early mixer units warming the up rows of a late unit (its mirror) while the down tiles run | Rejected: the up phase drops 10.6 → 7.3 µs, but the down tiles slow 15.7 → 19.6 µs on the shared fabric; one row 27.8 → 29.2 µs. Holding the rows in registers: residency drops below 80 blocks. |
+| Dispatching decode kernels as raw AQL packets without the start-of-kernel acquire | Rejected without a build: a dependent kernel takes 1.80 µs as raw packets with agent-scope fences, the same as a HIP graph (1.86), and 1.05 µs without the acquire. Skipping it safely needs each kernel to invalidate its own caches: 1.47 µs at 120 blocks but 5.75 against 3.10 µs at 1,024 blocks, and 7.9 against 6.4 µs for a 320-block stream, so at most about 0.3 µs per small launch. |
+
+MTP cycle boundaries leave about 200 µs of host gaps per cycle (draft to
+verification, verification to rollback, rollback to the next draft).
+
 ## Decode prefetch and depth tuning (November 27, 2026)
 
 Main `f0733481`, ROCm 10.1, UD-Q4_K_XL, autoregressive, `gufo bench -p 2048 -n 64 -d 0,16384`.

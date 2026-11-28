@@ -936,6 +936,10 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       (wide && items.size() != 1)) {
     return Fail(error, "decode batch must contain 1..8 sessions");
   }
+  // These passes read the recurrent state as it is.
+  for (const auto& item : items)
+    if (item.session != nullptr && !MaterializeGdn(*item.session, error))
+      return false;
   std::array<std::uint32_t, kBatchSessions> offsets{};
   std::array<bool, kBatchSessions> sparse{};
   std::array<std::uint32_t, kBatchSessions> complete{};

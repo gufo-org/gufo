@@ -1836,6 +1836,29 @@ __global__ void RestoreGdnLayersKernel(GdnRestoreLayers layers,
   }
 }
 
+/// A pending rollback (GdnPending) applied in place, for the routes that do
+/// not rebuild it themselves: RestoreGdnLayersKernel for one layer, when
+/// `*pending.keep` is nonzero.
+__global__ void ApplyGdnPendingKernel(float* state, float* conv,
+                                      GdnPending pending, std::uint32_t k_heads,
+                                      std::uint32_t v_heads,
+                                      std::uint32_t conv_elems) {
+  const std::uint32_t keep = *pending.keep;
+  if (keep == 0)
+    return;
+  const std::size_t state4 = std::size_t{v_heads} * kGdnDim * kGdnDim / 4;
+  const std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
+  if (i < state4) {
+    RestoreGdnState4(state, *pending.state_rows, keep, k_heads, v_heads, i * 4);
+    return;
+  }
+  const std::size_t c = i - state4;
+  if (c < conv_elems / 4) {
+    reinterpret_cast<float4*>(conv)[c] =
+        reinterpret_cast<const float4*>(pending.conv_rows->rows[keep - 1])[c];
+  }
+}
+
 __global__ void RestoreGdnStateKernel(float* state, RollbackRows snapshots,
                                       std::uint32_t keep, std::uint32_t k_heads,
                                       std::uint32_t v_heads) {
@@ -7282,11 +7305,18 @@ bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
   return true;
 }
 
+/// Most value heads whose decays and betas GdnDecodeFusedKernel stages.
+constexpr std::uint32_t kGdnFusedMaxHeads = 64;
+
 /// Counters of GdnDecodeFusedKernel, zero between launches.
 struct GdnFusedState {
   unsigned done[3];  ///< convolution, norm and recurrence blocks finished
   unsigned exited;   ///< epilogue blocks finished
   unsigned ab_done;  ///< alpha/beta projection blocks finished
+  /// Decay and beta [t][2][head] of the pass's rollback rows, which the
+  /// epilogue blocks store once every recurrence block has read the last
+  /// rollback's rows.
+  float gates[8 * 2 * kGdnFusedMaxHeads];
 };
 
 /// A decode pass's Gated DeltaNet (one to eight rows, with or without
@@ -7301,7 +7331,12 @@ struct GdnFusedState {
 /// (the recurrence maps two of GdnKernel's 128-thread blocks to one block).
 /// With `ab_tokens` rows, the launch starts with SmallGemmKernel's whole-pass
 /// rows of the alpha/beta projection (eight per block), which the recurrence
-/// waits for as well.
+/// waits for as well. With a pending rollback (GdnPending), the convolution
+/// and recurrence blocks start from the kept rows' history and state, which
+/// they rebuild from the rollback rows, so the rollback rows' shared keys,
+/// decays and betas are stored by the epilogue blocks, after every
+/// recurrence block has read them; each block's own error and state rows
+/// are read before it overwrites them.
 template<WeightType ab_type, unsigned ab_tokens>
 __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
     const void* ab_w, const float* ab_x, std::uint32_t ab_k, float* ab_out,
@@ -7311,9 +7346,11 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
     float* conv_out, float* qn, float* kn, float* raw, float* state, float* out,
     void* out_q8_1, RollbackRows state_snapshots, RollbackRows conv_snapshots,
     std::uint32_t n_tokens, std::uint32_t k_heads, std::uint32_t v_heads,
-    float eps, GdnFusedState* st) {
+    float eps, GdnFusedState* st, GdnPending pending) {
   constexpr std::uint32_t d = kGdnDim;
   constexpr std::uint32_t kWaves = kThreads / 32;
+  // Uniform per launch: the host writes it before the pass.
+  const std::uint32_t keep = pending.keep != nullptr ? *pending.keep : 0;
   constexpr std::uint32_t kGdnBlocksPerHead = d * kGdnLanes / kThreads;
   const std::uint32_t channels = 2 * k_heads * d + v_heads * d;
   const std::uint32_t conv_blocks = channels / kThreads;
@@ -7343,10 +7380,12 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
     const std::uint32_t c = block * kThreads + threadIdx.x;
     const float4 taps =
         *reinterpret_cast<const float4*>(conv_w + c * kSsmConvTaps);
+    const float* history =
+        keep != 0 ? pending.conv_rows->rows[keep - 1] : conv_state;
     float window[kSsmConvTaps - 1];
 #pragma unroll
     for (std::uint32_t i = 0; i < kSsmConvTaps - 1; ++i) {
-      window[i] = conv_state[static_cast<std::size_t>(i) * channels + c];
+      window[i] = history[static_cast<std::size_t>(i) * channels + c];
     }
 #pragma unroll
     for (std::uint32_t t = 0; t < kSsmConvTokensPerThread; ++t) {
@@ -7426,9 +7465,32 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
     const float dt_h = dt[h];
     float* S = state + static_cast<std::size_t>(h) * d * d + j * d + i0;
     float row[slice];
+    if (keep != 0) {
+      // RestoreGdnState of the pending rollback, element by element.
+      const float* base = pending.state_rows->rows[0] +
+                          static_cast<std::size_t>(h) * d * d + j * d + i0;
 #pragma unroll
-    for (std::uint32_t i = 0; i < slice; ++i) {
-      row[i] = S[i];
+      for (std::uint32_t i = 0; i < slice; ++i)
+        row[i] = base[i];
+      for (std::uint32_t t = 1; t < keep; ++t) {
+        const float* update = pending.state_rows->rows[t];
+        const float decay = update[k_heads * d + h];
+        const float beta = update[k_heads * d + v_heads + h];
+        const float error = update[k_heads * d + 2 * v_heads + h * d + j];
+#pragma unroll
+        for (std::uint32_t i = 0; i < slice; ++i) {
+          const float key = update[kh * d + i0 + i];
+          const float correction = __fmul_rn(error, key);
+          row[i] = i + 1 == slice
+                       ? GdnLastUpdate(row[i], decay, error, key, beta)
+                       : __fmaf_rn(beta, correction, __fmul_rn(row[i], decay));
+        }
+      }
+    } else {
+#pragma unroll
+      for (std::uint32_t i = 0; i < slice; ++i) {
+        row[i] = S[i];
+      }
     }
     FusedWait(&st->done[1], prep_blocks);
     // The gates are uniform per block: a per-lane index keeps their loads
@@ -7488,15 +7550,11 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
           for (std::uint32_t i = 0; i < slice; ++i)
             __builtin_nontemporal_store(row[i], snap + i);
         } else {
-          if (j == 0 && h < k_heads) {
-#pragma unroll
-            for (std::uint32_t i = 0; i < slice; ++i)
-              snap[h * d + i0 + i] = kr[i];
-          }
+          // Keys, decays and betas follow in the epilogue blocks.
           if (lane == 0) {
             if (j == 0) {
-              snap[k_heads * d + h] = decay;
-              snap[k_heads * d + v_heads + h] = b;
+              st->gates[(t * 2) * kGdnFusedMaxHeads + h] = decay;
+              st->gates[(t * 2 + 1) * kGdnFusedMaxHeads + h] = b;
             }
             snap[k_heads * d + 2 * v_heads + h * d + j] = error;
           }
@@ -7516,6 +7574,22 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
 
   // GdnEpilogueKernel<false>, F32 rows (and their Q8_1 rows).
   FusedWait(&st->done[2], gdn_blocks);
+  // The rollback rows' keys (the normalized keys of each row), decays and
+  // betas, which every recurrence block has finished reading.
+  if (state_snapshots.rows[0] != nullptr && n_tokens > 2) {
+    const std::uint32_t row_floats = k_heads * d + 2 * v_heads;
+    for (std::uint32_t at = block * kThreads + threadIdx.x;
+         at < (n_tokens - 2) * row_floats; at += epilogue_blocks * kThreads) {
+      const std::uint32_t t = 1 + at / row_floats;
+      const std::uint32_t e = at % row_floats;
+      const std::uint32_t g = e - k_heads * d;
+      state_snapshots.rows[t][e] =
+          e < k_heads * d
+              ? kn[static_cast<std::size_t>(t) * k_heads * d + e]
+              : st->gates[(t * 2 + g / v_heads) * kGdnFusedMaxHeads +
+                          g % v_heads];
+    }
+  }
   const std::uint32_t lane = threadIdx.x % warpSize;
   const std::size_t row = block * kWaves + threadIdx.x / warpSize;
   if (row < n_tokens * v_heads) {
@@ -9383,7 +9457,7 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    __half* out_half, GdnCheckpoint checkpoint,
                    std::uint32_t out_half_stride, void* out_q8_1,
                    hipEvent_t z_ready, void* fused_state,
-                   GdnAlphaBeta projection) {
+                   GdnAlphaBeta projection, GdnPending pending) {
   const std::uint32_t channels = 2 * k_heads * d + v_heads * d;
   const std::size_t count = static_cast<std::size_t>(n_tokens) * channels;
   const bool saved_history = !convolved && kernel == kSsmConvTaps &&
@@ -9393,11 +9467,11 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
       HistoryPrefix(qkv, qkv_stride, conv_state, checkpoint.history[i],
                     checkpoint.tokens[i], channels, kernel - 1, stream);
   // One launch for a decode pass (see GdnDecodeFusedKernel).
-  const bool fused_decode = fused_state != nullptr && saved_history &&
-                            d == kGdnDim && channels % kThreads == 0 &&
-                            out_q8 == nullptr && out_half == nullptr &&
-                            checkpoint.count == 0 && z_ready == nullptr &&
-                            !(row_split && state_snapshots.rows[0] == nullptr);
+  const bool fused_decode =
+      fused_state != nullptr && saved_history && d == kGdnDim &&
+      channels % kThreads == 0 && v_heads <= kGdnFusedMaxHeads &&
+      out_q8 == nullptr && out_half == nullptr && checkpoint.count == 0 &&
+      z_ready == nullptr && !(row_split && state_snapshots.rows[0] == nullptr);
   // The fused launch projects alpha/beta too, for the shapes LaunchSmallGemm
   // gives its whole-pass rows.
   const bool fused_projection =
@@ -9411,6 +9485,14 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
   if (projection.w != nullptr && !fused_projection)
     SmallGemm(projection.w, projection.type, projection.x, projection.out,
               n_tokens, 2 * v_heads, projection.k, stream);
+  // Other routes apply a pending rollback first, in its own launch.
+  if (pending.keep != nullptr && !fused_decode && d == kGdnDim) {
+    const std::size_t items =
+        (std::size_t{v_heads} * d * d + (kernel - 1) * channels) / 4;
+    hipLaunchKernelGGL(ApplyGdnPendingKernel, dim3((items + 255) / 256),
+                       dim3(256), 0, stream, state, conv_state, pending,
+                       k_heads, v_heads, (kernel - 1) * channels);
+  }
   if (!convolved && !fused_decode) {
     if (saved_history) {
       hipLaunchKernelGGL((SsmConv4Kernel<true, false>), dim3(Blocks(channels)),
@@ -9488,7 +9570,7 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
           projection.out, qkv, qkv_stride, z, z_stride, alpha_beta, conv_w, a,
           dt, norm_w, conv_state, conv_scratch, qn, kn, raw, state, out,
           out_q8_1_rows, state_snapshots, conv_snapshots, n_tokens, k_heads,
-          v_heads, eps, static_cast<GdnFusedState*>(fused_state));
+          v_heads, eps, static_cast<GdnFusedState*>(fused_state), pending);
     };
     const auto launch_type = [&]<WeightType type>() {
       switch (n_tokens) {

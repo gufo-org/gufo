@@ -454,6 +454,20 @@ struct GdnAlphaBeta {
   std::uint32_t k{0};
 };
 
+/// A verification rollback that the next decode pass applies itself
+/// (Executor::Rollback): when `*keep` is nonzero at run time, the layer's
+/// recurrent state and convolution history are the ones after the first
+/// `keep` rows of the last verification, rebuilt from its rollback rows
+/// (RestoreGdnState's arithmetic and the history copy) instead of read from
+/// `state` and `conv_state`. A null `keep` reads them as they are. The row
+/// addresses are read from device memory at run time, so a captured graph
+/// sees rows allocated after its capture.
+struct GdnPending {
+  const std::uint32_t* keep{nullptr};
+  const RollbackRows* state_rows{nullptr};  ///< device
+  const RollbackRows* conv_rows{nullptr};   ///< device
+};
+
 /// Gated DeltaNet over a chunk of tokens for one layer. Runs the causal
 /// conv (with rolling `conv_state`, [kernel-1][channels]) and the recurrence
 /// on `state` ([v_heads][d][d]) sequentially over tokens, parallel over heads
@@ -492,7 +506,7 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    __half* out_half = nullptr, GdnCheckpoint checkpoint = {},
                    std::uint32_t out_half_stride = 0, void* out_q8_1 = nullptr,
                    hipEvent_t z_ready = nullptr, void* fused_state = nullptr,
-                   GdnAlphaBeta projection = {});
+                   GdnAlphaBeta projection = {}, GdnPending pending = {});
 
 /// Bytes of the zeroed device state GatedDeltaNet's `fused_state` points to.
 /// With it, a pass of one to eight rows that keeps its convolution history

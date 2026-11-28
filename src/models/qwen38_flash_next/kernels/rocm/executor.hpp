@@ -6,6 +6,7 @@
 #include <hipblas/hipblas.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -188,6 +189,7 @@ private:
     std::uint32_t mtp_position;  ///< first position of the draft batch
     std::int32_t hidden_row;     ///< kept trunk row the draft reads, or -1
     std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
+    std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
   };
   struct MtpState {
     __half* k_cache{nullptr};
@@ -229,6 +231,11 @@ private:
   mutable NgramCounters ngram_counters_;
   std::uint32_t spec_base_{0};    ///< position before the speculative batch
   std::uint32_t spec_tokens_{0};  ///< tokens of the pending speculative batch
+  /// Kept rows of a rollback whose recurrent state and convolution history
+  /// the next decode pass rebuilds from the rollback rows (GdnPending), or
+  /// 0. Until then those buffers still hold the verification's last rows;
+  /// Executor::MaterializeGdn() applies the rollback for any other reader.
+  mutable std::atomic<std::uint32_t> gdn_pending_{0};
   MtpState mtp_;
   Control* control_{nullptr};
   std::uint32_t blocks_{0};  ///< host shadow of Control::blocks
@@ -254,6 +261,9 @@ private:
   std::function<bool()> is_cancelled_;
   std::vector<float*> rollback_allocations_;
   std::uint32_t rollback_depth_{0};
+  /// Device copy of every layer's state_snapshots, then conv_snapshots
+  /// ([2][num_layers]), which GdnPending reads; updated as rows are added.
+  RollbackRows* rollback_table_{nullptr};
   void TrimRollback(std::uint32_t depth) noexcept;
   mutable std::shared_ptr<SnapshotRegistry> snapshots_;
   mutable std::shared_ptr<const SnapshotLineage> snapshot_lineage_;
@@ -473,6 +483,12 @@ public:
   [[nodiscard]] bool Rollback(Session& session, std::uint32_t keep,
                               std::string* error_msg,
                               float* logits = nullptr) const;
+  /// Applies a rollback the next decode pass would otherwise rebuild
+  /// (Session::gdn_pending_) to the session's recurrent state and
+  /// convolution history, and waits for it. Every reader of those buffers
+  /// other than a decode Forward calls this first.
+  [[nodiscard]] bool MaterializeGdn(const Session& session,
+                                    std::string* error_msg = nullptr) const;
 
   /// Runs the draft block over `tokens` (at most max_batch) at the session's
   /// MTP position. The hidden input of token i is the trunk residual of row
@@ -886,6 +902,25 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::flash_next::Stages* stages_{nullptr};
+  /// Rollbacks of a verification leave the recurrent state for the next
+  /// decode pass to rebuild (Session::gdn_pending_); only with the GGUF
+  /// stages, which read that state through GatedDeltaNet alone.
+  bool lazy_rollback_{false};
+  /// The pending-rollback word a Forward's GatedDeltaNet launches read
+  /// (Session::Control::gdn_keep), or null outside Forward.
+  mutable const std::uint32_t* gdn_keep_{nullptr};
+  mutable const RollbackRows* gdn_table_{nullptr};
+  mutable const Session::LinearState* gdn_layers_{nullptr};
+  /// The GdnPending of layer state `s` of the Forward in progress (none
+  /// outside one).
+  [[nodiscard]] GdnPending PendingFor(const Session::LinearState& s) const {
+    if (gdn_keep_ == nullptr)
+      return {};
+    const auto il = static_cast<std::size_t>(&s - gdn_layers_);
+    return {gdn_keep_, gdn_table_ + il, gdn_table_ + config().num_layers + il};
+  }
+  [[nodiscard]] bool UploadRollbackTable(Session& session,
+                                         std::string* error_msg) const;
   ext::qwen::flash_next::DefaultStagesImpl stage_impl_{};
   ext::qwen::flash_next::DefaultStages stage_defaults_{&stage_impl_};
   void* stage_scratch_{nullptr};
