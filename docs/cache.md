@@ -77,11 +77,12 @@ least useful; the [cache reference](internal/cache.md#what-gets-retained)
 describes the order. More RAM keeps more conversations warm; the startup log
 reports the budget it settled on.
 
-A checkpoint larger than the whole RAM budget is kept on disk only, or not at
+A checkpoint that can't fit in the RAM budget is kept on disk only, or not at
 all without `--cache-disk`. Size an explicit `--cache-ram-bytes` to at least
-the model's state per token times your longest conversation: about 27.5 KiB
-per token on [Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md), so 7 GiB for
-262144 tokens. When an explicit budget can't hold the whole `--context`, the
+the model's state per token times your longest conversation, plus about 10%:
+[Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md#long-context) with MTP
+needs about 7 GiB for 262,144 tokens before that headroom. When an explicit budget can't
+hold the whole context (`--context`, or the model's native context), the
 server warns at startup with `event=ram_budget_below_context` and the
 `covered_tokens` it can hold.
 
