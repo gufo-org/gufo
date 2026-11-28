@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -116,6 +117,11 @@ public:
   [[nodiscard]] std::vector<Token> WindowTokens(const Slot&) const;
   [[nodiscard]] std::size_t Invalidations() const noexcept {
     return invalidations_.load(std::memory_order_relaxed);
+  }
+  // Prefill and restore costs the cache may plan with; none by default.
+  std::optional<CostEstimate> cost;
+  [[nodiscard]] std::optional<CostEstimate> Cost() const override {
+    return cost;
   }
 
 private:
