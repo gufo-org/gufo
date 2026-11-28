@@ -5240,7 +5240,9 @@ void RamRefusalNamesRamOrDiskStep() {
   }
 }
 // With the RAM cache off a capture is queued for disk as it is taken, and
-// a busy session holds the writer. Branch points are never coalesced, so a
+// a busy session holds the writer for up to kPersistenceYieldLimit (500 ms)
+// after its first job, which the nine tiny captures below finish well within.
+// Branch points are never coalesced, so a
 // queue full of them refuses a later prompt capture, and the event says so.
 // Invalidation then retires the queued branch points' sources.
 void DiskCaptureQueueRefusalIsLogged() {
