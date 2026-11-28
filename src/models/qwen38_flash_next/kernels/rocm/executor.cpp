@@ -718,6 +718,7 @@ Session::~Session() {
   }
   TrimRollback(0);
   (void)hipFree(rollback_table_);
+  (void)hipFree(ring_allocation_);
   for (auto& [key, exec] : graphs_) {
     (void)hipGraphExecDestroy(exec);
   }
@@ -926,6 +927,9 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
 void Session::TrimRollback(std::uint32_t depth) noexcept {
   // Every caller discards or overwrites the recurrent state.
   gdn_pending_ = 0;
+  chain_rows_ = 0;
+  gdn_conv_pending_ = 0;
+  chain_spec_ = false;
   if (depth >= rollback_depth_)
     return;
   // Keep graphs whose rows still exist. Deeper verifier graphs capture
@@ -962,6 +966,9 @@ void Session::Reset(bool reuse_mtp) {
   // makes later MTP requests allocate and record those shapes again. Its full
   // bound is already included in speculative SessionBytes and AllocatedBytes.
   gdn_pending_ = 0;
+  chain_rows_ = 0;
+  gdn_conv_pending_ = 0;
+  chain_spec_ = false;
   if (!reuse_mtp || !mtp_enabled_)
     TrimRollback(0);
   snapshot_lineage_.reset();
@@ -1850,6 +1857,28 @@ bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
     session.rollback_depth_ = row + 1;
   }
   return UploadRollbackTable(session, error_msg);
+}
+
+bool Executor::AllocateGdnRing(Session& session, std::string* error_msg) const {
+  const auto& c = config();
+  const std::size_t ring =
+      kGdnChainSlots * GdnRollbackRowFloats(1, c.ssm_num_k_heads,
+                                            c.ssm_num_v_heads, c.ssm_head_dim);
+  std::size_t layers = 0;
+  for (const auto& l : session.linear_)
+    layers += l.state != nullptr ? 1 : 0;
+  float* allocation = nullptr;
+  if (!Check(hip::AllocateDevice(&allocation, layers * ring * sizeof(float)),
+             "recurrent chain allocation", error_msg))
+    return false;
+  session.ring_allocation_ = allocation;
+  for (auto& l : session.linear_) {
+    if (l.state == nullptr)
+      continue;
+    l.ring = allocation;
+    allocation += ring;
+  }
+  return true;
 }
 
 bool Executor::UploadRollbackTable(Session& session,
@@ -4399,11 +4428,30 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   control_host_->mtp_blocks = session.mtp_.blocks;
   control_host_->hidden_row = -1;
   control_host_->gdn_keep = session.gdn_pending_.exchange(0);
+  // A decode pass leaves its recurrent state as update rows for the next one
+  // (GdnChainWords) and stores it only when the chain is full, or when it
+  // rebuilt a wide verification's rollback.
+  const bool chain = lazy_gdn && !prefill_phase && checkpoints.empty();
+  if (chain && session.ring_allocation_ == nullptr &&
+      !AllocateGdnRing(session, error_msg))
+    return false;
+  const bool flush = chain && (session.chain_rows_ + n > kGdnChainRows ||
+                               control_host_->gdn_keep != 0);
+  control_host_->gdn_chain = {chain ? session.gdn_conv_pending_ : 0,
+                              session.chain_start_,
+                              chain ? session.chain_rows_ : 0, flush};
+  if (chain)
+    session.gdn_conv_pending_ = 0;
   struct GdnKeepScope {
     const std::uint32_t*& word;
-    ~GdnKeepScope() { word = nullptr; }
-  } gdn_keep_scope{gdn_keep_};
+    const GdnChainWords*& chain;
+    ~GdnKeepScope() {
+      word = nullptr;
+      chain = nullptr;
+    }
+  } gdn_keep_scope{gdn_keep_, gdn_chain_};
   gdn_keep_ = lazy_gdn ? &session.control_->gdn_keep : nullptr;
+  gdn_chain_ = chain ? &session.control_->gdn_chain : nullptr;
   gdn_table_ = session.rollback_table_;
   gdn_layers_ = session.linear_.data();
   // Sparse selection only changes the result once a query can see more
@@ -4423,7 +4471,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                             (static_cast<std::uint64_t>(n_logits) << 16) |
                             (static_cast<std::uint64_t>(speculative) << 32) |
                             (static_cast<std::uint64_t>(sparse) << 33) |
-                            (std::uint64_t{logits != nullptr} << 34);
+                            (std::uint64_t{logits != nullptr} << 34) |
+                            (std::uint64_t{chain} << 36);
   // PLE first consumes the disk rows at its injection layer. Queue the
   // preceding layers before waiting, including on captured graph replay.
   // Both pieces use the same stream and arithmetic as the unsplit graph.
@@ -4453,6 +4502,15 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   if (!Run(session, key, graph, body, error_msg)) {
     return false;
   }
+  if (chain) {
+    if (flush) {
+      session.chain_start_ =
+          (session.chain_start_ + session.chain_rows_) % kGdnChainSlots;
+      session.chain_rows_ = 0;
+    }
+    session.chain_rows_ += n;
+  }
+  session.chain_spec_ = chain && speculative;
   if (n_logits > 0 && logits != nullptr) {
     std::copy_n(logits_host_, static_cast<std::size_t>(n_logits) * c.vocab_size,
                 logits);
@@ -4864,12 +4922,45 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
   return true;
 }
 
-bool Executor::MaterializeGdn(const Session& session,
-                              std::string* error_msg) const {
+bool Executor::MaterializeGdn(const Session& session, std::string* error_msg,
+                              bool chain) const {
+  const Config& c = config();
+  if (chain && (session.chain_rows_ != 0 || session.gdn_conv_pending_ != 0)) {
+    GdnChainLayers layers;
+    for (const auto& l : session.linear_) {
+      if (l.state == nullptr)
+        continue;
+      if (layers.count == GdnChainLayers::kMax) {
+        AssignError(error_msg, "too many recurrent layers to chain");
+        return false;
+      }
+      layers.state[layers.count] = l.state;
+      layers.ring[layers.count++] = l.ring;
+    }
+    ApplyGdnChains(layers, session.chain_start_, session.chain_rows_,
+                   c.ssm_num_k_heads, c.ssm_num_v_heads, stream_);
+    session.chain_start_ =
+        (session.chain_start_ + session.chain_rows_) % kGdnChainSlots;
+    session.chain_rows_ = 0;
+    if (const auto conv = std::exchange(session.gdn_conv_pending_, 0)) {
+      const std::size_t conv_elems =
+          static_cast<std::size_t>(c.ssm_conv_kernel - 1) * c.SsmConvChannels();
+      for (const auto& l : session.linear_) {
+        if (l.state != nullptr &&
+            !Check(hipMemcpyAsync(l.conv_state, l.conv_snapshots.rows[conv - 1],
+                                  conv_elems * sizeof(float),
+                                  hipMemcpyDeviceToDevice, stream_),
+                   "conv rollback", error_msg))
+          return false;
+      }
+    }
+    if (!Check(hipGetLastError(), "recurrent chain", error_msg) ||
+        !Check(hipStreamSynchronize(stream_), "recurrent chain", error_msg))
+      return false;
+  }
   const std::uint32_t keep = session.gdn_pending_.exchange(0);
   if (keep == 0)
     return true;
-  const Config& c = config();
   const std::size_t conv_elems =
       static_cast<std::size_t>(c.ssm_conv_kernel - 1) * c.SsmConvChannels();
   GdnRestoreLayers batch;
@@ -4915,8 +5006,11 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
     AssignError(error_msg, "rollback outside the pending speculative batch");
     return false;
   }
-  if (!MaterializeGdn(session, error_msg))
+  // A chained verification's state rows stay pending: the chain drops the
+  // rejected ones below.
+  if (!MaterializeGdn(session, error_msg, false))
     return false;
+  const bool chained = std::exchange(session.chain_spec_, false);
   if (session.continuation_hooks_ && keep < n) {
     const auto end = session.spec_base_ + keep;
     session.continuation_hooks_->BeforeWrite(
@@ -4965,7 +5059,17 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
     // history from these rows itself (GdnPending); other readers apply the
     // rollback first (MaterializeGdn).
     bool batched = false;
-    if (start == nullptr && rows == nullptr && lazy_rollback_ &&
+    if (chained) {
+      if (start != nullptr || rows != nullptr ||
+          session.chain_rows_ < n - keep) {
+        AssignError(error_msg, "chained rollback outside its pass");
+        return false;
+      }
+      session.chain_rows_ -= n - keep;
+      session.gdn_conv_pending_ = keep;
+      batched = true;
+    }
+    if (!batched && start == nullptr && rows == nullptr && lazy_rollback_ &&
         session.rollback_table_ != nullptr && local < kSegment) {
       session.gdn_pending_ = local;
       batched = true;

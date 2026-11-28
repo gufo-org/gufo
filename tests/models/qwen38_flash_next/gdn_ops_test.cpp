@@ -1137,6 +1137,166 @@ void CheckPendingRollback(std::uint32_t first, std::uint32_t keep,
   }
 }
 
+/// A sequence of decode passes and verifications cut back to their kept
+/// rows, once storing the state every pass with eager rollbacks
+/// (RestoreGdnState and the history copy) and once chaining it
+/// (GdnChainWords) as Executor::Forward and Rollback do, with flushes when
+/// the chain would exceed kGdnChainRows and ApplyGdnChains at the end. Every
+/// byte of each pass's outputs, raw and Q8_1 rows, and of the final states.
+void CheckChainedPasses() {
+  struct Step {
+    std::uint32_t tokens, keep;
+  };
+  const Step steps[] = {{1, 1}, {8, 3}, {1, 1}, {5, 5}, {8, 2}, {1, 1},
+                        {1, 1}, {7, 7}, {8, 8}, {4, 1}, {1, 1}, {8, 6},
+                        {2, 2}, {1, 1}, {8, 1}, {1, 1}, {6, 4}, {1, 1}};
+  const std::size_t state_count = std::size_t{kVHeads} * kDim * kDim;
+  const std::size_t conv_count = std::size_t{kKernel - 1} * kChannels;
+  const std::size_t row_floats =
+      q::GdnRollbackRowFloats(1, kKHeads, kVHeads, kDim);
+  const auto conv_w =
+      MakeValues(std::size_t{kChannels} * kKernel, 0xC0471234U, 0.5F);
+  const auto a = MakeValues(kVHeads, 0xC0FFEE11U, 1.0F, -1.5F);
+  const auto dt = MakeValues(kVHeads, 0xFEEDFACEU, 1.0F);
+  const auto norm_w = MakeValues(kDim, 0x600DCAFEU, 0.5F, 1.0F);
+  HipBuffer<float> d_conv_w(conv_w.size()), d_a(kVHeads), d_dt(kVHeads),
+      d_norm_w(kDim);
+  Upload(&d_conv_w, conv_w);
+  Upload(&d_a, a);
+  Upload(&d_dt, dt);
+  Upload(&d_norm_w, norm_w);
+  std::vector<std::vector<float>> reference;
+  std::vector<std::vector<std::uint8_t>> reference_q8;
+  std::uint32_t flushes = 0;
+  for (const bool chained : {false, true}) {
+    HipBuffer<std::uint8_t> fused(q::GdnFusedStateBytes());
+    CheckHip(hipMemset(fused.get(), 0, fused.bytes()), "fused state");
+    HipBuffer<float> d_conv_state(conv_count), d_state(state_count);
+    Upload(&d_conv_state, MakeValues(conv_count, 0x13579BDFU, 1.0F));
+    Upload(&d_state, MakeValues(state_count, 0x2468ACE0U, 0.1F));
+    std::vector<std::unique_ptr<HipBuffer<float>>> state_rows, conv_rows;
+    q::RollbackRows state_snapshots, conv_snapshots;
+    for (std::uint32_t t = 0; t < 7; ++t) {
+      state_rows.push_back(std::make_unique<HipBuffer<float>>(
+          q::GdnRollbackRowFloats(t, kKHeads, kVHeads, kDim)));
+      conv_rows.push_back(std::make_unique<HipBuffer<float>>(conv_count));
+      state_snapshots.rows[t] = state_rows.back()->get();
+      conv_snapshots.rows[t] = conv_rows.back()->get();
+    }
+    HipBuffer<float> d_ring(q::kGdnChainSlots * row_floats);
+    CheckHip(hipMemset(d_ring.get(), 0xFF, d_ring.bytes()), "ring");
+    HipBuffer<std::uint32_t> d_keep(1);
+    CheckHip(hipMemset(d_keep.get(), 0, d_keep.bytes()), "keep word");
+    HipBuffer<q::GdnChainWords> d_chain(1);
+    HipBuffer<q::RollbackRows> d_table(2);
+    const q::RollbackRows table[] = {state_snapshots, conv_snapshots};
+    CheckHip(
+        hipMemcpy(d_table.get(), table, sizeof(table), hipMemcpyHostToDevice),
+        "rollback table");
+    std::uint32_t start = 0, rows = 0, conv_pending = 0;
+    std::vector<std::vector<float>> results;
+    std::vector<std::vector<std::uint8_t>> q8s;
+    std::uint32_t seed = 0x5EED0000U;
+    for (const auto& step : steps) {
+      const std::uint32_t n = step.tokens;
+      const bool speculative = n > 1;
+      const auto qkv = MakeValues(std::size_t{n} * kChannels, ++seed, 1.0F);
+      const auto z = MakeValues(std::size_t{n} * kZ, ++seed, 2.0F);
+      const auto ab = MakeValues(std::size_t{n} * 2 * kVHeads, ++seed, 2.0F);
+      HipBuffer<float> d_qkv(qkv.size()), d_z(z.size()), d_ab(ab.size()),
+          d_out(z.size());
+      Upload(&d_qkv, qkv);
+      Upload(&d_z, z);
+      Upload(&d_ab, ab);
+      HipBuffer<float> d_scratch(std::size_t{n + kKernel} * kChannels);
+      HipBuffer<float> d_qn(std::size_t{n} * kKHeads * kDim);
+      HipBuffer<float> d_kn(std::size_t{n} * kKHeads * kDim);
+      HipBuffer<float> d_raw(std::size_t{n} * kVHeads * kDim);
+      const std::size_t q8_bytes = z.size() / 32 * 36;
+      HipBuffer<std::uint8_t> d_q8(q8_bytes);
+      CheckHip(hipMemset(d_q8.get(), 0, q8_bytes), "Q8_1 rows");
+      const bool flush = rows + n > q::kGdnChainRows;
+      const q::GdnChainWords words{conv_pending, start, rows, flush};
+      CheckHip(hipMemcpy(d_chain.get(), &words, sizeof(words),
+                         hipMemcpyHostToDevice),
+               "chain words");
+      flushes += chained && flush;
+      conv_pending = 0;
+      const q::GdnPending args =
+          chained
+              ? q::GdnPending{d_keep.get(), d_table.get(), d_table.get() + 1,
+                              d_chain.get(), d_ring.get()}
+              : q::GdnPending{};
+      if (!q::GatedDeltaNet(
+              d_qkv.get(), kChannels, d_z.get(), kZ, d_ab.get(), d_conv_w.get(),
+              d_a.get(), d_dt.get(), d_norm_w.get(), d_conv_state.get(),
+              d_scratch.get(), d_qn.get(), d_kn.get(), d_raw.get(),
+              d_state.get(), d_out.get(), nullptr,
+              speculative ? state_snapshots : q::RollbackRows{},
+              speculative ? conv_snapshots : q::RollbackRows{}, n, kKHeads,
+              kVHeads, kDim, kKernel, false, false, kEps, nullptr, nullptr, {},
+              0, d_q8.get(), nullptr, fused.get(), {}, args))
+        throw std::runtime_error("chained GDN pass launch failed");
+      if (chained) {
+        if (flush) {
+          start = (start + rows) % q::kGdnChainSlots;
+          rows = 0;
+        }
+        rows += n;
+      }
+      if (step.keep < n) {
+        if (chained) {
+          rows -= n - step.keep;
+          conv_pending = step.keep;
+        } else {
+          q::RestoreGdnState(d_state.get(), state_snapshots, step.keep, kKHeads,
+                             kVHeads, nullptr);
+          CheckHip(
+              hipMemcpy(d_conv_state.get(), conv_snapshots.rows[step.keep - 1],
+                        conv_count * sizeof(float), hipMemcpyDeviceToDevice),
+              "history rollback");
+        }
+      }
+      CheckHip(hipDeviceSynchronize(), "chained GDN pass");
+      results.push_back(Download(&d_out, z.size()));
+      results.push_back(Download(&d_raw, d_raw.bytes() / sizeof(float)));
+      q8s.emplace_back(q8_bytes);
+      CheckHip(hipMemcpy(q8s.back().data(), d_q8.get(), q8_bytes,
+                         hipMemcpyDeviceToHost),
+               "Q8_1 rows download");
+    }
+    if (chained) {
+      q::GdnChainLayers layers;
+      layers.state[0] = d_state.get();
+      layers.ring[0] = d_ring.get();
+      layers.count = 1;
+      q::ApplyGdnChains(layers, start, rows, kKHeads, kVHeads, nullptr);
+      if (conv_pending != 0)
+        CheckHip(
+            hipMemcpy(d_conv_state.get(), conv_snapshots.rows[conv_pending - 1],
+                      conv_count * sizeof(float), hipMemcpyDeviceToDevice),
+            "history rollback");
+      CheckHip(hipDeviceSynchronize(), "chain materialization");
+    }
+    results.push_back(Download(&d_state, state_count));
+    results.push_back(Download(&d_conv_state, conv_count));
+    if (!chained) {
+      reference = std::move(results);
+      reference_q8 = std::move(q8s);
+      continue;
+    }
+    for (std::size_t i = 0; i < results.size(); ++i)
+      if (std::memcmp(results[i].data(), reference[i].data(),
+                      results[i].size() * sizeof(float)) != 0)
+        throw std::runtime_error("chained GDN state changed result " +
+                                 std::to_string(i));
+    if (q8s != reference_q8)
+      throw std::runtime_error("chained GDN state changed the Q8_1 rows");
+  }
+  if (flushes < 2)
+    throw std::runtime_error("chained GDN sequence did not flush");
+}
+
 }  // namespace
 
 int main() {
@@ -1162,6 +1322,7 @@ int main() {
         for (std::uint32_t second : {1u, 3u, 8u})
           CheckPendingRollback(8, keep, second, fused);
     CheckPendingRollback(3, 2, 2, true);
+    CheckChainedPasses();
     for (const auto mode :
          {SplitOutput::kF32, SplitOutput::kHalf, SplitOutput::kQ8})
       CheckSplitPasses(99, mode, {1U, 7U, 8U, 9U, 40U});

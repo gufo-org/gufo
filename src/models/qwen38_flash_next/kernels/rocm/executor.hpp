@@ -173,6 +173,7 @@ private:
     float* state{nullptr};         ///< [v_heads][d][d]
     RollbackRows conv_snapshots;   ///< [max_spec-1][kernel-1][channels]
     RollbackRows state_snapshots;  ///< [max_spec-1][v_heads][d][d]
+    float* ring{nullptr};          ///< GdnChainWords' update rows of this layer
   };
   struct AttentionState {
     const qwen::vision::DeviceRope* rope{nullptr};
@@ -190,6 +191,7 @@ private:
     std::int32_t hidden_row;     ///< kept trunk row the draft reads, or -1
     std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
     std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
+    GdnChainWords gdn_chain;     ///< the fused route's chained state
   };
   struct MtpState {
     __half* k_cache{nullptr};
@@ -236,6 +238,16 @@ private:
   /// 0. Until then those buffers still hold the verification's last rows;
   /// Executor::MaterializeGdn() applies the rollback for any other reader.
   mutable std::atomic<std::uint32_t> gdn_pending_{0};
+  /// The chained recurrent state (GdnChainWords) of decode passes: update
+  /// rows from ring slot chain_start_ that the state in memory still lacks,
+  /// and the kept rows of the last chained verification's convolution
+  /// history, or 0. MaterializeGdn() applies both.
+  mutable std::uint32_t chain_start_{0};
+  mutable std::uint32_t chain_rows_{0};
+  mutable std::uint32_t gdn_conv_pending_{0};
+  /// The pending speculative batch chained its recurrent state.
+  bool chain_spec_{false};
+  float* ring_allocation_{nullptr};
   MtpState mtp_;
   Control* control_{nullptr};
   std::uint32_t blocks_{0};  ///< host shadow of Control::blocks
@@ -487,8 +499,11 @@ public:
   /// (Session::gdn_pending_) to the session's recurrent state and
   /// convolution history, and waits for it. Every reader of those buffers
   /// other than a decode Forward calls this first.
+  /// With `chain` false, the chained state (Session::chain_rows_) and its
+  /// history stay pending (Rollback trims them instead).
   [[nodiscard]] bool MaterializeGdn(const Session& session,
-                                    std::string* error_msg = nullptr) const;
+                                    std::string* error_msg = nullptr,
+                                    bool chain = true) const;
 
   /// Runs the draft block over `tokens` (at most max_batch) at the session's
   /// MTP position. The hidden input of token i is the trunk residual of row
@@ -912,6 +927,9 @@ private:
   /// The pending-rollback word a Forward's GatedDeltaNet launches read
   /// (Session::Control::gdn_keep), or null outside Forward.
   mutable const std::uint32_t* gdn_keep_{nullptr};
+  /// The chain words a Forward's fused GatedDeltaNet launches read, or null
+  /// when the pass does not chain its recurrent state.
+  mutable const GdnChainWords* gdn_chain_{nullptr};
   mutable const RollbackRows* gdn_table_{nullptr};
   mutable const Session::LinearState* gdn_layers_{nullptr};
   /// The GdnPending of layer state `s` of the Forward in progress (none
@@ -920,10 +938,14 @@ private:
     if (gdn_keep_ == nullptr)
       return {};
     const auto il = static_cast<std::size_t>(&s - gdn_layers_);
-    return {gdn_keep_, gdn_table_ + il, gdn_table_ + config().num_layers + il};
+    return {gdn_keep_, gdn_table_ + il, gdn_table_ + config().num_layers + il,
+            gdn_chain_, gdn_chain_ != nullptr ? s.ring : nullptr};
   }
   [[nodiscard]] bool UploadRollbackTable(Session& session,
                                          std::string* error_msg) const;
+  /// Allocates every linear layer's Session::LinearState::ring.
+  [[nodiscard]] bool AllocateGdnRing(Session& session,
+                                     std::string* error_msg) const;
   ext::qwen::flash_next::DefaultStagesImpl stage_impl_{};
   ext::qwen::flash_next::DefaultStages stage_defaults_{&stage_impl_};
   void* stage_scratch_{nullptr};

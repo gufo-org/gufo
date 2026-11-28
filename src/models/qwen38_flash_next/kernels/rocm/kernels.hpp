@@ -50,6 +50,37 @@ bool RestoreGdnLayers(const GdnRestoreLayers& layers, std::uint32_t keep,
                       std::uint32_t k_heads, std::uint32_t v_heads,
                       std::uint32_t conv_elems, hipStream_t stream);
 
+/// Deferred recurrent-state writes of the fused decode route. A layer's
+/// state is the one in memory followed by `rows` update rows (keys, decays,
+/// betas and errors, GdnRollbackRowFloats(1, ...)) in its ring of
+/// kGdnChainSlots, from slot `start`. A decode pass rebuilds the state from
+/// them with RestoreGdnState's arithmetic, appends its own rows after them
+/// and stores no state; with `flush` it first stores the rebuilt state. The
+/// host flushes before the chain would exceed kGdnChainRows, so a pass's rows
+/// never overwrite the ones it replays.
+inline constexpr std::uint32_t kGdnChainSlots = 24;
+inline constexpr std::uint32_t kGdnChainRows = 16;
+// A pass of up to eight rows writes after a chain of kGdnChainRows.
+static_assert(kGdnChainSlots >= kGdnChainRows + 8);
+struct GdnChainWords {
+  std::uint32_t conv;   ///< kept rows of a chained verification's history
+  std::uint32_t start;  ///< first ring slot of the chain
+  std::uint32_t rows;   ///< update rows in the chain
+  std::uint32_t flush;  ///< nonzero: store the rebuilt state first
+};
+/// The chains of every linear-attention layer (ApplyGdnChains).
+struct GdnChainLayers {
+  static constexpr int kMax = 40;
+  float* state[kMax]{};
+  const float* ring[kMax]{};
+  int count{0};
+};
+/// Stores every layer's rebuilt state: `rows` update rows from ring slot
+/// `start`.
+void ApplyGdnChains(const GdnChainLayers& layers, std::uint32_t start,
+                    std::uint32_t rows, std::uint32_t k_heads,
+                    std::uint32_t v_heads, hipStream_t stream);
+
 void RestoreGdnState(float* state, RollbackRows snapshots, std::uint32_t keep,
                      std::uint32_t k_heads, std::uint32_t v_heads,
                      hipStream_t stream);
@@ -466,6 +497,10 @@ struct GdnPending {
   const std::uint32_t* keep{nullptr};
   const RollbackRows* state_rows{nullptr};  ///< device
   const RollbackRows* conv_rows{nullptr};   ///< device
+  /// With a ring, the pass takes the fused route and chains its recurrent
+  /// state (GdnChainWords, device; `keep` is then zero).
+  const GdnChainWords* chain{nullptr};
+  float* ring{nullptr};  ///< [kGdnChainSlots][update row]
 };
 
 /// Gated DeltaNet over a chunk of tokens for one layer. Runs the causal

@@ -111,6 +111,20 @@ routed experts read (200–220 GB/s on distinct bytes at two to eight rows).
 | Down tiles of the fused mixer loading 40 (one row) or 24 (two to four rows) of their blocks into registers before waiting for the combine | Rejected: −2.1 and −1.0 µs per mixer in `hc_mix_bench` (cold, warm), end to end AR 31.49/31.54 → 31.52/31.46 and MTP 71.26/71.29 → 71.29/71.37: the decode prefetch already leaves these rows in the MALL. Unrolling the whole down loop for eight rows took the mixer to 270 µs. |
 | Remaining measured costs | AR pass in a trace without side streams 32.56 ms (busy 31.26, 670 launch gaps 1.31 ms); d32768 33.25 ms, sparse attention +0.7 ms. MTP host round trips (draft token download, next upload) 1.1% under the profiler. |
 
+An eighth pass on `3fe454e9`, same commands, three alternating pairs at
+depth 0 and one at depth. Greedy hashes at depth 0, 4,096 and 32,768, the
+seeded sampled hashes (MTP and AR), eight greedy HTTP replies and the 208
+matched-token logit rows after 406- and 3,198-token prompts stay
+byte-identical. A token reads about 6.55 GB, 27.2 ms at the measured
+241 GB/s; the recurrent state is 112 MB of it, written again every pass, and
+a verification also wrote its 112 MB first-row snapshot (GDN time 1.39 ms
+at one row, 1.87 ms at two).
+
+| Experiment | Outcome |
+| --- | --- |
+| Chained recurrent state (`GdnChainWords`): a fused decode pass replays the update rows (keys, decays, betas, errors) its predecessors left in a 24-slot ring, appends its own and stores no state; the host flushes, storing the rebuilt state, before the chain passes 16 rows. A rollback shortens the chain, and the verification writes no first-row snapshot. Every other reader applies the chain first (`ApplyGdnChains`). | **Retained**: the replay is `RestoreGdnState`'s arithmetic, which is the recurrence's. AR 31.38–31.55 → 31.76–31.98 (+1.4% median), MTP 72.02–72.27 → 72.96–73.45 (+1.6%); d4096 AR 30.80 → 31.24, MTP 61.09 → 62.27 (+1.9%); d32768 AR 30.70 → 31.13, MTP flat (mostly wide verifications of copied drafts, which keep their snapshots). Eight HTTP greedy prompts, two rounds per arm: +1.3% to +2.4% each. Skipping the store altogether (not exact) bounds AR at 32.09. Chains of 8 and 24 rows: AR 31.95 and 31.89, MTP 73.20 and 73.46 against 31.98 and 73.44. |
+| Read-ahead two-to-eight-row Q8_0 GEMV (`mul_mat_vec_q8_rows_ahead`, the scattered kernel's products and order with two to ten iterations of loads in flight) | Rejected: byte-identical, but 75.4–79.5 µs against 75.5–76.6 at K 6144 and no faster at K 2560 (cold weights, standalone). The verification pass's slower `ssm_out` (86.8 against 76 µs) was the recurrent state's stores draining, which the chain removes. |
+
 ## Decode prefetch and depth tuning (November 27, 2026)
 
 Main `f0733481`, ROCm 10.1, UD-Q4_K_XL, autoregressive, `gufo bench -p 2048 -n 64 -d 0,16384`.
