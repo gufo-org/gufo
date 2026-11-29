@@ -5619,6 +5619,11 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
     assert(!waits.empty());
     for (const auto& line : waits)
       assert(line.find("outcome=published") != std::string::npos);
+    // Each turn's history checkpoint is the deepest saving, a prefix of the
+    // next prompt, so the frontier beside it is awaited only now or next.
+    assert(std::ranges::any_of(waits, [](const std::string& line) {
+      return line.find(" own=1 ") != std::string::npos;
+    }));
   }
 }
 // A runner whose disk writes block while reading rows in place, while
@@ -6072,8 +6077,8 @@ void InPlaceWriteWaitsForOtherConversations() {
           (void)write(*runner, cache.Acquire(deeper, {}, {}, true, 0, true),
                       deeper);
           auto release = safety(*runner);
-          // The wait's third cancellation check releases the shallower
-          // write.
+          // Acquire's third cancellation check, the wait's first, releases
+          // the shallower write.
           std::atomic<int> checks{};
           const auto check = [&] {
             if (checks.fetch_add(1) == 2)
@@ -6117,10 +6122,11 @@ void InPlaceWriteWaitsForOtherConversations() {
     // One slot, each cap per write: this conversation's 256-token write is
     // a prefix of the new prompt and saves 2.56 s, within its 5 s cap. The
     // 768-token write queued behind it saves 5.12 s past the shared prefix,
-    // but as another branch only within 1.5 s. The limit is the longer of
-    // the two, not the deepest saving's cap. Once the shallower write
-    // publishes, the deeper one is held: the recheck keeps its 1.5 s from
-    // the wait's start, so the wait runs out before the limit.
+    // but as another branch only within a cap lowered to 200 ms. The limit
+    // is the longer of the two, not the deepest saving's cap. The shallower
+    // write publishes only after that cap has passed, and the deeper one is
+    // held from then on: its cap counts from the wait's start, so the
+    // recheck ends the wait at the publication.
     const TemporaryDirectory temp("gufo-component-write-wait-mixed-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
                                           .capacity_bytes = 1 << 24,
@@ -6140,14 +6146,22 @@ void InPlaceWriteWaitsForOtherConversations() {
       diverged.push_back(token);
     std::size_t cached{};
     bool from_disk{};
+    using SteadyClock = std::chrono::steady_clock;
+    constexpr auto kCap = std::chrono::milliseconds(200);
+    std::atomic<SteadyClock::rep> published_at{}, ended_at{};
     // As in the first case: hold the deeper write from the shallower one's
-    // publication until the wait ends.
-    const auto watch = [&runner](std::string_view line) {
-      if (line.find("event=published tokens=256 ") != std::string_view::npos)
+    // publication until the wait ends, and note when each happened.
+    const auto watch = [&](std::string_view line) {
+      if (line.find("event=published tokens=256 ") != std::string_view::npos) {
+        published_at = SteadyClock::now().time_since_epoch().count();
         (void)runner->Hold(true);
-      if (line.find("event=disk_write_awaited") != std::string_view::npos)
+      }
+      if (line.find("event=disk_write_awaited") != std::string_view::npos) {
+        ended_at = SteadyClock::now().time_since_epoch().count();
         (void)runner->Hold(false);
+      }
     };
+    const ComponentTextCache::WriteWaitTesting caps(kCap);
     const auto log = CaptureCacheLog(
         [&] {
           ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
@@ -6158,11 +6172,24 @@ void InPlaceWriteWaitsForOtherConversations() {
           (void)write(*runner, cache.Acquire(branch, {}, {}, true, 0, true),
                       branch);
           auto release = safety(*runner);
-          // The wait's first cancellation check releases the shallower write.
+          // Acquire's third cancellation check is the wait's first, made
+          // after the wait started. The first check at least the cap after
+          // it releases the shallower write.
+          std::atomic<int> checks{};
           std::atomic<bool> released{};
+          std::atomic<SteadyClock::rep> first{};
           const auto check = [&] {
-            if (!released.exchange(true))
+            const auto now = SteadyClock::now();
+            const int call = ++checks;
+            if (call == 3)
+              first = now.time_since_epoch().count();
+            else if (call > 3 && !released &&
+                     now.time_since_epoch() -
+                             SteadyClock::duration(first.load()) >=
+                         kCap) {
+              released = true;
               (void)runner->Hold(false);
+            }
             return false;
           };
           auto lease = cache.Acquire(diverged, check, {}, true, 0, true);
@@ -6182,14 +6209,111 @@ void InPlaceWriteWaitsForOtherConversations() {
     const auto limit =
         std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
     assert(limit > 2500 && limit < 2600);
-    // The shallower write published, so the wait reports it; the deeper one
-    // ran out its own cap, at least 1.5 s and short of the limit. Only a
-    // shallower write slower than the 2.56 s limit fails this.
+    // The shallower write published past the cap and short of the limit.
+    // Only a shallower write slower than the 2.56 s limit fails this.
     const auto waited =
         std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10));
-    assert(contains(waits[0], "outcome=published") && waited >= 1500 &&
+    assert(contains(waits[0], "outcome=published") && waited >= 200 &&
            waited < limit);
+    // A cap counted from the recheck would keep the wait 200 ms past the
+    // publication.
+    assert(published_at.load() != 0 &&
+           SteadyClock::duration(ended_at.load() - published_at.load()) < kCap);
     assert(cached == base.size() && from_disk);
+  }
+  {
+    // Two slots, this conversation's 512-token prefix write first in line
+    // and deepest: it saves 30.72 s, within its 5 s cap. Two writes of
+    // another conversation's slot queue behind it, then another branch's
+    // 768-token write of this slot, which saves 15.36 s past the shared
+    // prefix within the lifted cap. The limit is that write's saving. Once
+    // the prefix write publishes, the writes behind it are held, and the
+    // branch's write is the deepest left but two writes back: the recheck's
+    // now-or-next rule drops it, and the wait stops at the publication.
+    const TemporaryDirectory temp("gufo-component-write-wait-backlog-test");
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 24,
+                                          .min_checkpoint_step_tokens = 1};
+    auto runner = std::make_shared<HeldWriteRunner>();
+    runner->row_bytes = 64;
+    runner->cost = cache::CostEstimate{0.06, 0, 1e12, 1e12};
+    auto branch = prompt;
+    branch.push_back(4);
+    branch.push_back(5);
+    for (TextRunnerToken token = 9000; branch.size() < 768; ++token)
+      branch.push_back(token);
+    auto longer = other;
+    longer.push_back(4);
+    longer.push_back(5);
+    for (TextRunnerToken token = 5000; longer.size() < 320; ++token)
+      longer.push_back(token);
+    auto next = prompt;
+    for (const TextRunnerToken token : {6, 7, 8, 9})
+      next.push_back(token);
+    std::size_t cached{};
+    bool from_disk{};
+    const auto watch = [&runner](std::string_view line) {
+      if (line.find("event=published tokens=512 ") != std::string_view::npos)
+        (void)runner->Hold(true);
+      if (line.find("event=disk_write_awaited") != std::string_view::npos)
+        (void)runner->Hold(false);
+    };
+    // A loaded host may write slower than the 1.5 s cap.
+    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(20));
+    const auto log = CaptureCacheLog(
+        [&] {
+          ComponentTextCache cache(runner, 2, 1 << 22, disk, false, 0, false);
+          const auto entered = runner->Hold(true);
+          (void)write(*runner, cache.Acquire(prompt, {}, {}, true, 0, true),
+                      prompt);
+          runner->AwaitReading(entered);
+          auto release = safety(*runner);
+          (void)write(*runner, cache.Acquire(other, {}, {}, true, 0, true),
+                      other);
+          (void)write(*runner, cache.Acquire(longer, {}, {}, true, 0, true),
+                      longer);
+          (void)write(*runner, cache.Acquire(branch, {}, {}, true, 0, true),
+                      branch);
+          // The other conversation continues in place, so this one's
+          // acquire takes its own slot.
+          auto continued = longer;
+          for (const TextRunnerToken token : {4, 5, 9})
+            continued.push_back(token);
+          auto side = cache.Acquire(continued, {}, {}, true, 0, true);
+          assert(side && side->cached_tokens() == longer.size() + 2 &&
+                 !side->restored_from_disk());
+          // Acquire's third cancellation check, the wait's first, releases
+          // the prefix write.
+          std::atomic<int> checks{};
+          const auto check = [&] {
+            if (++checks == 3)
+              (void)runner->Hold(false);
+            return false;
+          };
+          auto lease = cache.Acquire(next, check, {}, true, 0, true);
+          assert(lease);
+          cached = lease->cached_tokens();
+          from_disk = lease->restored_from_disk();
+          lease->Invalidate();
+          lease.reset();
+          release.request_stop();
+          release.join();
+          side->Invalidate();
+        },
+        watch);
+    const auto waits = LogLines(log, "event=disk_write_awaited");
+    assert(waits.size() == 1 &&
+           contains(waits[0],
+                    "tokens=512 own=1 writes=4 checkpoints=2 limit_ms=") &&
+           contains(waits[0], "outcome=published"));
+    const auto limit =
+        std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
+    assert(limit > 15000 && limit < 15500);
+    // Keeping the branch's write would wait out the limit: it is held
+    // until this line is logged, within the safety's 20 s.
+    assert(std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10)) <
+           limit);
+    assert(cached == prompt.size() && from_disk);
   }
   {
     // Two slots. Another conversation's write holds the writer, and this

@@ -632,9 +632,9 @@ next.
 Each time an awaited write settles, the wait checks the rest again against
 what is published now, with the same now-or-next rule. Each remaining write
 is awaited at most its saving longer, and never past its own cap measured
-from the wait's start, so once the prefix writes have settled, other
-conversations' writes get at most 1.5 s of the wait, and a backlog behind
-them is dropped. The wait stops once no remaining write saves more than its
+from the wait's start, so once the prefix writes have settled, the wait goes
+on for other conversations' writes at most until 1.5 s after it started, and
+a backlog behind them is dropped. The wait stops once no remaining write saves more than its
 restore, and never runs past the wait's limit. Once a shallower write
 publishes, a deeper write a few hundred tokens further on rarely saves more
 than restoring it costs.

@@ -1357,7 +1357,8 @@ struct ComponentTextCache::Impl {
               return false;
             // Startup orphan reclamation holds the store lock asynchronously
             // and eviction only tries that lock, so a write racing it would
-            // be dropped. Only this worker joins it once the queue exists.
+            // be dropped. Only this worker joins it once the queue exists
+            // (tests join it before any write through DiskMetadataTesting).
             try {
               disk->WaitForReclamation();
             } catch (const std::exception& error) {
