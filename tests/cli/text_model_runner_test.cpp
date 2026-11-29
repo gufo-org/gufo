@@ -911,6 +911,11 @@ void TestCgroupAvailableCountsReclaimableCache() {
   level("pod/ctr", "max", 79 * gib, 32 * gib);
   Expect(CgroupAvailableBytes(root, member, host) == host,
          "unlimited cgroups leave host availability unchanged");
+  level("", std::to_string(16 * gib), 4 * gib, 0);
+  Expect(CgroupAvailableBytes(root, "0::/\n", host) == 12 * gib,
+         "root membership reads the root's limit");
+  Expect(CgroupAvailableBytes(root, "0:://\n", host) == host,
+         "a rooted remainder supplies no cgroup limit");
   fs::remove_all(root);
 }
 
