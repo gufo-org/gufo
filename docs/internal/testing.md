@@ -301,6 +301,33 @@ Qwen27B also checks exact restoration after cancellation between layers.
 Use the [HTTP continuation check](server.md#hip-execution)
 for cancellation, thinking controls and disk restart.
 
+## CLI parity goldens
+
+`cli_parity_test` replays about 790 recorded invocations of every `ArgParser`
+subcommand (`prompt`, `chat`, `bench`, `eval`, `video`, `transcribe`, `speak`,
+`decide`, `probe`, `serve` and each `serve` modality). It compares exit codes,
+stdout and stderr byte for byte. The probes cover help routing, help after
+other arguments, every option spelling, missing values, unknown options,
+integer and float widths and a value conversion corpus. Each probe runs in
+empty working, model, extension and home directories and ends with two unknown
+options, so parsing fails before any model loads. The test runs in `check-pr`
+on Linux only.
+
+The goldens live in `tests/fixtures/cli_parity/`: one help text per parser and
+one case per line in `cases.jsonl`. The probes come from each parser's
+`--help`, so an option missing from the help is not probed; `eval`,
+`transcribe` and `serve` build their help from a second option table. The
+`Provider options` block is removed from every reply, so the same goldens pass
+on every extension selection and on HIP builds.
+
+Any mismatch prints the help diff or the expected and actual replies. When the
+change is intended, re-record from a `cpu-test` build and review the fixture
+diff:
+
+```sh
+python3 tests/cli/cli_parity.py --record build/cpu-test/gufo tests/fixtures/cli_parity
+```
+
 ## NPU device checks
 
 The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and

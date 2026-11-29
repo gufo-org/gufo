@@ -1,0 +1,21 @@
+Usage: gufo serve embedding [OPTIONS]
+
+Serve EmbeddingGemma 2 text, image and audio embeddings.
+
+Model:
+  -m, --model <DIR>          EmbeddingGemma 2 model directory
+      --served-model-name <NAME> Public API model ID (repeatable; the first is primary)
+      --default-prompt-name <NAME> Checkpoint prompt for text inputs without prompt_name (default: none)
+
+Server:
+  -i, --host <IP>            Bind address
+  -p, --port <N>             Port to listen on
+      --max-connections <N>  Maximum simultaneous HTTP connections
+      --max-request-bytes <N> Maximum HTTP request body bytes
+
+Logging:
+      --log-level <LEVEL>    Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose              Shorthand for --log-level=debug
+
+General:
+  -h, --help                 Print help

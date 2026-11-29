@@ -1,0 +1,33 @@
+Usage: gufo speak [OPTIONS] [TEXT] [OPTIONS] [ARGS...]
+
+Synthesize speech, or answer a spoken or written message in interleaved text and speech or in text, with a speech model that supports it.
+
+Model:
+  -m, --model <PATH>         Speech model artifact
+      --mmproj <GGUF>        Audio projector sidecar of models that take one (default: the model's own lookup)
+
+Input:
+  -p, --text <TEXT>          Text to speak, or the chat message
+  -f, --audio <WAV>          Spoken message (chat and text modes)
+      --mode <NAME>          tts (speak the text), chat (answer in interleaved text and speech) or text (answer in text) (default: tts)
+      --system <TEXT>        System instructions for chat and text modes (default: the model's prompt of the mode)
+      --tools <JSON>         File with an array of OpenAI function tools; the model calls them or answers (chat and text modes)
+      --reasoning            Reason before answering (text mode)
+
+Voice:
+  -l, --language <NAME>      Speech language code or name, tts mode (default: en)
+      --voice <NAME>         Voice name (default: the model's first voice)
+
+Output:
+  -o, --output <WAV>         Output WAV path (tts and chat modes)
+      --format <NAME>        Report format: text or json (default: text)
+
+Generation:
+  -n, --max-frames <N>       Maximum generated slots (default: 3000)
+  -c, --context <N>          Prompt plus generation capacity (default: 4096)
+      --temperature <T>      Speech code temperature; 0 is greedy (default: 1.0)
+      --top-k <K>            Speech code top-k (default: 128)
+      --seed <N>             Sampling seed (default: 0)
+
+General:
+  -h, --help                 Print help
