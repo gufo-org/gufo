@@ -5875,7 +5875,11 @@ void InPlaceWriteWaits() {
     assert(r.served && r.cached == 0);
     assert(r.waits.size() == 1 && contains(r.waits[0], "own=0") &&
            contains(r.waits[0], "limit_ms=1500 "));
-    assert(contains(r.waits[0], "outcome=timeout") ||
+    // A timeout must have run the whole cap, so a wrong limit cannot pass.
+    const auto waited = r.waits[0].find("waited_ms=");
+    assert(waited != std::string::npos);
+    assert((contains(r.waits[0], "outcome=timeout") &&
+            std::stoul(r.waits[0].substr(waited + 10)) >= 1500) ||
            (contains(r.waits[0], "outcome=published") && r.returned == 512 &&
             r.returned_from_disk &&
             LogLines(r.log, "event=persistence_incomplete").empty()));
@@ -5988,17 +5992,17 @@ void InPlaceWriteWaitsForOtherConversations() {
       std::mutex mutex;
       std::condition_variable_any wake;
       std::unique_lock lock(mutex);
-      if (!wake.wait_for(lock, stop, std::chrono::seconds(10),
+      if (!wake.wait_for(lock, stop, std::chrono::seconds(20),
                          [] { return false; }))
         (void)runner.Hold(false);
     });
   };
   {
-    // One slot. 10 ms per prefilled token and restores at 200 kB/s: each of
+    // One slot. 30 ms per prefilled token and restores at 200 kB/s: each of
     // the two writes saves seconds over a cold prefill, but once the
-    // shallower one publishes, the deeper one saves 80 ms of prefill and
-    // costs about 0.3 s to restore. The wait then stops, far within its
-    // limit of about 4.9 s, and the conversation's next turn restores the
+    // shallower one publishes, the deeper one saves 240 ms of prefill and
+    // costs about 0.33 s to restore. The wait then stops, far within its
+    // limit of about 15 s, and the conversation's next turn restores the
     // shallower.
     const TemporaryDirectory temp("gufo-component-write-wait-recheck-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
@@ -6006,7 +6010,7 @@ void InPlaceWriteWaitsForOtherConversations() {
                                           .min_checkpoint_step_tokens = 1};
     auto runner = std::make_shared<HeldWriteRunner>();
     runner->row_bytes = 64;
-    runner->cost = cache::CostEstimate{0.01, 0, 1e12, 2e5};
+    runner->cost = cache::CostEstimate{0.03, 0, 1e12, 2e5};
     std::size_t cached{};
     bool from_disk{};
     std::uint64_t shallow{};
@@ -6020,7 +6024,7 @@ void InPlaceWriteWaitsForOtherConversations() {
         (void)runner->Hold(false);
     };
     // A loaded host may write slower than the 1.5 s cap.
-    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(5));
+    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(20));
     const auto log = CaptureCacheLog(
         [&] {
           ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
@@ -6031,7 +6035,7 @@ void InPlaceWriteWaitsForOtherConversations() {
           (void)write(*runner, cache.Acquire(deeper, {}, {}, true, 0, true),
                       deeper);
           auto release = safety(*runner);
-          // The wait's first cancellation check releases the shallower
+          // The wait's third cancellation check releases the shallower
           // write.
           std::atomic<int> checks{};
           const auto check = [&] {
@@ -6060,12 +6064,75 @@ void InPlaceWriteWaitsForOtherConversations() {
                     "tokens=520 own=0 writes=4 checkpoints=2 limit_ms=") &&
            contains(waits[0], "outcome=published"));
     // Within the deeper write's saving, past the lifted 1.5 s cap.
-    const auto limit = waits[0].find("limit_ms=") + 9;
-    assert(std::stoul(waits[0].substr(limit)) > 4000);
+    const auto limit =
+        std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
+    assert(limit > 10000);
+    // Only the recheck ends the wait before its limit: the deeper write is
+    // held until this line is logged, within the safety's 20 s.
+    assert(std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10)) <
+           limit);
     assert(LogLines(log, "event=persistence_incomplete checkpoint_id=" +
                              std::to_string(shallow) + " ")
                .empty());
     assert(cached == prompt.size() && from_disk);
+  }
+  {
+    // One slot, each cap per write: this conversation's 256-token write is
+    // a prefix of the new prompt and saves 2.56 s, within its 5 s cap. The
+    // 768-token write queued behind it saves 5.12 s past the shared prefix,
+    // but as another branch only within 1.5 s. The limit is the longer of
+    // the two, not the deepest saving's cap.
+    const TemporaryDirectory temp("gufo-component-write-wait-mixed-test");
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 24,
+                                          .min_checkpoint_step_tokens = 1};
+    auto runner = std::make_shared<HeldWriteRunner>();
+    runner->row_bytes = 64;
+    runner->cost = cache::CostEstimate{0.01, 0, 1e12, 1e12};
+    const std::vector<TextRunnerToken> base(prompt.begin(),
+                                            prompt.begin() + 256);
+    auto branch = base;
+    branch.push_back(4);
+    branch.push_back(5);
+    for (TextRunnerToken token = 9000; branch.size() < 768; ++token)
+      branch.push_back(token);
+    auto diverged = base;
+    for (const TextRunnerToken token : {6, 7, 8, 9})
+      diverged.push_back(token);
+    std::size_t cached{};
+    bool from_disk{};
+    const auto log = CaptureCacheLog([&] {
+      ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
+      const auto entered = runner->Hold(true);
+      (void)write(*runner, cache.Acquire(base, {}, {}, true, 0, true), base);
+      runner->AwaitReading(entered);
+      (void)write(*runner, cache.Acquire(branch, {}, {}, true, 0, true),
+                  branch);
+      auto release = safety(*runner);
+      const auto check = [&runner] {
+        (void)runner->Hold(false);
+        return false;
+      };
+      auto lease = cache.Acquire(diverged, check, {}, true, 0, true);
+      assert(lease);
+      cached = lease->cached_tokens();
+      from_disk = lease->restored_from_disk();
+      lease->Invalidate();
+      lease.reset();
+      release.request_stop();
+      release.join();
+    });
+    const auto waits = LogLines(log, "event=disk_write_awaited");
+    assert(waits.size() == 1 &&
+           contains(waits[0],
+                    "tokens=768 own=0 writes=4 checkpoints=2 limit_ms="));
+    const auto limit =
+        std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
+    assert(limit > 2500 && limit < 2600);
+    // On a loaded host the write may run out the limit instead.
+    assert((contains(waits[0], "outcome=published") && cached == base.size() &&
+            from_disk) ||
+           contains(waits[0], "outcome=timeout"));
   }
   {
     // Two slots. Another conversation's write holds the writer, and this

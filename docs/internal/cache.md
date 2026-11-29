@@ -615,27 +615,32 @@ from disk:
 - Savings use the adapter's cost model. Without one, or when no saving is
   above zero, the acquire doesn't wait.
 
-The wait's limit is the deepest saving, capped at 5 s for a write that is a
-prefix of the prompt. When the deepest saving is another conversation's, the
-acquire waits only for writes that the writer runs now or takes next, and the
-cap is 1.5 s. Its request doesn't use those writes, and a backlog behind them
-would cost that request seconds. As of November 2026, Flash-Next replays of
-branch switches published a 2.1 GB side-branch write about 0.9 s into such a
-wait, which kept that branch's 34 s of prefill; the write behind it took 2 s
-more and saved 0.375 s. The writer runs writes one at a time in submission
-order, so the cache numbers each write the queue accepts.
+Each write's own limit is its saving, capped at 5 s for a write that is a
+prefix of the prompt and at 1.5 s for another conversation's write. The
+wait's limit is the longest of these, so a prefix write keeps its 5 s cap
+when another conversation's write is awaited beside it. When the deepest
+saving is another conversation's, the acquire also waits only for the writes
+of other conversations that the writer runs now or takes next. Its request
+doesn't use those writes, and a backlog behind them would cost that request
+seconds. As of November 2026, Flash-Next replays of branch switches published
+a 2.1 GB side-branch write about 0.9 s into such a wait, which kept that
+branch's 34 s of prefill; the write behind it took 2 s more and saved
+0.375 s. The writer runs writes one at a time in submission order, and the
+cache numbers each write as the queue accepts it, before it submits the
+next.
 
 Each time an awaited write settles, the wait checks the rest again against
 what is published now. It stops once no remaining write saves more than its
-restore, and otherwise waits at most that saving longer. Once a shallower
-write publishes, a deeper write a few hundred tokens further on rarely saves
-more than restoring it costs.
+restore, and otherwise waits at most that saving longer, never past the
+wait's limit. Once a shallower write publishes, a deeper write a few hundred
+tokens further on rarely saves more than restoring it costs.
 
 Once the acquire has taken the slot, it discards the queued writes that read
 its retired rows in place (`persistence_incomplete reason=retired`). They
 would fail anyway, but only after their admission had evicted disk
-checkpoints to make room, such as the one the wait just published. A write
-already writing fails as before.
+checkpoints to make room. A write already writing fails as before, without
+`reason=retired`. A state reclaim that takes a session's frontier discards
+that session's queued in-place writes the same way.
 
 The acquire marks only the slot busy, so another session can take a different
 slot meanwhile. It polls for cancellation. The writer does not yield to the
@@ -660,14 +665,15 @@ frontier as it was. A wait that runs out with none of its writes published
 lets them fail as before (`disk_write_awaited outcome=timeout`). After a
 timeout, the next 1, 3, 7, then 15 acquires of that slot that would wait skip
 it (`outcome=backoff`), until a wait finds one of its writes published. So a
-write that can never finish in time costs at most 5 s per 16 turns. The backoff counts per slot, not per
-conversation, because it bounds how long admission stalls on that slot. When
-two conversations alternate on one slot, a timeout for one's write also skips
-the next wait for the other's write, and a published wait for either resets
-the count. A lineage would not key it reliably: a turn whose write never
-published and that prefills cold starts a new lineage. The timed-out write's
-prefix identity would survive that, but admission stalls per slot whichever
-conversation's write it waits for, so the slot is the key that bounds it.
+write that can never finish in time costs at most 5 s per 16 turns. The
+backoff counts per slot, not per conversation, because it bounds how long
+admission stalls on that slot. When two conversations alternate on one slot,
+a timeout for one's write also skips the next wait for the other's write, and
+a published wait for either resets the count. A lineage would not key it
+reliably: a turn whose write never published and that prefills cold starts a
+new lineage. The timed-out write's prefix identity would survive that, but
+admission stalls per slot whichever conversation's write it waits for, so the
+slot is the key that bounds it.
 
 The scheduler already parks requests whose pending publication gains more than
 4096 tokens (`publication_wait`). This wait covers smaller gains and slot
@@ -1003,7 +1009,7 @@ a top-level `cache_persist`; see [the server guide](../server.md).
 | `schema=component-cache-v1 event=persistence_refused reason=min_step` | A captured checkpoint is too close to an existing publication; includes `checkpoint_id` and `tokens` |
 | `schema=component-cache-v1 event=persistence_skipped` | A checkpoint was not queued for writing to disk. `source`: `capture` (a disk capture), `checkpoint` (a RAM checkpoint written through) or `demotion` (a RAM checkpoint demoted under pressure, which is then dropped). `reason`: `disk_step` (captures only: another checkpoint landed within its disk step first), `pending_full` (every pending-write slot is taken) or `queue_refused` (the persistence queue declined it: stopped, a duplicate of a queued write, or no room); with `tokens` |
 | `schema=component-cache-v1 event=disk_write_awaited` | A cold acquire waited for disk writes that read its slot in place: the deepest-saving write's `tokens`, whether it is a prefix of the prompt (`own`), `writes` (in-place component writes, one per append-row component of each checkpoint), `checkpoints` (the checkpoints awaited), `limit_ms`, `waited_ms` and `outcome`: `published` (at least one awaited checkpoint is on disk), `failed` (none is; also a write that published and was evicted at once), `timeout` (none published within the limit), `cancelled`, `backoff` (skipped after a timeout) or `error` (the wait could not run; a warning with `error`) |
-| `schema=component-cache-v1 event=persistence_incomplete` | A queued disk write did not complete: it was superseded, its sources were retired, the write failed, or the queue stopped at shutdown. Reports `checkpoint_id` and `tokens` (0 when the cache no longer tracks the job), plus `reason=retired` when a cold acquire discarded it before it started because it read the slot's retired rows in place |
+| `schema=component-cache-v1 event=persistence_incomplete` | A queued disk write did not complete: it was superseded, its sources were retired, the write failed, or the queue stopped at shutdown. Reports `checkpoint_id` and `tokens` (0 when the cache no longer tracks the job), plus `reason=retired` when a cold acquire or a state reclaim discarded it before it started because it read the slot's retired rows in place |
 | `schema=component-cache-v1 event=persistence_refused reason=allocation` | The disk write's job metadata could not be allocated, for example because metadata filled the byte budget; the reply completes without that checkpoint |
 | `schema=component-cache-v1 event=live_frontier_refused reason=allocation` | The live frontier's index record could not be allocated even after reclaiming; the reply completes and the next turn restores from a retained checkpoint, if any, or prefills |
 | `schema=component-cache-v1 event=ram_budget_below_context` | Warning at startup: an explicit `--cache-ram-bytes` cannot hold a checkpoint of the whole context, so deeper checkpoints are captured for disk only (see [Component-cache budgets](#component-cache-budgets)). Reports `budget_bytes`, `covered_tokens` (the deepest checkpoint the budget holds), `context_tokens`, `bytes_per_token` (append rows) and `needed_bytes` for the whole context, private states and windows included. `covered_tokens` is an upper bound: it ignores metadata the ledger already charges and assumes one conversation |
