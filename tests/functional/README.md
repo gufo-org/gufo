@@ -100,8 +100,8 @@ available download revision metadata. Response bodies, generated WAVs, evaluator
 transcripts and server logs stay beside it. Embedding subreports retain individual
 requests. Exceptions leave a failed report and return a nonzero exit code.
 Timings are observations; this runner does not perform matched baseline timing
-qualification. WebSocket streaming, long recordings, broad language/voice quality
-and speaker-similarity scoring remain separate coverage.
+qualification. Long recordings, broad language/voice quality and
+speaker-similarity scoring remain separate coverage.
 
 Devlab speed comparisons use a pinned main revision and candidate, matching the
 runner, toolchain, weights, settings and request histories. `service_phases.py`
@@ -109,9 +109,13 @@ uses server-emitted request timings and work counters: ASR `Server-Timing`
 phases, TTS synthesis time and codec/audio work, image prompt encoding, denoising
 and VAE decoding with the size and step count (a first image, which loads the
 weights, and a warm replay), and embedding request duration
-and token/input counts. Client latency and first-output observations remain
-separate. Each request and phase retains every paired repeat at the existing
-5% and 3-ms thresholds; mismatched work stays inconclusive. NPU models
+and token/input counts. ASR and TTS arms also time each event of one WebSocket
+session: each transcript delta and the completion from the commit, and each
+sentence's start, binary audio frames and done from the `input.text` send
+(`websocket.jsonl` keeps the events). Other client latency and first-output
+observations remain separate. Each request and phase retains every paired
+repeat at the existing 5% and 10-ms thresholds; mismatched work stays
+inconclusive. NPU models
 (`*-npu` in `devlab.json`) serve both arms with `--npu`, and an arm whose NPU
 programs fall back to a slower path fails. A base without `--npu` runs no arm;
 the candidate's NPU timings are then retained as unchecked observations.

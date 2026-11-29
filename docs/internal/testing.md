@@ -143,6 +143,13 @@ and queue limits. Rust tests cover protocol rejections and buffer reuse;
 their ports shipped in v0.34.0 or earlier. The audio decoder has no frozen C++ oracle; its independent
 symphonia PCM and numerical resampler checks remain.
 
+`audio_websocket_test` also compares ASR and TTS WebSocket sessions with
+`tests/cli/audio_websocket_golden.jsonl`, generated on `main` before the Rust
+ports: every frame in and out, the close code, the `asr` and `tts` log lines
+and what the scripted fakes were asked. Regenerate it with
+`GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1` only from code whose behavior is meant to
+change, and list each difference in the PR.
+
 `gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
 `GgufReader::OpenMemory`, with expected results: every metadata value type as
 the C++ variant holds it, strings that point into the parsed bytes, arrays of

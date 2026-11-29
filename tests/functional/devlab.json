@@ -535,7 +535,9 @@
         "src/models/qwen3_asr/**",
         "src/cli/serve/asr*",
         "src/cli/serve/audio_asr*",
+        "src/cli/serve/voice_*",
         "src/cli/transcribe*",
+        "src/core/realtime_voice/**",
         "tests/functional/asr_service.py"
       ],
       "owners": [
@@ -551,6 +553,7 @@
         "tests/models/qwen3_tts/**",
         "src/cli/serve/tts*",
         "src/cli/serve/audio_tts*",
+        "src/core/speech_stream/**",
         "tests/functional/tts_service.py"
       ],
       "owners": [
