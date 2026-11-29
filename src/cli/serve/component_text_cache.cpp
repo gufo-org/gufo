@@ -104,6 +104,7 @@ bool LogDiskEviction(const cache::DiskEviction& eviction,
 }
 thread_local const ComponentTextCache::DiskMetadataTesting*
     disk_metadata_testing{};
+thread_local const ComponentTextCache::WriteWaitTesting* write_wait_testing{};
 class FrontierHeadroomRefused final : public std::runtime_error {
 public:
   FrontierHeadroomRefused() : std::runtime_error("frontier capture headroom") {}
@@ -159,6 +160,9 @@ struct DurableCapture {
   cache::DiskReadPin ancestor_pin;
   cache::DiskManifest manifest;
   std::vector<cache::PersistenceSource> sources;
+  // When the queue took the write, in submission order (Impl::queued_sequence);
+  // 0 before. Under the serving mutex.
+  std::uint64_t queued{};
 };
 class ComponentSnapshot final : public ContinuationSnapshot {
 public:
@@ -390,37 +394,62 @@ struct ComponentTextCache::Impl {
     return Rank{Uncovered(e), !e.slot->PreservationComplete(), bool(e.live),
                 e.live_tokens.size() >= kUncoveredTokens, e.used};
   }
-  // Disk writes a cold acquire of `e` would retire, that are worth waiting
-  // for: the deepest one's tokens, whether it is a prefix of the prompt, and
-  // how long to wait for all of them.
+  // A disk write that a cold acquire of `e` would retire and that is worth
+  // waiting for: its checkpoint, the tokens it covers, whether it is a prefix
+  // of the prompt (`own`), its in-place component writes, the prefill its
+  // publication saves beyond restoring it from disk, and when the queue took
+  // it.
+  struct WriteCandidate {
+    cache::CheckpointId id;
+    std::size_t tokens{};
+    bool own{};
+    std::size_t writes{};
+    double saved{};
+    std::uint64_t queued{};
+  };
+  // The writes an acquire waits for: their checkpoints and in-place
+  // component writes, the deepest-saving one's tokens and `own`, how long to
+  // wait at most, and the acquire's lookup, to recheck what each saves as
+  // writes settle (AwaitWrites).
   struct WriteWait {
     std::vector<cache::CheckpointId> ids;
+    std::size_t writes{};
     std::size_t tokens{};
     bool own{};
     std::chrono::milliseconds limit{};
+    cache::PrefixQuery query;
+    std::uint64_t waited{};
   };
   // A disk-only capture reads its rows in place from the slot, so assigning
   // `e` to another prompt fails its queued write. A write is worth waiting
   // for when the prefill it saves exceeds the cost of restoring it from
-  // disk, within kWriteWaitCap. A prefix of `prompt` saves the request's
-  // prefill from its best restorable boundary; any other write saves its
-  // own conversation's prefill past what is published or shared with
-  // `prompt`. No cost model: no wait. Skips `waited`, a write the caller
-  // already waited for (the scheduler's publication wait), which decided
-  // that waiting longer is not worth it. Requires mutex.
-  std::optional<WriteWait> AwaitedWrites(Entry& e,
-                                         std::span<const cache::Token> prompt,
-                                         const cache::InputIdentity& input,
-                                         const cache::PrefixLookup& found,
-                                         bool reuse, std::uint64_t waited) {
-    if (!queue)
-      return std::nullopt;
-    const auto estimate = resources->adapter->Cost();
-    if (!estimate)
-      return std::nullopt;
+  // disk. A prefix of the prompt saves the request's prefill from its best
+  // restorable boundary in `found`; any other write saves its own
+  // conversation's prefill past what is published or shared with the
+  // prompt. Skips `waited`, a write the caller already waited for (the
+  // scheduler's publication wait), which decided that waiting longer is not
+  // worth it. One candidate per checkpoint, among `only` when given.
+  // Requires mutex.
+  std::vector<WriteCandidate> WorthyWrites(
+      Entry& e, const cache::PrefixQuery& query,
+      const cache::PrefixLookup& found, std::uint64_t waited,
+      const cache::CostEstimate& estimate,
+      std::span<const cache::CheckpointId> only = {}) {
     (void)ObservedWrites(e);
-    if (e.observed.empty())
-      return std::nullopt;
+    std::vector<std::pair<cache::CheckpointId, std::size_t>> checkpoints;
+    for (const auto& write : e.observed) {
+      if ((waited != 0 && write.checkpoint.value == waited) ||
+          (!only.empty() &&
+           std::ranges::find(only, write.checkpoint) == only.end()))
+        continue;
+      const auto known = std::ranges::find(
+          checkpoints, write.checkpoint,
+          &std::pair<cache::CheckpointId, std::size_t>::first);
+      if (known != checkpoints.end())
+        ++known->second;
+      else
+        checkpoints.emplace_back(write.checkpoint, 1);
+    }
     const auto restorable = [](const cache::PrefixLookup& lookup,
                                std::size_t from) {
       for (const auto& candidate : lookup.candidates)
@@ -428,17 +457,15 @@ struct ComponentTextCache::Impl {
           from = std::max<std::size_t>(from, candidate.boundary);
       return from;
     };
+    const auto prompt = query.tokens;
     const std::size_t alignment = std::max<std::size_t>(
         1, runner->Descriptor().capabilities.prefill_alignment);
     const std::size_t best = restorable(found, 0);
-    WriteWait wait;
-    double seconds = 0;
-    for (const auto& write : e.observed) {
-      if (waited != 0 && write.checkpoint.value == waited)
-        continue;
+    std::vector<WriteCandidate> worthy;
+    for (const auto& [id, writes] : checkpoints) {
       const auto capture =
           std::ranges::find_if(pending_durable, [&](const auto& pending) {
-            return pending && pending->manifest.checkpoint == write.checkpoint;
+            return pending && pending->manifest.checkpoint == id;
           });
       if (capture == pending_durable.end())
         continue;
@@ -448,8 +475,8 @@ struct ComponentTextCache::Impl {
           std::ranges::mismatch(tokens, prompt).in1 - tokens.begin();
       // Acquire skips an unaligned checkpoint below the prompt end.
       const bool own =
-          reuse && common == tokens.size() &&
-          manifest.input == At(input, tokens.size()) &&
+          query.reuse && common == tokens.size() &&
+          manifest.input == At(query.input, tokens.size()) &&
           (manifest.purpose == cache::CheckpointPurpose::kGenerated ||
            tokens.size() % alignment == 0 || tokens.size() == prompt.size());
       const std::size_t from =
@@ -461,32 +488,82 @@ struct ComponentTextCache::Impl {
       if (from >= tokens.size())
         continue;
       const double saved =
-          estimate->PrefillSeconds(from, tokens.size()) -
-          estimate->RestoreSeconds(PayloadBytes(manifest), true);
-      if (!(saved > 0))
-        continue;
-      wait.ids.push_back(write.checkpoint);
-      if (saved > seconds) {
-        seconds = saved;
-        wait.tokens = tokens.size();
-        wait.own = own;
-      }
+          estimate.PrefillSeconds(from, tokens.size()) -
+          estimate.RestoreSeconds(PayloadBytes(manifest), true);
+      if (saved > 0)
+        worthy.push_back(
+            {id, tokens.size(), own, writes, saved, (*capture)->queued});
     }
-    if (wait.ids.empty())
+    return worthy;
+  }
+  // Writes the persistence queue runs before the one it took `queued`th:
+  // its single writer takes them in submission order. Counts a superseded
+  // write until its completion, which only overcounts. Unknown (SIZE_MAX)
+  // while the write is not numbered yet. Requires mutex.
+  std::size_t WritesAhead(std::uint64_t queued) const {
+    if (!queued)
+      return SIZE_MAX;
+    std::size_t ahead = 0;
+    for (std::size_t i = 0; i < pending.size(); ++i)
+      ahead += pending[i] && pending_queued[i] && pending_queued[i] < queued;
+    for (const auto& capture : pending_durable)
+      ahead += capture && capture->queued && capture->queued < queued;
+    return ahead;
+  }
+  // The writes worth waiting for before a cold acquire of `e` (WorthyWrites).
+  // When the deepest saving is another conversation's, the acquire waits
+  // only for writes the writer runs now or next, within other_write_wait_cap:
+  // a backlog behind them would cost the request seconds and is evicted or
+  // retired anyway. A prefix of the prompt is awaited within kWriteWaitCap.
+  // No cost model: no wait. Requires mutex.
+  std::optional<WriteWait> AwaitedWrites(Entry& e,
+                                         const cache::PrefixQuery& query,
+                                         const cache::PrefixLookup& found,
+                                         std::uint64_t waited) {
+    if (!queue)
       return std::nullopt;
+    const auto estimate = resources->adapter->Cost();
+    if (!estimate)
+      return std::nullopt;
+    auto candidates = WorthyWrites(e, query, found, waited, *estimate);
+    const auto deepest = [&] {
+      return std::ranges::max_element(candidates, {}, &WriteCandidate::saved);
+    };
+    if (!candidates.empty() && !deepest()->own)
+      std::erase_if(candidates, [&](const WriteCandidate& candidate) {
+        return !candidate.own && WritesAhead(candidate.queued) > 1;
+      });
+    if (candidates.empty())
+      return std::nullopt;
+    const auto& target = *deepest();
+    WriteWait wait;
+    wait.tokens = target.tokens;
+    wait.own = target.own;
+    wait.query = query;
+    wait.waited = waited;
+    for (const auto& candidate : candidates) {
+      wait.ids.push_back(candidate.id);
+      wait.writes += candidate.writes;
+    }
+    const double cap =
+        target.own
+            ? double(kWriteWaitCap.count())
+            : std::chrono::duration<double>(other_write_wait_cap).count();
     wait.limit = std::chrono::milliseconds(static_cast<std::int64_t>(
-        std::ceil(1000 * std::min<double>(seconds, kWriteWaitCap.count()))));
+        std::ceil(1000 * std::min(target.saved, cap))));
     return wait;
   }
-  // Waits for `wait`'s writes to settle with `e` held busy and `lock`
-  // released, through `run_copies` when given: the wait touches no stream,
-  // so running decoders keep stepping beside it. Without `run_copies`, or
-  // when the runner keeps a short wait inline, the calling thread blocks.
-  // After a wait runs out, the next 1, 3, 7, then 15 acquires of `e` that
-  // would wait skip it, until one that waits finds its writes published. A
-  // failure to wait is logged; the acquire proceeds as if it had timed out.
-  // False when cancelled. Requires `lock` on mutex; holds it again on
-  // return.
+  // Waits for `wait`'s writes with `e` held busy and `lock` released,
+  // through `run_copies` when given: the wait touches no stream, so running
+  // decoders keep stepping beside it. Without `run_copies`, or when the
+  // runner keeps a short wait inline, the calling thread blocks. Each time
+  // one of the writes settles, the wait rechecks what the rest still save
+  // from what is published now: it stops once none saves more than its
+  // restore, and otherwise waits at most that saving longer. After a wait
+  // runs out, the next 1, 3, 7, then 15 acquires of `e` that would wait skip
+  // it, until one that waits finds a write published. A failure to wait is
+  // logged; the acquire proceeds as if it had timed out. False when
+  // cancelled. Requires `lock` on mutex; holds it again on return.
   bool AwaitWrites(std::unique_lock<std::mutex>& lock, Entry& e,
                    const WriteWait& wait,
                    const std::function<bool()>& cancelled,
@@ -496,7 +573,8 @@ struct ComponentTextCache::Impl {
       const auto line =
           "schema=component-cache-v1 event=disk_write_awaited tokens=" +
           std::to_string(wait.tokens) + " own=" + std::to_string(wait.own) +
-          " writes=" + std::to_string(wait.ids.size()) +
+          " writes=" + std::to_string(wait.writes) +
+          " checkpoints=" + std::to_string(wait.ids.size()) +
           " limit_ms=" + std::to_string(wait.limit.count()) + " waited_ms=" +
           std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
                              Clock::now() - started)
@@ -515,8 +593,8 @@ struct ComponentTextCache::Impl {
       log("backoff");
       return true;
     }
-    const auto settled = [&] {
-      return std::ranges::none_of(pending_durable, [&](const auto& capture) {
+    const auto unsettled = [&] {
+      return std::ranges::count_if(pending_durable, [&](const auto& capture) {
         return capture &&
                std::ranges::find(wait.ids, capture->manifest.checkpoint) !=
                    wait.ids.end();
@@ -524,7 +602,38 @@ struct ComponentTextCache::Impl {
     };
     e.busy = true;
     e.write_waiting = true;
-    const auto deadline = started + wait.limit;
+    // Both change under mutex only.
+    auto deadline = started + wait.limit;
+    auto left = unsettled();
+    bool needless = false;
+    const auto done = [&] {
+      const auto now_left = unsettled();
+      if (now_left == 0)
+        return true;
+      if (now_left == left)
+        return false;
+      left = now_left;
+      try {
+        const auto estimate = resources->adapter->Cost();
+        const auto worthy =
+            estimate ? WorthyWrites(e, wait.query, index.Lookup(wait.query),
+                                    wait.waited, *estimate, wait.ids)
+                     : std::vector<WriteCandidate>{};
+        if (worthy.empty()) {
+          needless = true;
+          return true;
+        }
+        const double saved =
+            std::ranges::max(worthy, {}, &WriteCandidate::saved).saved;
+        deadline = std::min(
+            deadline,
+            Clock::now() + std::chrono::milliseconds(static_cast<std::int64_t>(
+                               std::ceil(1000 * saved))));
+      } catch (...) {
+        // Keep waiting as decided.
+      }
+      return false;
+    };
     bool stopped = false;
     const auto await = [&] {
       for (;;) {
@@ -534,11 +643,10 @@ struct ComponentTextCache::Impl {
                   relock,
                   std::min(deadline,
                            Clock::now() + std::chrono::milliseconds(10)),
-                  settled))
+                  done) ||
+              Clock::now() >= deadline)
             return;
         }
-        if (Clock::now() >= deadline)
-          return;
         // Outside the mutex: a cancellation check may take other locks.
         if (cancelled && cancelled()) {
           stopped = true;
@@ -564,18 +672,18 @@ struct ComponentTextCache::Impl {
     lock.lock();
     e.busy = false;
     e.write_waiting = false;
-    const char* outcome = "published";
+    const char* outcome = "failed";
     if (!error.empty())
       outcome = "error";
     else if (stopped)
       outcome = "cancelled";
-    else if (!settled())
-      outcome = "timeout";
-    // A write that published and was evicted at once also reads as failed.
-    else if (!catalog || std::ranges::any_of(wait.ids, [&](auto id) {
-               return !catalog->Find(id);
+    // A write that published and was evicted at once reads as failed.
+    else if (catalog && std::ranges::any_of(wait.ids, [&](auto id) {
+               return catalog->Find(id) != nullptr;
              }))
-      outcome = "failed";
+      outcome = "published";
+    else if (!needless && unsettled() != 0)
+      outcome = "timeout";
     if (outcome == std::string_view("timeout")) {
       e.write_wait_timeouts = std::min<std::uint32_t>(e.write_wait_timeouts + 1,
                                                       kWriteWaitBackoffSteps);
@@ -585,6 +693,37 @@ struct ComponentTextCache::Impl {
     }
     log(outcome, std::move(error));
     return !stopped;
+  }
+  // A cold acquire retired `e`'s rows: a queued write that reads them in
+  // place would fail, but only after its admission evicted disk checkpoints
+  // to make room. Discards those before they start, outside mutex
+  // (`persistence_incomplete reason=retired`); one already writing fails as
+  // before. Optional: a failure leaves them to fail.
+  void DiscardRetiredWrites(Entry& e) noexcept {
+    if (!queue)
+      return;
+    try {
+      std::vector<cache::CheckpointId> ids;
+      {
+        const std::lock_guard guard(mutex);
+        for (const auto& write : e.observed) {
+          const auto rows = write.rows.lock();
+          if (rows && !rows->IsValid() &&
+              std::ranges::find(ids, write.checkpoint) == ids.end())
+            ids.push_back(write.checkpoint);
+        }
+      }
+      for (const auto id : ids) {
+        {
+          const std::lock_guard guard(mutex);
+          retiring.push_back(id);
+        }
+        (void)queue->DiscardPending(id);
+        const std::lock_guard guard(mutex);
+        std::erase(retiring, id);
+      }
+    } catch (...) {
+    }
   }
   std::shared_ptr<TextModelRunner> runner;
   cache::ResourceLedger ledger;
@@ -631,8 +770,20 @@ struct ComponentTextCache::Impl {
   std::mutex staging_mutex;
   std::condition_variable staging_released;
   // A cold acquire waits at most this long for disk writes that read the
-  // slot it takes (AwaitedWrites). Admission waits meanwhile.
+  // slot it takes and save its own prompt's prefill (AwaitedWrites).
+  // Admission waits meanwhile.
   static constexpr std::chrono::seconds kWriteWaitCap{5};
+  // The cap for another conversation's writes, which the request switching
+  // branches pays for without using. As of November 2026, Flash-Next
+  // branch-switch replays (#1481) published a 2.1 GB side-branch write
+  // about 0.9 s into such a wait, which kept a 34 s branch; the next one,
+  // 585 tokens deeper, took 2 s more to save 0.375 s. A 2.8 GB write already
+  // writing at about 0.4 GB/s published 2 s in, and the 5 s cap timed out
+  // on the two queued behind it.
+  static constexpr std::chrono::milliseconds kOtherWriteWaitCap{1500};
+  // kOtherWriteWaitCap, or a test's WriteWaitTesting at construction.
+  std::chrono::milliseconds other_write_wait_cap{
+      write_wait_testing ? write_wait_testing->other_cap : kOtherWriteWaitCap};
   // After this many consecutive timeouts a slot's acquires wait at most
   // once in 2^kWriteWaitBackoffSteps (AwaitWrites): at most 5 s per 16
   // turns for a write that cannot finish in time. The count is per slot, not
@@ -654,6 +805,13 @@ struct ComponentTextCache::Impl {
       pending;
   std::array<std::shared_ptr<DurableCapture>, 2 * kPersistenceDepth>
       pending_durable;
+  // When the queue took each `pending` write (DurableCapture::queued holds
+  // it for pending_durable), numbered after TrySubmit accepts it; 0 before.
+  // The queue's single writer runs writes in that order (WritesAhead).
+  std::array<std::uint64_t, 2 * kPersistenceDepth> pending_queued{};
+  std::uint64_t queued_sequence{};
+  // Writes DiscardRetiredWrites is discarding, for their completion's log.
+  std::vector<cache::CheckpointId> retiring;
   // At most one pressure demotion may hold payload beyond logical removal.
   // A full queue or this occupied slot drops further victims immediately.
   std::shared_ptr<const cache::Checkpoint> demotion;
@@ -1097,7 +1255,10 @@ struct ComponentTextCache::Impl {
                   "schema=component-cache-v1 event=persistence_incomplete "
                   "checkpoint_id=" +
                       std::to_string(id.value) +
-                      " tokens=" + std::to_string(tokens));
+                      " tokens=" + std::to_string(tokens) +
+                      (std::ranges::find(retiring, id) != retiring.end()
+                           ? " reason=retired"
+                           : ""));
               return;
             }
             // Over the metadata allowance, older checkpoints retire first.
@@ -1418,8 +1579,10 @@ struct ComponentTextCache::Impl {
       const std::lock_guard lock(mutex);
       auto position = std::find(pending.begin(), pending.end(), nullptr);
       pending_slot = position - pending.begin();
-      if (position != pending.end())
+      if (position != pending.end()) {
         *position = checkpoint;
+        pending_queued[pending_slot] = 0;
+      }
     }
     if (pending_slot == pending.size())
       return skipped("pending_full");
@@ -1430,6 +1593,11 @@ struct ComponentTextCache::Impl {
           pending[pending_slot].reset();
       }
       return skipped("queue_refused");
+    }
+    {
+      const std::lock_guard lock(mutex);
+      if (pending[pending_slot] == checkpoint)
+        pending_queued[pending_slot] = ++queued_sequence;
     }
     return bytes;
   }
@@ -1657,6 +1825,10 @@ struct ComponentTextCache::Impl {
           pending_durable[pending_slot].reset();
       }
       return skipped("queue_refused");
+    }
+    {
+      const std::lock_guard lock(mutex);
+      capture->queued = ++queued_sequence;
     }
     return PayloadBytes(capture->manifest);
   }
@@ -2110,6 +2282,14 @@ ComponentTextCache::DiskMetadataTesting::DiskMetadataTesting(
 ComponentTextCache::DiskMetadataTesting::~DiskMetadataTesting() {
   disk_metadata_testing = previous_;
 }
+ComponentTextCache::WriteWaitTesting::WriteWaitTesting(
+    std::chrono::milliseconds cap)
+    : other_cap(cap), previous_(write_wait_testing) {
+  write_wait_testing = this;
+}
+ComponentTextCache::WriteWaitTesting::~WriteWaitTesting() {
+  write_wait_testing = previous_;
+}
 ComponentTextCache::~ComponentTextCache() = default;
 std::size_t ComponentTextCache::capacity() const noexcept {
   return impl_->entries.size();
@@ -2256,8 +2436,9 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
         break;
       std::optional<Impl::WriteWait> wait;
       try {
-        wait = impl_->AwaitedWrites(*entry, prompt, input, found, reuse,
-                                    waited_checkpoint);
+        wait = impl_->AwaitedWrites(
+            *entry, {impl_->identity, prompt, input, stable, reuse}, found,
+            waited_checkpoint);
       } catch (...) {
         // Waiting is optional: without a lookup or estimate, proceed.
       }
@@ -2292,6 +2473,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     if (entry->frontier_worker.joinable())
       entry->frontier_worker.join();
     auto slot = entry->slot->Acquire(live);
+    if (!live)
+      impl_->DiscardRetiredWrites(*entry);
     lease = std::make_unique<Lease>(std::make_unique<Lease::Impl>(
         impl_.get(), entry, std::move(slot), prompt, input, stable));
     auto& request = *lease->impl_;
