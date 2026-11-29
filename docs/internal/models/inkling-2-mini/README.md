@@ -85,10 +85,16 @@ weights (`dspark_fuse`, `dflare_norm`, padded `markov_w1`, `hidden_out`; now
 - **Attention.** `k_attn_kv` runs one block per KV head and split: each
   32-key tile of K and V goes once from memory to LDS for the head's 24 query
   rows (three query heads x 8 block rows; the block rows' own keys rounded to
-  F16), lanes score one key each, and the next tile loads while this one is
-  scored. As of November 2026 the global layer takes 434 µs at a 16,384-token
-  context and 814 µs at 32,000 (747 and 1,415 µs when every query head read
-  its KV head), a window layer 38 µs.
+  F16). Four waves take the scores with F16 WMMA (keys as rows, the queries
+  in registers), then every wave runs the online softmax and value sums of
+  three rows, and the next tile loads while this one is used. As of November
+  2026 the global layer takes 356 µs at a 16,384-token context and 657 µs at
+  32,000 (747 and 1,415 µs when every query head read its KV head), a window
+  layer about 38 µs.
+- **Q8 inputs.** The kernels that produce a Q8_0 matrix product's input
+  (embed, add-norm, SwiGLU, attention combine) also quantize it in the
+  product's scratch layout (`dsp::QuantOut`, the same values as
+  `k_quant_q8`), so the products (`Gemv8NQ`, `SketchGemvQ`) launch alone.
 - **Sketched head.** Greedy proposals read a two-bit sketch of the head
   (`dsp::BuildSketch2` at load: four levels per 32-weight group, an 8-bit log
   step under the row's largest; 42.7 MB) instead of its 160 MB. Each Markov

@@ -81,6 +81,7 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Drafter attention blocks of one KV head and its three query heads reading through L0 instead of LDS (Nov 29) | 887–1,095 µs against 812 at 16K: lower occupancy, no fewer DRAM reads |
 | Drafter Q8_0 rows repacked at load into 16-row tiles of aligned 32-byte quants with the scales apart (Nov 29) | equal: gate/up 204 against 206 GB/s, qkv 163 against 194 |
 | Target decode attention issuing the next tile's K after the score WMMA and its V after the value sums (same arithmetic, no extra registers) (Nov 29) | AR 512 / 16K / 32K 20.20 / 23.09 / 25.51 → 20.79 / 24.14 / 26.60 ms per token: slower everywhere |
+| Drafter Markov step as one launch (joint rows and state per block, state double-buffered), LR kernel writing its block maxima, last rescore block finishing the argmax (Nov 29) | propose equal (2.36–2.38 against 2.33–2.35 ms): back-to-back launches cost nothing measurable here; a serial `volatile` read of the 128 block results in the last block cost +0.15 ms |
 | Drafter Q8_0 GEMVs with four blocks of loads in flight per wave (Nov 29) | propose −0.03 ms, kept: standalone they already stream at 193–213 GB/s |
 | A proposal head of the first token ids, as the Qwen draft vocabulary (Nov 27) | not built: ids are not in frequency order here (the first 65,536 cover 25% of prose tokens, the 65,536 largest `markov_w1` rows 98.8%, the 32,768 largest 90.6%) |
 

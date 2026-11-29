@@ -12,6 +12,14 @@ inline constexpr int kEmbd = 2304, kQ = 3072, kKV = 1024, kHead = 128,
                      kJoint = 2 * kRank + 2 * kEmbd,  // 5120
     kBlock = 8, kFeat = 4, kLayers = 3;
 
+/// Optional Q8 quantization of a producer's F16 output, as Gemv8 does it
+/// (`qa`/`qs` in its scratch layout; rows row0 + r). qa null: none.
+struct QuantOut {
+  void* qa = nullptr;
+  float* qs = nullptr;
+  int row0 = 0;
+};
+
 /// mix[n][j] (j < 4: the three layers' context inputs, then the Markov head's)
 /// = rms_norm(sum_i alpha[j][i] * feat[n][i]) * w[j]; out16 gets F16 copies of
 /// j < 3 for the projections.
@@ -46,7 +54,7 @@ void KvStore(hipStream_t s, const KvStoreArgs& a);
 /// mask; h = rms_norm(x) * w (F32 and F16).
 void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            const int* anchor, const float* mask, const float* w, float* x,
-           float* h, _Float16* h16, float eps);
+           float* h, _Float16* h16, float eps, const QuantOut& q = {});
 
 /// Per-head RMS norm (weights [128]) and NeoX RoPE of the 8 block rows of Q
 /// [8][3072] and K [8][1024] at positions pos[0] + r, in place.
@@ -70,17 +78,18 @@ struct AttnArgs {
   float* ws;       // split workspace
   _Float16* out16;
   int nsplits = 32;
+  QuantOut quant{};  // optional Q8 of out16 (rows quant.row0 + r)
 };
 inline constexpr int kAttnSplits = 32;
 void Attn(hipStream_t s, const AttnArgs& a);
 
 /// x += y; h = rms_norm(x) * w (F32 and F16 copies), rows [0, n).
 void AddNorm(hipStream_t s, float* x, const float* y, const float* w, float* h,
-             _Float16* h16, int n, float eps);
+             _Float16* h16, int n, float eps, const QuantOut& q = {});
 /// out16 = silu(g) * u, [n][9216] from gu [n][2][9216]? (gate rows, then up
 /// rows, each [n][9216]).
 void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
-            int n);
+            int n, const QuantOut& q = {});
 
 /// One Markov RNN step of the chain (row `i` of the block):
 /// joint = W_j [state, w1[prev], h_i, f] + b; state = cand + sig(gate) (state -
@@ -136,6 +145,14 @@ void Argmax(hipStream_t s, const float* logits, int n, const int* map,
 /// and `qs` ([ntiles][K/32][16] float) are device quantization scratch.
 void Gemv8(hipStream_t s, const void* w, int m, int k, const _Float16* x,
            float* y, int nrows, void* qa, float* qs);
+/// Gemv8N / SketchGemv on input already in qa/qs (QuantQ8, or a producer's
+/// QuantOut).
+void QuantQ8(hipStream_t s, const _Float16* x, int nrows, int k, void* qa,
+             float* qs);
+void Gemv8NQ(hipStream_t s, int n, const void* const* w, const int* m, int k,
+             float* const* y, int nrows, const void* qa, const float* qs);
+void SketchGemvQ(hipStream_t s, const void* sketch, int m, float* y, int nrows,
+                 const void* qa, const float* qs);
 /// Gemv8 of n (<= 3) matrices of the same input in one launch.
 void Gemv8N(hipStream_t s, int n, const void* const* w, const int* m, int k,
             const _Float16* x, float* const* y, int nrows, void* qa, float* qs);

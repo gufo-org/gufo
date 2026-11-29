@@ -49,6 +49,26 @@ __device__ __forceinline__ float sigm(float x) {
   return 1.f / (1.f + __expf(-x));
 }
 
+// k_quant_q8 of one 32-value block held by a wave (lane l: value l): the same
+// int8 values and scale, stored at row `row` of the [ntiles][K/32][2][16] v4i
+// and [ntiles][K/32][16] layout. Lets a producer quantize its own output.
+__device__ __forceinline__ void quant_q8_block(_Float16 x16, int row, int b,
+                                               int nb, const QuantOut& q) {
+  const int l = threadIdx.x % 32;
+  const float v = (float)x16;
+  float mx = fabsf(v);
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+  const float sc = mx > 0.f ? mx / 127.f : 0.f;
+  const float inv = mx > 0.f ? 127.f / mx : 0.f;
+  const int tile = row / 16, r = row % 16;
+  const size_t qbase = ((size_t)tile * nb + b) * 32 + r + (l >= 16 ? 16 : 0);
+  ((int8_t*)q.qa)[qbase * 16 + (l % 16)] = (int8_t)__float2int_rn(v * inv);
+  if (l == 0)
+    q.qs[((size_t)tile * nb + b) * 16 + r] = sc;
+}
+
 // ---- feature mixes: block per (row, j) -------------------------------------
 __global__ void __launch_bounds__(256) k_mix(MixArgs a) {
   __shared__ float red[8];
@@ -118,7 +138,7 @@ __global__ void __launch_bounds__(256)
     k_embed(const uint8_t* __restrict__ emb, const float* __restrict__ tnorm,
             const int* __restrict__ anchor, const float* __restrict__ mask,
             const float* __restrict__ w, float* x, float* h, _Float16* h16,
-            float eps) {
+            float eps, QuantOut q) {
   __shared__ float red[8];
   const int r = blockIdx.x;
   float v[9], ss = 0.f;
@@ -156,6 +176,8 @@ __global__ void __launch_bounds__(256)
     const float y = v[t] * inv * w[c];
     h[o] = y;
     h16[o] = (_Float16)y;
+    if (q.qa != nullptr)
+      quant_q8_block((_Float16)y, q.row0 + r, c / 32, kEmbd / 32, q);
   }
 }
 
@@ -184,18 +206,30 @@ __global__ void __launch_bounds__(64)
 
 // ---- block attention
 // ---------------------------------------------------------------------------
+typedef _Float16 v16h_a __attribute__((ext_vector_type(16)));
+typedef float v8f_a __attribute__((ext_vector_type(8)));
+__device__ __forceinline__ v16h_a cat16h(uint4 x, uint4 y) {
+  union {
+    uint4 u[2];
+    v16h_a v;
+  } t;
+  t.u[0] = x;
+  t.u[1] = y;
+  return t.v;
+}
 // Every block row attends to the context rows [lo, pos) and to all 8 block
-// rows. Grid (KV head, split), 256 threads. Each
-// 32-key tile of K and V is read once from memory into LDS (F16; the block's
-// own keys rounded from F32) for the head's 24 query rows (3 query heads x 8
-// block rows); wave w owns rows 3w..3w+2 over every tile of the split. Lane l
-// scores key l of the tile, one max reduction per row and tile updates the
-// online softmax, then lane l sums dims 4l..4l+3 of the tile's values. The
-// next tile is loaded into registers while this one is scored. Writes one
-// partial (max, sum, values) per query head, row and split for
-// k_attn_combine.
+// rows. Grid (KV head, split), 256 threads. Each 32-key tile of K and V is
+// read once from memory into LDS (F16; the block's own keys rounded from F32)
+// for the head's 24 query rows (3 query heads x 8 block rows). Waves 0-3 take
+// the scores with F16 WMMA (keys as A rows, query rows as B columns, the
+// queries in registers); then wave w owns rows 3w..3w+2: one max reduction
+// per row and tile updates the online softmax, and lane l sums dims
+// 4l..4l+3 of the tile's values. The next tile is loaded into registers
+// while this one is used. Writes one partial (max, sum, values) per query
+// head, row and split for k_attn_combine.
 __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   constexpr int NQ = kBlock, NR = 3, KP = kHead + 8;  // padded K row (halfs)
+  constexpr int SR = 3 * NQ + 1;                      // padded score row
   const int kvh = blockIdx.x, split = blockIdx.y, t = threadIdx.x, w = t / 32,
             l = t % 32;
   const int pos = *a.pos;
@@ -205,19 +239,26 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   const int per = (nkeys + nsplits - 1) / nsplits;
   const int k0 = split * per, k1 = min(nkeys, k0 + per);
   constexpr float scale = 0.08838834764831845f;
-  __shared__ float4 sq[3 * NQ][kHead / 4];
   __shared__ __attribute__((aligned(16))) _Float16 sk[32][KP];
   __shared__ __attribute__((aligned(16))) _Float16 sv[32][kHead];
+  __shared__ float ss[32][SR];  // [key][row] scores
   __shared__ float4 sp[8][32];  // [wave][key] -> p of rows 0..2
-  for (int e = t; e < 3 * NQ * kHead / 4; e += 256) {
-    const int R = e / (kHead / 4), c = e % (kHead / 4);
-    const int h = kvh * 3 + R / NQ, r = R % NQ;
-    float4 v = ((const float4*)(a.q + (size_t)r * kQ + h * kHead))[c];
-    v.x *= scale;
-    v.y *= scale;
-    v.z *= scale;
-    v.w *= scale;
-    sq[R][c] = v;
+  // waves 0-3: key half kb of the tile, query rows 16 qg + j (j = lane % 16)
+  const int kb = w & 1, qg = (w >> 1) & 1, j16 = l & 15;
+  const int Rq = qg * 16 + j16;
+  v16h_a bq[8];
+  if (w < 4) {
+    const bool ok = Rq < 3 * NQ;
+    const float* qp =
+        a.q + (size_t)(Rq % NQ) * kQ + (kvh * 3 + (ok ? Rq / NQ : 0)) * kHead;
+#pragma unroll
+    for (int c = 0; c < 8; ++c) {
+      v16h_a v;
+#pragma unroll
+      for (int i = 0; i < 16; ++i)
+        v[i] = ok ? (_Float16)(qp[16 * c + i] * scale) : (_Float16)0.f;
+      bq[c] = v;
+    }
   }
   // thread t loads 16 dims (dims 16p..16p+15) of key t/8 of a tile
   const int lk = t / 8, lp = t % 8;
@@ -258,7 +299,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   if (k0 < k1)
     fetch(k0);
   for (int t0 = k0; t0 < k1; t0 += 32) {
-    __syncthreads();  // the previous tile is consumed (and sq is written)
+    __syncthreads();  // the previous tile is consumed
     *(uint4*)&sk[lk][16 * lp] = rk[0];
     *(uint4*)&sk[lk][16 * lp + 8] = rk[1];
     *(uint4*)&sv[lk][16 * lp] = rv[0];
@@ -266,25 +307,28 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
     __syncthreads();
     if (t0 + 32 < k1)
       fetch(t0 + 32);
-    float sc[NR] = {0.f, 0.f, 0.f};
-#pragma unroll 4
-    for (int c = 0; c < kHead / 8; ++c) {
-      const uint4 raw = *(const uint4*)&sk[l][8 * c];
-      const __half2* hp = (const __half2*)&raw;
-      const float2 f0 = __half22float2(hp[0]), f1 = __half22float2(hp[1]),
-                   f2 = __half22float2(hp[2]), f3 = __half22float2(hp[3]);
+    if (w < 4) {
+      const _Float16* kr = sk[kb * 16 + j16];
+      v8f_a c = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll
-      for (int r = 0; r < NR; ++r) {
-        const float4 q0 = sq[NR * w + r][2 * c], q1 = sq[NR * w + r][2 * c + 1];
-        sc[r] += f0.x * q0.x + f0.y * q0.y + f1.x * q0.z + f1.y * q0.w +
-                 f2.x * q1.x + f2.y * q1.y + f3.x * q1.z + f3.y * q1.w;
+      for (int q = 0; q < 8; ++q)
+        c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+            cat16h(*(const uint4*)(kr + 16 * q),
+                   *(const uint4*)(kr + 16 * q + 8)),
+            bq[q], c);
+      if (Rq < 3 * NQ) {
+        const int half = l >> 4;
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+          ss[kb * 16 + 2 * i + half][Rq] = c[i];
       }
     }
+    __syncthreads();
     const bool valid = t0 + l < k1;
     float pr[NR];
 #pragma unroll
     for (int r = 0; r < NR; ++r) {
-      const float x = valid ? sc[r] : -INFINITY;
+      const float x = valid ? ss[l][NR * w + r] : -INFINITY;
       float mt = x;
 #pragma unroll
       for (int y = 16; y > 0; y >>= 1)
@@ -368,14 +412,17 @@ __global__ void __launch_bounds__(128) k_attn_combine(AttnArgs a) {
     ss += ssum[x] * f;
     oo += ws[((size_t)x * NQ + r) * (kHead + 2) + 2 + d] * f;
   }
-  a.out16[(size_t)r * kQ + h * kHead + d] = (_Float16)(oo / ss);
+  const _Float16 y = (_Float16)(oo / ss);
+  a.out16[(size_t)r * kQ + h * kHead + d] = y;
+  if (a.quant.qa != nullptr)
+    quant_q8_block(y, a.quant.row0 + r, (h * kHead + d) / 32, kQ / 32, a.quant);
 }
 
 // ---- residual + norm
 // ----------------------------------------------------------
 __global__ void __launch_bounds__(256)
     k_add_norm(float* x, const float* y, const float* w, float* h,
-               _Float16* h16, float eps) {
+               _Float16* h16, float eps, QuantOut q) {
   __shared__ float red[8];
   const int r = blockIdx.x;
   float v[9], ss = 0.f;
@@ -395,16 +442,21 @@ __global__ void __launch_bounds__(256)
     h[o] = hv;
     if (h16)
       h16[o] = (_Float16)hv;
+    if (q.qa != nullptr)
+      quant_q8_block((_Float16)hv, q.row0 + r, c / 32, kEmbd / 32, q);
   }
 }
 
 __global__ void __launch_bounds__(256)
-    k_swiglu(const float* g, const float* u, _Float16* o, int n) {
+    k_swiglu(const float* g, const float* u, _Float16* o, int n, QuantOut q) {
   const int i = blockIdx.x * 256 + threadIdx.x;
-  if (i >= n)
+  if (i >= n)  // n % 32 == 0: whole waves leave
     return;
   const float gv = g[i];
-  o[i] = (_Float16)(gv * sigm(gv) * u[i]);
+  const _Float16 y = (_Float16)(gv * sigm(gv) * u[i]);
+  o[i] = y;
+  if (q.qa != nullptr)
+    quant_q8_block(y, q.row0 + i / kFf, (i % kFf) / 32, kFf / 32, q);
 }
 
 // ---- Markov RNN
@@ -1315,9 +1367,9 @@ void KvStore(hipStream_t s, const KvStoreArgs& a) {
 }
 void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            const int* anchor, const float* mask, const float* w, float* x,
-           float* h, _Float16* h16, float eps) {
+           float* h, _Float16* h16, float eps, const QuantOut& q) {
   k_embed<<<kBlock, 256, 0, s>>>(static_cast<const uint8_t*>(token_embd),
-                                 tok_norm, anchor, mask, w, x, h, h16, eps);
+                                 tok_norm, anchor, mask, w, x, h, h16, eps, q);
   Chk("embed");
 }
 void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
@@ -1332,13 +1384,13 @@ void Attn(hipStream_t s, const AttnArgs& a) {
   Chk("attn");
 }
 void AddNorm(hipStream_t s, float* x, const float* y, const float* w, float* h,
-             _Float16* h16, int n, float eps) {
-  k_add_norm<<<n, 256, 0, s>>>(x, y, w, h, h16, eps);
+             _Float16* h16, int n, float eps, const QuantOut& q) {
+  k_add_norm<<<n, 256, 0, s>>>(x, y, w, h, h16, eps, q);
   Chk("add_norm");
 }
 void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
-            int n) {
-  k_swiglu<<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n);
+            int n, const QuantOut& q) {
+  k_swiglu<<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n, q);
   Chk("swiglu");
 }
 void MarkovStep(hipStream_t s, const MarkovArgs& a) {
@@ -1391,9 +1443,8 @@ void Argmax(hipStream_t s, const float* logits, int n, const int* map,
   k_argmax2<<<1, 32, 0, s>>>(ws, nb, map, tokens, row, prev, conf);
   Chk("argmax");
 }
-void Gemv8N(hipStream_t s, int n, const void* const* w, const int* m, int k,
-            const _Float16* x, float* const* y, int nrows, void* qa,
-            float* qs) {
+void Gemv8NQ(hipStream_t s, int n, const void* const* w, const int* m, int k,
+             float* const* y, int nrows, const void* qa, const float* qs) {
   if (nrows < 1 || nrows > 64 || k % 32 != 0)
     throw std::runtime_error("inkling2 dspark: gemv8 shape");
   Gemv8Set set{};
@@ -1408,10 +1459,7 @@ void Gemv8N(hipStream_t s, int n, const void* const* w, const int* m, int k,
     set.blocks[i] = m[i] / 16;
     blocks += m[i] / 16;
   }
-  const int ntiles = (nrows + 15) / 16;
-  const int qwarps = ntiles * 16 * (k / 32);
-  v4i* qap = static_cast<v4i*>(qa);
-  k_quant_q8<<<(qwarps + 7) / 8, 256, 0, s>>>(x, nrows, k, qap, qs);
+  const v4i* qap = static_cast<const v4i*>(qa);
   constexpr int NW = 4;
   if (nrows <= 8)
     k_gemv_wmma<NW, 1, 4><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
@@ -1424,6 +1472,22 @@ void Gemv8N(hipStream_t s, int n, const void* const* w, const int* m, int k,
   else
     k_gemv_wmma<NW, 4, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
   Chk("gemv8");
+}
+void QuantQ8(hipStream_t s, const _Float16* x, int nrows, int k, void* qa,
+             float* qs) {
+  const int ntiles = (nrows + 15) / 16;
+  const int qwarps = ntiles * 16 * (k / 32);
+  k_quant_q8<<<(qwarps + 7) / 8, 256, 0, s>>>(x, nrows, k,
+                                              static_cast<v4i*>(qa), qs);
+  Chk("quant q8");
+}
+void Gemv8N(hipStream_t s, int n, const void* const* w, const int* m, int k,
+            const _Float16* x, float* const* y, int nrows, void* qa,
+            float* qs) {
+  if (nrows < 1 || nrows > 64 || k % 32 != 0)
+    throw std::runtime_error("inkling2 dspark: gemv8 shape");
+  QuantQ8(s, x, nrows, k, qa, qs);
+  Gemv8NQ(s, n, w, m, k, y, nrows, qa, qs);
 }
 void Gemv8(hipStream_t s, const void* w, int m, int k, const _Float16* x,
            float* y, int nrows, void* qa, float* qs) {
@@ -1469,15 +1533,11 @@ void BuildSketch2(hipStream_t s, const void* q8, int m, void* out) {
   (void)hipStreamSynchronize(s);
   (void)hipFree(steps);
 }
-void SketchGemv(hipStream_t s, const void* sketch, int m, const _Float16* x,
-                float* y, int nrows, void* qa, float* qs) {
+void SketchGemvQ(hipStream_t s, const void* sketch, int m, float* y, int nrows,
+                 const void* qa, const float* qs) {
   if (nrows < 1 || nrows > 64 || m % 16)
     throw std::runtime_error("inkling2 dspark: sketch gemv shape");
-  constexpr int k = kEmbd;
-  const int ntiles = (nrows + 15) / 16;
-  const int qwarps = ntiles * 16 * (k / 32);
-  v4i* qap = static_cast<v4i*>(qa);
-  k_quant_q8<<<(qwarps + 7) / 8, 256, 0, s>>>(x, nrows, k, qap, qs);
+  const v4i* qap = static_cast<const v4i*>(qa);
   auto* codes = static_cast<const uint2*>(sketch);
   auto* scales =
       reinterpret_cast<const uint8_t*>(codes + (std::size_t)m * kSkNb);
@@ -1499,6 +1559,13 @@ void SketchGemv(hipStream_t s, const void* sketch, int m, const _Float16* x,
     k_sketch_gemv<4, 8>
         <<<blocks, 128, 0, s>>>(codes, scales, hr, m, y, qap, qs, nrows);
   Chk("sketch gemv");
+}
+void SketchGemv(hipStream_t s, const void* sketch, int m, const _Float16* x,
+                float* y, int nrows, void* qa, float* qs) {
+  if (nrows < 1 || nrows > 64 || m % 16)
+    throw std::runtime_error("inkling2 dspark: sketch gemv shape");
+  QuantQ8(s, x, nrows, kEmbd, qa, qs);
+  SketchGemvQ(s, sketch, m, y, nrows, qa, qs);
 }
 void RescoreArgmax(hipStream_t s, float* logits, int n, const void* head,
                    int row, const void* qa, const float* qs, const float* lra,
