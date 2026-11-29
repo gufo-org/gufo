@@ -13,10 +13,12 @@
 
 namespace gufo::ext {
 
-/// A query or one document: text, image and video parts in order, as
+/// A query or one document: text, image, audio and video parts in order, as
 /// embeddings take them (`EmbeddingPart`; an image is a URL or data URL, a
-/// video a URL or base64 data). The host sends no audio parts; a document may
-/// be one empty text part, a query never is.
+/// video or audio clip a URL or base64 data). The host passes every kind it
+/// parses; a runner returns `RerankStatus::kUnsupportedInput` for a kind its
+/// model cannot score. A document may be one empty text part, a query never
+/// is.
 struct RerankInput {
   std::vector<EmbeddingPart> content;
 };

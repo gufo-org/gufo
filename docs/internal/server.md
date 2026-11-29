@@ -511,7 +511,7 @@ cache snapshots. HTTP handlers do not implement model kernels.
 | `GET` | `/v1/realtime` | `serve asr`: transcription sessions, and spoken conversations for models that hear and speak |
 | `GET` | `/voice` | `serve asr` with a conversational model: a browser client of `/v1/realtime` |
 | `POST` | `/v1/systemone` | A decision model is configured with `gufo serve decision` |
-| `POST` | `/v1/rerank`, `/v1/reranking`, `/rerank` | A reranking model is configured with `gufo serve rerank`. A text server answers 501, and other servers answer 404 |
+| `POST` | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` | A reranking model is configured with `gufo serve rerank`. A text server answers 501, and other servers answer 404 |
 | `POST` | `/v1/images/generations` | Qwen-Image-2.1 image serving is configured |
 | `POST` | `/v1/images/edits` | Qwen-Image-2.1 image serving is configured |
 | `POST` | `/sdapi/v1/txt2img`, `/sdapi/v1/img2img` | Image serving is configured; the [A1111 image API](#a1111-image-api). A text server answers 501 |
@@ -1617,7 +1617,8 @@ a restart is the only recovery.
 ## Reranking
 
 `gufo serve rerank` scores documents against a query. `POST /v1/rerank`,
-`/v1/reranking` and `/rerank` share one handler, `HandleRerankApiRequest`,
+`/v1/reranking`, `/rerank` and `/reranking`, the routes llama-server serves and
+llama-swap forwards, share one handler, `HandleRerankApiRequest`,
 which the server calls before the route table so that a rerank-only server
 needs no text backend and the llama-server stubs do not shadow it. Without a
 rerank service, a text server keeps the stubs and answers 501, and other
@@ -1648,14 +1649,16 @@ tokens of every document scored, not only the ones returned. Scores are the mode
 
 | Field | Rule |
 | --- | --- |
-| `query` | Required. A string, `{"text": ...}` or `{"content": [...]}`; empty is a 400 `empty_query`. |
-| `documents`, else `texts` | A non-empty array of strings, `{"text": ...}` or `{"content": [...]}` objects, at most `RerankService::kMaxDocuments` (2,048). |
-| `content` | The typed parts of [embeddings](#embeddings), in order: `text`, `image_url` and `input_video` (`data` or `url`). Another type, `input_audio` among them, is a 400 `unsupported_input`; only empty text is a 400 `empty_input`. |
+| `query` | Required. A string, a `{"text", "image"}` object or `{"content": [...]}`; empty is a 400 `empty_query`. |
+| `documents`, else `texts` | A non-empty array of strings, `{"text", "image"}` objects or `{"content": [...]}` objects, at most `RerankService::kMaxDocuments` (2,048). |
+| `text`, `image` | llama-server's object form: each a string or a non-empty array of strings, the images after the text. An image is a URL, a data URL or raw base64. |
+| `content` | The typed parts of [embeddings](#embeddings), in order: `text`, `image_url`, `input_video` and `input_audio` (`data` or `url`), plus vLLM's `video_url` (`{"url"}`). Another type is a 400 `unsupported_input`; only empty text is a 400 `empty_input`. |
 | `top_n` | An integer from 0; defaults to the document count and is clamped to it. Negative is a 400 `invalid_top_n`. |
 | `return_text` | Read in the TEI form only. |
+| `return_documents` | Read in the Jina form only, default false as in llama-server. Each result then carries `document`: `{"text": ...}` for a string, the object as sent otherwise, as vLLM and Jina return it. |
 | `instruction`, `truncate` | Gufo members passed to the runner in `RerankRequestOptions`. |
 | `model` | Optional; a served ID or alias, else 404 `model_not_found`. The response carries the primary ID. |
-| Any member other than `text` or `content` (such as `image` or `video`) in a query or document | 400 `unsupported_input`. Null members are ignored; `text` with `content` is a 400. |
+| Any member other than `text`, `image` or `content` (such as `video`) in a query or document | 400 `unsupported_input`. Null members are ignored; `text` or `image` with `content` is a 400. |
 
 The service hands the whole request to the runner in one call, the query and
 each document as a `RerankInput` of `EmbeddingPart`s. The host reads no media;

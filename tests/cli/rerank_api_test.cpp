@@ -180,6 +180,7 @@ void TestPaths() {
   Check(IsRerankApiPath("/v1/rerank"), "/v1/rerank");
   Check(IsRerankApiPath("/v1/reranking"), "/v1/reranking");
   Check(IsRerankApiPath("/rerank"), "/rerank");
+  Check(IsRerankApiPath("/reranking"), "/reranking");
   Check(!IsRerankApiPath("/v1/embeddings"), "other path");
   Check(!IsRerankApiPath("/v1/rerank/"), "trailing slash");
   Fixture fixture;
@@ -191,7 +192,8 @@ void TestPaths() {
 }
 
 void TestJinaForm() {
-  for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank"}) {
+  for (const char* path :
+       {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking"}) {
     Fixture fixture;
     const auto response = fixture.Post(
         path,
@@ -367,6 +369,93 @@ void TestContentParts() {
         "return_text joins text parts");
 }
 
+void TestLlamaServerObjectForm() {
+  // llama-server's `{"text", "image"}` objects: strings or arrays, the images
+  // after the text; raw base64 becomes a data URL.
+  Fixture fixture;
+  const auto response = fixture.Post(
+      "/v1/rerank",
+      R"({"query":{"text":["a ","car"],"image":"https://example.com/q.png"},)"
+      R"("documents":[{"image":["AAAA","data:image/png;base64,BBBB"],"text":"t"},{"image":"CCCC"}]})");
+  Check(response.status == 200, "object form: " + response.body);
+  const auto& query = fixture.recorder.query_input.content;
+  Check(query.size() == 3 && query[0].value == "a " &&
+            query[1].value == "car" &&
+            query[2].type == EmbeddingPart::Type::kImage &&
+            query[2].value == "https://example.com/q.png",
+        "query text then image");
+  const auto& first = fixture.recorder.inputs[0].content;
+  Check(first.size() == 3 && first[0].type == EmbeddingPart::Type::kText &&
+            first[0].value == "t" &&
+            first[1].value == "data:image/jpeg;base64,AAAA" &&
+            first[2].value == "data:image/png;base64,BBBB",
+        "text before images, raw base64 as a data URL");
+  const auto& second = fixture.recorder.inputs[1].content;
+  Check(second.size() == 1 && second[0].type == EmbeddingPart::Type::kImage,
+        "an image-only document");
+}
+
+void TestVllmAndAudioParts() {
+  // vLLM's `video_url` and embeddings' `input_audio` reach the runner, which
+  // decides whether it scores them.
+  Fixture fixture;
+  const auto response = fixture.Post(
+      "/v1/rerank",
+      R"({"query":"q","documents":[{"content":[{"type":"video_url","video_url":{"url":"https://example.com/v.mp4"}}]},)"
+      R"({"content":[{"type":"input_audio","input_audio":{"data":"AAAA","format":"wav"}}]}]})");
+  Check(response.status == 200, "vLLM and audio parts: " + response.body);
+  const auto& inputs = fixture.recorder.inputs;
+  Check(inputs[0].content.size() == 1 &&
+            inputs[0].content[0].type == EmbeddingPart::Type::kVideo &&
+            inputs[0].content[0].value == "https://example.com/v.mp4",
+        "video_url");
+  Check(inputs[1].content.size() == 1 &&
+            inputs[1].content[0].type == EmbeddingPart::Type::kAudio &&
+            inputs[1].content[0].value == "AAAA",
+        "input_audio");
+}
+
+void TestReturnDocuments() {
+  Fixture fixture;
+  const auto root = Parse(fixture.Post(
+      "/v1/rerank",
+      R"({"query":"q","return_documents":true,"top_n":2,"documents":["a",{"text":"abc"},{"content":[{"type":"text","text":"ab"}]}]})"));
+  const auto* results = root.find("results");
+  Check(results != nullptr && results->size() == 2, "top_n with documents");
+  const auto* best = results->items()[0].find("document");
+  Check(
+      best != nullptr && best->member_str("text") == "abc" && best->size() == 1,
+      "an object comes back as sent");
+  const auto* second = results->items()[1].find("document");
+  Check(second != nullptr && second->find("content") != nullptr,
+        "content objects come back as sent");
+  const auto strings = Parse(fixture.Post(
+      "/v1/rerank",
+      R"({"query":"q","return_documents":true,"documents":["xy"]})"));
+  Check(strings.find("results")
+                ->items()[0]
+                .find("document")
+                ->member_str("text") == "xy",
+        "a string comes back as {text}");
+  const auto off = Parse(fixture.Post(
+      "/v1/rerank",
+      R"({"query":"q","return_documents":false,"documents":["a"]})"));
+  Check(off.find("results")->items()[0].find("document") == nullptr,
+        "no documents when false");
+  const auto plain =
+      Parse(fixture.Post("/v1/rerank", R"({"query":"q","documents":["a"]})"));
+  Check(plain.find("results")->items()[0].find("document") == nullptr,
+        "no documents by default, as llama-server");
+  const auto tei = Parse(fixture.Post(
+      "/rerank", R"({"query":"q","return_documents":true,"texts":["a"]})"));
+  Check(tei.items()[0].find("document") == nullptr,
+        "return_documents is read in the Jina form only");
+  ExpectError(
+      fixture.Post("/v1/rerank",
+                   R"({"query":"q","return_documents":1,"documents":["a"]})"),
+      400, "invalid_parameter_type", "return_documents type");
+}
+
 void TestContentPartErrors() {
   Fixture fixture;
   const auto document = [&](const std::string& item) {
@@ -396,8 +485,23 @@ void TestContentPartErrors() {
        "invalid_parameter_type"},
       {R"({"content":[{"type":"input_video","input_video":{"url":"x","fps":1}}]})",
        "invalid_parameter_type"},
-      {R"({"content":[{"type":"input_audio","input_audio":{"data":"x"}}]})",
-       "unsupported_input"},
+      {R"({"content":[{"type":"input_audio","input_audio":{"data":""}}]})",
+       "invalid_parameter_type"},
+      {R"({"content":[{"type":"input_audio","input_audio":{"data":"x","rate":1}}]})",
+       "invalid_parameter_type"},
+      {R"({"content":[{"type":"video_url","video_url":{"url":""}}]})",
+       "invalid_parameter_type"},
+      {R"({"content":[{"type":"video_url","video_url":{"url":"x","fps":1}}]})",
+       "invalid_parameter_type"},
+      {R"({"content":[{"type":"text","text":"a"}],"image":"x"})",
+       "invalid_parameter_type"},
+      {R"({"text":["a",1]})", "invalid_parameter_type"},
+      {R"({"text":[]})", "invalid_parameter_type"},
+      {R"({"text":3})", "invalid_parameter_type"},
+      {R"({"image":""})", "invalid_parameter_type"},
+      {R"({"image":[]})", "invalid_parameter_type"},
+      {R"({"image":["x",""]})", "invalid_parameter_type"},
+      {R"({})", "invalid_parameter_type"},
       {R"({"content":[{"type":"other"}]})", "unsupported_input"},
       {R"({"content":[{"type":"text","text":""}]})", "empty_input"},
   };
@@ -490,14 +594,6 @@ void TestRequestErrors() {
   ExpectError(
       fixture.Post("/v1/rerank", R"({"query":"q","documents":["a",null]})"),
       400, "invalid_parameter_type", "null document");
-  ExpectError(
-      fixture.Post("/v1/rerank",
-                   R"({"query":"q","documents":[{"text":"a","image":"x"}]})"),
-      400, "unsupported_input", "image document");
-  ExpectError(
-      fixture.Post("/v1/rerank",
-                   R"({"query":{"text":"q","image":"x"},"documents":["a"]})"),
-      400, "unsupported_input", "image query");
   for (const char* member :
        {R"("video":"x")", R"("fps":1)", R"("max_frames":4)", R"("other":1)"}) {
     ExpectError(
@@ -859,6 +955,9 @@ int main() {
   TestTeiForm();
   TestObjectForms();
   TestContentParts();
+  TestLlamaServerObjectForm();
+  TestVllmAndAudioParts();
+  TestReturnDocuments();
   TestContentPartErrors();
   TestUnsupportedPartsAreRejected();
   TestNullMembersAreIgnored();
