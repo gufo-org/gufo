@@ -93,6 +93,8 @@ private:
 };
 
 class StringLexeme final : public JsonSchemaLexeme {
+  friend class RawStringLexeme;
+
   enum Phase : std::uint32_t {
     Body,
     Escape,
@@ -138,10 +140,32 @@ public:
                           std::size_t token_bytes) const override {
     if (encoded.empty())
       return;
-    State state{};
+    auto state = Load(encoded);
+    Canonicalize(state, token_bytes);
+    Store(encoded.data(), state);
+  }
+
+private:
+  static State Load(std::string_view encoded) {
+    State state;
     if (encoded.size() != sizeof(state))
       throw std::logic_error("invalid JSON string matcher state");
     std::memcpy(state.data(), encoded.data(), sizeof(state));
+    return state;
+  }
+  static void Store(char* encoded, const State& state) {
+    std::memcpy(encoded, state.data(), sizeof(state));
+  }
+  State Start() const {
+    State state{};
+    state[Dfa] = regex_->Start();
+    return state;
+  }
+  bool CanClose(const State& state) const {
+    return state[Mode] == Body && state[Count] >= minimum_ &&
+           regex_->Accepting(state[Dfa]);
+  }
+  void Canonicalize(State& state, std::size_t token_bytes) const {
     // A token can complete at most one Unicode character per byte. If even
     // its longest accepting suffix fits, the upper bound cannot affect its
     // mask. Only canonicalize the cache key; the request keeps its true count.
@@ -154,8 +178,9 @@ public:
     } else if (state[Count] >= minimum_ && maximum_ - state[Count] >= window) {
       state[Count] = minimum_;
     }
-    encoded.assign(reinterpret_cast<const char*>(state.data()), sizeof(state));
   }
+
+public:
   Match Check(std::string_view bytes) const override {
     std::string state;
     Match result{true, false};
@@ -167,161 +192,161 @@ public:
     return result;
   }
   Match Advance(std::string& encoded, unsigned char byte) const override {
-    State state{};
     if (encoded.empty()) {
       if (byte != '"')
         return {};
-      state[Dfa] = regex_->Start();
-    } else {
-      if (encoded.size() != sizeof(state))
-        throw std::logic_error("invalid JSON string matcher state");
-      std::memcpy(state.data(), encoded.data(), sizeof(state));
-      switch (state[Mode]) {
-        case Body:
-          if (byte == '"')
-            return {false,
-                    state[Count] >= minimum_ && regex_->Accepting(state[Dfa])};
-          if (byte == '\\') {
-            state[Mode] = Escape;
-          } else if (byte < 0x20) {
-            return {};
-          } else if (byte < 0x80) {
-            if (!Character(state, byte))
-              return {};
-          } else {
-            const unsigned width = byte >= 0xc2 && byte <= 0xdf   ? 2
-                                   : byte >= 0xe0 && byte <= 0xef ? 3
-                                   : byte >= 0xf0 && byte <= 0xf4 ? 4
-                                                                  : 0;
-            if (!width)
-              return {};
-            state[Mode] = Utf8;
-            if (scalar_only_) {
-              const auto low = byte == 0xe0 ? 0xa0 : byte == 0xf0 ? 0x90 : 0x80;
-              const auto high = byte == 0xed   ? 0x9f
-                                : byte == 0xf4 ? 0x8f
-                                               : 0xbf;
-              state[Value] = (low << 8) | high;
-              state[Extra] = width - 1;
-            } else {
-              state[Value] = byte & ((1U << (7 - width)) - 1);
-              state[Extra] = (width << 8) | (width - 1);
-            }
-          }
-          break;
-        case Escape:
-          if (byte == 'u') {
-            state[Mode] = Hex;
-            state[Extra] = 4;
-          } else {
-            const auto index = std::string_view("\"\\/bfnrt").find(byte);
-            if (index == std::string_view::npos)
-              return {};
-            constexpr std::array<unsigned char, 8> values{
-                '"', '\\', '/', '\b', '\f', '\n', '\r', '\t'};
-            if (!Character(state, values[index]))
-              return {};
-          }
-          break;
-        case LowSlash:
-          if (byte != '\\')
-            return {};
-          state[Mode] = LowU;
-          break;
-        case LowU:
-          if (byte != 'u')
-            return {};
-          state[Mode] = LowHex;
-          state[Extra] = (state[Value] << 8) | 4;
-          state[Value] = 0;
-          break;
-        case Hex:
-        case LowHex: {
-          const int digit = byte >= '0' && byte <= '9'   ? byte - '0'
-                            : byte >= 'a' && byte <= 'f' ? byte - 'a' + 10
-                            : byte >= 'A' && byte <= 'F' ? byte - 'A' + 10
-                                                         : -1;
-          if (digit < 0)
-            return {};
-          if (scalar_only_) {
-            const auto remaining = state[Extra] & 0xff;
-            if (state[Mode] == LowHex) {
-              if ((remaining == 4 && digit != 13) ||
-                  (remaining == 3 && digit < 12))
-                return {};
-            } else if (remaining == 4) {
-              state[Value] = digit == 13 ? 1 : 0;
-            } else if (remaining == 3 && state[Value] == 1) {
-              if (digit >= 12)
-                return {};
-              state[Value] = digit >= 8 ? 2 : 0;
-            }
-            --state[Extra];
-            if (!(state[Extra] & 0xff)) {
-              if (state[Mode] == Hex && state[Value] == 2) {
-                state[Value] = 0xd800;
-                state[Mode] = LowSlash;
-              } else if (!Character(state, 0)) {
-                return {};
-              }
-            }
-            break;
-          }
-          state[Value] = (state[Value] << 4) | digit;
-          --state[Extra];
-          if (!(state[Extra] & 0xff)) {
-            auto cp = state[Value];
-            if (state[Mode] == LowHex) {
-              if (cp < 0xdc00 || cp > 0xdfff)
-                return {};
-              cp =
-                  0x10000 + ((state[Extra] >> 8) - 0xd800) * 1024 + cp - 0xdc00;
-            } else if (cp >= 0xd800 && cp <= 0xdbff) {
-              state[Mode] = LowSlash;
-              state[Extra] = 0;
-              break;
-            }
-            if (!Character(state, cp))
-              return {};
-          }
-          break;
-        }
-        case Utf8:
-          if (scalar_only_) {
-            if (byte < (state[Value] >> 8) || byte > (state[Value] & 0xff))
-              return {};
-            if (!--state[Extra]) {
-              if (!Character(state, 0))
-                return {};
-            } else {
-              state[Value] = (0x80 << 8) | 0xbf;
-            }
-            break;
-          }
-          if (byte < 0x80 || byte > 0xbf)
-            return {};
-          state[Value] = (state[Value] << 6) | (byte & 0x3f);
-          --state[Extra];
-          if (!(state[Extra] & 0xff)) {
-            const auto width = state[Extra] >> 8;
-            const auto minimum = width == 2   ? 0x80U
-                                 : width == 3 ? 0x800U
-                                              : 0x10000U;
-            if (state[Value] < minimum || !Character(state, state[Value]))
-              return {};
-          }
-          break;
-        default:
-          throw std::logic_error("invalid JSON string matcher phase");
-      }
+      encoded.resize(sizeof(State));
+      Store(encoded.data(), Start());
+      return {true, false};
     }
-    if (state[Mode] != Body && !Pending(state))
-      return {};
-    encoded.assign(reinterpret_cast<const char*>(state.data()), sizeof(state));
-    return {true, false};
+    auto state = Load(encoded);
+    const auto result = AdvanceState(state, byte);
+    if (result.prefix)
+      Store(encoded.data(), state);
+    return result;
   }
 
 private:
+  Match AdvanceState(State& state, unsigned char byte) const {
+    switch (state[Mode]) {
+      case Body:
+        if (byte == '"')
+          return {false, CanClose(state)};
+        if (byte == '\\') {
+          state[Mode] = Escape;
+        } else if (byte < 0x20) {
+          return {};
+        } else if (byte < 0x80) {
+          if (!Character(state, byte))
+            return {};
+        } else {
+          const unsigned width = byte >= 0xc2 && byte <= 0xdf   ? 2
+                                 : byte >= 0xe0 && byte <= 0xef ? 3
+                                 : byte >= 0xf0 && byte <= 0xf4 ? 4
+                                                                : 0;
+          if (!width)
+            return {};
+          state[Mode] = Utf8;
+          if (scalar_only_) {
+            const auto low = byte == 0xe0 ? 0xa0 : byte == 0xf0 ? 0x90 : 0x80;
+            const auto high = byte == 0xed ? 0x9f : byte == 0xf4 ? 0x8f : 0xbf;
+            state[Value] = (low << 8) | high;
+            state[Extra] = width - 1;
+          } else {
+            state[Value] = byte & ((1U << (7 - width)) - 1);
+            state[Extra] = (width << 8) | (width - 1);
+          }
+        }
+        break;
+      case Escape:
+        if (byte == 'u') {
+          state[Mode] = Hex;
+          state[Extra] = 4;
+        } else {
+          const auto index = std::string_view("\"\\/bfnrt").find(byte);
+          if (index == std::string_view::npos)
+            return {};
+          constexpr std::array<unsigned char, 8> values{'"',  '\\', '/',  '\b',
+                                                        '\f', '\n', '\r', '\t'};
+          if (!Character(state, values[index]))
+            return {};
+        }
+        break;
+      case LowSlash:
+        if (byte != '\\')
+          return {};
+        state[Mode] = LowU;
+        break;
+      case LowU:
+        if (byte != 'u')
+          return {};
+        state[Mode] = LowHex;
+        state[Extra] = (state[Value] << 8) | 4;
+        state[Value] = 0;
+        break;
+      case Hex:
+      case LowHex: {
+        const int digit = byte >= '0' && byte <= '9'   ? byte - '0'
+                          : byte >= 'a' && byte <= 'f' ? byte - 'a' + 10
+                          : byte >= 'A' && byte <= 'F' ? byte - 'A' + 10
+                                                       : -1;
+        if (digit < 0)
+          return {};
+        if (scalar_only_) {
+          const auto remaining = state[Extra] & 0xff;
+          if (state[Mode] == LowHex) {
+            if ((remaining == 4 && digit != 13) ||
+                (remaining == 3 && digit < 12))
+              return {};
+          } else if (remaining == 4) {
+            state[Value] = digit == 13 ? 1 : 0;
+          } else if (remaining == 3 && state[Value] == 1) {
+            if (digit >= 12)
+              return {};
+            state[Value] = digit >= 8 ? 2 : 0;
+          }
+          --state[Extra];
+          if (!(state[Extra] & 0xff)) {
+            if (state[Mode] == Hex && state[Value] == 2) {
+              state[Value] = 0xd800;
+              state[Mode] = LowSlash;
+            } else if (!Character(state, 0)) {
+              return {};
+            }
+          }
+          break;
+        }
+        state[Value] = (state[Value] << 4) | digit;
+        --state[Extra];
+        if (!(state[Extra] & 0xff)) {
+          auto cp = state[Value];
+          if (state[Mode] == LowHex) {
+            if (cp < 0xdc00 || cp > 0xdfff)
+              return {};
+            cp = 0x10000 + ((state[Extra] >> 8) - 0xd800) * 1024 + cp - 0xdc00;
+          } else if (cp >= 0xd800 && cp <= 0xdbff) {
+            state[Mode] = LowSlash;
+            state[Extra] = 0;
+            break;
+          }
+          if (!Character(state, cp))
+            return {};
+        }
+        break;
+      }
+      case Utf8:
+        if (scalar_only_) {
+          if (byte < (state[Value] >> 8) || byte > (state[Value] & 0xff))
+            return {};
+          if (!--state[Extra]) {
+            if (!Character(state, 0))
+              return {};
+          } else {
+            state[Value] = (0x80 << 8) | 0xbf;
+          }
+          break;
+        }
+        if (byte < 0x80 || byte > 0xbf)
+          return {};
+        state[Value] = (state[Value] << 6) | (byte & 0x3f);
+        --state[Extra];
+        if (!(state[Extra] & 0xff)) {
+          const auto width = state[Extra] >> 8;
+          const auto minimum = width == 2   ? 0x80U
+                               : width == 3 ? 0x800U
+                                            : 0x10000U;
+          if (state[Value] < minimum || !Character(state, state[Value]))
+            return {};
+        }
+        break;
+      default:
+        throw std::logic_error("invalid JSON string matcher phase");
+    }
+    if (state[Mode] != Body && !Pending(state))
+      return {};
+    return {true, false};
+  }
+
   std::uint32_t RemainingMinimum(std::uint32_t count) const {
     return count >= minimum_ ? 0 : minimum_ - count;
   }
@@ -396,26 +421,28 @@ private:
 class RawStringLexeme final : public JsonSchemaLexeme {
 public:
   RawStringLexeme(const json::Value& schema, std::string delimiter)
-      : string_(JsonSchemaLexeme::String(schema)),
+      : string_(schema),
         delimiter_(std::move(delimiter)),
+        failure_(delimiter_.size()),
         can_close_(delimiter_.size(), true) {
-    for (std::size_t matched = 1; matched < delimiter_.size(); ++matched) {
-      const auto suffix = delimiter_.substr(0, matched) + delimiter_;
-      can_close_[matched] = suffix.find(delimiter_) == matched;
+    for (std::size_t i = 1; i < delimiter_.size(); ++i) {
+      failure_[i] = AdvanceDelimiter(failure_[i - 1], delimiter_[i]);
+      const auto suffix = delimiter_.substr(0, i) + delimiter_;
+      can_close_[i] = suffix.find(delimiter_) == i;
     }
   }
   bool CacheTransitions() const override { return true; }
-  void CanonicalMaskState(std::string& state,
+  void CanonicalMaskState(std::string& encoded,
                           std::size_t token_bytes) const override {
-    if (state.empty())
+    if (encoded.empty())
       return;
-    auto inner = state.substr(1);
-    string_->CanonicalMaskState(inner, token_bytes);
-    state.replace(1, std::string::npos, inner);
+    auto state = StringLexeme::Load(std::string_view(encoded).substr(1));
+    string_.Canonicalize(state, token_bytes);
+    StringLexeme::Store(encoded.data() + 1, state);
   }
   Match Check(std::string_view bytes) const override {
     std::string state;
-    Match result{true, string_->Check("\"\"").complete};
+    Match result{true, string_.CanClose(string_.Start())};
     for (const unsigned char byte : bytes) {
       result = Advance(state, byte);
       if (!result.prefix)
@@ -424,48 +451,52 @@ public:
     return result;
   }
   Match Advance(std::string& encoded, unsigned char byte) const override {
-    auto state = encoded.empty() ? std::string() : encoded.substr(1);
-    std::string suffix(delimiter_.substr(
-        0, encoded.empty() ? 0 : static_cast<unsigned char>(encoded.front())));
-    suffix += static_cast<char>(byte);
-    auto matched = std::min(suffix.size(), delimiter_.size());
-    while (matched && !suffix.ends_with(delimiter_.substr(0, matched)))
-      --matched;
+    if (delimiter_.empty())
+      return {};
+    const auto matched = AdvanceDelimiter(
+        encoded.empty() ? 0 : static_cast<unsigned char>(encoded.front()),
+        byte);
     if (matched == delimiter_.size())
       return {};
-    if (state.empty())
-      string_->Advance(state, '"');
+    auto state = encoded.empty()
+                     ? string_.Start()
+                     : StringLexeme::Load(std::string_view(encoded).substr(1));
     Match result;
     if (byte == '"' || byte == '\\') {
-      result = string_->Advance(state, '\\');
+      result = string_.AdvanceState(state, '\\');
       if (result.prefix)
-        result = string_->Advance(state, byte);
+        result = string_.AdvanceState(state, byte);
     } else if (byte < 0x20) {
       constexpr char hex[] = "0123456789abcdef";
       for (const unsigned char part :
-           std::string{'\\', 'u', '0', '0', hex[byte >> 4], hex[byte & 15]}) {
-        result = string_->Advance(state, part);
+           std::array{'\\', 'u', '0', '0', hex[byte >> 4], hex[byte & 15]}) {
+        result = string_.AdvanceState(state, part);
         if (!result.prefix)
           return {};
       }
     } else {
-      result = string_->Advance(state, byte);
+      result = string_.AdvanceState(state, byte);
     }
     if (!result.prefix)
       return {};
-    auto closing = state;
-    encoded.assign(1, static_cast<char>(matched));
-    encoded += state;
+    encoded.resize(1 + sizeof(state));
+    encoded.front() = static_cast<char>(matched);
+    StringLexeme::Store(encoded.data() + 1, state);
     // The first delimiter must begin after the value, not inside a trailing
-    // prefix. For "\n</parameter>\n", a value ending in "\n</parameter>"
-    // would otherwise admit duplicated closers and disagree with the parser.
-    return {true,
-            can_close_[matched] && string_->Advance(closing, '"').complete};
+    // prefix. A value ending in a partial closer must not admit two closers.
+    return {true, can_close_[matched] && string_.CanClose(state)};
   }
 
 private:
-  std::shared_ptr<const JsonSchemaLexeme> string_;
+  std::size_t AdvanceDelimiter(std::size_t matched, unsigned char byte) const {
+    while (matched && static_cast<unsigned char>(delimiter_[matched]) != byte)
+      matched = failure_[matched - 1];
+    return matched + (static_cast<unsigned char>(delimiter_[matched]) == byte);
+  }
+
+  StringLexeme string_;
   std::string delimiter_;
+  std::vector<std::size_t> failure_;
   std::vector<bool> can_close_;
 };
 
