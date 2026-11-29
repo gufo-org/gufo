@@ -618,8 +618,12 @@ slot, it waits for each pending write that reads it in place and is worth it:
 The acquire marks only the slot busy, so another session can take a different
 slot meanwhile. It polls for cancellation. The writer does not yield to the
 waiting slot, but it still yields to other busy sessions for up to its usual
-500 ms, so decoders running beside the wait keep their pace. Idle preservation
-of other slots still pauses until the wait ends.
+500 ms, so decoders running beside the wait keep their pace. That window
+starts when the writer takes the job, so a write that starts during the wait,
+and each write queued ahead of it, can still yield up to 500 ms to other busy
+sessions. Under concurrent decode, a wait with a shorter limit may then time
+out. This includes an inline wait, during which those sessions can't step.
+Idle preservation of other slots still pauses until the wait ends.
 While decoders or captures run, the wait runs beside them on its own thread,
 with or without a copy engine, because it touches no stream. It runs inline on
 the scheduler thread, stopping them, only when its limit is shorter than the
@@ -639,12 +643,16 @@ conversation, because it bounds how long admission stalls on that slot. When
 two conversations alternate on one slot, a timeout for one's write also skips
 the next wait for the other's write, and a published wait for either resets
 the count. A lineage would not key it reliably: a turn whose write never
-published and that prefills cold starts a new lineage. The scheduler already parks requests whose
-pending publication gains more than 4096 tokens (`publication_wait`). This
-wait covers smaller gains and slot conflicts, and it skips the write that
-request was parked on. A turn that waited then restores the whole
-conversation from disk. As of November 2026, the CPU agent-loop test waits 43
-to 78 ms per turn for its 3.7 to 6.3 MB writes.
+published and that prefills cold starts a new lineage. The timed-out write's
+prefix identity would survive that, but admission stalls per slot whichever
+conversation's write it waits for, so the slot is the key that bounds it.
+
+The scheduler already parks requests whose pending publication gains more than
+4096 tokens (`publication_wait`). This wait covers smaller gains and slot
+conflicts, and it skips the write that request was parked on. A turn that
+waited then restores the whole conversation from disk. As of November 2026,
+the CPU agent-loop test waits 43 to 78 ms per turn for its 3.7 to 6.3 MB
+writes.
 
 When the disk capture finds no room on disk either,
 `capture_refused reason=over_budget` names the `site`. A deeper

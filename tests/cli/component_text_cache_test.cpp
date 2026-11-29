@@ -5790,7 +5790,12 @@ void InPlaceWriteWaits() {
                                  nullptr, run_copies,
                                  next == Next::kWaited ? first : 0);
           };
-          auto target = next == Next::kOther ? other : diverged(prompt);
+          // kTimeoutOther: the other conversation's acquire times out on
+          // this one's write, and this one's next turn backs off from the
+          // other's write.
+          auto target = next == Next::kOther || next == Next::kTimeoutOther
+                            ? other
+                            : diverged(prompt);
           auto lease = acquire(target);
           if (next == Next::kTimeout || next == Next::kTimeoutOther)
             for (turn = 1; turn < (next == Next::kTimeout ? 3 : 2); ++turn) {
@@ -5798,7 +5803,8 @@ void InPlaceWriteWaits() {
               if (turn == 2)
                 runner->adapter->cost = kWorth;
               write(std::move(lease), target);
-              target = next == Next::kTimeout ? diverged(target) : other;
+              target =
+                  next == Next::kTimeout ? diverged(target) : diverged(prompt);
               lease = acquire(target);
             }
           result.served = lease != nullptr;
@@ -5897,13 +5903,15 @@ void InPlaceWriteWaits() {
     assert(r.served && r.cached == 520 && r.from_disk);
   }
   {
-    // The backoff counts per slot: after this conversation's wait times out,
-    // another conversation taking the slot skips waiting for its write too.
+    // The backoff counts per slot, not per conversation: after the other
+    // conversation's wait for this one's write times out, this one's next
+    // turn skips waiting for the other's write.
     const auto r =
         run(Next::kTimeoutOther, cache::CostEstimate{4e-5, 0, 1e12, 1e12});
     assert(r.waits.size() == 2);
-    assert(contains(r.waits[0], "outcome=timeout"));
-    assert(contains(r.waits[1], "tokens=516 own=0") &&
+    assert(contains(r.waits[0], "tokens=512 own=0") &&
+           contains(r.waits[0], "outcome=timeout"));
+    assert(contains(r.waits[1], "tokens=300 own=0") &&
            contains(r.waits[1], "outcome=backoff"));
     assert(r.served && r.cached == 0);
   }

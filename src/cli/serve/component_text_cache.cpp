@@ -641,7 +641,9 @@ struct ComponentTextCache::Impl {
   // another's write on that slot, and a published wait for either resets
   // it. A lineage is no conversation key here: a turn whose write never
   // published and that prefills cold starts a new one, so keying by it would
-  // lose the bound for exactly the writes that cannot finish.
+  // lose the bound for exactly the writes that cannot finish. The timed-out
+  // write's prefix identity survives that, but admission stalls per slot
+  // whichever conversation's write it waits for.
   static constexpr std::uint32_t kWriteWaitBackoffSteps = 4;
   // Notified, without `mutex`, once a disk write's completion has published
   // or dropped it. Waits on `mutex`.
@@ -1039,10 +1041,15 @@ struct ComponentTextCache::Impl {
           // The writer does not yield to a slot that is busy only because
           // an acquire waits for its writes, but still yields to other busy
           // sessions, as long as it would without the wait (yield_limit):
-          // decoders running beside the wait keep their ITL. Idle
-          // preservation of other slots (IdleSpillConfig) still pauses while
-          // the waiting slot is busy: at most kWriteWaitCap, and resuming it
-          // would compete with the write.
+          // decoders running beside the wait keep their ITL. The yield
+          // window starts when the writer takes a job, so the awaited write,
+          // and each one queued ahead of it, may still yield up to
+          // yield_limit to other busy sessions: under concurrent decode, a
+          // wait with a shorter limit may time out, inline ones included,
+          // though those sessions cannot step then. Idle preservation of
+          // other slots (IdleSpillConfig) still pauses while the waiting
+          // slot is busy: at most kWriteWaitCap, and resuming it would
+          // compete with the write.
           [this] {
             const std::lock_guard lock(mutex);
             return std::ranges::none_of(entries, [](const auto& entry) {
