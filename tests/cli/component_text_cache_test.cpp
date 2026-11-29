@@ -2972,6 +2972,53 @@ void DiskBudgetEvictsAnUnpinnedConversation() {
   }
   std::filesystem::remove_all(directory);
 }
+// A log sink that hands each write, a whole line (Logger::Log), to `watch`.
+// `watch` runs under the logger's lock, so it must not log.
+class WatchedLog final : public std::stringbuf {
+public:
+  explicit WatchedLog(std::function<void(std::string_view)> watch)
+      : watch_(std::move(watch)) {}
+
+protected:
+  std::streamsize xsputn(const char* text, std::streamsize count) override {
+    if (watch_)
+      watch_(std::string_view(text, static_cast<std::size_t>(count)));
+    return std::stringbuf::xsputn(text, count);
+  }
+
+private:
+  std::function<void(std::string_view)> watch_;
+};
+// Runs `run` with the cache log captured at info level and returns the log.
+// `watch` sees each line as it is logged.
+template<typename Run>
+std::string CaptureCacheLog(const Run& run,
+                            std::function<void(std::string_view)> watch = {}) {
+  const auto previous_level = Logger::Level();
+  Logger::SetLevel(LogLevel::kInfo);
+  WatchedLog output(std::move(watch));
+  auto* previous_sink = std::clog.rdbuf(&output);
+  try {
+    run();
+  } catch (...) {
+    std::clog.rdbuf(previous_sink);
+    Logger::SetLevel(previous_level);
+    throw;
+  }
+  std::clog.rdbuf(previous_sink);
+  Logger::SetLevel(previous_level);
+  return output.str();
+}
+// The log lines that contain `needle`.
+std::vector<std::string> LogLines(const std::string& log,
+                                  std::string_view needle) {
+  std::vector<std::string> lines;
+  std::istringstream input(log);
+  for (std::string line; std::getline(input, line);)
+    if (line.find(needle) != std::string::npos)
+      lines.push_back(line);
+  return lines;
+}
 std::uintmax_t ManagedBytes(const std::filesystem::path& directory) {
   std::uintmax_t bytes{};
   for (const auto& file :
@@ -3082,23 +3129,49 @@ void DiskMetadataAllowanceRetiresOlderConversations() {
     Logger::SetLevel(previous_level);
     return output.str();
   };
-  const auto published = logged([&] {
-    const ComponentTextCache::DiskMetadataTesting allowance(1);
-    auto runner = std::make_shared<Runner>();
-    ComponentTextCache cache(runner, 1, 1 << 22, disk);
-    for (const auto& prompt : {first, second}) {
-      auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
-      auto& state = dynamic_cast<State&>(lease->state());
-      runner->adapter->Append(state.slot, prompt, prompt);
-      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt.size(),
-                                       false, SnapshotPurpose::kContinuation,
-                                       prompt));
-      auto snapshot = lease->Capture();
-      assert(snapshot);
-      (void)lease->Commit(prompt, std::move(snapshot), prompt);
-      lease.reset();
-    }
-  });
+  // Each conversation's checkpoint publishes before the next one's acquire,
+  // so the order of acquires and publications does not depend on timing.
+  std::mutex published_mutex;
+  std::condition_variable published_changed;
+  std::size_t publications{};
+  const auto published = CaptureCacheLog(
+      [&] {
+        // Startup orphan reclamation holds the store lock on a worker, and a
+        // publication's retirement only tries that lock: join it first.
+        cache::DiskStore* store{};
+        const ComponentTextCache::DiskMetadataTesting allowance(
+            1, [&](cache::DiskStore& recovered) { store = &recovered; });
+        auto runner = std::make_shared<Runner>();
+        ComponentTextCache cache(runner, 1, 1 << 22, disk);
+        assert(store);
+        store->WaitForReclamation();
+        std::size_t expected{};
+        for (const auto& prompt : {first, second}) {
+          auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+          auto& state = dynamic_cast<State&>(lease->state());
+          runner->adapter->Append(state.slot, prompt, prompt);
+          assert(lease->TryReserveSnapshot(
+              lease->CaptureBytes(), prompt.size(), false,
+              SnapshotPurpose::kContinuation, prompt));
+          auto snapshot = lease->Capture();
+          assert(snapshot);
+          (void)lease->Commit(prompt, std::move(snapshot), prompt);
+          lease.reset();
+          std::unique_lock lock(published_mutex);
+          const bool done = published_changed.wait_for(
+              lock, std::chrono::seconds(10),
+              [&] { return publications > expected; });
+          assert(done);
+          expected = publications;
+        }
+      },
+      [&](std::string_view line) {
+        if (line.find("event=published tokens=9 ") == std::string_view::npos)
+          return;
+        const std::lock_guard lock(published_mutex);
+        ++publications;
+        published_changed.notify_all();
+      });
   assert(published.find("disk_metadata_allowance_bytes=1 ") !=
          std::string::npos);
   assert(published.find("event=disk_entry_evicted reason=metadata tokens=9") !=
@@ -3153,8 +3226,20 @@ void LoweredDiskBudgetEvictsOldestAtStartup() {
   auto second = first;
   second.front() = 999;
   for (const auto& prompt : {first, second}) {
+    // Startup orphan reclamation holds the store lock on a worker, and the
+    // catalog writes each checkpoint's 40-byte use history at teardown only
+    // when it gets that lock. A pool torn down during reclamation would
+    // leave a smaller directory and a recency that depend on timing, so
+    // join reclamation before any write. The allowance is the default one,
+    // far above these checkpoints.
+    cache::DiskStore* store{};
+    const ComponentTextCache::DiskMetadataTesting allowance(
+        std::size_t{1} << 24,
+        [&](cache::DiskStore& recovered) { store = &recovered; });
     auto runner = std::make_shared<Runner>();
     TextRunnerPool pool(runner, 1, disk);
+    assert(store);
+    store->WaitForReclamation();
     auto request = pool.Acquire(prompt);
     Prefill(request);
     (void)Generate(request);
@@ -5085,54 +5170,6 @@ void SharedStateReclaimWaitsForDiskWrites() {
     assert(runner->adapter->RecurrentHash(state.slot) == hash);
   }
 }
-
-// A log sink that hands each write, a whole line (Logger::Log), to `watch`.
-// `watch` runs under the logger's lock, so it must not log.
-class WatchedLog final : public std::stringbuf {
-public:
-  explicit WatchedLog(std::function<void(std::string_view)> watch)
-      : watch_(std::move(watch)) {}
-
-protected:
-  std::streamsize xsputn(const char* text, std::streamsize count) override {
-    if (watch_)
-      watch_(std::string_view(text, static_cast<std::size_t>(count)));
-    return std::stringbuf::xsputn(text, count);
-  }
-
-private:
-  std::function<void(std::string_view)> watch_;
-};
-// Runs `run` with the cache log captured at info level and returns the log.
-// `watch` sees each line as it is logged.
-template<typename Run>
-std::string CaptureCacheLog(const Run& run,
-                            std::function<void(std::string_view)> watch = {}) {
-  const auto previous_level = Logger::Level();
-  Logger::SetLevel(LogLevel::kInfo);
-  WatchedLog output(std::move(watch));
-  auto* previous_sink = std::clog.rdbuf(&output);
-  try {
-    run();
-  } catch (...) {
-    std::clog.rdbuf(previous_sink);
-    Logger::SetLevel(previous_level);
-    throw;
-  }
-  std::clog.rdbuf(previous_sink);
-  Logger::SetLevel(previous_level);
-  return output.str();
-}
-// The log lines that contain `needle`.
-std::vector<std::string> LogLines(const std::string& log,
-                                  std::string_view needle) {
-  std::vector<std::string> lines;
-  std::istringstream input(log);
-  for (std::string line; std::getline(input, line);)
-    if (line.find(needle) != std::string::npos)
-      lines.push_back(line);
-  return lines;
-}
 // A runner whose capture allocations or streams can be refused on demand, to
 // reach each refusal site.
 class RefusingRunner final : public Runner {
@@ -6081,7 +6118,9 @@ void InPlaceWriteWaitsForOtherConversations() {
     // a prefix of the new prompt and saves 2.56 s, within its 5 s cap. The
     // 768-token write queued behind it saves 5.12 s past the shared prefix,
     // but as another branch only within 1.5 s. The limit is the longer of
-    // the two, not the deepest saving's cap.
+    // the two, not the deepest saving's cap. Once the shallower write
+    // publishes, the deeper one is held: the recheck keeps its 1.5 s from
+    // the wait's start, so the wait runs out before the limit.
     const TemporaryDirectory temp("gufo-component-write-wait-mixed-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
                                           .capacity_bytes = 1 << 24,
@@ -6101,27 +6140,41 @@ void InPlaceWriteWaitsForOtherConversations() {
       diverged.push_back(token);
     std::size_t cached{};
     bool from_disk{};
-    const auto log = CaptureCacheLog([&] {
-      ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
-      const auto entered = runner->Hold(true);
-      (void)write(*runner, cache.Acquire(base, {}, {}, true, 0, true), base);
-      runner->AwaitReading(entered);
-      (void)write(*runner, cache.Acquire(branch, {}, {}, true, 0, true),
-                  branch);
-      auto release = safety(*runner);
-      const auto check = [&runner] {
+    // As in the first case: hold the deeper write from the shallower one's
+    // publication until the wait ends.
+    const auto watch = [&runner](std::string_view line) {
+      if (line.find("event=published tokens=256 ") != std::string_view::npos)
+        (void)runner->Hold(true);
+      if (line.find("event=disk_write_awaited") != std::string_view::npos)
         (void)runner->Hold(false);
-        return false;
-      };
-      auto lease = cache.Acquire(diverged, check, {}, true, 0, true);
-      assert(lease);
-      cached = lease->cached_tokens();
-      from_disk = lease->restored_from_disk();
-      lease->Invalidate();
-      lease.reset();
-      release.request_stop();
-      release.join();
-    });
+    };
+    const auto log = CaptureCacheLog(
+        [&] {
+          ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
+          const auto entered = runner->Hold(true);
+          (void)write(*runner, cache.Acquire(base, {}, {}, true, 0, true),
+                      base);
+          runner->AwaitReading(entered);
+          (void)write(*runner, cache.Acquire(branch, {}, {}, true, 0, true),
+                      branch);
+          auto release = safety(*runner);
+          // The wait's first cancellation check releases the shallower write.
+          std::atomic<bool> released{};
+          const auto check = [&] {
+            if (!released.exchange(true))
+              (void)runner->Hold(false);
+            return false;
+          };
+          auto lease = cache.Acquire(diverged, check, {}, true, 0, true);
+          assert(lease);
+          cached = lease->cached_tokens();
+          from_disk = lease->restored_from_disk();
+          lease->Invalidate();
+          lease.reset();
+          release.request_stop();
+          release.join();
+        },
+        watch);
     const auto waits = LogLines(log, "event=disk_write_awaited");
     assert(waits.size() == 1 &&
            contains(waits[0],
@@ -6129,10 +6182,14 @@ void InPlaceWriteWaitsForOtherConversations() {
     const auto limit =
         std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
     assert(limit > 2500 && limit < 2600);
-    // On a loaded host the write may run out the limit instead.
-    assert((contains(waits[0], "outcome=published") && cached == base.size() &&
-            from_disk) ||
-           contains(waits[0], "outcome=timeout"));
+    // The shallower write published, so the wait reports it; the deeper one
+    // ran out its own cap, at least 1.5 s and short of the limit. Only a
+    // shallower write slower than the 2.56 s limit fails this.
+    const auto waited =
+        std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10));
+    assert(contains(waits[0], "outcome=published") && waited >= 1500 &&
+           waited < limit);
+    assert(cached == base.size() && from_disk);
   }
   {
     // Two slots. Another conversation's write holds the writer, and this

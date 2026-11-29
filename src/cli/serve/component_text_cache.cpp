@@ -524,13 +524,24 @@ struct ComponentTextCache::Impl {
                          : std::chrono::duration<double>(other_write_wait_cap);
     return std::min(candidate.saved, cap.count());
   }
-  // The writes worth waiting for before a cold acquire of `e` (WorthyWrites).
-  // When the deepest saving is another conversation's, its writes count
+  // When the deepest saving is another conversation's, keeps its writes
   // only when the writer runs them now or next: a backlog behind them would
-  // cost the request seconds and is evicted or retired anyway. Each write is
-  // awaited within its own cap (WaitSeconds), so a prefix of the prompt
-  // keeps kWriteWaitCap beside another conversation's write: the limit is
-  // the longest. No cost model: no wait. Requires mutex.
+  // cost the request seconds and is evicted or retired anyway. Requires
+  // mutex.
+  void KeepNowOrNext(std::vector<WriteCandidate>& candidates) const {
+    const auto deepest =
+        std::ranges::max_element(candidates, {}, &WriteCandidate::saved);
+    if (deepest != candidates.end() && !deepest->own)
+      std::erase_if(candidates, [&](const WriteCandidate& candidate) {
+        return !candidate.own && WritesAhead(candidate.queued) > 1;
+      });
+  }
+  // The writes worth waiting for before a cold acquire of `e` (WorthyWrites),
+  // now or next when the deepest saving is another conversation's
+  // (KeepNowOrNext). Each write is awaited within its own cap (WaitSeconds),
+  // so a prefix of the prompt keeps kWriteWaitCap beside another
+  // conversation's write: the limit is the longest. No cost model: no wait.
+  // Requires mutex.
   std::optional<WriteWait> AwaitedWrites(Entry& e,
                                          const cache::PrefixQuery& query,
                                          const cache::PrefixLookup& found,
@@ -541,16 +552,11 @@ struct ComponentTextCache::Impl {
     if (!estimate)
       return std::nullopt;
     auto candidates = WorthyWrites(e, query, found, waited, *estimate);
-    const auto deepest = [&] {
-      return std::ranges::max_element(candidates, {}, &WriteCandidate::saved);
-    };
-    if (!candidates.empty() && !deepest()->own)
-      std::erase_if(candidates, [&](const WriteCandidate& candidate) {
-        return !candidate.own && WritesAhead(candidate.queued) > 1;
-      });
+    KeepNowOrNext(candidates);
     if (candidates.empty())
       return std::nullopt;
-    const auto& target = *deepest();
+    const auto& target =
+        *std::ranges::max_element(candidates, {}, &WriteCandidate::saved);
     WriteWait wait;
     wait.tokens = target.tokens;
     wait.own = target.own;
@@ -571,8 +577,9 @@ struct ComponentTextCache::Impl {
   // decoders keep stepping beside it. Without `run_copies`, or when the
   // runner keeps a short wait inline, the calling thread blocks. Each time
   // one of the writes settles, the wait rechecks what the rest still save
-  // from what is published now: it stops once none saves more than its
-  // restore, and otherwise waits at most that saving longer, never past
+  // from what is published now, with AwaitedWrites' now-or-next rule: it
+  // stops once none is left, and otherwise waits for each at most its
+  // saving longer and within its own cap from the wait's start, never past
   // the wait's limit. After a wait runs out, the next 1, 3, 7, then
   // 15 acquires of `e` that would wait skip it, until one that waits finds a
   // write published. A failure to wait is logged; the acquire proceeds as if
@@ -629,20 +636,30 @@ struct ComponentTextCache::Impl {
       left = now_left;
       try {
         const auto estimate = resources->adapter->Cost();
-        const auto worthy =
+        auto worthy =
             estimate ? WorthyWrites(e, wait.query, index.Lookup(wait.query),
                                     wait.waited, *estimate, wait.ids)
                      : std::vector<WriteCandidate>{};
+        KeepNowOrNext(worthy);
         if (worthy.empty()) {
           needless = true;
           return true;
         }
-        const double saved =
-            std::ranges::max(worthy, {}, &WriteCandidate::saved).saved;
-        deadline = std::min(
-            deadline,
-            Clock::now() + std::chrono::milliseconds(static_cast<std::int64_t>(
-                               std::ceil(1000 * saved))));
+        // Each write that is left keeps its own cap from the wait's start.
+        const auto now = Clock::now();
+        auto until = now;
+        for (const auto& candidate : worthy) {
+          const auto cap = candidate.own
+                               ? std::chrono::milliseconds(kWriteWaitCap)
+                               : other_write_wait_cap;
+          until = std::max(
+              until,
+              std::min(
+                  started + cap,
+                  now + std::chrono::milliseconds(static_cast<std::int64_t>(
+                            std::ceil(1000 * candidate.saved)))));
+        }
+        deadline = std::min(deadline, until);
       } catch (...) {
         // Keep waiting as decided.
       }
@@ -714,7 +731,11 @@ struct ComponentTextCache::Impl {
   // start, outside mutex; one already writing fails as before. Only a write
   // DiscardPending discards logs `persistence_incomplete reason=retired`:
   // it completes on this thread, inside that call (discarding_checkpoint).
-  // Optional: a failure leaves them to fail.
+  // Optional: a failure leaves them to fail. A concurrent ObservedWrites(e),
+  // as ReclaimState's runs over busy entries too, can erase the retired
+  // rows between the retiring Acquire and this call; those writes are then
+  // missed and fail after admission, as without the discard. Rare and
+  // benign: the discard only spares evictions.
   void DiscardRetiredWrites(Entry& e) noexcept {
     if (!queue)
       return;
