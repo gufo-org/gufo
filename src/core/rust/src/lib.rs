@@ -8,6 +8,19 @@
 // static library; an unused dependency would not be linked at all.
 extern crate gufo_audio_decode;
 extern crate gufo_base64;
+extern crate gufo_cache_manifest;
+extern crate gufo_chat_request;
+extern crate gufo_chat_response;
+extern crate gufo_generation_parse;
+extern crate gufo_gguf;
 extern crate gufo_http;
-extern crate gufo_png_decode;
+extern crate gufo_http_server;
+extern crate gufo_jpeg_decode;
+extern crate gufo_json;
+extern crate gufo_json_schema;
+extern crate gufo_metrics;
+extern crate gufo_png;
+extern crate gufo_realtime_voice;
+extern crate gufo_safetensors;
+extern crate gufo_tokenizer_json;
 extern crate gufo_websocket;

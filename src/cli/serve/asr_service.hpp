@@ -23,6 +23,8 @@ struct AsrServiceOptions {
   std::filesystem::path model_root;
   /// Explicit model sidecar, such as an audio mmproj GGUF.
   std::filesystem::path projector_path;
+  /// Values of the options the selected provider declares for this command.
+  ext::ParsedOptions provider_options;
   std::size_t native_context_tokens{1024};
   bool validate_model{true};
   std::string model_id;
@@ -57,6 +59,8 @@ public:
   [[nodiscard]] const std::vector<std::string>& model_aliases() const;
   [[nodiscard]] std::string backend_name() const;
 
+  [[nodiscard]] std::string RenderMetrics() const;
+
   [[nodiscard]] bool Transcribe(const ext::TranscriptionRequest& request,
                                 const ext::CancellationCheck& is_cancelled,
                                 ext::TranscriptionResult* result,
@@ -73,6 +77,10 @@ public:
 
 private:
   struct Impl;
+  [[nodiscard]] bool TranscribeAdmitted(
+      const ext::TranscriptionRequest& request,
+      const ext::CancellationCheck& is_cancelled,
+      ext::TranscriptionResult* result, std::string* error);
   std::unique_ptr<Impl> impl_;
 };
 

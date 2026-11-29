@@ -323,6 +323,16 @@ def benchmark_sampling(temperature: float, endpoint_profile: str) -> dict[str, A
     return config
 
 
+def _completion_sha256(reasoning: list[str], content: list[str]) -> str:
+    """Hash of a completion's text. A model that streamed reasoning (one that
+    thinks even with thinking off) hashes it too, so its exactness checks are
+    not vacuous; text-only completions keep their plain content hash."""
+    text = "".join(content)
+    if reasoning:
+        text = "reasoning:" + "".join(reasoning) + "\ncontent:" + text
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def run_request(
     *,
     base_url: str,
@@ -380,6 +390,7 @@ def run_request(
     timings: dict[str, Any] | None = None
     useful_event_times: list[float] = []
     completion_parts: list[str] = []
+    reasoning_parts: list[str] = []
     saw_done = False
     try:
         with urllib.request.urlopen(
@@ -410,6 +421,9 @@ def run_request(
                     if isinstance(delta, dict):
                         content = delta.get("content")
                         tool_calls = delta.get("tool_calls")
+                        reasoning = delta.get("reasoning_content")
+                        if isinstance(reasoning, str) and reasoning:
+                            reasoning_parts.append(reasoning)
                         if isinstance(content, str) and content:
                             completion_parts.append(content)
                         if content or tool_calls:
@@ -518,17 +532,24 @@ def run_request(
         cache_hit = bool(metrics.get("cache_hit", cache_hit))
     elif timings is not None:
         # llama-server `timings`: prompt_n counts prompt tokens actually
-        # evaluated, cache_n the tokens reused from its prompt cache.
+        # evaluated, cache_n the tokens reused from its prompt cache.  When a
+        # partial timings object omits prompt_n, the evaluated count falls
+        # back to the partition of prompt_tokens left after the adopted
+        # cached tokens, as in the "none" branch below.
         metrics_source = "llama_timings"
-        prefill_tokens = _optional_integer(timings, "prompt_n", prompt_tokens)
         llama_cached = _optional_integer(timings, "cache_n", 0)
         if llama_cached > cached_prompt_tokens:
             cached_prompt_tokens = min(llama_cached, prompt_tokens)
         cache_hit = cache_hit or llama_cached > 0
+        prefill_tokens = _optional_integer(
+            timings, "prompt_n", prompt_tokens - cached_prompt_tokens
+        )
         prefill_ms = _optional_number(timings, "prompt_ms")
         decode_ms = _optional_number(timings, "predicted_ms")
         predicted_n = _optional_integer(timings, "predicted_n", 0)
-        if decode_ms is not None and predicted_n > 1:
+        # Only pair the server's duration with the usage count when they
+        # describe the same number of generated tokens.
+        if decode_ms is not None and predicted_n == completion_tokens > 1:
             server_inter_token_ms = decode_ms / (predicted_n - 1)
         if draft_tokens == 0:
             draft_tokens = _optional_integer(timings, "draft_n", 0)
@@ -587,9 +608,7 @@ def run_request(
         ),
         case_id=case_id,
         category=category,
-        completion_sha256=hashlib.sha256(
-            "".join(completion_parts).encode("utf-8")
-        ).hexdigest(),
+        completion_sha256=_completion_sha256(reasoning_parts, completion_parts),
         prefill_tokens_per_second=(
             None if prefill_ms is None else _rate(prefill_tokens, prefill_ms)
         ),
@@ -623,6 +642,24 @@ def _round_from_samples(
         ),
         samples=samples,
     )
+
+
+def _run_workers(
+    execute: Callable[[int], RequestObservation],
+    concurrency: int,
+    start_gate: threading.Barrier,
+) -> tuple[RequestObservation, ...]:
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=concurrency
+    ) as executor:
+        try:
+            futures = [executor.submit(execute, index) for index in range(concurrency)]
+            start_gate.wait()
+        except BaseException:
+            # Release any workers already waiting before the executor joins them.
+            start_gate.abort()
+            raise
+        return tuple(future.result() for future in futures)
 
 
 def _run_round(
@@ -662,12 +699,7 @@ def _run_round(
             cache_prompt=cache_prompt,
         )
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=concurrency
-    ) as executor:
-        futures = [executor.submit(execute, index) for index in range(concurrency)]
-        start_gate.wait()
-        samples = tuple(future.result() for future in futures)
+    samples = _run_workers(execute, concurrency, start_gate)
     return _round_from_samples(concurrency, repetition, samples)
 
 
@@ -714,12 +746,7 @@ def _run_corpus_round(
             extra_body={"id_slot": index} if pin_slots else None,
         )
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=concurrency
-    ) as executor:
-        futures = [executor.submit(execute, index) for index in range(concurrency)]
-        start_gate.wait()
-        samples = tuple(future.result() for future in futures)
+    samples = _run_workers(execute, concurrency, start_gate)
     return _round_from_samples(concurrency, repetition, samples)
 
 
@@ -1370,8 +1397,9 @@ def run_corpus_benchmark(
                 "individual rounds"
             ),
             "completion_sha256": (
-                "SHA-256 of generated text for cross-concurrency exactness "
-                "checks; generated text itself is omitted"
+                "SHA-256 of generated text (and of the reasoning, when the "
+                "model streamed any) for cross-concurrency exactness checks; "
+                "generated text itself is omitted"
             ),
         },
         "results": results,
@@ -1512,12 +1540,15 @@ def print_human(report: dict[str, Any]) -> None:
             for category, summary in categories.items():
                 acceptance = summary["acceptance"]
                 rendered = "-" if acceptance is None else f"{acceptance * 100:.1f}%"
+                drafted_per_output = summary["draftedPerOutputToken"]
+                drafted_rate = (
+                    "-" if drafted_per_output is None else f"{drafted_per_output:.2f}"
+                )
                 print(
                     f"   {category}: {rendered} "
                     f"({summary['acceptedTokens']}/"
                     f"{summary['draftedTokens']}), "
-                    f"draft/output="
-                    f"{summary['draftedPerOutputToken']:.2f}, "
+                    f"draft/output={drafted_rate}, "
                     f"decode p50={_median(summary['decode_tokens_per_second'])}"
                 )
     reference = report.get("reference")

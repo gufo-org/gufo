@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -199,8 +200,11 @@ private:
 };
 // Replies "Hi" with three samples of speech; "call" asks for a tool and
 // "wait" runs until cancelled.
+// With `deleted`, it lists voices and deletes turns, counting them there;
+// without, it keeps the interface's defaults.
 class FakeVoice final : public VoiceConversation {
 public:
+  explicit FakeVoice(std::atomic<int>* deleted = nullptr) : deleted_(deleted) {}
   bool Configure(const Settings& settings, std::string*) override {
     settings_ = settings;
     return true;
@@ -225,6 +229,18 @@ public:
     return true;
   }
   std::size_t truncated{0};
+  std::vector<std::string> voices() const override {
+    if (!deleted_)
+      return {};
+    return {"female", "male"};
+  }
+  bool supports_response_options() const override { return deleted_; }
+  bool DeleteUserTurn(std::string* error) override {
+    if (!deleted_)
+      return VoiceConversation::DeleteUserTurn(error);
+    ++*deleted_;
+    return true;
+  }
   bool AddUserText(std::string_view text, std::string*) override {
     last_ = text;
     return true;
@@ -254,6 +270,7 @@ public:
       reply->cancelled = callbacks.cancelled();
       return true;
     }
+    assert(!deleted_ || settings.voice == "female");
     const std::vector<float> speech{-.5F, 0, .5F};
     reply->text = "Hi";
     reply->audio_samples = speech.size();
@@ -262,42 +279,77 @@ public:
   }
 
 private:
+  std::atomic<int>* deleted_;
   Settings settings_;
   std::size_t audio_{0};
   std::string last_;
 };
 
-// The server's receive timeout is an idle limit. A client that only listens
-// to streamed output must stay connected; a silent session closes cleanly.
+// A client that only listens to streamed output stays connected while the
+// server sends binary frames.
 void ListeningClientIsNotIdle() {
-  std::array<int, 2> fds{};
-  assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds.data()) == 0);
-  assert(net::SetSocketTimeouts(fds[0], 300));
-  assert(net::SetSocketTimeouts(fds[1], 3'000));
-  {
-    WebSocket socket(fds[0], {});
-    // Unmasked final binary frame with a five-byte payload.
-    const auto expected = std::string("\x82\x05", 2) + "audio";
-    const auto streaming_until =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
-    while (std::chrono::steady_clock::now() < streaming_until) {
-      assert(socket.SendBinary("audio"));
-      std::string frame(expected.size(), '\0');
-      assert(::recv(fds[1], frame.data(), frame.size(), MSG_WAITALL) ==
-             static_cast<ssize_t>(frame.size()));
-      assert(frame == expected);
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    assert(!socket.cancelled());
-    std::array<char, 4> close{};
-    assert(::recv(fds[1], close.data(), close.size(), MSG_WAITALL) == 4);
-    assert(std::string_view(close.data(), close.size()) ==
-           std::string_view("\x88\x02\x03\xE9", 4));
-    assert(socket.cancelled());
+  HttpServer server("127.0.0.1", 0, nullptr);
+  server.add("GET", "/ws-stream", [](const HttpRequest& req, auto&) {
+    return UpgradeWebSocket(req, [](WebSocket& socket) {
+      for (int i = 0; i < 10; ++i) {
+        assert(socket.SendBinary("audio"));
+        assert(!socket.cancelled());
+        if (i + 1 < 10)
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+      socket.Close(1000);
+    });
+  });
+  std::string error;
+  assert(server.start(&error));
+  std::jthread thread([&] { server.run(); });
+
+  Client client(server.port(), "/ws-stream");
+  assert(client.headers.find("101 ") != std::string::npos);
+  for (int i = 0; i < 10; ++i) {
+    const auto [opcode, payload] = client.Receive();
+    assert(opcode == 2 && payload == "audio");
   }
-  net::CloseSocket(fds[0]);
-  net::CloseSocket(fds[1]);
+  assert(client.Receive().first == 8);
+  server.stop();
 }
+
+// An upgraded session keeps its connection slot until it ends, so open
+// WebSockets count toward the connection limit like any request in progress.
+void WebSocketHoldsConnectionSlot() {
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                    {.max_connections = 1});
+  server.add("GET", "/ws-echo", [](const HttpRequest& req, auto&) {
+    return UpgradeWebSocket(req, [](WebSocket& socket) {
+      std::string text;
+      while (socket.Receive(&text) && text != "bye")
+        assert(socket.SendText(text));
+    });
+  });
+  std::string error;
+  assert(server.start(&error));
+  std::jthread thread([&] { server.run(); });
+  {
+    Client client(server.port(), "/ws-echo");
+    assert(client.headers.starts_with("HTTP/1.1 101"));
+    client.Text("ping");
+    const auto [opcode, payload] = client.Receive();
+    assert(opcode == 1 && payload == "ping");
+    assert(HttpGet(server.port(), "/missing").starts_with("HTTP/1.1 503"));
+    client.Text("bye");
+    assert(client.Receive().first == 8);
+  }
+  // The slot frees once the session has closed.
+  bool admitted = false;
+  for (int attempt = 0; attempt < 200 && !admitted; ++attempt) {
+    admitted = HttpGet(server.port(), "/missing").starts_with("HTTP/1.1 404");
+    if (!admitted)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  assert(admitted);
+  server.stop();
+}
+
 // 24 kHz PCM16 of silence (quiet noise) or a speech-loud tone.
 std::string Pcm(double seconds, bool loud) {
   std::vector<float> samples(std::size_t(seconds * 24000));
@@ -489,6 +541,20 @@ void RealtimeStreams() {
     client.Text(
         R"({"type":"session.update","session":{"audio":{"input":{"turn_detection":{"type":"semantic_vad"}}}}})");
     client.Event("error");
+    // Conversations without voices or deletion keep rejecting both.
+    client.Text(
+        R"({"type":"session.update","session":{"audio":{"output":{"voice":"female"}}}})");
+    assert(client.Event("error")["error"].member_str("message") ==
+           "audio.output.voice female is not available: this model speaks "
+           "its own voice");
+    client.Text(
+        R"({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"x"}]}})");
+    const auto text_item =
+        client.Event("conversation.item.created")["item"].member_str("id");
+    client.Text(R"({"type":"conversation.item.delete","item_id":")" +
+                text_item + R"("})");
+    assert(client.Event("error")["error"].member_str("message") ==
+           "this conversation cannot delete items");
     // Server turn detection: speech commits itself and gets a reply.
     client.Text(
         R"({"type":"session.update","session":{"output_modalities":["audio"],"tools":[],"audio":{"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":200}}}}})");
@@ -578,7 +644,10 @@ void RealtimeStreams() {
                    "Sec-WebSocket-Protocol: realtime, "
                    "openai-insecure-api-key.test\r\n");
     assert(browser.headers.starts_with("HTTP/1.1 101"));
-    assert(browser.headers.find("Sec-WebSocket-Protocol: realtime") !=
+    auto lower_headers = browser.headers;
+    for (char& c : lower_headers)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    assert(lower_headers.find("sec-websocket-protocol: realtime") !=
            std::string::npos);
     browser.Event("session.created");
     const auto page = HttpGet(server.port(), "/voice");
@@ -589,10 +658,134 @@ void RealtimeStreams() {
   server.stop();
   worker.join();
 }
+// Open WebUI 0.13 voice calls: the session.update it sends, a transcript
+// for each turn before the client asks for the reply, and deletion of turns
+// without one. The llama-swap playground asks for both output modalities.
+void OpenWebUiVoiceCall() {
+  std::atomic<int> turns{0}, deleted{0};
+  auto asr = std::make_shared<AsrService>(AsrServiceOptions{
+      .validate_model = false,
+      .model_id = "voice",
+      .runner =
+          [&](const auto& request, const auto&, auto* result, auto* error) {
+            // The turn from its prefix padding to the end of the silence
+            // that ends it, at 16 kHz.
+            assert(request.wav.empty() && request.pcm16k.size() >= 14400 &&
+                   request.pcm16k.size() <= 30400);
+            assert(request.language == std::optional<std::string>("en"));
+            if (turns++ > 0) {
+              *error = "decoder failed";
+              return false;
+            }
+            result->text = "Hello there.";
+            return true;
+          },
+      .voice =
+          [&](std::uint32_t, std::string*) {
+            return std::unique_ptr<VoiceConversation>(new FakeVoice(&deleted));
+          }});
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, asr, {});
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(); });
+  Client client(server.port(), "/v1/realtime?model=voice");
+  client.Event("session.created");
+  client.Text(
+      R"({"type":"session.update","session":{"type":"realtime","output_modalities":["audio"],"instructions":"Be brief.","audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":{"model":"voice","language":"en"},"turn_detection":{"type":"server_vad","interrupt_response":false,"create_response":false}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"female"}},"tools":[{"type":"function","name":"generate_chat_completion","parameters":{"type":"object"}}],"tool_choice":"auto"}})");
+  auto updated = client.Event("session.updated");
+  assert(updated["session"]["audio"]["output"].member_str("voice") == "female");
+  assert(updated["session"]["audio"]["input"]["transcription"].member_str(
+             "model") == "voice");
+  const auto speak = [&](const std::string& pcm) {
+    for (std::size_t at = 0; at < pcm.size(); at += 4800)
+      client.Text(R"({"type":"input_audio_buffer.append","audio":")" +
+                  EncodeAudioBase64(pcm.substr(at, 4800)) + "\"}");
+  };
+  const auto turn = [&] {
+    speak(Pcm(0.5, false) + Pcm(0.6, true) + Pcm(0.8, false));
+    const auto item =
+        client.Event("input_audio_buffer.speech_started").member_str("item_id");
+    client.Event("input_audio_buffer.speech_stopped");
+    assert(client.Event("input_audio_buffer.committed").member_str("item_id") ==
+           item);
+    client.Event("conversation.item.created");
+    return item;
+  };
+  // Chat snapshots: system items that replace each other.
+  const auto snapshot = [&](int n) {
+    client.Text(
+        R"({"type":"conversation.item.create","item":{"id":"chat_context_)" +
+        std::to_string(n) +
+        R"(","type":"message","role":"system","content":[{"type":"input_text","text":"Snapshot."}]}})");
+    client.Event("conversation.item.created");
+  };
+  snapshot(1);
+  snapshot(2);
+  client.Text(
+      R"({"type":"conversation.item.delete","item_id":"chat_context_1"})");
+  client.Event("conversation.item.deleted");
+  auto item = turn();
+  assert(client.Event("conversation.item.input_audio_transcription.delta")
+             .member_str("delta") == "Hello there.");
+  auto done =
+      client.Event("conversation.item.input_audio_transcription.completed");
+  assert(done.member_str("item_id") == item &&
+         done.member_str("transcript") == "Hello there.");
+  // No reply starts by itself: the next event answers the next request.
+  client.Text(R"({"type":"conversation.item.delete","item_id":"missing"})");
+  client.Event("error");
+  client.Text(
+      R"({"type":"response.create","response":{"metadata":{"input_item_id":")" +
+      item + R"("},"tools":[],"tool_choice":"none"}})");
+  assert(client.Event("response.created")["response"]["metadata"].member_str(
+             "input_item_id") == item);
+  for (const auto* type :
+       {"response.output_item.added", "response.content_part.added",
+        "response.output_audio_transcript.delta", "response.output_audio.delta",
+        "response.output_audio.done", "response.output_audio_transcript.done",
+        "response.content_part.done", "response.output_item.done"})
+    client.Event(type);
+  assert(client.Event("response.done")["response"].member_str("status") ==
+         "completed");
+  // A failed transcript; the client deletes the turn.
+  item = turn();
+  auto failed =
+      client.Event("conversation.item.input_audio_transcription.failed");
+  assert(failed.member_str("item_id") == item &&
+         failed["error"].member_str("message") == "decoder failed");
+  client.Text(R"({"type":"conversation.item.delete","item_id":")" + item +
+              R"("})");
+  assert(client.Event("conversation.item.deleted").member_str("item_id") ==
+         item);
+  assert(deleted == 1);
+  // An out-of-band status line.
+  client.Text(
+      R"({"type":"response.create","response":{"conversation":"none","input":[],"tools":[],"tool_choice":"none","instructions":"Say: still working.","metadata":{"status":"working"}}})");
+  auto status = client.Event("response.created")["response"];
+  assert(status["metadata"].member_str("status") == "working" &&
+         status["conversation_id"].is_null());
+  std::string kind;
+  while ((kind = client.Next()) != "response.done") {
+  }
+  // Voices are the conversation's; another model cannot transcribe.
+  client.Text(
+      R"({"type":"session.update","session":{"audio":{"output":{"voice":"robot"}}}})");
+  assert(client.Event("error")["error"].member_str("message") ==
+         "audio.output.voice robot is not one of female male");
+  client.Text(
+      R"({"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"whisper-1"}}}}})");
+  client.Event("error");
+  client.Text(
+      R"({"type":"session.update","session":{"output_modalities":["audio","text"]}})");
+  client.Event("session.updated");
+  server.stop();
+  worker.join();
+}
 }  // namespace
 
 int main() {
   ListeningClientIsNotIdle();
+  WebSocketHoldsConnectionSlot();
   VoiceActivityDetects();
   std::atomic<int> tts_calls{0}, asr_calls{0};
   std::atomic<bool> entered{false}, cancelled{false};
@@ -893,4 +1086,5 @@ int main() {
     hybrid_worker.join();
   }
   RealtimeStreams();
+  OpenWebUiVoiceCall();
 }

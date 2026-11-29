@@ -19,6 +19,18 @@ if (ENGINE_ENABLE_HIP)
     LABELS "hip;gpu;rdna35;cache" TIMEOUT 60)
 endif()
 target_link_libraries(gufo_cache_fake PUBLIC gufo_cache)
+# Exercise production host-side HIP resources with controlled CPU completions.
+add_executable(cache_transfer_pool_test transfer_pool_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/core/hip/component_cache_resources.cpp
+  ${PROJECT_SOURCE_DIR}/src/core/hip/committed_backing.cpp
+  ${PROJECT_SOURCE_DIR}/src/core/hip/host_allocations.cpp
+  ${PROJECT_SOURCE_DIR}/src/core/hip/transfer_pool.cpp)
+target_include_directories(cache_transfer_pool_test BEFORE PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/fake_hip)
+target_link_libraries(cache_transfer_pool_test PRIVATE gufo_cache_fake gufo_mem)
+add_test(NAME cache_transfer_pool_test COMMAND cache_transfer_pool_test)
+set_tests_properties(cache_transfer_pool_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+
 add_executable(cache_adapter_lifecycle_test lifecycle_test.cpp)
 target_link_libraries(cache_adapter_lifecycle_test PRIVATE gufo_cache_fake)
 add_test(NAME cache_adapter_lifecycle_test COMMAND cache_adapter_lifecycle_test)
@@ -70,6 +82,12 @@ if (GUFO_BUILD_TOOLS)
   target_compile_options(cache_disk_bench PRIVATE -UNDEBUG)
 endif()
 
+add_executable(cache_disk_manifest_test disk_manifest_test.cpp)
+target_link_libraries(cache_disk_manifest_test PRIVATE gufo_cache gufo_rust)
+add_test(NAME cache_disk_manifest_test COMMAND cache_disk_manifest_test)
+set_tests_properties(cache_disk_manifest_test PROPERTIES
+  LABELS "cpu;cache;correctness" TIMEOUT 60)
+
 # These tests fork, inject faults with --wrap or create POSIX temporaries;
 # the boundary check needs Python. Windows builds the tests above only.
 if (NOT WIN32)
@@ -86,7 +104,7 @@ if (NOT WIN32)
       ${PROJECT_SOURCE_DIR}/tests/support/package_boundary_test.py
       ${PROJECT_SOURCE_DIR}/src/cache
       ${CMAKE_CURRENT_BINARY_DIR}/cache-links-$<CONFIG>.txt
-      Threads::Threads gufo_platform)
+      Threads::Threads gufo_platform gufo_rust)
   set_tests_properties(cache_boundary_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
 
   add_executable(cache_slot_test slot_test.cpp)
@@ -108,7 +126,14 @@ if (NOT WIN32)
   add_executable(cache_tiered_test tiered_test.cpp)
   target_link_libraries(cache_tiered_test PRIVATE gufo_cache_fake)
   add_test(NAME cache_tiered_test COMMAND cache_tiered_test)
-  set_tests_properties(cache_tiered_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+  # The token oracle is fsync bound; on its own it overlaps the rest. It runs
+  # once per store token mode.
+  add_test(NAME cache_tiered_oracle_test COMMAND cache_tiered_test oracle)
+  add_test(NAME cache_tiered_oracle_separate_test
+    COMMAND cache_tiered_test oracle-separate)
+  set_tests_properties(cache_tiered_test cache_tiered_oracle_test
+    cache_tiered_oracle_separate_test PROPERTIES
+    LABELS "cpu;cache" TIMEOUT 30)
 
   add_executable(cache_disk_publication_test disk_publication_test.cpp)
   target_link_libraries(cache_disk_publication_test PRIVATE gufo_cache)

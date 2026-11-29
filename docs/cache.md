@@ -77,6 +77,15 @@ least useful; the [cache reference](internal/cache.md#what-gets-retained)
 describes the order. More RAM keeps more conversations warm; the startup log
 reports the budget it settled on.
 
+A checkpoint that can't fit in the RAM budget is kept on disk only, or not at
+all without `--cache-disk`. Size an explicit `--cache-ram-bytes` to at least
+the model's state per token times your longest conversation, plus about 10%:
+[Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md#long-context) with MTP
+needs about 7 GiB for 262,144 tokens before that headroom. When an explicit
+budget can't hold the whole context (`--context`, or the model's native
+context), the server warns at startup with `event=ram_budget_below_context`
+and the `covered_tokens` it can hold.
+
 ## Disk
 
 `--cache-disk DIR` adds a second tier that survives restarts and holds
@@ -87,12 +96,16 @@ gufo serve llm --model "$MODEL" \
   --cache-disk /var/cache/gufo/qwen --cache-disk-bytes 68719476736   # 64 GiB
 ```
 
-- `--cache-disk-bytes` caps the directory, 8 GiB by default. When it's full,
-  the entries used least recently go first.
+- `--cache-disk-bytes` caps the directory, 8 GiB by default. Under pressure,
+  superseded history leaves before conversation frontiers; access recency
+  includes each checkpoint's descendants.
 - One server owns a directory; a second server pointed at it fails at startup.
   Give each server its own.
-- Disk checkpoints are at least 2,048 tokens apart, so after a restart a
-  conversation resumes up to 2,048 tokens before where it stopped.
+- Finished requests retain their exact executed frontier when the budgets
+  allow it, including generated tokens. The disk tier writes that frontier
+  during idle work so it can survive RAM eviction and restarts.
+- Two recent covered turn ends stay eligible as edit fallbacks. Full budgets
+  or a full write queue can still leave you with an earlier checkpoint.
 
 As of October 2026, restoring a 24,866-token prompt from disk after a restart
 took 1.8 s, against about 50 s from scratch.

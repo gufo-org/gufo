@@ -32,14 +32,17 @@
 #include "src/cli/serve/decision_service.hpp"
 #include "src/cli/serve/embedding_service.hpp"
 #include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/image_api.hpp"
+#include "src/cli/serve/image_service.hpp"
 #include "src/cli/serve/inference_backend.hpp"
 #include "src/cli/serve/logging.hpp"
+#include "src/cli/serve/rerank_service.hpp"
 #include "src/cli/serve/sampling_request.hpp"
 #include "src/cli/speculative_settings.hpp"
 #include "src/core/diagnostics/gpu_queues.h"
+#include "src/core/diagnostics/linux_sysfs.h"
 #include "src/core/hip/arch.hpp"
 #include "src/core/platform/shutdown_signal.hpp"
+#include "src/mem/ledger.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime_api.h>
@@ -53,6 +56,30 @@
 namespace gufo::cli {
 namespace {
 
+/// GPU memory at a failed load, after its partial allocations are freed.
+/// On Linux the runtime's free bytes are what the kernel still lets this
+/// process map (GTT, TTM and the system-wide GPU limit, which counts other
+/// processes); with plenty of host memory available, a small value names
+/// another GPU user. On Windows they count only this process's allocations.
+/// GTT counters come from amdgpu sysfs and are absent on Windows.
+std::string GpuMemoryStatus() {
+  std::ostringstream out;
+#if defined(ENGINE_ENABLE_HIP)
+  std::size_t free = 0, total = 0;
+  if (hipMemGetInfo(&free, &total) == hipSuccess) {
+    out << " gpu_device_free_mib=" << free / (1024 * 1024)
+        << " gpu_device_total_mib=" << total / (1024 * 1024);
+  } else {
+    (void)hipGetLastError();
+  }
+#endif
+  if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt()) {
+    out << " gtt_used_mib=" << gtt->used_bytes / (1024 * 1024)
+        << " gtt_total_mib=" << gtt->total_bytes / (1024 * 1024);
+  }
+  return out.str();
+}
+
 class ModelLoadLog {
 public:
   ModelLoadLog(std::string kind, const std::filesystem::path& artifact)
@@ -64,9 +91,9 @@ public:
   ~ModelLoadLog() {
     if (!completed_) {
       try {
-        server::Logger::Error("loader", "event=load_failed kind=" + kind_ +
-                                            " " +
-                                            server::Logger::MemoryStatus());
+        server::Logger::Error(
+            "loader", "event=load_failed kind=" + kind_ + " " +
+                          server::Logger::MemoryStatus() + GpuMemoryStatus());
       } catch (...) {
       }
     }
@@ -89,6 +116,14 @@ public:
       out << " gpu_device_used_mib=" << (total - free) / (1024 * 1024)
           << " gpu_device_total_mib=" << total / (1024 * 1024);
     }
+    // State promised to sessions at full context but mapped only as written.
+    if (const auto state = mem::StateLedger::Process().Totals();
+        state.reserved_bytes != 0)
+      out << " state_reserved_mib=" << state.reserved_bytes / (1024 * 1024)
+          << " state_mapped_mib=" << state.mapped_bytes / (1024 * 1024)
+          << " state_pooled_mib=" << state.pooled_bytes / (1024 * 1024)
+          << " state_outstanding_mib="
+          << state.outstanding_bytes / (1024 * 1024);
 #else
     (void)gpu_loaded;
 #endif
@@ -602,6 +637,13 @@ void AddEmbeddingOptions(ArgParser& parser, std::filesystem::path* model,
                    "Model", default_prompt_name);
 }
 
+void AddRerankOptions(ArgParser& parser, std::filesystem::path* model,
+                      std::vector<std::string>* served_model_names) {
+  parser.AddOption("-m", "--model", "DIR", "Reranking model directory", "Model",
+                   model);
+  AddServedModelNamesOption(parser, served_model_names);
+}
+
 void AddDecisionOptions(ArgParser& parser, std::filesystem::path* model,
                         std::filesystem::path* mmproj,
                         std::vector<std::string>* names, std::size_t* context) {
@@ -629,6 +671,28 @@ void PrintServeHelp(std::string_view program_name,
     AddDecisionOptions(parser, &model, &mmproj, &names, &context);
     ServerOptionHelpTargets server_help;
     AddServerOptionsForHelp(parser, &server_help, false);
+    ext::Registry registry;
+    ext::RegisterBuiltExtensions(registry);
+    ProviderOptions provider_options(registry, "serve decision",
+                                     ext::Capability::kDecision);
+    provider_options.Register(parser);
+    parser.PrintHelp();
+    return;
+  }
+  if (subcommand == "rerank") {
+    std::filesystem::path model;
+    std::vector<std::string> names;
+    ArgParser parser(std::string(program_name) + " serve rerank",
+                     "Serve reranking models (/v1/rerank, /v1/reranking, "
+                     "/rerank).");
+    AddRerankOptions(parser, &model, &names);
+    ServerOptionHelpTargets server_help;
+    AddServerOptionsForHelp(parser, &server_help, false);
+    ext::Registry registry;
+    ext::RegisterBuiltExtensions(registry);
+    ProviderOptions provider_options(registry, "serve rerank",
+                                     ext::Capability::kRerank);
+    provider_options.Register(parser);
     parser.PrintHelp();
     return;
   }
@@ -659,6 +723,11 @@ void PrintServeHelp(std::string_view program_name,
     AddEmbeddingOptions(parser, &model, &names, &default_prompt_name);
     ServerOptionHelpTargets server_help;
     AddServerOptionsForHelp(parser, &server_help, false);
+    ext::Registry registry;
+    ext::RegisterBuiltExtensions(registry);
+    ProviderOptions provider_options(registry, "serve embedding",
+                                     ext::Capability::kEmbeddings);
+    provider_options.Register(parser);
     parser.PrintHelp();
     return;
   }
@@ -701,6 +770,13 @@ void PrintServeHelp(std::string_view program_name,
     AddSpeechOptions(parser, tts, &options);
     ServerOptionHelpTargets server_help;
     AddServerOptionsForHelp(parser, &server_help, false);
+    ext::Registry registry;
+    ext::RegisterBuiltExtensions(registry);
+    ProviderOptions provider_options(registry,
+                                     "serve " + std::string(subcommand),
+                                     tts ? ext::Capability::kSpeechSynthesis
+                                         : ext::Capability::kSpeechRecognition);
+    provider_options.Register(parser);
     parser.PrintHelp();
     return;
   }
@@ -822,7 +898,8 @@ void PrintServeHelp(std::string_view program_name,
         "Deprecated and ignored: prompts beside decoders are split by layers",
         "Scheduling", &prefill_chunk_tokens);
     parser.AddOption("", "--max-pending", "N",
-                     "Maximum queued generation requests (default: 16)",
+                     "Maximum queued generation requests; 0 rejects when every "
+                     "session is busy (default: 16)",
                      "Scheduling", &max_pending_requests);
     parser.AddOption(
         "", "--max-pending-per-client", "N",
@@ -859,7 +936,7 @@ void PrintServeHelp(std::string_view program_name,
     parser.AddOption(
         "", "--cache-disk-staging-bytes", "N",
         "Flash-Next: pinned disk transfer buffer allocated at startup within "
-        "the RAM ceiling, not a checkpoint size limit (default: 0 = 1 MiB). "
+        "the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). "
         "Other models: RAM limit for queued snapshots and each disk read "
         "(default: 0 = auto, at most the disk budget and 1/8 available RAM)",
         "Cache", &cache_disk_staging_bytes);
@@ -895,7 +972,9 @@ void PrintServeHelp(std::string_view program_name,
          "(/v1/audio/transcriptions)\n"
       << "  embedding Serve EmbeddingGemma 2 text, image and audio embeddings "
          "(/v1/embeddings)\n"
-      << "  decision  Serve decision models (/v1/systemone)\n\n"
+      << "  decision  Serve decision models (/v1/systemone)\n"
+      << "  rerank    Serve reranking models (/v1/rerank, /v1/reranking, "
+         "/rerank)\n\n"
       << "Server:\n"
       << "  -i, --host <IP>        Bind address (default: 127.0.0.1)\n"
       << "  -p, --port <N>         Port to listen on (default: 8080)\n"
@@ -934,24 +1013,12 @@ int RunServe(std::span<const char* const> args) {
   if (const char* env_host = std::getenv("HOST");
       env_host != nullptr && *env_host != '\0') {
     host = env_host;
-  } else if (const char* env_strix_host = std::getenv("GUFO_HOST");
-             env_strix_host != nullptr && *env_strix_host != '\0') {
-    host = env_strix_host;
   }
 
   int port = 8080;
   if (const char* env_port = std::getenv("PORT");
       env_port != nullptr && *env_port != '\0') {
     const std::string_view sv(env_port);
-    int parsed_port = 0;
-    auto [ptr, ec] =
-        std::from_chars(sv.data(), sv.data() + sv.size(), parsed_port);
-    if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
-      port = parsed_port;
-    }
-  } else if (const char* env_strix_port = std::getenv("GUFO_PORT");
-             env_strix_port != nullptr && *env_strix_port != '\0') {
-    const std::string_view sv(env_strix_port);
     int parsed_port = 0;
     auto [ptr, ec] =
         std::from_chars(sv.data(), sv.data() + sv.size(), parsed_port);
@@ -990,7 +1057,8 @@ int RunServe(std::span<const char* const> args) {
       continue;
     }
     if (arg == "llm" || arg == "video" || (arg == "tts" || arg == "asr") ||
-        arg == "image" || arg == "embedding" || arg == "decision") {
+        arg == "image" || arg == "embedding" || arg == "decision" ||
+        arg == "rerank") {
       subcommand = arg;
       sub_args.erase(sub_args.begin() + static_cast<std::ptrdiff_t>(i));
     } else if (arg == "--help" || arg == "-h" || arg == "help") {
@@ -998,7 +1066,7 @@ int RunServe(std::span<const char* const> args) {
           arg == "help" && i + 1 < args.size() ? args[i + 1] : "";
       if (!topic.empty() && topic != "llm" && topic != "video" &&
           topic != "tts" && topic != "asr" && topic != "image" &&
-          topic != "embedding" && topic != "decision") {
+          topic != "embedding" && topic != "decision" && topic != "rerank") {
         std::cerr << "Error: unknown serve command '" << topic << "'\n";
         return 2;
       }
@@ -1014,6 +1082,9 @@ int RunServe(std::span<const char* const> args) {
   // `queue_budget` line already obeys `--log-level`. Help output loads nothing
   // and returns before that point.
 
+  // Queue cap a speech provider declares in its metadata; zero keeps the
+  // modality default. Set by the speech branch before prepare_server_options.
+  std::uint32_t provider_hardware_queues = 0;
   const auto prepare_server_options = [&] {
     if (!gufo::server::IsListenAddress(host)) {
       std::cerr << "Error: --host must be an IPv4 or IPv6 address\n";
@@ -1051,9 +1122,9 @@ int RunServe(std::span<const char* const> args) {
                          : (subcommand == "tts" || subcommand == "asr")
                              ? diagnostics::QueueProfile::kAudio
                              : diagnostics::QueueProfile::kUnmeasured;
-    const auto plan =
-        diagnostics::PlanQueues(profile, diagnostics::QueryQueueCensus(),
-                                std::getenv("GPU_MAX_HW_QUEUES"));
+    const auto plan = diagnostics::PlanQueues(
+        profile, diagnostics::QueryQueueCensus(),
+        std::getenv("GPU_MAX_HW_QUEUES"), provider_hardware_queues);
     diagnostics::ApplyQueuePlan(plan);
     server::Logger::Info("gpu",
                          diagnostics::DescribeQueuePlan(subcommand, plan));
@@ -1091,8 +1162,62 @@ int RunServe(std::span<const char* const> args) {
   std::shared_ptr<server::ImageService> images;
   std::shared_ptr<server::EmbeddingService> embeddings;
   std::shared_ptr<server::DecisionService> decisions;
+  std::shared_ptr<server::RerankService> rerank;
 
-  if (subcommand == "decision") {
+  if (subcommand == "rerank") {
+    std::filesystem::path model;
+    std::vector<std::string> names;
+    ArgParser parser("gufo serve rerank",
+                     "Serve reranking models (/v1/rerank, /v1/reranking, "
+                     "/rerank).");
+    AddRerankOptions(parser, &model, &names);
+    add_server_options(parser, false);
+    ProviderOptions declared_options(registry, "serve rerank",
+                                     ext::Capability::kRerank);
+    declared_options.Register(parser);
+    if (!parser.Parse(sub_args, &parse_err)) {
+      std::cerr << "Error: " << parse_err << '\n';
+      return 2;
+    }
+    if (parser.IsHelpRequested()) {
+      PrintServeHelp("gufo", "rerank");
+      return 0;
+    }
+    ext::ParsedOptions provider_options;
+    try {
+      provider_options = declared_options.Parse();
+    } catch (const std::invalid_argument& error) {
+      std::cerr << "Error: " << error.what() << '\n';
+      return 2;
+    }
+    if (!prepare_server_options())
+      return 2;
+    if (model.empty()) {
+      std::cerr << "Error: --model <DIR> is required for rerank server\n";
+      return 2;
+    }
+    ModelLoadLog load_log("rerank", model);
+    try {
+      rerank =
+          std::make_shared<server::RerankService>(server::RerankServiceOptions{
+              .model_root = model,
+              .provider_options = std::move(provider_options),
+              .validate_model = true,
+              .model_id = names.empty() ? std::string() : names.front(),
+              .model_aliases = ModelAliases(names),
+              .runner = {},
+          });
+    } catch (const std::exception& error) {
+      std::cerr << "Error loading rerank model: " << error.what() << '\n';
+      return 1;
+    }
+    if (!rerank->ready()) {
+      std::cerr << "Error enabling rerank service: "
+                << rerank->initialization_error() << '\n';
+      return 1;
+    }
+    load_log.Complete("model=" + rerank->model_id());
+  } else if (subcommand == "decision") {
     std::filesystem::path model, mmproj;
     std::vector<std::string> names;
     std::size_t context = 8192;
@@ -1100,6 +1225,9 @@ int RunServe(std::span<const char* const> args) {
                      "Serve decision models (/v1/systemone).");
     AddDecisionOptions(parser, &model, &mmproj, &names, &context);
     add_server_options(parser, false);
+    ProviderOptions declared_options(registry, "serve decision",
+                                     ext::Capability::kDecision);
+    declared_options.Register(parser);
     if (!parser.Parse(sub_args, &parse_err)) {
       std::cerr << "Error: " << parse_err << '\n';
       return 2;
@@ -1107,6 +1235,13 @@ int RunServe(std::span<const char* const> args) {
     if (parser.IsHelpRequested()) {
       PrintServeHelp("gufo", "decision");
       return 0;
+    }
+    ext::ParsedOptions provider_options;
+    try {
+      provider_options = declared_options.Parse();
+    } catch (const std::invalid_argument& error) {
+      std::cerr << "Error: " << error.what() << '\n';
+      return 2;
     }
     if (!prepare_server_options())
       return 2;
@@ -1120,7 +1255,8 @@ int RunServe(std::span<const char* const> args) {
     decisions =
         server::CreateDecisionService({.model_root = model.string(),
                                        .projector_path = mmproj.string(),
-                                       .maximum_context_tokens = context},
+                                       .maximum_context_tokens = context,
+                                       .provider_options = provider_options},
                                       PrimaryModelName(names), &error);
     if (!decisions) {
       std::cerr << "Error loading decision model: " << error << '\n';
@@ -1138,6 +1274,9 @@ int RunServe(std::span<const char* const> args) {
         "Serve EmbeddingGemma 2 text, image and audio embeddings.");
     AddEmbeddingOptions(parser, &model, &names, &default_prompt_name);
     add_server_options(parser, false);
+    ProviderOptions declared_options(registry, "serve embedding",
+                                     ext::Capability::kEmbeddings);
+    declared_options.Register(parser);
     if (!parser.Parse(sub_args, &parse_err)) {
       std::cerr << "Error: " << parse_err << '\n';
       return 2;
@@ -1145,6 +1284,13 @@ int RunServe(std::span<const char* const> args) {
     if (parser.IsHelpRequested()) {
       PrintServeHelp("gufo", "embedding");
       return 0;
+    }
+    ext::ParsedOptions provider_options;
+    try {
+      provider_options = declared_options.Parse();
+    } catch (const std::invalid_argument& error) {
+      std::cerr << "Error: " << error.what() << '\n';
+      return 2;
     }
     if (!prepare_server_options())
       return 2;
@@ -1164,6 +1310,7 @@ int RunServe(std::span<const char* const> args) {
       embeddings = std::make_shared<server::EmbeddingService>(
           server::EmbeddingServiceOptions{
               .model_root = model,
+              .provider_options = std::move(provider_options),
               .validate_model = true,
               .model_id = names.empty() ? "embeddinggemma-2" : names.front(),
               .model_aliases = ModelAliases(names),
@@ -1189,6 +1336,11 @@ int RunServe(std::span<const char* const> args) {
                      "Serve image generation and editing (Qwen-Image-2.1 or "
                      "an image extension provider).");
     AddImageOptions(parser, &options);
+    // Edits accept up to 20 MiB of reference images; the 8 MiB default
+    // rejected an 8-reference edit with 413. A leading --max-request-bytes
+    // keeps its value.
+    if (max_request_body_bytes == static_cast<std::size_t>(8) * 1024 * 1024)
+      max_request_body_bytes = 32ULL << 20;
     add_server_options(parser, false);
     ProviderOptions declared_options(registry,
                                      std::string(ext::kImageServeCommand),
@@ -1341,6 +1493,11 @@ int RunServe(std::span<const char* const> args) {
                             : "Serve Qwen3-ASR transcription.");
     AddSpeechOptions(parser, is_tts, &options);
     add_server_options(parser, false);
+    ProviderOptions declared_options(registry, "serve " + subcommand,
+                                     is_tts
+                                         ? ext::Capability::kSpeechSynthesis
+                                         : ext::Capability::kSpeechRecognition);
+    declared_options.Register(parser);
     if (!parser.Parse(sub_args, &parse_err)) {
       std::cerr << "Error: " << parse_err << '\n';
       return 2;
@@ -1348,6 +1505,30 @@ int RunServe(std::span<const char* const> args) {
     if (parser.IsHelpRequested()) {
       PrintServeHelp("gufo", subcommand);
       return 0;
+    }
+    ext::ParsedOptions provider_options;
+    try {
+      provider_options = declared_options.Parse();
+    } catch (const std::invalid_argument& error) {
+      std::cerr << "Error: " << error.what() << '\n';
+      return 2;
+    }
+    // The queue cap is fixed by the first HIP dispatch, so the provider is
+    // found here from the model files alone, by the probe the service runs to
+    // select it.
+    if (!options.model.empty()) {
+      const std::string model_root = options.model.string();
+      std::string provider_id;
+      if (is_tts) {
+        if (const auto* found = ext::ProbeTtsProvider(model_root))
+          provider_id = found->id;
+      } else if (const auto* found = ext::ProbeAsrProvider(model_root)) {
+        provider_id = found->id;
+      }
+      for (const auto& info : registry.Providers()) {
+        if (!provider_id.empty() && info.id == provider_id)
+          provider_hardware_queues = info.hardware_queues;
+      }
     }
     if (!prepare_server_options())
       return 2;
@@ -1374,6 +1555,7 @@ int RunServe(std::span<const char* const> args) {
         tts = std::make_shared<server::TtsService>(server::TtsServiceOptions{
             .model_root = options.model,
             .projector_path = options.mmproj,
+            .provider_options = provider_options,
             .native_context_tokens = options.context,
             .validate_model = true,
             .model_id = PrimaryModelName(options.served_model_names),
@@ -1399,6 +1581,7 @@ int RunServe(std::span<const char* const> args) {
         asr = std::make_shared<server::AsrService>(server::AsrServiceOptions{
             .model_root = options.model,
             .projector_path = options.mmproj,
+            .provider_options = provider_options,
             .native_context_tokens = options.context,
             .validate_model = true,
             .model_id = PrimaryModelName(options.served_model_names),
@@ -1545,9 +1728,11 @@ int RunServe(std::span<const char* const> args) {
         "", "--prefill-chunk", "N",
         "Deprecated and ignored: prompts beside decoders are split by layers",
         "Scheduling", &prefill_chunk_tokens);
-    llm_parser.AddOption("", "--max-pending", "N",
-                         "Maximum queued generation requests (default: 16)",
-                         "Scheduling", &max_pending_requests);
+    llm_parser.AddOption(
+        "", "--max-pending", "N",
+        "Maximum queued generation requests; 0 rejects when every "
+        "session is busy (default: 16)",
+        "Scheduling", &max_pending_requests);
     llm_parser.AddOption(
         "", "--max-pending-per-client", "N",
         "Maximum queued requests per client IP (default: --max-pending)",
@@ -1585,7 +1770,7 @@ int RunServe(std::span<const char* const> args) {
     llm_parser.AddOption(
         "", "--cache-disk-staging-bytes", "N",
         "Flash-Next: pinned disk transfer buffer allocated at startup within "
-        "the RAM ceiling, not a checkpoint size limit (default: 0 = 1 MiB). "
+        "the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). "
         "Other models: RAM limit for queued snapshots and each disk read "
         "(default: 0 = auto, at most the disk budget and 1/8 available RAM)",
         "Cache", &cache_disk_staging_bytes);
@@ -1656,7 +1841,6 @@ int RunServe(std::span<const char* const> args) {
         json::Value::object(), sampling_config, &validated_sampling);
     if (max_tokens < -1 || max_tokens == 0 ||
         max_tokens > std::numeric_limits<std::uint32_t>::max() ||
-        max_pending_requests == 0 || max_pending_requests_per_client == 0 ||
         max_pending_requests_per_client > max_pending_requests ||
         max_output_bytes == 0 || max_buffered_output_bytes == 0 ||
         max_buffered_output_bytes_total == 0 ||
@@ -1707,11 +1891,8 @@ int RunServe(std::span<const char* const> args) {
       std::cerr << "Error: " << exception.what() << '\n';
       return 2;
     }
-    if (speculative_config.backend == server::TextSpeculativeBackend::kDFlash &&
-        dflash_model_path.empty()) {
-      std::cerr << "Error: DFlash2 requires --dflash-model\n";
-      return 2;
-    }
+    // A missing draft model is the runner's to reject: a checkpoint may carry
+    // its own draft.
     speculative_config.draft_model_path =
         speculative_config.backend == server::TextSpeculativeBackend::kDSpark
             ? dspark_model_path
@@ -1725,6 +1906,10 @@ int RunServe(std::span<const char* const> args) {
     std::string err;
     ModelLoadLog load_log("text", model);
     server::TextSpeculativeConfig loaded_speculative = speculative_config;
+    // A provider that declares `serving.hip: false` drives the GPU through its
+    // own runtime, which cannot share the device with HIP in one process: the
+    // server then makes no HIP call at all.
+    bool provider_uses_hip = true;
     backend = std::make_shared<server::InferenceBackend>();
     // The disk snapshot tier is walked during load, which can take minutes.
     // Answer 503 `Loading model` on the port meanwhile, as llama-server does,
@@ -1756,10 +1941,14 @@ int RunServe(std::span<const char* const> args) {
             .model_artifact_fingerprint = {},
         },
         vision_model_path, cache_ram, enable_yarn,
-        [&](const ext::TextProvider& provider, const core::GgufReader&,
+        [&](const ext::TextProvider& provider, const core::GgufReader*,
             ext::TextRunnerOptions* options, std::string* error) {
           try {
             options->provider_options = provider_options.Select(provider.id);
+            for (const auto& info : registry.Providers()) {
+              if (info.id == provider.id)
+                provider_uses_hip = info.uses_hip;
+            }
             ApplySpeculativeSettings(
                 ResolveSpeculativeSettings(provider, speculative_backend, {}),
                 &options->speculative);
@@ -1769,6 +1958,9 @@ int RunServe(std::span<const char* const> args) {
             *error = exception.what();
             return false;
           }
+        },
+        [&loading](double progress, std::string_view message) {
+          loading.SetProgress(progress, message);
         });
     loading.stop();
     if (!load_ok) {
@@ -1789,25 +1981,24 @@ int RunServe(std::span<const char* const> args) {
     default_request.reasoning = *reasoning_defaults;
     const auto initial_output = backend->initial_output_state(default_request);
     std::ostringstream sampling_log;
-    sampling_log
-        << "event=defaults thinking="
-        << (initial_output == server::TextGenerationBackend::
-                                  InitialOutputState::kReasoning
-                ? "on"
-            : initial_output ==
-                    server::TextGenerationBackend::InitialOutputState::kContent
-                ? "off"
-                : "auto")
-        << " temperature=" << effective_sampling.temperature
-        << " top_k=" << effective_sampling.top_k
-        << " top_p=" << effective_sampling.top_p
-        << " min_p=" << effective_sampling.min_p
-        << " min_keep=" << effective_sampling.min_keep
-        << " seed=" << effective_sampling.seed
-        << " repeat_penalty=" << effective_sampling.repeat_penalty
-        << " repeat_last_n=" << effective_sampling.repeat_last_n
-        << " frequency_penalty=" << effective_sampling.frequency_penalty
-        << " presence_penalty=" << effective_sampling.presence_penalty;
+    sampling_log << "event=defaults thinking="
+                 << (initial_output == server::TextGenerationBackend::
+                                           InitialOutputState::kReasoning
+                         ? "on"
+                     : server::TextGenerationBackend::IsContent(initial_output)
+                         ? "off"
+                         : "auto")
+                 << " temperature=" << effective_sampling.temperature
+                 << " top_k=" << effective_sampling.top_k
+                 << " top_p=" << effective_sampling.top_p
+                 << " min_p=" << effective_sampling.min_p
+                 << " min_keep=" << effective_sampling.min_keep
+                 << " seed=" << effective_sampling.seed
+                 << " repeat_penalty=" << effective_sampling.repeat_penalty
+                 << " repeat_last_n=" << effective_sampling.repeat_last_n
+                 << " frequency_penalty="
+                 << effective_sampling.frequency_penalty
+                 << " presence_penalty=" << effective_sampling.presence_penalty;
     server::Logger::Info("sampling", sampling_log.str());
     const char* speculation =
         speculative_config.backend == server::TextSpeculativeBackend::kDFlash
@@ -1825,14 +2016,16 @@ int RunServe(std::span<const char* const> args) {
     }
     load_log.Complete(
         "model=" + backend->model_id() +
-        " sessions=" + std::to_string(session_count) + " context_tokens=" +
-        std::to_string(backend->max_context()) + " speculative=" + speculation +
-        " draft_limit=" + std::to_string(loaded_speculative.max_draft_tokens) +
-        (loaded_speculative.draft_policy.empty()
-             ? std::string()
-             : " draft_policy=" + loaded_speculative.draft_policy) +
-        " disk_cache=" + (cache_disk_directory.empty() ? "off" : "enabled") +
-        served_names);
+            " sessions=" + std::to_string(session_count) +
+            " context_tokens=" + std::to_string(backend->max_context()) +
+            " speculative=" + speculation + " draft_limit=" +
+            std::to_string(loaded_speculative.max_draft_tokens) +
+            (loaded_speculative.draft_policy.empty()
+                 ? std::string()
+                 : " draft_policy=" + loaded_speculative.draft_policy) +
+            " disk_cache=" +
+            (cache_disk_directory.empty() ? "off" : "enabled") + served_names,
+        provider_uses_hip);
   }
 
   // run() joins every request thread, so no hook call outlives it.
@@ -1842,13 +2035,14 @@ int RunServe(std::span<const char* const> args) {
       server::HttpServerOptions{
           .max_request_body_bytes = max_request_body_bytes,
           .max_connections = max_connections,
+          .keep_alive = true,
           .on_device_lost =
               [&device_lost] {
                 device_lost.store(true);
                 ShutdownAfterDeviceLoss();
               },
       },
-      images, embeddings, decisions);
+      images, embeddings, decisions, rerank);
   std::string err;
   if (!server.start(&err)) {
     std::cerr << "Error starting HTTP server: " << err << "\n";

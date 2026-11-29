@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "gufo/ext/options.hpp"
+
 namespace gufo::ext {
 
 struct TranscriptionTimings {
@@ -45,6 +47,9 @@ struct TranscriptionResult {
   std::size_t prompt_tokens{0};
   std::size_t chunks{0};
   TranscriptionTimings timings;
+  /// Set by a failed Transcribe when the request's audio could not be
+  /// decoded: the caller's input, not the model, is at fault.
+  bool invalid_audio{false};
 };
 
 using CancellationCheck = std::function<bool()>;
@@ -77,6 +82,16 @@ public:
     bool reasoning{false};
     std::size_t max_output_tokens{4096};
     std::optional<std::uint64_t> seed;
+    /// One of voices() for spoken replies; empty: the conversation's own.
+    std::string voice;
+    /// Respond only, when supports_response_options(): instructions for this
+    /// reply, given after the conversation as a system message.
+    std::string response_instructions;
+    /// False: the reply must not call tools, though the context lists them.
+    bool call_tools{true};
+    /// Respond only, when supports_response_options(): the reply leaves the
+    /// context when it ends (an out-of-band reply), with its instructions.
+    bool out_of_band{false};
   };
   struct ToolCall {
     std::string name;
@@ -117,6 +132,20 @@ public:
   /// Keeps only the first samples (24 kHz) of the last reply's speech in the
   /// context, as far as the user heard it; the turn stays closed.
   virtual bool TruncateReply(std::size_t samples, std::string* error) = 0;
+  /// Names a client may select as Settings::voice. Empty: replies speak only
+  /// the conversation's own voice, which has no name.
+  virtual std::vector<std::string> voices() const { return {}; }
+  /// Removes the latest user turn (audio or text) from the context. Gufo calls
+  /// it only when that turn is closed and nothing followed it. Conversations
+  /// that cannot remove turns keep the default, which fails.
+  /// Whether Respond honours Settings::response_instructions and
+  /// out_of_band, and Configure and Respond honour call_tools. Without them a
+  /// client asking for these gets an error.
+  virtual bool supports_response_options() const { return false; }
+  virtual bool DeleteUserTurn(std::string* error) {
+    *error = "this conversation cannot delete items";
+    return false;
+  }
 };
 
 /// Abstract capability runner for speech recognition models.
@@ -160,6 +189,9 @@ struct AsrRunnerOptions {
   std::string model_root;
   std::size_t maximum_context_tokens{1024};
   std::string projector_path;
+  /// The explicit command-line values of the options the provider declares
+  /// for this command (see TextRunnerOptions::provider_options).
+  ParsedOptions provider_options{};
 };
 
 using AsrProbe = bool (*)(std::string_view model_root);

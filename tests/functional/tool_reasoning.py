@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from gufo.control_tokens import kEndOfText, kImEnd, kImStart  # noqa: E402
 
 from metrics import validate_tool_events
-from tier import streaming_modes
+from transports import streaming_modes
 
 
 OLD_TEXT = '    """Fixture notes."""}}]}}</tool_call>\n\n<tool_call>(\'tool\', \'{\''
@@ -173,6 +173,33 @@ def check_disabled_tool_markers(client, model, checks, chat_result):
                 usage = result["usage"]
                 details = usage.get("input_tokens_details", usage.get("prompt_tokens_details"))
                 assert details["cached_tokens"] > 0, result
+
+
+# A request that allows no calls after earlier ones answers in text: Open WebUI
+# ends a tool loop with tools [] and tool_choice "none", and a model primed by
+# the history otherwise writes the next call as raw markup (#1232). The grammar
+# bans the dialect's call marker, so this holds for any model, whichever of the
+# known dialects it writes.
+def check_no_calls_after_history(client, model, checks, chat_result):
+    markers = ("<tool_call>", "<｜DSML｜tool_calls>", "<|content_invoke_tool_json|>")
+    function = {"name": "get_weather", "description": "Get the weather for a city",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                               "required": ["city"]}}
+    messages = [
+        {"role": "user", "content": "What's the weather in Paris and in Rome?"},
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "c1", "type": "function",
+            "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "error: weather service unavailable"}]
+    for declared in (False, True):
+        request = dict(model=model, temperature=0, extra_body={"seed": 41}, messages=messages,
+                       reasoning_effort="none", max_completion_tokens=200, tool_choice="none",
+                       tools=[{"type": "function", "function": function}] if declared else [])
+        result = chat_result(client, request, True)
+        name = f"no_calls_after_history_{declared}"
+        checks[name] = result
+        print(f"CHECK {name}", file=sys.stderr, flush=True)
+        assert not any(m in result["text"] for m in markers) and not result["tools"], result
 
 
 # The client's envelope is framing under every dialect the server admits, and a
@@ -475,10 +502,11 @@ def check_envelope_closer_framing(client, model, checks, chat_result, deepseek=F
                     "markup the model wrote instead of a call stays visible", result)
             elif name in commands:
                 assert_terminal_call(result, commands[name])
-            elif not deepseek and result["tools"]:
+            elif result["tools"]:
                 # A literal <tool_call> in Qwen prose triggers the call grammar,
                 # and calls end the output, exactly as in llama.cpp (#438), and a
-                # model asked to write markup may print it with terminal instead.
+                # model asked to write markup may print it with terminal instead;
+                # DeepSeek does that through its native block (#670).
                 # Either call must still be native and leak no framing; the
                 # documented shapes can keep calling until the token limit.
                 assert result["finish"] in ("tool_calls", "length"), result
@@ -785,8 +813,9 @@ def check_unfinished_inline_then_call(client, model, checks, chat_result):
 # the model runs away into a repetition loop (1024 tokens, finish=length, ~47s)
 # instead of stopping, so the case reports a model runaway rather than a framing
 # failure. The property it was meant to prove is pinned deterministically instead:
-# quote_tracker_test scans a 12000 byte bracket-dense line in one pass, and
-# openai_chat_test streams bracket-dense content through the parser.
+# the gufo-generation-parse quote tests scan a 12000 byte bracket-dense line in
+# one pass, and openai_chat_test streams bracket-dense content through the
+# parser.
 def check_tool_reasoning(client, model, checks, chat_result, sampling_preset=None):
     schema = {"type": "object", "properties": {
         "path": {"type": "string", "const": ARGUMENTS["path"]},
@@ -859,6 +888,7 @@ def check_tool_reasoning(client, model, checks, chat_result, sampling_preset=Non
         assert not result["text"] and not result["tools"] and result["finish"] == "stop", result
     check_disabled_tool_markers(client, model, checks, chat_result)
     deepseek = sampling_preset == "deepseek4"
+    check_no_calls_after_history(client, model, checks, chat_result)
     check_envelope_closer_framing(client, model, checks, chat_result, deepseek)
     check_tail_lookalike_content(client, model, checks, chat_result)
     check_unfinished_lookalike(client, model, checks, chat_result)

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/platform/fs.hpp>
@@ -28,6 +29,15 @@ constexpr std::size_t kWorkers = 128;
 constexpr std::size_t kReadBatch = 8;
 constexpr std::size_t kBatchJobs = 1024;
 constexpr std::size_t kCacheBytes = 128 * 1024 * 1024;
+// An idle SSD leaves its active power state: on a WD SN7100 a 4 KiB direct
+// read took 0.15 ms up to 24 ms after the previous one and 0.95 ms from
+// 33 ms on. A decode step is longer than that, so every token's gather paid
+// the wake-up while the GPU had already finished the layers before the PLE
+// (about 0.4 ms idle per token). While decode-sized gathers keep arriving,
+// one page is read at this interval; the reads stop kWarmWindow after the
+// last gather.
+constexpr auto kWarmInterval = std::chrono::milliseconds(10);
+constexpr auto kWarmWindow = std::chrono::milliseconds(250);
 
 #if defined(__GNUC__) && defined(__x86_64__)
 // bf16 -> f32 is a 16-bit shift of the raw bits, so the widening needs no
@@ -107,8 +117,12 @@ NgramTable::~NgramTable() {
     stop_ = true;
   }
   wake_.notify_all();
+  warm_.notify_all();
   for (auto& w : workers_) {
     w.join();
+  }
+  if (warmer_.joinable()) {
+    warmer_.join();
   }
   if (file_ != platform::kInvalidFile) {
     platform::CloseFile(file_);
@@ -118,7 +132,6 @@ NgramTable::~NgramTable() {
 std::unique_ptr<NgramTable> NgramTable::Open(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
     std::uint32_t row_dim, core::GgmlType type, std::string* error_msg) {
-  std::unique_ptr<NgramTable> t(new NgramTable());
   const bool blocked =
       type == core::GgmlType::kIQ4_NL || type == core::GgmlType::kQ8_0;
   const std::size_t block = blocked ? 32 : 1;
@@ -132,9 +145,36 @@ std::unique_ptr<NgramTable> NgramTable::Open(
     }
     return nullptr;
   }
+  return OpenRows(file, file_offset, rows, row_dim,
+                  row_dim / block * block_bytes, type, error_msg);
+}
+
+std::unique_ptr<NgramTable> NgramTable::OpenEncoded(
+    platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
+    std::uint32_t row_dim, std::size_t row_bytes, NgramRowDecoder decode,
+    std::string* error_msg) {
+  if (!decode || row_dim == 0 || row_bytes == 0 || row_bytes > kCacheBytes) {
+    if (error_msg != nullptr) {
+      *error_msg = "unsupported encoded n-gram table";
+    }
+    return nullptr;
+  }
+  auto t = OpenRows(file, file_offset, rows, row_dim, row_bytes,
+                    core::GgmlType::kI32, error_msg);
+  if (t != nullptr) {
+    t->decode_ = std::move(decode);
+  }
+  return t;
+}
+
+std::unique_ptr<NgramTable> NgramTable::OpenRows(
+    platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
+    std::uint32_t row_dim, std::size_t row_bytes, core::GgmlType type,
+    std::string* error_msg) {
+  std::unique_ptr<NgramTable> t(new NgramTable());
   t->type_ = type;
   t->row_dim_ = row_dim;
-  t->row_bytes_ = row_dim / block * block_bytes;
+  t->row_bytes_ = row_bytes;
   t->cache_count_ = std::bit_floor(kCacheBytes / t->row_bytes_);
   t->cache_entries_ = std::make_unique<CacheEntry[]>(t->cache_count_);
   t->cache_rows_.resize(t->cache_count_ * t->row_bytes_);
@@ -157,10 +197,19 @@ std::unique_ptr<NgramTable> NgramTable::Open(
   for (std::size_t i = 0; i < kWorkers; ++i) {
     t->workers_.emplace_back([raw = t.get()] { raw->Worker(); });
   }
+  // Buffered rows come from the page cache, which has no wake-up to hide.
+  if (t->direct_) {
+    t->warmer_ = std::thread([raw = t.get()] { raw->KeepWarm(); });
+  }
   return t;
 }
 
-void NgramTable::DecodeRow(const std::uint8_t* src, float* dst) const {
+void NgramTable::DecodeRow(const std::uint8_t* src, float* dst,
+                           std::uint32_t row) const {
+  if (decode_) {
+    decode_(src, row, dst);
+    return;
+  }
   if (type_ == core::GgmlType::kIQ4_NL) {
     gufo::quant::DequantizeIQ4_NL(src, dst, row_dim_);
   } else if (type_ == core::GgmlType::kQ8_0) {
@@ -193,7 +242,7 @@ bool NgramTable::ReadCached(std::uint32_t row, float* dst) {
   }
   const bool hit = entry.valid && entry.row == row;
   if (hit) {
-    DecodeRow(cache_rows_.data() + slot * row_bytes_, dst);
+    DecodeRow(cache_rows_.data() + slot * row_bytes_, dst, row);
   }
   entry.busy.clear(std::memory_order_release);
   return hit;
@@ -256,7 +305,7 @@ bool NgramTable::ReadOne(std::uint32_t row, float* dst,
     entry->valid = true;
     entry->busy.clear(std::memory_order_release);
   }
-  DecodeRow(base + (offset - begin), dst);
+  DecodeRow(base + (offset - begin), dst, row);
   return true;
 }
 
@@ -287,6 +336,35 @@ void NgramTable::Worker() {
     if (pending_ == 0) {
       done_.notify_all();
     }
+  }
+}
+
+void NgramTable::KeepWarm() {
+  std::vector<std::uint8_t> buf(2 * kPage);
+  auto* page =
+      buf.data() +
+      (kPage - reinterpret_cast<std::uintptr_t>(buf.data()) % kPage) % kPage;
+  const std::uint64_t offset = base_offset_ & ~(kPage - 1);
+  std::unique_lock<std::mutex> lock(mutex_);
+  for (;;) {
+    warm_.wait(lock, [&] { return stop_ || warm_armed_; });
+    while (!stop_ && warm_armed_) {
+      if (warm_.wait_for(lock, kWarmInterval, [&] { return stop_; }))
+        break;
+      if (std::chrono::steady_clock::now() >= warm_until_) {
+        warm_armed_ = false;
+        break;
+      }
+      // A gather in flight already keeps the device busy.
+      if (active_ && pending_ != 0)
+        continue;
+      lock.unlock();
+      std::error_code ec;
+      (void)platform::ReadAt(file_, offset, page, kPage, ec);
+      lock.lock();
+    }
+    if (stop_)
+      return;
   }
 }
 
@@ -386,6 +464,13 @@ bool NgramTable::StartRead(std::span<const std::uint32_t> rows,
   pending_ = jobs_.size();
   failed_ = false;
   active_ = true;
+  if (direct_ && rows.size() < kBatchJobs) {
+    warm_until_ = std::chrono::steady_clock::now() + kWarmWindow;
+    if (!warm_armed_) {
+      warm_armed_ = true;
+      warm_.notify_one();
+    }
+  }
   // A decode gather has a handful of reads: wake one reader per read, not
   // the whole pool. Readers keep taking jobs until the queue is empty.
   if (pending_ >= workers_.size()) {

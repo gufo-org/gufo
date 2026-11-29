@@ -3,12 +3,16 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/core/gguf_reader.hpp"
+#include "src/core/json.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 
 using gufo::tokenization::kEndOfText;
@@ -294,6 +298,251 @@ void TestUnicodeContractionBoundary() {
          "Unicode contraction prevents a merge into the following word");
 }
 
+// The same small byte-level tokenizer as Hugging Face tokenizer.json and as
+// its GGUF conversion: "Ġ" spells a space, "Í¡" the bytes CD A1 of U+0361
+// (a combining mark). Ids 18 and 19 are unused and padded to vocab_size 20.
+// The pipeline is the one the Qwen3.5 and Qwen3.8 tokenizer.json files use.
+constexpr std::string_view kQwen35TokenizerJson = R"json({"version":"1.0",
+  "added_tokens":[
+    {"id":11,"content":"<|endoftext|>","single_word":false,"lstrip":false,
+     "rstrip":false,"normalized":false,"special":true},
+    {"id":12,"content":"<|im_start|>","special":true},
+    {"id":13,"content":"<|im_end|>","special":true},
+    {"id":14,"content":"<think>","special":false},
+    {"id":15,"content":"</think>","special":false}],
+  "normalizer":{"type":"NFC"},
+  "pre_tokenizer":{"type":"Sequence","pretokenizers":[
+    {"type":"Split","pattern":{"Regex":"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"},
+     "behavior":"Isolated","invert":false},
+    {"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,
+     "use_regex":false}]},
+  "post_processor":{"type":"ByteLevel","add_prefix_space":false,
+    "trim_offsets":false,"use_regex":false},
+  "decoder":{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,
+    "use_regex":false},
+  "model":{"type":"BPE","dropout":null,"unk_token":null,
+    "continuing_subword_prefix":"","end_of_word_suffix":"","fuse_unk":false,
+    "byte_fallback":false,"ignore_merges":false,
+    "vocab":{"a":0,"b":1,"h":2,"i":3,"Ġ":4,"Í":5,"¡":6,"hi":7,"Ġhi":8,
+      "aÍ":9,"aÍ¡":10,"1":16,"11":17},
+    "merges":["h i",["Ġ","hi"],"a Í","aÍ ¡","1 1"]}})json";
+constexpr std::size_t kTokenizerJsonVocabSize = 20;
+
+// The fixture with the first `from` replaced by `to`.
+std::string TokenizerJsonWith(std::string_view from, std::string_view to) {
+  std::string json(kQwen35TokenizerJson);
+  const auto at = json.find(from);
+  Expect(at != std::string::npos, "fixture holds " + std::string(from));
+  return json.replace(at, from.size(), to);
+}
+
+void TestTokenizerJsonMatchesGguf() {
+  using gufo::tokenization::QwenTokenizer;
+  using gufo::tokenization::TokenId;
+  std::string err;
+  auto from_json = QwenTokenizer::CreateFromTokenizerJson(
+      kQwen35TokenizerJson, kTokenizerJsonVocabSize, &err);
+  Expect(from_json != nullptr, "tokenizer.json loads: " + err);
+
+  GgufTokenizerBuilder builder;
+  builder.AddMetadataString("tokenizer.ggml.model", "gpt2");
+  builder.AddMetadataString("tokenizer.ggml.pre", "qwen35");
+  builder.AddMetadataUint32("tokenizer.ggml.eos_token_id", 13U);
+  builder.AddMetadataUint32("tokenizer.ggml.bos_token_id", 11U);
+  builder.AddMetadataUint32("tokenizer.ggml.padding_token_id", 11U);
+  const std::vector<std::string> gguf_tokens{"a",
+                                             "b",
+                                             "h",
+                                             "i",
+                                             "Ġ",
+                                             "Í",
+                                             "¡",
+                                             "hi",
+                                             "Ġhi",
+                                             "aÍ",
+                                             "aÍ¡",
+                                             "<|endoftext|>",
+                                             "<|im_start|>",
+                                             "<|im_end|>",
+                                             "<think>",
+                                             "</think>",
+                                             "1",
+                                             "11",
+                                             "[PAD18]",
+                                             "[PAD19]"};
+  builder.AddMetadataStringArray("tokenizer.ggml.tokens", gguf_tokens);
+  builder.AddMetadataStringArray("tokenizer.ggml.merges",
+                                 {"h i", "Ġ hi", "a Í", "aÍ ¡", "1 1"});
+  auto binary = builder.Build();
+  auto reader =
+      gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+  Expect(reader != nullptr, "tokenizer GGUF opens: " + err);
+  auto from_gguf = QwenTokenizer::CreateFromGguf(*reader, &err);
+  Expect(from_gguf != nullptr, "tokenizer GGUF loads: " + err);
+
+  Expect(from_json->GetVocabSize() == kTokenizerJsonVocabSize &&
+             from_gguf->GetVocabSize() == kTokenizerJsonVocabSize,
+         "tokenizer.json pads to the model vocabulary size");
+  Expect(from_json->GetEosTokenId() == 13U &&
+             from_json->GetBosTokenId() == 11U &&
+             from_json->GetPadTokenId() == 11U,
+         "tokenizer.json EOS, BOS and padding match the GGUF metadata");
+  Expect(from_json->GetEosTokenId() == from_gguf->GetEosTokenId() &&
+             from_json->GetBosTokenId() == from_gguf->GetBosTokenId() &&
+             from_json->GetPadTokenId() == from_gguf->GetPadTokenId(),
+         "EOS, BOS and padding are identical");
+  for (TokenId id = 0; id < kTokenizerJsonVocabSize; ++id) {
+    const std::vector<TokenId> one{id};
+    Expect(from_json->IsSpecialToken(id) == from_gguf->IsSpecialToken(id) &&
+               from_json->IsStopToken(id) == from_gguf->IsStopToken(id) &&
+               from_json->Decode(one) == from_gguf->Decode(one),
+           "token " + std::to_string(id) + " matches");
+  }
+  Expect(from_json->IsSpecialToken(14) && !from_json->IsSpecialToken(10),
+         "control tokens are special and BPE pieces are not");
+
+  gufo::tokenization::TokenizerOptions opts;
+  opts.parse_special_tokens = true;
+  for (const std::string_view text :
+       {"hi hi", "11 1", "a\u0361b",
+        "<|im_start|>hi<think>a\u0361</think><|im_end|>",
+        "ba\u0361 hi<|endoftext|>"}) {
+    const auto encoded = from_json->Encode(text, opts);
+    Expect(encoded == from_gguf->Encode(text, opts),
+           "tokenizer.json and GGUF encode alike: " + std::string(text));
+    Expect(from_json->Decode(encoded) == text,
+           "tokenizer.json round-trips: " + std::string(text));
+  }
+  Expect(from_json->Encode("hi hi") == std::vector<TokenId>({7, 8}),
+         "array and string merges both apply");
+  Expect(from_json->Encode("a\u0361") == std::vector<TokenId>({10}),
+         "the Qwen3.5 split keeps a combining mark with its letter");
+
+  Expect(from_json->Encode("11") == std::vector<TokenId>({16, 16}),
+         "the Qwen3.5 split keeps digits apart");
+
+  // The Qwen3 split (Qwen3-Embedding, Qwen3-Reranker) loads too. Its words
+  // are letters only, so the mark leaves its letter's piece: "a" and the two
+  // bytes of U+0361 are separate pieces, and no merge joins them.
+  std::string qwen3_json(kQwen35TokenizerJson);
+  for (const auto& [from, to] :
+       {std::pair<std::string_view, std::string_view>{R"([\\p{L}\\p{M}]+)",
+                                                      R"(\\p{L}+)"},
+        {R"([^\\s\\p{L}\\p{M}\\p{N}]+)", R"([^\\s\\p{L}\\p{N}]+)"}}) {
+    const auto at = qwen3_json.find(from);
+    Expect(at != std::string::npos, "fixture holds " + std::string(from));
+    qwen3_json.replace(at, from.size(), to);
+  }
+  auto qwen3 = QwenTokenizer::CreateFromTokenizerJson(
+      qwen3_json, kTokenizerJsonVocabSize, &err);
+  Expect(qwen3 != nullptr, "the Qwen3 split loads: " + err);
+  Expect(qwen3->Encode("a\u0361") == std::vector<TokenId>({0, 5, 6}),
+         "the Qwen3 split separates a combining mark from its letter");
+  Expect(qwen3->Encode("hi hi") == from_json->Encode("hi hi") &&
+             qwen3->Encode("11") == from_json->Encode("11") &&
+             qwen3->Encode("ba hi") == from_json->Encode("ba hi"),
+         "the two splits agree without marks");
+  Expect(QwenTokenizer::CreateFromTokenizerJson(
+             TokenizerJsonWith(R"(\\p{N}|)", R"(\\p{N}\\p{N}|)"),
+             kTokenizerJsonVocabSize, &err) == nullptr &&
+             err.find("Qwen3.5 or Qwen3 pattern") != std::string::npos,
+         "another split is still refused: " + err);
+
+  // Without `vocab_size` the table ends at the last entry.
+  auto unpadded = QwenTokenizer::CreateFromTokenizerJson(
+      std::string(kQwen35TokenizerJson), 0, &err);
+  Expect(unpadded != nullptr && unpadded->GetVocabSize() == 18,
+         "tokenizer.json without vocab_size loads unpadded: " + err);
+  // An added token may repeat its vocabulary entry.
+  Expect(QwenTokenizer::CreateFromTokenizerJson(
+             TokenizerJsonWith(R"("id":15,)",
+                               R"("id":13,"content":"<|im_end|>"},{"id":15,)"),
+             kTokenizerJsonVocabSize, &err) != nullptr,
+         "a repeated identical added token loads: " + err);
+}
+
+// Every file this tokenizer cannot encode exactly as the reference fails.
+void TestTokenizerJsonRejectsUnsupported() {
+  using gufo::tokenization::QwenTokenizer;
+  const auto rejected = [](const std::string& json, std::string_view what,
+                           std::size_t vocab_size = kTokenizerJsonVocabSize) {
+    std::string err;
+    Expect(QwenTokenizer::CreateFromTokenizerJson(json, vocab_size, &err) ==
+                   nullptr &&
+               !err.empty(),
+           "tokenizer.json is rejected: " + std::string(what));
+  };
+  rejected("{", "malformed JSON");
+  rejected(TokenizerJsonWith(R"("type":"BPE")", R"("type":"Unigram")"),
+           "non-BPE model");
+  // Pipeline: the Qwen3 split (no \p{M}), another normalizer or stage.
+  rejected(TokenizerJsonWith(R"([\\p{L}\\p{M}]+)", R"(\\p{L}+)"),
+           "Qwen3 split pattern");
+  rejected(TokenizerJsonWith(R"("normalizer":{"type":"NFC"})",
+                             R"("normalizer":null)"),
+           "no normalizer");
+  rejected(TokenizerJsonWith(R"({"type":"NFC"})", R"({"type":"NFKC"})"),
+           "NFKC normalizer");
+  rejected(TokenizerJsonWith(R"("pre_tokenizer":)", R"("unused":)"),
+           "no pre-tokenizer");
+  rejected(TokenizerJsonWith(R"("Isolated")", R"("Removed")"),
+           "split behavior");
+  rejected(TokenizerJsonWith(R"("add_prefix_space":false)",
+                             R"("add_prefix_space":true)"),
+           "byte level with a prefix space");
+  rejected(TokenizerJsonWith(R"("decoder":{"type":"ByteLevel")",
+                             R"("decoder":{"type":"Metaspace")"),
+           "decoder");
+  // BPE options other than the defaults.
+  rejected(TokenizerJsonWith(R"("dropout":null)", R"("dropout":0.1)"),
+           "dropout");
+  rejected(TokenizerJsonWith(R"("unk_token":null)", R"("unk_token":"a")"),
+           "unknown token");
+  rejected(TokenizerJsonWith(R"("continuing_subword_prefix":"")",
+                             R"("continuing_subword_prefix":"##")"),
+           "continuing subword prefix");
+  rejected(TokenizerJsonWith(R"("end_of_word_suffix":"")",
+                             R"("end_of_word_suffix":"</w>")"),
+           "end of word suffix");
+  rejected(
+      TokenizerJsonWith(R"("byte_fallback":false)", R"("byte_fallback":true)"),
+      "byte fallback");
+  rejected(
+      TokenizerJsonWith(R"("ignore_merges":false)", R"("ignore_merges":true)"),
+      "ignore merges");
+  // Ids: duplicates, conflicts with added tokens, the vocabulary size.
+  rejected(TokenizerJsonWith(R"("b":1,)", R"("b":0,)"),
+           "two entries with one id");
+  rejected(TokenizerJsonWith(R"("id":14,)", R"("id":7,)"),
+           "an added token over a vocabulary entry");
+  rejected(TokenizerJsonWith(R"("b":1,)", R"("b":1,"a2":"x",)"),
+           "a non-numeric id");
+  rejected(std::string(kQwen35TokenizerJson), "an id at vocab_size", 17);
+  rejected(TokenizerJsonWith(R"("b":1,)", R"("b":1,"[PAD18]":19,)"),
+           "an entry spelled as padding");
+  // Added tokens: only whole control tokens without stripping.
+  rejected(TokenizerJsonWith(R"("added_tokens":[)",
+                             R"("added_tokens":{},"unused":[)"),
+           "non-array added_tokens");
+  rejected(
+      TokenizerJsonWith(R"("content":"<think>")", R"("content":"thought")"),
+      "an added token that is not a control token");
+  rejected(TokenizerJsonWith(R"("content":"<think>",)",
+                             R"("content":"<think>","lstrip":true,)"),
+           "a stripping added token");
+  // Merges: one space between two entries that merge into an entry.
+  rejected(TokenizerJsonWith(R"("h i")", "7"), "a numeric merge");
+  rejected(TokenizerJsonWith(R"(["Ġ","hi"])", R"(["Ġ","hi","a"])"),
+           "a three-part merge");
+  rejected(TokenizerJsonWith(R"("h i")", R"("hi")"), "a merge without a space");
+  rejected(TokenizerJsonWith(R"(["Ġ","hi"])", R"(["Ġ"," hi"])"),
+           "a merge part holding a space");
+  rejected(TokenizerJsonWith(R"("h i")", R"("h z")"),
+           "a merge of an unknown token");
+  rejected(TokenizerJsonWith(R"("a Í")", R"("a b")"),
+           "a merge into an unknown token");
+}
+
 void TestEmptyAndSpecialEdgeCases() {
   std::vector<std::string> tokens = {std::string(kEndOfText), "a", "b", "c"};
   std::vector<std::string> merges = {};
@@ -363,12 +612,66 @@ void TestCorpusConformance() {
 
 }  // namespace
 
+// Ids from Hugging Face tokenizers for the Qwen3-Reranker tokenizer.json, with
+// its own split ("qwen3") and with the Qwen3.5 split swapped in ("qwen35").
+// Set GUFO_QWEN3_TOKENIZER_JSON to that file to check both; without it the
+// check is skipped, as the file is 11 MB and not part of the tree.
+void TestQwen3SplitGoldens() {
+  const char* path = std::getenv("GUFO_QWEN3_TOKENIZER_JSON");
+  if (path == nullptr) {
+    std::cout << "SKIP Qwen3 split goldens: GUFO_QWEN3_TOKENIZER_JSON unset\n";
+    return;
+  }
+  const auto read = [](const char* file) {
+    std::ifstream in(file, std::ios::binary);
+    Expect(in.good(), std::string("opens ") + file);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  const std::string qwen3_json = read(path);
+  std::string qwen35_json = qwen3_json;
+  const auto swap = [&](std::string_view from, std::string_view to) {
+    const auto at = qwen35_json.find(from);
+    Expect(at != std::string::npos,
+           "tokenizer.json holds " + std::string(from));
+    qwen35_json.replace(at, from.size(), to);
+  };
+  swap(R"(?\\p{L}+|)", R"(?[\\p{L}\\p{M}]+|)");
+  swap(R"( ?[^\\s\\p{L}\\p{N}]+)", R"( ?[^\\s\\p{L}\\p{M}\\p{N}]+)");
+  std::string err;
+  auto qwen3 = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(
+      qwen3_json, 0, &err);
+  Expect(qwen3 != nullptr, "the Qwen3 tokenizer.json loads: " + err);
+  auto qwen35 = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(
+      qwen35_json, 0, &err);
+  Expect(qwen35 != nullptr, "the Qwen3.5-split variant loads: " + err);
+  const auto golden = gufo::json::parse(read(GUFO_QWEN3_SPLIT_GOLDENS));
+  const auto ids = [](const gufo::json::Value& value) {
+    std::vector<gufo::tokenization::TokenId> out;
+    for (const auto& id : value.items())
+      out.push_back(static_cast<gufo::tokenization::TokenId>(id.as_size(0)));
+    return out;
+  };
+  std::size_t differing = 0;
+  for (const auto& entry : golden.find("cases")->items()) {
+    const std::string text = entry.member_str("text");
+    const auto want3 = ids(*entry.find("qwen3"));
+    const auto want35 = ids(*entry.find("qwen35"));
+    Expect(qwen3->Encode(text) == want3, "Qwen3 split matches HF: " + text);
+    Expect(qwen35->Encode(text) == want35, "Qwen3.5 split matches HF: " + text);
+    differing += want3 != want35;
+  }
+  Expect(differing >= 5, "the goldens include cases the two splits tell apart");
+}
+
 int main() {
   std::cout << "Running QwenTokenizer unit tests...\n";
   TestDirectVocabularyTokenizer();
   TestGgufTokenizerLoading();
   TestStopTokensFollowVocabulary();
   TestUnicodeContractionBoundary();
+  TestTokenizerJsonMatchesGguf();
+  TestQwen3SplitGoldens();
+  TestTokenizerJsonRejectsUnsupported();
   TestEmptyAndSpecialEdgeCases();
   TestCorpusConformance();
   std::cout << "All QwenTokenizer tests passed successfully!\n";

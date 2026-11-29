@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "../kernels/rocm/resident_api.h"
+#include "src/mem/account.hpp"
+#include "src/mem/state_declaration.hpp"
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/platform/fs.hpp>
 #include "dspark_internal.h"
@@ -111,6 +113,13 @@ struct ds4_rocm_graph {
      * for every ratio-128 layer. */
     uint32_t layer_comp_cap[DS4_MAX_LAYER];
     bool managed_kv_cache;
+    /* Heap-held std::shared_ptr<gufo::mem::StateAccount> charging the
+     * demand-mapped rows to this session; null without demand mapping. */
+    void *state_account;
+    /* Heap-held std::shared_ptr<gufo::mem::SessionState>: the declared
+     * state (rocm_graph_declare_state) whose regions hold the rows; null
+     * without demand mapping. */
+    void *session_state;
     /* Per-layer work tensors.  They are reused in place by every layer instead
      * of allocating a generic graph arena.  This is why the code is verbose but
      * predictable: each pointer names an actual DS4 stage. */
@@ -123,6 +132,11 @@ struct ds4_rocm_graph {
     ds4_gpu_tensor *indexer_q;
     ds4_gpu_tensor *indexer_weights;
     ds4_gpu_tensor* indexer_scores;
+    /* With demand mapping, indexer_scores is a region of rows of this many
+     * bytes (the creation prefill capacity in floats): rows map as deeper
+     * chunks need them, charged to the session's account. Zero when it is a
+     * whole allocation that grows by reallocation. */
+    uint64_t indexer_score_row_bytes;
     ds4_gpu_tensor *comp_selected;
     ds4_gpu_tensor *heads;
     ds4_gpu_tensor *heads_q8;
@@ -299,6 +313,110 @@ struct ds4_rocm_graph {
 };
 
 typedef struct ds4_rocm_graph ds4_gpu_graph;
+using Ds4StateAccount = std::shared_ptr<gufo::mem::StateAccount>;
+using Ds4SessionState = std::shared_ptr<gufo::mem::SessionState>;
+
+/* Tokens past a frontier the compressed rows are backed for: reservations
+ * cover the next raw window plus two rows of the widest ratio. */
+static uint32_t ds4_rocm_graph_state_margin_tokens() {
+  uint32_t max_ratio = 1;
+  for (uint32_t il = 0; il < DS4_N_LAYER; ++il)
+    max_ratio = std::max(max_ratio, ds4_layer_compress_ratio(il));
+  return DS4_N_SWA + 2u * max_ratio;
+}
+
+/* Largest indexer score matrix (compressed rows x tokens, floats) a prefill
+ * chunk computes in one pass. Wider chunks score and select their tokens in
+ * slices (rocm_graph_indexer_select_sliced), so a session's score scratch stays near
+ * this size at any depth instead of growing to comp_cap x prefill_cap (4.3 GB
+ * at 1M tokens). Below it (depths up to ~64K at the default 4096-token chunk)
+ * every chunk is one pass, as before. */
+static constexpr uint64_t kIndexerScoreBudgetBytes = 256ull << 20;
+
+/* Tokens per score slice: a multiple of 16 (the score kernels' token tile),
+ * or all of them when the whole matrix fits the budget. */
+static uint32_t rocm_graph_indexer_slice_tokens(uint32_t n_comp,
+                                                uint32_t n_tokens) {
+  const uint64_t fit =
+      kIndexerScoreBudgetBytes / ((uint64_t)n_comp * sizeof(float));
+  if (fit >= n_tokens)
+    return n_tokens;
+  return std::max<uint32_t>(16u, (uint32_t)(fit & ~(uint64_t)15u));
+}
+
+/* Bytes of the largest score matrix a session computes: one slice, whose
+ * last may absorb a tail of up to 15 tokens (never a slice of its own). */
+static uint64_t rocm_graph_indexer_scores_max_bytes(uint32_t comp_cap,
+                                                    uint32_t prefill_cap) {
+  return std::min<uint64_t>(
+      (uint64_t)comp_cap * prefill_cap * sizeof(float),
+      kIndexerScoreBudgetBytes + (uint64_t)comp_cap * 31u * sizeof(float));
+}
+
+/* No buffer: a layer without compressed rows, or without their ratio-4
+ * mirror and indexer rows. */
+static constexpr gufo::mem::StateBufferId kDs4NoBuffer = SIZE_MAX;
+
+/* The state of a session the core allocates (gufo::mem::SessionState) where
+ * rows are demand-mapped: per compressed layer its attention rows, and at
+ * ratio 4 their F16 mirror and indexer rows, one row per `ratio` tokens up
+ * to the layer's capacity; then the indexer score scratch, rows of one
+ * prefill chunk of floats up to the largest score matrix
+ * (rocm_graph_indexer_scores_max_bytes), one row per `min_ratio` tokens.
+ * The account backs the margin past a frontier
+ * (ds4_rocm_graph_state_margin_tokens). The same declaration gives the
+ * demand-mapped bytes a runner claims (ds4_rocm_graph_demand_mapped_bytes). */
+struct Ds4StateLayout {
+  gufo::mem::StateDeclaration state{ds4_rocm_graph_state_margin_tokens()};
+  std::array<gufo::mem::StateBufferId, DS4_MAX_LAYER> attn;
+  std::array<gufo::mem::StateBufferId, DS4_MAX_LAYER> attn_f16;
+  std::array<gufo::mem::StateBufferId, DS4_MAX_LAYER> index;
+  gufo::mem::StateBufferId scores{kDs4NoBuffer};
+};
+
+/* `ctx_size` and `prefill_cap` as rocm_graph_alloc_raw_cap normalizes them.
+ * Without `scores` the score scratch is not declared: a session that claims
+ * no state allocates it whole. */
+static Ds4StateLayout rocm_graph_declare_state(uint32_t ctx_size,
+                                               uint32_t prefill_cap,
+                                               bool scores) {
+  Ds4StateLayout layout;
+  layout.attn.fill(kDs4NoBuffer);
+  layout.attn_f16.fill(kDs4NoBuffer);
+  layout.index.fill(kDs4NoBuffer);
+  auto &state = layout.state;
+  uint32_t min_ratio = UINT32_MAX;
+  for (uint32_t il = 0; il < DS4_N_LAYER; ++il) {
+    const uint32_t ratio = ds4_layer_compress_ratio(il);
+    if (ratio == 0)
+      continue;
+    min_ratio = std::min(min_ratio, ratio);
+    const std::size_t rows = std::max<uint32_t>(ctx_size / ratio + 2u, 2u);
+    layout.attn[il] = state.Context(
+        {.row_bytes = DS4_N_HEAD_DIM * sizeof(float), .rows = rows}, ratio);
+    if (ratio == 4) {
+      layout.attn_f16[il] = state.Context(
+          {.row_bytes = DS4_N_HEAD_DIM * sizeof(uint16_t), .rows = rows},
+          ratio);
+      layout.index[il] = state.Context(
+          {.row_bytes = DS4_N_INDEXER_HEAD_DIM * sizeof(float), .rows = rows},
+          ratio);
+    }
+  }
+  if (!scores)
+    return layout;
+  if (min_ratio == UINT32_MAX) min_ratio = ctx_size ? ctx_size : 1u;
+  const uint32_t comp_cap = std::max<uint32_t>(ctx_size / min_ratio + 2u, 2u);
+  const uint64_t row_bytes = (uint64_t)prefill_cap * sizeof(float);
+  layout.scores = state.Context(
+      {.row_bytes = (std::size_t)row_bytes,
+       .rows = (std::size_t)((rocm_graph_indexer_scores_max_bytes(
+                                  comp_cap, prefill_cap) +
+                              row_bytes - 1) /
+                             row_bytes)},
+      min_ratio);
+  return layout;
+}
 
 /* DSpark feature capture, defined with the drafting code below. Both are no-ops
  * until a support model is attached, so the target paths only pay a branch. */
@@ -599,6 +717,8 @@ static void rocm_graph_free(ds4_gpu_graph *g) {
     ds4_gpu_tensor_free(g->hc_split);
     ds4_gpu_tensor_free(g->hc_mix);
     ds4_gpu_tensor_free(g->cur_hc);
+    delete static_cast<Ds4StateAccount *>(g->state_account);
+    delete static_cast<Ds4SessionState *>(g->session_state);
     memset(g, 0, sizeof(*g));
 }
 
@@ -647,11 +767,57 @@ static ds4_gpu_tensor *rocm_graph_alloc_kv_cache_tensor(bool managed, uint64_t b
     return managed ? ds4_gpu_tensor_alloc_managed(bytes) : ds4_gpu_tensor_alloc(bytes);
 }
 
+/* Compressed rows that grow with the context. Outside the managed policy
+ * they keep one address for `max_rows` and map pages as rows are reserved;
+ * otherwise, or without demand mapping, `initial_rows` are allocated whole
+ * and later growth reallocates (rocm_graph_reserve_compressed_rows). */
+static const Ds4StateAccount &rocm_graph_account(const ds4_gpu_graph *g) {
+  static const Ds4StateAccount none;
+  return g->state_account ? *static_cast<Ds4StateAccount *>(g->state_account)
+                          : none;
+}
+
+static const Ds4SessionState &rocm_graph_session_state(const ds4_gpu_graph *g) {
+  static const Ds4SessionState none;
+  return g->session_state ? *static_cast<Ds4SessionState *>(g->session_state)
+                          : none;
+}
+
+/* Buffer `buffer` of the declared state (rocm_graph_declare_state), or,
+ * without one, `initial_rows` of `row_bytes` allocated whole. */
+static ds4_gpu_tensor *rocm_graph_alloc_comp_rows(const ds4_gpu_graph *g,
+                                                  uint64_t row_bytes,
+                                                  uint64_t initial_rows,
+                                                  gufo::mem::StateBufferId buffer) {
+    if (g->session_state) {
+        if (ds4_gpu_tensor *rows = ds4_gpu_tensor_from_state(
+                rocm_graph_session_state(g), buffer, initial_rows))
+            return rows;
+    }
+    return rocm_graph_alloc_kv_cache_tensor(g->managed_kv_cache,
+                                            initial_rows * row_bytes);
+}
+
 static bool rocm_graph_reserve_compressed_rows(ds4_gpu_graph* g, uint32_t il,
                                                uint32_t required) {
   if (required > g->layer_comp_cap[il])
     return false;
   const uint64_t row_bytes = DS4_N_HEAD_DIM * sizeof(float);
+  const bool indexed = ds4_layer_compress_ratio(il) == 4;
+  if (ds4_gpu_tensor_demand_mapped(g->layer_attn_comp_cache[il])) {
+    // Demand-mapped rows grow in place: no copy and no free, so neither the
+    // device drain of hipFree nor a second copy of the rows. A reclaim may
+    // have unmapped rows past the session's need since they were backed, so
+    // ask the regions themselves (lock-free when backed). Failure means the
+    // shared state budget is spent: there is nothing to fall back to.
+    return ds4_gpu_tensor_ensure_rows(g->layer_attn_comp_cache[il],
+                                      required) &&
+           (!indexed ||
+            (ds4_gpu_tensor_ensure_rows(g->layer_attn_comp_cache_f16[il],
+                                        required) &&
+             ds4_gpu_tensor_ensure_rows(g->layer_index_comp_cache[il],
+                                        required)));
+  }
   const uint64_t capacity =
       ds4_gpu_tensor_bytes(g->layer_attn_comp_cache[il]) / row_bytes;
   if (required <= capacity)
@@ -666,7 +832,6 @@ static bool rocm_graph_reserve_compressed_rows(ds4_gpu_graph* g, uint32_t il,
                    ds4_gpu_tensor_free);
   Tensor mirror(nullptr, ds4_gpu_tensor_free);
   Tensor indexer(nullptr, ds4_gpu_tensor_free);
-  const bool indexed = ds4_layer_compress_ratio(il) == 4;
   if (indexed) {
     mirror.reset(rocm_graph_alloc_kv_cache_tensor(
         g->managed_kv_cache,
@@ -854,7 +1019,8 @@ static bool rocm_graph_alloc_raw_cap(
         uint32_t                raw_cap,
         uint32_t                ctx_size,
         uint32_t                prefill_cap,
-        const ds4_gpu_graph    *batch_workspace) {
+        const ds4_gpu_graph    *batch_workspace,
+        bool                    state_regions) {
     memset(g, 0, sizeof(*g));
     if (raw_cap == 0) raw_cap = 1;
     if (ctx_size == 0) ctx_size = raw_cap;
@@ -903,7 +1069,8 @@ static bool rocm_graph_alloc_raw_cap(
     const uint64_t context_bytes =
         rocm_graph_context_bytes_for_kv_policy(ctx_size, raw_cap, prefill_cap, &kv_cache_bytes);
     const bool managed_kv_cache =
-        ds4_gpu_should_use_managed_kv_cache(kv_cache_bytes, context_bytes) != 0;
+        ds4_gpu_should_use_managed_kv_cache(kv_cache_bytes, context_bytes,
+                                            state_regions) != 0;
     g->managed_kv_cache = managed_kv_cache;
     if (managed_kv_cache) {
         /*
@@ -920,6 +1087,23 @@ static bool rocm_graph_alloc_raw_cap(
             "contexts",
             ctx_size, (double)kv_cache_bytes / 1073741824.0,
             (double)context_bytes / 1073741824.0);
+    }
+    // Outside the managed policy the rows are the declared state's regions.
+    // Only with state regions on does the session claim them: otherwise
+    // (state_unclaimed) its regions charge no account.
+    const Ds4StateLayout layout =
+        rocm_graph_declare_state(ctx_size, prefill_cap, state_regions);
+    if (!managed_kv_cache) {
+        if (auto state = ds4_gpu_session_state_create(layout.state, state_regions)) {
+            if (state_regions) {
+                g->state_account = new (std::nothrow) Ds4StateAccount(
+                    ds4_gpu_session_state_account(state));
+                if (!g->state_account) return false;
+            }
+            g->session_state =
+                new (std::nothrow) Ds4SessionState(std::move(state));
+            if (!g->session_state) return false;
+        }
     }
 
     g->cur_hc = ds4_gpu_tensor_alloc(hc_dim * sizeof(float));
@@ -955,13 +1139,13 @@ static bool rocm_graph_alloc_raw_cap(
           const uint32_t coff = ratio == 4 ? 2u : 1u;
           const uint64_t attn_width = (uint64_t)coff * DS4_N_HEAD_DIM;
           const uint64_t attn_rows = (uint64_t)coff * ratio;
-          g->layer_attn_comp_cache[il] = rocm_graph_alloc_kv_cache_tensor(
-              managed_kv_cache,
-              initial_comp_cap * DS4_N_HEAD_DIM * sizeof(float));
+          g->layer_attn_comp_cache[il] = rocm_graph_alloc_comp_rows(
+              g, DS4_N_HEAD_DIM * sizeof(float), initial_comp_cap,
+              layout.attn[il]);
           if (ratio == 4) {
-            g->layer_attn_comp_cache_f16[il] = rocm_graph_alloc_kv_cache_tensor(
-                managed_kv_cache,
-                initial_comp_cap * DS4_N_HEAD_DIM * sizeof(uint16_t));
+            g->layer_attn_comp_cache_f16[il] = rocm_graph_alloc_comp_rows(
+                g, DS4_N_HEAD_DIM * sizeof(uint16_t), initial_comp_cap,
+                layout.attn_f16[il]);
           }
             g->layer_attn_state_kv[il] = ds4_gpu_tensor_alloc(attn_width * attn_rows * sizeof(float));
             g->layer_attn_state_score[il] = ds4_gpu_tensor_alloc(attn_width * attn_rows * sizeof(float));
@@ -977,11 +1161,9 @@ static bool rocm_graph_alloc_raw_cap(
             if (ratio == 4) {
                 const uint64_t index_width = (uint64_t)coff * DS4_N_INDEXER_HEAD_DIM;
                 const uint64_t index_rows = (uint64_t)coff * ratio;
-                g->layer_index_comp_cache[il] =
-                    rocm_graph_alloc_kv_cache_tensor(
-                        managed_kv_cache, initial_comp_cap *
-                                              DS4_N_INDEXER_HEAD_DIM *
-                                              sizeof(float));
+                g->layer_index_comp_cache[il] = rocm_graph_alloc_comp_rows(
+                    g, DS4_N_INDEXER_HEAD_DIM * sizeof(float),
+                    initial_comp_cap, layout.index[il]);
                 g->layer_index_state_kv[il] = ds4_gpu_tensor_alloc(index_width * index_rows * sizeof(float));
                 g->layer_index_state_score[il] = ds4_gpu_tensor_alloc(index_width * index_rows * sizeof(float));
                 if (g->layer_index_state_kv[il]) {
@@ -1006,8 +1188,27 @@ static bool rocm_graph_alloc_raw_cap(
     // A large configured window must not reserve a full-window prefill matrix.
     const uint64_t initial_score_count = std::max<uint64_t>(
         g->comp_cap, std::min<uint64_t>(g->comp_cap, pc / min_ratio + 2) * pc);
-    g->indexer_scores =
-        ds4_gpu_tensor_alloc(initial_score_count * sizeof(float));
+    // With a state account the scratch is a region of rows of one prefill
+    // chunk of floats, up to the largest score matrix
+    // (rocm_graph_indexer_scores_max_bytes), at one address: rows map as
+    // depth grows, with no hipFree drain, and the account charges them as it
+    // charges the session's compressed rows (one row per `min_ratio` tokens). A reclaim's trim
+    // releases them like K/V; scores are rewritten before every read.
+    if (g->state_account) {
+      const auto &shape = layout.state.buffer(layout.scores).shape;
+      const uint64_t row_bytes = shape.row_bytes;
+      const uint64_t max_rows = shape.rows;
+      g->indexer_scores = ds4_gpu_tensor_from_state(
+          rocm_graph_session_state(g), layout.scores,
+          std::min<uint64_t>(
+              max_rows,
+              (initial_score_count * sizeof(float) + row_bytes - 1) / row_bytes));
+      if (g->indexer_scores)
+        g->indexer_score_row_bytes = row_bytes;
+    }
+    if (!g->indexer_scores)
+      g->indexer_scores =
+          ds4_gpu_tensor_alloc(initial_score_count * sizeof(float));
     g->comp_selected = ds4_gpu_tensor_alloc((uint64_t)(DS4_N_INDEXER_TOP_K ? DS4_N_INDEXER_TOP_K : 1u) *
                                               pc * sizeof(uint32_t));
     g->heads = ds4_gpu_tensor_alloc(q_dim * sizeof(float));
@@ -1259,20 +1460,6 @@ static bool rocm_graph_rebuild_attn_comp_mirror(
 /* Encode one DS4 decode layer on ROCm.  This is the release single-token
  * layer path; diagnostics reuse it so they compare exactly what generation
  * runs. */
-static bool rocm_graph_indexer_stage_profile_boundary(
-        const char *stage,
-        uint32_t    il,
-        uint32_t    pos0,
-        uint32_t    n_tokens,
-        uint32_t    n_comp,
-        double     *stage_t0);
-static bool rocm_graph_layer_stage_profile_boundary(
-        const char *part,
-        const char *stage,
-        uint32_t    il,
-        uint32_t    pos0,
-        uint32_t    n_tokens,
-        double     *stage_t0);
 static bool rocm_graph_matmul_plain_tensor(
         ds4_gpu_tensor       *out,
         const ds4_model        *model,
@@ -1290,11 +1477,19 @@ static bool rocm_graph_reserve_indexer_scores(ds4_gpu_graph* g, uint32_t n_comp,
   }
   const uint64_t required =
       static_cast<uint64_t>(n_comp) * n_tokens * sizeof(float);
+  if (g->indexer_score_row_bytes != 0) {
+    // A region: back the rows this matrix spans in place. Ask the region
+    // itself (lock-free when backed): a reclaim may have trimmed rows the
+    // tensor's byte count still covers.
+    return ds4_gpu_tensor_ensure_rows(
+               g->indexer_scores, (required + g->indexer_score_row_bytes - 1) /
+                                      g->indexer_score_row_bytes) != 0;
+  }
   const uint64_t capacity = ds4_gpu_tensor_bytes(g->indexer_scores);
   if (required <= capacity)
     return true;
   const uint64_t maximum =
-      static_cast<uint64_t>(g->comp_cap) * g->prefill_cap * sizeof(float);
+      rocm_graph_indexer_scores_max_bytes(g->comp_cap, g->prefill_cap);
   auto* replacement =
       ds4_gpu_tensor_alloc(std::min(maximum, std::max(required, capacity * 2)));
   if (replacement == nullptr)
@@ -1304,6 +1499,46 @@ static bool rocm_graph_reserve_indexer_scores(ds4_gpu_graph* g, uint32_t n_comp,
   ds4_gpu_tensor_free(g->indexer_scores);
   g->indexer_scores = replacement;
   return true;
+}
+
+/* Scores the compressed rows of layer `il` for `n_tokens` batch tokens at
+ * `pos0` and selects each token's top rows into comp_selected, in token
+ * slices when the whole matrix exceeds kIndexerScoreBudgetBytes. Each token's
+ * scores and selection depend only on that token, the rows and n_comp, and
+ * every slice is a multiple of 16 tokens wider than 8 (a short tail joins the
+ * slice before it), so the kernels and results equal one pass. */
+static bool rocm_graph_indexer_select_sliced(ds4_gpu_graph *g, uint32_t il,
+                                             uint32_t n_comp, uint32_t pos0,
+                                             uint32_t n_tokens, float scale) {
+  const uint32_t width = rocm_graph_indexer_slice_tokens(n_comp, n_tokens);
+  const uint64_t q_row =
+      (uint64_t)DS4_N_INDEXER_HEAD * DS4_N_INDEXER_HEAD_DIM * sizeof(float);
+  const uint64_t w_row = (uint64_t)DS4_N_INDEXER_HEAD * sizeof(float);
+  const uint64_t sel_row = (uint64_t)DS4_N_INDEXER_TOP_K * sizeof(uint32_t);
+  bool ok = true;
+  for (uint32_t t0 = 0; ok && t0 < n_tokens;) {
+    uint32_t n = std::min(width, n_tokens - t0);
+    if (n_tokens - t0 - n < 16u)
+      n = n_tokens - t0;
+    ds4_gpu_tensor *q =
+        ds4_gpu_tensor_view(g->batch_indexer_q, t0 * q_row, n * q_row);
+    ds4_gpu_tensor *w =
+        ds4_gpu_tensor_view(g->batch_indexer_weights, t0 * w_row, n * w_row);
+    ds4_gpu_tensor *sel =
+        ds4_gpu_tensor_view(g->comp_selected, t0 * sel_row, n * sel_row);
+    ok = q && w && sel && rocm_graph_reserve_indexer_scores(g, n_comp, n) &&
+         ds4_gpu_indexer_scores_decode_batch_tensor(
+             g->indexer_scores, q, w, g->layer_index_comp_cache[il], n_comp,
+             n, pos0 + t0, DS4_N_INDEXER_HEAD, DS4_N_INDEXER_HEAD_DIM,
+             ds4_layer_compress_ratio(il), scale, g->batch_heads) != 0 &&
+         ds4_gpu_indexer_topk_tensor(sel, g->indexer_scores, n_comp, n,
+                                     DS4_N_INDEXER_TOP_K) != 0;
+    ds4_gpu_tensor_free(sel);
+    ds4_gpu_tensor_free(w);
+    ds4_gpu_tensor_free(q);
+    t0 += n;
+  }
+  return ok;
 }
 
 static bool rocm_graph_encode_decode_layer(
@@ -1343,13 +1578,6 @@ static bool rocm_graph_encode_decode_layer(
   }
 
     bool ok = true;
-    const bool decode_stage_profile = getenv("GUFO_DEEPSEEK_ROCM_DECODE_STAGE_PROFILE") != NULL;
-    double decode_stage_t0 = decode_stage_profile ? ds4_now_seconds() : 0.0;
-#define GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE(name) do { \
-        if (ok && decode_stage_profile) { \
-            ok = rocm_graph_layer_stage_profile_boundary("decode", (name), il, pos, 1, &decode_stage_t0); \
-        } \
-    } while (0)
     if (ok)
       ok = ds4_gpu_hc_mix_decode_tensor(g->hc_mix, g->cur_hc, model->map, model->size,
                                         layer->hc_attn_fn->abs_offset, DS4_N_EMBD, DS4_N_HC,
@@ -1363,8 +1591,6 @@ static bool rocm_graph_encode_decode_layer(
                DS4_N_EMBD, DS4_N_HC, DS4_N_HC_SINKHORN_ITER, DS4_HC_EPS,
                DS4_RMS_EPS) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("attn_hc_pre");
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("attn_norm");
     if (ok)
       ok = ds4_gpu_matmul_q8_0_shared_input_tensor(
                g->qr, layer->attn_q_a->abs_offset, q_rank, g->kv_raw,
@@ -1389,15 +1615,11 @@ static bool rocm_graph_encode_decode_layer(
                compressed ? (uint32_t)DS4_ROPE_ORIG_CTX : 0, false, freq_base,
                freq_scale, ext_factor, attn_factor, DS4_ROPE_YARN_BETA_FAST,
                DS4_ROPE_YARN_BETA_SLOW, DS4_RMS_EPS) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("q_path");
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("kv_path");
 
     uint32_t n_comp = 0;
     ds4_gpu_tensor *comp_cache = NULL;
     ds4_gpu_tensor *comp_selected = NULL;
     uint32_t n_selected = 0;
-    double decode_index_stage_t0 = 0.0;
-    const bool decode_index_stage_profile = getenv("GUFO_DEEPSEEK_ROCM_INDEXER_STAGE_PROFILE") != NULL;
     if (ok && compressed) {
         const uint32_t ratio = ds4_layer_compress_ratio(il);
         const uint32_t coff = ratio == 4 ? 2u : 1u;
@@ -1542,11 +1764,6 @@ static bool rocm_graph_encode_decode_layer(
               const float index_scale =
                   1.0f /
                   sqrtf((float)(DS4_N_INDEXER_HEAD_DIM * DS4_N_INDEXER_HEAD));
-              if (ok && decode_index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary(
-                    NULL, il, pos, 1, g->layer_n_index_comp[il],
-                    &decode_index_stage_t0);
-              }
               if (ok)
                 ok = rocm_graph_reserve_indexer_scores(
                          g, g->layer_n_index_comp[il], 1) &&
@@ -1555,21 +1772,11 @@ static bool rocm_graph_encode_decode_layer(
                          g->layer_index_comp_cache[il],
                          g->layer_n_index_comp[il], DS4_N_INDEXER_HEAD,
                          DS4_N_INDEXER_HEAD_DIM, index_scale) != 0;
-              if (ok && decode_index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary(
-                    "decode_score", il, pos, 1, g->layer_n_index_comp[il],
-                    &decode_index_stage_t0);
-              }
               if (ok)
                 ok = ds4_gpu_indexer_topk_tensor(g->comp_selected,
                                                  g->indexer_scores,
                                                  g->layer_n_index_comp[il], 1,
                                                  DS4_N_INDEXER_TOP_K) != 0;
-              if (ok && decode_index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary(
-                    "decode_topk", il, pos, 1, g->layer_n_index_comp[il],
-                    &decode_index_stage_t0);
-              }
               /* Decode used to materialize a dense compressed-row mask and
                * call the generic gathered FlashAttention wrapper below.
                * That wrapper scans every compressed row and rejects long
@@ -1615,7 +1822,6 @@ static bool rocm_graph_encode_decode_layer(
         n_comp = g->layer_n_comp[il];
         comp_cache = g->layer_attn_comp_cache[il];
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("compressor_indexer");
 
     if (ok) {
         const uint32_t raw_start = rocm_graph_raw_start_for_span(g, pos, n_raw);
@@ -1641,14 +1847,6 @@ static bool rocm_graph_encode_decode_layer(
                     ds4_layer_compress_ratio(il),
                     DS4_N_HEAD,
                     DS4_N_HEAD_DIM) != 0;
-            if (ok && decode_index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary("decode_attention",
-                                                                il,
-                                                                pos,
-                                                                1,
-                                                                n_comp,
-                                                                &decode_index_stage_t0);
-            }
         } else {
             ok = ds4_gpu_attention_decode_heads_tensor(g->heads,
                                                          model->map, model->size,
@@ -1664,7 +1862,6 @@ static bool rocm_graph_encode_decode_layer(
                                                          DS4_N_HEAD, DS4_N_HEAD_DIM) != 0;
         }
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("attention");
     if (ok)
       ok = ds4_gpu_rope_tail_quantize_q8_0_tensor(
                g->heads, g->heads_q8, DS4_N_HEAD, DS4_N_HEAD_DIM, DS4_N_ROT, pos,
@@ -1684,9 +1881,7 @@ static bool rocm_graph_encode_decode_layer(
                  DS4_N_EMBD, DS4_N_HC) != 0;
       }
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("attn_output");
 
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("attn_hc_post");
     if (ok)
       ok = ds4_gpu_hc_mix_decode_tensor(g->hc_mix, g->after_attn_hc, model->map, model->size,
                                         layer->hc_ffn_fn->abs_offset, DS4_N_EMBD, DS4_N_HC,
@@ -1699,8 +1894,6 @@ static bool rocm_graph_encode_decode_layer(
                layer->ffn_norm->abs_offset, DS4_N_EMBD, DS4_N_HC,
                DS4_N_HC_SINKHORN_ITER, DS4_HC_EPS, DS4_RMS_EPS) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("ffn_hc_pre");
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("ffn_norm");
     const uint64_t gate_row_bytes = ds4_routed_expert_row_bytes(layer->ffn_gate_exps);
     const uint64_t gate_expert_bytes = expert_mid_dim * gate_row_bytes;
     const uint64_t down_row_bytes = ds4_routed_expert_row_bytes(layer->ffn_down_exps);
@@ -1721,7 +1914,6 @@ static bool rocm_graph_encode_decode_layer(
                                                 layer->ffn_exp_probs_b != NULL,
                                                 layer->ffn_gate_tid2eid != NULL,
                                                 g->router_logits) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("router");
     if (ok)
       ok = ds4_gpu_routed_moe_one_tensor(
                g->routed_out, g->routed_gate, g->routed_up, g->routed_mid,
@@ -1734,7 +1926,6 @@ static bool rocm_graph_encode_decode_layer(
                g->router_selected, g->router_weights, DS4_N_EXPERT,
                DS4_N_EXPERT_USED, DS4_SWIGLU_CLAMP_EXP, g->ffn_norm,
                g->ffn_norm_q8k) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("routed_moe");
     if (ok) {
       ok = ds4_gpu_shared_gate_up_swiglu_q8_0_tensor(
                g->shared_gate, g->shared_up, g->shared_mid, g->shared_mid_q8, model->map,
@@ -1742,7 +1933,6 @@ static bool rocm_graph_encode_decode_layer(
                layer->ffn_up_shexp->abs_offset, DS4_N_EMBD, shared_dim,
                g->ffn_norm, g->ffn_norm_q8, DS4_SWIGLU_CLAMP_EXP, 1u) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("shared_gate_up");
     if (ok) {
       ok = ds4_gpu_shared_down_hc_expand_q8_0_tensor(
                g->after_ffn_hc, g->shared_out, model->map, model->size,
@@ -1750,10 +1940,7 @@ static bool rocm_graph_encode_decode_layer(
                g->shared_mid, g->shared_mid_q8, g->routed_out, g->after_attn_hc, g->hc_split,
                DS4_N_EMBD, DS4_N_HC) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("shared_down");
 
-    GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE("ffn_hc_post");
-#undef GUFO_DEEPSEEK_ROCM_PROFILE_DECODE_STAGE
     return ok;
 }
 
@@ -2021,73 +2208,6 @@ static bool rocm_graph_upload_prompt_embeddings_hc(
 
 /* Encode the batched prefill attention half for one layer.  It mirrors the CPU
  * layer-major path: HC pre/norm, Q/KV, cache/compression, prefix attention. */
-static bool rocm_graph_indexer_stage_profile_boundary(
-        const char *stage,
-        uint32_t    il,
-        uint32_t    pos0,
-        uint32_t    n_tokens,
-        uint32_t    n_comp,
-        double     *stage_t0) {
-    if (ds4_gpu_end_commands() == 0) return false;
-    const double now = ds4_now_seconds();
-    if (stage != NULL) {
-        fprintf(stderr,
-                    "ds4: ROCm indexer stage layer=%u pos=%u tokens=%u comp=%u %s=%.3f ms\n",
-                il,
-                pos0,
-                n_tokens,
-                n_comp,
-                stage,
-                (now - *stage_t0) * 1000.0);
-    }
-    *stage_t0 = now;
-    return ds4_gpu_begin_commands() != 0;
-}
-
-/* Optional prefill stage profiler. It intentionally ends the current ROCm
- * command buffer and waits, so the printed number includes encoding plus GPU
- * execution for the stage just emitted. This is disabled by default because it
- * adds synchronization points and changes scheduling. */
-static bool rocm_graph_layer_stage_profile_boundary(
-        const char *part,
-        const char *stage,
-        uint32_t    il,
-        uint32_t    pos0,
-        uint32_t    n_tokens,
-        double     *stage_t0) {
-    if (ds4_gpu_end_commands() == 0) return false;
-    const double now = ds4_now_seconds();
-    fprintf(stderr,
-            "ds4: ROCm layer stage part=%s layer=%u pos=%u tokens=%u %s=%.3f ms\n",
-            part,
-            il,
-            pos0,
-            n_tokens,
-            stage,
-            (now - *stage_t0) * 1000.0);
-    *stage_t0 = now;
-    return ds4_gpu_begin_commands() != 0;
-}
-
-static bool rocm_graph_q_stage_profile_boundary(
-        const char *stage,
-        uint32_t    il,
-        uint32_t    pos0,
-        uint32_t    n_tokens,
-        double     *stage_t0) {
-    if (ds4_gpu_end_commands() == 0) return false;
-    const double now = ds4_now_seconds();
-    fprintf(stderr,
-            "ds4: ROCm Q path stage layer=%u pos=%u tokens=%u %s=%.3f ms\n",
-            il,
-            pos0,
-            n_tokens,
-            stage,
-            (now - *stage_t0) * 1000.0);
-    *stage_t0 = now;
-    return ds4_gpu_begin_commands() != 0;
-}
-
 /*
  * Stateful middle of one decode attention row.
  *
@@ -2500,24 +2620,6 @@ static bool rocm_graph_encode_layer_attention_batch(
   const uint32_t ratio = ds4_layer_compress_ratio(il);
   const bool compressed = ratio != 0;
   const bool zero_prefix = pos0 == 0;
-  const bool index_stage_profile =
-      getenv("GUFO_DEEPSEEK_ROCM_INDEXER_STAGE_PROFILE") != NULL;
-  const bool layer_stage_profile =
-      getenv("GUFO_DEEPSEEK_ROCM_LAYER_STAGE_PROFILE") != NULL;
-  const bool q_stage_profile =
-      getenv("GUFO_DEEPSEEK_ROCM_Q_STAGE_PROFILE") != NULL;
-  double layer_stage_t0 = layer_stage_profile ? ds4_now_seconds() : 0.0;
-  double q_stage_t0 = q_stage_profile ? ds4_now_seconds() : 0.0;
-#define GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE(name) do { \
-        if (ok && layer_stage_profile) { \
-            ok = rocm_graph_layer_stage_profile_boundary("attn", (name), il, pos0, n_tokens, &layer_stage_t0); \
-        } \
-    } while (0)
-#define GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE(name) do { \
-        if (ok && q_stage_profile) { \
-            ok = rocm_graph_q_stage_profile_boundary((name), il, pos0, n_tokens, &q_stage_t0); \
-        } \
-    } while (0)
     const float freq_base = layer_rope_freq_base(il);
     const float freq_scale = layer_rope_freq_scale(il);
     const float ext_factor = compressed && DS4_ROPE_SCALE_FACTOR > 1.0f ? 1.0f : 0.0f;
@@ -2570,7 +2672,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                    layer->hc_attn_base->abs_offset, DS4_N_EMBD, DS4_N_HC,
                    DS4_N_HC_SINKHORN_ITER, DS4_HC_EPS) != 0;
       }
-      GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("hc_pre");
       if (ok)
         ok = ds4_gpu_rms_norm_weight_rows_tensor(
                  g->batch_attn_norm, g->batch_attn_cur, model->map, model->size,
@@ -2584,14 +2685,11 @@ static bool rocm_graph_encode_layer_attention_batch(
         (void)ds4_gpu_publish_f16_input_tensor(g->batch_attn_norm,
                                                 (uint64_t)n_tokens * DS4_N_EMBD);
       }
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("norm");
     if (project_q_a_kv) {
-    GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE("pre_q");
     if (ok)
       ok = rocm_graph_matmul_q8_0_named_tensor(
           "attn_q_a", il, pos0, g->batch_qr, model, layer->attn_q_a, DS4_N_EMBD,
           q_rank, g->batch_attn_norm, n_tokens);
-    GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE("q_a");
     {
       if (ok)
         ok = rocm_graph_matmul_q8_0_named_tensor(
@@ -2605,7 +2703,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                 g->batch_kv_raw, layer->attn_kv_a_norm->abs_offset,
                 DS4_N_HEAD_DIM, n_tokens, DS4_RMS_EPS) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE("q_a_norm");
     }
     if (ok && project_qb) {
         ok = rocm_graph_matmul_q8_0_named_tensor("attn_q_b",
@@ -2619,7 +2716,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                                                  g->batch_qr_norm,
                                                  n_tokens);
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE("q_b");
     }
     if (front_only) {
         ds4_gpu_tensor_free(after_attn_hc_view);
@@ -2643,15 +2739,12 @@ static bool rocm_graph_encode_layer_attention_batch(
     if (ok && !q_norm_rope_fused)
       ok = ds4_gpu_head_rms_norm_tensor(g->batch_q, n_tokens, DS4_N_HEAD,
                                         DS4_N_HEAD_DIM, DS4_RMS_EPS) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE("head_norm");
     if (ok && !q_norm_rope_fused)
       ok = ds4_gpu_rope_tail_tensor(
                g->batch_q, n_tokens, DS4_N_HEAD, DS4_N_HEAD_DIM, DS4_N_ROT,
                pos0, compressed ? (uint32_t)DS4_ROPE_ORIG_CTX : 0, false,
                freq_base, freq_scale, ext_factor, attn_factor,
                DS4_ROPE_YARN_BETA_FAST, DS4_ROPE_YARN_BETA_SLOW) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE("rope");
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("q_path");
 
     if (ok)
       ok = ds4_gpu_rope_tail_tensor(
@@ -2662,7 +2755,6 @@ static bool rocm_graph_encode_layer_attention_batch(
     if (ok)
       ok = ds4_gpu_dsv4_fp8_kv_quantize_tensor(g->batch_kv, n_tokens,
                                                DS4_N_HEAD_DIM, DS4_N_ROT) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("kv_path");
     /*
      * Static graph order is q, kv, cpy_k(raw SWA), then attention. For a
      * zero-prefix batch it is safe to store the whole batch at once: attention
@@ -3035,7 +3127,6 @@ static bool rocm_graph_encode_layer_attention_batch(
             }
             n_comp = g->layer_n_comp[il];
         }
-        GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("compressor");
 
         if (ok && ratio == 4) {
             const uint32_t index_width = coff * DS4_N_INDEXER_HEAD_DIM;
@@ -3374,7 +3465,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                 }
             }
         }
-        if (ratio == 4) GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("indexer_setup");
 
         // A verifier block may cross the first sparse-indexer boundary. Rows
         // before it still use scalar's dense compressed attention order.
@@ -3390,7 +3480,6 @@ static bool rocm_graph_encode_layer_attention_batch(
             const uint32_t raw_start =
                 rocm_graph_raw_start_for_span(g, pos0 + n_tokens - 1u, n_raw);
             bool use_indexed_comp = false;
-            double index_stage_t0 = 0.0;
 
             ok = ds4_gpu_store_raw_kv_batch_tensor(g->layer_raw_cache[il],
                                                      g->batch_kv,
@@ -3400,14 +3489,11 @@ static bool rocm_graph_encode_layer_attention_batch(
                                                      DS4_N_HEAD_DIM) != 0;
             if (ok && ratio == 4 && n_comp > DS4_N_INDEXER_TOP_K) {
                 const float index_scale = 1.0f / sqrtf((float)(DS4_N_INDEXER_HEAD_DIM * DS4_N_INDEXER_HEAD));
-                if (index_stage_profile) {
-                    ok = rocm_graph_indexer_stage_profile_boundary(NULL,
-                                                                    il,
-                                                                    pos0,
-                                                                    n_tokens,
-                                                                    n_comp,
-                                                                    &index_stage_t0);
-                }
+                if (ok && rocm_graph_indexer_slice_tokens(n_comp, n_tokens) <
+                              n_tokens) {
+                  ok = rocm_graph_indexer_select_sliced(g, il, n_comp, pos0,
+                                                        n_tokens, index_scale);
+                } else {
                 ok = ok &&
                      rocm_graph_reserve_indexer_scores(g, n_comp, n_tokens) &&
                      ds4_gpu_indexer_scores_decode_batch_tensor(
@@ -3416,22 +3502,11 @@ static bool rocm_graph_encode_layer_attention_batch(
                          g->layer_index_comp_cache[il], n_comp, n_tokens, pos0,
                          DS4_N_INDEXER_HEAD, DS4_N_INDEXER_HEAD_DIM, ratio,
                          index_scale, g->batch_heads) != 0;
-                if (ok && index_stage_profile) {
-                    ok = rocm_graph_indexer_stage_profile_boundary("score",
-                                                                    il,
-                                                                    pos0,
-                                                                    n_tokens,
-                                                                    n_comp,
-                                                                    &index_stage_t0);
-                }
                 if (ok) {
                   ok = ds4_gpu_indexer_topk_tensor(
                            g->comp_selected, g->indexer_scores, n_comp,
                            n_tokens, DS4_N_INDEXER_TOP_K) != 0;
-                  if (ok && index_stage_profile) {
-                    ok = rocm_graph_indexer_stage_profile_boundary(
-                        "topk", il, pos0, n_tokens, n_comp, &index_stage_t0);
-                  }
+                }
                 }
                 if (ok) {
                     use_indexed_comp = true;
@@ -3461,14 +3536,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                                                                               ratio,
                                                                               DS4_N_HEAD,
                                                                               DS4_N_HEAD_DIM) != 0;
-                    if (ok && index_stage_profile) {
-                        ok = rocm_graph_indexer_stage_profile_boundary("attention",
-                                                                        il,
-                                                                        pos0,
-                                                                        n_tokens,
-                                                                        n_comp,
-                                                                        &index_stage_t0);
-                    }
                 } else {
                   ok = ds4_gpu_attention_decode_mixed_batch_heads_tensor(
                            g->batch_heads, model->map, model->size,
@@ -3486,15 +3553,6 @@ static bool rocm_graph_encode_layer_attention_batch(
         const bool topk_prefill_needed = ratio == 4 && n_comp > DS4_N_INDEXER_TOP_K;
         if (ok && zero_prefix && topk_prefill_needed && n_comp != 0) {
             const float index_scale = 1.0f / sqrtf((float)(DS4_N_INDEXER_HEAD_DIM * DS4_N_INDEXER_HEAD));
-            double index_stage_t0 = 0.0;
-            if (index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary(NULL,
-                                                                il,
-                                                                pos0,
-                                                                n_tokens,
-                                                                n_comp,
-                                                                &index_stage_t0);
-            }
             ok = ok && rocm_graph_reserve_indexer_scores(g, n_comp, n_tokens) &&
                  ds4_gpu_indexer_scores_prefill_tensor(
                      g->indexer_scores, g->batch_indexer_q,
@@ -3502,22 +3560,10 @@ static bool rocm_graph_encode_layer_attention_batch(
                      n_comp, n_tokens, DS4_N_INDEXER_HEAD,
                      DS4_N_INDEXER_HEAD_DIM, ratio, index_scale,
                      g->batch_heads) != 0;
-            if (ok && index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary("score",
-                                                                il,
-                                                                pos0,
-                                                                n_tokens,
-                                                                n_comp,
-                                                                &index_stage_t0);
-            }
             if (ok) {
               ok = ds4_gpu_indexer_topk_tensor(
                        g->comp_selected, g->indexer_scores, n_comp, n_tokens,
                        DS4_N_INDEXER_TOP_K) != 0;
-              if (ok && index_stage_profile) {
-                ok = rocm_graph_indexer_stage_profile_boundary(
-                    "topk", il, pos0, n_tokens, n_comp, &index_stage_t0);
-              }
             }
             if (ok) {
                 ok = ds4_gpu_attention_indexed_mixed_batch_heads_tensor(g->batch_heads,
@@ -3542,14 +3588,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                                                                           ratio,
                                                                           DS4_N_HEAD,
                                                                           DS4_N_HEAD_DIM) != 0;
-                if (ok && index_stage_profile) {
-                    ok = rocm_graph_indexer_stage_profile_boundary("attention",
-                                                                    il,
-                                                                    pos0,
-                                                                    n_tokens,
-                                                                    n_comp,
-                                                                    &index_stage_t0);
-                }
             }
             if (ok) batch_attention_done = true;
         }
@@ -3661,7 +3699,6 @@ static bool rocm_graph_encode_layer_attention_batch(
             }
         }
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("attention");
 
     if (ok && !project_output) {
         ok = ds4_gpu_rope_tail_tensor(
@@ -3670,7 +3707,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                  compressed ? (uint32_t)DS4_ROPE_ORIG_CTX : 0, true,
                  freq_base, freq_scale, ext_factor, attn_factor,
                  DS4_ROPE_YARN_BETA_FAST, DS4_ROPE_YARN_BETA_SLOW) != 0;
-        GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("inv_rope");
         ds4_gpu_tensor_free(after_attn_hc_view);
         ds4_gpu_tensor_free(attn_cur_view);
         ds4_gpu_tensor_free(hc_split_view);
@@ -3774,7 +3810,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                freq_base, freq_scale, ext_factor, attn_factor,
                DS4_ROPE_YARN_BETA_FAST, DS4_ROPE_YARN_BETA_SLOW) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("inv_rope");
     if (ok && !output_hc_fused && !inv_rope_fused) {
       ok = ds4_gpu_attention_output_q8_batch_tensor(
                g->batch_attn_out, g->batch_attn_low, g->batch_group_tmp,
@@ -3783,7 +3818,6 @@ static bool rocm_graph_encode_layer_attention_batch(
                layer->attn_output_b->abs_offset, group_dim, rank, n_groups,
                DS4_N_EMBD, g->batch_heads, n_tokens) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("output_proj");
     if (ok && !output_hc_fused) {
         ok = ds4_gpu_hc_expand_split_tensor(after_attn_hc_view,
                                                   g->batch_attn_out,
@@ -3792,15 +3826,12 @@ static bool rocm_graph_encode_layer_attention_batch(
                                                   DS4_N_EMBD,
                                                   DS4_N_HC) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE("hc_post");
     ds4_gpu_tensor_free(after_attn_hc_view);
     ds4_gpu_tensor_free(attn_cur_view);
     ds4_gpu_tensor_free(hc_split_view);
     ds4_gpu_tensor_free(hc_mix_view);
     free(index_counts);
     free(comp_counts);
-#undef GUFO_DEEPSEEK_ROCM_PROFILE_ATTN_STAGE
-#undef GUFO_DEEPSEEK_ROCM_PROFILE_Q_STAGE
     return ok;
 }
 
@@ -3839,16 +3870,6 @@ static bool rocm_graph_encode_sessions_attention_batch(
     const uint32_t group_heads = DS4_N_HEAD / n_groups;
     const uint32_t group_dim = DS4_N_HEAD_DIM * group_heads;
     const uint32_t rank = DS4_N_LORA_O;
-    const bool stage_profile =
-        getenv("GUFO_DEEPSEEK_ROCM_LAYER_STAGE_PROFILE") != NULL;
-    double stage_t0 = stage_profile ? ds4_now_seconds() : 0.0;
-#define GUFO_DEEPSEEK_ROCM_PROFILE_SESSION_ATTN(name) do { \
-        if (ok && stage_profile) { \
-            ok = rocm_graph_layer_stage_profile_boundary( \
-                "session_attn", (name), il, items[0].position, n_tokens, \
-                &stage_t0); \
-        } \
-    } while (0)
 
     ds4_gpu_tensor *hc_mix_view = ds4_gpu_tensor_view(
         g->batch_hc_mix,
@@ -3912,7 +3933,6 @@ static bool rocm_graph_encode_sessions_attention_batch(
                  DS4_HC_EPS,
                  DS4_RMS_EPS) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_SESSION_ATTN("hc_pre");
 
     if (ok) {
         ok = rocm_graph_matmul_q8_0_named_tensor(
@@ -3976,7 +3996,6 @@ static bool rocm_graph_encode_sessions_attention_batch(
                  DS4_N_HEAD_DIM,
                  DS4_RMS_EPS) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_SESSION_ATTN("qkv");
 
     /*
      * The compressor projections use the same ordered per-row reduction as
@@ -4048,7 +4067,6 @@ static bool rocm_graph_encode_sessions_attention_batch(
         ds4_gpu_tensor_free(qr_norm);
         ds4_gpu_tensor_free(attn_norm);
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_SESSION_ATTN("stateful_core");
 
     if (ok) {
         ok = ds4_gpu_attention_output_q8_batch_tensor(
@@ -4076,13 +4094,11 @@ static bool rocm_graph_encode_sessions_attention_batch(
                  DS4_N_EMBD,
                  DS4_N_HC) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_SESSION_ATTN("output");
 
     ds4_gpu_tensor_free(after_attn_hc_view);
     ds4_gpu_tensor_free(attn_cur_view);
     ds4_gpu_tensor_free(hc_split_view);
     ds4_gpu_tensor_free(hc_mix_view);
-#undef GUFO_DEEPSEEK_ROCM_PROFILE_SESSION_ATTN
     return ok;
 }
 
@@ -4130,14 +4146,6 @@ static bool rocm_graph_encode_layer_ffn_batch(
   const uint64_t down_row_bytes =
       ds4_routed_expert_row_bytes(layer->ffn_down_exps);
   const uint64_t down_expert_bytes = routed_out_dim * down_row_bytes;
-  const bool layer_stage_profile =
-      getenv("GUFO_DEEPSEEK_ROCM_LAYER_STAGE_PROFILE") != NULL;
-  double layer_stage_t0 = layer_stage_profile ? ds4_now_seconds() : 0.0;
-#define GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE(name) do { \
-        if (ok && layer_stage_profile) { \
-            ok = rocm_graph_layer_stage_profile_boundary("ffn", (name), il, pos0, n_tokens, &layer_stage_t0); \
-        } \
-    } while (0)
 
     ds4_gpu_tensor *hc_mix_view = ds4_gpu_tensor_view(
             g->batch_hc_mix, 0, (uint64_t)n_tokens * mix_hc * sizeof(float));
@@ -4192,13 +4200,11 @@ static bool rocm_graph_encode_layer_ffn_batch(
                  DS4_HC_EPS,
                  DS4_RMS_EPS) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("hc_pre");
     if (ok && hc_pre_fused)
       ok = ds4_gpu_rms_norm_weight_rows_tensor(
                g->batch_ffn_norm, g->batch_ffn_cur, model->map, model->size,
                layer->ffn_norm->abs_offset, DS4_N_EMBD, n_tokens,
                DS4_RMS_EPS) != 0;
-    GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("norm");
     if (ok && group_count != 0u) {
       const uint64_t logits_row_bytes = (uint64_t)DS4_N_EXPERT * sizeof(float);
       const uint64_t selected_row_bytes =
@@ -4280,7 +4286,6 @@ static bool rocm_graph_encode_layer_ffn_batch(
                 DS4_EXPERT_WEIGHT_SCALE, n_tokens) != 0;
       }
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("router");
 
     /* Ask the routed MoE to leave its per-expert F16 rows unsummed so the
      * hyper-connection expansion below can fold the 6-way sum in, saving one
@@ -4301,7 +4306,6 @@ static bool rocm_graph_encode_layer_ffn_batch(
                g->batch_router_weights, DS4_N_EXPERT, DS4_N_EXPERT_USED,
                DS4_SWIGLU_CLAMP_EXP, g->batch_ffn_norm, n_tokens) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("routed_moe");
     if (ok && n_tokens <= 136u && (n_tokens <= 16u || group_count != 0u)) {
       ok = ds4_gpu_shared_gate_up_swiglu_q8_0_tensor(
                g->batch_shared_gate, g->batch_shared_up, g->batch_shared_mid, NULL,
@@ -4319,7 +4323,6 @@ static bool rocm_graph_encode_layer_ffn_batch(
             "shared_up", il, pos0, g->batch_shared_up, model,
             layer->ffn_up_shexp, DS4_N_EMBD, shared_dim, g->batch_ffn_norm,
             n_tokens);
-      GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("shared_gate_up");
       if (ok)
         ok = ds4_gpu_swiglu_tensor(g->batch_shared_mid, g->batch_shared_gate,
                                    g->batch_shared_up,
@@ -4336,7 +4339,6 @@ static bool rocm_graph_encode_layer_ffn_batch(
                                                       DS4_N_EMBD,
                                                       g->batch_shared_mid,
                                                       n_tokens);
-    GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("shared_down");
 
     const bool routed_sum_deferred = ds4_gpu_routed_sum_deferred() != 0;
     ds4_gpu_set_routed_defer_sum(0);
@@ -4363,12 +4365,10 @@ static bool rocm_graph_encode_layer_ffn_batch(
                                                   DS4_N_EMBD,
                                                   DS4_N_HC) != 0;
     }
-    GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE("hc_post");
     ds4_gpu_tensor_free(next_hc_view);
     ds4_gpu_tensor_free(ffn_cur_view);
     ds4_gpu_tensor_free(hc_split_view);
     ds4_gpu_tensor_free(hc_mix_view);
-#undef GUFO_DEEPSEEK_ROCM_PROFILE_FFN_STAGE
     return ok;
 }
 
@@ -4400,28 +4400,12 @@ static bool rocm_graph_eval_token_raw_swa(
         int                    token,
         uint32_t               pos,
         float                 *logits) {
-    const bool profile = getenv("GUFO_DEEPSEEK_ROCM_GRAPH_TOKEN_PROFILE") != NULL;
-    const double t0 = profile ? ds4_now_seconds() : 0.0;
-
     bool ok = ds4_gpu_begin_commands() != 0;
     if (ok) ok = rocm_graph_encode_token_raw_swa(g, model, weights, token, pos, logits != NULL);
-    const double t_encoded = profile ? ds4_now_seconds() : 0.0;
     if (ok) ok = ds4_gpu_end_commands() != 0;
-    const double t_done = profile ? ds4_now_seconds() : 0.0;
 
     if (ok && logits) {
         ok = ds4_gpu_tensor_read(g->logits, 0, logits, (uint64_t)DS4_N_VOCAB * sizeof(float)) != 0;
-    }
-    const double t_read = profile ? ds4_now_seconds() : 0.0;
-    if (profile) {
-        fprintf(stderr,
-                "ds4: ROCm graph token pos=%u encode=%.3f ms execute=%.3f ms read=%.3f ms total=%.3f ms logits=%d\n",
-                pos,
-                (t_encoded - t0) * 1000.0,
-                (t_done - t_encoded) * 1000.0,
-                (t_read - t_done) * 1000.0,
-                (t_read - t0) * 1000.0,
-                logits != NULL);
     }
     if (!ok) {
         if (ds4_gpu_synchronize() == 0) {
@@ -4555,10 +4539,6 @@ static bool rocm_graph_prefill_layer_major(
     bool ok = rocm_graph_upload_prompt_tokens(g->prefill_tokens, prompt, start, n_tokens);
     if (!ok) return false;
 
-    const bool profile =
-        getenv("GUFO_DEEPSEEK_ROCM_GRAPH_PREFILL_PROFILE") != NULL;
-    const double t0 = profile ? ds4_now_seconds() : 0.0;
-
     ok = rocm_graph_upload_prompt_embeddings_hc(g->batch_cur_hc,
                                                  g->prefill_tokens,
                                                  model,
@@ -4602,10 +4582,8 @@ static bool rocm_graph_prefill_layer_major(
         g->cur_hc = saved_cur;
     }
 
-    const double t_encoded = profile ? ds4_now_seconds() : 0.0;
     if (ok)
       ok = ds4_gpu_end_commands() != 0;
-    const double t_done = profile ? ds4_now_seconds() : 0.0;
     if (last_hc) ds4_gpu_tensor_free(last_hc);
     if (!ok) {
       if (ds4_gpu_synchronize() == 0) {
@@ -4615,19 +4593,8 @@ static bool rocm_graph_prefill_layer_major(
       return false;
     }
 
-    const double t_before_read = profile ? ds4_now_seconds() : 0.0;
     if (logits) {
         ok = ds4_gpu_tensor_read(g->logits, 0, logits, (uint64_t)DS4_N_VOCAB * sizeof(float)) != 0;
-    }
-    if (profile) {
-        const double t_read = ds4_now_seconds();
-        const double encode_s = t_encoded - t0;
-        const double execute_s = t_done - t_encoded;
-        fprintf(stderr,
-                "ds4: gpu graph prefill total tokens=%u encode=%.3f ms "
-                "execute=%.3f ms read=%.3f ms total=%.3f ms\n",
-                n_tokens, encode_s * 1000.0, execute_s * 1000.0,
-                (t_read - t_before_read) * 1000.0, (t_read - t0) * 1000.0);
     }
     return ok;
 }
@@ -4688,8 +4655,6 @@ static bool rocm_graph_prefill_chunked_range(
     if (start != 0 && chunk_cap > g->raw_cap) chunk_cap = g->raw_cap;
     if (chunk_cap == 0) return false;
 
-    const bool profile = getenv("GUFO_DEEPSEEK_ROCM_GRAPH_PREFILL_PROFILE") != NULL;
-    const double t0 = profile ? ds4_now_seconds() : 0.0;
     const uint32_t end = start + n_tokens;
 
     for (uint32_t pos0 = start; pos0 < end; ) {
@@ -4736,15 +4701,6 @@ static bool rocm_graph_prefill_chunked_range(
       return false;
     }
     if (show_progress) fputc('\n', stderr);
-    if (profile) {
-        const double t_read = ds4_now_seconds();
-        fprintf(stderr,
-                "ds4: gpu chunked prefill start=%u tokens=%u chunk=%u total=%.3f ms\n",
-                start,
-                n_tokens,
-                chunk_cap,
-                (t_read - t0) * 1000.0);
-    }
     return true;
 }
 
@@ -7100,6 +7056,20 @@ uint32_t ds4_rocm_graph_prefill_capacity(int context_size) {
     return rocm_graph_prefill_cap_for_prompt(context_size);
 }
 
+std::shared_ptr<gufo::mem::StateAccount> ds4_rocm_graph_state_account(
+    const ds4_rocm_graph *graph) {
+  return graph ? rocm_graph_account(graph) : nullptr;
+}
+
+uint64_t ds4_rocm_graph_demand_mapped_bytes(int context_size) {
+  if (context_size <= 0)
+    return 0;
+  const uint32_t prefill_cap =
+      std::max(ds4_rocm_graph_prefill_capacity(context_size), 1u);
+  return rocm_graph_declare_state((uint32_t)context_size, prefill_cap, true)
+      .state.ContextBytes(gufo::mem::StateBytes::kPages);
+}
+
 uint32_t ds4_rocm_graph_resume_prefill_min_tokens(void) {
     return rocm_graph_resume_prefill_min_tokens();
 }
@@ -7155,7 +7125,8 @@ ds4_rocm_graph *ds4_rocm_graph_create(ds4_engine *engine,
     }
     if (!rocm_graph_alloc_raw_cap(
             graph, engine->weights, &engine->weights->layer[0], raw_capacity,
-            (uint32_t)context_size, prefill_capacity, batch_workspace)) {
+            (uint32_t)context_size, prefill_capacity, batch_workspace,
+            !engine->state_regions_off)) {
       free(graph);
       return NULL;
     }

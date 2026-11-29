@@ -46,13 +46,14 @@ Each Rust component is a crate in the Cargo workspace of the root
 `Cargo.toml`, with a small C ABI. The `gufo-rust` crate in `src/core/rust`
 links them into the one static library C++ links, so the standard library is
 linked once. The workspace uses the toolchain pinned in `rust-toolchain.toml`.
-`nix build .#checks.x86_64-linux.rust` checks rustfmt and clippy offline, and
-`nix flake check` includes it; the CMake `check-pr` target does not lint Rust.
+`nix build .#checks.x86_64-linux.rust` checks rustfmt, clippy and all workspace
+unit tests offline. `nix flake check` includes it; the CMake `check-pr` target does not lint Rust.
 Outside Nix, run:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo clippy --workspace --locked --offline --all-targets -- -D warnings
+cargo test --workspace --locked --offline
 ```
 
 CMake Debug builds use Cargo's development profile. RelWithDebInfo uses an
@@ -65,24 +66,36 @@ configured `rustc` reports for its standard library. The C++
 sanitizer preset does not instrument the Rust library; it uses the development
 profile when configured as Debug.
 
-`png_decode_test` decodes generated PNGs and chunk edits with `DecodeImage` and
-with a frozen copy of the libpng decoder from 0.28.1 in
-`tests/core/png_reference.cpp`. The pixels, or the exception type and message,
-must match unless the case is in `kKnownDeviations`. It runs in `check-pr`.
+`png_test` checks expected RGB and RGBA bytes across color types, sample
+depths, transparency, Adam7 interlacing, filters and EXIF orientations, and
+encoder round trips. Its RGBA gamma, sBIT and chunk-precedence values were
+recorded from libpng 1.6.59's simplified API (`png_image_begin_read_from_memory`
+and `png_image_finish_read` with `PNG_FORMAT_RGBA`, from
+`nix shell nixpkgs#libpng`); re-record them the same way after changing the
+RGBA conversion.
+It fixes the PNG port's intentional framing behavior: missing Adler trailers
+and unknown non-letter chunks are accepted; bad IEND CRCs, nonempty IEND and
+stray IDAT after text are rejected. APNG metadata is ignored while decoding
+the default image. The test writes its own fixtures with stored deflate
+blocks; no frozen decoder remains.
 
-`png_decode_test --corpus DIR... [--repeat N]` runs the same comparison over
-the `.png` files under each directory and prints the median decode time of both
-decoders per file. CTest does not run this mode.
+`jpeg_decode_test` decodes the JPEG fixtures in `tests/fixtures/jpeg`, which
+libjpeg-turbo wrote once: gray, YCbCr from 4:4:4 to 4:1:0, RGB, CMYK and YCCK,
+baseline, progressive, optimized, restart intervals and qualities 1 and 100,
+at sizes that end inside an MCU. Each must decode to its recorded size and
+pixel digest, and stay within 6 of libjpeg-turbo's pixels at three recorded
+points; the border of an image with subsampled chroma may differ by 40. From
+the fixtures the test derives metadata segments and EXIF orientations, which
+must give the plain fixture's pixels, reoriented, and framing errors,
+truncations and bit flips, each with its recorded outcome. Arithmetic coding, lossless JPEG, DNL markers,
+scans that end early and an AC run past coefficient 63 are listed differences
+from libjpeg-turbo, each with the outcome the Rust decoder must return.
+`jpeg_decode_test --corpus DIR... [--repeat N]` decodes and times real photos.
 
-`wav_decode_test` decodes generated WAVs with `core::DecodeAudio`'s strict
-PCM WAV path, under the limits and status messages of each caller (server,
-Qwen3-ASR, Qwen3-TTS), and with frozen copies of the three C++ decoders from
-0.32.0 in `tests/core/wav_reference.cpp`. The cases cover a grid of formats,
-sample widths, channel counts and sample rates, extreme sample values, chunk
-layouts, the length limits and 8,000 random mutations. The samples must match
-bit for bit, or the messages must match. It runs in `check-pr`.
-`wav_decode_test --time [--repeat N]` prints the median decode time of both
-decoders for long inputs; CTest does not run this mode.
+`wav_decode_test` checks PCM16 values, the strict caller's status mapping,
+truncation and limits, and propagation of C++ callback exceptions. Rust WAV
+unit tests cover wider sample formats, float clamping, chunk layouts and limits.
+Both C++ tests run in `check-pr`.
 
 `audio_decode_test` tests `core::DecodeAudio`, `DownmixMono` and `Resample`
 on generated audio: the float value of each WAV encoding (8- to 32-bit PCM,
@@ -90,9 +103,10 @@ on generated audio: the float value of each WAV encoding (8- to 32-bit PCM,
 mu-law value and `WAVE_FORMAT_EXTENSIBLE` on `kAll`, the strict path's float
 clamping, the channel mean, also while decoding (`downmix_mono`), sines through the resampler from 8 to 192 kHz to 16 and 48 kHz
 (passband error below 1e-4, stopband rms below 1e-5, soxr's output length),
-small Ogg Opus and MP3 fixtures, and the status of each rejection. It runs in
+small Ogg Opus, live WebM Opus and MP3 fixtures, and the status of each
+rejection. It runs in
 `check-pr`. The resampler and audio decoder crates also have Rust unit tests
-(`cargo test -p gufo-resample -p gufo-audio-decode`), which CI does not run.
+covered by the workspace command above.
 The decoder's tests compare its direct WAV sample conversion with symphonia's
 PCM decoder bit for bit.
 `embedding_gemma2_audio_decoder_test` compares EmbeddingGemma 2's decoder with
@@ -101,41 +115,133 @@ resampled probes within 0.02 at the first sample, where soxr starts a
 two-stage stream differently, and within 1e-3 and -55 dB of error energy
 after it.
 
-`base64_test` compares base64 through each caller with frozen copies of the
-0.33.0 code in `tests/core/base64_reference.cpp`: media data URLs
-(`core::ReadImageUrl`), TTS reference audio (`server::DecodeBase64Wav`), audio
-streams and the WebSocket key (`server::DecodeAudioBase64`), and the encoders.
-The cases cover every quad over a set of digits, padding and other bytes, round
-trips of every length up to 300 bytes with mutations, decoded-size limits and a
-1 MiB payload. The decoded bytes, or the result and message, must match. It
-runs in `check-pr`. `base64_test --time [--repeat N]` prints the median time of
-both implementations for a 20 MiB payload; CTest does not run this mode. The
-codec's own Rust unit tests (`cargo test -p gufo-base64`) do not run in CI.
+`base64_test` checks RFC 4648 vectors through the codec and audio callers,
+round trips, canonical padding, decoded-size limits, data URLs and invalid
+reference audio. Rust unit tests cover error ordering and the codec itself.
 
-`http_request_test` compares the Rust HTTP request parser with frozen copies of
-the 0.33.0 parsing in `tests/cli/http_request_reference.cpp`. Request heads
-that follow RFC 9112 strictly must parse identically: fields, body length,
-`Expect` and head length. Every other difference must be a documented one:
-loose whitespace in the request line, non-token methods, control bytes or
-ill-formed UTF-8 in the target, control bytes in field values and more than
-100 fields are rejected, and bare LF line ends and one empty line before the
-request line are accepted. The heads cover a grid of request lines, fields and
-framing values, 99 to 1,000 fields and 6,000 random mutations; each is also fed
-one byte at a time. Query parameters and header token lists must decode
-identically. It runs in `check-pr`; `http_server_test` checks the same rules
-over a socket. The parser's Rust unit tests (`cargo test -p gufo-http`),
-including its C functions' answers to caller errors, do not run in CI.
+`http_request_test` checks expected head fields and framing through the C ABI,
+both at once and one byte at a time. It fixes each intentional difference of
+the port: strict request-line whitespace, token methods, valid UTF-8 targets,
+no control bytes in targets or values, a 100-field limit, bare LF line ends
+and one leading empty line. Rust tests also check query parameters, header
+lists and caller errors. `http_server_test` checks parsing over a socket.
 
-`websocket_frame_test` compares the Rust WebSocket frame reader, driven as
-`WebSocket::ReadLoop` drives it, with a frozen copy of the 0.33.0 `ReadLoop` in
-`tests/cli/websocket_frame_reference.cpp`, which reads from a byte stream
-instead of a socket. The cases cover every length encoding and the message
-limit, a grid of opcode, FIN, RSV and mask bits, every close code from 0 to
-5100, UTF-8 within and across fragments, the message queue's limits, a stream
-cut at every byte and 4,000 random streams and mutations. The frames sent back
-and the messages queued must match. It runs in `check-pr`;
-`audio_websocket_test` covers the socket side. The reader's Rust unit tests
-(`cargo test -p gufo-websocket`) do not run in CI.
+`multipart_test` checks `ParseMultipart` with each API's limits: the forms
+captured from curl, Python requests, Node.js and Go in
+`tests/fixtures/multipart` give their exact fields, also when the API stops
+after one of the first three, and unique names reject the repeated `image[]`.
+Every status and message the parser returns, each API's field limit and a
+field consumer's exception are checked too, and a comment lists where 0.33.0
+read forms differently. It runs in `check-pr`; the parser's Rust unit tests
+check the RFC rules and the C ABI.
+
+`websocket_frame_test` checks expected queued messages and reply frames through
+the C ABI: fragments, pings, close codes, UTF-8, length encodings, truncation
+and queue limits. Rust tests cover protocol rejections and buffer reuse;
+`audio_websocket_test` covers sockets. All three parser caller tests run in
+`check-pr`. The frozen C++ decoders and multipart parsers were retired after
+their ports shipped in v0.34.0 or earlier. The audio decoder has no frozen C++ oracle; its independent
+symphonia PCM and numerical resampler checks remain.
+
+`gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
+`GgufReader::OpenMemory`, with expected results: every metadata value type as
+the C++ variant holds it, strings that point into the parsed bytes, arrays of
+every item type around the parser's block size, versions, alignments, sized
+and unsized tensors, and the exact message of every rejection. Headers fill
+each charge of the descriptor budget to its last byte and one byte past it;
+the overrun names the limit, where 0.35.0 reported a malformed or over-long
+entry. Truncations and byte changes must fail with a known message or open
+tensors inside the buffer. GGUF files given as arguments must open and are
+timed. It runs in `check-pr`; the crate's Rust tests cover the check order,
+the budget and the C ABI.
+
+`safetensors_header_test` compares the Rust safetensors header reader, through
+`safetensors::Parse`, with frozen copies of the six 0.35.0 C++ parsers it
+replaced in `tests/core/safetensors_reference.hpp`: LoRA, EmbeddingGemma 2,
+Qwen3-ASR, Qwen3-TTS, Qwen-Image and MiniMax H3, whose own JSON number rules
+are rebuilt on the core parser. Headers from a grid of types, shapes and
+offsets, metadata, length fields, the layouts of three tensors and tensors
+without elements among them, every truncation of four files and their
+deterministic mutations must give each loader the tensors its old parser gave. A file the reader rejects that an old
+parser accepted must break one of the stricter rules that loader takes on, which
+the test confirms from the header itself; any other difference fails. Accepted
+headers are checked against the rules independently. It runs in `check-pr`; the
+crate's Rust tests cover each rule, the check order and the C ABI.
+
+`json_parse_test` checks expected values, number tokens and member order, or
+the message of each of the parser's 21 rejections, through `json::parse`:
+whitespace and trailing input, NUL bytes, duplicate keys compared decoded,
+number spellings, ranges and rounding (subnormals, results that round to zero
+or overflow, halfway cases decided after 768 digits), escapes, surrogates and
+ill-formed UTF-8, the depth limit of 128, a 1 MiB string with bad bytes
+inserted and objects of 5,000 keys. Every allocation of the C++ builder is
+failed once, for a value and for a rejection: its exception must reach the
+caller. It runs in `check-pr`; the crate's Rust tests cover the integer fast
+path, the string scan, the switch to a key set, long mantissas that offset
+large exponents, failed allocations and the C ABI.
+
+`json_schema_test` checks expected results of the Rust JSON Schema compiler
+through its C++ callers: `JsonSchemaRegex` with ICU's sets, the string and
+number lexemes, `IntersectMultipleOf` and `Format`. Patterns must accept, keep
+alive or reject listed texts: ECMAScript classes and escapes, Unicode
+properties, properties of strings such as `\p{RGI_Emoji_Flag_Sequence}`,
+ill-formed UTF-8 read as U+FFFD, assertions, length bounds with their
+`MaximumSuffix`, and `CanFinish` and `CanAdvance` far beyond the states.
+Rejections and the size, nesting, repetition and state limits must give their
+exception and message. String schemas check lengths in codepoints, escapes,
+patterns, formats and canonical mask states; number schemas check bounds,
+exclusivity, `multipleOf`, the plain-decimal spelling and `AcceptValue`. It
+runs in `check-pr`; the crate's Rust tests cover the decimal arithmetic, the
+keywords, a few languages and rejections, and the C ABI.
+
+`chat_request_test` checks the Rust chat request decoder
+(`src/core/chat_request`) through its C++ caller,
+`src/cli/serve/chat_request.cpp`, and the three fragment shims
+`openai_chat_test` calls. A fake environment serves fixed model names, fails
+chosen image URLs, rejects chosen schemas and logs every call. Chat
+Completions, Responses and Messages bodies with every field the decoder reads,
+and one rejection per kind (parse errors, models, messages, images, tools,
+tool choices, reasoning, limits, sampling, stop and format fields, and the
+compatibility check), must give the expected request or rejection (status,
+code and message) and log, under three server settings. A rejected fragment
+leaves its request unchanged, where the 0.35.0 C++ decoders, retired after
+the port shipped in v0.37.0, filled part of it. It runs in `check-pr`; the
+crate's Rust tests cover the check order, the body view the C++ helpers get,
+the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
+copies of large values.
+
+`cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
+(`src/core/cache_manifest`), through `src/cache/disk.hpp`, with expected
+results. Manifests with row, window and private-state components encode to the
+0.35.0 bytes under format version 2 or 3, pinned by length, header and
+checksum trailer, and decode to the same fields with capacities that match the
+metadata plan the store charges. Each limit is reached and exceeded: 2 Mi
+tokens, 64 KiB of input, 256 components and 65,536 payload references.
+Incoherent manifests and damaged, re-signed or relabelled bytes throw
+`std::invalid_argument`; the plan rejects only broken structure, not a wrong
+checksum, magic or version. Checksums match recorded CRC-64/ECMA-182 values
+around both checksum paths and chain through their seed. It runs in
+`check-pr`; the crate's Rust tests cover validation, every truncation and bit
+flip, both checksum paths against a bitwise definition, the callbacks and the
+C ABI. `cache_disk_test` checks the store around it.
+
+The hosted Rust check uses Cargo's default test profile, with overflow checks
+and debug assertions enabled. The Windows job builds the Rust library and C++
+callers but does not run `cargo test`. A workspace registration check runs in
+the Rust gate; it verifies every component manifest, linkage through the static
+library, direct `extern crate` declarations and CMake header directories.
+
+Hosted checks restore `/tmp/gufo-rust-cache` for sccache, separately from Cargo's
+offline vendored sources and C++ ccache. Each Nix derivation runs its own server
+against a private snapshot, then publishes complete immutable objects with atomic
+renames. Shared entries are readable and writable by different Nix build users;
+concurrent servers never write to the same local sccache directory. Keys include the pinned toolchain and
+Nix inputs, prefer the same lockfile, and fall back to compatible older lockfiles.
+Every run saves a fresh Actions cache key. Test executables still run on every
+rebuilt check; an unchanged successful derivation reuses Nix's result cache.
+[Validation and timings](rust-ci-validation/README.md) record the cold, warm
+and deliberately broken-test checks.
+
 
 ## Hosted versus local checks
 
@@ -194,6 +300,21 @@ snapshot restoration and sampled Flash-Next MTP replay.
 Qwen27B also checks exact restoration after cancellation between layers.
 Use the [HTTP continuation check](server.md#hip-execution)
 for cancellation, thinking controls and disk restart.
+
+## NPU device checks
+
+The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and
+sets `GUFO_IRON_PYTHON`. CMake then compiles the in-tree NPU designs
+(`src/core/npu/kernels`, `cmake/GufoNpuDesigns.cmake`) and adds
+`npu_device_test`, which runs `npu::Q8Gemm` against a double reference. It
+exits as skipped without an NPU. `gufo diagnose --section npu` reports the
+accel node, driver, firmware and whether XRT opens the device.
+
+```sh
+nix develop -c cmake --preset cpu-test
+nix develop -c cmake --build --preset cpu-test --target npu_device_test
+nix develop -c ctest --preset cpu-test -R '^npu_device_test$' --output-on-failure
+```
 
 ## Boundary and link-graph gates
 

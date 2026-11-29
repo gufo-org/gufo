@@ -10,7 +10,7 @@ import tempfile
 def main():
     binary = sys.argv[1]
     env = {key: value for key, value in os.environ.items()
-           if key not in {"HOST", "PORT", "GUFO_HOST", "GUFO_PORT"}}
+           if key not in {"HOST", "PORT"}}
 
     def check(args, status, message):
         result = subprocess.run([binary, *args], env=env, text=True,
@@ -45,7 +45,7 @@ def main():
     # Repeated --served-model-name is accepted by every naming modality, with
     # duplicates refused at parse time (#957).
     for modality in ("llm", "tts", "asr", "image", "embedding", "decision",
-                     "video"):
+                     "rerank", "video"):
         check(["serve", modality, "--help"], 0, "repeatable")
         check(["serve", modality, "--served-model-name", "dup",
                "--served-model-name", "dup", "--model", "missing.gguf"], 2,
@@ -229,16 +229,19 @@ def main():
               "sampling and scheduling limits are invalid")
     # The per-client cap defaults to --max-pending, so lowering the global
     # queue alone is valid. An explicit per-client value is still bounded by it.
+    # 0 turns the queue off: work only runs on a free session (#1206).
     assert ("Maximum queued requests per client IP (default: --max-pending)"
             in help_text)
     for args in (["--max-pending", "2"], ["--max-pending", "1"],
+                 ["--max-pending", "0"], ["--max-pending-per-client", "0"],
+                 ["--max-pending", "0", "--max-pending-per-client", "0"],
                  ["--max-pending", "2", "--max-pending-per-client", "2"],
                  ["--max-pending-per-client", "16"]):
         check(["serve", "llm", "--model", "missing.gguf", *args], 1,
               "Error loading model")
     for args in (["--max-pending", "2", "--max-pending-per-client", "3"],
                  ["--max-pending-per-client", "17"],
-                 ["--max-pending-per-client", "0"], ["--max-pending", "0"]):
+                 ["--max-pending", "0", "--max-pending-per-client", "1"]):
         check(["serve", "llm", *args], 2,
               "sampling and scheduling limits are invalid")
     for value in ("0", "60000"):
