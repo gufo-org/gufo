@@ -271,6 +271,7 @@ public:
   /// kernels or INKLING2_NOBATCH is set. True when DecodeBatch can run several
   /// sessions as one step (otherwise it runs them one by one).
   [[nodiscard]] bool batch_capable() const;
+  [[nodiscard]] bool uses_generic_loop_messages() const;
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens);
   /// Per-row parameters for GPU-side linear sampling (temperature <= 0 skips
