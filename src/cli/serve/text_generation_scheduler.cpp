@@ -186,6 +186,9 @@ struct ScheduledRequest {
   std::optional<TextGenerationScheduler::Clock::time_point>
       publication_wait_start;
   bool publication_waiting{false};
+  // The publication wait ran out (`cost_bound` or `cap`): its write is not
+  // worth waiting for longer, so admission does not wait for it again.
+  bool publication_wait_exhausted{false};
   // A disk restore runs on the scheduler thread and stops every resident
   // request while it reads. While others run, a request whose checkpoint is
   // only on disk waits, once, until a worker has read it into the page cache.
@@ -1324,12 +1327,14 @@ struct TextGenerationScheduler::Impl {
             request->publication_wait_limit =
                 std::min(request->publication_wait_limit, *limit);
             if (Clock::now() - *request->publication_wait_start >=
-                request->publication_wait_limit)
+                request->publication_wait_limit) {
+              request->publication_wait_exhausted = true;
               EndPublicationWait(
                   request, request->publication_wait_limit ==
                                    detail::PublicationWaitEstimate::kMaximumWait
                                ? "cap"
                                : "cost_bound");
+            }
           } else {
             EndPublicationWait(request, "no_estimate");
           }
@@ -1558,14 +1563,20 @@ struct TextGenerationScheduler::Impl {
         // admission: when any wait or prefill, or the restore would stop
         // running work, read its files first so they proceed meanwhile.
         const bool running = !decoding.empty() || !capturing.empty();
+        // Work that would stop running decoders this long or longer runs
+        // beside them. The pool runs a restore's copies beside them only
+        // with a copy engine, but its wait for a disk write always.
         const auto beside_after =
-            running && runner_pool->restores_beside_decode()
-                ? std::max(
-                      scheduler_policy.restore_beside_decoders_after,
-                      std::chrono::duration_cast<std::chrono::microseconds>(
-                          DecodeRoundEstimate(decoding.size() +
-                                              capturing.size()) *
-                          scheduler_policy.restore_beside_rounds))
+            running ? std::max(
+                          scheduler_policy.restore_beside_decoders_after,
+                          std::chrono::duration_cast<std::chrono::microseconds>(
+                              DecodeRoundEstimate(decoding.size() +
+                                                  capturing.size()) *
+                              scheduler_policy.restore_beside_rounds))
+                    : std::chrono::microseconds::max();
+        const auto restore_beside_after =
+            runner_pool->restores_beside_decode()
+                ? beside_after
                 : std::chrono::microseconds::max();
         if (request->cache_prompt && !request->disk_warm_start &&
             (!prefilling.empty() || running)) {
@@ -1575,7 +1586,8 @@ struct TextGenerationScheduler::Impl {
           if (auto warm = runner_pool->WarmDisk(
                   request->prompt, request->prompt_context.get(),
                   request->cache_prefix_tokens,
-                  alone ? beside_after : std::chrono::microseconds::max());
+                  alone ? restore_beside_after
+                        : std::chrono::microseconds::max());
               warm && !warm->load(std::memory_order_acquire)) {
             request->disk_warm = std::move(warm);
             request->disk_warming = true;
@@ -1601,8 +1613,8 @@ struct TextGenerationScheduler::Impl {
         }
 
         const std::weak_ptr<ScheduledRequest> weak_request = request;
-        // A restore's copies use restore streams only, so running decoders
-        // keep stepping while they run.
+        // A restore's copies use restore streams only, and a wait for a disk
+        // write uses none, so running decoders keep stepping while they run.
         TextRunnerPool::RestoreCopyRunner beside_decoders;
         if (beside_after != std::chrono::microseconds::max())
           beside_decoders = [&](std::chrono::microseconds estimate,
@@ -1624,7 +1636,14 @@ struct TextGenerationScheduler::Impl {
             request->cache_prefix_tokens, request->stop_at_eos,
             request->cache_persist,
             request->state_ticket ? &*request->state_ticket : nullptr,
-            beside_decoders);
+            beside_decoders,
+            // A publication wait that ran out already decided how long its
+            // write is worth: admission does not wait for it again. One
+            // released for a small remaining gain (`available`) or without an
+            // estimate leaves the decision to the cache's own cost bound.
+            request->publication_wait_exhausted
+                ? request->publication.checkpoint_id
+                : 0);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.
@@ -2432,7 +2451,8 @@ struct TextGenerationScheduler::Impl {
 
   /// Runs `work` on its own thread while this thread steps decoders, until
   /// it returns; rethrows what it threw. Only an admission's restore copies
-  /// come here: they touch no executor stream (cache::RestoreCopyRunner).
+  /// and its wait for disk writes come here: they touch no executor stream
+  /// (cache::RestoreCopyRunner, ComponentTextCache::Acquire).
   void RunBesideDecoders(
       const std::function<void()>& work,
       std::deque<std::shared_ptr<ScheduledRequest>>& decoding,
@@ -2443,6 +2463,9 @@ struct TextGenerationScheduler::Impl {
     std::exception_ptr error;
     std::thread worker([&] {
       try {
+        // Also held around a wait for disk writes, which copies nothing: on
+        // this thread, which leases no stream, it only makes
+        // CopyingBesideDecode() true.
         const cache::BesideDecodeScope beside;
         work();
       } catch (...) {

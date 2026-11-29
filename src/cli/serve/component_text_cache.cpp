@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <exception>
@@ -330,14 +331,25 @@ struct ComponentTextCache::Impl {
     // demand-mapped state (#715).
     std::shared_ptr<mem::StateAccount> account;
     // Disk writes that read this session's rows in place (Observe): the
-    // tokens each covers and when it was captured. Until a write finishes,
-    // reclaim keeps those rows mapped and drops the frontier last.
+    // tokens each covers, when it was captured and its checkpoint. Until a
+    // write finishes, reclaim keeps those rows mapped and drops the frontier
+    // last, and a cold acquire may wait for it (AwaitedWrites).
     struct ObservedWrite {
       std::weak_ptr<cache::BorrowedRows> rows;
       std::size_t tokens{};
       Clock::time_point captured;
+      cache::CheckpointId checkpoint{};
     };
     std::vector<ObservedWrite> observed;
+    // Consecutive waits for this slot's disk writes that ran out, and how
+    // many more acquires of this slot that would wait skip it because of
+    // them (AwaitWrites). Per slot, whichever conversation wrote: see
+    // kWriteWaitBackoffSteps.
+    std::uint32_t write_wait_timeouts{};
+    std::uint32_t write_wait_skips{};
+    // An acquire waits for this slot's disk writes (AwaitWrites): `busy` for
+    // it alone, so the writer does not yield to it.
+    bool write_waiting{};
   };
   // Disk writes still reading an entry's rows in place: the deepest one's
   // tokens and when the oldest was captured. Forgets finished and retired
@@ -377,6 +389,202 @@ struct ComponentTextCache::Impl {
   Rank ColdRank(const Entry& e) const {
     return Rank{Uncovered(e), !e.slot->PreservationComplete(), bool(e.live),
                 e.live_tokens.size() >= kUncoveredTokens, e.used};
+  }
+  // Disk writes a cold acquire of `e` would retire, that are worth waiting
+  // for: the deepest one's tokens, whether it is a prefix of the prompt, and
+  // how long to wait for all of them.
+  struct WriteWait {
+    std::vector<cache::CheckpointId> ids;
+    std::size_t tokens{};
+    bool own{};
+    std::chrono::milliseconds limit{};
+  };
+  // A disk-only capture reads its rows in place from the slot, so assigning
+  // `e` to another prompt fails its queued write. A write is worth waiting
+  // for when the prefill it saves exceeds the cost of restoring it from
+  // disk, within kWriteWaitCap. A prefix of `prompt` saves the request's
+  // prefill from its best restorable boundary; any other write saves its
+  // own conversation's prefill past what is published or shared with
+  // `prompt`. No cost model: no wait. Skips `waited`, a write the caller
+  // already waited for (the scheduler's publication wait), which decided
+  // that waiting longer is not worth it. Requires mutex.
+  std::optional<WriteWait> AwaitedWrites(Entry& e,
+                                         std::span<const cache::Token> prompt,
+                                         const cache::InputIdentity& input,
+                                         const cache::PrefixLookup& found,
+                                         bool reuse, std::uint64_t waited) {
+    if (!queue)
+      return std::nullopt;
+    const auto estimate = resources->adapter->Cost();
+    if (!estimate)
+      return std::nullopt;
+    (void)ObservedWrites(e);
+    if (e.observed.empty())
+      return std::nullopt;
+    const auto restorable = [](const cache::PrefixLookup& lookup,
+                               std::size_t from) {
+      for (const auto& candidate : lookup.candidates)
+        if (!candidate.live && (candidate.checkpoint || candidate.durable))
+          from = std::max<std::size_t>(from, candidate.boundary);
+      return from;
+    };
+    const std::size_t alignment = std::max<std::size_t>(
+        1, runner->Descriptor().capabilities.prefill_alignment);
+    const std::size_t best = restorable(found, 0);
+    WriteWait wait;
+    double seconds = 0;
+    for (const auto& write : e.observed) {
+      if (waited != 0 && write.checkpoint.value == waited)
+        continue;
+      const auto capture =
+          std::ranges::find_if(pending_durable, [&](const auto& pending) {
+            return pending && pending->manifest.checkpoint == write.checkpoint;
+          });
+      if (capture == pending_durable.end())
+        continue;
+      const auto& manifest = (*capture)->manifest;
+      const auto& tokens = manifest.tokens;
+      const std::size_t common =
+          std::ranges::mismatch(tokens, prompt).in1 - tokens.begin();
+      // Acquire skips an unaligned checkpoint below the prompt end.
+      const bool own =
+          reuse && common == tokens.size() &&
+          manifest.input == At(input, tokens.size()) &&
+          (manifest.purpose == cache::CheckpointPurpose::kGenerated ||
+           tokens.size() % alignment == 0 || tokens.size() == prompt.size());
+      const std::size_t from =
+          own ? best
+              : restorable(index.Lookup({identity, tokens,
+                                         cache::InputIdentity(tokens.size(),
+                                                              manifest.input)}),
+                           common);
+      if (from >= tokens.size())
+        continue;
+      const double saved =
+          estimate->PrefillSeconds(from, tokens.size()) -
+          estimate->RestoreSeconds(PayloadBytes(manifest), true);
+      if (!(saved > 0))
+        continue;
+      wait.ids.push_back(write.checkpoint);
+      if (saved > seconds) {
+        seconds = saved;
+        wait.tokens = tokens.size();
+        wait.own = own;
+      }
+    }
+    if (wait.ids.empty())
+      return std::nullopt;
+    wait.limit = std::chrono::milliseconds(static_cast<std::int64_t>(
+        std::ceil(1000 * std::min<double>(seconds, kWriteWaitCap.count()))));
+    return wait;
+  }
+  // Waits for `wait`'s writes to settle with `e` held busy and `lock`
+  // released, through `run_copies` when given: the wait touches no stream,
+  // so running decoders keep stepping beside it. Without `run_copies`, or
+  // when the runner keeps a short wait inline, the calling thread blocks.
+  // After a wait runs out, the next 1, 3, 7, then 15 acquires of `e` that
+  // would wait skip it, until one that waits finds its writes published. A
+  // failure to wait is logged; the acquire proceeds as if it had timed out.
+  // False when cancelled. Requires `lock` on mutex; holds it again on
+  // return.
+  bool AwaitWrites(std::unique_lock<std::mutex>& lock, Entry& e,
+                   const WriteWait& wait,
+                   const std::function<bool()>& cancelled,
+                   const RestoreRunner& run_copies) {
+    const auto started = Clock::now();
+    const auto log = [&](const char* outcome, std::string error = {}) {
+      const auto line =
+          "schema=component-cache-v1 event=disk_write_awaited tokens=" +
+          std::to_string(wait.tokens) + " own=" + std::to_string(wait.own) +
+          " writes=" + std::to_string(wait.ids.size()) +
+          " limit_ms=" + std::to_string(wait.limit.count()) + " waited_ms=" +
+          std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             Clock::now() - started)
+                             .count()) +
+          " outcome=" + outcome;
+      // Log outside the serving mutex; the caller selects again.
+      lock.unlock();
+      if (error.empty())
+        Logger::Info("cache", line);
+      else
+        Logger::Warn("cache", line + " error=" + error);
+      lock.lock();
+    };
+    if (e.write_wait_skips != 0) {
+      --e.write_wait_skips;
+      log("backoff");
+      return true;
+    }
+    const auto settled = [&] {
+      return std::ranges::none_of(pending_durable, [&](const auto& capture) {
+        return capture &&
+               std::ranges::find(wait.ids, capture->manifest.checkpoint) !=
+                   wait.ids.end();
+      });
+    };
+    e.busy = true;
+    e.write_waiting = true;
+    const auto deadline = started + wait.limit;
+    bool stopped = false;
+    const auto await = [&] {
+      for (;;) {
+        {
+          std::unique_lock relock(mutex);
+          if (write_settled.wait_until(
+                  relock,
+                  std::min(deadline,
+                           Clock::now() + std::chrono::milliseconds(10)),
+                  settled))
+            return;
+        }
+        if (Clock::now() >= deadline)
+          return;
+        // Outside the mutex: a cancellation check may take other locks.
+        if (cancelled && cancelled()) {
+          stopped = true;
+          return;
+        }
+      }
+    };
+    lock.unlock();
+    std::string error;
+    try {
+      if (run_copies)
+        run_copies(
+            std::chrono::duration_cast<std::chrono::microseconds>(wait.limit),
+            await);
+      else
+        await();
+    } catch (const std::exception& failure) {
+      // Waiting is optional, as when AwaitedWrites throws: proceed.
+      error = failure.what();
+    } catch (...) {
+      error = "unknown";
+    }
+    lock.lock();
+    e.busy = false;
+    e.write_waiting = false;
+    const char* outcome = "published";
+    if (!error.empty())
+      outcome = "error";
+    else if (stopped)
+      outcome = "cancelled";
+    else if (!settled())
+      outcome = "timeout";
+    // A write that published and was evicted at once also reads as failed.
+    else if (!catalog || std::ranges::any_of(wait.ids, [&](auto id) {
+               return !catalog->Find(id);
+             }))
+      outcome = "failed";
+    if (outcome == std::string_view("timeout")) {
+      e.write_wait_timeouts = std::min<std::uint32_t>(e.write_wait_timeouts + 1,
+                                                      kWriteWaitBackoffSteps);
+      e.write_wait_skips = (1U << e.write_wait_timeouts) - 1;
+    } else if (outcome == std::string_view("published")) {
+      e.write_wait_timeouts = 0;
+    }
+    log(outcome, std::move(error));
+    return !stopped;
   }
   std::shared_ptr<TextModelRunner> runner;
   cache::ResourceLedger ledger;
@@ -422,6 +630,24 @@ struct ComponentTextCache::Impl {
   // Signalled when a disk write completes, so waiting captures retry.
   std::mutex staging_mutex;
   std::condition_variable staging_released;
+  // A cold acquire waits at most this long for disk writes that read the
+  // slot it takes (AwaitedWrites). Admission waits meanwhile.
+  static constexpr std::chrono::seconds kWriteWaitCap{5};
+  // After this many consecutive timeouts a slot's acquires wait at most
+  // once in 2^kWriteWaitBackoffSteps (AwaitWrites): at most 5 s per 16
+  // turns for a write that cannot finish in time. The count is per slot, not
+  // per conversation, since it bounds how long admission stalls on that
+  // slot's writes: one conversation's timeout also skips the next wait for
+  // another's write on that slot, and a published wait for either resets
+  // it. A lineage is no conversation key here: a turn whose write never
+  // published and that prefills cold starts a new one, so keying by it would
+  // lose the bound for exactly the writes that cannot finish. The timed-out
+  // write's prefix identity survives that, but admission stalls per slot
+  // whichever conversation's write it waits for.
+  static constexpr std::uint32_t kWriteWaitBackoffSteps = 4;
+  // Notified, without `mutex`, once a disk write's completion has published
+  // or dropped it. Waits on `mutex`.
+  std::condition_variable write_settled;
   // Queue ownership plus transient submissions before superseded callbacks
   // release their serving handles. No callback runs under the serving mutex.
   std::array<std::shared_ptr<const cache::Checkpoint>, 2 * kPersistenceDepth>
@@ -812,15 +1038,34 @@ struct ComponentTextCache::Impl {
       }
       queue = std::make_unique<cache::PersistenceQueue>(
           ledger, *streaming, kPersistenceDepth, ram,
+          // The writer does not yield to a slot that is busy only because
+          // an acquire waits for its writes, but still yields to other busy
+          // sessions, as long as it would without the wait (yield_limit):
+          // decoders running beside the wait keep their ITL. The yield
+          // window starts when the writer takes a job, so the awaited write,
+          // and each one queued ahead of it, may still yield up to
+          // yield_limit to other busy sessions: under concurrent decode, a
+          // wait with a shorter limit may time out, inline ones included,
+          // though those sessions cannot step then. Idle preservation of
+          // other slots (IdleSpillConfig) still pauses while the waiting
+          // slot is busy: at most kWriteWaitCap, and resuming it would
+          // compete with the write.
           [this] {
             const std::lock_guard lock(mutex);
-            return std::ranges::none_of(
-                entries, [](const auto& entry) { return entry->busy; });
+            return std::ranges::none_of(entries, [](const auto& entry) {
+              return entry->busy && !entry->write_waiting;
+            });
           },
           [this](cache::CheckpointId id, bool success) {
             // The job releases its staged backing as it completes; waiting
             // captures also poll, so this only shortens their wait.
             staging_released.notify_all();
+            // Wake acquires waiting for this write after it left
+            // pending_durable and, on success, was tracked and indexed.
+            struct Settled {
+              std::condition_variable& settled;
+              ~Settled() { settled.notify_all(); }
+            } const settled{write_settled};
             const std::lock_guard lock(mutex);
             const bool was_demoted = id == demotion_id;
             if (was_demoted)
@@ -1828,8 +2073,8 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     const std::lock_guard lock(cache->mutex);
     (void)ComponentTextCache::Impl::ObservedWrites(*entry);
     for (auto& rows : observed)
-      entry->observed.push_back(
-          {std::move(rows), capture_tokens.size(), Clock::now()});
+      entry->observed.push_back({std::move(rows), capture_tokens.size(),
+                                 Clock::now(), durable->manifest.checkpoint});
   }
   // Without the RAM cache nothing reads this capture but its disk write, and
   // the request may hold it until it ends. Queue it now, so its staged
@@ -1879,9 +2124,13 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse,
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
-    const RestoreRunner& run_copies) {
+    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint) {
   if (cancelled && cancelled())
     return {};
+  // Restore copies go beside decoders only on streams decode cannot hold
+  // up; a wait for disk writes touches none (AwaitWrites).
+  const RestoreRunner restore_copies =
+      impl_->resources->restore_beside_decode ? run_copies : RestoreRunner{};
   auto input = Inputs(prompt.size(), context.get());
   cache::PrefixLookup found;
   Impl::Entry* entry = nullptr;
@@ -1890,111 +2139,136 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
   std::size_t common = 0;
   {
     std::unique_lock lock(impl_->mutex);
-    impl_->frontier_ready.wait(lock, [&] {
-      return std::ranges::none_of(
-          impl_->entries, [](const auto& e) { return e->frontier_active; });
-    });
-    if (cancelled && cancelled())
-      return {};
-    if (impl_->catalog)
-      impl_->catalog->Reconcile();
-    found =
-        impl_->index.Lookup({impl_->identity, prompt, input, stable, reuse});
-    // A miss reports how far a stored prompt agreed, so an empty cache can
-    // be told apart from one holding only incompatible boundaries.
-    if (reuse && !found.selected)
-      common =
-          impl_->index.CommonPrefixTokens({impl_->identity, prompt, input});
-    if (found.selected && found.selected->live) {
-      const auto location = *found.selected->live;
-      auto& selected_entry = *impl_->entries.at(location.slot.value - 1);
-      if (!selected_entry.busy) {
-        entry = &selected_entry;
-        live = location;
-      }
-    }
-    if (!entry) {
-      // A frontier far beyond every checkpoint of its prompt is the only
-      // copy of that work, as for a conversation larger than the RAM budget
-      // whose captures are refused: take it last. Then completed
-      // preservation first: it needs no foreground copy. Among those, a live
-      // frontier holds generated tokens no checkpoint covers, such as the
-      // tool call the next turn replays. Take a slot without one, then a
-      // shallow frontier before a deep one, then the least recently used.
-      // Faster idle preservation must not make short side requests evict a
-      // deep conversation merely because its backing copy finished earlier.
-      constexpr std::size_t kUncoveredTokens = Impl::kUncoveredTokens;
-      using Rank = Impl::Rank;
-      const auto rank = [&](const Impl::Entry& e) {
-        return impl_->ColdRank(e);
-      };
-      std::optional<Rank> selected_rank;
-      for (auto& candidate : impl_->entries) {
-        if (candidate->busy)
-          continue;
-        if (!entry) {
-          entry = candidate.get();
-          continue;
-        }
-        if (!selected_rank)
-          selected_rank = rank(*entry);
-        const auto candidate_rank = rank(*candidate);
-        if (candidate_rank < *selected_rank) {
-          entry = candidate.get();
-          selected_rank = candidate_rank;
+    for (bool awaited = false;;) {
+      impl_->frontier_ready.wait(lock, [&] {
+        return std::ranges::none_of(
+            impl_->entries, [](const auto& e) { return e->frontier_active; });
+      });
+      if (cancelled && cancelled())
+        return {};
+      if (impl_->catalog)
+        impl_->catalog->Reconcile();
+      found =
+          impl_->index.Lookup({impl_->identity, prompt, input, stable, reuse});
+      // A miss reports how far a stored prompt agreed, so an empty cache can
+      // be told apart from one holding only incompatible boundaries.
+      if (reuse && !found.selected)
+        common =
+            impl_->index.CommonPrefixTokens({impl_->identity, prompt, input});
+      if (found.selected && found.selected->live) {
+        const auto location = *found.selected->live;
+        auto& selected_entry = *impl_->entries.at(location.slot.value - 1);
+        if (!selected_entry.busy) {
+          entry = &selected_entry;
+          live = location;
         }
       }
-      // Keep ordinary cold selection unchanged. Only a cancelled executor
-      // with outstanding work needs an alternative; do not query every
-      // stream or look up exact checkpoint coverage on normal admissions.
-      if (entry && !entry->slot->ExecutionComplete()) {
-        if (!selected_rank)
-          selected_rank = rank(*entry);
-        Impl::Entry* ready = nullptr;
-        std::optional<Rank> ready_rank;
+      if (!entry) {
+        // A frontier far beyond every checkpoint of its prompt is the only
+        // copy of that work, as for a conversation larger than the RAM budget
+        // whose captures are refused: take it last. Then completed
+        // preservation first: it needs no foreground copy. Among those, a live
+        // frontier holds generated tokens no checkpoint covers, such as the
+        // tool call the next turn replays. Take a slot without one, then a
+        // shallow frontier before a deep one, then the least recently used.
+        // Faster idle preservation must not make short side requests evict a
+        // deep conversation merely because its backing copy finished earlier.
+        constexpr std::size_t kUncoveredTokens = Impl::kUncoveredTokens;
+        using Rank = Impl::Rank;
+        const auto rank = [&](const Impl::Entry& e) {
+          return impl_->ColdRank(e);
+        };
+        std::optional<Rank> selected_rank;
         for (auto& candidate : impl_->entries) {
-          if (candidate.get() == entry || candidate->busy ||
-              !candidate->slot->ExecutionComplete())
+          if (candidate->busy)
             continue;
+          if (!entry) {
+            entry = candidate.get();
+            continue;
+          }
+          if (!selected_rank)
+            selected_rank = rank(*entry);
           const auto candidate_rank = rank(*candidate);
-          // A ready slot must not sacrifice uncovered work or introduce
-          // foreground preservation. Keep a deep generated tail unless an
-          // exact checkpoint or another idle live copy still covers it.
-          const auto live_copy = [&] {
-            return candidate->history &&
-                   std::ranges::any_of(impl_->entries, [&](const auto& other) {
-                     return other != candidate && !other->busy && other->live &&
-                            other->history &&
-                            other->history->Lineage() ==
-                                candidate->history->Lineage() &&
-                            other->live_input == candidate->live_input &&
-                            other->live_tokens == candidate->live_tokens;
-                   });
-          };
-          if (std::tie(std::get<0>(candidate_rank),
-                       std::get<1>(candidate_rank)) >
-                  std::tie(std::get<0>(*selected_rank),
-                           std::get<1>(*selected_rank)) ||
-              (candidate->live &&
-               candidate->live_tokens.size() >= kUncoveredTokens &&
-               !impl_->index.HasCheckpoint(
-                   {impl_->identity, candidate->live_tokens,
-                    cache::InputIdentity(candidate->live_tokens.size(),
-                                         candidate->live_input)},
-                   candidate->live_tokens.size()) &&
-               !live_copy()))
-            continue;
-          if (!ready || candidate_rank < *ready_rank) {
-            ready = candidate.get();
-            ready_rank = candidate_rank;
+          if (candidate_rank < *selected_rank) {
+            entry = candidate.get();
+            selected_rank = candidate_rank;
           }
         }
-        if (ready)
-          entry = ready;
+        // Keep ordinary cold selection unchanged. Only a cancelled executor
+        // with outstanding work needs an alternative; do not query every
+        // stream or look up exact checkpoint coverage on normal admissions.
+        if (entry && !entry->slot->ExecutionComplete()) {
+          if (!selected_rank)
+            selected_rank = rank(*entry);
+          Impl::Entry* ready = nullptr;
+          std::optional<Rank> ready_rank;
+          for (auto& candidate : impl_->entries) {
+            if (candidate.get() == entry || candidate->busy ||
+                !candidate->slot->ExecutionComplete())
+              continue;
+            const auto candidate_rank = rank(*candidate);
+            // A ready slot must not sacrifice uncovered work or introduce
+            // foreground preservation. Keep a deep generated tail unless an
+            // exact checkpoint or another idle live copy still covers it.
+            const auto live_copy = [&] {
+              return candidate->history &&
+                     std::ranges::any_of(
+                         impl_->entries, [&](const auto& other) {
+                           return other != candidate && !other->busy &&
+                                  other->live && other->history &&
+                                  other->history->Lineage() ==
+                                      candidate->history->Lineage() &&
+                                  other->live_input == candidate->live_input &&
+                                  other->live_tokens == candidate->live_tokens;
+                         });
+            };
+            if (std::tie(std::get<0>(candidate_rank),
+                         std::get<1>(candidate_rank)) >
+                    std::tie(std::get<0>(*selected_rank),
+                             std::get<1>(*selected_rank)) ||
+                (candidate->live &&
+                 candidate->live_tokens.size() >= kUncoveredTokens &&
+                 !impl_->index.HasCheckpoint(
+                     {impl_->identity, candidate->live_tokens,
+                      cache::InputIdentity(candidate->live_tokens.size(),
+                                           candidate->live_input)},
+                     candidate->live_tokens.size()) &&
+                 !live_copy()))
+              continue;
+            if (!ready || candidate_rank < *ready_rank) {
+              ready = candidate.get();
+              ready_rank = candidate_rank;
+            }
+          }
+          if (ready)
+            entry = ready;
+        }
       }
+      if (!entry)
+        throw cache::SlotBusy();
+      // Taking this slot cold fails disk writes that read its rows in
+      // place. Wait once for those worth it, with only `busy` set, so a
+      // cancelled or timed-out wait leaves the frontier usable; then select
+      // again, finding what they published. Only once: should reselection
+      // pick another slot whose writes read it in place, they fail
+      // unawaited, as before these waits, rather than stall admission again.
+      if (live || awaited)
+        break;
+      std::optional<Impl::WriteWait> wait;
+      try {
+        wait = impl_->AwaitedWrites(*entry, prompt, input, found, reuse,
+                                    waited_checkpoint);
+      } catch (...) {
+        // Waiting is optional: without a lookup or estimate, proceed.
+      }
+      if (!wait)
+        break;
+      awaited = true;
+      if (!impl_->AwaitWrites(lock, *entry, *wait, cancelled, run_copies))
+        return {};
+      entry = nullptr;
+      common = 0;
     }
-    if (!entry)
-      throw cache::SlotBusy();
     entry->busy = true;
     entry->used = ++impl_->clock;
     if (!live) {
@@ -2298,8 +2572,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                     ? c.descriptor.state_bytes
                     : c.position.valid_rows * c.descriptor.row_bytes;
           restore_bytes -= std::min(restore_bytes, taken_bytes);
-          if (run_copies)
-            run_copies(RestoreEstimate(restore_bytes, false), copies);
+          if (restore_copies)
+            restore_copies(RestoreEstimate(restore_bytes, false), copies);
           else
             copies();
           if (!impl_->resources->adapter->Validate(request.slot.Execution(),
@@ -2345,7 +2619,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                 const std::lock_guard lock(impl_->mutex);
                 impl_->catalog->Invalidate(private_file, file);
               },
-              run_copies
+              restore_copies
                   ? cache::RestoreCopyRunner(
                         [&, estimate = RestoreEstimate(
                                 PayloadBytes(candidate.durable->Manifest()),
@@ -2353,7 +2627,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                           // Beside decoders the restore can outrun the
                           // backing its capture needs: wait for it here,
                           // not in the capture on the serving thread.
-                          run_copies(estimate, [&] {
+                          restore_copies(estimate, [&] {
                             copies();
                             if (cache::CopyingBesideDecode() &&
                                 impl_->resources->await_capture)
