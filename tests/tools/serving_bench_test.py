@@ -516,6 +516,17 @@ except RuntimeError as exception:
 else:
     raise AssertionError("gufo profile must reject a missing gufo block")
 
+mismatch = request_with(
+    lambda request, timeout: FakeResponse(
+        usage=OPENAI_USAGE, timings={**LLAMA_TIMINGS, "predicted_n": 4}
+    ),
+    endpoint_profile="openai",
+)
+check(
+    mismatch.server_inter_token_ms is None and mismatch.decode_ms == 10,
+    "mismatched token counts leave the derived interval unavailable",
+)
+
 # Aggregate throughput: total completion tokens over the slowest request.
 fast = serving_bench.RequestObservation(
     **{**plain.public(), "completion_tokens": 3}, started_at=0.0, finished_at=1.0
