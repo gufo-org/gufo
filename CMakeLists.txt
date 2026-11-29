@@ -1183,6 +1183,20 @@ endfunction()
   set_tests_properties(speech_request_test PROPERTIES
     LABELS "cpu;server;api;audio;correctness")
 
+  # The Rust gufo model against the frozen C++ it replaced; no network.
+  add_executable(model_manager_test
+    tests/cli/model_manager_test.cpp
+    tests/cli/model_manager_reference.cpp
+    tests/cli/extension_manager_reference.cpp)
+  target_link_libraries(model_manager_test PRIVATE gufo_ext_runtime gufo_core
+    OpenSSL::Crypto)
+  target_compile_definitions(model_manager_test PRIVATE
+    GUFO_EXTENSION_BUILD_ID="model-manager-test"
+    GUFO_EXTENSION_HOST_EXTENSIONS="")
+  add_test(NAME model_manager_test COMMAND model_manager_test)
+  set_tests_properties(model_manager_test PROPERTIES
+    LABELS "cpu;extensions;correctness" TIMEOUT 600)
+
   add_executable(multipart_test
     tests/cli/multipart_test.cpp)
   target_link_libraries(multipart_test PRIVATE gufo_http)
