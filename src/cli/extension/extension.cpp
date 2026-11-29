@@ -406,7 +406,7 @@ store::Installed Perform(const fs::path& directory, const store::Sdk& sdk,
   }
 
   const auto module = staging / "modules" /
-                      (store::ModuleBuildId(manifest) +
+                      (extension_modules::ModuleBuildId(manifest) +
                        std::string(platform::ModuleFileSuffix()));
   Build(sdk, tools, staging / "source", installed.name, staging / "build",
         module);
@@ -576,10 +576,10 @@ int List(bool json_mode) {
   }
   std::string registry_error;
   try {
-    for (const auto& listing : registry::List(registry::FetchIndex())) {
+    for (const auto& listing : registry::List()) {
       auto& item = row(listing.name);
       item.description = listing.description;
-      item.newest = listing.newest;
+      item.newest = listing.release ? listing.release->version : std::string();
       item.reason = listing.reason;
     }
   } catch (const std::exception& error) {
@@ -589,7 +589,7 @@ int List(bool json_mode) {
 
   if (json_mode) {
     auto report = json::Value::object();
-    report["buildId"] = std::string(store::HostBuildId());
+    report["buildId"] = std::string(extension_modules::HostBuildId());
     report["store"] = directory.string();
     report["registry"] = registry::IndexLocation();
     report["registryError"] = registry_error;

@@ -13,7 +13,6 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "src/core/json.hpp"
@@ -33,19 +32,13 @@ struct Installed {
   bool replace_builtin = false;
 };
 
-// This executable's extension build identity.
-std::string_view HostBuildId();
-// The in-tree extensions built into this executable that a module may list in
-// `depends`, each with the identity its dependents are built against ("" for
-// one that exports nothing). Empty where modules cannot have dependencies.
-const std::vector<std::pair<std::string, std::string>>& HostExtensions();
-// The build identity of the module `manifest` describes: HostBuildId(), plus
-// the identities of the host extensions it depends on that export anything,
-// as cmake/GufoExtension.cmake's _gufo_module_build_id computes it.
-std::string ModuleBuildId(const json::Value& manifest);
-
 std::filesystem::path StoreDirectory();
 std::vector<Installed> Read(const std::filesystem::path& store);
+// What installed.json records in the store. `directory` is set to the store
+// directory before installed.json is read, so it survives a failed read.
+// Throws when the directory cannot be determined or installed.json cannot be
+// read.
+std::vector<Installed> ReadStore(std::filesystem::path& directory);
 void Write(const std::filesystem::path& store,
            const std::vector<Installed>& installed);
 std::filesystem::path SourceDirectory(const std::filesystem::path& store,

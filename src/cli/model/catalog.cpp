@@ -280,22 +280,20 @@ std::string Lower(std::string text) {
 void AddRegistry(Catalog& catalog, const std::vector<std::string>& local,
                  const fs::path& cache) {
   namespace registry = extension_registry;
-  json::Value index;
+  std::vector<registry::Listing> listings;
   try {
-    index = registry::FetchIndex();
+    listings = registry::List();
   } catch (const std::exception& error) {
     catalog.problems.push_back(std::string("extension registry: ") +
                                error.what());
     return;
   }
-  const auto& extensions = *index.find("extensions");
   std::vector<registry::Release> releases;
-  for (const auto& [name, entry] : extensions.members()) {
-    std::string why;
-    if (std::ranges::find(local, name) != local.end())
+  for (auto& listing : listings) {
+    if (std::ranges::find(local, listing.name) != local.end())
       continue;
-    if (auto release = registry::Resolve(index, name, {}, &why))
-      releases.push_back(std::move(*release));
+    if (listing.release)
+      releases.push_back(std::move(*listing.release));
   }
   std::vector<std::future<registry::Metadata>> fetched;
   for (const auto& release : releases)
@@ -326,7 +324,8 @@ void AddRegistry(Catalog& catalog, const std::vector<std::string>& local,
       if (providers == nullptr || !providers->is_array())
         continue;
       const auto description =
-          extensions.find(release.name)->member_str("description");
+          std::ranges::find(listings, release.name, &registry::Listing::name)
+              ->description;
       for (const auto& provider : providers->items()) {
         for (const auto& id : Strings(provider, "model_ids")) {
           if (std::ranges::any_of(catalog.models, [&](const Model& model) {
@@ -355,8 +354,7 @@ Catalog Load(bool include_registry) {
   std::vector<extension_store::Installed> installed;
   fs::path store;
   try {
-    store = extension_store::StoreDirectory();
-    installed = extension_store::Read(store);
+    installed = extension_store::ReadStore(store);
   } catch (const std::exception& error) {
     catalog.problems.push_back(std::string("installed extensions: ") +
                                error.what());

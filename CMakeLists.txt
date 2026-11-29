@@ -589,8 +589,7 @@ target_sources(gufo PRIVATE src/cli/extension/modules.cpp
   src/cli/extension/registry.cpp src/cli/model/catalog.cpp
   src/cli/model/download.cpp src/cli/model/model.cpp src/cli/model/source.cpp
   src/cli/model/store.cpp)
-set_property(SOURCE src/cli/extension/modules.cpp
-  src/cli/extension/store.cpp APPEND PROPERTY
+set_property(SOURCE src/cli/extension/modules.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS GUFO_EXTENSION_BUILD_ID="${gufo_extension_build_id}"
   GUFO_EXTENSION_HOST_EXTENSIONS="${gufo_extension_host_extensions}"
   GUFO_EXECUTABLE_FILE_NAME="$<TARGET_FILE_NAME:gufo>")
