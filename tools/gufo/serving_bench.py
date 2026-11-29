@@ -532,13 +532,18 @@ def run_request(
         cache_hit = bool(metrics.get("cache_hit", cache_hit))
     elif timings is not None:
         # llama-server `timings`: prompt_n counts prompt tokens actually
-        # evaluated, cache_n the tokens reused from its prompt cache.
+        # evaluated, cache_n the tokens reused from its prompt cache.  When a
+        # partial timings object omits prompt_n, the evaluated count falls
+        # back to the partition of prompt_tokens left after the adopted
+        # cached tokens, as in the "none" branch below.
         metrics_source = "llama_timings"
-        prefill_tokens = _optional_integer(timings, "prompt_n", prompt_tokens)
         llama_cached = _optional_integer(timings, "cache_n", 0)
         if llama_cached > cached_prompt_tokens:
             cached_prompt_tokens = min(llama_cached, prompt_tokens)
         cache_hit = cache_hit or llama_cached > 0
+        prefill_tokens = _optional_integer(
+            timings, "prompt_n", prompt_tokens - cached_prompt_tokens
+        )
         prefill_ms = _optional_number(timings, "prompt_ms")
         decode_ms = _optional_number(timings, "predicted_ms")
         predicted_n = _optional_integer(timings, "predicted_n", 0)
