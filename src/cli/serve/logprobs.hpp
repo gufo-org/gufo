@@ -143,18 +143,26 @@ inline json::Value LogprobJson(const DecodedLogprob& value) {
   return result;
 }
 
+/// Builds one per-token content entry and moves it into the `content` array.
+/// Shared by ChatLogprobs and ResponsesLogprobs::Take, which needs the entry
+/// alone and must not pay for a wrapper tree and its deep copy per token.
+inline void AppendChatLogprob(json::Value& content,
+                              const DecodedLogprobs& token,
+                              std::uint32_t count) {
+  auto entry = LogprobJson(token.entries.at(0));
+  entry["top_logprobs"] = json::Value::array();
+  for (std::size_t i = 0;
+       i < std::min<std::size_t>(count, token.entries.size()); ++i)
+    entry["top_logprobs"].push_back(LogprobJson(token.entries[i]));
+  content.push_back(std::move(entry));
+}
+
 inline json::Value ChatLogprobs(std::span<const DecodedLogprobs> tokens,
                                 std::uint32_t count) {
   auto result = json::Value::object();
   result["content"] = json::Value::array();
-  for (const auto& token : tokens) {
-    auto entry = LogprobJson(token.entries.at(0));
-    entry["top_logprobs"] = json::Value::array();
-    for (std::size_t i = 0;
-         i < std::min<std::size_t>(count, token.entries.size()); ++i)
-      entry["top_logprobs"].push_back(LogprobJson(token.entries[i]));
-    result["content"].push_back(std::move(entry));
-  }
+  for (const auto& token : tokens)
+    AppendChatLogprob(result["content"], token, count);
   return result;
 }
 
