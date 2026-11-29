@@ -2068,6 +2068,8 @@ lazily in the worker. Control characters are escaped in log lines.
   and Messages through its C++ caller: expected requests, rejections and calls.
 - `embedding_request_test`: the Rust embeddings request decoder through its C++
   caller, against a frozen copy of the C++ handler it replaced.
+- `speech_request_test`: the Rust speech request decoder through its C++
+  caller, against a frozen copy of the C++ handler it replaced.
 - Per-model serving tests: greedy/sampled decoding, batching, cache reuse and
   cancellation. Use the affected model's benchmark README for commands and limits.
 

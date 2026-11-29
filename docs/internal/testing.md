@@ -245,6 +245,23 @@ case, acceptance and difference counts and fails on any difference. It runs in
 edges, the C ABI and, under a failing allocator, the parse rejection and
 `NO_MEMORY` instead of an abort.
 
+`speech_request_test` checks the Rust speech request decoder
+(`src/core/speech_request`) through its C++ caller in
+`src/cli/serve/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
+replaced (`tests/cli/audio_tts_api_reference.cpp`). Each body runs on both
+handlers, through `POST /v1/audio/speech` and `ValidateAudioTtsRequest`, each
+with its own service and recording runner. The settings cover CustomVoice,
+VoiceDesign, Base with presets, a hybrid conditioning, no voices and a preset
+the model cannot take. The responses (status, reason, body, headers, logs and
+streamed bytes) and the whole synthesis request each runner receives must
+match. Bodies come from a seeded grid over every member, with valid bodies
+built for each setting's conditioning, fixed edge bodies at each limit and
+check order, tree mutations and byte edits. The test prints its case and
+acceptance counts per setting and its difference count, and fails on any
+difference. It runs in `check-pr`; the crate's Rust tests cover number and
+size edges, the voice fallback, callback order, the C ABI and, under a failing
+allocator, the parse rejection instead of an abort.
+
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
 (`src/core/cache_manifest`), through `src/cache/disk.hpp`, with expected
 results. Manifests with row, window and private-state components encode to the

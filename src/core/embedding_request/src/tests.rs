@@ -150,15 +150,7 @@ fn numbers_follow_as_size() {
     assert_eq!(dimensions("1.28e2"), Ok(128));
     assert!(dimensions("768.5").is_err());
     assert!(dimensions("-0").is_err());
-    let value = |text: &str| fields::as_size(&parse_value(text.as_bytes(), Limits::NONE).unwrap());
-    assert_eq!(value("-0"), 0);
-    assert_eq!(value("9007199254740992"), 1 << 53);
-    assert_eq!(value("9007199254740993"), 1 << 53);
-    assert_eq!(value("18446744073709551615"), 0);
-    assert_eq!(value("18446744073709551616"), 0);
-    assert_eq!(value("18446744073709549568"), 18446744073709549568);
-    assert_eq!(value("-1"), 0);
-    assert_eq!(value("\"128\""), 0);
+    // The `as_size` value edges are in gufo_json::access.
     // Duplicate keys are a parse error before any `find`.
     assert_eq!(rejection(r#"{"input":"x","input":"y"}"#).0, "parse_error");
 }
