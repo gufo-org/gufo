@@ -5553,6 +5553,7 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
     runner->cost = cache::CostEstimate{0.01, 0, 1e12, 1e12};
   std::vector<std::size_t> cached;
   std::vector<bool> from_disk;
+  std::set<std::size_t> frontiers;
   const auto log = CaptureCacheLog([&] {
     const ComponentTextCache::DiskMetadataTesting allowance(kRam / 32);
     TextRunnerPool pool(runner, 1, disk, {.capacity_bytes = kRam});
@@ -5571,6 +5572,7 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
       auto executed = prompt;
       for (int i = 0; i < 16; ++i)
         executed.push_back(Generate(request));
+      frontiers.insert(executed.size());
       const auto metrics = request.Commit();
       assert(metrics.component_cache);
       if (!at_once)
@@ -5605,14 +5607,18 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
   // A write ended incomplete only when a deeper RAM checkpoint made it
   // needless, as for a RAM checkpoint written through that a later turn
   // covered; whether one does depends on timing, so the count varies. Each
-  // turn that waited found the write published.
+  // turn that waited found the write published. With `at_once`, a turn's
+  // reply frontier may also end incomplete: the client re-renders the reply,
+  // so no later prompt extends it, and its saving (16 tokens) is shorter
+  // than the wait gives it once the history checkpoint beside it publishes.
+  // The next acquire then retires it if its row copy has not finished.
   for (const auto& line : LogLines(log, "event=persistence_incomplete")) {
     const auto at = line.find(" tokens=") + 8;
     const auto tokens = std::stoul(line.substr(at, line.find(' ', at) - at));
     bool superseded = false;
     for (std::size_t turn = 0; turn < cached.size(); ++turn)
       superseded = superseded || (!from_disk[turn] && cached[turn] > tokens);
-    assert(superseded);
+    assert(superseded || (at_once && frontiers.contains(tokens)));
   }
   if (at_once) {
     const auto waits = LogLines(log, "event=disk_write_awaited");
