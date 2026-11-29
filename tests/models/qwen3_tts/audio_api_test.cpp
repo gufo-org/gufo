@@ -11,7 +11,6 @@
 #include <string>
 #include <utility>
 
-#include "src/cli/serve/text_stream.hpp"
 #include "src/models/qwen3_tts/synthesis.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
@@ -274,19 +273,6 @@ void TestStreaming() {
             !gufo::server::DecodeAudioBase64("YQ==AAAA", 16, &decoded) &&
             !gufo::server::DecodeAudioBase64("AAAA", 2, &decoded),
         "base64 rejects noncanonical padding and oversized audio");
-  const std::string text = "Value 3.14 is fine. Next phrase! Then 中文。";
-  std::string pending = text;
-  const auto expected =
-      gufo::server::TakeSpeechSegments(&pending, "sentence", true);
-  for (std::size_t split = 0; split <= text.size(); ++split) {
-    pending = text.substr(0, split);
-    auto actual = gufo::server::TakeSpeechSegments(&pending, "sentence", false);
-    pending += text.substr(split);
-    auto tail = gufo::server::TakeSpeechSegments(&pending, "sentence", true);
-    actual.insert(actual.end(), tail.begin(), tail.end());
-    Check(actual == expected,
-          "text splitting is independent of packet boundaries");
-  }
 }
 
 void TestQueuedCancellation() {

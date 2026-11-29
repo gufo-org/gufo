@@ -29,5 +29,6 @@ gufo-metrics = { path = "../metrics" }
 gufo-png = { path = "../png" }
 gufo-realtime-voice = { path = "../realtime_voice" }
 gufo-safetensors = { path = "../safetensors" }
+gufo-speech-stream = { path = "../speech_stream" }
 gufo-tokenizer-json = { path = "../tokenizer_json" }
 gufo-websocket = { path = "../websocket" }
