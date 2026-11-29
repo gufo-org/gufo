@@ -1,0 +1,26 @@
+Usage: gufo serve video [OPTIONS]
+
+Start the MiniMax H3 text-to-video HTTP generation server.
+
+Model:
+  -m, --model <DIR>          Operator-supplied MiniMax H3 directory
+      --served-model-name <NAME> Public API model ID (repeatable; the first is primary)
+
+Storage:
+      --root <DIR>           Storage root for persistent video jobs (default: video-jobs)
+      --manifest <PATH>      Pinned H3 manifest override
+      --ttl <SEC>            Completed-artifact TTL in seconds (default: 3600)
+
+Server:
+  -i, --host <IP>            Bind address
+  -p, --port <N>             Port to listen on
+  -j, --sessions <N>         Preallocated GPU request sessions
+      --max-connections <N>  Maximum simultaneous HTTP connections
+      --max-request-bytes <N> Maximum HTTP request body bytes
+
+Logging:
+      --log-level <LEVEL>    Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose              Shorthand for --log-level=debug
+
+General:
+  -h, --help                 Print help
