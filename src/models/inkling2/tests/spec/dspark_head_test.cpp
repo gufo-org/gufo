@@ -1,10 +1,14 @@
-// The DSpark proposal head's sketch route against the dense route, on random
+// DSpark drafter kernels on random data, no model needed.
+//
+// Block attention against a double-precision reference. The proposal head's
+// sketch route against the dense route, on random
 // weights: every row RescoreArgmax rebuilds must equal the dense logit bit
 // for bit, every other row keeps its sketched logit, the argmax must match,
 // and an infinite margin must reproduce the dense head (token, confidence and
 // every logit). No model needed.
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -63,6 +67,117 @@ std::uint32_t Bits(float f) {
 }  // namespace
 
 int main() {
+  // Block attention against a double-precision reference: global and window
+  // layers, cache rings that wrap, splits of a few keys and of many.
+  {
+    struct Case {
+      int cap, pos, window, first;
+    };
+    std::mt19937 g(7);
+    std::normal_distribution<float> n01(0.f, 1.f);
+    for (const Case c :
+         {Case{4096, 0, 0, 0}, Case{4096, 37, 0, 0}, Case{4096, 2000, 0, 0},
+          Case{4096, 2000, 0, 900}, Case{1100, 3000, 1024, 0},
+          Case{1100, 1050, 1024, 0}}) {
+      std::vector<_Float16> hk(static_cast<std::size_t>(c.cap) * 1024),
+          hv(hk.size());
+      for (auto& x : hk)
+        x = static_cast<_Float16>(n01(g));
+      for (auto& x : hv)
+        x = static_cast<_Float16>(n01(g));
+      std::vector<float> hq(8 * 3072), hkb(8 * 1024), hvb(8 * 1024);
+      for (auto& x : hq)
+        x = 2.f * n01(g);
+      for (auto& x : hkb)
+        x = static_cast<float>(static_cast<_Float16>(n01(g)));
+      for (auto& x : hvb)
+        x = static_cast<float>(static_cast<_Float16>(n01(g)));
+      auto* kc = Dev(hk);
+      auto* vc = Dev(hv);
+      auto* q = Dev(hq);
+      auto* k = Dev(hkb);
+      auto* v = Dev(hvb);
+      auto* ws =
+          Dev<float>(static_cast<std::size_t>(24) * dsp::kAttnSplits * 8 * 130);
+      auto* out = Dev<_Float16>(8 * 3072);
+      auto* pos = Dev(std::vector<int>{c.pos});
+      const int lo =
+          std::max(c.first, c.window ? std::max(0, c.pos - c.window) : 0);
+      double worst = 0;
+      for (const int ns : {2, 7, dsp::kAttnSplits}) {
+        dsp::AttnArgs aa{};
+        aa.q = q;
+        aa.k = k;
+        aa.v = v;
+        aa.kc = kc;
+        aa.vc = vc;
+        aa.cap = c.cap;
+        aa.pos = pos;
+        aa.window = c.window;
+        aa.first = c.first;
+        aa.ws = ws;
+        aa.out16 = out;
+        aa.nsplits = ns;
+        dsp::Attn(nullptr, aa);
+        Ck(hipDeviceSynchronize(), "attn");
+        const auto got = Host(out, 8 * 3072);
+        for (int h = 0; h < 24; ++h)
+          for (int r = 0; r < 8; ++r) {
+            const int kvh = h / 3;
+            std::vector<double> sc;
+            std::vector<const _Float16*> vr16;
+            std::vector<const float*> vr32;
+            auto dot16 = [&](const _Float16* kp) {
+              double d = 0;
+              for (int i = 0; i < 128; ++i)
+                d += static_cast<double>(hq[r * 3072 + h * 128 + i]) *
+                     static_cast<double>(kp[i]);
+              return d / std::sqrt(128.0);
+            };
+            for (int j = lo; j < c.pos; ++j) {
+              const std::size_t row =
+                  static_cast<std::size_t>(j % c.cap) * 1024 + kvh * 128;
+              sc.push_back(dot16(&hk[row]));
+              vr16.push_back(&hv[row]);
+            }
+            for (int b2 = 0; b2 < 8; ++b2) {
+              double d = 0;
+              for (int i = 0; i < 128; ++i)
+                d += static_cast<double>(hq[r * 3072 + h * 128 + i]) *
+                     hkb[b2 * 1024 + kvh * 128 + i];
+              sc.push_back(d / std::sqrt(128.0));
+              vr32.push_back(&hvb[b2 * 1024 + kvh * 128]);
+            }
+            const double mx = *std::max_element(sc.begin(), sc.end());
+            double z = 0;
+            std::vector<double> o(128, 0.0);
+            for (std::size_t j = 0; j < sc.size(); ++j) {
+              const double p = std::exp(sc[j] - mx);
+              z += p;
+              for (int i = 0; i < 128; ++i)
+                o[i] +=
+                    p * (j < vr16.size()
+                             ? static_cast<double>(vr16[j][i])
+                             : static_cast<double>(vr32[j - vr16.size()][i]));
+            }
+            for (int i = 0; i < 128; ++i)
+              worst = std::max(
+                  worst,
+                  std::fabs(o[i] / z -
+                            static_cast<double>(got[r * 3072 + h * 128 + i])));
+          }
+      }
+      std::printf(
+          "attention cap %d pos %d window %d first %d: max error %.2e\n", c.cap,
+          c.pos, c.window, c.first, worst);
+      Expect(worst < 4e-3, "attention matches the reference");
+      for (void* p : {static_cast<void*>(kc), static_cast<void*>(vc),
+                      static_cast<void*>(q), static_cast<void*>(k),
+                      static_cast<void*>(v), static_cast<void*>(ws),
+                      static_cast<void*>(out), static_cast<void*>(pos)})
+        (void)hipFree(p);
+    }
+  }
   constexpr int R = 4096, K = dsp::kEmbd, nb = K / 32;
   std::mt19937 rng(1234);
   std::normal_distribution<float> nd(0.f, 1.f);

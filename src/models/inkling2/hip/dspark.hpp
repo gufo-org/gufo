@@ -54,8 +54,9 @@ void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
                 const float* knorm, const int* pos, float theta, float eps);
 
 /// Block attention: every block row attends to the context rows [lo, pos)
-/// (lo = pos - window, or 0) of the cache and to all 8 block rows (k, v).
-/// out16 [8][3072] (F16, the o projection's input).
+/// (lo = pos - window, or 0) of the cache and to all 8 block rows (k, v,
+/// rounded to F16 like the cache). out16 [8][3072] (F16, the o projection's
+/// input). nsplits <= kAttnSplits.
 struct AttnArgs {
   const float* q;  // [8][3072] (normed, rotated)
   const float* k;  // [8][1024]
