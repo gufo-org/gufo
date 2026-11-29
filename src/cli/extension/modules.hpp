@@ -21,6 +21,12 @@ void RegisterExtensionModules(Registry& registry);
 }  // namespace gufo::ext
 
 namespace gufo::cli::extension_modules {
+// This executable's extension build identity.
+std::string_view HostBuildId();
+// The build identity of the module `manifest` describes: HostBuildId(), plus
+// the identities of the host extensions it depends on that export anything,
+// as cmake/GufoExtension.cmake's _gufo_module_build_id computes it.
+std::string ModuleBuildId(const json::Value& manifest);
 // `gufo extension` manages the store without loading it.
 void Disable();
 // Throws when `manifest` claims an extension, provider, artifact key or model

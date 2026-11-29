@@ -36,10 +36,12 @@ std::optional<Release> Resolve(const json::Value& index, std::string_view name,
 struct Listing {
   std::string name;
   std::string description;
-  std::string newest;  // newest release this gufo supports; empty if none
-  std::string reason;  // why none qualifies
+  std::optional<Release> release;  // newest release this gufo supports
+  std::string reason;              // why none qualifies
 };
-std::vector<Listing> List(const json::Value& index);
+// Every extension of the registry index, in index order. Throws when the
+// index cannot be read or parsed, as FetchIndex does.
+std::vector<Listing> List();
 
 // What a release offers, read from its reviewed commit without building it:
 // extension.json, and models.lock.json (an empty object when absent). Git

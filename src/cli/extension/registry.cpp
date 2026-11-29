@@ -280,12 +280,12 @@ Metadata FetchMetadata(const Release& release,
   return metadata;
 }
 
-std::vector<Listing> List(const json::Value& index) {
+std::vector<Listing> List() {
+  const auto index = FetchIndex();
   std::vector<Listing> listings;
   for (const auto& [name, entry] : index.find("extensions")->members()) {
     Listing listing{name, entry.member_str("description"), {}, {}};
-    if (const auto release = Resolve(index, name, {}, &listing.reason))
-      listing.newest = release->version;
+    listing.release = Resolve(index, name, {}, &listing.reason);
     listings.push_back(std::move(listing));
   }
   return listings;
