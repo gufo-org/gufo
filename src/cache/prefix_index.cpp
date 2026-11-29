@@ -89,6 +89,7 @@ struct PrefixIndex::Impl {
     std::optional<CompatibilityDigest> digest;
     std::shared_ptr<const CandidateAvailability> disk_availability;
     std::unique_ptr<Node> root;
+    std::size_t durable_records{};
     std::size_t bytes{};
   };
   ResourceLedger* ledger;
@@ -110,6 +111,10 @@ struct PrefixIndex::Impl {
   Impl& operator=(Impl&&) = delete;
   ResourceCharge Charge(std::size_t size) {
     return ledger->Reserve(ResourceCategory::kMetadata, size).Convert();
+  }
+  static void ForgetDurable(Tree& tree) {
+    if (--tree.durable_records == 0)
+      tree.disk_availability.reset();
   }
   Tree& Get(const Identity& identity) {
     auto it = trees.find(identity);
@@ -489,6 +494,7 @@ IndexEntryId PrefixIndex::Insert(Identity compatibility,
   record.metadata = impl_->Charge(record.bytes);
   auto id = impl_->Publish(tree, tokens, std::move(record));
   tree.disk_availability = std::move(disk_availability);
+  ++tree.durable_records;
   return id;
 }
 void PrefixIndex::AttachDurable(
@@ -531,6 +537,8 @@ void PrefixIndex::AttachDurable(
   auto admitted = record.checkpoint ? impl_->DurableAvailability(
                                           tree, record.availability.get())
                                     : disk_availability;
+  if (!record.durable)
+    ++tree.durable_records;
   tree.disk_availability = std::move(disk_availability);
   record.availability = std::move(admitted);
   record.durable = std::move(durable);
@@ -657,8 +665,10 @@ void PrefixIndex::RemoveDurable(const DiskDescription& description,
       continue;
     if (corrupt || !record.checkpoint)
       Erase(id);
-    else
+    else {
       record.durable.reset();
+      Impl::ForgetDurable(*record.tree);
+    }
   }
 }
 void PrefixIndex::SetAvailability(
@@ -680,6 +690,9 @@ void PrefixIndex::Erase(IndexEntryId id) {
   if (it == impl_->directory.end())
     return;
   auto* node = it->second;
+  const auto& record = node->records.at(id.value);
+  if (record.durable)
+    Impl::ForgetDurable(*record.tree);
   node->records.erase(id.value);
   impl_->directory.erase(it);
   Impl::Trie::Prune(*impl_->ledger, node);
@@ -863,6 +876,8 @@ std::size_t PrefixIndex::MetadataBytes() const {
   for (const auto& [identity, tree] : impl_->trees) {
     (void)identity;
     bytes = Add(bytes, tree.bytes);
+    if (tree.disk_availability)
+      bytes = Add(bytes, tree.disk_availability->metadata.Info().bytes);
     pending.push_back(tree.root.get());
   }
   while (!pending.empty()) {
@@ -872,7 +887,7 @@ std::size_t PrefixIndex::MetadataBytes() const {
     for (const auto& [id, r] : node->records) {
       (void)id;
       bytes = Add(bytes, r.bytes);
-      if (r.availability)
+      if (r.availability && r.availability != r.tree->disk_availability)
         bytes = Add(bytes, r.availability->metadata.Info().bytes);
     }
     for (const auto& [token, child] : node->children) {
