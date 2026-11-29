@@ -24,11 +24,13 @@
       "target": "gufo_inkling2_hip",
       "entry": "inkling2_provider_register",
       "speculative": [
-        "dspark"
+        "dspark",
+        "dflash2"
       ],
       "serving": {
         "draft_options": {
-          "dspark": "--dspark-model"
+          "dspark": "--dspark-model",
+          "dflash2": "--dflash-model"
         }
       }
     }
@@ -80,6 +82,19 @@
     }
   ],
   "options": [
+    {
+      "name": "--dflash-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "inkling2"
+      ],
+      "help": "DFlash2 draft model path for speculative decoding"
+    },
     {
       "name": "--dspark-model",
       "type": "path",
@@ -157,6 +172,13 @@
       "role": "test"
     },
     "inkling2_cache_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "inkling2_dflash2_kernels_test": {
       "requires": [
         "hip",
         "testing"

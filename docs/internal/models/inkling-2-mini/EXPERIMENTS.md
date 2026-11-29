@@ -86,6 +86,24 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Drafter Q8_0 GEMVs with four blocks of loads in flight per wave (Nov 29) | propose −0.03 ms, kept: standalone they already stream at 193–213 GB/s |
 | A proposal head of the first token ids, as the Qwen draft vocabulary (Nov 27) | not built: ids are not in frequency order here (the first 65,536 cover 25% of prose tokens, the 65,536 largest `markov_w1` rows 98.8%, the 32,768 largest 90.6%) |
 
+## DFlash2
+
+Measured November 29–30, 2026: incoai's DFlash2 drafter, HTTP, eight chat
+prompts of 400 tokens, single user unless noted.
+
+| Variant | Result |
+| --- | --- |
+| Q8_0 drafter (every matrix Q8_0, 538 MB) instead of Q4_K_M | same drafts (44.2% against 43.4% of proposals kept with all seven verified), layers 2.5 ms against 1.9 per proposal: slower |
+| Q2_K FFN, or Q2_K for every layer matrix | 2.97 / 2.76 tokens per cycle against 3.17; −1.7% / −6.5% |
+| `fc`, selector and convolution projections kept Q8_0 beside Q4_K_M | +0.5% greedy, within noise sampled; not the published recipe |
+| K-quant GEMVs on F32 activations (Qwen's small-batch quant GEMM, or the generic `kk::Gemm`) | about 100 GB/s, layers 2.4 to 3.5 ms; also fewer kept drafts with every draft verified (39.4% against 43.6% for the int8 path) although the products agree to 1e-2: not explained |
+| Q4_K GEMV with 4 or 16 waves per tile, or 2 to 3 superblock halves in flight per wave | slower than 8 waves, one in flight |
+| Head as the Q8_0 rows themselves, or a draft-only Q4_K copy | 2.6 ms / 1.2 ms per proposal against 0.9 + 0.2 for the Q2_K shortlist; the Q4_K copy is 0.5% slower greedy, equal sampled |
+| Head rows: the 65,536 or 98,304 largest DSpark `markov_w1` rows (Q8_0 head) | +0.6% only; a prefix of the token ids −35% (ids are not frequency ordered, the control tokens are at the end) |
+| Coupled draws over the whole vocabulary (head weights between the candidates, the target's linear draw order), stopping or falling back to the 16 candidates on a draw between them | kept drafts 0.77 → 0.82, but fewer drafted per cycle: −2 to −4% sampled |
+| `--draft-tokens` 3 to 7 | 90.1 to 90.4 tok/s: the width policy already stops early (a verified row costs about 5 ms) |
+| DSpark's calibration prior for DFlash2 | the greedy policy stopped verifying the 0.4–0.5 bin after three early rejections (3.00 tokens per cycle against 3.26 with the measured prior) |
+
 ## Host
 
 | Variant | Result |

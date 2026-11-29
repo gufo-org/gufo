@@ -24,10 +24,23 @@ namespace gufo::models::inkling2 {
 /// still spans 0.6 to 0.95: tenths below 0.9, then bins by how close to 1.
 class DsparkCalibration {
 public:
-  DsparkCalibration() {
-    constexpr std::array<double, kBins> prior{0.03, 0.08, 0.1,  0.15, 0.25,
-                                              0.3,  0.36, 0.48, 0.5,  0.65,
-                                              0.66, 0.82, 0.84, 0.95};
+  static constexpr std::size_t kBins = 14;
+  DsparkCalibration()
+      : DsparkCalibration({0.03, 0.08, 0.1, 0.15, 0.25, 0.3, 0.36, 0.48, 0.5,
+                           0.65, 0.66, 0.82, 0.84, 0.95}) {}
+  /// The DFlash2 drafter's prior (every draft verified, 8 chat prompts x
+  /// 400 tokens, its Q4_K_M and mixed drafters): far better calibrated than
+  /// DSpark's, and its coupled (sampled) draws are kept far more often at low
+  /// probability. DSpark's prior made the greedy policy stop exploring bins
+  /// it underrates (0.4-0.5: prior 0.25, measured 0.44).
+  static DsparkCalibration Dflash2(bool coupled) {
+    return coupled
+               ? DsparkCalibration({0.18, 0.34, 0.43, 0.47, 0.53, 0.54, 0.57,
+                                    0.66, 0.70, 0.75, 0.78, 0.87, 0.91, 0.98})
+               : DsparkCalibration({0.10, 0.25, 0.22, 0.28, 0.44, 0.50, 0.52,
+                                    0.64, 0.74, 0.82, 0.89, 0.93, 0.98, 0.99});
+  }
+  explicit DsparkCalibration(const std::array<double, kBins>& prior) {
     for (std::size_t b = 0; b < kBins; ++b) {
       seen_[b] = kPriorWeight;
       hit_[b] = kPriorWeight * prior[b];
@@ -48,7 +61,6 @@ public:
   }
 
 private:
-  static constexpr std::size_t kBins = 14;
   static constexpr double kPriorWeight = 16, kWindow = 1024;
   static std::size_t Bin(float p) {
     if (p < 0.9f)

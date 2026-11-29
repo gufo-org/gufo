@@ -325,6 +325,10 @@ public:
       return t ? static_cast<g::TextRunnerToken>(*t)
                : g::TextRunnerToken{0xFFFFFFFFu};
     };
+    if (engine_->has_drafter() && engine_->drafter()->dflash2()) {
+      cal_ = DsparkCalibration::Dflash2(false);
+      cal_coupled_ = DsparkCalibration::Dflash2(true);
+    }
     t_header_ = id(d::kHeader);
     t_text_ = id(d::kContentText);
     t_thinking_ = id(d::kThinking);
@@ -2256,7 +2260,8 @@ cache::Identity BuildIdentity(const ext::TextRunnerOptions& options,
      << "adapters=none\n";
   // A drafter's context rows are part of the checkpoints.
   if (engine.has_drafter())
-    id << "speculative=dspark:"
+    id << (engine.drafter()->dflash2() ? "speculative=dflash2:"
+                                       : "speculative=dspark:")
        << (draft_fingerprint.empty() ? "process" : draft_fingerprint) << '\n';
   else
     id << "speculative=none\n";
@@ -2292,17 +2297,21 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
       }
       reader = std::move(opened);
     }
-    const bool dspark =
-        options.speculative.backend == ext::TextSpeculativeBackend::kDSpark;
+    const bool dflash2 =
+        options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
+    // Both drafters run behind the same speculative loop (Engine::Propose).
+    const bool dspark = dflash2 || options.speculative.backend ==
+                                       ext::TextSpeculativeBackend::kDSpark;
     if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
         !dspark) {
       if (error)
-        *error = "inkling2: the only speculative backend is dspark";
+        *error = "inkling2: the speculative backends are dspark and dflash2";
       return nullptr;
     }
     if (dspark && options.speculative.draft_model_path.empty()) {
       if (error)
-        *error = "inkling2: DSpark needs --dspark-model";
+        *error = dflash2 ? "inkling2: DFlash2 needs --dflash-model"
+                         : "inkling2: DSpark needs --dspark-model";
       return nullptr;
     }
     const std::uint32_t max_context =

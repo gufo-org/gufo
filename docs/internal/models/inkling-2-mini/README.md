@@ -169,6 +169,59 @@ weights (`dspark_fuse`, `dflare_norm`, padded `markov_w1`, `hidden_out`; now
   its measured plain steps decodes plainly for a while (8 to 64 steps) before
   probing again.
 
+## DFlash2
+
+`dflash2.{hpp,cpp}` and `hip/dflash2.{hpp,hip}` run incoai's
+`incoai/Inkling-2-Mini-DFlash2` (revision `4f9088ea66c2`, BF16 safetensors)
+behind the same `Drafter` interface and speculative loop as DSpark; `Open`
+picks it when the GGUF has `selector_hidden.weight`. incoai publishes no GGUF
+of it: `tools/models/inkling2/convert_dflash2.py` writes a BF16 one with
+llama.cpp's DFlash2 tensor names and keys (the target's tokenizer copied in,
+`dflash.target_layers` kept as the checkpoint's `[5, 23, 41, 48]`, the same
+visit inputs plus final norm the DSpark drafter reads, and
+`dflash.selector_softcap_mode = after_correction`), and llama.cpp's
+`llama-quantize ... Q4_K_M` gives incoai's recipe of their other DFlash2
+GGUFs (45 Q4_K, 4 Q6_K, norms and convolution bases F32; 300 MB).
+
+The drafter: five layers (32 query heads, 8 K/V heads, FFN 6,912), every one
+a 2,048-position sliding window, with each sublayer wrapped in a two-tap
+grouped dynamic convolution over the block rows. Context rows are
+`rms_norm(fc · [f5; f23; f41; f48])`, projected per layer by the same K/V
+weights as the block. A block `[anchor, mask × 7]` (the mask is the target's
+normed embedding of token 200056) runs non-causal attention over the window
+and the block. The candidate selector takes each row's top 16 of the target
+head and walks them: `score = 30 tanh((logit + <P[pred] ⊙ s, S[cand]>) / 30)`
+with the predecessor/successor codebooks; greedy rows take the argmax,
+coupled (sampled) rows draw with the target sampler's uniform over the 16 in
+token order. One pass gives all seven proposals.
+
+- Its context is part of the checkpoints (`DraftShape`: five window layers of
+  2,048 rows); window rings are 2,048 + ubatch rows with it attached, so
+  in-pass checkpoints keep the same slack. Without the context in the
+  checkpoints, a request that restores a boundary and prefills its tail
+  would draft from a few tokens.
+- GEMVs: int8 WMMA over activations quantized per 32 values. Q8_0 matrices
+  use the DSpark drafter's kernel, Q4_K, Q6_K and Q2_K `d2::GemvK` (nibbles,
+  sign-shifted 6-bit values and 2-bit values times their 4-bit scale as int8
+  operands; the minimum terms from per-32 or per-16 activation sums, laid out
+  so each lane loads its rows' values instead of shuffling them). 8 waves per
+  16-row tile; as of November 30, 2026, at 8 rows 215 GB/s on the Q4_K head
+  and 190 on gate+up. More rows make the K-quant GEMVs compute bound (64
+  rows: Q4_K gate+up 77 GB/s, Q8_0 162).
+- Head: a draft-only Q2_K copy of the target's Q8_0 head (151 MB, made at
+  load) shortlists 64 rows per draft row, which are rescored exactly with the
+  Q8_0 rows before the top 16. On 448 drafter rows the true top 16 were in the
+  2-bit top 64 99.4% of the time. Proposals of more than 32 rows (five or more
+  sessions) take the Q8_0 head's top 16 directly: at 64 rows the Q2_K GEMV
+  takes 4.2 ms, the Q8_0 one 2.8.
+- Width policy: the DSpark policy with a DFlash2 calibration prior per
+  request kind (`DsparkCalibration::Dflash2`), measured with every draft
+  verified. DSpark's prior underrates DFlash2's proposals (0.25 against a
+  measured 0.44 at probability 0.4–0.5), and the policy never revisited bins
+  its first rejections had lowered.
+- A proposal costs 2.9 ms at short context: layers 1.8, head 0.9, shortlist
+  and selection 0.2.
+
 ## Serving
 
 - **Loading.** The target and drafter weights stream to the device through
@@ -322,9 +375,10 @@ single-session decode.
 | --- | --- |
 | `inkling2_probe_test` | Probe on synthetic GGUFs (CPU, CTest `inkling2.probe`) |
 | `inkling2_text_test [--model GGUF]` | Chat-template text and error goldens from `transformers`, JSON, tool dialect and reasoning controls (CPU, CTest `inkling2.text`); with a model also the tokenizer goldens from the HF tokenizer and the template's tokens |
-| `inkling2_cache_test --model GGUF --ids IDS [--chunk-prompt P] [--chunks-only] [--dspark DRAFT]` | GPU: chunk invariance (a prompt split into calls, or a restored prefix plus a tail, equals one prefill), checkpoint capture and restore, restore into a used slot (with a drafter, its proposals after a restore), layered prefill; all bit-exact |
+| `inkling2_cache_test --model GGUF --ids IDS [--chunk-prompt P] [--chunks-only] [--dspark DRAFT]` | GPU (`DRAFT`: a DSpark or DFlash2 GGUF): chunk invariance (a prompt split into calls, or a restored prefix plus a tail, equals one prefill), checkpoint capture and restore, restore into a used slot (with a drafter, its proposals after a restore), layered prefill; all bit-exact |
 | `inkling2_oracle` | Teacher-forced dumps; `tests/oracle/compare_dumps.py` scores KL and top-1 against a reference dump |
 | `tests/oracle/llama_dump.cpp` | The llama.cpp side of the same dump (CPU backend, or `NGL` layers on the GPU) |
+| `inkling2_dflash2_kernels_test` | GPU, no model: the DFlash2 drafter's Q4_K, Q6_K and Q2_K int8 GEMVs against a CPU decode of each format, and its Q2_K head copy against the Q8_0 rows |
 | `inkling2_spec_test --model GGUF [--dspark DRAFT]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy DSpark on a real chat prompt equal to plain decoding with at least 20% of proposals kept (26% measured) |
 | `inkling2_dspark_head_test` | GPU, no model: the sketched proposal head on random weights; every rescored row equals the dense head's logit bit for bit, the others keep their sketched logits, and an infinite margin reproduces the dense token and confidence |
 | `inkling2_bench` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--dspark` speculative speed, acceptance and calibration |

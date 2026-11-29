@@ -2617,7 +2617,7 @@ Engine::StateLayout Engine::DeclareState() const {
   StateLayout layout;
   auto& state = layout.state;
   const std::size_t kv_row = static_cast<std::size_t>(kKV) * 2;  // f16
-  const std::size_t ring = 1024 + ubatch_;
+  const std::size_t ring = ring_rows();
   for (int i = 0; i < 48; ++i) {
     const int phys = i < 24 ? i : 6 + (i - 24) % 12;
     if (weights_.config.global_layer[phys]) {
@@ -2636,8 +2636,8 @@ Engine::StateLayout Engine::DeclareState() const {
   layout.logits =
       state.Fixed(static_cast<std::size_t>(weights_.config.n_vocab_text) * 4);
   if (impl_ != nullptr && impl_->dsp) {
-    for (int l = 0; l < 3; ++l) {
-      if (Drafter::WindowLayer(l)) {
+    for (int l = 0; l < impl_->dsp->layers(); ++l) {
+      if (impl_->dsp->window_layer(l)) {
         layout.dk[l] = state.Fixed(kv_row * ring);
         layout.dv[l] = state.Fixed(kv_row * ring);
       } else {
@@ -2674,7 +2674,7 @@ std::unique_ptr<Session> Engine::NewSession() {
     throw std::runtime_error("inkling2: session state: " + error);
   const auto& state = *s->state_;
   s->bytes_ = state.allocated_bytes();
-  const std::size_t ring = 1024 + ubatch_;
+  const std::size_t ring = ring_rows();
   fs::SlotEntry host[48];
   for (int i = 0; i < 48; ++i) {
     const int phys = i < 24 ? i : 6 + (i - 24) % 12;
@@ -2694,11 +2694,12 @@ std::unique_ptr<Session> Engine::NewSession() {
   s->dlogits_ = state.data<float>(layout.logits);
   s->vocab_ = weights_.config.n_vocab_text;
   if (impl_->dsp) {
-    for (int l = 0; l < 3; ++l) {
+    for (int l = 0; l < impl_->dsp->layers(); ++l) {
       s->draft_.k[l] = state.data(layout.dk[l]);
       s->draft_.v[l] = state.data(layout.dv[l]);
-      s->draft_.cap[l] = Drafter::WindowLayer(l) ? ring : max_context_;
-      if (!Drafter::WindowLayer(l)) {
+      s->draft_.cap[l] = impl_->dsp->window_layer(l) ? ring : max_context_;
+      s->draft_.window[l] = impl_->dsp->window_layer(l);
+      if (!impl_->dsp->window_layer(l)) {
         s->regions_.push_back(state.region(layout.dk[l]));
         s->regions_.push_back(state.region(layout.dv[l]));
       }
@@ -2974,6 +2975,9 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
   I.DropGraphs();
   I.dsp = std::move(d);
   weight_bytes_ += I.dsp->weight_bytes();
+  // window rings hold the drafter's windows too
+  ring_window_ = std::max<std::uint32_t>(
+      1024, static_cast<std::uint32_t>(I.dsp->window_rows()));
   return true;
 }
 
@@ -2981,8 +2985,12 @@ bool Engine::has_drafter() const {
   return impl_->dsp != nullptr;
 }
 
+const Drafter* Engine::drafter() const {
+  return impl_->dsp.get();
+}
+
 bool Engine::DraftReady(const Session& s) const {
-  return impl_->dsp != nullptr && Drafter::Ready(s.draft_, s.pos_);
+  return impl_->dsp != nullptr && impl_->dsp->Ready(s.draft_, s.pos_);
 }
 
 int Engine::Propose(Session& s, std::int32_t anchor, int n, std::int32_t* out,
@@ -3078,9 +3086,11 @@ bool Engine::CanCaptureInPass(std::size_t offset, std::size_t consumed,
   if (boundary == u_end)
     return true;
   // Every sliding-window ring holds `ring_rows()` rows; rows needed at
-  // `boundary` start at `FirstChunkRow` (256-row chunks covering 1024 window
-  // rows). They stay intact at `u_end` iff `u_end - first_chunk <= ring_rows`.
-  constexpr std::size_t kWin = 1024, kChunk = 256;
+  // `boundary` start at `FirstChunkRow` (256-row chunks covering the longest
+  // window). They stay intact at `u_end` iff `u_end - first_chunk <=
+  // ring_rows`.
+  constexpr std::size_t kChunk = 256;
+  const std::size_t kWin = ring_window_;
   const std::size_t first_chunk =
       boundary <= kWin ? 0 : ((boundary - kWin) / kChunk) * kChunk;
   return u_end - first_chunk <= ring_rows();
