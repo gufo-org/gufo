@@ -60,6 +60,10 @@ pub(crate) struct ConnectionOptions {
 struct TrackedConnection {
     serving: bool,
     parked_since: Option<Instant>,
+    /// A response ended while only part of the next request head had
+    /// arrived: the connection still holds a serving slot while hyper waits
+    /// for the rest, which the keep-alive idle timeout bounds.
+    waiting_since: Option<Instant>,
     evict: Arc<Notify>,
 }
 
@@ -108,6 +112,7 @@ impl ConnectionTracker {
             TrackedConnection {
                 serving: true,
                 parked_since: None,
+                waiting_since: None,
                 evict: Arc::clone(&evict),
             },
         );
@@ -119,15 +124,28 @@ impl ConnectionTracker {
             if let Some(entry) = guard.get_mut(&id) {
                 entry.serving = serving;
                 entry.parked_since = parked.then(Instant::now);
+                entry.waiting_since = None;
             }
         }
     }
 
-    fn parked_since(&self, id: usize) -> Option<Instant> {
-        self.conns
-            .lock()
-            .ok()
-            .and_then(|guard| guard.get(&id).and_then(|entry| entry.parked_since))
+    /// The connection holds its slot while the next request head arrives.
+    fn set_waiting(&self, id: usize) {
+        if let Ok(mut guard) = self.conns.lock() {
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.waiting_since = Some(Instant::now());
+            }
+        }
+    }
+
+    /// When the current parked, or waiting, state exceeds `timeout`.
+    fn wait_deadline(&self, id: usize, timeout: Duration) -> Option<Instant> {
+        self.conns.lock().ok().and_then(|guard| {
+            guard
+                .get(&id)
+                .and_then(|entry| entry.parked_since.or(entry.waiting_since))
+                .map(|since| since + timeout)
+        })
     }
 
     fn remove(&self, id: usize) {
@@ -150,8 +168,9 @@ impl ConnectionTracker {
 pub(crate) struct ConnSlot {
     tracker: Arc<ConnectionTracker>,
     id: usize,
-    /// Signalled each time the connection parks, for its idle timer.
-    parked: Notify,
+    /// Signalled each time the connection parks or starts waiting for the
+    /// rest of a next request head, for its idle timer.
+    wait: Notify,
 }
 
 impl ConnSlot {
@@ -159,7 +178,7 @@ impl ConnSlot {
         Self {
             tracker,
             id,
-            parked: Notify::new(),
+            wait: Notify::new(),
         }
     }
 
@@ -171,22 +190,31 @@ impl ConnSlot {
     /// The connection waits idle for its next request and may be evicted.
     fn mark_parked(&self) {
         self.tracker.set_state(self.id, false, true);
-        self.parked.notify_one();
+        self.wait.notify_one();
     }
 
-    /// Resolves once the connection has stayed parked for `timeout`. A new
-    /// request or an eviction leaves the parked state and restarts the wait.
+    /// The response ended with only part of the next request head
+    /// buffered: the connection still counts toward the limit, so unlike a
+    /// parked connection it cannot be evicted, but the idle timeout bounds
+    /// how long it may keep holding its slot for the rest of that head.
+    fn mark_waiting(&self) {
+        self.tracker.set_waiting(self.id);
+        self.wait.notify_one();
+    }
+
+    /// Resolves once the connection has stayed parked, or kept its slot for
+    /// a partially delivered next request head, for `timeout`. A new
+    /// request or an eviction leaves that state and restarts the wait.
     async fn idle_expired(&self, timeout: Duration) {
         loop {
-            match self.tracker.parked_since(self.id) {
-                Some(since) => {
-                    let deadline = since + timeout;
+            match self.tracker.wait_deadline(self.id, timeout) {
+                Some(deadline) => {
                     if Instant::now() >= deadline {
                         return;
                     }
                     tokio::time::sleep_until(deadline.into()).await;
                 }
-                None => self.parked.notified().await,
+                None => self.wait.notified().await,
             }
         }
     }
@@ -210,9 +238,13 @@ enum AfterResponse {
     Park,
     /// The connection closes after this response.
     Release,
-    /// A pipelined request already arrived, or an upgraded session continues:
-    /// the connection stays serving.
+    /// An upgraded session continues: the connection stays serving.
     Keep,
+    /// Bytes after the request head already arrived, so the connection stays
+    /// serving rather than evictable; how much of the next head actually
+    /// arrived is unknown, so its wait is held to the keep-alive idle
+    /// timeout, released when the next request dispatches.
+    KeepWaiting,
 }
 
 /// A response body that updates the connection slot once hyper has finished
@@ -229,6 +261,7 @@ impl Drop for ConnectionBody {
             AfterResponse::Park => self.slot.mark_parked(),
             AfterResponse::Release => self.slot.mark_released(),
             AfterResponse::Keep => {}
+            AfterResponse::KeepWaiting => self.slot.mark_waiting(),
         }
     }
 }
@@ -392,7 +425,8 @@ pub(crate) async fn serve_connection(
     // hyper times every request head, including the wait before it, with one
     // timeout. It gets the stall allowance, so a first request may arrive as
     // late as before; the keep-alive idle limit is timed separately, from the
-    // moment a response parks the connection.
+    // moment a response parks the connection or leaves it holding a slot for
+    // the rest of a partially delivered next head.
     let idle_timeout = (options.keep_alive && !options.keep_alive_idle_timeout.is_zero())
         .then_some(options.keep_alive_idle_timeout);
     builder.header_read_timeout(idle_timeout.map_or(STALL_TIMEOUT, |idle| idle.max(STALL_TIMEOUT)));
@@ -442,7 +476,7 @@ pub(crate) async fn serve_connection(
             } else if closing {
                 AfterResponse::Release
             } else if !has_body && saw_trailing {
-                AfterResponse::Keep
+                AfterResponse::KeepWaiting
             } else {
                 AfterResponse::Park
             };
