@@ -3,7 +3,6 @@
 
 mod frames;
 mod handshake;
-mod sha1;
 
 use gufo_ffi::guard;
 use std::ffi::{c_int, c_void};

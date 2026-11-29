@@ -1,6 +1,8 @@
-//! SHA-1 (FIPS 180-4), streaming and without allocation. The WebSocket
-//! handshake needs it only to derive `Sec-WebSocket-Accept`; it is not used
-//! for security.
+//! SHA-1 (FIPS 180-4), streaming and without allocation. Gufo uses it for
+//! protocol and content identifiers, such as the WebSocket
+//! `Sec-WebSocket-Accept` key, never for security.
+
+#![forbid(unsafe_code)]
 
 const INITIAL: [u32; 5] = [
     0x6745_2301,
@@ -10,7 +12,8 @@ const INITIAL: [u32; 5] = [
     0xc3d2_e1f0,
 ];
 
-pub(crate) struct Sha1 {
+/// A streaming SHA-1 hash.
+pub struct Sha1 {
     state: [u32; 5],
     block: [u8; 64],
     filled: usize,
@@ -18,7 +21,8 @@ pub(crate) struct Sha1 {
 }
 
 impl Sha1 {
-    pub(crate) fn new() -> Self {
+    /// Starts an empty hash.
+    pub fn new() -> Self {
         Self {
             state: INITIAL,
             block: [0; 64],
@@ -27,7 +31,8 @@ impl Sha1 {
         }
     }
 
-    pub(crate) fn update(&mut self, mut bytes: &[u8]) {
+    /// Hashes `bytes` after everything hashed so far.
+    pub fn update(&mut self, mut bytes: &[u8]) {
         self.len = self.len.wrapping_add(bytes.len() as u64);
         if self.filled > 0 {
             let take = bytes.len().min(64 - self.filled);
@@ -49,7 +54,8 @@ impl Sha1 {
         self.filled = rest.len();
     }
 
-    pub(crate) fn finish(mut self) -> [u8; 20] {
+    /// Returns the digest of everything hashed.
+    pub fn finish(mut self) -> [u8; 20] {
         // The message length in bits, mod 2^64.
         let bits = self.len.wrapping_mul(8);
         self.block[self.filled] = 0x80;
@@ -66,6 +72,19 @@ impl Sha1 {
         }
         digest
     }
+}
+
+impl Default for Sha1 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Returns the SHA-1 digest of `bytes`.
+pub fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut hash = Sha1::new();
+    hash.update(bytes);
+    hash.finish()
 }
 
 /// Processes one 64-byte block.
@@ -104,13 +123,7 @@ fn compress(state: &mut [u32; 5], block: &[u8]) {
 
 #[cfg(test)]
 mod tests {
-    use super::Sha1;
-
-    fn sha1(bytes: &[u8]) -> [u8; 20] {
-        let mut hash = Sha1::new();
-        hash.update(bytes);
-        hash.finish()
-    }
+    use super::{Sha1, sha1};
 
     fn hex(digest: [u8; 20]) -> String {
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
