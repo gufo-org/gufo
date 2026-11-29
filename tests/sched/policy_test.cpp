@@ -216,6 +216,29 @@ void ShortPassesFollowTheirContext() {
   line.ObserveContext(7, 114000, 460);
   line.ObserveContext(7, 60000, 5000);
   assert(std::abs(line.EstimateContext(152000)->count() - 570) < 1);
+  // A stalled middle depth leaves one good slope among the three pairs.
+  PrefillRate startup;
+  startup.ObserveContext(7, 0, 100);
+  startup.ObserveContext(7, 20000, 5000);
+  startup.ObserveContext(7, 30000, 160);
+  assert(std::abs(startup.EstimateContext(10000)->count() - 120) < 1e-6);
+  assert(std::abs(startup.EstimateContext(20000)->count() - 140) < 1e-6);
+  // Five samples still need the fallback when three shallow depths have
+  // only two partners each. The stalled middle depth must not set the slope.
+  PrefillRate clustered;
+  clustered.ObserveContext(7, 0, 100);
+  clustered.ObserveContext(7, 100, 100.2);
+  clustered.ObserveContext(7, 200, 100.4);
+  clustered.ObserveContext(7, 10000, 5000);
+  clustered.ObserveContext(7, 20000, 140);
+  assert(std::abs(clustered.EstimateContext(10000)->count() - 120) < 1e-6);
+  for (std::size_t stalled = 0; stalled < 4; ++stalled) {
+    PrefillRate few;
+    for (std::size_t i = 0; i < 4; ++i)
+      few.ObserveContext(7, i * 10000, i == stalled ? 5000 : 100 + 20 * i);
+    assert(std::abs(few.EstimateContext(10000)->count() - 120) < 1e-6);
+    assert(std::abs(few.EstimateContext(20000)->count() - 140) < 1e-6);
+  }
   // A falling line is no slope.
   PrefillRate falling;
   falling.ObserveContext(7, 0, 300);
