@@ -542,7 +542,9 @@ def run_request(
         prefill_ms = _optional_number(timings, "prompt_ms")
         decode_ms = _optional_number(timings, "predicted_ms")
         predicted_n = _optional_integer(timings, "predicted_n", 0)
-        if decode_ms is not None and predicted_n > 1:
+        # Only pair the server's duration with the usage count when they
+        # describe the same number of generated tokens.
+        if decode_ms is not None and predicted_n == completion_tokens > 1:
             server_inter_token_ms = decode_ms / (predicted_n - 1)
         if draft_tokens == 0:
             draft_tokens = _optional_integer(timings, "draft_n", 0)
