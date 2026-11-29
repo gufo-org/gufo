@@ -24,11 +24,15 @@ std::uint64_t CgroupAvailableBytes(const std::filesystem::path& root,
     const std::string_view line(record.begin(), record.end());
     if (!line.starts_with("0::/"))
       continue;
-    const auto relative = std::filesystem::path(line.substr(4));
-    if (std::ranges::any_of(relative,
+    auto relative = std::filesystem::path(line.substr(4));
+    if (relative.has_root_path() ||
+        std::ranges::any_of(relative,
                             [](const auto& part) { return part == ".."; }))
       continue;
-    for (auto path = root / relative;; path = path.parent_path()) {
+    // Walk the relative part so the supplied root is the final iteration,
+    // including when the membership names the root itself.
+    for (;; relative = relative.parent_path()) {
+      const auto path = relative.empty() ? root : root / relative;
       std::ifstream limit_file(path / "memory.max");
       std::ifstream used_file(path / "memory.current");
       std::uint64_t limit = 0, used = 0;
@@ -59,7 +63,7 @@ std::uint64_t CgroupAvailableBytes(const std::filesystem::path& root,
               used, inactive_file - std::min(inactive_file, unreclaimable));
         available = std::min(available, limit > used ? limit - used : 0);
       }
-      if (path == root)
+      if (relative.empty())
         break;
     }
     break;
