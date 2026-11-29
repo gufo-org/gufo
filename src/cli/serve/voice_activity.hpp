@@ -5,13 +5,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <optional>
 #include <span>
-#include <stdexcept>
-#include <string>
 #include <vector>
-
-#include "src/core/json.hpp"
 
 namespace gufo::server {
 
@@ -48,14 +43,10 @@ public:
   };
   void Guard(bool guarded) noexcept { guarded_ = guarded; }
   VoiceActivity(VadSettings settings, std::uint32_t rate)
-      : settings_(settings),
-        frame_(rate / 50),
+      : frame_(rate / 50),
         silence_frames_(std::max(1, settings.silence_duration_ms / 20)),
         margin_db_(6.0 + 24.0 * std::clamp(settings.threshold, 0.0, 1.0)) {}
   [[nodiscard]] bool speaking() const noexcept { return speaking_; }
-  [[nodiscard]] const VadSettings& settings() const noexcept {
-    return settings_;
-  }
   std::vector<Event> Push(std::span<const float> samples) {
     std::vector<Event> events;
     for (std::size_t i = 0; i < samples.size(); ++i) {
@@ -110,7 +101,6 @@ private:
       events->push_back({false, at, end, voiced_ * 20});
     }
   }
-  VadSettings settings_;
   std::size_t frame_;
   int silence_frames_;
   double margin_db_;
@@ -121,64 +111,6 @@ private:
   int run_{0}, quiet_{0}, voiced_{0};
   bool speaking_{false}, guarded_{false};
 };
-
-/// Reads a Realtime turn_detection value: null (the client commits turns) or
-/// {"type": "server_vad", threshold, prefix_padding_ms, silence_duration_ms,
-/// create_response, interrupt_response}. Throws std::invalid_argument.
-inline std::optional<VadSettings> ParseTurnDetection(const json::Value& value) {
-  if (value.is_null())
-    return std::nullopt;
-  if (!value.is_object())
-    throw std::invalid_argument("turn_detection must be null or an object");
-  VadSettings settings;
-  for (const auto& [name, field] : value.members()) {
-    if (name == "type") {
-      if (!field.is_string() || field.str() != "server_vad")
-        throw std::invalid_argument(
-            "turn_detection.type must be server_vad (semantic_vad is not "
-            "supported)");
-    } else if (name == "threshold") {
-      if (!field.is_number() || field.as_double() < 0 || field.as_double() > 1)
-        throw std::invalid_argument("turn_detection.threshold is in [0, 1]");
-      settings.threshold = field.as_double();
-    } else if (name == "prefix_padding_ms" || name == "silence_duration_ms") {
-      if (!field.is_number() || field.as_double() < 0 ||
-          field.as_double() > 10000 ||
-          field.as_double() != std::floor(field.as_double()))
-        throw std::invalid_argument("turn_detection." + name +
-                                    " is an integer in [0, 10000]");
-      (name == "prefix_padding_ms" ? settings.prefix_padding_ms
-                                   : settings.silence_duration_ms) =
-          int(field.as_double());
-    } else if (name == "create_response" || name == "interrupt_response") {
-      if (!field.is_bool())
-        throw std::invalid_argument("turn_detection." + name +
-                                    " must be a boolean");
-      (name == "create_response" ? settings.create_response
-                                 : settings.interrupt_response) =
-          field.as_bool();
-    } else if (name != "idle_timeout_ms" || !field.is_null()) {
-      throw std::invalid_argument("unsupported turn_detection field: " + name);
-    }
-  }
-  if (!value.find("type"))
-    throw std::invalid_argument("turn_detection needs type server_vad");
-  return settings;
-}
-
-/// The session's view of turn detection settings.
-inline json::Value TurnDetectionJson(const std::optional<VadSettings>& vad) {
-  if (!vad)
-    return json::Value{};
-  auto value = json::Value::object();
-  value["type"] = "server_vad";
-  value["threshold"] = vad->threshold;
-  value["prefix_padding_ms"] = vad->prefix_padding_ms;
-  value["silence_duration_ms"] = vad->silence_duration_ms;
-  value["create_response"] = vad->create_response;
-  value["interrupt_response"] = vad->interrupt_response;
-  return value;
-}
 
 }  // namespace gufo::server
 

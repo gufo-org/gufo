@@ -52,17 +52,6 @@ GufoRealtimeVoiceBytes Bytes(std::string_view text) noexcept {
           text.size()};
 }
 
-std::vector<float> Pcm16(std::string_view bytes) {
-  std::vector<float> samples(bytes.size() / 2);
-  for (std::size_t i = 0; i < samples.size(); ++i) {
-    const auto bits = static_cast<std::uint16_t>(
-        static_cast<unsigned char>(bytes[2 * i]) |
-        (static_cast<unsigned char>(bytes[2 * i + 1]) << 8));
-    samples[i] = static_cast<std::int16_t>(bits) / 32768.0F;
-  }
-  return samples;
-}
-
 VoiceConversation::Settings FromCSettings(
     const GufoRealtimeVoiceSettings& raw) {
   VoiceConversation::Settings settings;
@@ -238,7 +227,7 @@ private:
     }
     // The client may still play the reply: its echo must not start a turn.
     vad_->Guard(Now() < playing_until_.load() + 300'000);
-    const auto events = vad_->Push(Pcm16(bytes));
+    const auto events = vad_->Push(DecodePcm16(bytes));
     std::size_t cursor = 0;
     const auto ms = [](std::uint64_t sample) {
       return std::int64_t(sample * 1000 / kRate);
@@ -379,7 +368,8 @@ private:
     auto* self = static_cast<Session*>(ctx);
     try {
       std::string failure;
-      if (self->conversation_->AppendAudio(Pcm16(View(pcm, len)), &failure)) {
+      if (self->conversation_->AppendAudio(DecodePcm16(View(pcm, len)),
+                                           &failure)) {
         if (record)
           self->turn_pcm_.append(View(pcm, len));
         return true;
@@ -533,7 +523,7 @@ private:
     auto* self = static_cast<Session*>(ctx);
     try {
       AudioBuffer audio{.sample_rate = kRate, .channels = 1, .samples = {}};
-      audio.samples = Pcm16(self->committed_pcm_);
+      audio.samples = DecodePcm16(self->committed_pcm_);
       self->committed_pcm_.clear();
       const auto pcm = ResampleMono16k(audio);
       const auto lang = View(language);
