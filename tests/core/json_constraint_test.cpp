@@ -142,6 +142,24 @@ void TestToolChoiceNoneForbidsCalls() {
   assert(JsonConstraint::WithoutTools(syntax) ==
          JsonConstraint::WithoutTools(syntax));
   assert(!Accepts(*JsonConstraint::WithoutTools(syntax), "x<tool_call>"));
+  // A strict close: once its first `strict` bytes are written, the rest must
+  // follow (Inkling's text block framing after <|end_message|>).
+  const auto strict = JsonConstraint::WithReasoning(
+      JsonConstraint::WithoutTools(syntax), "</t><b>", {}, 4);
+  assert(Accepts(*strict, "a </b> <</t><b>Answer."));
+  assert(Accepts(*strict, "plan</t><b>"));
+  assert(!Accepts(*strict, "plan</t>x"));
+  assert(!Accepts(*strict, "plan</t><c>"));
+  assert(!Accepts(*strict, "plan</t><b><tool_call>"));
+  assert(Accepts(*JsonConstraint::WithReasoning(
+                     JsonConstraint::WithoutTools(syntax), "</t><b>"),
+                 "plan</t>x</t><b>Answer."));
+  // A required opener: no direct answer.
+  const auto opened = JsonConstraint::WithReasoning(
+      JsonConstraint::WithoutTools(syntax), "</t><b>", "<t>", 4, true);
+  assert(Accepts(*opened, "<t>plan</t><b>Answer."));
+  assert(!Accepts(*opened, "Answer."));
+  assert(!Accepts(*opened, "<t>plan</t>name<tool_call>"));
 
   // 256 bytes, a stop token, the marker as one special token and an empty
   // special token.

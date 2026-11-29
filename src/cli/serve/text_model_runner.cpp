@@ -159,11 +159,26 @@ std::optional<ChatRequest> ConstrainChatRequest(
   const auto initial = runner.InitialOutputState(request);
   const auto reasoning = runner.ReasoningGrammarMarkers(request).value_or(
       runner.ReasoningDelimiters());
+  // Under the ban, a grammar close that extends the parser's (Inkling: the
+  // text block's framing after <|end_message|>) is strict, and the thought is
+  // required: the model answers as it does after thinking, in a text block. A
+  // call block, before or after the thought, would otherwise reach the client
+  // as content, and banning only its marker leaves a model that re-plans the
+  // call in a loop.
+  std::size_t strict_close = 0;
+  if (forbid_calls) {
+    const auto parsed = runner.ReasoningDelimiters().close;
+    if (!parsed.empty() && reasoning.close.size() > parsed.size() &&
+        reasoning.close.starts_with(parsed))
+      strict_close = parsed.size();
+  }
   if (initial == ext::InitialOutputState::kReasoning)
-    grammar = sampling::JsonConstraint::WithReasoning(grammar, reasoning.close);
-  else if (initial == ext::InitialOutputState::kAuto && !reasoning.open.empty())
     grammar = sampling::JsonConstraint::WithReasoning(grammar, reasoning.close,
-                                                      reasoning.open);
+                                                      {}, strict_close);
+  else if (initial == ext::InitialOutputState::kAuto && !reasoning.open.empty())
+    grammar = sampling::JsonConstraint::WithReasoning(
+        grammar, reasoning.close, reasoning.open, strict_close,
+        strict_close != 0);
   sampling->constraint = runner.BindConstraint(grammar);
   return constrained;
 }

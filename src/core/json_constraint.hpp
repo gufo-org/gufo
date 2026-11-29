@@ -162,10 +162,16 @@ public:
   // empty `open` the phase is already open, as when the prompt opened it. A
   // non-empty `open` is the provider's complete opener (it may span tokens and
   // include whitespace): the output either starts with it and reasons, or
-  // starts with the answer. An empty `close` is std::invalid_argument.
+  // starts with the answer; `open_required` drops the direct answer. A
+  // non-zero `strict` is a length of `close`: once the phase has written that
+  // much of it, it must write the rest. ConstrainChatRequest uses both for a
+  // banned call after earlier ones on a runner whose grammar close extends the
+  // parser's (Inkling): the thought, then a text block. An empty `close`, a
+  // `strict` past its end or a required empty `open` is std::invalid_argument.
   static std::shared_ptr<const JsonConstraint> WithReasoning(
       std::shared_ptr<const JsonConstraint> answer,
-      std::string_view close = "</think>", std::string_view open = {});
+      std::string_view close = "</think>", std::string_view open = {},
+      std::size_t strict = 0, bool open_required = false);
   using Tool = std::pair<std::string, std::shared_ptr<const JsonConstraint>>;
   static std::shared_ptr<const JsonConstraint> WithTools(
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,

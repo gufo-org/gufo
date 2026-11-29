@@ -178,9 +178,10 @@ def check_disabled_tool_markers(client, model, checks, chat_result):
 # A request that allows no calls after earlier ones answers in text: Open WebUI
 # ends a tool loop with tools [] and tool_choice "none", and a model primed by
 # the history otherwise writes the next call as raw markup (#1232). The grammar
-# bans the dialect's call marker, so this holds for any model.
-def check_no_calls_after_history(client, model, checks, chat_result, deepseek=False):
-    marker = "<｜DSML｜tool_calls>" if deepseek else "<tool_call>"
+# bans the dialect's call marker, so this holds for any model, whichever of the
+# known dialects it writes.
+def check_no_calls_after_history(client, model, checks, chat_result):
+    markers = ("<tool_call>", "<｜DSML｜tool_calls>", "<|content_invoke_tool_json|>")
     function = {"name": "get_weather", "description": "Get the weather for a city",
                 "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                                "required": ["city"]}}
@@ -198,7 +199,7 @@ def check_no_calls_after_history(client, model, checks, chat_result, deepseek=Fa
         name = f"no_calls_after_history_{declared}"
         checks[name] = result
         print(f"CHECK {name}", file=sys.stderr, flush=True)
-        assert marker not in result["text"] and not result["tools"], result
+        assert not any(m in result["text"] for m in markers) and not result["tools"], result
 
 
 # The client's envelope is framing under every dialect the server admits, and a
@@ -887,7 +888,7 @@ def check_tool_reasoning(client, model, checks, chat_result, sampling_preset=Non
         assert not result["text"] and not result["tools"] and result["finish"] == "stop", result
     check_disabled_tool_markers(client, model, checks, chat_result)
     deepseek = sampling_preset == "deepseek4"
-    check_no_calls_after_history(client, model, checks, chat_result, deepseek)
+    check_no_calls_after_history(client, model, checks, chat_result)
     check_envelope_closer_framing(client, model, checks, chat_result, deepseek)
     check_tail_lookalike_content(client, model, checks, chat_result)
     check_unfinished_lookalike(client, model, checks, chat_result)

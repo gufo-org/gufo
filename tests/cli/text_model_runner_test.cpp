@@ -1448,6 +1448,50 @@ void TestProviderToolDialectSelection() {
                 R"(<tool_call>{"name":"record","arguments":{"text":"hi"}}</tool_call>)"),
         "the grammar is written in the model's own spelling");
   }
+  // Under the ban, a grammar close that extends the parser's is strict and
+  // the thought is required: Inkling's close is a text block's framing, which
+  // a call block never writes, so a call would otherwise pass as reasoning.
+  {
+    class BlockRunner final : public FakeRunner {
+    public:
+      BlockRunner() : FakeRunner(std::make_shared<FakeStats>()) {}
+      std::string ToolDialectId() const override { return "ledger-runner"; }
+      std::shared_ptr<const gufo::sampling::ConstraintVocabulary>
+      BuildConstraintVocabulary() const override {
+        return std::make_shared<gufo::sampling::ConstraintVocabulary>(
+            256, [](std::uint32_t id) {
+              return gufo::sampling::ConstraintVocabulary::Piece{
+                  std::string(1, static_cast<char>(id)), false};
+            });
+      }
+      gufo::ext::ReasoningMarkup ReasoningDelimiters() const override {
+        return {"[[raw>>", "<<raw]]"};
+      }
+      std::optional<gufo::ext::ReasoningMarkup> ReasoningGrammarMarkers(
+          const ChatRequest&) const override {
+        return gufo::ext::ReasoningMarkup{"[[raw>>", "<<raw]]<<text>>"};
+      }
+    };
+    const BlockRunner block;
+    ChatRequest request;
+    request.messages.emplace_back(gufo::tokenization::ChatRole::kUser, "go");
+    auto& assistant = request.messages.emplace_back(
+        gufo::tokenization::ChatRole::kAssistant, "");
+    assistant.tool_calls.push_back({.id = "c1", .name = "record"});
+    request.messages.emplace_back(gufo::tokenization::ChatRole::kTool, "error");
+    gufo::sampling::SamplingConfig sampling;
+    (void)gufo::server::ConstrainChatRequest(request, block, &sampling);
+    const auto& grammar = *sampling.constraint->grammar;
+    Expect(accepts(grammar, "[[raw>>Use <<invoke: again?<<raw]]<<text>>No.") &&
+               accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>"),
+           "a banned answer is a thought, then a text block");
+    Expect(!accepts(grammar, "[[raw>>Plan.<<raw]]record" + call) &&
+               !accepts(grammar, "[[raw>>Plan.<<raw]]" + call) &&
+               !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>Now " + call) &&
+               !accepts(grammar, "record" + call) &&
+               !accepts(grammar, "Plain answer."),
+           "a call block is banned before or after the thought");
+  }
   // The reasoning phase of the grammar uses the runner's delimiters.
   const auto constrain = [](const DialectRunner& reasoner, bool tools,
                             std::optional<bool> enabled = {}) {

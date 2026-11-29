@@ -2396,17 +2396,22 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::OpenToolParameters(
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
     std::shared_ptr<const JsonConstraint> answer, std::string_view close,
-    std::string_view open) {
+    std::string_view open, std::size_t strict, bool open_required) {
   if (close.empty())
     throw std::invalid_argument("reasoning close delimiter must not be empty");
+  if (strict >= close.size())
+    throw std::invalid_argument("strict reasoning close must end inside it");
+  if (open_required && open.empty())
+    throw std::invalid_argument(
+        "a required reasoning opener must not be empty");
   // Cache separately from schema compilation. No mutable phase belongs to the
   // model or cache: the normal grammar stack carries it through sampler copies,
   // draft rejection and request restart.
   using Key = std::tuple<std::shared_ptr<const JsonConstraint>, std::string,
-                         std::string>;
+                         std::string, std::size_t, bool>;
   static std::mutex mutex;
   static std::map<Key, std::shared_ptr<const JsonConstraint>> cache;
-  Key key{answer, std::string(close), std::string(open)};
+  Key key{answer, std::string(close), std::string(open), strict, open_required};
   {
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
@@ -2451,7 +2456,9 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
         transitions[matched].set(byte);
       }
       for (std::size_t matched = 0; matched <= close.size(); ++matched) {
-        if (transitions[matched].none())
+        // Past `strict` bytes of the close, only its next byte continues.
+        if (transitions[matched].none() ||
+            (strict && prefix >= strict && matched != prefix + 1))
           continue;
         const auto terminal = kTerminal | grammar->classes_.size();
         grammar->classes_.push_back(transitions[matched]);
@@ -2466,12 +2473,16 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
   }
   if (!open.empty()) {
     // Reasoning is not open yet: the output either starts with the provider's
-    // opener, then reasons, or answers directly.
+    // opener, then reasons, or (unless the opener is required) answers
+    // directly.
     Sequence opened;
     for (const unsigned char byte : open)
       opened.push_back(kTerminal | byte);
     opened.push_back(grammar->root_);
-    grammar->rules_.push_back({{answer->root_}, std::move(opened)});
+    if (open_required)
+      grammar->rules_.push_back({std::move(opened)});
+    else
+      grammar->rules_.push_back({{answer->root_}, std::move(opened)});
     grammar->root_ = grammar->rules_.size() - 1;
   }
   const std::lock_guard lock(mutex);
