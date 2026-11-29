@@ -1109,6 +1109,8 @@ struct Session::PendingDecode {
   std::size_t width{0};
   /// The chain stops after a proposal below its gate (GateStops).
   bool gated{false};
+  /// The greedy gate: kMtpAloneGateProbability for a request decoding alone.
+  float gate{kMtpGateProbability};
   float draft_confidence{1.0F};
   std::optional<sampling::SamplerState> draft_sampler;
   std::uint64_t draft_rng{0};
@@ -1134,7 +1136,7 @@ bool Session::GateStops(const PendingDecode& pending) {
     return false;
   return pending.sampled
              ? pending.proposals.back().probability < kMtpSampledGateProbability
-             : pending.draft_confidence < kMtpGateProbability;
+             : pending.draft_confidence < pending.gate;
 }
 
 void Session::AppendDraft(PendingDecode& pending) {
@@ -1291,6 +1293,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->draft = draft_token_;
   pending->width = width;
   pending->gated = true;
+  pending->gate = !sampled && !batch_drafts && occupancy <= 1
+                      ? kMtpAloneGateProbability
+                      : kMtpGateProbability;
   pending->base = base;
   pending->speculative = true;
   pending->sampled = sampled;
