@@ -35,6 +35,7 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "Rust standard library and crates",
     "symphonia (Rust crates)",
     "zune-jpeg, zune-core (Rust crates)",
+    "sha2, digest, cpufeatures (Rust crates)",
     "DS4",
     "h3.c",
     "ccv TensorOps ancestry",

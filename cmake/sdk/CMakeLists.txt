@@ -35,7 +35,6 @@ endif()
 # libraries behind the public link contracts are required.
 find_package(Threads REQUIRED)
 find_package(ICU REQUIRED COMPONENTS uc i18n)
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 foreach(package CURL ZLIB OpenMP)
   find_package(${package} QUIET)
 endforeach()
@@ -103,10 +102,7 @@ target_include_directories(gufo_ext_runtime INTERFACE
   "${CMAKE_CURRENT_LIST_DIR}/include" "${CMAKE_CURRENT_LIST_DIR}/public-include"
   "${generated}")
 target_compile_features(gufo_ext_runtime INTERFACE cxx_std_20)
-# `sha256.hpp` in the runtime surface exposes OpenSSL types.
-target_link_libraries(gufo_ext_runtime INTERFACE $<COMPILE_ONLY:OpenSSL::Crypto>)
 add_library(gufo_ext_core INTERFACE)
-target_link_libraries(gufo_ext_core INTERFACE OpenSSL::Crypto)
 add_library(gufo_ext_cache INTERFACE)
 if(ENGINE_ENABLE_HIP)
   add_library(gufo_ext_hip INTERFACE)
