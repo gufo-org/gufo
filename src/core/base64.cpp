@@ -6,22 +6,6 @@
 #include <stdexcept>
 
 namespace gufo::core {
-namespace {
-
-template<typename String, typename Write>
-void WriteString(String& text, std::size_t size, Write write) {
-  if constexpr (requires { text.resize_and_overwrite(size, write); }) {
-    text.resize_and_overwrite(size, write);
-  } else if constexpr (requires { text.__resize_and_overwrite(size, write); }) {
-    // libstdc++ exposes the equivalent operation in C++20 mode.
-    text.__resize_and_overwrite(size, write);
-  } else {
-    text.resize(size);
-    text.resize(write(text.data(), size));
-  }
-}
-
-}  // namespace
 
 std::string EncodeBase64(std::span<const std::byte> bytes) {
   const std::size_t quads = bytes.size() / 3 + (bytes.size() % 3 != 0);
@@ -30,7 +14,7 @@ std::string EncodeBase64(std::span<const std::byte> bytes) {
   const std::size_t size = quads * 4;
   std::string text;
   bool encoded = false;
-  WriteString(text, size, [&](char* out, std::size_t) noexcept {
+  detail::WriteBase64Buffer(text, size, [&](char* out, std::size_t) noexcept {
     encoded =
         gufo_base64_encode(reinterpret_cast<const std::uint8_t*>(bytes.data()),
                            bytes.size(), reinterpret_cast<std::uint8_t*>(out),

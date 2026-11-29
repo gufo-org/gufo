@@ -79,6 +79,25 @@ pub fn decode(
     max_decoded: usize,
     out: &mut [u8],
 ) -> Result<usize, Error> {
+    decode_into(text, canonical, max_decoded, out, std::convert::identity)
+}
+
+pub(crate) fn decode_uninit(
+    text: &[u8],
+    canonical: bool,
+    max_decoded: usize,
+    out: &mut [MaybeUninit<u8>],
+) -> Result<usize, Error> {
+    decode_into(text, canonical, max_decoded, out, MaybeUninit::new)
+}
+
+fn decode_into<T: Copy>(
+    text: &[u8],
+    canonical: bool,
+    max_decoded: usize,
+    out: &mut [T],
+    byte: impl Fn(u8) -> T,
+) -> Result<usize, Error> {
     if !text.len().is_multiple_of(4) {
         return Err(Error::Length);
     }
@@ -97,7 +116,7 @@ pub fn decode(
             | u32::from(digits[1]) << 12
             | u32::from(digits[2]) << 6
             | u32::from(digits[3]);
-        bytes.copy_from_slice(&[(word >> 16) as u8, (word >> 8) as u8, word as u8]);
+        bytes.copy_from_slice(&[(word >> 16) as u8, (word >> 8) as u8, word as u8].map(&byte));
         written += 3;
     }
     let (word, padding) = read_quad(last, true)?;
@@ -105,7 +124,7 @@ pub fn decode(
         return Err(Error::NonCanonical);
     }
     let count = 3 - padding;
-    let tail = [(word >> 16) as u8, (word >> 8) as u8, word as u8];
+    let tail = [(word >> 16) as u8, (word >> 8) as u8, word as u8].map(byte);
     out[written..written + count].copy_from_slice(&tail[..count]);
     written += count;
     if written > max_decoded {
