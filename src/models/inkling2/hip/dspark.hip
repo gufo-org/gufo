@@ -1,6 +1,9 @@
 // Kernels of the Inkling 2 Mini DSpark drafter. The drafter only proposes
 // tokens: the target verifies every one of them exactly, so these kernels are
 // written for speed and plain F32 arithmetic, not for a fixed rounding order.
+// One exception: q8_rescore reproduces the proposal head's logits of
+// k_gemv_wmma and k_lr_logits8_batch bit for bit, so a sketched greedy
+// proposal picks the dense head's token; change those three together.
 #include <hip/hip_fp16.h>
 
 #include <cmath>
@@ -438,8 +441,10 @@ __global__ void __launch_bounds__(256)
     q[(size_t)j * n + r] = (int8_t)__float2int_rn(src[(size_t)j * n + r] / sc);
   scale[r] = sc;
 }
-// logits[r] = base[r] + sum_j pt[j][r] lat[j] + cb[r] from the int8 table:
-// four rows per thread, shared across NS sessions so `pt` (16 MB) is read once per Markov step.
+// logits[r] = base[r] + sum_j pt[j][r] lat[j] + cb[r] from the int8 table
+// (q8_rescore repeats the final `base + ps * a + cb`):
+// four rows per thread, shared across NS sessions so `pt` (16 MB) is read once
+// per Markov step.
 template<int NS>
 __global__ void __launch_bounds__(256)
     k_lr_logits8_batch(const int8_t* __restrict__ pt,
@@ -470,6 +475,8 @@ __global__ void __launch_bounds__(256)
 #pragma unroll
     for (int i = 0; i < 4; ++i)
       o[r + i] = b[r + i] + ps[r + i] * a[i] + cb[r + i];
+    if (batch.acc[0] != nullptr)
+      *(float4*)(batch.acc[0] + r) = make_float4(a[0], a[1], a[2], a[3]);
     return;
   }
   float a[NS][4];
@@ -504,6 +511,9 @@ __global__ void __launch_bounds__(256)
       o[1] = b[1] + psv.y * a[s][1] + cbv.y;
       o[2] = b[2] + psv.z * a[s][2] + cbv.z;
       o[3] = b[3] + psv.w * a[s][3] + cbv.w;
+      if (batch.acc[s] != nullptr)
+        *(float4*)(batch.acc[s] + r) =
+            make_float4(a[s][0], a[s][1], a[s][2], a[s][3]);
     }
 }
 typedef int v4i __attribute__((ext_vector_type(4)));
@@ -511,7 +521,8 @@ typedef int v8i __attribute__((ext_vector_type(8)));
 typedef int v4i_a2 __attribute__((ext_vector_type(4), aligned(2)));
 
 // Per-32-element Q8_0 quantization of F16 activations [nrows][K] into
-// WMMA-coalesced tiles [ntiles][K/32][2][16] (v4i) and [ntiles][K/32][16] (f32).
+// WMMA-coalesced tiles [ntiles][K/32][2][16] (v4i) and [ntiles][K/32][16]
+// (f32).
 __global__ void __launch_bounds__(256)
     k_quant_q8(const _Float16* __restrict__ x, int nrows, int K,
                v4i* __restrict__ qa, float* __restrict__ qs) {
@@ -557,6 +568,7 @@ __global__ void __launch_bounds__(256)
 
 // Int8 WMMA Q8_0 GEMM: 16 output rows per block, NW waves split K/32 in
 // lockstep, reading each weight block once across all NTILES x 16 token rows.
+// q8_rescore repeats its per-wave FMA chains and wave-order sum for NW = 4.
 template<int NW, int NTILES, int MAX_I>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_wmma(Gemv8Set set, int K, const v4i* __restrict__ qa,
@@ -842,6 +854,337 @@ __global__ void k_argmax2(const float* ws, int nb, const int* map, int* tokens,
   conf[row] = 1.f / z;
 }
 
+// ---- two-bit sketch of the Q8_0 proposal head
+// ----------------------------------
+// Layout (kSkNb = 72 groups of 32 weights per 2304-weight row, 16-row tiles):
+//   codes  [m/16][72][16] uint2: weight k = 4j + b of a 16-weight half at bits
+//          8b + 2j of that half's dword; level (2c - 3) * hr * 2^(-e/16)
+//   scales [m/16][72][16] uint8 e
+//   hr     [m] float: half of the row's largest group scale
+constexpr int kSkNb = kEmbd / 32;
+constexpr uint32_t kSkLut = 0x0301FFFDu;  // bytes -3, -1, 1, 3
+
+__device__ __forceinline__ float q8_weight(const uint8_t* blk, int k) {
+  return __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + k];
+}
+// The least-squares level step of each (row, group): levels (c - 1.5) s.
+__global__ void __launch_bounds__(256)
+    k_sketch_scale(const uint8_t* __restrict__ w, int m,
+                   float* __restrict__ s) {
+  const int gi = blockIdx.x * 256 + threadIdx.x;
+  if (gi >= m * kSkNb)
+    return;
+  const uint8_t* blk = w + (size_t)gi * 34;
+  float v[32], amax = 0.f;
+#pragma unroll
+  for (int k = 0; k < 32; ++k) {
+    v[k] = q8_weight(blk, k);
+    amax = fmaxf(amax, fabsf(v[k]));
+  }
+  float best = 0.f, best_err = INFINITY;
+  for (int t = 0; t < 32 && amax > 0.f; ++t) {
+    const float st = amax * (0.30f + 0.02f * (float)t);
+    float err = 0.f;
+#pragma unroll
+    for (int k = 0; k < 32; ++k) {
+      const float c = fminf(fmaxf(rintf(v[k] / st + 1.5f), 0.f), 3.f);
+      const float d = v[k] - (c - 1.5f) * st;
+      err += d * d;
+    }
+    if (err < best_err) {
+      best_err = err;
+      best = st;
+    }
+  }
+  s[gi] = best;
+}
+// Block per row: the row's largest step, then each group's log scale and
+// codes for its stored step.
+__global__ void __launch_bounds__(128)
+    k_sketch_pack(const uint8_t* __restrict__ w, const float* __restrict__ s,
+                  int m, uint2* __restrict__ codes,
+                  uint8_t* __restrict__ scales, float* __restrict__ hr) {
+  const int r = blockIdx.x;
+  const int g = threadIdx.x;
+  __shared__ float red[4];
+  float mx = g < kSkNb ? s[(size_t)r * kSkNb + g] : 0.f;
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+  if (threadIdx.x % 32 == 0)
+    red[threadIdx.x / 32] = mx;
+  __syncthreads();
+  mx = fmaxf(fmaxf(red[0], red[1]), fmaxf(red[2], red[3]));
+  if (g == 0)
+    hr[r] = 0.5f * mx;
+  if (g >= kSkNb)
+    return;
+  const float sg = s[(size_t)r * kSkNb + g];
+  int e = 255;
+  if (sg > 0.f && mx > 0.f)
+    e = min(255, max(0, (int)rintf(-16.f * log2f(sg / mx))));
+  const float st = mx * exp2f(-(float)e * 0.0625f);
+  const uint8_t* blk = w + ((size_t)r * kSkNb + g) * 34;
+  uint32_t p[2] = {0u, 0u};
+  for (int k = 0; k < 32; ++k) {
+    const float v = q8_weight(blk, k);
+    const int c =
+        st > 0.f ? (int)fminf(fmaxf(rintf(v / st + 1.5f), 0.f), 3.f) : 1;
+    const int h = k / 16, kk = k % 16;
+    p[h] |= (uint32_t)c << (8 * (kk % 4) + 2 * (kk / 4));
+  }
+  const size_t o = ((size_t)(r / 16) * kSkNb + g) * 16 + r % 16;
+  codes[o] = make_uint2(p[0], p[1]);
+  scales[o] = (uint8_t)e;
+}
+
+__device__ __forceinline__ v4i sk_unpack(uint32_t p) {
+  v4i o;
+  o.x = (int)__builtin_amdgcn_perm(0u, kSkLut, p & 0x03030303u);
+  o.y = (int)__builtin_amdgcn_perm(0u, kSkLut, (p >> 2) & 0x03030303u);
+  o.z = (int)__builtin_amdgcn_perm(0u, kSkLut, (p >> 4) & 0x03030303u);
+  o.w = (int)__builtin_amdgcn_perm(0u, kSkLut, (p >> 6) & 0x03030303u);
+  return o;
+}
+// k_gemv_wmma over the sketch (K = 2304): 16 rows per block, 4 waves.
+template<int NTILES, int MAX_I>
+__global__ void __launch_bounds__(128)
+    k_sketch_gemv(const uint2* __restrict__ codes,
+                  const uint8_t* __restrict__ scales,
+                  const float* __restrict__ hr, int M, float* __restrict__ y,
+                  const v4i* __restrict__ qa, const float* __restrict__ qs,
+                  int nrows) {
+  constexpr int NW = 4;
+  const int wave = threadIdx.x / 32;
+  const int lane = threadIdx.x % 32;
+  const int c16 = lane & 15;
+  const int half = lane >> 4;
+  const int by = blockIdx.x;
+  const int r0 = by * 16;
+  constexpr int nb = kSkNb;
+  const uint2* C = codes + (size_t)by * nb * 16 + c16;
+  const uint8_t* E = scales + (size_t)by * nb * 16 + c16;
+  const float h = hr[r0 + c16];
+  float acc[NTILES][MAX_I];
+#pragma unroll
+  for (int t = 0; t < NTILES; ++t)
+#pragma unroll
+    for (int i = 0; i < MAX_I; ++i)
+      acc[t][i] = 0.f;
+  const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll 2
+  for (int b = wave; b < nb; b += NW) {
+    const uint2 p = C[(size_t)b * 16];
+    const float dw = h * exp2f(-(float)E[(size_t)b * 16] * 0.0625f);
+    const v4i w0 = sk_unpack(p.x), w1 = sk_unpack(p.y);
+#pragma unroll
+    for (int t = 0; t < NTILES; ++t) {
+      const size_t qbase = ((size_t)t * nb + b) * 32 + c16;
+      const v4i a0 = qa[qbase];
+      const v4i a1 = qa[qbase + 16];
+      const float sa = qs[((size_t)t * nb + b) * 16 + c16];
+      v8i c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, w0, z,
+                                                         false);
+      c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, w1, c,
+                                                     false);
+#pragma unroll
+      for (int i = 0; i < MAX_I; ++i) {
+        const float s_row = __shfl(sa, 2 * i + half, 16);
+        acc[t][i] += (dw * s_row) * (float)c[i];
+      }
+    }
+  }
+  constexpr int RPT = MAX_I * 2;
+  __shared__ float red[NW][RPT][16];
+  for (int t = 0; t < NTILES; ++t) {
+    if (t > 0)
+      __syncthreads();
+#pragma unroll
+    for (int i = 0; i < MAX_I; ++i)
+      red[wave][2 * i + half][c16] = acc[t][i];
+    __syncthreads();
+    if (wave == 0) {
+#pragma unroll
+      for (int i = 0; i < MAX_I; ++i) {
+        const int gr = t * 16 + 2 * i + half;
+        if (gr < nrows && r0 + c16 < M)
+          y[(size_t)gr * M + r0 + c16] =
+              red[0][2 * i + half][c16] + red[1][2 * i + half][c16] +
+              red[2][2 * i + half][c16] + red[3][2 * i + half][c16];
+      }
+    }
+  }
+}
+
+// Block maxima of the sketched logits (k_argmax1's element order).
+__global__ void __launch_bounds__(256)
+    k_block_max(const float* x, int n, float* wsm) {
+  __shared__ float red[8];
+  float v = -INFINITY;
+  for (int i = blockIdx.x * 256 + threadIdx.x; i < n; i += gridDim.x * 256)
+    v = fmaxf(v, x[i]);
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    v = fmaxf(v, __shfl_xor(v, o, 32));
+  if (threadIdx.x % 32 == 0)
+    red[threadIdx.x / 32] = v;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    for (int w = 1; w < 8; ++w)
+      v = fmaxf(v, red[w]);
+    wsm[blockIdx.x] = v;
+  }
+}
+
+// The dense head's logit of row r for input row gr: k_gemv_wmma's per-wave
+// FMA chains over the groups b = w (mod 4), summed in wave order from zero,
+// then k_lr_logits8_batch's `base + ps * a + cb` with its saved Markov sum a.
+// One wave per candidate; `sp`/`si` are that wave's 72-entry LDS scratch.
+// Returns the logit in every lane.
+__device__ float q8_rescore(const uint8_t* __restrict__ w, int r, int gr,
+                            const v4i* __restrict__ qa,
+                            const float* __restrict__ qs, float a, float ps,
+                            float cb, float* sp, int* si) {
+  const int lane = threadIdx.x % 32;
+  const int t = gr / 16, rr = gr % 16;
+  const uint8_t* row = w + (size_t)r * kSkNb * 34;
+#pragma unroll
+  for (int j = 0; j < 3; ++j) {
+    const int b = lane + 32 * j;
+    if (b < kSkNb) {
+      const uint8_t* pu = row + (size_t)b * 34;
+      const float dw = __half2float(*(const __half*)pu);
+      const size_t qbase = ((size_t)t * kSkNb + b) * 32 + rr;
+      const v4i a0 = qa[qbase], a1 = qa[qbase + 16];
+      const float sa = qs[((size_t)t * kSkNb + b) * 16 + rr];
+      int c = 0;
+#pragma unroll
+      for (int q = 0; q < 4; ++q) {
+        int wq0, wq1;
+        __builtin_memcpy(&wq0, pu + 2 + 4 * q, 4);
+        __builtin_memcpy(&wq1, pu + 18 + 4 * q, 4);
+        c = __builtin_amdgcn_sudot4(true, a0[q], true, wq0, c, false);
+        c = __builtin_amdgcn_sudot4(true, a1[q], true, wq1, c, false);
+      }
+      sp[b] = dw * sa;
+      si[b] = c;
+    }
+  }
+  __builtin_amdgcn_wave_barrier();
+  __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "wavefront");
+  float acc = 0.f;
+  if (lane < 4)
+    for (int b = lane; b < kSkNb; b += 4)
+      acc = __builtin_fmaf(sp[b], (float)si[b], acc);
+  const float a0 = __shfl(acc, 0, 32), a1 = __shfl(acc, 1, 32),
+              a2 = __shfl(acc, 2, 32), a3 = __shfl(acc, 3, 32);
+  float base = 0.f;
+  base += a0;
+  base += a1;
+  base += a2;
+  base += a3;
+  return __builtin_fmaf(ps, a, base) + cb;
+}
+
+// In place: every logit within `margin` of the largest sketched logit gets
+// the dense head's value, then k_argmax1 over the result. 8 waves per block
+// share the block's candidates.
+__global__ void __launch_bounds__(256)
+    k_rescore_argmax1(float* x, int n, const float* wsm, float margin,
+                      const uint8_t* __restrict__ w, int gr,
+                      const v4i* __restrict__ qa, const float* __restrict__ qs,
+                      const float* __restrict__ lra,
+                      const float* __restrict__ ps,
+                      const float* __restrict__ cb, float* ws) {
+  __shared__ float sp[8][kSkNb];
+  __shared__ int si[8][kSkNb];
+  __shared__ int cand[256];
+  __shared__ int ncand;
+  __shared__ float bv[8], bz[8];
+  __shared__ int bi[8];
+  __shared__ float gmax;
+  if (threadIdx.x < 32) {
+    float m = -INFINITY;
+    for (int b = threadIdx.x; b < gridDim.x; b += 32)
+      m = fmaxf(m, wsm[b]);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+      m = fmaxf(m, __shfl_xor(m, o, 32));
+    if (threadIdx.x == 0) {
+      gmax = m;
+      ncand = 0;
+    }
+  }
+  __syncthreads();
+  const float lim = gmax - margin;
+  const int wv = threadIdx.x / 32, lane = threadIdx.x % 32;
+  for (int base = blockIdx.x * 256; base < n; base += gridDim.x * 256) {
+    const int i = base + threadIdx.x;
+    if (i < n && x[i] >= lim)
+      cand[atomicAdd(&ncand, 1)] = i;
+    __syncthreads();
+    const int nc = ncand;
+    for (int c = wv; c < nc; c += 8) {
+      const int r = cand[c];
+      const float v =
+          q8_rescore(w, r, gr, qa, qs, lra[r], ps[r], cb[r], sp[wv], si[wv]);
+      if (lane == 0)
+        x[r] = v;
+      __builtin_amdgcn_wave_barrier();
+    }
+    __syncthreads();
+    if (threadIdx.x == 0)
+      ncand = 0;
+    __syncthreads();
+  }
+  __threadfence_block();
+  float v = -INFINITY;
+  int ix = 0x7fffffff;
+  for (int i = blockIdx.x * 256 + threadIdx.x; i < n; i += gridDim.x * 256) {
+    const float y = x[i];
+    if (y > v) {
+      v = y;
+      ix = i;
+    }
+  }
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) {
+    const float ov = __shfl_xor(v, o, 32);
+    const int oi = __shfl_xor(ix, o, 32);
+    if (ov > v || (ov == v && oi < ix)) {
+      v = ov;
+      ix = oi;
+    }
+  }
+  if (lane == 0) {
+    bv[wv] = v;
+    bi[wv] = ix;
+  }
+  __syncthreads();
+  float bm = bv[0];
+  int bx = bi[0];
+  for (int i = 1; i < 8; ++i)
+    if (bv[i] > bm || (bv[i] == bm && bi[i] < bx)) {
+      bm = bv[i];
+      bx = bi[i];
+    }
+  float z = 0.f;
+  for (int i = blockIdx.x * 256 + threadIdx.x; i < n; i += gridDim.x * 256)
+    z += __expf(x[i] - bm);
+  z = wsum(z);
+  if (lane == 0)
+    bz[wv] = z;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    float t = 0.f;
+    for (int i = 0; i < 8; ++i)
+      t += bz[i];
+    ws[3 * blockIdx.x] = bm;
+    ws[3 * blockIdx.x + 1] = __int_as_float(bx);
+    ws[3 * blockIdx.x + 2] = t;
+  }
+}
+
 __global__ void __launch_bounds__(256)
     k_gather_q8(const uint8_t* src, const int* ids, int n, uint8_t* dst) {
   constexpr int RB = (kEmbd / 32) * 34;  // 2448 bytes per row
@@ -999,6 +1342,70 @@ __global__ void __launch_bounds__(256)
 void ToHalf(hipStream_t s, const float* src, std::size_t n, _Float16* dst) {
   k_to_half<<<(unsigned)((n + 255) / 256), 256, 0, s>>>(src, n, dst);
   Chk("to half");
+}
+std::size_t Sketch2Bytes(int m) {
+  return (std::size_t)m * kSkNb * 9 + (std::size_t)m * 4;
+}
+void BuildSketch2(hipStream_t s, const void* q8, int m, void* out) {
+  if (m % 16)
+    throw std::runtime_error("inkling2 dspark: sketch rows");
+  float* steps = nullptr;
+  if (hipMalloc(reinterpret_cast<void**>(&steps),
+                (std::size_t)m * kSkNb * sizeof(float)) != hipSuccess)
+    throw std::runtime_error("inkling2 dspark: sketch scratch");
+  auto* w = static_cast<const uint8_t*>(q8);
+  auto* codes = static_cast<uint2*>(out);
+  auto* scales = reinterpret_cast<uint8_t*>(codes + (std::size_t)m * kSkNb);
+  auto* hr = reinterpret_cast<float*>(scales + (std::size_t)m * kSkNb);
+  k_sketch_scale<<<(m * kSkNb + 255) / 256, 256, 0, s>>>(w, m, steps);
+  k_sketch_pack<<<m, 128, 0, s>>>(w, steps, m, codes, scales, hr);
+  Chk("sketch build");
+  (void)hipStreamSynchronize(s);
+  (void)hipFree(steps);
+}
+void SketchGemv(hipStream_t s, const void* sketch, int m, const _Float16* x,
+                float* y, int nrows, void* qa, float* qs) {
+  if (nrows < 1 || nrows > 64 || m % 16)
+    throw std::runtime_error("inkling2 dspark: sketch gemv shape");
+  constexpr int k = kEmbd;
+  const int ntiles = (nrows + 15) / 16;
+  const int qwarps = ntiles * 16 * (k / 32);
+  v4i* qap = static_cast<v4i*>(qa);
+  k_quant_q8<<<(qwarps + 7) / 8, 256, 0, s>>>(x, nrows, k, qap, qs);
+  auto* codes = static_cast<const uint2*>(sketch);
+  auto* scales =
+      reinterpret_cast<const uint8_t*>(codes + (std::size_t)m * kSkNb);
+  auto* hr = reinterpret_cast<const float*>(scales + (std::size_t)m * kSkNb);
+  const int blocks = m / 16;
+  if (nrows <= 8)
+    k_sketch_gemv<1, 4>
+        <<<blocks, 128, 0, s>>>(codes, scales, hr, m, y, qap, qs, nrows);
+  else if (nrows <= 16)
+    k_sketch_gemv<1, 8>
+        <<<blocks, 128, 0, s>>>(codes, scales, hr, m, y, qap, qs, nrows);
+  else if (nrows <= 32)
+    k_sketch_gemv<2, 8>
+        <<<blocks, 128, 0, s>>>(codes, scales, hr, m, y, qap, qs, nrows);
+  else if (nrows <= 48)
+    k_sketch_gemv<3, 8>
+        <<<blocks, 128, 0, s>>>(codes, scales, hr, m, y, qap, qs, nrows);
+  else
+    k_sketch_gemv<4, 8>
+        <<<blocks, 128, 0, s>>>(codes, scales, hr, m, y, qap, qs, nrows);
+  Chk("sketch gemv");
+}
+void RescoreArgmax(hipStream_t s, float* logits, int n, const void* head,
+                   int row, const void* qa, const float* qs, const float* lra,
+                   const float* ps, const float* cb, float margin, float* wsm,
+                   const int* map, float* ws, int* tokens, int slot, int* prev,
+                   float* conf) {
+  constexpr int nb = 128;
+  k_block_max<<<nb, 256, 0, s>>>(logits, n, wsm);
+  k_rescore_argmax1<<<nb, 256, 0, s>>>(
+      logits, n, wsm, margin, static_cast<const uint8_t*>(head), row,
+      static_cast<const v4i*>(qa), qs, lra, ps, cb, ws);
+  k_argmax2<<<1, 32, 0, s>>>(ws, nb, map, tokens, slot, prev, conf);
+  Chk("rescore argmax");
 }
 void GatherQ8Rows(hipStream_t s, const void* src, const int* ids, int n,
                   void* dst) {

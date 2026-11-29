@@ -1,6 +1,6 @@
 # Inkling 2 Mini experiments
 
-Rejected or neutral changes, measured November 22–27, 2026 on Strix Halo
+Rejected or neutral changes, measured November 22–29, 2026 on Strix Halo
 against the build they modified. Every variant is exact unless noted. Kept
 changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 
@@ -76,6 +76,9 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Acceptance calibration with its own table for a block's first proposal, and bins up to 0.99999 (Nov 27) | same speed as the bins by distance from 1 alone (greedy +0.8% both), although it predicts acceptance better (log-loss 0.421 against 0.435; ten bins 0.485) |
 | A second candidate for the same position as a verification row (Nov 27) | not built: it shares more experts than an unrelated row but still costs about 3.5 ms, and pays only when the drafter's second choice is right more than 20% of the time |
 | Dropping verification rows early from a readout of the anchor row's residual (Nov 27) | not built: the readout agrees with the final token 11% of the time after the third loop pass and 33% mid-postlude |
+| Drafter attention with 128 splits instead of 32 (Nov 29) | global layer at 16K 812 → 1,003 µs |
+| Drafter attention blocks of one KV head and its three query heads (Nov 29), with the per-key loop or with keys across lanes | 1,095 and 887 µs against 812 at 16K: the kernel already moves its K/V at the DRAM ceiling (each KV head read about three times, partly from L2), and grouping cut occupancy |
+| Drafter attention with keys across lanes (one max reduction per 32 keys), with or without every tile's loads issued first (Nov 29) | 725–849 µs against 718 standalone at 16K; 512-token windows equal |
 | A proposal head of the first token ids, as the Qwen draft vocabulary (Nov 27) | not built: ids are not in frequency order here (the first 65,536 cover 25% of prose tokens, the 65,536 largest `markov_w1` rows 98.8%, the 32,768 largest 90.6%) |
 
 ## Host

@@ -82,6 +82,17 @@ weights (`dspark_fuse`, `dflare_norm`, padded `markov_w1`, `hidden_out`; now
   products quantize their F16 activations to int8 (one scale per 32 values)
   and run on int8 WMMA; this changes only the proposals, never the verified
   tokens.
+- **Sketched head.** Greedy proposals read a two-bit sketch of the head
+  (`dsp::BuildSketch2` at load: four levels per 32-weight group, an 8-bit log
+  step under the row's largest; 42.7 MB) instead of its 160 MB. Each Markov
+  step then gives every row within 10 of the largest sketched logit the dense
+  head's logit, bit for bit (`dsp::RescoreArgmax` repeats `k_gemv_wmma`'s FMA
+  chains and `k_lr_logits8_batch`'s sum), so the proposed token is the dense
+  head's whenever the sketch errs by less than the margin; confidences sum
+  sketched logits for the other rows. On bench and HTTP text the dense
+  argmax was at most 4.9 below the sketch's largest (mean sketch error 1.2,
+  about 200 rows rescored per step), and proposals and acceptance were
+  identical. Sampled proposals, which need every logit, keep the dense head.
 - **Verification.** `Engine::Verify` evaluates the anchor and up to seven
   proposals of one session in one batched-decode graph (decode steps are 8
   rows wide; batches of sessions stay at 4). On global visits up to five rows
@@ -302,6 +313,7 @@ single-session decode.
 | `inkling2_oracle` | Teacher-forced dumps; `tests/oracle/compare_dumps.py` scores KL and top-1 against a reference dump |
 | `tests/oracle/llama_dump.cpp` | The llama.cpp side of the same dump (CPU backend, or `NGL` layers on the GPU) |
 | `inkling2_spec_test --model GGUF [--dspark DRAFT]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy DSpark on a real chat prompt equal to plain decoding with at least 20% of proposals kept (26% measured) |
+| `inkling2_dspark_head_test` | GPU, no model: the sketched proposal head on random weights; every rescored row equals the dense head's logit bit for bit, the others keep their sketched logits, and an infinite margin reproduces the dense token and confidence |
 | `inkling2_bench` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--dspark` speculative speed, acceptance and calibration |
 
 The GPU tests need the model and run by hand; hosted CI builds the model
