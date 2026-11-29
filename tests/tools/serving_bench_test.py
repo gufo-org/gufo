@@ -498,6 +498,17 @@ check(
 )
 check(llama.server_inter_token_ms == 10.0, "llama ITL derived from timings")
 
+partial = dict(LLAMA_TIMINGS)
+del partial["prompt_n"]
+cached = request_with(
+    lambda request, timeout: FakeResponse(usage=OPENAI_USAGE, timings=partial),
+    endpoint_profile="openai",
+)
+check(
+    cached.cached_prompt_tokens == 2 and cached.prefill_tokens == 10,
+    "partial timings account for the cache before filling in prefill tokens",
+)
+
 try:
     request_with(fake_urlopen_llama, endpoint_profile="gufo")
 except RuntimeError as exception:
