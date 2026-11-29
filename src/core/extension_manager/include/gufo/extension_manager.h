@@ -1,0 +1,161 @@
+#ifndef GUFO_EXTENSION_MANAGER_H_
+#define GUFO_EXTENSION_MANAGER_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The C interface of the Rust `gufo extension` command. src/cli/extension/
+   host.cpp runs what stays C++ when the command asks: console output, the
+   store lock, PATH lookup and processes, the source copy, SHA-256, the HTTPS
+   transport, module checks and the extension registry. store.cpp and
+   registry.cpp read the store and the registry listing through the other two
+   exports. Bytes are borrowed for the call; paths are path::u8string(). */
+
+typedef enum GufoExtensionStatus {
+  GUFO_EXTENSION_OK = 0,
+  /* The message sink has the text. */
+  GUFO_EXTENSION_REJECTED = 1,
+  GUFO_EXTENSION_NO_MEMORY = 2,
+  /* A callback returned GUFO_EXTENSION_HOST_STOPPED; the caller rethrows
+     what it recorded. */
+  GUFO_EXTENSION_STOPPED = 3,
+  /* A null pointer or missing callback, or a crate bug; partial results are
+     discarded. */
+  GUFO_EXTENSION_INTERNAL = 4,
+} GufoExtensionStatus;
+
+/* What a host callback returns. */
+#define GUFO_EXTENSION_HOST_OK 0
+/* A std::exception: `message` returns its what(). */
+#define GUFO_EXTENSION_HOST_FAILED 1
+/* Another exception, kept in the host's CallbackFailure. */
+#define GUFO_EXTENSION_HOST_STOPPED 2
+/* ask: standard input is not a terminal. */
+#define GUFO_EXTENSION_HOST_NO_TERMINAL 3
+
+typedef struct GufoExtensionBytes {
+  const uint8_t* data;
+  size_t len;
+} GufoExtensionBytes;
+
+typedef void (*GufoExtensionSink)(void* context, const uint8_t* data,
+                                  size_t len);
+
+typedef struct GufoExtensionConfig {
+  GufoExtensionBytes build_id;            /* HostBuildId() */
+  GufoExtensionBytes api_version;         /* ext::RuntimeApiVersion() */
+  GufoExtensionBytes os_name;             /* platform::HostOsName() */
+  GufoExtensionBytes module_suffix;       /* platform::ModuleFileSuffix() */
+  GufoExtensionBytes user_data_directory; /* empty when unknown */
+} GufoExtensionConfig;
+
+/* Every callback takes `context` first. A callback answering through a sink
+   calls it, with the sink context that follows it, before returning. */
+typedef struct GufoExtensionHost {
+  void* context;
+  /* Sends the text of the last GUFO_EXTENSION_HOST_FAILED. */
+  void (*message)(void*, GufoExtensionSink, void*);
+  /* stream 1 is std::cout, 2 std::cerr. */
+  int (*write)(void*, int stream, GufoExtensionBytes text);
+  /* Unless stdin is a terminal, HOST_NO_TERMINAL; else the prompt to
+     std::cerr, flushed, and one line of std::cin to the sink. */
+  int (*ask)(void*, GufoExtensionBytes prompt, GufoExtensionSink, void*);
+  /* SetEnv when `name` is unset; a refusal is ignored. */
+  int (*set_env)(void*, GufoExtensionBytes name, GufoExtensionBytes value);
+  int (*canonical)(void*, GufoExtensionBytes path, GufoExtensionSink, void*);
+  /* Copies a source tree without its top-level .git, keeping symlinks. */
+  int (*copy_source)(void*, GufoExtensionBytes from, GufoExtensionBytes to);
+  /* Creates the store and locks it until the host is destroyed. */
+  int (*lock_store)(void*, GufoExtensionBytes directory);
+  /* FindExecutable; the sink gets nothing when not found. */
+  int (*find_executable)(void*, GufoExtensionBytes name, GufoExtensionSink,
+                         void*);
+  /* RunInherited: the exit status, or -1 and the error to the sink. */
+  int (*run)(void*, GufoExtensionBytes program, const GufoExtensionBytes* args,
+             size_t count, int32_t* status, GufoExtensionSink error, void*);
+  /* An HTTPS GET of at most 16 MiB. */
+  int (*http_get)(void*, GufoExtensionBytes url, GufoExtensionSink body, void*);
+  int (*sha256_begin)(void*, uint64_t* hasher);
+  int (*sha256_update)(void*, uint64_t hasher, GufoExtensionBytes data);
+  /* The lower-case hex digest; the hasher ends. */
+  int (*sha256_finish)(void*, uint64_t hasher, GufoExtensionSink hex, void*);
+  /* extension_modules::ModuleBuildId of the manifest text. */
+  int (*module_build_id)(void*, GufoExtensionBytes manifest, GufoExtensionSink,
+                         void*);
+  /* Each built-in extension in registration order, until `each` returns
+     nonzero. */
+  int (*builtin_extensions)(void*,
+                            int (*each)(void*, GufoExtensionBytes name,
+                                        GufoExtensionBytes version),
+                            void*);
+  /* extension_modules::CheckConflicts against the built-ins. */
+  int (*check_conflicts_builtin)(void*, GufoExtensionBytes manifest,
+                                 GufoExtensionBytes ignore);
+  /* extension_modules::CheckConflicts against another installed manifest. */
+  int (*check_conflicts_installed)(void*, GufoExtensionBytes manifest,
+                                   GufoExtensionBytes other);
+  int (*check_dependencies)(void*, GufoExtensionBytes manifest,
+                            const GufoExtensionBytes* names, size_t count,
+                            GufoExtensionBytes unavailable);
+  /* extension_modules::Verify. */
+  int (*verify_module)(void*, GufoExtensionBytes path);
+} GufoExtensionHost;
+
+/* Runs `gufo extension` with the arguments after `extension`. On OK,
+   `exit_code` is 0, 1 or 2; the command printed its own `Error: ...`. */
+GufoExtensionStatus gufo_extension_run(const GufoExtensionBytes* args,
+                                       size_t count,
+                                       const GufoExtensionConfig* config,
+                                       const GufoExtensionHost* host,
+                                       int32_t* exit_code);
+
+typedef struct GufoExtensionInstalled {
+  GufoExtensionBytes name;
+  GufoExtensionBytes version;
+  GufoExtensionBytes kind;
+  GufoExtensionBytes location;
+  GufoExtensionBytes revision;
+  GufoExtensionBytes digest;
+  uint8_t replace_builtin;
+} GufoExtensionInstalled;
+
+/* The store directory, then each installed extension; `directory` is called
+   before installed.json is read. A callback returning nonzero stops the read
+   with STOPPED. */
+GufoExtensionStatus gufo_extension_store_read(
+    const GufoExtensionConfig* config,
+    int (*directory)(void*, GufoExtensionBytes path),
+    int (*entry)(void*, const GufoExtensionInstalled*),
+    GufoExtensionSink message, void* context);
+
+typedef struct GufoExtensionRelease {
+  GufoExtensionBytes name;
+  GufoExtensionBytes version;
+  GufoExtensionBytes source;
+  GufoExtensionBytes revision;
+  GufoExtensionBytes digest;
+} GufoExtensionRelease;
+
+typedef struct GufoExtensionListing {
+  GufoExtensionBytes name;
+  GufoExtensionBytes description;
+  GufoExtensionBytes reason;           /* why no release qualifies */
+  const GufoExtensionRelease* release; /* null when none qualifies */
+} GufoExtensionListing;
+
+/* Each registry extension in index order with its newest compatible
+   release. Only the host's http_get and message are called. */
+GufoExtensionStatus gufo_extension_registry_list(
+    const GufoExtensionConfig* config, const GufoExtensionHost* host,
+    int (*each)(void*, const GufoExtensionListing*), GufoExtensionSink message,
+    void* context);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GUFO_EXTENSION_MANAGER_H_ */
