@@ -227,6 +227,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-embedding-request"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+]
+
+[[package]]
 name = "gufo-extension-manager"
 version = "0.0.0"
 dependencies = [
@@ -337,6 +345,7 @@ dependencies = [
  "gufo-chat-request",
  "gufo-chat-response",
  "gufo-crypto",
+ "gufo-embedding-request",
  "gufo-extension-manager",
  "gufo-generation-parse",
  "gufo-gguf",
