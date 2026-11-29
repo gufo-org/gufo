@@ -42,6 +42,21 @@ struct TextMetrics {
   core::metrics::Gauge kv_cache_usage_ratio;
   core::metrics::Histogram queue_seconds;
   core::metrics::Histogram first_token_seconds;
+  core::metrics::Histogram e2e_request_seconds;
+  core::metrics::Histogram time_per_output_token_seconds;
+  core::metrics::Histogram inter_token_seconds;
+  core::metrics::Histogram request_prefill_seconds;
+  core::metrics::Histogram request_decode_seconds;
+  core::metrics::Histogram request_prompt_tokens;
+  core::metrics::Histogram request_generation_tokens;
+  core::metrics::Histogram request_params_n;
+  core::metrics::Histogram request_params_max_tokens;
+  core::metrics::Counter prefix_cache_queries;
+  core::metrics::Counter prefix_cache_hits;
+  core::metrics::Counter logical_prompt_tokens;
+  core::metrics::Counter requests_finished_stop;
+  core::metrics::Counter requests_finished_length;
+  core::metrics::Counter request_preemptions;
 
   struct SharedState {
     core::metrics::UintGauge bytes;
@@ -130,6 +145,67 @@ inline TextMetrics::TextMetrics() {
       "Time from request arrival until the first generated token; requests "
       "that end before one are not counted",
       kRequestLatencySeconds);
+  static constexpr std::array<double, 13> kTokenLatencySeconds = {
+      0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25,
+      0.5,   1.0,   2.5,  5.0,  10.0, 30.0};
+  e2e_request_seconds = registry.Add<Histogram>(
+      "gufo_e2e_request_latency_seconds",
+      "Time from request arrival until successful engine completion",
+      kRequestLatencySeconds);
+  time_per_output_token_seconds = registry.Add<Histogram>(
+      "gufo_time_per_output_token_seconds",
+      "Mean time between generated tokens in a successful request with at "
+      "least two generated tokens",
+      kTokenLatencySeconds);
+  inter_token_seconds = registry.Add<Histogram>(
+      "gufo_inter_token_latency_seconds",
+      "Time between consecutive generated tokens within a request",
+      kTokenLatencySeconds);
+  request_prefill_seconds = registry.Add<Histogram>(
+      "gufo_request_prefill_time_seconds",
+      "Timed prefill work per successful request", kRequestLatencySeconds);
+  request_decode_seconds = registry.Add<Histogram>(
+      "gufo_request_decode_time_seconds",
+      "Timed decode work per successful request", kRequestLatencySeconds);
+  static constexpr std::array<double, 21> kRequestTokenCounts = {
+      1,     2,     4,     8,      16,     32,     64,
+      128,   256,   512,   1024,   2048,   4096,   8192,
+      16384, 32768, 65536, 131072, 262144, 524288, 1048576};
+  static constexpr std::array<double, 1> kCompletionCounts = {1};
+  request_prompt_tokens = registry.Add<Histogram>(
+      "gufo_request_prompt_tokens",
+      "Prompt tokens per successful request, including cached tokens",
+      kRequestTokenCounts);
+  request_generation_tokens = registry.Add<Histogram>(
+      "gufo_request_generation_tokens",
+      "Generated tokens per successful request", kRequestTokenCounts);
+  request_params_n = registry.Add<Histogram>(
+      "gufo_request_params_n",
+      "Number of completions requested per successful request",
+      kCompletionCounts);
+  request_params_max_tokens = registry.Add<Histogram>(
+      "gufo_request_params_max_tokens",
+      "Positive output token limit per successful request before engine caps, "
+      "including configured defaults",
+      kRequestTokenCounts);
+  prefix_cache_queries = registry.Add<Counter>(
+      "gufo_prefix_cache_queries_total",
+      "Prompt tokens queried on successful cache-enabled admission");
+  prefix_cache_hits = registry.Add<Counter>(
+      "gufo_prefix_cache_hits_total",
+      "Prompt tokens reused on successful cache-enabled admission");
+  logical_prompt_tokens = registry.Add<Counter>(
+      "gufo_prompt_tokens_total",
+      "Total prompt tokens admitted, including cached tokens");
+  const auto successful_requests = registry.AddFamily<Counter>(
+      "gufo_request_success_total", "Successful requests by finish reason");
+  requests_finished_stop =
+      successful_requests.Add({{"finished_reason", "stop"}});
+  requests_finished_length =
+      successful_requests.Add({{"finished_reason", "length"}});
+  request_preemptions =
+      registry.Add<Counter>("gufo_request_preemptions_total",
+                            "Requests stopped to free shared session state");
 
   const auto optional = [this](std::vector<Visibility>& group, auto& metric,
                                std::string_view name, std::string_view help) {
