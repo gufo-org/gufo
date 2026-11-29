@@ -27,6 +27,14 @@ pub fn path(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
+/// `path::make_preferred`: each `/` becomes the platform's separator.
+pub fn preferred(path: PathBuf) -> PathBuf {
+    match std::path::MAIN_SEPARATOR {
+        '/' => path,
+        separator => PathBuf::from(path.to_string_lossy().replace('/', &separator.to_string())),
+    }
+}
+
 /// A set, nonempty environment variable, as `std::getenv` and `*value`
 /// checked it.
 pub fn env(name: &str) -> Option<OsString> {

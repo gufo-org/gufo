@@ -8,12 +8,14 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust `gufo extension` command. src/cli/extension/
-   host.cpp runs what stays C++ when the command asks: console output, the
-   store lock, PATH lookup and processes, the source copy, SHA-256, the HTTPS
-   transport, module checks and the extension registry. store.cpp and
-   registry.cpp read the store and the registry listing through the other two
-   exports. Bytes are borrowed for the call; paths are path::u8string(). */
+/* The C interface of the Rust `gufo extension` and `gufo model` commands.
+   src/cli/extension/host.cpp runs what stays C++ when a command asks:
+   console output, the store lock, PATH lookup and processes, the source
+   copy, SHA-256, the HTTPS transport, module checks, the registry metadata,
+   the Hugging Face transfer and the model sources. store.cpp and
+   registry.cpp read the store and the registry listing, and model.cpp
+   replaces `--model` values, through the other exports. Bytes are borrowed for the call; paths are
+   path::u8string(). */
 
 typedef enum GufoExtensionStatus {
   GUFO_EXTENSION_OK = 0,
@@ -51,7 +53,25 @@ typedef struct GufoExtensionConfig {
   GufoExtensionBytes os_name;             /* platform::HostOsName() */
   GufoExtensionBytes module_suffix;       /* platform::ModuleFileSuffix() */
   GufoExtensionBytes user_data_directory; /* empty when unknown */
+  GufoExtensionBytes builtin_models;      /* BuiltinModelCatalog() */
 } GufoExtensionConfig;
+
+/* One file fetch_models brings into <store>/blobs/<sha256>. */
+typedef struct GufoModelItem {
+  GufoExtensionBytes repo;
+  GufoExtensionBytes revision;
+  GufoExtensionBytes path;
+  GufoExtensionBytes sha256;
+  uint64_t size;
+} GufoModelItem;
+
+typedef struct GufoExtensionRelease {
+  GufoExtensionBytes name;
+  GufoExtensionBytes version;
+  GufoExtensionBytes source;
+  GufoExtensionBytes revision;
+  GufoExtensionBytes digest;
+} GufoExtensionRelease;
 
 /* Every callback takes `context` first. A callback answering through a sink
    calls it, with the sink context that follows it, before returning. */
@@ -103,6 +123,44 @@ typedef struct GufoExtensionHost {
                             GufoExtensionBytes unavailable);
   /* extension_modules::Verify. */
   int (*verify_module)(void*, GufoExtensionBytes path);
+  /* `gufo model` only; the `gufo extension` callers may leave these null. */
+  /* download::Get(download::Endpoint() + "/api/" + path, limit). */
+  int (*hub_api)(void*, GufoExtensionBytes path, uint64_t limit,
+                 GufoExtensionSink body, void*);
+  /* download::Get(Endpoint() + "/" + repo + "/resolve/" + revision + "/" +
+     EscapePath(path), limit): the URL of the ModelSourceHub file lambda. */
+  int (*hub_file)(void*, GufoExtensionBytes repo, GufoExtensionBytes revision,
+                  GufoExtensionBytes path, uint64_t limit,
+                  GufoExtensionSink body, void*);
+  /* Flushes std::cout, then download::Fetch(items, store, {connections}). */
+  int (*fetch_models)(void*, const GufoModelItem* items, size_t count,
+                      GufoExtensionBytes store, uint32_t connections);
+  /* platform::CloneFile; *cloned is 0 when no reflink was made. */
+  int (*clone_file)(void*, GufoExtensionBytes from, GufoExtensionBytes to,
+                    uint8_t* cloned);
+  /* ext::ModelSources() in registration order, with the extension of each
+     source's provider, until `each` returns nonzero; registers the
+     built-in extensions first. */
+  int (*model_sources)(void*,
+                       int (*each)(void*, GufoExtensionBytes owner,
+                                   GufoExtensionBytes extension),
+                       void*);
+  /* Flushes std::cout, then the reference owner's ModelSource::resolve with
+     the Hub lambdas over download::Get, as JSON: id, license, description,
+     provider, extension, extension_version and components (role, option,
+     repo, revision, entry, include, exclude). A missing source or resolver
+     fails with "no extension resolves <reference>". */
+  int (*resolve_model_source)(void*, GufoExtensionBytes reference,
+                              GufoExtensionSink json, void*);
+  /* FetchMetadata of every release concurrently, then `each` in index
+     order: failed 0 with the manifest and lock JSON, or failed 1 and the
+     error as `lock_or_error`; stops when `each` returns nonzero. */
+  int (*registry_metadata)(void*, const GufoExtensionRelease* releases,
+                           size_t count, GufoExtensionBytes cache,
+                           int (*each)(void*, size_t index, int failed,
+                                       GufoExtensionBytes manifest,
+                                       GufoExtensionBytes lock_or_error),
+                           void*);
 } GufoExtensionHost;
 
 /* Runs `gufo extension` with the arguments after `extension`. On OK,
@@ -132,13 +190,22 @@ GufoExtensionStatus gufo_extension_store_read(
     int (*entry)(void*, const GufoExtensionInstalled*),
     GufoExtensionSink message, void* context);
 
-typedef struct GufoExtensionRelease {
-  GufoExtensionBytes name;
-  GufoExtensionBytes version;
-  GufoExtensionBytes source;
-  GufoExtensionBytes revision;
-  GufoExtensionBytes digest;
-} GufoExtensionRelease;
+/* Runs `gufo model` with the arguments after `model`; as
+   gufo_extension_run. */
+GufoExtensionStatus gufo_model_run(const GufoExtensionBytes* args, size_t count,
+                                   const GufoExtensionConfig* config,
+                                   const GufoExtensionHost* host,
+                                   int32_t* exit_code);
+
+/* For the whole command line `args`: each argument to replace with an
+   installed model's path, as `replace(index, value)` with the new value
+   (u8). REJECTED with the message for a known model that is not installed.
+   A `replace` returning nonzero stops the call with STOPPED. */
+GufoExtensionStatus gufo_model_resolve_arguments(
+    const GufoExtensionBytes* args, size_t count,
+    const GufoExtensionConfig* config, const GufoExtensionHost* host,
+    int (*replace)(void*, size_t index, GufoExtensionBytes value),
+    GufoExtensionSink message, void* context);
 
 typedef struct GufoExtensionListing {
   GufoExtensionBytes name;

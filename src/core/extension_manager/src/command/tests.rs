@@ -69,6 +69,7 @@ fn config() -> Config {
         os_name: "Linux".into(),
         module_suffix: ".so".into(),
         user_data_directory: None,
+        builtin_models: Vec::new(),
     }
 }
 

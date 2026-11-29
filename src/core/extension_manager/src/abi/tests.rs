@@ -23,8 +23,10 @@ struct State {
     message: Vec<u8>,
     directories: Vec<Vec<u8>>,
     entries: Vec<Vec<u8>>,
+    /// The `replace` calls of `gufo_model_resolve_arguments`.
+    replaced: Vec<(usize, Vec<u8>)>,
     listings: Vec<Listed>,
-    /// `entry` and `each` answer this.
+    /// `entry` and `replace` answer this.
     stop: c_int,
 }
 
@@ -114,6 +116,16 @@ unsafe extern "C" fn entry(
     state.stop
 }
 
+unsafe extern "C" fn replace(
+    context: *mut c_void,
+    index: usize,
+    value: GufoExtensionBytes,
+) -> c_int {
+    let state = state(context);
+    state.replaced.push((index, view(value)));
+    state.stop
+}
+
 unsafe extern "C" fn each(context: *mut c_void, listing: *const GufoExtensionListing) -> c_int {
     // SAFETY: the crate passes a valid listing for the call.
     let listing = unsafe { &*listing };
@@ -154,6 +166,13 @@ fn table(state: &mut State) -> GufoExtensionHost {
         check_conflicts_installed: None,
         check_dependencies: None,
         verify_module: None,
+        hub_api: None,
+        hub_file: None,
+        fetch_models: None,
+        clone_file: None,
+        model_sources: None,
+        resolve_model_source: None,
+        registry_metadata: None,
     }
 }
 
@@ -165,6 +184,7 @@ fn config(suffix: &'static [u8]) -> GufoExtensionConfig {
         os_name: GufoExtensionBytes::of(b"Linux"),
         module_suffix: GufoExtensionBytes::of(suffix),
         user_data_directory: empty,
+        builtin_models: GufoExtensionBytes::of(b"[]"),
     }
 }
 
@@ -305,6 +325,118 @@ fn store_read_reports_the_directory_then_entries() {
         gufo_extension_store_read(&config, None, Some(entry), Some(sink), ptr::null_mut())
     };
     assert_eq!(status, GufoExtensionStatus::Internal);
+    env::set("GUFO_EXTENSIONS_DIR", None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn model_run_checks_like_extension_run() {
+    let mut state = State::default();
+    let host = table(&mut state);
+    let config = config(b".so");
+    let mut code = -1;
+    // SAFETY: null with a zero count, and valid other pointers.
+    let status = unsafe { gufo_model_run(ptr::null(), 0, &config, &host, &mut code) };
+    assert_eq!((status, code), (GufoExtensionStatus::Ok, 2));
+    assert!(state.out.starts_with(b"Usage: gufo model <COMMAND>"));
+    // SAFETY: as above; the crate must refuse the nonzero count.
+    let status = unsafe { gufo_model_run(ptr::null(), 1, &config, &host, &mut code) };
+    assert_eq!(status, GufoExtensionStatus::Internal);
+    // SAFETY: as above.
+    let status = unsafe { gufo_model_run(ptr::null(), 0, &config, &host, ptr::null_mut()) };
+    assert_eq!(status, GufoExtensionStatus::Internal);
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let panic = [GufoExtensionBytes::of(b"--test-panic")];
+    // SAFETY: as above.
+    let status = unsafe { gufo_model_run(panic.as_ptr(), 1, &config, &host, &mut code) };
+    std::panic::set_hook(hook);
+    assert_eq!(status, GufoExtensionStatus::Internal);
+
+    // `list` needs the model sources, which this table leaves out.
+    let _env = env::lock();
+    let root = crate::fs::scratch("abi-model");
+    env::set("GUFO_MODELS_DIR", Some(&root));
+    env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
+    let list = [GufoExtensionBytes::of(b"list")];
+    // SAFETY: as above.
+    let status = unsafe { gufo_model_run(list.as_ptr(), 1, &config, &host, &mut code) };
+    assert_eq!(status, GufoExtensionStatus::Internal);
+    env::set("GUFO_MODELS_DIR", None);
+    env::set("GUFO_EXTENSIONS_DIR", None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn resolve_arguments_reports_each_replacement() {
+    let _env = env::lock();
+    let root = crate::fs::scratch("abi-arguments");
+    env::set("GUFO_MODELS_DIR", Some(&root));
+    env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
+    std::fs::write(
+        root.join("installed.json"),
+        br#"{"schema":1,"models":[{"id":"m","components":[{"option":"--model","entry":"a/b"}]}]}"#,
+    )
+    .unwrap();
+    let call = |state: &mut State, args: &[&[u8]]| {
+        let views: Vec<GufoExtensionBytes> =
+            args.iter().map(|arg| GufoExtensionBytes::of(arg)).collect();
+        let (config, host) = (config(b".so"), table(state));
+        let context = host.context;
+        // SAFETY: every pointer is valid for the call.
+        unsafe {
+            let (args, count) = (views.as_ptr(), views.len());
+            let sink = Some(sink as unsafe extern "C" fn(*mut c_void, *const u8, usize));
+            gufo_model_resolve_arguments(args, count, &config, &host, Some(replace), sink, context)
+        }
+    };
+    let args: [&[u8]; 8] = [
+        b"gufo",
+        b"serve",
+        b"--model",
+        b"m",
+        b"-m",
+        b"x",
+        b"--model=m",
+        b"-m",
+    ];
+    let mut state = State::default();
+    assert_eq!(call(&mut state, &args), GufoExtensionStatus::Ok);
+    let path = crate::fs::bytes(&root.join("m").join("a").join("b")).to_vec();
+    let prefixed = [&b"--model="[..], &path].concat();
+    assert_eq!(state.replaced, [(3, path.clone()), (6, prefixed)]);
+    let mut state = State {
+        stop: 1,
+        ..State::default()
+    };
+    assert_eq!(call(&mut state, &args), GufoExtensionStatus::Stopped);
+    assert_eq!(state.replaced.len(), 1);
+    // A reference asks for the model sources, which this table leaves out.
+    let mut state = State::default();
+    let reference: [&[u8]; 4] = [b"gufo", b"serve", b"-m", b"a/b"];
+    assert_eq!(call(&mut state, &reference), GufoExtensionStatus::Internal);
+    for skipped in [&b"model"[..], b"extension", b"help"] {
+        let mut state = State::default();
+        let args: [&[u8]; 4] = [b"gufo", skipped, b"--model", b"m"];
+        assert_eq!(call(&mut state, &args), GufoExtensionStatus::Ok);
+        assert!(state.replaced.is_empty());
+    }
+    let config = config(b".so");
+    // SAFETY: a null `replace` is refused before any call.
+    let status = unsafe {
+        let host = table(&mut state);
+        gufo_model_resolve_arguments(
+            ptr::null(),
+            0,
+            &config,
+            &host,
+            None,
+            Some(sink),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, GufoExtensionStatus::Internal);
+    env::set("GUFO_MODELS_DIR", None);
     env::set("GUFO_EXTENSIONS_DIR", None);
     let _ = std::fs::remove_dir_all(root);
 }

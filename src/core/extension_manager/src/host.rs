@@ -1,10 +1,26 @@
-//! What the command asks of C++ (`GufoExtensionHost`): console output, the
+//! What the commands ask of C++ (`GufoExtensionHost`): console output, the
 //! platform facilities std lacks or spells differently, SHA-256, the HTTPS
-//! transport, module loading and the extension registry. A host
-//! `std::exception` comes back as `Error::Message` with its `what()`.
+//! transport, module loading, the extension registry, and for `gufo model`
+//! the Hugging Face transfer and the model sources. A host `std::exception`
+//! comes back as `Error::Message` with its `what()`.
 
 use crate::error::Result;
+use crate::index::Release;
 use std::path::Path;
+
+/// One file `fetch_models` brings into `<store>/blobs/<sha256>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub repo: String,
+    pub revision: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// What `registry_metadata` read for one release: the manifest and lock
+/// JSON, or the error.
+pub type Metadata = std::result::Result<(Vec<u8>, Vec<u8>), Vec<u8>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stream {
@@ -55,6 +71,20 @@ pub trait Host {
     ) -> Result<()>;
     /// `extension_modules::Verify(path)`.
     fn verify_module(&mut self, path: &Path) -> Result<()>;
+    /// The body of `<HF endpoint>/api/<path>`, at most `limit` bytes.
+    fn hub_api(&mut self, path: &[u8], limit: u64) -> Result<Vec<u8>>;
+    /// The body of `repo`'s `path` at `revision`, at most `limit` bytes.
+    fn hub_file(&mut self, repo: &str, revision: &str, path: &str, limit: u64) -> Result<Vec<u8>>;
+    /// `download::Fetch(items, store, {connections})`.
+    fn fetch_models(&mut self, items: &[Item], store: &Path, connections: u32) -> Result<()>;
+    /// `platform::CloneFile`: false when no reflink was made.
+    fn clone_file(&mut self, from: &Path, to: &Path) -> Result<bool>;
+    /// The model sources, owner and extension, in registration order.
+    fn model_sources(&mut self) -> Result<Vec<(String, String)>>;
+    /// The model the source of `reference`'s owner resolves, as JSON.
+    fn resolve_model_source(&mut self, reference: &[u8]) -> Result<Vec<u8>>;
+    /// `FetchMetadata` of each release, in order.
+    fn registry_metadata(&mut self, releases: &[Release], cache: &Path) -> Result<Vec<Metadata>>;
 }
 
 /// Writes the concatenated parts.
@@ -93,6 +123,22 @@ pub mod test {
         pub env: Vec<(Vec<u8>, Vec<u8>)>,
         pub hashers: Vec<Vec<u8>>,
         pub locks: usize,
+        /// `hub_api` bodies by path, `hub_file` ones by `repo/revision/path`.
+        pub hub: HashMap<Vec<u8>, Vec<u8>>,
+        /// What `fetch_models` was asked for; each blob gets `blob(sha256)`.
+        pub fetched: Vec<Item>,
+        /// `clone_file` makes a copy and answers true.
+        pub reflinks: bool,
+        pub sources: Vec<(String, String)>,
+        /// `resolve_model_source` answers by reference.
+        pub resolved: HashMap<Vec<u8>, Vec<u8>>,
+        /// `registry_metadata` answers by release name.
+        pub metadata: HashMap<String, Metadata>,
+    }
+
+    /// The content `fetch_models` writes for a blob.
+    pub fn blob(sha256: &str) -> Vec<u8> {
+        format!("blob {sha256}").into_bytes()
     }
 
     impl Script {
@@ -285,6 +331,59 @@ pub mod test {
 
         fn verify_module(&mut self, path: &Path) -> Result<()> {
             self.call("verify_module", fs::bytes(path))
+        }
+
+        fn hub_api(&mut self, path: &[u8], _limit: u64) -> Result<Vec<u8>> {
+            self.call("hub_api", path)?;
+            let missing = || fail(&[b"no Hub body for ", path]);
+            self.hub.get(path).cloned().ok_or_else(missing)
+        }
+
+        fn hub_file(&mut self, repo: &str, revision: &str, path: &str, _: u64) -> Result<Vec<u8>> {
+            let key = format!("{repo}/{revision}/{path}").into_bytes();
+            self.call("hub_file", &key)?;
+            let missing = || fail(&[b"no Hub body for ", &key]);
+            self.hub.get(&key).cloned().ok_or_else(missing)
+        }
+
+        fn fetch_models(&mut self, items: &[Item], store: &Path, connections: u32) -> Result<()> {
+            self.call("fetch_models", connections.to_string().as_bytes())?;
+            std::fs::create_dir_all(store.join("blobs")).unwrap();
+            for item in items {
+                let blob = store.join("blobs").join(&item.sha256);
+                std::fs::write(blob, super::test::blob(&item.sha256)).unwrap();
+            }
+            self.fetched.extend_from_slice(items);
+            Ok(())
+        }
+
+        fn clone_file(&mut self, from: &Path, to: &Path) -> Result<bool> {
+            self.call("clone_file", fs::bytes(to))?;
+            Ok(self.reflinks && std::fs::copy(from, to).is_ok())
+        }
+
+        fn model_sources(&mut self) -> Result<Vec<(String, String)>> {
+            self.call("model_sources", &[])?;
+            Ok(self.sources.clone())
+        }
+
+        fn resolve_model_source(&mut self, reference: &[u8]) -> Result<Vec<u8>> {
+            self.call("resolve_model_source", reference)?;
+            let missing = || fail(&[b"no extension resolves ", reference]);
+            self.resolved.get(reference).cloned().ok_or_else(missing)
+        }
+
+        fn registry_metadata(&mut self, releases: &[Release], _: &Path) -> Result<Vec<Metadata>> {
+            let names: Vec<&str> = releases.iter().map(|r| r.name.as_str()).collect();
+            self.call("registry_metadata", names.join(",").as_bytes())?;
+            let missing = |name: &str| Err(format!("no metadata for {name}").into_bytes());
+            let answer = |r: &Release| {
+                self.metadata
+                    .get(&r.name)
+                    .cloned()
+                    .unwrap_or_else(|| missing(&r.name))
+            };
+            Ok(releases.iter().map(answer).collect())
         }
     }
 }

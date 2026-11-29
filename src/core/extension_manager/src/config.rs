@@ -14,6 +14,8 @@ pub struct Config {
     pub module_suffix: String,
     /// `platform::UserDataDirectory()`; `None` when unknown.
     pub user_data_directory: Option<PathBuf>,
+    /// `BuiltinModelCatalog()`: the built-in extensions' models and locks.
+    pub builtin_models: Vec<u8>,
 }
 
 impl Config {

@@ -60,6 +60,7 @@ pub struct GufoExtensionConfig {
     pub module_suffix: GufoExtensionBytes,
     /// Empty when unknown.
     pub user_data_directory: GufoExtensionBytes,
+    pub builtin_models: GufoExtensionBytes,
 }
 
 type Context = *mut c_void;
@@ -68,6 +69,8 @@ type Bytes = GufoExtensionBytes;
 pub type Query = unsafe extern "C" fn(Context, Bytes, GufoExtensionSink, *mut c_void) -> c_int;
 pub type Unary = unsafe extern "C" fn(Context, Bytes) -> c_int;
 pub type Binary = unsafe extern "C" fn(Context, Bytes, Bytes) -> c_int;
+/// A callback that reports pairs to `each`.
+pub type Pairs = unsafe extern "C" fn(Context, Option<Each>, *mut c_void) -> c_int;
 
 #[repr(C)]
 pub struct GufoExtensionHost {
@@ -97,13 +100,52 @@ pub struct GufoExtensionHost {
     pub sha256_finish:
         Option<unsafe extern "C" fn(Context, u64, GufoExtensionSink, *mut c_void) -> c_int>,
     pub module_build_id: Option<Query>,
-    pub builtin_extensions:
-        Option<unsafe extern "C" fn(Context, Option<Each>, *mut c_void) -> c_int>,
+    pub builtin_extensions: Option<Pairs>,
     pub check_conflicts_builtin: Option<Binary>,
     pub check_conflicts_installed: Option<Binary>,
     pub check_dependencies:
         Option<unsafe extern "C" fn(Context, Bytes, *const Bytes, usize, Bytes) -> c_int>,
     pub verify_module: Option<Unary>,
+    pub hub_api:
+        Option<unsafe extern "C" fn(Context, Bytes, u64, GufoExtensionSink, *mut c_void) -> c_int>,
+    pub hub_file: Option<
+        unsafe extern "C" fn(
+            Context,
+            Bytes,
+            Bytes,
+            Bytes,
+            u64,
+            GufoExtensionSink,
+            *mut c_void,
+        ) -> c_int,
+    >,
+    pub fetch_models:
+        Option<unsafe extern "C" fn(Context, *const GufoModelItem, usize, Bytes, u32) -> c_int>,
+    pub clone_file: Option<unsafe extern "C" fn(Context, Bytes, Bytes, *mut u8) -> c_int>,
+    pub model_sources: Option<Pairs>,
+    pub resolve_model_source: Option<Query>,
+    pub registry_metadata: Option<
+        unsafe extern "C" fn(
+            Context,
+            *const GufoExtensionRelease,
+            usize,
+            Bytes,
+            Option<EachMetadata>,
+            *mut c_void,
+        ) -> c_int,
+    >,
+}
+
+/// `registry_metadata`'s report of release `index`.
+pub type EachMetadata = unsafe extern "C" fn(*mut c_void, usize, c_int, Bytes, Bytes) -> c_int;
+
+#[repr(C)]
+pub struct GufoModelItem {
+    pub repo: GufoExtensionBytes,
+    pub revision: GufoExtensionBytes,
+    pub path: GufoExtensionBytes,
+    pub sha256: GufoExtensionBytes,
+    pub size: u64,
 }
 
 #[repr(C)]
