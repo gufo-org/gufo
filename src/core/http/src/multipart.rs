@@ -53,11 +53,11 @@ pub enum Failure {
 
 /// One field of a form.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Field<'a> {
-    pub name: &'a [u8],
+pub struct Field<'n, 'b> {
+    pub name: &'n [u8],
     /// Its Content-Disposition has a `filename` (or `filename*`) parameter.
     pub has_filename: bool,
-    pub content: &'a [u8],
+    pub content: &'b [u8],
 }
 
 /// Reads the form in `body`, handing each field to `on_field` in order, each
@@ -66,11 +66,11 @@ pub struct Field<'a> {
 /// preamble, but then a malformed first boundary line would drop the parts up
 /// to the next one without an error. An epilogue after the last boundary is
 /// ignored.
-pub fn parse(
+pub fn parse<'b>(
     content_type: &[u8],
-    body: &[u8],
+    body: &'b [u8],
     limits: Limits,
-    on_field: &mut dyn FnMut(Field<'_>) -> bool,
+    on_field: &mut dyn FnMut(Field<'_, 'b>) -> bool,
 ) -> Result<(), Failure> {
     let boundary = boundary(content_type)?;
     // CRLF "--" boundary; the first delimiter lacks the CRLF.

@@ -1503,7 +1503,6 @@ endfunction()
 
     add_executable(video_api_test
       tests/cli/video_api_test.cpp
-      src/cli/serve/multipart.cpp
       src/cli/serve/video_api.cpp
       src/cli/serve/video_jobs.cpp
     )
@@ -1512,6 +1511,21 @@ endfunction()
     add_test(NAME video_api_test COMMAND video_api_test)
     set_tests_properties(video_api_test PROPERTIES
       LABELS "cpu;server;api;video;minimax-h3;quality")
+
+    # The Rust video request decoder against the frozen C++ handler; no
+    # sockets, device, model or job storage.
+    add_executable(video_request_test
+      tests/cli/video_request_test.cpp
+      tests/cli/video_api_reference.cpp
+      src/cli/serve/multipart.cpp
+      src/cli/serve/video_api.cpp
+      src/cli/serve/video_jobs.cpp
+    )
+    target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
+      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
+    add_test(NAME video_request_test COMMAND video_request_test)
+    set_tests_properties(video_request_test PROPERTIES
+      LABELS "cpu;server;api;video;minimax-h3;correctness")
   endif()
 
   add_test(NAME h3_profile_test

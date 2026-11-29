@@ -709,6 +709,8 @@ presets and numerical qualification are documented in the
 Create requests accept both `application/json` and OpenAI-client-compatible
 `multipart/form-data`; duplicate form fields, malformed boundaries, unsupported
 media types, and reference-image parts fail explicitly.
+`src/core/video_request` decodes the body; C++ keeps the preset,
+output-format and keyframe checks, which need the provider.
 Optional `first_frame` and `last_frame` anchors condition generation on a
 keyframe, alone or together: a base64 PNG, JPEG or WebP data URL in JSON, or a
 file part in multipart. Remote URLs are not fetched. With an anchor, `size`
@@ -2074,6 +2076,8 @@ lazily in the worker. Control characters are escaped in log lines.
   caller, against a frozen copy of the C++ handler it replaced.
 - `image_request_test`: the Rust image request decoder through its OpenAI and
   sdapi callers, against frozen copies of the C++ handlers it replaced.
+- `video_request_test`: the Rust video request decoder through its C++
+  caller, against a frozen copy of the C++ handler it replaced.
 - Per-model serving tests: greedy/sampled decoding, batching, cache reuse and
   cancellation. Use the affected model's benchmark README for commands and limits.
 

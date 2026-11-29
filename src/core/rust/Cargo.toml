@@ -33,4 +33,5 @@ gufo-safetensors = { path = "../safetensors" }
 gufo-speech-request = { path = "../speech_request" }
 gufo-speech-stream = { path = "../speech_stream" }
 gufo-tokenizer-json = { path = "../tokenizer_json" }
+gufo-video-request = { path = "../video_request" }
 gufo-websocket = { path = "../websocket" }

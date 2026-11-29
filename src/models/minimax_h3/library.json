@@ -24,6 +24,7 @@
     "minimax_h3_vision_tower_hip_test",
     "video_api_test",
     "video_cli_test",
-    "video_jobs_test"
+    "video_jobs_test",
+    "video_request_test"
   ]
 }

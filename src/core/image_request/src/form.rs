@@ -39,7 +39,7 @@ pub struct Form {
 }
 
 impl Form {
-    fn take(&mut self, field: Field<'_>, host: &mut impl Host) -> Outcome<()> {
+    fn take(&mut self, field: Field<'_, '_>, host: &mut impl Host) -> Outcome<()> {
         let (name, data) = (field.name, field.content);
         if name == b"image" || name == b"image[]" {
             if self.uploads.len() == MAX_IMAGES || data.len() > MAX_IMAGE_BYTES - self.image_bytes {
