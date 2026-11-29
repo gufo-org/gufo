@@ -13,7 +13,7 @@ namespace gufo::hip {
 // RDNA 3.5 integrated APUs.
 //
 //   gfx1151  Strix Halo   Radeon 8060S / 8050S   40 CU  LPDDR5X 256-bit
-//   gfx1150  Strix Point  Radeon 890M            16 CU  DDR5    128-bit
+//   gfx1150  Strix Point  Radeon 890M            16 CU  DDR5 or LPDDR5X
 //
 // Both expose Wave32 and the same instruction set, so every kernel in this
 // repository runs unmodified on either part. What differs is scale: the CU
@@ -55,14 +55,13 @@ inline constexpr std::string_view kGfx1151 = "gfx1151";
   return "unsupported AMD GPU";
 }
 
-// Unified memory type shipped with each part. Strix Halo pairs its iGPU with
-// LPDDR5X on a 256-bit bus; Strix Point uses DDR5 on 128 bits. The fingerprint
-// carries this string, so it must follow the part rather than a default.
+// Unified memory type shipped with each part. Strix Halo always pairs its iGPU
+// with LPDDR5X on a 256-bit bus, so the part determines the type. Strix Point
+// can ship with either DDR5 or LPDDR5X depending on the laptop, so the part
+// alone does not determine it and the fingerprint reports the shared "Unified"
+// kind instead of guessing a module type.
 [[nodiscard]] constexpr std::string_view Rdna35MemoryType(
     std::string_view arch) noexcept {
-  if (IsStrixPoint(arch)) {
-    return "DDR5 (Unified)";
-  }
   if (IsStrixHalo(arch)) {
     return "LPDDR5X (Unified)";
   }
