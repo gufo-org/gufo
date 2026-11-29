@@ -65,7 +65,19 @@ std::optional<ChatRequest> ConstrainChatRequest(
     *tool_format = selected.format;
   if (tool_dialect)
     *tool_dialect = dialect_id;
-  if (!request.response_format &&
+  // A request that allows no calls (no tools, or tool_choice "none") after
+  // earlier calls keeps the prompt but bans the call marker: a model primed by
+  // the history still reaches for a tool, and must answer in text instead
+  // (#1232; Open WebUI ends tool loops with tools [] and tool_choice "none").
+  // Without calls in the history the marker stays ordinary text (#373).
+  const bool forbid_calls =
+      !request.response_format &&
+      (request.tools.empty() ||
+       request.tool_choice == ChatRequest::ToolChoice::kNone) &&
+      std::ranges::any_of(request.messages, [](const auto& message) {
+        return !message.tool_calls.empty();
+      });
+  if (!request.response_format && !forbid_calls &&
       (request.tools.empty() ||
        request.tool_choice == ChatRequest::ToolChoice::kNone))
     return std::nullopt;
@@ -73,6 +85,30 @@ std::optional<ChatRequest> ConstrainChatRequest(
   auto instruction = request.response_format ? request.response_format->prompt()
                                              : std::string();
   auto grammar = request.response_format;
+  const auto reasoning = runner.ReasoningGrammarMarkers(request).value_or(
+      runner.ReasoningDelimiters());
+  // Under the ban, a grammar close that extends the parser's (Inkling: the
+  // text block's framing after <|end_message|>) is strict, the thought is
+  // required and the parser's close ends the answer: the model thinks, then
+  // answers in one text block. A call block before, after or instead of the
+  // thought would otherwise reach the client as content, and banning only its
+  // marker leaves a model that re-plans the call in a loop.
+  std::size_t strict_close = 0;
+  if (forbid_calls) {
+    const auto parsed = runner.ReasoningDelimiters().close;
+    if (!parsed.empty() && reasoning.close.size() > parsed.size() &&
+        reasoning.close.starts_with(parsed))
+      strict_close = parsed.size();
+    const std::string_view end =
+        strict_close ? std::string_view(parsed) : std::string_view();
+    const auto native_syntax = runner.ToolGrammarSyntax(request);
+    grammar = native_syntax
+                  ? sampling::JsonConstraint::WithoutTools(*native_syntax, end)
+              : selected.format ? sampling::JsonConstraint::WithoutTools(
+                                      *selected.format, end)
+                                : sampling::JsonConstraint::WithoutTools(
+                                      *selected.dialect->syntax, end);
+  }
   if (!request.tools.empty() &&
       request.tool_choice != ChatRequest::ToolChoice::kNone) {
     std::vector<sampling::JsonConstraint::Tool> tools;
@@ -137,13 +173,13 @@ std::optional<ChatRequest> ConstrainChatRequest(
   // model whose lowest effort still thinks (Inkling): the grammar leaves it
   // room, as the response parsers do.
   const auto initial = runner.InitialOutputState(request);
-  const auto reasoning = runner.ReasoningGrammarMarkers(request).value_or(
-      runner.ReasoningDelimiters());
   if (initial == ext::InitialOutputState::kReasoning)
-    grammar = sampling::JsonConstraint::WithReasoning(grammar, reasoning.close);
-  else if (initial == ext::InitialOutputState::kAuto && !reasoning.open.empty())
     grammar = sampling::JsonConstraint::WithReasoning(grammar, reasoning.close,
-                                                      reasoning.open);
+                                                      {}, strict_close);
+  else if (initial == ext::InitialOutputState::kAuto && !reasoning.open.empty())
+    grammar = sampling::JsonConstraint::WithReasoning(
+        grammar, reasoning.close, reasoning.open, strict_close,
+        strict_close != 0);
   sampling->constraint = runner.BindConstraint(grammar);
   return constrained;
 }

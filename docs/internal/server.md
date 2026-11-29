@@ -1175,7 +1175,15 @@ the backend cannot constrain sampling, an unmet `required` choice still returns
 Stops and token limits terminate normally. Responses streams may retain a partial
 call with `status: "incomplete"`; clients must execute only completed calls.
 With no tools or `tool_choice:"none"`, tool markers are ordinary text and do
-not interrupt reasoning or delay streaming.
+not interrupt reasoning or delay streaming. Once the history holds a call, a
+request that allows none (no tools, as Open WebUI sends to end a tool loop, or
+`tool_choice:"none"`) keeps its prompt, but the grammar bans the selected
+dialect's call marker from the answer: a model primed by the earlier calls
+answers in text instead of returning raw call markup as content. Reasoning may
+still mention the marker. Where the runner's grammar close extends the
+parser's (Inkling's text block framing after `<|end_message|>`), the banned
+answer is a thought followed by one text block, so a call block cannot pass as
+reasoning, open the turn or follow the answer.
 
 Stop sequences match accepted output bytes, including reasoning and tool
 markup, before streaming or response parsing. Partial prefixes are buffered;

@@ -2396,17 +2396,22 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::OpenToolParameters(
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
     std::shared_ptr<const JsonConstraint> answer, std::string_view close,
-    std::string_view open) {
+    std::string_view open, std::size_t strict, bool open_required) {
   if (close.empty())
     throw std::invalid_argument("reasoning close delimiter must not be empty");
+  if (strict >= close.size())
+    throw std::invalid_argument("strict reasoning close must end inside it");
+  if (open_required && open.empty())
+    throw std::invalid_argument(
+        "a required reasoning opener must not be empty");
   // Cache separately from schema compilation. No mutable phase belongs to the
   // model or cache: the normal grammar stack carries it through sampler copies,
   // draft rejection and request restart.
   using Key = std::tuple<std::shared_ptr<const JsonConstraint>, std::string,
-                         std::string>;
+                         std::string, std::size_t, bool>;
   static std::mutex mutex;
   static std::map<Key, std::shared_ptr<const JsonConstraint>> cache;
-  Key key{answer, std::string(close), std::string(open)};
+  Key key{answer, std::string(close), std::string(open), strict, open_required};
   {
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
@@ -2451,7 +2456,9 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
         transitions[matched].set(byte);
       }
       for (std::size_t matched = 0; matched <= close.size(); ++matched) {
-        if (transitions[matched].none())
+        // Past `strict` bytes of the close, only its next byte continues.
+        if (transitions[matched].none() ||
+            (strict && prefix >= strict && matched != prefix + 1))
           continue;
         const auto terminal = kTerminal | grammar->classes_.size();
         grammar->classes_.push_back(transitions[matched]);
@@ -2466,12 +2473,16 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
   }
   if (!open.empty()) {
     // Reasoning is not open yet: the output either starts with the provider's
-    // opener, then reasons, or answers directly.
+    // opener, then reasons, or (unless the opener is required) answers
+    // directly.
     Sequence opened;
     for (const unsigned char byte : open)
       opened.push_back(kTerminal | byte);
     opened.push_back(grammar->root_);
-    grammar->rules_.push_back({{answer->root_}, std::move(opened)});
+    if (open_required)
+      grammar->rules_.push_back({std::move(opened)});
+    else
+      grammar->rules_.push_back({{answer->root_}, std::move(opened)});
     grammar->root_ = grammar->rules_.size() - 1;
   }
   const std::lock_guard lock(mutex);
@@ -2498,20 +2509,41 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithTools(
                     &syntax);
 }
 
+std::shared_ptr<const JsonConstraint> JsonConstraint::WithoutTools(
+    ToolFormat format, std::string_view end) {
+  return BuildTools(nullptr, {}, false, false,
+                    format == ToolFormat::kJson ? nullptr : &Syntax(format),
+                    /*forbid_calls=*/true, end);
+}
+
+std::shared_ptr<const JsonConstraint> JsonConstraint::WithoutTools(
+    const ToolSyntax& syntax, std::string_view end) {
+  if (syntax.open.empty())
+    Invalid("a tool syntax needs an open literal");
+  return BuildTools(nullptr, {}, false, false, &syntax, /*forbid_calls=*/true,
+                    end);
+}
+
 // Without a syntax, calls use the JSON envelope a non-native model is
 // instructed to write.
 std::shared_ptr<const JsonConstraint> JsonConstraint::BuildTools(
     std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
-    bool required, bool parallel, const ToolSyntax* syntax) {
-  if (tools.empty())
+    bool required, bool parallel, const ToolSyntax* syntax, bool forbid_calls,
+    std::string_view forbid_end) {
+  if (tools.empty() && !forbid_calls)
     return answer;
   using Key =
       std::tuple<std::shared_ptr<const JsonConstraint>, std::vector<Tool>, bool,
-                 bool, std::optional<ToolSyntax>>;
+                 bool, std::optional<ToolSyntax>, bool, std::string>;
   static std::mutex mutex;
   static std::map<Key, std::shared_ptr<const JsonConstraint>> cache;
-  const Key key{answer, tools, required, parallel,
-                syntax ? std::optional<ToolSyntax>(*syntax) : std::nullopt};
+  const Key key{answer,
+                tools,
+                required,
+                parallel,
+                syntax ? std::optional<ToolSyntax>(*syntax) : std::nullopt,
+                forbid_calls,
+                std::string(forbid_end)};
   {
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
@@ -2615,7 +2647,55 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::BuildTools(
     }
     return base;
   };
-  const auto prose = plain_answer ? text(calls) : UINT32_MAX;
+  const auto prose = plain_answer && !forbid_calls ? text(calls) : UINT32_MAX;
+  if (forbid_calls) {
+    // Text whose automaton never completes the marker; a complete
+    // `forbid_end` ends it. The states are the proper prefixes of both
+    // literals, each byte moving to the longest suffix that is one.
+    std::vector<std::string> states{""};
+    for (const std::string_view literal : {marker, forbid_end})
+      for (std::size_t length = 1; length < literal.size(); ++length)
+        if (std::ranges::find(states, literal.substr(0, length)) ==
+            states.end())
+          states.emplace_back(literal.substr(0, length));
+    check_capacity(states.size() + 1, states.size() * 256, 0);
+    const auto base = static_cast<std::uint32_t>(grammar->rules_.size());
+    grammar->rules_.resize(base + states.size());
+    const auto ended = static_cast<std::uint32_t>(grammar->rules_.size());
+    grammar->rules_.push_back({{}});
+    for (std::size_t state = 0; state < states.size(); ++state) {
+      grammar->rules_[base + state].push_back({});
+      std::map<std::uint32_t, std::bitset<256>> transitions;
+      for (unsigned byte = 0; byte < 256; ++byte) {
+        const auto candidate = states[state] + static_cast<char>(byte);
+        if (candidate.ends_with(marker))
+          continue;
+        if (!forbid_end.empty() && candidate.ends_with(forbid_end)) {
+          transitions[ended].set(byte);
+          continue;
+        }
+        std::size_t next = 0;
+        for (std::size_t other = 1; other < states.size(); ++other)
+          if (states[other].size() > states[next].size() &&
+              candidate.ends_with(states[other]))
+            next = other;
+        transitions[base + static_cast<std::uint32_t>(next)].set(byte);
+      }
+      for (const auto& [target, bytes] : transitions) {
+        const auto terminal = kTerminal | grammar->classes_.size();
+        grammar->classes_.push_back(bytes);
+        grammar->rules_[base + state].push_back(
+            {static_cast<std::uint32_t>(terminal), target});
+      }
+    }
+    grammar->root_ = base;
+    const std::lock_guard lock(mutex);
+    if (const auto found = cache.find(key); found != cache.end())
+      return found->second;
+    if (cache.size() >= 16)
+      cache.erase(cache.begin());
+    return cache.emplace(key, std::move(grammar)).first->second;
+  }
   // As in llama.cpp's DeepSeek V4 and Qwen3-Coder parsers, calls end the
   // output: parallel calls share one DeepSeek block, Qwen calls may follow
   // each other, and no text may follow them. Text after a call is where

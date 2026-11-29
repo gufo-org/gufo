@@ -162,10 +162,16 @@ public:
   // empty `open` the phase is already open, as when the prompt opened it. A
   // non-empty `open` is the provider's complete opener (it may span tokens and
   // include whitespace): the output either starts with it and reasons, or
-  // starts with the answer. An empty `close` is std::invalid_argument.
+  // starts with the answer; `open_required` drops the direct answer. A
+  // non-zero `strict` is a length of `close`: once the phase has written that
+  // much of it, it must write the rest. ConstrainChatRequest uses both for a
+  // banned call after earlier ones on a runner whose grammar close extends the
+  // parser's (Inkling): the thought, then a text block. An empty `close`, a
+  // `strict` past its end or a required empty `open` is std::invalid_argument.
   static std::shared_ptr<const JsonConstraint> WithReasoning(
       std::shared_ptr<const JsonConstraint> answer,
-      std::string_view close = "</think>", std::string_view open = {});
+      std::string_view close = "</think>", std::string_view open = {},
+      std::size_t strict = 0, bool open_required = false);
   using Tool = std::pair<std::string, std::shared_ptr<const JsonConstraint>>;
   static std::shared_ptr<const JsonConstraint> WithTools(
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
@@ -176,6 +182,15 @@ public:
   static std::shared_ptr<const JsonConstraint> WithTools(
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
       bool required, bool parallel, const ToolSyntax& syntax);
+  // Free text that never writes the call marker: a request that allows no
+  // calls after earlier ones, where a model that still reaches for a tool must
+  // answer in text instead of returning raw call markup as content. A
+  // non-empty `end` ends the text: nothing may follow it (Inkling's
+  // <|end_message|>, so a second block cannot open with a function name).
+  static std::shared_ptr<const JsonConstraint> WithoutTools(
+      ToolFormat format = ToolFormat::kJson, std::string_view end = {});
+  static std::shared_ptr<const JsonConstraint> WithoutTools(
+      const ToolSyntax& syntax, std::string_view end = {});
 
   [[nodiscard]] State Start() const;
   [[nodiscard]] State Advance(const State& state, unsigned char byte) const;
@@ -190,7 +205,8 @@ private:
   friend struct TokenConstraint;
   static std::shared_ptr<const JsonConstraint> BuildTools(
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
-      bool required, bool parallel, const ToolSyntax* syntax);
+      bool required, bool parallel, const ToolSyntax* syntax,
+      bool forbid_calls = false, std::string_view forbid_end = {});
   State CanonicalMaskState(const State& state, std::size_t token_bytes) const;
   State Expand(State state) const;
   // Whether `state` is still in the WithReasoning phase, or its opener.
