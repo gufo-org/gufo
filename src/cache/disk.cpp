@@ -12,6 +12,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -1975,21 +1976,58 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
     return DiskRetireResult::kMissing;
   if (it->pin_.use_count() > 1)
     return DiskRetireResult::kPinned;
+  // Matching storage is bounded by the victim's references. Retirement is
+  // also used to free space under pressure, so retain the old scan if this
+  // temporary index cannot be allocated.
+  std::set<DiskFileId> released_chunks, released_private;
+  bool indexed = false;
+  try {
+    for (const auto& c : it->manifest_->components) {
+      for (const auto& p : c.chunks)
+        released_chunks.insert(p.file);
+      for (auto p : {c.tail, c.private_state})
+        if (p)
+          released_private.insert(p->file);
+    }
+    indexed = true;
+  } catch (const std::bad_alloc&) {
+    released_chunks.clear();
+    released_private.clear();
+  }
   // Remove the index claim before attempting unlink: an I/O error can report
   // an uncertain outcome even when the directory entry has disappeared. Keep
   // dependencies untouched until the manifest-directory barrier succeeds.
   auto retired = std::move(*it);
   entries.erase(it);
   index_guard.unlock();
+  // Publication and retirement share the I/O lock. Survivor references
+  // stay stable while the index is scanned and files are removed.
+  if (indexed) {
+    for (const auto& entry : entries) {
+      if (released_chunks.empty() && released_private.empty())
+        break;
+      for (const auto& c : entry.manifest_->components) {
+        if (!released_chunks.empty())
+          for (const auto& p : c.chunks)
+            released_chunks.erase(p.file);
+        if (!released_private.empty())
+          for (auto p : {c.tail, c.private_state})
+            if (p)
+              released_private.erase(p->file);
+      }
+    }
+  }
   try {
     Remove(manifests, DiskFileName(retired.file_));
     Sync(manifests);
     for (const auto& c : retired.manifest_->components) {
       for (const auto& p : c.chunks)
-        if (!Referenced(chunks, p.file))
+        if (indexed ? released_chunks.contains(p.file)
+                    : !Referenced(chunks, p.file))
           Remove(chunks, DiskFileName(p.file));
       for (auto p : {c.tail, c.private_state})
-        if (p && !Referenced(private_files, p->file))
+        if (p && (indexed ? released_private.contains(p->file)
+                          : !Referenced(private_files, p->file)))
           Remove(private_files, DiskFileName(p->file));
     }
     if (Remove(uses, DiskFileName(retired.file_)))
