@@ -2,11 +2,14 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod frames;
+mod handshake;
 
 use gufo_ffi::guard;
 use std::ffi::{c_int, c_void};
+use std::mem::MaybeUninit;
 
 pub use frames::{Event, Reader};
+pub use handshake::{ACCEPT_LEN, accept_key};
 
 /// The frame reader of one connection.
 pub struct GufoWsReader(Reader);
@@ -128,4 +131,95 @@ pub unsafe extern "C" fn gufo_ws_reader_next(
         }
     });
     *event = next;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GufoWsAcceptStatus {
+    Ok = 0,
+    Internal = 1,
+}
+
+/// Writes the `Sec-WebSocket-Accept` value for the `key_len`-byte
+/// `Sec-WebSocket-Key` at `key` into `out`, which holds `out_len ==
+/// ACCEPT_LEN` bytes. The key is not validated.
+///
+/// # Safety
+/// `key` points to `key_len` readable bytes, or `key_len` is 0. `out` points
+/// to `out_len` writable bytes that do not overlap them, or `out_len` is 0.
+/// The output can be uninitialized. On success, every output byte is written.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_ws_accept_key(
+    key: *const u8,
+    key_len: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> GufoWsAcceptStatus {
+    guard(GufoWsAcceptStatus::Internal, || {
+        if out_len != ACCEPT_LEN {
+            return GufoWsAcceptStatus::Internal;
+        }
+        // SAFETY: the caller guarantees `key_len` readable bytes.
+        let Some(key) = (unsafe { gufo_ffi::input(key, key_len) }) else {
+            return GufoWsAcceptStatus::Internal;
+        };
+        // SAFETY: the caller guarantees writable bytes apart from `key`.
+        // MaybeUninit<u8> has the same layout and accepts uninitialized bytes.
+        let Some(out) = (unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) })
+        else {
+            return GufoWsAcceptStatus::Internal;
+        };
+        for (slot, byte) in out.iter_mut().zip(accept_key(key)) {
+            slot.write(byte);
+        }
+        GufoWsAcceptStatus::Ok
+    })
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+    use super::{ACCEPT_LEN, GufoWsAcceptStatus, gufo_ws_accept_key};
+
+    fn call(key: Option<&[u8]>, key_len: usize, out_len: usize) -> (GufoWsAcceptStatus, Vec<u8>) {
+        let mut out = vec![0u8; out_len];
+        let key = key.map_or(std::ptr::null(), <[u8]>::as_ptr);
+        // SAFETY: `key` is null or holds `key_len` bytes, and `out` holds
+        // `out_len` writable bytes.
+        let status = unsafe { gufo_ws_accept_key(key, key_len, out.as_mut_ptr(), out_len) };
+        (status, out)
+    }
+
+    #[test]
+    fn writes_the_accept_value() {
+        let key = b"dGhlIHNhbXBsZSBub25jZQ==";
+        let (status, out) = call(Some(key), key.len(), ACCEPT_LEN);
+        assert_eq!(status, GufoWsAcceptStatus::Ok);
+        assert_eq!(out, b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    }
+
+    #[test]
+    fn accepts_a_null_empty_key() {
+        let (status, out) = call(None, 0, ACCEPT_LEN);
+        assert_eq!(status, GufoWsAcceptStatus::Ok);
+        assert_eq!(out, b"Kfh9QIsMVZcl6xEPYxPHzW8SZ8w=");
+    }
+
+    #[test]
+    fn rejects_caller_bugs() {
+        let key = b"dGhlIHNhbXBsZSBub25jZQ==";
+        assert_eq!(call(None, 24, ACCEPT_LEN).0, GufoWsAcceptStatus::Internal);
+        for out_len in [0, 27, 29] {
+            assert_eq!(
+                call(Some(key), key.len(), out_len).0,
+                GufoWsAcceptStatus::Internal
+            );
+        }
+        // SAFETY: `key` holds `key.len()` bytes; `out` is null.
+        let status = unsafe {
+            gufo_ws_accept_key(key.as_ptr(), key.len(), std::ptr::null_mut(), ACCEPT_LEN)
+        };
+        assert_eq!(status, GufoWsAcceptStatus::Internal);
+    }
 }

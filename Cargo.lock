@@ -307,6 +307,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-sha1"
+version = "0.0.0"
+
+[[package]]
 name = "gufo-tokenizer-json"
 version = "0.0.0"
 dependencies = [
@@ -322,7 +326,9 @@ version = "0.0.0"
 name = "gufo-websocket"
 version = "0.0.0"
 dependencies = [
+ "gufo-base64",
  "gufo-ffi",
+ "gufo-sha1",
 ]
 
 [[package]]

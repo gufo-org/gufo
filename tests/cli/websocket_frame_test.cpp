@@ -1,4 +1,5 @@
 #include <gufo/websocket.h>
+#include <openssl/evp.h>
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "src/cli/serve/audio_stream.hpp"
 
 namespace {
 
@@ -171,7 +174,61 @@ void Check(const std::string& stream, std::vector<std::string> expected,
   if (NewActions(stream, limit) != expected)
     throw std::runtime_error("WebSocket expected actions differ");
 }
+
+// A frozen copy of the Sec-WebSocket-Accept derivation in
+// src/cli/serve/websocket.cpp as of v0.37.0, which gufo_ws_accept_key
+// replaced, for the differential test.
+std::string ReferenceAcceptKey(const std::string& key) {
+  const auto input = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
+  unsigned size = 0;
+  if (EVP_Digest(input.data(), input.size(), digest.data(), &size, EVP_sha1(),
+                 nullptr) != 1)
+    throw std::runtime_error("WebSocket handshake digest failed");
+  return gufo::server::EncodeAudioBase64(
+      std::string_view(reinterpret_cast<const char*>(digest.data()), size));
+}
+
+std::string AcceptKey(const std::string& key) {
+  std::string accept(GUFO_WS_ACCEPT_LEN, '\0');
+  if (gufo_ws_accept_key(reinterpret_cast<const std::uint8_t*>(key.data()),
+                         key.size(),
+                         reinterpret_cast<std::uint8_t*>(accept.data()),
+                         accept.size()) != GUFO_WS_ACCEPT_OK)
+    throw std::runtime_error("WebSocket accept key failed");
+  return accept;
+}
+
+void CheckAcceptKey() {
+  const std::string rfc_key = "dGhlIHNhbXBsZSBub25jZQ==";
+  if (AcceptKey(rfc_key) != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    throw std::runtime_error("WebSocket accept key differs from RFC 6455");
+  std::array<std::uint8_t, GUFO_WS_ACCEPT_LEN + 1> out{};
+  if (gufo_ws_accept_key(reinterpret_cast<const std::uint8_t*>(rfc_key.data()),
+                         rfc_key.size(), out.data(),
+                         out.size()) != GUFO_WS_ACCEPT_INTERNAL)
+    throw std::runtime_error("WebSocket accept key accepted a wrong length");
+  std::mt19937 random(1505);
+  const auto check = [](const std::string& key) {
+    if (AcceptKey(key) != ReferenceAcceptKey(key))
+      throw std::runtime_error("WebSocket accept key differs from OpenSSL");
+  };
+  for (int i = 0; i < 10000; ++i) {
+    std::string bytes(16, '\0');
+    for (auto& byte : bytes)
+      byte = static_cast<char>(random() & 255);
+    check(gufo::server::EncodeAudioBase64(bytes));
+  }
+  for (std::size_t length = 0; length <= 200; ++length) {
+    std::string bytes(length, '\0');
+    for (auto& byte : bytes)
+      byte = static_cast<char>(random() & 255);
+    check(bytes);
+  }
+}
+
 int Run() {
+  CheckAcceptKey();
   Check(Text("hello"), {"queue 1 68656c6c6f"});
   Check(Frame(false, 0, 1, "he") + Frame(true, 0, 9, "p") +
             Frame(true, 0, 0, "llo"),

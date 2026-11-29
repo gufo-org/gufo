@@ -1,9 +1,8 @@
 #include "src/cli/serve/websocket.hpp"
 
 #include <gufo/http_server.h>
-#include <openssl/evp.h>
+#include <gufo/websocket.h>
 
-#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -34,21 +33,18 @@ HttpResponse UpgradeWebSocket(const HttpRequest& request,
         .body =
             R"({"error":{"message":"invalid WebSocket handshake","code":"invalid_websocket"}})"};
   }
-  const auto input = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-  std::array<unsigned char, EVP_MAX_MD_SIZE> digest{};
-  unsigned size = 0;
-  if (EVP_Digest(input.data(), input.size(), digest.data(), &size, EVP_sha1(),
-                 nullptr) != 1)
+  std::string accept(GUFO_WS_ACCEPT_LEN, '\0');
+  if (gufo_ws_accept_key(reinterpret_cast<const std::uint8_t*>(key.data()),
+                         key.size(),
+                         reinterpret_cast<std::uint8_t*>(accept.data()),
+                         accept.size()) != GUFO_WS_ACCEPT_OK)
     throw std::runtime_error("WebSocket handshake digest failed");
   HttpResponse response;
   response.status = 101;
   response.reason = "Switching Protocols";
-  response.headers = {
-      {"Upgrade", "websocket"},
-      {"Connection", "Upgrade"},
-      {"Sec-WebSocket-Accept",
-       EncodeAudioBase64(std::string_view(
-           reinterpret_cast<const char*>(digest.data()), size))}};
+  response.headers = {{"Upgrade", "websocket"},
+                      {"Connection", "Upgrade"},
+                      {"Sec-WebSocket-Accept", std::move(accept)}};
   // Browser Realtime clients offer "realtime" (and carry their API key as a
   // second protocol); the handshake must select one they offered.
   if (HasToken(request.header("Sec-WebSocket-Protocol"), "realtime"))
