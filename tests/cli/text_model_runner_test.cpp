@@ -1448,9 +1448,10 @@ void TestProviderToolDialectSelection() {
                 R"(<tool_call>{"name":"record","arguments":{"text":"hi"}}</tool_call>)"),
         "the grammar is written in the model's own spelling");
   }
-  // Under the ban, a grammar close that extends the parser's is strict and
-  // the thought is required: Inkling's close is a text block's framing, which
-  // a call block never writes, so a call would otherwise pass as reasoning.
+  // Under the ban, a grammar close that extends the parser's is strict, the
+  // thought is required and the parser's close ends the answer: Inkling's
+  // close is a text block's framing, which a call block never writes, so a
+  // call would otherwise pass as reasoning or follow the answer.
   {
     class BlockRunner final : public FakeRunner {
     public:
@@ -1485,6 +1486,11 @@ void TestProviderToolDialectSelection() {
     Expect(accepts(grammar, "[[raw>>Use <<invoke: again?<<raw]]<<text>>No.") &&
                accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>"),
            "a banned answer is a thought, then a text block");
+    Expect(
+        accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>No.<<raw]]") &&
+            !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>No.<<raw]]record") &&
+            !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>No.<<raw]]" + call),
+        "the parser's close ends the banned answer");
     Expect(!accepts(grammar, "[[raw>>Plan.<<raw]]record" + call) &&
                !accepts(grammar, "[[raw>>Plan.<<raw]]" + call) &&
                !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>Now " + call) &&

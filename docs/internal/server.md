@@ -1177,8 +1177,8 @@ dialect's call marker from the answer: a model primed by the earlier calls
 answers in text instead of returning raw call markup as content. Reasoning may
 still mention the marker. Where the runner's grammar close extends the
 parser's (Inkling's text block framing after `<|end_message|>`), the banned
-answer is a thought followed by a text block, so a call block cannot pass as
-reasoning or open the turn.
+answer is a thought followed by one text block, so a call block cannot pass as
+reasoning, open the turn or follow the answer.
 
 Stop sequences match accepted output bytes, including reasoning and tool
 markup, before streaming or response parsing. Partial prefixes are buffered;

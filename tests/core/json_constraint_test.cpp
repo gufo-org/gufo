@@ -154,6 +154,17 @@ void TestToolChoiceNoneForbidsCalls() {
   assert(Accepts(*JsonConstraint::WithReasoning(
                      JsonConstraint::WithoutTools(syntax), "</t><b>"),
                  "plan</t>x</t><b>Answer."));
+  // An end literal: the text stops there, and the marker stays banned across
+  // the shared "<" prefix of both.
+  const auto ended = JsonConstraint::WithoutTools(syntax, "<end>");
+  assert(ended == JsonConstraint::WithoutTools(syntax, "<end>"));
+  assert(ended != JsonConstraint::WithoutTools(syntax));
+  assert(Accepts(*ended, "Answer <en <tool_cal text.<end>"));
+  assert(Accepts(*ended, "Answer without an end."));
+  assert(!Accepts(*ended, "Answer.<end>More"));
+  assert(!Accepts(*ended, "Answer.<end><tool_call>"));
+  assert(!Accepts(*ended, "<<tool_call>"));
+  assert(!Accepts(*ended, "<e<tool_call>"));
   // A required opener: no direct answer.
   const auto opened = JsonConstraint::WithReasoning(
       JsonConstraint::WithoutTools(syntax), "</t><b>", "<t>", 4, true);

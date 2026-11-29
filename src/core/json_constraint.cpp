@@ -2510,29 +2510,31 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::WithTools(
 }
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::WithoutTools(
-    ToolFormat format) {
+    ToolFormat format, std::string_view end) {
   return BuildTools(nullptr, {}, false, false,
                     format == ToolFormat::kJson ? nullptr : &Syntax(format),
-                    /*forbid_calls=*/true);
+                    /*forbid_calls=*/true, end);
 }
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::WithoutTools(
-    const ToolSyntax& syntax) {
+    const ToolSyntax& syntax, std::string_view end) {
   if (syntax.open.empty())
     Invalid("a tool syntax needs an open literal");
-  return BuildTools(nullptr, {}, false, false, &syntax, /*forbid_calls=*/true);
+  return BuildTools(nullptr, {}, false, false, &syntax, /*forbid_calls=*/true,
+                    end);
 }
 
 // Without a syntax, calls use the JSON envelope a non-native model is
 // instructed to write.
 std::shared_ptr<const JsonConstraint> JsonConstraint::BuildTools(
     std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
-    bool required, bool parallel, const ToolSyntax* syntax, bool forbid_calls) {
+    bool required, bool parallel, const ToolSyntax* syntax, bool forbid_calls,
+    std::string_view forbid_end) {
   if (tools.empty() && !forbid_calls)
     return answer;
   using Key =
       std::tuple<std::shared_ptr<const JsonConstraint>, std::vector<Tool>, bool,
-                 bool, std::optional<ToolSyntax>, bool>;
+                 bool, std::optional<ToolSyntax>, bool, std::string>;
   static std::mutex mutex;
   static std::map<Key, std::shared_ptr<const JsonConstraint>> cache;
   const Key key{answer,
@@ -2540,7 +2542,8 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::BuildTools(
                 required,
                 parallel,
                 syntax ? std::optional<ToolSyntax>(*syntax) : std::nullopt,
-                forbid_calls};
+                forbid_calls,
+                std::string(forbid_end)};
   {
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
@@ -2646,8 +2649,46 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::BuildTools(
   };
   const auto prose = plain_answer && !forbid_calls ? text(calls) : UINT32_MAX;
   if (forbid_calls) {
-    // Text whose marker automaton never completes the marker.
-    grammar->root_ = text(UINT32_MAX);
+    // Text whose automaton never completes the marker; a complete
+    // `forbid_end` ends it. The states are the proper prefixes of both
+    // literals, each byte moving to the longest suffix that is one.
+    std::vector<std::string> states{""};
+    for (const std::string_view literal : {marker, forbid_end})
+      for (std::size_t length = 1; length < literal.size(); ++length)
+        if (std::ranges::find(states, literal.substr(0, length)) ==
+            states.end())
+          states.emplace_back(literal.substr(0, length));
+    check_capacity(states.size() + 1, states.size() * 256, 0);
+    const auto base = static_cast<std::uint32_t>(grammar->rules_.size());
+    grammar->rules_.resize(base + states.size());
+    const auto ended = static_cast<std::uint32_t>(grammar->rules_.size());
+    grammar->rules_.push_back({{}});
+    for (std::size_t state = 0; state < states.size(); ++state) {
+      grammar->rules_[base + state].push_back({});
+      std::map<std::uint32_t, std::bitset<256>> transitions;
+      for (unsigned byte = 0; byte < 256; ++byte) {
+        const auto candidate = states[state] + static_cast<char>(byte);
+        if (candidate.ends_with(marker))
+          continue;
+        if (!forbid_end.empty() && candidate.ends_with(forbid_end)) {
+          transitions[ended].set(byte);
+          continue;
+        }
+        std::size_t next = 0;
+        for (std::size_t other = 1; other < states.size(); ++other)
+          if (states[other].size() > states[next].size() &&
+              candidate.ends_with(states[other]))
+            next = other;
+        transitions[base + static_cast<std::uint32_t>(next)].set(byte);
+      }
+      for (const auto& [target, bytes] : transitions) {
+        const auto terminal = kTerminal | grammar->classes_.size();
+        grammar->classes_.push_back(bytes);
+        grammar->rules_[base + state].push_back(
+            {static_cast<std::uint32_t>(terminal), target});
+      }
+    }
+    grammar->root_ = base;
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
       return found->second;

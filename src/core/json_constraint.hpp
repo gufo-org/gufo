@@ -184,11 +184,13 @@ public:
       bool required, bool parallel, const ToolSyntax& syntax);
   // Free text that never writes the call marker: a request that allows no
   // calls after earlier ones, where a model that still reaches for a tool must
-  // answer in text instead of returning raw call markup as content.
+  // answer in text instead of returning raw call markup as content. A
+  // non-empty `end` ends the text: nothing may follow it (Inkling's
+  // <|end_message|>, so a second block cannot open with a function name).
   static std::shared_ptr<const JsonConstraint> WithoutTools(
-      ToolFormat format = ToolFormat::kJson);
+      ToolFormat format = ToolFormat::kJson, std::string_view end = {});
   static std::shared_ptr<const JsonConstraint> WithoutTools(
-      const ToolSyntax& syntax);
+      const ToolSyntax& syntax, std::string_view end = {});
 
   [[nodiscard]] State Start() const;
   [[nodiscard]] State Advance(const State& state, unsigned char byte) const;
@@ -204,7 +206,7 @@ private:
   static std::shared_ptr<const JsonConstraint> BuildTools(
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
       bool required, bool parallel, const ToolSyntax* syntax,
-      bool forbid_calls = false);
+      bool forbid_calls = false, std::string_view forbid_end = {});
   State CanonicalMaskState(const State& state, std::size_t token_bytes) const;
   State Expand(State state) const;
   // Whether `state` is still in the WithReasoning phase, or its opener.
