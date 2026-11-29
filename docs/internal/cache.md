@@ -617,17 +617,27 @@ slot, it waits for each pending write that reads it in place and is worth it:
 
 The acquire marks only the slot busy, so another session can take a different
 slot meanwhile. It polls for cancellation, and the writer stops yielding to busy
-sessions. The wait runs through the scheduler's restore runner, so running
-decoders keep stepping while it waits. Other admissions wait for it, because the
-pool admits one request at a time. Once the writes have published or failed,
-the acquire selects again and restores what they published. A cancelled wait
-leaves the frontier as it was, and one that runs out lets the write fail as
-before (`disk_write_awaited outcome=timeout`). The scheduler already parks
-requests whose pending publication gains more than 4096 tokens
-(`publication_wait`), so this wait covers smaller gains and slot conflicts. A
-turn that waited then restores the whole conversation from disk. As of November
-2026, the CPU agent-loop test waits 43 to 78 ms per turn for its 3.7 to 6.3 MB
-writes.
+sessions. Idle preservation of other slots still pauses until the wait ends.
+While decoders or captures run, the wait runs beside them on its own thread,
+with or without a copy engine, because it touches no stream. It runs inline on
+the scheduler thread, stopping them, only when its limit is shorter than the
+point at which a restore would move beside them: 10 ms, or one decode round if
+that is longer. With nothing running, it runs inline. Other admissions wait for
+it either way, because the pool admits one request at a time.
+
+Once the writes have published or failed, the acquire selects again and
+restores what they published. It waits only once per acquire: if it then
+picks another slot with in-place writes, those fail. A cancelled wait leaves
+the frontier as it was, and one that runs out lets the write fail as before
+(`disk_write_awaited outcome=timeout`). After a timeout, the next 1, 3, 7 and
+then 15 cold acquires of that slot skip the wait (`outcome=backoff`), until a
+wait finds its writes published. So a write that can never finish in time
+costs at most 5 s per 16 turns. The scheduler already parks requests whose
+pending publication gains more than 4096 tokens (`publication_wait`). This
+wait covers smaller gains and slot conflicts, and it skips the write that
+request was parked on. A turn that waited then restores the whole
+conversation from disk. As of November 2026, the CPU agent-loop test waits 43
+to 78 ms per turn for its 3.7 to 6.3 MB writes.
 
 When the disk capture finds no room on disk either,
 `capture_refused reason=over_budget` names the `site`. A deeper
@@ -955,7 +965,7 @@ a top-level `cache_persist`; see [the server guide](../server.md).
 | `event=disk_warm_wait` | The request waited `wait_ms` for that read (`read=1`) or for the scheduler to go idle (`read=0`) before restoring |
 | `schema=component-cache-v1 event=persistence_refused reason=min_step` | A captured checkpoint is too close to an existing publication; includes `checkpoint_id` and `tokens` |
 | `schema=component-cache-v1 event=persistence_skipped` | A checkpoint was not queued for writing to disk. `source`: `capture` (a disk capture), `checkpoint` (a RAM checkpoint written through) or `demotion` (a RAM checkpoint demoted under pressure, which is then dropped). `reason`: `disk_step` (captures only: another checkpoint landed within its disk step first), `pending_full` (every pending-write slot is taken) or `queue_refused` (the persistence queue declined it: stopped, a duplicate of a queued write, or no room); with `tokens` |
-| `schema=component-cache-v1 event=disk_write_awaited` | A cold acquire waited for disk writes that read its slot in place: the deepest write's `tokens`, whether it is a prefix of the prompt (`own`), the write count, `limit_ms`, `waited_ms` and `outcome=published\|failed\|timeout\|cancelled`. |
+| `schema=component-cache-v1 event=disk_write_awaited` | A cold acquire waited for disk writes that read its slot in place: the deepest write's `tokens`, whether it is a prefix of the prompt (`own`), the write count, `limit_ms`, `waited_ms` and `outcome`: `published`, `failed` (also a write that published and was evicted at once), `timeout`, `cancelled`, `backoff` (skipped after a timeout) or `error` (the wait could not run; a warning with `error`) |
 | `schema=component-cache-v1 event=persistence_incomplete` | A queued disk write did not complete: it was superseded, its sources were retired, the write failed, or the queue stopped at shutdown. Reports `checkpoint_id` and `tokens` (0 when the cache no longer tracks the job) |
 | `schema=component-cache-v1 event=persistence_refused reason=allocation` | The disk write's job metadata could not be allocated, for example because metadata filled the byte budget; the reply completes without that checkpoint |
 | `schema=component-cache-v1 event=live_frontier_refused reason=allocation` | The live frontier's index record could not be allocated even after reclaiming; the reply completes and the next turn restores from a retained checkpoint, if any, or prefills |

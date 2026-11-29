@@ -5086,13 +5086,31 @@ void SharedStateReclaimWaitsForDiskWrites() {
   }
 }
 
+// A log sink that hands each write, a whole line (LogMessage), to `watch`.
+class WatchedLog final : public std::stringbuf {
+public:
+  explicit WatchedLog(std::function<void(std::string_view)> watch)
+      : watch_(std::move(watch)) {}
+
+protected:
+  std::streamsize xsputn(const char* text, std::streamsize count) override {
+    if (watch_)
+      watch_(std::string_view(text, static_cast<std::size_t>(count)));
+    return std::stringbuf::xsputn(text, count);
+  }
+
+private:
+  std::function<void(std::string_view)> watch_;
+};
 // Runs `run` with the cache log captured at info level and returns the log.
+// `watch` sees each line as it is logged.
 template<typename Run>
-std::string CaptureCacheLog(const Run& run) {
+std::string CaptureCacheLog(const Run& run,
+                            std::function<void(std::string_view)> watch = {}) {
   const auto previous_level = Logger::Level();
   Logger::SetLevel(LogLevel::kInfo);
-  std::ostringstream output;
-  auto* previous_sink = std::clog.rdbuf(output.rdbuf());
+  WatchedLog output(std::move(watch));
+  auto* previous_sink = std::clog.rdbuf(&output);
   try {
     run();
   } catch (...) {
@@ -5546,12 +5564,13 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
     assert(
         published.insert(line.substr(at, line.find(' ', at + 23) - at)).second);
   }
-  // A next turn retired only writes a deeper RAM checkpoint made needless,
-  // and each turn that waited found the write published.
+  // A write ended incomplete only when a deeper RAM checkpoint made it
+  // needless, as for a RAM checkpoint written through that a later turn
+  // covered; whether one does depends on timing, so the count varies. Each
+  // turn that waited found the write published.
   for (const auto& line : LogLines(log, "event=persistence_incomplete")) {
     const auto at = line.find(" tokens=") + 8;
     const auto tokens = std::stoul(line.substr(at, line.find(' ', at) - at));
-    assert(at_once);
     bool superseded = false;
     for (std::size_t turn = 0; turn < cached.size(); ++turn)
       superseded = superseded || (!from_disk[turn] && cached[turn] > tokens);
@@ -5565,7 +5584,8 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
   }
 }
 // A runner whose disk writes block while reading rows in place, while
-// `Hold(true)`: the next turn then finds the write pending.
+// `Hold(true)`: the next turn then finds the write pending. Without
+// `engine`, its restores cannot copy beside decode.
 class HeldWriteRunner final : public Runner {
 public:
   struct Gate {
@@ -5575,9 +5595,11 @@ public:
     std::size_t entered{};
   };
   std::shared_ptr<Gate> gate = std::make_shared<Gate>();
+  bool engine{true};
   std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
       cache::ResourceLedger& ledger, std::size_t ram) const override {
     auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+    resources->restore_beside_decode = engine;
     resources->copy_observed_rows =
         [gate = gate, copy = resources->copy_observed_rows](
             auto source, auto destination, cache::Stream& stream) {
@@ -5591,24 +5613,50 @@ public:
         };
     return resources;
   }
-  void Hold(bool hold) const {
+  // Holds reads from now on; returns how many have entered so far.
+  std::size_t Hold(bool hold) const {
     const std::lock_guard lock(gate->mutex);
     gate->hold = hold;
     gate->changed.notify_all();
+    return gate->entered;
   }
-  void AwaitReading() const {
+  // Waits until a read beyond the first `entered` is held.
+  void AwaitReading(std::size_t entered) const {
     std::unique_lock lock(gate->mutex);
     assert(gate->changed.wait_for(lock, std::chrono::seconds(10),
-                                  [&] { return gate->entered != 0; }));
+                                  [&] { return gate->entered > entered; }));
   }
 };
 // A disk-only capture reads its rows in place from the session's slot, so a
 // cold acquire of that slot fails the write. The acquire waits for a write
 // worth it (it saves more prefill than restoring it costs, within a cap),
-// polling cancellation with only the slot marked busy. `step` runs on each
-// cancellation check after the wait began (calls past the first two).
+// polling cancellation with only the slot marked busy. Each case releases
+// the held write on a signal, not after a delay: a cancellation check during
+// the wait (calls past the first two), the last check before the acquire
+// decides whether to wait (call 1, under the cache mutex, so the write
+// cannot publish first), or the wait's own log line.
 void InPlaceWriteWaits() {
-  enum class Next { kOwn, kOther, kCancel, kTimeout, kNotWorth, kSecondSlot };
+  enum class Next {
+    kOwn,
+    kNoEngine,
+    kOther,
+    kCancel,
+    kSecondSlot,
+    kTimeout,
+    kNotWorth,
+    kWaited
+  };
+  struct Result {
+    bool served{};
+    std::size_t cached{};
+    bool from_disk{};
+    // The estimates the acquire passed its copy runner.
+    std::vector<std::chrono::microseconds> runs;
+    std::vector<std::string> waits;
+    std::string log;
+  };
+  // 10 ms per prefilled token and free restores: worth the 5 s cap.
+  static constexpr cache::CostEstimate kWorth{0.01, 0, 1e12, 1e12};
   const auto run = [](Next next, cache::CostEstimate cost) {
     const TemporaryDirectory temp("gufo-component-write-wait-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
@@ -5618,178 +5666,244 @@ void InPlaceWriteWaits() {
     // Wide rows: decode appends past the rows the write reads in place.
     runner->row_bytes = 64;
     runner->cost = cost;
+    runner->engine = next != Next::kNoEngine;
     std::vector<TextRunnerToken> prompt(512);
     std::iota(prompt.begin(), prompt.end(), 10);
-    auto frontier = prompt;
-    frontier.push_back(4);
-    frontier.push_back(5);
-    // The next turn re-renders the reply; another session shares nothing.
-    auto diverged = prompt;
-    diverged.push_back(6);
-    diverged.push_back(7);
     std::vector<TextRunnerToken> other(300);
     std::iota(other.begin(), other.end(), 3000);
-    std::size_t cached{};
-    bool from_disk{}, served{};
-    std::chrono::milliseconds took{};
-    const auto log = CaptureCacheLog([&] {
-      ComponentTextCache cache(runner, next == Next::kSecondSlot ? 2 : 1,
-                               1 << 22, disk, false, 0, false);
-      {
-        auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
-        auto& state = dynamic_cast<TextRunnerState&>(lease->state());
-        (void)runner->Prefill(state, prompt, 0, prompt.size());
-        runner->Hold(true);
-        assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt.size(),
-                                         false, SnapshotPurpose::kContinuation,
-                                         prompt));
-        auto snapshot = lease->Capture();
-        assert(snapshot);
-        (void)lease->PublishSnapshot(prompt, std::move(snapshot), false);
-        runner->Advance(state, 4);
-        runner->Advance(state, 5);
-        (void)lease->Commit({}, {}, frontier);
-      }
+    // The next turn re-renders the reply, so it diverges from the frontier.
+    // A whole chunk: its write reads every row in place, with no staging.
+    const auto diverged = [](std::vector<TextRunnerToken> tokens) {
+      for (const TextRunnerToken token : {6, 7, 8, 9})
+        tokens.push_back(token);
+      return tokens;
+    };
+    Result result;
+    int turn = 0;
+    // Prefills `tokens` on the lease, writes them to disk as a disk-only
+    // checkpoint held reading, and leaves the reply's frontier live. Sets
+    // `written` to the write's checkpoint ID. The previous turn's write may
+    // still be queued, since the writer yields to the busy lease, but its
+    // rows are retired: it fails without reading, and any read it did make
+    // would be released with this one's.
+    std::uint64_t written{};
+    const auto write = [&](std::unique_ptr<ComponentTextCache::Lease> lease,
+                           const std::vector<TextRunnerToken>& tokens) {
+      auto& state = dynamic_cast<TextRunnerState&>(lease->state());
+      (void)runner->Prefill(state, tokens, lease->cached_tokens(),
+                            tokens.size());
+      const auto entered = runner->Hold(true);
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), tokens.size(),
+                                       false, SnapshotPurpose::kContinuation,
+                                       tokens));
+      auto snapshot = lease->Capture();
+      assert(snapshot);
+      (void)lease->PublishSnapshot(tokens, std::move(snapshot), false);
+      auto frontier = tokens;
+      frontier.push_back(4);
+      frontier.push_back(5);
+      runner->Advance(state, 4);
+      runner->Advance(state, 5);
+      (void)lease->Commit({}, {}, frontier);
+      const auto ids = lease->Metrics().captured_checkpoint_ids;
+      assert(!ids.empty());
+      lease.reset();
       // Idle now, the writer starts at once and is held reading.
-      runner->AwaitReading();
-      // Without a wait, the reassignment blocks until the read in flight
-      // ends; release it then, so a refused wait cannot hang. Past the
-      // timeout case's 256 ms limit; soon when no wait is expected.
-      const auto hold_for =
-          next == Next::kTimeout    ? std::chrono::milliseconds(400)
-          : next == Next::kNotWorth ? std::chrono::milliseconds(200)
-                                    : std::chrono::milliseconds(2000);
-      std::jthread release([&, hold_for](std::stop_token stop) {
-        std::mutex mutex;
-        std::condition_variable_any wake;
-        std::unique_lock lock(mutex);
-        (void)wake.wait_for(lock, stop, hold_for, [] { return false; });
-        runner->Hold(false);
-      });
-      // Two slots: another session holds the second one, so the next turn
-      // takes the first.
-      std::unique_ptr<ComponentTextCache::Lease> side;
-      if (next == Next::kSecondSlot)
-        side = cache.Acquire(other, {}, {}, true, 0, true);
-      std::atomic<int> checks{};
-      const auto check = [&] {
-        if (checks.fetch_add(1) < 2)
-          return false;
-        switch (next) {
-          case Next::kCancel:
-            return true;
-          case Next::kSecondSlot: {
-            // The cache mutex is free during the wait: the other session
-            // ends, and its next request takes its slot without waiting.
-            if (side) {
-              side->Invalidate();
-              side.reset();
-              auto again = cache.Acquire(other, {}, {}, true, 0, true);
-              assert(again && again->cached_tokens() == 0);
-              again->Invalidate();
+      runner->AwaitReading(entered);
+      written = ids.back();
+    };
+    // A timeout or a skipped wait lets the acquire fail the write: release
+    // it then, since reassigning the slot waits for the read in flight.
+    const auto watch = [&runner](std::string_view line) {
+      if (line.find("event=disk_write_awaited") != std::string_view::npos &&
+          (line.find("outcome=timeout") != std::string_view::npos ||
+           line.find("outcome=backoff") != std::string_view::npos))
+        (void)runner->Hold(false);
+    };
+    result.log = CaptureCacheLog(
+        [&] {
+          ComponentTextCache cache(runner, next == Next::kSecondSlot ? 2 : 1,
+                                   1 << 22, disk, false, 0, false);
+          write(cache.Acquire(prompt, {}, {}, true, 0, true), prompt);
+          const auto first = written;
+          // Should a case miss its signal, its assertions fail instead of
+          // hanging.
+          std::jthread release([&](std::stop_token stop) {
+            std::mutex mutex;
+            std::condition_variable_any wake;
+            std::unique_lock lock(mutex);
+            if (!wake.wait_for(lock, stop, std::chrono::seconds(10),
+                               [] { return false; }))
+              (void)runner->Hold(false);
+          });
+          // Two slots: another session holds the second one, so the next
+          // turn takes the first.
+          std::unique_ptr<ComponentTextCache::Lease> side;
+          if (next == Next::kSecondSlot)
+            side = cache.Acquire(other, {}, {}, true, 0, true);
+          std::atomic<int> checks{};
+          const auto check = [&] {
+            const int call = checks.fetch_add(1);
+            if (call == 1 && (next == Next::kNotWorth || next == Next::kWaited))
+              (void)runner->Hold(false);
+            if (call < 2)
+              return false;
+            switch (next) {
+              case Next::kCancel:
+                return true;
+              case Next::kSecondSlot: {
+                // The cache mutex is free during the wait: the other
+                // session ends, and its next request takes its slot
+                // without waiting.
+                if (side) {
+                  side->Invalidate();
+                  side.reset();
+                  auto again = cache.Acquire(other, {}, {}, true, 0, true);
+                  assert(again && again->cached_tokens() == 0);
+                  again->Invalidate();
+                }
+                (void)runner->Hold(false);
+                return false;
+              }
+              case Next::kTimeout:
+                // The third turn's wait, after the backoff, publishes.
+                if (turn == 2)
+                  (void)runner->Hold(false);
+                return false;
+              default:
+                (void)runner->Hold(false);
+                return false;
             }
-            runner->Hold(false);
-            return false;
+          };
+          const ComponentTextCache::RestoreRunner run_copies =
+              [&](std::chrono::microseconds estimate,
+                  const std::function<void()>& copies) {
+                result.runs.push_back(estimate);
+                copies();
+              };
+          const auto acquire = [&](const std::vector<TextRunnerToken>& tokens) {
+            checks = 0;
+            return cache.Acquire(tokens, check, {}, true, 0, true, true, 0,
+                                 nullptr, run_copies,
+                                 next == Next::kWaited ? first : 0);
+          };
+          auto target = next == Next::kOther ? other : diverged(prompt);
+          auto lease = acquire(target);
+          if (next == Next::kTimeout)
+            for (turn = 1; turn < 3; ++turn) {
+              // The third turn's write is worth the whole cap again.
+              if (turn == 2)
+                runner->adapter->cost = kWorth;
+              write(std::move(lease), target);
+              target = diverged(target);
+              lease = acquire(target);
+            }
+          result.served = lease != nullptr;
+          if (lease) {
+            result.cached = lease->cached_tokens();
+            result.from_disk = lease->restored_from_disk();
+            lease->Invalidate();
+            lease.reset();
+          } else {
+            // A cancelled wait left the frontier usable: its continuation
+            // reuses the session in place.
+            auto again = prompt;
+            again.push_back(4);
+            again.push_back(5);
+            again.push_back(9);
+            auto live = cache.Acquire(again, {}, {}, true, 0, true);
+            assert(live && live->cached_tokens() == prompt.size() + 2 &&
+                   !live->restored_from_disk());
+            (void)runner->Hold(false);
+            runner->Advance(dynamic_cast<TextRunnerState&>(live->state()), 9);
+            (void)live->Commit({}, {}, again);
           }
-          case Next::kTimeout:
-            return false;
-          default:
-            runner->Hold(false);
-            return false;
-        }
-      };
-      const auto started = std::chrono::steady_clock::now();
-      auto lease = cache.Acquire(next == Next::kOther ? other : diverged, check,
-                                 {}, true, 0, true);
-      took = std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::steady_clock::now() - started);
-      served = lease != nullptr;
-      if (lease) {
-        cached = lease->cached_tokens();
-        from_disk = lease->restored_from_disk();
-        lease->Invalidate();
-        lease.reset();
-      } else {
-        // A cancelled wait left the frontier usable: its continuation
-        // reuses the session in place.
-        auto again = frontier;
-        again.push_back(9);
-        auto live = cache.Acquire(again, {}, {}, true, 0, true);
-        assert(live && live->cached_tokens() == frontier.size() &&
-               !live->restored_from_disk());
-        runner->Hold(false);
-        runner->Advance(dynamic_cast<TextRunnerState&>(live->state()), 9);
-        (void)live->Commit({}, {}, again);
-      }
-      release.request_stop();
-      release.join();
-      if (next == Next::kOther) {
-        // The other session's wait kept this conversation's checkpoint.
-        auto lease = cache.Acquire(diverged, {}, {}, true, 0, true);
-        assert(lease->cached_tokens() == prompt.size() &&
-               lease->restored_from_disk());
-        lease->Invalidate();
-      }
-    });
-    const auto waits = LogLines(log, "event=disk_write_awaited");
-    return std::tuple{served, cached, from_disk, took, waits, log};
+          release.request_stop();
+          release.join();
+          if (next == Next::kOther) {
+            // The other session's wait kept this conversation's checkpoint.
+            auto lease = cache.Acquire(diverged(prompt), {}, {}, true, 0, true);
+            assert(lease->cached_tokens() == prompt.size() &&
+                   lease->restored_from_disk());
+            lease->Invalidate();
+          }
+        },
+        watch);
+    result.waits = LogLines(result.log, "event=disk_write_awaited");
+    return result;
   };
-  // 10 ms per prefilled token and free restores: worth the 5 s cap.
-  const cache::CostEstimate worth{0.01, 0, 1e12, 1e12};
+  const auto contains = [](const std::string& line, std::string_view text) {
+    return line.find(text) != std::string::npos;
+  };
+  constexpr std::chrono::microseconds kCap = std::chrono::seconds(5);
   {
-    const auto [served, cached, from_disk, took, waits, log] =
-        run(Next::kOwn, worth);
-    assert(served && cached == 512 && from_disk);
-    assert(waits.size() == 1 &&
-           waits[0].find("tokens=512 own=1") != std::string::npos &&
-           waits[0].find("limit_ms=5000") != std::string::npos &&
-           waits[0].find("outcome=published") != std::string::npos);
-    assert(LogLines(log, "event=persistence_incomplete").empty());
+    // The wait and the restore both run through the copy runner.
+    const auto r = run(Next::kOwn, kWorth);
+    assert(r.served && r.cached == 512 && r.from_disk);
+    assert(r.waits.size() == 1 && contains(r.waits[0], "tokens=512 own=1") &&
+           contains(r.waits[0], "limit_ms=5000") &&
+           contains(r.waits[0], "outcome=published"));
+    assert(r.runs.size() == 2 && r.runs[0] == kCap);
+    assert(LogLines(r.log, "event=persistence_incomplete").empty());
+  }
+  {
+    // Without a copy engine the restore copies inline, but the wait, which
+    // touches no stream, still runs through the runner beside decoders.
+    const auto r = run(Next::kNoEngine, kWorth);
+    assert(r.served && r.cached == 512 && r.from_disk);
+    assert(r.waits.size() == 1 && contains(r.waits[0], "outcome=published"));
+    assert(r.runs.size() == 1 && r.runs[0] == kCap);
   }
   {
     // A single slot: another conversation's request waits too, and the
     // first conversation's next turn restores its checkpoint.
-    const auto [served, cached, from_disk, took, waits, log] =
-        run(Next::kOther, worth);
-    assert(served && cached == 0);
-    assert(waits.size() == 1 && waits[0].find("own=0") != std::string::npos &&
-           waits[0].find("outcome=published") != std::string::npos);
-    assert(LogLines(log, "event=persistence_incomplete").empty());
+    const auto r = run(Next::kOther, kWorth);
+    assert(r.served && r.cached == 0);
+    assert(r.waits.size() == 1 && contains(r.waits[0], "own=0") &&
+           contains(r.waits[0], "outcome=published"));
+    assert(LogLines(r.log, "event=persistence_incomplete").empty());
   }
   {
-    const auto [served, cached, from_disk, took, waits, log] =
-        run(Next::kCancel, worth);
-    assert(!served);
-    assert(waits.size() == 1 &&
-           waits[0].find("outcome=cancelled") != std::string::npos);
+    const auto r = run(Next::kCancel, kWorth);
+    assert(!r.served);
+    assert(r.waits.size() == 1 && contains(r.waits[0], "outcome=cancelled"));
     // The write the wait left alone still published.
-    assert(LogLines(log, "event=persistence_incomplete").empty());
-    assert(!LogLines(log, "event=published tokens=512").empty());
+    assert(LogLines(r.log, "event=persistence_incomplete").empty());
+    assert(!LogLines(r.log, "event=published tokens=512").empty());
   }
   {
     // Two slots: the second session's requests proceed during the wait.
-    const auto [served, cached, from_disk, took, waits, log] =
-        run(Next::kSecondSlot, worth);
-    assert(served && cached == 512 && from_disk);
-    assert(waits.size() == 1 &&
-           waits[0].find("outcome=published") != std::string::npos);
+    const auto r = run(Next::kSecondSlot, kWorth);
+    assert(r.served && r.cached == 512 && r.from_disk);
+    assert(r.waits.size() == 1 && contains(r.waits[0], "outcome=published"));
   }
   {
-    // 0.5 ms per token: the wait gives up after the 256 ms the prefill
-    // would take, long before the held write ends.
-    const auto [served, cached, from_disk, took, waits, log] =
-        run(Next::kTimeout, cache::CostEstimate{0.0005, 0, 1e12, 1e12});
-    assert(served && cached == 0);
-    assert(waits.size() == 1 &&
-           waits[0].find("limit_ms=256") != std::string::npos &&
-           waits[0].find("outcome=timeout") != std::string::npos);
-    assert(took < std::chrono::seconds(10));
+    // 0.04 ms per token: the wait gives up after the 21 ms the prefill would
+    // take. The next turn's acquire skips waiting for its write, and the one
+    // after waits again and finds the write published.
+    const auto r =
+        run(Next::kTimeout, cache::CostEstimate{4e-5, 0, 1e12, 1e12});
+    assert(r.waits.size() == 3);
+    assert(contains(r.waits[0], "tokens=512 own=1 writes=2 limit_ms=21 ") &&
+           contains(r.waits[0], "outcome=timeout"));
+    assert(contains(r.waits[1], "tokens=516 own=1") &&
+           contains(r.waits[1], "outcome=backoff"));
+    assert(contains(r.waits[2], "tokens=520 own=1") &&
+           contains(r.waits[2], "limit_ms=5000") &&
+           contains(r.waits[2], "outcome=published"));
+    assert(r.served && r.cached == 520 && r.from_disk);
   }
   {
     // Restoring costs more than the prefill saves: no wait.
-    const auto [served, cached, from_disk, took, waits, log] =
+    const auto r =
         run(Next::kNotWorth, cache::CostEstimate{0.01, 0, 1e12, 1e2});
-    assert(served && cached == 0 && waits.empty());
+    assert(r.served && r.cached == 0 && r.waits.empty());
+  }
+  {
+    // The scheduler already waited for this write (publication_wait): no
+    // second wait.
+    const auto r = run(Next::kWaited, kWorth);
+    assert(r.served && r.cached == 0 && r.waits.empty());
   }
 }
 // An explicit RAM budget that cannot hold a checkpoint of the whole context

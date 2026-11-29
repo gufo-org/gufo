@@ -341,6 +341,10 @@ struct ComponentTextCache::Impl {
       cache::CheckpointId checkpoint{};
     };
     std::vector<ObservedWrite> observed;
+    // Consecutive waits for this slot's disk writes that ran out, and how
+    // many more cold acquires skip the wait because of them (AwaitWrites).
+    std::uint32_t write_wait_timeouts{};
+    std::uint32_t write_wait_skips{};
   };
   // Disk writes still reading an entry's rows in place: the deepest one's
   // tokens and when the oldest was captured. Forgets finished and retired
@@ -396,12 +400,14 @@ struct ComponentTextCache::Impl {
   // disk, within kWriteWaitCap. A prefix of `prompt` saves the request's
   // prefill from its best restorable boundary; any other write saves its
   // own conversation's prefill past what is published or shared with
-  // `prompt`. No cost model: no wait. Requires mutex.
+  // `prompt`. No cost model: no wait. Skips `waited`, a write the caller
+  // already waited for (the scheduler's publication wait), which decided
+  // that waiting longer is not worth it. Requires mutex.
   std::optional<WriteWait> AwaitedWrites(Entry& e,
                                          std::span<const cache::Token> prompt,
                                          const cache::InputIdentity& input,
                                          const cache::PrefixLookup& found,
-                                         bool reuse) {
+                                         bool reuse, std::uint64_t waited) {
     if (!queue)
       return std::nullopt;
     const auto estimate = resources->adapter->Cost();
@@ -423,6 +429,8 @@ struct ComponentTextCache::Impl {
     WriteWait wait;
     double seconds = 0;
     for (const auto& write : e.observed) {
+      if (waited != 0 && write.checkpoint.value == waited)
+        continue;
       const auto capture =
           std::ranges::find_if(pending_durable, [&](const auto& pending) {
             return pending && pending->manifest.checkpoint == write.checkpoint;
@@ -466,12 +474,42 @@ struct ComponentTextCache::Impl {
     return wait;
   }
   // Waits for `wait`'s writes to settle with `e` held busy and `lock`
-  // released, through `run_copies` so running decoders keep stepping. False
-  // when cancelled. Requires `lock` on mutex; holds it again on return.
+  // released, through `run_copies` when given: the wait touches no stream,
+  // so running decoders keep stepping beside it. Without `run_copies`, or
+  // when the runner keeps a short wait inline, the calling thread blocks.
+  // After a wait runs out, the next 1, 3, 7, then 15 cold acquires of `e`
+  // skip waiting, until one that waits finds its writes published. A
+  // failure to wait is logged; the acquire proceeds as if it had timed out.
+  // False when cancelled. Requires `lock` on mutex; holds it again on
+  // return.
   bool AwaitWrites(std::unique_lock<std::mutex>& lock, Entry& e,
                    const WriteWait& wait,
                    const std::function<bool()>& cancelled,
                    const RestoreRunner& run_copies) {
+    const auto started = Clock::now();
+    const auto log = [&](const char* outcome, std::string error = {}) {
+      const auto line =
+          "schema=component-cache-v1 event=disk_write_awaited tokens=" +
+          std::to_string(wait.tokens) + " own=" + std::to_string(wait.own) +
+          " writes=" + std::to_string(wait.ids.size()) +
+          " limit_ms=" + std::to_string(wait.limit.count()) + " waited_ms=" +
+          std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                             Clock::now() - started)
+                             .count()) +
+          " outcome=" + outcome;
+      // Log outside the serving mutex; the caller selects again.
+      lock.unlock();
+      if (error.empty())
+        Logger::Info("cache", line);
+      else
+        Logger::Warn("cache", line + " error=" + error);
+      lock.lock();
+    };
+    if (e.write_wait_skips != 0) {
+      --e.write_wait_skips;
+      log("backoff");
+      return true;
+    }
     const auto settled = [&] {
       return std::ranges::none_of(pending_durable, [&](const auto& capture) {
         return capture &&
@@ -481,7 +519,6 @@ struct ComponentTextCache::Impl {
     };
     e.busy = true;
     ++write_waiters;
-    const auto started = Clock::now();
     const auto deadline = started + wait.limit;
     bool stopped = false;
     const auto await = [&] {
@@ -505,7 +542,7 @@ struct ComponentTextCache::Impl {
       }
     };
     lock.unlock();
-    std::exception_ptr error;
+    std::string error;
     try {
       if (run_copies)
         run_copies(
@@ -513,36 +550,35 @@ struct ComponentTextCache::Impl {
             await);
       else
         await();
+    } catch (const std::exception& failure) {
+      // Waiting is optional, as when AwaitedWrites throws: proceed.
+      error = failure.what();
     } catch (...) {
-      error = std::current_exception();
+      error = "unknown";
     }
     lock.lock();
     e.busy = false;
     --write_waiters;
-    if (error)
-      std::rethrow_exception(error);
     const char* outcome = "published";
-    if (stopped)
+    if (!error.empty())
+      outcome = "error";
+    else if (stopped)
       outcome = "cancelled";
     else if (!settled())
       outcome = "timeout";
+    // A write that published and was evicted at once also reads as failed.
     else if (!catalog || std::ranges::any_of(wait.ids, [&](auto id) {
                return !catalog->Find(id);
              }))
       outcome = "failed";
-    const auto line =
-        "schema=component-cache-v1 event=disk_write_awaited tokens=" +
-        std::to_string(wait.tokens) + " own=" + std::to_string(wait.own) +
-        " writes=" + std::to_string(wait.ids.size()) +
-        " limit_ms=" + std::to_string(wait.limit.count()) + " waited_ms=" +
-        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-                           Clock::now() - started)
-                           .count()) +
-        " outcome=" + outcome;
-    // Log outside the serving mutex; the caller selects again.
-    lock.unlock();
-    Logger::Info("cache", line);
-    lock.lock();
+    if (outcome == std::string_view("timeout")) {
+      e.write_wait_timeouts = std::min<std::uint32_t>(e.write_wait_timeouts + 1,
+                                                      kWriteWaitBackoffSteps);
+      e.write_wait_skips = (1U << e.write_wait_timeouts) - 1;
+    } else if (outcome == std::string_view("published")) {
+      e.write_wait_timeouts = 0;
+    }
+    log(outcome, std::move(error));
     return !stopped;
   }
   std::shared_ptr<TextModelRunner> runner;
@@ -592,6 +628,10 @@ struct ComponentTextCache::Impl {
   // A cold acquire waits at most this long for disk writes that read the
   // slot it takes (AwaitedWrites). Admission waits meanwhile.
   static constexpr std::chrono::seconds kWriteWaitCap{5};
+  // After this many consecutive timeouts a slot's cold acquires wait at
+  // most once in 2^kWriteWaitBackoffSteps (AwaitWrites): at most 5 s per 16
+  // turns for a write that cannot finish in time.
+  static constexpr std::uint32_t kWriteWaitBackoffSteps = 4;
   // Notified, without `mutex`, once a disk write's completion has published
   // or dropped it. Waits on `mutex`.
   std::condition_variable write_settled;
@@ -988,6 +1028,10 @@ struct ComponentTextCache::Impl {
       }
       queue = std::make_unique<cache::PersistenceQueue>(
           ledger, *streaming, kPersistenceDepth, ram,
+          // While an acquire waits for a write, the writer does not yield to
+          // busy sessions. Idle preservation of other slots (IdleSpillConfig)
+          // still pauses while the waiting slot is busy: at most
+          // kWriteWaitCap, and resuming it would compete with the write.
           [this] {
             const std::lock_guard lock(mutex);
             return write_waiters != 0 ||
@@ -2062,9 +2106,13 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse,
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
-    const RestoreRunner& run_copies) {
+    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint) {
   if (cancelled && cancelled())
     return {};
+  // Restore copies go beside decoders only on streams decode cannot hold
+  // up; a wait for disk writes touches none (AwaitWrites).
+  const RestoreRunner restore_copies =
+      impl_->resources->restore_beside_decode ? run_copies : RestoreRunner{};
   auto input = Inputs(prompt.size(), context.get());
   cache::PrefixLookup found;
   Impl::Entry* entry = nullptr;
@@ -2183,12 +2231,15 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
       // Taking this slot cold fails disk writes that read its rows in
       // place. Wait once for those worth it, with only `busy` set, so a
       // cancelled or timed-out wait leaves the frontier usable; then select
-      // again, finding what they published.
+      // again, finding what they published. Only once: should reselection
+      // pick another slot whose writes read it in place, they fail
+      // unawaited, as before these waits, rather than stall admission again.
       if (live || awaited)
         break;
       std::optional<Impl::WriteWait> wait;
       try {
-        wait = impl_->AwaitedWrites(*entry, prompt, input, found, reuse);
+        wait = impl_->AwaitedWrites(*entry, prompt, input, found, reuse,
+                                    waited_checkpoint);
       } catch (...) {
         // Waiting is optional: without a lookup or estimate, proceed.
       }
@@ -2503,8 +2554,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                     ? c.descriptor.state_bytes
                     : c.position.valid_rows * c.descriptor.row_bytes;
           restore_bytes -= std::min(restore_bytes, taken_bytes);
-          if (run_copies)
-            run_copies(RestoreEstimate(restore_bytes, false), copies);
+          if (restore_copies)
+            restore_copies(RestoreEstimate(restore_bytes, false), copies);
           else
             copies();
           if (!impl_->resources->adapter->Validate(request.slot.Execution(),
@@ -2550,7 +2601,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                 const std::lock_guard lock(impl_->mutex);
                 impl_->catalog->Invalidate(private_file, file);
               },
-              run_copies
+              restore_copies
                   ? cache::RestoreCopyRunner(
                         [&, estimate = RestoreEstimate(
                                 PayloadBytes(candidate.durable->Manifest()),
@@ -2558,7 +2609,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                           // Beside decoders the restore can outrun the
                           // backing its capture needs: wait for it here,
                           // not in the capture on the serving thread.
-                          run_copies(estimate, [&] {
+                          restore_copies(estimate, [&] {
                             copies();
                             if (cache::CopyingBesideDecode() &&
                                 impl_->resources->await_capture)
