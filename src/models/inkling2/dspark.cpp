@@ -62,6 +62,13 @@ struct Drafter::Impl {
   static constexpr int kHeadRows = 65536;
   void* head = nullptr;
   int* head_ids = nullptr;
+  // Greedy proposals score the head through a two-bit sketch of it
+  // (dsp::BuildSketch2) and rebuild the dense logits of every row within
+  // kSketchMargin of the sketch's largest (dsp::RescoreArgmax).
+  void* sketch = nullptr;
+  float* lra = nullptr;  // [kMaxSessions][kHeadRows] Markov sums
+  float* wsm = nullptr;  // [kMaxSessions][128] block maxima
+  static constexpr float kSketchMargin = 10.f;
   _Float16 *h16, *o16, *a16, *mix16;
   void* qa = nullptr;
   float* qs = nullptr;
@@ -312,6 +319,13 @@ std::unique_ptr<Drafter> Drafter::Open(const std::string& path,
       dsp::GatherQ8Rows(nullptr, target.output, I.head_ids,
                         static_cast<int>(ids.size()), I.head);
       tot += ids.size() * (2304 / 32) * 34;
+      I.sketch = I.Alloc<char>(dsp::Sketch2Bytes(static_cast<int>(ids.size())));
+      dsp::BuildSketch2(nullptr, I.head, static_cast<int>(ids.size()),
+                        I.sketch);
+      tot += dsp::Sketch2Bytes(static_cast<int>(ids.size()));
+      I.lra = I.Alloc<float>(static_cast<std::size_t>(kMaxSessions) *
+                             Impl::kHeadRows);
+      I.wsm = I.Alloc<float>(static_cast<std::size_t>(kMaxSessions) * 128);
 
       // (W_U W_o)^T and W_U b_o as [256][R] int8 + [R] bias: gather the
       // selected BF16 rows in row-major order and transpose+quantize on device.
@@ -628,7 +642,8 @@ void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
                I.mask, I.layer[0].attn_norm,
                I.x + static_cast<std::size_t>(g) * B * kE,
                I.h + static_cast<std::size_t>(g) * B * kE,
-               I.h16 + static_cast<std::size_t>(g) * B * kE, I.eps);
+               I.h16 + static_cast<std::size_t>(g) * B * kE, I.eps,
+               {I.qa, I.qs, g * B});
   const int nrows = B * S;
   for (int l = 0; l < 3; ++l) {
     const auto& L = I.layer[l];
@@ -636,7 +651,8 @@ void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
       const void* w[3] = {L.wq, L.wk, L.wv};
       const int m[3] = {3072, 1024, 1024};
       float* y[3] = {I.q, I.k, I.v};
-      dsp::Gemv8N(s, 3, w, m, kE, I.h16, y, nrows, I.qa, I.qs);
+      // every Q8 input below is quantized by the kernel that produces it
+      dsp::Gemv8NQ(s, 3, w, m, kE, y, nrows, I.qa, I.qs);
     }
     for (int g = 0; g < S; ++g) {
       State& st = *req[g].st;
@@ -656,6 +672,7 @@ void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
       aa.first = static_cast<int>(st.first);
       aa.ws = I.wsa;
       aa.out16 = I.o16 + static_cast<std::size_t>(g) * B * 3072;
+      aa.quant = {I.qa, I.qs, g * B};
       const int pos_i = static_cast<int>(req[g].pos);
       const int lo =
           std::max(aa.first, aa.window ? std::max(0, pos_i - aa.window) : 0);
@@ -663,22 +680,44 @@ void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
       aa.nsplits = std::clamp((nkeys + 127) / 128, 2, dsp::kAttnSplits);
       dsp::Attn(s, aa);
     }
-    dsp::Gemv8(s, L.wo, kE, 3072, I.o16, I.y, nrows, I.qa, I.qs);
-    dsp::AddNorm(s, I.x, I.y, L.ffn_norm, I.h, I.h16, nrows, I.eps);
+    {
+      const void* w[1] = {L.wo};
+      const int m[1] = {kE};
+      float* y[1] = {I.y};
+      dsp::Gemv8NQ(s, 1, w, m, 3072, y, nrows, I.qa, I.qs);
+    }
+    dsp::AddNorm(s, I.x, I.y, L.ffn_norm, I.h, I.h16, nrows, I.eps,
+                 {I.qa, I.qs, 0});
     {
       const void* w[2] = {L.wg, L.wu};
       const int m[2] = {9216, 9216};
       float* y[2] = {I.g, I.u};
-      dsp::Gemv8N(s, 2, w, m, kE, I.h16, y, nrows, I.qa, I.qs);
+      dsp::Gemv8NQ(s, 2, w, m, kE, y, nrows, I.qa, I.qs);
     }
-    dsp::Swiglu(s, I.g, I.u, I.a16, nrows * 9216);
-    dsp::Gemv8(s, L.wd, kE, 9216, I.a16, I.y, nrows, I.qa, I.qs);
+    dsp::Swiglu(s, I.g, I.u, I.a16, nrows * 9216, {I.qa, I.qs, 0});
+    {
+      const void* w[1] = {L.wd};
+      const int m[1] = {kE};
+      float* y[1] = {I.y};
+      dsp::Gemv8NQ(s, 1, w, m, 9216, y, nrows, I.qa, I.qs);
+    }
     dsp::AddNorm(s, I.x, I.y, l < 2 ? I.layer[l + 1].attn_norm : I.out_norm,
-                 I.h, I.h16, nrows, I.eps);
+                 I.h, I.h16, nrows, I.eps, {I.qa, I.qs, 0});
   }
-  // W_U h_i of every block row, one pass over the proposal head
-  dsp::Gemv8(s, I.head, static_cast<int>(R), kE, I.h16, I.base, nrows, I.qa,
-             I.qs);
+  // W_U h_i of every block row, one pass over the proposal head (its sketch
+  // for greedy proposals; sampled ones need every dense logit)
+  const bool sketch =
+      std::none_of(req.begin(), req.end(),
+                   [](const Request& r) { return r.coupled != nullptr; });
+  if (sketch)
+    dsp::SketchGemvQ(s, I.sketch, static_cast<int>(R), I.base, nrows, I.qa,
+                     I.qs);
+  else {
+    const void* w[1] = {I.head};
+    const int m[1] = {static_cast<int>(R)};
+    float* y[1] = {I.base};
+    dsp::Gemv8NQ(s, 1, w, m, kE, y, nrows, I.qa, I.qs);
+  }
   Check(hipMemsetAsync(I.state, 0, static_cast<std::size_t>(S) * 256 * 4, s),
         "rnn state");
   std::array<bool, kMaxSessions> live{};
@@ -706,6 +745,8 @@ void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
       lrb.base[lrb.count] = I.base + (static_cast<std::size_t>(g) * B + i) * R;
       lrb.lat[lrb.count] = ma.joint + 3 * dsp::kRank;
       lrb.out[lrb.count] = I.logits + static_cast<std::size_t>(g) * R;
+      lrb.acc[lrb.count] =
+          sketch ? I.lra + static_cast<std::size_t>(g) * R : nullptr;
       ++lrb.count;
     }
     if (lrb.count > 0)
@@ -721,6 +762,12 @@ void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
             s, logits, static_cast<int>(R), I.head_ids, I.target.softcap,
             rq.coupled->temperature, rq.coupled->min_p, rq.coupled->u[i - 1],
             ws, I.d_tokens + g * 8, i - 1, I.d_prev + g, I.d_conf + g * 8);
+      else if (sketch)
+        dsp::RescoreArgmax(s, logits, static_cast<int>(R), I.head, g * B + i,
+                           I.qa, I.qs, I.lra + static_cast<std::size_t>(g) * R,
+                           I.ps, I.cb, Impl::kSketchMargin, I.wsm + g * 128,
+                           I.head_ids, ws, I.d_tokens + g * 8, i - 1,
+                           I.d_prev + g, I.d_conf + g * 8);
       else
         dsp::Argmax(s, logits, static_cast<int>(R), I.head_ids, ws,
                     I.d_tokens + g * 8, i - 1, I.d_prev + g, I.d_conf + g * 8);

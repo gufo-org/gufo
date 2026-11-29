@@ -12,6 +12,14 @@ inline constexpr int kEmbd = 2304, kQ = 3072, kKV = 1024, kHead = 128,
                      kJoint = 2 * kRank + 2 * kEmbd,  // 5120
     kBlock = 8, kFeat = 4, kLayers = 3;
 
+/// Optional Q8 quantization of a producer's F16 output, as Gemv8 does it
+/// (`qa`/`qs` in its scratch layout; rows row0 + r). qa null: none.
+struct QuantOut {
+  void* qa = nullptr;
+  float* qs = nullptr;
+  int row0 = 0;
+};
+
 /// mix[n][j] (j < 4: the three layers' context inputs, then the Markov head's)
 /// = rms_norm(sum_i alpha[j][i] * feat[n][i]) * w[j]; out16 gets F16 copies of
 /// j < 3 for the projections.
@@ -46,7 +54,7 @@ void KvStore(hipStream_t s, const KvStoreArgs& a);
 /// mask; h = rms_norm(x) * w (F32 and F16).
 void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            const int* anchor, const float* mask, const float* w, float* x,
-           float* h, _Float16* h16, float eps);
+           float* h, _Float16* h16, float eps, const QuantOut& q = {});
 
 /// Per-head RMS norm (weights [128]) and NeoX RoPE of the 8 block rows of Q
 /// [8][3072] and K [8][1024] at positions pos[0] + r, in place.
@@ -54,8 +62,9 @@ void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
                 const float* knorm, const int* pos, float theta, float eps);
 
 /// Block attention: every block row attends to the context rows [lo, pos)
-/// (lo = pos - window, or 0) of the cache and to all 8 block rows (k, v).
-/// out16 [8][3072] (F16, the o projection's input).
+/// (lo = pos - window, or 0) of the cache and to all 8 block rows (k, v,
+/// rounded to F16 like the cache). out16 [8][3072] (F16, the o projection's
+/// input). nsplits <= kAttnSplits.
 struct AttnArgs {
   const float* q;  // [8][3072] (normed, rotated)
   const float* k;  // [8][1024]
@@ -69,17 +78,18 @@ struct AttnArgs {
   float* ws;       // split workspace
   _Float16* out16;
   int nsplits = 32;
+  QuantOut quant{};  // optional Q8 of out16 (rows quant.row0 + r)
 };
 inline constexpr int kAttnSplits = 32;
 void Attn(hipStream_t s, const AttnArgs& a);
 
 /// x += y; h = rms_norm(x) * w (F32 and F16 copies), rows [0, n).
 void AddNorm(hipStream_t s, float* x, const float* y, const float* w, float* h,
-             _Float16* h16, int n, float eps);
+             _Float16* h16, int n, float eps, const QuantOut& q = {});
 /// out16 = silu(g) * u, [n][9216] from gu [n][2][9216]? (gate rows, then up
 /// rows, each [n][9216]).
 void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
-            int n);
+            int n, const QuantOut& q = {});
 
 /// One Markov RNN step of the chain (row `i` of the block):
 /// joint = W_j [state, w1[prev], h_i, f] + b; state = cand + sig(gate) (state -
@@ -111,6 +121,7 @@ struct LrBatch {
   const float* base[8];
   const float* lat[8];
   float* out[8];
+  float* acc[8] = {};  // optional: the Markov sums a, for RescoreArgmax
   int count;
 };
 void LrLogits8Batch(hipStream_t s, const int8_t* pt, const float* ps,
@@ -134,9 +145,37 @@ void Argmax(hipStream_t s, const float* logits, int n, const int* map,
 /// and `qs` ([ntiles][K/32][16] float) are device quantization scratch.
 void Gemv8(hipStream_t s, const void* w, int m, int k, const _Float16* x,
            float* y, int nrows, void* qa, float* qs);
+/// Gemv8N / SketchGemv on input already in qa/qs (QuantQ8, or a producer's
+/// QuantOut).
+void QuantQ8(hipStream_t s, const _Float16* x, int nrows, int k, void* qa,
+             float* qs);
+void Gemv8NQ(hipStream_t s, int n, const void* const* w, const int* m, int k,
+             float* const* y, int nrows, const void* qa, const float* qs);
+void SketchGemvQ(hipStream_t s, const void* sketch, int m, float* y, int nrows,
+                 const void* qa, const float* qs);
 /// Gemv8 of n (<= 3) matrices of the same input in one launch.
 void Gemv8N(hipStream_t s, int n, const void* const* w, const int* m, int k,
             const _Float16* x, float* const* y, int nrows, void* qa, float* qs);
+
+/// Two-bit sketch of a Q8_0 [m][2304] matrix (m % 16 == 0): per 32-weight
+/// group, levels (c - 1.5) times a step stored as an 8-bit log scale under
+/// the row's largest. Sketch2Bytes(m) bytes (652 per row).
+std::size_t Sketch2Bytes(int m);
+void BuildSketch2(hipStream_t s, const void* q8, int m, void* out);
+/// Gemv8 of K = 2304 over a sketch: approximate logits. Quantizes x into
+/// qa/qs exactly as Gemv8 does, so RescoreArgmax can rebuild exact rows.
+void SketchGemv(hipStream_t s, const void* sketch, int m, const _Float16* x,
+                float* y, int nrows, void* qa, float* qs);
+/// Argmax over LrLogits8Batch logits made from a sketched base (`lra`: its
+/// saved Markov sums): every logit within `margin` of the largest first
+/// gets the value the dense path (Gemv8 of `head` for input row `row` of
+/// qa/qs, then LrLogits8Batch) computes, bit for bit; then Argmax.
+/// `wsm`: 128 floats.
+void RescoreArgmax(hipStream_t s, float* logits, int n, const void* head,
+                   int row, const void* qa, const float* qs, const float* lra,
+                   const float* ps, const float* cb, float margin, float* wsm,
+                   const int* map, float* ws, int* tokens, int slot, int* prev,
+                   float* conf);
 
 /// Coupled sampling of one proposal: p over the n proposal-head rows (in
 /// token order) = softmax(softcap(logits) / temperature), rows below the

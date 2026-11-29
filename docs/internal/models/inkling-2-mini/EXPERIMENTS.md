@@ -1,6 +1,6 @@
 # Inkling 2 Mini experiments
 
-Rejected or neutral changes, measured November 22–27, 2026 on Strix Halo
+Rejected or neutral changes, measured November 22–29, 2026 on Strix Halo
 against the build they modified. Every variant is exact unless noted. Kept
 changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 
@@ -76,6 +76,14 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Acceptance calibration with its own table for a block's first proposal, and bins up to 0.99999 (Nov 27) | same speed as the bins by distance from 1 alone (greedy +0.8% both), although it predicts acceptance better (log-loss 0.421 against 0.435; ten bins 0.485) |
 | A second candidate for the same position as a verification row (Nov 27) | not built: it shares more experts than an unrelated row but still costs about 3.5 ms, and pays only when the drafter's second choice is right more than 20% of the time |
 | Dropping verification rows early from a readout of the anchor row's residual (Nov 27) | not built: the readout agrees with the final token 11% of the time after the third loop pass and 33% mid-postlude |
+| Drafter attention with up to 64 or 128 splits instead of 32 (Nov 29) | global layer at 16K +13% and +36% (the kept kernel; the per-query-head kernel before it 812 → 1,003 µs) |
+| Drafter attention per query head with keys across lanes, with or without every tile's loads issued first (Nov 29) | equal at 16K (725–849 µs against 718): each KV head was still read three times |
+| Drafter attention blocks of one KV head and its three query heads reading through L0 instead of LDS (Nov 29) | 887–1,095 µs against 812 at 16K: lower occupancy, no fewer DRAM reads |
+| Drafter Q8_0 rows repacked at load into 16-row tiles of aligned 32-byte quants with the scales apart (Nov 29) | equal: gate/up 204 against 206 GB/s, qkv 163 against 194 |
+| Target decode attention issuing the next tile's K after the score WMMA and its V after the value sums (same arithmetic, no extra registers) (Nov 29) | AR 512 / 16K / 32K 20.20 / 23.09 / 25.51 → 20.79 / 24.14 / 26.60 ms per token: slower everywhere |
+| Drafter attention value sums with F16 WMMA too (probabilities x transposed values in LDS, Nov 29) | 16K 375 against 354–364 µs, 32K 677 against 661–670: the kernel already moves about 200 GB/s at 32K |
+| Drafter Markov step as one launch (joint rows and state per block, state double-buffered), LR kernel writing its block maxima, last rescore block finishing the argmax (Nov 29) | propose equal (2.36–2.38 against 2.33–2.35 ms): back-to-back launches cost nothing measurable here; a serial `volatile` read of the 128 block results in the last block cost +0.15 ms |
+| Drafter Q8_0 GEMVs with four blocks of loads in flight per wave (Nov 29) | propose −0.03 ms, kept: standalone they already stream at 193–213 GB/s |
 | A proposal head of the first token ids, as the Qwen draft vocabulary (Nov 27) | not built: ids are not in frequency order here (the first 65,536 cover 25% of prose tokens, the 65,536 largest `markov_w1` rows 98.8%, the 32,768 largest 90.6%) |
 
 ## Host
