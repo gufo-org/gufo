@@ -586,7 +586,7 @@ gufo_extension_build_id(gufo_extension_build_id)
 gufo_extension_host_identities(gufo_extension_host_extensions)
 include(cmake/GufoExtensionSdk.cmake)
 gufo_extension_sdk(gufo)
-target_sources(gufo PRIVATE src/cli/extension/modules.cpp
+target_sources(gufo PRIVATE src/cli/extension/host.cpp src/cli/extension/modules.cpp
   src/cli/extension/store.cpp src/cli/extension/extension.cpp
   src/cli/extension/registry.cpp src/cli/model/catalog.cpp
   src/cli/model/download.cpp src/cli/model/model.cpp src/cli/model/source.cpp
