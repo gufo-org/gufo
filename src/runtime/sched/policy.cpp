@@ -29,7 +29,8 @@ std::size_t Policy::LayerGroups(const PrefillRate& rate,
   // those few tokens. A group carries at most the decoders' wait of that
   // time, once few-token passes measured it; until then it runs unsplit.
   if (remaining_tokens <= options_.unit_tokens) {
-    const auto context = rate.EstimateContext(request.position);
+    const auto context =
+        rate.EstimateContext(request.position, remaining_tokens);
     if (!context)
       return 1;
     return std::clamp<std::size_t>(
