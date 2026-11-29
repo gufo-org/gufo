@@ -107,6 +107,21 @@ public:
                      bool ram_enabled = true,
                      TextRunnerExpertCacheClaim experts = {});
   ~ComponentTextCache();
+  // Tests only. While one is alive, caches constructed on its thread wait at
+  // most `other_cap` for another conversation's disk writes that read the
+  // slot an acquire takes, in place of 1.5 s: a test write may take longer
+  // than that on a loaded host.
+  class WriteWaitTesting {
+  public:
+    explicit WriteWaitTesting(std::chrono::milliseconds other_cap);
+    ~WriteWaitTesting();
+    WriteWaitTesting(const WriteWaitTesting&) = delete;
+    WriteWaitTesting& operator=(const WriteWaitTesting&) = delete;
+    std::chrono::milliseconds other_cap;
+
+  private:
+    const WriteWaitTesting* previous_;
+  };
   // Tests only. While one is alive, caches constructed on its thread use
   // `allowance_bytes` in place of cache::DiskMetadataAllowance and pass their
   // disk store to `recovered` before fitting recovered checkpoints to it.
