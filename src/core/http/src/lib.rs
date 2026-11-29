@@ -1,7 +1,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-mod multipart;
+pub mod multipart;
 mod request;
 
 use gufo_ffi::guard;

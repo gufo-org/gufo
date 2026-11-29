@@ -6,7 +6,10 @@
 use super::*;
 
 fn texts(names: &[&'static str]) -> &'static [GufoSpeechText] {
-    let texts: Vec<_> = names.iter().map(|name| borrow(name.as_bytes())).collect();
+    let texts: Vec<_> = names
+        .iter()
+        .map(|name| GufoSpeechText::new(name.as_bytes()))
+        .collect();
     texts.leak()
 }
 
@@ -81,7 +84,8 @@ impl Host<'static> for Log {
     }
     fn accept(&mut self, strings: &GufoSpeechStrings) -> Outcome<'static, ()> {
         // SAFETY: the decoder lends valid ranges during the call.
-        let text = |t| String::from_utf8_lossy(unsafe { text(t) }.unwrap()).into_owned();
+        let text =
+            |t| String::from_utf8_lossy(unsafe { GufoSpeechText::get(t) }.unwrap()).into_owned();
         let event = [
             strings.text,
             strings.speaker,
@@ -372,7 +376,7 @@ fn raw(voices: &[GufoSpeechText]) -> GufoSpeechConditioning {
     GufoSpeechConditioning {
         voices: voices.as_ptr(),
         voice_count: voices.len(),
-        default_voice: borrow(b"voice-clone"),
+        default_voice: GufoSpeechText::new(b"voice-clone"),
         unconditioned: 0,
         require_voice: 0,
         reference_presets: 1,

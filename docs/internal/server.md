@@ -745,8 +745,10 @@ atomic publication.
 (image engine "Automatic1111"), SillyTavern ("Stable Diffusion WebUI") and
 llama-swap setups written for sd.cpp work unchanged. It is a separate API
 layer (`src/cli/serve/sdapi.cpp`) with its own schema, responses and errors;
-it shares only the `ImageService` (`image_service.cpp`) and its generation
-loop with the OpenAI routes (`image_api.cpp`). Neither API reads the other's
+it shares only the `ImageService` (`image_service.cpp`), its generation loop
+and the Rust request decoder (`src/core/image_request`, with separate
+`openai.rs` and `sdapi.rs` modules) with the OpenAI routes (`image_api.cpp`).
+Neither API reads the other's
 fields: `cfg_scale` or `lora` on `/v1/images/*`, and `guidance_scale`,
 `loras` or `size` on `/sdapi/v1/*`, are unknown fields and ignored.
 
@@ -2070,6 +2072,8 @@ lazily in the worker. Control characters are escaped in log lines.
   caller, against a frozen copy of the C++ handler it replaced.
 - `speech_request_test`: the Rust speech request decoder through its C++
   caller, against a frozen copy of the C++ handler it replaced.
+- `image_request_test`: the Rust image request decoder through its OpenAI and
+  sdapi callers, against frozen copies of the C++ handlers it replaced.
 - Per-model serving tests: greedy/sampled decoding, batching, cache reuse and
   cancellation. Use the affected model's benchmark README for commands and limits.
 
