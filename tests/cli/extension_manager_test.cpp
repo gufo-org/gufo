@@ -1,8 +1,9 @@
 // The Rust `gufo extension` (src/core/extension_manager) against the frozen
 // C++ it replaced (extension_manager_reference.*), in process, through the
-// three production exports. Each case prepares the same temporary store,
+// two production exports. Each case prepares the same temporary store,
 // index and SDK for both, then compares stdout, stderr, the exit code and the
-// store files; the store and registry readers are compared too. Unknown
+// store files; the store reader is compared too (the registry listing, in
+// model_manager_test through `gufo model list --registry`). Unknown
 // differences fail. The documented differences (a) and (d) are asserted on
 // the crate alone; (b) and (e) need OS errors or Windows code pages.
 
@@ -460,63 +461,6 @@ public:
     return reader.directory + "\n" + reader.text;
   }
 
-  static std::string Release(const std::string& name,
-                             const std::string& version,
-                             const std::string& source,
-                             const std::string& revision,
-                             const std::string& digest) {
-    return name + "," + version + "," + source + "," + revision + "," + digest;
-  }
-
-  std::string ReferenceRegistry() {
-    try {
-      std::string text;
-      for (const auto& listing : ref::extension_registry::List()) {
-        text += listing.name + "|" + listing.description + "|";
-        if (const auto& release = listing.release)
-          text += Release(release->name, release->version, release->source,
-                          release->revision, release->digest);
-        text += "|" + listing.reason + "\n";
-      }
-      return text;
-    } catch (const std::exception& error) {
-      return std::string("throw ") + error.what();
-    }
-  }
-
-  std::string CrateRegistry() {
-    struct Lister {
-      std::string text;
-      std::string message;
-    } lister;
-    TestHost host;
-    host.bodies = &downloads_;
-    const Config config;
-    const auto status = gufo_extension_registry_list(
-        &config.config, &host.table,
-        [](void* context, const GufoExtensionListing* item) -> int {
-          auto& text = static_cast<Lister*>(context)->text;
-          text += Text(item->name) + "|" + Text(item->description) + "|";
-          if (const auto* release = item->release)
-            text += Release(Text(release->name), Text(release->version),
-                            Text(release->source), Text(release->revision),
-                            Text(release->digest));
-          text += "|" + Text(item->reason) + "\n";
-          return 0;
-        },
-        [](void* context, const std::uint8_t* data, std::size_t len) {
-          static_cast<Lister*>(context)->message =
-              Text(GufoExtensionBytes{data, len});
-        },
-        &lister);
-    host.failure.Rethrow();
-    if (status == GUFO_EXTENSION_REJECTED)
-      return "throw " + lister.message;
-    if (status != GUFO_EXTENSION_OK)
-      return "status " + std::to_string(status);
-    return lister.text;
-  }
-
   void Compare(const std::string& label, const Files& files,
                const std::vector<std::string>& args) {
     ++g_cases;
@@ -549,16 +493,6 @@ public:
     const auto actual = CrateStore();
     if (expected != actual)
       Fail(label + ": store read\n=== C++\n" + expected + "\n=== Rust\n" +
-           actual);
-  }
-
-  void CompareRegistry(const std::string& label, const Files& files) {
-    ++g_cases;
-    Prepare(files);
-    const auto expected = ReferenceRegistry();
-    const auto actual = CrateRegistry();
-    if (expected != actual)
-      Fail(label + ": registry list\n=== C++\n" + expected + "\n=== Rust\n" +
            actual);
   }
 
@@ -645,7 +579,6 @@ void IndexGrid(Grid& grid) {
     files.index = text;
     grid.Compare("index " + label, files, {"list", "--json"});
     grid.Compare("index " + label, files, {"install", "alpha"});
-    grid.CompareRegistry("index " + label, files);
   }
   // Text output for the truncations only: it shares the JSON rows.
   for (std::size_t end = 0; end < index.size(); end += 7) {
@@ -681,7 +614,6 @@ void SchemaGrid(Grid& grid) {
     for (const auto& args : std::vector<std::vector<std::string>>{
              {"list"}, {"list", "--json"}, {"install", "alpha"}})
       grid.Compare("index schema " + schema, files, args);
-    grid.CompareRegistry("index schema " + schema, files);
     files = Fixture();
     files.installed = "{" + member + R"("extensions":[{"name":"x"}]})";
     for (const auto& args :
@@ -695,7 +627,6 @@ void SchemaGrid(Grid& grid) {
     auto files = Fixture();
     files.index = R"({"schema":1,)" + extensions + "}";
     grid.Compare("index " + extensions, files, {"list", "--json"});
-    grid.CompareRegistry("index " + extensions, files);
     files = Fixture();
     files.installed = R"({"schema":1,)" + extensions + "}";
     grid.Compare("installed " + extensions, files, {"list", "--json"});
@@ -784,7 +715,6 @@ void EntryGrid(Grid& grid) {
                                                {"install", "x@0.5.0"},
                                                {"install", "y"}})
       grid.Compare(label, files, args);
-    grid.CompareRegistry(label, files);
   }
 }
 
@@ -1042,10 +972,8 @@ int main() {
     for (const auto& args : std::vector<std::vector<std::string>>{
              {"list"}, {"list", "--json"}, {"install", "alpha"}})
       grid.Compare("served index", Fixture(), args);
-    grid.CompareRegistry("served index", Fixture());
     grid.UseIndex("http://example.invalid/index.json");
     grid.Compare("plain HTTP index", Fixture(), {"list"});
-    grid.CompareRegistry("plain HTTP index", Fixture());
     grid.UseIndex(PathBytes(root / "index.json"));
     Count("InstalledGrid", [&] { InstalledGrid(grid); });
     Count("SchemaGrid", [&] { SchemaGrid(grid); });

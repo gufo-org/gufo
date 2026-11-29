@@ -3,18 +3,16 @@
 
 mod host;
 mod model;
-mod registry;
 mod run;
 mod store;
 mod types;
 
 pub use model::{gufo_model_resolve_arguments, gufo_model_run};
-pub use registry::gufo_extension_registry_list;
 pub use run::gufo_extension_run;
 pub use store::gufo_extension_store_read;
 pub use types::{
     GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionInstalled,
-    GufoExtensionListing, GufoExtensionRelease, GufoExtensionStatus, GufoModelItem,
+    GufoExtensionRelease, GufoExtensionStatus, GufoModelItem,
 };
 
 use crate::config::Config;

@@ -167,12 +167,3 @@ pub struct GufoExtensionRelease {
     pub revision: GufoExtensionBytes,
     pub digest: GufoExtensionBytes,
 }
-
-#[repr(C)]
-pub struct GufoExtensionListing {
-    pub name: GufoExtensionBytes,
-    pub description: GufoExtensionBytes,
-    pub reason: GufoExtensionBytes,
-    /// Null when no release qualifies.
-    pub release: *const GufoExtensionRelease,
-}

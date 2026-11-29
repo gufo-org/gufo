@@ -1,19 +1,14 @@
 #include "src/cli/extension/registry.hpp"
 
-#include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <optional>
 #include <random>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
-#include "gufo/extension_manager.h"
-#include "src/cli/extension/host.hpp"
 #include "src/core/platform/process.hpp"
-#include "src/core/rust/callback.hpp"
 
 namespace gufo::cli::extension_registry {
 namespace {
@@ -106,41 +101,4 @@ Metadata FetchMetadata(const Release& release,
   return metadata;
 }
 
-std::vector<Listing> List() {
-  using extension_host::Text;
-  struct Lister {
-    std::vector<Listing> listings;
-    std::string message;
-    core::ffi::CallbackFailure failure;
-  } lister;
-  const extension_host::Config config;
-  const extension_host::Host host;
-  const auto status = gufo_extension_registry_list(
-      config.get(), host.get(),
-      [](void* context, const GufoExtensionListing* item) noexcept -> int {
-        auto& lister = *static_cast<Lister*>(context);
-        return lister.failure.Guard(1, [&] {
-          Listing listing{std::string(Text(item->name)),
-                          std::string(Text(item->description)), std::nullopt,
-                          std::string(Text(item->reason))};
-          if (const auto* release = item->release)
-            listing.release = Release{std::string(Text(release->name)),
-                                      std::string(Text(release->version)),
-                                      std::string(Text(release->source)),
-                                      std::string(Text(release->revision)),
-                                      std::string(Text(release->digest))};
-          lister.listings.push_back(std::move(listing));
-          return 0;
-        });
-      },
-      [](void* context, const std::uint8_t* data, std::size_t len) noexcept {
-        auto& lister = *static_cast<Lister*>(context);
-        lister.failure.Guard([&] { lister.message = Text({data, len}); });
-      },
-      &lister);
-  host.Rethrow();
-  lister.failure.Rethrow();
-  extension_host::Check(status, lister.message);
-  return std::move(lister.listings);
-}
 }  // namespace gufo::cli::extension_registry

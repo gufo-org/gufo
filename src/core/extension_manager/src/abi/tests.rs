@@ -7,9 +7,6 @@ use crate::host::env;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-/// A listing's name, release version and reason.
-type Listed = (Vec<u8>, Option<Vec<u8>>, Vec<u8>);
-
 /// What the test callbacks see and answer.
 #[derive(Default)]
 struct State {
@@ -25,7 +22,6 @@ struct State {
     entries: Vec<Vec<u8>>,
     /// The `replace` calls of `gufo_model_resolve_arguments`.
     replaced: Vec<(usize, Vec<u8>)>,
-    listings: Vec<Listed>,
     /// `entry` and `replace` answer this.
     stop: c_int,
 }
@@ -123,18 +119,6 @@ unsafe extern "C" fn replace(
 ) -> c_int {
     let state = state(context);
     state.replaced.push((index, view(value)));
-    state.stop
-}
-
-unsafe extern "C" fn each(context: *mut c_void, listing: *const GufoExtensionListing) -> c_int {
-    // SAFETY: the crate passes a valid listing for the call.
-    let listing = unsafe { &*listing };
-    // SAFETY: a non-null release is valid for the call.
-    let release = unsafe { listing.release.as_ref() }.map(|release| view(release.version));
-    let state = state(context);
-    state
-        .listings
-        .push((view(listing.name), release, view(listing.reason)));
     state.stop
 }
 
@@ -439,48 +423,4 @@ fn resolve_arguments_reports_each_replacement() {
     env::set("GUFO_MODELS_DIR", None);
     env::set("GUFO_EXTENSIONS_DIR", None);
     let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn registry_list_stops_when_asked() {
-    let _env = env::lock();
-    env::set(
-        "GUFO_EXTENSION_REGISTRY",
-        Some(std::path::Path::new("https://example.invalid/index.json")),
-    );
-    let call = |state: &mut State| {
-        let config = config(b".so");
-        let host = table(state);
-        // SAFETY: every pointer is valid for the call.
-        unsafe {
-            gufo_extension_registry_list(&config, &host, Some(each), Some(sink), host.context)
-        }
-    };
-    let mut state = State {
-        body: br#"{"schema":1,"extensions":{"a":{"releases":[{"version":"1.0.0","api_version":">= 0.3.0","platforms":["linux"]}]},"b":{}}}"#.to_vec(),
-        ..State::default()
-    };
-    assert_eq!(call(&mut state), GufoExtensionStatus::Ok);
-    assert_eq!(
-        state.listings,
-        [
-            (b"a".to_vec(), Some(b"1.0.0".to_vec()), Vec::new()),
-            (
-                b"b".to_vec(),
-                None,
-                b"the extension registry has no b release ".to_vec()
-            ),
-        ]
-    );
-    state.listings.clear();
-    state.stop = 1;
-    assert_eq!(call(&mut state), GufoExtensionStatus::Stopped);
-    assert_eq!(state.listings.len(), 1);
-    let mut state = State {
-        http_error: Some(b"cannot fetch the extension registry".to_vec()),
-        ..State::default()
-    };
-    assert_eq!(call(&mut state), GufoExtensionStatus::Rejected);
-    assert_eq!(state.message, b"cannot fetch the extension registry");
-    env::set("GUFO_EXTENSION_REGISTRY", None);
 }

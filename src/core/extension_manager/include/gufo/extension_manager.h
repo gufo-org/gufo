@@ -12,9 +12,9 @@ extern "C" {
    src/cli/extension/host.cpp runs what stays C++ when a command asks:
    console output, the store lock, PATH lookup and processes, the source
    copy, SHA-256, the HTTPS transport, module checks, the registry metadata,
-   the Hugging Face transfer and the model sources. store.cpp and
-   registry.cpp read the store and the registry listing, and model.cpp
-   replaces `--model` values, through the other exports. Bytes are borrowed for the call; paths are
+   the Hugging Face transfer and the model sources. store.cpp reads the
+   extension store, and model.cpp replaces `--model` values, through the
+   other exports. Bytes are borrowed for the call; paths are
    path::u8string(). */
 
 typedef enum GufoExtensionStatus {
@@ -206,20 +206,6 @@ GufoExtensionStatus gufo_model_resolve_arguments(
     const GufoExtensionConfig* config, const GufoExtensionHost* host,
     int (*replace)(void*, size_t index, GufoExtensionBytes value),
     GufoExtensionSink message, void* context);
-
-typedef struct GufoExtensionListing {
-  GufoExtensionBytes name;
-  GufoExtensionBytes description;
-  GufoExtensionBytes reason;           /* why no release qualifies */
-  const GufoExtensionRelease* release; /* null when none qualifies */
-} GufoExtensionListing;
-
-/* Each registry extension in index order with its newest compatible
-   release. Only the host's http_get and message are called. */
-GufoExtensionStatus gufo_extension_registry_list(
-    const GufoExtensionConfig* config, const GufoExtensionHost* host,
-    int (*each)(void*, const GufoExtensionListing*), GufoExtensionSink message,
-    void* context);
 
 #ifdef __cplusplus
 }

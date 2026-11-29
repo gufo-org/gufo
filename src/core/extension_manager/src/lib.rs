@@ -28,7 +28,6 @@ mod version;
 
 pub use abi::{
     GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionInstalled,
-    GufoExtensionListing, GufoExtensionRelease, GufoExtensionStatus, GufoModelItem,
-    gufo_extension_registry_list, gufo_extension_run, gufo_extension_store_read,
-    gufo_model_resolve_arguments, gufo_model_run,
+    GufoExtensionRelease, GufoExtensionStatus, GufoModelItem, gufo_extension_run,
+    gufo_extension_store_read, gufo_model_resolve_arguments, gufo_model_run,
 };
