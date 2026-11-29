@@ -322,6 +322,7 @@ version = "0.0.0"
 name = "gufo-websocket"
 version = "0.0.0"
 dependencies = [
+ "gufo-base64",
  "gufo-ffi",
 ]
 
