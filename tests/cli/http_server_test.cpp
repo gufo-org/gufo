@@ -3973,8 +3973,8 @@ void TestRerankService() {
     assert(server.start(&error));
     std::jthread worker([&] { server.run(false); });
     const int port = server.port();
-    for (const char* path :
-         {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking"}) {
+    for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank",
+                             "/reranking", "/v2/rerank"}) {
       const auto response = EmbeddingPost(port, request, {}, path);
       ExpectStatus(response, 200);
       assert(response.find(ranked) != std::string::npos);
@@ -4033,8 +4033,8 @@ void TestRerankService() {
     std::string error;
     assert(server.start(&error));
     std::jthread worker([&] { server.run(false); });
-    for (const char* path :
-         {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking"}) {
+    for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank",
+                             "/reranking", "/v2/rerank"}) {
       const auto response = EmbeddingPost(server.port(), request, {}, path);
       ExpectStatus(response, 200);
       assert(response.find(ranked) != std::string::npos);
@@ -4070,14 +4070,14 @@ void TestRerankService() {
     assert(server.start(&error));
     std::jthread worker([&] { server.run(false); });
     for (const char* path :
-         {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking"})
+         {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"})
       ExpectStatus(EmbeddingPost(server.port(), request, {}, path), 404);
     server.stop();
   }
   {
     RunningServer text;
-    for (const char* path :
-         {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking"}) {
+    for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank",
+                             "/reranking", "/v2/rerank"}) {
       const auto response = text.Post(path, request);
       ExpectStatus(response, 501);
       assert(response.find("\"code\":\"not_implemented\"") !=

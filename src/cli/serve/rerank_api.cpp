@@ -18,11 +18,14 @@ namespace {
 using ext::EmbeddingPart;
 
 // llama-server's four routes share one handler there; llama-swap forwards all
-// four.
+// four. `/v2/rerank` is Cohere's v2 route, which vLLM also serves; Cohere's
+// SDK v2 and the clients built on it (LangChain, LlamaIndex, LiteLLM) post
+// there and read the Jina form's `results`.
 constexpr std::string_view kRerankPath = "/v1/rerank";
 constexpr std::string_view kRerankingPath = "/v1/reranking";
 constexpr std::string_view kNativeRerankPath = "/rerank";
 constexpr std::string_view kNativeRerankingPath = "/reranking";
+constexpr std::string_view kCohereV2RerankPath = "/v2/rerank";
 
 std::string_view ReasonPhrase(int status) {
   switch (status) {
@@ -499,7 +502,8 @@ HttpResponse Rerank(const HttpRequest& request, RerankService& service) {
 
 bool IsRerankApiPath(std::string_view path) noexcept {
   return path == kRerankPath || path == kRerankingPath ||
-         path == kNativeRerankPath || path == kNativeRerankingPath;
+         path == kNativeRerankPath || path == kNativeRerankingPath ||
+         path == kCohereV2RerankPath;
 }
 
 HttpResponse HandleRerankApiRequest(const HttpRequest& request,

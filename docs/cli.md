@@ -39,7 +39,7 @@ gufo serve [server options] <modality> [model options]
 | `image` | Image generation and editing | `/v1/images/generations`, `/v1/images/edits` |
 | `video` | Video generation | `/v1/videos` |
 | `decision` | Decision models | `/v1/systemone` |
-| `rerank` | Reranking models | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` |
+| `rerank` | Reranking models | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking`, `/v2/rerank` |
 
 One process serves one model. To offer several models under one URL, put
 them behind [llama-swap](server.md#llama-swap).

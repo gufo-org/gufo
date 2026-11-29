@@ -511,7 +511,7 @@ cache snapshots. HTTP handlers do not implement model kernels.
 | `GET` | `/v1/realtime` | `serve asr`: transcription sessions, and spoken conversations for models that hear and speak |
 | `GET` | `/voice` | `serve asr` with a conversational model: a browser client of `/v1/realtime` |
 | `POST` | `/v1/systemone` | A decision model is configured with `gufo serve decision` |
-| `POST` | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` | A reranking model is configured with `gufo serve rerank`. A text server answers 501, and other servers answer 404 |
+| `POST` | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking`, `/v2/rerank` | A reranking model is configured with `gufo serve rerank`. A text server answers 501, and other servers answer 404 |
 | `POST` | `/v1/images/generations` | Qwen-Image-2.1 image serving is configured |
 | `POST` | `/v1/images/edits` | Qwen-Image-2.1 image serving is configured |
 | `POST` | `/sdapi/v1/txt2img`, `/sdapi/v1/img2img` | Image serving is configured; the [A1111 image API](#a1111-image-api). A text server answers 501 |
@@ -1617,13 +1617,18 @@ a restart is the only recovery.
 ## Reranking
 
 `gufo serve rerank` scores documents against a query. `POST /v1/rerank`,
-`/v1/reranking`, `/rerank` and `/reranking`, the routes llama-server serves and
-llama-swap forwards, share one handler, `HandleRerankApiRequest`,
+`/v1/reranking`, `/rerank` and `/reranking` (the routes llama-server serves
+and llama-swap forwards) and Cohere's `/v2/rerank` (which vLLM also serves, and
+where Cohere's SDK v2, LangChain's and LlamaIndex's `CohereRerank` and
+LiteLLM's `cohere/` provider post) share one handler, `HandleRerankApiRequest`,
 which the server calls before the route table so that a rerank-only server
 needs no text backend and the llama-server stubs do not shadow it. Without a
 rerank service, a text server keeps the stubs and answers 501, and other
 servers answer 404. Gufo ships no reranking model; an extension registers a
-`RerankProvider` (`gufo/ext/rerank.hpp`).
+`RerankProvider` (`gufo/ext/rerank.hpp`). llama-swap does not route
+`/v2/rerank` by model; give Cohere clients the base URL
+`http://<llama-swap>/upstream/<model>`, which it forwards with the prefix
+removed.
 
 ```sh
 curl http://localhost:8080/v1/rerank -d '{

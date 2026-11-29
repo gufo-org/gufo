@@ -181,6 +181,7 @@ void TestPaths() {
   Check(IsRerankApiPath("/v1/reranking"), "/v1/reranking");
   Check(IsRerankApiPath("/rerank"), "/rerank");
   Check(IsRerankApiPath("/reranking"), "/reranking");
+  Check(IsRerankApiPath("/v2/rerank"), "/v2/rerank");
   Check(!IsRerankApiPath("/v1/embeddings"), "other path");
   Check(!IsRerankApiPath("/v1/rerank/"), "trailing slash");
   Fixture fixture;
@@ -193,7 +194,7 @@ void TestPaths() {
 
 void TestJinaForm() {
   for (const char* path :
-       {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking"}) {
+       {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"}) {
     Fixture fixture;
     const auto response = fixture.Post(
         path,

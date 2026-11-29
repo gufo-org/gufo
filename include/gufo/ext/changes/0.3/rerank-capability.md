@@ -5,4 +5,4 @@ Add the `rerank` capability for models that score documents against a query (`in
 - `registry.hpp`: `Capability::kRerank` (`"capability": "rerank"` in metadata) and `Registry::AddRerankProvider`.
 - Metadata: `"rerank"` joins the provider `capability` enum in `schemas/extension.schema.json`, and options declared for `serve rerank` reach the runner.
 
-The host serves the capability with `gufo serve rerank` on `/v1/rerank`, `/v1/reranking`, `/rerank` and `/reranking`. All additions are optional for existing providers.
+The host serves the capability with `gufo serve rerank` on `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking` and `/v2/rerank`. All additions are optional for existing providers.

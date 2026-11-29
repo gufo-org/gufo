@@ -1337,6 +1337,7 @@ void HttpServer::register_routes() {
   add("POST", "/v1/reranking", NotImplemented);
   add("POST", "/rerank", NotImplemented);
   add("POST", "/reranking", NotImplemented);
+  add("POST", "/v2/rerank", NotImplemented);
   add("POST", "/infill", NotImplemented);
   add("POST", "/completion", LlamaCompletion);
   add("POST", "/apply-template", HandleApplyTemplate);
