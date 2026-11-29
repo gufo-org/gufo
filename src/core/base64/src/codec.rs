@@ -79,6 +79,39 @@ pub fn decode(
     max_decoded: usize,
     out: &mut [u8],
 ) -> Result<usize, Error> {
+    decode_into(text, canonical, max_decoded, out, |out, bytes| {
+        out.copy_from_slice(bytes);
+    })
+}
+
+// Keep the hot loop separate from the FFI guard, as in the initialized path.
+#[inline(never)]
+pub(crate) fn decode_uninit(
+    text: &[u8],
+    canonical: bool,
+    max_decoded: usize,
+    out: &mut [MaybeUninit<u8>],
+) -> Result<usize, Error> {
+    decode_into(text, canonical, max_decoded, out, write_uninit)
+}
+
+#[allow(unsafe_code)]
+fn write_uninit(out: &mut [MaybeUninit<u8>], bytes: &[u8]) {
+    assert_eq!(out.len(), bytes.len());
+    // SAFETY: the slices are disjoint and have the same length. Each
+    // MaybeUninit<u8> occupies one byte, and the copy only writes to out.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr().cast::<u8>(), bytes.len());
+    }
+}
+
+fn decode_into<T>(
+    text: &[u8],
+    canonical: bool,
+    max_decoded: usize,
+    out: &mut [T],
+    write: impl Fn(&mut [T], &[u8]),
+) -> Result<usize, Error> {
     if !text.len().is_multiple_of(4) {
         return Err(Error::Length);
     }
@@ -97,7 +130,7 @@ pub fn decode(
             | u32::from(digits[1]) << 12
             | u32::from(digits[2]) << 6
             | u32::from(digits[3]);
-        bytes.copy_from_slice(&[(word >> 16) as u8, (word >> 8) as u8, word as u8]);
+        write(bytes, &[(word >> 16) as u8, (word >> 8) as u8, word as u8]);
         written += 3;
     }
     let (word, padding) = read_quad(last, true)?;
@@ -106,7 +139,7 @@ pub fn decode(
     }
     let count = 3 - padding;
     let tail = [(word >> 16) as u8, (word >> 8) as u8, word as u8];
-    out[written..written + count].copy_from_slice(&tail[..count]);
+    write(&mut out[written..written + count], &tail[..count]);
     written += count;
     if written > max_decoded {
         return Err(Error::TooLong);

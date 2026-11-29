@@ -56,6 +56,10 @@ struct Base64Options {
                                         std::span<std::byte> out,
                                         std::size_t& size);
 
+[[nodiscard]] Base64Status DecodeBase64(std::string_view text,
+                                        const Base64Options& options,
+                                        std::string& bytes);
+
 // Decodes `text` into `bytes` (a std::string or a vector of bytes), replacing
 // its contents; on an error, `bytes` is empty.
 template<typename Bytes>
