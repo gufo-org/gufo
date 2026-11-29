@@ -52,6 +52,7 @@ std::int32_t Argmax(std::span<const float> l) {
 
 int main(int argc, char** argv) {
   std::string model, draft, ids_in;
+  bool generic_loop = false;
   int prompt = 600, tokens = 48;
   double min_acceptance = 0.2;  // 63.5% on the built-in prompt (UD-Q4_K_XL)
   for (int i = 1; i < argc; ++i) {
@@ -59,6 +60,8 @@ int main(int argc, char** argv) {
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (k == "--model")
       model = next();
+    else if (k == "--generic-loop")
+      generic_loop = true;
     else if (k == "--draft")
       draft = next();
     else if (k == "--ids")
@@ -103,6 +106,34 @@ int main(int argc, char** argv) {
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;
+  }
+  if (generic_loop) {
+    if (!draft.empty() || !engine->uses_generic_loop_messages()) {
+      std::fprintf(stderr,
+                   "generic-loop requires a stock model with a generic expert "
+                   "before the final looped core block\n");
+      return 1;
+    }
+    // In a copy of Inkling-2-Mini-UD-Q4_K_XL, exchange the GGUF names of
+    // blocks 10 and 20's ffn_down_exps.weight and move block 10's scale to 20.
+    // Yielding after each visit explicitly regenerates the following block's
+    // message. An uninterrupted generic MoE visit must produce it as well.
+    auto plain = engine->NewSession();
+    auto reference = engine->NewSession();
+    engine->Forward(*plain, ids);
+    gufo::models::inkling2::PrefillYield every_visit;
+    every_visit.groups = 48;
+    every_visit.yield = [] {};
+    engine->Forward(*reference, ids, {}, &every_visit);
+    const bool equal = plain->logits() == reference->logits();
+    std::printf("generic prefill vs regenerated loop messages: %s\n",
+                equal ? "PASS" : "FAIL");
+    return equal ? 0 : 1;
+  }
+  if (!engine->batch_capable()) {
+    std::fprintf(stderr,
+                 "skip: packed verification requires a batch-capable model\n");
+    return 77;
   }
   if (!draft.empty() && !engine->AttachDrafter(draft, &err)) {
     std::fprintf(stderr, "draft: %s\n", err.c_str());

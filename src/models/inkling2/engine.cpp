@@ -1542,6 +1542,8 @@ struct Engine::Impl {
       return true;
     }
     fs::RouteBuild(s, ids_d, P, E, off_d, sorted_d);
+    if (side)
+      side();
     kk::MoeGemm(s, static_cast<int>(L.ffn_gate_up_exps.type),
                 D(L.ffn_gate_up_exps), 2 * nff, kEmbd, E,
                 L.ffn_gate_up_scale ? DF(L.ffn_gate_up_scale) : nullptr, h,
@@ -2942,6 +2944,15 @@ void Engine::Reset(Session& s) {
   s.draft_.valid = 0;
   s.draft_.first = 0;
   s.draft_.f_pos = static_cast<std::size_t>(-1);
+}
+
+bool Engine::uses_generic_loop_messages() const {
+  const auto& c = config();
+  if (c.n_passes > 1)
+    for (auto ip = c.core_start; ip + 1 < c.core_end; ++ip)
+      if (impl_->lf[ip].moe < 0)
+        return true;
+  return false;
 }
 
 bool Engine::batch_capable() const {
