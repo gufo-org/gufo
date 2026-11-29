@@ -342,9 +342,14 @@ struct ComponentTextCache::Impl {
     };
     std::vector<ObservedWrite> observed;
     // Consecutive waits for this slot's disk writes that ran out, and how
-    // many more cold acquires skip the wait because of them (AwaitWrites).
+    // many more acquires of this slot that would wait skip it because of
+    // them (AwaitWrites). Per slot, whichever conversation wrote: see
+    // kWriteWaitBackoffSteps.
     std::uint32_t write_wait_timeouts{};
     std::uint32_t write_wait_skips{};
+    // An acquire waits for this slot's disk writes (AwaitWrites): `busy` for
+    // it alone, so the writer does not yield to it.
+    bool write_waiting{};
   };
   // Disk writes still reading an entry's rows in place: the deepest one's
   // tokens and when the oldest was captured. Forgets finished and retired
@@ -477,8 +482,8 @@ struct ComponentTextCache::Impl {
   // released, through `run_copies` when given: the wait touches no stream,
   // so running decoders keep stepping beside it. Without `run_copies`, or
   // when the runner keeps a short wait inline, the calling thread blocks.
-  // After a wait runs out, the next 1, 3, 7, then 15 cold acquires of `e`
-  // skip waiting, until one that waits finds its writes published. A
+  // After a wait runs out, the next 1, 3, 7, then 15 acquires of `e` that
+  // would wait skip it, until one that waits finds its writes published. A
   // failure to wait is logged; the acquire proceeds as if it had timed out.
   // False when cancelled. Requires `lock` on mutex; holds it again on
   // return.
@@ -518,7 +523,7 @@ struct ComponentTextCache::Impl {
       });
     };
     e.busy = true;
-    ++write_waiters;
+    e.write_waiting = true;
     const auto deadline = started + wait.limit;
     bool stopped = false;
     const auto await = [&] {
@@ -558,7 +563,7 @@ struct ComponentTextCache::Impl {
     }
     lock.lock();
     e.busy = false;
-    --write_waiters;
+    e.write_waiting = false;
     const char* outcome = "published";
     if (!error.empty())
       outcome = "error";
@@ -628,16 +633,19 @@ struct ComponentTextCache::Impl {
   // A cold acquire waits at most this long for disk writes that read the
   // slot it takes (AwaitedWrites). Admission waits meanwhile.
   static constexpr std::chrono::seconds kWriteWaitCap{5};
-  // After this many consecutive timeouts a slot's cold acquires wait at
-  // most once in 2^kWriteWaitBackoffSteps (AwaitWrites): at most 5 s per 16
-  // turns for a write that cannot finish in time.
+  // After this many consecutive timeouts a slot's acquires wait at most
+  // once in 2^kWriteWaitBackoffSteps (AwaitWrites): at most 5 s per 16
+  // turns for a write that cannot finish in time. The count is per slot, not
+  // per conversation, since it bounds how long admission stalls on that
+  // slot's writes: one conversation's timeout also skips the next wait for
+  // another's write on that slot, and a published wait for either resets
+  // it. A lineage is no conversation key here: a turn whose write never
+  // published and that prefills cold starts a new one, so keying by it would
+  // lose the bound for exactly the writes that cannot finish.
   static constexpr std::uint32_t kWriteWaitBackoffSteps = 4;
   // Notified, without `mutex`, once a disk write's completion has published
   // or dropped it. Waits on `mutex`.
   std::condition_variable write_settled;
-  // Acquires waiting for a disk write, under `mutex`. The writer stops
-  // yielding to busy sessions meanwhile.
-  std::size_t write_waiters{};
   // Queue ownership plus transient submissions before superseded callbacks
   // release their serving handles. No callback runs under the serving mutex.
   std::array<std::shared_ptr<const cache::Checkpoint>, 2 * kPersistenceDepth>
@@ -1028,15 +1036,18 @@ struct ComponentTextCache::Impl {
       }
       queue = std::make_unique<cache::PersistenceQueue>(
           ledger, *streaming, kPersistenceDepth, ram,
-          // While an acquire waits for a write, the writer does not yield to
-          // busy sessions. Idle preservation of other slots (IdleSpillConfig)
-          // still pauses while the waiting slot is busy: at most
-          // kWriteWaitCap, and resuming it would compete with the write.
+          // The writer does not yield to a slot that is busy only because
+          // an acquire waits for its writes, but still yields to other busy
+          // sessions, as long as it would without the wait (yield_limit):
+          // decoders running beside the wait keep their ITL. Idle
+          // preservation of other slots (IdleSpillConfig) still pauses while
+          // the waiting slot is busy: at most kWriteWaitCap, and resuming it
+          // would compete with the write.
           [this] {
             const std::lock_guard lock(mutex);
-            return write_waiters != 0 ||
-                   std::ranges::none_of(
-                       entries, [](const auto& entry) { return entry->busy; });
+            return std::ranges::none_of(entries, [](const auto& entry) {
+              return entry->busy && !entry->write_waiting;
+            });
           },
           [this](cache::CheckpointId id, bool success) {
             // The job releases its staged backing as it completes; waiting

@@ -186,6 +186,9 @@ struct ScheduledRequest {
   std::optional<TextGenerationScheduler::Clock::time_point>
       publication_wait_start;
   bool publication_waiting{false};
+  // The publication wait ran out (`cost_bound` or `cap`): its write is not
+  // worth waiting for longer, so admission does not wait for it again.
+  bool publication_wait_exhausted{false};
   // A disk restore runs on the scheduler thread and stops every resident
   // request while it reads. While others run, a request whose checkpoint is
   // only on disk waits, once, until a worker has read it into the page cache.
@@ -1324,12 +1327,14 @@ struct TextGenerationScheduler::Impl {
             request->publication_wait_limit =
                 std::min(request->publication_wait_limit, *limit);
             if (Clock::now() - *request->publication_wait_start >=
-                request->publication_wait_limit)
+                request->publication_wait_limit) {
+              request->publication_wait_exhausted = true;
               EndPublicationWait(
                   request, request->publication_wait_limit ==
                                    detail::PublicationWaitEstimate::kMaximumWait
                                ? "cap"
                                : "cost_bound");
+            }
           } else {
             EndPublicationWait(request, "no_estimate");
           }
@@ -1632,10 +1637,13 @@ struct TextGenerationScheduler::Impl {
             request->cache_persist,
             request->state_ticket ? &*request->state_ticket : nullptr,
             beside_decoders,
-            // The publication wait already decided how long its write is
-            // worth: admission does not wait for it again.
-            request->publication_wait_start ? request->publication.checkpoint_id
-                                            : 0);
+            // A publication wait that ran out already decided how long its
+            // write is worth: admission does not wait for it again. One
+            // released for a small remaining gain (`available`) or without an
+            // estimate leaves the decision to the cache's own cost bound.
+            request->publication_wait_exhausted
+                ? request->publication.checkpoint_id
+                : 0);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.
@@ -2455,6 +2463,9 @@ struct TextGenerationScheduler::Impl {
     std::exception_ptr error;
     std::thread worker([&] {
       try {
+        // Also held around a wait for disk writes, which copies nothing: on
+        // this thread, which leases no stream, it only makes
+        // CopyingBesideDecode() true.
         const cache::BesideDecodeScope beside;
         work();
       } catch (...) {

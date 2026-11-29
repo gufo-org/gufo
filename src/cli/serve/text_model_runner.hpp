@@ -219,9 +219,11 @@ public:
   /// With `state`, the session the request lands on claims its tokens from
   /// the ticket's reservation. A restore runs its copies through
   /// `run_copies` when given and restores_beside_decode(); a wait for a disk
-  /// write runs through it whenever given. Admission does not wait for the
-  /// disk write `waited_checkpoint` (TextPendingPublication::checkpoint_id),
-  /// which the caller already waited for.
+  /// write runs through it whenever given, and then calls `is_cancelled` on
+  /// the thread that runs it, not only on the caller's. Admission does not
+  /// wait for the disk write `waited_checkpoint`
+  /// (TextPendingPublication::checkpoint_id): pass it only when the caller
+  /// already waited for that write as long as it is worth, or 0.
   [[nodiscard]] Request Acquire(
       std::vector<TextRunnerToken> prompt,
       const sampling::SamplingConfig& sampling,

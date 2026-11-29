@@ -130,8 +130,10 @@ public:
   // cover them; the scheduler reserves first, so it does not. A restore's
   // copies run through `run_copies` only when restores_beside_decode(); a
   // wait for disk writes that read the slot in place runs through it
-  // whenever given, since it touches no stream. That wait skips
-  // `waited_checkpoint`, a write the caller already waited for.
+  // whenever given, since it touches no stream, and calls the cancellation
+  // check on the thread that runs it, not only on the caller's. That wait
+  // skips `waited_checkpoint`, a write the caller already waited for as long
+  // as it is worth; 0 skips none.
   [[nodiscard]] std::unique_ptr<Lease> Acquire(
       std::span<const ContinuationToken>, const std::function<bool()>&,
       std::shared_ptr<const TextPromptContext>, bool, std::size_t, bool,

@@ -1,6 +1,6 @@
 # Cache cost estimates bound disk-write waits
 
-Contract change, source compatible: `cache::Adapter::Cost()` and
+Behavior (source compatible): `cache::Adapter::Cost()` and
 `cache::CostEstimate` (`src/cache/adapter.hpp`, `src/cache/cost.hpp`) are no
 longer diagnostic only. A cold acquire of the serving component cache that
 would retire pending disk writes reading its slot in place waits for each

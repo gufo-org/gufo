@@ -616,8 +616,10 @@ slot, it waits for each pending write that reads it in place and is worth it:
   wait.
 
 The acquire marks only the slot busy, so another session can take a different
-slot meanwhile. It polls for cancellation, and the writer stops yielding to busy
-sessions. Idle preservation of other slots still pauses until the wait ends.
+slot meanwhile. It polls for cancellation. The writer does not yield to the
+waiting slot, but it still yields to other busy sessions for up to its usual
+500 ms, so decoders running beside the wait keep their pace. Idle preservation
+of other slots still pauses until the wait ends.
 While decoders or captures run, the wait runs beside them on its own thread,
 with or without a copy engine, because it touches no stream. It runs inline on
 the scheduler thread, stopping them, only when its limit is shorter than the
@@ -629,10 +631,15 @@ Once the writes have published or failed, the acquire selects again and
 restores what they published. It waits only once per acquire: if it then
 picks another slot with in-place writes, those fail. A cancelled wait leaves
 the frontier as it was, and one that runs out lets the write fail as before
-(`disk_write_awaited outcome=timeout`). After a timeout, the next 1, 3, 7 and
-then 15 cold acquires of that slot skip the wait (`outcome=backoff`), until a
+(`disk_write_awaited outcome=timeout`). After a timeout, the next 1, 3, 7, then
+15 acquires of that slot that would wait skip it (`outcome=backoff`), until a
 wait finds its writes published. So a write that can never finish in time
-costs at most 5 s per 16 turns. The scheduler already parks requests whose
+costs at most 5 s per 16 turns. The backoff counts per slot, not per
+conversation, because it bounds how long admission stalls on that slot. When
+two conversations alternate on one slot, a timeout for one's write also skips
+the next wait for the other's write, and a published wait for either resets
+the count. A lineage would not key it reliably: a turn whose write never
+published and that prefills cold starts a new lineage. The scheduler already parks requests whose
 pending publication gains more than 4096 tokens (`publication_wait`). This
 wait covers smaller gains and slot conflicts, and it skips the write that
 request was parked on. A turn that waited then restores the whole

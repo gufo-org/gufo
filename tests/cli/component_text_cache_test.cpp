@@ -5086,7 +5086,8 @@ void SharedStateReclaimWaitsForDiskWrites() {
   }
 }
 
-// A log sink that hands each write, a whole line (LogMessage), to `watch`.
+// A log sink that hands each write, a whole line (Logger::Log), to `watch`.
+// `watch` runs under the logger's lock, so it must not log.
 class WatchedLog final : public std::stringbuf {
 public:
   explicit WatchedLog(std::function<void(std::string_view)> watch)
@@ -5643,6 +5644,7 @@ void InPlaceWriteWaits() {
     kCancel,
     kSecondSlot,
     kTimeout,
+    kTimeoutOther,
     kNotWorth,
     kWaited
   };
@@ -5766,6 +5768,7 @@ void InPlaceWriteWaits() {
                 return false;
               }
               case Next::kTimeout:
+              case Next::kTimeoutOther:
                 // The third turn's wait, after the backoff, publishes.
                 if (turn == 2)
                   (void)runner->Hold(false);
@@ -5789,13 +5792,13 @@ void InPlaceWriteWaits() {
           };
           auto target = next == Next::kOther ? other : diverged(prompt);
           auto lease = acquire(target);
-          if (next == Next::kTimeout)
-            for (turn = 1; turn < 3; ++turn) {
+          if (next == Next::kTimeout || next == Next::kTimeoutOther)
+            for (turn = 1; turn < (next == Next::kTimeout ? 3 : 2); ++turn) {
               // The third turn's write is worth the whole cap again.
               if (turn == 2)
                 runner->adapter->cost = kWorth;
               write(std::move(lease), target);
-              target = diverged(target);
+              target = next == Next::kTimeout ? diverged(target) : other;
               lease = acquire(target);
             }
           result.served = lease != nullptr;
@@ -5892,6 +5895,17 @@ void InPlaceWriteWaits() {
            contains(r.waits[2], "limit_ms=5000") &&
            contains(r.waits[2], "outcome=published"));
     assert(r.served && r.cached == 520 && r.from_disk);
+  }
+  {
+    // The backoff counts per slot: after this conversation's wait times out,
+    // another conversation taking the slot skips waiting for its write too.
+    const auto r =
+        run(Next::kTimeoutOther, cache::CostEstimate{4e-5, 0, 1e12, 1e12});
+    assert(r.waits.size() == 2);
+    assert(contains(r.waits[0], "outcome=timeout"));
+    assert(contains(r.waits[1], "tokens=516 own=0") &&
+           contains(r.waits[1], "outcome=backoff"));
+    assert(r.served && r.cached == 0);
   }
   {
     // Restoring costs more than the prefill saves: no wait.
