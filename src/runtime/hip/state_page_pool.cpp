@@ -10,6 +10,7 @@
 
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
+#include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/hip/state_lendable_range.hpp"
 #include "src/runtime/hip/state_region.hpp"
@@ -436,12 +437,12 @@ std::size_t PagePool::ReleaseFree(std::size_t bytes) {
 std::byte* PagePool::AliasForCopy(hipMemGenericAllocationHandle_t handle) {
   const std::lock_guard lock(fixup_mutex_);
   if (scratch_ == nullptr) {
-    void* base = nullptr;
-    if (hipMemAddressReserve(&base, kScratchPages * kPageBytes, kPageBytes,
-                             nullptr, 0) != hipSuccess) {
-      (void)hipGetLastError();
+    // Whatever these addresses had before, an alias reaches its page only
+    // after a barrier anyway (below).
+    std::uint64_t freed_at = 0;
+    void* const base = ReserveAddresses(kScratchPages * kPageBytes, &freed_at);
+    if (base == nullptr)
       return nullptr;
-    }
     scratch_ = static_cast<std::byte*>(base);
   }
   std::size_t slot = 0;

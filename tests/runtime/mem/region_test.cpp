@@ -247,10 +247,11 @@ void FailedBarrier() {
   FillRows<<<dim3(64, 1), 256>>>(static_cast<std::uint32_t*>(region->data()),
                                  rows * words, words, rows, 21);
   Check(hipDeviceSynchronize(), "fill");
-  // A region gives its addresses back, and the upper half of this one its
-  // pages: both are dirty, with no barrier since.
+  // A region gives back addresses that had a page, and the upper half of
+  // this one its pages: both are dirty, with no barrier since.
   {
     auto gone = Region::Create({.row_bytes = row_bytes, .rows = 16}, &error);
+    assert(gone && gone->Ensure(16, &error));
   }
   region->TrimTo(rows / 2);
   assert(region->mapped_bytes() == 2 * kPageBytes);

@@ -29,6 +29,13 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME mem_session_state_test COMMAND mem_session_state_test)
   set_tests_properties(mem_session_state_test PROPERTIES
     LABELS "mem;hip;gpu;gfx1151" TIMEOUT 120)
+  add_executable(mem_address_reuse_test address_reuse_test.cpp)
+  set_source_files_properties(address_reuse_test.cpp PROPERTIES LANGUAGE HIP)
+  target_link_libraries(mem_address_reuse_test PRIVATE gufo_mem_hip)
+  target_compile_options(mem_address_reuse_test PRIVATE -UNDEBUG)
+  add_test(NAME mem_address_reuse_test COMMAND mem_address_reuse_test)
+  set_tests_properties(mem_address_reuse_test PROPERTIES
+    LABELS "mem;hip;gpu;gfx1151" TIMEOUT 120)
   add_executable(mem_scratch_arena_test scratch_arena_test.cpp)
   set_source_files_properties(scratch_arena_test.cpp PROPERTIES LANGUAGE HIP)
   target_link_libraries(mem_scratch_arena_test PRIVATE gufo_mem_hip)

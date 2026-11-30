@@ -18,9 +18,12 @@ public:
   /// Keeps the rows at `view`, which a session wrote in a demand-mapped
   /// region, in their page. The returned owner holds the page; its get() is
   /// where the cache reads the rows from now on, whatever the session does.
-  /// That address is readable by the device only. Null when these rows cannot
-  /// be shared (they cross a page, or the region does not share pages): the
-  /// caller copies them.
+  /// That address is readable by the device only, and readable at once: a
+  /// remap barrier still pending runs first, with the page copies waiting
+  /// for it (PagePool::SettleBarrier), so call it on the thread that runs
+  /// the model, between its launches. Null when these rows cannot be shared
+  /// (they cross a page, the region does not share pages, or that barrier
+  /// failed): the caller copies them.
   [[nodiscard]] virtual std::shared_ptr<const void> Share(
       std::span<const std::byte> view) = 0;
   /// Whether `address` is one Share() returned.

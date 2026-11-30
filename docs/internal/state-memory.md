@@ -331,12 +331,22 @@ that session's state.
 - `PrepareWrite` and `Restore` remap many pages in many regions. They leave
   the barrier, and the copies and clears that must follow it, to one
   `Region::SettleRemaps` call per write or restore.
-- The park uses an address again only once it is clean, so a parked page is
-  readable as soon as it is parked.
-- Pass scratch (`ScratchArena::MapTransient`) and a region created where
-  another gave its address range back run the barrier themselves. Releasing
-  the old page does not help: without the barrier, 50 of 50 writes
-  through the address reached the page the driver had already freed.
+- The park uses an address again once it is clean. Out of clean addresses,
+  or at a new chunk of them, it runs the barrier itself before it returns
+  the page: the cache reads a payload on other threads too (a disk write's
+  staging copy, a restore by copy), with no barrier of their own.
+- The driver may hand an address range given back to the next reservation
+  in the process. Every range that pages are mapped into by hand is
+  reserved and given back through `mem::ReserveAddresses` and
+  `mem::FreeAddresses` (`src/runtime/hip/address_space.hpp`), under one stamp
+  for the process that only rises. A region reserved before a barrier ran
+  since runs one itself, and a scratch arena and the expert stream store do
+  before they map their first pages; the lendable range and the park note a
+  remap for what they map there.
+- Pass scratch (`ScratchArena::MapTransient`) runs the barrier itself.
+  Releasing the old page does not help: without the barrier, 50 of 50
+  writes through the address reached the page the driver had already
+  freed.
 - Threads that submit device work on their own (transfer streams, the copy
   engine, the page pool's clears) bracket it with `RemapBarrier::Enter` and
   `Leave`. A barrier waits for open brackets and holds new ones back, for at

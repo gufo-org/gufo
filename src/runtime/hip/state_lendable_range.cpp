@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "src/platform/os/pages.hpp"
+#include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/state_page_pool.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
@@ -23,33 +24,43 @@ class VmmLendableRange final
       public PageLender,
       public std::enable_shared_from_this<VmmLendableRange> {
 public:
+  /// `freed_at`: ReserveAddresses()'s stamp for the range, whose addresses
+  /// may have had another owner's pages.
   VmmLendableRange(std::shared_ptr<PagePool> pool, std::byte* base,
-                   std::size_t pages)
+                   std::size_t pages, std::uint64_t freed_at)
       : pool_(std::move(pool)),
         base_(base),
         pages_(pages),
         handles_(pages),
         state_(pages, State::kAbsent),
-        unmapped_at_(pages, 0) {}
+        unmapped_at_(pages, freed_at) {}
 
   ~VmmLendableRange() override {
     pool_->RemoveLender(this);
     // Shutdown only: unmapping waits for the device. Lent pages stay with
     // the sessions that map them; only this alias goes.
     auto& ledger = StateLedger::Process();
+    bool unmapped = false;
     for (std::size_t p = 0; p < pages_; ++p) {
       if (state_[p] == State::kAbsent)
         continue;
       std::byte* page = base_ + p * kPageBytes;
       platform::UnmapDeviceFileAt(page, kPageBytes);
       (void)hipMemUnmap(page, kPageBytes);
+      unmapped = true;
       if (state_[p] == State::kCommitted) {
         ledger.RemoveLendable(kPageBytes);
         pool_->Recycle(handles_[p]);
       }
     }
     (void)hipGetLastError();
-    (void)hipMemAddressFree(base_, pages_ * kPageBytes);
+    // After the unmaps: a barrier that began before them may have flushed
+    // before the page tables changed. Pages decommitted earlier left their
+    // own stamps.
+    std::uint64_t unmapped_at = unmapped ? RemapBarrier::Stamp() : 0;
+    for (const auto stamp : unmapped_at_)
+      unmapped_at = std::max(unmapped_at, stamp);
+    FreeAddresses(base_, pages_ * kPageBytes, unmapped_at);
   }
 
   [[nodiscard]] std::byte* data() const noexcept override { return base_; }
@@ -267,7 +278,8 @@ private:
   std::mutex mutex_;
   std::vector<hipMemGenericAllocationHandle_t> handles_;
   std::vector<State> state_;
-  /// RemapBarrier::Stamp() of each page's last decommit; 0 without one.
+  /// RemapBarrier::Stamp() of each page's last decommit; before the first,
+  /// the stamp the range was reserved with (ReserveAddresses()).
   std::vector<std::uint64_t> unmapped_at_;
   std::unordered_map<hipMemGenericAllocationHandle_t, std::size_t> index_;
   std::mutex owner_mutex_;
@@ -286,20 +298,18 @@ std::shared_ptr<LendableRange> CreateVmmLendableRange(std::size_t bytes) {
   if (!pool || !pool->exportable())
     return nullptr;
   const std::size_t reserved = RoundUpToPage(bytes);
-  void* base = nullptr;
-  if (hipMemAddressReserve(&base, reserved, kPageBytes, nullptr, 0) !=
-      hipSuccess) {
-    (void)hipGetLastError();
+  std::uint64_t freed_at = 0;
+  void* const base = ReserveAddresses(reserved, &freed_at);
+  if (base == nullptr)
     return nullptr;
-  }
   // The CPU view replaces the runtime's own reservation of this range. Never
   // map over an address the runtime did not reserve for the CPU too.
   if (!platform::IsAddressRangeReserved(base, reserved)) {
-    (void)hipMemAddressFree(base, reserved);
+    FreeAddresses(base, reserved, 0);
     return nullptr;
   }
   auto range = std::make_shared<VmmLendableRange>(
-      pool, static_cast<std::byte*>(base), reserved / kPageBytes);
+      pool, static_cast<std::byte*>(base), reserved / kPageBytes, freed_at);
   pool->AddLender(range);
   return range;
 }

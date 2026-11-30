@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/state_page_pool.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
 
@@ -35,13 +36,15 @@ std::unique_ptr<ScratchArena> ScratchArena::Reserve(std::size_t capacity,
   arena->prop_ = pool->prop();
   arena->access_ = pool->access();
   arena->capacity_ = Pages(capacity) * kPage;
-  void* base = nullptr;
-  if (hipMemAddressReserve(&base, arena->capacity_, kPage, nullptr, 0) !=
-      hipSuccess) {
-    (void)hipGetLastError();
+  std::uint64_t freed_at = 0;
+  void* const base = ReserveAddresses(arena->capacity_, &freed_at);
+  if (base == nullptr) {
     SetError(error, "scratch address reservation failed");
     return nullptr;
   }
+  // The addresses may have had another owner's pages, which the device
+  // reaches until a barrier: the first pages mapped here settle first.
+  arena->released_at_ = freed_at;
   arena->base_ = static_cast<std::uint8_t*>(base);
   arena->resident_.assign(arena->capacity_ / kPage, false);
   return arena;
@@ -53,8 +56,9 @@ ScratchArena::~ScratchArena() {
   ReleaseTransient();
   for (const Run& run : resident_runs_)
     UnmapRun(run);
-  (void)hipMemAddressFree(base_, capacity_);
-  (void)hipGetLastError();
+  // After the unmaps, as in ReleaseTransient().
+  FreeAddresses(base_, capacity_,
+                resident_runs_.empty() ? released_at_ : RemapBarrier::Stamp());
 }
 
 bool ScratchArena::MapRun(std::size_t first, std::size_t pages, Run* run,
@@ -118,6 +122,15 @@ bool ScratchArena::MapResident(const void* pointer, std::size_t bytes,
   const std::size_t first = static_cast<std::size_t>(at - base_) / kPage;
   const std::size_t end =
       (static_cast<std::size_t>(at - base_) + bytes + kPage - 1) / kPage;
+  // Pages mapped where another owner or a wide pass left pages reach the
+  // device only after a barrier. At load.
+  const auto from = resident_.begin() + static_cast<std::ptrdiff_t>(first);
+  const auto to = resident_.begin() + static_cast<std::ptrdiff_t>(end);
+  if (std::find(from, to, false) != to && !RemapBarrier::Clean(released_at_) &&
+      !RemapBarrier::Settle()) {
+    SetError(error, "scratch pages not settled: the remap barrier failed");
+    return false;
+  }
   for (std::size_t p = first; p < end;) {
     if (resident_[p]) {
       ++p;
@@ -162,10 +175,11 @@ bool ScratchArena::MapTransient(std::string* error) {
     p = q;
   }
   transient_mapped_ = true;
-  // The addresses had other pages until the last pass released them, and
-  // the device goes on reaching those, which the driver has freed, until
-  // its translations are flushed (RemapBarrier): settle before the pass uses
-  // the rows. About 0.16 ms, once per wide pass.
+  // The addresses had other pages until the last pass released them (or
+  // another owner, before the arena), and the device goes on reaching
+  // those, which the driver has freed, until its translations are flushed
+  // (RemapBarrier): settle before the pass uses the rows. About 0.16 ms,
+  // once per wide pass.
   if (!transient_runs_.empty() && !RemapBarrier::Clean(released_at_) &&
       !RemapBarrier::Settle()) {
     SetError(error, "scratch pages not settled: the remap barrier failed");

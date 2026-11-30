@@ -32,6 +32,7 @@
 #include "src/platform/os/mapped_file.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
+#include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -80,13 +81,18 @@ struct ClassRange {
    * the device may still translate to the freed pages. */
   uint64_t high_water = 0;
   uint64_t released_at = 0;
+  /* The stamp of the ranges the process gave back before this one was
+   * reserved (mem::ReserveAddresses): their pages may still be reached
+   * anywhere in it. */
+  uint64_t reserved_at = 0;
 };
 
 /* Whether pages mapped at the end of `range` now need RemapBarrier::Settle
  * before any table points there. */
 bool NeedsSettle(const ClassRange& range) {
-  return range.mapped < range.high_water &&
-         !mem::RemapBarrier::Clean(range.released_at);
+  return !mem::RemapBarrier::Clean(range.reserved_at) ||
+         (range.mapped < range.high_water &&
+          !mem::RemapBarrier::Clean(range.released_at));
 }
 
 /* After a failed remap barrier, growth that needs one waits this long before
@@ -160,12 +166,11 @@ MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
     const uint64_t reserved =
         ((host ? host->total_bytes : 0) + kPageBytes - 1) / kPageBytes *
         kPageBytes;
-    void* base = nullptr;
-    if (!reserved || hipMemAddressReserve(&base, reserved, kPageBytes, nullptr,
-                                          0) != hipSuccess) {
-      (void)hipGetLastError();
+    void* const base = reserved
+                           ? mem::ReserveAddresses(reserved, &range.reserved_at)
+                           : nullptr;
+    if (base == nullptr)
       return MapResult::kRefused;
-    }
     range.base = static_cast<uint8_t*>(base);
     range.reserved = reserved;
   }
@@ -913,7 +918,7 @@ struct Store::Impl {
     const bool clean = !dirty || mem::RemapBarrier::Settle();
     for (ClassRange& range : ranges)
       if (range.base && clean)
-        (void)hipMemAddressFree(range.base, range.reserved);
+        mem::FreeAddresses(range.base, range.reserved, range.released_at);
     for (auto& set : stage)
       for (void* p : set)
         if (p)
@@ -1027,7 +1032,9 @@ struct Store::Impl {
         settle_backoff = std::chrono::milliseconds{0};
         settle_retry = {};
       }
-      if (NeedsSettle(range) && std::chrono::steady_clock::now() < settle_retry)
+      // A range not reserved yet may need the barrier too (reserved_at).
+      if ((!range.base || NeedsSettle(range)) &&
+          std::chrono::steady_clock::now() < settle_retry)
         return false;
       const MapResult mapped = MapClassPages(device, range, bytes, chunk);
       if (mapped == MapResult::kUnsettled) {

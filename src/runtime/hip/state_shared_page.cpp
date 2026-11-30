@@ -4,6 +4,7 @@
 #include <map>
 #include <utility>
 
+#include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/state_page_pool.hpp"
 #include "src/runtime/hip/state_region.hpp"
 #include "src/runtime/mem/remap_barrier.hpp"
@@ -84,12 +85,27 @@ PagePark::~PagePark() {
   for (std::size_t slot = 0; slot < slots_.size(); ++slot)
     if (slots_[slot] != Slot::kClean)
       (void)hipMemUnmap(Address(slot), kPageBytes);
-  for (auto* chunk : chunks_)
-    (void)hipMemAddressFree(chunk, kChunkPages * kPageBytes);
   (void)hipGetLastError();
+  // After the unmaps: a barrier that began before them may have flushed
+  // before the page tables changed.
+  const auto stamp = RemapBarrier::Stamp();
+  for (auto* chunk : chunks_)
+    FreeAddresses(chunk, kChunkPages * kPageBytes, stamp);
 }
 
 std::shared_ptr<ParkedPage> PagePark::Park(
+    const std::shared_ptr<SharedPage>& page) {
+  auto parked = ParkLocked(page);
+  // The cache reads a payload on other threads too (a disk write's staging
+  // copy, a restore by copy), with no barrier of their own: the device must
+  // reach this page before it is returned. Two atomic reads when nothing
+  // waits.
+  if (parked && !pool_->SettleBarrier())
+    return nullptr;
+  return parked;
+}
+
+std::shared_ptr<ParkedPage> PagePark::ParkLocked(
     const std::shared_ptr<SharedPage>& page) {
   if (!page)
     return nullptr;
@@ -106,8 +122,7 @@ std::shared_ptr<ParkedPage> PagePark::Park(
   if (!clean_.empty() &&
       (RemapBarrier::Clean(clean_.front().second) || !room)) {
     slot = clean_.front().first;
-    // Out of addresses: the caller's next barrier makes this one reach the
-    // page.
+    // Out of addresses: Park()'s barrier makes this one reach the page.
     if (!RemapBarrier::Clean(clean_.front().second))
       RemapBarrier::NoteRemap();
     clean_.pop_front();
@@ -117,17 +132,20 @@ std::shared_ptr<ParkedPage> PagePark::Park(
     if (next_ == chunks_.size() * kChunkPages) {
       if (chunks_.size() == kMaxChunks)
         return nullptr;
-      void* base = nullptr;
-      if (hipMemAddressReserve(&base, kChunkPages * kPageBytes, kPageBytes,
-                               nullptr, 0) != hipSuccess) {
-        (void)hipGetLastError();
+      std::uint64_t freed_at = 0;
+      void* const base = ReserveAddresses(kChunkPages * kPageBytes, &freed_at);
+      if (base == nullptr)
         return nullptr;
-      }
       chunks_.push_back(static_cast<std::byte*>(base));
+      chunk_freed_at_.push_back(freed_at);
       slots_.resize(chunks_.size() * kChunkPages, Slot::kClean);
       parked_.resize(slots_.size());
     }
     slot = next_++;
+    // Another owner's pages may have left it: Park()'s barrier makes it
+    // reach this one.
+    if (!RemapBarrier::Clean(chunk_freed_at_[slot / kChunkPages]))
+      RemapBarrier::NoteRemap();
   }
   std::byte* const address = Address(slot);
   if (hipMemMap(address, kPageBytes, 0, page->handle(), 0) != hipSuccess) {
