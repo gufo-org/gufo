@@ -1740,6 +1740,27 @@ struct Engine::Impl {
       aa.ws_tok = static_cast<int>(kMaxSplit * 8 * 12);
       if (!verify_mode) {
         fs::KvAttnDecode(ds, ka, aa, nb);
+      } else if (!verify_one_session && !swa) {
+        // Several sessions on a global visit: each session's rows read its
+        // K/V once (per row, a 32K context's global visits cost ~5 ms a
+        // row). The split workspace packed by the step's splits holds
+        // kChunk * kMaxSplit / nsplit rows per launch.
+        aa.ws_tok = aa.nsplit * 8 * 12;
+        const int per = std::max(
+            1, kChunk * static_cast<int>(kMaxSplit) / std::max(1, aa.nsplit));
+        for (int c0 = 0; c0 < nb; c0 += per) {
+          const int cn = std::min(per, nb - c0);
+          const std::size_t o = static_cast<std::size_t>(c0);
+          fs::AttnArgs ac = aa;
+          ac.slot = aa.slot + o * 48;
+          ac.pos = aa.pos + o;
+          ac.q = aa.q + o * kSProj;
+          ac.r = aa.r + o * kSProj;
+          ac.gate = aa.gate + o * kSProj;
+          ac.sink = aa.sink + o * 24;
+          ac.out = aa.out + o * kQ;
+          fs::AttnDecodeSegs(ds, ac, cn, VRows() + c0);
+        }
       } else {
         for (int c0 = 0; c0 < nb; c0 += kChunk) {
           const int cn = std::min(kChunk, nb - c0);

@@ -301,6 +301,11 @@ void KvAttnDecode(hipStream_t s, const KvPrepArgs& kv, const AttnArgs& a,
 /// (a verification step) on a global visit: one block reads each K/V tile for
 /// all rows; every row's result is AttnDecode's.
 void AttnDecodeRows(hipStream_t s, const AttnArgs& a, int nb);
+/// AttnDecode of nb rows of several sessions' verification on a global visit
+/// (each session's rows at consecutive positions; rowj[r] is row r's index
+/// within its session's rows, on the device): each session's rows read its
+/// K/V tiles once; every row's result is AttnDecode's.
+void AttnDecodeSegs(hipStream_t s, const AttnArgs& a, int nb, const int* rowj);
 
 /// Counting sort of pair -> expert (P <= 4096): offsets [E+1], sorted pair ids.
 void RouteBuild(hipStream_t s, const int* ids, int p, int e, int* off,

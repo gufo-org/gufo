@@ -2851,17 +2851,15 @@ __global__ __launch_bounds__(NW * 32) void attn_decode(AttnArgs a) {
 // 0 for every row); keys past a row's position are masked, which leaves its
 // sums exactly as attn_decode computes them, so each row's result is
 // attn_decode's.
+// The rows g0 .. g0 + nrow - 1 (nrow <= NB) of kv head kvh.
 template<int NW, int NB>
-__global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
+__device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
+                                               int kvh) {
   constexpr int NR = 3 * NB;
-  // blockIdx.x = kv head * groups + group: a step's groups of up to NB rows
-  // are adjacent blocks, which run at the same time and share the K/V tiles
-  // through L2 (read once from memory)
-  const int groups = (a.nrows + NB - 1) / NB;
-  const int g0 = (blockIdx.x % groups) * NB, nrow = min(NB, a.nrows - g0);
   a.q += (size_t)g0 * a.ldp;
   a.r += (size_t)g0 * a.ldp;
   a.pos += g0;
+  a.slot += (size_t)g0 * 48;
   a.ws_o += (size_t)g0 * a.ws_tok * 128;
   a.ws_m += (size_t)g0 * a.ws_tok;
   a.ws_l += (size_t)g0 * a.ws_tok;
@@ -2873,9 +2871,9 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
   __shared__ __attribute__((aligned(16))) float sO[NW][NR][HD];
   __shared__ float sM[NW][16], sL[NW][16];
   const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
-  const int kvh = blockIdx.x / groups, split = blockIdx.y;
+  const int split = blockIdx.y;
   const int plast = a.pos[nrow - 1];
-  const SlotEntry* slot = a.slot;  // every row is the same session
+  const SlotEntry* slot = a.slot;  // every row of the group is one session
   const __half* kc = (const __half*)slot->k;
   const __half* vc = (const __half*)slot->v;
   const int cap = slot->cap;
@@ -3066,6 +3064,37 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
     ws_m[base + tid % 3] = M;
     ws_l[base + tid % 3] = L;
   }
+}
+
+template<int NW, int NB>
+__global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
+  // blockIdx.x = kv head * groups + group: a step's groups of up to NB rows
+  // are adjacent blocks, which run at the same time and share the K/V tiles
+  // through L2 (read once from memory)
+  const int groups = (a.nrows + NB - 1) / NB;
+  const int g0 = (blockIdx.x % groups) * NB;
+  attn_rows_body<NW, NB>(a, g0, min(NB, a.nrows - g0), blockIdx.x / groups);
+}
+
+// The rows of several sessions' verification (each session's rows consecutive
+// positions; rowj[r] is row r's index within its session's rows): each
+// session's rows split evenly into groups of up to NB, and each group takes
+// attn_decode_rows's arithmetic, so every row's result is attn_decode's and
+// every session's K/V tiles are read once per step. blockIdx.x = kv head *
+// rows + row; only the blocks of a group's first row run.
+template<int NW, int NB>
+__global__ __launch_bounds__(NW * 32) void attn_decode_segs(AttnArgs a,
+                                                            const int* rowj) {
+  const int n = a.nrows, r = blockIdx.x % n, kvh = blockIdx.x / n;
+  const int start = max(0, r - rowj[r]);  // this session's first row here
+  int end = r + 1;
+  while (end < n && rowj[end] != 0)
+    ++end;
+  const int len = end - start, groups = (len + NB - 1) / NB;
+  const int per = (len + groups - 1) / groups, off = r - start;
+  if (off % per != 0)
+    return;
+  attn_rows_body<NW, NB>(a, r, min(per, len - off), kvh);
 }
 
 // Combines the splits of head h, token tk (128 threads): the sink, the gate.
@@ -5138,6 +5167,14 @@ void AttnDecodeRows(hipStream_t s, const AttnArgs& a0, int nb) {
   }
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode_rows");
+}
+void AttnDecodeSegs(hipStream_t s, const AttnArgs& a0, int nb,
+                    const int* rowj) {
+  AttnArgs a = a0;
+  a.nrows = nb;
+  ia::attn_decode_segs<4, 5><<<dim3(8 * nb, a.nsplit, 1), 128, 0, s>>>(a, rowj);
+  ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
+  Chk("attn_decode_segs");
 }
 void ConvResid(hipStream_t s, const ConvResidArgs& a, int nb) {
   k_conv_resid<<<dim3(9, 1, nb), 256, 0, s>>>(a);
