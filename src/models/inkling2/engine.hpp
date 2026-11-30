@@ -14,6 +14,7 @@
 #include <functional>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/state.hpp>
+#include <gufo/ext/text.hpp>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -22,6 +23,10 @@
 #include <string>
 #include <vector>
 
+namespace gufo::hip {
+class DeviceLoraModel;
+struct DeviceLoraPlan;
+}  // namespace gufo::hip
 namespace gufo::mem {
 class Region;
 class SessionState;
@@ -111,6 +116,11 @@ public:
   [[nodiscard]] bool has_logits() const {
     return logits_stale_ || !logits_.empty();
   }
+  [[nodiscard]] bool SameSelection(const Session& other) const;
+  /// The installed selection's digest (DeviceLoraPlan::identity); empty
+  /// without a selection.
+  [[nodiscard]] std::span<const std::uint8_t> selection_identity() const;
+  [[nodiscard]] bool adapted() const { return lora_ != nullptr; }
   [[nodiscard]] std::size_t allocated_bytes() const { return bytes_; }
   /// Charges the global-attention K/V pages (mem::SessionState); null when
   /// the session has no demand-mapped state.
@@ -129,9 +139,14 @@ public:
 
 private:
   friend class Engine;
+  friend struct LoraTestAccess;
   friend class SessionStateAccess;  // export/import of the per-visit
                                     // state
   Session() = default;
+  // An active lease holds one reference to the engine's shared activity marker.
+  std::shared_ptr<const ext::TextLoraSelection> active_lease_;
+  std::unique_ptr<::gufo::hip::DeviceLoraPlan> lora_, retired_lora_;
+
   SessionHooks* hooks_ = nullptr;
   std::size_t pos_ = 0;
   std::size_t verify_rows_ = 0;  // rows of an uncommitted verification
@@ -168,6 +183,15 @@ public:
       std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
       std::string* error);
   ~Engine();
+  ext::TextLoraRegistration RegisterLora(const std::string& path);
+  [[nodiscard]] bool HasActiveLora() const {
+    return active_leases_.use_count() > 1;
+  }
+  /// A changed selection drops an uncommitted verification; the caller
+  /// resets a populated session.
+  bool InstallLora(Session&,
+                   std::shared_ptr<const ext::TextLoraSelection>) const;
+  [[nodiscard]] const ::gufo::hip::DeviceLoraModel& lora_model() const;
 
   [[nodiscard]] const Inkling2Config& config() const { return weights_.config; }
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
@@ -272,8 +296,13 @@ public:
   /// sessions as one step (otherwise it runs them one by one).
   [[nodiscard]] bool batch_capable() const;
   [[nodiscard]] bool uses_generic_loop_messages() const;
+  // Runner calls can reuse the selection already checked before taking anchors.
+  // Direct engine callers validate all participants before writing any state.
+  enum class BatchSelection { Validate, Stock, Adapted };
   void DecodeBatch(std::span<Session* const> sessions,
-                   std::span<const std::int32_t> tokens);
+                   std::span<const std::int32_t> tokens,
+                   std::span<std::exception_ptr> failures = {},
+                   BatchSelection selection = BatchSelection::Validate);
   /// Per-row parameters for GPU-side linear sampling (temperature <= 0 skips
   /// the row).
   struct LinearSample {
@@ -291,7 +320,9 @@ public:
                        std::span<const bool> host, std::span<const float>* rows,
                        std::int32_t* argmax,
                        std::span<const LinearSample> linear = {},
-                       std::int32_t* sampled = nullptr);
+                       std::int32_t* sampled = nullptr,
+                       std::span<std::exception_ptr> failures = {},
+                       BatchSelection selection = BatchSelection::Validate);
 
   /// Speculative verification. `Verify` evaluates up to VerifyRows() tokens
   /// at the session's next positions in one step; row i's logits (`tokens`
@@ -322,7 +353,9 @@ public:
                    std::span<const std::int32_t> tokens,
                    std::span<const float>* logits, std::int32_t* argmax,
                    std::span<const LinearSample> linear = {},
-                   std::int32_t* sampled = nullptr);
+                   std::int32_t* sampled = nullptr,
+                   std::span<std::exception_ptr> failures = {},
+                   BatchSelection selection = BatchSelection::Validate);
   /// Copies rows [first, first + count) of the last Verify/DecodeBatchRows
   /// step's device logits into host memory on demand (e.g. when a constrained
   /// greedy argmax is rejected).
@@ -395,6 +428,9 @@ private:
   void CalibrateDecodePrefetch();
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  // Owns the count of sessions with an installed selection.
+  std::shared_ptr<const ext::TextLoraSelection> active_leases_ =
+      std::make_shared<const ext::TextLoraSelection>();
   Inkling2Weights weights_;
   std::shared_ptr<const core::GgufReader> reader_;
   std::size_t weight_bytes_ = 0;

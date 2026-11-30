@@ -1,10 +1,14 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <gufo/ext/text.hpp>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace gufo::hip {
 // A loaded model's identity for its adapter registrations. Each registration
@@ -57,6 +61,33 @@ private:
   std::once_flag once_;
   std::atomic<bool> initialized_{false};
   std::shared_ptr<T> owner_;
+};
+
+// Draft feedback that adapted requests learn, kept for one adapter selection
+// (DeviceLoraPlan::identity) at a time: another selection starts afresh. A
+// cycle that holds the returned object keeps writing to its own selection's
+// copy after another selection takes over. For is not synchronized: callers
+// serialize it as they do the stock feedback.
+template<typename T>
+class SelectionFeedback {
+public:
+  template<typename... Args>
+  explicit SelectionFeedback(const Args&... args)
+      : fresh_(args...), value_(std::make_shared<T>(fresh_)) {}
+
+  std::shared_ptr<T> For(std::span<const std::uint8_t> selection) {
+    if (!std::ranges::equal(selection_, selection)) {
+      std::vector<std::uint8_t> next(selection.begin(), selection.end());
+      value_ = std::make_shared<T>(fresh_);
+      selection_.swap(next);
+    }
+    return value_;
+  }
+
+private:
+  T fresh_;
+  std::shared_ptr<T> value_;
+  std::vector<std::uint8_t> selection_;
 };
 
 }  // namespace gufo::hip

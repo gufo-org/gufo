@@ -76,6 +76,9 @@ struct DeviceLoraPlan {
     float multiplier;
   };
   std::shared_ptr<const ext::TextLoraSelection> selection;
+  // SHA-256 of the adapters and coefficients, equal for compatible
+  // selections.
+  std::vector<std::uint8_t> identity;
   // Updates at each physical site, in registration order.
   std::vector<std::vector<Update>> sites;
 
@@ -85,6 +88,15 @@ struct DeviceLoraPlan {
            hipStream_t stream) const;
   void AddFp16(std::size_t site, const void* x, float* y, std::size_t rows,
                hipStream_t stream) const;
+
+  void AddEmbedding(std::size_t site, const int* ids, float* y,
+                    std::uint32_t rows, hipStream_t stream) const;
+  void AddIndexed(std::size_t site, const float* x, float* y,
+                  std::uint32_t pairs, LowRankRoutes routes,
+                  hipStream_t stream) const;
+  void AddIndexedFp16(std::size_t site, const void* x, void* y,
+                      std::uint32_t pairs, LowRankRoutes routes,
+                      hipStream_t stream) const;
 
   static bool Install(std::unique_ptr<DeviceLoraPlan>& current,
                       std::unique_ptr<DeviceLoraPlan>& retired,
