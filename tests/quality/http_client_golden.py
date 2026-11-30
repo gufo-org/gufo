@@ -9,7 +9,9 @@ redirects through a relative hop to a CDN on another host with a signed-like
 query. Each case records its result and every request head, ports replaced
 by names. --record writes the expected file from a build of the curl
 implementation; otherwise results must match it, except for the documented
-differences in KNOWN. Unknown differences fail."""
+differences in KNOWN. Unknown differences fail. `fetch expired.bin` alone
+was recorded from this implementation: when two chunks met an expired CDN
+location, the curl one failed with HTTP 410 for the second."""
 
 import argparse
 import hashlib
@@ -28,7 +30,7 @@ TOKEN = "hf_fixture_token"
 CHUNK = 1 << 20
 FILES = {name: random.Random(name).randbytes(size) for name, size in (
     ("big.bin", 5 * CHUNK // 2), ("short.bin", 5 * CHUNK // 2), ("gone.bin", 5 * CHUNK // 2),
-    ("whole.bin", 5 * CHUNK // 2), ("nope.bin", 5 * CHUNK // 2), ("small.bin", 1000),
+    ("whole.bin", 5 * CHUNK // 2), ("nope.bin", 5 * CHUNK // 2), ("expired.bin", 5 * CHUNK // 2), ("small.bin", 1000),
     ("gated.bin", 100), ("wrongsize.bin", 3 * CHUNK))}
 # The query of a signed CDN location: escapes in both cases, '+', '|', '{}', a space.
 SIGNED = "?X-Sig=a%2fb%2F+c|{}&e= x"
@@ -53,6 +55,14 @@ KNOWN = {
 }
 lock = threading.Lock()
 once = set()
+signed = {}  # name -> CDN locations handed out
+
+
+def sign(name):
+    """A new location per resolve, as signed URLs are."""
+    with lock:
+        signed[name] = signed.get(name, 0) + 1
+        return f"{SIGNED}&n={signed[name]}"
 
 
 def first(key):
@@ -99,7 +109,10 @@ def hub(server, conn):
             return reply(conn, 401)
         if name == "wrongsize.bin":
             return reply(conn, 206, b"x", f"Content-Range: bytes 0-0/{len(FILES[name]) + 1}\r\n")
-        location = f"/hop/{name}" if route.startswith(prefix) else f"{server.cdn}/cdn/{name}{SIGNED}"
+        if route.startswith(prefix):
+            return reply(conn, 302, extra=f"Location: /hop/{name}\r\n")
+        query = sign(name) if name == "expired.bin" else SIGNED
+        location = f"{server.cdn}/cdn/{name}{query}"
         return reply(conn, 302, extra=f"Location: {location}\r\n")
     if route.startswith("/cdn/") and route[5:] in FILES:
         name, data = route[5:], FILES[route[5:]]
@@ -109,6 +122,9 @@ def hub(server, conn):
         chunk = end > 0
         if name == "nope.bin" and chunk:
             return reply(conn, 416)
+        # Both later chunks meet the first location expired.
+        if name == "expired.bin" and chunk and begin > 0 and path.endswith("&n=1"):
+            return reply(conn, 410)
         if name == "gone.bin" and chunk and begin == CHUNK and first(name):
             return reply(conn, 410)
         if name == "small.bin" or (name == "whole.bin" and chunk and begin == 0 and first(name)):
@@ -170,7 +186,7 @@ def main():
          {"HF_ENDPOINT": plain, "http_proxy": f"127.0.0.1:{prox.port}", **token})
     case("get NO_PROXY", ["get", f"{endpoint}/api/ok", "1000"],
          {"https_proxy": f"127.0.0.1:{prox.port}", "NO_PROXY": "127.0.0.1"})
-    for name in ("big.bin", "small.bin", "short.bin", "gone.bin", "whole.bin", "nope.bin",
+    for name in ("big.bin", "small.bin", "short.bin", "gone.bin", "whole.bin", "nope.bin", "expired.bin",
                  "wrongsize.bin", "gated.bin"):
         case(f"fetch {name}", fetch(name), token if name != "gated.bin" else {})
     case("fetch missing", fetch("big.bin")[:6] + ["missing.bin", "1", "0" * 64])
@@ -193,6 +209,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for index, (name, command, env) in enumerate(cases):
             once.clear()
+            signed.clear()
             for server in names.values():
                 server.records = []
             root = os.path.join(tmp, str(index))

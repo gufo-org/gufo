@@ -587,10 +587,13 @@ private:
       // A short body without an error: retry the remainder.
     } else if (job.ranged &&
                (status == 401 || status == 403 || status == 410)) {
-      // The signed CDN location expired: resolve the file again.
-      if (job.url.empty() || ++job.resolve_attempts > kMaximumAttempts)
-        throw std::runtime_error(Describe(transfer));
-      job.url.clear();
+      // The signed CDN location expired: resolve the file again, once for
+      // all the chunks that used it. The others retry after the resolve.
+      if (transfer.url == job.url) {
+        if (++job.resolve_attempts > kMaximumAttempts)
+          throw std::runtime_error(Describe(transfer));
+        job.url.clear();
+      }
     } else if (status == 401 || status == 403 || status == 404 ||
                status == 416) {
       throw std::runtime_error(Describe(transfer));
