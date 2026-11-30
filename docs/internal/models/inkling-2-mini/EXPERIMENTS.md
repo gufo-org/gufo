@@ -115,6 +115,7 @@ prompts of 400 tokens, single user unless noted.
 | Low-rank (SVD) head for the shortlist | rank 1,024: true top 16 within its top 64 only 0.65 |
 | Width by the long-run rate (argmax E[W] − λ·cost(W), λ = running tokens/ms) instead of each cycle's E[W]/cost(W) | offline on 2,403 full-width cycles +0.9 to +1.2% greedy, −0.2 to +0.7% sampled; over HTTP −0.3% greedy, +0.7 / 0% seeded sampled, 0% at 8K: fewer rows verified, same rate |
 | Acceptance estimate also by the request's recent acceptance (running average, 5 bins) | offline −0.2 to −0.8%: the drafter's probability already carries it. A perfect predictor would give +18% |
+| Target decode attention with smaller splits (window layers 128 → 64 or 32 keys per split, global layers half the chunk) | AR decode at 512 / 8K / 32K within ±0.3% (32-key splits 1.5% slower): the attention already overlaps the decode weight prefetch |
 | Batched verification capped at 16 rows | at 8 users every step hit the cap with 93% of the drafts kept; 32 rows with the cost prior extended (8 users: 24–30 rows) +7 to +12% |
 
 ## Host

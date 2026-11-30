@@ -402,11 +402,13 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
   Check(hipMemcpyAsync(D.d_pos, D.h_in + S, 4 * ns, hipMemcpyHostToDevice, s),
         "pos");
   const auto row = [](int g) { return static_cast<std::size_t>(g) * B; };
-  for (int g = 0; g < ns; ++g)
-    dsp::Embed(s, D.target.token_embd, D.target.token_embd_norm, D.d_anchor + g,
-               D.mask, D.layer[0].attn_norm, D.x + row(g) * kE,
-               D.h + row(g) * kE, D.h16 + row(g) * kE, D.eps);
   const int rows = B * ns;
+  // F16 copies only for consumers without the int8 copy (Q8_0 matrices)
+  auto f16 = [](bool kq, _Float16* p) { return kq ? nullptr : p; };
+  const bool kq_ac0 = AllK({&D.layer[0].aconv});
+  d2::Embed(s, D.target.token_embd, D.target.token_embd_norm, D.d_anchor,
+            D.mask, D.layer[0].attn_norm, D.x, D.h, f16(kq_ac0, D.h16), ns,
+            D.eps, Kq(D, kq_ac0));
   // Each producer writes the int8 copy its K-quant consumers read (Kq).
   for (int l = 0; l < 5; ++l) {
     const auto& Y = D.layer[l];
@@ -416,9 +418,9 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
                kq_d = AllK({&Y.wd});
     // attention, wrapped in the attention convolution (the previous layer's
     // norm wrote this one's int8 input)
-    Gemv(s, D, Y.aconv, d2::kConvCoef, kE, D.h16, D.coef, rows, l > 0 && kq_ac);
-    d2::DynConv(s, D.h, D.coef, Y.aconv_base, 0, nullptr, D.a16, rows,
-                Kq(D, kq_qkv));
+    Gemv(s, D, Y.aconv, d2::kConvCoef, kE, D.h16, D.coef, rows, kq_ac);
+    d2::DynConv(s, D.h, D.coef, Y.aconv_base, 0, nullptr, f16(kq_qkv, D.a16),
+                rows, Kq(D, kq_qkv));
     {
       const Mat w[3] = {Y.wq, Y.wk, Y.wv};
       const int m[3] = {d2::kQ, d2::kKV, d2::kKV};
@@ -444,7 +446,7 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
       aa.window = static_cast<int>(kD2Window) - 1;
       aa.first = static_cast<int>(st.first);
       aa.ws = D.wsa;
-      aa.out16 = D.o16 + row(g) * d2::kQ;
+      aa.out16 = kq_o ? nullptr : D.o16 + row(g) * d2::kQ;
       if (kq_o)  // the wo input's int8 copy (session g's rows)
         aa.kq = Kq(D, true);
       const int pos_i = static_cast<int>(req[g].pos);
@@ -455,26 +457,26 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
       d2::Attn(s, aa);
     }
     Gemv(s, D, Y.wo, kE, d2::kQ, D.o16, D.y, rows, kq_o);
-    d2::ConvAddNorm(s, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h, D.h16,
-                    rows, D.eps, Kq(D, kq_fc));
+    d2::ConvAddNorm(s, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h,
+                    f16(kq_fc, D.h16), rows, D.eps, Kq(D, kq_fc));
     // MLP, wrapped in the MLP convolution
     Gemv(s, D, Y.fconv, d2::kConvCoef, kE, D.h16, D.coef, rows, kq_fc);
-    d2::DynConv(s, D.h, D.coef, Y.fconv_base, 0, nullptr, D.a16, rows,
-                Kq(D, kq_gu));
+    d2::DynConv(s, D.h, D.coef, Y.fconv_base, 0, nullptr, f16(kq_gu, D.a16),
+                rows, Kq(D, kq_gu));
     {
       const Mat w[2] = {Y.wg, Y.wu};
       const int m[2] = {d2::kFf, d2::kFf};
       float* y[2] = {D.g, D.u};
       Gemv(s, D, 2, w, m, kE, D.a16, y, rows, kq_gu);
     }
-    d2::Swiglu(s, D.g, D.u, D.a16, rows * d2::kFf, Kq(D, kq_d));
+    d2::Swiglu(s, D.g, D.u, f16(kq_d, D.a16), rows * d2::kFf, Kq(D, kq_d));
     Gemv(s, D, Y.wd, kE, d2::kFf, D.a16, D.y, rows, kq_d);
     // the next layer's attention convolution reads the norm's int8 copy (the
     // head compacts its rows and quantizes them itself)
     const bool kq_next = l < 4 && AllK({&D.layer[l + 1].aconv});
     d2::ConvAddNorm(s, D.y, D.coef, Y.fconv_base, D.x,
-                    l < 4 ? D.layer[l + 1].attn_norm : D.out_norm, D.h, D.h16,
-                    rows, D.eps, Kq(D, kq_next));
+                    l < 4 ? D.layer[l + 1].attn_norm : D.out_norm, D.h,
+                    f16(kq_next, D.h16), rows, D.eps, Kq(D, kq_next));
   }
   // The head and the selector read only the rows proposals come from:
   // proposal j of session g comes from block row j + 1, so session g needs
@@ -515,7 +517,10 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
     d2::TopK(s, D.logits, D.head_rows, D.target.vocab, hrows, D.tk_ws,
              D.tk_vals, D.tk_ids);
   }
-  Gemv(s, D, D.sel_hidden, d2::kRank, kE, hh, D.hid, hrows);
+  // the selector's K-quant GEMV reads the Q2_K head's int8 copy of the rows
+  // (the Q8_0 head path quantizes them in its own format)
+  Gemv(s, D, D.sel_hidden, d2::kRank, kE, hh, D.hid, hrows,
+       hrows <= D2::kShortlistRows && AllK({&D.sel_hidden}));
   // the codebook rows the walk reads, dequantized: every candidate's
   // successor and predecessor rows and the anchors' predecessor rows
   kk::EmbedRows(s, D.scb.type, D.scb.w, d2::kRank, D.tk_ids, hrows * d2::kTopK,

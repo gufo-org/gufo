@@ -30,6 +30,15 @@ struct KqOut {
 void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
              _Float16* out16, int n, float eps, const KqOut& q = {});
 
+/// The block rows of `sessions` sessions in one launch: session g's row 0 =
+/// rms_norm(token_embd[anchor[g]]) * tok_norm (Q8_0 rows), rows 1..7 = mask,
+/// at rows 8g..8g+7 of x; h = rms_norm(x) * w (F32, F16 and/or q). The
+/// arithmetic of dsp::Embed.
+void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
+           const int* anchor, const float* mask, const float* w, float* x,
+           float* h, _Float16* h16, int sessions, float eps,
+           const KqOut& q = {});
+
 /// q = the int8 copy of F16(x) for rows [0, n) of [n][k] (k % 256 == 0).
 void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q);
 

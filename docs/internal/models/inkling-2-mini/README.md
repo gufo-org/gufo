@@ -215,7 +215,9 @@ token order. One pass gives all seven proposals.
   before a K-quant GEMV (convolution, residual norm, attention combine,
   SwiGLU) write its int8 input themselves (`d2::KqOut`), so a proposal runs no
   separate quantization, and the second convolution side and the residual
-  norm are one kernel (`ConvAddNorm`): 96 launches against 137.
+  norm are one kernel (`ConvAddNorm`), the block embedding of every session is
+  one launch, and F16 copies are written only for Q8_0 consumers: 86
+  launches against 137.
 - Head: a draft-only Q2_K copy of the target's Q8_0 head (151 MB, made at
   load, tiled per 16 rows so a wave's load of one half superblock reads 512
   contiguous bytes; up to 8 rows, each block takes two 16-row tiles and the

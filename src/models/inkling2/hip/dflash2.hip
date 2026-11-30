@@ -145,9 +145,59 @@ __global__ void __launch_bounds__(256)
     return;
   const float gv = g[i];
   const _Float16 y = (_Float16)(gv * sigm(gv) * u[i]);
-  o[i] = y;
+  if (o)
+    o[i] = y;
   if (q.qa)
     act_q32(q, y, i / kFf, (i % kFf) / 32, kFf / 32);
+}
+
+// Embed: block per row (8 per session), dsp::k_embed's arithmetic
+__global__ void __launch_bounds__(256)
+    k_embed(const uint8_t* __restrict__ emb, const float* __restrict__ tnorm,
+            const int* __restrict__ anchor, const float* __restrict__ mask,
+            const float* __restrict__ w, float* x, float* h, _Float16* h16,
+            float eps, KqOut q) {
+  __shared__ float red[8];
+  const int row = blockIdx.x, r = row % kBlock, g = row / kBlock;
+  float v[9], ss = 0.f;
+  if (r == 0) {
+    const uint8_t* er = emb + (size_t)anchor[g] * (kEmbd / 32) * 34;
+#pragma unroll
+    for (int t = 0; t < 9; ++t) {
+      const int c = threadIdx.x + 256 * t, b = c / 32, i = c % 32;
+      const uint8_t* blk = er + (size_t)b * 34;
+      const float d = __half2float(*(const __half*)blk);
+      v[t] = d * (float)(int8_t)blk[2 + i];
+      ss += v[t] * v[t];
+    }
+    const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
+    ss = 0.f;
+#pragma unroll
+    for (int t = 0; t < 9; ++t) {
+      const int c = threadIdx.x + 256 * t;
+      v[t] = v[t] * inv * tnorm[c];
+      ss += v[t] * v[t];
+    }
+  } else {
+#pragma unroll
+    for (int t = 0; t < 9; ++t) {
+      v[t] = mask[threadIdx.x + 256 * t];
+      ss += v[t] * v[t];
+    }
+  }
+  const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
+#pragma unroll
+  for (int t = 0; t < 9; ++t) {
+    const int c = threadIdx.x + 256 * t;
+    const size_t o = (size_t)row * kEmbd + c;
+    x[o] = v[t];
+    const float y = v[t] * inv * w[c];
+    h[o] = y;
+    if (h16)
+      h16[o] = (_Float16)y;
+    if (q.qa)
+      act_q32(q, (_Float16)y, row, c / 32, kEmbd / 32);
+  }
 }
 
 // QuantF32: thread per value (k % 256 == 0: whole waves of one 32-value block)
@@ -423,7 +473,8 @@ __global__ void __launch_bounds__(128) k_attn_combine2(AttnArgs a) {
     oo += ws[((size_t)x * NQ + r) * (kHead + 2) + 2 + d] * f;
   }
   const _Float16 y = (_Float16)(oo / ss);
-  a.out16[(size_t)r * kQ + h * kHead + d] = y;
+  if (a.out16)
+    a.out16[(size_t)r * kQ + h * kHead + d] = y;
   if (a.kq.qa)
     act_q32(a.kq, y, a.row0 + r, (h * kHead + d) / 32, kQ / 32);
 }
@@ -1380,6 +1431,14 @@ void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
              _Float16* out16, int n, float eps, const KqOut& q) {
   k_rms<<<n, 256, 0, s>>>(x, w, out, out16, eps, q);
   Chk("rms");
+}
+void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
+           const int* anchor, const float* mask, const float* w, float* x,
+           float* h, _Float16* h16, int sessions, float eps, const KqOut& q) {
+  k_embed<<<kBlock * sessions, 256, 0, s>>>(
+      static_cast<const uint8_t*>(token_embd), tok_norm, anchor, mask, w, x, h,
+      h16, eps, q);
+  Chk("embed");
 }
 void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q) {
   if (k % 256 != 0)
