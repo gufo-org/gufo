@@ -734,19 +734,36 @@ void TestQueueSaturation(const std::filesystem::path& root) {
   runner.Release();
 }
 
+// Before registration: the decoder's first provider call reports the
+// missing provider as a duration error.
+void TestProviderAbsent(const std::filesystem::path& root) {
+  FakeRunner runner;
+  VideoJobService service(Options(root, &runner));
+  const HttpResponse response =
+      Send(service, "POST", "/v1/videos",
+           R"({"model":"minimax-h3","prompt":"x","seconds":"5"})");
+  Check(response.status == 400 &&
+            response.body.find("\"code\":\"invalid_seconds\"") !=
+                std::string::npos &&
+            response.body.find("video provider 'minimax-h3' not available") !=
+                std::string::npos,
+        "an absent provider rejects the duration: " + response.body);
+}
+
 }  // namespace
 
 void minimax_h3_register(gufo::ext::Registry&);
 
 int main() {
-  gufo::ext::Registry registry;
-  minimax_h3_register(registry);
   const std::filesystem::path base =
       std::filesystem::temp_directory_path() /
       ("gufo-video-api-test-" + std::to_string(gufo::platform::ProcessId()));
   std::error_code ignored;
   std::filesystem::remove_all(base, ignored);
   std::filesystem::create_directories(base);
+  TestProviderAbsent(base / "absent");
+  gufo::ext::Registry registry;
+  minimax_h3_register(registry);
   TestLifecycleAndRange(base / "lifecycle");
   TestKeyframeAnchors(base / "keyframes");
   TestValidation(base / "validation");

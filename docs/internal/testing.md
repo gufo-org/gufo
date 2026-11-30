@@ -284,6 +284,28 @@ fails on any difference. It runs in `check-pr`; the crate's Rust tests cover
 size and number edges, adapter sums, the combined 32-megapixel upload limit,
 the C ABI and, under a failing allocator, rejections instead of an abort.
 
+`video_request_test` checks the Rust video request decoder
+(`src/core/video_request`) through `DecodeVideoRequest` in
+`src/cli/serve/video_api.cpp`, against a frozen copy of the C++ handler it
+replaced (`tests/cli/video_api_reference.cpp`). Both run against one real
+`VideoJobService` with the MiniMax H3 provider and two aliases; the service is
+never ready, and the copy's recording service keeps the request its `Create`
+got, so no job or storage is touched. Rejections must match the copy's
+response (status, reason, headers and body), and accepted requests the job
+request it built, every field and both keyframes' bytes. Bodies come from
+seeded valid members, as JSON and as multipart forms, and seeded mutations
+(dropped, null and retyped members, number edges, unknown `gufo` members,
+preset mismatches, output formats and truncation), plus fixed edge cases:
+non-object bodies, conditioning, keyframe sources, media types, non-UTF-8 form
+fields, the form's field limits, malformed forms and an upload one byte over
+20 MiB. The test prints its case and acceptance counts per encoding and its
+difference count, and fails on any difference; `--timing N` also times the
+two timing bodies of the PR on each path. It exists only when `minimax_h3` is
+selected, as in the default discovery build; it runs in `check-pr`. The
+crate's Rust tests cover media-type trimming, number edges, check order,
+callbacks, the C ABI and, under a failing allocator, rejections instead of an
+abort.
+
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
 (`src/core/cache_manifest`), through `src/cache/disk.hpp`, with expected
 results. Manifests with row, window and private-state components encode to the
