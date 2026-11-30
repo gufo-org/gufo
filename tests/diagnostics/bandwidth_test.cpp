@@ -113,6 +113,22 @@ void TestBandwidthDuration() {
   }
 }
 
+// Fingerprint IDs are SHA-256 digests of the canonical JSON; known answers
+// from FIPS 180-4 keep existing IDs stable.
+void TestFingerprintSha256() {
+  using gufo::diagnostics::ComputeSha256Hex;
+  Expect(ComputeSha256Hex("") ==
+             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+         "SHA-256 of empty input");
+  Expect(ComputeSha256Hex("abc") ==
+             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+         "SHA-256 of abc");
+  Expect(ComputeSha256Hex(
+             "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+         "SHA-256 across two blocks");
+}
+
 void TestArtifactValidation() {
   using gufo::diagnostics::ValidateArtifactContent;
   gufo::diagnostics::MachineFingerprint fingerprint;
@@ -190,6 +206,7 @@ int main() {
   TestBandwidthDuration();
   TestBandwidthReportJsonStructure();
   TestSchemaFileExists();
+  TestFingerprintSha256();
   TestArtifactValidation();
 
   std::cout << "All memory bandwidth tests passed successfully.\n";

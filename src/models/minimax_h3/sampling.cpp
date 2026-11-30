@@ -10,11 +10,10 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <gufo/ext/sha256.hpp>
 #include <limits>
 #include <new>
 #include <utility>
-
-#include "src/models/minimax_h3/sha256.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
@@ -683,7 +682,7 @@ std::string PackedLayoutSha256(const PackedLayout& layout) {
     AppendLittleEndian(&bytes, std::bit_cast<std::uint64_t>(position.height));
     AppendLittleEndian(&bytes, std::bit_cast<std::uint64_t>(position.width));
   }
-  return Sha256(bytes);
+  return crypto::Sha256Hex(bytes);
 }
 
 std::string ModulationRowMapSha256(std::span<const std::uint32_t> rows) {
@@ -696,7 +695,7 @@ std::string ModulationRowMapSha256(std::span<const std::uint32_t> rows) {
       bytes.push_back(static_cast<unsigned char>((row >> shift) & 0xFFU));
     }
   }
-  return Sha256(bytes);
+  return crypto::Sha256Hex(bytes);
 }
 
 bool PatchifyVideo(std::span<const float> latent, int channels, int time,

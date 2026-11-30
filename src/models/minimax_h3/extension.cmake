@@ -14,7 +14,6 @@ gufo_extension_target(
     prompt_encoder.cpp
     runtime.cpp
     sampling.cpp
-    sha256.cpp
     tokenizer.cpp
     video_vae.cpp
     video_vae_encoder.cpp
