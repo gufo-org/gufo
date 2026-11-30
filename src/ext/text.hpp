@@ -533,6 +533,63 @@ struct ChatTool {
   std::string definition_json;
 };
 
+struct TextLoraScale {
+  bool operator==(const TextLoraScale&) const = default;
+  std::size_t id;
+  float scale;
+};
+
+struct TextLoraFile {
+  std::string path;
+  float scale{1};
+};
+
+struct TextLoraOptions {
+  std::vector<TextLoraFile> files;
+  bool init_without_apply{false};
+  bool Requested() const { return init_without_apply || !files.empty(); }
+};
+
+/// Provider-owned allocations. Destruction releases an unsuccessful
+/// registration too.
+struct TextLoraHandle {
+  virtual ~TextLoraHandle() = default;
+};
+
+struct TextLoraRegistration {
+  std::shared_ptr<const TextLoraHandle> handle;
+  /// Lowercase GgufIdentityHex of the mapped file, stable across path changes.
+  std::string fingerprint, task_name, prompt_prefix;
+  float alpha{};
+  std::vector<std::uint32_t> ranks;
+};
+
+struct TextLoraTerm {
+  std::shared_ptr<const TextLoraHandle> handle;
+  float scale;
+  // In the registration's pair order.
+  std::vector<float> multipliers;
+};
+using TextLoraSelection = std::vector<TextLoraTerm>;
+
+class TextLoraCapability {
+public:
+  virtual ~TextLoraCapability() = default;
+  /// Validate, allocate and account for the factors before fitting sessions.
+  virtual TextLoraRegistration Register(const std::string& path) = 0;
+  /// Null selects stock. Keep the selection alive through executor completion.
+  /// A changed selection invalidates a populated continuation. Replay its
+  /// prompt before selecting or appending a token. Equivalent ordered factors
+  /// and coefficients preserve the frontier, including a restored frontier.
+  /// Fail the execution if applying an update produces nonfinite logits, so
+  /// the host invalidates the affected state before its next acquisition.
+  virtual void Install(TextRunnerState&,
+                       std::shared_ptr<const TextLoraSelection>) const = 0;
+  /// Fit session resources after all registrations and defaults validate,
+  /// before the pool reads the claim or allocates any slots.
+  virtual void FinalizeRegistration(std::size_t /*sessions*/) {}
+};
+
 struct ChatRequest {
   enum class ToolChoice : std::uint8_t {
     kAuto,
@@ -561,6 +618,7 @@ struct ChatRequest {
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
+  std::vector<TextLoraScale> lora{};
 };
 
 class TextModelRunner {
@@ -803,6 +861,8 @@ public:
   }
   [[nodiscard]] virtual bool DeviceUsable() const { return true; }
 
+  virtual TextLoraCapability* TextLora() { return nullptr; }
+
 private:
   mutable std::mutex constraint_mutex_;
   mutable std::shared_ptr<const sampling::ConstraintVocabulary>
@@ -903,6 +963,7 @@ struct TextRunnerOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextBenchOptions {
@@ -933,6 +994,7 @@ struct TextBenchOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextPromptOptions {
@@ -966,6 +1028,7 @@ struct TextPromptOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 
   /// Thinking mode these options select; a reasoning effort implies enabled.
   [[nodiscard]] std::optional<bool> thinking_mode() const {

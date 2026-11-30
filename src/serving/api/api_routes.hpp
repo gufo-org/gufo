@@ -81,10 +81,10 @@ struct HttpResponse {
 
   int status = 200;
   std::string reason = "OK";
-  std::string body;
-  std::vector<std::pair<std::string, std::string>> headers;
-  StreamingBody streaming_body;
-  std::string log_details;
+  std::string body{};
+  std::vector<std::pair<std::string, std::string>> headers{};
+  StreamingBody streaming_body{};
+  std::string log_details{};
   struct StreamLog {
     std::string details;
     std::string error_code;

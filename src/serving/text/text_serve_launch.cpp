@@ -261,6 +261,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
       [&](const ext::TextProvider& provider, const core::GgufReader*,
           ext::TextRunnerOptions* options, std::string* error) {
         try {
+          options->lora = config.lora;
           options->provider_options = SelectProviderOptions(
               context.registry(), context.provider_options().command,
               *provider_options, provider.id);

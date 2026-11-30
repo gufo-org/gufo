@@ -1,8 +1,6 @@
 # Server
 
-`gufo serve` exposes a model over HTTP with the OpenAI API, so existing clients
-and SDKs work by changing their base URL. It also speaks Anthropic Messages and
-the llama-server routes that tools such as llama-swap rely on.
+`gufo serve` exposes a model over HTTP with the OpenAI API, so existing clients and SDKs work by changing their base URL. It also speaks Anthropic Messages and the llama-server routes that tools such as llama-swap rely on.
 
 ## Start a server
 
@@ -37,10 +35,12 @@ can't honor return 400 instead of being silently dropped. The
 | `POST /v1/completions`, `/completion` | Plain text completion from one prompt. |
 | `POST /v1/chat/completions/input_tokens`, `/v1/responses/input_tokens`, `/v1/messages/count_tokens` | Count a prompt's tokens without running it. |
 | `POST /tokenize` | Get token IDs for raw text. |
+| `GET /lora-adapters`, `POST /lora-adapters` | List registered text adapters or replace their defaults with an array such as `[{"id":0,"scale":0.5}]`. |
 | `GET /v1/models` | The served model, its context length and whether it accepts images. |
 | `GET /health`, `GET /ready` | Liveness and readiness. |
 | `GET /metrics`, `/slots`, `/props` | Prometheus metrics and llama-server status. |
 
+OpenAI text requests can override those defaults with `"lora":[{"id":0,"scale":0}]`. This selects stock for the request. `--lora-init-without-apply` starts every registered adapter at scale zero. A POST replaces all defaults atomically and sets omitted IDs to zero. A malformed entry, duplicate or unknown ID, or scale whose effective multiplier cannot be represented returns HTTP 400. A rejected POST preserves the previous defaults. Omitted, null or empty lists inherit the defaults at admission, including for streams. [Text adapters](internal/server.md#text-adapters)
 Other modalities have their own routes; see [other model services](#other-model-services).
 
 ## Chat Completions

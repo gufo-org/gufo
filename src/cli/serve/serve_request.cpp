@@ -69,6 +69,7 @@ server::ServeServerConfig ServerOf(const GufoCliServeServer& options) {
 server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
   server::TextServeConfig text;
   text.model = Native(options.model);
+  text.lora = TextLoraOf(options.lora);
   text.vision_model_path = Native(options.vision_model_path);
   text.served_model_names =
       Strings(options.served_model_names, options.served_model_name_count);

@@ -38,7 +38,7 @@ uses:
 
 | Target | Provides | Builds |
 | --- | --- | --- |
-| `gufo_ext_core` | GGUF reading, sampling, JSON constraints, dequantization, SHA-256, image decoding, hipBLASLt plans and, with HIP, `WeightUpload` | all |
+| `gufo_ext_core` | GGUF reading, sampling, JSON constraints, dequantization, SHA-256, image decoding, hipBLASLt plans and, with HIP, `WeightUpload` and the experimental text LoRA device operators | all |
 | `gufo_ext_cache` | The component cache and, with HIP, its transfer and host-memory helpers | all |
 | `gufo_ext_hip` | The HIP compile definitions and include paths the public HIP headers need | HIP only |
 | `gufo::qwen_family` | Experimental: the Qwen tokenizer, chat template, control tokens, draft vocabulary, vision, the Qwen3 NPU decoder and prefill and, with HIP, kernels behind `<gufo/ext/families/qwen/...>`. Extensions and Linux loadable modules link it too | all |

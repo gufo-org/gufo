@@ -5,6 +5,7 @@ include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
+include/gufo/ext/experimental/device_lora.hpp
 include/gufo/ext/experimental/dispatch_telemetry.hpp
 include/gufo/ext/experimental/expert_stream.hpp
 include/gufo/ext/experimental/frame_postprocess.hpp
@@ -17,6 +18,7 @@ include/gufo/ext/experimental/hip_utils.hpp
 include/gufo/ext/experimental/hipblaslt_plan_database.hpp
 include/gufo/ext/experimental/host_allocations.hpp
 include/gufo/ext/experimental/lora_adapter.hpp
+include/gufo/ext/experimental/low_rank.hpp
 include/gufo/ext/experimental/managed_alloc.hpp
 include/gufo/ext/experimental/npu.hpp
 include/gufo/ext/experimental/object_generation.hpp
@@ -107,10 +109,13 @@ src/runtime/hip/detail/gemv_dispatcher.hpp
 src/runtime/hip/detail/hip_graph_decode_executor.hpp
 src/runtime/hip/detail/hipblaslt_plan_database.hpp
 src/runtime/hip/device_error.hpp
+src/runtime/hip/device_lora.hpp
 src/runtime/hip/expert_stream/store.hpp
 src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp
 src/runtime/hip/host_allocations.hpp
+src/runtime/hip/lora_leases.hpp
+src/runtime/hip/low_rank.hpp
 src/runtime/hip/managed_alloc.hpp
 src/runtime/hip/rocblas_gemm.hpp
 src/runtime/hip/scratch_arena.hpp

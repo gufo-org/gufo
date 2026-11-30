@@ -2251,3 +2251,15 @@ Flash-Next/MTP and Qwen27B Q4/Q8 with the Q4 DFlash2 draft. Speculative runs
 repeated exactly at temperature 0.6, seed 7, with a 32-token turn limit.
 Two simultaneous Qwen27B Q4/DFlash2 HTTP conversations also retained independent
 facts through six turns, with streaming and memory-cache reuse.
+
+## Text adapters
+
+`GET /lora-adapters` returns the registered files in order with `id`, configured `path`, current `scale`, `task_name` and `prompt_prefix`. POST an array such as `[{"id":0,"scale":0.5}]` to the same route to replace all defaults. Omitted IDs get scale zero. An empty array clears the defaults. An invalid entry rejects the entire replacement.
+
+Chat Completions, Responses and raw completions accept the same array in the `lora` field. An omitted, null or empty field inherits the defaults when Gufo admits the request. A nonempty list replaces them for that request. Use a registered ID with scale zero to select stock. Queued requests and streams retain their selection. Anthropic Messages inherits the defaults.
+
+The host registers the factors and validates the defaults, then calls `FinalizeRegistration` with the session count before it reads the resource claim. Qwen fits DFlash verifier width at that point, accounting for the resident factors.
+
+Each selection caches prompts apart from stock and from other selections, under its own cache compatibility identity and digest, so another selection never matches, aligns to or restores its live frontiers, checkpoints and disk records, while RAM, disk and sessions stay shared as between conversations. Recovery indexes each selection's disk checkpoints at startup, as it does stock's. A selection whose records are gone and that no session or request holds is forgotten when another one registers.
+
+For a reproducible CPU fixture, build `text_lora_test` with the `cpu-test` preset and run `text_lora_test adapter.gguf`. It emits dense, expert-stack and embedding pairs for the test architecture `fixture` using seed 1323.

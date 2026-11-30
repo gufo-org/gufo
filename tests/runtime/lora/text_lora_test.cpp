@@ -4,12 +4,46 @@
 #include <iostream>
 #include <limits>
 
+#include "src/runtime/hip/lora_leases.hpp"
 #include "src/runtime/lora/text_adapter.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 using namespace gufo;
 using namespace gufo::test_fixture;
 using core::GgmlType;
+
+namespace {
+void CheckLeaseInstallation() {
+  struct Lease {
+    explicit Lease(bool fail) {
+      if (fail)
+        throw std::bad_alloc();
+    }
+  };
+  hip::LoraLeases<Lease> leases;
+  std::shared_ptr<const void> active;
+  std::shared_ptr<const ext::TextLoraSelection> installed;
+  int installs = 0;
+  auto install = [&](auto next) {
+    ++installs;
+    installed = std::move(next);
+    return true;
+  };
+  leases.Install(active, nullptr, install, true);
+  assert(installs == 1 && !installed && !active && !leases.Active());
+  auto selected = std::make_shared<ext::TextLoraSelection>(1);
+  try {
+    leases.Install(active, selected, install, true);
+    assert(false && "first lease allocation should fail");
+  } catch (const std::bad_alloc&) {
+    assert(installs == 1 && !installed && !active && !leases.Active());
+  }
+  leases.Install(active, selected, install, false);
+  assert(installs == 2 && installed == selected && active && leases.Active());
+  leases.Install(active, nullptr, install, true);
+  assert(installs == 3 && !installed && !active && !leases.Active());
+}
+}  // namespace
 
 int main(int argc, char** argv) {
   std::vector<FactorFixture> factors{
@@ -30,6 +64,7 @@ int main(int argc, char** argv) {
     WriteTextLora(argv[1], meta, factors);
     return 0;
   }
+  CheckLeaseInstallation();
   TemporaryDirectory directory("gufo-text-lora");
   const auto path = directory.path() / "adapter.gguf";
   auto write = [&](const auto& data, const auto& tensors) {

@@ -144,6 +144,10 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
           +[](const core::GgufReader& reader) {
             return ProbeArchitecture(reader, "test-text");
           },
+      .create =
+          +[](const TextRunnerOptions& options, std::string* error) {
+            return CreateRunner(options, false, error);
+          },
       .bench_driver =
           +[](const TextBenchOptions& options,
               const std::shared_ptr<const core::GgufReader>& reader,
@@ -321,6 +325,10 @@ bool CheckProviderOptions(std::string_view command, const std::string& model,
       return Fail(command, std::string("must reject ") + flags.front());
     }
   }
+  if (bench && (Run(command, model,
+                    {"--lora-init-without-apply", "--other-only", "x"}) != 2 ||
+                !dispatched.empty()))
+    return Fail(command, "shared bench must reject another provider's option");
   // The other provider receives only its own options.
   if (Run(command, other, {"--other-only", "x", "--draft-tokens", "9"}) != 42 ||
       dispatched_options.size() != 1 ||
@@ -470,8 +478,25 @@ bool CheckSamplingDefaults(std::string_view command, const char* model) {
   const std::array<const char*, 2> args = {"--model", model};
   const int status = Run(command, args);
   const bool rejected = status == 1 && dispatched.empty();
+  // The omitted temperature must pick the invalid model preset; an explicit
+  // zero overrides it and reaches the shared runner in both build presets.
+  bool shared_ok = true;
+  for (bool override : {false, true}) {
+    std::vector<const char*> shared_args{"--model", model,
+                                         "--lora-init-without-apply"};
+    if (override)
+      shared_args.insert(shared_args.end(), {"--temperature", "0"});
+    std::ostringstream errors;
+    auto* previous = std::cerr.rdbuf(errors.rdbuf());
+    const auto shared_status = Run(command, shared_args);
+    std::cerr.rdbuf(previous);
+    const bool invalid = errors.str().find("invalid model sampling defaults") !=
+                         std::string::npos;
+    shared_ok &=
+        shared_status == 1 && dispatched.empty() && invalid == !override;
+  }
   invalid_defaults = false;
-  return rejected;
+  return rejected && shared_ok;
 }
 
 // The runner options `flags` give a provider without a driver, as the command
@@ -837,12 +862,12 @@ public:
       const gufo::sampling::SamplingConfig& config,
       const CancellationCheck& cancelled, bool stream, bool /*ignore_eos*/,
       std::string_view client, const std::vector<std::string>& stops,
-      bool progress, bool cache_prompt, bool cache_persist,
-      bool cache_capture) override {
+      bool progress, bool cache_prompt, bool cache_persist, bool cache_capture,
+      std::span<const gufo::ext::TextLoraScale> lora) override {
     // The fixture's raw completion has no end-of-sequence token.
     return TextGenerationBackend::start_complete(
         prompt, limit, config, cancelled, stream, false, client, stops,
-        progress, cache_prompt, cache_persist, cache_capture);
+        progress, cache_prompt, cache_persist, cache_capture, lora);
   }
   Result complete(std::string_view prompt, std::size_t limit,
                   const gufo::sampling::SamplingConfig& config,

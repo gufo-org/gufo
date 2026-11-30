@@ -63,6 +63,11 @@ Logging:
       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
   -v, --verbose            Shorthand for --log-level=debug
 
+Text adapters:
+      --lora <PATH>               Register text GGUF adapters in CSV order
+      --lora-scaled <PATH:SCALE>  Register text GGUF adapters in CSV order
+      --lora-init-without-apply   Register adapters with all default scales zero
+
 Server:
   -i, --host <IP>              Bind address
   -p, --port <N>               Port to listen on
