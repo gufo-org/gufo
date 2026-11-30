@@ -4,6 +4,19 @@ Notable user-facing changes are recorded here. Gufo follows
 [Semantic Versioning](https://semver.org/) under the compatibility policy in
 [the release guide](docs/internal/releasing.md).
 
+## [0.38.1](https://github.com/gufo-org/gufo/compare/v0.38.0...v0.38.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **inkling2:** end a forced single tool call cleanly ([#1528](https://github.com/gufo-org/gufo/issues/1528)) ([#1529](https://github.com/gufo-org/gufo/issues/1529)) ([66d264f](https://github.com/gufo-org/gufo/commit/66d264fa98252b6e97f25927701c3ce3ff5b79d9))
+
+
+### Code Refactoring
+
+* **cli:** give the extension store and registry facades their final shape ([#1513](https://github.com/gufo-org/gufo/issues/1513)) ([f16137a](https://github.com/gufo-org/gufo/commit/f16137a90037f838aa6f0cea7faa2ce4e54769a9))
+* **serve:** compute the WebSocket accept key without OpenSSL ([#1512](https://github.com/gufo-org/gufo/issues/1512)) ([d4f1a43](https://github.com/gufo-org/gufo/commit/d4f1a430acae25901583a6cc130439e0e9736535))
+
 ## [0.38.0](https://github.com/gufo-org/gufo/compare/v0.37.0...v0.38.0) (2026-11-29)
 
 
