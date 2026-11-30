@@ -1,59 +1,27 @@
 #include "src/eval/http_client.hpp"
 
-#include <curl/curl.h>
+#include <gufo/http_client.h>
 
 #include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cstddef>
-#include <memory>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
+
+#include "src/core/rust/callback.hpp"
 
 namespace gufo::eval {
 namespace {
 
-constexpr std::size_t kMaximumResponseBytes =
-    std::size_t{64} * std::size_t{1024} * std::size_t{1024};
+constexpr std::uint64_t kMaximumResponseBytes = std::uint64_t{64} << 20;
+constexpr std::chrono::milliseconds kConnectAndGetTimeout{30000};
 
-struct CurlHandleDeleter {
-  void operator()(CURL* handle) const noexcept {
-    if (handle != nullptr) {
-      curl_easy_cleanup(handle);
-    }
-  }
-};
-
-struct CurlHeadersDeleter {
-  void operator()(curl_slist* headers) const noexcept {
-    if (headers != nullptr) {
-      curl_slist_free_all(headers);
-    }
-  }
-};
-
-using CurlHandle = std::unique_ptr<CURL, CurlHandleDeleter>;
-using CurlHeaders = std::unique_ptr<curl_slist, CurlHeadersDeleter>;
-
-void EnsureCurlInitialized() {
-  static const int initialized = [] {
-    return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK ? 1 : 0;
-  }();
-  (void)initialized;
-}
-
-std::size_t AppendResponse(char* contents, std::size_t size, std::size_t count,
-                           void* opaque) {
-  auto* output = static_cast<std::string*>(opaque);
-  if (size != 0 && count > kMaximumResponseBytes / size)
-    return 0;
-  const std::size_t bytes = size * count;
-  if (output == nullptr || output->size() > kMaximumResponseBytes - bytes) {
-    return 0;
-  }
-  output->append(contents, bytes);
-  return bytes;
+GufoHttpBytes Bytes(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
 void SetError(std::string* error, std::string message) {
@@ -72,7 +40,6 @@ HttpClient::HttpClient(std::string base_url, std::string bearer_token,
   if (request_timeout.count() <= 0 || request_timeout.count() > LONG_MAX)
     throw std::invalid_argument(
         "eval request timeout must be positive and bounded");
-  EnsureCurlInitialized();
 }
 
 HttpResult HttpClient::Get(std::string_view relative_path) const {
@@ -88,69 +55,51 @@ HttpResult HttpClient::Request(std::string_view method,
                                std::string_view relative_path,
                                std::string_view body) const {
   HttpResult result;
-  const CurlHandle handle(curl_easy_init());
-  if (handle == nullptr) {
-    result.transport_code = "curl_initialization_failed";
-    return result;
-  }
-
   std::string url = base_url_;
-  if (relative_path.empty() || relative_path.front() != '/') {
+  if (relative_path.empty() || relative_path.front() != '/')
     url.push_back('/');
-  }
   url.append(relative_path);
-
-  curl_slist* raw_headers = nullptr;
-  raw_headers = curl_slist_append(raw_headers, "Accept: application/json");
-  if (method == "POST") {
-    raw_headers =
-        curl_slist_append(raw_headers, "Content-Type: application/json");
-  }
-  std::string authorization;
-  if (!bearer_token_.empty()) {
-    authorization = "Authorization: Bearer " + bearer_token_;
-    raw_headers = curl_slist_append(raw_headers, authorization.c_str());
-  }
-  const CurlHeaders headers(raw_headers);
-  const std::string request_body(body);
-
-  curl_easy_setopt(handle.get(), CURLOPT_URL, url.c_str());
-  curl_easy_setopt(handle.get(), CURLOPT_HTTPHEADER, headers.get());
-  curl_easy_setopt(handle.get(), CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(handle.get(), CURLOPT_CONNECTTIMEOUT, 30L);
+  const bool post = method == "POST";
+  std::vector<GufoHttpHeader> headers{
+      {Bytes("User-Agent"), Bytes("gufo-eval/1")},
+      {Bytes("Accept"), Bytes("application/json")}};
+  if (post)
+    headers.push_back({Bytes("Content-Type"), Bytes("application/json")});
+  const std::string authorization = "Bearer " + bearer_token_;
+  if (!bearer_token_.empty())
+    headers.push_back({Bytes("Authorization"), Bytes(authorization)});
   // Non-streaming completions may remain silent while generating 16K tokens.
   // Bound the whole transfer, including a server that trickles partial bytes.
-  const auto timeout =
-      method == "GET"
-          ? std::min(request_timeout_, std::chrono::milliseconds(30000))
-          : request_timeout_;
-  curl_easy_setopt(handle.get(), CURLOPT_TIMEOUT_MS,
-                   static_cast<long>(timeout.count()));
-  curl_easy_setopt(handle.get(), CURLOPT_WRITEFUNCTION, AppendResponse);
-  curl_easy_setopt(handle.get(), CURLOPT_WRITEDATA, &result.body);
-  curl_easy_setopt(handle.get(), CURLOPT_USERAGENT, "gufo-eval/1");
-  curl_easy_setopt(handle.get(), CURLOPT_FOLLOWLOCATION, 0L);
-  if (method == "POST") {
-    curl_easy_setopt(handle.get(), CURLOPT_POST, 1L);
-    curl_easy_setopt(handle.get(), CURLOPT_POSTFIELDS, request_body.c_str());
-    curl_easy_setopt(handle.get(), CURLOPT_POSTFIELDSIZE_LARGE,
-                     static_cast<curl_off_t>(body.size()));
-  }
-
+  const auto timeout = post ? request_timeout_
+                            : std::min(request_timeout_, kConnectAndGetTimeout);
+  const GufoHttpRequest request(post ? GUFO_HTTP_POST : GUFO_HTTP_GET,
+                                Bytes(url), headers.data(), headers.size(),
+                                Bytes(body), kConnectAndGetTimeout.count(),
+                                timeout.count(), kMaximumResponseBytes);
+  std::pair<std::string*, core::ffi::CallbackFailure> sink{&result.body, {}};
+  const GufoHttpBodySink append = [](void* context, const std::uint8_t* data,
+                                     std::size_t len) noexcept {
+    auto& state = *static_cast<decltype(sink)*>(context);
+    return state.second.Guard(1, [&] {
+      state.first->append(reinterpret_cast<const char*>(data), len);
+      return 0;
+    });
+  };
+  std::uint16_t status = 0;
+  const char* error = nullptr;
   const auto started = std::chrono::steady_clock::now();
-  const CURLcode code = curl_easy_perform(handle.get());
+  const std::int32_t code =
+      gufo_http_fetch(&request, append, &sink, &status, &error);
   result.elapsed_ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - started)
                           .count();
-  if (code != CURLE_OK) {
-    result.transport_code =
-        code == CURLE_OPERATION_TIMEDOUT
-            ? "request_timeout"
-            : "curl_" + std::to_string(static_cast<int>(code));
-    return result;
+  sink.second.Rethrow();
+  result.transport_ok = code == GUFO_HTTP_OK;
+  result.status_code = status;
+  if (!result.transport_ok) {
+    result.body.clear();
+    result.transport_code = code == GUFO_HTTP_FAILED ? error : "internal_error";
   }
-  result.transport_ok = true;
-  curl_easy_getinfo(handle.get(), CURLINFO_RESPONSE_CODE, &result.status_code);
   return result;
 }
 

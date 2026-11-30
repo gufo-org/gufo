@@ -21,6 +21,7 @@ gufo-extension-manager = { path = "../extension_manager" }
 gufo-generation-parse = { path = "../generation_parse" }
 gufo-gguf = { path = "../gguf" }
 gufo-http = { path = "../http" }
+gufo-http-client = { path = "../http_client" }
 gufo-http-server = { path = "../http_server" }
 gufo-image-request = { path = "../image_request" }
 gufo-jpeg-decode = { path = "../jpeg_decode" }

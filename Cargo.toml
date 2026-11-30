@@ -3,7 +3,7 @@
 # links, so the standard library and shared crates are built once.
 [workspace]
 resolver = "3"
-members = ["src/core/ffi", "src/core/rust", "src/core/audio_decode", "src/core/base64", "src/core/cache_manifest", "src/core/chat_request", "src/core/chat_response", "src/core/crypto", "src/core/embedding_request", "src/core/extension_manager", "src/core/generation_parse", "src/core/gguf", "src/core/http", "src/core/http_server", "src/core/image_request", "src/core/jpeg_decode", "src/core/json", "src/core/json_schema", "src/core/metrics", "src/core/png", "src/core/realtime_voice", "src/core/resample", "src/core/safetensors", "src/core/sha1", "src/core/speech_request", "src/core/speech_stream", "src/core/tokenizer_json", "src/core/video_request", "src/core/wav_decode", "src/core/websocket"]
+members = ["src/core/ffi", "src/core/rust", "src/core/audio_decode", "src/core/base64", "src/core/cache_manifest", "src/core/chat_request", "src/core/chat_response", "src/core/crypto", "src/core/embedding_request", "src/core/extension_manager", "src/core/generation_parse", "src/core/gguf", "src/core/http", "src/core/http_client", "src/core/http_server", "src/core/image_request", "src/core/jpeg_decode", "src/core/json", "src/core/json_schema", "src/core/metrics", "src/core/png", "src/core/realtime_voice", "src/core/resample", "src/core/safetensors", "src/core/sha1", "src/core/speech_request", "src/core/speech_stream", "src/core/tokenizer_json", "src/core/video_request", "src/core/wav_decode", "src/core/websocket"]
 
 [workspace.package]
 version = "0.0.0"
