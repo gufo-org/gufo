@@ -400,9 +400,11 @@ std::vector<std::uint8_t> FetchMediaUrl(std::string_view url,
   };
   std::uint16_t status = 0;
   const char* error = nullptr;
-  if (gufo_http_fetch(&request, sink, &download, &status, &error) !=
-          GUFO_HTTP_OK ||
-      download.bytes.empty()) {
+  const auto code = gufo_http_fetch(&request, sink, &download, &status, &error);
+  // A bug in the client, not a refused or unreachable image.
+  if (code == GUFO_HTTP_FAILED && std::string_view(error) == "internal_error")
+    throw std::runtime_error("image download failed: internal_error");
+  if (code != GUFO_HTTP_OK || download.bytes.empty()) {
     throw std::invalid_argument(
         "cannot download image within size/time limits");
   }
