@@ -4,6 +4,7 @@
 #include <hip/hip_runtime.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -137,10 +138,9 @@ private:
   /// the remap barrier.
   [[nodiscard]] bool MapPages(std::size_t rows, std::string* error, bool ahead);
   /// Unmaps pages [first, end), all mapped, in one call; requires mutex_.
-  /// `held`: within this thread's RemapBarrier::Hold().
-  void UnmapRun(std::size_t first, std::size_t end, bool held);
+  void UnmapRun(std::size_t first, std::size_t end);
   /// Unmaps every page marked in `drop`, one call per run; requires mutex_.
-  void UnmapMarked(const std::vector<bool>& drop, bool held);
+  void UnmapMarked(const std::vector<bool>& drop);
   /// Gives up page `p` after its address was unmapped; requires mutex_.
   void ReleasePage(std::size_t p);
   [[nodiscard]] bool SharedWithOthers(std::size_t p) const noexcept;
@@ -159,10 +159,14 @@ private:
   /// belong to one segment each.
   [[nodiscard]] std::size_t SegmentStart(std::size_t p) const noexcept;
   /// Replaces pages [first, first + count), all shared with others, by pages
-  /// of the region's own: copies of them (`copy`) or cleared pages.
-  /// Requires mutex_.
-  [[nodiscard]] bool ReplaceRun(std::size_t first, std::size_t count, bool copy,
-                                std::string* error);
+  /// of the region's own: copies of them (`copy`) or cleared pages. Returns
+  /// the pages it replaced from `first`: fewer copies than `count` when too
+  /// few scratch addresses could be had, none when it fails. `patience` is
+  /// what is left of the write's wait for scratch addresses
+  /// (PagePool::AliasesForCopy()). Requires mutex_.
+  [[nodiscard]] std::size_t ReplaceRun(
+      std::size_t first, std::size_t count, bool copy, std::string* error,
+      std::chrono::steady_clock::duration* patience);
   [[nodiscard]] std::size_t CoveredRows(std::size_t pages_end_bytes,
                                         std::size_t segment) const noexcept;
 

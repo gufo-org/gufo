@@ -352,11 +352,11 @@ void SharedCopiesSurviveFailedBarrier() {
   assert(KeptRowsMatch(pair, 0xbbu));
 }
 
-// The flush of TrimDuringFailedSettle(): its first call on the settling
-// thread lets the other thread trim and waits for the trim to end, for
-// `trim_window` at most, and notes whether it did. Every call fails.
-std::atomic<bool> flush_entered, trim_started, trim_done, trim_seen;
-std::chrono::milliseconds trim_window{0};
+// The flush of TrimDuringSettle(): its first call on the settling thread
+// lets the other thread trim and waits up to 2 s for the trim to end, and
+// notes whether it did. Every call flushes when `flush_works`, else fails.
+std::atomic<bool> flush_entered, trim_started, trim_done, trim_seen,
+    flush_works;
 std::thread::id settling_thread;
 
 void WaitFor(const std::atomic<bool>& flag, std::chrono::milliseconds limit) {
@@ -369,20 +369,19 @@ bool FlushAfterTrim() noexcept {
   if (std::this_thread::get_id() == settling_thread &&
       !flush_entered.exchange(true)) {
     WaitFor(trim_started, std::chrono::seconds(5));
-    WaitFor(trim_done, trim_window);
+    WaitFor(trim_done, std::chrono::seconds(2));
     trim_seen.store(trim_done.load());
   }
-  return false;
+  return flush_works.load() && gufo::mem::FlushTranslations();
 }
 
-// a's SettleRemaps() takes b's copy into its page 1, and its flush fails
-// while another thread trims b to `rows`. Returns whether the trim ended
-// while a's call ran.
-bool TrimDuringFailedSettle(const RewoundPair& pair, std::size_t rows,
-                            std::chrono::milliseconds window) {
+// a's SettleRemaps() takes b's copy into its page 1, and while its barrier
+// runs, another thread trims b to `rows`; the barrier then flushes or fails
+// (`flush`). Returns whether the trim ended while a's call ran.
+bool TrimDuringSettle(const RewoundPair& pair, std::size_t rows, bool flush) {
   for (auto* flag : {&flush_entered, &trim_started, &trim_done, &trim_seen})
     flag->store(false);
-  trim_window = window;
+  flush_works.store(flush);
   settling_thread = std::this_thread::get_id();
   std::string error;
   RemapBarrier::SetTranslationFlush(&FlushAfterTrim);
@@ -393,7 +392,7 @@ bool TrimDuringFailedSettle(const RewoundPair& pair, std::size_t rows,
     pair.b->TrimTo(rows);
     trim_done.store(true);
   });
-  assert(!pair.a->SettleRemaps(&error));
+  assert(pair.a->SettleRemaps(&error) == flush);
   trimmer.join();
   gufo::mem::InstallRemapBarrierDevice();
   assert(flush_entered.load() && pair.b->backed_rows() == rows);
@@ -401,34 +400,33 @@ bool TrimDuringFailedSettle(const RewoundPair& pair, std::size_t rows,
 }
 
 // A region that unmaps a page while another thread's SettleRemaps() holds
-// the copy queued into it waits for that call, and drops the copy its
-// failed barrier queued again: no later barrier copies into an address that
-// lost its page. A page that no running copy targets is unmapped at once.
-void UnmapWaitsForSettlingCopies() {
+// the copy queued into it does not wait for that call. The call drops the
+// copy: a barrier that fails queues it no more, one that succeeds launches
+// it into no address that lost its page. A copy into a page the trim keeps
+// runs at the next barrier.
+void UnmapCancelsSettlingCopies() {
   auto park = gufo::mem::PagePark::ForDevice(0);
   if (!park)
     return;
   const auto pool = PagePool::ForDevice(0);
   constexpr auto rows_per_page = RewoundPair::kRowsPerPage;
   std::string error;
-  {
-    // Trims pages 1 and 2: the trim cannot end before a's call, which waits
-    // 100 ms for it.
-    const auto pair = Rewound(*park, 0xccu);
+  for (const bool flush : {false, true}) {
+    // Trims pages 1 and 2.
+    const std::uint32_t salt = flush ? 0xcdu : 0xccu;
+    const auto pair = Rewound(*park, salt);
     assert(pool->Stats().fixups == 1);
-    assert(!TrimDuringFailedSettle(pair, rows_per_page,
-                                   std::chrono::milliseconds(100)));
-    assert(pool->Stats().fixups == 0);
-    assert(pair.a->SettleRemaps(&error));
+    assert(TrimDuringSettle(pair, rows_per_page, flush));
+    const auto stats = pool->Stats();
+    assert(stats.fixups == 0 && stats.aliases == (flush ? 0 : 1));
+    assert(pair.a->SettleRemaps(&error) && pool->Stats().aliases == 0);
     assert(WordsMatch(pair.b->data(),
-                      rows_per_page * RewoundPair::kRowBytes / 4, 0xccu));
-    assert(RowsMatch(*pair.a, RewoundPair::kRows, 0xccu));
+                      rows_per_page * RewoundPair::kRowBytes / 4, salt));
+    assert(RowsMatch(*pair.a, RewoundPair::kRows, salt));
   }
-  // Trims page 2 alone: the trim ends while a's call waits for it, and the
-  // copy into page 1 runs at the next barrier.
+  // Trims page 2 alone: the copy into page 1 runs at the next barrier.
   const auto pair = Rewound(*park, 0xddu);
-  assert(
-      TrimDuringFailedSettle(pair, 2 * rows_per_page, std::chrono::seconds(5)));
+  assert(TrimDuringSettle(pair, 2 * rows_per_page, false));
   assert(pool->Stats().fixups == 1);
   assert(pair.b->SettleRemaps(&error));
   assert(pool->Stats().fixups == 0 && KeptRowsMatch(pair, 0xddu));
@@ -463,9 +461,9 @@ void DroppedCopyAfterDirectBarrier() {
   assert(pair.b->SettleRemaps(&error) && KeptRowsMatch(pair, 0xefu));
   assert(pool->Stats().aliases == 0);
   // An alias given back unqueued, as by a ReplaceRun() that gave up.
-  auto* alias = pool->AliasForCopy(pair.parked[0]->page()->handle());
-  assert(alias != nullptr);
-  pool->ReturnAlias(alias, pair.parked[0]->page());
+  auto alias = pool->AliasForCopy(pair.parked[0]->page()->handle());
+  assert(alias);
+  alias.Return(pair.parked[0]->page());
   assert(pool->Stats().aliases == 1 && pool->Stats().held_sources == 1);
   // It goes without a barrier.
   const auto settles = RemapBarrier::Stats().settles;
@@ -474,10 +472,10 @@ void DroppedCopyAfterDirectBarrier() {
   RemapBarrier::Release();
   assert(pool->Stats().aliases == 0 && pool->Stats().held_sources == 0);
   assert(RemapBarrier::Stats().settles == settles);
-  // One given back with no page to hold counts the same.
+  // One that goes out of scope, with no page to hold, counts the same.
   alias = pool->AliasForCopy(pair.parked[0]->page()->handle());
-  assert(alias != nullptr);
-  pool->ReturnAlias(alias, nullptr);
+  assert(alias);
+  alias = {};
   assert(pool->Stats().aliases == 1 && pool->Stats().held_sources == 0);
   assert(RemapBarrier::Settle() && pair.b->SettleRemaps(&error));
   assert(pool->Stats().aliases == 0);
@@ -506,8 +504,8 @@ void UnqueuedAliasStaysMapped() {
   const auto pool = PagePool::ForDevice(0);
   std::string error;
   const auto pair = Rewound(*park, 0xf1u);
-  auto* const alias = pool->AliasForCopy(pair.parked[0]->page()->handle());
-  assert(alias != nullptr && pool->Stats().aliases == 2);
+  auto alias = pool->AliasForCopy(pair.parked[0]->page()->handle());
+  assert(alias && pool->Stats().aliases == 2);
   // b's copy runs and its alias goes; the held one stays.
   assert(pair.b->SettleRemaps(&error) && KeptRowsMatch(pair, 0xf1u));
   auto stats = pool->Stats();
@@ -515,15 +513,16 @@ void UnqueuedAliasStaysMapped() {
   assert(RemapBarrier::Settle() && pair.a->SettleRemaps(&error));
   assert(pool->Stats().aliases == 1);
   // The held alias still reaches its page: a's rows in page 0.
-  assert(WordsMatch(alias, kPageBytes / 4, 0xf1u));
-  pool->ReturnAlias(alias, pair.parked[0]->page());
+  assert(WordsMatch(alias.data(), kPageBytes / 4, 0xf1u));
+  alias.Return(pair.parked[0]->page());
   assert(pair.a->SettleRemaps(&error));
   stats = pool->Stats();
   assert(stats.aliases == 0 && stats.held_sources == 0);
 }
 
-// A rewind that finds every scratch alias held fails, and takes none for
-// good. Once one comes back, the rewind's retry after its settle takes it.
+// A rewind that finds every scratch alias held waits for one: another
+// thread gives one back meanwhile. With all of them held for longer, it
+// fails after PagePool::kAliasWait, and takes none for good.
 void FullScratch() {
   auto park = gufo::mem::PagePark::ForDevice(0);
   if (!park)
@@ -532,21 +531,53 @@ void FullScratch() {
   std::string error;
   const auto pair = Restored(*park, 0xf3u);
   const auto handle = pair.parked[0]->page()->handle();
-  std::vector<std::byte*> held;
-  for (std::size_t i = 0; i < PagePool::kScratchPages; ++i) {
-    held.push_back(pool->AliasForCopy(handle));
-    assert(held.back() != nullptr);
-  }
-  assert(!Rewind(pair, &error) &&
-         error.find("not settled") != std::string::npos);
-  assert(pool->Stats().aliases == PagePool::kScratchPages);
-  pool->ReturnAlias(held.back(), nullptr);
-  held.pop_back();
-  assert(Rewind(pair, &error));
-  for (auto* const alias : held)
-    pool->ReturnAlias(alias, nullptr);
+  std::vector<PagePool::CopySource> held;
+  std::atomic<bool> holding{false}, given_back{false};
+  std::thread holder([&] {
+    Check(hipSetDevice(0), "holder device");
+    for (std::size_t i = 0; i < PagePool::kScratchPages; ++i) {
+      held.push_back(pool->AliasForCopy(handle));
+      assert(held.back());
+    }
+    holding.store(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    given_back.store(true);
+    held.pop_back();
+  });
+  while (!holding.load())
+    std::this_thread::yield();
+  assert(Rewind(pair, &error) && given_back.load());
+  holder.join();
   assert(pair.b->SettleRemaps(&error) && KeptRowsMatch(pair, 0xf3u));
+  // This thread holds them all now: nobody gives one back.
+  const auto again = Restored(*park, 0xf4u);
+  held.push_back(pool->AliasForCopy(handle));
+  assert(held.back() && pool->Stats().aliases == PagePool::kScratchPages);
+  const auto start = std::chrono::steady_clock::now();
+  assert(!Rewind(again, &error) &&
+         error.find("not settled") != std::string::npos);
+  assert(std::chrono::steady_clock::now() - start >= PagePool::kAliasWait);
+  assert(pool->Stats().aliases == PagePool::kScratchPages);
+  held.clear();
+  assert(Rewind(again, &error) && again.b->SettleRemaps(&error) &&
+         KeptRowsMatch(again, 0xf4u));
   assert(pool->Stats().aliases == 0);
+}
+
+// SettleRemaps() ends this thread's holds also when it runs no barrier, as
+// when another thread's barrier answered the remaps they came with: other
+// threads' device work goes on at once.
+void SettleEndsHolds() {
+  const auto pool = PagePool::ForDevice(0);
+  assert(pool->SettleRemaps());
+  const auto settles = RemapBarrier::Stats().settles;
+  RemapBarrier::Hold();
+  RemapBarrier::Hold();
+  assert(pool->SettleRemaps() && RemapBarrier::Stats().settles == settles);
+  const auto start = std::chrono::steady_clock::now();
+  std::thread([] { const gufo::mem::DeviceWorkScope work; }).join();
+  assert(std::chrono::steady_clock::now() - start <
+         RemapBarrier::kHoldLimit / 2);
 }
 
 // The pool thread maps ahead; a writer then finds its rows backed.
@@ -963,10 +994,11 @@ int main() {
   SharedAccount();
   FailedBarrier();
   SharedCopiesSurviveFailedBarrier();
-  UnmapWaitsForSettlingCopies();
+  UnmapCancelsSettlingCopies();
   DroppedCopyAfterDirectBarrier();
   UnqueuedAliasStaysMapped();
   FullScratch();
+  SettleEndsHolds();
   MapAhead();
   GraphAcrossGrowth();
   SharedPages();

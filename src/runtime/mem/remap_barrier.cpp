@@ -1,15 +1,30 @@
 #include "src/runtime/mem/remap_barrier.hpp"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
+#include <new>
+#include <span>
 #include <thread>
 
 namespace gufo::mem {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// A thread that holds other threads' device work back: Hold() calls not
+// yet ended, and when its hold ends whatever happens, in steady-clock
+// nanoseconds (a Hold() nobody follows with a Settle() must not stop other
+// threads).
+struct ThreadHold {
+  std::thread::id thread;
+  int depth{0};
+  std::int64_t until{0};
+};
 
 struct State {
   // Stamps handed out now, and the last stamp a finished Settle() covers.
@@ -22,24 +37,48 @@ struct State {
   // opened (to tell whether one opened during an idle wait).
   std::atomic<std::int64_t> open{0};
   std::atomic<std::uint64_t> entered{0};
-  std::atomic<bool> settling{false};
-  // When the gate opens whatever happens, in steady-clock nanoseconds: a
-  // Hold() nobody follows with a Settle() must not stop other threads.
+  // The threads that hold now, a running Settle()'s included, in the first
+  // `holding` places, and the thread of that Settle(); under gate_mutex.
+  // `holders` counts them and `gate_until` is the latest end of any, for
+  // Enter() to read first.
+  std::array<ThreadHold, RemapBarrier::kHolders> holds{};
+  std::size_t holding{0};
+  std::thread::id settler{};
+  std::atomic<std::size_t> holders{0};
   std::atomic<std::int64_t> gate_until{0};
   std::atomic<void (*)() noexcept> drain{nullptr};
   std::atomic<bool (*)() noexcept> flush{nullptr};
   std::atomic<std::uint64_t> settles{0}, unquiet{0}, micros{0}, unflushed{0};
-  std::atomic<std::thread::id> settler{};
   // One Settle() at a time; `gate` wakes the threads Enter() held back.
   std::mutex settle_mutex;
   std::mutex gate_mutex;
   std::condition_variable gate;
 };
 
+// Whether this thread may hold: set by BeginHold(), cleared by EndHold().
+thread_local bool may_hold = false;
+
 State& Shared() {
-  // Never destroyed: regions and leases may still call during exit.
-  static State* const state = new State();
+  // Never destroyed: regions and leases may still call during exit. Not on
+  // the heap either: the noexcept calls allocate nothing, the first one too.
+  alignas(State) static std::byte storage[sizeof(State)];
+  static State* const state = new (storage) State();
   return *state;
+}
+
+std::span<ThreadHold> Holds(State& s) {
+  return std::span(s.holds).first(s.holding);
+}
+std::span<const ThreadHold> Holds(const State& s) {
+  return std::span(s.holds).first(s.holding);
+}
+
+// Keeps the holds that `drop` does not match; under gate_mutex.
+template<typename Drop>
+void DropHolds(State& s, Drop drop) {
+  const auto held = Holds(s);
+  s.holding = static_cast<std::size_t>(
+      std::remove_if(held.begin(), held.end(), drop) - held.begin());
 }
 
 std::int64_t NowNs() {
@@ -48,12 +87,102 @@ std::int64_t NowNs() {
       .count();
 }
 
-// Whether another thread holds the gate against this one now.
-bool Gated(const State& s) {
-  return s.settling.load(std::memory_order_acquire) &&
-         s.settler.load(std::memory_order_relaxed) !=
-             std::this_thread::get_id() &&
-         NowNs() < s.gate_until.load(std::memory_order_acquire);
+// Until when other threads hold `me` back, as of `now`, in steady-clock
+// nanoseconds: the latest end of the holds that do, or 0 when none does;
+// under gate_mutex. A thread that holds itself waits only for a Settle()
+// another thread runs: two holds must not keep each other's threads back
+// until they run out.
+std::int64_t GateEndLocked(const State& s, std::thread::id me,
+                           std::int64_t now) {
+  bool mine = false;
+  std::int64_t others = 0, settle = 0;
+  for (const auto& hold : Holds(s)) {
+    if (hold.until <= now)
+      continue;
+    if (hold.thread == me) {
+      mine = true;
+    } else {
+      others = std::max(others, hold.until);
+      if (hold.thread == s.settler)
+        settle = hold.until;
+    }
+  }
+  return mine ? settle : others;
+}
+
+// Whether another thread holds this one back now. Two atomic reads while
+// nobody holds.
+bool Gated(State& s) {
+  if (s.holders.load(std::memory_order_acquire) == 0)
+    return false;
+  const auto now = NowNs();
+  if (now >= s.gate_until.load(std::memory_order_acquire))
+    return false;
+  const std::lock_guard lock(s.gate_mutex);
+  return GateEndLocked(s, std::this_thread::get_id(), now) > now;
+}
+
+// Starts or renews this thread's hold, for kHoldLimit from now, `depth`
+// more Hold() calls deep, and drops the holds that ran out; `settle` marks
+// it as the running Settle()'s. True when this thread held nothing before.
+// With every place taken, a new hold waits until one ends or runs out.
+bool BeginHold(State& s, int depth, bool settle) {
+  const auto me = std::this_thread::get_id();
+  std::unique_lock lock(s.gate_mutex);
+  std::int64_t now = 0;
+  ThreadHold* mine = nullptr;
+  for (;;) {
+    now = NowNs();
+    DropHolds(s, [&](const ThreadHold& hold) { return hold.until <= now; });
+    const auto held = Holds(s);
+    const auto found =
+        std::find_if(held.begin(), held.end(),
+                     [&](const ThreadHold& hold) { return hold.thread == me; });
+    if (found != held.end()) {
+      mine = &*found;
+      break;
+    }
+    if (s.holding < s.holds.size())
+      break;
+    const auto earliest = std::min_element(
+        held.begin(), held.end(), [](const ThreadHold& a, const ThreadHold& b) {
+          return a.until < b.until;
+        });
+    s.gate.wait_until(
+        lock, Clock::time_point(std::chrono::nanoseconds(earliest->until)));
+  }
+  const auto until =
+      now + std::chrono::nanoseconds(RemapBarrier::kHoldLimit).count();
+  const bool first = mine == nullptr;
+  if (first) {
+    mine = &s.holds[s.holding++];
+    *mine = ThreadHold{me, 0, until};
+  }
+  mine->depth += depth;
+  mine->until = until;
+  if (settle)
+    s.settler = me;
+  may_hold = true;
+  // Before the count: a thread that reads the count reads this end too.
+  if (until > s.gate_until.load(std::memory_order_relaxed))
+    s.gate_until.store(until, std::memory_order_release);
+  s.holders.store(s.holding, std::memory_order_release);
+  return first;
+}
+
+// Ends this thread's hold, all of its Hold() calls, and wakes the threads
+// held back.
+void EndHold(State& s) {
+  const auto me = std::this_thread::get_id();
+  {
+    const std::lock_guard lock(s.gate_mutex);
+    DropHolds(s, [&](const ThreadHold& hold) { return hold.thread == me; });
+    if (s.settler == me)
+      s.settler = {};
+    s.holders.store(s.holding, std::memory_order_release);
+  }
+  may_hold = false;
+  s.gate.notify_all();
 }
 
 void WaitForOthers(const State& s, std::chrono::milliseconds patience) {
@@ -92,14 +221,19 @@ bool RemapBarrier::Pending() noexcept {
 
 void RemapBarrier::Enter() noexcept {
   auto& s = Shared();
+  const auto me = std::this_thread::get_id();
   for (;;) {
     if (Gated(s)) {
       std::unique_lock lock(s.gate_mutex);
-      const auto until = Clock::time_point(std::chrono::nanoseconds(
-          s.gate_until.load(std::memory_order_acquire)));
-      s.gate.wait_until(lock, until, [&] {
-        return !s.settling.load(std::memory_order_acquire);
-      });
+      // Until the holds that keep this thread back end, or run out: a
+      // renewed one has a later end by the time the wait returns.
+      for (auto now = NowNs();; now = NowNs()) {
+        const auto end = GateEndLocked(s, me, now);
+        if (end <= now)
+          break;
+        s.gate.wait_until(lock,
+                          Clock::time_point(std::chrono::nanoseconds(end)));
+      }
     }
     s.open.fetch_add(1, std::memory_order_acq_rel);
     std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -114,16 +248,10 @@ void RemapBarrier::Enter() noexcept {
 
 void RemapBarrier::Hold() noexcept {
   auto& s = Shared();
-  const auto me = std::this_thread::get_id();
-  s.gate_until.store(NowNs() + std::chrono::nanoseconds(kHoldLimit).count(),
-                     std::memory_order_release);
-  if (s.settling.load(std::memory_order_acquire) &&
-      s.settler.load(std::memory_order_relaxed) == me)
+  if (!BeginHold(s, 1, false))
     return;
-  s.settler.store(me, std::memory_order_relaxed);
-  s.settling.store(true, std::memory_order_release);
   // Pairs with the fence in Enter(): either this thread sees the scope's
-  // count or that thread sees the gate. Release/acquire alone lets both
+  // count or that thread sees the hold. Release/acquire alone lets both
   // loads run before the other thread's store is visible.
   std::atomic_thread_fence(std::memory_order_seq_cst);
   // Their work in flight ends within a piece; an unmap behind it would
@@ -133,13 +261,26 @@ void RemapBarrier::Hold() noexcept {
 
 void RemapBarrier::Release() noexcept {
   auto& s = Shared();
-  if (s.settler.load(std::memory_order_relaxed) != std::this_thread::get_id())
-    return;
+  const auto me = std::this_thread::get_id();
   {
     const std::lock_guard lock(s.gate_mutex);
-    s.settling.store(false, std::memory_order_release);
+    const auto held = Holds(s);
+    const auto it =
+        std::find_if(held.begin(), held.end(),
+                     [&](const ThreadHold& hold) { return hold.thread == me; });
+    if (it == held.end())
+      return;
+    if (it->depth > 1) {
+      --it->depth;
+      return;
+    }
   }
-  s.gate.notify_all();
+  EndHold(s);
+}
+
+void RemapBarrier::ReleaseAll() noexcept {
+  if (may_hold)
+    EndHold(Shared());
 }
 
 void RemapBarrier::Leave() noexcept {
@@ -166,13 +307,8 @@ bool RemapBarrier::Settle() noexcept {
   using std::chrono::microseconds;
   auto& s = Shared();
   const std::lock_guard settle_lock(s.settle_mutex);
-  s.gate_until.store(NowNs() + std::chrono::nanoseconds(kHoldLimit).count(),
-                     std::memory_order_release);
-  s.settler.store(std::this_thread::get_id(), std::memory_order_relaxed);
-  s.settling.store(true, std::memory_order_release);
-  // Pairs with the fence in Enter(): either this thread sees the scope's
-  // count or that thread sees the gate. Release/acquire alone lets both
-  // loads run before the other thread's store is visible.
+  (void)BeginHold(s, 0, true);
+  // Pairs with the fence in Enter(), as in Hold().
   std::atomic_thread_fence(std::memory_order_seq_cst);
   // What this call covers: addresses stamped and remaps noted before it. A
   // thread that unmaps or maps during the call gets the next stamp and
@@ -232,11 +368,8 @@ bool RemapBarrier::Settle() noexcept {
     s.clean.store(covered, std::memory_order_release);
     s.answered.store(noted, std::memory_order_release);
   }
-  {
-    const std::lock_guard lock(s.gate_mutex);
-    s.settling.store(false, std::memory_order_release);
-  }
-  s.gate.notify_all();
+  // This thread's holds end with it; other threads' go on.
+  EndHold(s);
   return flushed;
 }
 

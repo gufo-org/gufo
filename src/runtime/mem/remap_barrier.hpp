@@ -2,6 +2,7 @@
 #define GUFO_MEM_REMAP_BARRIER_HPP_
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 
 namespace gufo::mem {
@@ -71,10 +72,19 @@ public:
   /// threads' device work back from now on, after a short wait for what
   /// they have in flight. An unmap waits for device work in flight, and a
   /// disk write's copies running beside a request that replaced one page
-  /// per buffer stalled it for 290 ms. Settle() or Release() on this thread
-  /// ends the hold; without either it ends after kHoldLimit.
+  /// per buffer stalled it for 290 ms. Holds belong to their thread and
+  /// count: Release() ends one Hold() of this thread, Settle() on this
+  /// thread all of them, and other threads' calls none. Without either a
+  /// hold ends kHoldLimit after this thread's last Hold(). A thread that
+  /// holds itself is held back only by another thread's Settle(). Neither
+  /// call allocates: with kHolders threads holding, another thread's first
+  /// Hold() or Settle() waits until one of their holds ends or runs out.
   static void Hold() noexcept;
   static void Release() noexcept;
+  /// Ends every Hold() of this thread, as Settle() does, for a thread whose
+  /// remaps another thread's Settle() answered. A thread-local read when
+  /// this thread holds nothing.
+  static void ReleaseAll() noexcept;
   /// Around device work a thread submits and waits for on its own (a disk
   /// write's staging copy, a restore's copies beside decoders, a page clear
   /// on the page pool's thread). Enter() waits while a Settle() runs.
@@ -110,6 +120,8 @@ public:
   static constexpr int kIdleMicros = 400;
   /// The longest a Hold() or a Settle() keeps other threads waiting.
   static constexpr std::chrono::milliseconds kHoldLimit{25};
+  /// Threads that hold at once, Settle()'s included.
+  static constexpr std::size_t kHolders = 64;
   /// Flush attempts per Settle(), 1 ms apart: an allocation that failed may
   /// succeed once memory another thread frees has returned.
   static constexpr int kFlushAttempts = 3;

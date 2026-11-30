@@ -6,12 +6,14 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -21,6 +23,10 @@
 namespace gufo::mem {
 
 class Region;
+/// The copies and clears one thread queued on a pool (PagePool): how many
+/// have not run, been given up or dropped yet, and whether one was given up
+/// since that thread last learned of it.
+struct QueuedWorkOwner;
 
 /// Something that holds pool pages it can give up: the RAM cache, whose
 /// payloads live in pool pages. Lend() frees up to `pages` of them (evicting
@@ -57,6 +63,8 @@ struct PagePoolStats {
   /// them, and the source pages held until then.
   std::size_t aliases{0};
   std::size_t held_sources{0};
+  /// AliasesForCopy() calls waiting for other threads' aliases now.
+  std::size_t alias_waits{0};
 };
 
 /// Physical 2 MiB pages of one device, created ahead of use and never freed
@@ -160,53 +168,95 @@ public:
   // cleared only after the barrier. Regions queue that work here;
   // SettleRemaps() runs the barrier once for everything queued, then the work.
 
-  /// Maps `handle` a second time, at a scratch address, as the source of a
-  /// copy queued with QueueCopy(), or given back with ReturnAlias(). Null
-  /// when no scratch address is free or the driver refuses. SettleRemaps()
-  /// unmaps an alias once its copy ran, was dropped or it came back; one
-  /// handed out and neither queued nor given back stays mapped.
-  [[nodiscard]] std::byte* AliasForCopy(hipMemGenericAllocationHandle_t handle);
-  /// Gives back an alias no copy will read; `keep` holds the page it maps
-  /// until SettleRemaps() or UnmapDoneAliases() unmaps it. Ignored for an
-  /// address that is not a handed-out alias.
-  void ReturnAlias(const std::byte* alias, std::shared_ptr<void> keep);
+  /// A scratch address that maps a page a second time, as the source of a
+  /// copy (AliasesForCopy()). QueueCopy() takes it; one that goes out of
+  /// scope unqueued is given back. SettleRemaps() unmaps it once its copy
+  /// ran, was dropped or it came back.
+  class CopySource {
+  public:
+    CopySource() noexcept = default;
+    CopySource(CopySource&& other) noexcept;
+    CopySource& operator=(CopySource&& other) noexcept;
+    CopySource(const CopySource&) = delete;
+    CopySource& operator=(const CopySource&) = delete;
+    ~CopySource();
+    [[nodiscard]] const std::byte* data() const noexcept { return address_; }
+    explicit operator bool() const noexcept { return address_ != nullptr; }
+    /// Gives the alias back now, for no copy to read; `keep` holds the page
+    /// it maps until SettleRemaps() or UnmapDoneAliases() unmaps it.
+    void Return(std::shared_ptr<void> keep = nullptr) noexcept;
+
+  private:
+    friend class PagePool;
+    CopySource(PagePool* pool, std::byte* address) noexcept
+        : pool_(pool), address_(address) {}
+    PagePool* pool_{nullptr};
+    std::byte* address_{nullptr};
+  };
+  /// Maps `handles` (at most CopyRunLimit()) a second time, at scratch
+  /// addresses, as the sources of copies queued with QueueCopy(), in order:
+  /// as many as scratch addresses can be had, all taken at once; none when
+  /// the driver refuses a map or the barrier fails. With too few free it
+  /// runs the queued copies, which frees theirs, and asks for no more than
+  /// the stuck addresses leave, also those that settle made stuck. It then
+  /// waits for other threads to give theirs back or queue them, after it
+  /// ended this thread's RemapBarrier::Hold()s, and settles again for those
+  /// queued, out of `patience` (kAliasWait when null; a write passes one for
+  /// all its runs), and takes those free once that ran out. Its first settle,
+  /// which may wait for another thread's, is not part of that. A later one
+  /// is: it waits for another thread's only while `patience` lasts and some
+  /// aliases are free to take instead, otherwise to the end.
+  [[nodiscard]] std::vector<CopySource> AliasesForCopy(
+      std::span<const hipMemGenericAllocationHandle_t> handles,
+      std::chrono::steady_clock::duration* patience = nullptr);
+  /// The most copies one AliasesForCopy() call can serve: the scratch
+  /// addresses whose unmap the driver did not refuse.
+  [[nodiscard]] std::size_t CopyRunLimit() const;
+  /// AliasesForCopy() for one page; empty when it fails.
+  [[nodiscard]] CopySource AliasForCopy(hipMemGenericAllocationHandle_t handle);
   /// Unmaps the aliases given back or of dropped copies now, without a
   /// barrier: the device never read them. Call it within this thread's
   /// RemapBarrier::Hold(): an unmap waits for device work in flight.
   void UnmapDoneAliases();
-  /// After the barrier: copy one page from `source` (an AliasForCopy()
-  /// address; `keep` holds its page until then) to `destination`.
-  void QueueCopy(std::byte* destination, const std::byte* source,
+  /// After the barrier: copy one page from `source` (an alias
+  /// AliasesForCopy() handed out, not an empty one) to `destination`;
+  /// `keep` holds the page `source` maps until then.
+  void QueueCopy(std::byte* destination, CopySource source,
                  std::shared_ptr<void> keep);
   /// After the barrier: clear `bytes` at `destination`.
   void QueueClear(std::byte* destination, std::size_t bytes);
-  /// Forgets the queued copies and clears into [begin, end), after a
-  /// SettleRemaps() that runs some of them: a region calls it for the pages
-  /// it unmaps. True when it waited for that call, which may have ended the
-  /// caller's RemapBarrier::Hold().
-  [[nodiscard]] bool DropFixups(const std::byte* begin, const std::byte* end);
+  /// Forgets the queued copies and clears into [begin, end): a region calls
+  /// it for the pages it unmaps. A SettleRemaps() that runs some of them now
+  /// skips those it has not launched yet. It waits for none of that call,
+  /// only for a copy or clear into these pages it launched already.
+  void DropFixups(const std::byte* begin, const std::byte* end);
   /// Runs the barrier when a remap waits for one (RemapBarrier::Pending())
-  /// or work is queued, then the queued work, and waits for it, as for the
-  /// work another thread's call runs now, which may be this thread's. False
-  /// when the barrier failed, and then no queued work runs and it waits for
-  /// the next call, or when a copy or a clear it ran failed, and then that
-  /// work is given up. Work given up in another call (another thread's, or a
+  /// or work is queued, then the queued work, and waits for it. While
+  /// another thread's call runs, it waits for that call only when that may
+  /// run this thread's work, a remap is pending or an alias waits to be
+  /// unmapped: other threads' work is theirs to wait for. False when the
+  /// barrier failed, and then no queued work runs and it waits for the next
+  /// call, or when a copy or a clear it ran failed, and then that work is
+  /// given up. Work given up in another call (another thread's, or a
   /// SettleBarrier()) fails this thread's next call, when this thread queued
-  /// any of it. Call it after a batch of Region::PrepareWrite() or
-  /// Region::Restore() calls and before the device uses those rows, on the
-  /// thread that runs the model, between its launches. With no remap
-  /// pending, no work queued or running in any thread and no alias left to
-  /// unmap, it costs two atomic reads and a look at this thread's list of
-  /// pools.
+  /// any of it. Ends this thread's RemapBarrier::Hold()s. Call it after a
+  /// batch of Region::PrepareWrite() or Region::Restore() calls and before
+  /// the device uses those rows, on the thread that runs the model, between
+  /// its launches. With no remap pending, no work queued or running in any
+  /// thread and no alias left to unmap, it costs two atomic reads and a look
+  /// at this thread's list of pools.
   [[nodiscard]] bool SettleRemaps();
-  /// SettleRemaps() for a call within a map or a write that needs only the
-  /// barrier (a region that maps a dirty address or needs a free scratch
-  /// address, a cache capture): false only when the barrier failed. Work it
-  /// gives up fails the next SettleRemaps() of the threads that queued it,
-  /// this one's included. Same thread rule; two atomic reads when nothing
-  /// waits.
+  /// For a call within a map, a park or a cache capture that needs only the
+  /// barrier (a region that maps a dirty address): runs it when a remap
+  /// waits for one (RemapBarrier::Pending()), and none of the queued work,
+  /// which waits for its owners' SettleRemaps(). False only when the barrier
+  /// failed. Same thread rule; two atomic reads when nothing waits.
   [[nodiscard]] bool SettleBarrier();
   static constexpr std::size_t kScratchPages = 64;
+  /// How long a write waits, in all, for other threads' scratch addresses
+  /// and the settles after its first that free them: they queue them once
+  /// their unmap returned, which waits for the device's work in flight.
+  static constexpr std::chrono::milliseconds kAliasWait{250};
 
   /// Free pages kept for map-ahead and first writes.
   static constexpr std::size_t kLowPages = 256;
@@ -226,9 +276,13 @@ private:
     const std::byte* source;  // Null: clear.
     std::size_t bytes;
     std::shared_ptr<void> keep;
-    /// Set when the work is given up after it failed: the next
-    /// SettleRemaps() of the thread that queued it fails.
-    std::shared_ptr<std::atomic<bool>> failed;
+    /// The thread that queued it: its next SettleRemaps() fails when the
+    /// work is given up after it failed, and waits for it while it runs.
+    std::shared_ptr<QueuedWorkOwner> owner;
+    /// Dropped (DropFixups()) while a SettleRemaps() had taken it: that call
+    /// launches it no more. Launched by that call. Under fixup_mutex_.
+    bool cancelled{false};
+    bool launched{false};
   };
   /// A scratch address: handed out by AliasForCopy(), read by a queued copy,
   /// or done (its copy ran or was dropped, or it came back) and waiting for
@@ -264,10 +318,25 @@ private:
   [[nodiscard]] std::size_t SlotOf(const std::byte* address) const;
   /// The alias at `address`, or null; under fixup_mutex_.
   [[nodiscard]] Alias* AliasAt(const std::byte* address);
+  /// The scratch addresses not stuck; under fixup_mutex_.
+  [[nodiscard]] std::size_t UsableSlots() const;
   /// Marks an alias done, holding `keep`; under fixup_mutex_.
   static void AliasDone(Alias& alias, std::shared_ptr<void> keep);
-  /// SettleRemaps() with `report`, SettleBarrier() without.
-  [[nodiscard]] bool Settle(bool report);
+  /// Gives back an alias no copy will read (CopySource::Return()); `keep`
+  /// holds the page it maps until it is unmapped. Ignored for an address
+  /// that is not a handed-out alias.
+  void ReturnAlias(const std::byte* alias, std::shared_ptr<void> keep);
+  /// Lets go of a copy or clear that will not run; under fixup_mutex_. The
+  /// alias of a copy still maps its source page: it holds that page until
+  /// it is unmapped. Other pages it held go into `released`.
+  void Forget(Fixup& fixup, std::vector<std::shared_ptr<void>>& released);
+  /// SettleRemaps() with `report`. Without, for AliasesForCopy(): it waits
+  /// for another thread's call, up to `patience` when given (true then,
+  /// with nothing run, once that ran out), runs every queued copy and
+  /// reports nothing.
+  [[nodiscard]] bool Settle(
+      bool report,
+      const std::chrono::steady_clock::duration* patience = nullptr);
   /// Unmaps the aliases marked in `unmap` at `scratch`, one call per run of
   /// neighbours, and returns those that are unmapped: a run whose unmap
   /// fails is tried again page by page, and a page the driver says has
@@ -309,7 +378,7 @@ private:
   std::vector<hipMemGenericAllocationHandle_t> recycled_;
   hipStream_t zero_stream_{nullptr};
   /// One SettleRemaps() at a time; never held with mutex_.
-  std::mutex settle_mutex_;
+  std::timed_mutex settle_mutex_;
   mutable std::mutex fixup_mutex_;
   std::vector<Fixup> fixups_;
   /// The fixups a SettleRemaps() took from fixups_ and has neither finished
@@ -321,6 +390,13 @@ private:
   /// finish and no alias to unmap but stuck ones. The fast paths of
   /// SettleRemaps() and DropFixups() read it.
   std::atomic<std::size_t> unfinished_{0};
+  /// The done aliases, stored with unfinished_.
+  std::atomic<std::size_t> done_aliases_{0};
+  /// Wakes AliasesForCopy() when an alias comes back, is queued or freed;
+  /// with fixup_mutex_.
+  std::condition_variable alias_change_;
+  /// AliasesForCopy() calls waiting on alias_change_; with fixup_mutex_.
+  std::size_t alias_waits_{0};
   /// The Bare() aliases, stored with unfinished_: Release() looks for one
   /// that maps its page only while there are any.
   std::atomic<std::size_t> bare_aliases_{0};
