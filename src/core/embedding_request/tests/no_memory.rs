@@ -7,59 +7,8 @@ use gufo_embedding_request::{
     GufoEmbeddingDecode, GufoEmbeddingHost, GufoEmbeddingOptions, GufoEmbeddingPart,
     gufo_embedding_decode,
 };
-use std::alloc::{GlobalAlloc, Layout, System};
+use gufo_ffi::testing::{OneBigBlock, armed};
 use std::ffi::{c_int, c_void};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-
-const BIG: usize = 8 << 20;
-static ARMED: AtomicBool = AtomicBool::new(false);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-
-/// Takes one more big block, or refuses it.
-fn take_big() -> bool {
-    if LIVE.fetch_add(1, SeqCst) >= 1 {
-        LIVE.fetch_sub(1, SeqCst);
-        return false;
-    }
-    true
-}
-
-struct OneBigBlock;
-
-// SAFETY: every call forwards to `System` with the same arguments, or
-// returns null, which `GlobalAlloc` allows for a failed allocation.
-unsafe impl GlobalAlloc for OneBigBlock {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if layout.size() >= BIG && ARMED.load(SeqCst) && !take_big() {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: the caller's layout contract holds for `System`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-        if layout.size() >= BIG && ARMED.load(SeqCst) {
-            LIVE.fetch_sub(1, SeqCst);
-        }
-        // SAFETY: `block` came from `System` with `layout`.
-        unsafe { System.dealloc(block, layout) }
-    }
-
-    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if ARMED.load(SeqCst) {
-            let was = layout.size() >= BIG;
-            let will = size >= BIG;
-            if will && !was && !take_big() {
-                return std::ptr::null_mut();
-            }
-            if was && !will {
-                LIVE.fetch_sub(1, SeqCst);
-            }
-        }
-        // SAFETY: as in `alloc` and `dealloc`.
-        unsafe { System.realloc(block, layout, size) }
-    }
-}
 
 #[global_allocator]
 static ALLOCATOR: OneBigBlock = OneBigBlock;
@@ -114,9 +63,8 @@ fn decode(body: &[u8]) -> (GufoEmbeddingDecode, String) {
     };
     let mut options = GufoEmbeddingOptions::default();
     let mut rejection = String::new();
-    ARMED.store(true, SeqCst);
     // SAFETY: every pointer is valid for the call.
-    let status = unsafe {
+    let status = armed(|| unsafe {
         gufo_embedding_decode(
             body.as_ptr(),
             body.len(),
@@ -126,8 +74,7 @@ fn decode(body: &[u8]) -> (GufoEmbeddingDecode, String) {
             &host,
             (&raw mut rejection).cast(),
         )
-    };
-    ARMED.store(false, SeqCst);
+    });
     (status, rejection)
 }
 

@@ -4,6 +4,9 @@
 
 use std::borrow::Cow;
 
+#[cfg(feature = "testing")]
+pub mod testing;
+
 #[cfg(panic = "abort")]
 compile_error!("C boundary guards require panic = \"unwind\"");
 
