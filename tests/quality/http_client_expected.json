@@ -22,6 +22,25 @@
    "ok": true
   }
  },
+ "fetch corrupt.bin": {
+  "requests": [
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=0-0\"], [\"user-agent\", \"gufo-model\"]]",
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=0-1048575\"], [\"user-agent\", \"gufo-model\"]]",
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=0-1048575\"], [\"user-agent\", \"gufo-model\"]]",
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=1048576-2097151\"], [\"user-agent\", \"gufo-model\"]]",
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=1048576-2097151\"], [\"user-agent\", \"gufo-model\"]]",
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=2097152-2621439\"], [\"user-agent\", \"gufo-model\"]]",
+   "C GET /cdn/corrupt.bin?X-Sig=a%2Fb%2F+c|{}&e=+x HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=2097152-2621439\"], [\"user-agent\", \"gufo-model\"]]",
+   "E GET /hop/corrupt.bin HTTP/1.1 [[\"accept\", \"*/*\"], [\"authorization\", \"Bearer hf_fixture_token\"], [\"host\", \"127.0.0.1:{E}\"], [\"range\", \"bytes=0-0\"], [\"user-agent\", \"gufo-model\"]]",
+   "E GET /owner/repo/resolve/0123456789abcdef0123456789abcdef01234567/corrupt.bin HTTP/1.1 [[\"accept\", \"*/*\"], [\"authorization\", \"Bearer hf_fixture_token\"], [\"host\", \"127.0.0.1:{E}\"], [\"range\", \"bytes=0-0\"], [\"user-agent\", \"gufo-model\"]]"
+  ],
+  "result": {
+   "blobs": [
+    true
+   ],
+   "ok": true
+  }
+ },
  "fetch expired.bin": {
   "requests": [
    "C GET /cdn/expired.bin?X-Sig=a%2Fb%2F+c|{}&e=+x&n=1 HTTP/1.1 [[\"accept\", \"*/*\"], [\"host\", \"localhost:{C}\"], [\"range\", \"bytes=0-0\"], [\"user-agent\", \"gufo-model\"]]",

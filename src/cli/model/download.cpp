@@ -240,6 +240,9 @@ private:
     const auto size = job.item.size;
     const auto chunk = options_.chunk_bytes;
     job.ranged = size > chunk;
+    // A retry after a SHA-256 mismatch prepares the job again.
+    job.chunks.clear();
+    job.done = 0;
     for (std::uint64_t begin = 0; begin < size; begin += chunk)
       job.chunks.push_back({begin, std::min(size, begin + chunk), begin});
     std::error_code ec;

@@ -9,9 +9,10 @@ redirects through a relative hop to a CDN on another host with a signed-like
 query. Each case records its result and every request head, ports replaced
 by names. --record writes the expected file from a build of the curl
 implementation; otherwise results must match it, except for the documented
-differences in KNOWN. Unknown differences fail. `fetch expired.bin` alone
-was recorded from this implementation: when two chunks met an expired CDN
-location, the curl one failed with HTTP 410 for the second."""
+differences in KNOWN. Unknown differences fail. `fetch expired.bin` and
+`fetch corrupt.bin` were recorded from this implementation: when two chunks met
+an expired CDN location, the curl one failed with HTTP 410 for the second, and
+after a SHA-256 mismatch it fetched every range twice."""
 
 import argparse
 import hashlib
@@ -30,7 +31,8 @@ TOKEN = "hf_fixture_token"
 CHUNK = 1 << 20
 FILES = {name: random.Random(name).randbytes(size) for name, size in (
     ("big.bin", 5 * CHUNK // 2), ("short.bin", 5 * CHUNK // 2), ("gone.bin", 5 * CHUNK // 2),
-    ("whole.bin", 5 * CHUNK // 2), ("nope.bin", 5 * CHUNK // 2), ("expired.bin", 5 * CHUNK // 2), ("small.bin", 1000),
+    ("whole.bin", 5 * CHUNK // 2), ("nope.bin", 5 * CHUNK // 2), ("expired.bin", 5 * CHUNK // 2),
+    ("corrupt.bin", 5 * CHUNK // 2), ("small.bin", 1000),
     ("gated.bin", 100), ("wrongsize.bin", 3 * CHUNK))}
 # The query of a signed CDN location: escapes in both cases, '+', '|', '{}', a space.
 SIGNED = "?X-Sig=a%2fb%2F+c|{}&e= x"
@@ -130,6 +132,9 @@ def hub(server, conn):
         if name == "small.bin" or (name == "whole.bin" and chunk and begin == 0 and first(name)):
             return reply(conn, 200, data)
         body = data[begin:end + 1]
+        # The first download of each range is damaged; the hash check refetches.
+        if name == "corrupt.bin" and chunk and first(f"{name}{begin}"):
+            body = bytes(len(body))
         extra = f"Content-Range: bytes {begin}-{end}/{len(data)}\r\n"
         if name == "short.bin" and chunk and begin == 0 and first(name):
             conn.sendall(f"HTTP/1.1 206 X\r\n{extra}Connection: close\r\n"
@@ -186,7 +191,7 @@ def main():
          {"HF_ENDPOINT": plain, "http_proxy": f"127.0.0.1:{prox.port}", **token})
     case("get NO_PROXY", ["get", f"{endpoint}/api/ok", "1000"],
          {"https_proxy": f"127.0.0.1:{prox.port}", "NO_PROXY": "127.0.0.1"})
-    for name in ("big.bin", "small.bin", "short.bin", "gone.bin", "whole.bin", "nope.bin", "expired.bin",
+    for name in ("big.bin", "small.bin", "short.bin", "gone.bin", "whole.bin", "nope.bin", "expired.bin", "corrupt.bin",
                  "wrongsize.bin", "gated.bin"):
         case(f"fetch {name}", fetch(name), token if name != "gated.bin" else {})
     case("fetch missing", fetch("big.bin")[:6] + ["missing.bin", "1", "0" * 64])
