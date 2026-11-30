@@ -1242,6 +1242,37 @@ public:
     return n;
   }
 
+  /// Copied proposals from a source farther back than the DFlash2 drafter's
+  /// window, once kFarMinMatch generated tokens match it (greedy requests,
+  /// before drafting). The drafter can't propose such a stretch (it reads
+  /// only its window), so waiting for PromptLookup's 12-token match drafted
+  /// the start of every long-range copy at about one kept token a cycle.
+  /// Called after the anchor was committed and lookup.Step / Extend ran.
+  int CopyFar(Inkling2State& st, std::size_t limit, std::int32_t* drafts,
+              std::size_t* start) const {
+    if (limit == 0 || !st.copy_backoff.Copy())
+      return 0;
+    const std::size_t next = st.history.size();
+    const std::size_t window = engine_->drafter()->window_rows();
+    const auto m = st.lookup.Find(
+        st.history, {}, kFarMinMatch,
+        [&](std::size_t source) { return next - source >= window; });
+    if (m.length == 0)
+      return 0;
+    const std::size_t have =
+        std::min(limit, st.lookup.IndexedTokens() - m.start);
+    int n = 0;
+    for (; static_cast<std::size_t>(n) < have; ++n) {
+      const std::int32_t t = st.history[m.start + static_cast<std::size_t>(n)];
+      if (tok_->IsStop(static_cast<g::TextRunnerToken>(t)))
+        break;
+      drafts[n] = t;
+    }
+    *start = m.start;
+    return n;
+  }
+  static constexpr std::size_t kFarMinMatch = 6;
+
   /// Rows a wide copy may verify now (the anchor included).
   static int CopyRows(const Inkling2State& st) {
     return std::max(st.copy_rows, kNarrowRows);
@@ -1482,6 +1513,17 @@ public:
           st, {},
           std::min<std::size_t>(
               {static_cast<std::size_t>(CopyRows(st) - 1), budget, rows_room}),
+          drafts, &copy_start);
+      if (c > 0) {
+        copy_width = c;
+        copy_only = true;
+      }
+    }
+    if (copy_width == 0 && lookup_ready && greedy && dflash2_) {
+      const int c = CopyFar(
+          st,
+          std::min<std::size_t>(
+              {static_cast<std::size_t>(kNarrowRows - 1), budget, rows_room}),
           drafts, &copy_start);
       if (c > 0) {
         copy_width = c;
