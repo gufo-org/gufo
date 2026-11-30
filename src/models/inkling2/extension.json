@@ -77,6 +77,18 @@
           "include": [
             "dspark-Inkling-2-Mini-Q8_0.gguf"
           ]
+        },
+        {
+          "role": "dflash2",
+          "option": "--dflash-model",
+          "install": "default",
+          "source": {
+            "hf": "gufo-org/Inkling-2-Mini-DFlash2-GGUF",
+            "revision": "96e03104870e60b3ac1220ed24150bba9c4eb5a6"
+          },
+          "include": [
+            "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+          ]
         }
       ]
     }

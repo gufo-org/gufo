@@ -11,7 +11,7 @@ keeps the checkpoint's native NVFP4 experts.
 | `Inkling-2-Mini-UD-Q4_K_XL.gguf` | Text |
 | `mmproj-BF16.gguf` | Images |
 | `dspark-Inkling-2-Mini-Q8_0.gguf` | DSpark |
-| `Inkling-2-Mini-DFlash2-Q4_K_M.gguf` | DFlash2 (you make it, below) |
+| `Inkling-2-Mini-DFlash2-Q4_K_M.gguf` | DFlash2 |
 
 ```sh
 gufo model install inkling-2-mini
@@ -44,15 +44,10 @@ above 1) draft together and are checked in one shared step.
 Both also propose copies of earlier text (code, a file being edited, a quote),
 up to 64 tokens per step, reported in `timings` as `lookup_n`/`lookup_n_accepted`.
 
-DFlash2 is the faster drafter. incoai publishes it as safetensors only; from a
-Gufo checkout, convert it and quantize it with incoai's recipe:
-
-```sh
-hf download incoai/Inkling-2-Mini-DFlash2 --local-dir dflash2
-PYTHONPATH=llama.cpp/gguf-py python3 tools/models/inkling2/convert_dflash2.py \
-  dflash2 Inkling-2-Mini-UD-Q4_K_XL.gguf Inkling-2-Mini-DFlash2-BF16.gguf
-llama-quantize Inkling-2-Mini-DFlash2-BF16.gguf Inkling-2-Mini-DFlash2-Q4_K_M.gguf Q4_K_M
-```
+DFlash2 is the faster drafter. Its file is incoai's drafter converted to GGUF
+and quantized with incoai's Q4_K_M recipe, published in
+[`gufo-org/Inkling-2-Mini-DFlash2-GGUF`](https://huggingface.co/gufo-org/Inkling-2-Mini-DFlash2-GGUF);
+`gufo model install` fetches it and prints its path for `--dflash-model`.
 
 ## Sampling
 

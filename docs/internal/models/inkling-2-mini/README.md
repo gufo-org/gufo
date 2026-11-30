@@ -181,7 +181,10 @@ llama.cpp's DFlash2 tensor names and keys (the target's tokenizer copied in,
 visit inputs plus final norm the DSpark drafter reads, and
 `dflash.selector_softcap_mode = after_correction`), and llama.cpp's
 `llama-quantize ... Q4_K_M` gives incoai's recipe of their other DFlash2
-GGUFs (45 Q4_K, 4 Q6_K, norms and convolution bases F32; 300 MB).
+GGUFs (45 Q4_K, 4 Q6_K, norms and convolution bases F32; 300 MB). That file
+and the BF16 one are published in `gufo-org/Inkling-2-Mini-DFlash2-GGUF`
+(revision `96e03104870e`, Apache-2.0 with a NOTICE); the model's `dflash2`
+component pins the Q4_K_M file.
 
 The drafter: five layers (32 query heads, 8 K/V heads, FFN 6,912), every one
 a 2,048-position sliding window, with each sublayer wrapped in a two-tap
