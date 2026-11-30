@@ -407,7 +407,10 @@ bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
   // Bound host-side descriptor allocations independently of mapped weight
   // size, charging what this reader's descriptors take.
   const GufoGgufLimits limits{
-      .descriptor_budget = kDescriptorBudget,
+      .descriptor_budget =
+          options.descriptor_allowance
+              ? std::min(kDescriptorBudget, *options.descriptor_allowance)
+              : kDescriptorBudget,
       .metadata_entry_bytes = sizeof(GgufMetadataValue) + 64,
       .tensor_entry_bytes = sizeof(GgufTensorInfo) + 128,
       .string_item_bytes = sizeof(std::string_view),
@@ -486,8 +489,16 @@ bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
   context.failure.Rethrow();
   switch (parsed) {
     case GUFO_GGUF_COMPLETE:
+      if (options.descriptor_allowance)
+        *options.descriptor_allowance -= header.descriptor_bytes;
       version_ = header.version;
       alignment_ = header.alignment;
+      if (options.single_file && FindMetadata("split.count") &&
+          GetMetadataUint32("split.count").value_or(UINT32_MAX) > 1) {
+        if (error_msg)
+          *error_msg = "expected one GGUF file (invalid or split declaration)";
+        return false;
+      }
       return true;
     case GUFO_GGUF_REJECTED:
       return false;

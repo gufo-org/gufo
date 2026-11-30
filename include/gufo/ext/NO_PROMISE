@@ -23,6 +23,7 @@ include/gufo/ext/experimental/object_generation.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
@@ -120,6 +121,7 @@ src/runtime/hip/state_region.hpp
 src/runtime/hip/state_shared_page.hpp
 src/runtime/hip/weight_upload.hpp
 src/runtime/lora/adapter.hpp
+src/runtime/lora/text_adapter.hpp
 src/runtime/mem/ledger.hpp
 src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
