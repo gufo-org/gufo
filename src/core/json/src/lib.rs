@@ -16,7 +16,7 @@ pub use value::{Limits, Number, Object, Value, ValueError, parse_value};
 pub use write::{Numbers, Spacing, Style, dump, tojson, write};
 pub use write_abi::{GUFO_JSON_DUMP_AS_PARSED, GUFO_JSON_DUMP_SPACED, gufo_json_dump};
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 #[repr(C)]
@@ -116,15 +116,11 @@ pub unsafe extern "C" fn gufo_json_parse(
     error: Option<GufoJsonBytesFn>,
     context: *mut c_void,
 ) -> GufoJsonParse {
-    guard(GufoJsonParse::Internal, || {
+    guard_or(GufoJsonParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(text) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoJsonParse::Internal;
-        };
-        let Some(event) = event else {
-            return GufoJsonParse::Internal;
-        };
-        match parse::parse(text, &mut Callback { context, event }) {
+        let text = unsafe { gufo_ffi::input(data, len) }?;
+        let event = event?;
+        Some(match parse::parse(text, &mut Callback { context, event }) {
             Ok(()) => GufoJsonParse::Complete,
             Err(Failure::Rejected(reason)) => {
                 if let Some(error) = error {
@@ -136,7 +132,7 @@ pub unsafe extern "C" fn gufo_json_parse(
             }
             Err(Failure::NoMemory) => GufoJsonParse::NoMemory,
             Err(Failure::Stopped) => GufoJsonParse::Stopped,
-        }
+        })
     })
 }
 

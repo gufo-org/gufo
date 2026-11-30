@@ -10,7 +10,7 @@ use crate::parse::{emit_final, parse};
 use crate::quote::QuoteTracker;
 use crate::stream::Stream;
 use crate::stream::utf8::Decoder;
-use gufo_ffi::{guard, try_box};
+use gufo_ffi::{guard, guard_or, try_box};
 use std::ffi::{c_int, c_void};
 
 #[repr(C)]
@@ -658,26 +658,24 @@ pub unsafe extern "C" fn gufo_generation_new(
         return GufoGenerationStatus::Internal;
     };
     *handle = std::ptr::null_mut();
-    guard(GufoGenerationStatus::Internal, || {
+    guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller passes a valid config; `as_ref` rejects null.
-        let Some(raw) = (unsafe { config.as_ref() }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let raw = unsafe { config.as_ref() }?;
         // SAFETY: the config's pointers are valid during this call.
         let config = match unsafe { decode(raw) } {
             Ok(config) => config,
-            Err(Error::NoMemory) => return GufoGenerationStatus::NoMemory,
-            Err(_) => return GufoGenerationStatus::Internal,
+            Err(Error::NoMemory) => return Some(GufoGenerationStatus::NoMemory),
+            Err(_) => return None,
         };
         let boxed = try_box(GufoGeneration {
             stream: Stream::new(config),
             host: CHost::new(raw),
         });
         if boxed.is_null() {
-            return GufoGenerationStatus::NoMemory;
+            return Some(GufoGenerationStatus::NoMemory);
         }
         *handle = boxed;
-        GufoGenerationStatus::Complete
+        Some(GufoGenerationStatus::Complete)
     })
 }
 
@@ -707,16 +705,14 @@ pub unsafe extern "C" fn gufo_generation_feed(
     let (Some(generation), Some(event)) = (unsafe { handle.as_mut() }, event) else {
         return GufoGenerationStatus::Internal;
     };
-    guard(GufoGenerationStatus::Internal, || {
+    guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let mut sink = CSink { event, context };
         let result = generation
             .stream
             .feed(bytes, &mut generation.host, &mut sink);
-        status(result, &mut sink)
+        Some(status(result, &mut sink))
     })
 }
 
@@ -770,15 +766,11 @@ pub unsafe extern "C" fn gufo_generation_parse(
     let Some(event) = event else {
         return GufoGenerationStatus::Internal;
     };
-    guard(GufoGenerationStatus::Internal, || {
+    guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller passes a valid config; `as_ref` rejects null.
-        let Some(raw) = (unsafe { config.as_ref() }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let raw = unsafe { config.as_ref() }?;
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let mut sink = CSink { event, context };
         let result = (|| {
             // SAFETY: the config's pointers are valid during this call.
@@ -797,6 +789,6 @@ pub unsafe extern "C" fn gufo_generation_parse(
             )?;
             emit_final(&parsed, &mut sink)
         })();
-        status(result, &mut sink)
+        Some(status(result, &mut sink))
     })
 }

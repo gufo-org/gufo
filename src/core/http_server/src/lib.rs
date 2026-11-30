@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use gufo_ffi::{guard, input};
+use gufo_ffi::{guard, guard_or, input};
 use http::{HeaderName, HeaderValue};
 
 pub use bridge::{GufoHttpCancel, GufoHttpResponder, GufoHttpStream};
@@ -126,15 +126,13 @@ unsafe fn collect_headers(
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_http_is_listen_address(host: *const u8, host_len: usize) -> c_int {
-    guard(0, || {
+    guard_or(0, || {
         // SAFETY: caller guarantees `host` is valid for `host_len` bytes.
-        let Some(bytes) = (unsafe { input(host, host_len) }) else {
-            return 0;
-        };
+        let bytes = unsafe { input(host, host_len) }?;
         let Ok(s) = std::str::from_utf8(bytes) else {
-            return 0;
+            return None;
         };
-        c_int::from(platform::parse_listen_address(s, 0).is_some())
+        Some(c_int::from(platform::parse_listen_address(s, 0).is_some()))
     })
 }
 
@@ -270,18 +268,14 @@ pub unsafe extern "C" fn gufo_http_respond_buffered(
     body: *const u8,
     body_len: usize,
 ) -> c_int {
-    guard(0, || {
+    guard_or(0, || {
         if responder.is_null() {
-            return 0;
+            return None;
         }
         // SAFETY: caller guarantees `headers` is valid for `headers_len`.
-        let Some(hdrs) = (unsafe { collect_headers(headers, headers_len) }) else {
-            return 0;
-        };
+        let hdrs = unsafe { collect_headers(headers, headers_len) }?;
         // SAFETY: caller guarantees `body` is valid for `body_len`.
-        let Some(body_slice) = (unsafe { input(body, body_len) }) else {
-            return 0;
-        };
+        let body_slice = unsafe { input(body, body_len) }?;
         let status_u16 = u16::try_from(status).unwrap_or(500);
         // SAFETY: caller guarantees `responder` is valid and uniquely accessed.
         let ok = unsafe { &mut *responder }.respond_buffered(
@@ -289,7 +283,7 @@ pub unsafe extern "C" fn gufo_http_respond_buffered(
             hdrs,
             Bytes::copy_from_slice(body_slice),
         );
-        c_int::from(ok)
+        Some(c_int::from(ok))
     })
 }
 
@@ -307,27 +301,27 @@ pub unsafe extern "C" fn gufo_http_respond_stream_begin(
     on_heartbeat: GufoHttpBytesSink,
     on_heartbeat_context: *mut c_void,
 ) -> *mut GufoHttpStream {
-    guard(std::ptr::null_mut(), || {
+    guard_or(std::ptr::null_mut(), || {
         if responder.is_null() {
-            return std::ptr::null_mut();
+            return None;
         }
         // SAFETY: caller guarantees `headers` is valid for `headers_len`.
-        let Some(hdrs) = (unsafe { collect_headers(headers, headers_len) }) else {
-            return std::ptr::null_mut();
-        };
+        let hdrs = unsafe { collect_headers(headers, headers_len) }?;
         let status_u16 = u16::try_from(status).unwrap_or(500);
         let hb = HeartbeatCallback::new(on_heartbeat, on_heartbeat_context);
         // SAFETY: caller guarantees `responder` is valid and uniquely accessed.
-        match unsafe { &mut *responder }.respond_stream_begin(
-            status_u16,
-            hdrs,
-            is_sse != 0,
-            defer_headers != 0,
-            hb,
-        ) {
-            Some(stream) => Box::into_raw(Box::new(stream)),
-            None => std::ptr::null_mut(),
-        }
+        Some(
+            match unsafe { &mut *responder }.respond_stream_begin(
+                status_u16,
+                hdrs,
+                is_sse != 0,
+                defer_headers != 0,
+                hb,
+            ) {
+                Some(stream) => Box::into_raw(Box::new(stream)),
+                None => std::ptr::null_mut(),
+            },
+        )
     })
 }
 
@@ -340,16 +334,14 @@ pub unsafe extern "C" fn gufo_http_stream_write(
     data: *const u8,
     len: usize,
 ) -> c_int {
-    guard(0, || {
+    guard_or(0, || {
         if stream.is_null() {
-            return 0;
+            return None;
         }
         // SAFETY: caller guarantees `data` is valid for `len`.
-        let Some(slice) = (unsafe { input(data, len) }) else {
-            return 0;
-        };
+        let slice = unsafe { input(data, len) }?;
         // SAFETY: caller guarantees `stream` is valid and uniquely accessed.
-        c_int::from(unsafe { &mut *stream }.write(slice))
+        Some(c_int::from(unsafe { &mut *stream }.write(slice)))
     })
 }
 
@@ -406,21 +398,19 @@ pub unsafe extern "C" fn gufo_http_respond_websocket(
     ws_handler: GufoWsHandlerFn,
     ws_context: *mut c_void,
 ) -> c_int {
-    guard(0, || {
+    guard_or(0, || {
         if responder.is_null() {
-            return 0;
+            return None;
         }
-        let Some(handler_fn) = ws_handler else {
-            return 0;
-        };
+        let handler_fn = ws_handler?;
         // SAFETY: caller guarantees `headers` is valid for `headers_len`.
-        let Some(hdrs) = (unsafe { collect_headers(headers, headers_len) }) else {
-            return 0;
-        };
+        let hdrs = unsafe { collect_headers(headers, headers_len) }?;
         let status_u16 = u16::try_from(status).unwrap_or(101);
         let cb = WsHandlerCallback::new(handler_fn, ws_context);
         // SAFETY: caller guarantees `responder` is valid.
-        c_int::from(unsafe { &mut *responder }.respond_websocket(status_u16, hdrs, cb))
+        Some(c_int::from(
+            unsafe { &mut *responder }.respond_websocket(status_u16, hdrs, cb),
+        ))
     })
 }
 
@@ -457,16 +447,14 @@ pub unsafe extern "C" fn gufo_ws_session_send_text(
     data: *const u8,
     len: usize,
 ) -> c_int {
-    guard(0, || {
+    guard_or(0, || {
         if session.is_null() {
-            return 0;
+            return None;
         }
         // SAFETY: caller guarantees `data` is valid for `len`.
-        let Some(slice) = (unsafe { input(data, len) }) else {
-            return 0;
-        };
+        let slice = unsafe { input(data, len) }?;
         // SAFETY: caller guarantees `session` is valid.
-        c_int::from(unsafe { &*session }.send_text(slice))
+        Some(c_int::from(unsafe { &*session }.send_text(slice)))
     })
 }
 
@@ -479,16 +467,14 @@ pub unsafe extern "C" fn gufo_ws_session_send_binary(
     data: *const u8,
     len: usize,
 ) -> c_int {
-    guard(0, || {
+    guard_or(0, || {
         if session.is_null() {
-            return 0;
+            return None;
         }
         // SAFETY: caller guarantees `data` is valid for `len`.
-        let Some(slice) = (unsafe { input(data, len) }) else {
-            return 0;
-        };
+        let slice = unsafe { input(data, len) }?;
         // SAFETY: caller guarantees `session` is valid.
-        c_int::from(unsafe { &*session }.send_binary(slice))
+        Some(c_int::from(unsafe { &*session }.send_binary(slice)))
     })
 }
 
@@ -528,18 +514,16 @@ pub unsafe extern "C" fn gufo_loading_responder_start(
     host_len: usize,
     port: c_int,
 ) -> *mut GufoLoadingResponder {
-    guard(std::ptr::null_mut(), || {
+    guard_or(std::ptr::null_mut(), || {
         // SAFETY: caller guarantees `host` is valid for `host_len`.
-        let Some(bytes) = (unsafe { input(host, host_len) }) else {
-            return std::ptr::null_mut();
-        };
+        let bytes = unsafe { input(host, host_len) }?;
         let Ok(host_str) = std::str::from_utf8(bytes) else {
-            return std::ptr::null_mut();
+            return None;
         };
-        match GufoLoadingResponder::start(host_str, port) {
+        Some(match GufoLoadingResponder::start(host_str, port) {
             Some(r) => Box::into_raw(Box::new(r)),
             None => std::ptr::null_mut(),
-        }
+        })
     })
 }
 

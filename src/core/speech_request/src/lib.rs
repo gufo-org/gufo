@@ -8,7 +8,7 @@
 mod options;
 mod voice;
 
-use gufo_ffi::{guard, pointer};
+use gufo_ffi::{guard_or, pointer};
 use gufo_json::{Limits, Value, parse_value};
 use std::borrow::Cow;
 use std::ffi::{c_int, c_void};
@@ -331,7 +331,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
     host: *const GufoSpeechHost,
     context: *mut c_void,
 ) -> GufoSpeechDecode {
-    guard(GufoSpeechDecode::Internal, || {
+    guard_or(GufoSpeechDecode::Internal, || {
         // SAFETY: the caller passes valid pointers, or null.
         let (Some(body), Some(raw), Some(options), Some(host)) = (
             unsafe { gufo_ffi::input(body, len) },
@@ -339,7 +339,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
             unsafe { options.as_mut() },
             unsafe { host.as_ref() },
         ) else {
-            return GufoSpeechDecode::Internal;
+            return None;
         };
         // SAFETY: the caller guarantees every range in `raw`. A mode out of
         // range is a caller error too.
@@ -349,7 +349,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
             unsafe { raw.default_voice.get() },
             raw.reference_audio <= REQUIRED && raw.instructions <= REQUIRED,
         ) else {
-            return GufoSpeechDecode::Internal;
+            return None;
         };
         let conditioning = Conditioning {
             voices,
@@ -360,21 +360,21 @@ pub unsafe extern "C" fn gufo_speech_decode(
             reference_audio: raw.reference_audio,
             instructions: raw.instructions,
         };
-        let Some(mut callbacks) = Callbacks::new(host, context) else {
-            return GufoSpeechDecode::Internal;
-        };
-        match decode(body, &conditioning, *options, &mut callbacks) {
-            Ok(decoded) => {
-                *options = decoded;
-                GufoSpeechDecode::Accepted
-            }
-            Err(Failure::Rejected(rejection)) => {
-                callbacks.reject(&rejection);
-                GufoSpeechDecode::Rejected
-            }
-            Err(Failure::Stopped) => GufoSpeechDecode::Stopped,
-            Err(Failure::Internal) => GufoSpeechDecode::Internal,
-        }
+        let mut callbacks = Callbacks::new(host, context)?;
+        Some(
+            match decode(body, &conditioning, *options, &mut callbacks) {
+                Ok(decoded) => {
+                    *options = decoded;
+                    GufoSpeechDecode::Accepted
+                }
+                Err(Failure::Rejected(rejection)) => {
+                    callbacks.reject(&rejection);
+                    GufoSpeechDecode::Rejected
+                }
+                Err(Failure::Stopped) => GufoSpeechDecode::Stopped,
+                Err(Failure::Internal) => GufoSpeechDecode::Internal,
+            },
+        )
     })
 }
 

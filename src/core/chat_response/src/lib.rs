@@ -15,7 +15,7 @@ use std::ffi::c_void;
 
 use anthropic::AnthropicOutput;
 use chat::{ChatStream, FinishReason, NonStreamingInput, ToolCall, ToolDelta};
-use gufo_ffi::{guard, input};
+use gufo_ffi::{guard, guard_or, input};
 use metrics::Metrics;
 use responses::{ResponsesConfig, ResponsesOutput};
 
@@ -265,23 +265,21 @@ pub unsafe extern "C" fn gufo_chat_error_response(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+    guard_or(GufoChatResponseStatus::Internal, || {
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(msg), Some(ty), Some(cd)) =
             (unsafe { (read_str(message), read_str(error_type), read_str(code)) })
         else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let body = format::error_response_json(&msg, &ty, &cd);
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        if unsafe { call_write(write_fn, write_ctx, &body) } {
+        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -299,13 +297,11 @@ pub unsafe extern "C" fn gufo_chat_text_generation_error_response(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+    guard_or(GufoChatResponseStatus::Internal, || {
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(msg), Some(cd)) = (unsafe { (read_str(message), read_str(code)) }) else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let body = format::text_generation_error_json(
             &msg,
@@ -314,11 +310,11 @@ pub unsafe extern "C" fn gufo_chat_text_generation_error_response(
             has_remaining_bytes.then_some(remaining_bytes),
         );
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        if unsafe { call_write(write_fn, write_ctx, &body) } {
+        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -331,17 +327,15 @@ pub unsafe extern "C" fn gufo_chat_input_tokens_response(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+    guard_or(GufoChatResponseStatus::Internal, || {
+        let write_fn = write_fn?;
         let body = format::input_tokens_json(input_tokens);
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        if unsafe { call_write(write_fn, write_ctx, &body) } {
+        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -354,21 +348,17 @@ pub unsafe extern "C" fn gufo_chat_rendered_prompt_response(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+    guard_or(GufoChatResponseStatus::Internal, || {
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(prompt_str) = (unsafe { read_str(prompt) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let prompt_str = unsafe { read_str(prompt) }?;
         let body = format::rendered_prompt_json(&prompt_str);
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        if unsafe { call_write(write_fn, write_ctx, &body) } {
+        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -381,14 +371,10 @@ pub unsafe extern "C" fn gufo_chat_non_streaming_response(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+    guard_or(GufoChatResponseStatus::Internal, || {
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees `raw` is readable.
-        let Some(inp) = (unsafe { raw.as_ref() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let inp = unsafe { raw.as_ref() }?;
         // SAFETY: caller guarantees readable slices and metrics pointer.
         let (Some(id), Some(model), Some(reasoning), Some(text), Some(logprobs), Some(metrics)) =
             (unsafe {
@@ -402,22 +388,20 @@ pub unsafe extern "C" fn gufo_chat_non_streaming_response(
                 )
             })
         else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         // SAFETY: caller guarantees `calls` has `calls_len` readable entries.
-        let Some(call_slice) = (unsafe { input(inp.calls, inp.calls_len) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let call_slice = unsafe { input(inp.calls, inp.calls_len) }?;
         let mut calls = Vec::new();
         if calls.try_reserve_exact(call_slice.len()).is_err() {
-            return GufoChatResponseStatus::Internal;
+            return None;
         }
         for c in call_slice {
             // SAFETY: caller guarantees readable byte slices.
             let (Some(cid), Some(name), Some(args)) =
                 (unsafe { (read_str(c.id), read_str(c.name), read_str(c.arguments)) })
             else {
-                return GufoChatResponseStatus::Internal;
+                return None;
             };
             calls.push(ToolCall {
                 id: cid.into_owned(),
@@ -438,11 +422,11 @@ pub unsafe extern "C" fn gufo_chat_non_streaming_response(
             metrics: &metrics,
         });
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        if unsafe { call_write(write_fn, write_ctx, &body) } {
+        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -481,21 +465,17 @@ pub unsafe extern "C" fn gufo_chat_stream_role(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `stream`.
-        let Some(stream) = (unsafe { stream.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let stream = unsafe { stream.as_mut() }?;
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if stream.inner.emit_role(&mut write) {
+        Some(if stream.inner.emit_role(&mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -511,29 +491,27 @@ pub unsafe extern "C" fn gufo_chat_stream_text_delta(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `stream`.
-        let Some(stream) = (unsafe { stream.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let stream = unsafe { stream.as_mut() }?;
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(text_s), Some(lp_s)) = (unsafe { (read_str(text), read_str(logprobs_json)) })
         else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if stream
-            .inner
-            .emit_text_delta(reasoning, &text_s, &lp_s, &mut write)
-        {
-            GufoChatResponseStatus::Ok
-        } else {
-            GufoChatResponseStatus::Closed
-        }
+        Some(
+            if stream
+                .inner
+                .emit_text_delta(reasoning, &text_s, &lp_s, &mut write)
+            {
+                GufoChatResponseStatus::Ok
+            } else {
+                GufoChatResponseStatus::Closed
+            },
+        )
     })
 }
 
@@ -547,25 +525,19 @@ pub unsafe extern "C" fn gufo_chat_stream_empty_delta(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `stream`.
-        let Some(stream) = (unsafe { stream.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let stream = unsafe { stream.as_mut() }?;
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(lp_s) = (unsafe { read_str(logprobs_json) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let lp_s = unsafe { read_str(logprobs_json) }?;
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if stream.inner.emit_empty_delta(&lp_s, &mut write) {
+        Some(if stream.inner.emit_empty_delta(&lp_s, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -580,18 +552,12 @@ pub unsafe extern "C" fn gufo_chat_stream_tool_delta(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `stream`.
-        let Some(stream) = (unsafe { stream.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let stream = unsafe { stream.as_mut() }?;
         // SAFETY: caller guarantees `delta` is readable.
-        let Some(d) = (unsafe { delta.as_ref() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let d = unsafe { delta.as_ref() }?;
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(name), Some(args), Some(lp)) = (unsafe {
             (
@@ -601,7 +567,7 @@ pub unsafe extern "C" fn gufo_chat_stream_tool_delta(
                 read_str(logprobs_json),
             )
         }) else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let td = ToolDelta {
             index: d.index,
@@ -613,11 +579,11 @@ pub unsafe extern "C" fn gufo_chat_stream_tool_delta(
         };
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if stream.inner.emit_tool_delta(&td, &lp, &mut write) {
+        Some(if stream.inner.emit_tool_delta(&td, &lp, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -631,25 +597,19 @@ pub unsafe extern "C" fn gufo_chat_stream_progress(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `stream`.
-        let Some(stream) = (unsafe { stream.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let stream = unsafe { stream.as_mut() }?;
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(pp) = (unsafe { read_str(prompt_progress_json) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let pp = unsafe { read_str(prompt_progress_json) }?;
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if stream.inner.emit_progress(&pp, &mut write) {
+        Some(if stream.inner.emit_progress(&pp, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -667,32 +627,28 @@ pub unsafe extern "C" fn gufo_chat_stream_finish(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `stream`.
-        let Some(stream) = (unsafe { stream.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let stream = unsafe { stream.as_mut() }?;
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees `metrics` is readable.
-        let Some(m) = (unsafe { read_metrics(metrics) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let m = unsafe { read_metrics(metrics) }?;
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if stream.inner.finish(
-            finish_reason.into(),
-            has_tool_calls,
-            include_usage,
-            cache_persist,
-            &m,
-            &mut write,
-        ) {
-            GufoChatResponseStatus::Ok
-        } else {
-            GufoChatResponseStatus::Closed
-        }
+        Some(
+            if stream.inner.finish(
+                finish_reason.into(),
+                has_tool_calls,
+                include_usage,
+                cache_persist,
+                &m,
+                &mut write,
+            ) {
+                GufoChatResponseStatus::Ok
+            } else {
+                GufoChatResponseStatus::Closed
+            },
+        )
     })
 }
 
@@ -706,21 +662,19 @@ pub unsafe extern "C" fn gufo_chat_stream_error(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
-        let Some(write_fn) = write_fn else {
-            return GufoChatResponseStatus::Internal;
-        };
+    guard_or(GufoChatResponseStatus::Internal, || {
+        let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(msg), Some(cd)) = (unsafe { (read_str(message), read_str(code)) }) else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
-        if chat::stream_error_sse(&msg, &cd, &mut write) {
+        Some(if chat::stream_error_sse(&msg, &cd, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -732,11 +686,9 @@ pub unsafe extern "C" fn gufo_responses_output_new(
     config: *const GufoResponsesConfig,
     streaming: bool,
 ) -> *mut GufoResponsesOutput {
-    guard(std::ptr::null_mut(), || {
+    guard_or(std::ptr::null_mut(), || {
         // SAFETY: caller guarantees `config` is readable.
-        let Some(c) = (unsafe { config.as_ref() }) else {
-            return std::ptr::null_mut();
-        };
+        let c = unsafe { config.as_ref() }?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(model), Some(tc), Some(forced)) = (unsafe {
             (
@@ -746,37 +698,30 @@ pub unsafe extern "C" fn gufo_responses_output_new(
                 read_str(c.forced_tool_name),
             )
         }) else {
-            return std::ptr::null_mut();
+            return None;
         };
         // SAFETY: caller guarantees readable tool definitions slice.
-        let Some(def_slice) = (unsafe { input(c.tool_definitions_json, c.tool_definitions_len) })
-        else {
-            return std::ptr::null_mut();
-        };
+        let def_slice = unsafe { input(c.tool_definitions_json, c.tool_definitions_len) }?;
         let mut tool_definitions_json = Vec::new();
         if tool_definitions_json
             .try_reserve_exact(def_slice.len())
             .is_err()
         {
-            return std::ptr::null_mut();
+            return None;
         }
         for d in def_slice {
             // SAFETY: caller guarantees readable byte slice.
-            let Some(s) = (unsafe { read_str(*d) }) else {
-                return std::ptr::null_mut();
-            };
+            let s = unsafe { read_str(*d) }?;
             tool_definitions_json.push(s.into_owned());
         }
         // SAFETY: caller guarantees readable namespaces slice.
-        let Some(ns_slice) = (unsafe { input(c.namespaces, c.namespaces_len) }) else {
-            return std::ptr::null_mut();
-        };
+        let ns_slice = unsafe { input(c.namespaces, c.namespaces_len) }?;
         let mut namespaces = BTreeMap::new();
         for entry in ns_slice {
             // SAFETY: caller guarantees readable byte slices.
             let (Some(name), Some(ns)) = (unsafe { (read_str(entry.name), read_str(entry.ns)) })
             else {
-                return std::ptr::null_mut();
+                return None;
             };
             namespaces.insert(name.into_owned(), ns.into_owned());
         }
@@ -792,9 +737,9 @@ pub unsafe extern "C" fn gufo_responses_output_new(
             cache_persist: c.cache_persist,
             top_logprobs: c.has_top_logprobs.then_some(c.top_logprobs),
         };
-        Box::into_raw(Box::new(GufoResponsesOutput {
+        Some(Box::into_raw(Box::new(GufoResponsesOutput {
             inner: ResponsesOutput::new(cfg, streaming),
-        }))
+        })))
     })
 }
 
@@ -813,21 +758,19 @@ pub unsafe extern "C" fn gufo_responses_output_begin(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.begin(&mut write) {
+        Some(if output.inner.begin(&mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -841,25 +784,21 @@ pub unsafe extern "C" fn gufo_responses_output_progress(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(pp) = (unsafe { read_str(prompt_progress_json) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let pp = unsafe { read_str(prompt_progress_json) }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.progress(&pp, &mut write) {
+        Some(if output.inner.progress(&pp, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -877,11 +816,9 @@ pub unsafe extern "C" fn gufo_responses_output_append(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(text_s), Some(id_s), Some(lp_s), Some(slp_s)) = (unsafe {
             (
@@ -891,21 +828,23 @@ pub unsafe extern "C" fn gufo_responses_output_append(
                 read_str(stream_logprobs_json),
             )
         }) else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output
-            .inner
-            .append(&text_s, reasoning, &id_s, &lp_s, &slp_s, &mut write)
-        {
-            GufoChatResponseStatus::Ok
-        } else {
-            GufoChatResponseStatus::Closed
-        }
+        Some(
+            if output
+                .inner
+                .append(&text_s, reasoning, &id_s, &lp_s, &slp_s, &mut write)
+            {
+                GufoChatResponseStatus::Ok
+            } else {
+                GufoChatResponseStatus::Closed
+            },
+        )
     })
 }
 
@@ -920,15 +859,11 @@ pub unsafe extern "C" fn gufo_responses_output_tool(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees `delta` is readable.
-        let Some(d) = (unsafe { delta.as_ref() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let d = unsafe { delta.as_ref() }?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(name), Some(args), Some(fc)) = (unsafe {
             (
@@ -938,7 +873,7 @@ pub unsafe extern "C" fn gufo_responses_output_tool(
                 read_str(fc_id),
             )
         }) else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let td = ToolDelta {
             index: d.index,
@@ -953,11 +888,11 @@ pub unsafe extern "C" fn gufo_responses_output_tool(
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.tool(&td, &fc, &mut write) {
+        Some(if output.inner.tool(&td, &fc, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -974,15 +909,11 @@ pub unsafe extern "C" fn gufo_responses_output_complete(
     body_fn: Option<GufoChatWriteFn>,
     body_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees `metrics` is readable.
-        let Some(m) = (unsafe { read_metrics(metrics) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let m = unsafe { read_metrics(metrics) }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
@@ -992,14 +923,14 @@ pub unsafe extern "C" fn gufo_responses_output_complete(
         if let Some(bf) = body_fn {
             // SAFETY: caller guarantees `body_fn` and `body_ctx` are valid.
             if !unsafe { call_write(bf, body_ctx, &body) } {
-                return GufoChatResponseStatus::Closed;
+                return Some(GufoChatResponseStatus::Closed);
             }
         }
-        if ok {
+        Some(if ok {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -1013,25 +944,21 @@ pub unsafe extern "C" fn gufo_responses_output_fail(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(msg) = (unsafe { read_str(message) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let msg = unsafe { read_str(message) }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.fail(&msg, &mut write) {
+        Some(if output.inner.fail(&msg, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -1070,21 +997,19 @@ pub unsafe extern "C" fn gufo_anthropic_output_begin(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.begin(&mut write) {
+        Some(if output.inner.begin(&mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -1099,25 +1024,21 @@ pub unsafe extern "C" fn gufo_anthropic_output_append(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(text_s) = (unsafe { read_str(text) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let text_s = unsafe { read_str(text) }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.append(&text_s, reasoning, &mut write) {
+        Some(if output.inner.append(&text_s, reasoning, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -1133,20 +1054,16 @@ pub unsafe extern "C" fn gufo_anthropic_output_tool(
     error_fn: Option<GufoChatWriteFn>,
     error_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees `delta` is readable.
-        let Some(d) = (unsafe { delta.as_ref() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let d = unsafe { delta.as_ref() }?;
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(name), Some(args)) =
             (unsafe { (read_str(d.id), read_str(d.name), read_str(d.arguments)) })
         else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let td = ToolDelta {
             index: d.index,
@@ -1162,16 +1079,16 @@ pub unsafe extern "C" fn gufo_anthropic_output_tool(
             None => true,
         };
         if output.inner.tool(&td, &mut write) {
-            return GufoChatResponseStatus::Ok;
+            return Some(GufoChatResponseStatus::Ok);
         }
         let Some(reason) = output.inner.take_invalid_arguments() else {
-            return GufoChatResponseStatus::Closed;
+            return Some(GufoChatResponseStatus::Closed);
         };
         if let Some(f) = error_fn {
             // SAFETY: caller guarantees `error_fn` and `error_ctx` are valid.
             let _ = unsafe { call_write(f, error_ctx, &reason) };
         }
-        GufoChatResponseStatus::Invalid
+        Some(GufoChatResponseStatus::Invalid)
     })
 }
 
@@ -1189,16 +1106,14 @@ pub unsafe extern "C" fn gufo_anthropic_output_complete(
     body_fn: Option<GufoChatWriteFn>,
     body_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable `stop_sequence` and `metrics`.
         let (Some(stop_seq), Some(m)) =
             (unsafe { (read_str(stop_sequence), read_metrics(metrics)) })
         else {
-            return GufoChatResponseStatus::Internal;
+            return None;
         };
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
@@ -1211,14 +1126,14 @@ pub unsafe extern "C" fn gufo_anthropic_output_complete(
         if let Some(bf) = body_fn {
             // SAFETY: caller guarantees `body_fn` and `body_ctx` are valid.
             if !unsafe { call_write(bf, body_ctx, &body) } {
-                return GufoChatResponseStatus::Closed;
+                return Some(GufoChatResponseStatus::Closed);
             }
         }
-        if ok {
+        Some(if ok {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }
 
@@ -1232,24 +1147,20 @@ pub unsafe extern "C" fn gufo_anthropic_output_fail(
     write_fn: Option<GufoChatWriteFn>,
     write_ctx: *mut c_void,
 ) -> GufoChatResponseStatus {
-    guard(GufoChatResponseStatus::Internal, || {
+    guard_or(GufoChatResponseStatus::Internal, || {
         // SAFETY: caller guarantees exclusive access to live `output`.
-        let Some(output) = (unsafe { output.as_mut() }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(msg) = (unsafe { read_str(message) }) else {
-            return GufoChatResponseStatus::Internal;
-        };
+        let msg = unsafe { read_str(message) }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
             None => true,
         };
-        if output.inner.fail(&msg, &mut write) {
+        Some(if output.inner.fail(&msg, &mut write) {
             GufoChatResponseStatus::Ok
         } else {
             GufoChatResponseStatus::Closed
-        }
+        })
     })
 }

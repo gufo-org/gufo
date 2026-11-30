@@ -7,7 +7,7 @@ pub mod transcription;
 
 use std::ffi::c_void;
 
-use gufo_ffi::{guard, input};
+use gufo_ffi::{guard, guard_or, input};
 use session::{
     ClientDecision, FunctionCall, Host, ResponseOutcome, Session, Settings, Transcription,
     VadSettings,
@@ -511,20 +511,16 @@ pub unsafe extern "C" fn gufo_realtime_voice_new(
     model: *const u8,
     model_len: usize,
 ) -> *mut GufoRealtimeVoice {
-    guard(std::ptr::null_mut(), || {
+    guard_or(std::ptr::null_mut(), || {
         // SAFETY: caller guarantees readable byte slices.
-        let Some(id_bytes) = (unsafe { input(id, id_len) }) else {
-            return std::ptr::null_mut();
-        };
+        let id_bytes = unsafe { input(id, id_len) }?;
         // SAFETY: caller guarantees readable byte slices.
-        let Some(model_bytes) = (unsafe { input(model, model_len) }) else {
-            return std::ptr::null_mut();
-        };
+        let model_bytes = unsafe { input(model, model_len) }?;
         let id = String::from_utf8_lossy(id_bytes).into_owned();
         let model = String::from_utf8_lossy(model_bytes).into_owned();
-        Box::into_raw(Box::new(GufoRealtimeVoice {
+        Some(Box::into_raw(Box::new(GufoRealtimeVoice {
             inner: Session::new(id, model),
-        }))
+        })))
     })
 }
 
@@ -547,23 +543,19 @@ pub unsafe extern "C" fn gufo_realtime_voice_session_unavailable(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
+        let send_event = send_event?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(msg_bytes) = (unsafe { input(message, message_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let msg_bytes = unsafe { input(message, message_len) }?;
         let msg = String::from_utf8_lossy(msg_bytes);
         let json = Session::session_unavailable(&msg);
         let b = as_c_bytes(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
-        if unsafe { send_event(send_ctx, b.data, b.len) } {
+        Some(if unsafe { send_event(send_ctx, b.data, b.len) } {
             GufoRealtimeVoiceStatus::Ok
         } else {
             GufoRealtimeVoiceStatus::Closed
-        }
+        })
     })
 }
 
@@ -578,22 +570,18 @@ pub unsafe extern "C" fn gufo_realtime_voice_session_created(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live for this call.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let send_event = send_event?;
         let json = session.inner.session_created();
         let b = as_c_bytes(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
-        if unsafe { send_event(send_ctx, b.data, b.len) } {
+        Some(if unsafe { send_event(send_ctx, b.data, b.len) } {
             GufoRealtimeVoiceStatus::Ok
         } else {
             GufoRealtimeVoiceStatus::Closed
-        }
+        })
     })
 }
 
@@ -615,37 +603,27 @@ pub unsafe extern "C" fn gufo_realtime_voice_error(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees readable byte slices.
-        let Some(msg_bytes) = (unsafe { input(message, message_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let msg_bytes = unsafe { input(message, message_len) }?;
         // SAFETY: caller guarantees readable byte slices.
-        let Some(client_bytes) = (unsafe { input(client_event, client_event_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let client_bytes = unsafe { input(client_event, client_event_len) }?;
         // SAFETY: caller guarantees readable byte slices.
-        let Some(code_bytes) = (unsafe { input(code, code_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let code_bytes = unsafe { input(code, code_len) }?;
         let msg = String::from_utf8_lossy(msg_bytes);
         let client_ev = String::from_utf8_lossy(client_bytes);
         let code_str = String::from_utf8_lossy(code_bytes);
         let json = session.inner.error_event(&msg, &client_ev, &code_str);
         let b = as_c_bytes(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
-        if unsafe { send_event(send_ctx, b.data, b.len) } {
+        Some(if unsafe { send_event(send_ctx, b.data, b.len) } {
             GufoRealtimeVoiceStatus::Ok
         } else {
             GufoRealtimeVoiceStatus::Closed
-        }
+        })
     })
 }
 
@@ -668,55 +646,47 @@ pub unsafe extern "C" fn gufo_realtime_voice_classify_client_event(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
         // SAFETY: caller guarantees `decision` is writable.
-        let Some(decision) = (unsafe { decision.as_mut() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let decision = unsafe { decision.as_mut() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees `raw` has `raw_len` readable bytes.
-        let Some(raw_bytes) = (unsafe { input(raw, raw_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        match session
-            .inner
-            .classify_client_event(raw_bytes, vad_active, responding)
-        {
-            ClientDecision::Queue => {
-                *decision = GufoRealtimeVoiceDecision::Queue;
-                GufoRealtimeVoiceStatus::Ok
-            }
-            ClientDecision::Cancel => {
-                *decision = GufoRealtimeVoiceDecision::Cancel;
-                GufoRealtimeVoiceStatus::Ok
-            }
-            ClientDecision::VadAudio(pcm) => {
-                let Some(on_pcm) = on_pcm else {
-                    return GufoRealtimeVoiceStatus::Internal;
-                };
-                let b = as_c_bytes(&pcm);
-                // SAFETY: caller guarantees `on_pcm` and `pcm_ctx` are valid.
-                unsafe { on_pcm(pcm_ctx, b.data, b.len) };
-                *decision = GufoRealtimeVoiceDecision::VadAudio;
-                GufoRealtimeVoiceStatus::Ok
-            }
-            ClientDecision::Error(json) => {
-                *decision = GufoRealtimeVoiceDecision::Handled;
-                let b = as_c_bytes(json.as_bytes());
-                // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
-                if unsafe { send_event(send_ctx, b.data, b.len) } {
+        let raw_bytes = unsafe { input(raw, raw_len) }?;
+        Some(
+            match session
+                .inner
+                .classify_client_event(raw_bytes, vad_active, responding)
+            {
+                ClientDecision::Queue => {
+                    *decision = GufoRealtimeVoiceDecision::Queue;
                     GufoRealtimeVoiceStatus::Ok
-                } else {
-                    GufoRealtimeVoiceStatus::Closed
                 }
-            }
-        }
+                ClientDecision::Cancel => {
+                    *decision = GufoRealtimeVoiceDecision::Cancel;
+                    GufoRealtimeVoiceStatus::Ok
+                }
+                ClientDecision::VadAudio(pcm) => {
+                    let on_pcm = on_pcm?;
+                    let b = as_c_bytes(&pcm);
+                    // SAFETY: caller guarantees `on_pcm` and `pcm_ctx` are valid.
+                    unsafe { on_pcm(pcm_ctx, b.data, b.len) };
+                    *decision = GufoRealtimeVoiceDecision::VadAudio;
+                    GufoRealtimeVoiceStatus::Ok
+                }
+                ClientDecision::Error(json) => {
+                    *decision = GufoRealtimeVoiceDecision::Handled;
+                    let b = as_c_bytes(json.as_bytes());
+                    // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
+                    if unsafe { send_event(send_ctx, b.data, b.len) } {
+                        GufoRealtimeVoiceStatus::Ok
+                    } else {
+                        GufoRealtimeVoiceStatus::Closed
+                    }
+                }
+            },
+        )
     })
 }
 
@@ -734,25 +704,22 @@ pub unsafe extern "C" fn gufo_realtime_voice_vad_speech_started(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let (Some(on_item_id), Some(send_event)) = (on_item_id, send_event) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let on_item_id = on_item_id?;
+        let send_event = send_event?;
         let (item_id, json) = session.inner.vad_speech_started(audio_start_ms);
         let id_b = as_c_bytes(item_id.as_bytes());
         // SAFETY: caller guarantees `on_item_id` and `item_ctx` are valid.
         unsafe { on_item_id(item_ctx, id_b.data, id_b.len) };
         let ev_b = as_c_bytes(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
-        if unsafe { send_event(send_ctx, ev_b.data, ev_b.len) } {
+        Some(if unsafe { send_event(send_ctx, ev_b.data, ev_b.len) } {
             GufoRealtimeVoiceStatus::Ok
         } else {
             GufoRealtimeVoiceStatus::Closed
-        }
+        })
     })
 }
 
@@ -771,27 +738,21 @@ pub unsafe extern "C" fn gufo_realtime_voice_vad_speech_stopped(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(id_bytes) = (unsafe { input(item_id, item_id_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let id_bytes = unsafe { input(item_id, item_id_len) }?;
         let item_str = String::from_utf8_lossy(id_bytes);
         let json = session.inner.vad_speech_stopped(&item_str, audio_end_ms);
         let ev_b = as_c_bytes(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
-        if unsafe { send_event(send_ctx, ev_b.data, ev_b.len) } {
+        Some(if unsafe { send_event(send_ctx, ev_b.data, ev_b.len) } {
             GufoRealtimeVoiceStatus::Ok
         } else {
             GufoRealtimeVoiceStatus::Closed
-        }
+        })
     })
 }
 
@@ -810,34 +771,28 @@ pub unsafe extern "C" fn gufo_realtime_voice_handle_client_event(
     host: *const GufoRealtimeVoiceHost,
     start_response: *mut bool,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
         // SAFETY: caller guarantees `start_response` is writable.
-        let Some(start_response) = (unsafe { start_response.as_mut() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let start_response = unsafe { start_response.as_mut() }?;
         *start_response = false;
         // SAFETY: caller guarantees `host` points to a valid host table.
-        let Some(mut c_host) = (unsafe { CHost::from_ptr(host) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let mut c_host = unsafe { CHost::from_ptr(host) }?;
         // SAFETY: caller guarantees `raw` has `raw_len` readable bytes.
-        let Some(raw_bytes) = (unsafe { input(raw, raw_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        match session
-            .inner
-            .handle_client_event(raw_bytes, audio_open, &mut c_host)
-        {
-            Ok(respond) => {
-                *start_response = respond;
-                GufoRealtimeVoiceStatus::Ok
-            }
-            Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        let raw_bytes = unsafe { input(raw, raw_len) }?;
+        Some(
+            match session
+                .inner
+                .handle_client_event(raw_bytes, audio_open, &mut c_host)
+            {
+                Ok(respond) => {
+                    *start_response = respond;
+                    GufoRealtimeVoiceStatus::Ok
+                }
+                Err(()) => GufoRealtimeVoiceStatus::Closed,
+            },
+        )
     })
 }
 
@@ -855,26 +810,22 @@ pub unsafe extern "C" fn gufo_realtime_voice_handle_vad_audio(
     audio_open: bool,
     host: *const GufoRealtimeVoiceHost,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
         // SAFETY: caller guarantees `host` points to a valid host table.
-        let Some(mut c_host) = (unsafe { CHost::from_ptr(host) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let mut c_host = unsafe { CHost::from_ptr(host) }?;
         // SAFETY: caller guarantees `pcm` has `pcm_len` readable bytes.
-        let Some(pcm_bytes) = (unsafe { input(pcm, pcm_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        match session
-            .inner
-            .handle_vad_audio(pcm_bytes, audio_open, &mut c_host)
-        {
-            Ok(()) => GufoRealtimeVoiceStatus::Ok,
-            Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        let pcm_bytes = unsafe { input(pcm, pcm_len) }?;
+        Some(
+            match session
+                .inner
+                .handle_vad_audio(pcm_bytes, audio_open, &mut c_host)
+            {
+                Ok(()) => GufoRealtimeVoiceStatus::Ok,
+                Err(()) => GufoRealtimeVoiceStatus::Closed,
+            },
+        )
     })
 }
 
@@ -888,19 +839,15 @@ pub unsafe extern "C" fn gufo_realtime_voice_handle_vad_clear(
     session: *const GufoRealtimeVoice,
     host: *const GufoRealtimeVoiceHost,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
         // SAFETY: caller guarantees `host` points to a valid host table.
-        let Some(mut c_host) = (unsafe { CHost::from_ptr(host) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        match session.inner.handle_vad_clear(&mut c_host) {
+        let mut c_host = unsafe { CHost::from_ptr(host) }?;
+        Some(match session.inner.handle_vad_clear(&mut c_host) {
             Ok(()) => GufoRealtimeVoiceStatus::Ok,
             Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        })
     })
 }
 
@@ -920,35 +867,29 @@ pub unsafe extern "C" fn gufo_realtime_voice_handle_vad_commit(
     host: *const GufoRealtimeVoiceHost,
     start_response: *mut bool,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
         // SAFETY: caller guarantees `start_response` is writable.
-        let Some(start_response) = (unsafe { start_response.as_mut() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let start_response = unsafe { start_response.as_mut() }?;
         *start_response = false;
         // SAFETY: caller guarantees `host` points to a valid host table.
-        let Some(mut c_host) = (unsafe { CHost::from_ptr(host) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let mut c_host = unsafe { CHost::from_ptr(host) }?;
         // SAFETY: caller guarantees `item_id` has `item_id_len` readable bytes.
-        let Some(id_bytes) = (unsafe { input(item_id, item_id_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let id_bytes = unsafe { input(item_id, item_id_len) }?;
         let id_str = String::from_utf8_lossy(id_bytes);
-        match session
-            .inner
-            .handle_vad_commit(&id_str, respond, interrupt_active, &mut c_host)
-        {
-            Ok(start) => {
-                *start_response = start;
-                GufoRealtimeVoiceStatus::Ok
-            }
-            Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        Some(
+            match session
+                .inner
+                .handle_vad_commit(&id_str, respond, interrupt_active, &mut c_host)
+            {
+                Ok(start) => {
+                    *start_response = start;
+                    GufoRealtimeVoiceStatus::Ok
+                }
+                Err(()) => GufoRealtimeVoiceStatus::Closed,
+            },
+        )
     })
 }
 
@@ -967,28 +908,25 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_start(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let (Some(on_active), Some(send_event)) = (on_active, send_event) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let on_active = on_active?;
+        let send_event = send_event?;
         let mut send = |json: &str| {
             let b = as_c_bytes(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
         let Ok((settings, response_id)) = session.inner.response_start(&mut send) else {
-            return GufoRealtimeVoiceStatus::Closed;
+            return Some(GufoRealtimeVoiceStatus::Closed);
         };
         with_c_settings(&settings, |c_settings| {
             let id_b = as_c_bytes(response_id.as_bytes());
             // SAFETY: caller guarantees `on_active` and `active_ctx` are valid.
             unsafe { on_active(active_ctx, c_settings, id_b.data, id_b.len) };
         });
-        GufoRealtimeVoiceStatus::Ok
+        Some(GufoRealtimeVoiceStatus::Ok)
     })
 }
 
@@ -1006,28 +944,22 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_reasoning(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(bytes) = (unsafe { input(text, text_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let bytes = unsafe { input(text, text_len) }?;
         let s = String::from_utf8_lossy(bytes);
         let mut send = |json: &str| {
             let b = as_c_bytes(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
-        match session.inner.response_reasoning(&s, &mut send) {
+        Some(match session.inner.response_reasoning(&s, &mut send) {
             Ok(()) => GufoRealtimeVoiceStatus::Ok,
             Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        })
     })
 }
 
@@ -1045,28 +977,22 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_text(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(bytes) = (unsafe { input(text, text_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let bytes = unsafe { input(text, text_len) }?;
         let s = String::from_utf8_lossy(bytes);
         let mut send = |json: &str| {
             let b = as_c_bytes(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
-        match session.inner.response_text(&s, &mut send) {
+        Some(match session.inner.response_text(&s, &mut send) {
             Ok(()) => GufoRealtimeVoiceStatus::Ok,
             Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        })
     })
 }
 
@@ -1084,27 +1010,21 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_audio(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees readable byte slice.
-        let Some(bytes) = (unsafe { input(pcm, pcm_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let bytes = unsafe { input(pcm, pcm_len) }?;
         let mut send = |json: &str| {
             let b = as_c_bytes(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
-        match session.inner.response_audio(bytes, &mut send) {
+        Some(match session.inner.response_audio(bytes, &mut send) {
             Ok(()) => GufoRealtimeVoiceStatus::Ok,
             Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        })
     })
 }
 
@@ -1122,40 +1042,25 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_finish(
     send_event: Option<GufoRealtimeVoiceSendFn>,
     send_ctx: *mut c_void,
 ) -> GufoRealtimeVoiceStatus {
-    guard(GufoRealtimeVoiceStatus::Internal, || {
+    guard_or(GufoRealtimeVoiceStatus::Internal, || {
         // SAFETY: caller guarantees `session` is live.
-        let Some(session) = (unsafe { session.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let session = unsafe { session.as_ref() }?;
         // SAFETY: caller guarantees `outcome` is readable.
-        let Some(c_outcome) = (unsafe { outcome.as_ref() }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
-        let Some(send_event) = send_event else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let c_outcome = unsafe { outcome.as_ref() }?;
+        let send_event = send_event?;
         // SAFETY: caller guarantees `failure` bytes are readable.
-        let Some(failure_bytes) = (unsafe { input(c_outcome.failure.data, c_outcome.failure.len) })
-        else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let failure_bytes = unsafe { input(c_outcome.failure.data, c_outcome.failure.len) }?;
         // SAFETY: caller guarantees `calls` points to `calls_len` readable entries.
-        let Some(slice) = (unsafe { input(c_outcome.calls, c_outcome.calls_len) }) else {
-            return GufoRealtimeVoiceStatus::Internal;
-        };
+        let slice = unsafe { input(c_outcome.calls, c_outcome.calls_len) }?;
         let mut calls = Vec::new();
         if calls.try_reserve_exact(slice.len()).is_err() {
-            return GufoRealtimeVoiceStatus::Internal;
+            return None;
         }
         for call in slice {
             // SAFETY: caller guarantees readable byte slices.
-            let Some(name_b) = (unsafe { input(call.name.data, call.name.len) }) else {
-                return GufoRealtimeVoiceStatus::Internal;
-            };
+            let name_b = unsafe { input(call.name.data, call.name.len) }?;
             // SAFETY: caller guarantees readable byte slices.
-            let Some(args_b) = (unsafe { input(call.arguments.data, call.arguments.len) }) else {
-                return GufoRealtimeVoiceStatus::Internal;
-            };
+            let args_b = unsafe { input(call.arguments.data, call.arguments.len) }?;
             calls.push(FunctionCall {
                 name: String::from_utf8_lossy(name_b).into_owned(),
                 arguments: String::from_utf8_lossy(args_b).into_owned(),
@@ -1175,10 +1080,10 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_finish(
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
-        match session.inner.response_finish(&outcome, &mut send) {
+        Some(match session.inner.response_finish(&outcome, &mut send) {
             Ok(()) => GufoRealtimeVoiceStatus::Ok,
             Err(()) => GufoRealtimeVoiceStatus::Closed,
-        }
+        })
     })
 }
 

@@ -17,7 +17,7 @@ use std::ffi::{c_int, c_void};
 
 use chars::Chars;
 use error::Failure;
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or};
 use value::Value;
 
 #[repr(C)]
@@ -265,20 +265,16 @@ pub unsafe extern "C" fn gufo_json_schema_regex_compile(
     }
     // SAFETY: `out` is writable.
     unsafe { out.write(std::ptr::null_mut()) };
-    guard(GufoJsonSchemaStatus::Internal, || {
+    guard_or(GufoJsonSchemaStatus::Internal, || {
         // SAFETY: the caller guarantees `count` entries.
-        let Some(entries) = (unsafe { gufo_ffi::input(patterns, count) }) else {
-            return GufoJsonSchemaStatus::Internal;
-        };
+        let entries = unsafe { gufo_ffi::input(patterns, count) }?;
         let mut texts = Vec::new();
         if texts.try_reserve(entries.len()).is_err() {
-            return GufoJsonSchemaStatus::NoMemory;
+            return Some(GufoJsonSchemaStatus::NoMemory);
         }
         for entry in entries {
             // SAFETY: the caller guarantees each entry's bytes.
-            let Some(text) = (unsafe { gufo_ffi::input(entry.data, entry.len) }) else {
-                return GufoJsonSchemaStatus::Internal;
-            };
+            let text = unsafe { gufo_ffi::input(entry.data, entry.len) }?;
             texts.push(text);
         }
         let mut callbacks = Callbacks::new(context, error);
@@ -303,7 +299,7 @@ pub unsafe extern "C" fn gufo_json_schema_regex_compile(
             // SAFETY: `out` is writable.
             unsafe { out.write(Box::into_raw(handle)) };
         }
-        status
+        Some(status)
     })
 }
 
@@ -368,14 +364,12 @@ pub unsafe extern "C" fn gufo_json_schema_string(
     error: Option<GufoJsonSchemaBytesFn>,
     context: *mut c_void,
 ) -> GufoJsonSchemaStatus {
-    guard(GufoJsonSchemaStatus::Internal, || {
+    guard_or(GufoJsonSchemaStatus::Internal, || {
         if minimum.is_null() || maximum.is_null() {
-            return GufoJsonSchemaStatus::Internal;
+            return None;
         }
         // SAFETY: the caller guarantees 4 values.
-        let Some(keywords) = (unsafe { borrow_all::<4>(keywords) }) else {
-            return GufoJsonSchemaStatus::Internal;
-        };
+        let keywords = unsafe { borrow_all::<4>(keywords) }?;
         let callbacks = Callbacks::new(context, error);
         let (status, plan) = callbacks.status(string::plan(&keywords));
         if let Some(plan) = plan {
@@ -388,7 +382,7 @@ pub unsafe extern "C" fn gufo_json_schema_string(
                 callbacks.bytes(pattern, text);
             }
         }
-        status
+        Some(status)
     })
 }
 
@@ -408,13 +402,11 @@ pub unsafe extern "C" fn gufo_json_schema_format(
     error: Option<GufoJsonSchemaBytesFn>,
     context: *mut c_void,
 ) -> GufoJsonSchemaStatus {
-    guard(GufoJsonSchemaStatus::Internal, || {
+    guard_or(GufoJsonSchemaStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(name) = (unsafe { gufo_ffi::input(name, len) }) else {
-            return GufoJsonSchemaStatus::Internal;
-        };
+        let name = unsafe { gufo_ffi::input(name, len) }?;
         if maximum.is_null() {
-            return GufoJsonSchemaStatus::Internal;
+            return None;
         }
         let callbacks = Callbacks::new(context, error);
         let (status, format) = callbacks.status(string::format(name));
@@ -423,7 +415,7 @@ pub unsafe extern "C" fn gufo_json_schema_format(
             unsafe { maximum.write(cap) };
             callbacks.bytes(pattern, text.as_bytes());
         }
-        status
+        Some(status)
     })
 }
 
@@ -450,11 +442,9 @@ pub unsafe extern "C" fn gufo_json_schema_number_new(
     }
     // SAFETY: `out` is writable.
     unsafe { out.write(std::ptr::null_mut()) };
-    guard(GufoJsonSchemaStatus::Internal, || {
+    guard_or(GufoJsonSchemaStatus::Internal, || {
         // SAFETY: the caller guarantees 5 values.
-        let Some(keywords) = (unsafe { borrow_all::<5>(keywords) }) else {
-            return GufoJsonSchemaStatus::Internal;
-        };
+        let keywords = unsafe { borrow_all::<5>(keywords) }?;
         let callbacks = Callbacks::new(context, error);
         let result = number::Number::new(&keywords, integer != 0, i64::from(digits));
         let (status, number) = callbacks.status(result);
@@ -463,7 +453,7 @@ pub unsafe extern "C" fn gufo_json_schema_number_new(
             // SAFETY: `out` is writable.
             unsafe { out.write(handle) };
         }
-        status
+        Some(status)
     })
 }
 
@@ -484,13 +474,11 @@ pub unsafe extern "C" fn gufo_json_schema_number_check(
     len: usize,
     out: *mut u8,
 ) -> GufoJsonSchemaStatus {
-    guard(GufoJsonSchemaStatus::Internal, || {
+    guard_or(GufoJsonSchemaStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoJsonSchemaStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         if number.is_null() || out.is_null() {
-            return GufoJsonSchemaStatus::Internal;
+            return None;
         }
         // SAFETY: the caller passes a live handle.
         let found = unsafe { &*number }.0.check(bytes);
@@ -505,7 +493,7 @@ pub unsafe extern "C" fn gufo_json_schema_number_check(
         };
         // SAFETY: `out` is writable.
         unsafe { out.write(bits) };
-        GufoJsonSchemaStatus::Complete
+        Some(GufoJsonSchemaStatus::Complete)
     })
 }
 
@@ -524,13 +512,11 @@ pub unsafe extern "C" fn gufo_json_schema_number_accept(
     error: Option<GufoJsonSchemaBytesFn>,
     context: *mut c_void,
 ) -> GufoJsonSchemaStatus {
-    guard(GufoJsonSchemaStatus::Internal, || {
+    guard_or(GufoJsonSchemaStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(text) = (unsafe { gufo_ffi::input(text, len) }) else {
-            return GufoJsonSchemaStatus::Internal;
-        };
+        let text = unsafe { gufo_ffi::input(text, len) }?;
         if number.is_null() || accepted.is_null() {
-            return GufoJsonSchemaStatus::Internal;
+            return None;
         }
         let callbacks = Callbacks::new(context, error);
         // SAFETY: the caller passes a live handle.
@@ -539,7 +525,7 @@ pub unsafe extern "C" fn gufo_json_schema_number_accept(
             // SAFETY: `accepted` is writable.
             unsafe { accepted.write(u8::from(found)) };
         }
-        status
+        Some(status)
     })
 }
 

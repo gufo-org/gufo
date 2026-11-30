@@ -4,7 +4,7 @@
 use crate::value::{Limits, ValueError, parse_value};
 use crate::write::{Numbers, Spacing, Style, write};
 use crate::{GufoJsonBytesFn, GufoJsonParse};
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::c_void;
 
 /// Writes tokens as parsed (`Numbers::AsParsed`) instead of canonically.
@@ -30,16 +30,12 @@ pub unsafe extern "C" fn gufo_json_dump(
     error: Option<GufoJsonBytesFn>,
     context: *mut c_void,
 ) -> GufoJsonParse {
-    guard(GufoJsonParse::Internal, || {
+    guard_or(GufoJsonParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(text) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoJsonParse::Internal;
-        };
-        let Some(out) = out else {
-            return GufoJsonParse::Internal;
-        };
+        let text = unsafe { gufo_ffi::input(data, len) }?;
+        let out = out?;
         if flags & !(GUFO_JSON_DUMP_AS_PARSED | GUFO_JSON_DUMP_SPACED) != 0 {
-            return GufoJsonParse::Internal;
+            return None;
         }
         let style = Style {
             numbers: if flags & GUFO_JSON_DUMP_AS_PARSED != 0 {
@@ -61,17 +57,17 @@ pub unsafe extern "C" fn gufo_json_dump(
                     // `context`; `reason` is static.
                     unsafe { error(context, reason.as_ptr(), reason.len()) };
                 }
-                return status(failure);
+                return Some(status(failure));
             }
         };
         let mut written = String::new();
         if write(&value, style, &mut written).is_err() {
-            return GufoJsonParse::NoMemory;
+            return Some(GufoJsonParse::NoMemory);
         }
         // SAFETY: the caller allows calling `out` with `context`; `written`
         // lives until it returns.
         unsafe { out(context, written.as_ptr(), written.len()) };
-        GufoJsonParse::Complete
+        Some(GufoJsonParse::Complete)
     })
 }
 

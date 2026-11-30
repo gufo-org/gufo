@@ -4,7 +4,7 @@
 pub mod multipart;
 mod request;
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 use multipart::{Failure, Limits};
@@ -82,20 +82,17 @@ pub unsafe extern "C" fn gufo_http_parse_head(
     field: Option<GufoHttpFieldFn>,
     context: *mut c_void,
 ) -> GufoHttpParse {
-    guard(GufoHttpParse::Internal, || {
+    guard_or(GufoHttpParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(buffer) = (unsafe { gufo_ffi::input(buffer, len) }) else {
-            return GufoHttpParse::Internal;
-        };
+        let buffer = unsafe { gufo_ffi::input(buffer, len) }?;
         // SAFETY: the caller passes a writable `head`; `as_mut` rejects null.
-        let (Some(out), Some(field)) = (unsafe { head.as_mut() }, field) else {
-            return GufoHttpParse::Internal;
-        };
+        let out = unsafe { head.as_mut() }?;
+        let field = field?;
         let parsed = match request::parse_head(buffer, known_partial) {
-            Parsed::Partial => return GufoHttpParse::Partial,
-            Parsed::Malformed => return GufoHttpParse::Malformed,
-            Parsed::TooManyFields => return GufoHttpParse::TooManyFields,
-            Parsed::NoMemory => return GufoHttpParse::Internal,
+            Parsed::Partial => return Some(GufoHttpParse::Partial),
+            Parsed::Malformed => return Some(GufoHttpParse::Malformed),
+            Parsed::TooManyFields => return Some(GufoHttpParse::TooManyFields),
+            Parsed::NoMemory => return None,
             Parsed::Complete(parsed) => parsed,
         };
         for httparse::Header { name, value } in &parsed.headers {
@@ -111,7 +108,7 @@ pub unsafe extern "C" fn gufo_http_parse_head(
                 )
             };
             if stop != 0 {
-                return GufoHttpParse::Internal;
+                return None;
             }
         }
         *out = GufoHttpHead {
@@ -124,7 +121,7 @@ pub unsafe extern "C" fn gufo_http_parse_head(
             content_length: parsed.content_length.unwrap_or(0),
             expect_continue: c_int::from(parsed.expect_continue),
         };
-        GufoHttpParse::Complete
+        Some(GufoHttpParse::Complete)
     })
 }
 
@@ -145,16 +142,13 @@ pub unsafe extern "C" fn gufo_http_query_param(
     sink: Option<GufoHttpBytesFn>,
     context: *mut c_void,
 ) -> c_int {
-    guard(-1, || {
+    guard_or(-1, || {
         // SAFETY: the caller guarantees `query_len` readable bytes.
-        let Some(query) = (unsafe { gufo_ffi::input(query, query_len) }) else {
-            return -1;
-        };
+        let query = unsafe { gufo_ffi::input(query, query_len) }?;
         // SAFETY: the caller guarantees `key_len` readable bytes.
-        let (Some(key), Some(sink)) = (unsafe { gufo_ffi::input(key, key_len) }, sink) else {
-            return -1;
-        };
-        match request::query_param(query, key) {
+        let key = unsafe { gufo_ffi::input(key, key_len) }?;
+        let sink = sink?;
+        Some(match request::query_param(query, key) {
             Lookup::Found(value) => {
                 // SAFETY: the caller allows calling `sink` with `context`;
                 // `value` lives during the call.
@@ -163,7 +157,7 @@ pub unsafe extern "C" fn gufo_http_query_param(
             }
             Lookup::Missing => 0,
             Lookup::NoMemory => -1,
-        }
+        })
     })
 }
 
@@ -182,16 +176,12 @@ pub unsafe extern "C" fn gufo_http_has_token(
     token: *const u8,
     token_len: usize,
 ) -> c_int {
-    guard(-1, || {
+    guard_or(-1, || {
         // SAFETY: the caller guarantees `value_len` readable bytes.
-        let Some(value) = (unsafe { gufo_ffi::input(value, value_len) }) else {
-            return -1;
-        };
+        let value = unsafe { gufo_ffi::input(value, value_len) }?;
         // SAFETY: the caller guarantees `token_len` readable bytes.
-        let Some(token) = (unsafe { gufo_ffi::input(token, token_len) }) else {
-            return -1;
-        };
-        c_int::from(request::has_token(value, token))
+        let token = unsafe { gufo_ffi::input(token, token_len) }?;
+        Some(c_int::from(request::has_token(value, token)))
     })
 }
 
@@ -243,17 +233,14 @@ pub unsafe extern "C" fn gufo_multipart_parse(
     error: Option<GufoHttpBytesFn>,
     context: *mut c_void,
 ) -> GufoMultipartParse {
-    guard(GufoMultipartParse::Internal, || {
+    guard_or(GufoMultipartParse::Internal, || {
         // SAFETY: the caller guarantees `content_type_len` readable bytes.
-        let Some(content_type) = (unsafe { gufo_ffi::input(content_type, content_type_len) })
-        else {
-            return GufoMultipartParse::Internal;
-        };
+        let content_type = unsafe { gufo_ffi::input(content_type, content_type_len) }?;
         // SAFETY: the caller guarantees `body_len` readable bytes.
         let (Some(body), Some(field), Some(error)) =
             (unsafe { gufo_ffi::input(body, body_len) }, field, error)
         else {
-            return GufoMultipartParse::Internal;
+            return None;
         };
         let limits = Limits {
             max_fields,
@@ -274,7 +261,7 @@ pub unsafe extern "C" fn gufo_multipart_parse(
             // `bytes` live during the call.
             unsafe { error(context, bytes.as_ptr(), bytes.len()) };
         };
-        match result {
+        Some(match result {
             Ok(()) => GufoMultipartParse::Complete,
             Err(Failure::NoMemory) => GufoMultipartParse::Internal,
             Err(Failure::NotFormData) => GufoMultipartParse::NotFormData,
@@ -289,7 +276,7 @@ pub unsafe extern "C" fn gufo_multipart_parse(
                 report(&name);
                 GufoMultipartParse::DuplicateField
             }
-        }
+        })
     })
 }
 

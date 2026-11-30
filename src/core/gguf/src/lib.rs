@@ -6,7 +6,7 @@
 
 mod header;
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 use header::{ArrayKind, Failure, Items, Limits, Sink, Stopped, Tensor, Value};
@@ -324,23 +324,17 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
     context: *mut c_void,
     header: *mut GufoGgufHeader,
 ) -> GufoGgufParse {
-    guard(GufoGgufParse::Internal, || {
+    guard_or(GufoGgufParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoGgufParse::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(data, len) }?;
         // SAFETY: the caller passes a readable `limits`; `as_ref` rejects null.
-        let Some(limits) = (unsafe { limits.as_ref() }) else {
-            return GufoGgufParse::Internal;
-        };
+        let limits = unsafe { limits.as_ref() }?;
         // SAFETY: the caller passes a writable `header`; `as_mut` rejects null.
-        let Some(out) = (unsafe { header.as_mut() }) else {
-            return GufoGgufParse::Internal;
-        };
+        let out = unsafe { header.as_mut() }?;
         let (Some(tensor_bytes), Some(counts), Some(items), Some(metadata), Some(tensor)) =
             (tensor_bytes, counts, items, metadata, tensor)
         else {
-            return GufoGgufParse::Internal;
+            return None;
         };
         let limits = Limits {
             budget: limits.descriptor_budget,
@@ -357,7 +351,7 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
             metadata,
             tensor,
         };
-        match header::parse(bytes, &limits, &mut callbacks) {
+        Some(match header::parse(bytes, &limits, &mut callbacks) {
             Ok(parsed) => {
                 *out = GufoGgufHeader {
                     version: parsed.version,
@@ -367,7 +361,7 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
             }
             Err(Failure::Rejected(rejection)) => {
                 let Some(error) = error else {
-                    return GufoGgufParse::Rejected;
+                    return Some(GufoGgufParse::Rejected);
                 };
                 match rejection.message() {
                     Ok(Some(message)) => {
@@ -382,7 +376,7 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
             }
             Err(Failure::NoMemory) => GufoGgufParse::NoMemory,
             Err(Failure::Stopped) => GufoGgufParse::Stopped,
-        }
+        })
     })
 }
 

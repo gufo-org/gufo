@@ -4,7 +4,7 @@
 mod frames;
 mod handshake;
 
-use gufo_ffi::{guard, try_box};
+use gufo_ffi::{guard, guard_or, try_box};
 use std::ffi::{c_int, c_void};
 use std::mem::MaybeUninit;
 
@@ -133,24 +133,19 @@ pub unsafe extern "C" fn gufo_ws_accept_key(
     out: *mut u8,
     out_len: usize,
 ) -> GufoWsAcceptStatus {
-    guard(GufoWsAcceptStatus::Internal, || {
+    guard_or(GufoWsAcceptStatus::Internal, || {
         if out_len != ACCEPT_LEN {
-            return GufoWsAcceptStatus::Internal;
+            return None;
         }
         // SAFETY: the caller guarantees `key_len` readable bytes.
-        let Some(key) = (unsafe { gufo_ffi::input(key, key_len) }) else {
-            return GufoWsAcceptStatus::Internal;
-        };
+        let key = unsafe { gufo_ffi::input(key, key_len) }?;
         // SAFETY: the caller guarantees writable bytes apart from `key`.
         // MaybeUninit<u8> has the same layout and accepts uninitialized bytes.
-        let Some(out) = (unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) })
-        else {
-            return GufoWsAcceptStatus::Internal;
-        };
+        let out = unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) }?;
         for (slot, byte) in out.iter_mut().zip(accept_key(key)) {
             slot.write(byte);
         }
-        GufoWsAcceptStatus::Ok
+        Some(GufoWsAcceptStatus::Ok)
     })
 }
 

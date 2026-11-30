@@ -1,7 +1,7 @@
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or};
 
 use crate::registry::{Error, Family, Kind, Registry, Series};
 
@@ -125,34 +125,32 @@ pub unsafe extern "C" fn gufo_metrics_series_new(
     labels_len: usize,
     out: *mut *const c_void,
 ) -> u32 {
-    guard(INTERNAL, || {
+    guard_or(INTERNAL, || {
         // SAFETY: the caller supplies a live family and a writable `out`.
         let (Some(family), Some(out)) = (unsafe { family.cast::<Family>().as_ref() }, unsafe {
             out.as_mut()
         }) else {
-            return INTERNAL;
+            return None;
         };
         // SAFETY: the caller supplies `labels_len` readable entries.
-        let Some(entries) = (unsafe { gufo_ffi::input(labels, labels_len) }) else {
-            return INTERNAL;
-        };
+        let entries = unsafe { gufo_ffi::input(labels, labels_len) }?;
         let mut pairs = Vec::with_capacity(entries.len());
         for entry in entries {
             // SAFETY: the caller supplies readable strings of these lengths.
             let (Some(name), Some(value)) = (unsafe { text(entry.name, entry.name_len) }, unsafe {
                 text(entry.value, entry.value_len)
             }) else {
-                return INVALID;
+                return Some(INVALID);
             };
             pairs.push((name, value));
         }
-        match family.add_series(&pairs) {
+        Some(match family.add_series(&pairs) {
             Ok(series) => {
                 *out = Arc::as_ptr(&series).cast();
                 OK
             }
             Err(error) => status(error),
-        }
+        })
     })
 }
 

@@ -5,7 +5,7 @@
 
 pub mod sha256;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or};
 use std::ffi::c_int;
 
 /// The opaque C handle of an incremental SHA-256.
@@ -34,12 +34,10 @@ pub extern "C" fn gufo_sha256_new() -> *mut GufoSha256 {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_sha256_clone(state: *const GufoSha256) -> *mut GufoSha256 {
-    guard(std::ptr::null_mut(), || {
+    guard_or(std::ptr::null_mut(), || {
         // SAFETY: the caller upholds the contract above; `as_ref` rejects null.
-        let Some(state) = (unsafe { state.as_ref() }) else {
-            return std::ptr::null_mut();
-        };
-        boxed(state.0.clone())
+        let state = unsafe { state.as_ref() }?;
+        Some(boxed(state.0.clone()))
     })
 }
 
@@ -55,19 +53,15 @@ pub unsafe extern "C" fn gufo_sha256_update(
     bytes: *const u8,
     len: usize,
 ) -> c_int {
-    guard(FAILED, || {
+    guard_or(FAILED, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects null.
-        let Some(state) = (unsafe { state.as_mut() }) else {
-            return FAILED;
-        };
+        let state = unsafe { state.as_mut() }?;
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return FAILED;
-        };
-        match state.0.update(bytes) {
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
+        Some(match state.0.update(bytes) {
             Ok(()) => OK,
             Err(sha256::Finished) => FAILED,
-        }
+        })
     })
 }
 
@@ -80,22 +74,18 @@ pub unsafe extern "C" fn gufo_sha256_update(
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_sha256_finish(state: *mut GufoSha256, out: *mut u8) -> c_int {
-    guard(FAILED, || {
+    guard_or(FAILED, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects null.
-        let Some(state) = (unsafe { state.as_mut() }) else {
-            return FAILED;
-        };
+        let state = unsafe { state.as_mut() }?;
         // SAFETY: the caller guarantees 32 exclusively writable bytes.
-        let Some(out) = (unsafe { gufo_ffi::output(out, 32) }) else {
-            return FAILED;
-        };
-        match state.0.finish() {
+        let out = unsafe { gufo_ffi::output(out, 32) }?;
+        Some(match state.0.finish() {
             Ok(digest) => {
                 out.copy_from_slice(&digest);
                 OK
             }
             Err(sha256::Finished) => FAILED,
-        }
+        })
     })
 }
 

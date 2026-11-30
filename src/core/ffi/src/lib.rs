@@ -11,6 +11,12 @@ pub fn guard<T>(fallback: T, call: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or(fallback)
 }
 
+/// `guard` for a call whose `None` means the internal error value: the
+/// call can use `?` on each input it must have.
+pub fn guard_or<T: Copy>(fallback: T, call: impl FnOnce() -> Option<T>) -> T {
+    guard(fallback, || call().unwrap_or(fallback))
+}
+
 /// Moves `value` to the heap like `Box::new`, but returns null when memory
 /// runs out instead of aborting the process.
 pub fn try_box<T>(value: T) -> *mut T {
@@ -138,6 +144,9 @@ mod tests {
     fn panic_reports_fallback() {
         assert_eq!(guard(7, || 3), 3);
         assert_eq!(guard(7, || panic!("boundary failure")), 7);
+        assert_eq!(guard_or(7, || Some(3)), 3);
+        assert_eq!(guard_or(7, || None), 7);
+        assert_eq!(guard_or(7, || panic!("boundary failure")), 7);
     }
 
     export_free! {

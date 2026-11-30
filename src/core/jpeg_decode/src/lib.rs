@@ -4,7 +4,7 @@
 mod decode;
 mod orientation;
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 
 use decode::Error;
 
@@ -49,19 +49,17 @@ pub unsafe extern "C" fn gufo_jpeg_open(
     decoder: *mut *mut GufoJpegDecoder,
     out: *mut GufoJpegInfo,
 ) -> GufoJpegStatus {
-    guard(GufoJpegStatus::Internal, || {
+    guard_or(GufoJpegStatus::Internal, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects nulls.
         let (Some(decoder), Some(out)) = (unsafe { decoder.as_mut() }, unsafe { out.as_mut() })
         else {
-            return GufoJpegStatus::Internal;
+            return None;
         };
         *decoder = std::ptr::null_mut();
         // SAFETY: the caller keeps the bytes readable and unchanged until the
         // decoder that borrows them is closed, so `'static` never outlives them.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoJpegStatus::Internal;
-        };
-        status(decode::open(bytes).map(|jpeg| {
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
+        Some(status(decode::open(bytes).map(|jpeg| {
             let (width, height) = jpeg.size();
             *out = GufoJpegInfo {
                 width,
@@ -69,7 +67,7 @@ pub unsafe extern "C" fn gufo_jpeg_open(
                 orientation: orientation::of(bytes),
             };
             *decoder = Box::into_raw(Box::new(GufoJpegDecoder { jpeg: Some(jpeg) }));
-        }))
+        })))
     })
 }
 
@@ -84,20 +82,14 @@ pub unsafe extern "C" fn gufo_jpeg_decode_rgb8(
     rgb: *mut u8,
     rgb_len: usize,
 ) -> GufoJpegStatus {
-    guard(GufoJpegStatus::Internal, || {
+    guard_or(GufoJpegStatus::Internal, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects null.
-        let Some(decoder) = (unsafe { decoder.as_mut() }) else {
-            return GufoJpegStatus::Internal;
-        };
+        let decoder = unsafe { decoder.as_mut() }?;
         // A decoder decodes once.
-        let Some(jpeg) = decoder.jpeg.take() else {
-            return GufoJpegStatus::Internal;
-        };
+        let jpeg = decoder.jpeg.take()?;
         // SAFETY: the caller supplies an exclusive writable output buffer.
-        let Some(rgb) = (unsafe { gufo_ffi::output(rgb, rgb_len) }) else {
-            return GufoJpegStatus::Internal;
-        };
-        status(jpeg.decode_rgb8(rgb))
+        let rgb = unsafe { gufo_ffi::output(rgb, rgb_len) }?;
+        Some(status(jpeg.decode_rgb8(rgb)))
     })
 }
 

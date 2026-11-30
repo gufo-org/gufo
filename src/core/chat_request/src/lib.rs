@@ -23,7 +23,7 @@ mod tools;
 use draft::{Draft, Reasoning, ToolChoice, Tools};
 use error::Failure;
 pub use gufo_ffi::Text as GufoChatBytes;
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use host::{Callbacks, Host};
 pub use host::{GufoChatEvent, GufoChatHost, GufoChatMessage, GufoChatRejection, HostField};
 use std::ffi::c_void;
@@ -264,28 +264,22 @@ pub unsafe extern "C" fn gufo_chat_decode(
     host: *const GufoChatHost,
     context: *mut c_void,
 ) -> GufoChatDecode {
-    guard(GufoChatDecode::Internal, || {
-        let Some(api) = Api::from_raw(api) else {
-            return GufoChatDecode::Internal;
-        };
+    guard_or(GufoChatDecode::Internal, || {
+        let api = Api::from_raw(api)?;
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(body) = (unsafe { gufo_ffi::input(body, len) }) else {
-            return GufoChatDecode::Internal;
-        };
+        let body = unsafe { gufo_ffi::input(body, len) }?;
         // SAFETY: the caller passes valid `defaults` and `host` or null.
         let (Some(defaults), Some(host)) = (unsafe { defaults.as_ref() }, unsafe { host.as_ref() })
         else {
-            return GufoChatDecode::Internal;
+            return None;
         };
         // SAFETY: the caller guarantees the byte ranges `defaults` names.
         let defaults = match unsafe { defaults.decode() } {
             Ok(defaults) => defaults,
-            Err(status) => return status,
+            Err(status) => return Some(status),
         };
-        let Some(mut callbacks) = Callbacks::new(host, context) else {
-            return GufoChatDecode::Internal;
-        };
-        run(api, body, &defaults, &mut callbacks)
+        let mut callbacks = Callbacks::new(host, context)?;
+        Some(run(api, body, &defaults, &mut callbacks))
     })
 }
 
