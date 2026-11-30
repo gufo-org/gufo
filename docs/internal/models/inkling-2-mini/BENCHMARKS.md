@@ -120,19 +120,20 @@ Prefill with the drafter attached, against AR from the same build (November
 9,300 and 40,500 tokens, `max_tokens` 1, the server's `prompt_per_second`,
 median of three.
 
-| Prompt | AR | DFlash2 | DFlash2 vs AR | Before |
+| Prompt | AR | DFlash2 | vs AR (two pairs) | Before |
 | --- | ---: | ---: | ---: | ---: |
-| ~600 tokens | 1,611 | 1,596 | −0.9% | −1.5% |
-| ~2,200 tokens | 2,295 | 2,291 | −0.2% | −2.4% |
-| ~9,300 tokens | 2,244 | 2,212 | −1.4% | −1.3% |
-| ~40,500 tokens | 2,028 | 2,016 | −0.6% | −1.4% |
+| ~600 tokens | 1,614 | 1,602 | −0.7 / −0.9% | −1.5% |
+| ~2,200 tokens | 2,310 | 2,267 | −1.9 / −0.2% | −2.4% |
+| ~9,300 tokens | 2,244 | 2,214 | −1.3 / −1.4% | −1.3% |
+| ~40,500 tokens | 2,021 | 2,015 | −0.3 / −0.6% | −1.4% |
 
-"Before" is the same comparison at `0a344103`. Runs a few minutes apart
-differ by up to 2% (later runs in a sequence run slower in both modes), so the
-table compares the first adjacent pair. What remains is the drafter's context
-injection: per 2,048 injected rows about 7.5 ms (`fc` and the five layers' K
-and V at about 31 TFLOPS, the rate of the target's own dense prefill GEMMs) and
-0.8 ms for the output norm of those rows.
+"vs AR" gives two adjacent AR/DFlash2 pairs, the one in the tok/s columns
+first; "Before" is the same comparison at `0a344103`. Runs a few minutes apart
+differ by up to 2% (later runs in a sequence run slower in both modes). What
+remains is the drafter's context injection: per 2,048 injected rows about
+7.5 ms (`fc` and the five layers' K and V at about 31 TFLOPS, the rate of the
+target's own dense prefill GEMMs) and 0.8 ms for the output norm of those
+rows.
 
 ## Loading time
 
