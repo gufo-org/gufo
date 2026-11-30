@@ -63,10 +63,17 @@ __global__ void __launch_bounds__(256)
   }
 }
 
+__device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
+                                        int b, int nb);
+
+__device__ __forceinline__ float sigm(float x) {
+  return 1.f / (1.f + __expf(-x));
+}
+
 // ---- dynamic convolution: thread per (row, channel) ------------------------
 __global__ void __launch_bounds__(256)
     k_dynconv(const float* x, const float* coef, const float* base, int side,
-              float* out, _Float16* out16, int n) {
+              float* out, _Float16* out16, int n, KqOut q) {
   const int i = blockIdx.x * 256 + threadIdx.x;
   if (i >= n * kEmbd)
     return;
@@ -80,6 +87,65 @@ __global__ void __launch_bounds__(256)
     out[i] = y;
   if (out16)
     out16[i] = (_Float16)y;
+  if (q.qa)  // n * kEmbd % 256 == 0: whole waves of one row's 32-value block
+    act_q32(q, (_Float16)y, t, c / 32, kEmbd / 32);
+}
+
+// x += DynConv(y, side 1); h = rms_norm(x) * w: block of 768 threads per row
+// (three channels each), the arithmetic of k_dynconv and dsp::k_add_norm.
+constexpr int kCanThreads = kEmbd / 3;
+__global__ void __launch_bounds__(kCanThreads)
+    k_conv_add_norm(const float* y, const float* coef, const float* base,
+                    float* x, const float* w, float* h, _Float16* h16,
+                    float eps, KqOut q) {
+  __shared__ float red[kCanThreads / 32];
+  const int r = blockIdx.x;
+  const float* cf = coef + (size_t)r * kConvCoef + 2 * kGroups;
+  const float* b = base + 2 * kEmbd;
+  float v[3], ss = 0.f;
+#pragma unroll
+  for (int t = 0; t < 3; ++t) {
+    const int c = threadIdx.x + kCanThreads * t, g = c / 16;
+    const size_t o = (size_t)r * kEmbd + c;
+    float yc = (b[c] + cf[g]) * y[o];
+    if (r % kBlock != 0)
+      yc += (b[kEmbd + c] + cf[kGroups + g]) * y[o - kEmbd];
+    v[t] = x[o] + yc;
+    x[o] = v[t];
+    ss += v[t] * v[t];
+  }
+  ss = wsum(ss);
+  if (threadIdx.x % 32 == 0)
+    red[threadIdx.x / 32] = ss;
+  __syncthreads();
+  float tot = 0.f;
+#pragma unroll
+  for (int i = 0; i < kCanThreads / 32; ++i)
+    tot += red[i];
+  const float inv = rsqrtf(tot / kEmbd + eps);
+#pragma unroll
+  for (int t = 0; t < 3; ++t) {
+    const int c = threadIdx.x + kCanThreads * t;
+    const size_t o = (size_t)r * kEmbd + c;
+    const float hv = v[t] * inv * w[c];
+    h[o] = hv;
+    if (h16)
+      h16[o] = (_Float16)hv;
+    if (q.qa)
+      act_q32(q, (_Float16)hv, r, c / 32, kEmbd / 32);
+  }
+}
+
+__global__ void __launch_bounds__(256)
+    k_swiglu(const float* g, const float* u, _Float16* o, int n, KqOut q) {
+  const int i = blockIdx.x * 256 + threadIdx.x;
+  if (i >= n)  // n % 32 == 0: whole waves leave
+    return;
+  const float gv = g[i];
+  const _Float16 y = (_Float16)(gv * sigm(gv) * u[i]);
+  o[i] = y;
+  if (q.qa)
+    act_q32(q, y, i / kFf, (i % kFf) / 32, kFf / 32);
 }
 
 // NeoX rotation of one 128-dim head held as lane values d and d + 64.
@@ -323,7 +389,10 @@ __global__ void __launch_bounds__(128) k_attn_combine2(AttnArgs a) {
     ss += ssum[x] * f;
     oo += ws[((size_t)x * NQ + r) * (kHead + 2) + 2 + d] * f;
   }
-  a.out16[(size_t)r * kQ + h * kHead + d] = (_Float16)(oo / ss);
+  const _Float16 y = (_Float16)(oo / ss);
+  a.out16[(size_t)r * kQ + h * kHead + d] = y;
+  if (a.kq.qa)
+    act_q32(a.kq, y, a.row0 + r, (h * kHead + d) / 32, kQ / 32);
 }
 
 // ---- top-16
@@ -635,6 +704,33 @@ __global__ void __launch_bounds__(256)
   }
 }
 
+// k_quant_act of one 32-value block held by a wave (lane l: value 32b + l of
+// `row`; every lane active).
+__device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
+                                        int b, int nb) {
+  const int l = threadIdx.x % 32;
+  const float v = (float)h;
+  float mx = fabsf(v), s16 = v;
+#pragma unroll
+  for (int o = 8; o > 0; o >>= 1)
+    s16 += __shfl_xor(s16, o, 32);
+  const float sum = s16 + __shfl_xor(s16, 16, 32);
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+  const float inv = mx > 0.f ? 127.f / mx : 0.f;
+  const size_t tb = (size_t)(row / 16) * nb + b;
+  const int r = row % 16;
+  int8_t* qa = (int8_t*)q.qa;
+  qa[(tb * 32 + r + (l >> 4) * 16) * 16 + (l & 15)] =
+      (int8_t)__float2int_rn(v * inv);
+  if (l == 0) {
+    const size_t si = row_slot(tb, r);
+    q.qs[si] = mx > 0.f ? mx / 127.f : 0.f;
+    q.xs[si] = sum;
+  }
+}
+
 // The per-row values of the rows a lane's WMMA outputs hold (2i + half).
 template<int MAX_I>
 __device__ __forceinline__ void row_vals(const float* __restrict__ p, size_t tb,
@@ -654,11 +750,11 @@ __device__ __forceinline__ void row_vals(const float* __restrict__ p, size_t tb,
   }
 }
 
-struct Q4kSet {  // up to three K-quant matrices of the same input
-  const uint8_t* w[3];
-  float* y[3];
-  int m[3];
-  int blocks[3];  // 16-row blocks of each
+struct Q4kSet {  // up to kMaxGemvMats K-quant matrices of the same input
+  const uint8_t* w[kMaxGemvMats];
+  float* y[kMaxGemvMats];
+  int m[kMaxGemvMats];
+  int blocks[kMaxGemvMats];  // 16-row blocks of each
   int n;
 };
 
@@ -799,29 +895,41 @@ __global__ void __launch_bounds__(NW * 32)
     for (int i = 0; i < MAX_I; ++i)
       acc[t][i] = 0.f;
   const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
-  for (int b = wave; b < nb; b += NW) {
-    const int sbk = b >> 3, g = b & 7, n = g >> 2, r = g & 3;
+  // a wave takes one 128-value half n of a superblock: 64 bytes of low
+  // nibbles, 32 of high bits, 8 scales
+  for (int u = wave; u < nsb * 2; u += NW) {
+    const int sbk = u >> 1, n = u & 1;
     const uint8_t* blk = Wrow + (size_t)sbk * 210;
-    const uint8_t* ql = blk + 64 * n + 32 * (r & 1);
+    const uint8_t* ql = blk + 64 * n;
     const uint8_t* qh = blk + 128 + 32 * n;
-    const v4i l0 = *(const v4i_a2*)ql, l1 = *(const v4i_a2*)(ql + 16);
-    const v4i h0 = *(const v4i_a2*)qh, h1 = *(const v4i_a2*)(qh + 16);
+    v4i L[4], H[2];
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      L[i] = *(const v4i_a2*)(ql + 16 * i);
+    H[0] = *(const v4i_a2*)qh;
+    H[1] = *(const v4i_a2*)(qh + 16);
+    int8_t sc[8];
+    __builtin_memcpy(sc, blk + 192 + 8 * n, 8);
     const float d = __half2float(*(const __half*)(blk + 208));
-    const int8_t* sc = (const int8_t*)(blk + 192) + 8 * n + 2 * r;
-    const float w0s = d * sc[0], w1s = d * sc[1];
-    const v4i w0 = q6_bytes(l0, h0, r), w1 = q6_bytes(l1, h1, r);
 #pragma unroll
-    for (int t = 0; t < NTILES; ++t) {
-      const size_t tb = (size_t)t * nb + b;
-      const v8i c0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-          true, qa[tb * 32 + c16], true, w0, z, false);
-      const v8i c1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
-          true, qa[tb * 32 + c16 + 16], true, w1, z, false);
-      float sa[MAX_I];
-      row_vals<MAX_I>(qs, tb, half, sa);
+    for (int r = 0; r < 4; ++r) {
+      const int b = sbk * 8 + 4 * n + r;
+      const float w0s = d * sc[2 * r], w1s = d * sc[2 * r + 1];
+      const v4i w0 = q6_bytes(L[2 * (r & 1)], H[0], r),
+                w1 = q6_bytes(L[2 * (r & 1) + 1], H[1], r);
 #pragma unroll
-      for (int i = 0; i < MAX_I; ++i)
-        acc[t][i] += sa[i] * (w0s * (float)c0[i] + w1s * (float)c1[i]);
+      for (int t = 0; t < NTILES; ++t) {
+        const size_t tb = (size_t)t * nb + b;
+        const v8i c0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+            true, qa[tb * 32 + c16], true, w0, z, false);
+        const v8i c1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+            true, qa[tb * 32 + c16 + 16], true, w1, z, false);
+        float sa[MAX_I];
+        row_vals<MAX_I>(qs, tb, half, sa);
+#pragma unroll
+        for (int i = 0; i < MAX_I; ++i)
+          acc[t][i] += sa[i] * (w0s * (float)c0[i] + w1s * (float)c1[i]);
+      }
     }
   }
   reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
@@ -835,7 +943,35 @@ __global__ void __launch_bounds__(NW * 32)
 // group scale (<= 45) is the int8 operand, so one chained pair of WMMAs per
 // block gives sum(sc q a); the minimum term is dmin (m0 sum(x0..15) + m1
 // sum(x16..31)).
-typedef int v4i_a4 __attribute__((ext_vector_type(4), aligned(4)));
+// The drafter's Q2_K head is stored tiled (d2::Q8ToQ2K): per 16-row block
+// and superblock, 1344 bytes: the 2-bit values of half n of the 16 rows
+// ([n][row][32]), their scale bytes ([n][row][8]) and d, dmin ([row][4]).
+// A wave's load of one half of 16 rows reads 512 contiguous bytes.
+struct Q2Tile {
+  v4i q0, q1;
+  int sw0, sw1, dw;
+};
+__device__ __forceinline__ Q2Tile q2_tile(const uint8_t* __restrict__ w,
+                                          int blk16, int nsb, int sbk, int n,
+                                          int c16) {
+  const uint8_t* t = w + ((size_t)blk16 * nsb + sbk) * (16 * 84);
+  Q2Tile r;
+  r.q0 = *(const v4i*)(t + n * 512 + c16 * 32);
+  r.q1 = *(const v4i*)(t + n * 512 + c16 * 32 + 16);
+  const int2 sc = *(const int2*)(t + 1024 + n * 128 + c16 * 8);
+  r.sw0 = sc.x;
+  r.sw1 = sc.y;
+  r.dw = *(const int*)(t + 1280 + c16 * 4);
+  return r;
+}
+// Bytes (<= 3) of x times sc (<= 15) per byte: the products stay below 256,
+// so 16-bit multiplies (full-rate v_pk_mul_lo_u16, two per dword) give them
+// without carries. (One 8 x u16 product: per-dword bit casts miscompiled.)
+typedef unsigned short v8u16 __attribute__((ext_vector_type(8)));
+__device__ __forceinline__ v4i q2_scaled(v4i x, int sc) {
+  const v8u16 m = (unsigned short)sc;
+  return __builtin_bit_cast(v4i, __builtin_bit_cast(v8u16, x) * m);
+}
 template<int NW, int NTILES, int MAX_I>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q2k(Q4kSet set, int K, const v4i* __restrict__ qa,
@@ -848,7 +984,6 @@ __global__ void __launch_bounds__(NW * 32)
     by -= set.blocks[mi++];
   const int r0 = by * 16;
   const int nsb = K / 256, nb = K / 32;
-  const uint8_t* __restrict__ Wrow = set.w[mi] + (size_t)(r0 + c16) * nsb * 84;
   float acc[NTILES][MAX_I];
 #pragma unroll
   for (int t = 0; t < NTILES; ++t)
@@ -859,13 +994,10 @@ __global__ void __launch_bounds__(NW * 32)
   const int mask = 0x03030303;
   for (int u = wave; u < nsb * 2; u += NW) {
     const int sbk = u >> 1, n = u & 1;
-    const uint8_t* blk = Wrow + (size_t)sbk * 84;
-    const v4i q0 = *(const v4i_a4*)(blk + 16 + 32 * n);
-    const v4i q1 = *(const v4i_a4*)(blk + 32 + 32 * n);
-    // scale bytes 8n..8n+7 (84-byte blocks: dword aligned)
-    const int sw[2] = {*(const int*)(blk + 8 * n),
-                       *(const int*)(blk + 8 * n + 4)};
-    const int dw = *(const int*)(blk + 80);
+    const Q2Tile tl = q2_tile(set.w[mi], by, nsb, sbk, n, c16);
+    const v4i q0 = tl.q0, q1 = tl.q1;
+    const int sw[2] = {tl.sw0, tl.sw1};
+    const int dw = tl.dw;
     const float d =
         __half2float(__ushort_as_half((unsigned short)(dw & 0xFFFF)));
     const float dmin =
@@ -876,8 +1008,8 @@ __global__ void __launch_bounds__(NW * 32)
       const int sc0 = ((j < 2 ? sw[0] : sw[1]) >> (16 * (j & 1))) & 0xFF;
       const int sc1 = ((j < 2 ? sw[0] : sw[1]) >> (16 * (j & 1) + 8)) & 0xFF;
       const float m0 = dmin * (sc0 >> 4), m1 = dmin * (sc1 >> 4);
-      const v4i w0 = ((q0 >> (2 * j)) & mask) * (sc0 & 15);
-      const v4i w1 = ((q1 >> (2 * j)) & mask) * (sc1 & 15);
+      const v4i w0 = q2_scaled((q0 >> (2 * j)) & mask, sc0 & 15);
+      const v4i w1 = q2_scaled((q1 >> (2 * j)) & mask, sc1 & 15);
       const int b = sbk * 8 + 4 * n + j;
 #pragma unroll
       for (int t = 0; t < NTILES; ++t) {
@@ -897,6 +1029,105 @@ __global__ void __launch_bounds__(NW * 32)
     }
   }
   reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
+}
+
+// Sums the NW waves' accumulators of MT 16-row weight tiles (one activation
+// tile) and stores rows < nrows.
+template<int NW, int MT, int MAX_I>
+__device__ __forceinline__ void reduce_store_mt(float (&acc)[MT][MAX_I],
+                                                float* __restrict__ y, int M,
+                                                int r0, int nrows) {
+  const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const int c16 = lane & 15, half = lane >> 4;
+  constexpr int RPT = MAX_I * 2;
+  __shared__ float red[NW][MT][RPT][16];
+#pragma unroll
+  for (int t = 0; t < MT; ++t)
+#pragma unroll
+    for (int i = 0; i < MAX_I; ++i)
+      red[wave][t][2 * i + half][c16] = acc[t][i];
+  __syncthreads();
+  // thread -> (tile, activation row, column)
+  for (int e = threadIdx.x; e < MT * RPT * 16; e += NW * 32) {
+    const int t = e / (RPT * 16), tr = (e / 16) % RPT, c = e % 16;
+    if (tr < nrows) {
+      float sum = 0.f;
+#pragma unroll
+      for (int w = 0; w < NW; ++w)
+        sum += red[w][t][tr][c];
+      y[(size_t)tr * M + r0 + 16 * t + c] = sum;
+    }
+  }
+}
+
+// k_gemv_q2k for one activation tile with MT 16-row weight tiles per block:
+// each wave's activation loads serve MT weight tiles. Same per-output
+// summation order as k_gemv_q2k.
+template<int NW, int MT, int MAX_I>
+__global__ void __launch_bounds__(NW * 32)
+    k_gemv_q2k_mt(Q4kSet set, int K, const v4i* __restrict__ qa,
+                  const float* __restrict__ qs, const float* __restrict__ xs16,
+                  int nrows) {
+  const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const int c16 = lane & 15, half = lane >> 4;
+  int by = blockIdx.x, mi = 0;
+  while (mi + 1 < set.n && by >= set.blocks[mi])
+    by -= set.blocks[mi++];
+  const int r0 = by * 16 * MT;
+  const int nsb = K / 256;
+  float acc[MT][MAX_I];
+#pragma unroll
+  for (int t = 0; t < MT; ++t)
+#pragma unroll
+    for (int i = 0; i < MAX_I; ++i)
+      acc[t][i] = 0.f;
+  const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
+  const int mask = 0x03030303;
+  for (int u = wave; u < nsb * 2; u += NW) {
+    const int sbk = u >> 1, n = u & 1;
+    v4i q0[MT], q1[MT];
+    int sw0[MT], sw1[MT], dw[MT];
+#pragma unroll
+    for (int t = 0; t < MT; ++t) {
+      const Q2Tile tl = q2_tile(set.w[mi], r0 / 16 + t, nsb, sbk, n, c16);
+      q0[t] = tl.q0;
+      q1[t] = tl.q1;
+      sw0[t] = tl.sw0;
+      sw1[t] = tl.sw1;
+      dw[t] = tl.dw;
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const int b = sbk * 8 + 4 * n + j;
+      const v4i a0 = qa[(size_t)b * 32 + c16],
+                a1 = qa[(size_t)b * 32 + c16 + 16];
+      float sa[MAX_I], xa[MAX_I], xb[MAX_I];
+      row_vals<MAX_I>(qs, b, half, sa);
+      row_vals<MAX_I>(xs16, 2 * (size_t)b, half, xa);
+      row_vals<MAX_I>(xs16, 2 * (size_t)b + 1, half, xb);
+#pragma unroll
+      for (int t = 0; t < MT; ++t) {
+        const int swj = j < 2 ? sw0[t] : sw1[t];
+        const int sc0 = (swj >> (16 * (j & 1))) & 0xFF;
+        const int sc1 = (swj >> (16 * (j & 1) + 8)) & 0xFF;
+        const float d =
+            __half2float(__ushort_as_half((unsigned short)(dw[t] & 0xFFFF)));
+        const float dmin = __half2float(
+            __ushort_as_half((unsigned short)((unsigned)dw[t] >> 16)));
+        const float m0 = dmin * (sc0 >> 4), m1 = dmin * (sc1 >> 4);
+        const v4i w0 = q2_scaled((q0[t] >> (2 * j)) & mask, sc0 & 15);
+        const v4i w1 = q2_scaled((q1[t] >> (2 * j)) & mask, sc1 & 15);
+        v8i c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, w0,
+                                                           z, false);
+        c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, w1, c,
+                                                       false);
+#pragma unroll
+        for (int i = 0; i < MAX_I; ++i)
+          acc[t][i] += d * sa[i] * (float)c[i] - (m0 * xa[i] + m1 * xb[i]);
+      }
+    }
+  }
+  reduce_store_mt<NW, MT, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
 }
 
 // Q8_0 -> Q2_K, block per superblock, thread per value: group of 16 = value /
@@ -945,19 +1176,21 @@ __global__ void __launch_bounds__(256)
   const int v = ws > 0.f ? __float2int_rn((x + wm) / ws) : 0;
   q[t] = (uint8_t)max(0, min(3, v));
   __syncthreads();
-  uint8_t* o = dst + (row * nsb + sb) * 84;
+  // the tiled layout of q2_tile
+  uint8_t* o = dst + ((row / 16) * nsb + sb) * (16 * 84);
+  const int rr = (int)(row % 16);
   if (t < 16)
-    o[t] = (uint8_t)(scq[t] | (mq[t] << 4));
+    o[1024 + (t / 8) * 128 + rr * 8 + t % 8] = (uint8_t)(scq[t] | (mq[t] << 4));
   if (t < 64) {
     const int n = t / 32, l = t % 32;
     uint8_t byte = 0;
     for (int j = 0; j < 4; ++j)
       byte |= q[128 * n + 32 * j + l] << (2 * j);
-    o[16 + t] = byte;
+    o[n * 512 + rr * 32 + l] = byte;
   }
   if (t == 0) {
-    *(__half*)(o + 80) = hd;
-    *(__half*)(o + 82) = hm;
+    *(__half*)(o + 1280 + rr * 4) = hd;
+    *(__half*)(o + 1280 + rr * 4 + 2) = hm;
   }
 }
 
@@ -1034,10 +1267,23 @@ void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
   Chk("rms");
 }
 void DynConv(hipStream_t s, const float* x, const float* coef,
-             const float* base, int side, float* out, _Float16* out16, int n) {
+             const float* base, int side, float* out, _Float16* out16, int n,
+             const KqOut& q) {
   k_dynconv<<<(n * kEmbd + 255) / 256, 256, 0, s>>>(x, coef, base, side, out,
-                                                    out16, n);
+                                                    out16, n, q);
   Chk("dynconv");
+}
+void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
+                 const float* base, float* x, const float* w, float* h,
+                 _Float16* h16, int n, float eps, const KqOut& q) {
+  k_conv_add_norm<<<n, kCanThreads, 0, s>>>(y, coef, base, x, w, h, h16, eps,
+                                            q);
+  Chk("conv add norm");
+}
+void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
+            int n, const KqOut& q) {
+  k_swiglu<<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n, q);
+  Chk("swiglu");
 }
 void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
                 const float* knorm, const int* pos, float theta, float eps) {
@@ -1081,12 +1327,28 @@ void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst) {
 }  // namespace gufo::models::inkling2::d2
 
 namespace gufo::models::inkling2::d2 {
+namespace {
+// f.template operator()<NW, NTILES, MAX_I>() for `nrows` activation rows.
+template<int NW, class F>
+void LaunchRows(int nrows, F&& f) {
+  if (nrows <= 8)
+    f.template operator()<NW, 1, 4>();
+  else if (nrows <= 16)
+    f.template operator()<NW, 1, 8>();
+  else if (nrows <= 32)
+    f.template operator()<NW, 2, 8>();
+  else if (nrows <= 48)
+    f.template operator()<NW, 3, 8>();
+  else
+    f.template operator()<NW, 4, 8>();
+}
+}  // namespace
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
            float* qs, float* xs, float* xs16, bool quantized) {
   if (type != 10 && type != 12 && type != 14)
     throw std::runtime_error("inkling2 dflash2: k-quant gemv type");
-  if (nrows < 1 || nrows > 64 || k % 256 != 0 || n < 1 || n > 3)
+  if (nrows < 1 || nrows > 64 || k % 256 != 0 || n < 1 || n > kMaxGemvMats)
     throw std::runtime_error("inkling2 dflash2: k-quant gemv shape");
   Q4kSet set{};
   set.n = n;
@@ -1111,7 +1373,18 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
   // 6 waves: its 18 128-value units per row split evenly (1.3% faster).
   constexpr int NW = 8, Q2NW = 6;
   if (type == 10) {  // Q2_K
-    if (nrows <= 8)
+    // up to 8 rows: two weight tiles per block (activation loads serve both;
+    // more tiles cost registers)
+    constexpr int Q2MT = 2;
+    bool mt_ok = true;
+    for (int i = 0; i < n; ++i)
+      mt_ok = mt_ok && set.blocks[i] % Q2MT == 0;
+    if (nrows <= 8 && mt_ok) {
+      for (int i = 0; i < n; ++i)
+        set.blocks[i] /= Q2MT;
+      k_gemv_q2k_mt<Q2NW, Q2MT, 4>
+          <<<blocks / Q2MT, Q2NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+    } else if (nrows <= 8)
       k_gemv_q2k<Q2NW, 1, 4>
           <<<blocks, Q2NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
     else if (nrows <= 16)
@@ -1130,29 +1403,15 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
     return;
   }
   if (type == 14) {  // Q6_K
-    if (nrows <= 8)
-      k_gemv_q6k<NW, 1, 4><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
-    else if (nrows <= 16)
-      k_gemv_q6k<NW, 1, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
-    else if (nrows <= 32)
-      k_gemv_q6k<NW, 2, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
-    else if (nrows <= 48)
-      k_gemv_q6k<NW, 3, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
-    else
-      k_gemv_q6k<NW, 4, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, nrows);
+    LaunchRows<NW>(nrows, [&]<int W, int T, int I>() {
+      k_gemv_q6k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, nrows);
+    });
     Chk("q6k gemv");
     return;
   }
-  if (nrows <= 8)
-    k_gemv_q4k<NW, 1, 4><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
-  else if (nrows <= 16)
-    k_gemv_q4k<NW, 1, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
-  else if (nrows <= 32)
-    k_gemv_q4k<NW, 2, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
-  else if (nrows <= 48)
-    k_gemv_q4k<NW, 3, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
-  else
-    k_gemv_q4k<NW, 4, 8><<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+  LaunchRows<NW>(nrows, [&]<int W, int T, int I>() {
+    k_gemv_q4k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+  });
   Chk("q4k gemv");
 }
 }  // namespace gufo::models::inkling2::d2
@@ -1161,7 +1420,7 @@ namespace gufo::models::inkling2::d2 {}  // namespace gufo::models::inkling2::d2
 
 namespace gufo::models::inkling2::d2 {
 void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst) {
-  if (k % 256 != 0 || rows < 1)
+  if (k % 256 != 0 || rows < 1 || rows % 16 != 0)
     throw std::runtime_error("inkling2 dflash2: q2k requant shape");
   k_q8_to_q2k<<<rows*(k / 256), 256, 0, s>>>(static_cast<const uint8_t*>(src),
                                              k, static_cast<uint8_t*>(dst));

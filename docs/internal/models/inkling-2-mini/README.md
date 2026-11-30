@@ -210,9 +210,17 @@ token order. One pass gives all seven proposals.
   so each lane loads its rows' values instead of shuffling them). 8 waves per
   16-row tile; as of November 30, 2026, at 8 rows 215 GB/s on the Q4_K head
   and 190 on gate+up. More rows make the K-quant GEMVs compute bound (64
-  rows: Q4_K gate+up 77 GB/s, Q8_0 162).
+  rows: Q4_K gate+up 77 GB/s, Q8_0 162). Q6_K waves take 128-value halves of
+  a superblock (six 16-byte loads; down 93 → 74 µs at 8 rows). The kernels
+  before a K-quant GEMV (convolution, residual norm, attention combine,
+  SwiGLU) write its int8 input themselves (`d2::KqOut`), so a proposal runs no
+  separate quantization, and the second convolution side and the residual
+  norm are one kernel (`ConvAddNorm`): 96 launches against 137.
 - Head: a draft-only Q2_K copy of the target's Q8_0 head (151 MB, made at
-  load) shortlists 64 rows per draft row, which are rescored exactly with the
+  load, tiled per 16 rows so a wave's load of one half superblock reads 512
+  contiguous bytes; up to 8 rows, each block takes two 16-row tiles and the
+  scale products use packed 16-bit multiplies: 820 → 715 µs) shortlists 64
+  rows per draft row, which are rescored exactly with the
   Q8_0 rows before the top 16. On 448 drafter rows the true top 16 were in the
   2-bit top 64 99.4% of the time. Proposals of more than 32 rows (five or more
   sessions) take the Q8_0 head's top 16 directly: at 64 rows the Q2_K GEMV
@@ -222,8 +230,9 @@ token order. One pass gives all seven proposals.
   verified. DSpark's prior underrates DFlash2's proposals (0.25 against a
   measured 0.44 at probability 0.4–0.5), and the policy never revisited bins
   its first rejections had lowered.
-- A proposal costs 2.9 ms at short context: layers 1.8, head 0.9, shortlist
-  and selection 0.2.
+- A proposal costs 2.44 ms over HTTP at short context (2.64 before the
+  fusions above, same setup): layers about 1.6, head 0.72, shortlist and
+  selection 0.15.
 
 ## Serving
 

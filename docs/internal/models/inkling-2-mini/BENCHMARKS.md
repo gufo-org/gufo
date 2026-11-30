@@ -108,8 +108,12 @@ byte-identical to AR in every row, and seeded sampled ones too.
 | 8 users, default sampling, total | 119 | 132 | 144 | +9% |
 
 Sampled runs of the same build differ by up to 5% (different text each run).
-A proposal costs 2.9 ms for one user (layers 1.8, Q2_K head shortlist 0.9,
-selection 0.2). Rejected variants are in [experiments](EXPERIMENTS.md#dflash2).
+A proposal costs 2.44 ms for one user (layers about 1.6, Q2_K head shortlist
+0.72, selection 0.15; 2.64 ms before the producer-written int8 inputs and the
+tiled head). That makes greedy and seeded sampled decoding about 0.5% faster
+(within run-to-run noise): with cheaper proposals the width policy verifies
+slightly fewer rows, and verification is 92% of a cycle. Rejected variants
+are in [experiments](EXPERIMENTS.md#dflash2).
 
 ## Loading time
 

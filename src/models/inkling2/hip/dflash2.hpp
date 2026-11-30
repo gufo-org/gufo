@@ -16,6 +16,15 @@ inline constexpr int kEmbd = 2304, kQ = 4096, kKV = 1024, kHead = 128,
     kTopK = 16, kRank = 256, kFeat = 4 * kEmbd,  // fc input
     kShortlist = 64;  // head rows rescored exactly per draft row
 
+/// A producer's int8 copy of its output for the next K-quant GemvK (the
+/// tiles, scales and block sums k_quant_act writes from the same F16 values;
+/// the GemvK then runs with `quantized`). qa == nullptr: none.
+struct KqOut {
+  void* qa = nullptr;
+  float* qs = nullptr;
+  float* xs = nullptr;
+};
+
 /// out = rms_norm(x) * w for rows [0, n) of [n][2304] (F32 and/or F16).
 void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
              _Float16* out16, int n, float eps);
@@ -25,7 +34,18 @@ void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
 /// x[t - tap][c], where x[t - 1] is zero at each block's first row (rows
 /// [0, n), blocks of 8). Writes F32 and/or F16.
 void DynConv(hipStream_t s, const float* x, const float* coef,
-             const float* base, int side, float* out, _Float16* out16, int n);
+             const float* base, int side, float* out, _Float16* out16, int n,
+             const KqOut& q = {});
+
+/// The residual step after a convolution-wrapped sublayer, one kernel:
+/// x += DynConv(y, side 1); h = rms_norm(x) * w (F32, F16 and q).
+void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
+                 const float* base, float* x, const float* w, float* h,
+                 _Float16* h16, int n, float eps, const KqOut& q = {});
+
+/// out16 = F16(silu(g) * u) over n values of rows of kFf (and q).
+void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
+            int n, const KqOut& q = {});
 
 /// Per-head RMS norm and NeoX RoPE of the 8 block rows of Q [8][4096] and K
 /// [8][1024] at positions pos[0] + r, in place.
@@ -47,6 +67,8 @@ struct AttnArgs {
   float* ws;        // split workspace: kHeads * kAttnSplits * 8 * (128 + 2)
   _Float16* out16;  // [8][4096]
   int nsplits = 16;
+  KqOut kq;      // optional int8 copy of out16, as rows row0..row0 + 7
+  int row0 = 0;  // of a batch
 };
 inline constexpr int kAttnSplits = 32;
 /// The split count Attn takes for `nkeys` keys (context rows + 8).
@@ -99,18 +121,23 @@ struct SelectBatch {
 };
 void Select(hipStream_t s, float cap, const SelectBatch& b);
 
-/// y[i][r][m] = W_i[m] . x[r] for n (<= 3) matrices of one K-quant type
-/// (ggml 10: Q2_K, 12: Q4_K, 14: Q6_K) and one input: x F16 [nrows (1..64)][k]
-/// (k % 256 == 0, m % 16 == 0) quantized to int8 per 32 values (qa: nrows
-/// padded to 16 x k bytes, qs and xs: as many floats / 32, xs16 twice that),
-/// int8 WMMA products. `quantized`: qa, qs and xs already hold x (a GemvK of
-/// the same input just before; Q2_K also needs its xs16).
+inline constexpr int kMaxGemvMats = 12;
+/// y[i][r][m] = W_i[m] . x[r] for n (<= kMaxGemvMats) matrices of one K-quant
+/// type (ggml 10: Q2_K in Q8ToQ2K's tiled layout, 12: Q4_K, 14: Q6_K) and one
+/// input: x F16 [nrows (1..64)][k] (k % 256 == 0, m % 16 == 0) quantized to
+/// int8 per 32 values (qa: nrows padded to 16 x k bytes, qs and xs: as many
+/// floats / 32, xs16 twice that), int8 WMMA products. `quantized`: qa, qs and
+/// xs already hold x (a GemvK of the same input just before, or a producer's
+/// KqOut; Q2_K also needs its xs16).
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
            float* qs, float* xs, float* xs16, bool quantized = false);
 
-/// Requantizes Q8_0 rows [rows][k] to Q2_K (k % 256 == 0; 84 bytes per 256),
-/// plain rounding: a draft-only copy that only ranks candidates.
+/// Requantizes Q8_0 rows [rows][k] to Q2_K (k % 256 == 0, rows % 16 == 0; 84
+/// bytes per 256), plain rounding: a draft-only copy that only ranks
+/// candidates. Tiled per 16 rows and superblock (1344 bytes): the 2-bit bytes
+/// [half][row][32], the scale bytes [half][row][8], then d, dmin [row].
+void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
 void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
 
 /// dst[i] = float(src[i]), i < n.

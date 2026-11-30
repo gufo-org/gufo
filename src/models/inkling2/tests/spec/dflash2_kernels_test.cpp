@@ -128,6 +128,34 @@ std::vector<std::uint8_t> RandomBlocks(int type, int m, int k,
   return w;
 }
 
+// Row-major Q2_K blocks <-> the drafter's tiled head layout (d2::Q8ToQ2K).
+std::vector<std::uint8_t> TileQ2K(const std::vector<std::uint8_t>& w, int m,
+                                  int k, bool untile) {
+  const int nsb = k / 256;
+  std::vector<std::uint8_t> o(w.size());
+  for (int r = 0; r < m; ++r)
+    for (int sb = 0; sb < nsb; ++sb) {
+      const std::size_t row = (static_cast<std::size_t>(r) * nsb + sb) * 84;
+      const std::size_t tile =
+          (static_cast<std::size_t>(r / 16) * nsb + sb) * 16 * 84;
+      const int rr = r % 16;
+      auto map = [&](int at) -> std::size_t {  // offset in the tile
+        if (at < 16)
+          return 1024 + (at / 8) * 128 + rr * 8 + at % 8;
+        if (at < 80)
+          return ((at - 16) / 32) * 512 + rr * 32 + (at - 16) % 32;
+        return 1280 + rr * 4 + (at - 80);
+      };
+      for (int at = 0; at < 84; ++at) {
+        if (untile)
+          o[row + at] = w[tile + map(at)];
+        else
+          o[tile + map(at)] = w[row + at];
+      }
+    }
+  return o;
+}
+
 std::vector<float> Dequant(int type, const std::vector<std::uint8_t>& w, int m,
                            int k) {
   const int bb = BlockBytes(type), per = type == 8 ? 32 : 256;
@@ -184,6 +212,10 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   Hip(hipMalloc(reinterpret_cast<void**>(&dy), ref.size() * 4));
   Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
   Hip(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
+  if (type == 10) {
+    const auto tiled = TileQ2K(w, m, k, false);
+    Hip(hipMemcpy(dw, tiled.data(), w.size(), hipMemcpyHostToDevice));
+  }
   const void* wp = dw;
   d2::GemvK(nullptr, type, 1, &wp, &m, k, dx, &dy, rows, sc.qa, sc.qs, sc.xs,
             sc.xs16);
@@ -355,7 +387,7 @@ int main() {
   // int8 activations bound the agreement (one scale per 32 values).
   struct Shape {
     int m, k;
-  } shapes[] = {{576, 2304}, {2304, 6912}, {1024, 2304}};
+  } shapes[] = {{576, 2304}, {2304, 6912}, {1024, 2304}, {208, 2304}};
   for (const int type : {12, 14, 10})
     for (const auto& s : shapes)
       for (const int rows : {1, 8, 40}) {
@@ -386,7 +418,8 @@ int main() {
     d2::Q8ToQ2K(nullptr, d8, m, k, d2k);
     std::vector<std::uint8_t> q2(static_cast<std::size_t>(m) * (k / 256) * 84);
     Hip(hipMemcpy(q2.data(), d2k, q2.size(), hipMemcpyDeviceToHost));
-    const auto a = Dequant(8, q8, m, k), b = Dequant(10, q2, m, k);
+    const auto a = Dequant(8, q8, m, k),
+               b = Dequant(10, TileQ2K(q2, m, k, true), m, k);
     double num = 0, den = 0;
     for (std::size_t i = 0; i < a.size(); ++i) {
       num += (a[i] - b[i]) * (a[i] - b[i]);

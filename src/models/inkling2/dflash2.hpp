@@ -64,7 +64,7 @@ struct Drafter::D2 {
   const float *enc_norm = nullptr, *out_norm = nullptr;
 
   // block scratch: kMaxSessions blocks of 8 rows
-  float *x, *h, *q, *k, *v, *y, *y2, *g, *u, *coef, *hid, *logits, *wsa, *tk_ws,
+  float *x, *h, *q, *k, *v, *y, *g, *u, *coef, *hid, *logits, *wsa, *tk_ws,
       *tk_vals, *mask, *d_conf;
   int *tk_ids, *d_anchor, *d_pos, *d_tok;
   _Float16 *h16, *a16, *o16;

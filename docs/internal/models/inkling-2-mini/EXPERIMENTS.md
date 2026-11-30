@@ -107,6 +107,12 @@ prompts of 400 tokens, single user unless noted.
 | 1-bit head sketch (sign or two levels, per 32 / 128 / row) for the shortlist | the true top 16 within its top 64 to 512 only 0.67–0.86 (2-bit: 0.994–1.0); 2-bit with larger groups saves ~20 MB |
 | Two 16-row weight tiles per wave in the Q4_K GEMV (each activation load feeds both) | slower at every width (64 rows: qkv 113 → 183 µs): wide batches are bound by the WMMA epilogue, not by activation traffic |
 | Pruning verify rows after the first core pass (logit-lens or drafter prior) | not built: the lens agrees with the final token 6–11% before the coda, and a perfect predictor bounds it at ~6.8% |
+| Next GEMV's weights read into the MALL by extra blocks of the attention and residual-norm kernels (cached reads ~950 GB/s against 240 from DRAM) | those GEMVs 30–45% faster (wo 28 → 15 µs) but the attention 24 → 40 µs and the norms 9 → 20 µs: +53 µs per proposal |
+| 12 or 16 waves per 16-row tile for the few-block GEMVs (o, down, conv, injected K/V) | no change: their loss is the launch ramp and tail (a plain 5.3 MB read takes 25.5 µs, the GEMV 37) |
+| Q4_K waves taking 128-value halves of a superblock (as Q6_K now does) | slower (gate+up 95 → 104 µs at 8 rows) |
+| Q2_K group scales applied after one WMMA per group instead of in the int8 operand | 820 → 842 µs |
+| Four 16-row tiles per Q2_K head block, or one | 4: 174 VGPRs, 784 µs; 1: 833 µs; 2 (kept): 715 µs |
+| Low-rank (SVD) head for the shortlist | rank 1,024: true top 16 within its top 64 only 0.65 |
 | Batched verification capped at 16 rows | at 8 users every step hit the cap with 93% of the drafts kept; 32 rows with the cost prior extended (8 users: 24–30 rows) +7 to +12% |
 
 ## Host

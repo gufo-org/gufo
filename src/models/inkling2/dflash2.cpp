@@ -5,6 +5,7 @@
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/platform/prefault.hpp>
+#include <initializer_list>
 #include <stdexcept>
 #include <string_view>
 
@@ -82,19 +83,23 @@ struct Loader {
 };
 
 /// y[i] = W[i] x for `n` (<= 12) matrices of one input (rows of `k` F16
-/// values): int8 WMMA launches of up to three matrices of one weight type
-/// (Q8_0, Q4_K, Q6_K), the input quantized once per format family.
+/// values): int8 WMMA launches per weight type (Q8_0: up to three matrices
+/// each; Q4_K, Q6_K: all), the input quantized once per format family.
+/// `ready`: the producer of x already wrote its K-quant int8 copy (Kq).
 void Gemv(hipStream_t s, Drafter::D2& D, int n, const Mat* w, const int* m,
-          int k, const _Float16* x16, float* const* y, int rows) {
-  bool kquant = false, q8 = false;
+          int k, const _Float16* x16, float* const* y, int rows,
+          bool ready = false) {
+  bool kquant = ready, q8 = false;
   for (const GgmlType type :
        {GgmlType::kQ8_0, GgmlType::kQ4_K, GgmlType::kQ6_K}) {
     for (int i0 = 0; i0 < n;) {
-      const void* p[3] = {};
-      int mm[3] = {};
-      float* yy[3] = {};
+      // Q8_0: three matrices per launch; K-quants: all of them
+      const int cap = type == GgmlType::kQ8_0 ? 3 : d2::kMaxGemvMats;
+      const void* p[d2::kMaxGemvMats] = {};
+      int mm[d2::kMaxGemvMats] = {};
+      float* yy[d2::kMaxGemvMats] = {};
       int c = 0;
-      for (; i0 < n && c < 3; ++i0)
+      for (; i0 < n && c < cap; ++i0)
         if (w[i0].type == static_cast<int>(type)) {
           p[c] = w[i0].w;
           mm[c] = m[i0];
@@ -116,8 +121,22 @@ void Gemv(hipStream_t s, Drafter::D2& D, int n, const Mat* w, const int* m,
   }
 }
 void Gemv(hipStream_t s, Drafter::D2& D, const Mat& w, int m, int k,
-          const _Float16* x16, float* y, int rows) {
-  Gemv(s, D, 1, &w, &m, k, x16, &y, rows);
+          const _Float16* x16, float* y, int rows, bool ready = false) {
+  Gemv(s, D, 1, &w, &m, k, x16, &y, rows, ready);
+}
+
+/// Whether the matrices all take K-quant activations (their producer can
+/// write the int8 copy).
+bool AllK(std::initializer_list<const Mat*> w) {
+  for (const Mat* x : w)
+    if (x->type == static_cast<int>(GgmlType::kQ8_0))
+      return false;
+  return true;
+}
+d2::KqOut Kq(Drafter::D2& D, bool on) {
+  if (!on)
+    return {};
+  return {.qa = D.qa, .qs = D.qs, .xs = D.xs};
 }
 
 }  // namespace
@@ -236,7 +255,6 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
     D.x = L.Alloc<float>(R * kE);
     D.h = L.Alloc<float>(R * kE);
     D.y = L.Alloc<float>(R * kE);
-    D.y2 = L.Alloc<float>(R * kE);
     D.h16 = L.Alloc<_Float16>(R * kE);
     D.hc16 = L.Alloc<_Float16>(R * kE);
     D.a16 = L.Alloc<_Float16>(R * d2::kFf);
@@ -379,16 +397,23 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
                D.mask, D.layer[0].attn_norm, D.x + row(g) * kE,
                D.h + row(g) * kE, D.h16 + row(g) * kE, D.eps);
   const int rows = B * ns;
+  // Each producer writes the int8 copy its K-quant consumers read (Kq).
   for (int l = 0; l < 5; ++l) {
     const auto& Y = D.layer[l];
-    // attention, wrapped in the attention convolution
-    Gemv(s, D, Y.aconv, d2::kConvCoef, kE, D.h16, D.coef, rows);
-    d2::DynConv(s, D.h, D.coef, Y.aconv_base, 0, nullptr, D.a16, rows);
+    const bool kq_ac = AllK({&Y.aconv});
+    const bool kq_qkv = AllK({&Y.wq, &Y.wk, &Y.wv}), kq_o = AllK({&Y.wo}),
+               kq_fc = AllK({&Y.fconv}), kq_gu = AllK({&Y.wg, &Y.wu}),
+               kq_d = AllK({&Y.wd});
+    // attention, wrapped in the attention convolution (the previous layer's
+    // norm wrote this one's int8 input)
+    Gemv(s, D, Y.aconv, d2::kConvCoef, kE, D.h16, D.coef, rows, l > 0 && kq_ac);
+    d2::DynConv(s, D.h, D.coef, Y.aconv_base, 0, nullptr, D.a16, rows,
+                Kq(D, kq_qkv));
     {
       const Mat w[3] = {Y.wq, Y.wk, Y.wv};
       const int m[3] = {d2::kQ, d2::kKV, d2::kKV};
       float* y[3] = {D.q, D.k, D.v};
-      Gemv(s, D, 3, w, m, kE, D.a16, y, rows);
+      Gemv(s, D, 3, w, m, kE, D.a16, y, rows, kq_qkv);
     }
     for (int g = 0; g < ns; ++g) {
       const State& st = *req[g].st;
@@ -410,29 +435,36 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
       aa.first = static_cast<int>(st.first);
       aa.ws = D.wsa;
       aa.out16 = D.o16 + row(g) * d2::kQ;
+      if (kq_o)  // the wo input's int8 copy (session g's rows)
+        aa.kq = Kq(D, true);
       const int pos_i = static_cast<int>(req[g].pos);
       const int lo = std::max(aa.first, std::max(0, pos_i - aa.window));
       const int nkeys = std::max(0, pos_i - lo) + B;
       aa.nsplits = d2::AttnSplits(nkeys);
+      aa.row0 = static_cast<int>(row(g));
       d2::Attn(s, aa);
     }
-    Gemv(s, D, Y.wo, kE, d2::kQ, D.o16, D.y, rows);
-    d2::DynConv(s, D.y, D.coef, Y.aconv_base, 1, D.y2, nullptr, rows);
-    dsp::AddNorm(s, D.x, D.y2, Y.ffn_norm, D.h, D.h16, rows, D.eps);
+    Gemv(s, D, Y.wo, kE, d2::kQ, D.o16, D.y, rows, kq_o);
+    d2::ConvAddNorm(s, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h, D.h16,
+                    rows, D.eps, Kq(D, kq_fc));
     // MLP, wrapped in the MLP convolution
-    Gemv(s, D, Y.fconv, d2::kConvCoef, kE, D.h16, D.coef, rows);
-    d2::DynConv(s, D.h, D.coef, Y.fconv_base, 0, nullptr, D.a16, rows);
+    Gemv(s, D, Y.fconv, d2::kConvCoef, kE, D.h16, D.coef, rows, kq_fc);
+    d2::DynConv(s, D.h, D.coef, Y.fconv_base, 0, nullptr, D.a16, rows,
+                Kq(D, kq_gu));
     {
       const Mat w[2] = {Y.wg, Y.wu};
       const int m[2] = {d2::kFf, d2::kFf};
       float* y[2] = {D.g, D.u};
-      Gemv(s, D, 2, w, m, kE, D.a16, y, rows);
+      Gemv(s, D, 2, w, m, kE, D.a16, y, rows, kq_gu);
     }
-    dsp::Swiglu(s, D.g, D.u, D.a16, rows * d2::kFf);
-    Gemv(s, D, Y.wd, kE, d2::kFf, D.a16, D.y, rows);
-    d2::DynConv(s, D.y, D.coef, Y.fconv_base, 1, D.y2, nullptr, rows);
-    dsp::AddNorm(s, D.x, D.y2, l < 4 ? D.layer[l + 1].attn_norm : D.out_norm,
-                 D.h, D.h16, rows, D.eps);
+    d2::Swiglu(s, D.g, D.u, D.a16, rows * d2::kFf, Kq(D, kq_d));
+    Gemv(s, D, Y.wd, kE, d2::kFf, D.a16, D.y, rows, kq_d);
+    // the next layer's attention convolution reads the norm's int8 copy (the
+    // head compacts its rows and quantizes them itself)
+    const bool kq_next = l < 4 && AllK({&D.layer[l + 1].aconv});
+    d2::ConvAddNorm(s, D.y, D.coef, Y.fconv_base, D.x,
+                    l < 4 ? D.layer[l + 1].attn_norm : D.out_norm, D.h, D.h16,
+                    rows, D.eps, Kq(D, kq_next));
   }
   // The head and the selector read only the rows proposals come from:
   // proposal j of session g comes from block row j + 1, so session g needs
