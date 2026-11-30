@@ -38,6 +38,8 @@ typedef int (*GufoHttpHeadSink)(void* context, const GufoHttpResponse* response)
 /* Nonzero allows connecting to address (4 or 16 bytes); scope_id is the
    IPv6 zone, else 0. Every resolved address of every hop is checked, also
    IP literals; with none allowed the call fails with "address_refused". */
+/* Polled about once a second in every phase. */
+typedef int (*GufoHttpCancelled)(void* context);
 typedef int (*GufoHttpAddressFilter)(void* context, const uint8_t* address,
                                      size_t len, uint32_t scope_id);
 
@@ -48,12 +50,17 @@ typedef struct {
   size_t header_count;
   GufoHttpBytes body;          /* POST only */
   uint64_t connect_timeout_ms; /* > 0; resolve + TCP + proxy + TLS */
-  uint64_t total_timeout_ms;   /* > 0; from the call's start */
+  uint64_t total_timeout_ms;   /* from the call's start; 0: no limit, only
+                                  with low speed or cancelled set */
   uint64_t max_body_bytes;
   uint32_t flags;         /* GUFO_HTTP_* bits */
   uint32_t max_redirects; /* GET only; 0 returns a 3xx as the status */
   GufoHttpHeadSink head;  /* NULL: none */
   GufoHttpAddressFilter allow_address; /* NULL: any; needs GUFO_HTTP_DIRECT */
+  /* Fails with "transfer_too_slow" when fewer than bytes * seconds arrive
+     in any window of that many seconds, from the start; 0 seconds: off. */
+  uint32_t low_speed_bytes, low_speed_seconds;
+  GufoHttpCancelled cancelled; /* NULL: never */
 } GufoHttpRequest;
 typedef int (*GufoHttpBodySink)(void* context, const uint8_t* data, size_t len);
 /* Reads proxies from the environment. Follows redirects as curl does:

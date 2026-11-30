@@ -47,6 +47,8 @@ pub struct Hooks<'a> {
     pub body: Sink<'a>,
     /// Filters every resolved address of every hop; requires `direct`.
     pub allow: Option<Allow<'a>>,
+    /// Polled about once a second; `true` stops the call as `Aborted`.
+    pub cancelled: Option<&'a dyn Fn() -> bool>,
 }
 
 /// Returned by a callback to stop the transfer.
@@ -71,8 +73,8 @@ pub struct Request<'a> {
     pub body: &'a [u8],
     /// Resolve, TCP, proxy and TLS together.
     pub connect_timeout: Duration,
-    /// The whole call, from its start.
-    pub total_timeout: Duration,
+    /// The whole call, from its start; `None` is no limit.
+    pub total_timeout: Option<Duration>,
     pub max_body_bytes: u64,
     /// Refuses `http://`, also as a redirect target.
     pub https_only: bool,
@@ -80,6 +82,9 @@ pub struct Request<'a> {
     pub direct: bool,
     /// Redirects to follow, GET only; 0 returns a 3xx as the status.
     pub max_redirects: u32,
+    /// Fails when fewer than this many bytes arrive in any such window,
+    /// also while connecting and waiting for the head.
+    pub low_speed: Option<(u64, Duration)>,
 }
 
 /// Sends `request` with the proxy the environment selects and streams the

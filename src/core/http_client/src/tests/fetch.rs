@@ -1,9 +1,10 @@
+use std::io::Write;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use super::{get, run, run_with, serve};
 use crate::error::Error;
-use crate::{Allow, Request};
+use crate::{Abort, Allow, Hooks, Request};
 
 #[test]
 fn body_cap_is_inclusive() {
@@ -36,7 +37,7 @@ fn connect_deadline_bounds_a_stalled_handshake() {
     let url = format!("https://127.0.0.1:{port}/");
     let request = crate::Request {
         connect_timeout: Duration::from_millis(200),
-        total_timeout: Duration::from_secs(10),
+        total_timeout: Some(Duration::from_secs(10)),
         ..get(&url)
     };
     assert_eq!(run(&request, &[]).0, Err(Error::RequestTimeout));
@@ -82,4 +83,53 @@ fn address_filter_checks_every_hop_and_ignores_proxies() {
     let proxied = Request { max_redirects: 1, ..get(&url) };
     assert_eq!(run_with(&proxied, &[], Some(&loopback)).0, Err(Error::InvalidRequest));
     assert_eq!(run(&proxied, &proxy).0, Err(Error::ConnectFailed));
+}
+
+/// Sends a head, then `body` one byte per `pause`.
+fn trickle(body: &'static [u8], pause: Duration) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        super::read_head(&mut conn);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        conn.write_all(head.as_bytes()).unwrap();
+        for byte in body.chunks(1) {
+            std::thread::sleep(pause);
+            drop(conn.write_all(byte));
+        }
+    });
+    port
+}
+
+#[test]
+fn watchdog_stops_slow_stalled_and_cancelled_transfers() {
+    let watched = |url: &str, low_speed, cancel: bool| {
+        let request = Request { total_timeout: None, low_speed, ..get(url) };
+        let mut sink = |_: &[u8]| Ok::<(), Abort>(());
+        let cancelled = || cancel;
+        let hooks = Hooks {
+            head: None,
+            body: &mut sink,
+            allow: None,
+            cancelled: cancel.then_some(&cancelled as &dyn Fn() -> bool),
+        };
+        let started = Instant::now();
+        (crate::fetch::run(&request, hooks, &super::env(&[])), started.elapsed())
+    };
+    let window = Some((2, Duration::from_millis(300)));
+    let stalled = format!("http://127.0.0.1:{}/", serve(None));
+    let (result, took) = watched(&stalled, window, false);
+    assert_eq!(result, Err(Error::TransferTooSlow));
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    let (result, took) = watched(&format!("http://127.0.0.1:{}/", serve(None)), None, true);
+    assert_eq!(result, Err(Error::Aborted));
+    assert!(took < Duration::from_millis(2500), "{took:?}");
+    let slow = format!("http://127.0.0.1:{}/", trickle(b"0123456789", Duration::from_millis(200)));
+    assert_eq!(
+        watched(&slow, Some((3, Duration::from_millis(300))), false).0,
+        Err(Error::TransferTooSlow)
+    );
+    let fast = format!("http://127.0.0.1:{}/", trickle(b"0123456789", Duration::from_millis(20)));
+    assert_eq!(watched(&fast, window, false).0, Ok(200));
 }

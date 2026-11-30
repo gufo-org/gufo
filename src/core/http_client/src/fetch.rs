@@ -1,9 +1,12 @@
 //! A request and its redirects, one new HTTP/1.1 connection per hop, under the
 //! call's deadlines. Each call runs on its own current-thread runtime, shut
 //! down without waiting, so a stuck lookup in the blocking pool cannot outlive
-//! the call.
+//! the call. A watchdog checks about once a second, in every phase, for
+//! cancellation and for a transfer below the low-speed limit.
 
-use std::time::Instant;
+use std::cell::Cell;
+use std::future::Future;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, HOST, PROXY_AUTHORIZATION, USER_AGENT};
@@ -17,36 +20,79 @@ use tokio::time::{Instant as Deadline, timeout_at};
 
 use crate::connect::{Conn, connect};
 use crate::error::{Error, classify};
-use crate::{Abort, Allow, Env, Head, Hooks, Method, Request, proxy, redirect};
+use crate::{Abort, Allow, Env, Head, Hooks, Method, Request, Sink, proxy, redirect};
+
+/// How often the watchdog checks cancellation; curl's progress tick.
+const TICK: Duration = Duration::from_secs(1);
 
 pub(crate) fn run(request: &Request, hooks: Hooks, env: Env) -> Result<u16, Error> {
     let start = Instant::now();
-    let total = start.checked_add(request.total_timeout).ok_or(Error::InvalidRequest)?;
+    let total = request.total_timeout.map(|total| start.checked_add(total));
+    let total = total.map(|total| total.ok_or(Error::InvalidRequest)).transpose()?;
     start.checked_add(request.connect_timeout).ok_or(Error::InvalidRequest)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|_| Error::InternalError)?;
+    let (cancelled, received) = (hooks.cancelled, Cell::new(0));
     let result = runtime.block_on(async {
-        let total = Deadline::from_std(total);
-        let work = follow(request, hooks, env, total);
-        timeout_at(total, work).await.unwrap_or(Err(Error::RequestTimeout))
+        let total = total.map(Deadline::from_std);
+        let work = follow(request, hooks, env, total, &received);
+        watch(work, total, request.low_speed, cancelled, &received).await
     });
     runtime.shutdown_background();
     result
+}
+
+/// Runs `work` to its end, the total deadline, cancellation or too few bytes
+/// `received` in a low-speed window.
+async fn watch(
+    work: impl Future<Output = Result<u16, Error>>,
+    total: Option<Deadline>,
+    low_speed: Option<(u64, Duration)>,
+    cancelled: Option<&dyn Fn() -> bool>,
+    received: &Cell<u64>,
+) -> Result<u16, Error> {
+    let mut work = std::pin::pin!(work);
+    let mut window = (Deadline::now(), 0);
+    loop {
+        let tick = cancelled.map(|_| Deadline::now() + TICK);
+        let window_end = low_speed.map(|(_, span)| window.0 + span);
+        let Some(wake) = [total, tick, window_end].into_iter().flatten().min() else {
+            return work.await;
+        };
+        if let Ok(result) = timeout_at(wake, work.as_mut()).await {
+            return result;
+        }
+        let now = Deadline::now();
+        if total.is_some_and(|total| now >= total) {
+            return Err(Error::RequestTimeout);
+        }
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(Error::Aborted);
+        }
+        if let Some(bytes) = low_speed.filter(|_| window_end.is_some_and(|end| now >= end)) {
+            if received.get() - window.1 < bytes.0 {
+                return Err(Error::TransferTooSlow);
+            }
+            window = (now, received.get());
+        }
+    }
 }
 
 /// (scheme, lower-case host, port): curl sends credentials only while a hop
 /// keeps the first request's.
 type Origin = (String, String, u16);
 
-/// Sends each hop; streams the final response to `hooks`.
+/// Sends each hop; checks the final response's length, then passes its head
+/// and at most `max_body_bytes` of its body to `hooks`.
 async fn follow(
     request: &Request<'_>,
     hooks: Hooks<'_>,
     env: Env<'_>,
-    total: Deadline,
+    total: Option<Deadline>,
+    received: &Cell<u64>,
 ) -> Result<u16, Error> {
     let allow = hooks.allow;
     if request.max_redirects > 0 && request.method != Method::Get
@@ -61,9 +107,10 @@ async fn follow(
     let mut first: Option<Origin> = None;
     let mut hops = 0;
     loop {
-        let connect_by = Deadline::now().checked_add(request.connect_timeout).unwrap_or(total);
-        let (response, origin) =
-            hop(request, &url, first.as_ref(), allow, env, connect_by.min(total)).await?;
+        // `run` checked that the connect timeout fits.
+        let connect_by = Deadline::now() + request.connect_timeout;
+        let connect_by = total.map_or(connect_by, |total| total.min(connect_by));
+        let (response, origin) = hop(request, &url, first.as_ref(), allow, env, connect_by).await?;
         first.get_or_insert(origin);
         let status = response.status().as_u16();
         if (300..400).contains(&status) && request.max_redirects > 0 {
@@ -74,14 +121,20 @@ async fn follow(
                 url = redirect::resolve(&url, location, request.https_only)?;
                 hops += 1;
                 // Each hop has its own connection; the body is read and dropped.
-                let mut body = response.into_body();
-                while let Some(frame) = body.frame().await {
-                    frame.map_err(|error| classify(&error, Error::TransferFailed))?;
-                }
+                stream(response.into_body(), &mut |_| Ok(()), u64::MAX, received).await?;
                 continue;
             }
         }
-        return receive(response, &url, hooks, request.max_body_bytes).await.map(|()| status);
+        let (headers, max) = (response.headers(), request.max_body_bytes);
+        let length =
+            headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse().ok());
+        if length.is_some_and(|length: u64| length > max) {
+            return Err(Error::ResponseTooLarge);
+        }
+        if let Some(head) = hooks.head {
+            head(&Head { status, url: &url, headers }).map_err(|Abort| Error::Aborted)?;
+        }
+        return stream(response.into_body(), hooks.body, max, received).await.map(|()| status);
     }
 }
 
@@ -96,11 +149,9 @@ async fn hop(
     connect_by: Deadline,
 ) -> Result<(hyper::Response<Incoming>, Origin), Error> {
     let url: Uri = url.parse().map_err(|_| Error::InvalidRequest)?;
-    let (scheme, default_port) = match url.scheme_str() {
-        Some("http") => ("http", 80),
-        Some("https") => ("https", 443),
-        _ => return Err(Error::InvalidRequest),
-    };
+    // `redirect` made the scheme `http` or `https`.
+    let https = url.scheme_str() == Some("https");
+    let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
     let host = url.host().filter(|host| !host.is_empty()).ok_or(Error::InvalidRequest)?;
     let port = url.port_u16().unwrap_or(default_port);
     let origin = (scheme.to_owned(), host.to_ascii_lowercase(), port);
@@ -113,15 +164,11 @@ async fn hop(
     let proxy = if request.direct { None } else { proxy::select(scheme, host, env)? };
     let forward = proxy.as_ref().filter(|_| scheme == "http");
 
-    let mut builder = http::Request::builder().method(match request.method {
-        Method::Get => http::Method::GET,
-        Method::Post => http::Method::POST,
-    });
-    builder = match forward {
-        Some(_) => builder.uri(format!("http://{authority}{path}")),
-        None => builder.uri(path),
-    };
-    builder = builder.header(HOST, &authority);
+    let post = request.method == Method::Post;
+    let mut builder = http::Request::builder()
+        .method(if post { http::Method::POST } else { http::Method::GET })
+        .uri(if forward.is_some() { format!("http://{authority}{path}") } else { path.into() })
+        .header(HOST, &authority);
     for &(name, value) in request.headers {
         let name = HeaderName::from_bytes(name).map_err(|_| Error::InvalidRequest)?;
         let mut value = HeaderValue::from_bytes(value).map_err(|_| Error::InvalidRequest)?;
@@ -137,17 +184,13 @@ async fn hop(
     if let Some(auth) = forward.and_then(|proxy| proxy.auth.clone()) {
         builder = builder.header(PROXY_AUTHORIZATION, auth);
     }
-    let body = match request.method {
-        Method::Get => Bytes::new(),
-        Method::Post => {
-            builder = builder.header(CONTENT_LENGTH, request.body.len());
-            let mut copy = Vec::new();
-            copy.try_reserve_exact(request.body.len()).map_err(|_| Error::InternalError)?;
-            copy.extend_from_slice(request.body);
-            Bytes::from(copy)
-        }
-    };
-    let message = builder.body(Full::new(body)).map_err(|_| Error::InvalidRequest)?;
+    let mut body = Vec::new();
+    if post {
+        builder = builder.header(CONTENT_LENGTH, request.body.len());
+        body.try_reserve_exact(request.body.len()).map_err(|_| Error::InternalError)?;
+        body.extend_from_slice(request.body);
+    }
+    let message = builder.body(Full::new(Bytes::from(body))).map_err(|_| Error::InvalidRequest)?;
     let user_agent = message.headers().get(USER_AGENT).cloned();
 
     let connecting = connect(&target, proxy.as_ref(), user_agent, allow, env);
@@ -174,32 +217,23 @@ where
     sender.send_request(message).await.map_err(failed)
 }
 
-/// Checks the length, then streams the head and at most `max` body bytes.
-async fn receive(
-    response: hyper::Response<Incoming>,
-    url: &str,
-    hooks: Hooks<'_>,
+/// Passes `body` to `sink`, at most `max` bytes, counting them in `received`.
+async fn stream(
+    mut body: Incoming,
+    sink: Sink<'_>,
     max: u64,
+    received: &Cell<u64>,
 ) -> Result<(), Error> {
-    let failed = |error: hyper::Error| classify(&error, Error::TransferFailed);
-    let (status, headers) = (response.status().as_u16(), response.headers());
-    let length =
-        headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
-    if length.is_some_and(|length| length > max) {
-        return Err(Error::ResponseTooLarge);
-    }
-    if let Some(head) = hooks.head {
-        head(&Head { status, url, headers }).map_err(|Abort| Error::Aborted)?;
-    }
-    let mut body = response.into_body();
-    let mut received = 0u64;
+    let start = received.get();
     while let Some(frame) = body.frame().await {
-        if let Ok(data) = frame.map_err(failed)?.into_data() {
-            received = received.saturating_add(data.len() as u64);
-            if received > max {
+        if let Ok(data) =
+            frame.map_err(|error| classify(&error, Error::TransferFailed))?.into_data()
+        {
+            received.set(received.get() + data.len() as u64);
+            if received.get() - start > max {
                 return Err(Error::ResponseTooLarge);
             }
-            (hooks.body)(&data).map_err(|Abort| Error::Aborted)?;
+            sink(&data).map_err(|Abort| Error::Aborted)?;
         }
     }
     Ok(())

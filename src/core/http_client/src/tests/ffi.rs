@@ -6,6 +6,30 @@ use super::serve;
 use crate::error::Error;
 use crate::ffi::{FetchRequest, Header, Response, gufo_http_fetch};
 
+impl FetchRequest {
+    fn for_test(url: Text, method: u32, total_timeout_ms: u64) -> Self {
+        let (headers, body, connect_timeout_ms, max_body_bytes) =
+            (std::ptr::null(), Text::new(b""), 1000, 64);
+        Self {
+            method,
+            url,
+            headers,
+            header_count: 0,
+            body,
+            connect_timeout_ms,
+            total_timeout_ms,
+            max_body_bytes,
+            flags: 0,
+            max_redirects: 0,
+            head: None,
+            allow_address: None,
+            low_speed_bytes: 0,
+            low_speed_seconds: 0,
+            cancelled: None,
+        }
+    }
+}
+
 unsafe extern "C" fn abort_sink(context: *mut c_void, _: *const u8, _: usize) -> c_int {
     // SAFETY: the test passes the error-code slot as the context.
     let code = unsafe { CStr::from_ptr(*context.cast::<*const c_char>()) };
@@ -105,4 +129,21 @@ fn ffi_address_filter_needs_direct() {
     assert_eq!(call(Some(&request)), (1, 0, "address_refused".into()));
     request.url = Text::new(good.as_bytes());
     assert_eq!(call(Some(&request)), (0, 200, "internal_error".into()));
+}
+
+unsafe extern "C" fn stop(_: *mut c_void) -> c_int {
+    1
+}
+
+#[test]
+fn ffi_cancel_allows_no_total_and_stops_the_call() {
+    let url = format!("http://127.0.0.1:{}/", serve(None));
+    let mut request = FetchRequest::for_test(Text::new(url.as_bytes()), 0, 0);
+    request.cancelled = Some(stop);
+    assert_eq!(call(Some(&request)), (2, 0, "internal_error".into()));
+    let url = format!("http://127.0.0.1:{}/", serve(None));
+    request.url = Text::new(url.as_bytes());
+    request.cancelled = None;
+    (request.low_speed_bytes, request.low_speed_seconds) = (1, 1);
+    assert_eq!(call(Some(&request)), (1, 0, "transfer_too_slow".into()));
 }

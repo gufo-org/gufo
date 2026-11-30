@@ -115,25 +115,18 @@ fn name_matches(name: &str, token: &str) -> bool {
 /// curl's `match_ip`: no prefix or `/0` is an exact match, and a prefix
 /// length must be all digits.
 fn ip_matches(ip: IpAddr, token: &str) -> bool {
-    let (network, bits) = match token.split_once('/') {
-        None => (token, 0),
-        Some((_, bits)) if bits.is_empty() || !bits.bytes().all(|b| b.is_ascii_digit()) => {
-            return false;
+    let (network, bits) = token.split_once('/').unwrap_or((token, "0"));
+    if bits.is_empty() || !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let bits = bits.parse::<u8>().unwrap_or(u8::MAX);
+    match (ip, network.parse()) {
+        (IpAddr::V4(ip), Ok(IpAddr::V4(net))) if bits <= 32 => {
+            Ipv4Net::new(net, if bits == 0 { 32 } else { bits }).is_ok_and(|net| net.contains(&ip))
         }
-        Some((network, bits)) => (network, bits.parse().unwrap_or(u32::MAX)),
-    };
-    match ip {
-        IpAddr::V4(ip) => match (network.parse(), bits) {
-            (Ok(network), 0..=32) => Ipv4Net::new(network, if bits == 0 { 32 } else { bits as u8 })
-                .is_ok_and(|net| net.contains(&ip)),
-            _ => false,
-        },
-        IpAddr::V6(ip) => match (network.parse(), bits) {
-            (Ok(network), 0..=128) => {
-                Ipv6Net::new(network, if bits == 0 { 128 } else { bits as u8 })
-                    .is_ok_and(|net| net.contains(&ip))
-            }
-            _ => false,
-        },
+        (IpAddr::V6(ip), Ok(IpAddr::V6(net))) if bits <= 128 => {
+            Ipv6Net::new(net, if bits == 0 { 128 } else { bits }).is_ok_and(|net| net.contains(&ip))
+        }
+        _ => false,
     }
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 use http::header::{HeaderMap, PROXY_AUTHORIZATION};
 use http::{HeaderName, HeaderValue, Uri};
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
+use hyper_util::client::legacy::connect::dns::Name;
 use hyper_util::client::legacy::connect::proxy::Tunnel;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -67,58 +67,50 @@ impl AsyncWrite for Socket {
     }
 }
 
-/// The system resolver, or the addresses already resolved and filtered;
-/// failures are named `resolve_failed`.
+/// The system resolver, or the addresses `resolve` already filtered, so
+/// that the connector never resolves on its own.
 #[derive(Clone)]
-enum Resolver {
-    System(GaiResolver),
-    Fixed(Vec<SocketAddr>),
-}
+struct Resolver(Option<Vec<SocketAddr>>);
 
 impl Service<Name> for Resolver {
     type Response = std::vec::IntoIter<SocketAddr>;
     type Error = Error;
     type Future = Boxed<Self::Response>;
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        match self {
-            Self::System(gai) => gai.poll_ready(cx).map_err(|_| Error::ResolveFailed),
-            Self::Fixed(_) => Poll::Ready(Ok(())),
-        }
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        Poll::Ready(Ok(()))
     }
 
     fn call(&mut self, name: Name) -> Self::Future {
-        match self {
-            Self::System(gai) => {
-                let lookup = gai.call(name);
-                Box::pin(async move {
-                    let found = lookup.await.map_err(|_| Error::ResolveFailed)?;
-                    Ok(found.collect::<Vec<_>>().into_iter())
-                })
-            }
-            Self::Fixed(addresses) => {
-                let addresses = addresses.clone().into_iter();
-                Box::pin(async move { Ok(addresses) })
-            }
-        }
+        let (fixed, name) = (self.0.clone(), name.as_str().to_owned());
+        Box::pin(async move {
+            let addresses = match fixed {
+                Some(fixed) => fixed,
+                None => lookup(&name, 0).await?,
+            };
+            Ok(addresses.into_iter())
+        })
     }
+}
+
+/// `getaddrinfo` on the blocking pool; failures are named `resolve_failed`.
+async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, Error> {
+    let found = tokio::net::lookup_host((host, port)).await.map_err(|_| Error::ResolveFailed)?;
+    Ok(found.collect())
 }
 
 /// The addresses of `host` (IPv6 in brackets) that `allow` accepts.
 async fn resolve(host: &str, port: u16, allow: Allow<'_>) -> Result<Vec<SocketAddr>, Error> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
-    let found: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
+    let found = match bare.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => {
-            tokio::net::lookup_host((bare, port)).await.map_err(|_| Error::ResolveFailed)?.collect()
-        }
+        Err(_) => lookup(bare, port).await?,
     };
     let scope = |address: &SocketAddr| match address {
         SocketAddr::V6(v6) => v6.scope_id(),
         SocketAddr::V4(_) => 0,
     };
-    let allowed: Vec<SocketAddr> =
-        found.into_iter().filter(|address| allow(address.ip(), scope(address))).collect();
+    let allowed: Vec<_> = found.into_iter().filter(|at| allow(at.ip(), scope(at))).collect();
     if allowed.is_empty() { Err(Error::AddressRefused) } else { Ok(allowed) }
 }
 
@@ -157,14 +149,12 @@ pub(crate) async fn connect(
 ) -> Result<Conn, Error> {
     let https = target.scheme_str() == Some("https");
     let config = if https { Some(tls::config(env)?) } else { None };
-    let resolver = match allow {
-        Some(allow) => {
-            let host = target.host().ok_or(Error::InvalidRequest)?;
-            Resolver::Fixed(resolve(host, target.port_u16().unwrap_or(443), allow).await?)
-        }
-        None => Resolver::System(GaiResolver::new()),
+    let (host, port) = (target.host().unwrap_or_default(), target.port_u16().unwrap_or(443));
+    let fixed = match allow {
+        Some(allow) => Some(resolve(host, port, allow).await?),
+        None => None,
     };
-    let mut http = HttpConnector::new_with_resolver(resolver);
+    let mut http = HttpConnector::new_with_resolver(Resolver(fixed));
     http.enforce_http(false);
     http.set_nodelay(true);
     http.set_keepalive(Some(Duration::from_secs(60)));
@@ -187,10 +177,7 @@ pub(crate) async fn connect(
     };
     let stream = Socket(stream.into_inner());
     match config {
-        Some(config) => {
-            let host = target.host().ok_or(Error::InvalidRequest)?;
-            Ok(Conn::Tls(Box::new(tls::handshake(config, host, stream).await?)))
-        }
+        Some(config) => Ok(Conn::Tls(Box::new(tls::handshake(config, host, stream).await?))),
         None => Ok(Conn::Plain(stream)),
     }
 }

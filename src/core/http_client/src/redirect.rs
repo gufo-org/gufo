@@ -3,6 +3,8 @@
 //! percent-encoded as `urlencode_str` does, and the caller's URL gets the same
 //! encoding. A fragment is dropped and a URL with userinfo is refused.
 
+use std::fmt::Write;
+
 use http::HeaderMap;
 use http::header::LOCATION;
 
@@ -68,27 +70,19 @@ fn remove_dots(mut input: &[u8]) -> Vec<u8> {
 /// upper-cased. `<`, `>`, `` ` `` and, in the query, `"` are also encoded,
 /// which curl would send raw, because `http::Uri` refuses them.
 fn encode(out: &mut String, part: &[u8], query: bool) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut at = 0;
     while at < part.len() {
-        let b = part[at];
-        let escape = part.get(at + 1..at + 3).filter(|hex| hex.iter().all(u8::is_ascii_hexdigit));
-        match b {
-            b'%' if escape.is_some() => {
+        let hex = part.get(at + 1..at + 3).filter(|hex| hex.iter().all(u8::is_ascii_hexdigit));
+        match (part[at], hex) {
+            (b'%', Some(hex)) => {
                 out.push('%');
-                escape.into_iter().flatten().for_each(|h| out.push(h.to_ascii_uppercase() as char));
+                out.extend(hex.iter().map(|h| h.to_ascii_uppercase() as char));
                 at += 2;
             }
-            b' ' if query => out.push('+'),
-            b'"' if query => out.push_str("%22"),
-            ..=b' ' | 0x7f.. | b'<' | b'>' | b'`' => {
-                out.extend([
-                    '%',
-                    HEX[usize::from(b >> 4)] as char,
-                    HEX[usize::from(b & 15)] as char,
-                ]);
-            }
-            _ => out.push(b as char),
+            (b' ', _) if query => out.push('+'),
+            (b @ (..=b' ' | 0x7f.. | b'<' | b'>' | b'`'), _) => drop(write!(out, "%{b:02X}")),
+            (b'"', _) if query => out.push_str("%22"),
+            (b, _) => out.push(b as char),
         }
         at += 1;
     }
@@ -114,13 +108,8 @@ fn join(scheme: &[u8], authority: &[u8], path: &[u8], query: Option<&[u8]>) -> O
 /// The caller's URL, encoded as a redirect target would be.
 pub(crate) fn normalize(url: &str) -> Result<String, Error> {
     let parts = split(url.as_bytes());
-    match (parts.scheme, parts.authority) {
-        (Some(scheme), Some(authority)) => {
-            join(scheme, authority, &remove_dots(parts.path), parts.query)
-        }
-        _ => None,
-    }
-    .ok_or(Error::InvalidRequest)
+    let (scheme, authority) = parts.scheme.zip(parts.authority).ok_or(Error::InvalidRequest)?;
+    join(scheme, authority, &remove_dots(parts.path), parts.query).ok_or(Error::InvalidRequest)
 }
 
 /// The `Location` to follow: `None` without a non-empty one, and a protocol
@@ -143,7 +132,6 @@ pub(crate) fn location(headers: &HeaderMap) -> Result<Option<&[u8]>, Error> {
 /// `https_only` refuses an `http` target.
 pub(crate) fn resolve(base: &str, location: &[u8], https_only: bool) -> Result<String, Error> {
     let (base, next) = (split(base.as_bytes()), split(location));
-    let base_authority = base.authority.unwrap_or_default();
     let (scheme, authority, path, query) = match (next.scheme, next.authority) {
         (Some(scheme), authority) => {
             (scheme, authority.unwrap_or_default(), remove_dots(next.path), next.query)
@@ -163,7 +151,7 @@ pub(crate) fn resolve(base: &str, location: &[u8], https_only: bool) -> Result<S
                 remove_dots(&merged)
             };
             let query = if next.path.is_empty() { next.query.or(base.query) } else { next.query };
-            (base.scheme.unwrap_or_default(), base_authority, path, query)
+            (base.scheme.unwrap_or_default(), base.authority.unwrap_or_default(), path, query)
         }
     };
     let url = join(scheme, authority, &path, query).ok_or(Error::RedirectRefused)?;

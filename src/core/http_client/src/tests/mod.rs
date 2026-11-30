@@ -99,11 +99,12 @@ fn get(url: &str) -> Request<'_> {
         headers: &[],
         body: b"",
         connect_timeout: Duration::from_secs(5),
-        total_timeout: Duration::from_secs(5),
+        total_timeout: Some(Duration::from_secs(5)),
         max_body_bytes: 1 << 20,
         https_only: false,
         direct: false,
         max_redirects: 0,
+        low_speed: None,
     }
 }
 
@@ -135,7 +136,7 @@ fn run_with(
     std::fs::write(&ca, CA).unwrap();
     let mut pairs = vec![("NIX_SSL_CERT_FILE", ca.to_str().unwrap())];
     pairs.extend_from_slice(extra);
-    let hooks = Hooks { head: Some(&mut head), body: &mut sink, allow };
+    let hooks = Hooks { head: Some(&mut head), body: &mut sink, allow, cancelled: None };
     let result = crate::fetch::run(request, hooks, &env(&pairs));
     std::fs::remove_file(ca).unwrap();
     (result, body, url)
