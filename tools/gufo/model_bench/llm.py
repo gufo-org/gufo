@@ -212,7 +212,7 @@ class Session:
     def request(self, base_url: str, prompt: str, max_tokens: int, *, index: int = 0,
                 messages: list[dict[str, Any]] | None = None,
                 cache_prompt: bool | None = "default",  # type: ignore[assignment]
-                extra_body: dict[str, Any] | None = None) -> RequestObservation:
+                extra_body: dict[str, Any] | None = None, raw: bool = False) -> RequestObservation:
         if self.target == "reference" and self.reference_kind == "ds4":
             extra_body = {"thinking": {"type": "disabled"}, **(extra_body or {})}
         use_log = self.target == "reference" and self.reference_kind == "ds4"
@@ -223,7 +223,7 @@ class Session:
             timeout_seconds=REQUEST_TIMEOUT, client_id=CLIENT_ID, concurrency=1,
             repetition=1, request_index=index, endpoint_profile=self.profile,
             cache_prompt=self.cache_prompt if cache_prompt == "default" else cache_prompt, messages=messages,
-            extra_body=extra_body,
+            extra_body=extra_body, raw=raw,
         )
         if use_log:
             from ds4.server_metrics import request_metrics
@@ -495,7 +495,14 @@ TASKS = {
     # Thinking is enabled per request so the cached prefix turn renders unchanged.
     "thinking": ("\n\nHow many distinct words appear in the passage above, and which three are "
                  "the most frequent? Work through it carefully before answering."),
+    # Fully predictable output as a text completion (no chat template): chat
+    # models may reason before a chat `repetition` (Inkling 2 Mini spends 256
+    # tokens on whether it may repeat the text), so its timed tokens are not a
+    # copy. Here the copy starts at the first generated token. (A request to
+    # repeat it, as in `repetition`, was sometimes refused as copyrighted text.)
+    "raw-copy": "\n\nThe passage above, repeated word for word:\n\n",
 }
+RAW_WORKLOADS = {"raw-copy"}
 THINKING_WORKLOAD = "thinking"
 
 
@@ -526,18 +533,34 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
     extra = ({"chat_template_kwargs": {"enable_thinking": True}, "reasoning_effort": "high"}
              if task == THINKING_WORKLOAD else None)
     for attempt in range(4):
+        if task in RAW_WORKLOADS:
+            # The prefix is stored by a one-token completion of it; the measured
+            # text continues it (no turns, no template).
+            prefix = synthetic_text(seed + depth, max(1, round(depth / ratio))) + "\n\n" if depth > 0 else ""
+            if prefix:
+                session.request(base_url, prefix, 1, index=attempt, raw=True)
+            new_text = turn_prompt(prompt_tokens, ratio, task=task, depth=depth,
+                                   repetition=repetition, attempt=attempt)
+            observation = session.request(base_url, prefix + new_text, output_tokens, index=attempt, raw=True)
+            expected_words = len(prefix.split()) + len(new_text.split())
+            overhead = 0
+        else:
+            observation, expected_words = None, 0
+            overhead = tokenizer.overhead
         messages: list[dict[str, str]] = []
-        if depth > 0:
+        if observation is None and depth > 0:
             prefix_target = depth - tokenizer.overhead - PREFIX_REPLY_TOKENS
             prefix = synthetic_text(seed + depth, max(1, round(prefix_target / ratio)))
             reply = session.chat_text(base_url, [{"role": "user", "content": prefix}], PREFIX_REPLY_TOKENS,
                                       extra_body=extra)
             messages = [{"role": "user", "content": prefix}, {"role": "assistant", "content": reply}]
-        new_text = turn_prompt(new_target, ratio, task=task, depth=depth,
-                               repetition=repetition, attempt=attempt)
-        messages.append({"role": "user", "content": new_text})
-        observation = session.request(base_url, new_text, output_tokens, index=attempt, messages=messages,
-                                      extra_body=extra)
+        if observation is None:
+            new_text = turn_prompt(new_target, ratio, task=task, depth=depth,
+                                   repetition=repetition, attempt=attempt)
+            messages.append({"role": "user", "content": new_text})
+            observation = session.request(base_url, new_text, output_tokens, index=attempt, messages=messages,
+                                          extra_body=extra)
+            expected_words = sum(len(m["content"].split()) for m in messages if m["role"] == "user")
         if observation.completion_tokens < output_tokens:
             raise RuntimeError(
                 f"depth {depth}: server generated {observation.completion_tokens} of {output_tokens} tokens "
@@ -552,8 +575,7 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
         print(f"  d{depth} attempt {attempt}: cache_n {observation.cached_prompt_tokens} prompt_n "
               f"{observation.prefill_tokens}; recalibrating")
         measured = observation.prefill_tokens + observation.cached_prompt_tokens
-        expected_words = sum(len(m["content"].split()) for m in messages if m["role"] == "user")
-        ratio = (measured - tokenizer.overhead) / expected_words
+        ratio = (measured - overhead) / expected_words
         # Long texts tokenize slightly differently from the 3000-word probe; keep the
         # corrected ratio so later (deeper) points do not repeat the miss.
         tokenizer.ratio = ratio
