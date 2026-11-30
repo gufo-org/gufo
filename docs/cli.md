@@ -171,3 +171,20 @@ gufo bench --model "$MODEL" --n-prompt 2048 --n-gen 128
 
 `gufo eval` sends a pinned set of questions to a running server and grades the
 answers, to check that a setup gives correct results as well as fast ones.
+
+When a request fails before an HTTP status arrives, the report sets that
+question's `execution.status` to `transport_error` and `execution.error_code`
+to one of: `request_timeout`, `invalid_request`, `resolve_failed`,
+`connect_failed`, `proxy_unsupported`, `proxy_failed`, `tls_failed`,
+`certificate_invalid`, `tls_roots_unavailable`, `transfer_failed`,
+`response_incomplete`, `protocol_error`, `response_too_large` or
+`internal_error`. Redirects are not followed.
+
+`gufo eval` reads proxies as curl does: `http_proxy` for `http://` servers
+(`HTTP_PROXY` is ignored except on Windows, where variable names ignore case),
+`https_proxy` or `HTTPS_PROXY` for `https://`
+servers, then `all_proxy` or `ALL_PROXY`, and skips hosts listed in `no_proxy`
+or `NO_PROXY`. Only plain `http://` proxies work; SOCKS and HTTPS proxies fail
+with `proxy_unsupported`. HTTPS servers are verified against
+`NIX_SSL_CERT_FILE` when it is set, otherwise `SSL_CERT_FILE` or
+`SSL_CERT_DIR`, otherwise the system's certificates.
