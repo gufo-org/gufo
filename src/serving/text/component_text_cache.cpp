@@ -2559,14 +2559,15 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse,
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
-    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint) {
+    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint,
+    RequestLora lora) {
   if (cancelled && cancelled())
     return {};
   // Restore copies go beside decoders only on streams decode cannot hold
   // up; a wait for disk writes touches none (AwaitWrites).
   const RestoreRunner restore_copies =
       impl_->resources->restore_beside_decode ? run_copies : RestoreRunner{};
-  auto input = Inputs(prompt.size(), context.get());
+  auto input = Inputs(prompt.size(), lora.Inputs(context.get()));
   cache::PrefixLookup found;
   Impl::Entry* entry = nullptr;
   std::optional<cache::BorrowedLocation> live;
@@ -2747,6 +2748,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     request.state->SetCancellationCheck(cancelled);
     request.state->SetStopAtEos(stop_at_eos);
     impl_->runner->SetPromptContext(*request.state, context);
+    lora.Install(*impl_->runner, *request.state);
     const auto started = Clock::now();
     // Cold Acquire has already reset the slot. Only an attempted restore (or
     // an unusable live frontier) can require another reset before cold use.
@@ -3137,6 +3139,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     }
     // Restore/reset may clear the attachment; install this request again.
     impl_->runner->SetPromptContext(*request.state, context);
+    lora.Install(*impl_->runner, *request.state);
     impl_->runner->ReconcileComponentState(*request.state, request.cached);
     request.restore_time =
         request.restored
@@ -3623,9 +3626,6 @@ ComponentTextCache::Lease::~Lease() {
 }
 ContinuationState& ComponentTextCache::Lease::state() const {
   return *impl_->state;
-}
-bool ComponentTextCache::Lease::cache_hit() const noexcept {
-  return impl_->cached != 0;
 }
 std::size_t ComponentTextCache::Lease::cached_tokens() const noexcept {
   return impl_->cached;

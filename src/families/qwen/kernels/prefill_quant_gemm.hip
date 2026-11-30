@@ -233,10 +233,12 @@ __global__ void ZeroQ8ActTailKernel(void* __restrict__ y, std::size_t batch,
   }
 }
 
-template<bool StoreActivationSum>
-__global__ void BatchedFusedSwiGLUQuantizeQ8_1Kernel(
-    const float* __restrict__ gate, const float* __restrict__ up,
-    void* __restrict__ y, std::size_t batch, std::size_t k) {
+template<bool StoreActivationSum, bool StorePrimal>
+__device__ __forceinline__ void SwiGLUQuantize(const float* __restrict__ gate,
+                                               const float* __restrict__ up,
+                                               void* __restrict__ y,
+                                               std::size_t batch, std::size_t k,
+                                               float* primal) {
   const std::size_t num_blocks = k / 32;
   const std::size_t b_idx =
       (blockIdx.x * (blockDim.x >> 5u)) + (threadIdx.x >> 5u);
@@ -256,6 +258,9 @@ __global__ void BatchedFusedSwiGLUQuantizeQ8_1Kernel(
   const float silu_g = g / (1.0F + expf(-g));
   const float val = silu_g * u;
 
+  if constexpr (StorePrimal)
+    primal[elem_idx] = val;
+
   float max_abs = fabsf(val);
   for (int off = 16; off > 0; off >>= 1) {
     max_abs = fmaxf(max_abs, __shfl_xor(max_abs, off));
@@ -267,6 +272,21 @@ __global__ void BatchedFusedSwiGLUQuantizeQ8_1Kernel(
 
   StoreQ8ActLane<StoreActivationSum>(y, batch, num_blocks, tok, blk, lane_id, d,
                                      q);
+}
+
+template<bool StoreActivationSum>
+__global__ void BatchedFusedSwiGLUQuantizeQ8_1Kernel(
+    const float* __restrict__ gate, const float* __restrict__ up,
+    void* __restrict__ y, std::size_t batch, std::size_t k) {
+  SwiGLUQuantize<StoreActivationSum, false>(gate, up, y, batch, k, nullptr);
+}
+
+__global__ void SwiGLUQuantizeWithPrimalKernel(const float* __restrict__ gate,
+                                               const float* __restrict__ up,
+                                               void* __restrict__ y,
+                                               std::size_t batch, std::size_t k,
+                                               float* primal) {
+  SwiGLUQuantize<true, true>(gate, up, y, batch, k, primal);
 }
 
 // opt-c192-swiglu-epilogue: SwiGLU + tiled Q8_1 quantization straight out of a
@@ -1026,9 +1046,11 @@ void LaunchQuantizeActivationQ8_1FromFp32(const float* fp32_x, void* q8_1_out,
   LaunchZeroQ8ActTail<true>(q8_1_out, batch, k, stream);
 }
 
-void LaunchBatchedFusedSwiGLUQuantizeQ8_1(const float* gate, const float* up,
-                                          void* q8_1_out, std::size_t batch,
-                                          std::size_t k, hipStream_t stream) {
+template<bool StorePrimal>
+static void LaunchSwiGLUQuantize(const float* gate, const float* up,
+                                 void* q8_1_out, float* primal,
+                                 std::size_t batch, std::size_t k,
+                                 hipStream_t stream) {
   if (batch == 0 || k == 0) {
     return;
   }
@@ -1038,10 +1060,29 @@ void LaunchBatchedFusedSwiGLUQuantizeQ8_1(const float* gate, const float* up,
   constexpr unsigned int warps_per_tb = quant_threads / 32;
   const std::size_t quant_grid =
       (total_x_blocks + warps_per_tb - 1) / warps_per_tb;
-  BatchedFusedSwiGLUQuantizeQ8_1Kernel<true>
-      <<<static_cast<unsigned int>(quant_grid), quant_threads, 0, stream>>>(
-          gate, up, q8_1_out, batch, k);
+  if constexpr (StorePrimal) {
+    SwiGLUQuantizeWithPrimalKernel<<<static_cast<unsigned int>(quant_grid),
+                                     quant_threads, 0, stream>>>(
+        gate, up, q8_1_out, batch, k, primal);
+  } else {
+    BatchedFusedSwiGLUQuantizeQ8_1Kernel<true>
+        <<<static_cast<unsigned int>(quant_grid), quant_threads, 0, stream>>>(
+            gate, up, q8_1_out, batch, k);
+  }
   LaunchZeroQ8ActTail<true>(q8_1_out, batch, k, stream);
+}
+
+void LaunchBatchedFusedSwiGLUQuantizeQ8_1(const float* gate, const float* up,
+                                          void* q8_1_out, std::size_t batch,
+                                          std::size_t k, hipStream_t stream) {
+  LaunchSwiGLUQuantize<false>(gate, up, q8_1_out, nullptr, batch, k, stream);
+}
+
+void LaunchSwiGLUQuantizeQ8_1WithPrimal(const float* gate, const float* up,
+                                        void* q8_1_out, float* primal,
+                                        std::size_t batch, std::size_t k,
+                                        hipStream_t stream) {
+  LaunchSwiGLUQuantize<true>(gate, up, q8_1_out, primal, batch, k, stream);
 }
 
 std::size_t QuantizedActivationBytes(std::size_t batch, std::size_t k) {

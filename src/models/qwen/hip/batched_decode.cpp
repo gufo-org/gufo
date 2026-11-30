@@ -142,6 +142,18 @@ SsmControls LaunchSsmControls(const models::QwenLayerWeights& layer,
 
 std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
     std::span<const QwenGpuBatchItem> items) {
+  if (!items.empty() && items.front().executor &&
+      items.front().executor->lora_) {
+    auto& owner = *items.front().executor;
+    DeviceLoraPlan::Submission submission{*owner.lora_, owner.arena_.stream};
+    return ForwardTokenBatchImpl<true>(items);
+  }
+  return ForwardTokenBatchImpl<false>(items);
+}
+
+template<bool Adapted>
+std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
+    std::span<const QwenGpuBatchItem> items) {
   for (const auto& item : items)
     if (item.executor)
       item.executor->CheckReset();
@@ -159,7 +171,15 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
   const std::uint64_t shared_policy = coordinator->policy_.Fingerprint();
   for (std::size_t index = 0; index < items.size(); ++index) {
     QwenGpuExecutor* executor = items[index].executor;
-    if (executor == nullptr || executor->model_.get() != shared_model ||
+    if constexpr (Adapted) {
+      if (executor && !DeviceLoraPlan::Compatible(coordinator->lora_.get(),
+                                                  executor->lora_.get()))
+        throw std::invalid_argument(
+            "Qwen batch has incompatible LoRA selections");
+    }
+    if (executor == nullptr ||
+        (Adapted ? executor->model_.get() : executor->stock_batch_model_) !=
+            shared_model ||
         executor->policy_.Fingerprint() != shared_policy) {
       throw std::invalid_argument(
           "Qwen GPU decode batch sessions are not execution-compatible");
@@ -356,6 +376,10 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
                        scratch.attention.output.data(), batch_size, hidden_size,
                        ssm_inner_size, arena.stream);
     }
+    if constexpr (Adapted)
+      coordinator->lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
+                              scratch.attention.output.data(), batch_size,
+                              arena.stream);
 
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.attention.output.data(),
@@ -370,6 +394,10 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
     LaunchProjection(layer.ffn_down, scratch.ffn.activation.data(),
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena.stream);
+    if constexpr (Adapted)
+      coordinator->lora_->Add(DownSite(layer_index),
+                              scratch.ffn.activation.data(),
+                              scratch.ffn.out.data(), batch_size, arena.stream);
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.ffn.out.data(),
         scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
@@ -398,6 +426,10 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
   LaunchBatchedGPUArgmax(coordinator->d_verification_logits_,
                          scratch.decode.prompt_tokens.data(), batch_size,
                          vocab_size, scratch.ffn.out, arena.stream);
+  if constexpr (Adapted)
+    coordinator->lora_->check_logits(coordinator->d_verification_logits_,
+                                     scratch.decode.prompt_tokens.data(),
+                                     batch_size, vocab_size, arena.stream);
 
   std::array<std::uint32_t, kMaxDecodeBatch> host_frontiers{};
   HIP_CHECK(hipMemcpyAsync(
@@ -418,10 +450,22 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
   }
   HIP_CHECK(hipStreamSynchronize(arena.stream));
 
-  for (std::size_t row = 0; row < batch_size; ++row)
-    (void)CheckedSampleToken(host_frontiers[row], vocab_size);
-  for (std::size_t i = 0; i < items.size(); ++i)
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if constexpr (Adapted) {
+      if (host_frontiers[i] == UINT32_MAX) {
+        ReportNonfiniteLora(items[i].failure);
+        continue;
+      }
+    }
+    (void)CheckedSampleToken(host_frontiers[i], vocab_size);
+  }
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if constexpr (Adapted) {
+      if (host_frontiers[i] == UINT32_MAX)
+        continue;
+    }
     writes[i].Commit(items[i].position + 1, true);
+  }
   return {host_frontiers.begin(),
           host_frontiers.begin() + static_cast<std::ptrdiff_t>(batch_size)};
 }
@@ -444,6 +488,19 @@ QwenGpuExecutor::ForwardDecodeEquivalentVerificationChunk(
 
 std::vector<std::vector<tokenization::TokenId>>
 QwenGpuExecutor::ForwardVerificationBatch(
+    std::span<const QwenGpuVerificationItem> items) {
+  if (!items.empty() && items.front().executor &&
+      items.front().executor->lora_) {
+    auto& owner = *items.front().executor;
+    DeviceLoraPlan::Submission submission{*owner.lora_, owner.arena_.stream};
+    return ForwardVerificationBatchImpl<true>(items);
+  }
+  return ForwardVerificationBatchImpl<false>(items);
+}
+
+template<bool Adapted>
+std::vector<std::vector<tokenization::TokenId>>
+QwenGpuExecutor::ForwardVerificationBatchImpl(
     std::span<const QwenGpuVerificationItem> items) {
   for (const auto& item : items)
     if (item.executor)
@@ -469,7 +526,15 @@ QwenGpuExecutor::ForwardVerificationBatch(
   for (std::size_t index = 0; index < items.size(); ++index) {
     const auto& item = items[index];
     const auto* executor = item.executor;
-    if (executor == nullptr || executor->model_ != coordinator.model_ ||
+    if constexpr (Adapted) {
+      if (executor && !DeviceLoraPlan::Compatible(coordinator.lora_.get(),
+                                                  executor->lora_.get()))
+        throw std::invalid_argument(
+            "Qwen batch has incompatible LoRA selections");
+    }
+    if (executor == nullptr ||
+        (Adapted ? executor->model_.get() : executor->stock_batch_model_) !=
+            coordinator.model_.get() ||
         executor->policy_.Fingerprint() != policy ||
         executor->capture_prompt_hidden_ != capture_prompt_hidden_ ||
         !std::ranges::equal(executor->arena_.GetTargetLayerCapture(),
@@ -764,6 +829,10 @@ QwenGpuExecutor::ForwardVerificationBatch(
                        scratch.attention.output.data(), batch_size, hidden_size,
                        ssm_inner_size, arena_.stream);
     }
+    if constexpr (Adapted)
+      coordinator.lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
+                             scratch.attention.output.data(), batch_size,
+                             arena_.stream);
 
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.attention.output.data(),
@@ -778,6 +847,10 @@ QwenGpuExecutor::ForwardVerificationBatch(
     LaunchProjection(layer.ffn_down, scratch.ffn.activation.data(),
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena_.stream);
+    if constexpr (Adapted)
+      coordinator.lora_->Add(DownSite(layer_index),
+                             scratch.ffn.activation.data(),
+                             scratch.ffn.out.data(), batch_size, arena_.stream);
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.ffn.out.data(),
         scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);
@@ -836,6 +909,9 @@ QwenGpuExecutor::ForwardVerificationBatch(
   auto* const d_out_tokens = scratch.decode.prompt_tokens.data();
   LaunchBatchedGPUArgmax(logits_buffer, d_out_tokens, batch_size, vocab_size,
                          scratch.ffn.out, arena_.stream);
+  if constexpr (Adapted)
+    coordinator.lora_->check_logits(logits_buffer, d_out_tokens, batch_size,
+                                    vocab_size, arena_.stream);
   std::array<tokenization::TokenId, kMaxRows> host_predictions{};
   HIP_CHECK(hipMemcpyAsync(host_predictions.data(), d_out_tokens,
                            batch_size * sizeof(tokenization::TokenId),
@@ -858,20 +934,32 @@ QwenGpuExecutor::ForwardVerificationBatch(
     }
   }
   HIP_CHECK(hipStreamSynchronize(arena_.stream));
-  for (std::size_t row = 0; row < batch_size; ++row)
-    (void)CheckedSampleToken(host_predictions[row], vocab_size);
   std::vector<std::vector<tokenization::TokenId>> predictions;
   predictions.reserve(items.size());
   for (std::size_t index = 0; index < items.size(); ++index) {
     const auto& item = items[index];
-    predictions.emplace_back(
-        host_predictions.begin() + offsets[index],
-        host_predictions.begin() + offsets[index] + item.tokens.size());
+    const auto rows =
+        std::span(host_predictions).subspan(offsets[index], item.tokens.size());
+    if constexpr (Adapted) {
+      if (std::ranges::find(rows, UINT32_MAX) != rows.end()) {
+        ReportNonfiniteLora(item.failure);
+        predictions.emplace_back();
+        continue;
+      }
+    }
+    for (const auto token : rows)
+      (void)CheckedSampleToken(token, vocab_size);
+    predictions.emplace_back(rows.begin(), rows.end());
   }
-  for (std::size_t i = 0; i < items.size(); ++i)
-    writes[i].Commit(
-        items[i].position + static_cast<std::uint32_t>(items[i].tokens.size()),
-        false);
+  for (std::size_t index = 0; index < items.size(); ++index) {
+    if constexpr (Adapted) {
+      if (predictions[index].empty())
+        continue;
+    }
+    const auto& item = items[index];
+    writes[index].Commit(
+        item.position + static_cast<std::uint32_t>(item.tokens.size()), false);
+  }
   return predictions;
 }
 

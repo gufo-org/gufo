@@ -133,25 +133,6 @@ std::string ResponseRequestId(const std::string& response) {
   return response.substr(begin, response.find("\r\n", begin) - begin);
 }
 
-// The body of a chunked HTTP/1.1 response, as the client reassembles it.
-std::string ChunkedBody(const std::string& response) {
-  std::size_t cursor = response.find("\r\n\r\n");
-  assert(cursor != std::string::npos);
-  cursor += 4;
-  std::string body;
-  for (;;) {
-    const auto line_end = response.find("\r\n", cursor);
-    assert(line_end != std::string::npos);
-    const auto size =
-        std::stoul(response.substr(cursor, line_end - cursor), nullptr, 16);
-    if (size == 0) {
-      return body;
-    }
-    body += response.substr(line_end + 2, size);
-    cursor = line_end + 2 + size + 2;
-  }
-}
-
 // `--trace` keeps what a text request carried in and out under the id the
 // logs name. Polls and other routes stay out.
 void TestContentTrace() {

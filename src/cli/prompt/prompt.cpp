@@ -277,26 +277,28 @@ int RunPrompt(const ext::Registry& registry, TextCommandLine line,
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  if (provider != nullptr && provider->prompt_driver == nullptr &&
-      provider->create != nullptr) {
-    if (!PrepareForProvider(provider_options, *provider, false, &opt))
-      return 2;
-    return RunRunnerPrompt(opt, model_load_start);
+  const bool shared = provider && provider->create &&
+                      (!provider->prompt_driver || opt.lora.Requested());
+  if (!shared && opt.lora.Requested()) {
+    std::cerr << "Error: selected provider has no text LoRA runner\n";
+    return 1;
   }
-  if (provider == nullptr || provider->prompt_driver == nullptr) {
+  if (!shared && (!provider || !provider->prompt_driver)) {
     std::cerr << "Error: unsupported model architecture for prompt\n";
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  if (!PrepareForProvider(provider_options, *provider, true, &opt)) {
+  if (!PrepareForProvider(provider_options, *provider, !shared, &opt)) {
     PrintModelLoadTime(model_load_start, false);
     return 2;
   }
-  if (!ResolvePromptSampling(*provider, *reader, &opt)) {
+  if ((!shared || opt.lora.Requested()) &&
+      !ResolvePromptSampling(*provider, *reader, &opt)) {
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  return provider->prompt_driver(opt, *reader, model_load_start);
+  return shared ? RunRunnerPrompt(opt, model_load_start)
+                : provider->prompt_driver(opt, *reader, model_load_start);
 }
 
 int RunChat(const ext::Registry& registry, TextCommandLine line,
@@ -354,26 +356,28 @@ int RunChat(const ext::Registry& registry, TextCommandLine line,
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  if (provider != nullptr && provider->chat_driver == nullptr &&
-      provider->create != nullptr) {
-    if (!PrepareForProvider(provider_options, *provider, false, &opt))
-      return 2;
-    return RunRunnerChat(opt, model_load_start);
+  const bool shared = provider && provider->create &&
+                      (!provider->chat_driver || opt.lora.Requested());
+  if (!shared && opt.lora.Requested()) {
+    std::cerr << "Error: selected provider has no text LoRA runner\n";
+    return 1;
   }
-  if (provider == nullptr || provider->chat_driver == nullptr) {
+  if (!shared && (!provider || !provider->chat_driver)) {
     std::cerr << "Error: unsupported model architecture for chat\n";
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  if (!PrepareForProvider(provider_options, *provider, true, &opt)) {
+  if (!PrepareForProvider(provider_options, *provider, !shared, &opt)) {
     PrintModelLoadTime(model_load_start, false);
     return 2;
   }
-  if (!ResolvePromptSampling(*provider, *reader, &opt)) {
+  if ((!shared || opt.lora.Requested()) &&
+      !ResolvePromptSampling(*provider, *reader, &opt)) {
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  return provider->chat_driver(opt, *reader, model_load_start);
+  return shared ? RunRunnerChat(opt, model_load_start)
+                : provider->chat_driver(opt, *reader, model_load_start);
 }
 
 }  // namespace gufo::cli
