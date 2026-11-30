@@ -69,6 +69,15 @@ struct DeviceLoraPlan {
   void AddFp16(std::size_t site, const void* x, float* y, std::size_t rows,
                hipStream_t stream) const;
 
+  void AddEmbedding(std::size_t site, const int* ids, float* y,
+                    std::uint32_t rows, hipStream_t stream) const;
+  void AddIndexed(std::size_t site, const float* x, float* y,
+                  std::uint32_t pairs, LowRankRoutes routes,
+                  hipStream_t stream) const;
+  void AddIndexedFp16(std::size_t site, const void* x, void* y,
+                      std::uint32_t pairs, LowRankRoutes routes,
+                      hipStream_t stream) const;
+
   static bool Install(std::unique_ptr<DeviceLoraPlan>& current,
                       std::unique_ptr<DeviceLoraPlan>& retired,
                       const void* model, std::size_t site_count,

@@ -1,6 +1,7 @@
 // Speculative verification and drafting against one-token decoding (GPU).
 //
-//   inkling2_spec_test --model GGUF [--draft DRAFT.gguf] [--ids IDS]
+//   inkling2_spec_test --model GGUF [--draft DRAFT.gguf] [--lora ADAPTER.gguf]
+//   [--ids IDS]
 //                      [--prompt 600] [--tokens 48]
 //
 // 1. A reference session decodes --tokens greedy tokens one at a time. Another
@@ -52,7 +53,7 @@ std::int32_t Argmax(std::span<const float> l) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string model, draft, ids_in;
+  std::string model, draft, ids_in, lora;
   bool generic_loop = false;
   int prompt = 600, tokens = 48;
   double min_acceptance = 0.2;  // 63.5% on the built-in prompt (UD-Q4_K_XL)
@@ -61,6 +62,8 @@ int main(int argc, char** argv) {
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (k == "--model")
       model = next();
+    else if (k == "--lora")
+      lora = next();
     else if (k == "--generic-loop")
       generic_loop = true;
     else if (k == "--draft")
@@ -109,7 +112,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (generic_loop) {
-    if (!draft.empty() || !engine->uses_generic_loop_messages()) {
+    if (!draft.empty() || !lora.empty() ||
+        !engine->uses_generic_loop_messages()) {
       std::fprintf(stderr,
                    "generic-loop requires a stock model with a generic expert "
                    "before the final looped core block\n");
@@ -152,6 +156,21 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "draft: %s\n", err.c_str());
     return 1;
   }
+  std::shared_ptr<const gufo::ext::TextLoraSelection> selection;
+  if (!lora.empty()) {
+    auto adapter = engine->RegisterLora(lora);
+    gufo::ext::TextLoraTerm term{adapter.handle, 1.0F, {}};
+    for (auto rank : adapter.ranks)
+      term.multipliers.push_back(adapter.alpha == 0 ? 1.0F
+                                                    : adapter.alpha / rank);
+    selection =
+        std::make_shared<gufo::ext::TextLoraSelection>(1, std::move(term));
+  }
+  auto session = [&] {
+    auto s = engine->NewSession();
+    engine->InstallLora(*s, selection);
+    return s;
+  };
   const std::size_t V = engine->config().n_vocab_text;
   const std::span<const std::int32_t> p(ids);
   int failures = 0;
@@ -166,7 +185,7 @@ int main(int argc, char** argv) {
       dp[g] = ids;
       for (int i = 0; i < 150 * g; ++i)
         dp[g].push_back(3000 + (i * 7907 + g * 13) % 40000);
-      ds.push_back(engine->NewSession());
+      ds.push_back(session());
       engine->Forward(*ds.back(), dp[g]);
     }
     std::vector<std::vector<std::int32_t>> dt(kD);        // tokens each decoded
@@ -229,15 +248,15 @@ int main(int argc, char** argv) {
       }
       ++round;
     };
-    auto pre = engine->NewSession();
+    auto pre = session();
     engine->Forward(*pre, long_prompt, {}, &yield);
     const std::vector<float> yielded = pre->logits();
-    auto plain = engine->NewSession();
+    auto plain = session();
     engine->Forward(*plain, long_prompt);
     long bad = std::memcmp(yielded.data(), plain->logits().data(), V * 4) != 0;
     long rows = 0;
     for (int g = 0; g < kD; ++g) {
-      auto lone = engine->NewSession();
+      auto lone = session();
       engine->Forward(*lone, dp[g]);
       for (std::size_t i = 0; i < dl[g].size(); ++i) {
         engine->Decode(*lone, dt[g][i]);
@@ -253,7 +272,7 @@ int main(int argc, char** argv) {
   }
 
   // reference: one token at a time
-  auto ref = engine->NewSession();
+  auto ref = session();
   engine->Forward(*ref, p);
   std::vector<std::int32_t> want{Argmax(ref->logits())};
   std::vector<std::vector<float>> lg;
@@ -266,7 +285,7 @@ int main(int argc, char** argv) {
   // 2 to 8 rows (a draft cycle), and the wide copy steps (int8 WMMA
   // projections, grouped MoE, chunked attention)
   for (int R : {2, 3, 4, 5, 6, 7, 8, 9, 16, 33, 64}) {
-    auto sp = engine->NewSession();
+    auto sp = session();
     engine->Forward(*sp, p);
     std::uint32_t rng = 12345u + static_cast<std::uint32_t>(R);
     long rows = 0, bad = 0;
@@ -305,7 +324,7 @@ int main(int argc, char** argv) {
       pr[g] = ids;
       for (int i = prompt; i < lens[g]; ++i)
         pr[g].push_back(2000 + (i * 104729 + g * 31) % 60000);
-      auto r = engine->NewSession();
+      auto r = session();
       engine->Forward(*r, pr[g]);
       wt[g].push_back(Argmax(r->logits()));
       for (int i = 0; i < tokens + 8; ++i) {
@@ -319,7 +338,7 @@ int main(int argc, char** argv) {
       std::vector<std::unique_ptr<gufo::models::inkling2::Session>> ss;
       std::vector<gufo::models::inkling2::Session*> sp;
       for (int g = 0; g < kS; ++g) {
-        ss.push_back(engine->NewSession());
+        ss.push_back(session());
         engine->Forward(*ss.back(), pr[g]);
         sp.push_back(ss.back().get());
       }
@@ -342,7 +361,7 @@ int main(int argc, char** argv) {
     {
       std::vector<std::unique_ptr<gufo::models::inkling2::Session>> ss;
       for (int g = 0; g < kS; ++g) {
-        ss.push_back(engine->NewSession());
+        ss.push_back(session());
         engine->Forward(*ss.back(), pr[g]);
       }
       std::uint32_t rng = 777u;
@@ -431,14 +450,14 @@ int main(int argc, char** argv) {
       return 1;
     }
     const std::vector<std::int32_t> chat(pt.ids.begin(), pt.ids.end());
-    auto plain = engine->NewSession();
+    auto plain = session();
     engine->Forward(*plain, chat);
     std::vector<std::int32_t> want{Argmax(plain->logits())};
     while (static_cast<int>(want.size()) < tokens + 8) {
       engine->Decode(*plain, want.back());
       want.push_back(Argmax(plain->logits()));
     }
-    auto sp = engine->NewSession();
+    auto sp = session();
     engine->Forward(*sp, chat);
     std::vector<std::int32_t> got{Argmax(sp->logits())};
     std::span<const float> out;
@@ -486,7 +505,7 @@ int main(int argc, char** argv) {
       std::vector<std::int32_t> q = ids;
       for (int i = 0; i < 300 * g; ++i)
         q.push_back(ids[static_cast<std::size_t>(i) % ids.size()]);
-      ss.push_back(engine->NewSession());
+      ss.push_back(session());
       engine->Forward(*ss.back(), q);
       anchors.push_back(Argmax(ss.back()->logits()));
     }
@@ -514,7 +533,7 @@ int main(int argc, char** argv) {
   }
   {
     // GPU linear sampling vs host FP64 reference + ReadVerifyRows check
-    auto s = engine->NewSession();
+    auto s = session();
     engine->Forward(*s, p);
     std::vector<std::int32_t> toks(want.begin(), want.begin() + 8);
     std::span<const float> out;

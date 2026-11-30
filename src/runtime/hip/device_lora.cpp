@@ -188,4 +188,25 @@ void DeviceLoraPlan::AddFp16(std::size_t site, const void* x, float* y,
                          f.inputs, f.outputs, f.rank, stream);
 }
 
+void DeviceLoraPlan::AddIndexed(std::size_t site, const float* x, float* y,
+                                std::uint32_t pairs, LowRankRoutes routes,
+                                hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchIndexedLowRankAdd(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
+                            f.rank, routes, stream);
+}
+void DeviceLoraPlan::AddIndexedFp16(std::size_t site, const void* x, void* y,
+                                    std::uint32_t pairs, LowRankRoutes routes,
+                                    hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchIndexedLowRankAddFp16(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
+                                f.rank, routes, stream);
+}
+void DeviceLoraPlan::AddEmbedding(std::size_t site, const int* ids, float* y,
+                                  std::uint32_t rows,
+                                  hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchEmbeddingLowRankAdd(ids, f.a, f.b, m, y, rows, f.outputs, f.rank,
+                              stream);
+}
 }  // namespace gufo::hip
