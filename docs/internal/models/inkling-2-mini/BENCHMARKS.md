@@ -166,6 +166,25 @@ Every output is unchanged, and so are the chat and code rows (code questions
 62.4 / 86.5 / 72.8 against 62.4 / 85.0 / 70.2, 8K chat 84.5 against 83.7,
 short chat 94.5 against 94.6).
 
+Several users copying (raw-copy as above, each user a distinct passage after
+a shared prefix, every user's context stored before the timed wave, total
+tok/s): batched steps proposed copies only for sampled requests, so greedy
+users drafted every copied token. Greedy users now copy first as a lone
+request would (the 12-token match, or a source beyond DFlash2's window after
+6), with up to every row the step has left:
+
+| Users, context | DSpark before | DSpark | DFlash2 before | DFlash2 |
+| --- | ---: | ---: | ---: | ---: |
+| 8, 0 | 161.2 | 170.5 | 144.0 | 242.6 |
+| 8, 8,192 | 147.5 | 181.4 | 131.7 | 243.7 |
+| 4, 65,536 | 52.1 | 140.1 | 55.6 | 181.6 |
+
+(Eight users at 64K missed the cache: eight 66K contexts exceed the RAM cache
+beside the live state.) Outputs are unchanged, and so is chat with 8 users
+(short prompts 161.6 / 161.7 against 163.8 and one wave at 143.9 that drafted
+a quarter less from its first requests, as some waves of every build do;
+32K 100.5 against 101.7 for DFlash2, 76.6 against 77.4 for DSpark).
+
 On ~10,000-token questions about a pasted `engine.cpp` (greedy, 300 tokens)
 DFlash2 is 5 to 12% behind DSpark: 62.4 / 86.2 / 70.6 against 66.2 / 96.5 /
 79.9 tok/s. Both keep the same drafts per cycle there; DFlash2 verifies more
