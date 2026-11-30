@@ -5,6 +5,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace gufo::models::inkling2::d2 {
@@ -25,9 +26,27 @@ struct KqOut {
   float* xs = nullptr;
 };
 
-/// out = rms_norm(x) * w for rows [0, n) of [n][2304] (F32 and/or F16).
+/// out = rms_norm(x) * w for rows [0, n) of [n][2304] (F32, F16 and/or q).
 void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
-             _Float16* out16, int n, float eps);
+             _Float16* out16, int n, float eps, const KqOut& q = {});
+
+/// q = the int8 copy of F16(x) for rows [0, n) of [n][k] (k % 256 == 0).
+void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q);
+
+/// The context K/V rows of all five layers, in one launch: per layer l, K
+/// (per-head RMS norm, NeoX RoPE at pos0 + r) and V of rows [0, n) into the
+/// F16 rings (row (pos0 + r) % cap).
+struct KvStore5Args {
+  const float* k[5];
+  const float* v[5];
+  const float* knorm[5];
+  _Float16* kc[5];
+  _Float16* vc[5];
+  int cap[5];
+  int ld, pos0, n;
+  float theta, eps;
+};
+void KvStore5(hipStream_t s, const KvStore5Args& a);
 
 /// The two-tap grouped dynamic convolution of one side over block rows:
 /// out[t][c] = sum_tap (base[side][tap][c] + coef[t][side][tap][c / 16]) *
@@ -79,10 +98,13 @@ inline int AttnSplits(int nkeys) {
 void Attn(hipStream_t s, const AttnArgs& a);
 
 /// Top `kout` (16 or kShortlist) (value, id) of each of `rows` rows of
-/// `ld`-strided logits over columns [0, n), largest first (ties: lower id),
-/// from the 16 best of each of 64 slices. ws: rows * 64 * 32 floats.
+/// `ld`-strided logits over columns [0, n), largest first (ties: lower id).
+/// ws: TopKWorkspace(rows, n) floats.
 void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
           float* ws, float* vals, int* ids, int kout = kTopK);
+inline std::size_t TopKWorkspace(int rows, int n) {
+  return static_cast<std::size_t>(rows) * ((n + 31) / 32);
+}
 /// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][2304]), c <
 /// kShortlist.
 void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,

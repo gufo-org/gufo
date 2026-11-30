@@ -336,8 +336,8 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
 }
 
 // d2::TopK (16 and kShortlist) of random rows against a CPU sort (larger
-// first, then lower id; random rows put at most a few of the best 64 in any
-// one slice, so the per-slice stage loses none). Returns the mismatches.
+// first, then lower id; values rounded to 1/64 for ties). Returns the
+// mismatches.
 int CheckTopK(int rows, int n, std::mt19937& rng) {
   std::normal_distribution<float> nd(0.f, 1.f);
   std::vector<float> x(static_cast<std::size_t>(rows) * n);
@@ -347,7 +347,7 @@ int CheckTopK(int rows, int n, std::mt19937& rng) {
   int* ids;
   Hip(hipMalloc(reinterpret_cast<void**>(&dx), x.size() * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&ws),
-                static_cast<std::size_t>(rows) * 64 * 32 * 4));
+                d2::TopKWorkspace(rows, n) * sizeof(float)));
   Hip(hipMalloc(reinterpret_cast<void**>(&vals),
                 static_cast<std::size_t>(rows) * d2::kShortlist * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&ids),

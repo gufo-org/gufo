@@ -113,6 +113,8 @@ prompts of 400 tokens, single user unless noted.
 | Q2_K group scales applied after one WMMA per group instead of in the int8 operand | 820 → 842 µs |
 | Four 16-row tiles per Q2_K head block, or one | 4: 174 VGPRs, 784 µs; 1: 833 µs; 2 (kept): 715 µs |
 | Low-rank (SVD) head for the shortlist | rank 1,024: true top 16 within its top 64 only 0.65 |
+| Width by the long-run rate (argmax E[W] − λ·cost(W), λ = running tokens/ms) instead of each cycle's E[W]/cost(W) | offline on 2,403 full-width cycles +0.9 to +1.2% greedy, −0.2 to +0.7% sampled; over HTTP −0.3% greedy, +0.7 / 0% seeded sampled, 0% at 8K: fewer rows verified, same rate |
+| Acceptance estimate also by the request's recent acceptance (running average, 5 bins) | offline −0.2 to −0.8%: the drafter's probability already carries it. A perfect predictor would give +18% |
 | Batched verification capped at 16 rows | at 8 users every step hit the cap with 93% of the drafts kept; 32 rows with the cost prior extended (8 users: 24–30 rows) +7 to +12% |
 
 ## Host

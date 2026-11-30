@@ -39,10 +39,13 @@ __device__ __forceinline__ float bsum256(float v, float* red) {
   return t;
 }
 
+__device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
+                                        int b, int nb);
+
 // ---- RMS norm: block per row ---------------------------------------------
 __global__ void __launch_bounds__(256)
     k_rms(const float* x, const float* w, float* out, _Float16* out16,
-          float eps) {
+          float eps, KqOut q) {
   __shared__ float red[8];
   const int r = blockIdx.x;
   float v[9], ss = 0.f;
@@ -60,11 +63,10 @@ __global__ void __launch_bounds__(256)
       out[(size_t)r * kEmbd + c] = y;
     if (out16)
       out16[(size_t)r * kEmbd + c] = (_Float16)y;
+    if (q.qa)
+      act_q32(q, (_Float16)y, r, c / 32, kEmbd / 32);
   }
 }
-
-__device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
-                                        int b, int nb);
 
 __device__ __forceinline__ float sigm(float x) {
   return 1.f / (1.f + __expf(-x));
@@ -148,6 +150,14 @@ __global__ void __launch_bounds__(256)
     act_q32(q, y, i / kFf, (i % kFf) / 32, kFf / 32);
 }
 
+// QuantF32: thread per value (k % 256 == 0: whole waves of one 32-value block)
+__global__ void __launch_bounds__(256)
+    k_quant_f32(const float* __restrict__ x, int k, KqOut q) {
+  const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x;
+  const int r = (int)(i / k), c = (int)(i % k);
+  act_q32(q, (_Float16)x[i], r, c / 32, k / 32);
+}
+
 // NeoX rotation of one 128-dim head held as lane values d and d + 64.
 __device__ __forceinline__ void rope_pair(float& x0, float& x1, int d, int p,
                                           float theta) {
@@ -179,6 +189,29 @@ __global__ void __launch_bounds__(64)
   rope_pair(x0, x1, d, *pos + r, theta);
   x[d] = x0;
   x[d + 64] = x1;
+}
+
+// dsp::k_kv_store for layer blockIdx.z of five
+__global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
+  __shared__ float red[2];
+  const int r = blockIdx.x, h = blockIdx.y, l = blockIdx.z, d = threadIdx.x;
+  const float* kr = a.k[l] + (size_t)r * a.ld + h * kHead;
+  float x0 = kr[d], x1 = kr[d + 64];
+  const float ss = wsum(x0 * x0 + x1 * x1);
+  if ((d & 31) == 0)
+    red[d / 32] = ss;
+  __syncthreads();
+  const float inv = rsqrtf((red[0] + red[1]) / kHead + a.eps);
+  x0 = x0 * inv * a.knorm[l][d];
+  x1 = x1 * inv * a.knorm[l][d + 64];
+  const int p = a.pos0 + r;
+  rope_pair(x0, x1, d, p, a.theta);
+  const size_t row = (size_t)(p % a.cap[l]) * kKV + h * kHead;
+  a.kc[l][row + d] = (_Float16)x0;
+  a.kc[l][row + d + 64] = (_Float16)x1;
+  const float* vr = a.v[l] + (size_t)r * a.ld + h * kHead;
+  a.vc[l][row + d] = (_Float16)vr[d];
+  a.vc[l][row + d + 64] = (_Float16)vr[d + 64];
 }
 
 // ---- block attention ------------------------------------------------------
@@ -401,153 +434,235 @@ __global__ void __launch_bounds__(128) k_attn_combine2(AttnArgs a) {
 __device__ __forceinline__ bool before(float v, int i, float w, int j) {
   return v > w || (v == w && i < j);
 }
-// The best (value, id) of a 256-thread block; red: 16 slots.
-__device__ __forceinline__ void bbest(float& v, int& i, float* rv, int* ri) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) {
-    const float ov = __shfl_xor(v, o, 32);
-    const int oi = __shfl_xor(i, o, 32);
-    if (before(ov, oi, v, i)) {
-      v = ov;
-      i = oi;
-    }
-  }
-  __syncthreads();
-  if (threadIdx.x % 32 == 0) {
-    rv[threadIdx.x / 32] = v;
-    ri[threadIdx.x / 32] = i;
-  }
-  __syncthreads();
-  v = rv[0];
-  i = ri[0];
-  for (int w = 1; w < 8; ++w)
-    if (before(rv[w], ri[w], v, i)) {
-      v = rv[w];
-      i = ri[w];
-    }
+// Keys ordered like the floats (larger float, larger key).
+__device__ __forceinline__ uint32_t fkey(float v) {
+  const uint32_t u = __float_as_uint(v);
+  return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
-constexpr int kTkBlocks = 64;
-// Stage 1: grid (kTkBlocks, rows): the top 16 of a contiguous slice, by
-// rounds that each take the best element after the previous one. Each thread
-// keeps its (at most kTkPer) elements of the slice in registers.
-constexpr int kTkPer = 13;  // 64 blocks x 256 threads x 13 >= 200064 columns
-// The best (value, id) of a wave.
-__device__ __forceinline__ void wbest(float& v, int& i) {
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) {
-    const float ov = __shfl_xor(v, o, 32);
-    const int oi = __shfl_xor(i, o, 32);
-    if (before(ov, oi, v, i)) {
-      v = ov;
-      i = oi;
-    }
-  }
+__device__ __forceinline__ float kfloat(uint32_t k) {
+  return __uint_as_float((k & 0x80000000u) ? (k & 0x7FFFFFFFu) : ~k);
 }
-// Each wave takes the top 16 of its threads' elements (16 wave rounds, no
-// block barriers), then wave 0 the top 16 of those 128.
+// Stage 1: the key of each 32-column group's largest value, thread per group
+// (float4 loads when rows are 16-byte aligned).
 __global__ void __launch_bounds__(256)
-    k_topk1w(const float* x, int ld, int n, float* ws) {
-  __shared__ float cv[8][kTopK];
-  __shared__ int ci[8][kTopK];
-  const int row = blockIdx.y, w = threadIdx.x / 32, l = threadIdx.x % 32;
-  const float* xr = x + (size_t)row * ld;
-  const int per = (n + kTkBlocks - 1) / kTkBlocks;
-  const int lo = blockIdx.x * per, hi = min(n, lo + per);
-  float xv[kTkPer];
-#pragma unroll
-  for (int e = 0; e < kTkPer; ++e) {
-    const int c = lo + threadIdx.x + 256 * e;
-    xv[e] = c < hi ? xr[c] : -INFINITY;
-  }
-  float lv = INFINITY;
-  int li = -1;
-  for (int k = 0; k < kTopK; ++k) {
-    float v = -INFINITY;
-    int i = 0x7fffffff;
-#pragma unroll
-    for (int e = 0; e < kTkPer; ++e) {
-      const int c = lo + threadIdx.x + 256 * e;
-      if (c < hi && before(lv, li, xv[e], c) && before(xv[e], c, v, i)) {
-        v = xv[e];
-        i = c;
-      }
-    }
-    wbest(v, i);
-    if (l == 0) {
-      cv[w][k] = v;
-      ci[w][k] = i;
-    }
-    lv = v;
-    li = i;
-  }
-  __syncthreads();
-  if (w != 0)
+    k_tk_gmax(const float* __restrict__ x, int ld, int n, int ng,
+              uint32_t* __restrict__ gk) {
+  const int row = blockIdx.y, g = blockIdx.x * 256 + threadIdx.x;
+  if (g >= ng)
     return;
-  float mv[4];
-  int mi[4];
+  const float4* p = (const float4*)(x + (size_t)row * ld + 32 * g);
+  float m = -INFINITY;
+  if (32 * g + 32 <= n && ld % 4 == 0) {
 #pragma unroll
-  for (int t = 0; t < 4; ++t) {
-    const int e = l + 32 * t;
-    mv[t] = cv[e / kTopK][e % kTopK];
-    mi[t] = ci[e / kTopK][e % kTopK];
-  }
-  float* out = ws + ((size_t)row * kTkBlocks + blockIdx.x) * 2 * kTopK;
-  lv = INFINITY;
-  li = -1;
-  for (int k = 0; k < kTopK; ++k) {
-    float v = -INFINITY;
-    int i = 0x7fffffff;
-#pragma unroll
-    for (int t = 0; t < 4; ++t)
-      if (before(lv, li, mv[t], mi[t]) && before(mv[t], mi[t], v, i)) {
-        v = mv[t];
-        i = mi[t];
-      }
-    wbest(v, i);
-    if (l == 0) {
-      out[k] = v;
-      out[kTopK + k] = __int_as_float(i);
+    for (int i = 0; i < 8; ++i) {
+      const float4 v = p[i];
+      m = fmaxf(m, fmaxf(fmaxf(v.x, v.y), fmaxf(v.z, v.w)));
     }
-    lv = v;
-    li = i;
+  } else {
+    for (int c = 32 * g; c < min(n, 32 * g + 32); ++c)
+      m = fmaxf(m, x[(size_t)row * ld + c]);
   }
+  gk[(size_t)row * ng + g] = fkey(m);
 }
-// Stage 2: block per row over the kTkBlocks x 16 candidates.
-template<int KOUT>
-__global__ void __launch_bounds__(256)
-    k_topk2(const float* ws, int n, float* vals, int* ids) {
-  __shared__ float rv[8];
-  __shared__ int ri[8];
-  const int row = blockIdx.x;
-  const float* w = ws + (size_t)row * kTkBlocks * 2 * kTopK;
-  constexpr int N = kTkBlocks * kTopK;
-  float cv[N / 256];
-  int ci[N / 256];
-#pragma unroll
-  for (int t = 0; t < N / 256; ++t) {
-    const int e = threadIdx.x + 256 * t, b = e / kTopK, k = e % kTopK;
-    cv[t] = w[(size_t)b * 2 * kTopK + k];
-    ci[t] = __float_as_int(w[(size_t)b * 2 * kTopK + kTopK + k]);
-  }
-  float lv = INFINITY;
-  int li = -1;
-  for (int k = 0; k < KOUT; ++k) {
-    float v = -INFINITY;
-    int i = 0x7fffffff;
-#pragma unroll
-    for (int t = 0; t < N / 256; ++t)
-      if (before(lv, li, cv[t], ci[t]) && before(cv[t], ci[t], v, i)) {
-        v = cv[t];
-        i = ci[t];
-      }
-    bbest(v, i, rv, ri);
-    if (threadIdx.x == 0) {
-      const int c = i < n ? i : 0;
-      vals[row * KOUT + k] = v;
-      ids[row * KOUT + k] = c;
+// The kk-th largest key (1-based) among the keys key(i), i < count, MSB first
+// in four 8-bit passes over a 256-bin LDS histogram (1024 threads); *above
+// gets the number of keys larger than it.
+template<class K>
+__device__ uint32_t radix_kth(K key, int count, int kk, unsigned* hist,
+                              int* above) {
+  __shared__ uint32_t s_prefix;
+  __shared__ int s_kk;
+  uint32_t prefix = 0, mask = 0;
+  int left = kk;
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    if (threadIdx.x < 256)
+      hist[threadIdx.x] = 0;
+    __syncthreads();
+    for (int i = threadIdx.x; i < count; i += blockDim.x) {
+      const uint32_t x = key(i);
+      if ((x & mask) == prefix)
+        atomicAdd(&hist[(x >> shift) & 255], 1u);
     }
-    lv = v;
-    li = i;
+    __syncthreads();
+    if (threadIdx.x < 32) {  // wave 0: bins 8l..8l+7, from the top
+      const int l = threadIdx.x;
+      unsigned v[8], sum = 0;
+#pragma unroll
+      for (int b = 0; b < 8; ++b) {
+        v[b] = hist[255 - (8 * l + b)];
+        sum += v[b];
+      }
+      unsigned inc = sum;  // inclusive scan of the lanes' sums
+#pragma unroll
+      for (int o = 1; o < 32; o <<= 1) {
+        const unsigned t = __shfl_up(inc, o, 32);
+        if (l >= o)
+          inc += t;
+      }
+      const unsigned before = inc - sum;
+      if (before < (unsigned)left && inc >= (unsigned)left) {
+        unsigned run = before;
+        for (int b = 0; b < 8; ++b) {
+          if (run + v[b] >= (unsigned)left) {
+            s_prefix = prefix | ((uint32_t)(255 - (8 * l + b)) << shift);
+            s_kk = left - (int)run;
+            break;
+          }
+          run += v[b];
+        }
+      }
+    }
+    __syncthreads();
+    prefix = s_prefix;
+    left = s_kk;
+    mask |= 255u << shift;
+    __syncthreads();
+  }
+  *above = kk - left;
+  return prefix;
+}
+// Stage 2, block of 1024 threads per row: T = the KOUT-th largest group
+// maximum; every value of the top KOUT is in a group whose maximum is >= T:
+// the groups above T (fewer than KOUT) and, by index, at most kTkMaxGroups of
+// those equal to T (enough for the lowest ids among ties). Their values go
+// to LDS; the KOUT-th largest of them V; the values above V and the lowest
+// ids equal to V, ordered.
+constexpr int kTkMaxGroups = 256, kTkThreads = 1024, kTkEqList = 1024;
+template<int KOUT>
+__global__ void __launch_bounds__(kTkThreads)
+    k_tk_select(const float* __restrict__ x, int ld, int n, int ng,
+                const uint32_t* __restrict__ gk, float* vals, int* ids) {
+  __shared__ unsigned hist[256];
+  __shared__ uint32_t ck[kTkMaxGroups * 32];
+  __shared__ int glist[kTkMaxGroups];
+  __shared__ int wsum[2][kTkThreads / 32];
+  __shared__ int s_ngl, s_neq;
+  __shared__ int eq_list[kTkEqList];
+  __shared__ uint32_t sel_k[KOUT];
+  __shared__ int sel_i[KOUT];
+  const int row = blockIdx.x, t = threadIdx.x, l = t % 32, w = t / 32;
+  const uint32_t* g = gk + (size_t)row * ng;
+  int gt_groups;
+  const uint32_t T =
+      radix_kth([&](int i) { return g[i]; }, ng, KOUT, hist, &gt_groups);
+  // ordered compaction of the groups (> T first, then == T), thread t owning
+  // a contiguous run of groups
+  const int per = (ng + kTkThreads - 1) / kTkThreads;
+  const int g0 = t * per, g1 = min(ng, g0 + per);
+  int ngt = 0, neq = 0;
+  for (int i = g0; i < g1; ++i) {
+    const uint32_t k = g[i];
+    ngt += k > T;
+    neq += k == T;
+  }
+  int pgt = ngt, peq = neq;  // inclusive scans
+#pragma unroll
+  for (int o = 1; o < 32; o <<= 1) {
+    const int a = __shfl_up(pgt, o, 32), b = __shfl_up(peq, o, 32);
+    if (l >= o) {
+      pgt += a;
+      peq += b;
+    }
+  }
+  if (l == 31) {
+    wsum[0][w] = pgt;
+    wsum[1][w] = peq;
+  }
+  __syncthreads();
+  int bgt = 0, beq = 0, tgt = 0;
+  for (int i = 0; i < kTkThreads / 32; ++i) {
+    if (i < w) {
+      bgt += wsum[0][i];
+      beq += wsum[1][i];
+    }
+    tgt += wsum[0][i];
+  }
+  {
+    int ogt = bgt + pgt - ngt, oeq = tgt + beq + peq - neq;
+    for (int i = g0; i < g1; ++i) {
+      const uint32_t k = g[i];
+      if (k > T)
+        glist[ogt++] = i;
+      else if (k == T && oeq < kTkMaxGroups)
+        glist[oeq++] = i;
+    }
+  }
+  if (t == 0) {
+    int teq = 0;
+    for (int i = 0; i < kTkThreads / 32; ++i)
+      teq += wsum[1][i];
+    s_ngl = min(kTkMaxGroups, tgt + teq);
+  }
+  __syncthreads();
+  const int ngl = s_ngl, nc = ngl * 32;
+  for (int i = t; i < nc; i += kTkThreads) {
+    const int c = glist[i / 32] * 32 + i % 32;
+    ck[i] = c < n ? fkey(x[(size_t)row * ld + c]) : 0u;
+  }
+  __syncthreads();
+  int nabove;
+  const uint32_t V =
+      radix_kth([&](int i) { return ck[i]; }, nc, KOUT, hist, &nabove);
+  // the values above V, then the lowest ids equal to V
+  if (t == 0) {
+    s_ngl = 0;
+    s_neq = 0;
+  }
+  __syncthreads();
+  for (int i = t; i < nc; i += kTkThreads) {
+    const uint32_t k = ck[i];
+    const int c = glist[i / 32] * 32 + i % 32;
+    if (k > V) {
+      const int p = atomicAdd(&s_ngl, 1);
+      sel_k[p] = k;
+      sel_i[p] = c;
+    }
+  }
+  __syncthreads();
+  // the `need` lowest ids equal to V: ranked within a list of them (or
+  // against every candidate when the list overflows)
+  const int need = KOUT - nabove;  // >= 1
+  for (int i = t; i < nc; i += kTkThreads)
+    if (ck[i] == V) {
+      const int p = atomicAdd(&s_neq, 1);
+      if (p < kTkEqList)
+        eq_list[p] = glist[i / 32] * 32 + i % 32;
+    }
+  __syncthreads();
+  const int neqv = s_neq;
+  if (neqv <= kTkEqList) {
+    for (int e = t; e < neqv; e += kTkThreads) {
+      const int id = eq_list[e];
+      int r = 0;
+      for (int j = 0; j < neqv; ++j)
+        r += eq_list[j] < id;
+      if (r < need) {
+        sel_k[nabove + r] = V;
+        sel_i[nabove + r] = id;
+      }
+    }
+  } else {
+    for (int i = t; i < nc; i += kTkThreads)
+      if (ck[i] == V) {
+        const int id = glist[i / 32] * 32 + i % 32;
+        int r = 0;
+        for (int j = 0; j < nc; ++j)
+          r += ck[j] == V && glist[j / 32] * 32 + j % 32 < id;
+        if (r < need) {
+          sel_k[nabove + r] = V;
+          sel_i[nabove + r] = id;
+        }
+      }
+  }
+  __syncthreads();
+  if (t < KOUT) {  // rank sort: larger first, then lower id
+    const uint32_t k = sel_k[t];
+    const int id = sel_i[t];
+    int r = 0;
+    for (int j = 0; j < KOUT; ++j)
+      r += sel_k[j] > k || (sel_k[j] == k && sel_i[j] < id);
+    vals[(size_t)row * KOUT + r] = kfloat(k);
+    ids[(size_t)row * KOUT + r] = id;
   }
 }
 
@@ -1262,9 +1377,19 @@ __global__ void __launch_bounds__(32)
 }  // namespace
 
 void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
-             _Float16* out16, int n, float eps) {
-  k_rms<<<n, 256, 0, s>>>(x, w, out, out16, eps);
+             _Float16* out16, int n, float eps, const KqOut& q) {
+  k_rms<<<n, 256, 0, s>>>(x, w, out, out16, eps, q);
   Chk("rms");
+}
+void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q) {
+  if (k % 256 != 0)
+    throw std::runtime_error("inkling2 dflash2: quant shape");
+  k_quant_f32<<<(unsigned)((size_t)n * k / 256), 256, 0, s>>>(x, k, q);
+  Chk("quant f32");
+}
+void KvStore5(hipStream_t s, const KvStore5Args& a) {
+  k_kv_store5<<<dim3(a.n, kKvHeads, 5), 64, 0, s>>>(a);
+  Chk("kv store");
 }
 void DynConv(hipStream_t s, const float* x, const float* coef,
              const float* base, int side, float* out, _Float16* out16, int n,
@@ -1298,13 +1423,15 @@ void Attn(hipStream_t s, const AttnArgs& a) {
 }
 void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
           float* ws, float* vals, int* ids, int kout) {
-  if (n > kTkBlocks * 256 * kTkPer)
-    throw std::runtime_error("inkling2 dflash2: top-k row too long");
-  k_topk1w<<<dim3(kTkBlocks, rows), 256, 0, s>>>(logits, ld, n, ws);
+  const int ng = (n + 31) / 32;
+  uint32_t* gk = reinterpret_cast<uint32_t*>(ws);
+  k_tk_gmax<<<dim3((ng + 255) / 256, rows), 256, 0, s>>>(logits, ld, n, ng, gk);
   if (kout == kShortlist)
-    k_topk2<kShortlist><<<rows, 256, 0, s>>>(ws, n, vals, ids);
+    k_tk_select<kShortlist>
+        <<<rows, kTkThreads, 0, s>>>(logits, ld, n, ng, gk, vals, ids);
   else
-    k_topk2<kTopK><<<rows, 256, 0, s>>>(ws, n, vals, ids);
+    k_tk_select<kTopK>
+        <<<rows, kTkThreads, 0, s>>>(logits, ld, n, ng, gk, vals, ids);
   Chk("topk");
 }
 void Select(hipStream_t s, float cap, const SelectBatch& b) {

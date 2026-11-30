@@ -278,7 +278,8 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
     D.cand_i = L.Alloc<int>(R * d2::kShortlist);
     D.wsa = L.Alloc<float>(static_cast<std::size_t>(d2::kHeads) *
                            d2::kAttnSplits * B * (128 + 2));
-    D.tk_ws = L.Alloc<float>(R * 64 * 2 * d2::kTopK);
+    D.tk_ws =
+        L.Alloc<float>(d2::TopKWorkspace(static_cast<int>(R), D.head_rows));
     D.tk_vals = L.Alloc<float>(R * d2::kTopK);
     D.tk_ids = L.Alloc<int>(R * d2::kTopK);
     D.mask = L.Alloc<float>(kE);
@@ -331,40 +332,49 @@ void Drafter::D2Inject(hipStream_t s, State& st, const float* feats,
     return;
   if (pos0 > st.valid || pos0 < st.first)
     st.first = pos0;  // a gap: the context before pos0 is missing
+  Mat w[10];
+  int mm[10];
+  float* y[10];
+  const std::size_t kv = static_cast<std::size_t>(D2::kInjectRows) * 1024;
+  for (int l = 0; l < 5; ++l) {
+    w[2 * l] = D.layer[l].wk;
+    w[2 * l + 1] = D.layer[l].wv;
+    mm[2 * l] = mm[2 * l + 1] = 1024;
+    y[2 * l] = D.kraw + l * kv;
+    y[2 * l + 1] = D.vraw + l * kv;
+  }
+  // the features and the encoded rows straight into the K-quant GEMVs' int8
+  // inputs when every matrix takes them
+  bool kq_kv = true;
+  for (const Mat& x : w)
+    kq_kv = kq_kv && AllK({&x});
+  const bool kq_fc = AllK({&D.fc});
   for (int done = 0; done < n; done += D2::kInjectRows) {
     const int m = std::min(n - done, D2::kInjectRows);
     const float* f = feats + static_cast<std::size_t>(done) * kFeatureFloats;
-    dsp::ToHalf(s, f, static_cast<std::size_t>(m) * kFeatureFloats, D.f16);
-    Gemv(s, D, D.fc, kE, d2::kFeat, D.f16, D.c, m);
-    d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps);
+    if (kq_fc)
+      d2::QuantF32(s, f, m, d2::kFeat, Kq(D, true));
+    else
+      dsp::ToHalf(s, f, static_cast<std::size_t>(m) * kFeatureFloats, D.f16);
+    Gemv(s, D, D.fc, kE, d2::kFeat, D.f16, D.c, m, kq_fc);
+    d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, Kq(D, kq_kv));
     // every layer's K and V of the same encoded rows, quantized once
-    Mat w[10];
-    int mm[10];
-    float* y[10];
-    const std::size_t kv = static_cast<std::size_t>(D2::kInjectRows) * 1024;
+    Gemv(s, D, 10, w, mm, kE, D.c16, y, m, kq_kv);
+    d2::KvStore5Args ka{};
     for (int l = 0; l < 5; ++l) {
-      w[2 * l] = D.layer[l].wk;
-      w[2 * l + 1] = D.layer[l].wv;
-      mm[2 * l] = mm[2 * l + 1] = 1024;
-      y[2 * l] = D.kraw + l * kv;
-      y[2 * l + 1] = D.vraw + l * kv;
+      ka.k[l] = D.kraw + l * kv;
+      ka.v[l] = D.vraw + l * kv;
+      ka.knorm[l] = D.layer[l].k_norm;
+      ka.kc[l] = static_cast<_Float16*>(st.k[l]);
+      ka.vc[l] = static_cast<_Float16*>(st.v[l]);
+      ka.cap[l] = static_cast<int>(st.cap[l]);
     }
-    Gemv(s, D, 10, w, mm, kE, D.c16, y, m);
-    for (int l = 0; l < 5; ++l) {
-      dsp::KvStoreArgs ka{};
-      ka.k = D.kraw + l * kv;
-      ka.v = D.vraw + l * kv;
-      ka.ldk = ka.ldv = 1024;
-      ka.knorm = D.layer[l].k_norm;
-      ka.kc = static_cast<_Float16*>(st.k[l]);
-      ka.vc = static_cast<_Float16*>(st.v[l]);
-      ka.cap = static_cast<int>(st.cap[l]);
-      ka.pos0 = static_cast<int>(pos0 + static_cast<std::size_t>(done));
-      ka.n = m;
-      ka.theta = D.theta;
-      ka.eps = D.eps;
-      dsp::KvStore(s, ka);
-    }
+    ka.ld = 1024;
+    ka.pos0 = static_cast<int>(pos0 + static_cast<std::size_t>(done));
+    ka.n = m;
+    ka.theta = D.theta;
+    ka.eps = D.eps;
+    d2::KvStore5(s, ka);
   }
   st.valid = pos0 + static_cast<std::size_t>(n);
   // no Markov vector: keep its position with the context (checkpoints and

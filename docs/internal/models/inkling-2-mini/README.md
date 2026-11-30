@@ -230,9 +230,15 @@ token order. One pass gives all seven proposals.
   verified. DSpark's prior underrates DFlash2's proposals (0.25 against a
   measured 0.44 at probability 0.4–0.5), and the policy never revisited bins
   its first rejections had lowered.
-- A proposal costs 2.44 ms over HTTP at short context (2.64 before the
+- Shortlist: the top 64 of each row by an exact radix select (the largest
+  value of each 32-column group, the 64th largest of those as a threshold,
+  then the values of the groups that reach it), 79 → 35 µs for 7 rows.
+- Injection (after each verification, the kept rows): the features are
+  quantized straight from F32 for `fc`, its norm writes the int8 input of the
+  ten K/V GEMVs, and one kernel stores the five layers' rows.
+- A proposal costs 2.37 ms over HTTP at short context (2.64 before the
   fusions above, same setup): layers about 1.6, head 0.72, shortlist and
-  selection 0.15.
+  selection 0.08; the injection 0.21 ms per cycle.
 
 ## Serving
 
