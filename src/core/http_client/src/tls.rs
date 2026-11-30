@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore, crypto::ring};
-use tokio::net::TcpStream;
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::Env;
+use crate::connect::Socket;
 use crate::error::{Error, classify};
 
 /// The trust roots nixpkgs curl uses: a non-empty `NIX_SSL_CERT_FILE` alone;
@@ -45,8 +45,8 @@ pub(crate) fn config(env: Env) -> Result<Arc<ClientConfig>, Error> {
 pub(crate) async fn handshake(
     config: Arc<ClientConfig>,
     host: &str,
-    tcp: TcpStream,
-) -> Result<TlsStream<TcpStream>, Error> {
+    tcp: Socket,
+) -> Result<TlsStream<Socket>, Error> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let name = ServerName::try_from(host.to_owned()).map_err(|_| Error::InvalidRequest)?;
     TlsConnector::from(config)
