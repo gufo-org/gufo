@@ -98,10 +98,18 @@ public:
   /// (the tokens the template writes for it), then the invoke token (see
   /// Select). Token ids of each declared name (of every request that may
   /// call one; see Piece()), as the template writes it, and the name tokens
-  /// written since the last header.
+  /// written since the last header. The requirement ends at the call's
+  /// invoke token. Per request.
   bool call_required{false};
   std::vector<std::vector<g::TextRunnerToken>> call_names;
   std::vector<g::TextRunnerToken> call_prefix;
+  /// The required call is the whole reply (no parallel calls): once its
+  /// block closes only the stop token follows. The grammar bans a second
+  /// call there, and a model that reopens a block after it either kept
+  /// writing name tokens the grammar had banned (no token left, #1528) or,
+  /// unmasked, re-plans the call in text until the token limit. Per request.
+  bool single_call{false};
+  bool call_done{false};
   /// The request may call a tool and no response format constrains the
   /// answer: text after a header that is not a declared name may still head a
   /// call (the model sometimes writes one of its own action verbs there,
@@ -282,6 +290,7 @@ struct ImageEntry {
 /// What a request tells the runner beyond its tokens (SetPromptContext).
 struct Inkling2PromptContext final : g::TextPromptContext {
   bool call_required{false};
+  bool single_call{false};
   std::vector<std::vector<g::TextRunnerToken>> call_names;
   /// Any text after a header may head a call (see Inkling2State).
   bool header_names{false};
@@ -672,6 +681,10 @@ public:
     if (max_draft_ > 0)
       context->tokens.assign(tokens->begin(), tokens->end());
     context->call_required = ga::CallRequired(request);
+    // (the grammar's rule: parallel calls only without a response format)
+    context->single_call =
+        context->call_required &&
+        (!request.parallel_tool_calls || request.response_format != nullptr);
     if (!request.tools.empty() &&
         request.tool_choice != g::ChatRequest::ToolChoice::kNone) {
       for (const auto& tool : request.tools) {
@@ -744,6 +757,8 @@ public:
     st.budget_closed = false;
     st.thought_closed = false;
     st.call_required = c != nullptr && c->call_required;
+    st.single_call = c != nullptr && c->single_call;
+    st.call_done = false;
     st.call_names = c != nullptr ? c->call_names : decltype(st.call_names){};
     st.header_names = c != nullptr && c->header_names;
     st.call_prefix.clear();
@@ -985,10 +1000,12 @@ public:
       throw std::runtime_error("Inkling 2 Mini token selection has no logits");
     return Select(st, sampler, raw, st.session().position());
   }
-  /// Whether Inkling's runner-level masks (`budget_closed`, `call_required`)
-  /// allow `tok` in the current block state.
+  /// Whether Inkling's runner-level masks (`budget_closed`, `call_required`,
+  /// `call_done`) allow `tok` in the current block state.
   [[nodiscard]] bool RunnerAllowsToken(const Inkling2State& st,
                                        g::TextRunnerToken tok) const {
+    if (st.call_done)
+      return tok_->IsStop(tok);
     if (st.budget_closed &&
         (st.block == Block::kAfterHeader || st.block == Block::kTool) &&
         tok == t_thinking_)
@@ -1025,11 +1042,18 @@ public:
   }
 
   /// Applies Inkling's runner-level token masks (`budget_closed`,
-  /// `call_required`) to `raw`; returns `raw` unchanged when no mask applies.
+  /// `call_required`, `call_done`) to `raw`; returns `raw` unchanged when no
+  /// mask applies.
   [[nodiscard]] std::span<const float> ApplyRunnerMasks(
       const Inkling2State& st, std::span<const float> raw,
       std::vector<float>& masked) const {
     masked.clear();
+    if (const auto eos = static_cast<g::TextRunnerToken>(tok_->eos_id());
+        st.call_done && eos < raw.size()) {
+      masked.assign(raw.size(), -std::numeric_limits<float>::infinity());
+      masked[eos] = raw[eos];
+      return masked;
+    }
     if (st.budget_closed &&
         (st.block == Block::kAfterHeader || st.block == Block::kTool)) {
       masked.assign(raw.begin(), raw.end());
@@ -1097,6 +1121,11 @@ public:
     // NextBlock() reads `call_prefix` as Piece() did: the name tokens before
     // `token`.
     const Block next = NextBlock(st, token);
+    if (next == Block::kToolBody)
+      st.call_required = false;  // the required call is written (#1528)
+    if (st.single_call && st.block == Block::kToolBody &&
+        token == t_end_message_)
+      st.call_done = true;
     if (token == t_header_)
       st.call_prefix.clear();
     else if ((st.block == Block::kAfterHeader || st.block == Block::kTool) &&
@@ -1180,7 +1209,7 @@ public:
     m.gpu_linear = m.coupled && cfg.temperature >= 0.1F &&
                    !cfg.reasoning_budget && !cfg.penalties_enabled() &&
                    cfg.min_p == 0.0F && !cfg.logprobs && !st.budget_closed &&
-                   !st.call_required;
+                   !st.call_required && !st.call_done;
     if (m.coupled) {
       m.cp.temperature = cfg.temperature;
       m.cp.min_p = cfg.min_p;
@@ -1316,7 +1345,7 @@ public:
         cfg.temperature >= 0.1F && !cfg.constraint && !working.ForcedToken() &&
         !cfg.reasoning_budget && !cfg.penalties_enabled() && cfg.top_k == 0 &&
         cfg.top_p == 1 && cfg.min_p == 0 && !st.budget_closed &&
-        !st.call_required &&
+        !st.call_required && !st.call_done &&
         pos + static_cast<std::size_t>(width) + 1 < max_context_;
     std::array<std::uint64_t, Engine::kMaxVerifyRows + 1> draws{};
     std::array<g::TextRunnerToken, Engine::kMaxVerifyRows> sampled{};
