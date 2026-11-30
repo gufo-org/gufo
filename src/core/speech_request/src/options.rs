@@ -46,9 +46,7 @@ fn valid_sampling(options: &GufoSpeechOptions) -> bool {
 }
 
 fn boolean(root: &Value, name: &str) -> Result<Option<bool>, ()> {
-    root.get(name)
-        .map(|value| value.as_bool().ok_or(()))
-        .transpose()
+    root.get(name).map(|value| value.as_bool().ok_or(())).transpose()
 }
 
 pub fn read(root: &Value, options: &mut GufoSpeechOptions) -> Outcome<'static, ()> {

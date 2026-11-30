@@ -54,11 +54,7 @@ fn tiff(data: &[u8]) -> u32 {
             return 0;
         };
         let fold = |value: usize, &byte: &u8| value << 8 | usize::from(byte);
-        if little {
-            field.iter().rev().fold(0, fold)
-        } else {
-            field.iter().fold(0, fold)
-        }
+        if little { field.iter().rev().fold(0, fold) } else { field.iter().fold(0, fold) }
     };
     if data.len() < 8 || read(2, 2) != 42 {
         return IDENTITY;
@@ -86,18 +82,10 @@ mod tests {
 
     fn exif(little: bool, orientation: u16) -> Vec<u8> {
         let u16b = |value: u16| {
-            if little {
-                value.to_le_bytes()
-            } else {
-                value.to_be_bytes()
-            }
+            if little { value.to_le_bytes() } else { value.to_be_bytes() }
         };
         let u32b = |value: u32| {
-            if little {
-                value.to_le_bytes()
-            } else {
-                value.to_be_bytes()
-            }
+            if little { value.to_le_bytes() } else { value.to_be_bytes() }
         };
         let mut tiff = Vec::new();
         tiff.extend_from_slice(if little { b"II" } else { b"MM" });
@@ -143,10 +131,7 @@ mod tests {
     fn uses_the_first_exif_segment() {
         let first = exif(true, 6);
         let second = exif(true, 3);
-        assert_eq!(
-            of(&jpeg(&[(0xe0, b"JFIF\0"), (0xe1, &first), (0xe1, &second)])),
-            6
-        );
+        assert_eq!(of(&jpeg(&[(0xe0, b"JFIF\0"), (0xe1, &first), (0xe1, &second)])), 6);
     }
 
     #[test]

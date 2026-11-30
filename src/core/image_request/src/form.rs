@@ -14,15 +14,8 @@ const MAX_IMAGE_BYTES: usize = 20 << 20;
 const MAX_PIXELS: usize = 32 << 20;
 const MAX_FIELD_BYTES: usize = 64 << 10;
 /// Fields whose text is JSON.
-const JSON_FIELDS: [&[u8]; 7] = [
-    b"n",
-    b"seed",
-    b"steps",
-    b"stream",
-    b"loras",
-    b"guidance_scale",
-    b"strength",
-];
+const JSON_FIELDS: [&[u8]; 7] =
+    [b"n", b"seed", b"steps", b"stream", b"loras", b"guidance_scale", b"strength"];
 
 pub enum Entry {
     Json(Value),
@@ -84,10 +77,7 @@ impl Form {
 pub fn read(content_type: &[u8], body: &[u8], host: &mut impl Host) -> Outcome<Form> {
     let mut form = Form::default();
     let mut failure = None;
-    let limits = Limits {
-        max_fields: MAX_FIELDS,
-        unique_names: false,
-    };
+    let limits = Limits { max_fields: MAX_FIELDS, unique_names: false };
     let result = multipart::parse(content_type, body, limits, &mut |field| {
         let taken = form.take(field, host);
         taken.map_err(|error| failure = Some(error)).is_ok()

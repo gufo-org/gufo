@@ -21,10 +21,7 @@ pub fn update(host: &mut impl Host, config: &Config, names: &[&[u8]]) -> Result<
     host.lock_store(&directory)?;
     let all = store::read(&directory)?;
     for &name in names {
-        if !all
-            .iter()
-            .any(|installed| installed.name.as_bytes() == name)
-        {
+        if !all.iter().any(|installed| installed.name.as_bytes() == name) {
             return Err(fail(&[b"extension ", name, b" is not installed"]));
         }
     }
@@ -68,25 +65,14 @@ pub fn update(host: &mut impl Host, config: &Config, names: &[&[u8]]) -> Result<
     }
     let sdk = sdk::locate(config)?;
     let tools = sdk::preflight(host, &sdk, !upgrades.is_empty())?;
-    let session = Session {
-        config,
-        sdk: &sdk,
-        tools: &tools,
-        directory: &directory,
-    };
+    let session = Session { config, sdk: &sdk, tools: &tools, directory: &directory };
     for (installed, release) in &upgrades {
         let source = Source {
             kind: "registry".into(),
             location: release.source.clone(),
             revision: release.revision.clone(),
         };
-        let updated = perform(
-            host,
-            &session,
-            &source,
-            installed.replace_builtin,
-            &release.digest,
-        )?;
+        let updated = perform(host, &session, &source, installed.replace_builtin, &release.digest)?;
         print(
             host,
             Stream::Out,

@@ -7,19 +7,14 @@ use crate::fs;
 use crate::host::{Host, Stream, print};
 
 pub fn remove(host: &mut impl Host, config: &Config, name: &[u8]) -> Result<i32> {
-    let Locked {
-        directory,
-        mut installed,
-    } = lock(host, config)?;
+    let Locked { directory, mut installed } = lock(host, config)?;
     let id = find_installed(&installed, name).map_or(name.to_vec(), |m| m.id.clone().into());
     // Partial downloads of this model go too.
     let mut partials = 0;
     if let Some(model) = catalog::load(host, config, false)?.find(&id) {
         for file in model.components.iter().flat_map(|c| &c.files) {
             for suffix in [".part", ".progress"] {
-                let path = directory
-                    .join("downloads")
-                    .join(file.sha256.clone() + suffix);
+                let path = directory.join("downloads").join(file.sha256.clone() + suffix);
                 partials += usize::from(std::fs::remove_file(path).is_ok());
             }
         }
@@ -30,11 +25,7 @@ pub fn remove(host: &mut impl Host, config: &Config, name: &[u8]) -> Result<i32>
         if partials == 0 {
             return Err(fail(&[b"model ", &id, b" is not installed"]));
         }
-        print(
-            host,
-            Stream::Out,
-            &[b"Removed the partial download of ", &id, b"\n"],
-        )?;
+        print(host, Stream::Out, &[b"Removed the partial download of ", &id, b"\n"])?;
         return Ok(0);
     }
     store::write(&directory, &installed)?;

@@ -83,11 +83,7 @@ impl Sink for Callback {
             kind,
             number,
             // An empty buffer's pointer may dangle; C++ gets null instead.
-            text: if text.is_empty() {
-                std::ptr::null()
-            } else {
-                text.as_ptr()
-            },
+            text: if text.is_empty() { std::ptr::null() } else { text.as_ptr() },
             len: text.len(),
         };
         // SAFETY: the caller allows this call (see `Callback`); `event` and
@@ -171,8 +167,7 @@ mod tests {
         } else {
             assert_ne!(event.len, 0);
             // SAFETY: the event's text is readable during the call.
-            seen.texts
-                .push(unsafe { std::slice::from_raw_parts(event.text, event.len) }.to_vec());
+            seen.texts.push(unsafe { std::slice::from_raw_parts(event.text, event.len) }.to_vec());
         }
         0
     }
@@ -185,15 +180,7 @@ mod tests {
     fn run(text: &[u8], seen: &mut Seen) -> GufoJsonParse {
         let context = std::ptr::from_mut(seen).cast();
         // SAFETY: `text` and `seen` outlive the call.
-        unsafe {
-            gufo_json_parse(
-                text.as_ptr(),
-                text.len(),
-                Some(record),
-                Some(error),
-                context,
-            )
-        }
+        unsafe { gufo_json_parse(text.as_ptr(), text.len(), Some(record), Some(error), context) }
     }
 
     #[test]
@@ -206,19 +193,7 @@ mod tests {
         use GufoJsonKind::*;
         assert_eq!(
             seen.kinds,
-            [
-                BeginObject,
-                Key,
-                BeginArray,
-                Number,
-                String,
-                True,
-                False,
-                Null,
-                String,
-                End,
-                End
-            ]
+            [BeginObject, Key, BeginArray, Number, String, True, False, Null, String, End, End]
         );
         assert_eq!(seen.texts, [b"a".to_vec(), b"1.5".to_vec(), b"\n".to_vec()]);
         assert_eq!(seen.numbers[3], 1.5);
@@ -231,10 +206,7 @@ mod tests {
         let mut seen = Seen::default();
         assert_eq!(run(b"[1,]", &mut seen), GufoJsonParse::Rejected);
         assert_eq!(seen.error, b"bad number");
-        let mut seen = Seen {
-            stop_at: Some(1),
-            ..Seen::default()
-        };
+        let mut seen = Seen { stop_at: Some(1), ..Seen::default() };
         assert_eq!(run(b"[1]", &mut seen), GufoJsonParse::Stopped);
         assert!(seen.error.is_empty());
         assert_eq!(seen.kinds, [GufoJsonKind::BeginArray]);
@@ -262,11 +234,8 @@ mod tests {
         text.push(']');
         let mut seen = Seen::default();
         assert_eq!(run(text.as_bytes(), &mut seen), GufoJsonParse::Complete);
-        let texts: Vec<String> = seen
-            .texts
-            .iter()
-            .map(|t| String::from_utf8(t.clone()).unwrap())
-            .collect();
+        let texts: Vec<String> =
+            seen.texts.iter().map(|t| String::from_utf8(t.clone()).unwrap()).collect();
         assert_eq!(texts, expected);
     }
 

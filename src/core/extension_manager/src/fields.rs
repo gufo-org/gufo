@@ -42,9 +42,7 @@ pub fn string(text: &str) -> Value {
 
 /// A count as `json::Value` stores it, a double.
 pub fn number(value: u64) -> Result<Value> {
-    Ok(Value::Number(
-        Number::new(value as f64).ok_or(Error::Internal)?,
-    ))
+    Ok(Value::Number(Number::new(value as f64).ok_or(Error::Internal)?))
 }
 
 #[cfg(test)]

@@ -401,12 +401,7 @@ impl Host for CHost {
             } else {
                 None
             };
-            Ok(QwenScan {
-                matched: raw.matched != 0,
-                progress: raw.progress,
-                end: raw.end,
-                call,
-            })
+            Ok(QwenScan { matched: raw.matched != 0, progress: raw.progress, end: raw.end, call })
         }
     }
 
@@ -419,11 +414,7 @@ impl Host for CHost {
         let scan_fn = self.dialect_scan.ok_or(Error::Internal)?;
         let mut list = Vec::new();
         list.try_reserve(markers.len())?;
-        list.extend(
-            markers
-                .iter()
-                .map(|marker| GufoGenerationBytes::within(marker)),
-        );
+        list.extend(markers.iter().map(|marker| GufoGenerationBytes::within(marker)));
         let mut raw = GufoDialectScan {
             calls: std::ptr::null(),
             call_count: 0,
@@ -490,13 +481,7 @@ impl Host for CHost {
         // SAFETY: the config allows calling `grammar_accepts` with
         // `context`; `arguments` and `accepted` live through the call.
         if unsafe {
-            accepts(
-                self.context,
-                tool,
-                arguments.as_ptr(),
-                arguments.len(),
-                &mut accepted,
-            )
+            accepts(self.context, tool, arguments.as_ptr(), arguments.len(), &mut accepted)
         } != 0
         {
             return Err(Error::Stopped);
@@ -541,13 +526,7 @@ impl Sink for CSink {
                 raw.text = GufoGenerationBytes::within(text);
                 spans_of(&mut raw, spans);
             }
-            Event::ToolDelta {
-                index,
-                name,
-                arguments,
-                begin,
-                complete,
-            } => {
+            Event::ToolDelta { index, name, arguments, begin, complete } => {
                 raw.kind = GufoGenerationEventKind::ToolDelta;
                 raw.index = index;
                 raw.name = GufoGenerationBytes::within(name);
@@ -564,11 +543,7 @@ impl Sink for CSink {
                 raw.text = GufoGenerationBytes::within(text);
                 spans_of(&mut raw, spans);
             }
-            Event::FinalCall {
-                index,
-                name,
-                arguments,
-            } => {
+            Event::FinalCall { index, name, arguments } => {
                 raw.kind = GufoGenerationEventKind::FinalCall;
                 raw.index = index;
                 raw.name = GufoGenerationBytes::within(name);
@@ -652,10 +627,7 @@ pub unsafe extern "C" fn gufo_generation_new(
             Err(Error::NoMemory) => return Some(GufoGenerationStatus::NoMemory),
             Err(_) => return None,
         };
-        let boxed = try_box(GufoGeneration {
-            stream: Stream::new(config),
-            host: CHost::new(raw),
-        });
+        let boxed = try_box(GufoGeneration { stream: Stream::new(config), host: CHost::new(raw) });
         if boxed.is_null() {
             return Some(GufoGenerationStatus::NoMemory);
         }
@@ -694,9 +666,7 @@ pub unsafe extern "C" fn gufo_generation_feed(
         // SAFETY: the caller guarantees `len` readable bytes.
         let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let mut sink = CSink { event, context };
-        let result = generation
-            .stream
-            .feed(bytes, &mut generation.host, &mut sink);
+        let result = generation.stream.feed(bytes, &mut generation.host, &mut sink);
         Some(status(result, &mut sink))
     })
 }

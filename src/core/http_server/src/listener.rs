@@ -59,10 +59,8 @@ impl GufoHttpServer {
             }
             msg
         })?;
-        let bound_port = std_listener
-            .local_addr()
-            .map_err(|err| format!("getsockname() failed: {err}"))?
-            .port();
+        let bound_port =
+            std_listener.local_addr().map_err(|err| format!("getsockname() failed: {err}"))?.port();
 
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
@@ -92,13 +90,9 @@ impl GufoHttpServer {
 
     pub(crate) fn run(&self) -> Result<(), String> {
         let std_listener = {
-            let mut guard = self
-                .listener
-                .lock()
-                .map_err(|_| "listener lock poisoned".to_string())?;
-            guard
-                .take()
-                .ok_or_else(|| "HTTP server has already been run".to_string())?
+            let mut guard =
+                self.listener.lock().map_err(|_| "listener lock poisoned".to_string())?;
+            guard.take().ok_or_else(|| "HTTP server has already been run".to_string())?
         };
 
         let stopped = Arc::clone(&self.stopped);

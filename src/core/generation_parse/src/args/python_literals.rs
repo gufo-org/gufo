@@ -10,11 +10,7 @@ pub fn to_json(value: &[u8]) -> Vec<u8> {
     while i < value.len() {
         let c = value[i];
         if in_string {
-            let length = if c == b'\\' && i + 1 < value.len() {
-                2
-            } else {
-                1
-            };
+            let length = if c == b'\\' && i + 1 < value.len() { 2 } else { 1 };
             out.extend_from_slice(&value[i..i + length]);
             in_string = c != b'"';
             i += length;
@@ -52,9 +48,6 @@ mod tests {
             super::to_json(b"[True, \"True\", None_x, False]"),
             b"[true, \"True\", None_x, false]".to_vec()
         );
-        assert_eq!(
-            super::to_json(b"\"a\\\"None\" None"),
-            b"\"a\\\"None\" null".to_vec()
-        );
+        assert_eq!(super::to_json(b"\"a\\\"None\" None"), b"\"a\\\"None\" null".to_vec());
     }
 }

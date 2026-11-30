@@ -329,9 +329,7 @@ pub unsafe extern "C" fn gufo_image_decode(
         }) else {
             return Status::Internal;
         };
-        let api = usize::try_from(request.api)
-            .ok()
-            .and_then(|api| APIS.get(api));
+        let api = usize::try_from(request.api).ok().and_then(|api| APIS.get(api));
         // sdapi selects adapters by path; OpenAI passes none.
         let sdapi = matches!(api, Some(Api::Txt2img | Api::Img2img));
         let loras = &request.loras;
@@ -345,10 +343,7 @@ pub unsafe extern "C" fn gufo_image_decode(
         ) else {
             return Status::Internal;
         };
-        let loras = Loras {
-            names: &names,
-            paths: &paths,
-        };
+        let loras = Loras { names: &names, paths: &paths };
         let mut decoded = *options;
         match decode(api, content_type, body, &loras, &mut decoded, &mut host) {
             Ok(()) => {

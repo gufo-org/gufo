@@ -113,26 +113,17 @@ pub struct Text {
 
 impl Text {
     /// The empty range, with a null `data`.
-    pub const EMPTY: Self = Self {
-        data: std::ptr::null(),
-        len: 0,
-    };
+    pub const EMPTY: Self = Self { data: std::ptr::null(), len: 0 };
 
     /// Lends `bytes` to C for as long as they live.
     pub fn new(bytes: &[u8]) -> Self {
-        Self {
-            data: pointer(bytes),
-            len: bytes.len(),
-        }
+        Self { data: pointer(bytes), len: bytes.len() }
     }
 
     /// Lends `bytes` to C with their address even when empty, as a range
     /// inside a buffer C owns.
     pub fn within(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
+        Self { data: bytes.as_ptr(), len: bytes.len() }
     }
 
     /// The bytes, or `None` when `data` is null with a nonzero length.
@@ -158,11 +149,7 @@ impl Text {
 
 /// The address of `bytes` for C: an empty slice's may dangle, so C gets null.
 pub fn pointer(bytes: &[u8]) -> *const u8 {
-    if bytes.is_empty() {
-        std::ptr::null()
-    } else {
-        bytes.as_ptr()
-    }
+    if bytes.is_empty() { std::ptr::null() } else { bytes.as_ptr() }
 }
 
 #[cfg(test)]
@@ -214,14 +201,7 @@ mod tests {
             assert_eq!(Text::within(&bytes[..0]).data, bytes.as_ptr());
             assert_eq!(Text::new(&bytes).str_lossy().as_deref(), Some("ab\u{fffd}"));
             assert_eq!(Text::new(b"ab").get(), Some(&b"ab"[..]));
-            assert!(
-                Text {
-                    data: std::ptr::null(),
-                    len: 1
-                }
-                .get()
-                .is_none()
-            );
+            assert!(Text { data: std::ptr::null(), len: 1 }.get().is_none());
         }
     }
 }

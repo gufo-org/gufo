@@ -63,32 +63,19 @@ impl Layout {
         let rgb = rgb.as_chunks_mut::<3>().0;
         match self {
             Self::Gray8 => row.iter().zip(rgb).for_each(|(&g, out)| *out = [g; 3]),
-            Self::GrayAlpha8 => row
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(rgb)
-                .for_each(|(ga, out)| *out = [ga[0]; 3]),
-            Self::Rgb8 => row
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(rgb)
-                .for_each(|(px, out)| *out = *px),
+            Self::GrayAlpha8 => {
+                row.as_chunks::<2>().0.iter().zip(rgb).for_each(|(ga, out)| *out = [ga[0]; 3])
+            }
+            Self::Rgb8 => row.as_chunks::<3>().0.iter().zip(rgb).for_each(|(px, out)| *out = *px),
             Self::Rgba8 => row
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .zip(rgb)
                 .for_each(|(px, out)| *out = [px[0], px[1], px[2]]),
-            Self::Gray16 => row
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(rgb)
-                .for_each(|(sample, out)| {
-                    *out = [u16::from_be_bytes(*sample).min(255) as u8; 3];
-                }),
+            Self::Gray16 => row.as_chunks::<2>().0.iter().zip(rgb).for_each(|(sample, out)| {
+                *out = [u16::from_be_bytes(*sample).min(255) as u8; 3];
+            }),
         }
     }
 }
@@ -160,11 +147,7 @@ fn reader(bytes: &[u8], format: Format) -> Result<Reader<Cursor<Cow<'_, [u8]>>>,
     // rejects that too. RGBA8 does not expand, so check both here, before the
     // caller allocates the output.
     if color == ColorType::Indexed
-        && reader
-            .info()
-            .palette
-            .as_ref()
-            .is_none_or(|palette| palette.len() % 3 != 0)
+        && reader.info().palette.as_ref().is_none_or(|palette| palette.len() % 3 != 0)
     {
         return Err(Error::Invalid);
     }
@@ -191,12 +174,7 @@ pub fn open(bytes: &[u8], format: Format) -> Result<Png<'_>, Error> {
                 ColorType::GrayscaleAlpha => Color::GrayAlpha,
                 ColorType::Rgba => Color::Rgba,
             };
-            Some(Converter::new(
-                bytes,
-                color,
-                info.bit_depth as u8,
-                info.palette.as_deref(),
-            ))
+            Some(Converter::new(bytes, color, info.bit_depth as u8, info.palette.as_deref()))
         }
     };
     Ok(Png { reader, rgba })
@@ -229,9 +207,7 @@ fn decode_rgba8(
     let bits_per_pixel = reader.info().bits_per_pixel();
     if reader.info().interlaced {
         let mut pass_rgba = Vec::new();
-        pass_rgba
-            .try_reserve_exact(stride)
-            .map_err(|_| Error::Internal)?;
+        pass_rgba.try_reserve_exact(stride).map_err(|_| Error::Internal)?;
         pass_rgba.resize(stride, 0);
         while let Some(row) = reader.next_interlaced_row().map_err(|_| Error::Invalid)? {
             let InterlaceInfo::Adam7(pass) = row.interlace() else {
@@ -246,10 +222,7 @@ fn decode_rgba8(
         }
     } else {
         for out in rgba.chunks_exact_mut(stride) {
-            let row = reader
-                .next_row()
-                .map_err(|_| Error::Invalid)?
-                .ok_or(Error::Internal)?;
+            let row = reader.next_row().map_err(|_| Error::Invalid)?.ok_or(Error::Internal)?;
             converter.row(row.data(), out);
         }
     }
@@ -277,15 +250,9 @@ fn decode_rgb8(mut reader: Reader<Cursor<Cow<'_, [u8]>>>, rgb: &mut [u8]) -> Res
     } else {
         for out in rgb.chunks_exact_mut(stride) {
             if layout == Layout::Rgb8 {
-                reader
-                    .read_row(out)
-                    .map_err(|_| Error::Invalid)?
-                    .ok_or(Error::Internal)?;
+                reader.read_row(out).map_err(|_| Error::Invalid)?.ok_or(Error::Internal)?;
             } else {
-                let row = reader
-                    .next_row()
-                    .map_err(|_| Error::Invalid)?
-                    .ok_or(Error::Internal)?;
+                let row = reader.next_row().map_err(|_| Error::Invalid)?.ok_or(Error::Internal)?;
                 layout.to_rgb8(row.data(), out);
             }
         }

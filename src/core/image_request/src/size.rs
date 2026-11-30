@@ -49,10 +49,7 @@ pub fn init_canvas(width: i32, height: i32) -> (i32, i32) {
     const MAX_PIXELS: f64 = 4718592.0;
     const MAX_SIDE: f64 = 4096.0;
     let (w, h) = (f64::from(width), f64::from(height));
-    let scale = 1f64
-        .min((MAX_PIXELS / w / h).sqrt())
-        .min(MAX_SIDE / w)
-        .min(MAX_SIDE / h);
+    let scale = 1f64.min((MAX_PIXELS / w / h).sqrt()).min(MAX_SIDE / w).min(MAX_SIDE / h);
     let fit = |side: f64, round: fn(f64) -> f64| 32 * (round(side * scale / 32.0) as i32).max(1);
     let (w2, h2) = (fit(w, f64::round_ties_even), fit(h, f64::round_ties_even));
     if f64::from(w2) > MAX_SIDE

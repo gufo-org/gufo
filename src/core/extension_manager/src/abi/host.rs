@@ -207,13 +207,8 @@ impl Host for Callbacks<'_> {
     fn write(&mut self, stream: Stream, text: &[u8]) -> Result<()> {
         let call = self.table.write.ok_or(Error::Internal)?;
         // SAFETY: as in `message`; `text` outlives the call.
-        let code = unsafe {
-            call(
-                self.table.context,
-                stream as c_int,
-                GufoExtensionBytes::new(text),
-            )
-        };
+        let code =
+            unsafe { call(self.table.context, stream as c_int, GufoExtensionBytes::new(text)) };
         self.status(code)
     }
 
@@ -403,14 +398,7 @@ impl Host for Callbacks<'_> {
         // SAFETY: as in `message`; `views`, what they borrow and `out` outlive
         // the call.
         let code = unsafe {
-            call(
-                context,
-                views.as_ptr(),
-                views.len(),
-                cache,
-                each,
-                (&raw mut out).cast(),
-            )
+            call(context, views.as_ptr(), views.len(), cache, each, (&raw mut out).cast())
         };
         self.status(code)?;
         match out? {

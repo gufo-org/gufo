@@ -44,13 +44,7 @@ pub fn env(name: &str) -> Option<OsString> {
 fn os_error(action: &[u8], paths: &[&Path], error: &std::io::Error) -> Error {
     let names: Vec<&[u8]> = paths.iter().map(|path| bytes(path)).collect();
     let error = error.to_string();
-    fail(&[
-        action,
-        b" ",
-        &names.join(&b" to "[..]),
-        b": ",
-        error.as_bytes(),
-    ])
+    fail(&[action, b" ", &names.join(&b" to "[..]), b": ", error.as_bytes()])
 }
 
 fn absent(error: &std::io::Error) -> bool {
@@ -142,10 +136,8 @@ pub fn read_unchecked(path: &Path) -> Result<Vec<u8>> {
 /// A fresh temporary directory for one test.
 #[cfg(test)]
 pub fn scratch(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "gufo-extension-manager-{}-{name}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("gufo-extension-manager-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
@@ -162,10 +154,7 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(exists(&file).unwrap());
         assert!(!exists(&root.join("missing")).unwrap());
-        assert!(
-            !exists(&file.join("under")).unwrap(),
-            "NotADirectory is absent"
-        );
+        assert!(!exists(&file.join("under")).unwrap(), "NotADirectory is absent");
         assert!(is_regular_file(&file).unwrap());
         assert!(!is_regular_file(&root).unwrap());
         assert!(is_directory(&root) && !is_directory(&file));
@@ -190,11 +179,7 @@ mod tests {
         std::fs::write(root.join("text"), b"abc").unwrap();
         assert_eq!(read_text(&root.join("text")).unwrap(), b"abc");
         #[cfg(unix)]
-        assert_eq!(
-            read_text(&root).unwrap(),
-            b"",
-            "a directory opens, then reads nothing"
-        );
+        assert_eq!(read_text(&root).unwrap(), b"", "a directory opens, then reads nothing");
         remove_all(&root).unwrap();
     }
 

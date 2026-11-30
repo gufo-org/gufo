@@ -30,10 +30,7 @@ fn builtin(name: &str, id: &str, files: &[(&str, u8, u64)]) -> String {
     let files: Vec<String> = files
         .iter()
         .map(|(path, n, size)| {
-            format!(
-                r#"{{"path":"{path}","sha256":"{}","size":{size}}}"#,
-                sha(*n)
-            )
+            format!(r#"{{"path":"{path}","sha256":"{}","size":{size}}}"#, sha(*n))
         })
         .collect();
     let source = format!(r#"{{"hf":"o/r","revision":"{REV}"}}"#);
@@ -90,10 +87,7 @@ fn message(result: crate::error::Result<impl std::fmt::Debug>) -> String {
 fn parse_one(text: &str) -> crate::error::Result<Vec<catalog::Model>> {
     let entry = parse(text.as_bytes()).unwrap();
     let empty = catalog::empty();
-    let lock = entry
-        .get("lock")
-        .and_then(|l| l.get("models"))
-        .unwrap_or(&empty);
+    let lock = entry.get("lock").and_then(|l| l.get("models")).unwrap_or(&empty);
     catalog::parse_models(entry.get("models").unwrap(), lock, "e", "1")
 }
 
@@ -104,16 +98,8 @@ fn catalog_validation_messages() {
     for (from, to, expected) in [
         (r#""id":"m""#, r#""id":"M""#, "invalid model id 'M'"),
         (r#""id":"m""#, r#""id":"a..b""#, "invalid model id 'a..b'"),
-        (
-            r#""provider":"p""#,
-            r#""provider":"""#,
-            "model m: missing provider",
-        ),
-        (
-            r#""role":"weights""#,
-            r#""role":"9""#,
-            "model m: invalid component role '9'",
-        ),
+        (r#""provider":"p""#, r#""provider":"""#, "model m: missing provider"),
+        (r#""role":"weights""#, r#""role":"9""#, "model m: invalid component role '9'"),
         (
             r#""option":"--extra""#,
             r#""option":"x""#,
@@ -134,26 +120,14 @@ fn catalog_validation_messages() {
             r#""option":"--model","install":"required""#,
             "model m: exactly one component must fill --model",
         ),
-        (
-            r#""role":"extra""#,
-            r#""role":"weights""#,
-            "model m: duplicate component weights",
-        ),
+        (r#""role":"extra""#, r#""role":"weights""#, "model m: duplicate component weights"),
         (
             r#""entry":".""#,
             r#""entry":"b.bin""#,
             "model m: component weights: entry b.bin is not one of its files",
         ),
-        (
-            r#""size":3"#,
-            r#""size":-1"#,
-            "model m: component weights: a.bin has no size",
-        ),
-        (
-            r#""size":3"#,
-            r#""size":"3""#,
-            "model m: component weights: a.bin has no size",
-        ),
+        (r#""size":3"#, r#""size":-1"#, "model m: component weights: a.bin has no size"),
+        (r#""size":3"#, r#""size":"3""#, "model m: component weights: a.bin has no size"),
         (
             r#""path":"a.bin""#,
             r#""path":"../a""#,
@@ -206,11 +180,8 @@ fn catalog_load_orders_sources_and_problems() {
         r#"{"schema":1,"extensions":[{"name":"c","version":"2.0.0"}]}"#,
     )
     .unwrap();
-    std::fs::write(
-        extensions.join("c/source/extension.json"),
-        r#"{"name":"c","models":[]}"#,
-    )
-    .unwrap();
+    std::fs::write(extensions.join("c/source/extension.json"), r#"{"name":"c","models":[]}"#)
+        .unwrap();
     let mut host = Script::default();
     let catalog = catalog::load(&mut host, &config(&builtins), false).unwrap();
     let ids: Vec<(&str, &str, &str)> = catalog
@@ -218,15 +189,8 @@ fn catalog_load_orders_sources_and_problems() {
         .iter()
         .map(|m| (m.id.as_str(), m.extension.as_str(), m.extension_status))
         .collect();
-    assert_eq!(
-        ids,
-        [("shared", "b", "built-in")],
-        "the installed c replaces the built-in"
-    );
-    assert_eq!(
-        catalog.problems,
-        [b"a: model shared is already provided by b".to_vec()]
-    );
+    assert_eq!(ids, [("shared", "b", "built-in")], "the installed c replaces the built-in");
+    assert_eq!(catalog.problems, [b"a: model shared is already provided by b".to_vec()]);
     std::fs::write(extensions.join("installed.json"), "{").unwrap();
     let catalog = catalog::load(&mut host, &config(&builtins), false).unwrap();
     assert_eq!(catalog.models.len(), 2);
@@ -249,18 +213,14 @@ fn registry_models_dedupe_recognition_ids() {
     env::set("GUFO_EXTENSION_REGISTRY", Some(&index));
     let mut host = Script::default();
     let manifest = br#"{"providers":[{"id":"p","model_ids":["Own","own","Other"]},{"id":"q"}]}"#;
-    host.metadata
-        .insert("r".into(), Ok((manifest.to_vec(), b"{}".to_vec())));
+    host.metadata.insert("r".into(), Ok((manifest.to_vec(), b"{}".to_vec())));
     let builtins = format!("[{}]", builtin("b", "own", &[("a.bin", 1, 3)]));
     let mut config = config(&builtins);
     config.api_version = "0.0.0".into();
     let catalog = catalog::load(&mut host, &config, true).unwrap();
     env::set("GUFO_EXTENSION_REGISTRY", None);
-    let ids: Vec<(&str, &str)> = catalog
-        .models
-        .iter()
-        .map(|m| (m.id.as_str(), m.description.as_str()))
-        .collect();
+    let ids: Vec<(&str, &str)> =
+        catalog.models.iter().map(|m| (m.id.as_str(), m.description.as_str())).collect();
     assert_eq!(ids, [("Other", "R"), ("own", "d")]);
     assert_eq!(catalog.problems, [b"bad: no metadata for bad".to_vec()]);
     assert!(host.calls.iter().any(|c| c == "registry_metadata r,bad"));
@@ -294,10 +254,7 @@ fn source_matches_and_blob_ids() {
     assert!(matches("docs/*", "docs/a.md") && !matches("docs/*", "docs/x/a.md"));
     assert!(matches("", "") && !matches("", "a") && matches("*", ""));
     assert_eq!(git_blob_id(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
-    assert_eq!(
-        git_blob_id(b"hello\n"),
-        "ce013625030ba8dba906f756967f9e9ca394464a"
-    );
+    assert_eq!(git_blob_id(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
 }
 
 fn resolved(components: &str) -> String {
@@ -321,70 +278,39 @@ fn resolve_pins_lfs_and_git_files() {
         r#"[{{"type":"file","path":"w.bin","size":4,"lfs":{{"oid":"{}"}}}},{{"type":"file","path":"c.json","size":6,"oid":"ce013625030ba8dba906f756967f9e9ca394464a"}},{{"type":"file","path":"R.md","size":1}},{{"type":"directory","path":"d"}}]"#,
         sha(1)
     );
-    host.hub.insert(
-        format!("models/o/pkg/tree/{REV}?recursive=true").into_bytes(),
-        tree.into_bytes(),
-    );
-    host.hub.insert(
-        format!("o/pkg/{REV}/c.json").into_bytes(),
-        b"hello\n".to_vec(),
-    );
-    host.resolved
-        .insert(b"o/pkg".to_vec(), resolved(&package(".", "")).into_bytes());
+    host.hub
+        .insert(format!("models/o/pkg/tree/{REV}?recursive=true").into_bytes(), tree.into_bytes());
+    host.hub.insert(format!("o/pkg/{REV}/c.json").into_bytes(), b"hello\n".to_vec());
+    host.resolved.insert(b"o/pkg".to_vec(), resolved(&package(".", "")).into_bytes());
     let model = source::resolve(&mut host, b"o/pkg", &store).unwrap();
-    let files: Vec<(&str, u64)> = model.components[0]
-        .files
-        .iter()
-        .map(|f| (f.path.as_str(), f.size))
-        .collect();
+    let files: Vec<(&str, u64)> =
+        model.components[0].files.iter().map(|f| (f.path.as_str(), f.size)).collect();
     assert_eq!(files, [("w.bin", 4), ("c.json", 6)]);
     let digest = &model.components[0].files[1].sha256;
-    assert_eq!(
-        std::fs::read(store::blob_path(&store, digest)).unwrap(),
-        b"hello\n"
-    );
-    assert_eq!(
-        (model.extension_status, model.license.as_str()),
-        ("built-in", "apache-2.0")
-    );
+    assert_eq!(std::fs::read(store::blob_path(&store, digest)).unwrap(), b"hello\n");
+    assert_eq!((model.extension_status, model.license.as_str()), ("built-in", "apache-2.0"));
     for (components, expected) in [
         (package("../x", ""), "o/pkg: invalid component model"),
-        (
-            package(".", "").replace(REV, "x"),
-            "o/pkg: invalid component model",
-        ),
-        (
-            package(".", r#""w.bin","gone""#),
-            "o/pkg@01234567 lacks files the package names",
-        ),
+        (package(".", "").replace(REV, "x"), "o/pkg: invalid component model"),
+        (package(".", r#""w.bin","gone""#), "o/pkg@01234567 lacks files the package names"),
         (
             package(".", "").replace("--model", "--other"),
             "o/pkg must resolve to exactly one --model component",
         ),
     ] {
-        host.resolved
-            .insert(b"o/pkg".to_vec(), resolved(&components).into_bytes());
-        assert_eq!(
-            message(source::resolve(&mut host, b"o/pkg", &store)),
-            expected
-        );
+        host.resolved.insert(b"o/pkg".to_vec(), resolved(&components).into_bytes());
+        assert_eq!(message(source::resolve(&mut host, b"o/pkg", &store)), expected);
     }
     host.resolved.insert(
         b"o/pkg".to_vec(),
-        resolved(&package(".", ""))
-            .replace(r#""pkg""#, r#""P""#)
-            .into_bytes(),
+        resolved(&package(".", "")).replace(r#""pkg""#, r#""P""#).into_bytes(),
     );
     assert_eq!(
         message(source::resolve(&mut host, b"o/pkg", &store)),
         "o/pkg resolved to an invalid ID 'P'"
     );
-    host.hub.insert(
-        format!("o/pkg/{REV}/c.json").into_bytes(),
-        b"hellO\n".to_vec(),
-    );
-    host.resolved
-        .insert(b"o/pkg".to_vec(), resolved(&package(".", "")).into_bytes());
+    host.hub.insert(format!("o/pkg/{REV}/c.json").into_bytes(), b"hellO\n".to_vec());
+    host.resolved.insert(b"o/pkg".to_vec(), resolved(&package(".", "")).into_bytes());
     assert_eq!(
         message(source::resolve(&mut host, b"o/pkg", &store)),
         "o/pkg: c.json does not match its Git object ID"
@@ -398,11 +324,7 @@ fn resolve_pins_lfs_and_git_files() {
 fn installed_model(id: &str, files: &[(&str, u8)]) -> Installed {
     let files = files
         .iter()
-        .map(|(path, n)| catalog::File {
-            path: path.to_string(),
-            size: 1,
-            sha256: sha(*n),
-        })
+        .map(|(path, n)| catalog::File { path: path.to_string(), size: 1, sha256: sha(*n) })
         .collect();
     let component = catalog::Component {
         role: "weights".into(),
@@ -411,11 +333,7 @@ fn installed_model(id: &str, files: &[(&str, u8)]) -> Installed {
         files,
         ..Default::default()
     };
-    Installed {
-        id: id.into(),
-        components: vec![component],
-        ..Default::default()
-    }
+    Installed { id: id.into(), components: vec![component], ..Default::default() }
 }
 
 #[test]
@@ -428,30 +346,18 @@ fn store_round_trip_and_checks() {
     let text = std::fs::read_to_string(store.join("installed.json")).unwrap();
     assert!(text.starts_with(r#"{"schema":1,"models":[{"id":"m","extension":"","extension_version":"","source":"o/m","components":[{"role":"weights","option":"--model","repo":"","revision":"","entry":"a/b","files":[{"path":"a/b","size":1,"#));
     assert!(text.ends_with("}\n"));
-    assert_eq!(
-        store::read(&store).unwrap(),
-        [model, installed_model("n", &[])]
-    );
+    assert_eq!(store::read(&store).unwrap(), [model, installed_model("n", &[])]);
     let path = store.join("installed.json");
     for (text, expected) in [
         (r#"{"schema":2}"#, ": unsupported schema"),
-        (
-            r#"{"schema":1,"models":[{"id":"../x"}]}"#,
-            ": invalid model id",
-        ),
+        (r#"{"schema":1,"models":[{"id":"../x"}]}"#, ": invalid model id"),
     ] {
         std::fs::write(&path, text).unwrap();
-        assert_eq!(
-            message(store::read(&store)),
-            format!("{}{expected}", path.display())
-        );
+        assert_eq!(message(store::read(&store)), format!("{}{expected}", path.display()));
     }
     std::fs::write(&path, r#"{"schema":1,"models":[{"id":"m","components":[{"files":[{"size":-5},{"size":1e30}]}]}]}"#).unwrap();
-    let sizes: Vec<u64> = store::read(&store).unwrap()[0].components[0]
-        .files
-        .iter()
-        .map(|f| f.size)
-        .collect();
+    let sizes: Vec<u64> =
+        store::read(&store).unwrap()[0].components[0].files.iter().map(|f| f.size).collect();
     assert_eq!(sizes, [0, u64::MAX], "difference (a): sizes saturate");
     let entry = store::entry_path(&store, "m", &installed_model("m", &[]).components[0]);
     assert_eq!(entry, store.join("m").join("a").join("b"));
@@ -476,10 +382,7 @@ fn materialize_links_then_clones_then_copies() {
         !store::blob_path(&store, &sha(1)).exists() && store::blob_path(&store, &sha(2)).exists()
     );
     // A missing blob cannot be linked, so the clone and then the copy run.
-    let mut host = Script {
-        reflinks: true,
-        ..Script::default()
-    };
+    let mut host = Script { reflinks: true, ..Script::default() };
     let missing = installed_model("x", &[("y", 7)]);
     assert!(store::materialize(&mut host, &store, &missing).is_err());
     assert_eq!(host.names(), ["clone_file"]);
@@ -490,25 +393,11 @@ fn connections_take_one_to_sixty_four() {
     let fixture = Fixture::new("model-connections");
     let mut host = Script::default();
     for bad in ["0", "65", "1000x", "", "-1", "99999999999999999999"] {
-        assert_eq!(
-            run_with(&mut host, &config("[]"), &["update", "--connections", bad]),
-            1
-        );
+        assert_eq!(run_with(&mut host, &config("[]"), &["update", "--connections", bad]), 1);
     }
     let err = host.err_text();
-    assert_eq!(
-        err.matches("Error: --connections takes a number from 1 to 64\n")
-            .count(),
-        6
-    );
-    assert_eq!(
-        run_with(
-            &mut host,
-            &config("[]"),
-            &["update", "--connections", "064"]
-        ),
-        0
-    );
+    assert_eq!(err.matches("Error: --connections takes a number from 1 to 64\n").count(), 6);
+    assert_eq!(run_with(&mut host, &config("[]"), &["update", "--connections", "064"]), 0);
     drop(fixture);
 }
 
@@ -519,17 +408,11 @@ fn install_update_remove_verify() {
     let builtins = format!("[{}]", builtin("e", "m", &[("a.bin", 1, 3)]));
     let with = config(&builtins);
     let mut host = Script::default();
-    assert_eq!(
-        run_with(&mut host, &with, &["install", "m", "--connections", "3"]),
-        0
-    );
+    assert_eq!(run_with(&mut host, &with, &["install", "m", "--connections", "3"]), 0);
     let blobs: Vec<&str> = host.fetched.iter().map(|i| i.path.as_str()).collect();
     assert_eq!(blobs, ["a.bin"]);
     let out = host.out_text();
-    assert!(
-        out.starts_with("Installing m from e 1.0.0, license mit: weights (0 MB)\n"),
-        "{out}"
-    );
+    assert!(out.starts_with("Installing m from e 1.0.0, license mit: weights (0 MB)\n"), "{out}");
     assert!(out.contains(&format!(
         "Installed m in {}\nUse it with --model m\n",
         store.join("m").display()
@@ -544,10 +427,7 @@ fn install_update_remove_verify() {
     assert_eq!(
         run_with(
             &mut host,
-            &Config {
-                builtin_models: moved.into_bytes(),
-                ..with.clone()
-            },
+            &Config { builtin_models: moved.into_bytes(), ..with.clone() },
             &["update", "M"]
         ),
         1
@@ -560,10 +440,7 @@ fn install_update_remove_verify() {
         host.out_text(),
         "m: a.bin: wrong size\nRun gufo model install <ID> again to repair a model.\n"
     );
-    assert!(
-        !store::blob_path(&store, &sha(1)).exists(),
-        "the damaged blob goes"
-    );
+    assert!(!store::blob_path(&store, &sha(1)).exists(), "the damaged blob goes");
     std::fs::remove_file(store.join("m/a.bin")).unwrap();
     let mut host = Script::default();
     assert_eq!(run_with(&mut host, &with, &["verify"]), 1);
@@ -578,10 +455,7 @@ fn install_update_remove_verify() {
     std::fs::write(store.join("downloads").join(sha(9) + ".part"), b"x").unwrap();
     let mut host = Script::default();
     assert_eq!(run_with(&mut host, &with, &["remove", "m"]), 0);
-    assert!(
-        host.out_text()
-            .starts_with("Removed m. Running gufo processes")
-    );
+    assert!(host.out_text().starts_with("Removed m. Running gufo processes"));
     assert!(!store.join("downloads").join(sha(9) + ".part").exists());
     std::fs::write(store.join("downloads").join(sha(9) + ".progress"), b"x").unwrap();
     let mut host = Script::default();
@@ -596,57 +470,32 @@ fn install_update_remove_verify() {
 fn update_of_resolved_models() {
     let fixture = Fixture::new("model-update-resolved");
     let store = fixture.store();
-    let tree = format!(
-        r#"[{{"type":"file","path":"w.bin","size":4,"lfs":{{"oid":"{}"}}}}]"#,
-        sha(1)
-    );
-    let mut host = Script {
-        sources: vec![("o".into(), "loom".into())],
-        ..Script::default()
-    };
-    host.hub.insert(
-        format!("models/o/pkg/tree/{REV}?recursive=true").into_bytes(),
-        tree.into_bytes(),
-    );
-    host.resolved
-        .insert(b"o/pkg".to_vec(), resolved(&package(".", "")).into_bytes());
+    let tree =
+        format!(r#"[{{"type":"file","path":"w.bin","size":4,"lfs":{{"oid":"{}"}}}}]"#, sha(1));
+    let mut host = Script { sources: vec![("o".into(), "loom".into())], ..Script::default() };
+    host.hub
+        .insert(format!("models/o/pkg/tree/{REV}?recursive=true").into_bytes(), tree.into_bytes());
+    host.resolved.insert(b"o/pkg".to_vec(), resolved(&package(".", "")).into_bytes());
     let config = config("[]");
     assert_eq!(run_with(&mut host, &config, &["install", "o/pkg"]), 0);
     assert!(host.out_text().starts_with("Resolving o/pkg\nInstalling o/pkg (loom 0.2.0, license apache-2.0): model o/pkg@01234567 (0 MB)\n"));
-    assert_eq!(
-        run_with(
-            &mut host,
-            &config,
-            &["install", "o/pkg", "--component", "x"]
-        ),
-        1
-    );
+    assert_eq!(run_with(&mut host, &config, &["install", "o/pkg", "--component", "x"]), 1);
     assert!(host.err_text().ends_with(
         "Error: --component applies to declared models; a resolved model installs every component\n"
     ));
     // The source now names another ID: the old record goes.
     host.resolved.insert(
         b"o/pkg".to_vec(),
-        resolved(&package(".", ""))
-            .replace(r#""pkg""#, r#""pkg2""#)
-            .into_bytes(),
+        resolved(&package(".", "")).replace(r#""pkg""#, r#""pkg2""#).into_bytes(),
     );
-    let tree = format!(
-        r#"[{{"type":"file","path":"w.bin","size":4,"lfs":{{"oid":"{}"}}}}]"#,
-        sha(2)
-    );
-    host.hub.insert(
-        format!("models/o/pkg/tree/{REV}?recursive=true").into_bytes(),
-        tree.into_bytes(),
-    );
+    let tree =
+        format!(r#"[{{"type":"file","path":"w.bin","size":4,"lfs":{{"oid":"{}"}}}}]"#, sha(2));
+    host.hub
+        .insert(format!("models/o/pkg/tree/{REV}?recursive=true").into_bytes(), tree.into_bytes());
     host.out.clear();
     assert_eq!(run_with(&mut host, &config, &["update", "O/PKG"]), 0);
     assert_eq!(host.out_text(), "Updating o/pkg\nUpdated o/pkg\n");
-    let ids: Vec<String> = store::read(&store)
-        .unwrap()
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
+    let ids: Vec<String> = store::read(&store).unwrap().into_iter().map(|m| m.id).collect();
     assert_eq!(ids, ["pkg2"]);
     assert!(!store.join("pkg").exists());
     // An unresolvable source keeps its files with status 1.
@@ -664,11 +513,7 @@ fn list_widths_and_json() {
     let fixture = Fixture::new("model-list");
     let builtins = format!(
         "[{}]",
-        builtin(
-            "extension-name",
-            "a-long-model-id",
-            &[("a.bin", 1, 2_500_000_000)]
-        )
+        builtin("extension-name", "a-long-model-id", &[("a.bin", 1, 2_500_000_000)])
     );
     let mut host = Script {
         sources: vec![("z".into(), "zz".into()), ("o".into(), "loom".into())],
@@ -682,13 +527,9 @@ fn list_widths_and_json() {
     );
     assert_eq!(host.out_text(), expected);
     host.out.clear();
-    assert_eq!(
-        run_with(&mut host, &config(&builtins), &["list", "--json"]),
-        0
-    );
+    assert_eq!(run_with(&mut host, &config(&builtins), &["list", "--json"]), 0);
     assert!(
-        host.out_text()
-            .contains(r#""defaultBytes":2500000000,"components":[{"role":"weights""#)
+        host.out_text().contains(r#""defaultBytes":2500000000,"components":[{"role":"weights""#)
     );
     assert_eq!(run_with(&mut host, &config(&builtins), &["list", "x"]), 1);
     assert_eq!(bytes(999_999_999), "1000 MB");

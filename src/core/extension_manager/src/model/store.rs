@@ -45,11 +45,7 @@ fn file(file: &Value) -> File {
     // `static_cast<std::uint64_t>(member_double)`, saturating.
     let size = file.get("size").and_then(Value::as_number);
     let size = size.map_or(0, |n| n.value() as u64);
-    File {
-        path: text(file, "path"),
-        size,
-        sha256: text(file, "sha256"),
-    }
+    File { path: text(file, "path"), size, sha256: text(file, "sha256") }
 }
 
 fn component(item: &Value) -> Component {

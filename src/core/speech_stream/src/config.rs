@@ -82,10 +82,7 @@ pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str
             _ => set_member(&mut body, name, value.clone()),
         }
     }
-    for (key, default) in [
-        ("model", service.model_id.as_str()),
-        ("response_format", "wav"),
-    ] {
+    for (key, default) in [("model", service.model_id.as_str()), ("response_format", "wav")] {
         if body.get(key).is_none() {
             set_member(&mut body, key, Value::String(default.into()));
         }
@@ -94,9 +91,5 @@ pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str
         return Err("stream_audio requires response_format pcm");
     }
     set_member(&mut body, "input", Value::String("validate".into()));
-    Ok(Config {
-        body,
-        granularity,
-        streaming,
-    })
+    Ok(Config { body, granularity, streaming })
 }

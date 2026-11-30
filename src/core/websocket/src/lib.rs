@@ -47,9 +47,7 @@ pub type GufoWsReadFn =
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn gufo_ws_reader_new(max_message: usize) -> *mut GufoWsReader {
-    guard(std::ptr::null_mut(), || {
-        try_box(GufoWsReader(Reader::new(max_message)))
-    })
+    guard(std::ptr::null_mut(), || try_box(GufoWsReader(Reader::new(max_message))))
 }
 
 gufo_ffi::export_free! {
@@ -78,12 +76,8 @@ pub unsafe extern "C" fn gufo_ws_reader_next(
     let Some(event) = (unsafe { event.as_mut() }) else {
         return;
     };
-    *event = GufoWsEvent {
-        kind: GufoWsEventKind::Internal,
-        code: 0,
-        data: std::ptr::null(),
-        len: 0,
-    };
+    *event =
+        GufoWsEvent { kind: GufoWsEventKind::Internal, code: 0, data: std::ptr::null(), len: 0 };
     // SAFETY: the caller passes a live reader; `as_mut` rejects null.
     let (Some(reader), Some(read)) = (unsafe { reader.as_mut() }, read) else {
         return;
@@ -100,12 +94,7 @@ pub unsafe extern "C" fn gufo_ws_reader_next(
             Event::Close(bytes) => (GufoWsEventKind::Close, 0, bytes),
             Event::Error(code) => (GufoWsEventKind::Error, code, &[]),
         };
-        GufoWsEvent {
-            kind,
-            code,
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
+        GufoWsEvent { kind, code, data: bytes.as_ptr(), len: bytes.len() }
     });
     *event = next;
 }
@@ -183,10 +172,7 @@ mod tests {
         let key = b"dGhlIHNhbXBsZSBub25jZQ==";
         assert_eq!(call(None, 24, ACCEPT_LEN).0, GufoWsAcceptStatus::Internal);
         for out_len in [0, 27, 29] {
-            assert_eq!(
-                call(Some(key), key.len(), out_len).0,
-                GufoWsAcceptStatus::Internal
-            );
+            assert_eq!(call(Some(key), key.len(), out_len).0, GufoWsAcceptStatus::Internal);
         }
         // SAFETY: `key` holds `key.len()` bytes; `out` is null.
         let status = unsafe {

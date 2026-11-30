@@ -68,18 +68,14 @@ impl Pcm {
             Self::S32 => out.extend(data.chunks_exact(4).map(|b| {
                 (f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 2_147_483_648.0) as f32
             })),
-            Self::F32 => out.extend(
-                data.chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-            ),
-            Self::ALaw => out.extend(
-                data.iter()
-                    .map(|&b| f32::from(ALAW[usize::from(b)]) / 32_768.0),
-            ),
-            Self::MuLaw => out.extend(
-                data.iter()
-                    .map(|&b| f32::from(MULAW[usize::from(b)]) / 32_768.0),
-            ),
+            Self::F32 => out
+                .extend(data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))),
+            Self::ALaw => {
+                out.extend(data.iter().map(|&b| f32::from(ALAW[usize::from(b)]) / 32_768.0))
+            }
+            Self::MuLaw => {
+                out.extend(data.iter().map(|&b| f32::from(MULAW[usize::from(b)]) / 32_768.0))
+            }
         }
         frames
     }
@@ -95,11 +91,7 @@ const fn alaw(byte: u8) -> i16 {
     } else {
         ((mantissa << 4) + 0x108) << (exponent - 1)
     };
-    if value & 0x80 != 0 {
-        magnitude
-    } else {
-        -magnitude
-    }
+    if value & 0x80 != 0 { magnitude } else { -magnitude }
 }
 
 /// G.711 mu-law to 16-bit linear PCM: magnitudes up to 32124.
@@ -108,11 +100,7 @@ const fn mulaw(byte: u8) -> i16 {
     let exponent = (value >> 4) & 7;
     let mantissa = (value & 0x0f) as i16;
     let magnitude = (((mantissa << 3) + 0x84) << exponent) - 0x84;
-    if value & 0x80 != 0 {
-        -magnitude
-    } else {
-        magnitude
-    }
+    if value & 0x80 != 0 { -magnitude } else { magnitude }
 }
 
 const ALAW: [i16; 256] = {

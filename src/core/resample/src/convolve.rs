@@ -76,14 +76,8 @@ pub(crate) fn convolve(
 fn fill(dst: &mut [f32], x: &[f32], l: usize, start: isize) {
     dst.fill(0.0);
     // Input samples j with start <= j l < start + len.
-    let first = if start <= 0 {
-        0
-    } else {
-        (start as usize).div_ceil(l)
-    };
-    let end = ((start + dst.len() as isize).max(0) as usize)
-        .div_ceil(l)
-        .min(x.len());
+    let first = if start <= 0 { 0 } else { (start as usize).div_ceil(l) };
+    let end = ((start + dst.len() as isize).max(0) as usize).div_ceil(l).min(x.len());
     if first >= end {
         return;
     }

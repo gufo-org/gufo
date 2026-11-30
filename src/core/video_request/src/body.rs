@@ -22,8 +22,7 @@ impl<'a> Item<'a> {
 /// `bytes` in a buffer reserved before it is copied.
 pub fn copy(bytes: &[u8]) -> Outcome<Vec<u8>> {
     let mut out = Vec::new();
-    out.try_reserve_exact(bytes.len())
-        .map_err(|_| Failure::NoMemory)?;
+    out.try_reserve_exact(bytes.len()).map_err(|_| Failure::NoMemory)?;
     out.extend_from_slice(bytes);
     Ok(out)
 }

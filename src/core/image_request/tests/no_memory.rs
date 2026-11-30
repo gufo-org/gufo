@@ -49,11 +49,7 @@ fn decode(api: i32, content_type: &[u8], body: &[u8], all: bool) -> (GufoImageDe
         api,
         content_type: GufoImageText::new(content_type),
         body: GufoImageText::new(body),
-        loras: GufoImageLoras {
-            names: std::ptr::null(),
-            paths: std::ptr::null(),
-            count: 0,
-        },
+        loras: GufoImageLoras { names: std::ptr::null(), paths: std::ptr::null(), count: 0 },
     };
     let mut options = GufoImageOptions::default();
     let mut rejection = String::with_capacity(64);
@@ -73,10 +69,7 @@ fn allocation_failures_do_not_abort() {
     let big = "x".repeat(9 << 20);
     let body = format!(r#"{{"prompt":"{big}","user":"{big}"}}"#);
     let rejected = |message: &str| (GufoImageDecode::Rejected, message.to_string());
-    assert_eq!(
-        decode(0, b"", body.as_bytes(), false),
-        rejected("400 std::bad_alloc")
-    );
+    assert_eq!(decode(0, b"", body.as_bytes(), false), rejected("400 std::bad_alloc"));
     assert_eq!(
         decode(2, b"", body.as_bytes(), false),
         rejected("400 invalid JSON: std::bad_alloc")
@@ -85,10 +78,7 @@ fn allocation_failures_do_not_abort() {
     // a second one.
     let entries = vec!["0"; 600_000].join(",");
     let body = format!(r#"{{"prompt":"p","loras":[{entries}]}}"#);
-    assert_eq!(
-        decode(0, b"", body.as_bytes(), false),
-        (GufoImageDecode::NoMemory, String::new())
-    );
+    assert_eq!(decode(0, b"", body.as_bytes(), false), (GufoImageDecode::NoMemory, String::new()));
     // The multipart parser copies the boundary first.
     let form = b"--b\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\np\r\n--b--\r\n";
     let content_type = b"multipart/form-data; boundary=b";

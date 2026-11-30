@@ -63,10 +63,7 @@ pub fn parse_tool_controls(
         && !(nullable_parallel && matches!(parallel, Value::Null))
     {
         let Some(parallel) = parallel.as_bool() else {
-            return Err(bad_request(
-                "invalid_tools",
-                "'parallel_tool_calls' must be a boolean",
-            ));
+            return Err(bad_request("invalid_tools", "'parallel_tool_calls' must be a boolean"));
         };
         tools.parallel = Some(parallel);
     }

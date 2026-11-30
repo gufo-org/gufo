@@ -211,10 +211,9 @@ impl Rejection<'_> {
             Self::DuplicateKey => ("Duplicate GGUF metadata key", b""),
             Self::NameUnreadable => ("Failed to read tensor name", b""),
             Self::Dimensions => ("Invalid tensor dimensions count", b""),
-            Self::Unsized(name) => (
-                "Invalid GGUF tensor shape or unsupported storage type: ",
-                name,
-            ),
+            Self::Unsized(name) => {
+                ("Invalid GGUF tensor shape or unsupported storage type: ", name)
+            }
             Self::DuplicateTensor => ("Duplicate GGUF tensor name", b""),
             Self::DataTruncated => ("GGUF data section is truncated before its alignment", b""),
             Self::Extent(name) => ("Tensor extent or alignment is invalid: ", name),
@@ -228,15 +227,9 @@ impl Rejection<'_> {
 /// one.
 fn budget_message(budget: usize) -> Result<Vec<u8>, TryReserveError> {
     const MIB: usize = 1 << 20;
-    let limit = if budget % MIB == 0 {
-        format!("{} MiB", budget / MIB)
-    } else {
-        format!("{budget} bytes")
-    };
-    join(
-        "GGUF metadata and tensor index exceed the header limit of ",
-        limit.as_bytes(),
-    )
+    let limit =
+        if budget % MIB == 0 { format!("{} MiB", budget / MIB) } else { format!("{budget} bytes") };
+    join("GGUF metadata and tensor index exceed the header limit of ", limit.as_bytes())
 }
 
 fn join(text: &str, detail: &[u8]) -> Result<Vec<u8>, TryReserveError> {
@@ -288,9 +281,7 @@ impl<'a> Cursor<'a> {
     }
 
     fn take(&mut self, len: u64) -> Option<&'a [u8]> {
-        let len = usize::try_from(len)
-            .ok()
-            .filter(|&len| len <= self.bytes.len() - self.at)?;
+        let len = usize::try_from(len).ok().filter(|&len| len <= self.bytes.len() - self.at)?;
         let taken = &self.bytes[self.at..self.at + len];
         self.at += len;
         Some(taken)
@@ -380,12 +371,7 @@ struct Arrays<S> {
 
 impl<S> Default for Arrays<S> {
     fn default() -> Self {
-        Self {
-            strings: Vec::new(),
-            unsigneds: Vec::new(),
-            signeds: Vec::new(),
-            floats: Vec::new(),
-        }
+        Self { strings: Vec::new(), unsigneds: Vec::new(), signeds: Vec::new(), floats: Vec::new() }
     }
 }
 
@@ -404,11 +390,7 @@ impl<S: Copy> Arrays<S> {
         if item_type > FLOAT64 || item_type == ARRAY {
             return Err(MALFORMED);
         }
-        let charge = if item_type == STRING {
-            limits.string_item_bytes
-        } else {
-            NUMBER_ITEM_BYTES
-        };
+        let charge = if item_type == STRING { limits.string_item_bytes } else { NUMBER_ITEM_BYTES };
         if len > cursor.remaining() / ITEM_FILE_BYTES[item_type as usize] {
             return Err(MALFORMED);
         }
@@ -469,13 +451,7 @@ impl<S: Copy> Arrays<S> {
                 blocks(
                     unsigneds,
                     len,
-                    || {
-                        cursor
-                            .u8()
-                            .filter(|&value| value <= 1)
-                            .map(u64::from)
-                            .ok_or(MALFORMED)
-                    },
+                    || cursor.u8().filter(|&value| value <= 1).map(u64::from).ok_or(MALFORMED),
                     |items, first| sink.items(Items::Unsigneds(items), first, len),
                 )?;
                 ArrayKind::Unsigneds
@@ -484,12 +460,7 @@ impl<S: Copy> Arrays<S> {
                 blocks(
                     signeds,
                     len,
-                    || {
-                        cursor
-                            .array()
-                            .map(|bytes| i8::from_le_bytes(bytes).into())
-                            .ok_or(MALFORMED)
-                    },
+                    || cursor.array().map(|bytes| i8::from_le_bytes(bytes).into()).ok_or(MALFORMED),
                     |items, first| sink.items(Items::Signeds(items), first, len),
                 )?;
                 ArrayKind::Signeds
@@ -535,12 +506,7 @@ impl<S: Copy> Arrays<S> {
                 blocks(
                     floats,
                     len,
-                    || {
-                        cursor
-                            .u32()
-                            .map(|bits| f32::from_bits(bits).into())
-                            .ok_or(MALFORMED)
-                    },
+                    || cursor.u32().map(|bits| f32::from_bits(bits).into()).ok_or(MALFORMED),
                     |items, first| sink.items(Items::Floats(items), first, len),
                 )?;
                 ArrayKind::Floats
@@ -590,13 +556,12 @@ fn blocks<T>(
 fn element_count(dimensions: &[u64]) -> u64 {
     dimensions
         .iter()
-        .try_fold(1u64, |count, &dimension| {
-            if dimension == 0 {
-                None
-            } else {
-                count.checked_mul(dimension)
-            }
-        })
+        .try_fold(
+            1u64,
+            |count, &dimension| {
+                if dimension == 0 { None } else { count.checked_mul(dimension) }
+            },
+        )
         .unwrap_or(0)
 }
 
@@ -613,12 +578,7 @@ pub fn parse<'a, K: Sink<'a>>(
     if &bytes[..MAGIC.len()] != MAGIC {
         return Err(Rejection::Magic.into());
     }
-    let mut cursor = Cursor {
-        bytes,
-        at: MAGIC.len(),
-        budget: limits.budget,
-        limit: limits.budget,
-    };
+    let mut cursor = Cursor { bytes, at: MAGIC.len(), budget: limits.budget, limit: limits.budget };
     // The fixed header is there, as checked above.
     let version = cursor.u32().ok_or(MALFORMED)?;
     if version != 2 && version != 3 {
@@ -688,10 +648,8 @@ pub fn parse<'a, K: Sink<'a>>(
         };
         let dimensions_at = cursor.at;
         let dimensions = cursor.dimensions(rank).ok_or(MALFORMED)?;
-        let ggml_type = cursor
-            .u32()
-            .and_then(|ggml_type| u16::try_from(ggml_type).ok())
-            .ok_or(MALFORMED)?;
+        let ggml_type =
+            cursor.u32().and_then(|ggml_type| u16::try_from(ggml_type).ok()).ok_or(MALFORMED)?;
         let elements = element_count(&dimensions[..rank]);
         let size = sink.tensor_bytes(ggml_type.into(), elements, dimensions[0]);
         // A layout the sink cannot size may belong to an extension; its
@@ -752,12 +710,7 @@ pub fn parse<'a, K: Sink<'a>>(
     for tensor in &tensors {
         let rank = tensor.rank.into();
         // Read once already, so they are there.
-        let mut at = Cursor {
-            bytes,
-            at: tensor.dimensions_at,
-            budget: 0,
-            limit: 0,
-        };
+        let mut at = Cursor { bytes, at: tensor.dimensions_at, budget: 0, limit: 0 };
         let dimensions = at.dimensions(rank).ok_or(MALFORMED)?;
         sink.tensor(&Tensor {
             name: tensor.name,
@@ -1006,13 +959,7 @@ mod tests {
             .u64(2)
             .raw(&[0, 1]);
         let (header, sink) = run(&bytes.0, &LIMITS);
-        assert_eq!(
-            header,
-            Ok(Header {
-                version: 3,
-                alignment: 32
-            })
-        );
+        assert_eq!(header, Ok(Header { version: 3, alignment: 32 }));
         let values: Vec<_> = sink.metadata.into_iter().map(|(_, t, v)| (t, v)).collect();
         assert_eq!(
             values,
@@ -1061,17 +1008,11 @@ mod tests {
     #[test]
     fn long_arrays_arrive_in_blocks() {
         let numbers = 2 * BLOCK_ITEMS + 1;
-        let mut bytes = Bytes::header(0, 3)
-            .key(b"numbers", ARRAY)
-            .u32(UINT16)
-            .u64(numbers as u64);
+        let mut bytes = Bytes::header(0, 3).key(b"numbers", ARRAY).u32(UINT16).u64(numbers as u64);
         for i in 0..numbers {
             bytes = bytes.raw(&(i as u16).to_le_bytes());
         }
-        bytes = bytes
-            .key(b"strings", ARRAY)
-            .u32(STRING)
-            .u64(BLOCK_ITEMS as u64);
+        bytes = bytes.key(b"strings", ARRAY).u32(STRING).u64(BLOCK_ITEMS as u64);
         for i in 0..BLOCK_ITEMS {
             bytes = bytes.string(i.to_string().as_bytes());
         }
@@ -1086,11 +1027,7 @@ mod tests {
         );
         assert_eq!(
             sink.metadata[1].2,
-            Owned::Strings(
-                (0..BLOCK_ITEMS)
-                    .map(|i| i.to_string().into_bytes())
-                    .collect()
-            )
+            Owned::Strings((0..BLOCK_ITEMS).map(|i| i.to_string().into_bytes()).collect())
         );
         assert_eq!(sink.metadata[2].2, Owned::Floats(Vec::new()));
     }
@@ -1104,13 +1041,7 @@ mod tests {
             .tensor(b"b", &[3], 0, 128)
             .pad(64, 140);
         let (header, sink) = run(&bytes.0, &LIMITS);
-        assert_eq!(
-            header,
-            Ok(Header {
-                version: 3,
-                alignment: 64
-            })
-        );
+        assert_eq!(header, Ok(Header { version: 3, alignment: 64 }));
         assert_eq!(sink.counts, Some((1, 2)));
         let data = bytes.0.len() - 140;
         assert_eq!(
@@ -1130,10 +1061,7 @@ mod tests {
             .tensor(b"unknown", &[64], 200, 288)
             .pad(32, 288 + 96);
         assert_eq!(rejection(&bytes.0), Rejection::Unsized(b"odd"));
-        let limits = Limits {
-            allow_unsized: true,
-            ..LIMITS
-        };
+        let limits = Limits { allow_unsized: true, ..LIMITS };
         let (header, sink) = run(&bytes.0, &limits);
         assert!(header.is_ok());
         let sizes: Vec<_> = sink.tensors.iter().map(|t| (t.5, t.6)).collect();
@@ -1165,30 +1093,18 @@ mod tests {
         let bad_bool = Bytes::header(0, 1).key(b"k", BOOL).raw(&[2]).raw(&[0; 4]);
         assert_eq!(rejection(&bad_bool.0), Rejection::Malformed);
         for value_type in [BOOL, INT32] {
-            let alignment = Bytes::header(0, 1)
-                .key(b"general.alignment", value_type)
-                .u32(1);
+            let alignment = Bytes::header(0, 1).key(b"general.alignment", value_type).u32(1);
             assert_eq!(rejection(&alignment.0), Rejection::Alignment);
         }
         for alignment in [0, 3, 1 << 32] {
-            let bytes = Bytes::header(0, 1)
-                .key(b"general.alignment", UINT64)
-                .u64(alignment);
+            let bytes = Bytes::header(0, 1).key(b"general.alignment", UINT64).u64(alignment);
             assert_eq!(rejection(&bytes.0), Rejection::Alignment);
         }
-        let duplicate = Bytes::header(0, 2)
-            .key(b"k", UINT8)
-            .raw(&[0])
-            .key(b"k", UINT8)
-            .raw(&[0]);
+        let duplicate = Bytes::header(0, 2).key(b"k", UINT8).raw(&[0]).key(b"k", UINT8).raw(&[0]);
         assert_eq!(rejection(&duplicate.0), Rejection::DuplicateKey);
         let nested = Bytes::header(0, 1).key(b"k", ARRAY).u32(ARRAY).u64(0);
         assert_eq!(rejection(&nested.0), Rejection::Malformed);
-        let long = Bytes::header(0, 1)
-            .key(b"k", ARRAY)
-            .u32(UINT32)
-            .u64(2)
-            .u32(0);
+        let long = Bytes::header(0, 1).key(b"k", ARRAY).u32(UINT32).u64(2).u32(0);
         assert_eq!(rejection(&long.0), Rejection::Malformed);
 
         let no_name = Bytes::header(1, 0).u64(1 << 40).raw(&[0; 24]);
@@ -1199,25 +1115,17 @@ mod tests {
             let bytes = Bytes::header(1, 0).string(b"t").u32(rank).raw(&[0; 32]);
             assert_eq!(rejection(&bytes.0), Rejection::Dimensions);
         }
-        let wide_type = Bytes::header(1, 0)
-            .tensor(b"t", &[8], 0x10000, 0)
-            .pad(32, 32);
+        let wide_type = Bytes::header(1, 0).tensor(b"t", &[8], 0x10000, 0).pad(32, 32);
         assert_eq!(rejection(&wide_type.0), Rejection::Malformed);
-        let overflow = Bytes::header(1, 0)
-            .tensor(b"t", &[u64::MAX, 2], 0, 0)
-            .pad(32, 32);
+        let overflow = Bytes::header(1, 0).tensor(b"t", &[u64::MAX, 2], 0, 0).pad(32, 32);
         assert_eq!(rejection(&overflow.0), Rejection::Unsized(b"t"));
-        let duplicate = Bytes::header(2, 0)
-            .tensor(b"t", &[8], 0, 0)
-            .tensor(b"t", &[8], 0, 32)
-            .pad(32, 64);
+        let duplicate =
+            Bytes::header(2, 0).tensor(b"t", &[8], 0, 0).tensor(b"t", &[8], 0, 32).pad(32, 64);
         assert_eq!(rejection(&duplicate.0), Rejection::DuplicateTensor);
         let unpadded = Bytes::header(1, 0).tensor(b"t", &[8], 0, 0);
         assert_eq!(rejection(&unpadded.0), Rejection::DataTruncated);
         for offset in [1, 32, u64::MAX] {
-            let bytes = Bytes::header(1, 0)
-                .tensor(b"t", &[8], 0, offset)
-                .pad(32, 32);
+            let bytes = Bytes::header(1, 0).tensor(b"t", &[8], 0, offset).pad(32, 32);
             assert_eq!(rejection(&bytes.0), Rejection::Extent(b"t"));
         }
     }
@@ -1232,42 +1140,19 @@ mod tests {
     fn budget() {
         // One string of three bytes after two descriptors fits exactly.
         let bytes = Bytes::header(0, 1).key(b"k", STRING).string(b"abc");
-        let exact = Limits {
-            budget: 104 + 1 + 3,
-            ..LIMITS
-        };
+        let exact = Limits { budget: 104 + 1 + 3, ..LIMITS };
         assert!(run(&bytes.0, &exact).0.is_ok());
-        let short = Limits {
-            budget: 104 + 1 + 2,
-            ..LIMITS
-        };
+        let short = Limits { budget: 104 + 1 + 2, ..LIMITS };
         assert_eq!(run(&bytes.0, &short).0, Err(Rejection::Budget(107).into()));
-        let no_key = Limits {
-            budget: 104,
-            ..LIMITS
-        };
+        let no_key = Limits { budget: 104, ..LIMITS };
         assert_eq!(run(&bytes.0, &no_key).0, Err(Rejection::Budget(104).into()));
-        let no_entry = Limits {
-            budget: 103,
-            ..LIMITS
-        };
-        assert_eq!(
-            run(&bytes.0, &no_entry).0,
-            Err(Rejection::Budget(103).into())
-        );
+        let no_entry = Limits { budget: 103, ..LIMITS };
+        assert_eq!(run(&bytes.0, &no_entry).0, Err(Rejection::Budget(103).into()));
         // Numbers in an array are charged 8 bytes each.
-        let numbers = Bytes::header(0, 1)
-            .key(b"k", ARRAY)
-            .raw(&UINT8.to_le_bytes());
+        let numbers = Bytes::header(0, 1).key(b"k", ARRAY).raw(&UINT8.to_le_bytes());
         let numbers = numbers.raw(&2u64.to_le_bytes()).raw(&[1, 2]);
-        let one_number = Limits {
-            budget: 104 + 1 + 8,
-            ..LIMITS
-        };
-        assert_eq!(
-            run(&numbers.0, &one_number).0,
-            Err(Rejection::Budget(113).into())
-        );
+        let one_number = Limits { budget: 104 + 1 + 8, ..LIMITS };
+        assert_eq!(run(&numbers.0, &one_number).0, Err(Rejection::Budget(113).into()));
     }
 
     #[test]
@@ -1293,15 +1178,8 @@ mod tests {
 
     #[test]
     fn a_sink_can_stop() {
-        let bytes = Bytes::header(0, 2)
-            .key(b"a", UINT8)
-            .raw(&[0])
-            .key(b"b", UINT8)
-            .raw(&[0]);
-        let mut sink = Collect {
-            stop_after: Some(1),
-            ..Collect::default()
-        };
+        let bytes = Bytes::header(0, 2).key(b"a", UINT8).raw(&[0]).key(b"b", UINT8).raw(&[0]);
+        let mut sink = Collect { stop_after: Some(1), ..Collect::default() };
         assert_eq!(parse(&bytes.0, &LIMITS, &mut sink), Err(Failure::Stopped));
         assert_eq!(sink.metadata.len(), 1);
     }
@@ -1310,10 +1188,7 @@ mod tests {
     fn messages() {
         let message = |rejection: Rejection| rejection.message().unwrap();
         assert_eq!(message(Rejection::Malformed), None);
-        assert_eq!(
-            message(Rejection::Version(7)).unwrap(),
-            b"Unsupported GGUF version: 7"
-        );
+        assert_eq!(message(Rejection::Version(7)).unwrap(), b"Unsupported GGUF version: 7");
         assert_eq!(
             message(Rejection::Extent(b"w\xff")).unwrap(),
             b"Tensor extent or alignment is invalid: w\xff"

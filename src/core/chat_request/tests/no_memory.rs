@@ -51,10 +51,7 @@ fn decode(api: i32, body: &[u8]) -> GufoChatDecode {
         reject: Some(reject),
     };
     let defaults = GufoChatDefaults {
-        model_id: GufoChatBytes {
-            data: b"m".as_ptr(),
-            len: 1,
-        },
+        model_id: GufoChatBytes { data: b"m".as_ptr(), len: 1 },
         require_model: 1,
         reasoning: GufoChatReasoning {
             enabled: -1,
@@ -70,14 +67,7 @@ fn decode(api: i32, body: &[u8]) -> GufoChatDecode {
     // SAFETY: every pointer is valid for the call; the callbacks ignore the
     // null context.
     armed(|| unsafe {
-        gufo_chat_decode(
-            api,
-            body.as_ptr(),
-            body.len(),
-            &defaults,
-            &host,
-            std::ptr::null_mut(),
-        )
+        gufo_chat_decode(api, body.as_ptr(), body.len(), &defaults, &host, std::ptr::null_mut())
     })
 }
 
@@ -109,11 +99,7 @@ fn copies_of_large_values_report_no_memory() {
     ];
     drop(big);
     for (api, body) in &bodies {
-        assert_eq!(
-            decode(*api, body.as_bytes()),
-            GufoChatDecode::NoMemory,
-            "api {api}"
-        );
+        assert_eq!(decode(*api, body.as_bytes()), GufoChatDecode::NoMemory, "api {api}");
     }
     // A large value that moves into the request needs no copy.
     let content = format!(

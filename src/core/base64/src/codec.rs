@@ -201,10 +201,7 @@ mod tests {
             ("foobar", "Zm9vYmFy"),
         ] {
             assert_eq!(encoded(plain.as_bytes()), text.as_bytes());
-            assert_eq!(
-                decoded(text.as_bytes(), true, usize::MAX).unwrap(),
-                plain.as_bytes()
-            );
+            assert_eq!(decoded(text.as_bytes(), true, usize::MAX).unwrap(), plain.as_bytes());
         }
     }
 
@@ -238,9 +235,6 @@ mod tests {
         assert_eq!(error("Zm9=", true), Some(Error::NonCanonical));
         assert_eq!(decoded(b"Zh==", false, usize::MAX).unwrap(), b"f");
         // A later error outranks the length limit.
-        assert_eq!(
-            decoded(b"Zm9vZm9v!AAA", true, 2).err(),
-            Some(Error::Character)
-        );
+        assert_eq!(decoded(b"Zm9vZm9v!AAA", true, 2).err(), Some(Error::Character));
     }
 }

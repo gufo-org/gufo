@@ -147,9 +147,7 @@ impl Host for CHost {
         let audio = (&mut sink as *mut Sink).cast();
         // SAFETY: as above; `sink`, `chunked` and the error string outlive the call.
         with_error(|error| unsafe {
-            synthesize(
-                context, data, len, on_audio, audio, chunked, set_error, error,
-            )
+            synthesize(context, data, len, on_audio, audio, chunked, set_error, error)
         })
     }
 }
@@ -190,10 +188,7 @@ pub unsafe extern "C" fn gufo_speech_stream_new(
             task_voice_design: service.task_voice_design,
             task_custom_voice: service.task_custom_voice,
         });
-        Box::into_raw(Box::new(GufoSpeechStream {
-            inner,
-            host: CHost(*host),
-        }))
+        Box::into_raw(Box::new(GufoSpeechStream { inner, host: CHost(*host) }))
     })
 }
 

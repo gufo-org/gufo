@@ -111,12 +111,7 @@ pub(crate) struct Session<H: Host> {
 impl<H: Host> Session<H> {
     pub fn new(id: String, model: String, supports_live: bool, host: H) -> Self {
         let mut config = static_json(INITIAL_CONFIG);
-        config::set_at(
-            &mut config,
-            &["audio", "input", "transcription"],
-            "model",
-            text(model),
-        );
+        config::set_at(&mut config, &["audio", "input", "transcription"], "model", text(model));
         config::set_at(&mut config, &[], "id", text(format!("sess_{id}")));
         Self {
             host,
@@ -211,10 +206,7 @@ impl<H: Host> Session<H> {
     fn commit(&mut self) -> Step {
         let item = self.shared.next_item_id();
         let previous = previous_item_value(&self.previous_item);
-        let committed = [
-            ("item_id", text(&item)),
-            ("previous_item_id", previous.clone()),
-        ];
+        let committed = [("item_id", text(&item)), ("previous_item_id", previous.clone())];
         self.send(event("input_audio_buffer.committed", committed))?;
         let mut user = static_json(USER_ITEM);
         config::set_at(&mut user, &[], "id", text(&item));
@@ -269,10 +261,7 @@ impl<H: Host> Session<H> {
                 (done, "completed")
             }
             Err(Failure::Failed(message) | Failure::Threw(message)) => {
-                let code = [
-                    ("code", text("transcription_failed")),
-                    ("message", text(message)),
-                ];
+                let code = [("code", text("transcription_failed")), ("message", text(message))];
                 let error = Value::Object(event("server_error", code));
                 let mut done = event("conversation.item.input_audio_transcription.failed", place);
                 push_member(&mut done, "error", error);
@@ -287,11 +276,7 @@ impl<H: Host> Session<H> {
 
     fn send(&self, event: Object) -> Step {
         let text = self.shared.format_event(event);
-        if self.host.send_text(&text) {
-            Ok(())
-        } else {
-            Err(Stop::Closed)
-        }
+        if self.host.send_text(&text) { Ok(()) } else { Err(Stop::Closed) }
     }
 
     fn send_session(&self, kind: &str) -> Step {
@@ -328,13 +313,6 @@ fn static_json(json: &str) -> Value {
 
 fn delta(shared: &Shared, item: &str, piece: &[u8]) -> String {
     let piece = text(String::from_utf8_lossy(piece));
-    let members = [
-        ("item_id", text(item)),
-        ("content_index", num_i64(0)),
-        ("delta", piece),
-    ];
-    shared.format_event(event(
-        "conversation.item.input_audio_transcription.delta",
-        members,
-    ))
+    let members = [("item_id", text(item)), ("content_index", num_i64(0)), ("delta", piece)];
+    shared.format_event(event("conversation.item.input_audio_transcription.delta", members))
 }

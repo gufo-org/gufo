@@ -107,10 +107,7 @@ pub struct TokenizerJson {
 }
 
 pub fn parse(data: &[u8], max_token_id: u32) -> Result<TokenizerJson, ParseError> {
-    let limits = Limits {
-        bytes: MAX_BYTES,
-        values: MAX_VALUES,
-    };
+    let limits = Limits { bytes: MAX_BYTES, values: MAX_VALUES };
     let root_val = parse_value(data, limits).map_err(map_json_error)?;
     let Some(root) = root_val.as_object() else {
         return Err(ParseError::Invalid("expected a JSON object".to_string()));
@@ -175,9 +172,7 @@ pub fn parse(data: &[u8], max_token_id: u32) -> Result<TokenizerJson, ParseError
     let mut merges = Vec::new();
     if let Some(model_val) = root.get("model") {
         let Some(model) = model_val.as_object() else {
-            return Err(ParseError::Invalid(
-                "invalid model: expected an object".to_string(),
-            ));
+            return Err(ParseError::Invalid("invalid model: expected an object".to_string()));
         };
         meta.has_model = true;
         meta.model_type = member_str(model, "type").to_string();
@@ -219,10 +214,7 @@ pub fn parse(data: &[u8], max_token_id: u32) -> Result<TokenizerJson, ParseError
                         "invalid model.vocab: id of '{token}' is not an integer in [0, {max_token_id})"
                     )));
                 };
-                vocab.push(VocabEntry {
-                    token: token.clone(),
-                    id,
-                });
+                vocab.push(VocabEntry { token: token.clone(), id });
             }
         }
 
@@ -271,9 +263,7 @@ pub fn parse(data: &[u8], max_token_id: u32) -> Result<TokenizerJson, ParseError
         && !is_null(added_val)
     {
         let Some(added_arr) = added_val.as_array() else {
-            return Err(ParseError::Invalid(
-                "added_tokens must be an array".to_string(),
-            ));
+            return Err(ParseError::Invalid("added_tokens must be an array".to_string()));
         };
         meta.has_added_tokens = true;
         added_tokens
@@ -281,24 +271,16 @@ pub fn parse(data: &[u8], max_token_id: u32) -> Result<TokenizerJson, ParseError
             .map_err(|_| ParseError::Internal("out of memory".to_string()))?;
         for entry in added_arr {
             let Some(obj) = entry.as_object() else {
-                return Err(ParseError::Invalid(
-                    "invalid added_tokens entry".to_string(),
-                ));
+                return Err(ParseError::Invalid("invalid added_tokens entry".to_string()));
             };
             let Some(content) = obj.get("content").and_then(Value::as_str) else {
-                return Err(ParseError::Invalid(
-                    "invalid added_tokens entry".to_string(),
-                ));
+                return Err(ParseError::Invalid("invalid added_tokens entry".to_string()));
             };
             let Some(id) = obj.get("id").and_then(|v| read_id(v, max_token_id)) else {
-                return Err(ParseError::Invalid(
-                    "invalid added_tokens entry".to_string(),
-                ));
+                return Err(ParseError::Invalid("invalid added_tokens entry".to_string()));
             };
             if content.is_empty() {
-                return Err(ParseError::Invalid(
-                    "invalid added_tokens entry".to_string(),
-                ));
+                return Err(ParseError::Invalid("invalid added_tokens entry".to_string()));
             }
             let (has_sw, sw, sw_ok) = read_opt_bool(obj, "single_word");
             let (has_ls, ls, ls_ok) = read_opt_bool(obj, "lstrip");
@@ -337,14 +319,7 @@ pub fn parse(data: &[u8], max_token_id: u32) -> Result<TokenizerJson, ParseError
         }
     }
 
-    Ok(TokenizerJson {
-        meta,
-        vocab,
-        merges,
-        added_tokens,
-        prefix_ids,
-        suffix_ids,
-    })
+    Ok(TokenizerJson { meta, vocab, merges, added_tokens, prefix_ids, suffix_ids })
 }
 
 fn parse_post_processor(
@@ -374,18 +349,12 @@ fn parse_post_processor(
             }
             seen_sequence = true;
         } else if let Some(special) = obj.get("SpecialToken").and_then(Value::as_object) {
-            let entry = specials
-                .get(member_str(special, "id"))
-                .and_then(Value::as_object);
+            let entry = specials.get(member_str(special, "id")).and_then(Value::as_object);
             let ids = entry.and_then(|e| e.get("ids")).and_then(Value::as_array);
             let Some(ids) = ids else {
                 return Err("post_processor references an unknown special token".to_string());
             };
-            let target = if seen_sequence {
-                &mut *suffix_ids
-            } else {
-                &mut *prefix_ids
-            };
+            let target = if seen_sequence { &mut *suffix_ids } else { &mut *prefix_ids };
             for id_val in ids {
                 if target.len() >= MAX_POST_PROCESSOR_IDS {
                     return Err("post_processor template has too many special tokens".to_string());
@@ -393,9 +362,7 @@ fn parse_post_processor(
                 let Some(id) = read_id(id_val, max_token_id) else {
                     return Err("post_processor special token id out of range".to_string());
                 };
-                target
-                    .try_reserve(1)
-                    .map_err(|_| "out of memory".to_string())?;
+                target.try_reserve(1).map_err(|_| "out of memory".to_string())?;
                 target.push(id);
             }
         } else {
@@ -500,10 +467,7 @@ mod tests {
     fn rejects_every_truncation_prefix() {
         let bytes = SAMPLE_GEMMA.as_bytes();
         for len in 0..bytes.len() {
-            assert!(
-                parse(&bytes[..len], 1 << 24).is_err(),
-                "truncation at {len} should fail"
-            );
+            assert!(parse(&bytes[..len], 1 << 24).is_err(), "truncation at {len} should fail");
         }
     }
 

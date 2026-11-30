@@ -111,10 +111,9 @@ unsafe fn collect_headers(
         let name_bytes = unsafe { input(h.name.data, h.name.len) }?;
         // SAFETY: same as above.
         let val_bytes = unsafe { input(h.value.data, h.value.len) }?;
-        if let (Ok(name), Ok(val)) = (
-            HeaderName::from_bytes(name_bytes),
-            HeaderValue::from_bytes(val_bytes),
-        ) {
+        if let (Ok(name), Ok(val)) =
+            (HeaderName::from_bytes(name_bytes), HeaderValue::from_bytes(val_bytes))
+        {
             out.push((name, val));
         }
     }
@@ -178,10 +177,9 @@ pub unsafe extern "C" fn gufo_http_server_start(
                 ctx: cfg.handler_context as usize,
             }),
         };
-        let device_lost = cfg.device_lost.map(|func| DeviceLostCallback {
-            func,
-            ctx: cfg.device_lost_context as usize,
-        });
+        let device_lost = cfg
+            .device_lost
+            .map(|func| DeviceLostCallback { func, ctx: cfg.device_lost_context as usize });
         match GufoHttpServer::start(host, cfg.port, options, device_lost) {
             Ok(server) => Box::into_raw(Box::new(server)),
             Err(err) => {
@@ -408,9 +406,7 @@ pub unsafe extern "C" fn gufo_http_respond_websocket(
         let status_u16 = u16::try_from(status).unwrap_or(101);
         let cb = WsHandlerCallback::new(handler_fn, ws_context);
         // SAFETY: caller guarantees `responder` is valid.
-        Some(c_int::from(
-            unsafe { &mut *responder }.respond_websocket(status_u16, hdrs, cb),
-        ))
+        Some(c_int::from(unsafe { &mut *responder }.respond_websocket(status_u16, hdrs, cb)))
     })
 }
 

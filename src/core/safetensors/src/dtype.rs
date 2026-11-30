@@ -59,10 +59,7 @@ const TYPES: [(Dtype, &str, u64); 22] = [
 impl Dtype {
     /// The type a header names; names are case-sensitive.
     pub fn parse(name: &str) -> Option<Self> {
-        TYPES
-            .iter()
-            .find(|(_, spelled, _)| *spelled == name)
-            .map(|(dtype, _, _)| *dtype)
+        TYPES.iter().find(|(_, spelled, _)| *spelled == name).map(|(dtype, _, _)| *dtype)
     }
 
     /// The type whose value is `value`, if any.

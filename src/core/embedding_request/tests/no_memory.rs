@@ -87,10 +87,7 @@ fn large_bodies_fail_without_aborting() {
     let body = format!(r#"{{"input":["{big}","{big}"]}}"#);
     assert_eq!(
         decode(body.as_bytes()),
-        (
-            GufoEmbeddingDecode::Rejected,
-            "400 parse_error std::bad_alloc".into()
-        )
+        (GufoEmbeddingDecode::Rejected, "400 parse_error std::bad_alloc".into())
     );
     // The parsed content array is one large block; the parts that borrow
     // from it need a second.
@@ -99,8 +96,5 @@ fn large_bodies_fail_without_aborting() {
     body.push_str(&part.repeat(400_000));
     body.pop();
     body.push_str("]}]}");
-    assert_eq!(
-        decode(body.as_bytes()),
-        (GufoEmbeddingDecode::NoMemory, String::new())
-    );
+    assert_eq!(decode(body.as_bytes()), (GufoEmbeddingDecode::NoMemory, String::new()));
 }

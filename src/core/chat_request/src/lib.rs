@@ -98,11 +98,7 @@ impl GufoChatReasoning {
             enabled: optional_bool(self.enabled)?,
             effort: match self.effort {
                 -1 => None,
-                raw => Some(
-                    u8::try_from(raw)
-                        .ok()
-                        .filter(|effort| *effort <= host::EFFORT_MAX)?,
-                ),
+                raw => Some(u8::try_from(raw).ok().filter(|effort| *effort <= host::EFFORT_MAX)?),
             },
             preserve_thinking: optional_bool(self.preserve_thinking)?,
             budget_tokens: match self.has_budget {

@@ -136,19 +136,11 @@ impl GufoLoadingResponder {
             })
             .ok()?;
 
-        Some(Self {
-            state,
-            shutdown_tx,
-            thread: Mutex::new(Some(thread)),
-        })
+        Some(Self { state, shutdown_tx, thread: Mutex::new(Some(thread)) })
     }
 
     pub(crate) fn set_progress(&self, progress: f64, message: &str) {
-        let clamped = if progress.is_nan() {
-            0.0
-        } else {
-            progress.clamp(0.0, 1.0)
-        };
+        let clamped = if progress.is_nan() { 0.0 } else { progress.clamp(0.0, 1.0) };
         if let Ok(mut guard) = self.state.lock() {
             guard.progress = clamped;
             if !message.is_empty() {

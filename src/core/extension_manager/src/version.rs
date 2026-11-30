@@ -10,11 +10,7 @@ pub struct Version {
     revision: i32,
 }
 
-const MALFORMED: Version = Version {
-    major: -1,
-    minor: -1,
-    revision: -1,
-};
+const MALFORMED: Version = Version { major: -1, minor: -1, revision: -1 };
 
 /// Three dot-separated decimal parts. A part above `i32::MAX` is malformed;
 /// C++ overflowed its `int`.
@@ -25,11 +21,7 @@ pub fn parse(text: &[u8]) -> Version {
     for &c in text {
         if c.is_ascii_digit() {
             let digit = i32::from(c - b'0');
-            let Some(next) = value
-                .max(0)
-                .checked_mul(10)
-                .and_then(|v| v.checked_add(digit))
-            else {
+            let Some(next) = value.max(0).checked_mul(10).and_then(|v| v.checked_add(digit)) else {
                 return MALFORMED;
             };
             value = next;
@@ -45,11 +37,7 @@ pub fn parse(text: &[u8]) -> Version {
         return MALFORMED;
     }
     parts[2] = value;
-    Version {
-        major: parts[0],
-        minor: parts[1],
-        revision: parts[2],
-    }
+    Version { major: parts[0], minor: parts[1], revision: parts[2] }
 }
 
 /// Whether `candidate` orders after `installed`.
@@ -76,11 +64,7 @@ mod tests {
     use super::*;
 
     fn v(major: i32, minor: i32, revision: i32) -> Version {
-        Version {
-            major,
-            minor,
-            revision,
-        }
+        Version { major, minor, revision }
     }
 
     #[test]
@@ -136,9 +120,6 @@ mod tests {
         assert!(!compatible(b"0.3.0", host));
         assert!(!compatible(b">= 0.3", host));
         assert!(compatible(b">= 00.03.00", host));
-        assert!(
-            !compatible(b">= x", b"x"),
-            "a malformed requirement never matches"
-        );
+        assert!(!compatible(b">= x", b"x"), "a malformed requirement never matches");
     }
 }

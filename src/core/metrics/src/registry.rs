@@ -201,10 +201,7 @@ impl Family {
                 return Err(Error::Invalid);
             }
         }
-        if series
-            .iter()
-            .any(|existing| existing.sorted_labels == sorted_labels)
-        {
+        if series.iter().any(|existing| existing.sorted_labels == sorted_labels) {
             return Err(Error::Duplicate);
         }
         let added = Arc::new(Series {
@@ -244,9 +241,7 @@ fn escape(text: &str, quote: bool, out: &mut String) {
 
 impl Registry {
     pub fn new() -> Self {
-        Self {
-            families: Mutex::new(Vec::new()),
-        }
+        Self { families: Mutex::new(Vec::new()) }
     }
 
     pub fn add_family(
@@ -343,21 +338,13 @@ fn sample_line(name: &str, suffix: &str, labels: &str, value: &str, out: &mut St
 fn render_series(name: &str, series: &Series, out: &mut String) {
     let labels = series.label_text.as_str();
     match &series.value {
-        Value::U64(cell) => sample_line(
-            name,
-            "",
-            labels,
-            &cell.load(Ordering::Relaxed).to_string(),
-            out,
-        ),
+        Value::U64(cell) => {
+            sample_line(name, "", labels, &cell.load(Ordering::Relaxed).to_string(), out)
+        }
         Value::F64(cell) => sample_line(name, "", labels, &format::printf_17g(cell.load()), out),
-        Value::I64(cell) => sample_line(
-            name,
-            "",
-            labels,
-            &cell.load(Ordering::Relaxed).to_string(),
-            out,
-        ),
+        Value::I64(cell) => {
+            sample_line(name, "", labels, &cell.load(Ordering::Relaxed).to_string(), out)
+        }
         Value::Histogram(histogram) => {
             let mut cumulative = 0u64;
             let bounds = histogram

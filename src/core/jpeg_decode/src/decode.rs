@@ -58,9 +58,8 @@ fn reaches_eoi(bytes: &[u8]) -> bool {
         // Entropy-coded data ends at the first marker other than a stuffed
         // zero or a restart marker.
         loop {
-            let Some(found) = bytes
-                .get(offset..)
-                .and_then(|rest| rest.iter().position(|&b| b == 0xff))
+            let Some(found) =
+                bytes.get(offset..).and_then(|rest| rest.iter().position(|&b| b == 0xff))
             else {
                 return false;
             };
@@ -97,11 +96,7 @@ pub fn open(bytes: &[u8]) -> Result<Jpeg<'_>, Error> {
     if decoder.output_colorspace() != Some(ColorSpace::RGB) {
         return Err(Error::Internal);
     }
-    Ok(Jpeg {
-        decoder,
-        width: u32::from(info.width),
-        height: u32::from(info.height),
-    })
+    Ok(Jpeg { decoder, width: u32::from(info.width), height: u32::from(info.height) })
 }
 
 impl Jpeg<'_> {

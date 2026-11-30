@@ -18,10 +18,7 @@ fn release_models(
     text: (Vec<u8>, Vec<u8>),
 ) -> Result<()> {
     let (manifest, lock) = (parse(&text.0)?, parse(&text.1)?);
-    let models = manifest
-        .get("models")
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
+    let models = manifest.get("models").cloned().unwrap_or(Value::Array(Vec::new()));
     let locked = lock.get("models").cloned().unwrap_or_else(empty);
     let parsed = parse_models(&models, &locked, &release.name, &release.version)?;
     catalog.add(Ok(parsed), &release.name, "not installed")?;
@@ -32,11 +29,7 @@ fn release_models(
     };
     for provider in providers {
         for id in strings(provider, "model_ids")? {
-            if catalog
-                .models
-                .iter()
-                .any(|m| m.id.eq_ignore_ascii_case(&id))
-            {
+            if catalog.models.iter().any(|m| m.id.eq_ignore_ascii_case(&id)) {
                 continue;
             }
             catalog.models.try_reserve(1)?;
@@ -65,9 +58,7 @@ pub fn add(
     let Some(listings) = catalog.problem("extension registry: ", index::list(host, config))? else {
         return Ok(());
     };
-    let wanted = listings
-        .iter()
-        .filter(|l| !local.contains(&l.name.as_str()));
+    let wanted = listings.iter().filter(|l| !local.contains(&l.name.as_str()));
     let releases: Vec<Release> = wanted.filter_map(|l| l.release.clone().ok()).collect();
     let fetched = host.registry_metadata(&releases, cache)?;
     for (release, metadata) in releases.iter().zip(fetched) {

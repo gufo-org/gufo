@@ -324,20 +324,10 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
             string_item_bytes: limits.string_item_bytes,
             allow_unsized: limits.allow_unsized_tensors != 0,
         };
-        let mut callbacks = Callbacks {
-            context,
-            tensor_bytes,
-            counts,
-            items,
-            metadata,
-            tensor,
-        };
+        let mut callbacks = Callbacks { context, tensor_bytes, counts, items, metadata, tensor };
         Some(match header::parse(bytes, &limits, &mut callbacks) {
             Ok(parsed) => {
-                *out = GufoGgufHeader {
-                    version: parsed.version,
-                    alignment: parsed.alignment,
-                };
+                *out = GufoGgufHeader { version: parsed.version, alignment: parsed.alignment };
                 GufoGgufParse::Complete
             }
             Err(Failure::Rejected(rejection)) => {
@@ -382,11 +372,7 @@ mod tests {
     }
 
     unsafe extern "C" fn f32_bytes(_: *mut c_void, ggml_type: u32, elements: u64, _: u64) -> usize {
-        if ggml_type == 0 {
-            elements as usize * 4
-        } else {
-            0
-        }
+        if ggml_type == 0 { elements as usize * 4 } else { 0 }
     }
 
     unsafe extern "C" fn take_counts(
@@ -438,12 +424,7 @@ mod tests {
         // SAFETY: as above.
         let dimensions =
             unsafe { std::slice::from_raw_parts(tensor.dimensions, tensor.dimension_count) };
-        seen(context).tensors.push((
-            name.to_vec(),
-            dimensions.to_vec(),
-            tensor.start,
-            tensor.size,
-        ));
+        seen(context).tensors.push((name.to_vec(), dimensions.to_vec(), tensor.start, tensor.size));
         0
     }
 
@@ -482,11 +463,7 @@ mod tests {
     /// One string array and one F32 tensor of two elements at offset 0.
     fn file() -> Vec<u8> {
         let mut bytes = b"GGUF".to_vec();
-        for value in [
-            3u32.to_le_bytes().as_slice(),
-            &1u64.to_le_bytes(),
-            &1u64.to_le_bytes(),
-        ] {
+        for value in [3u32.to_le_bytes().as_slice(), &1u64.to_le_bytes(), &1u64.to_le_bytes()] {
             bytes.extend_from_slice(value);
         }
         let string = |bytes: &mut Vec<u8>, value: &[u8]| {
@@ -513,10 +490,7 @@ mod tests {
         let bytes = file();
         let mut seen = Seen::default();
         let mut header = GufoGgufHeader::default();
-        assert_eq!(
-            call(&bytes, &mut seen, &mut header),
-            GufoGgufParse::Complete
-        );
+        assert_eq!(call(&bytes, &mut seen, &mut header), GufoGgufParse::Complete);
         assert_eq!((header.version, header.alignment), (3, 32));
         assert_eq!(seen.counts, Some((1, 1)));
         assert_eq!(seen.keys, [b"tokens".to_vec()]);
@@ -530,10 +504,7 @@ mod tests {
         bytes.pop();
         let mut seen = Seen::default();
         let mut header = GufoGgufHeader::default();
-        assert_eq!(
-            call(&bytes, &mut seen, &mut header),
-            GufoGgufParse::Rejected
-        );
+        assert_eq!(call(&bytes, &mut seen, &mut header), GufoGgufParse::Rejected);
         assert_eq!(seen.error, b"Tensor extent or alignment is invalid: w");
         assert!(seen.tensors.is_empty());
         assert_eq!(header.version, 0);
@@ -557,14 +528,8 @@ mod tests {
         };
         assert_eq!(parsed, GufoGgufParse::Rejected);
 
-        let mut seen = Seen {
-            stop: true,
-            ..Seen::default()
-        };
-        assert_eq!(
-            call(&file(), &mut seen, &mut header),
-            GufoGgufParse::Stopped
-        );
+        let mut seen = Seen { stop: true, ..Seen::default() };
+        assert_eq!(call(&file(), &mut seen, &mut header), GufoGgufParse::Stopped);
     }
 
     #[test]

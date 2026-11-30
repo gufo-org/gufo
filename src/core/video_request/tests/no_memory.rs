@@ -112,8 +112,5 @@ fn allocation_failures_do_not_abort() {
     );
     // After the parse, writing numeric seconds fails.
     let body = br#"{"model":"minimax-h3","prompt":"p","seconds":5}"#;
-    assert_eq!(
-        decode(b"", body, false, true),
-        (GufoVideoDecode::NoMemory, String::new())
-    );
+    assert_eq!(decode(b"", body, false, true), (GufoVideoDecode::NoMemory, String::new()));
 }

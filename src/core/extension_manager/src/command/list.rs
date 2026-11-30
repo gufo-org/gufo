@@ -34,10 +34,7 @@ fn row<'r, 'a>(rows: &'r mut Vec<Row<'a>>, name: &str) -> Result<&'r mut Row<'a>
         Some(at) => at,
         None => {
             rows.try_reserve(1)?;
-            rows.push(Row {
-                name: name.to_owned(),
-                ..Row::default()
-            });
+            rows.push(Row { name: name.to_owned(), ..Row::default() });
             rows.len() - 1
         }
     };
@@ -93,11 +90,7 @@ fn report(
 }
 
 fn line(item: &Row) -> String {
-    let version = if item.version.is_empty() {
-        &item.newest
-    } else {
-        &item.version
-    };
+    let version = if item.version.is_empty() { &item.newest } else { &item.version };
     let mut line = format!("  {} {version}", item.name);
     let mut marks = Vec::new();
     if let Some(installed) = item.installed {

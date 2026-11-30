@@ -32,11 +32,7 @@ impl Failure {
     /// Turns `Invalid` into a rejection with `status` and `code`.
     pub fn with(self, status: i32, code: &'static str) -> Self {
         match self {
-            Self::Invalid(message) => Self::Rejected(Rejection {
-                status,
-                code,
-                message,
-            }),
+            Self::Invalid(message) => Self::Rejected(Rejection { status, code, message }),
             other => other,
         }
     }
@@ -48,11 +44,7 @@ pub fn invalid<T>(message: impl Into<String>) -> Outcome<T> {
 
 /// A 400 rejection, as `Error(400, "Bad Request", message, code)` makes it.
 pub fn bad_request(code: &'static str, message: impl Into<String>) -> Failure {
-    Failure::Rejected(Rejection {
-        status: 400,
-        code,
-        message: message.into(),
-    })
+    Failure::Rejected(Rejection { status: 400, code, message: message.into() })
 }
 
 /// `InvalidCompatibilityRequest(message)`, whose `const char*` message ends
@@ -83,11 +75,7 @@ mod tests {
         );
         assert_eq!(
             Failure::Invalid("x".into()).with(404, "c"),
-            Failure::Rejected(Rejection {
-                status: 404,
-                code: "c",
-                message: "x".into()
-            })
+            Failure::Rejected(Rejection { status: 404, code: "c", message: "x".into() })
         );
         assert_eq!(Failure::Stopped.with(400, "c"), Failure::Stopped);
     }

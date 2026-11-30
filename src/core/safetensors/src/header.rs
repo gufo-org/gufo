@@ -51,11 +51,7 @@ fn join(parts: &[&str]) -> Result<String, Failure> {
 
 /// Rejects the file, saying what is wrong in `message`, joined from parts.
 fn reject<T>(reason: Reason, name: &str, message: &[&str]) -> Result<T, Failure> {
-    Err(Failure::Rejected(Rejection {
-        reason,
-        name: join(&[name])?,
-        message: join(message)?,
-    }))
+    Err(Failure::Rejected(Rejection { reason, name: join(&[name])?, message: join(message)? }))
 }
 
 /// A checked header. Its names and strings live in one buffer; its tensors
@@ -69,9 +65,7 @@ pub struct Header {
 
 impl Header {
     pub fn tensors(&self) -> impl Iterator<Item = (&str, &Entry)> {
-        self.tensors
-            .iter()
-            .map(|(name, entry)| (&self.text[name.clone()], entry))
+        self.tensors.iter().map(|(name, entry)| (&self.text[name.clone()], entry))
     }
 
     /// The `__metadata__` entries in header order, each a key and a string.
@@ -172,12 +166,7 @@ impl Walk {
         dtype: Option<Range<usize>>,
     ) {
         if self.fault.is_none() {
-            self.fault = Some(Fault {
-                reason,
-                message,
-                name,
-                dtype,
-            });
+            self.fault = Some(Fault { reason, message, name, dtype });
         }
     }
 
@@ -290,11 +279,7 @@ impl Walk {
     fn field_value(&mut self, event: Event<'_>) -> Result<(), Failure> {
         let array = matches!(event, Event::BeginArray);
         let numbers = || {
-            if array {
-                Member::Read(Numbers::default())
-            } else {
-                Member::Wrong
-            }
+            if array { Member::Read(Numbers::default()) } else { Member::Wrong }
         };
         match self.field {
             Field::Dtype => {
@@ -387,22 +372,15 @@ impl Walk {
         }
         // As in safetensors 0.8, a tensor without elements lies between the
         // others or at either end of the payload, not inside one's data.
-        let empty = self
-            .tensors
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, entry))| entry.begin == entry.end);
+        let empty =
+            self.tensors.iter().enumerate().filter(|(_, (_, entry))| entry.begin == entry.end);
         for (index, (_, entry)) in empty {
             if let Some(other) = layout::holder(&extents, entry.begin) {
                 let message = ["offset lies inside the data of ", name(other)];
                 return reject(Reason::Overlap, name(index), &message);
             }
         }
-        Ok(Header {
-            text: self.text,
-            tensors: self.tensors,
-            metadata: self.metadata,
-        })
+        Ok(Header { text: self.text, tensors: self.tensors, metadata: self.metadata })
     }
 }
 
@@ -440,10 +418,7 @@ mod tests {
 
     /// Checks `header` as the header of a file with `payload` bytes after it.
     fn check(header: &str, payload: u64) -> Result<Header, Failure> {
-        parse(
-            header.as_bytes(),
-            LENGTH_BYTES + header.len() as u64 + payload,
-        )
+        parse(header.as_bytes(), LENGTH_BYTES + header.len() as u64 + payload)
     }
 
     fn rejection(header: &str, payload: u64) -> (Reason, String, String) {
@@ -463,22 +438,10 @@ mod tests {
         let tensors: Vec<_> = header
             .tensors()
             .map(|(name, entry)| {
-                (
-                    name,
-                    entry.dtype,
-                    entry.shape().to_vec(),
-                    entry.begin,
-                    entry.end,
-                )
+                (name, entry.dtype, entry.shape().to_vec(), entry.begin, entry.end)
             })
             .collect();
-        assert_eq!(
-            tensors,
-            [
-                ("b", Dtype::F32, vec![2], 2, 10),
-                ("a", Dtype::U8, vec![2], 0, 2)
-            ]
-        );
+        assert_eq!(tensors, [("b", Dtype::F32, vec![2], 2, 10), ("a", Dtype::U8, vec![2], 0, 2)]);
         let metadata: Vec<_> = header.metadata().collect();
         assert_eq!(metadata, [("format", "pt"), ("b", "2")]);
         let none = r#"{"__metadata__":null,"t":{"dtype":"U8","shape":[1],"data_offsets":[0,1]}}"#;
@@ -505,18 +468,11 @@ mod tests {
         for header in ["[]", "[{}]", "1", "\"x\"", "null"] {
             assert_eq!(
                 rejection(header, 0),
-                (
-                    Reason::NotObject,
-                    String::new(),
-                    "not a JSON object".to_owned()
-                ),
+                (Reason::NotObject, String::new(), "not a JSON object".to_owned()),
                 "{header}"
             );
         }
-        assert_eq!(
-            rejection("{}", 0),
-            (Reason::Empty, String::new(), "no tensors".to_owned())
-        );
+        assert_eq!(rejection("{}", 0), (Reason::Empty, String::new(), "no tensors".to_owned()));
         assert_eq!(rejection(r#"{"__metadata__":{}}"#, 0).0, Reason::Empty);
         let duplicate = r#"{"a":{"dtype":"U8","shape":[1],"data_offsets":[0,1]},"a":{"dtype":"U8","shape":[1],"data_offsets":[1,2]}}"#;
         assert_eq!(rejection(duplicate, 2).0, Reason::Json);
@@ -530,11 +486,7 @@ mod tests {
             let header = format!(r#"{{"t":{value}}}"#);
             assert_eq!(
                 rejection(&header, 0),
-                (
-                    Reason::Entry,
-                    "t".to_owned(),
-                    "tensor entry is not an object".to_owned()
-                )
+                (Reason::Entry, "t".to_owned(), "tensor entry is not an object".to_owned())
             );
         }
     }
@@ -564,11 +516,7 @@ mod tests {
         let header = r#"{"good":{"dtype":"U8","shape":[1],"data_offsets":[0,1]},"bad":{"dtype":"Q4","shape":[1],"data_offsets":[1,2]}}"#;
         assert_eq!(
             rejection(header, 2),
-            (
-                Reason::Dtype,
-                "bad".to_owned(),
-                r#"unsupported dtype "Q4""#.to_owned()
-            )
+            (Reason::Dtype, "bad".to_owned(), r#"unsupported dtype "Q4""#.to_owned())
         );
         let missing = r#"{"t":{"shape":[1],"data_offsets":[0,1]}}"#;
         assert_eq!(
@@ -582,30 +530,18 @@ mod tests {
         let gap = r#"{"x":{"dtype":"U8","shape":[1],"data_offsets":[0,1]},"y":{"dtype":"U8","shape":[1],"data_offsets":[2,3]}}"#;
         assert_eq!(
             rejection(gap, 3),
-            (
-                Reason::Gap,
-                "y".to_owned(),
-                "data begins after a gap in the payload".to_owned()
-            )
+            (Reason::Gap, "y".to_owned(), "data begins after a gap in the payload".to_owned())
         );
         assert_eq!(rejection(gap, 4).0, Reason::Gap);
         let overlap = r#"{"x":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"y":{"dtype":"U8","shape":[1],"data_offsets":[1,2]}}"#;
         assert_eq!(
             rejection(overlap, 2),
-            (
-                Reason::Overlap,
-                "y".to_owned(),
-                "data overlaps that of x".to_owned()
-            )
+            (Reason::Overlap, "y".to_owned(), "data overlaps that of x".to_owned())
         );
         let trailing = r#"{"x":{"dtype":"U8","shape":[1],"data_offsets":[0,1]}}"#;
         assert_eq!(
             rejection(trailing, 2),
-            (
-                Reason::Trailing,
-                String::new(),
-                "payload continues after the last tensor".to_owned()
-            )
+            (Reason::Trailing, String::new(), "payload continues after the last tensor".to_owned())
         );
     }
 
@@ -627,10 +563,7 @@ mod tests {
         for (at, other) in [(1, "a"), (3, "a"), (6, "b")] {
             let header = format!("{{{data},{}}}", empty(at));
             let message = format!("offset lies inside the data of {other}");
-            assert_eq!(
-                rejection(&header, 8),
-                (Reason::Overlap, "e".to_owned(), message)
-            );
+            assert_eq!(rejection(&header, 8), (Reason::Overlap, "e".to_owned(), message));
         }
         let two = format!(
             r#"{{{},{data},"f":{{"dtype":"U8","shape":[0],"data_offsets":[4,4]}}}}"#,
@@ -646,10 +579,8 @@ mod tests {
         assert_eq!(check(&only, 0).unwrap().tensors().count(), 1);
         assert_eq!(rejection(&only, 1).0, Reason::Trailing);
         // The others still tile the payload.
-        let gap = format!(
-            r#"{{{},"a":{{"dtype":"U8","shape":[4],"data_offsets":[1,5]}}}}"#,
-            empty(0)
-        );
+        let gap =
+            format!(r#"{{{},"a":{{"dtype":"U8","shape":[4],"data_offsets":[1,5]}}}}"#, empty(0));
         let (reason, name, _) = rejection(&gap, 5);
         assert_eq!((reason, name.as_str()), (Reason::Gap, "a"));
     }
@@ -660,17 +591,8 @@ mod tests {
             Err(Failure::Rejected(rejection)) => (rejection.reason, rejection.message),
             other => panic!("{other:?}"),
         };
-        assert_eq!(
-            rejected(9),
-            (Reason::Length, "runs past the end of the file".to_owned())
-        );
-        assert_eq!(
-            rejected(3),
-            (
-                Reason::File,
-                "shorter than the 8-byte header length".to_owned()
-            )
-        );
+        assert_eq!(rejected(9), (Reason::Length, "runs past the end of the file".to_owned()));
+        assert_eq!(rejected(3), (Reason::File, "shorter than the 8-byte header length".to_owned()));
     }
 
     #[test]

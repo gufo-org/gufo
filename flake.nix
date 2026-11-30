@@ -295,6 +295,7 @@
               directories = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.members;
               files = [
                 "rust-toolchain.toml"
+                "rustfmt.toml"
                 "Cargo.toml"
                 "Cargo.lock"
                 "tools/ci/check-rust-workspace.py"

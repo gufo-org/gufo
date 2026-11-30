@@ -282,13 +282,7 @@ pub unsafe extern "C" fn gufo_cache_manifest_decode(
         };
         Some(status(manifest::decode(
             bytes,
-            &mut Callbacks {
-                context: sink.context,
-                begin,
-                tokens,
-                component,
-                chunks,
-            },
+            &mut Callbacks { context: sink.context, begin, tokens, component, chunks },
         )))
     })
 }
@@ -356,22 +350,16 @@ pub unsafe extern "C" fn gufo_cache_manifest_encode(
             purpose: m.purpose,
             rank: m.rank,
         };
-        Some(status(manifest::encode(
-            &header,
-            input,
-            tokens,
-            &views,
-            |len| {
-                // SAFETY: the caller allows this call and returns null or `len`
-                // exclusively writable bytes that live until the encoding returns.
-                let data = unsafe { buffer(context, len) };
-                // SAFETY: as above; null stops the encoding.
-                match unsafe { gufo_ffi::output(data, len) } {
-                    Some(bytes) if !data.is_null() => Ok(bytes),
-                    _ => Err(Stopped),
-                }
-            },
-        )))
+        Some(status(manifest::encode(&header, input, tokens, &views, |len| {
+            // SAFETY: the caller allows this call and returns null or `len`
+            // exclusively writable bytes that live until the encoding returns.
+            let data = unsafe { buffer(context, len) };
+            // SAFETY: as above; null stops the encoding.
+            match unsafe { gufo_ffi::output(data, len) } {
+                Some(bytes) if !data.is_null() => Ok(bytes),
+                _ => Err(Stopped),
+            }
+        })))
     })
 }
 
@@ -437,11 +425,7 @@ mod tests {
     }
 
     fn payload(n: u8, bytes: u64) -> Payload {
-        Payload {
-            file: [n; 16],
-            bytes,
-            checksum: u64::from(n),
-        }
+        Payload { file: [n; 16], bytes, checksum: u64::from(n) }
     }
 
     #[test]

@@ -263,21 +263,19 @@ pub unsafe extern "C" fn gufo_embedding_decode(
             return None;
         };
         let mut callbacks = Callbacks::new(host, context)?;
-        Some(
-            match decode(body, default_prompt, *options, &mut callbacks) {
-                Ok(decoded) => {
-                    *options = decoded;
-                    GufoEmbeddingDecode::Accepted
-                }
-                Err(Failure::Rejected(rejection)) => {
-                    callbacks.reject(&rejection);
-                    GufoEmbeddingDecode::Rejected
-                }
-                Err(Failure::NoMemory) => GufoEmbeddingDecode::NoMemory,
-                Err(Failure::Stopped) => GufoEmbeddingDecode::Stopped,
-                Err(Failure::Internal) => GufoEmbeddingDecode::Internal,
-            },
-        )
+        Some(match decode(body, default_prompt, *options, &mut callbacks) {
+            Ok(decoded) => {
+                *options = decoded;
+                GufoEmbeddingDecode::Accepted
+            }
+            Err(Failure::Rejected(rejection)) => {
+                callbacks.reject(&rejection);
+                GufoEmbeddingDecode::Rejected
+            }
+            Err(Failure::NoMemory) => GufoEmbeddingDecode::NoMemory,
+            Err(Failure::Stopped) => GufoEmbeddingDecode::Stopped,
+            Err(Failure::Internal) => GufoEmbeddingDecode::Internal,
+        })
     })
 }
 

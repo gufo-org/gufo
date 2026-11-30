@@ -250,10 +250,7 @@ impl Host for Callbacks {
     #[allow(unsafe_code)]
     fn read_image(&mut self, url: &[u8]) -> Outcome<u32> {
         let mut message: Option<Vec<u8>> = Some(Vec::new());
-        let sink = GufoChatMessage {
-            state: (&raw mut message).cast(),
-            set: Some(set_message),
-        };
+        let sink = GufoChatMessage { state: (&raw mut message).cast(), set: Some(set_message) };
         let mut id = 0u32;
         // SAFETY: as in `reject`; `url`, `id` and `sink` (with the message it
         // writes) outlive the call.
@@ -267,10 +264,7 @@ impl Host for Callbacks {
     #[allow(unsafe_code)]
     fn compile_schema(&mut self, json: &[u8]) -> Outcome<()> {
         let mut message: Option<Vec<u8>> = Some(Vec::new());
-        let sink = GufoChatMessage {
-            state: (&raw mut message).cast(),
-            set: Some(set_message),
-        };
+        let sink = GufoChatMessage { state: (&raw mut message).cast(), set: Some(set_message) };
         // SAFETY: as in `read_image`.
         match unsafe { (self.compile_schema)(self.context, pointer(json), json.len(), &sink) } {
             0 => Ok(()),
@@ -293,13 +287,7 @@ impl Host for Callbacks {
 
     #[allow(unsafe_code)]
     fn emit(&mut self, op: Op, index: u32, integer: i64, text: &[u8]) -> Outcome<()> {
-        let event = GufoChatEvent {
-            op,
-            index,
-            integer,
-            text: pointer(text),
-            len: text.len(),
-        };
+        let event = GufoChatEvent { op, index, integer, text: pointer(text), len: text.len() };
         // SAFETY: as in `reject`; `event` and `text` outlive the call.
         match unsafe { (self.emit)(self.context, &event) } {
             0 => Ok(()),

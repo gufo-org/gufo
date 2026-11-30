@@ -103,11 +103,7 @@ struct Callbacks {
 
 impl Callbacks {
     fn new(context: *mut c_void, error: Option<GufoJsonSchemaBytesFn>) -> Self {
-        Self {
-            context,
-            error,
-            sets: None,
-        }
+        Self { context, error, sets: None }
     }
 
     #[allow(unsafe_code)]
@@ -209,10 +205,7 @@ unsafe fn borrow<'a>(value: &GufoJsonSchemaValue) -> Option<Value<'a>> {
     let text = unsafe { gufo_ffi::input(value.text, value.len) }?;
     Some(match value.kind {
         GUFO_JSON_SCHEMA_ABSENT => Value::Absent,
-        GUFO_JSON_SCHEMA_NUMBER => Value::Number {
-            value: value.number,
-            text,
-        },
+        GUFO_JSON_SCHEMA_NUMBER => Value::Number { value: value.number, text },
         GUFO_JSON_SCHEMA_STRING => Value::String(text),
         GUFO_JSON_SCHEMA_OTHER => Value::Other,
         _ => return None,
@@ -286,11 +279,7 @@ pub unsafe extern "C" fn gufo_json_schema_regex_compile(
                 }
                 class_offsets.push((class_ranges.len() / 2) as u32);
             }
-            let handle = Box::new(GufoJsonSchemaRegex {
-                dfa,
-                class_offsets,
-                class_ranges,
-            });
+            let handle = Box::new(GufoJsonSchemaRegex { dfa, class_offsets, class_ranges });
             // SAFETY: `out` is writable.
             unsafe { out.write(Box::into_raw(handle)) };
         }
@@ -477,15 +466,8 @@ pub unsafe extern "C" fn gufo_json_schema_number_check(
         }
         // SAFETY: the caller passes a live handle.
         let found = unsafe { &*number }.0.check(bytes);
-        let bits = if found.prefix {
-            GUFO_JSON_SCHEMA_PREFIX
-        } else {
-            0
-        } | if found.complete {
-            GUFO_JSON_SCHEMA_MATCH
-        } else {
-            0
-        };
+        let bits = if found.prefix { GUFO_JSON_SCHEMA_PREFIX } else { 0 }
+            | if found.complete { GUFO_JSON_SCHEMA_MATCH } else { 0 };
         // SAFETY: `out` is writable.
         unsafe { out.write(bits) };
         Some(GufoJsonSchemaStatus::Complete)
@@ -579,9 +561,9 @@ pub unsafe extern "C" fn gufo_json_schema_number_equal(
 ) -> GufoJsonSchemaStatus {
     guard(GufoJsonSchemaStatus::Internal, || {
         // SAFETY: the caller guarantees the readable bytes.
-        let (Some(a), Some(b)) = (unsafe { gufo_ffi::input(a, a_len) }, unsafe {
-            gufo_ffi::input(b, b_len)
-        }) else {
+        let (Some(a), Some(b)) =
+            (unsafe { gufo_ffi::input(a, a_len) }, unsafe { gufo_ffi::input(b, b_len) })
+        else {
             return GufoJsonSchemaStatus::Internal;
         };
         if equal.is_null() {

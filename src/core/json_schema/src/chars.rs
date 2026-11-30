@@ -47,10 +47,7 @@ impl Chars {
 
     /// The number of codepoints and strings, as ICU's `size()` counts them.
     pub fn size(&self) -> u64 {
-        self.ranges
-            .iter()
-            .map(|&(first, last)| u64::from(last - first) + 1)
-            .sum::<u64>()
+        self.ranges.iter().map(|&(first, last)| u64::from(last - first) + 1).sum::<u64>()
             + self.strings.len() as u64
     }
 
@@ -71,9 +68,7 @@ impl Chars {
 
     pub fn contains(&self, cp: u32) -> bool {
         let index = self.ranges.partition_point(|&(_, last)| last < cp);
-        self.ranges
-            .get(index)
-            .is_some_and(|&(first, _)| first <= cp)
+        self.ranges.get(index).is_some_and(|&(first, _)| first <= cp)
     }
 
     /// Adds `[first, last]`, clamped to the codepoint range. An empty range
@@ -100,12 +95,8 @@ impl Chars {
             _ => {}
         }
         // Ranges that overlap or touch [first, last] merge into it.
-        let begin = self
-            .ranges
-            .partition_point(|&(_, end)| end.saturating_add(1) < first);
-        let end = self
-            .ranges
-            .partition_point(|&(start, _)| start <= last.saturating_add(1));
+        let begin = self.ranges.partition_point(|&(_, end)| end.saturating_add(1) < first);
+        let end = self.ranges.partition_point(|&(start, _)| start <= last.saturating_add(1));
         let mut merged = (first, last);
         if begin < end {
             merged.0 = merged.0.min(self.ranges[begin].0);

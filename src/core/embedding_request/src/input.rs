@@ -27,10 +27,7 @@ pub struct Draft<'a> {
 fn count(counter: &mut usize, limit: usize, code: &'static str, media: &str) -> Outcome<()> {
     *counter += 1;
     if *counter > limit {
-        return bad_request(
-            code,
-            format!("embedding requests accept at most {limit} {media}"),
-        );
+        return bad_request(code, format!("embedding requests accept at most {limit} {media}"));
     }
     Ok(())
 }

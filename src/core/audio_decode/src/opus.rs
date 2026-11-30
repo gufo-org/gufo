@@ -64,15 +64,7 @@ impl Head {
         if packet.len() != size {
             return None;
         }
-        Some(Head {
-            channels,
-            pre_skip,
-            input_rate,
-            gain,
-            streams,
-            coupled,
-            mapping,
-        })
+        Some(Head { channels, pre_skip, input_rate, gain, streams, coupled, mapping })
     }
 
     /// 48 kHz samples per decoded sample: libsndfile decodes at the lowest
@@ -148,10 +140,7 @@ impl Decoder {
             )
         };
         let state = NonNull::new(state).filter(|_| error == OPUS_OK)?;
-        let decoder = Decoder {
-            state,
-            channels: usize::from(head.channels),
-        };
+        let decoder = Decoder { state, channels: usize::from(head.channels) };
         // SAFETY: `state` is a live decoder, and OPUS_SET_GAIN takes one
         // opus_int32 argument.
         let gained = unsafe {
@@ -213,14 +202,8 @@ mod tests {
     #[test]
     fn heads_are_checked_like_libsndfile() {
         let mono = Head::parse(&head(1, 0, &[])).unwrap();
-        assert_eq!(
-            (mono.pre_skip, mono.input_rate, mono.gain),
-            (312, 16_000, -256)
-        );
-        assert_eq!(
-            (mono.streams, mono.coupled, &mono.mapping[..]),
-            (1, 0, &[0][..])
-        );
+        assert_eq!((mono.pre_skip, mono.input_rate, mono.gain), (312, 16_000, -256));
+        assert_eq!((mono.streams, mono.coupled, &mono.mapping[..]), (1, 0, &[0][..]));
         assert_eq!(mono.rate_factor(), 3);
         assert!(Head::parse(&head(3, 0, &[])).is_none());
         assert!(Head::parse(&head(1, 0, &[0])).is_none());

@@ -57,11 +57,7 @@ impl Metrics {
 pub fn usage_json(m: &Metrics) -> Value {
     let mut usage = Object::new();
     push_member(&mut usage, "prompt_tokens", num_usize(m.prompt_tokens));
-    push_member(
-        &mut usage,
-        "completion_tokens",
-        num_usize(m.completion_tokens),
-    );
+    push_member(&mut usage, "completion_tokens", num_usize(m.completion_tokens));
     push_member(
         &mut usage,
         "total_tokens",
@@ -69,28 +65,12 @@ pub fn usage_json(m: &Metrics) -> Value {
     );
 
     let mut prompt_details = Object::new();
-    push_member(
-        &mut prompt_details,
-        "cached_tokens",
-        num_usize(m.cached_prompt_tokens),
-    );
-    push_member(
-        &mut usage,
-        "prompt_tokens_details",
-        Value::Object(prompt_details),
-    );
+    push_member(&mut prompt_details, "cached_tokens", num_usize(m.cached_prompt_tokens));
+    push_member(&mut usage, "prompt_tokens_details", Value::Object(prompt_details));
 
     let mut completion_details = Object::new();
-    push_member(
-        &mut completion_details,
-        "reasoning_tokens",
-        num_usize(m.reasoning_tokens),
-    );
-    push_member(
-        &mut usage,
-        "completion_tokens_details",
-        Value::Object(completion_details),
-    );
+    push_member(&mut completion_details, "reasoning_tokens", num_usize(m.reasoning_tokens));
+    push_member(&mut usage, "completion_tokens_details", Value::Object(completion_details));
 
     let predicted_per_second = if m.decode_ms > 0.0 && m.completion_tokens > 0 {
         (m.completion_tokens as f64) / (m.decode_ms / 1000.0)
@@ -98,27 +78,11 @@ pub fn usage_json(m: &Metrics) -> Value {
         0.0
     };
 
-    push_member(
-        &mut usage,
-        "cached_tokens",
-        num_usize(m.cached_prompt_tokens),
-    );
-    push_member(
-        &mut usage,
-        "prompt_tokens_per_second",
-        num_f64(m.prompt_tokens_per_second),
-    );
-    push_member(
-        &mut usage,
-        "completion_tokens_per_second",
-        num_f64(predicted_per_second),
-    );
+    push_member(&mut usage, "cached_tokens", num_usize(m.cached_prompt_tokens));
+    push_member(&mut usage, "prompt_tokens_per_second", num_f64(m.prompt_tokens_per_second));
+    push_member(&mut usage, "completion_tokens_per_second", num_f64(predicted_per_second));
     push_member(&mut usage, "draft_tokens", num_usize(m.draft_tokens));
-    push_member(
-        &mut usage,
-        "draft_tokens_accepted",
-        num_usize(m.draft_accepted_tokens),
-    );
+    push_member(&mut usage, "draft_tokens_accepted", num_usize(m.draft_accepted_tokens));
 
     let mut metrics = Object::new();
     if let Some(component_cache) = parse_json(&m.component_cache_json) {
@@ -126,58 +90,22 @@ pub fn usage_json(m: &Metrics) -> Value {
     }
     push_member(&mut metrics, "cache_hit", Value::Bool(m.cache_hit));
     if !m.cache_miss_reason.is_empty() {
-        push_member(
-            &mut metrics,
-            "cache_miss_reason",
-            Value::String(m.cache_miss_reason.clone()),
-        );
+        push_member(&mut metrics, "cache_miss_reason", Value::String(m.cache_miss_reason.clone()));
         push_member(
             &mut metrics,
             "cache_common_prefix_tokens",
             num_usize(m.cache_common_prefix_tokens),
         );
-        push_member(
-            &mut metrics,
-            "cache_checkpoint_tokens",
-            num_usize(m.cache_checkpoint_tokens),
-        );
+        push_member(&mut metrics, "cache_checkpoint_tokens", num_usize(m.cache_checkpoint_tokens));
     }
-    push_member(
-        &mut metrics,
-        "cache_restore_bytes",
-        num_usize(m.cache_restore_bytes),
-    );
-    push_member(
-        &mut metrics,
-        "cache_snapshot_bytes",
-        num_usize(m.cache_snapshot_bytes),
-    );
-    push_member(
-        &mut metrics,
-        "cache_disk_queued_bytes",
-        num_usize(m.cache_disk_queued_bytes),
-    );
+    push_member(&mut metrics, "cache_restore_bytes", num_usize(m.cache_restore_bytes));
+    push_member(&mut metrics, "cache_snapshot_bytes", num_usize(m.cache_snapshot_bytes));
+    push_member(&mut metrics, "cache_disk_queued_bytes", num_usize(m.cache_disk_queued_bytes));
     push_member(&mut metrics, "cache_shared_bytes", num_usize(0));
-    push_member(
-        &mut metrics,
-        "cache_restore_ms",
-        num_f64(m.cache_restore_ms),
-    );
-    push_member(
-        &mut metrics,
-        "cache_snapshot_ms",
-        num_f64(m.cache_snapshot_ms),
-    );
-    push_member(
-        &mut metrics,
-        "cache_disk_enqueue_ms",
-        num_f64(m.cache_disk_enqueue_ms),
-    );
-    push_member(
-        &mut metrics,
-        "cache_disk_hit",
-        Value::Bool(m.cache_disk_hit),
-    );
+    push_member(&mut metrics, "cache_restore_ms", num_f64(m.cache_restore_ms));
+    push_member(&mut metrics, "cache_snapshot_ms", num_f64(m.cache_snapshot_ms));
+    push_member(&mut metrics, "cache_disk_enqueue_ms", num_f64(m.cache_disk_enqueue_ms));
+    push_member(&mut metrics, "cache_disk_hit", Value::Bool(m.cache_disk_hit));
     push_member(&mut metrics, "draft_rounds", num_usize(m.draft_rounds));
     push_member(&mut metrics, "prefill_tokens", num_usize(m.prefill_tokens));
     push_member(&mut metrics, "prefill_chunks", num_usize(m.prefill_chunks));
@@ -186,26 +114,10 @@ pub fn usage_json(m: &Metrics) -> Value {
         "active_decode_prefill_chunks",
         num_usize(m.active_decode_prefill_chunks),
     );
-    push_member(
-        &mut metrics,
-        "max_prefill_chunk_tokens",
-        num_usize(m.max_prefill_chunk_tokens),
-    );
-    push_member(
-        &mut metrics,
-        "max_prefill_layer_groups",
-        num_usize(m.max_prefill_layer_groups),
-    );
-    push_member(
-        &mut metrics,
-        "prefill_yield_rounds",
-        num_usize(m.prefill_yield_rounds),
-    );
-    push_member(
-        &mut metrics,
-        "queue_depth_at_submit",
-        num_usize(m.queue_depth_at_submit),
-    );
+    push_member(&mut metrics, "max_prefill_chunk_tokens", num_usize(m.max_prefill_chunk_tokens));
+    push_member(&mut metrics, "max_prefill_layer_groups", num_usize(m.max_prefill_layer_groups));
+    push_member(&mut metrics, "prefill_yield_rounds", num_usize(m.prefill_yield_rounds));
+    push_member(&mut metrics, "queue_depth_at_submit", num_usize(m.queue_depth_at_submit));
     push_member(
         &mut metrics,
         "client_queue_depth_at_submit",
@@ -221,35 +133,15 @@ pub fn usage_json(m: &Metrics) -> Value {
         "requested_logical_concurrency",
         num_usize(m.requested_logical_concurrency),
     );
-    push_member(
-        &mut metrics,
-        "physical_execution_width",
-        num_usize(m.physical_execution_width),
-    );
+    push_member(&mut metrics, "physical_execution_width", num_usize(m.physical_execution_width));
     push_member(&mut metrics, "queue_ms", num_f64(m.queue_ms));
-    push_member(
-        &mut metrics,
-        "shared_prefix_wait_ms",
-        num_f64(m.shared_prefix_wait_ms),
-    );
+    push_member(&mut metrics, "shared_prefix_wait_ms", num_f64(m.shared_prefix_wait_ms));
     push_member(&mut metrics, "prefill_ms", num_f64(m.prefill_ms));
     push_member(&mut metrics, "decode_ms", num_f64(m.decode_ms));
     push_member(&mut metrics, "ttft_ms", num_f64(m.ttft_ms));
-    push_member(
-        &mut metrics,
-        "mean_inter_token_ms",
-        num_f64(m.mean_inter_token_ms),
-    );
-    push_member(
-        &mut metrics,
-        "max_inter_token_ms",
-        num_f64(m.max_inter_token_ms),
-    );
-    push_member(
-        &mut metrics,
-        "execution_plan",
-        Value::String(m.execution_plan.clone()),
-    );
+    push_member(&mut metrics, "mean_inter_token_ms", num_f64(m.mean_inter_token_ms));
+    push_member(&mut metrics, "max_inter_token_ms", num_f64(m.max_inter_token_ms));
+    push_member(&mut metrics, "execution_plan", Value::String(m.execution_plan.clone()));
     push_member(&mut usage, "gufo", Value::Object(metrics));
     Value::Object(usage)
 }

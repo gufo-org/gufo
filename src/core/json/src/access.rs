@@ -24,9 +24,7 @@ impl Members for Object {
 /// The member named `key`, or `None` when it is missing or null, or when
 /// `value` is not an object.
 pub fn non_null<'a>(value: &'a (impl Members + ?Sized), key: &str) -> Option<&'a Value> {
-    value
-        .member(key)
-        .filter(|value| !matches!(value, Value::Null))
+    value.member(key).filter(|value| !matches!(value, Value::Null))
 }
 
 /// `member_str(key)`: the member's string, or "" when it is missing or not a
@@ -96,9 +94,7 @@ mod tests {
         assert_eq!(as_double(&parse("1.5")), 1.5);
         assert_eq!(member_size(&object, "k"), 1);
         assert_eq!(member_size(&object, "s"), 0);
-        let Value::Object(members) = &object else {
-            unreachable!()
-        };
+        let Value::Object(members) = &object else { unreachable!() };
         assert_eq!(member_str(members, "s"), "x");
     }
 

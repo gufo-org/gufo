@@ -68,12 +68,7 @@ impl Host for Fake {
         chunked: &Cell<bool>,
         on_audio: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Call {
-        match self
-            .outcomes
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Outcome::Chunks(vec![b"a", b"b"]))
-        {
+        match self.outcomes.borrow_mut().pop_front().unwrap_or(Outcome::Chunks(vec![b"a", b"b"])) {
             Outcome::Chunks(chunks) => {
                 chunked.set(true);
                 for chunk in chunks {
@@ -124,42 +119,21 @@ fn out_of_order_and_malformed_messages_report_errors() {
     let host = Fake::new();
     let mut s = session();
     for (message, expected) in [
-        (
-            r#"{"type":"input.text","text":"Hi."}"#,
-            "send session.config first",
-        ),
+        (r#"{"type":"input.text","text":"Hi."}"#, "send session.config first"),
         (r#"{"type":"input.done"}"#, "send session.config first"),
         ("[]", "message must be an object"),
         ("{", ""),
-        (
-            r#"{"type":"a","type":"b"}"#,
-            "JSON parse error: duplicate object key",
-        ),
+        (r#"{"type":"a","type":"b"}"#, "JSON parse error: duplicate object key"),
         (r#"{"type":5}"#, "unsupported speech stream event"),
-        (
-            r#"{"type":"input.done","text":"x"}"#,
-            "unsupported speech stream field: text",
-        ),
-        (
-            r#"{"type":"session.close","reason":"x"}"#,
-            "unsupported speech stream field: reason",
-        ),
-        (
-            r#"{"type":"input.text","text":"x","extra":1}"#,
-            "unsupported speech stream field: extra",
-        ),
+        (r#"{"type":"input.done","text":"x"}"#, "unsupported speech stream field: text"),
+        (r#"{"type":"session.close","reason":"x"}"#, "unsupported speech stream field: reason"),
+        (r#"{"type":"input.text","text":"x","extra":1}"#, "unsupported speech stream field: extra"),
         (
             r#"{"type":"session.config","split_granularity":"word"}"#,
             "split_granularity must be none, sentence or clause",
         ),
-        (
-            r#"{"type":"session.config","word_timestamps":"no"}"#,
-            "timestamps are not supported",
-        ),
-        (
-            r#"{"type":"session.config","stream_format":"sse"}"#,
-            "use input.text and stream_audio",
-        ),
+        (r#"{"type":"session.config","word_timestamps":"no"}"#, "timestamps are not supported"),
+        (r#"{"type":"session.config","stream_format":"sse"}"#, "use input.text and stream_audio"),
         (
             r#"{"type":"session.config","task_type":"VoiceDesign"}"#,
             "task_type does not match the loaded checkpoint",
@@ -169,11 +143,7 @@ fn out_of_order_and_malformed_messages_report_errors() {
             "stream_audio requires response_format pcm",
         ),
     ] {
-        assert_eq!(
-            s.handle(&host, message.as_bytes()),
-            KEEP_READING,
-            "{message}"
-        );
+        assert_eq!(s.handle(&host, message.as_bytes()), KEEP_READING, "{message}");
         let out = host.take();
         if expected.is_empty() {
             assert!(out[0].starts_with(r#"{"type":"error","message":"JSON parse error: "#));
@@ -183,19 +153,9 @@ fn out_of_order_and_malformed_messages_report_errors() {
     }
     assert!(host.bodies.borrow().is_empty());
     assert_eq!(s.handle(&host, STREAM.as_bytes()), KEEP_READING);
-    assert_eq!(
-        s.handle(&host, br#"{"type":"input.text","text":"Open"}"#),
-        KEEP_READING
-    );
-    assert_eq!(
-        s.handle(&host, STREAM.as_bytes()),
-        KEEP_READING,
-        "config during an utterance"
-    );
-    assert_eq!(
-        host.take(),
-        [error("finish the utterance before reconfiguring")]
-    );
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Open"}"#), KEEP_READING);
+    assert_eq!(s.handle(&host, STREAM.as_bytes()), KEEP_READING, "config during an utterance");
+    assert_eq!(host.take(), [error("finish the utterance before reconfiguring")]);
     assert_eq!(s.handle(&host, br#"{"type":"session.close"}"#), END);
 }
 
@@ -210,25 +170,15 @@ fn config_maps_fields_and_writes_canonical_numbers() {
         host.bodies.borrow()[0],
         r#"{"reference_audio":"UklG","reference_text":"Ref.","voice_clone_mode":"speaker_embedding_only","seed":7,"speed":1,"model":"tts","response_format":"wav","input":"validate"}"#
     );
-    host.validation
-        .borrow_mut()
-        .push_back(Call::Failed("bad voice".into()));
-    host.validation
-        .borrow_mut()
-        .push_back(Call::Threw("threw".into()));
+    host.validation.borrow_mut().push_back(Call::Failed("bad voice".into()));
+    host.validation.borrow_mut().push_back(Call::Threw("threw".into()));
     for expected in ["bad voice", "threw"] {
-        assert_eq!(
-            s.handle(&host, br#"{"type":"session.config","voice":"x"}"#),
-            KEEP_READING
-        );
+        assert_eq!(s.handle(&host, br#"{"type":"session.config","voice":"x"}"#), KEEP_READING);
         assert_eq!(host.take(), [error(expected)]);
     }
     // The earlier configuration stays: one WAV body sent whole.
     host.outcomes.borrow_mut().push_back(Outcome::Whole(b"wav"));
-    assert_eq!(
-        s.handle(&host, br#"{"type":"input.text","text":"Hi. There"}"#),
-        KEEP_READING
-    );
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hi. There"}"#), KEEP_READING);
     assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), KEEP_READING);
     assert_eq!(
         host.take(),
@@ -240,10 +190,7 @@ fn config_maps_fields_and_writes_canonical_numbers() {
         ]
     );
     assert!(host.bodies.borrow()[3].ends_with(r#""input":"Hi. There"}"#));
-    assert_eq!(
-        *host.logs.borrow(),
-        ["event=utterance_complete segments=1 input_bytes=9"]
-    );
+    assert_eq!(*host.logs.borrow(), ["event=utterance_complete segments=1 input_bytes=9"]);
 }
 
 #[test]
@@ -251,29 +198,17 @@ fn streamed_and_buffered_audio() {
     let host = Fake::new();
     let mut s = session();
     s.handle(&host, STREAM.as_bytes());
-    assert_eq!(
-        s.handle(&host, br#"{"type":"input.text","text":"One. Two"}"#),
-        KEEP_READING
-    );
-    assert_eq!(
-        host.take(),
-        [start(0, "One.", "pcm"), "<a>".into(), "<b>".into(), done(0)]
-    );
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"One. Two"}"#), KEEP_READING);
+    assert_eq!(host.take(), [start(0, "One.", "pcm"), "<a>".into(), "<b>".into(), done(0)]);
     s.handle(&host, br#"{"type":"input.done"}"#);
     host.take();
     let buffered =
         r#"{"type":"session.config","response_format":"pcm","split_granularity":"sentence"}"#;
     s.handle(&host, buffered.as_bytes());
-    host.outcomes
-        .borrow_mut()
-        .push_back(Outcome::Chunks(vec![]));
+    host.outcomes.borrow_mut().push_back(Outcome::Chunks(vec![]));
     s.handle(&host, br#"{"type":"input.text","text":"Hi.  \n . Next. "}"#);
     let out = host.take();
-    assert_eq!(
-        out.len(),
-        9,
-        "whitespace-only segments are skipped: {out:?}"
-    );
+    assert_eq!(out.len(), 9, "whitespace-only segments are skipped: {out:?}");
     assert_eq!(out[1], "<>", "an empty buffered stream still sends a frame");
     assert_eq!(out[4], "<ab>");
     // A cancelled socket stops buffering.
@@ -289,10 +224,7 @@ fn failures_close_and_throws_continue() {
             Outcome::Fail("scripted failure"),
             vec![start(0, "Hi.", "pcm"), error("scripted failure")],
         ),
-        (
-            Outcome::Throw("scripted throw"),
-            vec![start(0, "Hi.", "pcm"), error("scripted throw")],
-        ),
+        (Outcome::Throw("scripted throw"), vec![start(0, "Hi.", "pcm"), error("scripted throw")]),
     ] {
         let host = Fake::new();
         let mut s = session();
@@ -306,13 +238,8 @@ fn failures_close_and_throws_continue() {
     let host = Fake::new();
     let mut s = session();
     s.handle(&host, STREAM.as_bytes());
-    host.validation
-        .borrow_mut()
-        .push_back(Call::Failed("invalid".into()));
-    assert_eq!(
-        s.handle(&host, br#"{"type":"input.text","text":"Hi. "}"#),
-        FAILED
-    );
+    host.validation.borrow_mut().push_back(Call::Failed("invalid".into()));
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hi. "}"#), FAILED);
     assert_eq!(host.take(), [error("invalid")]);
 
     // 64 segments, then the limit.
@@ -334,33 +261,21 @@ fn closed_sender_stops() {
     s.handle(&host, STREAM.as_bytes());
     host.sends_left.set(2);
     // audio.start and one chunk go out; the rest fails.
-    assert_eq!(
-        s.handle(&host, br#"{"type":"input.text","text":"Hi. "}"#),
-        FAILED
-    );
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hi. "}"#), FAILED);
     assert_eq!(host.take().len(), 2);
     assert_eq!(s.handle(&host, br#"{"type":"bogus"}"#), END);
     let host = Fake::new();
     host.sends_left.set(0);
-    assert_eq!(
-        session().handle(&host, br#"{"type":"input.text","text":"x"}"#),
-        END
-    );
+    assert_eq!(session().handle(&host, br#"{"type":"input.text","text":"x"}"#), END);
 }
 
 #[test]
 fn utterance_byte_cap() {
     let host = Fake::new();
     let mut s = session();
-    s.handle(
-        &host,
-        br#"{"type":"session.config","response_format":"pcm"}"#,
-    );
+    s.handle(&host, br#"{"type":"session.config","response_format":"pcm"}"#);
     let text = |n: usize, c: char| {
-        format!(
-            r#"{{"type":"input.text","text":"{}"}}"#,
-            c.to_string().repeat(n)
-        )
+        format!(r#"{{"type":"input.text","text":"{}"}}"#, c.to_string().repeat(n))
     };
     s.handle(&host, text(16000, 'a').as_bytes());
     s.handle(&host, text(385, 'b').as_bytes());
@@ -369,8 +284,5 @@ fn utterance_byte_cap() {
     assert!(host.take().is_empty());
     s.handle(&host, br#"{"type":"input.done"}"#);
     assert_eq!(host.take().len(), 4);
-    assert_eq!(
-        *host.logs.borrow(),
-        ["event=utterance_complete segments=1 input_bytes=16384"]
-    );
+    assert_eq!(*host.logs.borrow(), ["event=utterance_complete segments=1 input_bytes=16384"]);
 }

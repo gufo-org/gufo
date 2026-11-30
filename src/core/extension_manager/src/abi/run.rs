@@ -95,9 +95,5 @@ pub unsafe extern "C" fn gufo_extension_run(
     exit_code: *mut i32,
 ) -> GufoExtensionStatus {
     // SAFETY: as the caller guarantees.
-    unsafe {
-        run(args, count, config, host, exit_code, |h, c, a| {
-            command::run(h, c, a)
-        })
-    }
+    unsafe { run(args, count, config, host, exit_code, |h, c, a| command::run(h, c, a)) }
 }

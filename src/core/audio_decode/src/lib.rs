@@ -78,11 +78,7 @@ fn status(error: Error) -> GufoAudioStatus {
 }
 
 fn c_info(info: &Info) -> GufoAudioInfo {
-    GufoAudioInfo {
-        sample_rate: info.sample_rate,
-        channels: info.channels,
-        frames: info.frames,
-    }
+    GufoAudioInfo { sample_rate: info.sample_rate, channels: info.channels, frames: info.frames }
 }
 
 /// Decodes `bytes` and hands the interleaved samples to `sink` in order.
@@ -164,18 +160,12 @@ pub unsafe extern "C" fn gufo_audio_resample(
         let Ok(output) = gufo_resample::resample(samples, from_rate, to_rate) else {
             return Some(GufoAudioStatus::OutOfBounds);
         };
-        let info = GufoAudioInfo {
-            sample_rate: to_rate,
-            channels: 1,
-            frames: output.len() as u64,
-        };
+        let info = GufoAudioInfo { sample_rate: to_rate, channels: 1, frames: output.len() as u64 };
         // SAFETY: the caller allows calling `sink` with `context` here;
         // `info` and `output` stay valid during the call.
-        Some(
-            match unsafe { sink(context, &info, output.as_ptr(), output.len()) } {
-                0 => GufoAudioStatus::Ok,
-                _ => GufoAudioStatus::Internal,
-            },
-        )
+        Some(match unsafe { sink(context, &info, output.as_ptr(), output.len()) } {
+            0 => GufoAudioStatus::Ok,
+            _ => GufoAudioStatus::Internal,
+        })
     })
 }

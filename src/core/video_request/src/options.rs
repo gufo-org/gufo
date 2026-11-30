@@ -31,10 +31,7 @@ fn text(value: &Value) -> Option<GufoVideoText> {
 }
 
 fn known((key, _): &(String, Value)) -> bool {
-    matches!(
-        key.as_str(),
-        "preset" | "seed" | "frames" | "output_format" | "selected_frame"
-    )
+    matches!(key.as_str(), "preset" | "seed" | "frames" | "output_format" | "selected_frame")
 }
 
 /// Reads `gufo` into `out`, which holds the defaults, then checks that an

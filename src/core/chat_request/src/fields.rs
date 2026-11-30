@@ -49,10 +49,7 @@ pub fn dump_as_parsed(value: &Value) -> Outcome<String> {
 
 /// `value` written compactly, as `dump` writes it.
 pub fn write_value(value: &Value, numbers: Numbers, out: &mut String) -> Outcome<()> {
-    let style = Style {
-        numbers,
-        spacing: Spacing::Compact,
-    };
+    let style = Style { numbers, spacing: Spacing::Compact };
     Ok(write(value, style, out)?)
 }
 
@@ -82,10 +79,7 @@ pub fn body_view(body: &Value) -> Outcome<String> {
     let Some(object) = body.as_object() else {
         return copy("null");
     };
-    let style = Style {
-        numbers: Numbers::AsParsed,
-        spacing: Spacing::Compact,
-    };
+    let style = Style { numbers: Numbers::AsParsed, spacing: Spacing::Compact };
     let mut out = String::new();
     append(&mut out, "{")?;
     for (index, (key, value)) in object.members().iter().enumerate() {

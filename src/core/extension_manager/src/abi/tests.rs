@@ -33,9 +33,7 @@ fn state(context: *mut c_void) -> &'static mut State {
 
 fn view(bytes: GufoExtensionBytes) -> Vec<u8> {
     // SAFETY: the crate passes readable ranges for the call.
-    unsafe { gufo_ffi::input(bytes.data, bytes.len) }
-        .unwrap()
-        .to_vec()
+    unsafe { gufo_ffi::input(bytes.data, bytes.len) }.unwrap().to_vec()
 }
 
 unsafe extern "C" fn message(
@@ -50,11 +48,7 @@ unsafe extern "C" fn message(
 
 unsafe extern "C" fn write(context: *mut c_void, stream: c_int, text: GufoExtensionBytes) -> c_int {
     let state = state(context);
-    let out = if stream == 1 {
-        &mut state.out
-    } else {
-        &mut state.err
-    };
+    let out = if stream == 1 { &mut state.out } else { &mut state.err };
     out.extend(view(text));
     state.write_status
 }
@@ -173,10 +167,8 @@ fn config(suffix: &'static [u8]) -> GufoExtensionConfig {
 }
 
 fn run(args: &[&[u8]], host: &GufoExtensionHost) -> (GufoExtensionStatus, i32) {
-    let views: Vec<GufoExtensionBytes> = args
-        .iter()
-        .map(|arg| GufoExtensionBytes::new(arg))
-        .collect();
+    let views: Vec<GufoExtensionBytes> =
+        args.iter().map(|arg| GufoExtensionBytes::new(arg)).collect();
     let config = config(b".so");
     let mut code = -1;
     // SAFETY: every pointer is valid for the call.
@@ -198,10 +190,7 @@ fn run_accepts_null_only_when_empty() {
     // SAFETY: as above; the crate must refuse the nonzero count.
     let status = unsafe { gufo_extension_run(ptr::null(), 1, &config, &host, &mut code) };
     assert_eq!(status, GufoExtensionStatus::Internal);
-    let null_argument = [GufoExtensionBytes {
-        data: ptr::null(),
-        len: 3,
-    }];
+    let null_argument = [GufoExtensionBytes { data: ptr::null(), len: 3 }];
     // SAFETY: as above.
     let status =
         unsafe { gufo_extension_run(null_argument.as_ptr(), 1, &config, &host, &mut code) };
@@ -230,10 +219,7 @@ fn a_panic_is_internal() {
 
 #[test]
 fn host_statuses_reach_the_caller() {
-    let mut state = State {
-        write_status: HOST_STOPPED,
-        ..State::default()
-    };
+    let mut state = State { write_status: HOST_STOPPED, ..State::default() };
     let host = table(&mut state);
     assert_eq!(run(&[b"--help"], &host).0, GufoExtensionStatus::Stopped);
     let mut state = State::default();
@@ -247,10 +233,7 @@ fn host_statuses_reach_the_caller() {
     env::set("GUFO_EXTENSIONS_DIR", Some(&root));
     let mut state = State::default();
     let host = table(&mut state);
-    assert_eq!(
-        run(&[b"remove", b"x"], &host).0,
-        GufoExtensionStatus::Internal
-    );
+    assert_eq!(run(&[b"remove", b"x"], &host).0, GufoExtensionStatus::Internal);
     env::set("GUFO_EXTENSIONS_DIR", None);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -285,25 +268,14 @@ fn store_read_reports_the_directory_then_entries() {
     let mut state = State::default();
     assert_eq!(call(&mut state), GufoExtensionStatus::Ok);
     assert_eq!(state.entries, [b"a".to_vec(), b"b".to_vec()]);
-    let mut state = State {
-        stop: 1,
-        ..State::default()
-    };
+    let mut state = State { stop: 1, ..State::default() };
     assert_eq!(call(&mut state), GufoExtensionStatus::Stopped);
     assert_eq!(state.entries, [b"a".to_vec()]);
     std::fs::write(root.join("installed.json"), br#"{"schema":2}"#).unwrap();
     let mut state = State::default();
     assert_eq!(call(&mut state), GufoExtensionStatus::Rejected);
-    assert_eq!(
-        state.directories.len(),
-        1,
-        "the directory survives a failed read"
-    );
-    assert!(
-        state
-            .message
-            .ends_with(b"installed.json: unsupported schema")
-    );
+    assert_eq!(state.directories.len(), 1, "the directory survives a failed read");
+    assert!(state.message.ends_with(b"installed.json: unsupported schema"));
 
     let config = config(b".so");
     // SAFETY: null callbacks are refused before any call.
@@ -365,10 +337,8 @@ fn resolve_arguments_reports_each_replacement() {
     )
     .unwrap();
     let call = |state: &mut State, args: &[&[u8]]| {
-        let views: Vec<GufoExtensionBytes> = args
-            .iter()
-            .map(|arg| GufoExtensionBytes::new(arg))
-            .collect();
+        let views: Vec<GufoExtensionBytes> =
+            args.iter().map(|arg| GufoExtensionBytes::new(arg)).collect();
         let (config, host) = (config(b".so"), table(state));
         let context = host.context;
         // SAFETY: every pointer is valid for the call.
@@ -378,25 +348,13 @@ fn resolve_arguments_reports_each_replacement() {
             gufo_model_resolve_arguments(args, count, &config, &host, Some(replace), sink, context)
         }
     };
-    let args: [&[u8]; 8] = [
-        b"gufo",
-        b"serve",
-        b"--model",
-        b"m",
-        b"-m",
-        b"x",
-        b"--model=m",
-        b"-m",
-    ];
+    let args: [&[u8]; 8] = [b"gufo", b"serve", b"--model", b"m", b"-m", b"x", b"--model=m", b"-m"];
     let mut state = State::default();
     assert_eq!(call(&mut state, &args), GufoExtensionStatus::Ok);
     let path = crate::fs::bytes(&root.join("m").join("a").join("b")).to_vec();
     let prefixed = [&b"--model="[..], &path].concat();
     assert_eq!(state.replaced, [(3, path.clone()), (6, prefixed)]);
-    let mut state = State {
-        stop: 1,
-        ..State::default()
-    };
+    let mut state = State { stop: 1, ..State::default() };
     assert_eq!(call(&mut state, &args), GufoExtensionStatus::Stopped);
     assert_eq!(state.replaced.len(), 1);
     // A reference asks for the model sources, which this table leaves out.

@@ -98,14 +98,7 @@ mod tests {
         let context = std::ptr::from_mut(&mut seen).cast();
         // SAFETY: `text` and `seen` outlive the call.
         let status = unsafe {
-            gufo_json_dump(
-                text.as_ptr(),
-                text.len(),
-                flags,
-                Some(keep),
-                Some(keep),
-                context,
-            )
+            gufo_json_dump(text.as_ptr(), text.len(), flags, Some(keep), Some(keep), context)
         };
         (status, String::from_utf8(seen).unwrap())
     }
@@ -121,30 +114,17 @@ mod tests {
     #[test]
     fn styles_cross_the_boundary() {
         let text = br#"{"a": [1.0, 2]}"#;
-        assert_eq!(
-            run(text, 0),
-            (GufoJsonParse::Complete, r#"{"a":[1,2]}"#.into())
-        );
+        assert_eq!(run(text, 0), (GufoJsonParse::Complete, r#"{"a":[1,2]}"#.into()));
         assert_eq!(
             run(text, GUFO_JSON_DUMP_AS_PARSED | GUFO_JSON_DUMP_SPACED),
             (GufoJsonParse::Complete, r#"{"a": [1.0, 2]}"#.into())
         );
-        assert_eq!(
-            run(b"[1,]", 0),
-            (GufoJsonParse::Rejected, "bad number".into())
-        );
+        assert_eq!(run(b"[1,]", 0), (GufoJsonParse::Rejected, "bad number".into()));
         assert_eq!(run(b"1", 4).0, GufoJsonParse::Internal);
         // SAFETY: the null pointer comes with a nonzero length, which the
         // function rejects before reading.
         let status = unsafe {
-            gufo_json_dump(
-                std::ptr::null(),
-                1,
-                0,
-                Some(keep),
-                None,
-                std::ptr::null_mut(),
-            )
+            gufo_json_dump(std::ptr::null(), 1, 0, Some(keep), None, std::ptr::null_mut())
         };
         assert_eq!(status, GufoJsonParse::Internal);
     }

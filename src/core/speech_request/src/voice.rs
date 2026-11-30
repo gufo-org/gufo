@@ -60,12 +60,7 @@ pub fn select<'a, 'h: 'a>(
     let has_reference_fields = ["reference_audio", "reference_text", "voice_clone_mode"]
         .iter()
         .any(|name| root.get(name).is_some());
-    let mut voice = Voice {
-        speaker,
-        instruct,
-        reference_text: b"",
-        speaker_embedding_only: false,
-    };
+    let mut voice = Voice { speaker, instruct, reference_text: b"", speaker_embedding_only: false };
     if host.preset(speaker)? {
         if !conditioning.reference_presets {
             let message = "voice presets are not supported by this TTS model";
@@ -74,11 +69,8 @@ pub fn select<'a, 'h: 'a>(
         // The named preset already carries the reference audio, so accepting
         // per-request reference fields too would leave which one wins ambiguous.
         if has_reference_fields {
-            let message = [
-                b"voice '",
-                speaker,
-                b"' is a preset that already supplies reference audio",
-            ];
+            let message =
+                [b"voice '", speaker, b"' is a preset that already supplies reference audio"];
             return reject(400, "unsupported_field", message.concat());
         }
     } else if has_reference_fields

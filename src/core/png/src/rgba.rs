@@ -105,12 +105,8 @@ fn read_chunks(bytes: &[u8], color: Color, depth: u8) -> Chunks {
             break;
         }
         let data = &bytes[offset + 8..offset + 8 + length];
-        let crc = u32::from_be_bytes([
-            bytes[end - 4],
-            bytes[end - 3],
-            bytes[end - 2],
-            bytes[end - 1],
-        ]);
+        let crc =
+            u32::from_be_bytes([bytes[end - 4], bytes[end - 3], bytes[end - 2], bytes[end - 1]]);
         let crc_ok = || crc32(&bytes[offset + 4..end - 4]) == crc;
         // Chunks that must precede PLTE (and IDAT, which ends the walk).
         let before_plte = !have_plte;
@@ -187,11 +183,8 @@ fn read_chunks(bytes: &[u8], color: Color, depth: u8) -> Chunks {
                     && data.iter().all(|&bits| bits != 0 && bits <= sample_depth)
                 {
                     seen_sbit = true;
-                    chunks.sig_bit = if color.has_color() {
-                        data[0].max(data[1]).max(data[2])
-                    } else {
-                        data[0]
-                    };
+                    chunks.sig_bit =
+                        if color.has_color() { data[0].max(data[1]).max(data[2]) } else { data[0] };
                 }
             }
             CICP if before_plte && !seen_cicp && length == 4 && crc_ok() => seen_cicp = true,
@@ -211,18 +204,12 @@ fn muldiv(a: i32, times: i32, divisor: i32) -> Option<i32> {
         return Some(0);
     }
     let r = (f64::from(a) * f64::from(times) / f64::from(divisor) + 0.5).floor();
-    (-2_147_483_648.0..=2_147_483_647.0)
-        .contains(&r)
-        .then_some(r as i32)
+    (-2_147_483_648.0..=2_147_483_647.0).contains(&r).then_some(r as i32)
 }
 
 fn reciprocal(a: i32) -> i32 {
     let r = (1e10 / f64::from(a) + 0.5).floor();
-    if (-2_147_483_648.0..=2_147_483_647.0).contains(&r) {
-        r as i32
-    } else {
-        0
-    }
+    if (-2_147_483_648.0..=2_147_483_647.0).contains(&r) { r as i32 } else { 0 }
 }
 
 fn reciprocal2(a: i32, b: i32) -> i32 {
@@ -230,11 +217,7 @@ fn reciprocal2(a: i32, b: i32) -> i32 {
         return 0;
     }
     let r = (1e15 / f64::from(a) / f64::from(b) + 0.5).floor();
-    if (-2_147_483_648.0..=2_147_483_647.0).contains(&r) {
-        r as i32
-    } else {
-        0
-    }
+    if (-2_147_483_648.0..=2_147_483_647.0).contains(&r) { r as i32 } else { 0 }
 }
 
 fn gamma_significant(gamma: i32) -> bool {
@@ -304,11 +287,7 @@ impl Gamma {
             return Self::Table8(table);
         }
         let sig_bit = u32::from(chunks.sig_bit);
-        let shift = if sig_bit > 0 && sig_bit < 16 {
-            16 - sig_bit
-        } else {
-            0
-        };
+        let shift = if sig_bit > 0 && sig_bit < 16 { 16 - sig_bit } else { 0 };
         let shift = shift.clamp(16 - MAX_GAMMA_8, 8);
         // png_build_16to8_table: each 8-bit output covers the inputs below
         // the gamma-encoded midpoint to the next output.
@@ -362,12 +341,7 @@ impl Converter {
         if color == Color::Indexed {
             let entries = palette.unwrap_or_default().as_chunks::<3>().0;
             for (out, rgb) in rgba.iter_mut().zip(entries).take(chunks.palette_len) {
-                *out = [
-                    gamma.color8(rgb[0]),
-                    gamma.color8(rgb[1]),
-                    gamma.color8(rgb[2]),
-                    255,
-                ];
+                *out = [gamma.color8(rgb[0]), gamma.color8(rgb[1]), gamma.color8(rgb[2]), 255];
             }
             if let Some(alpha) = &chunks.trns {
                 for (out, &a) in rgba.iter_mut().zip(alpha) {
@@ -375,11 +349,7 @@ impl Converter {
                 }
             }
         }
-        let mask = if depth == 16 {
-            0xffff
-        } else {
-            (1u16 << depth) - 1
-        };
+        let mask = if depth == 16 { 0xffff } else { (1u16 << depth) - 1 };
         let key = match (color, &chunks.trns) {
             (Color::Gray, Some(t)) => {
                 let gray = u16::from_be_bytes([t[0], t[1]]) & mask;
@@ -390,13 +360,7 @@ impl Converter {
             }
             _ => None,
         };
-        Self {
-            color,
-            depth,
-            gamma,
-            palette: rgba,
-            key,
-        }
+        Self { color, depth, gamma, palette: rgba, key }
     }
 
     /// Converts `out.len() / 4` pixels from a raw row with no filter byte.
@@ -508,14 +472,8 @@ mod tests {
     fn srgb_gamma_is_not_significant() {
         let chunks = Chunks::default();
         assert!(matches!(Gamma::new(8, &chunks), Gamma::None));
-        let chunks = Chunks {
-            chunk_gamma: SRGB_FILE_GAMMA,
-            ..Chunks::default()
-        };
+        let chunks = Chunks { chunk_gamma: SRGB_FILE_GAMMA, ..Chunks::default() };
         assert!(matches!(Gamma::new(16, &chunks), Gamma::None));
-        assert!(matches!(
-            Gamma::new(16, &Chunks::default()),
-            Gamma::Table16 { shift: 5, .. }
-        ));
+        assert!(matches!(Gamma::new(16, &Chunks::default()), Gamma::Table16 { shift: 5, .. }));
     }
 }

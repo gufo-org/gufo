@@ -29,18 +29,12 @@ pub fn decode(
     {
         return bad_request("image output supports PNG with response_format b64_json");
     }
-    if !matches!(
-        fields.text("quality", b"auto")?,
-        b"auto" | b"standard" | b"high"
-    ) {
+    if !matches!(fields.text("quality", b"auto")?, b"auto" | b"standard" | b"high") {
         return bad_request(
             "quality must be auto, standard or high; steps are checkpoint-specific",
         );
     }
-    if !matches!(
-        fields.find("stream"),
-        None | Some(Item::Json(Value::Bool(false)))
-    ) {
+    if !matches!(fields.find("stream"), None | Some(Item::Json(Value::Bool(false)))) {
         return bad_request("streaming image responses are unsupported");
     }
     fields.text("user", b"")?;
@@ -92,9 +86,7 @@ pub fn decode(
         (options.width, options.height) = size::reference(width, height);
     }
     // Omitted steps keep zero so the runner applies its checkpoint default.
-    options.steps = fields
-        .whole("steps", 2, 100)?
-        .map_or(0, |steps| steps as i32);
+    options.steps = fields.whole("steps", 2, 100)?.map_or(0, |steps| steps as i32);
     match fields.whole("seed", 0, MAX_SEED)? {
         Some(seed) => options.seed = seed,
         None => options.random_seed = 1,

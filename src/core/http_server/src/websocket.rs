@@ -46,10 +46,7 @@ impl WsHandlerCallback {
         func: extern "C" fn(*mut std::ffi::c_void, *mut GufoWsSession),
         ctx: *mut std::ffi::c_void,
     ) -> Self {
-        Self {
-            func,
-            ctx: ctx as usize,
-        }
+        Self { func, ctx: ctx as usize }
     }
 
     fn call(self, session: *mut GufoWsSession) {
@@ -139,12 +136,7 @@ impl GufoWsSession {
 
     pub(crate) fn close(&self, code: u16) {
         if self.shared.mark_closed() {
-            let _ = write_frame(
-                &self.runtime,
-                &self.writer,
-                OPCODE_CLOSE,
-                &code.to_be_bytes(),
-            );
+            let _ = write_frame(&self.runtime, &self.writer, OPCODE_CLOSE, &code.to_be_bytes());
         }
     }
 
@@ -341,11 +333,8 @@ pub(crate) fn run_websocket_session(
         watcher_shared.mark_closed();
     });
 
-    let mut session = GufoWsSession {
-        runtime: runtime.clone(),
-        writer: Arc::clone(&writer),
-        shared,
-    };
+    let mut session =
+        GufoWsSession { runtime: runtime.clone(), writer: Arc::clone(&writer), shared };
     handler.call(&mut session);
     session.close(1000);
     watcher.abort();
@@ -439,11 +428,7 @@ mod tests {
             let len = buffer.len() + 1;
             read_until(&mut client, &mut buffer, len).await;
         }
-        let head_end = buffer
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .expect("head")
-            + 4;
+        let head_end = buffer.windows(4).position(|w| w == b"\r\n\r\n").expect("head") + 4;
         assert!(buffer.starts_with(b"HTTP/1.1 101"));
         let mut frame = buffer.split_off(head_end);
         read_until(&mut client, &mut frame, 4).await;

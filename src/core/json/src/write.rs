@@ -39,24 +39,12 @@ pub struct Style {
 
 /// C++ `value.dump(numbers)`.
 pub fn dump(value: &Value, numbers: Numbers) -> Result<String, TryReserveError> {
-    to_string(
-        value,
-        Style {
-            numbers,
-            spacing: Spacing::Compact,
-        },
-    )
+    to_string(value, Style { numbers, spacing: Spacing::Compact })
 }
 
 /// C++ `value.tojson(numbers)`.
 pub fn tojson(value: &Value, numbers: Numbers) -> Result<String, TryReserveError> {
-    to_string(
-        value,
-        Style {
-            numbers,
-            spacing: Spacing::Spaced,
-        },
-    )
+    to_string(value, Style { numbers, spacing: Spacing::Spaced })
 }
 
 fn to_string(value: &Value, style: Style) -> Result<String, TryReserveError> {
@@ -110,10 +98,7 @@ pub fn write(value: &Value, style: Style, out: &mut String) -> Result<(), TryRes
         };
         if let Some(items) = items {
             stack.try_reserve(1)?;
-            stack.push(Frame {
-                items,
-                started: false,
-            });
+            stack.push(Frame { items, started: false });
         }
         // The innermost container's next value; finished ones close.
         loop {
@@ -202,10 +187,7 @@ struct Buffer {
 
 impl Buffer {
     fn new(args: std::fmt::Arguments<'_>) -> Self {
-        let mut buffer = Self {
-            bytes: [0; 48],
-            len: 0,
-        };
+        let mut buffer = Self { bytes: [0; 48], len: 0 };
         // No spelling exceeds the buffer.
         let _ = buffer.write_fmt(args);
         buffer
@@ -250,11 +232,7 @@ fn digits(value: f64) -> Buffer {
     let mantissa = text.split_once('e').map_or(text, |(m, _)| m);
     let count = mantissa.bytes().filter(u8::is_ascii_digit).count();
     let rounded = Buffer::new(format_args!("{value:.*e}", count.saturating_sub(1)));
-    if rounded.text().parse::<f64>() == Ok(value) {
-        rounded
-    } else {
-        shortest
-    }
+    if rounded.text().parse::<f64>() == Ok(value) { rounded } else { shortest }
 }
 
 /// `value` as `std::to_chars` writes it without a format: the fewest
@@ -308,10 +286,7 @@ fn shortest(value: f64, out: &mut String) -> Result<(), TryReserveError> {
         // padding the digits with zeros would not be: 2^55 is
         // 36028797018963968, not 36028797018963970. Fixed notation wins only
         // below 10^22, so the integer fits a u128.
-        return put(
-            out,
-            Buffer::new(format_args!("{}", value.abs() as u128)).text(),
-        );
+        return put(out, Buffer::new(format_args!("{}", value.abs() as u128)).text());
     }
     put(out, lead)?;
     put(out, &tail[..whole - 1])?;
@@ -329,11 +304,7 @@ mod tests {
     }
 
     fn number(value: f64) -> String {
-        dump(
-            &Value::Number(Number::new(value).unwrap()),
-            Numbers::Canonical,
-        )
-        .unwrap()
+        dump(&Value::Number(Number::new(value).unwrap()), Numbers::Canonical).unwrap()
     }
 
     #[test]
@@ -419,10 +390,7 @@ mod tests {
             r#"{"a": [1, [], {}, null, true, false], "b\n": {"c": "d"}}"#
         );
         assert_eq!(dump(&parsed("[]"), Numbers::Canonical).unwrap(), "[]");
-        assert_eq!(
-            dump(&parsed("[[[]]]"), Numbers::Canonical).unwrap(),
-            "[[[]]]"
-        );
+        assert_eq!(dump(&parsed("[[[]]]"), Numbers::Canonical).unwrap(), "[[[]]]");
         let mut duplicates = Object::new();
         duplicates.push("k".into(), Value::Null).unwrap();
         duplicates.push("k".into(), Value::Bool(true)).unwrap();

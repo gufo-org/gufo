@@ -63,10 +63,7 @@ fn decode(body: &[u8]) -> (GufoSpeechDecode, String) {
         reject: Some(reject),
     };
     let voice = b"v";
-    let voices = [GufoSpeechText {
-        data: voice.as_ptr(),
-        len: voice.len(),
-    }];
+    let voices = [GufoSpeechText { data: voice.as_ptr(), len: voice.len() }];
     let conditioning = GufoSpeechConditioning {
         voices: voices.as_ptr(),
         voice_count: voices.len(),
@@ -110,15 +107,9 @@ fn large_bodies_fail_without_aborting() {
     let body = format!(r#"{{"input":"{big}","instructions":"{big}"}}"#);
     assert_eq!(
         decode(body.as_bytes()),
-        (
-            GufoSpeechDecode::Rejected,
-            "400 parse_error request body must be valid JSON".into()
-        )
+        (GufoSpeechDecode::Rejected, "400 parse_error request body must be valid JSON".into())
     );
     // One large string parses; everything after the parse borrows it.
     let body = format!(r#"{{"model":"m","input":"hi","instructions":"{big}"}}"#);
-    assert_eq!(
-        decode(body.as_bytes()),
-        (GufoSpeechDecode::Accepted, String::new())
-    );
+    assert_eq!(decode(body.as_bytes()), (GufoSpeechDecode::Accepted, String::new()));
 }

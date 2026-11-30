@@ -61,11 +61,7 @@ pub unsafe extern "C" fn gufo_jpeg_open(
         let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         Some(status(decode::open(bytes).map(|jpeg| {
             let (width, height) = jpeg.size();
-            *out = GufoJpegInfo {
-                width,
-                height,
-                orientation: orientation::of(bytes),
-            };
+            *out = GufoJpegInfo { width, height, orientation: orientation::of(bytes) };
             *decoder = Box::into_raw(Box::new(GufoJpegDecoder { jpeg: Some(jpeg) }));
         })))
     })

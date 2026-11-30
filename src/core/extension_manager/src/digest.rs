@@ -15,12 +15,7 @@ use std::path::{Path, PathBuf};
 fn walk(directory: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     let failed = |error: std::io::Error| {
         let error = error.to_string();
-        fail(&[
-            b"cannot read directory ",
-            fs::bytes(directory),
-            b": ",
-            error.as_bytes(),
-        ])
+        fail(&[b"cannot read directory ", fs::bytes(directory), b": ", error.as_bytes()])
     };
     for entry in std::fs::read_dir(directory).map_err(failed)? {
         let entry = entry.map_err(failed)?;
@@ -63,11 +58,8 @@ pub fn tree(host: &mut impl Host, root: &Path) -> Result<String> {
     let hasher = host.sha256_begin()?;
     let mut buffer = vec![0u8; 1 << 16];
     for file in &files {
-        let mut name = file
-            .iter()
-            .map(|part| part.as_encoded_bytes())
-            .collect::<Vec<_>>()
-            .join(&b'/');
+        let mut name =
+            file.iter().map(|part| part.as_encoded_bytes()).collect::<Vec<_>>().join(&b'/');
         name.push(0);
         host.sha256_update(hasher, &name)?;
         if let Ok(mut input) = std::fs::File::open(root.join(file)) {
@@ -122,15 +114,8 @@ mod tests {
         std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000))
             .unwrap();
         let readable = std::fs::File::open(root.join("locked")).is_ok();
-        let locked: &[u8] = if readable {
-            b"locked\0secret"
-        } else {
-            b"locked\0"
-        };
-        assert_eq!(
-            fed(&root),
-            [&b"dir/file\0x"[..], b"link\0x", locked].concat()
-        );
+        let locked: &[u8] = if readable { b"locked\0secret" } else { b"locked\0" };
+        assert_eq!(fed(&root), [&b"dir/file\0x"[..], b"link\0x", locked].concat());
         fs::remove_all(&root).unwrap();
     }
 
@@ -138,9 +123,6 @@ mod tests {
     fn a_missing_root_fails() {
         let root = fs::scratch("digest-missing").join("missing");
         let mut host = Script::default();
-        assert!(matches!(
-            tree(&mut host, &root),
-            Err(crate::error::Error::Message(_))
-        ));
+        assert!(matches!(tree(&mut host, &root), Err(crate::error::Error::Message(_))));
     }
 }

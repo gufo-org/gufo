@@ -54,11 +54,7 @@ fn interpret(
         typed = Some(value);
     }
     let is_string = string_allowed && typed.is_none();
-    let mut raw = if is_string {
-        parameter.value.clone()
-    } else {
-        trim(&parameter.value).to_vec()
-    };
+    let mut raw = if is_string { parameter.value.clone() } else { trim(&parameter.value).to_vec() };
     if !is_string && typed.is_none() {
         let (root, property) = property.and_then(typed_schema).ok_or(Error::Internal)?;
         let mut parsed = match try_parse_json(&raw)? {
@@ -81,11 +77,7 @@ fn interpret(
             return Ok(None);
         }
     }
-    Ok(Some(Argument {
-        name,
-        value: utf8(&raw)?,
-        is_string,
-    }))
+    Ok(Some(Argument { name, value: utf8(&raw)?, is_string }))
 }
 
 /// The calls of `text` opened by `open`, appended to `calls`, and with
@@ -124,14 +116,9 @@ pub fn parse_calls(
             continue;
         };
         cursor = marker_begin + scan.progress;
-        let mut call = Call {
-            name: utf8(&syntax.name)?,
-            ..Call::default()
-        };
-        let schema = tools
-            .iter()
-            .find(|tool| tool.name == call.name)
-            .and_then(|tool| tool.schema.as_ref());
+        let mut call = Call { name: utf8(&syntax.name)?, ..Call::default() };
+        let schema =
+            tools.iter().find(|tool| tool.name == call.name).and_then(|tool| tool.schema.as_ref());
         let object = schema.and_then(|schema| resolve(schema, schema));
         let properties = object.and_then(|object| object.get("properties"));
         let mut valid = true;
@@ -155,11 +142,7 @@ pub fn parse_calls(
                 };
                 // Models sometimes repeat a parameter. An identical copy is
                 // harmless; conflicting copies leave no safe choice.
-                match call
-                    .arguments
-                    .iter()
-                    .find(|previous| previous.name == argument.name)
-                {
+                match call.arguments.iter().find(|previous| previous.name == argument.name) {
                     None => call.arguments.push(argument),
                     Some(previous)
                         if previous.value != argument.value
@@ -197,11 +180,7 @@ pub fn parse_calls(
         } else if syntax.complete
             && let Some(Value::Object(parsed)) = try_parse_json(&syntax.json_payload)?
         {
-            call.name = parsed
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+            call.name = parsed.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
             if !call.name.is_empty()
                 && let Some(Value::Object(arguments)) = parsed.get("arguments")
             {
@@ -210,11 +189,7 @@ pub fn parse_calls(
                         Value::String(text) => (text.clone(), true),
                         other => (dump(other, Numbers::AsParsed)?, false),
                     };
-                    call.arguments.push(Argument {
-                        name: name.clone(),
-                        value,
-                        is_string,
-                    });
+                    call.arguments.push(Argument { name: name.clone(), value, is_string });
                 }
                 complete = true;
             }

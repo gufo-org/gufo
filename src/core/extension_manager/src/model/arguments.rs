@@ -62,12 +62,7 @@ pub fn resolve_arguments(
             continue;
         }
         if reference || catalog::load(host, config, false)?.find(id).is_some() {
-            let text = [
-                &b"model "[..],
-                id,
-                b" is not installed; run gufo model install ",
-                id,
-            ];
+            let text = [&b"model "[..], id, b" is not installed; run gufo model install ", id];
             return Err(Error::Message(text.concat()));
         }
     }

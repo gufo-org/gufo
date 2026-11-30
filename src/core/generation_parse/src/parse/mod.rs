@@ -33,10 +33,7 @@ pub fn append_spans(output: &mut Vec<Span>, source: &[Span], mut offset: usize, 
         }
         let count = size.min(span.size - offset);
         if count > 0 {
-            output.push(Span {
-                begin: span.begin + offset,
-                size: count,
-            });
+            output.push(Span { begin: span.begin + offset, size: count });
         }
         size -= count;
         if size == 0 {
@@ -58,10 +55,7 @@ pub(crate) fn set_text(
     parsed.text.extend_from_slice(text);
     parsed.spans.clear();
     if track && !text.is_empty() {
-        parsed.spans.push(Span {
-            begin: offset_in(source, text),
-            size: text.len(),
-        });
+        parsed.spans.push(Span { begin: offset_in(source, text), size: text.len() });
     }
     Ok(())
 }
@@ -183,19 +177,10 @@ fn later_thoughts(parsed: &mut Parsed, config: &Config) -> Result<(), Error> {
 /// Reports `parsed` as final events.
 pub fn emit_final(parsed: &Parsed, sink: &mut dyn Sink) -> Result<(), Error> {
     let stop = |accepted: bool| {
-        if accepted {
-            Ok(())
-        } else {
-            Err(Error::Stopped)
-        }
+        if accepted { Ok(()) } else { Err(Error::Stopped) }
     };
-    stop(sink.event(Event::FinalReasoning {
-        text: &parsed.reasoning,
-    }))?;
-    stop(sink.event(Event::FinalContent {
-        text: &parsed.text,
-        spans: &parsed.spans,
-    }))?;
+    stop(sink.event(Event::FinalReasoning { text: &parsed.reasoning }))?;
+    stop(sink.event(Event::FinalContent { text: &parsed.text, spans: &parsed.spans }))?;
     for (index, call) in parsed.calls.iter().enumerate() {
         let arguments = arguments_json(&call.arguments, Numbers::AsParsed)?;
         stop(sink.event(Event::FinalCall {
@@ -204,7 +189,5 @@ pub fn emit_final(parsed: &Parsed, sink: &mut dyn Sink) -> Result<(), Error> {
             arguments: arguments.as_bytes(),
         }))?;
     }
-    stop(sink.event(Event::FinalEnd {
-        hide_tool_markup: parsed.hide_tool_markup,
-    }))
+    stop(sink.event(Event::FinalEnd { hide_tool_markup: parsed.hide_tool_markup }))
 }

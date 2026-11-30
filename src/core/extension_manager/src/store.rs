@@ -127,10 +127,7 @@ pub fn write(store: &Path, installed: &[Installed]) -> Result<()> {
             ("replace_builtin", Value::Bool(item.replace_builtin)),
         ])?);
     }
-    let state = object([
-        ("schema", number(1)?),
-        ("extensions", Value::Array(entries)),
-    ])?;
+    let state = object([("schema", number(1)?), ("extensions", Value::Array(entries))])?;
     write_state(store, &state)
 }
 
@@ -190,10 +187,7 @@ mod tests {
         assert_eq!(installed[0].source.location, "/src/a \"q\" \u{1} é");
         assert!(installed[1].replace_builtin);
         write(&root, &installed).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(root.join("installed.json")).unwrap(),
-            STATE
-        );
+        assert_eq!(std::fs::read_to_string(root.join("installed.json")).unwrap(), STATE);
         assert!(!root.join("installed.json.tmp").exists());
         fs::remove_all(&root).unwrap();
     }
@@ -205,10 +199,7 @@ mod tests {
         std::fs::write(root.join("installed.json"), text).unwrap();
         let installed = read(&root).unwrap();
         assert_eq!(installed, vec![Installed::default(); 3]);
-        for (text, entries) in [
-            (r#"{"schema":1e0,"extensions":{}}"#, 0),
-            (r#"{"schema":1}"#, 0),
-        ] {
+        for (text, entries) in [(r#"{"schema":1e0,"extensions":{}}"#, 0), (r#"{"schema":1}"#, 0)] {
             std::fs::write(root.join("installed.json"), text).unwrap();
             assert_eq!(read(&root).unwrap().len(), entries, "{text}");
         }
@@ -254,15 +245,9 @@ mod tests {
 
     #[test]
     fn layout() {
-        let config = Config {
-            module_suffix: ".so".into(),
-            ..Config::default()
-        };
+        let config = Config { module_suffix: ".so".into(), ..Config::default() };
         let store = Path::new("/s");
         assert_eq!(source_directory(store, "a"), Path::new("/s/a/source"));
-        assert_eq!(
-            module_path(store, "a", b"id", &config),
-            Path::new("/s/a/modules/id.so")
-        );
+        assert_eq!(module_path(store, "a", b"id", &config), Path::new("/s/a/modules/id.so"));
     }
 }

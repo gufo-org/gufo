@@ -53,10 +53,7 @@ pub fn perform(
     let staging = directory.join(".staging");
     fs::remove_all(&staging)?;
     let pinned = staging.join("source");
-    let mut installed = Installed {
-        source: source.clone(),
-        ..Installed::default()
-    };
+    let mut installed = Installed { source: source.clone(), ..Installed::default() };
     installed.source.revision = fetch(host, source, &pinned, &directory.join(".fetch"))?;
     let (manifest, manifest_text) = store::manifest(&pinned)?;
     installed.name = member_str(&manifest, "name").to_owned();
@@ -79,10 +76,7 @@ pub fn perform(
         ]));
     }
 
-    let builtin = host
-        .builtin_extensions()?
-        .iter()
-        .any(|(builtin, _)| *builtin == name);
+    let builtin = host.builtin_extensions()?.iter().any(|(builtin, _)| *builtin == name);
     if builtin && !replace_builtin {
         return Err(fail(&[
             name.as_bytes(),
@@ -90,16 +84,9 @@ pub fn perform(
         ]));
     }
     if !builtin && replace_builtin {
-        return Err(fail(&[
-            b"--replace-builtin: this gufo has no built-in ",
-            name.as_bytes(),
-        ]));
+        return Err(fail(&[b"--replace-builtin: this gufo has no built-in ", name.as_bytes()]));
     }
-    let ignore: &[u8] = if replace_builtin {
-        name.as_bytes()
-    } else {
-        b""
-    };
+    let ignore: &[u8] = if replace_builtin { name.as_bytes() } else { b"" };
     host.check_conflicts_builtin(&manifest_text, ignore)?;
     check_sdk_dependencies(host, session.sdk, &manifest_text)?;
     let mut all = store::read(directory)?;
@@ -113,12 +100,8 @@ pub fn perform(
     let build_id = host.module_build_id(&manifest_text)?;
     let file = fs::path(&[&build_id[..], session.config.module_suffix.as_bytes()].concat());
     let module = staging.join("modules").join(file);
-    let target = Target {
-        source: &pinned,
-        name: &name,
-        build: &staging.join("build"),
-        module: &module,
-    };
+    let target =
+        Target { source: &pinned, name: &name, build: &staging.join("build"), module: &module };
     build::build(host, session.config, session.sdk, session.tools, &target)?;
     host.verify_module(&module)?;
 
@@ -135,13 +118,9 @@ pub fn install(host: &mut impl Host, config: &Config, mut request: Request) -> R
     let mut expected_digest = String::new();
     if !request.registry_name.is_empty() {
         let index = index::fetch(host)?;
-        let release = index::resolve(
-            &index,
-            &request.registry_name,
-            &request.registry_version,
-            config,
-        )
-        .map_err(|why| Error::Message(why.into_bytes()))?;
+        let release =
+            index::resolve(&index, &request.registry_name, &request.registry_version, config)
+                .map_err(|why| Error::Message(why.into_bytes()))?;
         print(
             host,
             Stream::Err,
@@ -172,19 +151,9 @@ pub fn install(host: &mut impl Host, config: &Config, mut request: Request) -> R
     }
     let directory = store::directory(config)?;
     host.lock_store(&directory)?;
-    let session = Session {
-        config,
-        sdk: &sdk,
-        tools: &tools,
-        directory: &directory,
-    };
-    let installed = perform(
-        host,
-        &session,
-        &request.source,
-        request.replace_builtin,
-        &expected_digest,
-    )?;
+    let session = Session { config, sdk: &sdk, tools: &tools, directory: &directory };
+    let installed =
+        perform(host, &session, &request.source, request.replace_builtin, &expected_digest)?;
     print(
         host,
         Stream::Out,

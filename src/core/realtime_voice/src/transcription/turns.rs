@@ -80,9 +80,7 @@ impl<H: Host> Session<H> {
             self.live = Some(self.host.live_open()?);
         }
         let Some(live) = self.live else {
-            self.audio
-                .try_reserve(bytes.len())
-                .map_err(|_| "out of memory")?;
+            self.audio.try_reserve(bytes.len()).map_err(|_| "out of memory")?;
             self.audio.extend_from_slice(bytes);
             return Ok(());
         };

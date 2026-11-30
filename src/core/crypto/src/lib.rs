@@ -112,14 +112,8 @@ mod abi_tests {
         // SAFETY: null is explicitly supported; the state lives until freed.
         unsafe {
             assert!(gufo_sha256_clone(std::ptr::null()).is_null());
-            assert_eq!(
-                gufo_sha256_update(std::ptr::null_mut(), b"a".as_ptr(), 1),
-                FAILED
-            );
-            assert_eq!(
-                gufo_sha256_finish(std::ptr::null_mut(), out.as_mut_ptr()),
-                FAILED
-            );
+            assert_eq!(gufo_sha256_update(std::ptr::null_mut(), b"a".as_ptr(), 1), FAILED);
+            assert_eq!(gufo_sha256_finish(std::ptr::null_mut(), out.as_mut_ptr()), FAILED);
             gufo_sha256_free(std::ptr::null_mut());
 
             let state = gufo_sha256_new();

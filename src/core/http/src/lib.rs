@@ -84,15 +84,8 @@ pub unsafe extern "C" fn gufo_http_parse_head(
         for httparse::Header { name, value } in &parsed.headers {
             // SAFETY: the caller allows calling `field` with `context` here;
             // both slices live in `buffer` during the call.
-            let stop = unsafe {
-                field(
-                    context,
-                    name.as_ptr(),
-                    name.len(),
-                    value.as_ptr(),
-                    value.len(),
-                )
-            };
+            let stop =
+                unsafe { field(context, name.as_ptr(), name.len(), value.as_ptr(), value.len()) };
             if stop != 0 {
                 return None;
             }
@@ -228,10 +221,7 @@ pub unsafe extern "C" fn gufo_multipart_parse(
         else {
             return None;
         };
-        let limits = Limits {
-            max_fields,
-            unique_names: unique_names != 0,
-        };
+        let limits = Limits { max_fields, unique_names: unique_names != 0 };
         let result = multipart::parse(content_type, body, limits, &mut |parsed| {
             let out = GufoMultipartField {
                 name: GufoHttpSlice::within(parsed.name),
@@ -394,10 +384,7 @@ mod tests {
         );
         assert_eq!(
             call(ty, ty_len, std::ptr::null(), 0, limit, field, error),
-            (
-                GufoMultipartParse::Malformed,
-                b"multipart body has no opening boundary".to_vec()
-            )
+            (GufoMultipartParse::Malformed, b"multipart body has no opening boundary".to_vec())
         );
         assert_eq!(
             call(std::ptr::null(), 0, input, len, limit, field, error).0,
@@ -414,14 +401,7 @@ mod tests {
         // SAFETY: `text` is readable; `head` is null or writable; the
         // callbacks take the counter passed as the context.
         let parsed = unsafe {
-            gufo_http_parse_head(
-                text.as_ptr(),
-                text.len(),
-                0,
-                head,
-                field,
-                (&raw mut count).cast(),
-            )
+            gufo_http_parse_head(text.as_ptr(), text.len(), 0, head, field, (&raw mut count).cast())
         };
         (parsed, count)
     }
@@ -439,29 +419,12 @@ mod tests {
             content_length: 0,
             expect_continue: 0,
         };
-        assert_eq!(
-            parse(text, Some(keep_field), &raw mut head),
-            (GufoHttpParse::Complete, 2)
-        );
-        assert_eq!(
-            (head.len, head.http11, head.framing_valid),
-            (text.len(), 1, 1)
-        );
-        assert_eq!(
-            parse(text, Some(refuse_field), &raw mut head).0,
-            GufoHttpParse::Internal
-        );
+        assert_eq!(parse(text, Some(keep_field), &raw mut head), (GufoHttpParse::Complete, 2));
+        assert_eq!((head.len, head.http11, head.framing_valid), (text.len(), 1, 1));
+        assert_eq!(parse(text, Some(refuse_field), &raw mut head).0, GufoHttpParse::Internal);
         assert_eq!(parse(text, None, &raw mut head).0, GufoHttpParse::Internal);
-        assert_eq!(
-            parse(text, Some(keep_field), std::ptr::null_mut()).0,
-            GufoHttpParse::Internal
-        );
-        let many = [
-            &b"GET / HTTP/1.1\r\n"[..],
-            &b"X: y\r\n".repeat(101),
-            b"\r\n",
-        ]
-        .concat();
+        assert_eq!(parse(text, Some(keep_field), std::ptr::null_mut()).0, GufoHttpParse::Internal);
+        let many = [&b"GET / HTTP/1.1\r\n"[..], &b"X: y\r\n".repeat(101), b"\r\n"].concat();
         assert_eq!(
             parse(&many, Some(keep_field), &raw mut head),
             (GufoHttpParse::TooManyFields, 0)
@@ -505,14 +468,7 @@ mod tests {
         assert_eq!(lookup(b"=x", b""), (1, b"x".to_vec()));
         // SAFETY: a missing sink is the caller error under test.
         let no_sink = unsafe {
-            gufo_http_query_param(
-                b"a".as_ptr(),
-                1,
-                b"a".as_ptr(),
-                1,
-                None,
-                std::ptr::null_mut(),
-            )
+            gufo_http_query_param(b"a".as_ptr(), 1, b"a".as_ptr(), 1, None, std::ptr::null_mut())
         };
         assert_eq!(no_sink, -1);
         // SAFETY: a null key with a length is the caller error under test.

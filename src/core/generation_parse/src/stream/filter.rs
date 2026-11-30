@@ -59,15 +59,9 @@ impl Emitted {
     ) -> Result<(), Error> {
         match offset {
             None => self.mapped(sink, piece, reasoning, &[]),
-            Some(begin) => self.mapped(
-                sink,
-                piece,
-                reasoning,
-                &[Span {
-                    begin,
-                    size: piece.len(),
-                }],
-            ),
+            Some(begin) => {
+                self.mapped(sink, piece, reasoning, &[Span { begin, size: piece.len() }])
+            }
         }
     }
 }
@@ -201,11 +195,7 @@ impl Filter {
         let open = &config.reasoning.open;
         let close = &config.reasoning.close;
         if self.state == State::Initial {
-            let skipped = self
-                .pending
-                .iter()
-                .take_while(|&&byte| is_space(byte))
-                .count();
+            let skipped = self.pending.iter().take_while(|&&byte| is_space(byte)).count();
             let view = &self.pending[skipped..];
             if view.is_empty() {
                 return Ok(false);
@@ -230,16 +220,9 @@ impl Filter {
         if self.state == State::Thinking {
             let offset = self.pending_offset();
             let think_found = find(&self.raw, close, offset);
-            let end_pos = if think_found == NPOS {
-                NPOS
-            } else {
-                think_found - offset
-            };
-            let thinking_markers = if self.raw_content {
-                &markup.reasoning_markers
-            } else {
-                &markup.markers
-            };
+            let end_pos = if think_found == NPOS { NPOS } else { think_found - offset };
+            let thinking_markers =
+                if self.raw_content { &markup.reasoning_markers } else { &markup.markers };
             let found = if !self.recognize_tools {
                 NPOS
             } else if self.raw_content {
@@ -250,8 +233,7 @@ impl Filter {
             let marker = if found == NPOS { NPOS } else { found - offset };
             if marker < end_pos {
                 if marker > 0 {
-                    self.emitted
-                        .emit(sink, &self.pending[..marker], true, None)?;
+                    self.emitted.emit(sink, &self.pending[..marker], true, None)?;
                 }
                 self.hidden.clear();
                 append(&mut self.hidden, &self.pending[marker..])?;
@@ -261,8 +243,7 @@ impl Filter {
             }
             if end_pos != NPOS {
                 if end_pos > 0 {
-                    self.emitted
-                        .emit(sink, &self.pending[..end_pos], true, None)?;
+                    self.emitted.emit(sink, &self.pending[..end_pos], true, None)?;
                 }
                 self.pending.drain(..end_pos + close.len());
                 self.state = State::Content;
@@ -283,8 +264,7 @@ impl Filter {
                 }
                 let ready = self.pending.len() - held;
                 if ready > 0 {
-                    self.emitted
-                        .emit(sink, &self.pending[..ready], true, None)?;
+                    self.emitted.emit(sink, &self.pending[..ready], true, None)?;
                 }
                 self.pending.drain(..ready);
                 return Ok(false);
@@ -312,11 +292,7 @@ impl Filter {
             };
             let marker = if found == NPOS { NPOS } else { found - offset };
             let repeats = config.reasoning.repeats && !open.is_empty();
-            let thought = if repeats {
-                find(&self.pending, open, 0)
-            } else {
-                NPOS
-            };
+            let thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
             if thought != NPOS && (marker == NPOS || thought < marker) {
                 // A later thought: the content before it, then reasoning.
                 let prose = if self.recognize_tools {
@@ -334,8 +310,7 @@ impl Filter {
                     &self.pending[..thought]
                 };
                 if !prose.is_empty() {
-                    self.emitted
-                        .emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
+                    self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
                 self.pending.drain(..thought + open.len());
                 self.state = State::Thinking;
@@ -357,8 +332,7 @@ impl Filter {
                     &self.pending[..marker]
                 };
                 if !prose.is_empty() {
-                    self.emitted
-                        .emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
+                    self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
                 self.hidden.clear();
                 append(&mut self.hidden, &self.pending[marker..])?;
@@ -393,8 +367,7 @@ impl Filter {
             }
             let ready = self.pending.len() - held;
             if ready > 0 {
-                self.emitted
-                    .emit(sink, &self.pending[..ready], false, Some(offset))?;
+                self.emitted.emit(sink, &self.pending[..ready], false, Some(offset))?;
             }
             self.pending.drain(..ready);
         }
@@ -412,11 +385,7 @@ impl Filter {
             let start = if found == NPOS { NPOS } else { found - offset };
             let open = &config.reasoning.open;
             let repeats = config.reasoning.repeats && !open.is_empty();
-            let thought = if repeats {
-                find(&self.pending, open, 0)
-            } else {
-                NPOS
-            };
+            let thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
             if thought != NPOS && (start == NPOS || thought < start) {
                 let prose = content_before(
                     &self.raw,
@@ -429,8 +398,7 @@ impl Filter {
                     false,
                 );
                 if !prose.is_empty() {
-                    self.emitted
-                        .emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
+                    self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
                 self.emitted.content += prose.len();
                 self.pending.drain(..thought + open.len());
@@ -449,8 +417,7 @@ impl Filter {
                     false,
                 );
                 if !prose.is_empty() {
-                    self.emitted
-                        .emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
+                    self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
                 self.emitted.content += prose.len();
                 self.hidden.clear();
@@ -492,8 +459,7 @@ impl Filter {
                     false,
                 );
                 if !text.is_empty() {
-                    self.emitted
-                        .emit(sink, text, false, Some(offset_in(&self.raw, text)))?;
+                    self.emitted.emit(sink, text, false, Some(offset_in(&self.raw, text)))?;
                 }
                 self.emitted.content += text.len();
             }
@@ -587,8 +553,7 @@ impl Filter {
                     &self.pending
                 };
                 let emitted =
-                    self.emitted
-                        .emit(sink, text, self.state == State::Thinking, Some(offset));
+                    self.emitted.emit(sink, text, self.state == State::Thinking, Some(offset));
                 self.pending.clear();
                 emitted?;
             }

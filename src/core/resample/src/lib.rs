@@ -85,9 +85,8 @@ pub fn resample(input: &[f32], rate: u32, out_rate: u32) -> Result<Vec<f32>, Err
 mod tests {
     use super::*;
 
-    const RATES: [u32; 12] = [
-        8000, 8001, 11025, 16000, 22050, 24000, 32000, 44056, 44100, 48000, 96000, 192000,
-    ];
+    const RATES: [u32; 12] =
+        [8000, 8001, 11025, 16000, 22050, 24000, 32000, 44056, 44100, 48000, 96000, 192000];
 
     fn sine(rate: u32, freq: f64, seconds: f64) -> Vec<f32> {
         let len = (f64::from(rate) * seconds) as usize;
@@ -112,11 +111,7 @@ mod tests {
     fn rms(out: &[f32]) -> f64 {
         let margin = out.len() / 8;
         let inner = &out[margin..out.len() - margin];
-        (inner
-            .iter()
-            .map(|&v| f64::from(v) * f64::from(v))
-            .sum::<f64>()
-            / inner.len() as f64)
+        (inner.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / inner.len() as f64)
             .sqrt()
     }
 
@@ -135,10 +130,7 @@ mod tests {
         for len in [0usize, 1, 2, 3, 160, 161, 4410, 44101] {
             let x: Vec<f32> = (0..len).map(|i| i as f32 / 7.0).collect();
             // len * 16000 / 44100 + 1/2 = (320 len + 441) / 882.
-            assert_eq!(
-                resample(&x, 44100, 16000).unwrap().len(),
-                (320 * len + 441) / 882
-            );
+            assert_eq!(resample(&x, 44100, 16000).unwrap().len(), (320 * len + 441) / 882);
             assert_eq!(resample(&x, 32000, 16000).unwrap().len(), len.div_ceil(2));
             assert_eq!(resample(&x, 8000, 16000).unwrap().len(), 2 * len);
             assert_eq!(resample(&x, 16000, 16000).unwrap(), x);

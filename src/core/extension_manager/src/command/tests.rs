@@ -22,11 +22,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
-        for name in [
-            "GUFO_EXTENSIONS_DIR",
-            "GUFO_SDK_DIR",
-            "GUFO_EXTENSION_REGISTRY",
-        ] {
+        for name in ["GUFO_EXTENSIONS_DIR", "GUFO_SDK_DIR", "GUFO_EXTENSION_REGISTRY"] {
             env::set(name, None);
         }
     }
@@ -53,13 +49,7 @@ fn fixture(name: &str) -> Fixture {
     env::set("GUFO_EXTENSIONS_DIR", Some(&store));
     env::set("GUFO_SDK_DIR", Some(&sdk));
     env::set("GUFO_EXTENSION_REGISTRY", Some(&registry));
-    Fixture {
-        root,
-        store,
-        sdk,
-        registry,
-        _env: guard,
-    }
+    Fixture { root, store, sdk, registry, _env: guard }
 }
 
 fn config() -> Config {
@@ -74,10 +64,7 @@ fn config() -> Config {
 }
 
 fn host() -> Script {
-    Script {
-        builtins: vec![("core".into(), "1.0.0".into())],
-        ..Script::default()
-    }
+    Script { builtins: vec![("core".into(), "1.0.0".into())], ..Script::default() }
 }
 
 fn run(host: &mut Script, args: &[&str]) -> Result<i32, Error> {
@@ -126,22 +113,13 @@ fn usage_and_argument_errors() {
         (&["install", "--yes"], "install needs a SOURCE"),
         (&["install", "a", "b"], "unexpected argument b"),
         (&["install", "--force", "a"], "unexpected argument --force"),
-        (
-            &["install", "", "B"],
-            "no such directory, git source or registry name: B",
-        ),
+        (&["install", "", "B"], "no such directory, git source or registry name: B"),
         (&["list", "x"], "usage: gufo extension list [--json]"),
-        (
-            &["list", "--json", "--json"],
-            "usage: gufo extension list [--json]",
-        ),
+        (&["list", "--json", "--json"], "usage: gufo extension list [--json]"),
         (&["remove"], "usage: gufo extension remove <NAME>"),
         (&["remove", "a", "b"], "usage: gufo extension remove <NAME>"),
         (&["bogus"], "unknown extension command bogus"),
-        (
-            &["install", "update"],
-            "'update' is a command: did you mean 'gufo extension update'?",
-        ),
+        (&["install", "update"], "'update' is a command: did you mean 'gufo extension update'?"),
         (&["update", "missing"], "extension missing is not installed"),
         (&["remove", "missing"], "extension missing is not installed"),
     ] {
@@ -159,25 +137,16 @@ fn installs_updates_lists_and_removes_a_local_source() {
     let canonical = std::fs::canonicalize(&source).unwrap();
     let mut host = self::host();
     let source_arg = source.to_str().unwrap();
-    assert_eq!(
-        run(&mut host, &["install", source_arg, "--yes"]),
-        Ok(0),
-        "{}",
-        host.err_text()
-    );
+    assert_eq!(run(&mut host, &["install", source_arg, "--yes"]), Ok(0), "{}", host.err_text());
     let digest = digest_of(&source);
     assert_eq!(
         host.out_text(),
-        format!(
-            "Installed demo 0.1.0 ({}, sha256 {})\n",
-            canonical.display(),
-            &digest[..12]
-        )
+        format!("Installed demo 0.1.0 ({}, sha256 {})\n", canonical.display(), &digest[..12])
     );
-    assert!(host.err_text().starts_with(&format!(
-        "WARNING: {} has not been validated",
-        canonical.display()
-    )));
+    assert!(
+        host.err_text()
+            .starts_with(&format!("WARNING: {} has not been validated", canonical.display()))
+    );
     assert_eq!(
         host.names(),
         [
@@ -223,10 +192,7 @@ fn installs_updates_lists_and_removes_a_local_source() {
     let other = self::source(&f.root, "other", "0.2.0");
     let mut host = self::host();
     run(&mut host, &["install", other.to_str().unwrap(), "--yes"]).unwrap();
-    assert!(
-        host.calls
-            .contains(&"check_conflicts_installed demo".to_string())
-    );
+    assert!(host.calls.contains(&"check_conflicts_installed demo".to_string()));
 
     let mut host = self::host();
     assert_eq!(run(&mut host, &["list"]), Ok(0));
@@ -253,10 +219,7 @@ fn installs_updates_lists_and_removes_a_local_source() {
 
     let mut host = self::host();
     assert_eq!(run(&mut host, &["update"]), Ok(0), "{}", host.err_text());
-    assert_eq!(
-        host.out_text(),
-        "other 0.2.0 is up to date\nUpdated demo 0.1.0 for this gufo\n"
-    );
+    assert_eq!(host.out_text(), "other 0.2.0 is up to date\nUpdated demo 0.1.0 for this gufo\n");
     assert_eq!(std::fs::read(&module).unwrap(), b"module");
     assert!(!f.store.join("demo/modules/build.so.new").exists());
     assert!(!f.store.join("demo/build").exists());
@@ -267,10 +230,7 @@ fn installs_updates_lists_and_removes_a_local_source() {
 
     let mut host = self::host();
     assert_eq!(run(&mut host, &["remove", "demo"]), Ok(0));
-    assert_eq!(
-        host.out_text(),
-        "Removed demo. Running gufo processes keep it until they exit.\n"
-    );
+    assert_eq!(host.out_text(), "Removed demo. Running gufo processes keep it until they exit.\n");
     assert!(!f.store.join("demo").exists());
     assert!(text(&f.store.join("installed.json")).contains(r#""name":"other""#));
     assert!(!text(&f.store.join("installed.json")).contains(r#""name":"demo""#));
@@ -281,89 +241,43 @@ fn confirmation_and_refusals_stop_before_the_store() {
     let f = fixture("confirm");
     let source = source(&f.root, "demo", "0.1.0");
     let mut host = self::host();
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap()]),
-        Ok(1)
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap()]), Ok(1));
     assert!(host.err_text().ends_with(
         "Review the source before continuing.\nError: pass --yes to install unvalidated code without a terminal\n"
     ));
     let mut host = self::host();
     host.answers.push_back(Some(b"n".to_vec()));
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap()]),
-        Ok(1)
-    );
-    assert!(
-        host.err_text()
-            .ends_with("Continue? [y/N] Not installed.\n")
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap()]), Ok(1));
+    assert!(host.err_text().ends_with("Continue? [y/N] Not installed.\n"));
     assert_eq!(host.locks, 0);
     assert!(!f.store.exists());
 
     for (builtin, flag, message) in [
-        (
-            "demo",
-            None,
-            "demo is built into this gufo; pass --replace-builtin to replace it",
-        ),
-        (
-            "core",
-            Some("--replace-builtin"),
-            "--replace-builtin: this gufo has no built-in demo",
-        ),
+        ("demo", None, "demo is built into this gufo; pass --replace-builtin to replace it"),
+        ("core", Some("--replace-builtin"), "--replace-builtin: this gufo has no built-in demo"),
     ] {
         let mut host = self::host();
         host.builtins = vec![(builtin.into(), "1.0.0".into())];
         let mut args = vec!["install", source.to_str().unwrap(), "--yes"];
         args.extend(flag);
         assert_eq!(run(&mut host, &args), Ok(1));
-        assert!(
-            host.err_text().ends_with(&format!("Error: {message}\n")),
-            "{}",
-            host.err_text()
-        );
+        assert!(host.err_text().ends_with(&format!("Error: {message}\n")), "{}", host.err_text());
         assert!(!f.store.join("installed.json").exists());
     }
     let mut host = self::host();
     host.builtins = vec![("demo".into(), "1.0.0".into())];
-    run(
-        &mut host,
-        &[
-            "install",
-            source.to_str().unwrap(),
-            "--yes",
-            "--replace-builtin",
-        ],
-    )
-    .unwrap();
-    assert!(
-        host.calls
-            .contains(&"check_conflicts_builtin demo".to_string())
-    );
+    run(&mut host, &["install", source.to_str().unwrap(), "--yes", "--replace-builtin"]).unwrap();
+    assert!(host.calls.contains(&"check_conflicts_builtin demo".to_string()));
     assert!(text(&f.store.join("installed.json")).contains(r#""replace_builtin":true"#));
 
     std::fs::write(source.join("extension.json"), br#"{"name":"Bad"}"#).unwrap();
     let mut host = self::host();
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
-        Ok(1)
-    );
-    assert!(
-        host.err_text()
-            .ends_with("Error: invalid extension name 'Bad'\n")
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap(), "--yes"]), Ok(1));
+    assert!(host.err_text().ends_with("Error: invalid extension name 'Bad'\n"));
     std::fs::write(source.join("extension.json"), b"{").unwrap();
     let mut host = self::host();
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
-        Ok(1)
-    );
-    assert!(
-        host.err_text().contains("Error: JSON parse error: "),
-        "{}",
-        host.err_text()
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap(), "--yes"]), Ok(1));
+    assert!(host.err_text().contains("Error: JSON parse error: "), "{}", host.err_text());
 }
 
 #[test]
@@ -372,31 +286,20 @@ fn failures_keep_the_store() {
     let source = source(&f.root, "demo", "0.1.0");
     let mut host = self::host();
     host.statuses.insert(b"-S".to_vec(), 1);
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
-        Ok(1)
-    );
-    assert!(
-        host.err_text()
-            .ends_with("Error: configuring extension demo failed: exit\n")
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap(), "--yes"]), Ok(1));
+    assert!(host.err_text().ends_with("Error: configuring extension demo failed: exit\n"));
     assert!(!f.store.join("installed.json").exists());
     assert!(!f.store.join("demo").exists());
 
     let mut host = self::host();
-    host.failures
-        .insert("verify_module", Error::Message(b"bad module".to_vec()));
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
-        Ok(1)
-    );
+    host.failures.insert("verify_module", Error::Message(b"bad module".to_vec()));
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap(), "--yes"]), Ok(1));
     assert!(host.err_text().ends_with("Error: bad module\n"));
     assert!(!f.store.join("installed.json").exists());
 
     // A non-std exception ends the call with nothing more written.
     let mut host = self::host();
-    host.failures
-        .insert("check_conflicts_builtin", Error::Stopped);
+    host.failures.insert("check_conflicts_builtin", Error::Stopped);
     assert_eq!(
         run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
         Err(Error::Stopped)
@@ -413,17 +316,9 @@ fn installs_git_sources_and_registry_releases() {
     let mut host = self::host();
     host.repository = Some(repository.clone());
     host.head = b"0123abcd\nrest".to_vec();
-    assert_eq!(
-        run(&mut host, &["install", "https://h/demo@v1", "--yes"]),
-        Ok(1)
-    );
-    assert!(
-        host.err_text().contains("  - Git (git)\n"),
-        "{}",
-        host.err_text()
-    );
-    host.executables
-        .insert(b"git".to_vec(), b"/bin/git".to_vec());
+    assert_eq!(run(&mut host, &["install", "https://h/demo@v1", "--yes"]), Ok(1));
+    assert!(host.err_text().contains("  - Git (git)\n"), "{}", host.err_text());
+    host.executables.insert(b"git".to_vec(), b"/bin/git".to_vec());
     host.err.clear();
     assert_eq!(
         run(&mut host, &["install", "https://h/demo@v1", "--yes"]),
@@ -431,33 +326,23 @@ fn installs_git_sources_and_registry_releases() {
         "{}",
         host.err_text()
     );
-    assert_eq!(
-        host.out_text(),
-        "Installed demo 0.1.0 (https://h/demo@0123abcd)\n"
-    );
+    assert_eq!(host.out_text(), "Installed demo 0.1.0 (https://h/demo@0123abcd)\n");
     let clone = f.store.join(".fetch/clone");
     assert!(host.calls.contains(&format!(
         "run git -c core.autocrlf=false clone --quiet --config core.autocrlf=false https://h/demo {}",
         clone.display()
     )));
-    assert!(host.calls.contains(&format!(
-        "run git -C {} checkout --quiet --detach v1",
-        clone.display()
-    )));
+    assert!(
+        host.calls
+            .contains(&format!("run git -C {} checkout --quiet --detach v1", clone.display()))
+    );
     assert!(!f.store.join(".fetch").exists());
 
     let mut host = self::host();
-    host.executables
-        .insert(b"git".to_vec(), b"/bin/git".to_vec());
+    host.executables.insert(b"git".to_vec(), b"/bin/git".to_vec());
     host.statuses.insert(b"-c".to_vec(), 128);
-    assert_eq!(
-        run(&mut host, &["install", "https://h/demo@v2", "--yes"]),
-        Ok(1)
-    );
-    assert!(
-        host.err_text()
-            .ends_with("Error: cannot fetch https://h/demo@v2: exit\n")
-    );
+    assert_eq!(run(&mut host, &["install", "https://h/demo@v2", "--yes"]), Ok(1));
+    assert!(host.err_text().ends_with("Error: cannot fetch https://h/demo@v2: exit\n"));
 
     // Registry: a tampered tree is refused before building.
     let index = |digest: &str| {
@@ -468,8 +353,7 @@ fn installs_git_sources_and_registry_releases() {
     };
     std::fs::write(&f.registry, index(&"0".repeat(64))).unwrap();
     let mut host = self::host();
-    host.executables
-        .insert(b"git".to_vec(), b"/bin/git".to_vec());
+    host.executables.insert(b"git".to_vec(), b"/bin/git".to_vec());
     host.repository = Some(repository.clone());
     host.head = b"r2\n".to_vec();
     assert_eq!(run(&mut host, &["install", "demo"]), Ok(1));
@@ -485,23 +369,16 @@ fn installs_git_sources_and_registry_releases() {
 
     std::fs::write(&f.registry, index(&digest)).unwrap();
     let mut host = self::host();
-    host.executables
-        .insert(b"git".to_vec(), b"/bin/git".to_vec());
+    host.executables.insert(b"git".to_vec(), b"/bin/git".to_vec());
     host.repository = Some(repository.clone());
     host.head = b"r2\n".to_vec();
-    assert_eq!(
-        run(&mut host, &["install", "demo"]),
-        Ok(0),
-        "{}",
-        host.err_text()
-    );
+    assert_eq!(run(&mut host, &["install", "demo"]), Ok(0), "{}", host.err_text());
     assert_eq!(
         host.out_text(),
         "Installed demo 0.1.0 (reviewed release from the extension registry, https://h/demo@r2)\n"
     );
     let mut host = self::host();
-    host.executables
-        .insert(b"git".to_vec(), b"/bin/git".to_vec());
+    host.executables.insert(b"git".to_vec(), b"/bin/git".to_vec());
     host.repository = Some(repository.clone());
     host.head = b"r2\n".to_vec();
     assert_eq!(run(&mut host, &["update"]), Ok(0), "{}", host.err_text());
@@ -514,16 +391,12 @@ fn installs_git_sources_and_registry_releases() {
     let mut host = self::host();
     assert_eq!(run(&mut host, &["list"]), Ok(0));
     assert!(
-        host.out_text()
-            .contains("  demo 0.1.0  [installed, ready; 0.2.0 available]  Demo\n"),
+        host.out_text().contains("  demo 0.1.0  [installed, ready; 0.2.0 available]  Demo\n"),
         "{}",
         host.out_text()
     );
     assert_eq!(run(&mut host, &["install", "demo@9.9.9"]), Ok(1));
-    assert!(
-        host.err_text()
-            .ends_with("Error: the extension registry has no demo release 9.9.9\n")
-    );
+    assert!(host.err_text().ends_with("Error: the extension registry has no demo release 9.9.9\n"));
 }
 
 #[test]
@@ -541,8 +414,7 @@ fn list_survives_a_broken_registry_and_manifest() {
     assert!(host.err_text().starts_with("Warning: JSON parse error: "));
     assert_eq!(host.console[0].0, Stream::Err);
     assert!(
-        host.out_text()
-            .ends_with("  demo 1.0.0  [installed, needs update; replaces built-in]\n")
+        host.out_text().ends_with("  demo 1.0.0  [installed, needs update; replaces built-in]\n")
     );
 
     let mut host = self::host();
@@ -551,10 +423,7 @@ fn list_survives_a_broken_registry_and_manifest() {
     assert_eq!(run(&mut host, &["list"]), Err(Error::Stopped));
     assert!(host.out.is_empty() && host.err.is_empty());
 
-    env::set(
-        "GUFO_EXTENSION_REGISTRY",
-        Some(Path::new("https://example.invalid/index.json")),
-    );
+    env::set("GUFO_EXTENSION_REGISTRY", Some(Path::new("https://example.invalid/index.json")));
     let mut host = self::host();
     host.bodies.insert(
         b"https://example.invalid/index.json".to_vec(),
@@ -562,15 +431,11 @@ fn list_survives_a_broken_registry_and_manifest() {
     );
     assert_eq!(run(&mut host, &["list"]), Ok(0));
     assert!(
-        host.out_text()
-            .contains("  x   [the extension registry has no x release ]\n"),
+        host.out_text().contains("  x   [the extension registry has no x release ]\n"),
         "{}",
         host.out_text()
     );
-    env::set(
-        "GUFO_EXTENSION_REGISTRY",
-        Some(Path::new("/no/such/index.json")),
-    );
+    env::set("GUFO_EXTENSION_REGISTRY", Some(Path::new("/no/such/index.json")));
     let mut host = self::host();
     assert_eq!(run(&mut host, &["list", "--json"]), Ok(0));
     assert!(host.out_text().contains(
@@ -587,33 +452,21 @@ fn store_and_sdk_errors_name_their_paths() {
     assert_eq!(run(&mut host, &["list"]), Ok(1));
     assert_eq!(
         host.err_text(),
-        format!(
-            "Error: {}: unsupported schema\n",
-            f.store.join("installed.json").display()
-        )
+        format!("Error: {}: unsupported schema\n", f.store.join("installed.json").display())
     );
     std::fs::remove_file(f.store.join("installed.json")).unwrap();
 
     let source = source(&f.root, "demo", "0.1.0");
     std::fs::write(f.sdk.join("sdk.json"), br#"{"build_id":"other"}"#).unwrap();
     let mut host = self::host();
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
-        Ok(1)
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap(), "--yes"]), Ok(1));
     assert_eq!(
         host.err_text(),
-        format!(
-            "Error: the SDK in {} belongs to another gufo build\n",
-            f.sdk.display()
-        )
+        format!("Error: the SDK in {} belongs to another gufo build\n", f.sdk.display())
     );
     std::fs::remove_file(f.sdk.join("sdk.json")).unwrap();
     let mut host = self::host();
-    assert_eq!(
-        run(&mut host, &["install", source.to_str().unwrap(), "--yes"]),
-        Ok(1)
-    );
+    assert_eq!(run(&mut host, &["install", source.to_str().unwrap(), "--yes"]), Ok(1));
     assert_eq!(
         host.err_text(),
         "Error: this gufo has no extension SDK: install it with gufo (lib/gufo/sdk) or set GUFO_SDK_DIR\n"

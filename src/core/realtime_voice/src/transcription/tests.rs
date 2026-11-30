@@ -82,11 +82,7 @@ impl Host for Fake {
             }
         }
         let outcome = self.0.outcomes.borrow_mut().pop_front();
-        (
-            outcome.unwrap_or(Ok("Hello world.".into())),
-            1,
-            pcm16.len() / 3,
-        )
+        (outcome.unwrap_or(Ok("Hello world.".into())), 1, pcm16.len() / 3)
     }
     fn live_open(&self) -> Result<Handle, String> {
         let open = self.0.opens.borrow_mut().pop_front().unwrap_or(Ok(()));
@@ -95,19 +91,11 @@ impl Host for Fake {
     fn live_push(&self, _: Handle, samples: &[f32], on_text: OnText) -> Call {
         self.0.pushed.borrow_mut().push(samples.len());
         on_text(b"Hi");
-        self.0
-            .pushes
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Ok(String::new()))
+        self.0.pushes.borrow_mut().pop_front().unwrap_or(Ok(String::new()))
     }
     fn live_finish(&self, _: Handle, on_text: OnText) -> Call {
         on_text(b"!");
-        self.0
-            .finishes
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Ok("Hi!".into()))
+        self.0.finishes.borrow_mut().pop_front().unwrap_or(Ok("Hi!".into()))
     }
     fn live_free(&self, live: Handle) {
         self.free(live, "free live");
@@ -187,9 +175,7 @@ fn buffered_commits_chain_items_and_send_deltas() {
             "event=transcription_complete item=item_r_1 chunks=1 audio_samples=1600 outcome=completed"
         ]
     );
-    log.outcomes
-        .borrow_mut()
-        .push_back(Err(Failure::Failed("no".into())));
+    log.outcomes.borrow_mut().push_back(Err(Failure::Failed("no".into())));
     log.texts.borrow_mut().clear();
     assert!(s.handle(append(4800).as_bytes()) && s.handle(COMMIT.as_bytes()));
     let out = take(&log);
@@ -210,16 +196,10 @@ fn rejected_events_report_errors() {
     let cases: [(&str, &str); 12] = [
         (COMMIT, "commit requires at least 100 ms of audio"),
         (r#"{"type":"x""#, "JSON parse error: unterminated object"),
-        (
-            r#"{"type":"x","type":"y"}"#,
-            "JSON parse error: duplicate object key",
-        ),
+        (r#"{"type":"x","type":"y"}"#, "JSON parse error: duplicate object key"),
         ("[]", "event must be an object"),
         (r#"{"type":1}"#, "unsupported realtime transcription event"),
-        (
-            r#"{"type":"input_audio_buffer.clear","x":1}"#,
-            "unsupported transcription field: x",
-        ),
+        (r#"{"type":"input_audio_buffer.clear","x":1}"#, "unsupported transcription field: x"),
         (
             r#"{"type":"input_audio_buffer.append","audio":"AAAA"}"#,
             "invalid PCM16 audio or 120-second input buffer exceeded",
@@ -228,14 +208,8 @@ fn rejected_events_report_errors() {
             r#"{"type":"input_audio_buffer.append","audio":"A==="}"#,
             "invalid PCM16 audio or 120-second input buffer exceeded",
         ),
-        (
-            r#"{"type":"session.update"}"#,
-            "session.update requires session",
-        ),
-        (
-            r#"{"type":"session.update","session":[]}"#,
-            "configuration must be an object",
-        ),
+        (r#"{"type":"session.update"}"#, "session.update requires session"),
+        (r#"{"type":"session.update","session":[]}"#, "configuration must be an object"),
         (
             r#"{"type":"session.update","session":{"include":["x"]}}"#,
             "transcription logprobs are not supported",
@@ -283,44 +257,26 @@ fn session_update_echoes_and_validates() {
     let off = r#"{"type":"session.update","session":{"audio":{"input":{"turn_detection":null}}}}"#;
     assert!(s.handle(off.as_bytes()));
     assert!(s.ring.is_empty() && s.vad.is_none());
-    assert_eq!(
-        *log.calls.borrow(),
-        [(1, "vad 0.5 500".to_string()), (1, "free vad".into())]
-    );
+    assert_eq!(*log.calls.borrow(), [(1, "vad 0.5 500".to_string()), (1, "free vad".into())]);
     take(&log);
     let rejects = [
         (
             r#"{"audio":{"input":{"format":{"type":"audio/pcm","rate":16000}}}}"#,
             "realtime input requires mono PCM16 at 24000 Hz",
         ),
-        (
-            r#"{"audio":{"input":{"noise_reduction":{}}}}"#,
-            "noise_reduction must be null",
-        ),
+        (r#"{"audio":{"input":{"noise_reduction":{}}}}"#, "noise_reduction must be null"),
         (
             r#"{"audio":{"input":{"transcription":{"model":"other"}}}}"#,
             "unsupported transcription model",
         ),
-        (
-            r#"{"audio":{"input":{"transcription":{"language":1}}}}"#,
-            "language must be a string",
-        ),
-        (
-            r#"{"audio":{"output":{}}}"#,
-            "unsupported transcription field: output",
-        ),
-        (
-            r#"{"type":"realtime"}"#,
-            "only transcription sessions are supported",
-        ),
+        (r#"{"audio":{"input":{"transcription":{"language":1}}}}"#, "language must be a string"),
+        (r#"{"audio":{"output":{}}}"#, "unsupported transcription field: output"),
+        (r#"{"type":"realtime"}"#, "only transcription sessions are supported"),
     ];
     for (session, message) in rejects {
         let raw = format!(r#"{{"type":"session.update","session":{session}}}"#);
         assert!(s.handle(raw.as_bytes()));
-        assert!(
-            take(&log)[0].contains(&format!(r#""message":"{message}""#)),
-            "{session}"
-        );
+        assert!(take(&log)[0].contains(&format!(r#""message":"{message}""#)), "{session}");
     }
     let long = format!(
         r#"{{"type":"session.update","session":{{"audio":{{"input":{{"transcription":{{"language":"{}"}}}}}}}}}}"#,
@@ -333,10 +289,7 @@ fn session_update_echoes_and_validates() {
     assert!(s.handle(append(4800).as_bytes()) && s.handle(off.as_bytes()));
     assert!(take(&log)[0].contains("commit or clear audio before session.update"));
     assert!(s.handle(COMMIT.as_bytes()));
-    assert_eq!(
-        *log.transcribed.borrow(),
-        [(4800, "de".to_string(), "p".to_string())]
-    );
+    assert_eq!(*log.transcribed.borrow(), [(4800, "de".to_string(), "p".to_string())]);
 }
 
 #[test]
@@ -355,33 +308,21 @@ fn live_streams_open_push_finish_and_free_once() {
         "event=transcription_complete item=item_r_1 live=true audio_samples=2401 outcome=completed"
     );
     // A failed push frees the stream; a thrown one keeps it.
-    log.pushes
-        .borrow_mut()
-        .push_back(Err(Failure::Failed("bad".into())));
+    log.pushes.borrow_mut().push_back(Err(Failure::Failed("bad".into())));
     assert!(s.handle(append(4800).as_bytes()));
     assert_eq!(take(&log)[1], error("live transcription failed: bad", 9));
-    log.pushes
-        .borrow_mut()
-        .push_back(Err(Failure::Threw("boom".into())));
+    log.pushes.borrow_mut().push_back(Err(Failure::Threw("boom".into())));
     assert!(s.handle(append(4800).as_bytes()));
     assert_eq!(take(&log)[1], error("boom", 11));
     assert_eq!(s.live_bytes, 4800);
     // A thrown finish frees the stream and reports its message.
-    log.finishes
-        .borrow_mut()
-        .push_back(Err(Failure::Threw("late".into())));
+    log.finishes.borrow_mut().push_back(Err(Failure::Threw("late".into())));
     assert!(s.handle(COMMIT.as_bytes()));
     assert_eq!(take(&log)[3], error("late", 15));
     log.opens.borrow_mut().push_back(Err("closed".into()));
     assert!(s.handle(append(4800).as_bytes()));
     assert_eq!(take(&log), [error("closed", 16)]);
-    let frees = |log: &Log| {
-        log.calls
-            .borrow()
-            .iter()
-            .filter(|(_, w)| w == "free live")
-            .count()
-    };
+    let frees = |log: &Log| log.calls.borrow().iter().filter(|(_, w)| w == "free live").count();
     assert_eq!(frees(&log), 3);
     // Clearing frees the open stream, and a prompt keeps audio buffered.
     assert!(s.handle(append(4800).as_bytes()) && s.handle(CLEAR.as_bytes()));
@@ -410,26 +351,14 @@ fn turn_detection_commits_and_drops_noise() {
     // Before speech, the ring keeps the prefix padding plus 60 ms.
     assert!(s.handle(append(9600).as_bytes()));
     assert_eq!(s.ring.len(), 4800);
-    let start = VadEvent {
-        start: true,
-        noise: false,
-        sample: 7200,
-        offset: 1200,
-    };
-    let stop = VadEvent {
-        start: false,
-        noise: false,
-        sample: 14400,
-        offset: 2400,
-    };
+    let start = VadEvent { start: true, noise: false, sample: 7200, offset: 1200 };
+    let stop = VadEvent { start: false, noise: false, sample: 14400, offset: 2400 };
     log.turns.borrow_mut().push_back((vec![start, stop], false));
     take(&log);
     assert!(s.handle(append(4800).as_bytes()));
     let out = take(&log);
-    let kinds: Vec<_> = out
-        .iter()
-        .map(|e| e.split('"').nth(7).unwrap_or_default().to_string())
-        .collect();
+    let kinds: Vec<_> =
+        out.iter().map(|e| e.split('"').nth(7).unwrap_or_default().to_string()).collect();
     assert!(out[0].starts_with(
         r#"{"item_id":"item_r_1","type":"input_audio_buffer.speech_started","audio_start_ms":300"#
     ));
@@ -441,18 +370,12 @@ fn turn_detection_commits_and_drops_noise() {
     assert_eq!(*log.pushed.borrow(), [3600, 1200]);
     assert!(log.logs.borrow()[0].contains("live=true audio_samples=4800"));
     // A noise burst is cleared with its live stream, and no commit follows.
-    let noise = VadEvent {
-        noise: true,
-        ..stop
-    };
+    let noise = VadEvent { noise: true, ..stop };
     log.turns.borrow_mut().push_back((vec![start], true));
     log.turns.borrow_mut().push_back((vec![noise], false));
     assert!(s.handle(append(4800).as_bytes()) && s.handle(append(4800).as_bytes()));
     let out = take(&log);
-    assert!(
-        out.last()
-            .is_some_and(|e| e.starts_with(r#"{"type":"input_audio_buffer.cleared""#))
-    );
+    assert!(out.last().is_some_and(|e| e.starts_with(r#"{"type":"input_audio_buffer.cleared""#)));
     assert!(out.iter().all(|e| !e.contains("committed")) && s.live.is_none());
     // Clearing while speaking replaces the detector with the same settings.
     log.turns.borrow_mut().push_back((vec![start], true));
@@ -464,9 +387,7 @@ fn turn_detection_commits_and_drops_noise() {
     assert_eq!(opened(&log), 2);
     // A detector that fails to open is reported; the session continues
     // without turn detection, as the C++ catch-all left it.
-    log.vad_opens
-        .borrow_mut()
-        .push_back(Err("std::bad_alloc".into()));
+    log.vad_opens.borrow_mut().push_back(Err("std::bad_alloc".into()));
     take(&log);
     assert!(s.handle(CLEAR.as_bytes()));
     assert_eq!(take(&log), [error("std::bad_alloc", 21)]);
@@ -492,9 +413,7 @@ fn closed_or_cancelled_sockets_stop_commits() {
     assert_eq!(take(&log).len(), 4);
     assert!(log.logs.borrow().is_empty());
     // A thrown runner reports its message; the item and the buffer are spent.
-    log.outcomes
-        .borrow_mut()
-        .push_back(Err(Failure::Threw("boom".into())));
+    log.outcomes.borrow_mut().push_back(Err(Failure::Threw("boom".into())));
     log.texts.borrow_mut().clear();
     assert!(s.handle(append(4800).as_bytes()) && s.handle(COMMIT.as_bytes()));
     let out = take(&log);
