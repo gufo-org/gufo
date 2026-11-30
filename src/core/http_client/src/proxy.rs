@@ -35,10 +35,7 @@ pub(crate) fn select(scheme: &str, host: &str, env: Env) -> Result<Option<Proxy>
     if value.is_none() && scheme != "http" {
         value = get(&name.to_ascii_uppercase());
     }
-    match value
-        .or_else(|| get("all_proxy"))
-        .or_else(|| get("ALL_PROXY"))
-    {
+    match value.or_else(|| get("all_proxy")).or_else(|| get("ALL_PROXY")) {
         Some(value) => parse(&value).map(Some),
         None => Ok(None),
     }
@@ -55,19 +52,13 @@ fn parse(value: &str) -> Result<Proxy, Error> {
         Some((user, host)) if !user.contains(':') => format!("{user}:@{host}"),
         _ => rest.to_owned(),
     };
-    let matcher = Matcher::builder()
-        .http(format!("http://{rest}"))
-        .no("")
-        .build();
-    let intercept = matcher
-        .intercept(&Uri::from_static("http://target/"))
-        .ok_or(Error::ProxyUnsupported)?;
+    let matcher = Matcher::builder().http(format!("http://{rest}")).no("").build();
+    let intercept =
+        matcher.intercept(&Uri::from_static("http://target/")).ok_or(Error::ProxyUnsupported)?;
     let host = intercept.uri().host().ok_or(Error::ProxyUnsupported)?;
     let port = intercept.uri().port_u16().unwrap_or(DEFAULT_PORT);
     Ok(Proxy {
-        uri: format!("http://{host}:{port}/")
-            .parse()
-            .map_err(|_| Error::ProxyUnsupported)?,
+        uri: format!("http://{host}:{port}/").parse().map_err(|_| Error::ProxyUnsupported)?,
         auth: intercept.basic_auth().cloned(),
     })
 }
@@ -83,10 +74,7 @@ pub(crate) fn no_proxy(host: &str, list: &str) -> bool {
         return true;
     }
     let ip = match host.strip_prefix('[') {
-        Some(inner) => match inner
-            .strip_suffix(']')
-            .and_then(|ip| ip.parse::<Ipv6Addr>().ok())
-        {
+        Some(inner) => match inner.strip_suffix(']').and_then(|ip| ip.parse::<Ipv6Addr>().ok()) {
             Some(ip) => Some(IpAddr::V6(ip)),
             None => return false,
         },

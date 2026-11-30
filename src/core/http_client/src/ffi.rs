@@ -49,8 +49,8 @@ impl FetchRequest {
     }
 }
 
-/// `GufoHttpBodySink`.
-pub type BodySink = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int>;
+/// The C `GufoHttpBodySink`.
+pub type GufoHttpBodySink = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int>;
 
 /// Sends `request`; see the header.
 ///
@@ -62,7 +62,7 @@ pub type BodySink = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_http_fetch(
     request: *const FetchRequest,
-    sink: BodySink,
+    sink: GufoHttpBodySink,
     context: *mut c_void,
     status_code: *mut u16,
     error_code: *mut *const c_char,
@@ -78,11 +78,7 @@ pub unsafe extern "C" fn gufo_http_fetch(
         let sink = sink.ok_or(Error::InvalidRequest)?;
         // SAFETY: the caller guarantees the ranges and the header array.
         let (url, body, headers) = unsafe {
-            (
-                request.url.get(),
-                request.body.get(),
-                input(request.headers, request.header_count),
-            )
+            (request.url.get(), request.body.get(), input(request.headers, request.header_count))
         };
         let pairs = headers
             .ok_or(Error::InvalidRequest)?
@@ -91,9 +87,7 @@ pub unsafe extern "C" fn gufo_http_fetch(
             .map(|header| unsafe { Some((header.name.get()?, header.value.get()?)) })
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::InvalidRequest)?;
-        let url = url
-            .and_then(|url| std::str::from_utf8(url).ok())
-            .ok_or(Error::InvalidRequest)?;
+        let url = url.and_then(|url| std::str::from_utf8(url).ok()).ok_or(Error::InvalidRequest)?;
         let method = match request.method {
             0 => Method::Get,
             1 => Method::Post,

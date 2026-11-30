@@ -93,18 +93,14 @@ impl Service<Uri> for Tcp {
     type Future = Boxed<TokioIo<TcpStream>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        self.0
-            .poll_ready(cx)
-            .map_err(|error| classify(&error, Error::ConnectFailed))
+        self.0.poll_ready(cx).map_err(|error| classify(&error, Error::ConnectFailed))
     }
 
     fn call(&mut self, uri: Uri) -> Self::Future {
         let connecting = self.0.call(uri);
-        Box::pin(async move {
-            connecting
-                .await
-                .map_err(|error| classify(&error, Error::ConnectFailed))
-        })
+        Box::pin(
+            async move { connecting.await.map_err(|error| classify(&error, Error::ConnectFailed)) },
+        )
     }
 }
 
@@ -143,9 +139,7 @@ pub(crate) async fn connect(
     match config {
         Some(config) => {
             let host = target.host().ok_or(Error::InvalidRequest)?;
-            Ok(Conn::Tls(Box::new(
-                tls::handshake(config, host, stream).await?,
-            )))
+            Ok(Conn::Tls(Box::new(tls::handshake(config, host, stream).await?)))
         }
         None => Ok(Conn::Plain(stream)),
     }

@@ -29,10 +29,8 @@ SAAwRQIhALFhMfQ8S/U6SUb5y1ui/OicgsM2GpJWvrQ0rYQO9/SzAiBPNKVKec3G
 ";
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-    let map: HashMap<String, String> = pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
+    let map: HashMap<String, String> =
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     move |name| map.get(name).cloned()
 }
 
@@ -40,9 +38,7 @@ fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
 fn proxy_for(scheme: &str, host: &str, pairs: &[(&str, &str)]) -> String {
     match select(scheme, host, &env(pairs)) {
         Ok(Some(proxy)) => {
-            let auth = proxy
-                .auth
-                .map(|auth| format!(" {}", auth.to_str().unwrap()));
+            let auth = proxy.auth.map(|auth| format!(" {}", auth.to_str().unwrap()));
             format!("{}{}", proxy.uri, auth.unwrap_or_default())
         }
         Ok(None) => "direct".into(),
@@ -56,50 +52,20 @@ fn proxy_lookup_follows_curl() {
     assert_eq!(proxy_for("http", "h", &[("http_proxy", "p:1")]), p);
     assert_eq!(proxy_for("http", "h", &[("HTTP_PROXY", "p:1")]), "direct");
     assert_eq!(proxy_for("https", "h", &[("HTTPS_PROXY", "p:1")]), p);
+    assert_eq!(proxy_for("https", "h", &[("https_proxy", "p:1"), ("HTTPS_PROXY", "q:2")]), p);
+    assert_eq!(proxy_for("http", "h", &[("all_proxy", "p:1"), ("ALL_PROXY", "q:2")]), p);
+    assert_eq!(proxy_for("http", "h", &[("http_proxy", ""), ("ALL_PROXY", "p:1")]), p);
     assert_eq!(
-        proxy_for(
-            "https",
-            "h",
-            &[("https_proxy", "p:1"), ("HTTPS_PROXY", "q:2")]
-        ),
-        p
-    );
-    assert_eq!(
-        proxy_for("http", "h", &[("all_proxy", "p:1"), ("ALL_PROXY", "q:2")]),
-        p
-    );
-    assert_eq!(
-        proxy_for("http", "h", &[("http_proxy", ""), ("ALL_PROXY", "p:1")]),
-        p
-    );
-    assert_eq!(
-        proxy_for(
-            "http",
-            "h",
-            &[("http_proxy", "p:1"), ("no_proxy", "h"), ("NO_PROXY", "x")]
-        ),
+        proxy_for("http", "h", &[("http_proxy", "p:1"), ("no_proxy", "h"), ("NO_PROXY", "x")]),
         "direct"
     );
     assert_eq!(
-        proxy_for(
-            "http",
-            "h",
-            &[("http_proxy", "p:1"), ("no_proxy", ""), ("NO_PROXY", "h")]
-        ),
+        proxy_for("http", "h", &[("http_proxy", "p:1"), ("no_proxy", ""), ("NO_PROXY", "h")]),
         "direct"
     );
-    assert_eq!(
-        proxy_for("http", "h", &[("http_proxy", "HTTP://p")]),
-        "http://p:1080/"
-    );
-    assert_eq!(
-        proxy_for("http", "h", &[("http_proxy", "u:p@p:1")]),
-        "http://p:1/ Basic dTpw"
-    );
-    assert_eq!(
-        proxy_for("http", "h", &[("http_proxy", "u@p:1")]),
-        "http://p:1/ Basic dTo="
-    );
+    assert_eq!(proxy_for("http", "h", &[("http_proxy", "HTTP://p")]), "http://p:1080/");
+    assert_eq!(proxy_for("http", "h", &[("http_proxy", "u:p@p:1")]), "http://p:1/ Basic dTpw");
+    assert_eq!(proxy_for("http", "h", &[("http_proxy", "u@p:1")]), "http://p:1/ Basic dTo=");
     assert_eq!(
         proxy_for("http", "h", &[("http_proxy", "u%40x:a%3Ab@p:1")]),
         "http://p:1/ Basic dUB4OmE6Yg=="
@@ -166,11 +132,7 @@ fn roots_come_from_nix_ssl_cert_file_alone() {
     std::fs::write(&ca, CA).unwrap();
     let ca = ca.to_str().unwrap();
     assert!(
-        tls::config(&env(&[
-            ("NIX_SSL_CERT_FILE", ca),
-            ("SSL_CERT_FILE", "/nonexistent")
-        ]))
-        .is_ok()
+        tls::config(&env(&[("NIX_SSL_CERT_FILE", ca), ("SSL_CERT_FILE", "/nonexistent")])).is_ok()
     );
     for file in ["/nonexistent", "/dev/null"] {
         let result = tls::config(&env(&[("NIX_SSL_CERT_FILE", file), ("SSL_CERT_FILE", ca)]));
@@ -219,23 +181,16 @@ fn request(url: &str, connect: u64, total: u64, max: u64) -> (Result<u16, Error>
     let id = FILES.fetch_add(1, Ordering::Relaxed);
     let ca = std::env::temp_dir().join(format!("gufo-http-client-{}-{id}.pem", std::process::id()));
     std::fs::write(&ca, CA).unwrap();
-    let result = fetch::run(
-        &request,
-        &mut sink,
-        &env(&[("NIX_SSL_CERT_FILE", ca.to_str().unwrap())]),
-    );
+    let result =
+        fetch::run(&request, &mut sink, &env(&[("NIX_SSL_CERT_FILE", ca.to_str().unwrap())]));
     std::fs::remove_file(ca).unwrap();
     (result, body)
 }
 
 #[test]
 fn body_cap_is_inclusive() {
-    let length = |n: usize| {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n{}",
-            "x".repeat(n)
-        )
-    };
+    let length =
+        |n: usize| format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n{}", "x".repeat(n));
     let chunked = |n: usize| {
         format!(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{n:x}\r\n{}\r\n0\r\n\r\n",
@@ -280,32 +235,21 @@ fn call(request: Option<&FetchRequest>) -> (i32, u16, String) {
     let result =
         unsafe { gufo_http_fetch(request, Some(abort_sink), slot.cast(), &mut status, slot) };
     // SAFETY: the name is a static C string once set.
-    let name = unsafe {
-        code.as_ref()
-            .map(|code| CStr::from_ptr(code).to_str().unwrap().to_owned())
-    };
+    let name =
+        unsafe { code.as_ref().map(|code| CStr::from_ptr(code).to_str().unwrap().to_owned()) };
     (result, status, name.unwrap_or_default())
 }
 
 #[test]
 fn ffi_rejects_bad_input_and_reports_aborts() {
-    let port = serve(Some(
-        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
-    ));
+    let port = serve(Some(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()));
     let url = format!("http://127.0.0.1:{port}/");
     let good = FetchRequest::for_test(Text::new(url.as_bytes()), 0, 1000);
     assert_eq!(call(Some(&good)), (2, 0, "internal_error".into()));
     assert_eq!(call(None), (1, 0, "invalid_request".into()));
     for bad in [
         FetchRequest::for_test(Text::new(b""), 0, 1000),
-        FetchRequest::for_test(
-            Text {
-                data: std::ptr::null(),
-                len: 3,
-            },
-            0,
-            1000,
-        ),
+        FetchRequest::for_test(Text { data: std::ptr::null(), len: 3 }, 0, 1000),
         FetchRequest::for_test(Text::new(url.as_bytes()), 2, 1000),
         FetchRequest::for_test(Text::new(url.as_bytes()), 0, 0),
     ] {

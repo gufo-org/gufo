@@ -19,12 +19,8 @@ use crate::{Abort, Env, Method, Request, Sink, proxy};
 
 pub(crate) fn run(request: &Request, sink: Sink, env: Env) -> Result<u16, Error> {
     let start = Instant::now();
-    let total = start
-        .checked_add(request.total_timeout)
-        .ok_or(Error::InvalidRequest)?;
-    let connect_by = start
-        .checked_add(request.connect_timeout)
-        .ok_or(Error::InvalidRequest)?;
+    let total = start.checked_add(request.total_timeout).ok_or(Error::InvalidRequest)?;
+    let connect_by = start.checked_add(request.connect_timeout).ok_or(Error::InvalidRequest)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -33,9 +29,7 @@ pub(crate) fn run(request: &Request, sink: Sink, env: Env) -> Result<u16, Error>
     let result = runtime.block_on(async {
         let (total, connect_by) = (Deadline::from_std(total), Deadline::from_std(connect_by));
         let exchange = exchange(request, sink, env, connect_by.min(total));
-        timeout_at(total, exchange)
-            .await
-            .unwrap_or(Err(Error::RequestTimeout))
+        timeout_at(total, exchange).await.unwrap_or(Err(Error::RequestTimeout))
     });
     runtime.shutdown_background();
     result
@@ -53,20 +47,12 @@ async fn exchange(
         Some("https") => ("https", 443),
         _ => return Err(Error::InvalidRequest),
     };
-    let host = url
-        .host()
-        .filter(|host| !host.is_empty())
-        .ok_or(Error::InvalidRequest)?;
+    let host = url.host().filter(|host| !host.is_empty()).ok_or(Error::InvalidRequest)?;
     let port = url.port_u16().unwrap_or(default_port);
     // curl's Host: the port only when it is not the scheme's default.
-    let authority = if port == default_port {
-        host.to_owned()
-    } else {
-        format!("{host}:{port}")
-    };
-    let target: Uri = format!("{scheme}://{host}:{port}/")
-        .parse()
-        .map_err(|_| Error::InvalidRequest)?;
+    let authority = if port == default_port { host.to_owned() } else { format!("{host}:{port}") };
+    let target: Uri =
+        format!("{scheme}://{host}:{port}/").parse().map_err(|_| Error::InvalidRequest)?;
     let path = url.path_and_query().map_or("/", |path| path.as_str());
     let proxy = proxy::select(scheme, host, env)?;
     let forward = proxy.as_ref().filter(|_| scheme == "http");
@@ -94,21 +80,16 @@ async fn exchange(
         Method::Post => {
             builder = builder.header(CONTENT_LENGTH, request.body.len());
             let mut copy = Vec::new();
-            copy.try_reserve_exact(request.body.len())
-                .map_err(|_| Error::InternalError)?;
+            copy.try_reserve_exact(request.body.len()).map_err(|_| Error::InternalError)?;
             copy.extend_from_slice(request.body);
             Bytes::from(copy)
         }
     };
-    let message = builder
-        .body(Full::new(body))
-        .map_err(|_| Error::InvalidRequest)?;
+    let message = builder.body(Full::new(body)).map_err(|_| Error::InvalidRequest)?;
     let user_agent = message.headers().get(USER_AGENT).cloned();
 
     let connecting = connect(&target, proxy.as_ref(), user_agent, env);
-    let conn = timeout_at(connect_by, connecting)
-        .await
-        .map_err(|_| Error::RequestTimeout)??;
+    let conn = timeout_at(connect_by, connecting).await.map_err(|_| Error::RequestTimeout)??;
     match conn {
         Conn::Plain(stream) => {
             send(TokioIo::new(stream), message, sink, request.max_body_bytes).await
@@ -129,11 +110,8 @@ where
     T: Read + Write + Unpin + Send + 'static,
 {
     let failed = |error: hyper::Error| classify(&error, Error::TransferFailed);
-    let (mut sender, conn) = http1::Builder::new()
-        .title_case_headers(true)
-        .handshake(io)
-        .await
-        .map_err(failed)?;
+    let (mut sender, conn) =
+        http1::Builder::new().title_case_headers(true).handshake(io).await.map_err(failed)?;
     // Its failures also fail the response or its body.
     tokio::spawn(conn);
     let response = sender.send_request(message).await.map_err(failed)?;
