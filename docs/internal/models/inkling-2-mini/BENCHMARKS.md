@@ -115,6 +115,39 @@ visits add about 5 ms per verification step (K/V read at about 215 GB/s) and
 the window visits 0.7–2.4 ms (latency-bound). Rejected variants
 are in [experiments](EXPERIMENTS.md#dflash2).
 
+Long context, 8 users (November 30, 2026, later build): one request first
+stores the shared context (32,000 or 64,000 tokens of source code), then the
+eight prompts run as one wave with `--sessions 8` (300 tokens, greedy).
+"Before" is `988bc603`, where a verification step of several sessions read
+each session's K/V once per row on the eight global-attention visits;
+`attn_decode_segs` now reads it once per session, as one session's
+verification already did. Outputs equal AR's in every cell.
+
+| Context | AR | DSpark (before) | DSpark | DFlash2 (before) | DFlash2 | DFlash2 vs DSpark |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32,000 tokens, total | 55.0 | 63.9 | 77.4 | 69.8 | 101.7 | +31% |
+| 64,000 tokens, total | 34.9 | 35.6 | 44.4 | 37.9 | 52.2 | +18% |
+
+At 64,000 tokens one run of the wave measured 7.3 tok/s: six requests missed
+the cache (`no_compatible_boundary`) and each prefilled the whole context.
+The request that prefilled the shared prefix could not store its checkpoint
+(`capture_refused reason=byte_capacity`: eight sessions' live state fills the
+34 GB RAM cache budget) after the older checkpoints were evicted. AR's run
+refused captures too; this is the cache layer's, not the drafter's.
+
+Short prompts with 8 users (three interleaved rounds, `--sessions 8`, 300
+tokens): DSpark 139.2 on the merge base `97b2f728`, 140.0 at `988bc603`, 138.7
+now (DSpark keeps the base's 16-row batched policy); DFlash2 162.3 at
+`988bc603`, 160.8 now. Some runs of every build settle at about two thirds of
+the drafts from the first requests on (one wave ~144 tok/s).
+
+On ~10,000-token questions about a pasted `engine.cpp` (greedy, 300 tokens)
+DFlash2 is 5 to 12% behind DSpark: 62.4 / 86.2 / 70.6 against 66.2 / 96.5 /
+79.9 tok/s. Both keep the same drafts per cycle there; DFlash2 verifies more
+rows and its proposal costs more. Neither a narrower width, shorter prompt
+lookup matches nor a longer drafter window recovers it (see
+[experiments](EXPERIMENTS.md#dflash2)).
+
 Prefill with the drafter attached, against AR from the same build (November
 30, 2026, a later build than the table): fresh prompts of about 600, 2,200,
 9,300 and 40,500 tokens, `max_tokens` 1, the server's `prompt_per_second`,
