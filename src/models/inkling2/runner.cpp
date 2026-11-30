@@ -85,7 +85,7 @@ public:
   [[nodiscard]] Inkling2CacheAdapter& adapter() const {
     return static_cast<Inkling2CacheAdapter&>(*adapter_);
   }
-  std::shared_ptr<const int> active_lease;
+  std::shared_ptr<const void> active_lease;
   /// Where the generated text stands inside the model's block structure (see
   /// Piece()). Lives in the slot: it is part of a checkpoint's metadata.
   Block& block;
@@ -334,19 +334,15 @@ public:
         vision_(std::move(vision)),
         vision_identity_(std::move(vision_identity)),
         max_draft_(static_cast<std::size_t>(
-            std::clamp(max_draft, 0, Drafter::kMaxDraft))) {
+            std::clamp(max_draft, 0, Drafter::kMaxDraft))),
+        has_drafter_(engine_->has_drafter()),
+        stock_feedback_(has_drafter_) {
     namespace d = ::inkling2::text::dialect;
     const auto id = [&](std::string_view spelling) {
       const auto t = tok_->FindSpecial(spelling);
       return t ? static_cast<g::TextRunnerToken>(*t)
                : g::TextRunnerToken{0xFFFFFFFFu};
     };
-    if (engine_->has_drafter()) {
-      stock_feedback_.cal_ = DraftCalibration::Dflash2(false);
-      stock_feedback_.cal_coupled_ = DraftCalibration::Dflash2(true);
-      has_drafter_ = true;
-    }
-    active_feedback_ = stock_feedback_;
     t_header_ = id(d::kHeader);
     t_text_ = id(d::kContentText);
     t_thinking_ = id(d::kThinking);
@@ -356,19 +352,25 @@ public:
 
   g::TextLoraCapability* TextLora() override { return this; }
   g::TextLoraRegistration Register(const std::string& path) override {
-    return factors_.Track(engine_->RegisterLora(path));
+    auto registration = factors_.Track(engine_->RegisterLora(path));
+    active_feedback_.Get(has_drafter_);
+    return registration;
   }
   void Install(
       g::TextRunnerState& state,
       std::shared_ptr<const g::TextLoraSelection> selection) const override {
     auto& bound = Require(state);
-    if (engine_->InstallLora(bound.session(), std::move(selection)) &&
-        (bound.session().position() || bound.pending)) {
+    const bool changed = active_feedback_.Install(
+        bound.active_lease, std::move(selection),
+        [&](auto next) {
+          return engine_->InstallLora(bound.session(), std::move(next));
+        },
+        has_drafter_);
+    if (changed && (bound.session().position() || bound.pending)) {
       if (!bound.adapter().Invalidate(bound.slot()))
         throw std::runtime_error("inkling2: cannot reset changed selection");
       SetPromptContext(bound, bound.prompt);
     }
-    bound.active_lease = bound.session().adapted() ? lease_marker_ : nullptr;
   }
 
   // ---- descriptor, claim, plans ----
@@ -861,7 +863,7 @@ public:
     auto state = std::make_unique<Inkling2State>(
         static_cast<Inkling2Slot&>(slot), adapter);
     if (state->session().adapted())
-      state->active_lease = lease_marker_;
+      state->active_lease = active_feedback_.Get(has_drafter_);
     return state;
   }
   void ReconcileComponentState(g::TextRunnerState& state,
@@ -1175,7 +1177,7 @@ public:
       g::TextModelRunner::AdvanceBatch(advances);
       return;
     }
-    if (lease_marker_.use_count() > 1)
+    if (active_feedback_.Active())
       AdvanceBoundBatch<true>(advances);
     else
       AdvanceBoundBatch<false>(advances);
@@ -1582,8 +1584,9 @@ public:
     if (max_tokens == 0)
       return step;
     auto& st = Require(state);
-    auto& feedback =
-        st.session().adapted() ? active_feedback_ : stock_feedback_;
+    auto& feedback = st.session().adapted()
+                         ? *active_feedback_.Get(has_drafter_)
+                         : stock_feedback_;
     Session& ss = st.session();
     sampling::SamplerState working(sampler);
     g::TextDecodeSelection anchor = TakeAnchor(st, working);
@@ -1834,8 +1837,8 @@ public:
     if (decodes.size() < 2 || decodes.size() > Engine::kMaxDecodeBatch ||
         !engine_->batch_capable())
       return g::TextModelRunner::DecodeBatch(decodes);
-    return lease_marker_.use_count() > 1 ? DecodeBoundBatch<true>(decodes)
-                                         : DecodeBoundBatch<false>(decodes);
+    return active_feedback_.Active() ? DecodeBoundBatch<true>(decodes)
+                                     : DecodeBoundBatch<false>(decodes);
   }
 
   template<bool MayHaveAdapters>
@@ -1911,7 +1914,7 @@ public:
             ? Engine::BatchSelection::Adapted
             : Engine::BatchSelection::Stock;
     auto& feedback = selection == Engine::BatchSelection::Adapted
-                         ? active_feedback_
+                         ? *active_feedback_.Get(has_drafter_)
                          : stock_feedback_;
     const auto cal_of = [&feedback](const Lane& l) -> DraftCalibration* {
       return l.copied         ? (l.sampled ? &feedback.cal_copy_sampled_
@@ -2419,11 +2422,16 @@ private:
   mutable hipStream_t vision_stream_ = nullptr;
   g::TextRunnerToken t_header_{}, t_text_{}, t_thinking_{}, t_end_message_{},
       t_invoke_{};
-  std::shared_ptr<const int> lease_marker_ = std::make_shared<const int>(0);
   ::gufo::hip::ResidentLoraFactors factors_;
   mutable std::mutex dsp_mutex_;
   bool has_drafter_ = false;
   struct Feedback {
+    explicit Feedback(bool dflash2) {
+      if (dflash2) {
+        cal_ = DraftCalibration::Dflash2(false);
+        cal_coupled_ = DraftCalibration::Dflash2(true);
+      }
+    }
     DraftCalibration cal_, cal_coupled_;
     // copied proposals (prompt lookup) of greedy and of sampled requests
     DraftCalibration cal_copy_, cal_copy_sampled_;
@@ -2436,7 +2444,8 @@ private:
     // measured plain batched steps by request count (0: none yet)
     std::array<double, Engine::kMaxDecodeBatch + 1> plain_batch_ms_{};
   };
-  mutable Feedback stock_feedback_, active_feedback_;
+  mutable Feedback stock_feedback_;
+  mutable ::gufo::hip::LoraLeases<Feedback> active_feedback_;
 };
 
 /// The layout of the identity text (schema line, artifact id,
