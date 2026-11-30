@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates the TLS fixtures of tests/quality/eval_http_client_parity.py with
+# Regenerates the TLS fixtures of the tests/quality/http_client_*.py tests with
 # the openssl CLI (3.4 or later). CI does not run it. The CA key is discarded.
 #   ca.pem           test CA
 #   server.pem       leaf for localhost and 127.0.0.1, issued by ca.pem

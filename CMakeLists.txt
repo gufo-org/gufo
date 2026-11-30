@@ -1829,21 +1829,37 @@ endfunction()
   set_tests_properties(eval_http_client_test PROPERTIES LABELS "cpu;quality;eval;http")
   endif()
 
-  # The Rust eval client against the frozen curl client it replaced, through
-  # local HTTP, HTTPS and proxy fixtures.
-  add_executable(eval_http_client_parity
-    tests/quality/eval_http_client_parity.cpp
+  # The Rust HTTP client against the frozen curl clients it replaced, through
+  # local HTTP, HTTPS and proxy fixtures: the eval client and image URLs.
+  add_executable(http_client_parity
+    tests/quality/http_client_parity.cpp
     tests/quality/eval_http_client_reference.cpp
-    src/eval/http_client.cpp src/core/crypto/sha256.cpp)
-  target_include_directories(eval_http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(eval_http_client_parity PRIVATE CURL::libcurl gufo_rust Threads::Threads)
-  add_test(NAME eval_http_client_parity_test
+    tests/quality/image_url_reference.cpp
+    src/eval/http_client.cpp)
+  target_include_directories(http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(http_client_parity PRIVATE CURL::libcurl gufo_core Threads::Threads)
+  add_test(NAME http_client_parity_test
     COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/eval_http_client_parity.py
-      --driver $<TARGET_FILE:eval_http_client_parity>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_parity.py
+      --driver $<TARGET_FILE:http_client_parity>
       --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls)
-  set_tests_properties(eval_http_client_parity_test PROPERTIES
+  set_tests_properties(http_client_parity_test PROPERTIES
     LABELS "cpu;quality;eval;http")
+
+  # Model downloads and the registry download against results recorded from
+  # the curl implementation they replaced.
+  add_executable(model_download_driver tests/quality/model_download_driver.cpp
+    src/cli/model/download.cpp)
+  target_include_directories(model_download_driver PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(model_download_driver PRIVATE gufo_core Threads::Threads)
+  add_test(NAME http_client_golden_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_golden.py
+      --driver $<TARGET_FILE:model_download_driver> --gufo $<TARGET_FILE:gufo>
+      --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls
+      --expected ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_expected.json)
+  set_tests_properties(http_client_golden_test PROPERTIES
+    LABELS "cpu;quality;http;cli")
 
   add_executable(kernel_bench_test tests/benchmarks/kernel_bench_test.cpp)
   target_link_libraries(kernel_bench_test PRIVATE gufo_kernel_bench_support)
