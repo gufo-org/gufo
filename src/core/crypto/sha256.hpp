@@ -1,8 +1,6 @@
 #ifndef GUFO_CORE_CRYPTO_SHA256_HPP_
 #define GUFO_CORE_CRYPTO_SHA256_HPP_
 
-#include <openssl/evp.h>
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +8,10 @@
 #include <memory>
 #include <span>
 #include <string>
+
+// The Rust state behind Sha256Hasher; see
+// src/core/crypto/include/gufo/crypto.h.
+struct GufoSha256;
 
 namespace gufo::crypto {
 
@@ -25,8 +27,10 @@ public:
   [[nodiscard]] std::string FinishHex();
 
 private:
-  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context_{
-      EVP_MD_CTX_new(), EVP_MD_CTX_free};
+  struct StateDeleter {
+    void operator()(GufoSha256* state) const noexcept;
+  };
+  std::unique_ptr<GufoSha256, StateDeleter> state_;
 };
 
 [[nodiscard]] std::string Sha256Hex(std::span<const std::uint8_t> bytes);

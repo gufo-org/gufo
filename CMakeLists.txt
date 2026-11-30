@@ -461,8 +461,7 @@ endif()
 # The link contracts for extensions. They add no Gufo include path: the headers
 # come from the audited public surface of gufo_ext_runtime.
 add_library(gufo_ext_core INTERFACE)
-target_link_libraries(gufo_ext_core INTERFACE $<LINK_ONLY:gufo_core>
-  OpenSSL::Crypto)
+target_link_libraries(gufo_ext_core INTERFACE $<LINK_ONLY:gufo_core>)
 add_library(gufo_ext_cache INTERFACE)
 if (ENGINE_ENABLE_HIP)
   target_link_libraries(gufo_ext_cache INTERFACE $<LINK_ONLY:gufo_cache_hip>)
@@ -904,7 +903,7 @@ function(gufo_qwen_image_21_register_tests)
     add_executable(qwen_image_21_lora_dump
       ${PROJECT_SOURCE_DIR}/tools/models/qwen_image_21/lora_dump.cpp)
     target_link_libraries(qwen_image_21_lora_dump PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip
-      hip::host roc::hipblas OpenSSL::Crypto)
+      hip::host roc::hipblas)
   endif()
 endfunction()
 
@@ -1606,6 +1605,12 @@ endfunction()
   add_test(NAME gguf_reader_test COMMAND gguf_reader_test)
   set_tests_properties(gguf_reader_test PROPERTIES LABELS "cpu;core;gguf;model_config")
   endif()
+
+  # Compares SHA-256 with OpenSSL, the implementation it replaced.
+  add_executable(sha256_test tests/core/sha256_test.cpp)
+  target_link_libraries(sha256_test PRIVATE gufo_core OpenSSL::Crypto)
+  add_test(NAME sha256_test COMMAND sha256_test)
+  set_tests_properties(sha256_test PROPERTIES LABELS "cpu;core")
 
   # the digest-cache case restores mtimes with utimensat
   if (NOT WIN32)

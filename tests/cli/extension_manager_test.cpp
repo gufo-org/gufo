@@ -304,6 +304,8 @@ public:
 
   void UseStore(const fs::path& store) {
     store_ = store;
+    prepared_.reset();
+    store_dirty_ = true;
     (void)gufo::platform::SetEnv("GUFO_EXTENSIONS_DIR", PathBytes(store));
   }
 
@@ -317,25 +319,41 @@ public:
   }
 
   void Prepare(const Files& files) {
-    fs::remove_all(store_);
-    fs::remove_all(sdk_);
-    fs::remove(root_ / "index.json");
     (void)gufo::platform::UnsetEnv("GUFO_TEST_EXTENSION_ENV");
-    if (files.index)
-      WriteFile(root_ / "index.json", *files.index);
-    if (files.installed)
-      WriteFile(store_ / "installed.json", *files.installed);
-    for (const auto& [name, manifest, built] : files.sources) {
-      WriteFile(store_ / name / "source" / "extension.json", manifest);
-      if (built)
-        WriteFile(store_ / name / "modules" /
-                      (ref::extension_modules::ModuleBuildId(
-                           gufo::json::parse(manifest)) +
-                       std::string(gufo::platform::ModuleFileSuffix())),
-                  "module");
+    const bool full = !prepared_;
+    if (full || prepared_->index != files.index) {
+      if (files.index)
+        WriteFile(root_ / "index.json", *files.index);
+      else
+        fs::remove(root_ / "index.json");
     }
-    if (files.sdk)
-      WriteFile(sdk_ / "sdk.json", *files.sdk);
+    if (full || store_dirty_ || prepared_->sources != files.sources ||
+        (!files.installed && files.sources.empty())) {
+      fs::remove_all(store_);
+      if (files.installed)
+        WriteFile(store_ / "installed.json", *files.installed);
+      for (const auto& [name, manifest, built] : files.sources) {
+        WriteFile(store_ / name / "source" / "extension.json", manifest);
+        if (built)
+          WriteFile(store_ / name / "modules" /
+                        (ref::extension_modules::ModuleBuildId(
+                             gufo::json::parse(manifest)) +
+                         std::string(gufo::platform::ModuleFileSuffix())),
+                    "module");
+      }
+      store_dirty_ = false;
+    } else if (prepared_->installed != files.installed) {
+      if (files.installed)
+        WriteFile(store_ / "installed.json", *files.installed);
+      else
+        fs::remove(store_ / "installed.json");
+    }
+    if (full || prepared_->sdk != files.sdk) {
+      fs::remove_all(sdk_);
+      if (files.sdk)
+        WriteFile(sdk_ / "sdk.json", *files.sdk);
+    }
+    prepared_ = files;
     ref::SetDownloads(downloads_);
   }
 
@@ -505,10 +523,15 @@ public:
     Prepare(files);
     const auto expected = Reference(args);
     // Only remove changes the store the grids prepare.
-    if (!args.empty() && args[0] == "remove")
+    const bool mutates_store = !args.empty() && args[0] == "remove";
+    if (mutates_store) {
+      store_dirty_ = true;
       Prepare(files);
+    }
     (void)gufo::platform::UnsetEnv("GUFO_TEST_EXTENSION_ENV");
     const auto actual = Crate(args);
+    if (mutates_store)
+      store_dirty_ = true;
     if (expected == actual)
       return;
     std::ostringstream what;
@@ -543,6 +566,8 @@ private:
   fs::path root_;
   fs::path store_;
   fs::path sdk_;
+  std::optional<Files> prepared_;
+  bool store_dirty_ = true;
   std::map<std::string, std::string> downloads_;
 };
 
