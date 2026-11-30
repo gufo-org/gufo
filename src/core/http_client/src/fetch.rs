@@ -17,9 +17,9 @@ use tokio::time::{Instant as Deadline, timeout_at};
 
 use crate::connect::{Conn, connect};
 use crate::error::{Error, classify};
-use crate::{Abort, Env, Method, Request, Sink, proxy, redirect};
+use crate::{Abort, Env, Head, Hooks, Method, Request, proxy, redirect};
 
-pub(crate) fn run(request: &Request, sink: Sink, env: Env) -> Result<u16, Error> {
+pub(crate) fn run(request: &Request, hooks: Hooks, env: Env) -> Result<u16, Error> {
     let start = Instant::now();
     let total = start.checked_add(request.total_timeout).ok_or(Error::InvalidRequest)?;
     start.checked_add(request.connect_timeout).ok_or(Error::InvalidRequest)?;
@@ -30,7 +30,7 @@ pub(crate) fn run(request: &Request, sink: Sink, env: Env) -> Result<u16, Error>
         .map_err(|_| Error::InternalError)?;
     let result = runtime.block_on(async {
         let total = Deadline::from_std(total);
-        let work = follow(request, sink, env, total);
+        let work = follow(request, hooks, env, total);
         timeout_at(total, work).await.unwrap_or(Err(Error::RequestTimeout))
     });
     runtime.shutdown_background();
@@ -41,10 +41,10 @@ pub(crate) fn run(request: &Request, sink: Sink, env: Env) -> Result<u16, Error>
 /// keeps the first request's.
 type Origin = (String, String, u16);
 
-/// Sends each hop; streams the final response's body to `sink`.
+/// Sends each hop; streams the final response to `hooks`.
 async fn follow(
     request: &Request<'_>,
-    sink: Sink<'_>,
+    hooks: Hooks<'_>,
     env: Env<'_>,
     total: Deadline,
 ) -> Result<u16, Error> {
@@ -78,7 +78,7 @@ async fn follow(
                 continue;
             }
         }
-        return receive(response, sink, request.max_body_bytes).await.map(|()| status);
+        return receive(response, &url, hooks, request.max_body_bytes).await.map(|()| status);
     }
 }
 
@@ -170,19 +170,22 @@ where
     sender.send_request(message).await.map_err(failed)
 }
 
-/// Streams the body to `sink`, at most `max` bytes.
+/// Checks the length, then streams the head and at most `max` body bytes.
 async fn receive(
     response: hyper::Response<Incoming>,
-    sink: Sink<'_>,
+    url: &str,
+    hooks: Hooks<'_>,
     max: u64,
 ) -> Result<(), Error> {
     let failed = |error: hyper::Error| classify(&error, Error::TransferFailed);
-    let length = response
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+    let (status, headers) = (response.status().as_u16(), response.headers());
+    let length =
+        headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
     if length.is_some_and(|length| length > max) {
         return Err(Error::ResponseTooLarge);
+    }
+    if let Some(head) = hooks.head {
+        head(&Head { status, url, headers }).map_err(|Abort| Error::Aborted)?;
     }
     let mut body = response.into_body();
     let mut received = 0u64;
@@ -192,7 +195,7 @@ async fn receive(
             if received > max {
                 return Err(Error::ResponseTooLarge);
             }
-            sink(&data).map_err(|Abort| Error::Aborted)?;
+            (hooks.body)(&data).map_err(|Abort| Error::Aborted)?;
         }
     }
     Ok(())

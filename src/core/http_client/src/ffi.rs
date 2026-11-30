@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gufo_ffi::{Text, guard, input, pointer};
 
-use crate::{Abort, Error, Method, Request};
+use crate::{Abort, Error, Head, Hooks, Method, Request};
 
 const OK: i32 = 0;
 const FAILED: i32 = 1;
@@ -15,8 +15,8 @@ const HTTPS_ONLY: u32 = 2;
 /// `GufoHttpHeader`.
 #[repr(C)]
 pub struct Header {
-    name: Text,
-    value: Text,
+    pub(crate) name: Text,
+    pub(crate) value: Text,
 }
 
 /// `GufoHttpRequest`.
@@ -32,6 +32,16 @@ pub struct FetchRequest {
     pub(crate) max_body_bytes: u64,
     pub(crate) flags: u32,
     pub(crate) max_redirects: u32,
+    pub(crate) head: GufoHttpHeadSink,
+}
+
+/// `GufoHttpResponse`.
+#[repr(C)]
+pub struct Response {
+    pub(crate) status: u16,
+    pub(crate) url: Text,
+    pub(crate) headers: *const Header,
+    pub(crate) header_count: usize,
 }
 
 #[cfg(test)]
@@ -50,12 +60,20 @@ impl FetchRequest {
             max_body_bytes,
             flags: 0,
             max_redirects: 0,
+            head: None,
         }
     }
 }
 
 /// The C `GufoHttpBodySink`.
 pub type GufoHttpBodySink = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int>;
+/// The C `GufoHttpHeadSink`.
+pub type GufoHttpHeadSink = Option<unsafe extern "C" fn(*mut c_void, *const Response) -> c_int>;
+
+/// Maps a C callback's result: nonzero stops the transfer.
+fn verdict(result: c_int) -> Result<(), Abort> {
+    if result == 0 { Ok(()) } else { Err(Abort) }
+}
 
 /// Sends `request`; see the header.
 ///
@@ -104,6 +122,7 @@ pub unsafe extern "C" fn gufo_http_fetch(
         {
             return Err(Error::InvalidRequest);
         }
+        let request_head = request.head;
         let request = Request {
             method,
             url,
@@ -115,14 +134,32 @@ pub unsafe extern "C" fn gufo_http_fetch(
             https_only: request.flags & HTTPS_ONLY != 0,
             max_redirects: request.max_redirects,
         };
-        crate::fetch(&request, &mut |bytes| {
+        let mut head = |head: &Head| {
+            let Some(call) = request_head else { return Ok(()) };
+            let headers: Vec<Header> = head
+                .headers
+                .iter()
+                .map(|(name, value)| Header {
+                    name: Text::new(name.as_str().as_bytes()),
+                    value: Text::new(value.as_bytes()),
+                })
+                .collect();
+            let response = Response {
+                status: head.status,
+                url: Text::new(head.url.as_bytes()),
+                headers: headers.as_ptr(),
+                header_count: headers.len(),
+            };
+            // SAFETY: the response and its ranges are valid for the call; the
+            // caller guarantees that the callback accepts `context`.
+            verdict(unsafe { call(context, &response) })
+        };
+        let mut body = |bytes: &[u8]| {
             // SAFETY: the bytes are valid for the call; the caller guarantees
             // that `sink` accepts `context`.
-            match unsafe { sink(context, pointer(bytes), bytes.len()) } {
-                0 => Ok(()),
-                _ => Err(Abort),
-            }
-        })
+            verdict(unsafe { sink(context, pointer(bytes), bytes.len()) })
+        };
+        crate::fetch(&request, Hooks { head: Some(&mut head), body: &mut body })
     });
     match result {
         Ok(status) => {

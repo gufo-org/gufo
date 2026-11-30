@@ -21,7 +21,7 @@ fn body_cap_is_inclusive() {
     ] {
         let port = serve(Some(response.into_bytes()));
         let url = format!("http://127.0.0.1:{port}/");
-        let (result, body) = run(&crate::Request { max_body_bytes: 8, ..get(&url) }, &[]);
+        let (result, body, _) = run(&crate::Request { max_body_bytes: 8, ..get(&url) }, &[]);
         assert_eq!(result, expected, "{n} bytes");
         assert!(body.len() == n || result.is_err());
     }

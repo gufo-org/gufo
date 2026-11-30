@@ -21,8 +21,19 @@ typedef struct {
 #define GUFO_HTTP_POST 1u
 #define GUFO_HTTP_OK 0
 #define GUFO_HTTP_FAILED 1          /* *error_code names the failure */
-#define GUFO_HTTP_CALLBACK_FAILED 2 /* the sink returned nonzero */
+#define GUFO_HTTP_CALLBACK_FAILED 2 /* a callback returned nonzero */
 #define GUFO_HTTP_HTTPS_ONLY 2u /* refuse http://, also on a redirect */
+
+typedef struct {
+  uint16_t status;
+  GufoHttpBytes url;             /* after redirects */
+  const GufoHttpHeader* headers; /* lower-case names, grouped by name */
+  size_t header_count;
+} GufoHttpResponse;
+/* Each callback gets the context passed to gufo_http_fetch; nonzero stops
+   the transfer with GUFO_HTTP_CALLBACK_FAILED. Pointers are valid for the
+   callback only. The head sink gets the final response before its body. */
+typedef int (*GufoHttpHeadSink)(void* context, const GufoHttpResponse* response);
 
 typedef struct {
   uint32_t method;
@@ -35,8 +46,8 @@ typedef struct {
   uint64_t max_body_bytes;
   uint32_t flags;         /* GUFO_HTTP_* bits */
   uint32_t max_redirects; /* GET only; 0 returns a 3xx as the status */
+  GufoHttpHeadSink head;  /* NULL: none */
 } GufoHttpRequest;
-/* Borrowed bytes, valid for the call; nonzero aborts the transfer. */
 typedef int (*GufoHttpBodySink)(void* context, const uint8_t* data, size_t len);
 /* Reads proxies from the environment. Follows redirects as curl does:
    Authorization only while scheme, host and port match the first request.

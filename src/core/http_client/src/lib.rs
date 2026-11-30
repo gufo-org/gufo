@@ -25,7 +25,25 @@ type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// Receives the response body; `Err` stops the transfer.
 pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Abort>;
 
-/// Returned by a body sink to stop the transfer.
+/// Receives the final response's head before its body; `Err` stops the
+/// transfer.
+pub type HeadSink<'a> = &'a mut dyn FnMut(&Head) -> Result<(), Abort>;
+
+/// The final response's head.
+pub struct Head<'a> {
+    pub status: u16,
+    /// The URL after redirects.
+    pub url: &'a str,
+    pub headers: &'a http::HeaderMap,
+}
+
+/// The callbacks of one call.
+pub struct Hooks<'a> {
+    pub head: Option<HeadSink<'a>>,
+    pub body: Sink<'a>,
+}
+
+/// Returned by a callback to stop the transfer.
 #[derive(Debug)]
 pub struct Abort;
 
@@ -57,7 +75,7 @@ pub struct Request<'a> {
 }
 
 /// Sends `request` with the proxy the environment selects and streams the
-/// response body to `sink`. Returns the status code.
-pub fn fetch(request: &Request, sink: Sink) -> Result<u16, Error> {
-    fetch::run(request, sink, &|name| std::env::var(name).ok())
+/// final response to `hooks`. Returns the status code.
+pub fn fetch(request: &Request, hooks: Hooks) -> Result<u16, Error> {
+    fetch::run(request, hooks, &|name| std::env::var(name).ok())
 }

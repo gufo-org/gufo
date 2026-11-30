@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::error::Error;
-use crate::{Abort, Method, Request};
+use crate::{Abort, Head, Hooks, Method, Request};
 
 // tests/fixtures/tls/ca.pem
 const CA: &str = "-----BEGIN CERTIFICATE-----
@@ -109,18 +109,25 @@ fn get(url: &str) -> Request<'_> {
 static FILES: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs `request` with the test CA as the only root and `extra` variables.
-fn run(request: &Request, extra: &[(&str, &str)]) -> (Result<u16, Error>, Vec<u8>) {
-    let mut body = Vec::new();
+/// Returns the result, the body and the URL the head callback saw.
+fn run(request: &Request, extra: &[(&str, &str)]) -> (Result<u16, Error>, Vec<u8>, String) {
+    let (mut body, mut url) = (Vec::new(), String::new());
     let mut sink = |bytes: &[u8]| -> Result<(), Abort> {
         body.extend_from_slice(bytes);
         Ok(())
+    };
+    let mut head = |head: &Head| -> Result<(), Abort> {
+        assert!(url.is_empty(), "one head per call");
+        url = head.url.to_owned();
+        if head.headers.contains_key("x-abort") { Err(Abort) } else { Ok(()) }
     };
     let id = FILES.fetch_add(1, Ordering::Relaxed);
     let ca = std::env::temp_dir().join(format!("gufo-http-client-{}-{id}.pem", std::process::id()));
     std::fs::write(&ca, CA).unwrap();
     let mut pairs = vec![("NIX_SSL_CERT_FILE", ca.to_str().unwrap())];
     pairs.extend_from_slice(extra);
-    let result = crate::fetch::run(request, &mut sink, &env(&pairs));
+    let hooks = Hooks { head: Some(&mut head), body: &mut sink };
+    let result = crate::fetch::run(request, hooks, &env(&pairs));
     std::fs::remove_file(ca).unwrap();
-    (result, body)
+    (result, body, url)
 }

@@ -4,7 +4,7 @@ use gufo_ffi::Text;
 
 use super::serve;
 use crate::error::Error;
-use crate::ffi::{FetchRequest, gufo_http_fetch};
+use crate::ffi::{FetchRequest, Header, Response, gufo_http_fetch};
 
 unsafe extern "C" fn abort_sink(context: *mut c_void, _: *const u8, _: usize) -> c_int {
     // SAFETY: the test passes the error-code slot as the context.
@@ -49,4 +49,37 @@ fn ffi_rejects_bad_input_and_reports_aborts() {
     // SAFETY: a null error slot is rejected before any write.
     let result = unsafe { gufo_http_fetch(&good, None, null, &mut status, null.cast()) };
     assert_eq!(result, 1);
+}
+
+unsafe extern "C" fn refuse_head(context: *mut c_void, response: *const Response) -> c_int {
+    // SAFETY: the client passes a valid response; the test passes a counter.
+    let (response, seen) = unsafe { (&*response, &mut *context.cast::<Vec<String>>()) };
+    // SAFETY: the ranges are valid for the call.
+    let url = unsafe { response.url.get() }.unwrap();
+    // SAFETY: the header array is valid for the call.
+    let headers = unsafe { std::slice::from_raw_parts(response.headers, response.header_count) };
+    // SAFETY: as above.
+    let name = |header: &Header| unsafe { header.name.get() }.unwrap().to_vec();
+    let names = headers.iter().map(|header| String::from_utf8(name(header)).unwrap());
+    seen.push(format!("{} {}", response.status, String::from_utf8_lossy(url)));
+    seen.extend(names);
+    1
+}
+
+unsafe extern "C" fn never(_: *mut c_void, _: *const u8, _: usize) -> c_int {
+    unreachable!("the head sink stops the transfer first")
+}
+
+#[test]
+fn ffi_head_sink_sees_the_final_response_and_can_stop_it() {
+    let port = serve(Some(b"HTTP/1.1 201 OK\r\nX-One: 1\r\nContent-Length: 2\r\n\r\n{}".to_vec()));
+    let url = format!("http://127.0.0.1:{port}");
+    let mut request = FetchRequest::for_test(Text::new(url.as_bytes()), 0, 1000);
+    request.head = Some(refuse_head);
+    let (mut status, mut code, mut seen) = (0u16, std::ptr::null(), Vec::<String>::new());
+    let context = (&raw mut seen).cast();
+    // SAFETY: every pointer is valid for the call.
+    let result = unsafe { gufo_http_fetch(&request, Some(never), context, &mut status, &mut code) };
+    assert_eq!(result, 2);
+    assert_eq!(seen, [format!("201 {url}/"), "x-one".into(), "content-length".into()]);
 }

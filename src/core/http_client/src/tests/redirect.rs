@@ -83,6 +83,7 @@ fn origin() -> Fixture {
             "/conflict" => reply("302", "Location: /a\r\nLocation: /b\r\n", ""),
             "/big" => reply("302", "Location: /done\r\n", &"x".repeat(100)),
             "/weird" => reply("302", "Location: /p q/%2f|{}?a b&c=%2f+|{}\r\n", ""),
+            "/abort" => reply("200", "X-Abort: 1\r\n", "x"),
             _ => reply("200", "", &format!("ok:{path}")),
         }
     })
@@ -90,7 +91,7 @@ fn origin() -> Fixture {
 
 fn follow(url: &str, max_redirects: u32) -> (Result<u16, Error>, String) {
     let request = Request { max_redirects, max_body_bytes: 64, ..get(url) };
-    let (result, body) = run(&request, &[]);
+    let (result, body, _) = run(&request, &[]);
     (result, String::from_utf8(body).unwrap())
 }
 
@@ -113,9 +114,12 @@ fn redirects_follow_any_3xx_with_a_location() {
     }
     assert_eq!(follow(&format!("{base}/hop/4"), 3).0, Err(Error::TooManyRedirects));
     assert_eq!(follow(&format!("{base}/hop/1"), 0), (Ok(302), String::new()));
-    assert_eq!(follow(&format!("{base}/weird"), 1).0, Ok(200));
+    let weird = run(&Request { max_redirects: 1, ..get(&format!("{base}/weird")) }, &[]);
+    assert_eq!((weird.0, weird.2), (Ok(200), format!("{base}/p%20q/%2F|{{}}?a+b&c=%2F+|{{}}")));
     let last = a.heads().pop().unwrap();
     assert!(last.starts_with("GET /p%20q/%2F|{}?a+b&c=%2F+|{} HTTP/1.1\r\n"), "{last}");
+    let abort = run(&Request { max_redirects: 1, ..get(&format!("{base}/to302//abort")) }, &[]);
+    assert_eq!((abort.0, abort.1.len()), (Err(Error::Aborted), 0));
     let post = Request { method: crate::Method::Post, max_redirects: 1, ..get(&base) };
     assert_eq!(run(&post, &[]).0, Err(Error::InvalidRequest));
     let https_only = Request { https_only: true, ..get(&base) };
