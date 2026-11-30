@@ -87,32 +87,32 @@ above.
 
 ## DFlash2
 
-November 30, 2026, Gufo `97b2f728` with this drafter (AR, DSpark and DFlash2
-from the same build), HTTP streaming chat prompts: eight short prompts (code,
-prose, Italian, JSON, C++, math, rewrite, reasoning) of up to 400 tokens, or
-four after 8,000 / 32,000 tokens of source code (300 tokens), or the eight in
+November 30, 2026, Gufo `b4742544` (AR, DSpark and DFlash2 from the same
+build), HTTP streaming chat prompts: eight short prompts (code, prose,
+Italian, JSON, C++, math, rewrite, reasoning) of up to 400 tokens, or four
+after 8,000 / 32,000 tokens of source code (300 tokens), or the eight in
 concurrent waves of 4 or 8 with `--sessions 8` (300 tokens). tok/s is the
 geometric mean of the requests' decode rates (first to last streamed token);
 "total" is a wave's completion tokens over its decode span. Drafter:
-`Inkling-2-Mini-DFlash2-Q4_K_M.gguf` (incoai's recipe). Greedy outputs are
-byte-identical to AR in every row, and seeded sampled ones too.
+`Inkling-2-Mini-DFlash2-Q4_K_M.gguf` (incoai's recipe). Greedy and seeded
+sampled outputs are byte-identical to AR in every row.
 
 | Workload | AR | DSpark | DFlash2 | DFlash2 vs DSpark |
 | --- | ---: | ---: | ---: | ---: |
-| One user, greedy | 52.3 | 78.5 | 91.8 | +17% |
-| One user, default sampling (two runs) | 52.3 / 52.2 | 73.4 / 70.5 | 84.5 / 84.9 | +15 to +20% |
-| One user, greedy, 8,000-token context | 46.9 | 70.2 | 82.3 | +17% |
-| One user, greedy, 32,000-token context | 38.3 | 59.7 | 69.1 | +16% |
-| 4 users, greedy, total (two waves) | 94 / 94 | 106 / 136 | 125 / 150 | +10 to +18% |
-| 8 users, greedy, total | 117 | 140 | 148 | +5% |
-| 8 users, default sampling, total | 119 | 132 | 144 | +9% |
+| One user, greedy | 52.3 | 78.7 | 93.7 | +19% |
+| One user, default sampling (two runs) | 52.2 / 52.2 | 69.7 / 69.4 | 87.7 / 83.8 | +21 to +26% |
+| One user, seeded sampling | 52.2 | 73.2 | 87.6 | +20% |
+| One user, greedy, 8,000-token context | 46.9 | 71.4 | 84.9 | +19% |
+| One user, greedy, 32,000-token context | 38.3 | 60.4 | 70.8 | +17% |
+| 4 users, greedy, total (two waves) | 94.1 / 93.5 | 103.1 / 128.1 | 126.8 / 152.4 | +19 to +23% |
+| 8 users, greedy, total | 124.2 | 147.3 | 174.6 | +19% |
+| 8 users, default sampling, total | 121.5 | 141.3 | 160.4 | +14% |
 
-Sampled runs of the same build differ by up to 5% (different text each run).
-A proposal costs 2.37 ms for one user (layers about 1.6, Q2_K head shortlist
-0.72, selection 0.08; 2.64 ms before the producer-written int8 inputs, the
-tiled head and the radix-select shortlist). That makes greedy and seeded sampled decoding about 0.5% faster
-(within run-to-run noise): with cheaper proposals the width policy verifies
-slightly fewer rows, and verification is 92% of a cycle. Rejected variants
+Unseeded sampled runs of the same build differ by up to 5% (different text
+each run). A proposal costs about 2.3 ms for one user, and verification is
+about 92% of a cycle. At 30,000 tokens of context the eight global-attention
+visits add about 5 ms per verification step (K/V read at about 215 GB/s) and
+the window visits 0.7–2.4 ms (latency-bound). Rejected variants
 are in [experiments](EXPERIMENTS.md#dflash2).
 
 ## Loading time
