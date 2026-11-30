@@ -2,7 +2,7 @@
 //! typed content parts, kept as parts borrowed from the parsed body until the
 //! whole request is accepted.
 
-use crate::fields::{Outcome, bad_request};
+use crate::error::{Outcome, bad_request};
 use crate::{GufoEmbeddingPart, Host, MAX_AUDIO, MAX_IMAGES, MAX_VIDEOS};
 use gufo_json::{Object, Value};
 

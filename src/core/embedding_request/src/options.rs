@@ -1,9 +1,10 @@
 //! The members after the inputs: output format, normalization, dimensions,
 //! user, prompt name, video options, truncation and processor options.
 
-use crate::fields::{Outcome, as_double, as_size, bad_request, optional};
+use crate::error::{Outcome, bad_request};
 use crate::{GufoEmbeddingOptions, Host};
 use gufo_json::Value;
+use gufo_json::access::{as_double, as_size, non_null};
 
 const DIMENSIONS: [usize; 4] = [128, 256, 512, 768];
 /// The image budgets a frame or image accepts.
@@ -15,7 +16,7 @@ fn invalid<T>(message: &str) -> Outcome<T> {
 
 /// `encoding_format`, `embd_normalize`, `dimensions` and `user`.
 pub fn output(root: &Value, options: &mut GufoEmbeddingOptions) -> Outcome<()> {
-    if let Some(format) = optional(root, "encoding_format") {
+    if let Some(format) = non_null(root, "encoding_format") {
         let format = match format {
             Value::String(format) if format == "float" || format == "base64" => format,
             _ => {
@@ -30,7 +31,7 @@ pub fn output(root: &Value, options: &mut GufoEmbeddingOptions) -> Outcome<()> {
     }
     // llama.cpp's per-request normalization. EmbeddingGemma 2 vectors are
     // always L2-normalized, so only its default, 2 (Euclidean), is accepted.
-    if let Some(normalize) = optional(root, "embd_normalize") {
+    if let Some(normalize) = non_null(root, "embd_normalize") {
         // A non-number reads as 0.
         if as_double(normalize) != 2.0 {
             return bad_request(
@@ -39,7 +40,7 @@ pub fn output(root: &Value, options: &mut GufoEmbeddingOptions) -> Outcome<()> {
             );
         }
     }
-    if let Some(value) = optional(root, "dimensions") {
+    if let Some(value) = non_null(root, "dimensions") {
         let dimensions = as_size(value);
         if !DIMENSIONS.contains(&dimensions) {
             return bad_request(
@@ -49,7 +50,7 @@ pub fn output(root: &Value, options: &mut GufoEmbeddingOptions) -> Outcome<()> {
         }
         options.dimensions = dimensions as u64;
     }
-    if optional(root, "user").is_some_and(|user| !matches!(user, Value::String(_))) {
+    if non_null(root, "user").is_some_and(|user| !matches!(user, Value::String(_))) {
         return invalid("'user' must be a string");
     }
     Ok(())
@@ -62,7 +63,7 @@ pub fn prompt(
     default: &[u8],
     host: &mut impl Host,
 ) -> Outcome<Option<(Vec<u8>, bool)>> {
-    let (name, requested) = match optional(root, "prompt_name") {
+    let (name, requested) = match non_null(root, "prompt_name") {
         Some(Value::String(name)) => (name.as_bytes(), true),
         Some(_) => return invalid("'prompt_name' must be a string"),
         None => (default, false),
@@ -81,7 +82,7 @@ pub fn prompt(
 
 /// `video_options`, `truncate` and `mm_processor_kwargs`.
 pub fn encoding(root: &Value, options: &mut GufoEmbeddingOptions) -> Outcome<()> {
-    if let Some(video) = optional(root, "video_options") {
+    if let Some(video) = non_null(root, "video_options") {
         let Value::Object(video) = video else {
             return invalid("video_options must be an object");
         };
@@ -134,14 +135,14 @@ pub fn encoding(root: &Value, options: &mut GufoEmbeddingOptions) -> Outcome<()>
             }
         }
     }
-    if let Some(truncate) = optional(root, "truncate") {
+    if let Some(truncate) = non_null(root, "truncate") {
         let Value::Bool(truncate) = truncate else {
             return invalid("'truncate' must be a boolean");
         };
         options.truncate = u8::from(*truncate);
     }
     // vLLM's per-request processor options. Only the image budget is supported.
-    if let Some(kwargs) = optional(root, "mm_processor_kwargs") {
+    if let Some(kwargs) = non_null(root, "mm_processor_kwargs") {
         let Value::Object(kwargs) = kwargs else {
             return invalid("'mm_processor_kwargs' must be an object");
         };

@@ -6,13 +6,14 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-mod fields;
+mod error;
 mod input;
 mod options;
 
-pub use fields::{Failure, Outcome, Rejection};
-use fields::{bad_request, optional};
+use error::bad_request;
+pub use error::{Failure, Outcome, Rejection};
 use gufo_ffi::guard;
+use gufo_json::access::non_null;
 use gufo_json::{Limits, Value, ValueError, parse_value};
 use input::Draft;
 pub use input::looks_like_audio;
@@ -108,7 +109,7 @@ pub fn decode(
         return bad_request("invalid_request_body", "request body must be a JSON object");
     }
     // As in llama.cpp, TEI, vLLM and Ollama, unknown members are ignored.
-    if let Some(model) = optional(&root, "model") {
+    if let Some(model) = non_null(&root, "model") {
         let Value::String(model) = model else {
             return bad_request("invalid_parameter_type", "'model' must be a string");
         };
@@ -122,10 +123,10 @@ pub fn decode(
     }
     // As in llama.cpp, `input` takes precedence over the legacy `content`,
     // and `content` selects the native form on either route.
-    let input = match optional(&root, "input") {
+    let input = match non_null(&root, "input") {
         Some(input) => Some(input),
         None => {
-            let content = optional(&root, "content");
+            let content = non_null(&root, "content");
             options.native |= u8::from(content.is_some());
             content
         }

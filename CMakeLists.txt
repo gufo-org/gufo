@@ -1163,6 +1163,16 @@ endfunction()
   set_tests_properties(embedding_request_test PROPERTIES
     LABELS "cpu;server;api;embedding;correctness")
 
+  # The Rust speech request decoder against the frozen C++ handler; no
+  # sockets, device or model.
+  add_executable(speech_request_test
+    tests/cli/speech_request_test.cpp
+    tests/cli/audio_tts_api_reference.cpp)
+  target_link_libraries(speech_request_test PRIVATE gufo_http)
+  add_test(NAME speech_request_test COMMAND speech_request_test)
+  set_tests_properties(speech_request_test PROPERTIES
+    LABELS "cpu;server;api;audio;correctness")
+
   add_executable(multipart_test
     tests/cli/multipart_test.cpp)
   target_link_libraries(multipart_test PRIVATE gufo_http)
