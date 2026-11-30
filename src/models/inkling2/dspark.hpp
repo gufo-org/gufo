@@ -104,6 +104,14 @@ public:
     int n = 0;
   };
   void InjectRows(hipStream_t s, std::span<const Rows> rows);
+  /// DFlash2 prefill injection: the features as F16 ([n][4][2304]) through
+  /// dense F16 GEMMs (every row the same whatever the chunking; decode
+  /// steps' rows take the int8 GEMVs). The engine provides the scratch
+  /// (PrefillScratchFloats of its ubatch) before the first call.
+  [[nodiscard]] static std::size_t PrefillScratchFloats(int rows);
+  void SetPrefillScratch(float* scratch, int rows);
+  void InjectPrefill16(hipStream_t s, State& st, const _Float16* feats,
+                       std::size_t pos0, int n);
   /// Whether Propose can run at `pos` (context and Markov state present).
   [[nodiscard]] bool Ready(const State& st, std::size_t pos) const {
     return pos > 0 && st.valid == pos && (d2_ || st.f_pos == pos - 1);
@@ -152,8 +160,10 @@ private:
   std::unique_ptr<D2> d2_;
   [[nodiscard]] bool OpenDflash2(const std::string& path, const Target& target,
                                  std::string* error);
-  void D2Inject(hipStream_t s, State& st, const float* feats, std::size_t pos0,
-                int n);
+  /// The rows of every session behind one read of the context weights (a
+  /// session's rows in chunks when they exceed one GEMV).
+  void D2Inject(hipStream_t s, std::span<const Rows> rows);
+
   void D2ProposeBatch(hipStream_t s, std::span<Request> requests);
   std::size_t weight_bytes_ = 0;
 };

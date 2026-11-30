@@ -202,10 +202,10 @@ __global__ void __launch_bounds__(256)
 
 // QuantF32: thread per value (k % 256 == 0: whole waves of one 32-value block)
 __global__ void __launch_bounds__(256)
-    k_quant_f32(const float* __restrict__ x, int k, KqOut q) {
+    k_quant_f32(const float* __restrict__ x, int k, KqOut q, int row0) {
   const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x;
   const int r = (int)(i / k), c = (int)(i % k);
-  act_q32(q, (_Float16)x[i], r, c / 32, k / 32);
+  act_q32(q, (_Float16)x[i], row0 + r, c / 32, k / 32);
 }
 
 // NeoX rotation of one 128-dim head held as lane values d and d + 64.
@@ -1440,14 +1440,17 @@ void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
       h16, eps, q);
   Chk("embed");
 }
-void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q) {
+void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q,
+              int row0) {
   if (k % 256 != 0)
     throw std::runtime_error("inkling2 dflash2: quant shape");
-  k_quant_f32<<<(unsigned)((size_t)n * k / 256), 256, 0, s>>>(x, k, q);
+  k_quant_f32<<<(unsigned)((size_t)n * k / 256), 256, 0, s>>>(x, k, q, row0);
   Chk("quant f32");
 }
 void KvStore5(hipStream_t s, const KvStore5Args& a) {
-  k_kv_store5<<<dim3(a.n, kKvHeads, 5), 64, 0, s>>>(a);
+  if (a.layers < 1 || a.layers > 5)
+    throw std::runtime_error("inkling2 dflash2: kv store layers");
+  k_kv_store5<<<dim3(a.n, kKvHeads, a.layers), 64, 0, s>>>(a);
   Chk("kv store");
 }
 void DynConv(hipStream_t s, const float* x, const float* coef,

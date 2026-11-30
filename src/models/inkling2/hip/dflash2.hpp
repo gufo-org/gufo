@@ -39,8 +39,10 @@ void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            float* h, _Float16* h16, int sessions, float eps,
            const KqOut& q = {});
 
-/// q = the int8 copy of F16(x) for rows [0, n) of [n][k] (k % 256 == 0).
-void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q);
+/// q rows [row0, row0 + n) = the int8 copy of F16(x), x [n][k] (k % 256 ==
+/// 0).
+void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q,
+              int row0 = 0);
 
 /// The context K/V rows of all five layers, in one launch: per layer l, K
 /// (per-head RMS norm, NeoX RoPE at pos0 + r) and V of rows [0, n) into the
@@ -54,6 +56,7 @@ struct KvStore5Args {
   int cap[5];
   int ld, pos0, n;
   float theta, eps;
+  int layers = 5;  // entries [0, layers) of the arrays
 };
 void KvStore5(hipStream_t s, const KvStore5Args& a);
 

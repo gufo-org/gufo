@@ -115,6 +115,25 @@ visits add about 5 ms per verification step (K/V read at about 215 GB/s) and
 the window visits 0.7–2.4 ms (latency-bound). Rejected variants
 are in [experiments](EXPERIMENTS.md#dflash2).
 
+Prefill with the drafter attached, against AR from the same build (November
+30, 2026, a later build than the table): fresh prompts of about 600, 2,200,
+9,300 and 40,500 tokens, `max_tokens` 1, the server's `prompt_per_second`,
+median of three.
+
+| Prompt | AR | DFlash2 | DFlash2 vs AR | Before |
+| --- | ---: | ---: | ---: | ---: |
+| ~600 tokens | 1,611 | 1,596 | −0.9% | −1.5% |
+| ~2,200 tokens | 2,295 | 2,291 | −0.2% | −2.4% |
+| ~9,300 tokens | 2,244 | 2,212 | −1.4% | −1.3% |
+| ~40,500 tokens | 2,028 | 2,016 | −0.6% | −1.4% |
+
+"Before" is the same comparison at `0a344103`. Runs a few minutes apart
+differ by up to 2% (later runs in a sequence run slower in both modes), so the
+table compares the first adjacent pair. What remains is the drafter's context
+injection: per 2,048 injected rows about 7.5 ms (`fc` and the five layers' K
+and V at about 31 TFLOPS, the rate of the target's own dense prefill GEMMs) and
+0.8 ms for the output norm of those rows.
+
 ## Loading time
 
 C1, capacity 262,144, DSpark. Cold model files (`POSIX_FADV_DONTNEED`) to HTTP

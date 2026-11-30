@@ -436,7 +436,8 @@ void Drafter::Inject(hipStream_t s, State& st, const float* feats,
                      std::size_t pos0, int n,
                      std::span<const InjectCapture> captures) {
   if (d2_) {
-    D2Inject(s, st, feats, pos0, n);
+    const Rows r{.st = &st, .feats = feats, .pos0 = pos0, .n = n};
+    D2Inject(s, std::span<const Rows>(&r, 1));
     return;
   }
   Impl& I = *impl_;
@@ -526,8 +527,7 @@ void Drafter::Inject(hipStream_t s, State& st, const float* feats,
 
 void Drafter::InjectRows(hipStream_t s, std::span<const Rows> rows) {
   if (d2_) {
-    for (const auto& r : rows)
-      D2Inject(s, *r.st, r.feats, r.pos0, r.n);
+    D2Inject(s, rows);
     return;
   }
   Impl& I = *impl_;

@@ -79,10 +79,22 @@ struct Drafter::D2 {
   float* qs8 = nullptr;
   int* h_in = nullptr;
   float* h_out = nullptr;
-  // injection scratch: chunks of kInjectRows rows
+  // injection scratch of the decode steps' GEMVs: kInjectRows rows (prefill
+  // rows take the dense GEMMs and the pf_ scratch)
   static constexpr int kInjectRows = 64;
   _Float16 *f16, *c16;
   float *c, *kraw, *vraw;
+  // prefill injection (Drafter::SetPrefillScratch): up to pf_rows rows of
+  // the encoded context (F32, F16), one layer's K and V, the dense GEMMs'
+  // work items
+  // (chunks of kPrefillChunk rows: their GEMM operands and outputs stay in
+  // the 32 MB last-level cache; 4096-row K/V projections took 3.5x as long
+  // as 2048 rows, and 1024-row chunks measured fastest)
+  static constexpr int kPrefillChunk = 1024;
+  int pf_rows = 0;
+  float *pf_c = nullptr, *pf_k = nullptr, *pf_v = nullptr;
+  _Float16* pf_c16 = nullptr;
+  int* pf_items = nullptr;
 
   ~D2();
 };

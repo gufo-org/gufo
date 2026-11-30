@@ -8,9 +8,11 @@
 #include <initializer_list>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #include "src/models/inkling2/hip/dflash2.hpp"
 #include "src/models/inkling2/hip/dspark.hpp"
+#include "src/models/inkling2/hip/fast.hpp"
 #include "src/models/inkling2/hip/kernels.hpp"
 
 namespace gufo::models::inkling2 {
@@ -27,6 +29,7 @@ using core::GgufReader;
 using core::GgufTensorInfo;
 
 namespace kk = hip;
+namespace fs = fast;
 using Mat = Drafter::D2::Mat;
 
 constexpr int kE = d2::kEmbd;
@@ -325,13 +328,8 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
   return true;
 }
 
-void Drafter::D2Inject(hipStream_t s, State& st, const float* feats,
-                       std::size_t pos0, int n) {
+void Drafter::D2Inject(hipStream_t s, std::span<const Rows> rows) {
   D2& D = *d2_;
-  if (n <= 0)
-    return;
-  if (pos0 > st.valid || pos0 < st.first)
-    st.first = pos0;  // a gap: the context before pos0 is missing
   Mat w[10];
   int mm[10];
   float* y[10];
@@ -349,36 +347,143 @@ void Drafter::D2Inject(hipStream_t s, State& st, const float* feats,
   for (const Mat& x : w)
     kq_kv = kq_kv && AllK({&x});
   const bool kq_fc = AllK({&D.fc});
-  for (int done = 0; done < n; done += D2::kInjectRows) {
-    const int m = std::min(n - done, D2::kInjectRows);
-    const float* f = feats + static_cast<std::size_t>(done) * kFeatureFloats;
-    if (kq_fc)
-      d2::QuantF32(s, f, m, d2::kFeat, Kq(D, true));
-    else
-      dsp::ToHalf(s, f, static_cast<std::size_t>(m) * kFeatureFloats, D.f16);
+  const int chunk = D2::kInjectRows;
+  // One pass: the pieces (session rows) of up to `chunk` rows in all.
+  struct Piece {
+    State* st;
+    const float* f;
+    std::size_t pos0;
+    int n;
+  };
+  auto pass = [&](std::span<const Piece> ps, int m) {
+    int off = 0;
+    for (const Piece& p : ps) {
+      if (kq_fc)
+        d2::QuantF32(s, p.f, p.n, d2::kFeat, Kq(D, true), off);
+      else
+        dsp::ToHalf(s, p.f, static_cast<std::size_t>(p.n) * kFeatureFloats,
+                    D.f16 + static_cast<std::size_t>(off) * kFeatureFloats);
+      off += p.n;
+    }
     Gemv(s, D, D.fc, kE, d2::kFeat, D.f16, D.c, m, kq_fc);
     d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, Kq(D, kq_kv));
     // every layer's K and V of the same encoded rows, quantized once
     Gemv(s, D, 10, w, mm, kE, D.c16, y, m, kq_kv);
-    d2::KvStore5Args ka{};
-    for (int l = 0; l < 5; ++l) {
-      ka.k[l] = D.kraw + l * kv;
-      ka.v[l] = D.vraw + l * kv;
-      ka.knorm[l] = D.layer[l].k_norm;
-      ka.kc[l] = static_cast<_Float16*>(st.k[l]);
-      ka.vc[l] = static_cast<_Float16*>(st.v[l]);
-      ka.cap[l] = static_cast<int>(st.cap[l]);
+    off = 0;
+    for (const Piece& p : ps) {
+      State& st = *p.st;
+      d2::KvStore5Args ka{};
+      for (int l = 0; l < 5; ++l) {
+        ka.k[l] = D.kraw + l * kv + static_cast<std::size_t>(off) * 1024;
+        ka.v[l] = D.vraw + l * kv + static_cast<std::size_t>(off) * 1024;
+        ka.knorm[l] = D.layer[l].k_norm;
+        ka.kc[l] = static_cast<_Float16*>(st.k[l]);
+        ka.vc[l] = static_cast<_Float16*>(st.v[l]);
+        ka.cap[l] = static_cast<int>(st.cap[l]);
+      }
+      ka.ld = 1024;
+      ka.pos0 = static_cast<int>(p.pos0);
+      ka.n = p.n;
+      ka.theta = D.theta;
+      ka.eps = D.eps;
+      d2::KvStore5(s, ka);
+      off += p.n;
     }
-    ka.ld = 1024;
-    ka.pos0 = static_cast<int>(pos0 + static_cast<std::size_t>(done));
-    ka.n = m;
-    ka.theta = D.theta;
-    ka.eps = D.eps;
-    d2::KvStore5(s, ka);
+  };
+  Piece buf[kMaxSessions];
+  int nbuf = 0, mbuf = 0;
+  auto flush = [&] {
+    if (nbuf > 0)
+      pass(std::span<const Piece>(buf, nbuf), mbuf);
+    nbuf = mbuf = 0;
+  };
+  for (const Rows& r : rows) {
+    if (r.n <= 0)
+      continue;
+    State& st = *r.st;
+    if (r.pos0 > st.valid || r.pos0 < st.first)
+      st.first = r.pos0;  // a gap: the context before pos0 is missing
+    for (int done = 0; done < r.n;) {
+      if (mbuf == chunk || nbuf == kMaxSessions)
+        flush();
+      const int m = std::min(r.n - done, chunk - mbuf);
+      buf[nbuf++] = {&st,
+                     r.feats + static_cast<std::size_t>(done) * kFeatureFloats,
+                     r.pos0 + static_cast<std::size_t>(done), m};
+      mbuf += m;
+      done += m;
+    }
+    st.valid = r.pos0 + static_cast<std::size_t>(r.n);
+    // no Markov vector: keep its position with the context (checkpoints and
+    // restores check it)
+    st.f_pos = st.valid - 1;
+  }
+  flush();
+}
+
+std::size_t Drafter::PrefillScratchFloats(int rows) {
+  const std::size_t r =
+      static_cast<std::size_t>(std::min(rows, D2::kPrefillChunk));
+  // c (F32), c16 (F16), one layer's K and V (F32), two work-item lists
+  return r * kE + r * kE / 2 + 2 * r * 1024 + 2 * (1 + 3 * (r / 64 + 1));
+}
+
+void Drafter::SetPrefillScratch(float* p, int rows) {
+  D2& D = *d2_;
+  rows = std::min(rows, D2::kPrefillChunk);
+  const std::size_t r = static_cast<std::size_t>(rows);
+  D.pf_rows = rows;
+  D.pf_c = p;
+  D.pf_c16 = reinterpret_cast<_Float16*>(p + r * kE);
+  D.pf_k = p + r * kE + r * kE / 2;
+  D.pf_v = D.pf_k + r * 1024;
+  D.pf_items = reinterpret_cast<int*>(D.pf_v + r * 1024);
+}
+
+void Drafter::InjectPrefill16(hipStream_t s, State& st, const _Float16* feats,
+                              std::size_t pos0, int n) {
+  D2& D = *d2_;
+  if (n <= 0)
+    return;
+  if (D.pf_rows < 1)
+    throw std::runtime_error("inkling2 dflash2: no prefill injection scratch");
+  if (pos0 > st.valid || pos0 < st.first)
+    st.first = pos0;  // a gap: the context before pos0 is missing
+  for (int done = 0; done < n; done += D.pf_rows) {
+    const int m = std::min(n - done, D.pf_rows);
+    // 128-row items (64 for a Q8_0 fc: GemmDense's 128-row kernel takes
+    // K 2304 and 3072)
+    const int slots = D.pf_rows / 64 + 1;
+    const fs::GemmItems items = fs::DenseItemsOf(s, m, 128, D.pf_items, slots);
+    const fs::GemmItems fc_items =
+        D.fc.type == static_cast<int>(GgmlType::kQ8_0)
+            ? fs::DenseItemsOf(s, m, 64, D.pf_items + 1 + 3 * slots, slots)
+            : items;
+    fs::GemmDenseK(s, D.fc.type, D.fc.w, kE, d2::kFeat,
+                   feats + static_cast<std::size_t>(done) * kFeatureFloats,
+                   D.pf_c, fc_items);
+    d2::RmsNorm(s, D.pf_c, D.enc_norm, nullptr, D.pf_c16, m, D.eps);
+    for (int l = 0; l < 5; ++l) {
+      const auto& Y = D.layer[l];
+      fs::GemmDenseK(s, Y.wk.type, Y.wk.w, 1024, kE, D.pf_c16, D.pf_k, items);
+      fs::GemmDenseK(s, Y.wv.type, Y.wv.w, 1024, kE, D.pf_c16, D.pf_v, items);
+      d2::KvStore5Args ka{};
+      ka.k[0] = D.pf_k;
+      ka.v[0] = D.pf_v;
+      ka.knorm[0] = Y.k_norm;
+      ka.kc[0] = static_cast<_Float16*>(st.k[l]);
+      ka.vc[0] = static_cast<_Float16*>(st.v[l]);
+      ka.cap[0] = static_cast<int>(st.cap[l]);
+      ka.ld = 1024;
+      ka.pos0 = static_cast<int>(pos0 + static_cast<std::size_t>(done));
+      ka.n = m;
+      ka.theta = D.theta;
+      ka.eps = D.eps;
+      ka.layers = 1;
+      d2::KvStore5(s, ka);
+    }
   }
   st.valid = pos0 + static_cast<std::size_t>(n);
-  // no Markov vector: keep its position with the context (checkpoints and
-  // restores check it)
   st.f_pos = st.valid - 1;
 }
 

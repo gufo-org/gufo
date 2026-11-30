@@ -323,6 +323,13 @@ struct MoeWs {  // device scratch of the expert grouping
   float* posw;
 };
 void CvtF16(hipStream_t s, const float* x, void* h, size_t n);
+/// h[r * ldh + c] = F16(x[r * cols + c]) (cols, ldh multiples of 4).
+void CvtF16Rows(hipStream_t s, const float* x, int rows, int cols, void* h,
+                int ldh);
+/// Work items of a dense GEMM over m rows (`tile`-row items of expert 0, 64
+/// or 128) written on the device into `it` (1 + 3 * slots ints, slots >=
+/// ceil(m / tile)).
+GemmItems DenseItemsOf(hipStream_t s, int m, int tile, int* it, int slots);
 /// Sets `*non_exact = 1` if any of the `n` F32 values has non-zero low 16 bits.
 void CheckBf16Exact(hipStream_t s, const float* x, size_t n,
                     unsigned* non_exact);
@@ -339,6 +346,12 @@ void PadRowsToF32(hipStream_t s, const void* src, int type, int rows,
 /// [T][k].
 void GemmDense(hipStream_t s, const void* w, int m, int k, const void* ah,
                float* out, const GemmItems& it);
+/// GemmDense for ggml `type` 8 (Q8_0), 12 (Q4_K) or 14 (Q6_K) weights; the
+/// K-quants take K 2304 or 9216 and 64-token items (m % 64 == 0) or
+/// 128-token items (m % 128 == 0), their weights dequantised to F16 (the
+/// DFlash2 drafter's prefill injection).
+void GemmDenseK(hipStream_t s, int type, const void* w, int m, int k,
+                const void* ah, float* out, const GemmItems& it);
 /// Groups the p = T*8 (token, slot) pairs by expert into work items of `tile`
 /// tokens.
 void MoeRoute(hipStream_t s, const int* ids, const float* wts, int p, int tile,

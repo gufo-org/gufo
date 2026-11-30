@@ -16,8 +16,10 @@
 #include <vector>
 
 #include "src/models/inkling2/hip/dflash2.hpp"
+#include "src/models/inkling2/hip/fast.hpp"
 
 namespace d2 = gufo::models::inkling2::d2;
+namespace fs = gufo::models::inkling2::fast;
 
 namespace {
 
@@ -228,6 +230,56 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
 }
 
 // d2::Attn against double-precision attention of every block row over the
+// fs::GemmDenseK (the prefill injection's dense GEMM) of a K-quant `type`
+// against the CPU product of the decoded weights and the F16 activations, in
+// `tile`-row items; rows [off, rows) of a second call from row `off` must
+// equal the first call's bit for bit (each row's arithmetic is its own).
+double CheckDense(int type, int m, int k, int rows, int tile, int off,
+                  std::mt19937& rng, bool* same) {
+  const auto w = RandomBlocks(type, m, k, rng);
+  const auto wf = Dequant(type, w, m, k);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<_Float16> x(static_cast<std::size_t>(rows) * k);
+  for (auto& v : x)
+    v = static_cast<_Float16>(nd(rng));
+  std::vector<double> ref(static_cast<std::size_t>(rows) * m, 0.0);
+  for (int r = 0; r < rows; ++r)
+    for (int i = 0; i < m; ++i) {
+      double a = 0;
+      for (int c = 0; c < k; ++c)
+        a += static_cast<double>(wf[static_cast<std::size_t>(i) * k + c]) *
+             static_cast<float>(x[static_cast<std::size_t>(r) * k + c]);
+      ref[static_cast<std::size_t>(r) * m + i] = a;
+    }
+  void* dw;
+  _Float16* dx;
+  float *dy, *dy2;
+  int* it;
+  Hip(hipMalloc(&dw, w.size()));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dx), x.size() * 2));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dy), ref.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dy2), ref.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&it), 4096));
+  Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
+  fs::GemmDenseK(nullptr, type, dw, m, k, dx, dy,
+                 fs::DenseItemsOf(nullptr, rows, tile, it, 64));
+  fs::GemmDenseK(nullptr, type, dw, m, k,
+                 dx + static_cast<std::size_t>(off) * k, dy2,
+                 fs::DenseItemsOf(nullptr, rows - off, tile, it, 64));
+  std::vector<float> y(ref.size()), y2(ref.size());
+  Hip(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
+  Hip(hipMemcpy(y2.data(), dy2, y2.size() * 4, hipMemcpyDeviceToHost));
+  *same = std::memcmp(y.data() + static_cast<std::size_t>(off) * m, y2.data(),
+                      static_cast<std::size_t>(rows - off) * m * 4) == 0;
+  (void)hipFree(dw);
+  (void)hipFree(dx);
+  (void)hipFree(dy);
+  (void)hipFree(dy2);
+  (void)hipFree(it);
+  return RelErr(y, ref);
+}
+
 // context rows [max(first, pos - window), pos) of the ring and the 8 block
 // rows (their K/V rounded to F16 like the cache); returns the largest error
 // relative to the row's largest output.
@@ -399,6 +451,17 @@ int main() {
       }
 
   // The Q2_K head copy: its own decode matches the GEMV, and it stays close
+  // the dense GEMM's F16 weights: one rounding per weight
+  for (const int type : {12, 14})
+    for (const int tile : {64, 128})
+      for (const auto& s : {Shape{1024, 2304}, Shape{2304, 9216}}) {
+        bool same = false;
+        const double e = CheckDense(type, s.m, s.k, 200, tile, 72, rng, &same);
+        std::printf("dense type %d %dx%d rows 200 tile %d: rel err %.2e%s\n",
+                    type, s.m, s.k, tile, e, same ? "" : " (rows differ)");
+        REQUIRE(e < 3e-3 && same, "dense type %d %dx%d tile %d: %.3e", type,
+                s.m, s.k, tile, e);
+      }
   // enough to the Q8_0 rows to rank candidates (plain rounding of 2-bit
   // values: about a third of each row's norm).
   {
