@@ -9,7 +9,8 @@ extern "C" {
 #endif
 
 /* The C interface of the Rust HTTP/1.1 client (hyper and rustls); see
-   src/eval/http_client.cpp. data may be NULL only when len is 0. */
+   src/eval/http_client.cpp and src/cli/model/download.cpp. data may be NULL
+   only when len is 0. */
 typedef struct {
   const uint8_t* data;
   size_t len;
@@ -22,8 +23,8 @@ typedef struct {
 #define GUFO_HTTP_OK 0
 #define GUFO_HTTP_FAILED 1          /* *error_code names the failure */
 #define GUFO_HTTP_CALLBACK_FAILED 2 /* a callback returned nonzero */
-#define GUFO_HTTP_DIRECT 1u     /* ignore the proxy variables */
-#define GUFO_HTTP_HTTPS_ONLY 2u /* refuse http://, also on a redirect */
+#define GUFO_HTTP_DIRECT 1u         /* ignore the proxy variables */
+#define GUFO_HTTP_HTTPS_ONLY 2u     /* refuse http://, also on a redirect */
 
 typedef struct {
   uint16_t status;
@@ -34,12 +35,13 @@ typedef struct {
 /* Each callback gets the context passed to gufo_http_fetch; nonzero stops
    the transfer with GUFO_HTTP_CALLBACK_FAILED. Pointers are valid for the
    callback only. The head sink gets the final response before its body. */
-typedef int (*GufoHttpHeadSink)(void* context, const GufoHttpResponse* response);
+typedef int (*GufoHttpHeadSink)(void* context,
+                                const GufoHttpResponse* response);
+/* Polled about once a second in every phase. */
+typedef int (*GufoHttpCancelled)(void* context);
 /* Nonzero allows connecting to address (4 or 16 bytes); scope_id is the
    IPv6 zone, else 0. Every resolved address of every hop is checked, also
    IP literals; with none allowed the call fails with "address_refused". */
-/* Polled about once a second in every phase. */
-typedef int (*GufoHttpCancelled)(void* context);
 typedef int (*GufoHttpAddressFilter)(void* context, const uint8_t* address,
                                      size_t len, uint32_t scope_id);
 
