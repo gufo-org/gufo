@@ -8,12 +8,13 @@ use crate::chat::{field, parse_body, thinking_argument};
 use crate::content::{anthropic_image, read_text_content};
 use crate::draft::{Draft, Message, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
-use crate::fields::{append, body_view, copy, dump, member_str, member_str_or, push, string};
+use crate::fields::{append, body_view, copy, dump, member_str_or, push, string};
 use crate::host::{Host, HostField};
 use crate::message::{historical, role_from};
 use crate::reasoning;
 use crate::responses::compatible;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::member_str;
 use gufo_json::{Object, Value};
 
 /// A `tool_addition` or `tool_removal` block of a Messages system turn.

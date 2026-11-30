@@ -3,11 +3,12 @@
 use crate::Defaults;
 use crate::draft::{Draft, Reasoning, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, Rejection, bad_request};
-use crate::fields::{body_view, concat, copy, dump_as_parsed, member_str, non_null, number, push};
+use crate::fields::{body_view, concat, copy, dump_as_parsed, push};
 use crate::host::{Host, HostField};
 use crate::message::{Content, message};
 use crate::reasoning;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::{member_str, non_null, number};
 use gufo_json::{Limits, Value, ValueError, parse_value};
 
 /// `json::parse(body)`; a rejection keeps the C++ "JSON parse error: " prefix.

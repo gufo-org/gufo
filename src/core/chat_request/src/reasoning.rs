@@ -4,9 +4,10 @@
 
 use crate::draft::Reasoning;
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
-use crate::fields::{concat, non_null, number};
+use crate::fields::concat;
 use crate::host;
 use gufo_json::Value;
+use gufo_json::access::{non_null, number};
 
 /// `ParseReasoningEffortName`: the `ReasoningEffort` value of a name.
 pub fn effort_name(value: &str) -> Option<u8> {

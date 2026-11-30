@@ -2,6 +2,7 @@
 //! implementation over the C callbacks of `GufoChatHost`.
 
 use crate::error::{Failure, Outcome};
+use gufo_ffi::pointer;
 use std::ffi::{c_int, c_void};
 
 /// `GufoChatOp`.
@@ -151,15 +152,6 @@ pub struct GufoChatHost {
         Option<unsafe extern "C" fn(context: *mut c_void, event: *const GufoChatEvent) -> c_int>,
     pub reject:
         Option<unsafe extern "C" fn(context: *mut c_void, rejection: *const GufoChatRejection)>,
-}
-
-/// An empty buffer's pointer may dangle; C++ gets null instead.
-fn pointer(bytes: &[u8]) -> *const u8 {
-    if bytes.is_empty() {
-        std::ptr::null()
-    } else {
-        bytes.as_ptr()
-    }
 }
 
 /// Collects a helper's failure message.

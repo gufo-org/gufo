@@ -1,28 +1,12 @@
-//! `json::Value` accessors as the C++ decoders used them, and fallible copies
+//! `json::Value` helpers that `gufo_json::access` lacks, and fallible copies
 //! of input-sized text.
 
 use crate::error::Outcome;
 use gufo_json::{Numbers, Spacing, Style, Value, write};
 
-/// `member_str(key)`: the member's string, or "" when it is missing or not a
-/// string (also on non-objects).
-pub fn member_str<'a>(value: &'a Value, key: &str) -> &'a str {
-    member_str_or(value, key, "")
-}
-
-/// `member_str(key, def)`.
+/// `member_str(key, def)`; `gufo_json::access::member_str` is the `""` default.
 pub fn member_str_or<'a>(value: &'a Value, key: &str, def: &'a str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or(def)
-}
-
-/// A member that is present and not null.
-pub fn non_null<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.get(key).filter(|value| !matches!(value, Value::Null))
-}
-
-/// `as_double()`, or `None` for non-numbers.
-pub fn number(value: &Value) -> Option<f64> {
-    value.as_number().map(|number| number.value())
 }
 
 pub fn copy(text: &str) -> Outcome<String> {
@@ -133,15 +117,12 @@ mod tests {
     }
 
     #[test]
-    fn accessors_follow_the_cpp_defaults() {
-        let value = parse(r#"{"a":"x","b":1,"c":null}"#);
-        assert_eq!(member_str(&value, "a"), "x");
-        assert_eq!(member_str(&value, "b"), "");
+    fn member_str_or_falls_back_like_the_cpp() {
+        let value = parse(r#"{"a":"x","b":1}"#);
+        assert_eq!(member_str_or(&value, "a", "d"), "x");
         assert_eq!(member_str_or(&value, "z", "d"), "d");
         assert_eq!(member_str_or(&value, "b", "d"), "d");
-        assert_eq!(member_str(&parse("[1]"), "a"), "");
-        assert!(non_null(&value, "c").is_none());
-        assert!(non_null(&value, "b").is_some());
+        assert_eq!(member_str_or(&parse("[1]"), "a", "d"), "d");
     }
 
     #[test]

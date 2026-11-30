@@ -2,10 +2,11 @@
 
 use crate::draft::{ToolChoice, Tools};
 use crate::error::{Outcome, bad_request, invalid};
-use crate::fields::{copy, member_str};
+use crate::fields::copy;
 use crate::host::Host;
 use crate::tools::parse_tools;
 use gufo_json::Value;
+use gufo_json::access::member_str;
 
 /// `ParseToolChoice`.
 fn parse_choice(value: Option<&Value>, tools: &mut Tools) -> Outcome<()> {

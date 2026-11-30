@@ -22,6 +22,7 @@ mod tools;
 
 use draft::{Draft, Reasoning, ToolChoice, Tools};
 use error::Failure;
+pub use gufo_ffi::Text as GufoChatBytes;
 use gufo_ffi::guard;
 use host::{Callbacks, Host};
 pub use host::{GufoChatEvent, GufoChatHost, GufoChatMessage, GufoChatRejection, HostField};
@@ -48,13 +49,6 @@ pub struct GufoChatReasoning {
     pub preserve_thinking: i32,
     pub has_budget: u8,
     pub budget_tokens: u64,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoChatBytes {
-    pub data: *const u8,
-    pub len: usize,
 }
 
 #[repr(C)]

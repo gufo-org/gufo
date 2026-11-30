@@ -8,13 +8,13 @@ use crate::content::responses_parts;
 use crate::draft::{Draft, Message, Part, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
 use crate::fields::{
-    append, body_view, concat, copy, member_str, member_str_or, non_null, push, take_text,
-    write_key, write_value,
+    append, body_view, concat, copy, member_str_or, push, take_text, write_key, write_value,
 };
 use crate::host::{Host, HostField};
 use crate::message::{Content, historical, message};
 use crate::reasoning;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::{member_str, non_null};
 use gufo_json::{Numbers, Object, Value};
 
 /// `cache_prompt`, `cache_persist` and `return_progress`: null keeps the

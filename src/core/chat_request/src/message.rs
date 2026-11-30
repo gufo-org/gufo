@@ -3,8 +3,9 @@
 use crate::content::{Rewrite, chat_content, parts, rewritten};
 use crate::draft::{Argument, Call, Message, Part, Role};
 use crate::error::{Failure, Outcome, invalid};
-use crate::fields::{copy, member_str, member_str_or, push, take_text};
+use crate::fields::{copy, member_str_or, push, take_text};
 use crate::host::Host;
+use gufo_json::access::member_str;
 use gufo_json::{Limits, Numbers, Value, ValueError, parse_value};
 
 /// `IsKnownRole` and `ParseRole`.

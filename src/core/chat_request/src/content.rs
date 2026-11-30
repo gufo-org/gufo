@@ -3,9 +3,10 @@
 
 use crate::draft::{Image, Message, Role};
 use crate::error::{Outcome, invalid};
-use crate::fields::{member_str, member_str_or, push, take_text};
+use crate::fields::{member_str_or, push, take_text};
 use crate::host::Host;
 use gufo_json::Value;
+use gufo_json::access::member_str;
 
 /// One content part as `ParseContent` reads it. The Responses rewrite
 /// (`ParseOpenAiResponseMessage`) turns `input_image` into an `image_url`
