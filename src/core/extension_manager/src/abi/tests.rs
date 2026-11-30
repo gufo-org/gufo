@@ -85,8 +85,8 @@ unsafe extern "C" fn builtins(
         if unsafe {
             each.unwrap()(
                 each_context,
-                GufoExtensionBytes::of(name),
-                GufoExtensionBytes::of(b"1.0.0"),
+                GufoExtensionBytes::new(name),
+                GufoExtensionBytes::new(b"1.0.0"),
             )
         } != 0
         {
@@ -161,20 +161,22 @@ fn table(state: &mut State) -> GufoExtensionHost {
 }
 
 fn config(suffix: &'static [u8]) -> GufoExtensionConfig {
-    let empty = GufoExtensionBytes::of(b"");
+    let empty = GufoExtensionBytes::new(b"");
     GufoExtensionConfig {
-        build_id: GufoExtensionBytes::of(b"bid"),
-        api_version: GufoExtensionBytes::of(b"0.3.2"),
-        os_name: GufoExtensionBytes::of(b"Linux"),
-        module_suffix: GufoExtensionBytes::of(suffix),
+        build_id: GufoExtensionBytes::new(b"bid"),
+        api_version: GufoExtensionBytes::new(b"0.3.2"),
+        os_name: GufoExtensionBytes::new(b"Linux"),
+        module_suffix: GufoExtensionBytes::new(suffix),
         user_data_directory: empty,
-        builtin_models: GufoExtensionBytes::of(b"[]"),
+        builtin_models: GufoExtensionBytes::new(b"[]"),
     }
 }
 
 fn run(args: &[&[u8]], host: &GufoExtensionHost) -> (GufoExtensionStatus, i32) {
-    let views: Vec<GufoExtensionBytes> =
-        args.iter().map(|arg| GufoExtensionBytes::of(arg)).collect();
+    let views: Vec<GufoExtensionBytes> = args
+        .iter()
+        .map(|arg| GufoExtensionBytes::new(arg))
+        .collect();
     let config = config(b".so");
     let mut code = -1;
     // SAFETY: every pointer is valid for the call.
@@ -331,7 +333,7 @@ fn model_run_checks_like_extension_run() {
     assert_eq!(status, GufoExtensionStatus::Internal);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let panic = [GufoExtensionBytes::of(b"--test-panic")];
+    let panic = [GufoExtensionBytes::new(b"--test-panic")];
     // SAFETY: as above.
     let status = unsafe { gufo_model_run(panic.as_ptr(), 1, &config, &host, &mut code) };
     std::panic::set_hook(hook);
@@ -342,7 +344,7 @@ fn model_run_checks_like_extension_run() {
     let root = crate::fs::scratch("abi-model");
     env::set("GUFO_MODELS_DIR", Some(&root));
     env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
-    let list = [GufoExtensionBytes::of(b"list")];
+    let list = [GufoExtensionBytes::new(b"list")];
     // SAFETY: as above.
     let status = unsafe { gufo_model_run(list.as_ptr(), 1, &config, &host, &mut code) };
     assert_eq!(status, GufoExtensionStatus::Internal);
@@ -363,8 +365,10 @@ fn resolve_arguments_reports_each_replacement() {
     )
     .unwrap();
     let call = |state: &mut State, args: &[&[u8]]| {
-        let views: Vec<GufoExtensionBytes> =
-            args.iter().map(|arg| GufoExtensionBytes::of(arg)).collect();
+        let views: Vec<GufoExtensionBytes> = args
+            .iter()
+            .map(|arg| GufoExtensionBytes::new(arg))
+            .collect();
         let (config, host) = (config(b".so"), table(state));
         let context = host.context;
         // SAFETY: every pointer is valid for the call.

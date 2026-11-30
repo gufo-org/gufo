@@ -23,26 +23,7 @@ pub const HOST_STOPPED: c_int = 2;
 /// `ask`: standard input is not a terminal.
 pub const HOST_NO_TERMINAL: c_int = 3;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoExtensionBytes {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl GufoExtensionBytes {
-    /// Borrows `bytes` for a call; an empty buffer passes null.
-    pub fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: if bytes.is_empty() {
-                std::ptr::null()
-            } else {
-                bytes.as_ptr()
-            },
-            len: bytes.len(),
-        }
-    }
-}
+pub use gufo_ffi::Text as GufoExtensionBytes;
 
 pub type Sink = unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize);
 pub type GufoExtensionSink = Option<Sink>;

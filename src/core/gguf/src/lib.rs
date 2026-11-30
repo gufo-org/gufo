@@ -22,26 +22,7 @@ pub enum GufoGgufParse {
 }
 
 /// Bytes inside the parsed buffer, or items the parser holds during a call.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoGgufSlice {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl GufoGgufSlice {
-    const EMPTY: Self = Self {
-        data: std::ptr::null(),
-        len: 0,
-    };
-
-    fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
+pub use gufo_ffi::Text as GufoGgufSlice;
 
 /// Which field of `GufoGgufMetadata` holds the value.
 #[repr(C)]
@@ -156,7 +137,7 @@ impl<'a> Sink<'a> for Callbacks {
     type Str = GufoGgufSlice;
 
     fn string(bytes: &'a [u8]) -> GufoGgufSlice {
-        GufoGgufSlice::of(bytes)
+        GufoGgufSlice::within(bytes)
     }
 
     #[allow(unsafe_code)]
@@ -228,7 +209,7 @@ impl<'a> Sink<'a> for Callbacks {
         value: Value<'a>,
     ) -> Result<(), Stopped> {
         let mut entry = GufoGgufMetadata {
-            key: GufoGgufSlice::of(key),
+            key: GufoGgufSlice::within(key),
             value_type,
             kind: GufoGgufKind::Unsigned,
             unsigned_value: 0,
@@ -253,7 +234,7 @@ impl<'a> Sink<'a> for Callbacks {
             }
             Value::String(value) => {
                 entry.kind = GufoGgufKind::String;
-                entry.string = GufoGgufSlice::of(value);
+                entry.string = GufoGgufSlice::within(value);
             }
             Value::Array(kind, len) => {
                 entry.kind = match kind {
@@ -277,7 +258,7 @@ impl<'a> Sink<'a> for Callbacks {
     fn tensor(&mut self, tensor: &Tensor<'a>) -> Result<(), Stopped> {
         let dimensions = tensor.dimensions();
         let parsed = GufoGgufTensor {
-            name: GufoGgufSlice::of(tensor.name),
+            name: GufoGgufSlice::within(tensor.name),
             dimensions: dimensions.as_ptr(),
             dimension_count: dimensions.len(),
             ggml_type: tensor.ggml_type,

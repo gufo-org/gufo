@@ -46,12 +46,7 @@ pub struct GufoJsonSchemaValue {
     pub len: usize,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoJsonSchemaBytes {
-    pub data: *const u8,
-    pub len: usize,
-}
+pub use gufo_ffi::Text as GufoJsonSchemaBytes;
 
 pub type GufoJsonSchemaBytesFn =
     unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize);

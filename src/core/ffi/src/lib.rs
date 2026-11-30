@@ -2,6 +2,8 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+use std::borrow::Cow;
+
 #[cfg(panic = "abort")]
 compile_error!("C boundary guards require panic = \"unwind\"");
 
@@ -107,10 +109,25 @@ pub struct Text {
 }
 
 impl Text {
+    /// The empty range, with a null `data`.
+    pub const EMPTY: Self = Self {
+        data: std::ptr::null(),
+        len: 0,
+    };
+
     /// Lends `bytes` to C for as long as they live.
     pub fn new(bytes: &[u8]) -> Self {
         Self {
             data: pointer(bytes),
+            len: bytes.len(),
+        }
+    }
+
+    /// Lends `bytes` to C with their address even when empty, as a range
+    /// inside a buffer C owns.
+    pub fn within(bytes: &[u8]) -> Self {
+        Self {
+            data: bytes.as_ptr(),
             len: bytes.len(),
         }
     }
@@ -123,6 +140,16 @@ impl Text {
     pub unsafe fn get<'a>(self) -> Option<&'a [u8]> {
         // SAFETY: the caller guarantees the range.
         unsafe { input(self.data, self.len) }
+    }
+
+    /// The bytes as text, invalid UTF-8 replaced, or `None` as for `get`.
+    ///
+    /// # Safety
+    /// As `input`, for the lifetime the caller picks.
+    #[allow(unsafe_code)]
+    pub unsafe fn str_lossy<'a>(self) -> Option<Cow<'a, str>> {
+        // SAFETY: the caller guarantees the range.
+        unsafe { self.get() }.map(String::from_utf8_lossy)
     }
 }
 
@@ -179,6 +206,10 @@ mod tests {
             output(values.as_mut_ptr(), 2).unwrap()[1] = 9;
             assert_eq!(values, [1, 9]);
             assert!(Text::new(&[]).data.is_null());
+            assert!(Text::EMPTY.get().is_some_and(<[u8]>::is_empty));
+            let bytes = *b"ab\xff";
+            assert_eq!(Text::within(&bytes[..0]).data, bytes.as_ptr());
+            assert_eq!(Text::new(&bytes).str_lossy().as_deref(), Some("ab\u{fffd}"));
             assert_eq!(Text::new(b"ab").get(), Some(&b"ab"[..]));
             assert!(
                 Text {

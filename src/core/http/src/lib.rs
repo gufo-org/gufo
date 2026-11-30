@@ -21,21 +21,7 @@ pub enum GufoHttpParse {
 }
 
 /// Bytes inside the caller's buffer.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoHttpSlice {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl GufoHttpSlice {
-    fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
+pub use gufo_ffi::Text as GufoHttpSlice;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -113,9 +99,9 @@ pub unsafe extern "C" fn gufo_http_parse_head(
         }
         *out = GufoHttpHead {
             len: parsed.len,
-            method: GufoHttpSlice::of(parsed.method.as_bytes()),
-            path: GufoHttpSlice::of(parsed.path.as_bytes()),
-            query: GufoHttpSlice::of(parsed.query.as_bytes()),
+            method: GufoHttpSlice::within(parsed.method.as_bytes()),
+            path: GufoHttpSlice::within(parsed.path.as_bytes()),
+            query: GufoHttpSlice::within(parsed.query.as_bytes()),
             http11: c_int::from(parsed.http11),
             framing_valid: c_int::from(parsed.content_length.is_some()),
             content_length: parsed.content_length.unwrap_or(0),
@@ -248,9 +234,9 @@ pub unsafe extern "C" fn gufo_multipart_parse(
         };
         let result = multipart::parse(content_type, body, limits, &mut |parsed| {
             let out = GufoMultipartField {
-                name: GufoHttpSlice::of(parsed.name),
+                name: GufoHttpSlice::within(parsed.name),
                 has_filename: c_int::from(parsed.has_filename),
-                content: GufoHttpSlice::of(parsed.content),
+                content: GufoHttpSlice::within(parsed.content),
             };
             // SAFETY: the caller allows calling `field` with `context` here;
             // `out` and its slices live during the call.
@@ -445,9 +431,9 @@ mod tests {
         let text = b"GET /a?b HTTP/1.1\r\nHost: h\r\nX: y\r\n\r\n";
         let mut head = GufoHttpHead {
             len: 0,
-            method: GufoHttpSlice::of(b""),
-            path: GufoHttpSlice::of(b""),
-            query: GufoHttpSlice::of(b""),
+            method: GufoHttpSlice::within(b""),
+            path: GufoHttpSlice::within(b""),
+            query: GufoHttpSlice::within(b""),
             http11: 0,
             framing_valid: 0,
             content_length: 0,

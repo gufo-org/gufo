@@ -9,7 +9,6 @@ mod format;
 mod metrics;
 mod responses;
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 
@@ -59,12 +58,7 @@ impl From<GufoChatFinishReason> for FinishReason {
     }
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoChatBytes {
-    pub data: *const u8,
-    pub len: usize,
-}
+pub use gufo_ffi::Text as GufoChatBytes;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -175,15 +169,6 @@ pub type GufoChatWriteFn =
     unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize) -> bool;
 
 /// # Safety
-/// `bytes.data` must point to `bytes.len` readable bytes (or be null when `len == 0`).
-#[allow(unsafe_code)]
-unsafe fn read_str<'a>(bytes: GufoChatBytes) -> Option<Cow<'a, str>> {
-    // SAFETY: caller upholds `bytes` contract.
-    let slice = unsafe { input(bytes.data, bytes.len) }?;
-    Some(String::from_utf8_lossy(slice))
-}
-
-/// # Safety
 /// `write_fn` must be valid to invoke with `write_ctx` for the duration of the call.
 #[allow(unsafe_code)]
 unsafe fn call_write(write_fn: GufoChatWriteFn, write_ctx: *mut c_void, text: &str) -> bool {
@@ -203,13 +188,13 @@ unsafe fn read_metrics(raw: *const GufoChatMetrics) -> Option<Metrics> {
     // SAFETY: caller guarantees `raw` is readable or null.
     let m = unsafe { raw.as_ref() }?;
     // SAFETY: caller guarantees readable byte slices.
-    let cache_miss_reason = unsafe { read_str(m.cache_miss_reason) }?.into_owned();
+    let cache_miss_reason = unsafe { m.cache_miss_reason.str_lossy() }?.into_owned();
     // SAFETY: caller guarantees readable byte slices.
-    let execution_plan = unsafe { read_str(m.execution_plan) }?.into_owned();
+    let execution_plan = unsafe { m.execution_plan.str_lossy() }?.into_owned();
     // SAFETY: caller guarantees readable byte slices.
-    let component_cache_json = unsafe { read_str(m.component_cache_json) }?.into_owned();
+    let component_cache_json = unsafe { m.component_cache_json.str_lossy() }?.into_owned();
     // SAFETY: caller guarantees readable byte slices.
-    let timings_json = unsafe { read_str(m.timings_json) }?.into_owned();
+    let timings_json = unsafe { m.timings_json.str_lossy() }?.into_owned();
     Some(Metrics {
         prompt_tokens: m.prompt_tokens,
         completion_tokens: m.completion_tokens,
@@ -268,9 +253,13 @@ pub unsafe extern "C" fn gufo_chat_error_response(
     guard_or(GufoChatResponseStatus::Internal, || {
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(msg), Some(ty), Some(cd)) =
-            (unsafe { (read_str(message), read_str(error_type), read_str(code)) })
-        else {
+        let (Some(msg), Some(ty), Some(cd)) = (unsafe {
+            (
+                message.str_lossy(),
+                error_type.str_lossy(),
+                code.str_lossy(),
+            )
+        }) else {
             return None;
         };
         let body = format::error_response_json(&msg, &ty, &cd);
@@ -300,7 +289,7 @@ pub unsafe extern "C" fn gufo_chat_text_generation_error_response(
     guard_or(GufoChatResponseStatus::Internal, || {
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(msg), Some(cd)) = (unsafe { (read_str(message), read_str(code)) }) else {
+        let (Some(msg), Some(cd)) = (unsafe { (message.str_lossy(), code.str_lossy()) }) else {
             return None;
         };
         let body = format::text_generation_error_json(
@@ -351,7 +340,7 @@ pub unsafe extern "C" fn gufo_chat_rendered_prompt_response(
     guard_or(GufoChatResponseStatus::Internal, || {
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slice.
-        let prompt_str = unsafe { read_str(prompt) }?;
+        let prompt_str = unsafe { prompt.str_lossy() }?;
         let body = format::rendered_prompt_json(&prompt_str);
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
@@ -379,11 +368,11 @@ pub unsafe extern "C" fn gufo_chat_non_streaming_response(
         let (Some(id), Some(model), Some(reasoning), Some(text), Some(logprobs), Some(metrics)) =
             (unsafe {
                 (
-                    read_str(inp.id),
-                    read_str(inp.model),
-                    read_str(inp.reasoning),
-                    read_str(inp.text),
-                    read_str(inp.logprobs_json),
+                    inp.id.str_lossy(),
+                    inp.model.str_lossy(),
+                    inp.reasoning.str_lossy(),
+                    inp.text.str_lossy(),
+                    inp.logprobs_json.str_lossy(),
                     read_metrics(inp.metrics),
                 )
             })
@@ -398,9 +387,13 @@ pub unsafe extern "C" fn gufo_chat_non_streaming_response(
         }
         for c in call_slice {
             // SAFETY: caller guarantees readable byte slices.
-            let (Some(cid), Some(name), Some(args)) =
-                (unsafe { (read_str(c.id), read_str(c.name), read_str(c.arguments)) })
-            else {
+            let (Some(cid), Some(name), Some(args)) = (unsafe {
+                (
+                    c.id.str_lossy(),
+                    c.name.str_lossy(),
+                    c.arguments.str_lossy(),
+                )
+            }) else {
                 return None;
             };
             calls.push(ToolCall {
@@ -441,7 +434,7 @@ pub unsafe extern "C" fn gufo_chat_stream_new(
 ) -> *mut GufoChatStream {
     guard(std::ptr::null_mut(), || {
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(id_s), Some(model_s)) = (unsafe { (read_str(id), read_str(model)) }) else {
+        let (Some(id_s), Some(model_s)) = (unsafe { (id.str_lossy(), model.str_lossy()) }) else {
             return std::ptr::null_mut();
         };
         Box::into_raw(Box::new(GufoChatStream {
@@ -496,7 +489,7 @@ pub unsafe extern "C" fn gufo_chat_stream_text_delta(
         let stream = unsafe { stream.as_mut() }?;
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(text_s), Some(lp_s)) = (unsafe { (read_str(text), read_str(logprobs_json)) })
+        let (Some(text_s), Some(lp_s)) = (unsafe { (text.str_lossy(), logprobs_json.str_lossy()) })
         else {
             return None;
         };
@@ -530,7 +523,7 @@ pub unsafe extern "C" fn gufo_chat_stream_empty_delta(
         let stream = unsafe { stream.as_mut() }?;
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slice.
-        let lp_s = unsafe { read_str(logprobs_json) }?;
+        let lp_s = unsafe { logprobs_json.str_lossy() }?;
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
         Some(if stream.inner.emit_empty_delta(&lp_s, &mut write) {
@@ -561,10 +554,10 @@ pub unsafe extern "C" fn gufo_chat_stream_tool_delta(
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(name), Some(args), Some(lp)) = (unsafe {
             (
-                read_str(d.id),
-                read_str(d.name),
-                read_str(d.arguments),
-                read_str(logprobs_json),
+                d.id.str_lossy(),
+                d.name.str_lossy(),
+                d.arguments.str_lossy(),
+                logprobs_json.str_lossy(),
             )
         }) else {
             return None;
@@ -602,7 +595,7 @@ pub unsafe extern "C" fn gufo_chat_stream_progress(
         let stream = unsafe { stream.as_mut() }?;
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slice.
-        let pp = unsafe { read_str(prompt_progress_json) }?;
+        let pp = unsafe { prompt_progress_json.str_lossy() }?;
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
         let mut write = |s: &str| unsafe { call_write(write_fn, write_ctx, s) };
         Some(if stream.inner.emit_progress(&pp, &mut write) {
@@ -665,7 +658,7 @@ pub unsafe extern "C" fn gufo_chat_stream_error(
     guard_or(GufoChatResponseStatus::Internal, || {
         let write_fn = write_fn?;
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(msg), Some(cd)) = (unsafe { (read_str(message), read_str(code)) }) else {
+        let (Some(msg), Some(cd)) = (unsafe { (message.str_lossy(), code.str_lossy()) }) else {
             return None;
         };
         // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
@@ -692,10 +685,10 @@ pub unsafe extern "C" fn gufo_responses_output_new(
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(model), Some(tc), Some(forced)) = (unsafe {
             (
-                read_str(c.id),
-                read_str(c.model),
-                read_str(c.tool_choice),
-                read_str(c.forced_tool_name),
+                c.id.str_lossy(),
+                c.model.str_lossy(),
+                c.tool_choice.str_lossy(),
+                c.forced_tool_name.str_lossy(),
             )
         }) else {
             return None;
@@ -711,7 +704,7 @@ pub unsafe extern "C" fn gufo_responses_output_new(
         }
         for d in def_slice {
             // SAFETY: caller guarantees readable byte slice.
-            let s = unsafe { read_str(*d) }?;
+            let s = unsafe { d.str_lossy() }?;
             tool_definitions_json.push(s.into_owned());
         }
         // SAFETY: caller guarantees readable namespaces slice.
@@ -719,7 +712,8 @@ pub unsafe extern "C" fn gufo_responses_output_new(
         let mut namespaces = BTreeMap::new();
         for entry in ns_slice {
             // SAFETY: caller guarantees readable byte slices.
-            let (Some(name), Some(ns)) = (unsafe { (read_str(entry.name), read_str(entry.ns)) })
+            let (Some(name), Some(ns)) =
+                (unsafe { (entry.name.str_lossy(), entry.ns.str_lossy()) })
             else {
                 return None;
             };
@@ -788,7 +782,7 @@ pub unsafe extern "C" fn gufo_responses_output_progress(
         // SAFETY: caller guarantees exclusive access to live `output`.
         let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let pp = unsafe { read_str(prompt_progress_json) }?;
+        let pp = unsafe { prompt_progress_json.str_lossy() }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
@@ -822,10 +816,10 @@ pub unsafe extern "C" fn gufo_responses_output_append(
         // SAFETY: caller guarantees readable byte slices.
         let (Some(text_s), Some(id_s), Some(lp_s), Some(slp_s)) = (unsafe {
             (
-                read_str(text),
-                read_str(item_id),
-                read_str(logprobs_json),
-                read_str(stream_logprobs_json),
+                text.str_lossy(),
+                item_id.str_lossy(),
+                logprobs_json.str_lossy(),
+                stream_logprobs_json.str_lossy(),
             )
         }) else {
             return None;
@@ -867,10 +861,10 @@ pub unsafe extern "C" fn gufo_responses_output_tool(
         // SAFETY: caller guarantees readable byte slices.
         let (Some(id), Some(name), Some(args), Some(fc)) = (unsafe {
             (
-                read_str(d.id),
-                read_str(d.name),
-                read_str(d.arguments),
-                read_str(fc_id),
+                d.id.str_lossy(),
+                d.name.str_lossy(),
+                d.arguments.str_lossy(),
+                fc_id.str_lossy(),
             )
         }) else {
             return None;
@@ -948,7 +942,7 @@ pub unsafe extern "C" fn gufo_responses_output_fail(
         // SAFETY: caller guarantees exclusive access to live `output`.
         let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let msg = unsafe { read_str(message) }?;
+        let msg = unsafe { message.str_lossy() }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
@@ -973,7 +967,7 @@ pub unsafe extern "C" fn gufo_anthropic_output_new(
 ) -> *mut GufoAnthropicOutput {
     guard(std::ptr::null_mut(), || {
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(id_s), Some(model_s)) = (unsafe { (read_str(id), read_str(model)) }) else {
+        let (Some(id_s), Some(model_s)) = (unsafe { (id.str_lossy(), model.str_lossy()) }) else {
             return std::ptr::null_mut();
         };
         Box::into_raw(Box::new(GufoAnthropicOutput {
@@ -1028,7 +1022,7 @@ pub unsafe extern "C" fn gufo_anthropic_output_append(
         // SAFETY: caller guarantees exclusive access to live `output`.
         let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let text_s = unsafe { read_str(text) }?;
+        let text_s = unsafe { text.str_lossy() }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },
@@ -1060,9 +1054,13 @@ pub unsafe extern "C" fn gufo_anthropic_output_tool(
         // SAFETY: caller guarantees `delta` is readable.
         let d = unsafe { delta.as_ref() }?;
         // SAFETY: caller guarantees readable byte slices.
-        let (Some(id), Some(name), Some(args)) =
-            (unsafe { (read_str(d.id), read_str(d.name), read_str(d.arguments)) })
-        else {
+        let (Some(id), Some(name), Some(args)) = (unsafe {
+            (
+                d.id.str_lossy(),
+                d.name.str_lossy(),
+                d.arguments.str_lossy(),
+            )
+        }) else {
             return None;
         };
         let td = ToolDelta {
@@ -1111,7 +1109,7 @@ pub unsafe extern "C" fn gufo_anthropic_output_complete(
         let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable `stop_sequence` and `metrics`.
         let (Some(stop_seq), Some(m)) =
-            (unsafe { (read_str(stop_sequence), read_metrics(metrics)) })
+            (unsafe { (stop_sequence.str_lossy(), read_metrics(metrics)) })
         else {
             return None;
         };
@@ -1151,7 +1149,7 @@ pub unsafe extern "C" fn gufo_anthropic_output_fail(
         // SAFETY: caller guarantees exclusive access to live `output`.
         let output = unsafe { output.as_mut() }?;
         // SAFETY: caller guarantees readable byte slice.
-        let msg = unsafe { read_str(message) }?;
+        let msg = unsafe { message.str_lossy() }?;
         let mut write = |s: &str| match write_fn {
             // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
             Some(f) => unsafe { call_write(f, write_ctx, s) },

@@ -35,12 +35,7 @@ pub enum GufoRealtimeVoiceDecision {
     Handled = 3,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoRealtimeVoiceBytes {
-    pub data: *const u8,
-    pub len: usize,
-}
+pub use gufo_ffi::Text as GufoRealtimeVoiceBytes;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -197,25 +192,14 @@ pub struct GufoRealtimeVoiceHost {
     pub supports_response_options: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
 }
 
-fn as_c_bytes(bytes: &[u8]) -> GufoRealtimeVoiceBytes {
-    GufoRealtimeVoiceBytes {
-        data: if bytes.is_empty() {
-            std::ptr::null()
-        } else {
-            bytes.as_ptr()
-        },
-        len: bytes.len(),
-    }
-}
-
 fn with_c_settings<R>(settings: &Settings, f: impl FnOnce(&GufoRealtimeVoiceSettings) -> R) -> R {
     let tools: Vec<GufoRealtimeVoiceBytes> = settings
         .tools
         .iter()
-        .map(|t| as_c_bytes(t.as_bytes()))
+        .map(|t| GufoRealtimeVoiceBytes::new(t.as_bytes()))
         .collect();
     let c_settings = GufoRealtimeVoiceSettings {
-        instructions: as_c_bytes(settings.instructions.as_bytes()),
+        instructions: GufoRealtimeVoiceBytes::new(settings.instructions.as_bytes()),
         audio_output: settings.audio_output,
         tools: if tools.is_empty() {
             std::ptr::null()
@@ -225,8 +209,10 @@ fn with_c_settings<R>(settings: &Settings, f: impl FnOnce(&GufoRealtimeVoiceSett
         tools_len: tools.len(),
         max_output_tokens: settings.max_output_tokens,
         reasoning: settings.reasoning,
-        voice: as_c_bytes(settings.voice.as_bytes()),
-        response_instructions: as_c_bytes(settings.response_instructions.as_bytes()),
+        voice: GufoRealtimeVoiceBytes::new(settings.voice.as_bytes()),
+        response_instructions: GufoRealtimeVoiceBytes::new(
+            settings.response_instructions.as_bytes(),
+        ),
         call_tools: settings.call_tools,
         out_of_band: settings.out_of_band,
     };
@@ -286,7 +272,7 @@ impl Host for CHost {
     #[allow(unsafe_code)]
     fn send_event(&mut self, json: &str) -> bool {
         let cb = self.raw.send_event.expect("validated send_event");
-        let b = as_c_bytes(json.as_bytes());
+        let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `context` are valid for the call.
         unsafe { cb(self.raw.context, b.data, b.len) }
     }
@@ -332,7 +318,7 @@ impl Host for CHost {
     fn append_audio(&mut self, pcm: &[u8], record: bool) -> Result<(), String> {
         let cb = self.raw.append_audio.expect("validated append_audio");
         let mut err = String::new();
-        let b = as_c_bytes(pcm);
+        let b = GufoRealtimeVoiceBytes::new(pcm);
         // SAFETY: caller guarantees `append_audio` and `context` are valid.
         let ok = unsafe {
             cb(
@@ -399,7 +385,7 @@ impl Host for CHost {
     fn add_user_text(&mut self, text: &str) -> Result<(), String> {
         let cb = self.raw.add_user_text.expect("validated add_user_text");
         let mut err = String::new();
-        let b = as_c_bytes(text.as_bytes());
+        let b = GufoRealtimeVoiceBytes::new(text.as_bytes());
         // SAFETY: caller guarantees `add_user_text` and `context` are valid.
         let ok = unsafe {
             cb(
@@ -420,8 +406,10 @@ impl Host for CHost {
             .add_tool_outputs
             .expect("validated add_tool_outputs");
         let mut err = String::new();
-        let c_outputs: Vec<GufoRealtimeVoiceBytes> =
-            outputs.iter().map(|o| as_c_bytes(o.as_bytes())).collect();
+        let c_outputs: Vec<GufoRealtimeVoiceBytes> = outputs
+            .iter()
+            .map(|o| GufoRealtimeVoiceBytes::new(o.as_bytes()))
+            .collect();
         let ptr = if c_outputs.is_empty() {
             std::ptr::null()
         } else {
@@ -443,7 +431,7 @@ impl Host for CHost {
     #[allow(unsafe_code)]
     fn serves_model(&mut self, name: &str) -> bool {
         let cb = self.raw.serves_model.expect("validated serves_model");
-        let b = as_c_bytes(name.as_bytes());
+        let b = GufoRealtimeVoiceBytes::new(name.as_bytes());
         // SAFETY: caller guarantees `serves_model` and `context` are valid.
         unsafe { cb(self.raw.context, b.data, b.len) }
     }
@@ -458,8 +446,8 @@ impl Host for CHost {
         let ok = unsafe {
             cb(
                 self.raw.context,
-                as_c_bytes(transcription.language.as_bytes()),
-                as_c_bytes(transcription.prompt.as_bytes()),
+                GufoRealtimeVoiceBytes::new(transcription.language.as_bytes()),
+                GufoRealtimeVoiceBytes::new(transcription.prompt.as_bytes()),
                 set_error_string,
                 (&raw mut transcript).cast::<c_void>(),
                 set_error_string,
@@ -549,7 +537,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_session_unavailable(
         let msg_bytes = unsafe { input(message, message_len) }?;
         let msg = String::from_utf8_lossy(msg_bytes);
         let json = Session::session_unavailable(&msg);
-        let b = as_c_bytes(json.as_bytes());
+        let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
         Some(if unsafe { send_event(send_ctx, b.data, b.len) } {
             GufoRealtimeVoiceStatus::Ok
@@ -575,7 +563,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_session_created(
         let session = unsafe { session.as_ref() }?;
         let send_event = send_event?;
         let json = session.inner.session_created();
-        let b = as_c_bytes(json.as_bytes());
+        let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
         Some(if unsafe { send_event(send_ctx, b.data, b.len) } {
             GufoRealtimeVoiceStatus::Ok
@@ -617,7 +605,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_error(
         let client_ev = String::from_utf8_lossy(client_bytes);
         let code_str = String::from_utf8_lossy(code_bytes);
         let json = session.inner.error_event(&msg, &client_ev, &code_str);
-        let b = as_c_bytes(json.as_bytes());
+        let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
         Some(if unsafe { send_event(send_ctx, b.data, b.len) } {
             GufoRealtimeVoiceStatus::Ok
@@ -669,7 +657,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_classify_client_event(
                 }
                 ClientDecision::VadAudio(pcm) => {
                     let on_pcm = on_pcm?;
-                    let b = as_c_bytes(&pcm);
+                    let b = GufoRealtimeVoiceBytes::new(&pcm);
                     // SAFETY: caller guarantees `on_pcm` and `pcm_ctx` are valid.
                     unsafe { on_pcm(pcm_ctx, b.data, b.len) };
                     *decision = GufoRealtimeVoiceDecision::VadAudio;
@@ -677,7 +665,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_classify_client_event(
                 }
                 ClientDecision::Error(json) => {
                     *decision = GufoRealtimeVoiceDecision::Handled;
-                    let b = as_c_bytes(json.as_bytes());
+                    let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
                     // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
                     if unsafe { send_event(send_ctx, b.data, b.len) } {
                         GufoRealtimeVoiceStatus::Ok
@@ -710,10 +698,10 @@ pub unsafe extern "C" fn gufo_realtime_voice_vad_speech_started(
         let on_item_id = on_item_id?;
         let send_event = send_event?;
         let (item_id, json) = session.inner.vad_speech_started(audio_start_ms);
-        let id_b = as_c_bytes(item_id.as_bytes());
+        let id_b = GufoRealtimeVoiceBytes::new(item_id.as_bytes());
         // SAFETY: caller guarantees `on_item_id` and `item_ctx` are valid.
         unsafe { on_item_id(item_ctx, id_b.data, id_b.len) };
-        let ev_b = as_c_bytes(json.as_bytes());
+        let ev_b = GufoRealtimeVoiceBytes::new(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
         Some(if unsafe { send_event(send_ctx, ev_b.data, ev_b.len) } {
             GufoRealtimeVoiceStatus::Ok
@@ -746,7 +734,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_vad_speech_stopped(
         let id_bytes = unsafe { input(item_id, item_id_len) }?;
         let item_str = String::from_utf8_lossy(id_bytes);
         let json = session.inner.vad_speech_stopped(&item_str, audio_end_ms);
-        let ev_b = as_c_bytes(json.as_bytes());
+        let ev_b = GufoRealtimeVoiceBytes::new(json.as_bytes());
         // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
         Some(if unsafe { send_event(send_ctx, ev_b.data, ev_b.len) } {
             GufoRealtimeVoiceStatus::Ok
@@ -914,7 +902,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_start(
         let on_active = on_active?;
         let send_event = send_event?;
         let mut send = |json: &str| {
-            let b = as_c_bytes(json.as_bytes());
+            let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
@@ -922,7 +910,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_start(
             return Some(GufoRealtimeVoiceStatus::Closed);
         };
         with_c_settings(&settings, |c_settings| {
-            let id_b = as_c_bytes(response_id.as_bytes());
+            let id_b = GufoRealtimeVoiceBytes::new(response_id.as_bytes());
             // SAFETY: caller guarantees `on_active` and `active_ctx` are valid.
             unsafe { on_active(active_ctx, c_settings, id_b.data, id_b.len) };
         });
@@ -952,7 +940,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_reasoning(
         let bytes = unsafe { input(text, text_len) }?;
         let s = String::from_utf8_lossy(bytes);
         let mut send = |json: &str| {
-            let b = as_c_bytes(json.as_bytes());
+            let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
@@ -985,7 +973,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_text(
         let bytes = unsafe { input(text, text_len) }?;
         let s = String::from_utf8_lossy(bytes);
         let mut send = |json: &str| {
-            let b = as_c_bytes(json.as_bytes());
+            let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
@@ -1017,7 +1005,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_audio(
         // SAFETY: caller guarantees readable byte slice.
         let bytes = unsafe { input(pcm, pcm_len) }?;
         let mut send = |json: &str| {
-            let b = as_c_bytes(json.as_bytes());
+            let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };
@@ -1076,7 +1064,7 @@ pub unsafe extern "C" fn gufo_realtime_voice_response_finish(
             failure: String::from_utf8_lossy(failure_bytes).into_owned(),
         };
         let mut send = |json: &str| {
-            let b = as_c_bytes(json.as_bytes());
+            let b = GufoRealtimeVoiceBytes::new(json.as_bytes());
             // SAFETY: caller guarantees `send_event` and `send_ctx` are valid.
             unsafe { send_event(send_ctx, b.data, b.len) }
         };

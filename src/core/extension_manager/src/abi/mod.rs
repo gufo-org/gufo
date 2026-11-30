@@ -70,7 +70,7 @@ unsafe fn report(
         Error::Message(text) => match sink {
             Some(sink) => {
                 // SAFETY: as the caller guarantees; `text` outlives the call.
-                unsafe { sink(context, GufoExtensionBytes::of(&text).data, text.len()) };
+                unsafe { sink(context, GufoExtensionBytes::new(&text).data, text.len()) };
                 GufoExtensionStatus::Rejected
             }
             None => GufoExtensionStatus::Internal,

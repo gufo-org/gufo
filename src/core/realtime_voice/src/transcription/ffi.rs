@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 use gufo_ffi::{guard, input};
 
 use super::{Call, Failure, Handle, Host, OnText, Session};
-use crate::{GufoRealtimeVoiceBytes, GufoRealtimeVoiceStatus, as_c_bytes};
+use crate::{GufoRealtimeVoiceBytes, GufoRealtimeVoiceStatus};
 
 /// Opaque transcription session handle. Single-threaded: one receive loop
 /// drives it.
@@ -181,8 +181,8 @@ impl Host for CHost {
     ) -> (Call, usize, usize) {
         let (transcribe, context) = (self.0.transcribe.expect("validated"), self.0.context);
         let (language, prompt) = (
-            as_c_bytes(language.as_bytes()),
-            as_c_bytes(prompt.as_bytes()),
+            GufoRealtimeVoiceBytes::new(language.as_bytes()),
+            GufoRealtimeVoiceBytes::new(prompt.as_bytes()),
         );
         let (mut chunks, mut samples) = (0, 0);
         let (data, len) = (pcm16.as_ptr(), pcm16.len());

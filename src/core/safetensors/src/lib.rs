@@ -78,21 +78,7 @@ pub enum GufoSafetensorsParse {
 }
 
 /// Bytes valid during a callback only.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSafetensorsSlice {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl GufoSafetensorsSlice {
-    fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
+pub use gufo_ffi::Text as GufoSafetensorsSlice;
 
 /// A rejected file: why, the tensor or metadata key that fails (empty for
 /// the file or the header as a whole) and what is wrong, in words. Callers
@@ -142,8 +128,8 @@ fn report(reject: Option<GufoSafetensorsRejectFn>, context: *mut c_void, rejecti
     };
     let rejection = GufoSafetensorsRejection {
         reason: rejection.reason,
-        name: GufoSafetensorsSlice::of(rejection.name.as_bytes()),
-        message: GufoSafetensorsSlice::of(rejection.message.as_bytes()),
+        name: GufoSafetensorsSlice::within(rejection.name.as_bytes()),
+        message: GufoSafetensorsSlice::within(rejection.message.as_bytes()),
     };
     // SAFETY: the caller allows calling `reject` with `context`;
     // `rejection` and the bytes it points to live until it returns.
@@ -155,7 +141,7 @@ fn report(reject: Option<GufoSafetensorsRejectFn>, context: *mut c_void, rejecti
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn gufo_safetensors_dtype_name(dtype: u32) -> GufoSafetensorsSlice {
-    GufoSafetensorsSlice::of(Dtype::from_value(dtype).map_or("", Dtype::name).as_bytes())
+    GufoSafetensorsSlice::within(Dtype::from_value(dtype).map_or("", Dtype::name).as_bytes())
 }
 
 /// The size in bits of one element of the type whose value is `dtype`; 0
@@ -247,8 +233,8 @@ pub unsafe extern "C" fn gufo_safetensors_parse_header(
         };
         for (key, value) in parsed.metadata() {
             let entry = GufoSafetensorsMetadata {
-                key: GufoSafetensorsSlice::of(key.as_bytes()),
-                value: GufoSafetensorsSlice::of(value.as_bytes()),
+                key: GufoSafetensorsSlice::within(key.as_bytes()),
+                value: GufoSafetensorsSlice::within(value.as_bytes()),
             };
             // SAFETY: the caller allows this call; `entry` and the bytes it
             // points to live until it returns.
@@ -259,7 +245,7 @@ pub unsafe extern "C" fn gufo_safetensors_parse_header(
         for (name, entry) in parsed.tensors() {
             let shape = entry.shape();
             let parsed = GufoSafetensorsTensor {
-                name: GufoSafetensorsSlice::of(name.as_bytes()),
+                name: GufoSafetensorsSlice::within(name.as_bytes()),
                 dtype: entry.dtype,
                 shape: shape.as_ptr(),
                 rank: shape.len(),
