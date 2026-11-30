@@ -114,8 +114,9 @@ async fn follow(
                 }
                 url = redirect::resolve(&url, location, request.https_only)?;
                 hops += 1;
-                // Each hop has its own connection; the body is read and dropped.
-                stream(response.into_body(), &mut |_| Ok(()), u64::MAX, received).await?;
+                // Each hop has its own connection: dropping the response
+                // closes it, unread.
+                drop(response);
                 continue;
             }
         }
