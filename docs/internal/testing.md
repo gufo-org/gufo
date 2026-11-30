@@ -231,6 +231,20 @@ with `extension_module_cli_test`. Overflowing versions and non-UTF-8 paths
 are asserted on the crate alone. It runs in `check-pr`; the crate's Rust tests
 cover the flows that build, cleanup on failure, the call order and the C ABI.
 
+`embedding_request_test` checks the Rust embeddings request decoder
+(`src/core/embedding_request`) through its C++ caller in
+`src/cli/serve/embeddings_api.cpp`, against a frozen copy of the C++ handler
+it replaced (`tests/cli/embeddings_api_reference.cpp`). Each body runs on both
+handlers, each with its own service and recording runner, with and without
+checkpoint prompts. The responses (status, reason, body, headers and log
+details) and the inputs and options each runner receives must match. Bodies
+come from a seeded grid over routes, models, input shapes and options, fixed
+edge bodies at each limit, tree mutations and byte edits. The test prints its
+case, acceptance and difference counts and fails on any difference. It runs in
+`check-pr`; the crate's Rust tests cover audio sniffing, media markers, number
+edges, the C ABI and, under a failing allocator, the parse rejection and
+`NO_MEMORY` instead of an abort.
+
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
 (`src/core/cache_manifest`), through `src/cache/disk.hpp`, with expected
 results. Manifests with row, window and private-state components encode to the

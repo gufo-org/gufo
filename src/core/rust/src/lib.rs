@@ -12,6 +12,7 @@ extern crate gufo_cache_manifest;
 extern crate gufo_chat_request;
 extern crate gufo_chat_response;
 extern crate gufo_crypto;
+extern crate gufo_embedding_request;
 extern crate gufo_extension_manager;
 extern crate gufo_generation_parse;
 extern crate gufo_gguf;

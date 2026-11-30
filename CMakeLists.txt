@@ -1153,6 +1153,16 @@ endfunction()
   set_tests_properties(extension_manager_test PROPERTIES
     LABELS "cpu;extensions;correctness")
 
+  # The Rust embedding request decoder against the frozen C++ handler; no
+  # sockets or device.
+  add_executable(embedding_request_test
+    tests/cli/embedding_request_test.cpp
+    tests/cli/embeddings_api_reference.cpp)
+  target_link_libraries(embedding_request_test PRIVATE gufo_http)
+  add_test(NAME embedding_request_test COMMAND embedding_request_test)
+  set_tests_properties(embedding_request_test PROPERTIES
+    LABELS "cpu;server;api;embedding;correctness")
+
   add_executable(multipart_test
     tests/cli/multipart_test.cpp)
   target_link_libraries(multipart_test PRIVATE gufo_http)
