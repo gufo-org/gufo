@@ -73,6 +73,8 @@ pub unsafe extern "C" fn gufo_base64_encode(
 /// `text` points to `len` readable bytes, or `len` is 0. `out` points to
 /// `out_len` writable bytes that do not overlap them, or `out_len` is 0.
 /// `written` points to a writable value.
+/// The output may be uninitialized. On success, the first `*written` bytes
+/// are initialized.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_base64_decode(
@@ -97,12 +99,13 @@ pub unsafe extern "C" fn gufo_base64_decode(
         let Some(text) = (unsafe { gufo_ffi::input(text, len) }) else {
             return GufoBase64Status::Internal;
         };
-        // SAFETY: the caller guarantees `out_len` writable bytes apart from
-        // `text`.
-        let Some(out) = (unsafe { gufo_ffi::output(out, out_len) }) else {
+        // SAFETY: the caller guarantees writable bytes apart from `text`.
+        // MaybeUninit<u8> has the same layout and accepts uninitialized bytes.
+        let Some(out) = (unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) })
+        else {
             return GufoBase64Status::Internal;
         };
-        match codec::decode(text, canonical, max_decoded, out) {
+        match codec::decode_uninit(text, canonical, max_decoded, out) {
             Ok(len) => {
                 *written = len;
                 GufoBase64Status::Ok
