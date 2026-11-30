@@ -3079,7 +3079,7 @@ void Engine::VerifyBatch(std::span<Session* const> sessions,
       throw std::runtime_error("inkling2: bad verification width");
     total += counts[g];
   }
-  if (total != tokens.size() ||
+  if ((total > 1 && !batch_capable()) || total != tokens.size() ||
       total > (sessions.size() == 1 ? kMaxVerifyRows : kMaxBatchVerifyRows) ||
       (!linear.empty() && linear.size() != total))
     throw std::runtime_error("inkling2: bad verification width");

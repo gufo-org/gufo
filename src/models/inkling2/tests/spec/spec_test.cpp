@@ -24,6 +24,7 @@
 //    byte.
 // Exit 0 on success, 1 on a mismatch, 77 (skip) without a model.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -125,6 +126,18 @@ int main(int argc, char** argv) {
     every_visit.groups = 48;
     every_visit.yield = [] {};
     engine->Forward(*reference, ids, {}, &every_visit);
+    std::array<gufo::models::inkling2::Session*, 2> lanes{plain.get(),
+                                                          reference.get()};
+    try {
+      engine->VerifyBatch(lanes, std::array<std::size_t, 2>{1, 1},
+                          std::array<std::int32_t, 2>{17, 23}, nullptr,
+                          nullptr);
+      throw std::logic_error(
+          "packed generic verification unexpectedly succeeded");
+    } catch (const std::runtime_error& e) {
+      if (std::string_view(e.what()) != "inkling2: bad verification width")
+        throw;
+    }
     const bool equal = plain->logits() == reference->logits();
     std::printf("generic prefill vs regenerated loop messages: %s\n",
                 equal ? "PASS" : "FAIL");
