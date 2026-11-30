@@ -328,6 +328,10 @@ public:
     if (engine_->has_drafter() && engine_->drafter()->dflash2()) {
       cal_ = DsparkCalibration::Dflash2(false);
       cal_coupled_ = DsparkCalibration::Dflash2(true);
+      dflash2_ = true;
+    } else {
+      costs_ = costs_.Dspark();
+      costs_batch_ = costs_batch_.Dspark();
     }
     t_header_ = id(d::kHeader);
     t_text_ = id(d::kContentText);
@@ -1611,7 +1615,7 @@ public:
     const int drafted = copied ? 0 : width - copy_width;
     {
       const std::lock_guard lock(dsp_mutex_);
-      if (rows.size() <= static_cast<std::size_t>(DsparkCosts::kMaxRows))
+      if (rows.size() <= static_cast<std::size_t>(costs_.MaxRows()))
         costs_.ObserveVerify(
             static_cast<int>(rows.size()),
             std::chrono::duration<double, std::milli>(t2 - t1).count());
@@ -1738,12 +1742,13 @@ public:
           l.sampled = working[l.i].config().temperature > 0;
           if (l.budget == 0)
             continue;
-          const int room = static_cast<int>(Engine::kMaxBatchVerifyRows) - B;
+          const int room = costs_batch_.MaxRows() - B;
           // the joint width policy spreads `room` rows over the lanes: a
           // lane rarely takes more than twice its share, and every drafted
-          // row costs the drafter's head a row (up to 32 in all keep the
-          // 2-bit head)
-          const int share = std::max(2, std::min(2 * room / B, 32 / B));
+          // row costs the DFlash2 drafter's head a row (up to 32 in all keep
+          // the 2-bit head)
+          const int share =
+              dflash2_ ? std::max(2, std::min(2 * room / B, 32 / B)) : room;
           const int limit = static_cast<int>(std::min<std::size_t>(
               {max_draft_, l.budget, engine_->VerifyRows(*l.ss) - 1,
                static_cast<std::size_t>(std::max(std::min(room, share), 0))}));
@@ -1778,9 +1783,9 @@ public:
                                     costs_batch_.Verify(B) / B;
                                 const double extra =
                                     costs_batch_.Verify(std::min(
-                                        B + i, DsparkCosts::kMaxRows)) -
+                                        B + i, costs_batch_.MaxRows())) -
                                     costs_batch_.Verify(std::min(
-                                        B + i - 1, DsparkCosts::kMaxRows));
+                                        B + i - 1, costs_batch_.MaxRows()));
                                 return sv * per_token > extra;
                               },
                           .coupled = l.mode.coupled ? &l.mode.cp : nullptr});
@@ -2197,6 +2202,7 @@ private:
   // batched cycles: costs by total rows (several sessions' rows; plain batched
   // steps too) and a back-off per batch width
   mutable DsparkCosts costs_batch_ = DsparkCosts::Batched();
+  bool dflash2_ = false;  // the drafter is DFlash2's
   mutable std::array<DsparkBackoff, Engine::kMaxDecodeBatch + 1>
       batch_backoff_{};
   // measured plain batched steps by request count (0: none yet)

@@ -1077,12 +1077,24 @@ __global__ void __launch_bounds__(NW * 32)
     int8_t sc[8];
     __builtin_memcpy(sc, blk + 192 + 8 * n, 8);
     const float d = __half2float(*(const __half*)(blk + 208));
-#pragma unroll
+    // (rolled for more than two tiles: unrolled, 33 to 64 rows spill)
+#pragma unroll(NTILES <= 2 ? 4 : 1)
     for (int r = 0; r < 4; ++r) {
       const int b = sbk * 8 + 4 * n + r;
-      const float w0s = d * sc[2 * r], w1s = d * sc[2 * r + 1];
-      const v4i w0 = q6_bytes(L[2 * (r & 1)], H[0], r),
-                w1 = q6_bytes(L[2 * (r & 1) + 1], H[1], r);
+      int sc0, sc1;
+      if constexpr (NTILES <= 2) {
+        sc0 = sc[2 * r];
+        sc1 = sc[2 * r + 1];
+      } else {  // no indexed register arrays in the rolled loop
+        unsigned long long sw;
+        __builtin_memcpy(&sw, sc, 8);
+        sc0 = (int)(signed char)(sw >> (16 * r));
+        sc1 = (int)(signed char)(sw >> (16 * r + 8));
+      }
+      const float w0s = d * sc0, w1s = d * sc1;
+      const bool odd = (r & 1) != 0;
+      const v4i w0 = q6_bytes(odd ? L[2] : L[0], H[0], r),
+                w1 = q6_bytes(odd ? L[3] : L[1], H[1], r);
 #pragma unroll
       for (int t = 0; t < NTILES; ++t) {
         const size_t tb = (size_t)t * nb + b;

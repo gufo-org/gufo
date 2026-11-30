@@ -79,6 +79,18 @@ class DsparkCosts {
 public:
   static constexpr int kMaxRows = 32;
   [[nodiscard]] double Verify(int rows) const { return verify_[rows]; }
+  /// The most rows a step's policy considers.
+  [[nodiscard]] int MaxRows() const { return max_rows_; }
+  /// The DSpark drafter's costs: up to 16 rows, unmeasured widths only relax
+  /// towards the starting table (the policy DSpark was tuned with; 32 rows
+  /// and the table's shape through the latest measurement made 8 DSpark
+  /// users 3.6% slower).
+  [[nodiscard]] DsparkCosts Dspark() const {
+    DsparkCosts c = *this;
+    c.max_rows_ = 16;
+    c.follow_shape_ = false;
+    return c;
+  }
   /// Starting costs of steps whose rows belong to several sessions (their
   /// rows route to more distinct experts than one session's).
   static DsparkCosts Batched() {
@@ -104,8 +116,20 @@ public:
   /// through the width just measured, when that is lower). Widths never
   /// measured follow that shape directly.
   void ObserveVerify(int rows, double ms) {
+    if (rows > max_rows_)
+      return;
     Ema(verify_[rows], std::min(ms, 2 * verify_[rows]));
     age_[rows] = 0;
+    if (!follow_shape_) {
+      const double scale = verify_[1] / start_[1];
+      for (int r = 2; r <= max_rows_; ++r) {
+        if (r == rows || ++age_[r] < kStale)
+          continue;
+        if (verify_[r] > start_[r] * scale)
+          Ema(verify_[r], start_[r] * scale);
+      }
+      return;
+    }
     // the starting table's shape through this measurement (its steps scaled
     // by the one-row cost)
     seen_[rows] = true;
@@ -143,6 +167,8 @@ private:
   std::array<double, kMaxRows + 1> verify_ = start_;
   std::array<int, kMaxRows + 1> age_{};
   std::array<bool, kMaxRows + 1> seen_{};
+  int max_rows_ = kMaxRows;
+  bool follow_shape_ = true;
   double draft_base_ = 2.8, draft_step_ = 0.25;
 };
 
@@ -160,7 +186,7 @@ private:
   double survive = 1, expect = 1;
   int best = 0;
   double best_rate = 1 / (draft_ms + cost.Verify(1));
-  for (int w = 1; w <= n && w + 1 <= DsparkCosts::kMaxRows; ++w) {
+  for (int w = 1; w <= n && w + 1 <= cost.MaxRows(); ++w) {
     survive *= cal.Estimate(p[w - 1]);
     expect += survive;
     const double rate = expect / (draft_ms + cost.Verify(w + 1));
@@ -196,7 +222,7 @@ inline void ChooseDsparkBatchWidths(int sessions, const float* const* p,
   double best_rate = expect / (draft_ms + cost.Verify(rows));
   int best_rows = rows;
   int order[DsparkCosts::kMaxRows] = {};  // the session each added row took
-  while (rows < DsparkCosts::kMaxRows) {
+  while (rows < cost.MaxRows()) {
     int pick = -1;
     double gain = 0;
     for (int i = 0; i < sessions; ++i) {
