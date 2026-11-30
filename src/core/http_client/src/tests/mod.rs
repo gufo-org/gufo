@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::error::Error;
-use crate::{Abort, Head, Hooks, Method, Request};
+use crate::{Abort, Allow, Head, Hooks, Method, Request};
 
 // tests/fixtures/tls/ca.pem
 const CA: &str = "-----BEGIN CERTIFICATE-----
@@ -102,6 +102,7 @@ fn get(url: &str) -> Request<'_> {
         total_timeout: Duration::from_secs(5),
         max_body_bytes: 1 << 20,
         https_only: false,
+        direct: false,
         max_redirects: 0,
     }
 }
@@ -111,6 +112,14 @@ static FILES: AtomicUsize = AtomicUsize::new(0);
 /// Runs `request` with the test CA as the only root and `extra` variables.
 /// Returns the result, the body and the URL the head callback saw.
 fn run(request: &Request, extra: &[(&str, &str)]) -> (Result<u16, Error>, Vec<u8>, String) {
+    run_with(request, extra, None)
+}
+
+fn run_with(
+    request: &Request,
+    extra: &[(&str, &str)],
+    allow: Option<Allow>,
+) -> (Result<u16, Error>, Vec<u8>, String) {
     let (mut body, mut url) = (Vec::new(), String::new());
     let mut sink = |bytes: &[u8]| -> Result<(), Abort> {
         body.extend_from_slice(bytes);
@@ -126,7 +135,7 @@ fn run(request: &Request, extra: &[(&str, &str)]) -> (Result<u16, Error>, Vec<u8
     std::fs::write(&ca, CA).unwrap();
     let mut pairs = vec![("NIX_SSL_CERT_FILE", ca.to_str().unwrap())];
     pairs.extend_from_slice(extra);
-    let hooks = Hooks { head: Some(&mut head), body: &mut sink };
+    let hooks = Hooks { head: Some(&mut head), body: &mut sink, allow };
     let result = crate::fetch::run(request, hooks, &env(&pairs));
     std::fs::remove_file(ca).unwrap();
     (result, body, url)

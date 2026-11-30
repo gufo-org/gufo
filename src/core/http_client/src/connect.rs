@@ -1,15 +1,19 @@
-//! Opens the connection: TCP with nodelay and happy eyeballs to the target or
-//! its proxy, a CONNECT tunnel through the proxy for https targets, then TLS.
+//! Opens the connection: TCP with nodelay, keepalive and happy eyeballs to the
+//! target or its proxy, a CONNECT tunnel through the proxy for https targets,
+//! then TLS. With an address filter, the target is resolved and filtered here
+//! and the connector gets only the allowed addresses, also for IP literals.
 
 use std::future::Future;
 use std::io;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use http::header::{HeaderMap, PROXY_AUTHORIZATION};
 use http::{HeaderName, HeaderValue, Uri};
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::client::legacy::connect::dns::{GaiAddrs, GaiResolver, Name};
+use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
 use hyper_util::client::legacy::connect::proxy::Tunnel;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -17,10 +21,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tower_service::Service;
 
-use crate::Env;
 use crate::error::{Error, classify};
 use crate::proxy::Proxy;
 use crate::tls;
+use crate::{Allow, Env};
 
 type Boxed<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
@@ -63,23 +67,59 @@ impl AsyncWrite for Socket {
     }
 }
 
-/// The system resolver, with failures named `resolve_failed`.
+/// The system resolver, or the addresses already resolved and filtered;
+/// failures are named `resolve_failed`.
 #[derive(Clone)]
-struct Resolver(GaiResolver);
+enum Resolver {
+    System(GaiResolver),
+    Fixed(Vec<SocketAddr>),
+}
 
 impl Service<Name> for Resolver {
-    type Response = GaiAddrs;
+    type Response = std::vec::IntoIter<SocketAddr>;
     type Error = Error;
-    type Future = Boxed<GaiAddrs>;
+    type Future = Boxed<Self::Response>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        self.0.poll_ready(cx).map_err(|_| Error::ResolveFailed)
+        match self {
+            Self::System(gai) => gai.poll_ready(cx).map_err(|_| Error::ResolveFailed),
+            Self::Fixed(_) => Poll::Ready(Ok(())),
+        }
     }
 
     fn call(&mut self, name: Name) -> Self::Future {
-        let lookup = self.0.call(name);
-        Box::pin(async move { lookup.await.map_err(|_| Error::ResolveFailed) })
+        match self {
+            Self::System(gai) => {
+                let lookup = gai.call(name);
+                Box::pin(async move {
+                    let found = lookup.await.map_err(|_| Error::ResolveFailed)?;
+                    Ok(found.collect::<Vec<_>>().into_iter())
+                })
+            }
+            Self::Fixed(addresses) => {
+                let addresses = addresses.clone().into_iter();
+                Box::pin(async move { Ok(addresses) })
+            }
+        }
     }
+}
+
+/// The addresses of `host` (IPv6 in brackets) that `allow` accepts.
+async fn resolve(host: &str, port: u16, allow: Allow<'_>) -> Result<Vec<SocketAddr>, Error> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let found: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => {
+            tokio::net::lookup_host((bare, port)).await.map_err(|_| Error::ResolveFailed)?.collect()
+        }
+    };
+    let scope = |address: &SocketAddr| match address {
+        SocketAddr::V6(v6) => v6.scope_id(),
+        SocketAddr::V4(_) => 0,
+    };
+    let allowed: Vec<SocketAddr> =
+        found.into_iter().filter(|address| allow(address.ip(), scope(address))).collect();
+    if allowed.is_empty() { Err(Error::AddressRefused) } else { Ok(allowed) }
 }
 
 /// TCP connections whose failures carry their name, so that a failed tunnel
@@ -107,17 +147,27 @@ impl Service<Uri> for Tcp {
 /// Connects to `target` (scheme, host and port), directly or through `proxy`.
 /// An http target through a proxy gets a plain connection to the proxy; the
 /// caller sends it absolute-form requests. `user_agent` goes into CONNECT.
+/// `allow` filters the target's addresses; the caller passes no proxy then.
 pub(crate) async fn connect(
     target: &Uri,
     proxy: Option<&Proxy>,
     user_agent: Option<HeaderValue>,
+    allow: Option<Allow<'_>>,
     env: Env<'_>,
 ) -> Result<Conn, Error> {
     let https = target.scheme_str() == Some("https");
     let config = if https { Some(tls::config(env)?) } else { None };
-    let mut http = HttpConnector::new_with_resolver(Resolver(GaiResolver::new()));
+    let resolver = match allow {
+        Some(allow) => {
+            let host = target.host().ok_or(Error::InvalidRequest)?;
+            Resolver::Fixed(resolve(host, target.port_u16().unwrap_or(443), allow).await?)
+        }
+        None => Resolver::System(GaiResolver::new()),
+    };
+    let mut http = HttpConnector::new_with_resolver(resolver);
     http.enforce_http(false);
     http.set_nodelay(true);
+    http.set_keepalive(Some(Duration::from_secs(60)));
     let mut tcp = Tcp(http);
     let stream = match proxy {
         Some(proxy) if https => {

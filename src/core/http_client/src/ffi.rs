@@ -1,6 +1,7 @@
 //! The C ABI in `include/gufo/http_client.h`.
 
 use std::ffi::{c_char, c_int, c_void};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use gufo_ffi::{Text, guard, input, pointer};
@@ -10,6 +11,7 @@ use crate::{Abort, Error, Head, Hooks, Method, Request};
 const OK: i32 = 0;
 const FAILED: i32 = 1;
 const CALLBACK_FAILED: i32 = 2;
+const DIRECT: u32 = 1;
 const HTTPS_ONLY: u32 = 2;
 
 /// `GufoHttpHeader`.
@@ -33,6 +35,7 @@ pub struct FetchRequest {
     pub(crate) flags: u32,
     pub(crate) max_redirects: u32,
     pub(crate) head: GufoHttpHeadSink,
+    pub(crate) allow_address: GufoHttpAddressFilter,
 }
 
 /// `GufoHttpResponse`.
@@ -61,6 +64,7 @@ impl FetchRequest {
             flags: 0,
             max_redirects: 0,
             head: None,
+            allow_address: None,
         }
     }
 }
@@ -69,6 +73,9 @@ impl FetchRequest {
 pub type GufoHttpBodySink = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int>;
 /// The C `GufoHttpHeadSink`.
 pub type GufoHttpHeadSink = Option<unsafe extern "C" fn(*mut c_void, *const Response) -> c_int>;
+/// The C `GufoHttpAddressFilter`.
+pub type GufoHttpAddressFilter =
+    Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, u32) -> c_int>;
 
 /// Maps a C callback's result: nonzero stops the transfer.
 fn verdict(result: c_int) -> Result<(), Abort> {
@@ -118,11 +125,11 @@ pub unsafe extern "C" fn gufo_http_fetch(
         };
         if request.connect_timeout_ms == 0
             || request.total_timeout_ms == 0
-            || request.flags & !HTTPS_ONLY != 0
+            || request.flags & !(DIRECT | HTTPS_ONLY) != 0
         {
             return Err(Error::InvalidRequest);
         }
-        let request_head = request.head;
+        let (request_head, allow_address) = (request.head, request.allow_address);
         let request = Request {
             method,
             url,
@@ -132,6 +139,7 @@ pub unsafe extern "C" fn gufo_http_fetch(
             total_timeout: Duration::from_millis(request.total_timeout_ms),
             max_body_bytes: request.max_body_bytes,
             https_only: request.flags & HTTPS_ONLY != 0,
+            direct: request.flags & DIRECT != 0,
             max_redirects: request.max_redirects,
         };
         let mut head = |head: &Head| {
@@ -159,7 +167,18 @@ pub unsafe extern "C" fn gufo_http_fetch(
             // that `sink` accepts `context`.
             verdict(unsafe { sink(context, pointer(bytes), bytes.len()) })
         };
-        crate::fetch(&request, Hooks { head: Some(&mut head), body: &mut body })
+        let filter = |ip: IpAddr, scope: u32| {
+            let octets = match ip {
+                IpAddr::V4(v4) => v4.octets().to_vec(),
+                IpAddr::V6(v6) => v6.octets().to_vec(),
+            };
+            // SAFETY: the octets are valid for the call; the caller
+            // guarantees that the filter accepts `context`.
+            allow_address
+                .is_some_and(|f| unsafe { f(context, octets.as_ptr(), octets.len(), scope) } != 0)
+        };
+        let allow = allow_address.map(|_| &filter as &dyn Fn(IpAddr, u32) -> bool);
+        crate::fetch(&request, Hooks { head: Some(&mut head), body: &mut body, allow })
     });
     match result {
         Ok(status) => {

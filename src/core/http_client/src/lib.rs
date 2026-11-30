@@ -15,6 +15,7 @@ mod redirect;
 mod tests;
 mod tls;
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 pub use error::Error;
@@ -37,10 +38,15 @@ pub struct Head<'a> {
     pub headers: &'a http::HeaderMap,
 }
 
+/// Whether to connect to an address, with its IPv6 scope ID (else 0).
+pub type Allow<'a> = &'a dyn Fn(IpAddr, u32) -> bool;
+
 /// The callbacks of one call.
 pub struct Hooks<'a> {
     pub head: Option<HeadSink<'a>>,
     pub body: Sink<'a>,
+    /// Filters every resolved address of every hop; requires `direct`.
+    pub allow: Option<Allow<'a>>,
 }
 
 /// Returned by a callback to stop the transfer.
@@ -70,6 +76,8 @@ pub struct Request<'a> {
     pub max_body_bytes: u64,
     /// Refuses `http://`, also as a redirect target.
     pub https_only: bool,
+    /// Ignores the proxy variables.
+    pub direct: bool,
     /// Redirects to follow, GET only; 0 returns a 3xx as the status.
     pub max_redirects: u32,
 }

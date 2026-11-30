@@ -83,3 +83,26 @@ fn ffi_head_sink_sees_the_final_response_and_can_stop_it() {
     assert_eq!(result, 2);
     assert_eq!(seen, [format!("201 {url}/"), "x-one".into(), "content-length".into()]);
 }
+
+unsafe extern "C" fn only_v4_loopback(
+    _: *mut c_void,
+    address: *const u8,
+    len: usize,
+    _: u32,
+) -> c_int {
+    // SAFETY: the client passes `len` valid bytes.
+    c_int::from(unsafe { std::slice::from_raw_parts(address, len) } == [127, 0, 0, 1])
+}
+
+#[test]
+fn ffi_address_filter_needs_direct() {
+    let port = serve(Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()));
+    let (good, bad) = (format!("http://127.0.0.1:{port}/"), format!("http://127.0.0.2:{port}/"));
+    let mut request = FetchRequest::for_test(Text::new(bad.as_bytes()), 0, 1000);
+    request.allow_address = Some(only_v4_loopback);
+    assert_eq!(call(Some(&request)), (1, 0, "invalid_request".into()));
+    request.flags = 1;
+    assert_eq!(call(Some(&request)), (1, 0, "address_refused".into()));
+    request.url = Text::new(good.as_bytes());
+    assert_eq!(call(Some(&request)), (0, 200, "internal_error".into()));
+}

@@ -17,7 +17,7 @@ use tokio::time::{Instant as Deadline, timeout_at};
 
 use crate::connect::{Conn, connect};
 use crate::error::{Error, classify};
-use crate::{Abort, Env, Head, Hooks, Method, Request, proxy, redirect};
+use crate::{Abort, Allow, Env, Head, Hooks, Method, Request, proxy, redirect};
 
 pub(crate) fn run(request: &Request, hooks: Hooks, env: Env) -> Result<u16, Error> {
     let start = Instant::now();
@@ -48,7 +48,10 @@ async fn follow(
     env: Env<'_>,
     total: Deadline,
 ) -> Result<u16, Error> {
-    if request.max_redirects > 0 && request.method != Method::Get {
+    let allow = hooks.allow;
+    if request.max_redirects > 0 && request.method != Method::Get
+        || allow.is_some() && !request.direct
+    {
         return Err(Error::InvalidRequest);
     }
     let mut url = redirect::normalize(request.url)?;
@@ -60,7 +63,7 @@ async fn follow(
     loop {
         let connect_by = Deadline::now().checked_add(request.connect_timeout).unwrap_or(total);
         let (response, origin) =
-            hop(request, &url, first.as_ref(), env, connect_by.min(total)).await?;
+            hop(request, &url, first.as_ref(), allow, env, connect_by.min(total)).await?;
         first.get_or_insert(origin);
         let status = response.status().as_u16();
         if (300..400).contains(&status) && request.max_redirects > 0 {
@@ -88,6 +91,7 @@ async fn hop(
     request: &Request<'_>,
     url: &str,
     first: Option<&Origin>,
+    allow: Option<Allow<'_>>,
     env: Env<'_>,
     connect_by: Deadline,
 ) -> Result<(hyper::Response<Incoming>, Origin), Error> {
@@ -106,7 +110,7 @@ async fn hop(
     let target: Uri =
         format!("{scheme}://{host}:{port}/").parse().map_err(|_| Error::InvalidRequest)?;
     let path = url.path_and_query().map_or("/", |path| path.as_str());
-    let proxy = proxy::select(scheme, host, env)?;
+    let proxy = if request.direct { None } else { proxy::select(scheme, host, env)? };
     let forward = proxy.as_ref().filter(|_| scheme == "http");
 
     let mut builder = http::Request::builder().method(match request.method {
@@ -146,7 +150,7 @@ async fn hop(
     let message = builder.body(Full::new(body)).map_err(|_| Error::InvalidRequest)?;
     let user_agent = message.headers().get(USER_AGENT).cloned();
 
-    let connecting = connect(&target, proxy.as_ref(), user_agent, env);
+    let connecting = connect(&target, proxy.as_ref(), user_agent, allow, env);
     let conn = timeout_at(connect_by, connecting).await.map_err(|_| Error::RequestTimeout)??;
     let response = match conn {
         Conn::Plain(stream) => send(TokioIo::new(stream), message).await,

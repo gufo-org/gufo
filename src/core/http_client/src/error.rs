@@ -16,6 +16,8 @@ pub enum Error {
     ProxyFailed,
     ResolveFailed,
     ConnectFailed,
+    /// The address filter refused every address of the target.
+    AddressRefused,
     TlsFailed,
     CertificateInvalid,
     TlsRootsUnavailable,
@@ -43,6 +45,7 @@ impl Error {
             Self::ProxyFailed => c"proxy_failed",
             Self::ResolveFailed => c"resolve_failed",
             Self::ConnectFailed => c"connect_failed",
+            Self::AddressRefused => c"address_refused",
             Self::TlsFailed => c"tls_failed",
             Self::CertificateInvalid => c"certificate_invalid",
             Self::TlsRootsUnavailable => c"tls_roots_unavailable",
