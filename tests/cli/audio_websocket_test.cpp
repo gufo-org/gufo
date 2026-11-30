@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <gufo/speech_stream.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1706,6 +1708,164 @@ void GoldenSequences() {
                        std::chrono::steady_clock::now() - started)
                        .count()));
 }
+
+// A frozen copy of the C++ TakeSpeechSegments that the Rust speech stream
+// replaced. Delete it once Rust tests pin the expected segments.
+std::vector<std::string> FrozenTakeSpeechSegments(std::string* pending,
+                                                  std::string_view granularity,
+                                                  bool flush) {
+  std::vector<std::string> result;
+  if (granularity != "none") {
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < pending->size(); ++i) {
+      const char c = (*pending)[i];
+      const bool latin =
+          c == '.' || c == '!' || c == '?' ||
+          (granularity == "clause" && (c == ',' || c == ';' || c == ':'));
+      std::size_t end = 0;
+      if (c == '\n')
+        end = i + 1;
+      if (latin && i + 1 < pending->size() &&
+          ((*pending)[i + 1] == ' ' || (*pending)[i + 1] == '\n' ||
+           (*pending)[i + 1] == '\t'))
+        end = i + 1;
+      const auto tail = std::string_view(*pending).substr(i);
+      for (const auto mark : {std::string_view("。"), std::string_view("！"),
+                              std::string_view("？"), std::string_view("।")})
+        if (tail.starts_with(mark))
+          end = i + mark.size();
+      if (granularity == "clause")
+        for (const auto mark : {std::string_view("，"), std::string_view("；"),
+                                std::string_view("："), std::string_view("،")})
+          if (tail.starts_with(mark))
+            end = i + mark.size();
+      if (end != 0) {
+        result.push_back(pending->substr(start, end - start));
+        start = end;
+        i = end - 1;
+      }
+    }
+    pending->erase(0, start);
+  }
+  if (flush && !pending->empty()) {
+    result.push_back(std::move(*pending));
+    pending->clear();
+  }
+  return result;
+}
+
+// Streams seeded random texts through the Rust speech stream's C ABI, with a
+// service that accepts every body, and compares each audio.start with the
+// frozen segmenter. Splits fall on character boundaries, as WebSocket text
+// frames must be UTF-8.
+void SegmenterMatchesFrozenCopy() {
+  using Starts = std::vector<std::pair<std::int64_t, std::string>>;
+  const auto started = std::chrono::steady_clock::now();
+  Starts actual;
+  const GufoSpeechStreamHost host{
+      .context = &actual,
+      .send_text =
+          [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
+            const auto event = json::parse(
+                std::string(reinterpret_cast<const char*>(data), len));
+            if (event.member_str("type") == "audio.start")
+              static_cast<Starts*>(c)->emplace_back(
+                  static_cast<std::int64_t>(
+                      event.member_size("sentence_index")),
+                  event.member_str("sentence_text"));
+            return true;
+          },
+      .send_binary = [](void*, const std::uint8_t*,
+                        std::size_t) noexcept { return true; },
+      .cancelled = [](void*) noexcept { return false; },
+      .log_info = [](void*, const std::uint8_t*, std::size_t) noexcept {},
+      .validate = [](void*, const std::uint8_t*, std::size_t, GufoSpeechBytesFn,
+                     void*) noexcept { return GUFO_SPEECH_CALL_OK; },
+      .synthesize = [](void*, const std::uint8_t*, std::size_t,
+                       GufoSpeechSinkFn, void*, bool*, GufoSpeechBytesFn,
+                       void*) noexcept { return GUFO_SPEECH_CALL_OK; },
+  };
+  const GufoSpeechStreamService service{.model_id = nullptr,
+                                        .model_id_len = 0,
+                                        .sample_rate = 24000,
+                                        .task_base = false,
+                                        .task_voice_design = false,
+                                        .task_custom_voice = false};
+  const std::vector<std::string> alphabet = {
+      "a",  "B",  "z",  ".", "!",  "?",  ",",  ";", ":", " ", "\t", "\n",
+      "。", "！", "？", "।", "，", "；", "：", "،", "3", ".", "1",  "4"};
+  std::mt19937 random(1507);
+  std::size_t texts = 0, segments = 0;
+  for (const std::string granularity : {"none", "sentence", "clause"}) {
+    const std::unique_ptr<GufoSpeechStream, decltype(&gufo_speech_stream_free)>
+        stream(gufo_speech_stream_new(&service, &host),
+               &gufo_speech_stream_free);
+    const auto handle = [&](const std::string& message) {
+      if (gufo_speech_stream_handle(
+              stream.get(),
+              reinterpret_cast<const std::uint8_t*>(message.data()),
+              message.size()) != 0) {
+        std::fprintf(stderr, "speech stream closed on %s\n", message.c_str());
+        std::exit(1);
+      }
+    };
+    auto config = json::Value::object();
+    config["type"] = "session.config";
+    config["response_format"] = "pcm";
+    config["split_granularity"] = granularity;
+    handle(config.dump());
+    for (int n = 0; n < 100; ++n) {
+      std::vector<std::string> parts(1);
+      std::string pending, text;
+      Starts expected;
+      const auto take = [&](bool flush) {
+        for (auto& part :
+             FrozenTakeSpeechSegments(&pending, granularity, flush))
+          if (part.find_first_not_of(" \r\n\t") != std::string::npos)
+            expected.emplace_back(expected.size(), std::move(part));
+      };
+      const bool each_character = n < 20;
+      while (text.size() < 200 - 4) {
+        auto unit = alphabet[random() % alphabet.size()];
+        if (random() % 16 == 0)
+          unit = "3.14";
+        text += unit;
+        if (!parts.back().empty() && (each_character || random() % 24 == 0))
+          parts.emplace_back();
+        parts.back() += unit;
+      }
+      for (const auto& part : parts) {
+        pending += part;
+        take(false);
+      }
+      take(true);
+      if (expected.size() > 64)
+        continue;
+      actual.clear();
+      for (const auto& part : parts) {
+        auto message = json::Value::object();
+        message["type"] = "input.text";
+        message["text"] = part;
+        handle(message.dump());
+      }
+      handle(R"({"type":"input.done"})");
+      if (actual != expected) {
+        std::fprintf(stderr, "segments differ (%s): %s\n", granularity.c_str(),
+                     json::Value(text).dump().c_str());
+        std::exit(1);
+      }
+      ++texts;
+      segments += expected.size();
+    }
+  }
+  std::fprintf(stderr,
+               "segmenter differential: %zu texts, %zu segments in %lld ms\n",
+               texts, segments,
+               static_cast<long long>(
+                   std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - started)
+                       .count()));
+}
 }  // namespace
 
 int main() {
@@ -2010,4 +2170,5 @@ int main() {
   RealtimeStreams();
   OpenWebUiVoiceCall();
   GoldenSequences();
+  SegmenterMatchesFrozenCopy();
 }

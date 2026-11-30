@@ -358,6 +358,7 @@ dependencies = [
  "gufo-png",
  "gufo-realtime-voice",
  "gufo-safetensors",
+ "gufo-speech-stream",
  "gufo-tokenizer-json",
  "gufo-websocket",
 ]
@@ -373,6 +374,14 @@ dependencies = [
 [[package]]
 name = "gufo-sha1"
 version = "0.0.0"
+
+[[package]]
+name = "gufo-speech-stream"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+]
 
 [[package]]
 name = "gufo-tokenizer-json"
