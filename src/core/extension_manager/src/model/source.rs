@@ -109,7 +109,7 @@ fn files(host: &mut impl Host, c: &Component, filter: &Value, store: &Path) -> R
         .as_array()
         .ok_or_else(|| message!("cannot list {repo}"))?;
     let mut files = Vec::new();
-    for entry in entries.iter().filter(|e| member_str(e, "type") == "file") {
+    for entry in entries.iter().filter(|e| member_str(*e, "type") == "file") {
         let path = member_str(entry, "path");
         let wanted = match include.is_empty() {
             true => !exclude.iter().any(|pattern| matches(pattern, path)),

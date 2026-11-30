@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use gufo_json::access::member_str;
 use gufo_json::{Object, Value};
 
 use crate::chat::{FinishReason, ToolDelta};
@@ -588,10 +589,6 @@ impl ResponsesOutput {
         self.connected = write(&frame);
         self.connected
     }
-}
-
-fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
-    obj.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 #[cfg(test)]

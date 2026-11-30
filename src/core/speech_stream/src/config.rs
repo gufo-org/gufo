@@ -32,9 +32,7 @@ pub fn set_member(obj: &mut Object, key: &str, value: Value) {
     }
 }
 
-pub fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
-    obj.get(key).and_then(Value::as_str).unwrap_or("")
-}
+pub use gufo_json::access::member_str;
 
 /// Maps the client's fields to a speech body; the host validates the result.
 pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str> {

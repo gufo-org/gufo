@@ -3,6 +3,7 @@
 //! Extracts vocabulary, merges, added tokens, post-processor template IDs, and
 //! model/normalizer/pre-tokenizer metadata for C++ tokenizers.
 
+use gufo_json::access::member_str;
 use gufo_json::{Limits, Number, Object, Value, ValueError, parse_value};
 
 const MAX_BYTES: usize = 512 << 20;
@@ -432,10 +433,6 @@ fn string_pattern(obj: &Object) -> String {
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| "\x01".to_string())
-}
-
-fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
-    obj.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 fn is_null(value: &Value) -> bool {

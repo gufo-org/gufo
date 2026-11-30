@@ -4,10 +4,7 @@
 use crate::error::Outcome;
 use gufo_json::{Numbers, Spacing, Style, Value, write};
 
-/// `member_str(key, def)`; `gufo_json::access::member_str` is the `""` default.
-pub fn member_str_or<'a>(value: &'a Value, key: &str, def: &'a str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or(def)
-}
+pub use gufo_json::access::member_str_or;
 
 pub fn copy(text: &str) -> Outcome<String> {
     let mut out = String::new();
@@ -114,15 +111,6 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         parse_value(text.as_bytes(), Limits::NONE).unwrap()
-    }
-
-    #[test]
-    fn member_str_or_falls_back_like_the_cpp() {
-        let value = parse(r#"{"a":"x","b":1}"#);
-        assert_eq!(member_str_or(&value, "a", "d"), "x");
-        assert_eq!(member_str_or(&value, "z", "d"), "d");
-        assert_eq!(member_str_or(&value, "b", "d"), "d");
-        assert_eq!(member_str_or(&parse("[1]"), "a", "d"), "d");
     }
 
     #[test]

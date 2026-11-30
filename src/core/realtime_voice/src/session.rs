@@ -1927,9 +1927,7 @@ pub(crate) fn as_f64(value: &Value) -> Option<f64> {
     value.as_number().map(Number::value)
 }
 
-pub(crate) fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
-    obj.get(key).and_then(Value::as_str).unwrap_or("")
-}
+pub(crate) use gufo_json::access::member_str;
 
 pub(crate) fn push_member(obj: &mut Object, key: &str, value: Value) {
     let _ = obj.push(key.to_string(), value);
