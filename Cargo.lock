@@ -182,6 +182,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-extension-manager"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+]
+
+[[package]]
 name = "gufo-ffi"
 version = "0.0.0"
 
@@ -283,6 +291,7 @@ dependencies = [
  "gufo-cache-manifest",
  "gufo-chat-request",
  "gufo-chat-response",
+ "gufo-extension-manager",
  "gufo-generation-parse",
  "gufo-gguf",
  "gufo-http",

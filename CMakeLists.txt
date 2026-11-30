@@ -586,7 +586,7 @@ gufo_extension_build_id(gufo_extension_build_id)
 gufo_extension_host_identities(gufo_extension_host_extensions)
 include(cmake/GufoExtensionSdk.cmake)
 gufo_extension_sdk(gufo)
-target_sources(gufo PRIVATE src/cli/extension/modules.cpp
+target_sources(gufo PRIVATE src/cli/extension/host.cpp src/cli/extension/modules.cpp
   src/cli/extension/store.cpp src/cli/extension/extension.cpp
   src/cli/extension/registry.cpp src/cli/model/catalog.cpp
   src/cli/model/download.cpp src/cli/model/model.cpp src/cli/model/source.cpp
@@ -1141,6 +1141,18 @@ endfunction()
   add_test(NAME chat_request_test COMMAND chat_request_test)
   set_tests_properties(chat_request_test PROPERTIES
     LABELS "cpu;server;api;openai;correctness")
+
+  # The Rust gufo extension against the frozen C++ it replaced; no builds.
+  add_executable(extension_manager_test
+    tests/cli/extension_manager_test.cpp
+    tests/cli/extension_manager_reference.cpp)
+  target_link_libraries(extension_manager_test PRIVATE gufo_ext_runtime gufo_core)
+  target_compile_definitions(extension_manager_test PRIVATE
+    GUFO_EXTENSION_BUILD_ID="extension-manager-test"
+    GUFO_EXTENSION_HOST_EXTENSIONS="base=0123456789abcdef,plain=")
+  add_test(NAME extension_manager_test COMMAND extension_manager_test)
+  set_tests_properties(extension_manager_test PROPERTIES
+    LABELS "cpu;extensions;correctness")
 
   add_executable(multipart_test
     tests/cli/multipart_test.cpp)

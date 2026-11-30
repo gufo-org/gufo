@@ -20,18 +20,6 @@ struct Release {
   std::string digest;    // tree SHA-256, as the store records it
 };
 
-// The registry index: $GUFO_EXTENSION_REGISTRY (a URL or a local file), else
-// the official one. Throws when it cannot be read or parsed.
-json::Value FetchIndex();
-std::string IndexLocation();
-
-// The newest release of `name` (or exactly `version`) that this gufo can
-// build: listed for this platform, and its api_version within the host's
-// compatibility series and revision. Empty when none qualifies; `why` says
-// what ruled the releases out.
-std::optional<Release> Resolve(const json::Value& index, std::string_view name,
-                               std::string_view version, std::string* why);
-
 // One registry extension as `gufo extension list --available` shows it.
 struct Listing {
   std::string name;
@@ -39,8 +27,11 @@ struct Listing {
   std::optional<Release> release;  // newest release this gufo supports
   std::string reason;              // why none qualifies
 };
-// Every extension of the registry index, in index order. Throws when the
-// index cannot be read or parsed, as FetchIndex does.
+// Every extension of the registry index ($GUFO_EXTENSION_REGISTRY, a URL or
+// a local file, else the official one), in index order, with the newest
+// release this gufo can build: listed for this platform, and its api_version
+// within the host's compatibility series and revision. The Rust extension
+// manager reads it. Throws when the index cannot be read or parsed.
 std::vector<Listing> List();
 
 // What a release offers, read from its reviewed commit without building it:
@@ -54,6 +45,4 @@ struct Metadata {
 Metadata FetchMetadata(const Release& release,
                        const std::filesystem::path& cache);
 
-// MAJOR.MINOR.PATCH ordering; malformed versions order first.
-bool Newer(std::string_view candidate, std::string_view installed);
 }  // namespace gufo::cli::extension_registry
