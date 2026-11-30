@@ -1314,11 +1314,25 @@ public:
     const auto m = st.lookup.Find(st.history, tail, Lookup::kMinMatch);
     if (m.length == 0)
       return 0;
+    // A source that ends where the context does repeats it with period
+    // context - m.start: past the history, the copy continues from the tail
+    // and its own proposals. Within a repeated token or short cycle
+    // (whitespace, separators) the newest, longest match is one period back;
+    // capped at the indexed history it proposed one token a cycle, and a
+    // copy run kept the drafter from proposing more. A sampled request's
+    // copies stay within its indexed prompt.
+    const std::size_t history = st.history.size();
+    const std::size_t indexed = st.lookup.IndexedTokens();
     const std::size_t have =
-        std::min(limit, st.lookup.IndexedTokens() - m.start);
+        indexed < history ? std::min(limit, indexed - m.start) : limit;
+    const auto source = [&](std::size_t i) {
+      return i < history                 ? st.history[i]
+             : i < history + tail.size() ? tail[i - history]
+                                         : drafts[i - history - tail.size()];
+    };
     int n = 0;
     for (; static_cast<std::size_t>(n) < have; ++n) {
-      const std::int32_t t = st.history[m.start + static_cast<std::size_t>(n)];
+      const std::int32_t t = source(m.start + static_cast<std::size_t>(n));
       if (tok_->IsStop(static_cast<g::TextRunnerToken>(t)))
         break;
       drafts[n] = t;

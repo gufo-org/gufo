@@ -185,6 +185,18 @@ beside the live state.) Outputs are unchanged, and so is chat with 8 users
 a quarter less from its first requests, as some waves of every build do;
 32K 100.5 against 101.7 for DFlash2, 76.6 against 77.4 for DSpark).
 
+Repeated tokens: a 67,584-token raw completion from a coding-agent trace
+ends in 584 spaces of a pytest progress line, and every mode continues with
+256 tokens of eight spaces (greedy, 65,537 tokens cached). The newest
+longest match of a repeated token is one token back, and copies stopped at
+the end of the history: DFlash2 copied one token a cycle while the run
+lasted (the drafter waits during a copy run), 116 cycles at 65.6 / 65.2
+tok/s against DSpark's reported 166. A copy now continues past the history
+from its own proposals (the repetition's period), sampled copies still
+within the prompt: 12 cycles, 222.6 / 234.2 tok/s, the same output. Code
+questions (62.5 / 86.5 / 72.8), 8K chat (84.6), short chat (94.6) and
+raw-copy (231.7 / 252.8 / 191.7) are unchanged, with identical outputs.
+
 On ~10,000-token questions about a pasted `engine.cpp` (greedy, 300 tokens)
 DFlash2 is 5 to 12% behind DSpark: 62.4 / 86.2 / 70.6 against 66.2 / 96.5 /
 79.9 tok/s. Both keep the same drafts per cycle there; DFlash2 verifies more
