@@ -103,11 +103,12 @@ public:
   bool call_required{false};
   std::vector<std::vector<g::TextRunnerToken>> call_names;
   std::vector<g::TextRunnerToken> call_prefix;
-  /// The required call is the whole reply (no parallel calls): once its
-  /// block closes only the stop token follows. The grammar bans a second
-  /// call there, and a model that reopens a block after it either kept
-  /// writing name tokens the grammar had banned (no token left, #1528) or,
-  /// unmasked, re-plans the call in text until the token limit. Per request.
+  /// The request allows at most one call (no parallel calls): once a call's
+  /// block closes only the stop token follows, whether the call was required
+  /// or chosen under `auto`. The grammar bans a second call there, and a
+  /// model that reopens a block after it either kept writing name tokens the
+  /// grammar had banned (no token left, #1528) or, unmasked, re-plans the
+  /// call in thoughts and text until the token limit. Per request.
   bool single_call{false};
   bool call_done{false};
   /// The request may call a tool and no response format constrains the
@@ -683,7 +684,8 @@ public:
     context->call_required = ga::CallRequired(request);
     // (the grammar's rule: parallel calls only without a response format)
     context->single_call =
-        context->call_required &&
+        !request.tools.empty() &&
+        request.tool_choice != g::ChatRequest::ToolChoice::kNone &&
         (!request.parallel_tool_calls || request.response_format != nullptr);
     if (!request.tools.empty() &&
         request.tool_choice != g::ChatRequest::ToolChoice::kNone) {

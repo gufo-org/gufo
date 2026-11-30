@@ -105,17 +105,19 @@ def check_tool_choice_cache(client, model, checks, chat_result, server_log=None)
         arguments = json.loads(call["function"]["arguments"])
         assert isinstance(arguments.get("path"), str), forced
 
-    # A required call without parallel calls, sampled after the model's own
-    # thought: once the call is written, a model that opens another block must
-    # still find a token both the runner and the grammar allow (#1528: Inkling
-    # failed with "logit distribution contains no finite values"). A runaway
-    # thought may still reach the token limit.
+    # A call without parallel calls, sampled after the model's own thought:
+    # once the call is written, a model that opens another block must still
+    # find a token both the runner and the grammar allow (#1528: Inkling
+    # failed with "logit distribution contains no finite values"), and the
+    # reply ends there (under `auto` Inkling went on thinking about a second
+    # call until the token limit). A runaway thought before any call may still
+    # reach the limit; `auto` may also answer in text.
     lookup = {
         "name": "get_attributes", "description": "Get attributes of an entity",
         "parameters": {"type": "object", "properties": {"entity_id": {"type": "string"}},
                        "required": ["entity_id"]}}
     calls = 0
-    for choice in ({"type": "function", "function": {"name": "get_attributes"}}, "required"):
+    for choice in ({"type": "function", "function": {"name": "get_attributes"}}, "required", "auto"):
         for seed in range(1, 9):
             label = f"choice_sampled_{'named' if isinstance(choice, dict) else choice}_{seed}"
             sampled = record(label, {
@@ -126,9 +128,11 @@ def check_tool_choice_cache(client, model, checks, chat_result, server_log=None)
                     "What is the state of sensor.bedroom_temperature? Use the tool.")}]})
             if sampled["finish"] == "length" and not sampled["tools"]:
                 continue
+            if choice == "auto" and sampled["finish"] == "stop" and not sampled["tools"]:
+                continue
             assert sampled["finish"] == "tool_calls" and len(sampled["tools"]) == 1, sampled
             function = sampled["tools"][0]["function"]
             assert function["name"] == "get_attributes", sampled
             assert isinstance(json.loads(function["arguments"]).get("entity_id"), str), sampled
             calls += 1
-    assert calls >= 8, ("too few sampled required calls finished", calls)
+    assert calls >= 12, ("too few sampled calls finished", calls)
