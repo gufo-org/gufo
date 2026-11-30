@@ -350,7 +350,6 @@
               pkgsSys.python3
               pkgsSys.findutils
               pkgsSys.icu
-              pkgsSys.curl
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
@@ -475,7 +474,6 @@
               pkgsSys.git
               (pkgsSys.python3.withPackages (ps: [ ps.jsonschema ps.numpy ]))
               pkgsSys.icu
-              pkgsSys.curl
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain

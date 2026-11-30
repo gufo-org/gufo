@@ -65,7 +65,6 @@ if (NOT WIN32)
 endif()
 find_package(ICU REQUIRED COMPONENTS uc i18n)
 find_package(Threads REQUIRED)
-find_package(CURL REQUIRED)
 if (WIN32)
   # Windows has no system pkg-config; locate the pkgconf tool vcpkg installs.
   # .pc files resolve via CMAKE_PREFIX_PATH, which the vcpkg toolchain already
@@ -423,8 +422,7 @@ add_library(gufo_core STATIC
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
-  Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP
-  CURL::libcurl)
+  Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP)
 
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
@@ -569,7 +567,7 @@ add_executable(gufo
   src/eval/http_client.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core gufo_eval
-  gufo_llm_cli gufo_http gufo_serving CURL::libcurl)
+  gufo_llm_cli gufo_http gufo_serving)
 # Extension directories register their own tests, so CTest is enabled before
 # they are added.
 include(CTest)

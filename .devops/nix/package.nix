@@ -7,7 +7,6 @@
   pkg-config,
   makeWrapper,
   icu,
-  curl,
   # Only for revisions before the Rust PNG encoder (the CI timing baseline).
   libpng,
   libjpeg,
@@ -177,7 +176,6 @@ stdenv.mkDerivation ({
 
   buildInputs = [
     icu
-    curl
     libwebp
     libopus
     ffmpeg-headless
@@ -189,7 +187,7 @@ stdenv.mkDerivation ({
     rocmPackages.rocwmma
     rocmPackages.rocblas
   ]
-  # Tests diff Gufo's hashes against OpenSSL; curl brings its own.
+  # Only tests link OpenSSL: they diff Gufo's hashes against it.
   ++ lib.optional checked openssl
   ++ lib.optional ((checked && hasJpegReference) || !hasRustJpeg) libjpeg
   ++ lib.optional (!hasRustPng) libpng
