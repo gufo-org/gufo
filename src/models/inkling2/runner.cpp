@@ -1273,6 +1273,28 @@ public:
   }
   static constexpr std::size_t kFarMinMatch = 6;
 
+  /// A greedy request's copied proposals in a batched step (the lone step
+  /// interleaves copies with the drafter's proposals instead): an
+  /// established match (CopyAfter's rules) or, with a DFlash2 drafter, a
+  /// source beyond its window (CopyFar). Before, batched greedy requests
+  /// never copied: 8 users copying a passage drafted it at ~20 tok/s each.
+  int ProposeCopyGreedy(Inkling2State& st, std::size_t limit,
+                        std::int32_t* drafts, float* conf,
+                        std::size_t* start) const {
+    const std::size_t pos = st.session().position();
+    if (limit == 0 || !st.history_ok || st.history.size() != pos + 1 ||
+        !st.lookup.Step(pos))
+      return 0;
+    st.lookup.Extend(st.history, false);
+    const bool backing_off = st.copy_backoff.skip > 0;  // one skip per step
+    int n = CopyAfter(st, {}, limit, drafts, start);
+    if (n == 0 && dflash2_ && !backing_off)
+      n = CopyFar(st, limit, drafts, start);
+    for (int j = 0; j < n; ++j)
+      conf[j] = 0.95F;  // the bin of an established copy
+    return n;
+  }
+
   /// Rows a wide copy may verify now (the anchor included).
   static int CopyRows(const Inkling2State& st) {
     return std::max(st.copy_rows, kNarrowRows);
@@ -1730,8 +1752,9 @@ public:
       std::size_t pos = 0;
       RowMode mode;
       int n = 0, width = 0;
-      std::int32_t drafts[Drafter::kMaxDraft] = {};
-      float conf[Drafter::kMaxDraft] = {};
+      // (copies may take every row of the step, not only a draft block)
+      std::int32_t drafts[Engine::kMaxBatchVerifyRows] = {};
+      float conf[Engine::kMaxBatchVerifyRows] = {};
       bool copied = false, sampled = false;  // proposals copied (prompt lookup)
       std::size_t copy_start = 0;
     };
@@ -1796,9 +1819,17 @@ public:
                static_cast<std::size_t>(std::max(std::min(room, share), 0))}));
           if (limit <= 0)
             continue;
-          // copied proposals first (they cost nothing)
-          l.n = ProposeCopy(*l.st, l.sampled, static_cast<std::size_t>(limit),
-                            l.drafts, l.conf, &l.copy_start);
+          // copied proposals first (they cost nothing; greedy copies may
+          // take every row left, the drafter's head reads none of them)
+          l.n = l.sampled
+                    ? ProposeCopy(*l.st, true, static_cast<std::size_t>(limit),
+                                  l.drafts, l.conf, &l.copy_start)
+                    : ProposeCopyGreedy(
+                          *l.st,
+                          std::min<std::size_t>(
+                              {l.budget, engine_->VerifyRows(*l.ss) - 1,
+                               static_cast<std::size_t>(std::max(room, 0))}),
+                          l.drafts, l.conf, &l.copy_start);
           if (l.n > 0) {
             l.copied = true;
             drafted = true;
