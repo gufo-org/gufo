@@ -14,13 +14,21 @@ use crate::error::Error;
 /// curl's port for a proxy URL without one.
 const DEFAULT_PORT: u16 = 1080;
 
-/// A proxy: HTTP with its `Proxy-Authorization` value, or SOCKS5 with its
-/// login and whether the proxy resolves the target (`socks5h`).
+/// A proxy: HTTP with its `Proxy-Authorization` value, or SOCKS5.
 #[derive(Debug)]
 pub(crate) struct Proxy {
     pub uri: Uri,
     pub auth: Option<HeaderValue>,
-    pub socks: Option<(bool, Option<(String, String)>)>,
+    pub socks: Option<Socks>,
+}
+
+/// A SOCKS5 proxy's settings.
+#[derive(Debug)]
+pub(crate) struct Socks {
+    /// `socks5h`: the proxy resolves the target.
+    pub remote_dns: bool,
+    /// User and password.
+    pub login: Option<(String, String)>,
 }
 
 /// The proxy for a `scheme` target on `host` (IPv6 in brackets), or `None`.
@@ -63,8 +71,9 @@ fn parse(value: &str) -> Result<Proxy, Error> {
     Ok(Proxy {
         uri: format!("{scheme}://{host}:{port}/").parse().map_err(|_| Error::ProxyUnsupported)?,
         auth: intercept.basic_auth().cloned(),
-        socks: (scheme != "http").then(|| {
-            (scheme == "socks5h", intercept.raw_auth().map(|(u, p)| (u.to_owned(), p.to_owned())))
+        socks: (scheme != "http").then(|| Socks {
+            remote_dns: scheme == "socks5h",
+            login: intercept.raw_auth().map(|(user, pass)| (user.to_owned(), pass.to_owned())),
         }),
     })
 }

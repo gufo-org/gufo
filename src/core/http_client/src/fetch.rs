@@ -70,8 +70,8 @@ async fn watch(
         if cancelled.is_some_and(|cancelled| cancelled()) {
             return Err(Error::Aborted);
         }
-        if let Some(bytes) = low_speed.filter(|_| window_end.is_some_and(|end| now >= end)) {
-            if received.get() - window.1 < bytes.0 {
+        if let Some((minimum, _)) = low_speed.filter(|_| window_end.is_some_and(|end| now >= end)) {
+            if received.get() - window.1 < minimum {
                 return Err(Error::TransferTooSlow);
             }
             window = (now, received.get());
@@ -93,8 +93,8 @@ async fn follow(
     received: &Cell<u64>,
 ) -> Result<u16, Error> {
     let allow = hooks.allow;
-    if request.max_redirects > 0 && request.method != Method::Get
-        || allow.is_some() && !request.direct
+    if (request.max_redirects > 0 && request.method != Method::Get)
+        || (allow.is_some() && !request.direct)
     {
         return Err(Error::InvalidRequest);
     }

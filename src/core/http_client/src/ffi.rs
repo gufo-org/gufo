@@ -100,7 +100,7 @@ pub unsafe extern "C" fn gufo_http_fetch(
         let method = *methods.get(request.method as usize).ok_or(Error::InvalidRequest)?;
         let watched = request.low_speed_seconds > 0 || request.cancelled.is_some();
         if request.connect_timeout_ms == 0
-            || request.total_timeout_ms == 0 && !watched
+            || (request.total_timeout_ms == 0 && !watched)
             || request.flags & !(DIRECT | HTTPS_ONLY) != 0
         {
             return Err(Error::InvalidRequest);

@@ -8,7 +8,7 @@ fn proxy_for(scheme: &str, host: &str, pairs: &[(&str, &str)]) -> String {
     match select(scheme, host, &env(pairs)) {
         Ok(Some(proxy)) => {
             let auth = proxy.auth.map(|auth| format!(" {}", auth.to_str().unwrap()));
-            let socks = proxy.socks.map(|socks| format!(" {socks:?}"));
+            let socks = proxy.socks.map(|socks| format!(" {} {:?}", socks.remote_dns, socks.login));
             format!("{}{}{}", proxy.uri, auth.unwrap_or_default(), socks.unwrap_or_default())
         }
         Ok(None) => "direct".into(),
@@ -42,11 +42,11 @@ fn proxy_lookup_follows_curl() {
     );
     assert_eq!(
         proxy_for("http", "h", &[("http_proxy", "SOCKS5://p")]),
-        "socks5://p:1080/ (false, None)"
+        "socks5://p:1080/ false None"
     );
     assert_eq!(
         proxy_for("https", "h", &[("ALL_PROXY", "socks5h://u%40x:a@p:1")]),
-        r#"socks5h://p:1/ (true, Some(("u@x", "a")))"#
+        r#"socks5h://p:1/ true Some(("u@x", "a"))"#
     );
     for refused in ["socks4://p:1", "socks4a://p", "https://p", "ftp://p", "http://", "socks5://"] {
         assert_eq!(

@@ -22,7 +22,7 @@ use tokio_rustls::client::TlsStream;
 use tower_service::Service;
 
 use crate::error::{Error, classify};
-use crate::proxy::Proxy;
+use crate::proxy::{Proxy, Socks};
 use crate::tls;
 use crate::{Allow, Env};
 
@@ -164,9 +164,9 @@ pub(crate) async fn connect(
     http.set_keepalive(Some(Duration::from_secs(60)));
     let mut tcp = Tcp::Connect(http);
     let stream = match proxy {
-        Some(Proxy { uri, socks: Some((remote, login)), .. }) => {
+        Some(Proxy { uri, socks: Some(Socks { remote_dns, login }), .. }) => {
             let opened = Tcp::Opened(Some(tcp.call(uri.clone()).await?));
-            let mut socks = SocksV5::new(uri.clone(), opened).local_dns(!remote);
+            let mut socks = SocksV5::new(uri.clone(), opened).local_dns(!remote_dns);
             if let Some((user, pass)) = login.clone() {
                 socks = socks.with_auth(user, pass);
             }
