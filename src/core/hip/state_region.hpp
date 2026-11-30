@@ -110,11 +110,12 @@ public:
   /// those rows is private to the region or unmapped, so a load may write
   /// it. Pages past the rows stay as they are. Returns, per page of `plan`,
   /// whether the region now maps the planned page; a page that could not be
-  /// mapped is left for a copy. Rows are backed afterwards only as far as
-  /// backed_rows() says: Ensure() before loading. Same thread rule as
-  /// PrepareWrite(), and SettleRemaps() once after Restore() on every region
-  /// of the restore, before anything reads, loads or maps the rows ahead. An
-  /// empty plan only releases what others share.
+  /// mapped, or the device not given access to, is left for a copy. Rows are
+  /// backed afterwards only as far as backed_rows() says: Ensure() before
+  /// loading. Same thread rule as PrepareWrite(), and SettleRemaps() once
+  /// after Restore() on every region of the restore, before anything reads,
+  /// loads or maps the rows ahead. An empty plan only releases what others
+  /// share.
   [[nodiscard]] std::vector<bool> Restore(
       std::span<const std::shared_ptr<SharedPage>> plan, std::size_t rows);
   /// After PrepareWrite() or Restore() remapped pages: lets the device reach

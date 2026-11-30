@@ -364,7 +364,7 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
           break;
       // No scratch address free: run what is queued, which unmaps the
       // aliases of the copies it runs. These stay handed out.
-      if (k == count || attempt == 1 || !pool_->SettleRemaps())
+      if (k == count || attempt == 1 || !pool_->SettleBarrier())
         break;
     }
     if (k != count) {
@@ -420,15 +420,21 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
       account_->OnUnmap(kPageBytes);
   }
   RemapBarrier::NoteRemap();
-  if (!ok) {
-    const std::size_t backed = std::min(backed_rows(), MappedPrefixRows());
-    requested_rows_ = std::min(requested_rows_, backed);
-    backed_rows_.store(backed, std::memory_order_release);
-  }
   ok = ok && hipMemSetAccess(base_ + first * kPageBytes, count * kPageBytes,
                              &access, 1) == hipSuccess;
   if (!ok) {
     (void)hipGetLastError();
+    // The device may not reach the new pages: give them back, with the
+    // copies and clears queued into them. The rows from the first are no
+    // longer backed.
+    std::vector<bool> drop(pages_.size(), false);
+    for (std::size_t p = first; p < first + count; ++p)
+      drop[p] = mapped_[p];
+    UnmapMarked(drop, true);
+    (void)hipGetLastError();
+    const std::size_t backed = std::min(backed_rows(), MappedPrefixRows());
+    requested_rows_ = std::min(requested_rows_, backed);
+    backed_rows_.store(backed, std::memory_order_release);
     SetError(error, "state page map failed");
   }
   return ok;
@@ -516,11 +522,19 @@ std::vector<bool> Region::Restore(
   // caller's barrier makes them clean now, so the pool's thread can back
   // them ahead instead of each load doing it behind the model's work.
   bool remapped = dropped;
+  // Pages the device got no access to: given back below, for the loads.
+  std::vector<bool> refused;
   std::size_t run_begin = 0, run_end = 0;
   const auto flush = [&] {
-    if (run_end != run_begin)
-      (void)hipMemSetAccess(base_ + run_begin * kPageBytes,
-                            (run_end - run_begin) * kPageBytes, &access, 1);
+    if (run_end != run_begin &&
+        hipMemSetAccess(base_ + run_begin * kPageBytes,
+                        (run_end - run_begin) * kPageBytes, &access,
+                        1) != hipSuccess) {
+      (void)hipGetLastError();
+      refused.resize(pages_.size());
+      for (std::size_t p = run_begin; p < run_end; ++p)
+        refused[p] = true;
+    }
     run_begin = run_end = 0;
   };
   for (std::size_t p = 0; p < std::min(plan.size(), pages_.size()); ++p) {
@@ -553,6 +567,16 @@ std::vector<bool> Region::Restore(
   }
   flush();
   (void)hipGetLastError();
+  if (!refused.empty()) {
+    // As above: held until the caller's SettleRemaps(), whose barrier then
+    // also cleans these addresses for the loads.
+    RemapBarrier::Hold();
+    UnmapMarked(refused, true);
+    (void)hipGetLastError();
+    remapped = true;
+    for (std::size_t p = 0; p < std::min(adopted.size(), refused.size()); ++p)
+      adopted[p] = adopted[p] && !refused[p];
+  }
   if (remapped)
     RemapBarrier::NoteRemap();
   const std::size_t backed = MappedPrefixRows();
@@ -592,6 +616,14 @@ void Region::TrimTo(std::size_t rows) {
 bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
   auto& ledger = StateLedger::Process();
   const auto& access = pool_->access();
+  // Pages of this call that need the barrier, or a clear after it, before
+  // the device may use them.
+  std::vector<bool> unsettled;
+  // Pages of this call the device may not use yet: their access is not set
+  // yet, or they are unsettled. A call that fails gives them back, so the
+  // next one maps them again and settles or clears them, instead of finding
+  // them mapped.
+  std::vector<bool> unready;
   std::size_t run_begin = 0, run_end = 0;
   const auto flush = [&]() {
     if (run_end == run_begin)
@@ -599,13 +631,27 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
     const bool ok = hipMemSetAccess(base_ + run_begin * kPageBytes,
                                     (run_end - run_begin) * kPageBytes, &access,
                                     1) == hipSuccess;
+    for (std::size_t p = run_begin; ok && p < run_end; ++p)
+      unready[p] = !unsettled.empty() && unsettled[p];
     run_begin = run_end = 0;
     return ok;
   };
+  const auto fail = [&](const char* message) {
+    (void)hipGetLastError();
+    if (!unready.empty()) {
+      // As in TrimTo(): an unmap waits for other threads' work in flight.
+      // The pool's thread holds nothing back.
+      if (!ahead)
+        RemapBarrier::Hold();
+      UnmapMarked(unready, !ahead);
+      if (!ahead)
+        RemapBarrier::Release();
+      (void)hipGetLastError();
+    }
+    SetError(error, message);
+    return false;
+  };
   std::vector<std::size_t> recycled;
-  // Pages of this call that need the barrier, or a clear after it, before
-  // the device may use them.
-  std::vector<bool> unsettled;
   std::size_t backed = shape_.rows;
   bool remapped = false;
   for (std::size_t s = 0; s < shape_.segments; ++s) {
@@ -632,8 +678,7 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       // A session under a capped budget maps only what it may charge.
       if (account_ && !account_->OnMap(kPageBytes)) {
         (void)flush();
-        SetError(error, "state memory exhausted");
-        return false;
+        return fail("state memory exhausted");
       }
       hipMemGenericAllocationHandle_t handle{};
       bool reused = false;
@@ -641,8 +686,7 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
         if (account_)
           account_->OnUnmap(kPageBytes);
         (void)flush();
-        SetError(error, "state memory exhausted");
-        return false;
+        return fail("state memory exhausted");
       }
       if (hipMemMap(base_ + p * kPageBytes, kPageBytes, 0, handle, 0) !=
           hipSuccess) {
@@ -651,13 +695,15 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
         if (account_)
           account_->OnUnmap(kPageBytes);
         (void)flush();
-        SetError(error, "state page map failed");
-        return false;
+        return fail("state page map failed");
       }
       pages_[p] = handle;
       mapped_[p] = true;
       written_here_[p] = true;
       shared_until_[p] = p * kPageBytes;
+      if (unready.empty())
+        unready.resize(pages_.size());
+      unready[p] = true;
       if (reused)
         recycled.push_back(p);
       if (dirty || reused) {
@@ -666,11 +712,8 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       }
       ledger.AddMapped(kPageBytes);
       mapped_bytes_.fetch_add(kPageBytes, std::memory_order_relaxed);
-      if (run_end != p && !flush()) {
-        (void)hipGetLastError();
-        SetError(error, "state page access failed");
-        return false;
-      }
+      if (run_end != p && !flush())
+        return fail("state page access failed");
       if (run_end == run_begin)
         run_begin = p;
       run_end = p + 1;
@@ -678,43 +721,33 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
     backed =
         std::min(backed, CoveredRows(std::max(end * kPageBytes, start), s));
   }
-  if (!flush()) {
-    (void)hipGetLastError();
-    SetError(error, "state page access failed");
-    return false;
-  }
+  if (!flush())
+    return fail("state page access failed");
   if (remapped) {
     RemapBarrier::NoteRemap();
-    if (!pool_->SettleRemaps()) {
-      // The device may still reach the old pages there. Give back what
-      // needed the barrier or the clear after it: the next call maps those
-      // pages again and settles them, instead of finding them mapped.
-      if (!unsettled.empty()) {
-        // As in TrimTo(): an unmap waits for other threads' work in flight.
-        RemapBarrier::Hold();
-        UnmapMarked(unsettled, true);
-        RemapBarrier::Release();
-      }
-      SetError(error, kNotSettled);
-      return false;
-    }
+    // The device may still reach the old pages at the dirty addresses.
+    if (!pool_->SettleBarrier())
+      return fail(kNotSettled);
   }
   // New pages are zero, as the zero-filled buffers they replace were. A
   // recycled page holds another region's rows, possibly of another type:
   // tile reads masked past a frontier must never meet NaN patterns there.
   if (!recycled.empty()) {
-    // Device work of this thread's own when it is the pool's.
-    const DeviceWorkScope work;
-    const hipStream_t stream = pool_->ZeroStream();
-    bool zeroed = stream != nullptr;
-    for (const std::size_t p : recycled)
-      zeroed = zeroed && hipMemsetAsync(base_ + p * kPageBytes, 0, kPageBytes,
-                                        stream) == hipSuccess;
-    if (!zeroed || hipStreamSynchronize(stream) != hipSuccess) {
-      (void)hipGetLastError();
-      SetError(error, "state page clear failed");
-      return false;
+    bool zeroed = false;
+    {
+      // Device work of this thread's own when it is the pool's.
+      const DeviceWorkScope work;
+      const hipStream_t stream = pool_->ZeroStream();
+      zeroed = stream != nullptr;
+      for (const std::size_t p : recycled)
+        zeroed = zeroed && hipMemsetAsync(base_ + p * kPageBytes, 0, kPageBytes,
+                                          stream) == hipSuccess;
+      // Wait even after a failure: queued clears still write the pages.
+      if (stream != nullptr && hipStreamSynchronize(stream) != hipSuccess)
+        zeroed = false;
     }
+    if (!zeroed)
+      return fail("state page clear failed");
   }
   requested_rows_ = backed;
   backed_rows_.store(backed, std::memory_order_release);

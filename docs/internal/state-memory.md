@@ -292,7 +292,30 @@ too and leaves nothing the device could use:
   running their copies and clears, then drops what is still queued.
 - Creating a region, mapping pass scratch and growing the expert stream
   store fail; a cache capture fails without evicting anything. At teardown
-  the expert stream store keeps its address ranges reserved.
+  the expert stream store keeps its address ranges reserved. The store
+  tries the barrier again 100 ms after a failure, twice as long after each
+  further one, up to 10 s, and serves misses without growing until then or
+  until a barrier elsewhere succeeds.
+
+Other failures leave nothing behind either:
+
+- A `Region::Ensure` that fails partway (the session's budget, the page
+  pool, a map, an access change or a clear) gives back every page it mapped
+  that the device may not use yet: one without access, at a dirty address
+  or not cleared. The next call maps it again. `Restore` and `PrepareWrite`
+  give back the pages whose map or access change failed.
+- A copy or clear that fails is given up, and the next `SettleRemaps` of
+  the thread that queued it fails, whichever call ran it: another thread's,
+  or one within a map or a write that needs only the barrier
+  (`PagePool::SettleBarrier`) and reports nothing else.
+- A scratch address whose unmap the driver refuses is not handed out again
+  until a later `SettleRemaps` that runs work, or a write that gives back
+  its scratch addresses, unmaps it. The page it maps returns to the pool
+  only then, even when nothing else holds it; giving free pages back to the
+  host tries that unmap first. Until then the ledger counts that page as
+  neither mapped nor pooled: no region can take it, so it does not lower
+  the outstanding bytes. An address the driver says has nothing
+  mapped any more, after it refused a run partway, is free again.
 
 The model's write or restore then fails its request, and the scheduler drops
 that session's state.
