@@ -117,6 +117,9 @@ prompts of 400 tokens, single user unless noted.
 | Acceptance estimate also by the request's recent acceptance (running average, 5 bins) | offline −0.2 to −0.8%: the drafter's probability already carries it. A perfect predictor would give +18% |
 | Target decode attention with smaller splits (window layers 128 → 64 or 32 keys per split, global layers half the chunk) | AR decode at 512 / 8K / 32K within ±0.3% (32-key splits 1.5% slower): the attention already overlaps the decode weight prefetch |
 | The convolution's first side in the coefficient GEMV's epilogue (side-0 rows permuted at load so a 16-row tile holds both taps of 8 groups; bit-identical) | proposal 2.35 ms either way: the epilogue blocks take what the separate kernel took |
+| Verification cost model with a context term (a fixed cost per step from the global visits, the per-row steps of the short-context table) instead of the table scaled by the one-row cost | offline at 16K costs (2,403 full-width cycles): true, scaled and short-context tables within 0.3% of each other (Nov 30) |
+| Window visits of a verification step in one block per key block for all rows, as the global visits (splits of absolute 128- or 160-key blocks, exact against decode) | 8K: 6 and 8 rows −0.24 / −0.5 ms, 2 to 4 rows +0 to +0.35 ms, plain decode +0.08 to +0.2 ms (9 splits or uneven 160-key splits): window visits are bound by latency and parallelism, not by their 4 MB reads (Nov 30) |
+| Decode attention K tiles read two whole rows per load instruction and staged through LDS (bit-identical) | isolated 30K-key read 690 → 530 µs, but decode at 2K +0.09 to +0.24 ms and 30K −0.1 to +0.03 ms, 4-row verification +0.13 ms: the LDS tile halves the blocks per CU (Nov 30) |
 | Batched verification capped at 16 rows | at 8 users every step hit the cap with 93% of the drafts kept; 32 rows with the cost prior extended (8 users: 24–30 rows) +7 to +12% |
 
 ## Host
