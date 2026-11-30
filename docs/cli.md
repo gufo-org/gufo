@@ -180,11 +180,20 @@ to one of: `request_timeout`, `invalid_request`, `resolve_failed`,
 `response_incomplete`, `protocol_error`, `response_too_large` or
 `internal_error`. Redirects are not followed.
 
-`gufo eval` reads proxies as curl does: `http_proxy` for `http://` servers
-(`HTTP_PROXY` is ignored except on Windows, where variable names ignore case),
-`https_proxy` or `HTTPS_PROXY` for `https://`
-servers, then `all_proxy` or `ALL_PROXY`, and skips hosts listed in `no_proxy`
-or `NO_PROXY`. Only plain `http://` proxies work; SOCKS and HTTPS proxies fail
-with `proxy_unsupported`. HTTPS servers are verified against
-`NIX_SSL_CERT_FILE` when it is set, otherwise `SSL_CERT_FILE` or
-`SSL_CERT_DIR`, otherwise the system's certificates.
+`gufo eval` uses [proxies and certificates](#proxies-and-certificates) as the
+other commands do.
+
+## Proxies and certificates
+
+`gufo eval`, `gufo model` and `gufo extension` read proxies as curl does:
+`http_proxy` for `http://` servers (`HTTP_PROXY` is ignored except on Windows,
+where variable names ignore case), `https_proxy` or `HTTPS_PROXY` for
+`https://` servers, then `all_proxy` or `ALL_PROXY`, and skip hosts listed in
+`no_proxy` or `NO_PROXY`. `http://` and SOCKS5 proxies work: `socks5://`
+resolves names locally and `socks5h://` leaves that to the proxy. SOCKS4 and
+HTTPS proxies fail with `proxy_unsupported`. The server fetches image URLs
+without a proxy.
+
+HTTPS servers are verified against `NIX_SSL_CERT_FILE` when it is set,
+otherwise `SSL_CERT_FILE` or `SSL_CERT_DIR`, otherwise the system's
+certificates.
