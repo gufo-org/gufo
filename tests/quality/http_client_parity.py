@@ -209,6 +209,10 @@ def image_cases(case, https, http, secure_port, p):
     case("image budget by length", "error:" + IMAGE_FAILED, "/status/200", budget=size - 1)
     case("image budget chunked", "error:" + IMAGE_FAILED, "/big-chunked", budget=1 << 20)
     case("image stall", "error:" + IMAGE_FAILED, "/stall", timeout=300)
+    # The real filter refuses every loopback form before connecting.
+    for host in ("127.0.0.1", "localhost", "[::1]", "2130706433"):
+        case(f"image public filter {host}", "error:" + IMAGE_FAILED, "/status/200",
+             base=f"https://{host}:{secure_port}", public=True)
 
 
 def main():
@@ -232,7 +236,7 @@ def main():
              body="", env=None, **opt):
         """opt: via (proxy requests), socks (SOCKS5 connections), mode (proxy
         CONNECT reply), timeout (ms), token, budget (image bytes), seen (the
-        origin's last request target)."""
+        origin's last request target), public (ReadImageUrl's own filter)."""
         image = name.startswith("image")
         base = bases.get(base, base) or (https if image else http)
         env = env or {}
@@ -260,6 +264,7 @@ def main():
             timeout = str(opt.get("timeout", 10000))
             if name.startswith("image"):
                 command = [args.driver, "image", base + path, str(opt.get("budget", 1 << 20)), timeout]
+                command += ["public"] if opt.get("public") else []
             else:
                 command = [args.driver, "eval", base, path, method, body_file, timeout,
                            opt.get("token", "")]
@@ -276,6 +281,8 @@ def main():
                     problems.append(f"proxy saw {len(server.records)} requests")
                 if "secret-token" in str(server.records) and base.startswith("https"):
                     problems.append("the bearer token reached the proxy")
+            if opt.get("public") and secure.records:
+                problems.append("the origin was reached")
             if "seen" in opt and secure.records[-1][0].split(" ")[1] != opt["seen"]:
                 problems.append(f"origin saw {secure.records[-1][0]}")
             if "timeout" in opt and seconds > 5:

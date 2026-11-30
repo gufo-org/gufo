@@ -1094,6 +1094,26 @@ void TestTextOnlyBackendRefusesImagesBeforeReading() {
   assert(server.backend->calls == calls);
 }
 
+// The server reads image URLs on its blocking threads, where the HTTP client
+// runs its own runtime. Loopback destinations are refused before connecting,
+// with the ordinary message rather than an internal failure.
+void TestImageUrlsRefuseLoopback() {
+  RunningServer server;
+  server.backend->image_support = true;
+  for (const auto* url :
+       {"https://127.0.0.1:9/x.png", "https://localhost:9/x.png",
+        "https://[::1]:9/x.png"}) {
+    const std::string body =
+        std::string(R"({"max_tokens":8,"messages":[{"role":"user","content":[)"
+                    R"({"type":"image","source":{"type":"url","url":")") +
+        url + R"("}}]}]})";
+    const auto rejected = server.Post("/v1/messages", body);
+    ExpectStatus(rejected, 400);
+    assert(rejected.find("cannot download image within size/time limits") !=
+           std::string::npos);
+  }
+}
+
 void TestCompatibilityRequests() {
   RunningServer server;
   server.backend->image_support = true;
@@ -4296,6 +4316,7 @@ int main() {
   TestLlamaSlotsAndMetrics();
   TestCompatibilityRequests();
   TestTextOnlyBackendRefusesImagesBeforeReading();
+  TestImageUrlsRefuseLoopback();
   TestResponsesToolImages();
   TestModelInputModalities();
   TestServedModelNames();

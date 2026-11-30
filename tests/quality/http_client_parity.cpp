@@ -3,7 +3,9 @@
 //
 // http_client_parity eval BASE_URL PATH GET|POST BODY_FILE TIMEOUT_MS TOKEN
 // http_client_parity image URL BUDGET_BYTES TIMEOUT_MS
-//   Images may come only from 127.0.0.1.
+//   [public]
+//   Images may come only from 127.0.0.1, or with `public` only from public
+//   addresses.
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -56,14 +58,16 @@ bool Loopback(std::span<const std::uint8_t> address) noexcept {
          address[2] == 0 && address[3] == 1;
 }
 
-template<class Fetch>
-std::string Image(Fetch fetch, char** argv) {
+// `public` reads through ReadImageUrl, which allows public addresses only.
+std::string Image(char** argv, bool public_only) {
   gufo::core::ImageReadBudget budget;
   budget.remaining_bytes = std::stoull(argv[3]);
   budget.deadline = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(std::stoll(argv[4]));
   try {
-    const auto bytes = fetch(argv[2], budget, Loopback);
+    const auto bytes =
+        public_only ? gufo::core::ReadImageUrl(argv[2], budget)
+                    : gufo::core::FetchMediaUrl(argv[2], budget, Loopback);
     return "{\"ok\":true" + Body(bytes) +
            ",\"remaining\":" + std::to_string(budget.remaining_bytes) + "}";
   } catch (const std::exception& error) {
@@ -75,7 +79,8 @@ std::string Image(Fetch fetch, char** argv) {
 
 int main(int argc, char** argv) {
   const std::string_view profile = argc > 1 ? argv[1] : "";
-  if (!(profile == "eval" && argc == 8) && !(profile == "image" && argc == 5)) {
+  const bool image = profile == "image" && (argc == 5 || argc == 6);
+  if (!(profile == "eval" && argc == 8) && !image) {
     std::cerr
         << "usage: http_client_parity eval BASE_URL PATH GET|POST "
            "BODY_FILE TIMEOUT_MS TOKEN\n"
@@ -83,7 +88,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (profile == "image") {
-    std::cout << Image(gufo::core::FetchMediaUrl, argv) << "\n";
+    std::cout << Image(argv, argc == 6 && std::string_view(argv[5]) == "public")
+              << "\n";
     return 0;
   }
   std::ifstream file(argv[5], std::ios::binary);
