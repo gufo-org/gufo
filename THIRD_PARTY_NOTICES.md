@@ -22,7 +22,7 @@ Non-Nix builds must retain the notices of the versions they actually distribute.
 | Composable Kernel | Adapted short-attention arithmetic; no library/header dependency | `MIT` | ROCm 7.2.3; flake.lock | [ROCm/composable_kernel](https://github.com/ROCm/composable_kernel) |
 | ICU | Linked; Unicode normalization/tokenization | `Unicode-3.0` | 78.3; flake.lock | [unicode-org/icu](https://github.com/unicode-org/icu) |
 | curl / libcurl | Linked; image HTTPS and evaluation client | `curl` | 8.21.0; flake.lock | [curl/curl](https://github.com/curl/curl) |
-| OpenSSL | Linked; cryptographic hashes and HTTPS dependency | `Apache-2.0` | 3.6.3; flake.lock | [openssl/openssl](https://github.com/openssl/openssl) |
+| OpenSSL | Linked through libcurl for HTTPS | `Apache-2.0` | 3.6.3; flake.lock | [openssl/openssl](https://github.com/openssl/openssl) |
 | libwebp | Linked; WebP decoding | `BSD-3-Clause` | 1.6.0; flake.lock | [webmproject/libwebp](https://chromium.googlesource.com/webm/libwebp) |
 | libopus | Linked; Ogg Opus audio decoding; [license text](licenses/libopus.txt) | `BSD-3-Clause` | 1.6.1; flake.lock | [xiph/opus](https://github.com/xiph/opus) |
 | Loom / hrx-system | `libloom_text_embed`, loaded at run time by the loom extension; built from source with the third-party libraries its `MODULE.cmake.lock` pins, linked statically; [license](https://github.com/ROCm/hrx-system/blob/0cd370f2baaa0cfef47cc23007f1a109906f8a52/LICENSE), installed beside the library | `Apache-2.0 WITH LLVM-exception` | v0.2.0 (`0cd370f2baaa0cfef47cc23007f1a109906f8a52`); `src/models/loom/runtime.cmake`, `.devops/nix/hrx/loom-runtime.nix` | [ROCm/hrx-system](https://github.com/ROCm/hrx-system) |
