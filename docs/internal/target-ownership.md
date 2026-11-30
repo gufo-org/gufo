@@ -39,6 +39,7 @@ As of November 2026:
 | Directory | Target | Claimed consumers | Tests and tools |
 | --- | --- | --- | --- |
 | `src/models/embedding_gemma2` | `gufo_embedding_gemma2` | none | 0 |
+| `src/models/inkling2` | `gufo_inkling2` | none | 2 |
 | `src/models/minimax_h3` | `gufo_minimax_h3` | none | 16 |
 | `src/models/qwen` | `gufo_qwen27b` | none | 2 |
 | `src/models/qwen38_flash_next` | `gufo_qwen38_flash_next` | `bench_cli_test` | 0 |
