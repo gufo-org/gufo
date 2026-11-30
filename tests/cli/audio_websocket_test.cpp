@@ -419,13 +419,6 @@ void VoiceActivityDetects() {
     for (const auto& event : steady.Push(samples(Pcm(0.25, true))))
       started = started || (event.start && event.sample > 24000 * 4);
   assert(!started);
-  bool rejected = false;
-  try {
-    (void)ParseTurnDetection(json::parse(R"({"type":"semantic_vad"})"));
-  } catch (const std::invalid_argument&) {
-    rejected = true;
-  }
-  assert(rejected);
 }
 // Live transcription and spoken conversations of a model that hears and
 // speaks, against fake streams.

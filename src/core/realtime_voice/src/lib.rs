@@ -3,6 +3,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod session;
+pub mod transcription;
 
 use std::ffi::c_void;
 

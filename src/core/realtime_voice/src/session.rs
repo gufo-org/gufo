@@ -13,14 +13,14 @@ use gufo_json::{Limits, Number, Numbers, Object, Value, ValueError, dump, parse_
 pub const SAMPLE_RATE: u32 = 24_000;
 /// One user turn holds at most two minutes of audio.
 pub const MAX_TURN_SAMPLES: usize = 120 * SAMPLE_RATE as usize;
-const MAX_TURN_BYTES: usize = MAX_TURN_SAMPLES * 2;
+pub(crate) const MAX_TURN_BYTES: usize = MAX_TURN_SAMPLES * 2;
 const MIN_COMMIT_SAMPLES: usize = SAMPLE_RATE as usize / 10;
 const MAX_INSTRUCTIONS_BYTES: usize = 65_536;
 const MAX_TOOLS: usize = 64;
 const MAX_OUTPUT_TOKENS: usize = 4_096;
 const MAX_PENDING_OUTPUTS: usize = 64;
-const MAX_TRANSCRIPTION_PROMPT_BYTES: usize = 16_384;
-const MAX_NAME_BYTES: usize = 64;
+pub(crate) const MAX_TRANSCRIPTION_PROMPT_BYTES: usize = 16_384;
+pub(crate) const MAX_NAME_BYTES: usize = 64;
 /// System message items and the session's instructions, together.
 const MAX_SYSTEM_BYTES: usize = 256 << 10;
 const MAX_SYSTEM_ITEMS: usize = 64;
@@ -153,24 +153,38 @@ struct SystemItem {
     before: String,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     id: String,
     sequence: AtomicUsize,
     items: AtomicUsize,
 }
 
 impl Shared {
+    pub(crate) fn new(id: String) -> Self {
+        Self {
+            id,
+            sequence: AtomicUsize::new(0),
+            items: AtomicUsize::new(0),
+        }
+    }
+
     fn next_event_id(&self) -> String {
         let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         format!("event_{}_{}", self.id, seq)
     }
 
-    fn next_item_id(&self) -> String {
+    pub(crate) fn next_item_id(&self) -> String {
         let n = self.items.fetch_add(1, Ordering::Relaxed) + 1;
         format!("item_{}_{}", self.id, n)
     }
 
-    fn format_event(&self, mut event: Object) -> String {
+    /// The id `next_item_id` returns next.
+    pub(crate) fn peek_item_id(&self) -> String {
+        let n = self.items.load(Ordering::Relaxed) + 1;
+        format!("item_{}_{}", self.id, n)
+    }
+
+    pub(crate) fn format_event(&self, mut event: Object) -> String {
         set_member(&mut event, "event_id", Value::String(self.next_event_id()));
         dump_json(&Value::Object(event))
     }
@@ -184,7 +198,7 @@ impl Shared {
         self.format_event(event)
     }
 
-    fn error_event(&self, message: &str, client_event: &str, code: &str) -> String {
+    pub(crate) fn error_event(&self, message: &str, client_event: &str, code: &str) -> String {
         let mut error = Object::new();
         push_member(
             &mut error,
@@ -252,11 +266,7 @@ impl Session {
             set_member(obj, "model", Value::String(model));
         }
         Self {
-            shared: Shared {
-                id,
-                sequence: AtomicUsize::new(0),
-                items: AtomicUsize::new(0),
-            },
+            shared: Shared::new(id),
             state: Mutex::new(State {
                 config,
                 settings: Settings::default(),
@@ -1888,7 +1898,7 @@ fn push_json_escaped(out: &mut String, text: &str) {
     }
 }
 
-fn previous_item_value(previous: &str) -> Value {
+pub(crate) fn previous_item_value(previous: &str) -> Value {
     if previous.is_empty() {
         Value::Null
     } else {
@@ -1900,7 +1910,7 @@ fn dump_json(value: &Value) -> String {
     dump(value, Numbers::AsParsed).expect("JSON serialization out of memory")
 }
 
-fn format_json_error(err: ValueError) -> String {
+pub(crate) fn format_json_error(err: ValueError) -> String {
     match err {
         ValueError::Rejected(reason) => format!("JSON parse error: {reason}"),
         ValueError::TooLarge => "JSON input too large".to_string(),
@@ -1913,19 +1923,19 @@ fn is_null(value: &Value) -> bool {
     matches!(value, Value::Null)
 }
 
-fn as_f64(value: &Value) -> Option<f64> {
+pub(crate) fn as_f64(value: &Value) -> Option<f64> {
     value.as_number().map(Number::value)
 }
 
-fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
+pub(crate) fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
     obj.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn push_member(obj: &mut Object, key: &str, value: Value) {
+pub(crate) fn push_member(obj: &mut Object, key: &str, value: Value) {
     let _ = obj.push(key.to_string(), value);
 }
 
-fn set_member(obj: &mut Object, key: &str, value: Value) {
+pub(crate) fn set_member(obj: &mut Object, key: &str, value: Value) {
     if let Some(slot) = obj.get_mut(key) {
         *slot = value;
     } else {
@@ -1933,7 +1943,7 @@ fn set_member(obj: &mut Object, key: &str, value: Value) {
     }
 }
 
-fn num_i64(v: i64) -> Value {
+pub(crate) fn num_i64(v: i64) -> Value {
     Value::Number(Number::new(v as f64).expect("i64 is finite"))
 }
 
@@ -1941,7 +1951,7 @@ fn num_f64(v: f64) -> Value {
     Value::Number(Number::new(v).expect("number is finite"))
 }
 
-fn check_members(obj: &Object, allowed: &[&str], what: &str) -> Result<(), String> {
+pub(crate) fn check_members(obj: &Object, allowed: &[&str], what: &str) -> Result<(), String> {
     for (name, _) in obj.members() {
         if !allowed.contains(&name.as_str()) {
             return Err(format!("unsupported {what} field: {name}"));
@@ -1963,24 +1973,25 @@ fn check_object_members<'a>(
 }
 
 fn decode_audio_pcm(audio: Option<&Value>) -> Result<Vec<u8>, String> {
-    let err = || "audio must be base64 PCM16 (mono, 24 kHz)".to_string();
-    let Some(text) = audio.and_then(Value::as_str) else {
-        return Err(err());
-    };
+    audio
+        .and_then(Value::as_str)
+        .and_then(|text| decode_pcm16(text, MAX_TURN_BYTES))
+        .ok_or_else(|| "audio must be base64 PCM16 (mono, 24 kHz)".to_string())
+}
+
+/// Strict canonical base64 of an even number of bytes, at most `limit`.
+pub(crate) fn decode_pcm16(text: &str, limit: usize) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) || bytes.len() / 4 > MAX_TURN_BYTES.div_ceil(3) {
-        return Err(err());
+    if !bytes.len().is_multiple_of(4) || bytes.len() / 4 > limit.div_ceil(3) {
+        return None;
     }
     let cap = gufo_base64::decoded_capacity(bytes.len());
     let mut out = Vec::new();
-    out.try_reserve_exact(cap).map_err(|_| err())?;
+    out.try_reserve_exact(cap).ok()?;
     out.resize(cap, 0);
-    let written = gufo_base64::decode(bytes, true, MAX_TURN_BYTES, &mut out).map_err(|_| err())?;
+    let written = gufo_base64::decode(bytes, true, limit, &mut out).ok()?;
     out.truncate(written);
-    if !out.len().is_multiple_of(2) {
-        return Err(err());
-    }
-    Ok(out)
+    out.len().is_multiple_of(2).then_some(out)
 }
 
 #[cfg(test)]
@@ -2224,7 +2235,7 @@ fn check_audio_format(format: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_turn_detection(value: &Value) -> Result<Option<VadSettings>, String> {
+pub(crate) fn parse_turn_detection(value: &Value) -> Result<Option<VadSettings>, String> {
     if is_null(value) {
         return Ok(None);
     }
@@ -2284,7 +2295,7 @@ fn parse_turn_detection(value: &Value) -> Result<Option<VadSettings>, String> {
     Ok(Some(settings))
 }
 
-fn turn_detection_json(vad: Option<VadSettings>) -> Value {
+pub(crate) fn turn_detection_json(vad: Option<VadSettings>) -> Value {
     let Some(vad) = vad else {
         return Value::Null;
     };
