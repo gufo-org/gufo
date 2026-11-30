@@ -43,6 +43,44 @@ pub unsafe fn output<'a, T>(data: *mut T, len: usize) -> Option<&'a mut [T]> {
     }
 }
 
+/// A C byte range, `{ const uint8_t* data; size_t len; }` in each header;
+/// `data` may be null only when `len` is 0.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Text {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+impl Text {
+    /// Lends `bytes` to C for as long as they live.
+    pub fn new(bytes: &[u8]) -> Self {
+        Self {
+            data: pointer(bytes),
+            len: bytes.len(),
+        }
+    }
+
+    /// The bytes, or `None` when `data` is null with a nonzero length.
+    ///
+    /// # Safety
+    /// As `input`, for the lifetime the caller picks.
+    #[allow(unsafe_code)]
+    pub unsafe fn get<'a>(self) -> Option<&'a [u8]> {
+        // SAFETY: the caller guarantees the range.
+        unsafe { input(self.data, self.len) }
+    }
+}
+
+/// The address of `bytes` for C: an empty slice's may dangle, so C gets null.
+pub fn pointer(bytes: &[u8]) -> *const u8 {
+    if bytes.is_empty() {
+        std::ptr::null()
+    } else {
+        bytes.as_ptr()
+    }
+}
+
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {
@@ -66,6 +104,16 @@ mod tests {
             assert_eq!(input(values.as_ptr(), 2), Some(&values[..]));
             output(values.as_mut_ptr(), 2).unwrap()[1] = 9;
             assert_eq!(values, [1, 9]);
+            assert!(Text::new(&[]).data.is_null());
+            assert_eq!(Text::new(b"ab").get(), Some(&b"ab"[..]));
+            assert!(
+                Text {
+                    data: std::ptr::null(),
+                    len: 1
+                }
+                .get()
+                .is_none()
+            );
         }
     }
 }

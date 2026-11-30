@@ -1163,6 +1163,17 @@ endfunction()
   set_tests_properties(embedding_request_test PROPERTIES
     LABELS "cpu;server;api;embedding;correctness")
 
+  # The Rust image request decoder against the frozen C++ handlers; no
+  # sockets, device or model.
+  add_executable(image_request_test
+    tests/cli/image_request_test.cpp
+    tests/cli/image_api_reference.cpp
+    tests/cli/sdapi_reference.cpp)
+  target_link_libraries(image_request_test PRIVATE gufo_http gufo_llm_cli)
+  add_test(NAME image_request_test COMMAND image_request_test)
+  set_tests_properties(image_request_test PROPERTIES
+    LABELS "cpu;server;api;image;correctness")
+
   # The Rust speech request decoder against the frozen C++ handler; no
   # sockets, device or model.
   add_executable(speech_request_test

@@ -12,7 +12,7 @@ mod options;
 
 use error::bad_request;
 pub use error::{Failure, Outcome, Rejection};
-use gufo_ffi::guard;
+use gufo_ffi::{guard, pointer};
 use gufo_json::access::non_null;
 use gufo_json::{Limits, Value, ValueError, parse_value};
 use input::Draft;
@@ -150,15 +150,6 @@ struct Callbacks {
     input: unsafe extern "C" fn(*mut c_void) -> c_int,
     part: unsafe extern "C" fn(*mut c_void, GufoEmbeddingPart, Bytes, usize) -> c_int,
     reject: unsafe extern "C" fn(*mut c_void, i32, Bytes, usize, Bytes, usize),
-}
-
-/// An empty buffer's pointer may dangle; C++ gets null instead.
-fn pointer(bytes: &[u8]) -> Bytes {
-    if bytes.is_empty() {
-        std::ptr::null()
-    } else {
-        bytes.as_ptr()
-    }
 }
 
 // SAFETY (every call below): the caller of `gufo_embedding_decode` allows

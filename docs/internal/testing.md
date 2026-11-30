@@ -262,6 +262,28 @@ difference. It runs in `check-pr`; the crate's Rust tests cover number and
 size edges, the voice fallback, callback order, the C ABI and, under a failing
 allocator, the parse rejection instead of an abort.
 
+`image_request_test` checks the Rust image request decoder
+(`src/core/image_request`) through its C++ callers in
+`src/cli/serve/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
+C++ handlers it replaced (`tests/cli/image_api_reference.cpp` and
+`tests/cli/sdapi_reference.cpp`). Each request runs on both handlers, for
+`/v1/images/generations`, `/v1/images/edits`, `/sdapi/v1/txt2img` and
+`/sdapi/v1/img2img`, each with its own service and recording runner. The
+settings cover every capability with shared adapter file names and a default
+adapter, no capabilities and no adapters, and edits with image to image but no
+guidance. The responses (status, reason, headers and body) and every image
+request each runner receives must match, with floats compared by bit pattern
+and images by size and pixel hash. An accepted request whose seeds differ
+runs again on both handlers, so a drawn seed is compared by its position. Bodies come from seeded valid members per
+setting and seeded mutations (dropped, null, retyped, repeated and bound
+members, size strings, adapter lists and truncation), plus fixed edge cases:
+inline and uploaded images, canvases, non-UTF-8 form fields, and the form's
+image, field and size limits. The test prints its case and acceptance counts
+per endpoint and setting, its difference count and the time per path, and
+fails on any difference. It runs in `check-pr`; the crate's Rust tests cover
+size and number edges, adapter sums, the combined 32-megapixel upload limit,
+the C ABI and, under a failing allocator, rejections instead of an abort.
+
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
 (`src/core/cache_manifest`), through `src/cache/disk.hpp`, with expected
 results. Manifests with row, window and private-state components encode to the

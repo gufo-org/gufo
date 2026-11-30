@@ -8,7 +8,7 @@
 mod options;
 mod voice;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, pointer};
 use gufo_json::{Limits, Value, parse_value};
 use std::borrow::Cow;
 use std::ffi::{c_int, c_void};
@@ -29,12 +29,7 @@ pub enum GufoSpeechDecode {
 pub const UNSUPPORTED: u8 = 0;
 pub const REQUIRED: u8 = 2;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSpeechText {
-    pub data: *const u8,
-    pub len: usize,
-}
+pub use gufo_ffi::Text as GufoSpeechText;
 
 #[repr(C)]
 pub struct GufoSpeechConditioning {
@@ -139,7 +134,7 @@ impl<'a> Voices<'a> {
         // SAFETY: the caller guarantees each entry.
         entries
             .iter()
-            .all(|entry| unsafe { text(*entry) }.is_some())
+            .all(|entry| unsafe { entry.get() }.is_some())
             .then_some(Self(entries))
     }
 
@@ -147,7 +142,7 @@ impl<'a> Voices<'a> {
         // SAFETY: `new` checked each entry under the caller's guarantee.
         self.0
             .iter()
-            .map(|entry| unsafe { text(*entry) }.unwrap_or_default())
+            .map(|entry| unsafe { entry.get() }.unwrap_or_default())
     }
 }
 
@@ -212,11 +207,11 @@ pub fn decode<'h>(
     options.speaker_embedding_only = u8::from(voice.speaker_embedding_only);
     options::read(&root, &mut options)?;
     host.accept(&GufoSpeechStrings {
-        text: borrow(input.as_bytes()),
-        speaker: borrow(voice.speaker),
-        language: borrow(gufo_json::access::member_str(&root, "language").as_bytes()),
-        instruct: borrow(voice.instruct.as_bytes()),
-        reference_text: borrow(voice.reference_text),
+        text: GufoSpeechText::new(input.as_bytes()),
+        speaker: GufoSpeechText::new(voice.speaker),
+        language: GufoSpeechText::new(gufo_json::access::member_str(&root, "language").as_bytes()),
+        instruct: GufoSpeechText::new(voice.instruct.as_bytes()),
+        reference_text: GufoSpeechText::new(voice.reference_text),
     })?;
     Ok(options)
 }
@@ -230,30 +225,6 @@ struct Callbacks {
         unsafe extern "C" fn(*mut c_void, Bytes, usize, *mut Bytes, *mut usize) -> c_int,
     accept: unsafe extern "C" fn(*mut c_void, *const GufoSpeechStrings) -> c_int,
     reject: unsafe extern "C" fn(*mut c_void, i32, Bytes, usize, Bytes, usize),
-}
-
-/// An empty buffer's pointer may dangle; C++ gets null instead.
-fn pointer(bytes: &[u8]) -> Bytes {
-    if bytes.is_empty() {
-        std::ptr::null()
-    } else {
-        bytes.as_ptr()
-    }
-}
-
-fn borrow(bytes: &[u8]) -> GufoSpeechText {
-    GufoSpeechText {
-        data: pointer(bytes),
-        len: bytes.len(),
-    }
-}
-
-/// # Safety
-/// As `gufo_ffi::input`, for the lifetime the caller picks.
-#[allow(unsafe_code)]
-unsafe fn text<'a>(text: GufoSpeechText) -> Option<&'a [u8]> {
-    // SAFETY: the caller guarantees the range.
-    unsafe { gufo_ffi::input(text.data, text.len) }
 }
 
 // SAFETY (every call below): the caller of `gufo_speech_decode` allows
@@ -375,7 +346,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
         let (Some(voices), Some(default_voice), true) = (
             unsafe { gufo_ffi::input(raw.voices, raw.voice_count) }
                 .and_then(|voices| unsafe { Voices::new(voices) }),
-            unsafe { text(raw.default_voice) },
+            unsafe { raw.default_voice.get() },
             raw.reference_audio <= REQUIRED && raw.instructions <= REQUIRED,
         ) else {
             return GufoSpeechDecode::Internal;

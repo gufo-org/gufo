@@ -18,6 +18,7 @@ extern crate gufo_generation_parse;
 extern crate gufo_gguf;
 extern crate gufo_http;
 extern crate gufo_http_server;
+extern crate gufo_image_request;
 extern crate gufo_jpeg_decode;
 extern crate gufo_json;
 extern crate gufo_json_schema;
