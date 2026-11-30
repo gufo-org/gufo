@@ -63,8 +63,9 @@ public:
       std::size_t depth) const {
     if (context_count_ == 0)
       return std::nullopt;
-    std::array<double, kContextSamples> rest{};
-    std::array<double, kContextSamples*(kContextSamples - 1) / 2> slopes{};
+    // Fill only the prefixes used by the fits below.
+    std::array<double, kContextSamples> rest;
+    std::array<double, kContextSamples*(kContextSamples - 1) / 2> slopes;
     std::size_t pairs = 0;
     double deepest = 0;
     for (std::size_t i = 0; i < context_count_; ++i) {
