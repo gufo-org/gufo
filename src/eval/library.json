@@ -21,7 +21,7 @@
     {
       "target": "http_client_parity",
       "source": "src/eval/http_client.cpp",
-      "reason": "The parity driver runs the client beside the frozen curl reference and links nothing else from the eval tier."
+      "reason": "The parity driver runs the client against local fixtures and links nothing else from the eval tier."
     }
   ]
 }

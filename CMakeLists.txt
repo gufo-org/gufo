@@ -1829,15 +1829,12 @@ endfunction()
   set_tests_properties(eval_http_client_test PROPERTIES LABELS "cpu;quality;eval;http")
   endif()
 
-  # The Rust HTTP client against the frozen curl clients it replaced, through
-  # local HTTP, HTTPS and proxy fixtures: the eval client and image URLs.
+  # The Rust HTTP client against the results of the curl clients it replaced,
+  # through local HTTP, HTTPS and proxy fixtures: eval requests and image URLs.
   add_executable(http_client_parity
-    tests/quality/http_client_parity.cpp
-    tests/quality/eval_http_client_reference.cpp
-    tests/quality/image_url_reference.cpp
-    src/eval/http_client.cpp)
+    tests/quality/http_client_parity.cpp src/eval/http_client.cpp)
   target_include_directories(http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(http_client_parity PRIVATE CURL::libcurl gufo_core Threads::Threads)
+  target_link_libraries(http_client_parity PRIVATE gufo_core Threads::Threads)
   add_test(NAME http_client_parity_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_parity.py

@@ -1,10 +1,9 @@
-// Runs one request through the frozen curl client and then the Rust client,
-// in one process and one environment, and prints both results as one JSON
-// line for tests/quality/http_client_parity.py.
+// Runs one request through the eval client or the image URL download and
+// prints the result as one JSON line for tests/quality/http_client_parity.py.
 //
 // http_client_parity eval BASE_URL PATH GET|POST BODY_FILE TIMEOUT_MS TOKEN
 // http_client_parity image URL BUDGET_BYTES TIMEOUT_MS
-//   Either may end with rust-only. Images may come only from 127.0.0.1.
+//   Images may come only from 127.0.0.1.
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -20,8 +19,6 @@
 #include "src/core/crypto/sha256.hpp"
 #include "src/core/image_fetch.hpp"
 #include "src/eval/http_client.hpp"
-#include "tests/quality/eval_http_client_reference.hpp"
-#include "tests/quality/image_url_reference.hpp"
 
 namespace {
 
@@ -78,30 +75,21 @@ std::string Image(Fetch fetch, char** argv) {
 
 int main(int argc, char** argv) {
   const std::string_view profile = argc > 1 ? argv[1] : "";
-  const int fixed = profile == "eval" ? 8 : profile == "image" ? 5 : 0;
-  if (fixed == 0 || (argc != fixed && argc != fixed + 1)) {
-    std::cerr << "usage: http_client_parity eval BASE_URL PATH GET|POST "
-                 "BODY_FILE TIMEOUT_MS TOKEN [rust-only]\n"
-                 "       http_client_parity image URL BUDGET_BYTES "
-                 "TIMEOUT_MS [rust-only]\n";
+  if (!(profile == "eval" && argc == 8) && !(profile == "image" && argc == 5)) {
+    std::cerr
+        << "usage: http_client_parity eval BASE_URL PATH GET|POST "
+           "BODY_FILE TIMEOUT_MS TOKEN\n"
+           "       http_client_parity image URL BUDGET_BYTES TIMEOUT_MS\n";
     return 2;
   }
-  const bool reference = argc == fixed;
-  std::string expected = "null", rust;
   if (profile == "image") {
-    if (reference)
-      expected = Image(gufo::core::reference::FetchMediaUrl, argv);
-    rust = Image(gufo::core::FetchMediaUrl, argv);
-  } else {
-    std::ifstream file(argv[5], std::ios::binary);
-    const std::string body{std::istreambuf_iterator<char>(file), {}};
-    const std::chrono::milliseconds timeout(std::stoll(argv[6]));
-    if (reference)
-      expected =
-          Run(gufo::eval::reference::HttpClient(argv[2], argv[7], timeout),
-              argv[4], argv[3], body);
-    rust = Run(gufo::eval::HttpClient(argv[2], argv[7], timeout), argv[4],
-               argv[3], body);
+    std::cout << Image(gufo::core::FetchMediaUrl, argv) << "\n";
+    return 0;
   }
-  std::cout << "{\"reference\":" << expected << ",\"rust\":" << rust << "}\n";
+  std::ifstream file(argv[5], std::ios::binary);
+  const std::string body{std::istreambuf_iterator<char>(file), {}};
+  const std::chrono::milliseconds timeout(std::stoll(argv[6]));
+  std::cout << Run(gufo::eval::HttpClient(argv[2], argv[7], timeout), argv[4],
+                   argv[3], body)
+            << "\n";
 }

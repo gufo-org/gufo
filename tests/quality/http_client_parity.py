@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Compares the Rust HTTP client with the frozen curl clients it replaced.
+"""Checks the Rust HTTP client against the results of the curl clients it
+replaced, which an earlier version of this test compared it with.
 
 Each case runs http_client_parity once, with its own environment, against
 local HTTP, HTTPS, HTTP proxy and SOCKS5 proxy fixtures that record every
 request head: `eval` cases through the eval client, `image` cases through the
-image URL download (addresses limited to 127.0.0.1). Both clients must give the
-expected result (curl codes mapped to the Rust names) and send the same heads,
-ignoring (and reporting) header order and case, Proxy-Connection and Expect.
-Unknown differences fail."""
+image URL download (addresses limited to 127.0.0.1). Each must give its
+expected result, reach the proxies the expected number of times, keep the
+bearer token from them and, where a case names one, request the expected
+target from the origin."""
 
 import argparse
 import json
@@ -19,19 +20,9 @@ import time
 
 from http_fixtures import Server, close_hard, header, proxy, read_head, socks5, tls
 
-# curl's CURLcode -> the Rust client's names (docs/cli.md).
-CURL_CODES = {
-    1: "invalid_request", 3: "invalid_request", 43: "invalid_request", 5: "resolve_failed",
-    6: "resolve_failed", 7: "connect_failed", 8: "protocol_error", 18: "response_incomplete",
-    23: "response_too_large", 35: "tls_failed", 52: "response_incomplete", 55: "transfer_failed",
-    56: "transfer_failed", 60: "certificate_invalid", 77: "tls_roots_unavailable",
-    97: "proxy_failed"}
-# CONNECT refusals: curl 8.22 reports a connect failure.
-CONNECT_CODES = {7: "proxy_failed", 56: "proxy_failed"}
-IGNORED = {"proxy-connection", "expect"}
 CLEARED = ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy",
            "ALL_PROXY", "no_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
-           "NIX_SSL_CERT_FILE", "CURL_CA_BUNDLE")
+           "NIX_SSL_CERT_FILE")
 BIG = 64 * 1024 * 1024 + 1
 IMAGE_FAILED = "cannot download image within size/time limits"
 
@@ -93,28 +84,10 @@ def origin(server, conn):
     return None
 
 
-def normalized(head):
-    return head[0], sorted((k.lower(), v) for k, v in head[1] if k.lower() not in IGNORED)
-
-
-def ignored(heads):
-    """The differences the comparison ignored."""
-    names = [[k for k, _ in head[1] if k.lower() not in IGNORED] for head in heads]
-    found = {k.lower() for k, _ in heads[0][1]} ^ {k.lower() for k, _ in heads[1][1]}
-    return (found & IGNORED) | ({"header order or case"} if names[0] != names[1] else set())
-
-
-def outcome(result, connect_refusal=False):
+def outcome(result):
     if "ok" in result:  # image
         return f"ok:{result['body_length']}" if result["ok"] else f"error:{result['error']}"
-    if result["transport_ok"]:
-        return f"status:{result['status_code']}"
-    code = result["transport_code"]
-    if code.startswith("curl_"):
-        number = int(code[5:])
-        mapped = (CONNECT_CODES if connect_refusal else {}).get(number, CURL_CODES.get(number))
-        return mapped or f"unmapped:{code}"
-    return code
+    return f"status:{result['status_code']}" if result["transport_ok"] else result["transport_code"]
 
 
 def eval_cases(case, http, https, p, socks, fx, secure_port):
@@ -137,9 +110,9 @@ def eval_cases(case, http, https, p, socks, fx, secure_port):
          env={"NIX_SSL_CERT_FILE": fx("ca.pem"), "SSL_CERT_FILE": fx("self-signed.pem")})
     for name, cert in (("untrusted", "untrusted"), ("name mismatch", "wrong")):
         case(f"https {name}", "certificate_invalid", base=cert, env=ca)
-    # libcurl leaves an empty bundle to OpenSSL's default paths.
-    case("https no roots", "tls_roots_unavailable", base=https,
-         env={"SSL_CERT_FILE": os.devnull}, ref="certificate_invalid")
+    # libcurl gave certificate_invalid: it left an empty bundle to OpenSSL's
+    # default paths.
+    case("https no roots", "tls_roots_unavailable", base=https, env={"SSL_CERT_FILE": os.devnull})
     case("http_proxy", env={"http_proxy": p}, via=1)
     case("http_proxy post", path="/echo", method="POST", body=chat,
          env={"http_proxy": f"http://{p}"}, via=1, **token)
@@ -167,10 +140,9 @@ def eval_cases(case, http, https, p, socks, fx, secure_port):
     case("socks5 proxy", env={"http_proxy": f"socks5://{socks}"}, socks=1)
     case("socks5h proxy", path="/echo", method="POST", body=chat, base=https,
          env={**ca, "all_proxy": f"socks5h://u:p@{socks}"}, socks=1, **token)
-    case("socks4 proxy", "proxy_unsupported", env={"http_proxy": f"socks4://{socks}"},
-         rust_only=True)
-    case("https proxy", "proxy_unsupported", base=https,
-         env={**ca, "https_proxy": f"https://{p}"}, rust_only=True)
+    # curl supported both.
+    case("socks4 proxy", "proxy_unsupported", env={"http_proxy": f"socks4://{socks}"})
+    case("https proxy", "proxy_unsupported", base=https, env={**ca, "https_proxy": f"https://{p}"})
     case("stall", "request_timeout", "/stall", timeout=300)
     case("stall post", "request_timeout", "/stall", method="POST", body=chat, timeout=300)
     case("trickle", "request_timeout", "/trickle", timeout=300)
@@ -208,12 +180,15 @@ def image_cases(case, https, http, secure_port, p):
     case("image 302 without Location", "ok:2", "/no-location")
     for status in (300, 301, 302, 303, 304, 307, 308):
         case(f"image {status} followed", ok, to(status, "/status/200"))
-    for name, location in (("absolute", f"{https}/status/200"), ("relative", "../../status/200"),
-                           ("dot segments", "/x/../status/./200"), ("query", "/status/200?q=a b"),
-                           ("authority", f"//127.0.0.1:{secure_port}/status/200"),
-                           ("localhost", f"https://localhost:{secure_port}/status/200"),
-                           ("space", "/sp ace"), ("escapes", "/a%2fb?c=%2f+|{}")):
-        case(f"image Location {name}", "ok", to(302, location))
+    for name, location, seen in (
+            ("absolute", f"{https}/status/200", "/status/200"),
+            ("relative", "../../status/200", "/status/200"),
+            ("dot segments", "/x/../status/./200", "/status/200"),
+            ("query", "/status/200?q=a b", "/status/200?q=a+b"),
+            ("authority", f"//127.0.0.1:{secure_port}/status/200", "/status/200"),
+            ("localhost", f"https://localhost:{secure_port}/status/200", "/status/200"),
+            ("space", "/sp ace", "/sp%20ace"), ("escapes", "/a%2fb?c=%2f+|{}", "/a%2Fb?c=%2F+|{}")):
+        case(f"image Location {name}", "ok", to(302, location), seen=seen)
     case("image 3 redirects", "ok", "/hop/3")
     case("image 4 redirects", "error:" + IMAGE_FAILED, "/hop/4")
     case("image downgrade to http", "error:" + IMAGE_FAILED, to(302, f"{http}/status/200"))
@@ -226,8 +201,8 @@ def image_cases(case, https, http, secure_port, p):
     case("image userinfo", "error:" + IMAGE_FAILED, "/status/200",
          base=f"https://user@127.0.0.1:{secure_port}")
     case("image http", "error:image URL must use HTTPS or a base64 data URL", "/", base=http)
-    # curl sent these bytes raw; Rust percent-encodes them, as both do for redirects.
-    case("image non-ASCII path", "ok", "/caf\u00e9 x", rust_only=True)
+    # curl sent these bytes raw; they are percent-encoded as in a redirect.
+    case("image non-ASCII path", "ok", "/caf\u00e9 x", seen="/caf%C3%A9%20x")
     case("image proxy ignored", ok, "/status/200", env={"https_proxy": p, "all_proxy": p})
     size = int(ok[3:])
     case("image budget exact", ok, "/status/200", budget=size)
@@ -255,9 +230,9 @@ def main():
 
     def case(name, expected="status:200", path="/status/200", base=None, method="GET",
              body="", env=None, **opt):
-        """opt: via (proxy requests per client), socks (SOCKS5 connections per
-        client), mode (proxy CONNECT reply), timeout (ms), token, rust_only,
-        ref (the reference's expected result), budget (image bytes)."""
+        """opt: via (proxy requests), socks (SOCKS5 connections), mode (proxy
+        CONNECT reply), timeout (ms), token, budget (image bytes), seen (the
+        origin's last request target)."""
         image = name.startswith("image")
         base = bases.get(base, base) or (https if image else http)
         env = env or {}
@@ -272,12 +247,11 @@ def main():
     if "image" in profiles:
         image_cases(case, https, http, secure.port, f"127.0.0.1:{prox.port}")
     base_env = {k: v for k, v in os.environ.items() if k not in CLEARED}
-    failures, notes, compared = [], set(), 0
+    failures = []
     with tempfile.TemporaryDirectory() as tmp:
         for name, base, path, method, request_body, env, expected, opt in cases:
             if sys.platform == "win32" and ("HTTP_PROXY" in env or len({*map(str.lower, env)}) < len(env)):
                 continue  # Windows variable names ignore case.
-            rust_only = opt.get("rust_only") or (sys.platform == "win32" and base.startswith("https"))
             with open(body_file := os.path.join(tmp, "body"), "w", encoding="utf-8") as f:
                 f.write(request_body)
             for server in servers:
@@ -289,45 +263,26 @@ def main():
             else:
                 command = [args.driver, "eval", base, path, method, body_file, timeout,
                            opt.get("token", "")]
-            command += ["rust-only"] if rust_only else []
             started = time.monotonic()
             run = subprocess.run(command, env={**base_env, **env}, capture_output=True, text=True,
                                  timeout=60, check=True)
             seconds = time.monotonic() - started
             time.sleep(0.05)  # Let the fixtures record any late head.
-            problems, got, line = [], {}, json.loads(run.stdout)
-            clients = [("rust", line["rust"])] + ([] if rust_only else [("reference", line["reference"])])
-            for client, result in clients:
-                got[client] = outcome(result, client == "reference" and "mode" in opt)
-                want = opt.get("ref", expected) if client == "reference" else expected
-                if got[client] != want and not (want == "ok" and got[client].startswith("ok:")):
-                    problems.append(f"{client} {got[client]} != {want}")
-            if not rust_only and all(r.get("ok", r.get("transport_ok")) for _, r in clients):
-                for key in ("body_sha256", "body_length"):
-                    if line["rust"].get(key) != line["reference"].get(key):
-                        problems.append(f"{key} differs")
+            got, problems = outcome(json.loads(run.stdout)), []
+            if got != expected and not (expected == "ok" and got.startswith("ok:")):
+                problems.append(f"{got} != {expected}")
             for server, count in ((prox, opt.get("via", 0)), (sox, opt.get("socks", 0))):
-                if len(server.records) != count * len(clients):
+                if len(server.records) != count:
                     problems.append(f"proxy saw {len(server.records)} requests")
-            for server in servers:
-                heads = server.records
-                if heads and not rust_only and server is not sox:
-                    half = len(heads) // 2
-                    if len(heads) % 2:
-                        problems.append(f"{len(heads)} heads: {heads}")
-                    for first, second in zip(heads[:half], heads[half:]):
-                        compared += 1
-                        if normalized(first) != normalized(second):
-                            problems.append(f"heads differ: {first} vs {second}")
-                        notes |= ignored([first, second])
-                if server in (prox, sox) and "secret-token" in str(heads) and base.startswith("https"):
+                if "secret-token" in str(server.records) and base.startswith("https"):
                     problems.append("the bearer token reached the proxy")
+            if "seen" in opt and secure.records[-1][0].split(" ")[1] != opt["seen"]:
+                problems.append(f"origin saw {secure.records[-1][0]}")
             if "timeout" in opt and seconds > 5:
                 problems.append(f"took {seconds:.1f} s")
             print(f"{'FAIL' if problems else 'ok':4} {name}: {got} {'; '.join(problems)}")
             failures += [f"{name}: {'; '.join(problems)}"] if problems else []
-    print(f"{len(cases)} cases, {compared} request-head pairs compared")
-    print("ignored head differences: " + (", ".join(sorted(notes)) or "none"))
+    print(f"{len(cases)} cases")
     print("\n".join(["FAILED:"] + failures) if failures else "PASSED")
     return 1 if failures else 0
 
