@@ -1739,9 +1739,14 @@ public:
           if (l.budget == 0)
             continue;
           const int room = static_cast<int>(Engine::kMaxBatchVerifyRows) - B;
+          // the joint width policy spreads `room` rows over the lanes: a
+          // lane rarely takes more than twice its share, and every drafted
+          // row costs the drafter's head a row (up to 32 in all keep the
+          // 2-bit head)
+          const int share = std::max(2, std::min(2 * room / B, 32 / B));
           const int limit = static_cast<int>(std::min<std::size_t>(
               {max_draft_, l.budget, engine_->VerifyRows(*l.ss) - 1,
-               static_cast<std::size_t>(std::max(room, 0))}));
+               static_cast<std::size_t>(std::max(std::min(room, share), 0))}));
           if (limit <= 0)
             continue;
           // copied proposals first (they cost nothing)

@@ -42,7 +42,8 @@ struct Drafter::D2 {
   // target's Q8_0 rows.
   int head_rows = 0;
   void* head2 = nullptr;
-  static constexpr int kShortlistRows = 32;  // block rows of the Q2_K path
+  static constexpr int kShortlistRows = 32;  // head rows of the Q2_K path
+  _Float16* hc16 = nullptr;  // the head's rows, compacted: [S * 7][2304]
   float *cand_v = nullptr, *cand_x = nullptr;
   int* cand_i = nullptr;
 
@@ -74,6 +75,8 @@ struct Drafter::D2 {
   float *succ_f, *pred_f, *panc_f;
   void* qa = nullptr;
   float* qs = nullptr;
+  void* qa8 = nullptr;  // the Q8_0 GEMVs' quantized input
+  float* qs8 = nullptr;
   int* h_in = nullptr;
   float* h_out = nullptr;
   // injection scratch: chunks of kInjectRows rows

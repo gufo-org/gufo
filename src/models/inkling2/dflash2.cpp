@@ -81,29 +81,38 @@ struct Loader {
   }
 };
 
-/// y[i] = W[i] x for `n` (<= 3) matrices of one input (rows of `k` F16
-/// values): one int8 WMMA launch per weight type (Q8_0, Q4_K, Q6_K).
+/// y[i] = W[i] x for `n` (<= 12) matrices of one input (rows of `k` F16
+/// values): int8 WMMA launches of up to three matrices of one weight type
+/// (Q8_0, Q4_K, Q6_K), the input quantized once per format family.
 void Gemv(hipStream_t s, Drafter::D2& D, int n, const Mat* w, const int* m,
           int k, const _Float16* x16, float* const* y, int rows) {
+  bool kquant = false, q8 = false;
   for (const GgmlType type :
        {GgmlType::kQ8_0, GgmlType::kQ4_K, GgmlType::kQ6_K}) {
-    const void* p[3] = {};
-    int mm[3] = {};
-    float* yy[3] = {};
-    int c = 0;
-    for (int i = 0; i < n; ++i)
-      if (w[i].type == static_cast<int>(type)) {
-        p[c] = w[i].w;
-        mm[c] = m[i];
-        yy[c++] = y[i];
+    for (int i0 = 0; i0 < n;) {
+      const void* p[3] = {};
+      int mm[3] = {};
+      float* yy[3] = {};
+      int c = 0;
+      for (; i0 < n && c < 3; ++i0)
+        if (w[i0].type == static_cast<int>(type)) {
+          p[c] = w[i0].w;
+          mm[c] = m[i0];
+          yy[c++] = y[i0];
+        }
+      if (c == 0)
+        break;
+      if (type == GgmlType::kQ8_0) {
+        if (!q8)
+          dsp::QuantQ8(s, x16, rows, k, D.qa8, D.qs8);
+        q8 = true;
+        dsp::Gemv8NQ(s, c, p, mm, k, yy, rows, D.qa8, D.qs8);
+      } else {
+        d2::GemvK(s, static_cast<int>(type), c, p, mm, k, x16, yy, rows, D.qa,
+                  D.qs, D.xs, D.xs16, kquant);
+        kquant = true;
       }
-    if (c == 0)
-      continue;
-    if (type == GgmlType::kQ8_0)
-      dsp::Gemv8N(s, c, p, mm, k, x16, yy, rows, D.qa, D.qs);
-    else
-      d2::GemvK(s, static_cast<int>(type), c, p, mm, k, x16, yy, rows, D.qa,
-                D.qs, D.xs, D.xs16);
+    }
   }
 }
 void Gemv(hipStream_t s, Drafter::D2& D, const Mat& w, int m, int k,
@@ -229,6 +238,7 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
     D.y = L.Alloc<float>(R * kE);
     D.y2 = L.Alloc<float>(R * kE);
     D.h16 = L.Alloc<_Float16>(R * kE);
+    D.hc16 = L.Alloc<_Float16>(R * kE);
     D.a16 = L.Alloc<_Float16>(R * d2::kFf);
     D.q = L.Alloc<float>(R * d2::kQ);
     D.o16 = L.Alloc<_Float16>(R * d2::kQ);
@@ -260,14 +270,18 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
     D.d_conf = L.Alloc<float>(S * B);
     // Gemv8 quantization scratch for 64 rows of up to 9216 inputs
     D.qa = L.Alloc<char>(static_cast<std::size_t>(64) * 9216);
+    D.qa8 = L.Alloc<char>(static_cast<std::size_t>(64) * 9216);
+    D.qs8 = L.Alloc<float>(static_cast<std::size_t>(64) * (9216 / 32));
     D.qs = L.Alloc<float>(static_cast<std::size_t>(64) * (9216 / 32));
     D.xs = L.Alloc<float>(static_cast<std::size_t>(64) * (9216 / 32));
     D.xs16 = L.Alloc<float>(static_cast<std::size_t>(64) * (9216 / 16));
     D.f16 = L.Alloc<_Float16>(static_cast<std::size_t>(D2::kInjectRows) * 9216);
     D.c16 = L.Alloc<_Float16>(static_cast<std::size_t>(D2::kInjectRows) * kE);
     D.c = L.Alloc<float>(static_cast<std::size_t>(D2::kInjectRows) * kE);
-    D.kraw = L.Alloc<float>(static_cast<std::size_t>(D2::kInjectRows) * 1024);
-    D.vraw = L.Alloc<float>(static_cast<std::size_t>(D2::kInjectRows) * 1024);
+    D.kraw =
+        L.Alloc<float>(static_cast<std::size_t>(5) * D2::kInjectRows * 1024);
+    D.vraw =
+        L.Alloc<float>(static_cast<std::size_t>(5) * D2::kInjectRows * 1024);
     Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in), 2 * S * sizeof(int)),
           "pinned");
     Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_out),
@@ -305,14 +319,23 @@ void Drafter::D2Inject(hipStream_t s, State& st, const float* feats,
     dsp::ToHalf(s, f, static_cast<std::size_t>(m) * kFeatureFloats, D.f16);
     Gemv(s, D, D.fc, kE, d2::kFeat, D.f16, D.c, m);
     d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps);
+    // every layer's K and V of the same encoded rows, quantized once
+    Mat w[10];
+    int mm[10];
+    float* y[10];
+    const std::size_t kv = static_cast<std::size_t>(D2::kInjectRows) * 1024;
     for (int l = 0; l < 5; ++l) {
-      const Mat w[2] = {D.layer[l].wk, D.layer[l].wv};
-      const int mm[2] = {1024, 1024};
-      float* y[2] = {D.kraw, D.vraw};
-      Gemv(s, D, 2, w, mm, kE, D.c16, y, m);
+      w[2 * l] = D.layer[l].wk;
+      w[2 * l + 1] = D.layer[l].wv;
+      mm[2 * l] = mm[2 * l + 1] = 1024;
+      y[2 * l] = D.kraw + l * kv;
+      y[2 * l + 1] = D.vraw + l * kv;
+    }
+    Gemv(s, D, 10, w, mm, kE, D.c16, y, m);
+    for (int l = 0; l < 5; ++l) {
       dsp::KvStoreArgs ka{};
-      ka.k = D.kraw;
-      ka.v = D.vraw;
+      ka.k = D.kraw + l * kv;
+      ka.v = D.vraw + l * kv;
       ka.ldk = ka.ldv = 1024;
       ka.knorm = D.layer[l].k_norm;
       ka.kc = static_cast<_Float16*>(st.k[l]);
@@ -390,7 +413,7 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
       const int pos_i = static_cast<int>(req[g].pos);
       const int lo = std::max(aa.first, std::max(0, pos_i - aa.window));
       const int nkeys = std::max(0, pos_i - lo) + B;
-      aa.nsplits = std::clamp((nkeys + 127) / 128, 2, d2::kAttnSplits);
+      aa.nsplits = d2::AttnSplits(nkeys);
       d2::Attn(s, aa);
     }
     Gemv(s, D, Y.wo, kE, d2::kQ, D.o16, D.y, rows);
@@ -411,31 +434,51 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
     dsp::AddNorm(s, D.x, D.y2, l < 4 ? D.layer[l + 1].attn_norm : D.out_norm,
                  D.h, D.h16, rows, D.eps);
   }
-  // The head's candidates of every row. Up to kShortlistRows rows: a
-  // shortlist from the Q2_K copy, its exact Q8_0 logits, the best 16. More
-  // rows make the 2-bit GEMV compute bound (64 rows: 4.2 ms against 2.8 for
-  // the Q8_0 head), so they take the Q8_0 head's top 16 directly.
-  if (rows <= D2::kShortlistRows) {
+  // The head and the selector read only the rows proposals come from:
+  // proposal j of session g comes from block row j + 1, so session g needs
+  // rows 1..n_g of its block (compacted, session after session; one session's
+  // rows are already contiguous). Up to kShortlistRows rows: a shortlist from
+  // the Q2_K copy, its exact Q8_0 logits, the best 16. More rows make the
+  // 2-bit GEMV compute bound (64 rows: 4.2 ms against 2.7 for the Q8_0 head),
+  // so they take the Q8_0 head's top 16 directly.
+  int off[S] = {};
+  int hrows = 0;
+  for (int g = 0; g < ns; ++g) {
+    off[g] = hrows;
+    hrows += req[g].n;
+  }
+  const _Float16* hh = D.h16 + kE;  // one session: rows 1..n of its block
+  if (ns > 1) {
+    for (int g = 0; g < ns; ++g)
+      if (req[g].n > 0)
+        Check(hipMemcpyAsync(D.hc16 + static_cast<std::size_t>(off[g]) * kE,
+                             D.h16 + (row(g) + 1) * kE,
+                             static_cast<std::size_t>(req[g].n) * kE * 2,
+                             hipMemcpyDeviceToDevice, s),
+              "head rows");
+    hh = D.hc16;
+  }
+  if (hrows <= D2::kShortlistRows) {
     const void* w = D.head2;
     float* y = D.logits;
-    d2::GemvK(s, static_cast<int>(GgmlType::kQ2_K), 1, &w, &D.head_rows, kE,
-              D.h16, &y, rows, D.qa, D.qs, D.xs, D.xs16);
-    d2::TopK(s, D.logits, D.head_rows, D.target.vocab, rows, D.tk_ws, D.cand_v,
+    d2::GemvK(s, static_cast<int>(GgmlType::kQ2_K), 1, &w, &D.head_rows, kE, hh,
+              &y, hrows, D.qa, D.qs, D.xs, D.xs16);
+    d2::TopK(s, D.logits, D.head_rows, D.target.vocab, hrows, D.tk_ws, D.cand_v,
              D.cand_i, d2::kShortlist);
-    d2::Rescore(s, D.target.output, D.h16, D.cand_i, rows, D.cand_x);
-    d2::Top16OfList(s, D.cand_x, D.cand_i, rows, D.tk_vals, D.tk_ids);
+    d2::Rescore(s, D.target.output, hh, D.cand_i, hrows, D.cand_x);
+    d2::Top16OfList(s, D.cand_x, D.cand_i, hrows, D.tk_vals, D.tk_ids);
   } else {
-    dsp::Gemv8(s, D.target.output, D.head_rows, kE, D.h16, D.logits, rows, D.qa,
+    dsp::Gemv8(s, D.target.output, D.head_rows, kE, hh, D.logits, hrows, D.qa,
                D.qs);
-    d2::TopK(s, D.logits, D.head_rows, D.target.vocab, rows, D.tk_ws, D.tk_vals,
-             D.tk_ids);
+    d2::TopK(s, D.logits, D.head_rows, D.target.vocab, hrows, D.tk_ws,
+             D.tk_vals, D.tk_ids);
   }
-  Gemv(s, D, D.sel_hidden, d2::kRank, kE, D.h16, D.hid, rows);
+  Gemv(s, D, D.sel_hidden, d2::kRank, kE, hh, D.hid, hrows);
   // the codebook rows the walk reads, dequantized: every candidate's
   // successor and predecessor rows and the anchors' predecessor rows
-  kk::EmbedRows(s, D.scb.type, D.scb.w, d2::kRank, D.tk_ids, rows * d2::kTopK,
+  kk::EmbedRows(s, D.scb.type, D.scb.w, d2::kRank, D.tk_ids, hrows * d2::kTopK,
                 D.succ_f, d2::kRank);
-  kk::EmbedRows(s, D.pcb.type, D.pcb.w, d2::kRank, D.tk_ids, rows * d2::kTopK,
+  kk::EmbedRows(s, D.pcb.type, D.pcb.w, d2::kRank, D.tk_ids, hrows * d2::kTopK,
                 D.pred_f, d2::kRank);
   kk::EmbedRows(s, D.pcb.type, D.pcb.w, d2::kRank, D.d_anchor, ns, D.panc_f,
                 d2::kRank);
@@ -445,12 +488,12 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
     if (req[g].n == 0)
       continue;
     d2::SelectSeq& q = sb.seq[sb.count++];
-    // proposal j comes from block row j + 1
-    q.vals = D.tk_vals + (row(g) + 1) * d2::kTopK;
-    q.ids = D.tk_ids + (row(g) + 1) * d2::kTopK;
-    q.hid = D.hid + (row(g) + 1) * d2::kRank;
-    q.sf = D.succ_f + (row(g) + 1) * d2::kTopK * d2::kRank;
-    q.pf = D.pred_f + (row(g) + 1) * d2::kTopK * d2::kRank;
+    const std::size_t o = static_cast<std::size_t>(off[g]);
+    q.vals = D.tk_vals + o * d2::kTopK;
+    q.ids = D.tk_ids + o * d2::kTopK;
+    q.hid = D.hid + o * d2::kRank;
+    q.sf = D.succ_f + o * d2::kTopK * d2::kRank;
+    q.pf = D.pred_f + o * d2::kTopK * d2::kRank;
     q.pa = D.panc_f + static_cast<std::size_t>(g) * d2::kRank;
     q.tokens = D.d_tok + row(g);
     q.conf = D.d_conf + row(g);

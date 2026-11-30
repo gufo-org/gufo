@@ -103,6 +103,11 @@ prompts of 400 tokens, single user unless noted.
 | Coupled draws over the whole vocabulary (head weights between the candidates, the target's linear draw order), stopping or falling back to the 16 candidates on a draw between them | kept drafts 0.77 → 0.82, but fewer drafted per cycle: −2 to −4% sampled |
 | `--draft-tokens` 3 to 7 | 90.1 to 90.4 tok/s: the width policy already stops early (a verified row costs about 5 ms) |
 | DSpark's calibration prior for DFlash2 | the greedy policy stopped verifying the 0.4–0.5 bin after three early rejections (3.00 tokens per cycle against 3.26 with the measured prior) |
+| Rejection sampling (min(1, p/q), residual) instead of the coupled draw | no gain possible: the coupled draw's acceptance already equals the maximal coupling (first draft 0.772 against E[Σ min(p, q)] 0.778, Nov 30) |
+| 1-bit head sketch (sign or two levels, per 32 / 128 / row) for the shortlist | the true top 16 within its top 64 to 512 only 0.67–0.86 (2-bit: 0.994–1.0); 2-bit with larger groups saves ~20 MB |
+| Two 16-row weight tiles per wave in the Q4_K GEMV (each activation load feeds both) | slower at every width (64 rows: qkv 113 → 183 µs): wide batches are bound by the WMMA epilogue, not by activation traffic |
+| Pruning verify rows after the first core pass (logit-lens or drafter prior) | not built: the lens agrees with the final token 6–11% before the coda, and a perfect predictor bounds it at ~6.8% |
+| Batched verification capped at 16 rows | at 8 users every step hit the cap with 93% of the drafts kept; 32 rows with the cost prior extended (8 users: 24–30 rows) +7 to +12% |
 
 ## Host
 

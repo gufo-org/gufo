@@ -49,6 +49,11 @@ struct AttnArgs {
   int nsplits = 16;
 };
 inline constexpr int kAttnSplits = 32;
+/// The split count Attn takes for `nkeys` keys (context rows + 8).
+inline int AttnSplits(int nkeys) {
+  const int n = (nkeys + 127) / 128;
+  return n < 2 ? 2 : n > kAttnSplits ? kAttnSplits : n;
+}
 void Attn(hipStream_t s, const AttnArgs& a);
 
 /// Top `kout` (16 or kShortlist) (value, id) of each of `rows` rows of
@@ -98,10 +103,11 @@ void Select(hipStream_t s, float cap, const SelectBatch& b);
 /// (ggml 10: Q2_K, 12: Q4_K, 14: Q6_K) and one input: x F16 [nrows (1..64)][k]
 /// (k % 256 == 0, m % 16 == 0) quantized to int8 per 32 values (qa: nrows
 /// padded to 16 x k bytes, qs and xs: as many floats / 32, xs16 twice that),
-/// int8 WMMA products.
+/// int8 WMMA products. `quantized`: qa, qs and xs already hold x (a GemvK of
+/// the same input just before; Q2_K also needs its xs16).
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
-           float* qs, float* xs, float* xs16);
+           float* qs, float* xs, float* xs16, bool quantized = false);
 
 /// Requantizes Q8_0 rows [rows][k] to Q2_K (k % 256 == 0; 84 bytes per 256),
 /// plain rounding: a draft-only copy that only ranks candidates.

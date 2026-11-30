@@ -92,7 +92,7 @@ int main() {
     if (drafted > 2000)
       ++failures;
   }
-  // Batched verification up to kMaxRows = 16: an 8-session batch with high
+  // Batched verification up to kMaxRows rows: an 8-session batch with high
   // draft confidence allocates drafts beyond 8 total rows.
   {
     DsparkCalibration cal;

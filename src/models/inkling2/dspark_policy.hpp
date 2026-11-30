@@ -77,14 +77,17 @@ private:
 /// Cycle costs in milliseconds, as running averages of the measured times.
 class DsparkCosts {
 public:
-  static constexpr int kMaxRows = 16;
+  static constexpr int kMaxRows = 32;
   [[nodiscard]] double Verify(int rows) const { return verify_[rows]; }
   /// Starting costs of steps whose rows belong to several sessions (their
   /// rows route to more distinct experts than one session's).
   static DsparkCosts Batched() {
     DsparkCosts c;
-    c.start_ = {0,    21.9, 29.3, 35.5, 42.8, 47.8, 53.0, 58.0, 63.0,
-                67.5, 72.0, 76.5, 81.0, 85.5, 90.0, 94.5, 99.0};
+    // (beyond 16 rows: fewer new experts per row as the union fills up)
+    c.start_ = {0.0,   21.9,  29.3,  35.5,  42.8,  47.8,  53.0,  58.0,  63.0,
+                67.5,  72.0,  76.5,  81.0,  85.5,  90.0,  94.5,  99.0,  102.0,
+                105.0, 108.0, 111.0, 114.0, 117.0, 120.0, 123.0, 125.2, 127.4,
+                129.6, 131.8, 134.0, 136.2, 138.4, 140.6};
     c.verify_ = c.start_;
     return c;
   }
@@ -97,16 +100,28 @@ public:
   /// timed again, so a pessimistic estimate would stay for the server's life:
   /// estimates not refreshed for kStale steps relax towards the starting
   /// table scaled by the one-row cost (which follows the context depth), until
-  /// the width is chosen and measured again.
+  /// the width is chosen and measured again (or towards the table's shape
+  /// through the width just measured, when that is lower). Widths never
+  /// measured follow that shape directly.
   void ObserveVerify(int rows, double ms) {
     Ema(verify_[rows], std::min(ms, 2 * verify_[rows]));
     age_[rows] = 0;
+    // the starting table's shape through this measurement (its steps scaled
+    // by the one-row cost)
+    seen_[rows] = true;
     const double scale = verify_[1] / start_[1];
     for (int r = 2; r <= kMaxRows; ++r) {
-      if (r == rows || ++age_[r] < kStale)
+      if (r == rows)
         continue;
-      if (verify_[r] > start_[r] * scale)
-        Ema(verify_[r], start_[r] * scale);
+      const double target =
+          std::min(start_[r] * scale,
+                   verify_[rows] + (start_[r] - start_[rows]) * scale);
+      if (!seen_[r]) {  // never measured: the table's shape, as of now
+        verify_[r] = target;
+        continue;
+      }
+      if (++age_[r] >= kStale && verify_[r] > target)
+        Ema(verify_[r], target);
     }
   }
   void ObserveDraft(int tokens, double ms) {
@@ -119,12 +134,15 @@ public:
 private:
   static constexpr int kStale = 256;
   static void Ema(double& v, double x) { v += 0.05 * (x - v); }
-  // Strix Halo, short context (inkling2_bench --spec / --dspark)
-  std::array<double, kMaxRows + 1> start_{0,    20.2, 26.2, 31.0, 35.5, 40.5,
-                                          45.3, 50.0, 54.9, 58.0, 60.5, 63.0,
-                                          65.5, 67.5, 69.5, 71.5, 73.5};
+  // Strix Halo, short context (inkling2_bench --spec / --dspark; beyond 16
+  // rows: the last measured step per row)
+  std::array<double, kMaxRows + 1> start_{
+      0.0,  20.2, 26.2, 31.0, 35.5, 40.5, 45.3, 50.0, 54.9,  58.0,  60.5,
+      63.0, 65.5, 67.5, 69.5, 71.5, 73.5, 75.5, 77.5, 79.5,  81.5,  83.5,
+      85.5, 87.5, 89.5, 91.5, 93.5, 95.5, 97.5, 99.5, 101.5, 103.5, 105.5};
   std::array<double, kMaxRows + 1> verify_ = start_;
   std::array<int, kMaxRows + 1> age_{};
+  std::array<bool, kMaxRows + 1> seen_{};
   double draft_base_ = 2.8, draft_step_ = 0.25;
 };
 

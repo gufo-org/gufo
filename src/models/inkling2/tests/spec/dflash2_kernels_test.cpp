@@ -1,11 +1,13 @@
 // The DFlash2 drafter's int8 WMMA GEMVs (d2::GemvK: Q4_K, Q6_K, Q2_K) against
-// a CPU decode of each format, and its draft-only Q8_0 -> Q2_K head copy
-// against the Q8_0 rows. No model: random blocks and activations.
+// a CPU decode of each format, its draft-only Q8_0 -> Q2_K head copy against
+// the Q8_0 rows, and its block attention against a CPU softmax. No model:
+// random blocks, activations and caches.
 //
 //   inkling2_dflash2_kernels_test
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -193,6 +195,158 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   return RelErr(y, ref);
 }
 
+// d2::Attn against double-precision attention of every block row over the
+// context rows [max(first, pos - window), pos) of the ring and the 8 block
+// rows (their K/V rounded to F16 like the cache); returns the largest error
+// relative to the row's largest output.
+double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
+  constexpr int B = d2::kBlock, Q = d2::kQ, KV = d2::kKV, D = d2::kHead;
+  const int window = 2047;
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<float> q(B * Q), k(B * KV), v(B * KV);
+  for (auto& x : q)
+    x = nd(rng);
+  for (auto& x : k)
+    x = nd(rng);
+  for (auto& x : v)
+    x = nd(rng);
+  std::vector<_Float16> kc(static_cast<std::size_t>(cap) * KV),
+      vc(static_cast<std::size_t>(cap) * KV);
+  for (auto& x : kc)
+    x = static_cast<_Float16>(nd(rng));
+  for (auto& x : vc)
+    x = static_cast<_Float16>(nd(rng));
+  const int lo = std::max(first, std::max(0, pos - window));
+  const int nctx = pos - lo, nkeys = nctx + B;
+  std::vector<double> ref(B * Q);
+  for (int h = 0; h < d2::kHeads; ++h) {
+    const int kvh = h / (d2::kHeads / d2::kKvHeads);
+    for (int r = 0; r < B; ++r) {
+      std::vector<double> sc(nkeys);
+      double mx = -1e300;
+      auto key = [&](int j, int d, bool val) -> double {
+        if (j < nctx) {
+          const std::size_t c = static_cast<std::size_t>((lo + j) % cap);
+          return static_cast<float>((val ? vc : kc)[c * KV + kvh * D + d]);
+        }
+        const float x = (val ? v : k)[(j - nctx) * KV + kvh * D + d];
+        return static_cast<float>(static_cast<_Float16>(x));
+      };
+      for (int j = 0; j < nkeys; ++j) {
+        double a = 0;
+        for (int d = 0; d < D; ++d)
+          a += q[r * Q + h * D + d] * key(j, d, false);
+        sc[j] = a / std::sqrt(static_cast<double>(D));
+        mx = std::max(mx, sc[j]);
+      }
+      double z = 0;
+      for (auto& x : sc)
+        z += (x = std::exp(x - mx));
+      for (int d = 0; d < D; ++d) {
+        double o = 0;
+        for (int j = 0; j < nkeys; ++j)
+          o += sc[j] * key(j, d, true);
+        ref[r * Q + h * D + d] = o / z;
+      }
+    }
+  }
+  float *dq, *dk, *dv, *ws;
+  _Float16 *dkc, *dvc, *out;
+  int* dpos;
+  Hip(hipMalloc(reinterpret_cast<void**>(&dq), q.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dk), k.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dv), v.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dkc), kc.size() * 2));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dvc), vc.size() * 2));
+  Hip(hipMalloc(reinterpret_cast<void**>(&out), B * Q * 2));
+  Hip(hipMalloc(reinterpret_cast<void**>(&ws),
+                static_cast<std::size_t>(d2::kHeads) * d2::kAttnSplits * B *
+                    (D + 2) * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dpos), 4));
+  Hip(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dk, k.data(), k.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dv, v.data(), v.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dkc, kc.data(), kc.size() * 2, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dvc, vc.data(), vc.size() * 2, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dpos, &pos, 4, hipMemcpyHostToDevice));
+  d2::AttnArgs a{};
+  a.q = dq;
+  a.k = dk;
+  a.v = dv;
+  a.kc = dkc;
+  a.vc = dvc;
+  a.cap = cap;
+  a.pos = dpos;
+  a.window = window;
+  a.first = first;
+  a.ws = ws;
+  a.out16 = out;
+  a.nsplits = d2::AttnSplits(nkeys);
+  d2::Attn(nullptr, a);
+  std::vector<_Float16> y(B * Q);
+  Hip(hipMemcpy(y.data(), out, y.size() * 2, hipMemcpyDeviceToHost));
+  double err = 0;
+  for (int r = 0; r < B; ++r) {
+    double big = 0, e = 0;
+    for (int i = 0; i < Q; ++i) {
+      big = std::max(big, std::fabs(ref[r * Q + i]));
+      e = std::max(
+          e, std::fabs(static_cast<float>(y[r * Q + i]) - ref[r * Q + i]));
+    }
+    err = std::max(err, e / big);
+  }
+  for (void* p : {static_cast<void*>(dq), static_cast<void*>(dk),
+                  static_cast<void*>(dv), static_cast<void*>(dkc),
+                  static_cast<void*>(dvc), static_cast<void*>(out),
+                  static_cast<void*>(ws), static_cast<void*>(dpos)})
+    (void)hipFree(p);
+  return err;
+}
+
+// d2::TopK (16 and kShortlist) of random rows against a CPU sort (larger
+// first, then lower id; random rows put at most a few of the best 64 in any
+// one slice, so the per-slice stage loses none). Returns the mismatches.
+int CheckTopK(int rows, int n, std::mt19937& rng) {
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<float> x(static_cast<std::size_t>(rows) * n);
+  for (auto& v : x)
+    v = std::round(nd(rng) * 64.f) / 64.f;  // ties
+  float *dx, *ws, *vals;
+  int* ids;
+  Hip(hipMalloc(reinterpret_cast<void**>(&dx), x.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&ws),
+                static_cast<std::size_t>(rows) * 64 * 32 * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&vals),
+                static_cast<std::size_t>(rows) * d2::kShortlist * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&ids),
+                static_cast<std::size_t>(rows) * d2::kShortlist * 4));
+  Hip(hipMemcpy(dx, x.data(), x.size() * 4, hipMemcpyHostToDevice));
+  int bad = 0;
+  for (const int kout : {d2::kTopK, d2::kShortlist}) {
+    d2::TopK(nullptr, dx, n, n, rows, ws, vals, ids, kout);
+    std::vector<float> v(static_cast<std::size_t>(rows) * kout);
+    std::vector<int> id(v.size());
+    Hip(hipMemcpy(v.data(), vals, v.size() * 4, hipMemcpyDeviceToHost));
+    Hip(hipMemcpy(id.data(), ids, id.size() * 4, hipMemcpyDeviceToHost));
+    for (int r = 0; r < rows; ++r) {
+      std::vector<int> o(static_cast<std::size_t>(n));
+      for (int i = 0; i < n; ++i)
+        o[i] = i;
+      const float* xr = &x[static_cast<std::size_t>(r) * n];
+      std::partial_sort(o.begin(), o.begin() + kout, o.end(),
+                        [&](int a, int b) {
+                          return xr[a] > xr[b] || (xr[a] == xr[b] && a < b);
+                        });
+      for (int k = 0; k < kout; ++k)
+        bad += id[r * kout + k] != o[k] || v[r * kout + k] != xr[o[k]];
+    }
+  }
+  for (void* p : {static_cast<void*>(dx), static_cast<void*>(ws),
+                  static_cast<void*>(vals), static_cast<void*>(ids)})
+    (void)hipFree(p);
+  return bad;
+}
+
 }  // namespace
 
 int main() {
@@ -243,6 +397,21 @@ int main() {
     REQUIRE(e < 0.45, "q2_k copy rel err %.3f", e);
     (void)hipFree(d8);
     (void)hipFree(d2k);
+  }
+  // attention: short context, a ring wrap, the full window, a late first row
+  struct At {
+    int pos, first, cap;
+  } ats[] = {{0, 0, 6144},    {37, 0, 6144},   {700, 0, 6144},
+             {5000, 0, 6144}, {7000, 0, 6144}, {7000, 6500, 6144}};
+  for (const auto& t : ats) {
+    const double e = CheckAttn(t.pos, t.first, t.cap, rng);
+    std::printf("attn pos %d first %d: max rel err %.2e\n", t.pos, t.first, e);
+    REQUIRE(e < 5e-3, "attn pos %d first %d: %.3e", t.pos, t.first, e);
+  }
+  for (const int rows : {1, 8, 24}) {
+    const int bad = CheckTopK(rows, 200058, rng);
+    std::printf("topk rows %d: %d mismatches\n", rows, bad);
+    REQUIRE(bad == 0, "topk rows %d: %d mismatches", rows, bad);
   }
   std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASS\n", g_fail);
   return g_fail ? 1 : 0;
