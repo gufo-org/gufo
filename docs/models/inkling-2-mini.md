@@ -10,12 +10,15 @@ keeps the checkpoint's native NVFP4 experts.
 | --- | --- |
 | `Inkling-2-Mini-UD-Q4_K_XL.gguf` | Text |
 | `mmproj-BF16.gguf` | Images |
-| `dspark-Inkling-2-Mini-Q8_0.gguf` | DSpark |
 | `Inkling-2-Mini-DFlash2-Q4_K_M.gguf` | DFlash2 |
+| `dspark-Inkling-2-Mini-Q8_0.gguf` | DSpark |
 
 ```sh
 gufo model install inkling-2-mini
 ```
+
+Install fetches every file but the DSpark drafter; add `--component dspark`
+for it.
 
 ## Run
 
@@ -33,21 +36,20 @@ takes 32 KiB per token and is mapped only as a conversation grows.
 | Mode | Options | What happens |
 | --- | --- | --- |
 | AR | none | The model produces one token per step. |
-| DSpark | `--dspark-model PATH` | The model's own drafter proposes up to seven tokens (fewer when it is unsure); one step checks them and keeps those the model agrees with. |
-| DFlash2 | `--speculative dflash2 --dflash-model PATH` | incoai's DFlash2 drafter proposes seven tokens in one pass, choosing a path through its 16 best candidates per position; the step that checks them is the same. |
+| DFlash2 | `--speculative dflash2 --dflash-model PATH` | incoai's DFlash2 drafter proposes seven tokens in one pass, choosing a path through its 16 best candidates per position; one step checks them and keeps those the model agrees with. |
+| DSpark | `--dspark-model PATH` | The model's own drafter proposes up to seven tokens (fewer when it is unsure); the step that checks them is the same. |
 
-`gufo model install` fetches the DSpark file, so `--model inkling-2-mini`
-decodes with DSpark. Both drafters return exactly AR's tokens, greedy or
-sampled; they change only the speed. Requests decoding together (`--sessions`
-above 1) draft together and are checked in one shared step.
+Both drafters return exactly AR's tokens, greedy or sampled; they change only
+the speed. Requests decoding together (`--sessions` above 1) draft together and
+are checked in one shared step.
 
 Both also propose copies of earlier text (code, a file being edited, a quote),
 up to 64 tokens per step, reported in `timings` as `lookup_n`/`lookup_n_accepted`.
 
-DFlash2 is the faster drafter. Its file is incoai's drafter converted to GGUF
-and quantized with incoai's Q4_K_M recipe, published in
-[`gufo-org/Inkling-2-Mini-DFlash2-GGUF`](https://huggingface.co/gufo-org/Inkling-2-Mini-DFlash2-GGUF);
-`gufo model install` fetches it and prints its path for `--dflash-model`.
+DFlash2 is the faster drafter, and the one `gufo model install` fetches; it
+prints the file's path for `--dflash-model`. The file is incoai's drafter
+converted to GGUF and quantized with incoai's Q4_K_M recipe, published in
+[`gufo-org/Inkling-2-Mini-DFlash2-GGUF`](https://huggingface.co/gufo-org/Inkling-2-Mini-DFlash2-GGUF).
 
 ## Sampling
 

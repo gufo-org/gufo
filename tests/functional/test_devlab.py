@@ -51,7 +51,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([row['id'] for row in plan['disabled']], ['deepseek4'])
         self.assertTrue(plan['disabled'][0]['reason'])
         self.assertEqual(devlab_models.asset_keys(plan, data),
-                         ['dflash2', 'flash-next', 'inkling2', 'qwen27'])
+                         ['dflash2', 'flash-next', 'inkling2', 'inkling2-dflash2', 'qwen27'])
         broken = {**self.registry, 'disabled': {'deepseek-typo': 'reason'}}
         with patch('devlab_models.json.loads', return_value=broken):
             with self.assertRaises(ValueError):
@@ -399,7 +399,8 @@ class ShardTest(unittest.TestCase):
         # The base revision cannot serve a model the change adds: nothing to time.
         data = without_npu(devlab_models.registry())
         plan = devlab_plan.select(['src/models/inkling2/runner.cpp'], data, 'full',
-                                  base_models=set(data['models']) - {'inkling-2-mini'})
+                                  base_models={key: model for key, model in data['models'].items()
+                                               if key != 'inkling-2-mini'})
         plan.update(base='a' * 40, head='b' * 40)
         selection = next(row for row in plan['models'] if row['id'] == 'inkling-2-mini')
         self.assertTrue(selection['new'])
@@ -408,6 +409,19 @@ class ShardTest(unittest.TestCase):
         self.assertTrue(parts)
         self.assertFalse(any(part['timing'] for part in parts))
         self.assertTrue(any(part['groups'] for part in parts))
+
+    def test_model_whose_mode_the_change_switches_has_no_timing_arm(self):
+        # The base revision's runner may not serve the new mode: nothing to time.
+        data = without_npu(devlab_models.registry())
+        base = {**data['models'], 'inkling-2-mini': {**data['models']['inkling-2-mini'], 'mode': 'dspark'}}
+        plan = devlab_plan.select(['src/models/inkling2/runner.cpp'], data, 'full', base_models=base)
+        selection = next(row for row in plan['models'] if row['id'] == 'inkling-2-mini')
+        self.assertIn('dspark', selection['new'])
+        self.assertEqual(selection['timing_checks'], [])
+        unchanged = devlab_plan.select(['src/models/inkling2/runner.cpp'], data, 'full',
+                                       base_models=data['models'])
+        selection = next(row for row in unchanged['models'] if row['id'] == 'inkling-2-mini')
+        self.assertNotIn('new', selection)
 
     def test_loom_has_no_timing_arm(self):
         shards = devlab_plan.shard(self.plan('src/models/loom/loom_runner.cpp'), self.TABLE)

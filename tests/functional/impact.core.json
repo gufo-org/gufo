@@ -114,7 +114,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -141,7 +141,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -172,7 +172,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -245,7 +245,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "continuation"
@@ -271,7 +271,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "structured",
@@ -299,7 +299,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "sampling"
@@ -325,7 +325,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "framing",
@@ -368,7 +368,7 @@
       "deepseek4/off",
       "deepseek4/dspark",
       "inkling-2-mini/off",
-      "inkling-2-mini/dspark"
+      "inkling-2-mini/dflash2"
     ],
     "affects": [
       "*"
