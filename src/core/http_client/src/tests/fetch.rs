@@ -21,6 +21,12 @@ fn body_cap_is_inclusive() {
         (length(9), 9, Err(Error::ResponseTooLarge)),
         (chunked(8), 8, Ok(200)),
         (chunked(9), 9, Err(Error::ResponseTooLarge)),
+        // The head sink refuses the status before the length is checked.
+        (
+            "HTTP/1.1 404 No\r\nX-Abort: 1\r\nContent-Length: 9\r\n\r\n123456789".into(),
+            9,
+            Err(Error::Aborted),
+        ),
     ] {
         let port = serve(Some(response.into_bytes()));
         let url = format!("http://127.0.0.1:{port}/");

@@ -83,8 +83,8 @@ async fn watch(
 /// keeps the first request's.
 type Origin = (String, String, u16);
 
-/// Sends each hop; checks the final response's length, then passes its head
-/// and at most `max_body_bytes` of its body to `hooks`.
+/// Sends each hop; passes the final response's head, then at most
+/// `max_body_bytes` of its body, to `hooks`.
 async fn follow(
     request: &Request<'_>,
     hooks: Hooks<'_>,
@@ -119,14 +119,16 @@ async fn follow(
                 continue;
             }
         }
+        // The head first, so that a caller refusing the status hears of it
+        // before a length over the cap.
         let (headers, max) = (response.headers(), request.max_body_bytes);
+        if let Some(head) = hooks.head {
+            head(&Head { status, url: &url, headers }).map_err(|Abort| Error::Aborted)?;
+        }
         let length =
             headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()?.parse().ok());
         if length.is_some_and(|length: u64| length > max) {
             return Err(Error::ResponseTooLarge);
-        }
-        if let Some(head) = hooks.head {
-            head(&Head { status, url: &url, headers }).map_err(|Abort| Error::Aborted)?;
         }
         return stream(response.into_body(), hooks.body, max, received).await.map(|()| status);
     }
