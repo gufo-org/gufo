@@ -141,6 +141,31 @@ now (DSpark keeps the base's 16-row batched policy); DFlash2 162.3 at
 `988bc603`, 160.8 now. Some runs of every build settle at about two thirds of
 the drafts from the first requests on (one wave ~144 tok/s).
 
+Single user at 131,072 tokens of context (`tools/bench/model-bench.py`,
+256 tokens, mean of three; raw-copy two): DSpark 39.8 mixed / 35.0
+repetitive, DFlash2 50.4 / 43.6 (+27% / +25%). Inkling spends the
+`repetition` task's 256 tokens reasoning whether it may repeat the text (even
+with `--think off`), so that row measures prose, not a copy. The `raw-copy`
+workload (a text completion ending in "The passage above, repeated word for
+word:") copies from its first token:
+
+| raw-copy (tok/s) | DSpark | DFlash2 before | DFlash2 |
+| ---: | ---: | ---: | ---: |
+| 0 | 261.8 | 231.9 | 232.0 |
+| 8,192 | 246.0 | 201.3 | 252.7 |
+| 65,536 | 161.9 | 157.1 | 191.5 |
+| 131,072 | 109.1 | N/A | 113.9 |
+
+Prompt lookup copies once 12 generated tokens match the source; until then
+the drafter proposes. The source of such a copy lies about 2,050 tokens back,
+beyond DFlash2's window but within DSpark's global layer, so DFlash2 kept
+about one token a cycle for 11–16 cycles where DSpark kept 1–5 for 6. With a
+DFlash2 drafter a source farther back than its window now needs 6 matching
+tokens (copied before drafting); nearer sources keep the 12-token rule.
+Every output is unchanged, and so are the chat and code rows (code questions
+62.4 / 86.5 / 72.8 against 62.4 / 85.0 / 70.2, 8K chat 84.5 against 83.7,
+short chat 94.5 against 94.6).
+
 On ~10,000-token questions about a pasted `engine.cpp` (greedy, 300 tokens)
 DFlash2 is 5 to 12% behind DSpark: 62.4 / 86.2 / 70.6 against 66.2 / 96.5 /
 79.9 tok/s. Both keep the same drafts per cycle there; DFlash2 verifies more
