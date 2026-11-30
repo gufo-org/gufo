@@ -24,9 +24,9 @@ codes! {
     /// The connect or the total deadline passed.
     RequestTimeout = c"request_timeout",
     InvalidRequest = c"invalid_request",
-    /// A SOCKS, HTTPS or unknown proxy scheme.
+    /// A SOCKS4, HTTPS or unknown proxy scheme.
     ProxyUnsupported = c"proxy_unsupported",
-    /// The proxy refused or broke the CONNECT tunnel.
+    /// The proxy refused or broke the CONNECT or SOCKS5 tunnel.
     ProxyFailed = c"proxy_failed",
     ResolveFailed = c"resolve_failed",
     ConnectFailed = c"connect_failed",

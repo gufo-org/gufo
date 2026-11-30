@@ -7,26 +7,14 @@ use crate::error::Error;
 use crate::ffi::{FetchRequest, Header, Response, gufo_http_fetch};
 
 impl FetchRequest {
+    /// Fields added after PR 1 stay zero, as older C callers leave them.
     fn for_test(url: Text, method: u32, total_timeout_ms: u64) -> Self {
-        let (headers, body, connect_timeout_ms, max_body_bytes) =
-            (std::ptr::null(), Text::new(b""), 1000, 64);
-        Self {
-            method,
-            url,
-            headers,
-            header_count: 0,
-            body,
-            connect_timeout_ms,
-            total_timeout_ms,
-            max_body_bytes,
-            flags: 0,
-            max_redirects: 0,
-            head: None,
-            allow_address: None,
-            low_speed_bytes: 0,
-            low_speed_seconds: 0,
-            cancelled: None,
-        }
+        // SAFETY: zero is valid for every field: null pointers with zero
+        // lengths, integers and `None` callbacks.
+        let mut request: Self = unsafe { std::mem::zeroed() };
+        (request.url, request.method, request.total_timeout_ms) = (url, method, total_timeout_ms);
+        (request.connect_timeout_ms, request.max_body_bytes) = (1000, 64);
+        request
     }
 }
 

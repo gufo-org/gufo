@@ -51,10 +51,10 @@ fn location_resolves_by_rfc_3986() {
     }
     assert_eq!(resolve("https://a/", b"http://b/", true), Err(Error::RedirectRefused));
     assert_eq!(resolve("https://a/", b"//b/", true).as_deref(), Ok("https://b/"));
-    assert_eq!(normalize("HTTPS://h/a/./b/../c d#f").as_deref(), Ok("https://h/a/c%20d"));
-    assert_eq!(normalize("http://h").as_deref(), Ok("http://h/"));
+    assert_eq!(normalize("HTTPS://h/a/./b/../c d#f", true).as_deref(), Ok("https://h/a/c%20d"));
+    assert_eq!(normalize("http://h", false).as_deref(), Ok("http://h/"));
     for invalid in ["h/x", "ftp://h/", "http://u:p@h/", "http:///x"] {
-        assert_eq!(normalize(invalid), Err(Error::InvalidRequest), "{invalid}");
+        assert_eq!(normalize(invalid, false), Err(Error::InvalidRequest), "{invalid}");
     }
 }
 

@@ -24,15 +24,11 @@ fn split(text: &[u8]) -> Reference<'_> {
         Some(at) => (&text[..at], Some(&text[at + 1..])),
         None => (text, None),
     };
-    let mut scheme = None;
-    if let Some(colon) = rest.iter().position(|&b| b == b':') {
-        let name = &rest[..colon];
-        let valid = |b: &u8| b.is_ascii_alphanumeric() || b"+-.".contains(b);
-        if name.first().is_some_and(u8::is_ascii_alphabetic) && name.iter().all(valid) {
-            scheme = Some(name);
-            rest = &rest[colon + 1..];
-        }
-    }
+    let valid = |b: &u8| b.is_ascii_alphanumeric() || b"+-.".contains(b);
+    let colon = rest.iter().position(|&b| b == b':');
+    let colon = colon.filter(|&at| rest[0].is_ascii_alphabetic() && rest[..at].iter().all(valid));
+    let scheme = colon.map(|at| &rest[..at]);
+    rest = colon.map_or(rest, |at| &rest[at + 1..]);
     let mut authority = None;
     if let Some(tail) = rest.strip_prefix(b"//") {
         let end = tail.iter().position(|&b| b == b'/').unwrap_or(tail.len());
@@ -54,8 +50,8 @@ fn remove_dots(mut input: &[u8]) -> Vec<u8> {
         } else if input.starts_with(b"/../") || input == b"/.." {
             input = if input.len() > 3 { &input[3..] } else { b"/" };
             pop(&mut out);
-        } else if input == b"." || input == b".." {
-            input = b"";
+        } else if matches!(input, b"." | b"..") {
+            break;
         } else {
             let end = input[1..].iter().position(|&b| b == b'/').map_or(input.len(), |at| at + 1);
             out.extend_from_slice(&input[..end]);
@@ -105,31 +101,28 @@ fn join(scheme: &[u8], authority: &[u8], path: &[u8], query: Option<&[u8]>) -> O
     Some(url)
 }
 
-/// The caller's URL, encoded as a redirect target would be.
-pub(crate) fn normalize(url: &str) -> Result<String, Error> {
+/// The caller's URL, encoded as a redirect target would be. `https_only`
+/// refuses `http`, here and in `resolve`.
+pub(crate) fn normalize(url: &str, https_only: bool) -> Result<String, Error> {
     let parts = split(url.as_bytes());
     let (scheme, authority) = parts.scheme.zip(parts.authority).ok_or(Error::InvalidRequest)?;
-    join(scheme, authority, &remove_dots(parts.path), parts.query).ok_or(Error::InvalidRequest)
+    let url = join(scheme, authority, &remove_dots(parts.path), parts.query);
+    url.filter(|url| !https_only || url.starts_with("https:")).ok_or(Error::InvalidRequest)
 }
 
 /// The `Location` to follow: `None` without a non-empty one, and a protocol
 /// error for two different values.
 pub(crate) fn location(headers: &HeaderMap) -> Result<Option<&[u8]>, Error> {
-    let mut found: Option<&[u8]> = None;
-    for value in headers.get_all(LOCATION) {
-        let value = value.as_bytes().trim_ascii();
-        match found {
-            _ if value.is_empty() => {}
-            None => found = Some(value),
-            Some(seen) if seen == value => {}
-            Some(_) => return Err(Error::ProtocolError),
-        }
+    let values = headers.get_all(LOCATION).into_iter().map(|value| value.as_bytes().trim_ascii());
+    let mut values = values.filter(|value| !value.is_empty());
+    let found = values.next();
+    if values.any(|value| Some(value) != found) {
+        return Err(Error::ProtocolError);
     }
     Ok(found)
 }
 
 /// Resolves `location` against `base`, a URL `normalize` returned.
-/// `https_only` refuses an `http` target.
 pub(crate) fn resolve(base: &str, location: &[u8], https_only: bool) -> Result<String, Error> {
     let (base, next) = (split(base.as_bytes()), split(location));
     let (scheme, authority, path, query) = match (next.scheme, next.authority) {
@@ -154,9 +147,6 @@ pub(crate) fn resolve(base: &str, location: &[u8], https_only: bool) -> Result<S
             (base.scheme.unwrap_or_default(), base.authority.unwrap_or_default(), path, query)
         }
     };
-    let url = join(scheme, authority, &path, query).ok_or(Error::RedirectRefused)?;
-    if https_only && !url.starts_with("https:") {
-        return Err(Error::RedirectRefused);
-    }
-    Ok(url)
+    let url = join(scheme, authority, &path, query);
+    url.filter(|url| !https_only || url.starts_with("https:")).ok_or(Error::RedirectRefused)
 }

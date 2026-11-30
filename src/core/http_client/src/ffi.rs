@@ -60,11 +60,6 @@ pub type GufoHttpCancelled = Option<unsafe extern "C" fn(*mut c_void) -> c_int>;
 pub type GufoHttpAddressFilter =
     Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, u32) -> c_int>;
 
-/// Maps a C callback's result: nonzero stops the transfer.
-fn verdict(result: c_int) -> Result<(), Abort> {
-    if result == 0 { Ok(()) } else { Err(Abort) }
-}
-
 /// Sends `request`; see the header.
 ///
 /// # Safety
@@ -101,11 +96,8 @@ pub unsafe extern "C" fn gufo_http_fetch(
             .collect::<Option<Vec<_>>>()
             .ok_or(Error::InvalidRequest)?;
         let url = url.and_then(|url| std::str::from_utf8(url).ok()).ok_or(Error::InvalidRequest)?;
-        let method = match request.method {
-            0 => Method::Get,
-            1 => Method::Post,
-            _ => return Err(Error::InvalidRequest),
-        };
+        let methods = [Method::Get, Method::Post];
+        let method = *methods.get(request.method as usize).ok_or(Error::InvalidRequest)?;
         let watched = request.low_speed_seconds > 0 || request.cancelled.is_some();
         if request.connect_timeout_ms == 0
             || request.total_timeout_ms == 0 && !watched
@@ -113,8 +105,9 @@ pub unsafe extern "C" fn gufo_http_fetch(
         {
             return Err(Error::InvalidRequest);
         }
-        let (request_head, allow_address) = (request.head, request.allow_address);
-        let poll = request.cancelled;
+        let (request_head, allow_address, poll) =
+            (request.head, request.allow_address, request.cancelled);
+        let seconds = u64::from(request.low_speed_seconds);
         let request = Request {
             method,
             url,
@@ -127,8 +120,7 @@ pub unsafe extern "C" fn gufo_http_fetch(
             https_only: request.flags & HTTPS_ONLY != 0,
             direct: request.flags & DIRECT != 0,
             max_redirects: request.max_redirects,
-            low_speed: (request.low_speed_seconds > 0).then(|| {
-                let seconds = u64::from(request.low_speed_seconds);
+            low_speed: (seconds > 0).then(|| {
                 (u64::from(request.low_speed_bytes) * seconds, Duration::from_secs(seconds))
             }),
         };
@@ -150,17 +142,17 @@ pub unsafe extern "C" fn gufo_http_fetch(
             };
             // SAFETY: the response and its ranges are valid for the call; the
             // caller guarantees that the callback accepts `context`.
-            verdict(unsafe { call(context, &response) })
+            (unsafe { call(context, &response) } == 0).then_some(()).ok_or(Abort)
         };
         let mut body = |bytes: &[u8]| {
             // SAFETY: the bytes are valid for the call; the caller guarantees
             // that `sink` accepts `context`.
-            verdict(unsafe { sink(context, pointer(bytes), bytes.len()) })
+            (unsafe { sink(context, pointer(bytes), bytes.len()) } == 0).then_some(()).ok_or(Abort)
         };
         let filter = |ip: IpAddr, scope: u32| {
-            let octets = match ip {
-                IpAddr::V4(v4) => v4.octets().to_vec(),
-                IpAddr::V6(v6) => v6.octets().to_vec(),
+            let octets: Vec<u8> = match ip {
+                IpAddr::V4(v4) => v4.octets().into(),
+                IpAddr::V6(v6) => v6.octets().into(),
             };
             // SAFETY: the octets are valid for the call; the caller
             // guarantees that the filter accepts `context`.

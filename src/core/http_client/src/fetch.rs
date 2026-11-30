@@ -22,9 +22,6 @@ use crate::connect::{Conn, connect};
 use crate::error::{Error, classify};
 use crate::{Abort, Allow, Env, Head, Hooks, Method, Request, Sink, proxy, redirect};
 
-/// How often the watchdog checks cancellation; curl's progress tick.
-const TICK: Duration = Duration::from_secs(1);
-
 pub(crate) fn run(request: &Request, hooks: Hooks, env: Env) -> Result<u16, Error> {
     let start = Instant::now();
     let total = request.total_timeout.map(|total| start.checked_add(total));
@@ -57,7 +54,8 @@ async fn watch(
     let mut work = std::pin::pin!(work);
     let mut window = (Deadline::now(), 0);
     loop {
-        let tick = cancelled.map(|_| Deadline::now() + TICK);
+        // Cancellation is checked once a second, curl's progress tick.
+        let tick = cancelled.map(|_| Deadline::now() + Duration::from_secs(1));
         let window_end = low_speed.map(|(_, span)| window.0 + span);
         let Some(wake) = [total, tick, window_end].into_iter().flatten().min() else {
             return work.await;
@@ -100,14 +98,10 @@ async fn follow(
     {
         return Err(Error::InvalidRequest);
     }
-    let mut url = redirect::normalize(request.url)?;
-    if request.https_only && !url.starts_with("https:") {
-        return Err(Error::InvalidRequest);
-    }
+    let mut url = redirect::normalize(request.url, request.https_only)?;
     let mut first: Option<Origin> = None;
     let mut hops = 0;
     loop {
-        // `run` checked that the connect timeout fits.
         let connect_by = Deadline::now() + request.connect_timeout;
         let connect_by = total.map_or(connect_by, |total| total.min(connect_by));
         let (response, origin) = hop(request, &url, first.as_ref(), allow, env, connect_by).await?;
@@ -162,7 +156,7 @@ async fn hop(
         format!("{scheme}://{host}:{port}/").parse().map_err(|_| Error::InvalidRequest)?;
     let path = url.path_and_query().map_or("/", |path| path.as_str());
     let proxy = if request.direct { None } else { proxy::select(scheme, host, env)? };
-    let forward = proxy.as_ref().filter(|_| scheme == "http");
+    let forward = proxy.as_ref().filter(|proxy| !https && proxy.socks.is_none());
 
     let post = request.method == Method::Post;
     let mut builder = http::Request::builder()
@@ -202,13 +196,10 @@ async fn hop(
     Ok((response?, origin))
 }
 
-async fn send<T>(
-    io: T,
+async fn send(
+    io: impl Read + Write + Unpin + Send + 'static,
     message: http::Request<Full<Bytes>>,
-) -> Result<hyper::Response<Incoming>, Error>
-where
-    T: Read + Write + Unpin + Send + 'static,
-{
+) -> Result<hyper::Response<Incoming>, Error> {
     let failed = |error: hyper::Error| classify(&error, Error::TransferFailed);
     let (mut sender, conn) =
         http1::Builder::new().title_case_headers(true).handshake(io).await.map_err(failed)?;

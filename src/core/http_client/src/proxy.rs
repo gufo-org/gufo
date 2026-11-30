@@ -1,5 +1,5 @@
 //! The proxy for a target, read from the environment as curl 8.22 reads it
-//! (`lib/proxy.c`). Only plain HTTP proxies are supported; any other scheme
+//! (`lib/proxy.c`). HTTP and SOCKS5 proxies are supported; any other scheme
 //! fails instead of connecting directly.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -14,11 +14,13 @@ use crate::error::Error;
 /// curl's port for a proxy URL without one.
 const DEFAULT_PORT: u16 = 1080;
 
-/// An HTTP proxy and its `Proxy-Authorization` value.
+/// A proxy: HTTP with its `Proxy-Authorization` value, or SOCKS5 with its
+/// login and whether the proxy resolves the target (`socks5h`).
 #[derive(Debug)]
 pub(crate) struct Proxy {
     pub uri: Uri,
     pub auth: Option<HeaderValue>,
+    pub socks: Option<(bool, Option<(String, String)>)>,
 }
 
 /// The proxy for a `scheme` target on `host` (IPv6 in brackets), or `None`.
@@ -44,7 +46,8 @@ pub(crate) fn select(scheme: &str, host: &str, env: Env) -> Result<Option<Proxy>
 /// Parses a proxy value; no scheme means `http://`.
 fn parse(value: &str) -> Result<Proxy, Error> {
     let (scheme, rest) = value.split_once("://").unwrap_or(("http", value));
-    if !scheme.eq_ignore_ascii_case("http") {
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "socks5" | "socks5h") {
         return Err(Error::ProxyUnsupported);
     }
     // The Matcher drops `user@host`; curl sends it with an empty password.
@@ -52,14 +55,17 @@ fn parse(value: &str) -> Result<Proxy, Error> {
         Some((user, host)) if !user.contains(':') => format!("{user}:@{host}"),
         _ => rest.to_owned(),
     };
-    let matcher = Matcher::builder().http(format!("http://{rest}")).no("").build();
+    let matcher = Matcher::builder().http(format!("{scheme}://{rest}")).no("").build();
     let intercept =
         matcher.intercept(&Uri::from_static("http://target/")).ok_or(Error::ProxyUnsupported)?;
     let host = intercept.uri().host().ok_or(Error::ProxyUnsupported)?;
     let port = intercept.uri().port_u16().unwrap_or(DEFAULT_PORT);
     Ok(Proxy {
-        uri: format!("http://{host}:{port}/").parse().map_err(|_| Error::ProxyUnsupported)?,
+        uri: format!("{scheme}://{host}:{port}/").parse().map_err(|_| Error::ProxyUnsupported)?,
         auth: intercept.basic_auth().cloned(),
+        socks: (scheme != "http").then(|| {
+            (scheme == "socks5h", intercept.raw_auth().map(|(u, p)| (u.to_owned(), p.to_owned())))
+        }),
     })
 }
 

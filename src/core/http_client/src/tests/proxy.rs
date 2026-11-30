@@ -8,7 +8,8 @@ fn proxy_for(scheme: &str, host: &str, pairs: &[(&str, &str)]) -> String {
     match select(scheme, host, &env(pairs)) {
         Ok(Some(proxy)) => {
             let auth = proxy.auth.map(|auth| format!(" {}", auth.to_str().unwrap()));
-            format!("{}{}", proxy.uri, auth.unwrap_or_default())
+            let socks = proxy.socks.map(|socks| format!(" {socks:?}"));
+            format!("{}{}{}", proxy.uri, auth.unwrap_or_default(), socks.unwrap_or_default())
         }
         Ok(None) => "direct".into(),
         Err(error) => error.to_string(),
@@ -39,15 +40,15 @@ fn proxy_lookup_follows_curl() {
         proxy_for("http", "h", &[("http_proxy", "u%40x:a%3Ab@p:1")]),
         "http://p:1/ Basic dUB4OmE6Yg=="
     );
-    for refused in [
-        "socks4://p:1",
-        "socks4a://p",
-        "socks5://p",
-        "socks5h://p",
-        "https://p",
-        "ftp://p",
-        "http://",
-    ] {
+    assert_eq!(
+        proxy_for("http", "h", &[("http_proxy", "SOCKS5://p")]),
+        "socks5://p:1080/ (false, None)"
+    );
+    assert_eq!(
+        proxy_for("https", "h", &[("ALL_PROXY", "socks5h://u%40x:a@p:1")]),
+        r#"socks5h://p:1/ (true, Some(("u@x", "a")))"#
+    );
+    for refused in ["socks4://p:1", "socks4a://p", "https://p", "ftp://p", "http://", "socks5://"] {
         assert_eq!(
             proxy_for("http", "h", &[("http_proxy", refused)]),
             "proxy_unsupported",

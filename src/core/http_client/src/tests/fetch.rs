@@ -133,3 +133,71 @@ fn watchdog_stops_slow_stalled_and_cancelled_transfers() {
     let fast = format!("http://127.0.0.1:{}/", trickle(b"0123456789", Duration::from_millis(20)));
     assert_eq!(watched(&fast, window, false).0, Ok(200));
 }
+
+/// A SOCKS5 proxy for one connection that records the login, the address
+/// type and the address, then forwards to `to`.
+fn socks5(to: u16, seen: std::sync::mpsc::Sender<(Vec<u8>, u8, Vec<u8>)>) -> u16 {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut reader = conn.try_clone().unwrap();
+        let mut read = |n: u8| {
+            let mut buf = vec![0; usize::from(n)];
+            reader.read_exact(&mut buf).map(|()| buf).unwrap()
+        };
+        let methods = read(2)[1];
+        let mut login = Vec::new();
+        if read(methods).contains(&2) {
+            conn.write_all(&[5, 2]).unwrap();
+            let user = read(2)[1];
+            login = read(user);
+            let pass = read(1)[0];
+            login.extend(read(pass));
+            conn.write_all(&[1, 0]).unwrap();
+        } else {
+            conn.write_all(&[5, 0]).unwrap();
+        }
+        let kind = read(4)[3];
+        let length = if kind == 3 { read(1)[0] } else { [4, 16][usize::from(kind / 4)] };
+        let address = read(length);
+        read(2);
+        seen.send((login, kind, address)).unwrap();
+        conn.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+        let mut upstream = std::net::TcpStream::connect(("127.0.0.1", to)).unwrap();
+        let (mut back, mut forth) = (upstream.try_clone().unwrap(), conn.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut back, &mut forth));
+        drop(std::io::copy(&mut conn, &mut upstream));
+    });
+    port
+}
+
+#[test]
+fn socks5_tunnels_resolving_locally_or_remotely() {
+    let origin =
+        super::Fixture::new(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+    for (scheme, login) in [("socks5", ""), ("socks5h", "u:p@")] {
+        let (sender, seen) = std::sync::mpsc::channel();
+        let proxy = format!("{scheme}://{login}127.0.0.1:{}", socks5(origin.port, sender));
+        let login = login.replace([':', '@'], "").into_bytes();
+        let url = format!("http://localhost:{}/", origin.port);
+        let (result, body, _) = run(&get(&url), &[("all_proxy", &proxy)]);
+        assert_eq!((result, body), (Ok(200), b"ok".to_vec()), "{scheme}");
+        // socks5 sends the address it resolved, IPv4 or IPv6; socks5h the name.
+        let (seen_login, kind, address) = seen.recv().unwrap();
+        let remote = (kind == 3).then_some(address);
+        assert_eq!(
+            (seen_login, remote),
+            (login, scheme.ends_with('h').then(|| b"localhost".to_vec()))
+        );
+        assert!(origin.heads().pop().unwrap().starts_with("GET / HTTP/1.1"));
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = format!("socks5://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || drop(listener.accept()));
+    let url = format!("http://127.0.0.1:{}/", origin.port);
+    assert_eq!(run(&get(&url), &[("all_proxy", &closed)]).0, Err(Error::ProxyFailed));
+    let unreachable = [("all_proxy", "socks5://127.0.0.1:9")];
+    assert_eq!(run(&get(&url), &unreachable).0, Err(Error::ConnectFailed));
+}

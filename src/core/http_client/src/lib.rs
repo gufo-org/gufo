@@ -26,8 +26,7 @@ type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// Receives the response body; `Err` stops the transfer.
 pub type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> Result<(), Abort>;
 
-/// Receives the final response's head before its body; `Err` stops the
-/// transfer.
+/// Gets the final response's head before its body; `Err` stops the call.
 pub type HeadSink<'a> = &'a mut dyn FnMut(&Head) -> Result<(), Abort>;
 
 /// The final response's head.
