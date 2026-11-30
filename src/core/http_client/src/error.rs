@@ -24,6 +24,10 @@ pub enum Error {
     ResponseIncomplete,
     ProtocolError,
     ResponseTooLarge,
+    /// More redirects than the request allows.
+    TooManyRedirects,
+    /// A redirect to a refused scheme or an unusable `Location`.
+    RedirectRefused,
     InternalError,
     /// The body sink stopped the transfer.
     Aborted,
@@ -46,6 +50,8 @@ impl Error {
             Self::ResponseIncomplete => c"response_incomplete",
             Self::ProtocolError => c"protocol_error",
             Self::ResponseTooLarge => c"response_too_large",
+            Self::TooManyRedirects => c"too_many_redirects",
+            Self::RedirectRefused => c"redirect_refused",
             Self::InternalError => c"internal_error",
             Self::Aborted => c"aborted",
         }

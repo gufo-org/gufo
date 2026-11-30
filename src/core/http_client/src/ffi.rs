@@ -10,6 +10,7 @@ use crate::{Abort, Error, Method, Request};
 const OK: i32 = 0;
 const FAILED: i32 = 1;
 const CALLBACK_FAILED: i32 = 2;
+const HTTPS_ONLY: u32 = 2;
 
 /// `GufoHttpHeader`.
 #[repr(C)]
@@ -21,14 +22,16 @@ pub struct Header {
 /// `GufoHttpRequest`.
 #[repr(C)]
 pub struct FetchRequest {
-    method: u32,
-    url: Text,
-    headers: *const Header,
-    header_count: usize,
-    body: Text,
-    connect_timeout_ms: u64,
-    total_timeout_ms: u64,
-    max_body_bytes: u64,
+    pub(crate) method: u32,
+    pub(crate) url: Text,
+    pub(crate) headers: *const Header,
+    pub(crate) header_count: usize,
+    pub(crate) body: Text,
+    pub(crate) connect_timeout_ms: u64,
+    pub(crate) total_timeout_ms: u64,
+    pub(crate) max_body_bytes: u64,
+    pub(crate) flags: u32,
+    pub(crate) max_redirects: u32,
 }
 
 #[cfg(test)]
@@ -45,6 +48,8 @@ impl FetchRequest {
             connect_timeout_ms,
             total_timeout_ms,
             max_body_bytes,
+            flags: 0,
+            max_redirects: 0,
         }
     }
 }
@@ -93,7 +98,10 @@ pub unsafe extern "C" fn gufo_http_fetch(
             1 => Method::Post,
             _ => return Err(Error::InvalidRequest),
         };
-        if request.connect_timeout_ms == 0 || request.total_timeout_ms == 0 {
+        if request.connect_timeout_ms == 0
+            || request.total_timeout_ms == 0
+            || request.flags & !HTTPS_ONLY != 0
+        {
             return Err(Error::InvalidRequest);
         }
         let request = Request {
@@ -104,6 +112,8 @@ pub unsafe extern "C" fn gufo_http_fetch(
             connect_timeout: Duration::from_millis(request.connect_timeout_ms),
             total_timeout: Duration::from_millis(request.total_timeout_ms),
             max_body_bytes: request.max_body_bytes,
+            https_only: request.flags & HTTPS_ONLY != 0,
+            max_redirects: request.max_redirects,
         };
         crate::fetch(&request, &mut |bytes| {
             // SAFETY: the bytes are valid for the call; the caller guarantees

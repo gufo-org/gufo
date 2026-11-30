@@ -22,6 +22,7 @@ typedef struct {
 #define GUFO_HTTP_OK 0
 #define GUFO_HTTP_FAILED 1          /* *error_code names the failure */
 #define GUFO_HTTP_CALLBACK_FAILED 2 /* the sink returned nonzero */
+#define GUFO_HTTP_HTTPS_ONLY 2u /* refuse http://, also on a redirect */
 
 typedef struct {
   uint32_t method;
@@ -32,10 +33,13 @@ typedef struct {
   uint64_t connect_timeout_ms; /* > 0; resolve + TCP + proxy + TLS */
   uint64_t total_timeout_ms;   /* > 0; from the call's start */
   uint64_t max_body_bytes;
+  uint32_t flags;         /* GUFO_HTTP_* bits */
+  uint32_t max_redirects; /* GET only; 0 returns a 3xx as the status */
 } GufoHttpRequest;
 /* Borrowed bytes, valid for the call; nonzero aborts the transfer. */
 typedef int (*GufoHttpBodySink)(void* context, const uint8_t* data, size_t len);
-/* Reads proxies from the environment. Follows no redirects.
+/* Reads proxies from the environment. Follows redirects as curl does:
+   Authorization only while scheme, host and port match the first request.
    *status_code is set only on GUFO_HTTP_OK. *error_code is set on
    GUFO_HTTP_FAILED to a static NUL-terminated name, for example
    "request_timeout"; it is never freed. */

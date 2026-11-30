@@ -1,13 +1,15 @@
-//! One request over a new HTTP/1.1 connection, under the call's deadlines.
-//! Each call runs on its own current-thread runtime, shut down without
-//! waiting, so a stuck lookup in the blocking pool cannot outlive the call.
+//! A request and its redirects, one new HTTP/1.1 connection per hop, under the
+//! call's deadlines. Each call runs on its own current-thread runtime, shut
+//! down without waiting, so a stuck lookup in the blocking pool cannot outlive
+//! the call.
 
 use std::time::Instant;
 
 use bytes::Bytes;
-use http::header::{AUTHORIZATION, CONTENT_LENGTH, HOST, PROXY_AUTHORIZATION, USER_AGENT};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, HOST, PROXY_AUTHORIZATION, USER_AGENT};
 use http::{HeaderName, HeaderValue, Uri};
 use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
 use hyper::client::conn::http1;
 use hyper::rt::{Read, Write};
 use hyper_util::rt::TokioIo;
@@ -15,33 +17,81 @@ use tokio::time::{Instant as Deadline, timeout_at};
 
 use crate::connect::{Conn, connect};
 use crate::error::{Error, classify};
-use crate::{Abort, Env, Method, Request, Sink, proxy};
+use crate::{Abort, Env, Method, Request, Sink, proxy, redirect};
 
 pub(crate) fn run(request: &Request, sink: Sink, env: Env) -> Result<u16, Error> {
     let start = Instant::now();
     let total = start.checked_add(request.total_timeout).ok_or(Error::InvalidRequest)?;
-    let connect_by = start.checked_add(request.connect_timeout).ok_or(Error::InvalidRequest)?;
+    start.checked_add(request.connect_timeout).ok_or(Error::InvalidRequest)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|_| Error::InternalError)?;
     let result = runtime.block_on(async {
-        let (total, connect_by) = (Deadline::from_std(total), Deadline::from_std(connect_by));
-        let exchange = exchange(request, sink, env, connect_by.min(total));
-        timeout_at(total, exchange).await.unwrap_or(Err(Error::RequestTimeout))
+        let total = Deadline::from_std(total);
+        let work = follow(request, sink, env, total);
+        timeout_at(total, work).await.unwrap_or(Err(Error::RequestTimeout))
     });
     runtime.shutdown_background();
     result
 }
 
-async fn exchange(
+/// (scheme, lower-case host, port): curl sends credentials only while a hop
+/// keeps the first request's.
+type Origin = (String, String, u16);
+
+/// Sends each hop; streams the final response's body to `sink`.
+async fn follow(
     request: &Request<'_>,
     sink: Sink<'_>,
     env: Env<'_>,
-    connect_by: Deadline,
+    total: Deadline,
 ) -> Result<u16, Error> {
-    let url: Uri = request.url.parse().map_err(|_| Error::InvalidRequest)?;
+    if request.max_redirects > 0 && request.method != Method::Get {
+        return Err(Error::InvalidRequest);
+    }
+    let mut url = redirect::normalize(request.url)?;
+    if request.https_only && !url.starts_with("https:") {
+        return Err(Error::InvalidRequest);
+    }
+    let mut first: Option<Origin> = None;
+    let mut hops = 0;
+    loop {
+        let connect_by = Deadline::now().checked_add(request.connect_timeout).unwrap_or(total);
+        let (response, origin) =
+            hop(request, &url, first.as_ref(), env, connect_by.min(total)).await?;
+        first.get_or_insert(origin);
+        let status = response.status().as_u16();
+        if (300..400).contains(&status) && request.max_redirects > 0 {
+            if let Some(location) = redirect::location(response.headers())? {
+                if hops == request.max_redirects {
+                    return Err(Error::TooManyRedirects);
+                }
+                url = redirect::resolve(&url, location, request.https_only)?;
+                hops += 1;
+                // Each hop has its own connection; the body is read and dropped.
+                let mut body = response.into_body();
+                while let Some(frame) = body.frame().await {
+                    frame.map_err(|error| classify(&error, Error::TransferFailed))?;
+                }
+                continue;
+            }
+        }
+        return receive(response, sink, request.max_body_bytes).await.map(|()| status);
+    }
+}
+
+/// Sends `request` to `url` over a new connection and returns the response
+/// head and the hop's origin. `Authorization` goes only to `first`.
+async fn hop(
+    request: &Request<'_>,
+    url: &str,
+    first: Option<&Origin>,
+    env: Env<'_>,
+    connect_by: Deadline,
+) -> Result<(hyper::Response<Incoming>, Origin), Error> {
+    let url: Uri = url.parse().map_err(|_| Error::InvalidRequest)?;
     let (scheme, default_port) = match url.scheme_str() {
         Some("http") => ("http", 80),
         Some("https") => ("https", 443),
@@ -49,6 +99,8 @@ async fn exchange(
     };
     let host = url.host().filter(|host| !host.is_empty()).ok_or(Error::InvalidRequest)?;
     let port = url.port_u16().unwrap_or(default_port);
+    let origin = (scheme.to_owned(), host.to_ascii_lowercase(), port);
+    let credentials = first.is_none_or(|first| *first == origin);
     // curl's Host: the port only when it is not the scheme's default.
     let authority = if port == default_port { host.to_owned() } else { format!("{host}:{port}") };
     let target: Uri =
@@ -70,7 +122,13 @@ async fn exchange(
         let name = HeaderName::from_bytes(name).map_err(|_| Error::InvalidRequest)?;
         let mut value = HeaderValue::from_bytes(value).map_err(|_| Error::InvalidRequest)?;
         value.set_sensitive(name == AUTHORIZATION);
-        builder = builder.header(name, value);
+        if credentials || name != AUTHORIZATION {
+            builder = builder.header(name, value);
+        }
+    }
+    // curl's default.
+    if !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case(b"accept")) {
+        builder = builder.header(ACCEPT, "*/*");
     }
     if let Some(auth) = forward.and_then(|proxy| proxy.auth.clone()) {
         builder = builder.header(PROXY_AUTHORIZATION, auth);
@@ -90,22 +148,17 @@ async fn exchange(
 
     let connecting = connect(&target, proxy.as_ref(), user_agent, env);
     let conn = timeout_at(connect_by, connecting).await.map_err(|_| Error::RequestTimeout)??;
-    match conn {
-        Conn::Plain(stream) => {
-            send(TokioIo::new(stream), message, sink, request.max_body_bytes).await
-        }
-        Conn::Tls(stream) => {
-            send(TokioIo::new(stream), message, sink, request.max_body_bytes).await
-        }
-    }
+    let response = match conn {
+        Conn::Plain(stream) => send(TokioIo::new(stream), message).await,
+        Conn::Tls(stream) => send(TokioIo::new(stream), message).await,
+    };
+    Ok((response?, origin))
 }
 
 async fn send<T>(
     io: T,
     message: http::Request<Full<Bytes>>,
-    sink: Sink<'_>,
-    max: u64,
-) -> Result<u16, Error>
+) -> Result<hyper::Response<Incoming>, Error>
 where
     T: Read + Write + Unpin + Send + 'static,
 {
@@ -114,8 +167,16 @@ where
         http1::Builder::new().title_case_headers(true).handshake(io).await.map_err(failed)?;
     // Its failures also fail the response or its body.
     tokio::spawn(conn);
-    let response = sender.send_request(message).await.map_err(failed)?;
-    let status = response.status().as_u16();
+    sender.send_request(message).await.map_err(failed)
+}
+
+/// Streams the body to `sink`, at most `max` bytes.
+async fn receive(
+    response: hyper::Response<Incoming>,
+    sink: Sink<'_>,
+    max: u64,
+) -> Result<(), Error> {
+    let failed = |error: hyper::Error| classify(&error, Error::TransferFailed);
     let length = response
         .headers()
         .get(CONTENT_LENGTH)
@@ -134,5 +195,5 @@ where
             sink(&data).map_err(|Abort| Error::Aborted)?;
         }
     }
-    Ok(status)
+    Ok(())
 }

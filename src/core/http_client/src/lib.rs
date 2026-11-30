@@ -1,6 +1,6 @@
-//! The HTTP/1.1 client behind `gufo eval`: hyper over tokio, with rustls for
-//! HTTPS. It reads proxies from the environment as curl does, follows no
-//! redirects and reports each failure as a named code.
+//! The HTTP/1.1 client behind Gufo's outgoing requests: hyper over tokio,
+//! with rustls for HTTPS. It reads proxies from the environment and follows
+//! redirects as curl does, and reports each failure as a named code.
 
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -10,6 +10,7 @@ mod error;
 mod fetch;
 mod ffi;
 mod proxy;
+mod redirect;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -35,7 +36,7 @@ pub enum Method {
     Post,
 }
 
-/// One request over a new connection.
+/// One request; each hop uses a new connection.
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub method: Method,
@@ -49,6 +50,10 @@ pub struct Request<'a> {
     /// The whole call, from its start.
     pub total_timeout: Duration,
     pub max_body_bytes: u64,
+    /// Refuses `http://`, also as a redirect target.
+    pub https_only: bool,
+    /// Redirects to follow, GET only; 0 returns a 3xx as the status.
+    pub max_redirects: u32,
 }
 
 /// Sends `request` with the proxy the environment selects and streams the
