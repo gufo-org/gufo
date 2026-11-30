@@ -5,7 +5,8 @@
 use super::types::*;
 use crate::error::{Error, Result};
 use crate::fs;
-use crate::host::{Host, Stream};
+use crate::host::{Host, Item, Metadata, Stream};
+use crate::index::Release;
 use std::ffi::{c_int, c_void};
 use std::path::Path;
 
@@ -75,6 +76,16 @@ impl<'a> Callbacks<'a> {
         }
     }
 
+    /// Calls `call` with a sink and its context: the answer, after the status.
+    fn answer(
+        &self,
+        call: impl FnOnce(*mut c_void, GufoExtensionSink, *mut c_void) -> c_int,
+    ) -> Collect {
+        let mut out: Collect = Ok(Vec::new());
+        self.status(call(self.table.context, Some(collect), context(&mut out)))?;
+        out
+    }
+
     /// Calls a callback that answers through a sink: its code and answer.
     fn query(&self, call: Option<Query>, argument: &[u8]) -> Result<(c_int, Collect)> {
         let call = call.ok_or(Error::Internal)?;
@@ -110,6 +121,15 @@ impl<'a> Callbacks<'a> {
         self.status(code)
     }
 
+    /// The pairs a callback reports to `each_pair`.
+    fn pairs(&self, call: Option<Pairs>) -> Result<Vec<(String, String)>> {
+        let call = call.ok_or(Error::Internal)?;
+        let mut out: Result<Vec<(String, String)>> = Ok(Vec::new());
+        // SAFETY: as in `message`; `out` outlives the call.
+        self.status(unsafe { call(self.table.context, Some(each_pair), (&raw mut out).cast()) })?;
+        out
+    }
+
     fn one(&self, call: Option<Unary>, argument: &[u8]) -> Result<()> {
         let call = call.ok_or(Error::Internal)?;
         // SAFETY: as in `message`; `argument` outlives the call.
@@ -118,15 +138,48 @@ impl<'a> Callbacks<'a> {
     }
 }
 
-/// Collects the built-in extensions `builtin_extensions` reports.
-unsafe extern "C" fn each_builtin(
+/// Collects the metadata `registry_metadata` reports, in index order.
+unsafe extern "C" fn each_metadata(
+    context: *mut c_void,
+    index: usize,
+    failed: c_int,
+    manifest: GufoExtensionBytes,
+    lock: GufoExtensionBytes,
+) -> c_int {
+    gufo_ffi::guard(1, || {
+        // SAFETY: `context` is the list `registry_metadata` passed with this
+        // function, alive for the call.
+        let out = unsafe { &mut *context.cast::<Result<Vec<Metadata>>>() };
+        // SAFETY: the caller passes readable byte ranges for the call.
+        let read = |bytes: GufoExtensionBytes| unsafe { gufo_ffi::input(bytes.data, bytes.len) };
+        match (out.as_mut(), read(manifest), read(lock)) {
+            (Ok(list), Some(manifest), Some(lock)) if index == list.len() => {
+                list.push(if failed == 0 {
+                    Ok((manifest.to_vec(), lock.to_vec()))
+                } else {
+                    Err(lock.to_vec())
+                });
+                0
+            }
+            _ => {
+                if out.is_ok() {
+                    *out = Err(Error::Internal);
+                }
+                1
+            }
+        }
+    })
+}
+
+/// Collects the pairs `builtin_extensions` and `model_sources` report.
+unsafe extern "C" fn each_pair(
     context: *mut c_void,
     name: GufoExtensionBytes,
     version: GufoExtensionBytes,
 ) -> c_int {
     gufo_ffi::guard(1, || {
-        // SAFETY: `context` is the list `builtin_extensions` passed with this
-        // function, alive for the call.
+        // SAFETY: `context` is the list `pairs` passed with this function,
+        // alive for the call.
         let out = unsafe { &mut *context.cast::<Result<Vec<(String, String)>>>() };
         // SAFETY: the caller passes readable byte ranges for the call.
         let (Some(name), Some(version)) =
@@ -250,18 +303,7 @@ impl Host for Callbacks<'_> {
     }
 
     fn builtin_extensions(&mut self) -> Result<Vec<(String, String)>> {
-        let call = self.table.builtin_extensions.ok_or(Error::Internal)?;
-        let mut out: Result<Vec<(String, String)>> = Ok(Vec::new());
-        // SAFETY: as in `message`; `out` outlives the call.
-        let code = unsafe {
-            call(
-                self.table.context,
-                Some(each_builtin),
-                (&raw mut out).cast(),
-            )
-        };
-        self.status(code)?;
-        out
+        self.pairs(self.table.builtin_extensions)
     }
 
     fn check_conflicts_builtin(&mut self, manifest: &[u8], ignore: &[u8]) -> Result<()> {
@@ -295,5 +337,85 @@ impl Host for Callbacks<'_> {
 
     fn verify_module(&mut self, path: &Path) -> Result<()> {
         self.one(self.table.verify_module, fs::bytes(path))
+    }
+
+    fn hub_api(&mut self, path: &[u8], limit: u64) -> Result<Vec<u8>> {
+        let call = self.table.hub_api.ok_or(Error::Internal)?;
+        let path = GufoExtensionBytes::of(path);
+        // SAFETY: as in `message`; `path` outlives the call.
+        self.answer(|host, sink, out| unsafe { call(host, path, limit, sink, out) })
+    }
+
+    fn hub_file(&mut self, repo: &str, revision: &str, path: &str, limit: u64) -> Result<Vec<u8>> {
+        let call = self.table.hub_file.ok_or(Error::Internal)?;
+        let [repo, revision, path] =
+            [repo, revision, path].map(|t| GufoExtensionBytes::of(t.as_bytes()));
+        // SAFETY: as in `message`; the arguments outlive the call.
+        self.answer(|host, sink, out| unsafe { call(host, repo, revision, path, limit, sink, out) })
+    }
+
+    fn fetch_models(&mut self, items: &[Item], store: &Path, connections: u32) -> Result<()> {
+        let call = self.table.fetch_models.ok_or(Error::Internal)?;
+        let view = |item: &Item| GufoModelItem {
+            repo: GufoExtensionBytes::of(item.repo.as_bytes()),
+            revision: GufoExtensionBytes::of(item.revision.as_bytes()),
+            path: GufoExtensionBytes::of(item.path.as_bytes()),
+            sha256: GufoExtensionBytes::of(item.sha256.as_bytes()),
+            size: item.size,
+        };
+        let views: Vec<GufoModelItem> = items.iter().map(view).collect();
+        let store = GufoExtensionBytes::of(fs::bytes(store));
+        let context = self.table.context;
+        // SAFETY: as in `message`; `views` and what they borrow outlive it.
+        self.status(unsafe { call(context, views.as_ptr(), views.len(), store, connections) })
+    }
+
+    fn clone_file(&mut self, from: &Path, to: &Path) -> Result<bool> {
+        let call = self.table.clone_file.ok_or(Error::Internal)?;
+        let [from, to] = [from, to].map(|path| GufoExtensionBytes::of(fs::bytes(path)));
+        let mut cloned = 0u8;
+        // SAFETY: as in `message`; the paths and `cloned` outlive the call.
+        self.status(unsafe { call(self.table.context, from, to, &mut cloned) })?;
+        Ok(cloned != 0)
+    }
+
+    fn model_sources(&mut self) -> Result<Vec<(String, String)>> {
+        self.pairs(self.table.model_sources)
+    }
+
+    fn resolve_model_source(&mut self, reference: &[u8]) -> Result<Vec<u8>> {
+        self.bytes(self.table.resolve_model_source, reference)
+    }
+
+    fn registry_metadata(&mut self, releases: &[Release], cache: &Path) -> Result<Vec<Metadata>> {
+        let call = self.table.registry_metadata.ok_or(Error::Internal)?;
+        let view = |release: &Release| GufoExtensionRelease {
+            name: GufoExtensionBytes::of(release.name.as_bytes()),
+            version: GufoExtensionBytes::of(release.version.as_bytes()),
+            source: GufoExtensionBytes::of(release.source.as_bytes()),
+            revision: GufoExtensionBytes::of(release.revision.as_bytes()),
+            digest: GufoExtensionBytes::of(release.digest.as_bytes()),
+        };
+        let views: Vec<GufoExtensionRelease> = releases.iter().map(view).collect();
+        let cache = GufoExtensionBytes::of(fs::bytes(cache));
+        let (context, each) = (self.table.context, Some(each_metadata as EachMetadata));
+        let mut out: Result<Vec<Metadata>> = Ok(Vec::new());
+        // SAFETY: as in `message`; `views`, what they borrow and `out` outlive
+        // the call.
+        let code = unsafe {
+            call(
+                context,
+                views.as_ptr(),
+                views.len(),
+                cache,
+                each,
+                (&raw mut out).cast(),
+            )
+        };
+        self.status(code)?;
+        match out? {
+            out if out.len() == releases.len() => Ok(out),
+            _ => Err(Error::Internal),
+        }
     }
 }

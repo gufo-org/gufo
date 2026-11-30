@@ -10,10 +10,10 @@
 
 use crate::config::Config;
 use crate::error::{Result, dump, fail, parse};
-use crate::fields::{array, member_size, member_str, object, string};
+use crate::fields::{array, member_size, member_str, number, object, string};
 use crate::fs;
 use crate::host::Host;
-use gufo_json::{Number, Value};
+use gufo_json::Value;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,30 +35,54 @@ pub struct Installed {
     pub replace_builtin: bool,
 }
 
-/// The store directory.
-pub fn directory(config: &Config) -> Result<PathBuf> {
-    if let Some(directory) = fs::env("GUFO_EXTENSIONS_DIR") {
+/// A store directory: `$<variable>`, else `<user data>/gufo/<name>`.
+pub fn data_directory(config: &Config, variable: &str, name: &str) -> Result<PathBuf> {
+    if let Some(directory) = fs::env(variable) {
         return Ok(PathBuf::from(directory));
     }
+    let unknown = b"cannot determine the user data directory; set ";
     match &config.user_data_directory {
-        Some(data) => Ok(data.join("gufo").join("extensions")),
-        None => Err(fail(&[
-            b"cannot determine the user data directory; set GUFO_EXTENSIONS_DIR",
-        ])),
+        Some(data) => Ok(data.join("gufo").join(name)),
+        None => Err(fail(&[unknown, variable.as_bytes()])),
     }
 }
 
-/// What installed.json records; empty when it does not exist.
-pub fn read(store: &Path) -> Result<Vec<Installed>> {
+/// The store directory.
+pub fn directory(config: &Config) -> Result<PathBuf> {
+    data_directory(config, "GUFO_EXTENSIONS_DIR", "extensions")
+}
+
+/// A store's installed.json, parsed; `None` when it does not exist.
+pub fn read_state(store: &Path) -> Result<Option<Value>> {
     let path = store.join("installed.json");
-    let mut installed = Vec::new();
     if !fs::exists(&path)? {
-        return Ok(installed);
+        return Ok(None);
     }
     let state = parse(&fs::read_text(&path)?)?;
     if member_size(&state, "schema") != 1 {
         return Err(fail(&[fs::bytes(&path), b": unsupported schema"]));
     }
+    Ok(Some(state))
+}
+
+/// Writes `state`, compact and with a newline, to installed.json.tmp, then
+/// renames it over installed.json.
+pub fn write_state(store: &Path, state: &Value) -> Result<()> {
+    let text = dump(state)? + "\n";
+    fs::create_directories(store)?;
+    let temporary = store.join("installed.json.tmp");
+    if std::fs::write(&temporary, text.as_bytes()).is_err() {
+        return Err(fail(&[b"cannot write ", fs::bytes(&temporary)]));
+    }
+    fs::rename(&temporary, &store.join("installed.json"))
+}
+
+/// What installed.json records; empty when it does not exist.
+pub fn read(store: &Path) -> Result<Vec<Installed>> {
+    let mut installed = Vec::new();
+    let Some(state) = read_state(store)? else {
+        return Ok(installed);
+    };
     if let Some(entries) = array(&state, "extensions") {
         for entry in entries {
             let mut item = Installed {
@@ -85,8 +109,8 @@ pub fn read(store: &Path) -> Result<Vec<Installed>> {
     Ok(installed)
 }
 
-/// The installed.json text: compact JSON and a newline.
-pub fn state_text(installed: &[Installed]) -> Result<String> {
+/// Writes installed.json.
+pub fn write(store: &Path, installed: &[Installed]) -> Result<()> {
     let mut entries = Vec::new();
     for item in installed {
         let source = object([
@@ -103,25 +127,11 @@ pub fn state_text(installed: &[Installed]) -> Result<String> {
             ("replace_builtin", Value::Bool(item.replace_builtin)),
         ])?);
     }
-    let schema = Number::new(1.0).ok_or(crate::error::Error::Internal)?;
     let state = object([
-        ("schema", Value::Number(schema)),
+        ("schema", number(1)?),
         ("extensions", Value::Array(entries)),
     ])?;
-    let mut text = dump(&state)?;
-    text.push('\n');
-    Ok(text)
-}
-
-/// Writes installed.json.tmp, then renames it over installed.json.
-pub fn write(store: &Path, installed: &[Installed]) -> Result<()> {
-    let text = state_text(installed)?;
-    fs::create_directories(store)?;
-    let temporary = store.join("installed.json.tmp");
-    if std::fs::write(&temporary, text.as_bytes()).is_err() {
-        return Err(fail(&[b"cannot write ", fs::bytes(&temporary)]));
-    }
-    fs::rename(&temporary, &store.join("installed.json"))
+    write_state(store, &state)
 }
 
 pub fn source_directory(store: &Path, name: &str) -> PathBuf {

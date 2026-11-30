@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -107,11 +108,42 @@ def extension(store, name, models, lock):
             "source": {"kind": "path", "location": str(source), "revision": ""}}
 
 
-def gufo(*args, check=True):
-    result = subprocess.run([binary, *args], text=True, capture_output=True, env=env)
+def gufo(*args, check=True, encoding="utf-8"):
+    result = subprocess.run([binary, *args], text=True, encoding=encoding,
+                            capture_output=True, env=env)
     if check and result.returncode != 0:
         raise AssertionError(f"gufo {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
     return result
+
+
+def exactly(result, code, stdout, stderr=None):
+    """The exit code and stdout, and stderr unless a download wrote to it.
+    The module loader's warnings about the unbuilt fixture extensions are
+    not the command's, but it loads each extension once."""
+    loader = r"Warning: extension (\S+) is not built for this gufo; run 'gufo extension update \1'\n"
+    lines = result.stderr.splitlines(keepends=True)
+    warnings = [line for line in lines if re.fullmatch(loader, line)]
+    own = "".join(line for line in lines if not re.fullmatch(loader, line))
+    assert len(set(warnings)) == len(warnings), result
+    assert result.returncode == code, (code, result)
+    assert result.stdout == stdout, (stdout, result.stdout)
+    assert stderr is None or own == stderr, (stderr, result.stderr)
+
+
+def row(text, id):
+    """The table row of `id`, its cells separated by one space."""
+    for line in text.splitlines():
+        if line.split()[:1] == [id]:
+            return " ".join(line.split())
+    raise AssertionError(f"no row {id}:\n{text}")
+
+
+def loaded(result):
+    """The path a model command was handed, from its load error."""
+    for line in result.stderr.splitlines():
+        if line.startswith("Error loading GGUF model '"):
+            return line.split("'")[1]
+    raise AssertionError(result)
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -147,13 +179,39 @@ with tempfile.TemporaryDirectory() as temporary:
 
     listing = json.loads(gufo("model", "list", "--json").stdout)
     rows = {m["id"]: m for m in listing["models"]}
-    assert rows["fixture-model"]["extension"] == "fixture_models", rows
-    assert rows["fixture-model"]["status"] == "available", rows
-    assert rows["fixture-model"]["extensionStatus"] == "installed", rows
-    assert rows["fixture-model"]["downloadable"] is True, rows
+    source = f"owner/repo@{REVISION}"
+    big = len(FILES["weights/big.bin"]) + len(FILES["weights/config.json"])
+    assert rows["fixture-model"] == {
+        "id": "fixture-model", "extension": "fixture_models", "description": "Fixture model",
+        "status": "available", "downloadable": True, "extensionStatus": "installed",
+        "extensionVersion": "1.0.0", "provider": "fixture", "license": "mit", "defaultBytes": big,
+        "components": [
+            {"role": "weights", "option": "--model", "install": "required", "source": source,
+             "bytes": big, "installed": False},
+            {"role": "extra", "option": "--extra-model", "install": "optional", "source": source,
+             "bytes": len(FILES["extra.json"]), "installed": False}]}, rows["fixture-model"]
     assert "stale-model" not in rows, rows
-    assert any("fixture_stale" in p and "stale" in p for p in listing["problems"]), listing
-    assert not any("extension registry" in p for p in listing["problems"]), listing
+    assert listing["store"] == str(store), listing
+    assert listing["problems"] == [
+        "fixture_stale: model stale-model: component weights: models.lock.json is stale; "
+        "run tools/models/lock.py"], listing
+    table = gufo("model", "list")
+    assert table.stdout.startswith(f"Models (installed in {store}):\n"), table.stdout
+    assert row(table.stdout, "fixture-model") == "fixture-model fixture_models 73 MB available Fixture model"
+    # Then the module loader's warnings about the fixture extensions.
+    assert table.stderr.startswith("Warning: " + listing["problems"][0] + "\n"), table.stderr
+    usage = gufo("model", check=False)
+    assert usage.returncode == 2 and usage.stdout.startswith("Usage: gufo model <COMMAND>"), usage
+    exactly(gufo("model", "--help"), 0, usage.stdout, "")
+    exactly(gufo("model", "list", "x", check=False), 1, "",
+            "Error: usage: gufo model list [--json] [--registry]\n")
+    exactly(gufo("model", "install", "--json", check=False), 1, "",
+            "Error: unexpected argument --json; see gufo model --help\n")
+    exactly(gufo("model", "update", "--connections", "65", check=False), 1, "",
+            "Error: --connections takes a number from 1 to 64\n")
+    exactly(gufo("model", "bogus", check=False), 1, "", "Error: unknown model command bogus\n")
+    exactly(gufo("model", "verify", "fixture-model", check=False), 1, "",
+            "Error: model fixture-model is not installed\n")
 
     # --registry reads models from each reviewed commit, without installing
     # or building extension code.
@@ -215,16 +273,26 @@ with tempfile.TemporaryDirectory() as temporary:
     assert any(row["id"] == "fixture-model" for row in offline["models"]), offline
 
     missing = gufo("prompt", "--model", "fixture-model", check=False)
-    assert missing.returncode == 1 and "gufo model install fixture-model" in missing.stderr, missing
+    exactly(missing, 1, "", "Error: model fixture-model is not installed; "
+            "run gufo model install fixture-model\n")
 
     # Without a token the gated file is refused, with a hint.
     denied = gufo("model", "install", "gated-model", check=False)
     assert denied.returncode == 1 and "HF_TOKEN" in denied.stderr, denied.stderr
+    assert denied.stdout == f"Installing gated-model from fixture_models 1.0.0: weights (0 MB)\n", denied
+    # Its partial download is all a remove finds.
+    (store / "downloads").mkdir(exist_ok=True)
+    (store / "downloads" / (hashlib.sha256(FILES["gated.bin"]).hexdigest() + ".part")).write_bytes(b"x")
+    exactly(gufo("model", "remove", "gated-model"), 0, "Removed the partial download of gated-model\n", "")
+    exactly(gufo("model", "remove", "gated-model", check=False), 1, "",
+            "Error: model gated-model is not installed\n")
 
     env["HF_TOKEN"] = TOKEN
     requests.clear()
-    gufo("model", "install", "fixture-model", "--connections", "4")
+    installed = gufo("model", "install", "fixture-model", "--connections", "4")
     directory = store / "fixture-model"
+    exactly(installed, 0, "Installing fixture-model from fixture_models 1.0.0, license mit: weights (73 MB)\n"
+            f"Installed fixture-model in {directory}\nUse it with --model fixture-model\n")
     for path in ("weights/big.bin", "weights/config.json"):
         assert (directory / path).read_bytes() == FILES[path], path
     assert not (directory / "extra.json").exists()
@@ -235,23 +303,56 @@ with tempfile.TemporaryDirectory() as temporary:
     partials = {p.name.split(".")[0] for p in (store / "downloads").iterdir()}
     assert partials <= {hashlib.sha256(FILES["gated.bin"]).hexdigest()}, partials
 
-    gufo("model", "install", "fixture-model", "--component", "extra")
+    extra = gufo("model", "install", "fixture-model", "--component", "extra")
+    assert extra.stdout == ("Installing fixture-model from fixture_models 1.0.0, license mit: weights, extra "
+                            f"(73 MB)\nInstalled fixture-model in {directory}\nUse it with --model fixture-model\n"
+                            f"  --extra-model {directory / 'extra.json'}\n"), extra.stdout
     assert (directory / "extra.json").read_bytes() == FILES["extra.json"]
-    row = {m["id"]: m for m in json.loads(gufo("model", "list", "--json").stdout)["models"]}["fixture-model"]
-    assert row["status"] == "installed" and row["path"] == str(directory / "weights/big.bin"), row
+    entry = {m["id"]: m for m in json.loads(gufo("model", "list", "--json").stdout)["models"]}["fixture-model"]
+    assert entry["status"] == "installed" and entry["path"] == str(directory / "weights" / "big.bin"), entry
+    assert [c["installed"] for c in entry["components"]] == [True, True], entry
     text = gufo("model", "list").stdout
-    assert "fixture-model" in text and "fixture_models" in text and "installed (weights, extra)" in text, text
+    assert row(text, "fixture-model") == ("fixture-model fixture_models 73 MB installed (weights, extra) "
+                                          "Fixture model"), text
 
     unknown = gufo("model", "install", "fixture-model", "--component", "nope", check=False)
-    assert unknown.returncode == 1 and "has no component nope" in unknown.stderr, unknown.stderr
+    exactly(unknown, 1, "", "Error: fixture-model has no component nope; it has weights (required), "
+            "extra (optional)\n")
 
-    assert "fixture-model: ok" in gufo("model", "verify").stdout
+    exactly(gufo("model", "verify"), 0, "fixture-model: ok\n", "")
+    exactly(gufo("model", "update"), 0, "fixture-model is up to date\n", "")
+    # Commands get the installed path, for --model and --model=.
+    path = str(directory / "weights" / "big.bin")
+    assert loaded(gufo("prompt", "--model", "fixture-model", check=False)) == path
+    assert loaded(gufo("prompt", "--model=fixture-model", check=False)) == path
+    # A damaged file fails verify and loses its blob; install repairs it.
+    config = directory / "weights" / "config.json"
+    config.unlink()
+    config.write_bytes(b"damaged\n")
+    exactly(gufo("model", "verify", "fixture-model", check=False), 1,
+            "fixture-model: weights/config.json: wrong size\n"
+            "Run gufo model install <ID> again to repair a model.\n", "")
+    blob = store / "blobs" / hashlib.sha256(FILES["weights/config.json"]).hexdigest()
+    assert not blob.exists()
+    gufo("model", "install", "fixture-model")
+    assert config.read_bytes() == FILES["weights/config.json"]
+    exactly(gufo("model", "verify"), 0, "fixture-model: ok\n", "")
     gufo("model", "install", "gated-model")
-    gufo("model", "remove", "fixture-model")
+    exactly(gufo("model", "remove", "fixture-model"), 0,
+            "Removed fixture-model. Running gufo processes keep its files until they exit.\n", "")
     assert not directory.exists()
     remaining = [p.name for p in (store / "blobs").iterdir()]
     assert remaining == [hashlib.sha256(FILES["gated.bin"]).hexdigest()], remaining
     gufo("model", "remove", "gated-model")
     assert not list((store / "blobs").iterdir())
+
+    # A store path with a character the Windows code page can represent.
+    env["GUFO_MODELS_DIR"] = str(root / "modèles")
+    gufo("model", "install", "gated-model")
+    accented = root / "modèles" / "gated-model" / "gated.bin"
+    assert accented.read_bytes() == FILES["gated.bin"]
+    prompt_encoding = "mbcs" if os.name == "nt" else "utf-8"
+    assert loaded(gufo("prompt", "--model", "gated-model", check=False,
+                       encoding=prompt_encoding)) == str(accented)
 server.shutdown()
 print("model CLI test passed")

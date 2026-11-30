@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <new>
 #include <span>
@@ -14,9 +15,12 @@
 #include <utility>
 #include <vector>
 
+#include "gufo/ext/model_source.hpp"
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/version.hpp"
 #include "src/cli/extension/modules.hpp"
+#include "src/cli/extension/registry.hpp"
+#include "src/cli/model/download.hpp"
 #include "src/core/crypto/sha256.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/env.hpp"
@@ -27,9 +31,15 @@
 #include "src/core/platform/publish.hpp"
 #include "src/core/rust/callback.hpp"
 
+namespace gufo::cli {
+std::string_view
+BuiltinModelCatalog();  // generated with the extension registry
+}
+
 namespace gufo::cli::extension_host {
 namespace {
 namespace fs = std::filesystem;
+namespace download = model_download;
 
 constexpr std::size_t kMaximumIndexBytes = 16U << 20U;
 
@@ -92,6 +102,21 @@ void Send(GufoExtensionSink sink, void* context, std::string_view text) {
   sink(context, reinterpret_cast<const std::uint8_t*>(text.data()),
        text.size());
 }
+
+// The URL of one repository file at a revision, for hub_file and the
+// ModelSourceHub file lambda.
+std::string HubFileUrl(std::string_view repo, std::string_view revision,
+                       std::string_view path) {
+  return download::Endpoint() + "/" + std::string(repo) + "/resolve/" +
+         std::string(revision) + "/" + download::EscapePath(path);
+}
+
+json::Value StringArray(const std::vector<std::string>& items) {
+  auto array = json::Value::array();
+  for (const auto& item : items)
+    array.push_back(item);
+  return array;
+}
 }  // namespace
 
 GufoExtensionBytes Bytes(std::string_view text) {
@@ -137,6 +162,7 @@ Config::Config()
   config_.os_name = Bytes(platform::HostOsName());
   config_.module_suffix = Bytes(platform::ModuleFileSuffix());
   config_.user_data_directory = Bytes(user_data_directory_);
+  config_.builtin_models = Bytes(BuiltinModelCatalog());
 }
 
 struct Host::State {
@@ -345,6 +371,162 @@ constexpr GufoExtensionHost kTable{
                         GufoExtensionBytes path) noexcept -> int {
       return Of(context).Call(
           [&] { extension_modules::Verify(PathOf(Text(path))); });
+    },
+    .hub_api = [](void* context, GufoExtensionBytes path, std::uint64_t limit,
+                  GufoExtensionSink sink, void* sink_context) noexcept -> int {
+      return Of(context).Call([&] {
+        Send(sink, sink_context,
+             download::Get(
+                 download::Endpoint() + "/api/" + std::string(Text(path)),
+                 limit));
+      });
+    },
+    .hub_file = [](void* context, GufoExtensionBytes repo,
+                   GufoExtensionBytes revision, GufoExtensionBytes path,
+                   std::uint64_t limit, GufoExtensionSink sink,
+                   void* sink_context) noexcept -> int {
+      return Of(context).Call([&] {
+        Send(sink, sink_context,
+             download::Get(HubFileUrl(Text(repo), Text(revision), Text(path)),
+                           limit));
+      });
+    },
+    .fetch_models = [](void* context, const GufoModelItem* items,
+                       std::size_t count, GufoExtensionBytes store,
+                       std::uint32_t connections) noexcept -> int {
+      return Of(context).Call([&] {
+        std::cout << std::flush;
+        std::vector<download::Item> list;
+        for (const auto& item : std::span(items, count))
+          list.push_back({std::string(Text(item.repo)),
+                          std::string(Text(item.revision)),
+                          std::string(Text(item.path)), item.size,
+                          std::string(Text(item.sha256))});
+        download::Options options;
+        options.connections = connections;
+        download::Fetch(list, PathOf(Text(store)), options);
+      });
+    },
+    .clone_file = [](void* context, GufoExtensionBytes from,
+                     GufoExtensionBytes to,
+                     std::uint8_t* cloned) noexcept -> int {
+      return Of(context).Call([&] {
+        std::error_code ec;
+        *cloned = platform::CloneFile(PathOf(Text(from)), PathOf(Text(to)), ec)
+                      ? 1
+                      : 0;
+      });
+    },
+    .model_sources =
+        [](void* context,
+           int (*each)(void*, GufoExtensionBytes, GufoExtensionBytes),
+           void* each_context) noexcept -> int {
+      auto& state = Of(context);
+      return state.Call([&] {
+        const auto& registry = state.Builtins();
+        for (const auto& source : ext::ModelSources()) {
+          std::string extension;
+          for (const auto& provider : registry.Providers()) {
+            if (provider.id == source.provider)
+              extension = provider.extension;
+          }
+          if (each(each_context, Bytes(source.owner), Bytes(extension)) != 0)
+            break;
+        }
+      });
+    },
+    .resolve_model_source = [](void* context, GufoExtensionBytes reference,
+                               GufoExtensionSink sink,
+                               void* sink_context) noexcept -> int {
+      auto& state = Of(context);
+      return state.Call([&] {
+        std::cout << std::flush;
+        const std::string name(Text(reference));
+        const auto& registry = state.Builtins();
+        const auto* source =
+            ext::FindModelSource(name.substr(0, name.find('/')));
+        if (source == nullptr || !source->resolve)
+          throw std::runtime_error("no extension resolves " + name);
+        const auto endpoint = download::Endpoint();
+        const ext::ModelSourceHub hub{
+            .api =
+                [&](std::string_view path) {
+                  return download::Get(endpoint + "/api/" + std::string(path));
+                },
+            .file =
+                [&](std::string_view repo, std::string_view revision,
+                    std::string_view path) {
+                  return download::Get(HubFileUrl(repo, revision, path));
+                },
+        };
+        const auto resolved = source->resolve(name, hub);
+        auto model = json::Value::object();
+        model["id"] = resolved.id;
+        model["license"] = resolved.license;
+        model["description"] = resolved.description;
+        model["provider"] = source->provider;
+        std::string extension;
+        for (const auto& provider : registry.Providers()) {
+          if (provider.id == source->provider)
+            extension = provider.extension;
+        }
+        std::string version;
+        for (const auto& built : registry.Extensions()) {
+          if (built.name == extension)
+            version = built.version;
+        }
+        model["extension"] = extension;
+        model["extension_version"] = version;
+        auto components = json::Value::array();
+        for (const auto& component : resolved.components) {
+          auto item = json::Value::object();
+          item["role"] = component.role;
+          item["option"] = component.option;
+          item["repo"] = component.repo;
+          item["revision"] = component.revision;
+          item["entry"] = component.entry;
+          item["include"] = StringArray(component.include);
+          item["exclude"] = StringArray(component.exclude);
+          components.push_back(std::move(item));
+        }
+        model["components"] = std::move(components);
+        Send(sink, sink_context, model.dump());
+      });
+    },
+    .registry_metadata = [](void* context, const GufoExtensionRelease* releases,
+                            std::size_t count, GufoExtensionBytes cache,
+                            int (*each)(void*, std::size_t, int,
+                                        GufoExtensionBytes, GufoExtensionBytes),
+                            void* each_context) noexcept -> int {
+      return Of(context).Call([&] {
+        namespace registry = extension_registry;
+        std::vector<registry::Release> list;
+        for (const auto& release : std::span(releases, count))
+          list.push_back({std::string(Text(release.name)),
+                          std::string(Text(release.version)),
+                          std::string(Text(release.source)),
+                          std::string(Text(release.revision)),
+                          std::string(Text(release.digest))});
+        const auto directory = PathOf(Text(cache));
+        std::vector<std::future<registry::Metadata>> fetched;
+        for (const auto& release : list)
+          fetched.push_back(
+              std::async(std::launch::async, [&directory, &release] {
+                return registry::FetchMetadata(release, directory);
+              }));
+        for (std::size_t i = 0; i < list.size(); ++i) {
+          int stop = 0;
+          try {
+            const auto metadata = fetched[i].get();
+            stop = each(each_context, i, 0, Bytes(metadata.manifest.dump()),
+                        Bytes(metadata.lock.dump()));
+          } catch (const std::exception& error) {
+            stop = each(each_context, i, 1, {}, Bytes(error.what()));
+          }
+          if (stop != 0)
+            break;
+        }
+      });
     },
 };
 }  // namespace

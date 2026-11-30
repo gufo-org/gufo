@@ -36,6 +36,24 @@ fn walk(directory: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> Result<(
     Ok(())
 }
 
+/// Feeds the rest of `input` to `hasher`, through `buffer`; false when a
+/// read fails.
+pub fn feed(
+    host: &mut impl Host,
+    hasher: u64,
+    input: &mut impl Read,
+    buffer: &mut [u8],
+) -> Result<bool> {
+    loop {
+        match input.read(buffer) {
+            Ok(0) => return Ok(true),
+            Ok(count) => host.sha256_update(hasher, &buffer[..count])?,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Ok(false),
+        }
+    }
+}
+
 /// The lower-case hex SHA-256 of the tree at `root`.
 pub fn tree(host: &mut impl Host, root: &Path) -> Result<String> {
     let mut files = Vec::new();
@@ -52,16 +70,8 @@ pub fn tree(host: &mut impl Host, root: &Path) -> Result<String> {
             .join(&b'/');
         name.push(0);
         host.sha256_update(hasher, &name)?;
-        let Ok(mut input) = std::fs::File::open(root.join(file)) else {
-            continue;
-        };
-        loop {
-            match input.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => host.sha256_update(hasher, &buffer[..count])?,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
+        if let Ok(mut input) = std::fs::File::open(root.join(file)) {
+            feed(host, hasher, &mut input, &mut buffer)?;
         }
     }
     let hex = host.sha256_finish(hasher)?;

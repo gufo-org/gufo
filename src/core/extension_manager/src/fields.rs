@@ -2,8 +2,8 @@
 //! missing member or a value of another type reads as the default. Also the
 //! builders for the objects the command writes.
 
-use crate::error::Result;
-use gufo_json::{Object, Value};
+use crate::error::{Error, Result};
+use gufo_json::{Number, Object, Value};
 
 /// `member_str`: the string member `key`, else "".
 pub fn member_str<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -26,6 +26,11 @@ pub fn as_size(value: &Value) -> usize {
         return 0;
     }
     number as usize
+}
+
+/// `member_str`, owned.
+pub fn text(value: &Value, key: &str) -> String {
+    member_str(value, key).to_owned()
 }
 
 /// `get_str`: the string itself, else "".
@@ -54,6 +59,13 @@ pub fn object<'a>(members: impl IntoIterator<Item = (&'a str, Value)>) -> Result
 
 pub fn string(text: &str) -> Value {
     Value::String(text.to_owned())
+}
+
+/// A count as `json::Value` stores it, a double.
+pub fn number(value: u64) -> Result<Value> {
+    Ok(Value::Number(
+        Number::new(value as f64).ok_or(Error::Internal)?,
+    ))
 }
 
 #[cfg(test)]

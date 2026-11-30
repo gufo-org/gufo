@@ -9,3 +9,4 @@ license.workspace = true
 [dependencies]
 gufo-ffi = { path = "../ffi" }
 gufo-json = { path = "../json" }
+gufo-sha1 = { path = "../sha1" }
