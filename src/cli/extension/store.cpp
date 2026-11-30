@@ -32,9 +32,6 @@ struct Reader {
   core::ffi::CallbackFailure failure;
 };
 
-Reader& Of(void* context) {
-  return *static_cast<Reader*>(context);
-}
 }  // namespace
 
 std::vector<Installed> ReadStore(std::filesystem::path& directory) {
@@ -44,15 +41,13 @@ std::vector<Installed> ReadStore(std::filesystem::path& directory) {
   const auto status = gufo_extension_store_read(
       config.get(),
       [](void* context, GufoExtensionBytes path) noexcept -> int {
-        auto& reader = Of(context);
-        return reader.failure.Guard(1, [&] {
+        return core::ffi::Call<Reader>(context, 1, [&](Reader& reader) {
           *reader.directory = extension_host::PathOf(Text(path));
           return 0;
         });
       },
       [](void* context, const GufoExtensionInstalled* entry) noexcept -> int {
-        auto& reader = Of(context);
-        return reader.failure.Guard(1, [&] {
+        return core::ffi::Call<Reader>(context, 1, [&](Reader& reader) {
           reader.installed.push_back({std::string(Text(entry->name)),
                                       std::string(Text(entry->version)),
                                       {std::string(Text(entry->kind)),
@@ -64,8 +59,9 @@ std::vector<Installed> ReadStore(std::filesystem::path& directory) {
         });
       },
       [](void* context, const std::uint8_t* data, std::size_t len) noexcept {
-        auto& reader = Of(context);
-        reader.failure.Guard([&] { reader.message = Text({data, len}); });
+        core::ffi::Call<Reader>(context, [&](Reader& reader) {
+          reader.message = Text({data, len});
+        });
       },
       &reader);
   reader.failure.Rethrow();

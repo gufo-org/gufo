@@ -140,10 +140,6 @@ struct VideoDecoder {
   core::ffi::CallbackFailure failure{};
 };
 
-VideoDecoder& Of(void* context) {
-  return *static_cast<VideoDecoder*>(context);
-}
-
 std::string_view View(const std::uint8_t* data, std::size_t len) {
   return len == 0 ? std::string_view()
                   : std::string_view(reinterpret_cast<const char*>(data), len);
@@ -156,76 +152,75 @@ std::string Text(GufoVideoText text) {
 constexpr GufoVideoHost kVideoHost{
     .normalize_model = [](void* context, const std::uint8_t* name,
                           std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
-        const std::string_view given = View(name, len);
-        const std::string model = decoder.service.normalize_model(given);
-        if (model == given)
-          return 0;
-        if (model == "minimax-h3")
-          return 1;
-        throw std::logic_error("video model normalized to an unknown name");
-      });
+      return core::ffi::Call<VideoDecoder>(
+          context, -1, [&](VideoDecoder& decoder) {
+            const std::string_view given = View(name, len);
+            const std::string model = decoder.service.normalize_model(given);
+            if (model == given)
+              return 0;
+            if (model == "minimax-h3")
+              return 1;
+            throw std::logic_error("video model normalized to an unknown name");
+          });
     },
     .duration_frames = [](void* context, const std::uint8_t* seconds,
                           std::size_t len, std::int32_t* frames,
                           GufoVideoText* error) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
-        const auto resolved =
-            ResolveDurationFrames(View(seconds, len), &decoder.duration_error);
-        if (!resolved) {
-          *error = {reinterpret_cast<const std::uint8_t*>(
-                        decoder.duration_error.data()),
-                    decoder.duration_error.size()};
-          return 1;
-        }
-        *frames = *resolved;
-        return 0;
-      });
+      return core::ffi::Call<VideoDecoder>(
+          context, -1, [&](VideoDecoder& decoder) {
+            const auto resolved = ResolveDurationFrames(
+                View(seconds, len), &decoder.duration_error);
+            if (!resolved) {
+              *error = {reinterpret_cast<const std::uint8_t*>(
+                            decoder.duration_error.data()),
+                        decoder.duration_error.size()};
+              return 1;
+            }
+            *frames = *resolved;
+            return 0;
+          });
     },
     .accept = [](void* context,
                  const GufoVideoAccepted* accepted) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
-        auto& request = decoder.request;
-        request.model = Text(accepted->model);
-        request.prompt = Text(accepted->prompt);
-        request.size = Text(accepted->size);
-        request.seconds = Text(accepted->seconds);
-        request.output_format = Text(accepted->output_format);
-        request.seed = accepted->seed;
-        decoder.preset = Text(accepted->preset);
-        decoder.duration_frames = accepted->duration_frames;
-        if (accepted->frames >= 0)
-          decoder.frames = accepted->frames;
-        if (accepted->selected_frame >= 0)
-          decoder.selected_frame = accepted->selected_frame;
-        // Uploads are copied once, into the request; data URLs load later.
-        const auto keyframe = [](std::uint8_t source, GufoVideoText bytes,
-                                 std::vector<std::uint8_t>* upload,
-                                 std::string* url) {
-          if (source == GUFO_VIDEO_KEYFRAME_UPLOAD)
-            upload->assign(bytes.data, bytes.data + bytes.len);
-          else if (source == GUFO_VIDEO_KEYFRAME_DATA_URL)
-            *url = Text(bytes);
-          return static_cast<std::int32_t>(source);
-        };
-        decoder.first_source =
-            keyframe(accepted->first_frame_source, accepted->first_frame,
-                     &request.first_frame_bytes, &decoder.first_url);
-        decoder.last_source =
-            keyframe(accepted->last_frame_source, accepted->last_frame,
-                     &request.last_frame_bytes, &decoder.last_url);
-        return 0;
-      });
+      return core::ffi::Call<VideoDecoder>(
+          context, -1, [&](VideoDecoder& decoder) {
+            auto& request = decoder.request;
+            request.model = Text(accepted->model);
+            request.prompt = Text(accepted->prompt);
+            request.size = Text(accepted->size);
+            request.seconds = Text(accepted->seconds);
+            request.output_format = Text(accepted->output_format);
+            request.seed = accepted->seed;
+            decoder.preset = Text(accepted->preset);
+            decoder.duration_frames = accepted->duration_frames;
+            if (accepted->frames >= 0)
+              decoder.frames = accepted->frames;
+            if (accepted->selected_frame >= 0)
+              decoder.selected_frame = accepted->selected_frame;
+            // Uploads are copied once, into the request; data URLs load later.
+            const auto keyframe = [](std::uint8_t source, GufoVideoText bytes,
+                                     std::vector<std::uint8_t>* upload,
+                                     std::string* url) {
+              if (source == GUFO_VIDEO_KEYFRAME_UPLOAD)
+                upload->assign(bytes.data, bytes.data + bytes.len);
+              else if (source == GUFO_VIDEO_KEYFRAME_DATA_URL)
+                *url = Text(bytes);
+              return static_cast<std::int32_t>(source);
+            };
+            decoder.first_source =
+                keyframe(accepted->first_frame_source, accepted->first_frame,
+                         &request.first_frame_bytes, &decoder.first_url);
+            decoder.last_source =
+                keyframe(accepted->last_frame_source, accepted->last_frame,
+                         &request.last_frame_bytes, &decoder.last_url);
+            return 0;
+          });
     },
     .reject =
         [](void* context, std::int32_t status, const std::uint8_t* code,
            std::size_t code_len, const std::uint8_t* message,
            std::size_t len) noexcept {
-          auto& decoder = Of(context);
-          decoder.failure.Guard([&] {
+          core::ffi::Call<VideoDecoder>(context, [&](VideoDecoder& decoder) {
             if (status != 400 && status != 415)
               throw std::logic_error(
                   "video decoder rejected with a status it does not answer");
