@@ -24,8 +24,7 @@ pub fn role(text: &[u8]) -> bool {
 
 /// `^--[a-z][a-z0-9-]*$`
 pub fn option(text: &[u8]) -> bool {
-    text.strip_prefix(b"--")
-        .is_some_and(|rest| class(rest, &[LOWER], &[LOWER, DIGIT], b"-"))
+    text.strip_prefix(b"--").is_some_and(|rest| class(rest, &[LOWER], &[LOWER, DIGIT], b"-"))
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$`
@@ -37,10 +36,7 @@ pub fn repo(text: &[u8]) -> bool {
 
 /// `^[0-9a-f]{<len>}$`
 pub fn hex(text: &[u8], len: usize) -> bool {
-    text.len() == len
-        && text
-            .iter()
-            .all(|c| DIGIT.contains(c) || b"abcdef".contains(c))
+    text.len() == len && text.iter().all(|c| DIGIT.contains(c) || b"abcdef".contains(c))
 }
 
 #[cfg(test)]

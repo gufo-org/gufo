@@ -141,23 +141,17 @@ struct Decoder {
   core::ffi::CallbackFailure failure;
 };
 
-Decoder& Of(void* context) {
-  return *static_cast<Decoder*>(context);
-}
-
 constexpr GufoEmbeddingHost kHost{
     .serves_model = [](void* context, const std::uint8_t* name,
                        std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         return decoder.service.serves_model(Text(name, len)) ? 1 : 0;
       });
     },
     .prompt = [](void* context, const std::uint8_t* name, std::size_t len,
                  const std::uint8_t** prefix,
                  std::size_t* prefix_len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         const std::string* found = decoder.service.prompt(Text(name, len));
         if (found == nullptr)
           return 0;
@@ -167,16 +161,14 @@ constexpr GufoEmbeddingHost kHost{
       });
     },
     .input = [](void* context) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         decoder.inputs.emplace_back();
         return 0;
       });
     },
     .part = [](void* context, GufoEmbeddingPart type, const std::uint8_t* value,
                std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         if (decoder.inputs.empty())
           throw std::logic_error("embedding part outside an input");
         auto& content = decoder.inputs.back().content;
@@ -200,8 +192,7 @@ constexpr GufoEmbeddingHost kHost{
         [](void* context, std::int32_t status, const std::uint8_t* code,
            std::size_t code_len, const std::uint8_t* message,
            std::size_t message_len) noexcept {
-          auto& decoder = Of(context);
-          decoder.failure.Guard([&] {
+          core::ffi::Call<Decoder>(context, [&](Decoder& decoder) {
             decoder.rejection =
                 Error(status, Text(message, message_len), Text(code, code_len));
           });

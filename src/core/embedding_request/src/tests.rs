@@ -24,8 +24,7 @@ impl Host for Log {
         Ok(())
     }
     fn part(&mut self, kind: GufoEmbeddingPart, value: &[u8]) -> Outcome<()> {
-        self.events
-            .push(format!("{kind:?}:{}", String::from_utf8_lossy(value)));
+        self.events.push(format!("{kind:?}:{}", String::from_utf8_lossy(value)));
         Ok(())
     }
 }
@@ -114,10 +113,7 @@ fn markers_split_the_prompt_string() {
         events[1..].join("|")
     };
     let m = input::MEDIA_MARKER;
-    assert_eq!(
-        parts(&format!("{m}{m}"), 2),
-        "JpegBase64:iVBO|JpegBase64:iVBO"
-    );
+    assert_eq!(parts(&format!("{m}{m}"), 2), "JpegBase64:iVBO|JpegBase64:iVBO");
     assert_eq!(
         parts(&format!("a{m}b{m}c"), 2),
         "Text:a|JpegBase64:iVBO|Text:b|JpegBase64:iVBO|Text:c"
@@ -125,10 +121,7 @@ fn markers_split_the_prompt_string() {
     assert_eq!(parts(&format!("{m}x"), 1), "JpegBase64:iVBO|Text:x");
     assert_eq!(parts("plain", 0), "Text:plain");
     // A marker spelled across two markers' worth of text still counts once.
-    assert_eq!(
-        parts("<__media<__media__>__>", 1),
-        "Text:<__media|JpegBase64:iVBO|Text:__>"
-    );
+    assert_eq!(parts("<__media<__media__>__>", 1), "Text:<__media|JpegBase64:iVBO|Text:__>");
     assert_eq!(
         rejection(&body("", 0)),
         ("empty_input", "'prompt_string' must not be empty".into())
@@ -166,10 +159,7 @@ fn prompts_prefix_inputs() {
     // The server default skips inputs without text; a requested prompt does not.
     assert_eq!(events(media, "q"), "input|Text:Q: |Text:x|input|Image:u");
     let requested = media.replacen('{', r#"{"prompt_name":"q","#, 1);
-    assert_eq!(
-        events(&requested, ""),
-        "input|Text:Q: |Text:x|input|Text:Q: |Image:u"
-    );
+    assert_eq!(events(&requested, ""), "input|Text:Q: |Text:x|input|Text:Q: |Image:u");
     // An empty requested name turns the default off.
     let none = media.replacen('{', r#"{"prompt_name":"","#, 1);
     assert_eq!(events(&none, "q"), "input|Text:x|input|Image:u");
@@ -259,14 +249,9 @@ fn abi(
     host: &GufoEmbeddingHost,
     fail: &'static str,
 ) -> (GufoEmbeddingDecode, Calls, GufoEmbeddingOptions) {
-    let mut calls = Calls {
-        fail,
-        ..Calls::default()
-    };
-    let mut options = GufoEmbeddingOptions {
-        image_soft_tokens: 280,
-        ..GufoEmbeddingOptions::default()
-    };
+    let mut calls = Calls { fail, ..Calls::default() };
+    let mut options =
+        GufoEmbeddingOptions { image_soft_tokens: 280, ..GufoEmbeddingOptions::default() };
     // SAFETY: every pointer is valid for the call.
     let status = unsafe {
         gufo_embedding_decode(
@@ -290,16 +275,7 @@ fn abi_accepts_and_writes_options() {
     assert_eq!(status, GufoEmbeddingDecode::Accepted);
     assert_eq!(
         calls.calls,
-        [
-            "serves_model",
-            "prompt",
-            "input",
-            "part",
-            "part",
-            "input",
-            "part",
-            "part"
-        ]
+        ["serves_model", "prompt", "input", "part", "part", "input", "part", "part"]
     );
     assert_eq!((options.dimensions, options.image_soft_tokens), (128, 280));
 }
@@ -323,12 +299,7 @@ fn abi_rejections_emit_nothing_and_keep_options() {
 
 #[test]
 fn abi_callback_failures_stop_at_once() {
-    for (fail, made) in [
-        ("serves_model", 1),
-        ("prompt", 2),
-        ("input", 3),
-        ("part", 4),
-    ] {
+    for (fail, made) in [("serves_model", 1), ("prompt", 2), ("input", 3), ("part", 4)] {
         let (status, calls, options) = abi(BODY, &HOST, fail);
         assert_eq!(status, GufoEmbeddingDecode::Stopped, "{fail}");
         assert_eq!(calls.calls.len(), made, "{fail}");
@@ -345,70 +316,27 @@ fn abi_caller_errors_are_internal() {
     // SAFETY: each call passes null only where the decoder must refuse it.
     unsafe {
         let call = |body: *const u8, len, name: *const u8, name_len, options, host| {
-            gufo_embedding_decode(
-                body,
-                len,
-                name,
-                name_len,
-                options,
-                host,
-                std::ptr::null_mut(),
-            )
+            gufo_embedding_decode(body, len, name, name_len, options, host, std::ptr::null_mut())
         };
         let body = BODY.as_bytes();
         assert_eq!(
-            call(
-                std::ptr::null(),
-                1,
-                std::ptr::null(),
-                0,
-                &mut options,
-                &HOST
-            ),
+            call(std::ptr::null(), 1, std::ptr::null(), 0, &mut options, &HOST),
             GufoEmbeddingDecode::Internal
         );
         assert_eq!(
-            call(
-                body.as_ptr(),
-                body.len(),
-                std::ptr::null(),
-                1,
-                &mut options,
-                &HOST
-            ),
+            call(body.as_ptr(), body.len(), std::ptr::null(), 1, &mut options, &HOST),
             GufoEmbeddingDecode::Internal
         );
         assert_eq!(
-            call(
-                body.as_ptr(),
-                body.len(),
-                std::ptr::null(),
-                0,
-                std::ptr::null_mut(),
-                &HOST
-            ),
+            call(body.as_ptr(), body.len(), std::ptr::null(), 0, std::ptr::null_mut(), &HOST),
             GufoEmbeddingDecode::Internal
         );
         assert_eq!(
-            call(
-                body.as_ptr(),
-                body.len(),
-                std::ptr::null(),
-                0,
-                &mut options,
-                std::ptr::null()
-            ),
+            call(body.as_ptr(), body.len(), std::ptr::null(), 0, &mut options, std::ptr::null()),
             GufoEmbeddingDecode::Internal
         );
         assert_eq!(
-            call(
-                body.as_ptr(),
-                body.len(),
-                std::ptr::null(),
-                0,
-                &mut options,
-                &missing
-            ),
+            call(body.as_ptr(), body.len(), std::ptr::null(), 0, &mut options, &missing),
             GufoEmbeddingDecode::Internal
         );
     }

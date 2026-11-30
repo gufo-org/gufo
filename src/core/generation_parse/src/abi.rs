@@ -10,44 +10,25 @@ use crate::parse::{emit_final, parse};
 use crate::quote::QuoteTracker;
 use crate::stream::Stream;
 use crate::stream::utf8::Decoder;
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or, try_box};
 use std::ffi::{c_int, c_void};
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoGenerationBytes {
-    pub data: *const u8,
-    pub len: usize,
+pub use gufo_ffi::Text as GufoGenerationBytes;
+
+/// # Safety
+/// `data` points to `len` readable bytes for `'a`, or `len` is 0.
+#[allow(unsafe_code)]
+unsafe fn bytes<'a>(raw: GufoGenerationBytes) -> Result<&'a [u8], Error> {
+    // SAFETY: guaranteed by the caller.
+    unsafe { raw.get() }.ok_or(Error::Internal)
 }
 
-impl GufoGenerationBytes {
-    const EMPTY: Self = Self {
-        data: std::ptr::null(),
-        len: 0,
-    };
-
-    fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-
-    /// # Safety
-    /// `data` points to `len` readable bytes for `'a`, or `len` is 0.
-    #[allow(unsafe_code)]
-    unsafe fn get<'a>(self) -> Result<&'a [u8], Error> {
-        // SAFETY: guaranteed by the caller.
-        unsafe { gufo_ffi::input(self.data, self.len) }.ok_or(Error::Internal)
-    }
-
-    /// # Safety
-    /// As for `get`.
-    #[allow(unsafe_code)]
-    unsafe fn to_vec(self) -> Result<Vec<u8>, Error> {
-        // SAFETY: guaranteed by the caller.
-        crate::parse::copy(unsafe { self.get() }?)
-    }
+/// # Safety
+/// As for `bytes`.
+#[allow(unsafe_code)]
+unsafe fn copy_bytes(raw: GufoGenerationBytes) -> Result<Vec<u8>, Error> {
+    // SAFETY: guaranteed by the caller.
+    crate::parse::copy(unsafe { bytes(raw) }?)
 }
 
 #[repr(C)]
@@ -234,7 +215,7 @@ unsafe fn strings(list: *const GufoGenerationBytes, count: usize) -> Result<Vec<
     out.try_reserve(list.len())?;
     for bytes in list {
         // SAFETY: each entry is readable, as guaranteed by the caller.
-        out.push(unsafe { bytes.to_vec() }?);
+        out.push(unsafe { copy_bytes(*bytes) }?);
     }
     Ok(out)
 }
@@ -281,8 +262,8 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
                 qwen_calls: raw.flags & GUFO_GENERATION_QWEN_CALLS != 0,
                 native: raw.flags & GUFO_GENERATION_NATIVE != 0,
                 dialect: raw.flags & GUFO_GENERATION_DIALECT != 0,
-                reasoning_separator: raw.reasoning_separator.to_vec()?,
-                qwen_open: raw.qwen_open.to_vec()?,
+                reasoning_separator: copy_bytes(raw.reasoning_separator)?,
+                qwen_open: copy_bytes(raw.qwen_open)?,
                 envelope: Envelope {
                     heads: strings(raw.envelope_heads, raw.envelope_head_count)?,
                     parameters: strings(raw.envelope_parameters, raw.envelope_parameter_count)?,
@@ -290,8 +271,8 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
                 },
             },
             Reasoning {
-                open: raw.reasoning_open.to_vec()?,
-                close: raw.reasoning_close.to_vec()?,
+                open: copy_bytes(raw.reasoning_open)?,
+                close: copy_bytes(raw.reasoning_close)?,
                 repeats: raw.flags & GUFO_GENERATION_REASONING_REPEATS != 0,
             },
             gufo_ffi::input(raw.tools, raw.tool_count).ok_or(Error::Internal)?,
@@ -301,7 +282,7 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
     tools.try_reserve(tool_list.len())?;
     for tool in tool_list {
         // SAFETY: the caller guarantees each tool's strings.
-        let (name, parameters) = unsafe { (tool.name.get()?, tool.parameters_json.get()?) };
+        let (name, parameters) = unsafe { (bytes(tool.name)?, bytes(tool.parameters_json)?) };
         tools.push(Tool::new(crate::text::utf8(name)?, parameters)?);
     }
     Ok(Config {
@@ -336,14 +317,14 @@ impl CHost {
 }
 
 /// # Safety
-/// As for `GufoGenerationBytes::get`, for every byte string of `raw`.
+/// As for `bytes`, for every byte string of `raw`.
 #[allow(unsafe_code)]
 unsafe fn qwen_parameter(raw: &GufoQwenParameter) -> Result<QwenParameter, Error> {
     // SAFETY: guaranteed by the caller.
     unsafe {
         Ok(QwenParameter {
-            name: raw.name.to_vec()?,
-            value: raw.value.to_vec()?,
+            name: copy_bytes(raw.name)?,
+            value: copy_bytes(raw.value)?,
             framed: raw.framed != 0,
             progress: raw.progress,
         })
@@ -351,14 +332,14 @@ unsafe fn qwen_parameter(raw: &GufoQwenParameter) -> Result<QwenParameter, Error
 }
 
 /// # Safety
-/// As for `GufoGenerationBytes::get`.
+/// As for `bytes`.
 #[allow(unsafe_code)]
 unsafe fn scanned_argument(raw: &GufoScannedArgument) -> Result<ScannedArgument, Error> {
     // SAFETY: guaranteed by the caller.
     unsafe {
         Ok(ScannedArgument {
-            name: raw.name.to_vec()?,
-            value: raw.value.to_vec()?,
+            name: copy_bytes(raw.name)?,
+            value: copy_bytes(raw.value)?,
             is_string: raw.is_string != 0,
         })
     }
@@ -405,7 +386,7 @@ impl Host for CHost {
                     list.push(qwen_parameter(parameter)?);
                 }
                 Some(QwenCall {
-                    name: raw.name.to_vec()?,
+                    name: copy_bytes(raw.name)?,
                     parameters: list,
                     unfinished: if raw.has_unfinished != 0 {
                         Some(qwen_parameter(&raw.unfinished)?)
@@ -413,19 +394,14 @@ impl Host for CHost {
                         None
                     },
                     native: raw.native != 0,
-                    json_payload: raw.json_payload.to_vec()?,
+                    json_payload: copy_bytes(raw.json_payload)?,
                     canonical_header: raw.canonical_header != 0,
                     complete: raw.complete != 0,
                 })
             } else {
                 None
             };
-            Ok(QwenScan {
-                matched: raw.matched != 0,
-                progress: raw.progress,
-                end: raw.end,
-                call,
-            })
+            Ok(QwenScan { matched: raw.matched != 0, progress: raw.progress, end: raw.end, call })
         }
     }
 
@@ -438,7 +414,7 @@ impl Host for CHost {
         let scan_fn = self.dialect_scan.ok_or(Error::Internal)?;
         let mut list = Vec::new();
         list.try_reserve(markers.len())?;
-        list.extend(markers.iter().map(|marker| GufoGenerationBytes::of(marker)));
+        list.extend(markers.iter().map(|marker| GufoGenerationBytes::within(marker)));
         let mut raw = GufoDialectScan {
             calls: std::ptr::null(),
             call_count: 0,
@@ -477,7 +453,7 @@ impl Host for CHost {
                     converted.push(scanned_argument(argument)?);
                 }
                 scan.calls.push(ScannedCall {
-                    name: call.name.to_vec()?,
+                    name: copy_bytes(call.name)?,
                     arguments: converted,
                     unfinished: if call.has_unfinished != 0 {
                         Some(scanned_argument(&call.unfinished)?)
@@ -505,13 +481,7 @@ impl Host for CHost {
         // SAFETY: the config allows calling `grammar_accepts` with
         // `context`; `arguments` and `accepted` live through the call.
         if unsafe {
-            accepts(
-                self.context,
-                tool,
-                arguments.as_ptr(),
-                arguments.len(),
-                &mut accepted,
-            )
+            accepts(self.context, tool, arguments.as_ptr(), arguments.len(), &mut accepted)
         } != 0
         {
             return Err(Error::Stopped);
@@ -548,46 +518,36 @@ impl Sink for CSink {
         match event {
             Event::ReasoningDelta { text, spans } => {
                 raw.kind = GufoGenerationEventKind::ReasoningDelta;
-                raw.text = GufoGenerationBytes::of(text);
+                raw.text = GufoGenerationBytes::within(text);
                 spans_of(&mut raw, spans);
             }
             Event::ContentDelta { text, spans } => {
                 raw.kind = GufoGenerationEventKind::ContentDelta;
-                raw.text = GufoGenerationBytes::of(text);
+                raw.text = GufoGenerationBytes::within(text);
                 spans_of(&mut raw, spans);
             }
-            Event::ToolDelta {
-                index,
-                name,
-                arguments,
-                begin,
-                complete,
-            } => {
+            Event::ToolDelta { index, name, arguments, begin, complete } => {
                 raw.kind = GufoGenerationEventKind::ToolDelta;
                 raw.index = index;
-                raw.name = GufoGenerationBytes::of(name);
-                raw.arguments = GufoGenerationBytes::of(arguments);
+                raw.name = GufoGenerationBytes::within(name);
+                raw.arguments = GufoGenerationBytes::within(arguments);
                 raw.begin = u8::from(begin);
                 raw.complete = u8::from(complete);
             }
             Event::FinalReasoning { text } => {
                 raw.kind = GufoGenerationEventKind::FinalReasoning;
-                raw.text = GufoGenerationBytes::of(text);
+                raw.text = GufoGenerationBytes::within(text);
             }
             Event::FinalContent { text, spans } => {
                 raw.kind = GufoGenerationEventKind::FinalContent;
-                raw.text = GufoGenerationBytes::of(text);
+                raw.text = GufoGenerationBytes::within(text);
                 spans_of(&mut raw, spans);
             }
-            Event::FinalCall {
-                index,
-                name,
-                arguments,
-            } => {
+            Event::FinalCall { index, name, arguments } => {
                 raw.kind = GufoGenerationEventKind::FinalCall;
                 raw.index = index;
-                raw.name = GufoGenerationBytes::of(name);
-                raw.arguments = GufoGenerationBytes::of(arguments);
+                raw.name = GufoGenerationBytes::within(name);
+                raw.arguments = GufoGenerationBytes::within(arguments);
             }
             Event::FinalEnd { hide_tool_markup } => {
                 raw.kind = GufoGenerationEventKind::FinalEnd;
@@ -640,20 +600,6 @@ pub struct GufoGeneration {
     host: CHost,
 }
 
-/// Moves `value` to the heap like `Box::new`, but returns null when memory
-/// runs out instead of aborting the process.
-fn try_box<T>(value: T) -> *mut T {
-    let mut slot = Vec::new();
-    if slot.try_reserve_exact(1).is_err() {
-        return std::ptr::null_mut();
-    }
-    slot.push(value);
-    // One element fills the reserved capacity, so no reallocation happens,
-    // and `[T; 1]` has the layout of `T`: `Box::<T>::from_raw` frees it.
-    Box::<[T; 1]>::try_from(slot.into_boxed_slice())
-        .map_or(std::ptr::null_mut(), |boxed| Box::into_raw(boxed).cast())
-}
-
 /// Makes a streaming handle for `config` in `*handle`, or stores null and
 /// fails.
 ///
@@ -672,42 +618,28 @@ pub unsafe extern "C" fn gufo_generation_new(
         return GufoGenerationStatus::Internal;
     };
     *handle = std::ptr::null_mut();
-    guard(GufoGenerationStatus::Internal, || {
+    guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller passes a valid config; `as_ref` rejects null.
-        let Some(raw) = (unsafe { config.as_ref() }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let raw = unsafe { config.as_ref() }?;
         // SAFETY: the config's pointers are valid during this call.
         let config = match unsafe { decode(raw) } {
             Ok(config) => config,
-            Err(Error::NoMemory) => return GufoGenerationStatus::NoMemory,
-            Err(_) => return GufoGenerationStatus::Internal,
+            Err(Error::NoMemory) => return Some(GufoGenerationStatus::NoMemory),
+            Err(_) => return None,
         };
-        let boxed = try_box(GufoGeneration {
-            stream: Stream::new(config),
-            host: CHost::new(raw),
-        });
+        let boxed = try_box(GufoGeneration { stream: Stream::new(config), host: CHost::new(raw) });
         if boxed.is_null() {
-            return GufoGenerationStatus::NoMemory;
+            return Some(GufoGenerationStatus::NoMemory);
         }
         *handle = boxed;
-        GufoGenerationStatus::Complete
+        Some(GufoGenerationStatus::Complete)
     })
 }
 
-/// # Safety
-/// `handle` is null or comes from `gufo_generation_new` and is not used
-/// afterwards.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_generation_free(handle: *mut GufoGeneration) {
-    guard((), || {
-        if !handle.is_null() {
-            // SAFETY: the caller passes a handle from `gufo_generation_new`
-            // once, allocated with the layout of `GufoGeneration`.
-            drop(unsafe { Box::from_raw(handle) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_generation_new`.
+    gufo_generation_free(GufoGeneration)
 }
 
 /// Reads `len` generated bytes and reports streamed deltas through `event`.
@@ -730,16 +662,12 @@ pub unsafe extern "C" fn gufo_generation_feed(
     let (Some(generation), Some(event)) = (unsafe { handle.as_mut() }, event) else {
         return GufoGenerationStatus::Internal;
     };
-    guard(GufoGenerationStatus::Internal, || {
+    guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let mut sink = CSink { event, context };
-        let result = generation
-            .stream
-            .feed(bytes, &mut generation.host, &mut sink);
-        status(result, &mut sink)
+        let result = generation.stream.feed(bytes, &mut generation.host, &mut sink);
+        Some(status(result, &mut sink))
     })
 }
 
@@ -793,15 +721,11 @@ pub unsafe extern "C" fn gufo_generation_parse(
     let Some(event) = event else {
         return GufoGenerationStatus::Internal;
     };
-    guard(GufoGenerationStatus::Internal, || {
+    guard_or(GufoGenerationStatus::Internal, || {
         // SAFETY: the caller passes a valid config; `as_ref` rejects null.
-        let Some(raw) = (unsafe { config.as_ref() }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let raw = unsafe { config.as_ref() }?;
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoGenerationStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let mut sink = CSink { event, context };
         let result = (|| {
             // SAFETY: the config's pointers are valid during this call.
@@ -820,6 +744,6 @@ pub unsafe extern "C" fn gufo_generation_parse(
             )?;
             emit_final(&parsed, &mut sink)
         })();
-        status(result, &mut sink)
+        Some(status(result, &mut sink))
     })
 }

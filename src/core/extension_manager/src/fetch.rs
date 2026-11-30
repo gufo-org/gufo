@@ -36,25 +36,11 @@ pub fn fetch(
         location,
         target,
     ];
-    let checkout: &[&[u8]] = &[
-        b"-C",
-        target,
-        b"checkout",
-        b"--quiet",
-        b"--detach",
-        revision,
-    ];
+    let checkout: &[&[u8]] = &[b"-C", target, b"checkout", b"--quiet", b"--detach", revision];
     for arguments in [clone, checkout] {
         if let Some(error) = host.run(b"git", arguments)? {
             let detail: &[u8] = if error.is_empty() { b"" } else { b": " };
-            return Err(fail(&[
-                b"cannot fetch ",
-                location,
-                b"@",
-                revision,
-                detail,
-                &error,
-            ]));
+            return Err(fail(&[b"cannot fetch ", location, b"@", revision, detail, &error]));
         }
     }
     // Detached: HEAD holds the commit itself.

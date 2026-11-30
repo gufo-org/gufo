@@ -73,9 +73,7 @@ fn dispatch(host: &mut impl Host, config: &Config, command: &[u8], rest: &[&[u8]
             };
             remove::remove(host, config, name)
         }
-        _ => Err(Error::Message(
-            [b"unknown extension command ", command].concat(),
-        )),
+        _ => Err(Error::Message([b"unknown extension command ", command].concat())),
     }
 }
 

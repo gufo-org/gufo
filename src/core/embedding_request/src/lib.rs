@@ -12,7 +12,7 @@ mod options;
 
 use error::bad_request;
 pub use error::{Failure, Outcome, Rejection};
-use gufo_ffi::{guard, pointer};
+use gufo_ffi::{guard_or, pointer};
 use gufo_json::access::non_null;
 use gufo_json::{Limits, Value, ValueError, parse_value};
 use input::Draft;
@@ -250,22 +250,20 @@ pub unsafe extern "C" fn gufo_embedding_decode(
     host: *const GufoEmbeddingHost,
     context: *mut c_void,
 ) -> GufoEmbeddingDecode {
-    guard(GufoEmbeddingDecode::Internal, || {
+    guard_or(GufoEmbeddingDecode::Internal, || {
         // SAFETY: the caller guarantees both byte ranges.
         let (Some(body), Some(default_prompt)) = (unsafe { gufo_ffi::input(body, len) }, unsafe {
             gufo_ffi::input(default_prompt_name, default_prompt_name_len)
         }) else {
-            return GufoEmbeddingDecode::Internal;
+            return None;
         };
         // SAFETY: the caller passes valid `options` and `host`, or null.
         let (Some(options), Some(host)) = (unsafe { options.as_mut() }, unsafe { host.as_ref() })
         else {
-            return GufoEmbeddingDecode::Internal;
+            return None;
         };
-        let Some(mut callbacks) = Callbacks::new(host, context) else {
-            return GufoEmbeddingDecode::Internal;
-        };
-        match decode(body, default_prompt, *options, &mut callbacks) {
+        let mut callbacks = Callbacks::new(host, context)?;
+        Some(match decode(body, default_prompt, *options, &mut callbacks) {
             Ok(decoded) => {
                 *options = decoded;
                 GufoEmbeddingDecode::Accepted
@@ -277,7 +275,7 @@ pub unsafe extern "C" fn gufo_embedding_decode(
             Err(Failure::NoMemory) => GufoEmbeddingDecode::NoMemory,
             Err(Failure::Stopped) => GufoEmbeddingDecode::Stopped,
             Err(Failure::Internal) => GufoEmbeddingDecode::Internal,
-        }
+        })
     })
 }
 

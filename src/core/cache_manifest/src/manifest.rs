@@ -172,16 +172,9 @@ fn has_rows(kind: u8) -> bool {
 /// `FirstChunkRow` in src/cache/types.hpp: the first row of the first chunk a
 /// checkpoint at `rows` retains.
 fn first_chunk_row<C>(c: &Component<C>, rows: u64) -> u64 {
-    let first = if c.kind == WINDOW_ROWS && rows > c.window_rows {
-        rows - c.window_rows
-    } else {
-        0
-    };
-    if c.rows_per_chunk == 0 {
-        0
-    } else {
-        first - first % c.rows_per_chunk
-    }
+    let first =
+        if c.kind == WINDOW_ROWS && rows > c.window_rows { rows - c.window_rows } else { 0 };
+    if c.rows_per_chunk == 0 { 0 } else { first - first % c.rows_per_chunk }
 }
 
 /// Whether `files` holds a file twice; sorts it.
@@ -352,14 +345,9 @@ pub fn plan(bytes: &[u8]) -> Result<Plan> {
     if bytes.len() < MIN_MANIFEST_BYTES || bytes.len() > MAX_MANIFEST_BYTES {
         return Err(Failure::Rejected);
     }
-    let mut r = Reader {
-        bytes: &bytes[..bytes.len() - TRAILER_BYTES],
-    };
+    let mut r = Reader { bytes: &bytes[..bytes.len() - TRAILER_BYTES] };
     r.blob(FIXED_BYTES)?;
-    let mut plan = Plan {
-        input_bytes: r.count(MAX_INPUT_BYTES, 1)?,
-        ..Plan::default()
-    };
+    let mut plan = Plan { input_bytes: r.count(MAX_INPUT_BYTES, 1)?, ..Plan::default() };
     r.blob(plan.input_bytes)?;
     plan.tokens = r.count(MAX_TOKENS, 4)?;
     r.blob(plan.tokens * 4)?;
@@ -418,11 +406,8 @@ pub fn decode(bytes: &[u8], sink: &mut impl Sink) -> Result<()> {
     if version != u64::from(FORMAT_VERSION) && version != u64::from(WINDOW_FORMAT_VERSION) {
         return Err(Failure::Rejected);
     }
-    let mut header = Header {
-        checkpoint: r.number(8)?,
-        lineage: r.number(8)?,
-        ..Header::default()
-    };
+    let mut header =
+        Header { checkpoint: r.number(8)?, lineage: r.number(8)?, ..Header::default() };
     header.compatibility.copy_from_slice(r.blob(32)?);
     header.purpose = r.number(1)? as u8;
     header.rank = r.number(4)? as u32;
@@ -531,13 +516,7 @@ pub fn encode<'o>(
     components: &[Component<&[Payload]>],
     buffer: impl FnOnce(usize) -> std::result::Result<&'o mut [u8], Stopped>,
 ) -> Result<()> {
-    validate(
-        header,
-        input.len(),
-        tokens.len(),
-        components,
-        &mut Vec::new(),
-    )?;
+    validate(header, input.len(), tokens.len(), components, &mut Vec::new())?;
     let windowed = components.iter().any(|c| c.kind == WINDOW_ROWS);
     // Validation bounds every term; the whole stays far below the limit.
     let mut len = FIXED_BYTES + 4 + input.len() + 4 + 4 * tokens.len() + 4;
@@ -556,14 +535,7 @@ pub fn encode<'o>(
     }
     let mut w = Writer { bytes, at: 0 };
     w.blob(&MAGIC);
-    w.number(
-        u64::from(if windowed {
-            WINDOW_FORMAT_VERSION
-        } else {
-            FORMAT_VERSION
-        }),
-        4,
-    );
+    w.number(u64::from(if windowed { WINDOW_FORMAT_VERSION } else { FORMAT_VERSION }), 4);
     w.number(header.checkpoint, 8);
     w.number(header.lineage, 8);
     w.blob(&header.compatibility);
@@ -665,11 +637,7 @@ mod tests {
         fn chunks(&mut self, chunks: &[Payload]) -> std::result::Result<(), Stopped> {
             self.call()?;
             assert!(!chunks.is_empty());
-            self.components
-                .last_mut()
-                .unwrap()
-                .1
-                .extend_from_slice(chunks);
+            self.components.last_mut().unwrap().1.extend_from_slice(chunks);
             Ok(())
         }
     }
@@ -701,19 +669,11 @@ mod tests {
             };
             let rows = tokens as u64;
             let tail = |n: u64, bytes: u64| {
-                (rows % chunk != 0).then_some(Payload {
-                    file: id(n),
-                    bytes,
-                    checksum: 5,
-                })
+                (rows % chunk != 0).then_some(Payload { file: id(n), bytes, checksum: 5 })
             };
             f.chunks.push(
                 (0..rows / chunk)
-                    .map(|i| Payload {
-                        file: id(i + 1),
-                        bytes: 4 * chunk,
-                        checksum: i,
-                    })
+                    .map(|i| Payload { file: id(i + 1), bytes: 4 * chunk, checksum: i })
                     .collect(),
             );
             f.components.push(Component {
@@ -732,11 +692,7 @@ mod tests {
                 let first = rows.saturating_sub(window_rows) / chunk * chunk;
                 f.chunks.push(
                     (first / chunk..rows / chunk)
-                        .map(|i| Payload {
-                            file: id(50_000 + i),
-                            bytes: chunk * 8,
-                            checksum: 1,
-                        })
+                        .map(|i| Payload { file: id(50_000 + i), bytes: chunk * 8, checksum: 1 })
                         .collect(),
                 );
                 f.components.push(Component {
@@ -760,11 +716,7 @@ mod tests {
                 state_bytes: 16,
                 position_id: 7,
                 valid_rows: rows,
-                private_state: Some(Payload {
-                    file: id(100_002),
-                    bytes: 16,
-                    checksum: 3,
-                }),
+                private_state: Some(Payload { file: id(100_002), bytes: 16, checksum: 3 }),
                 ..Component::default()
             });
             f
@@ -784,16 +736,10 @@ mod tests {
 
         fn encode(&self) -> Result<Vec<u8>> {
             let mut out = Vec::new();
-            encode(
-                &self.header,
-                &self.input,
-                &self.tokens,
-                &self.views(),
-                |len| {
-                    out.resize(len, 0);
-                    Ok(&mut out[..])
-                },
-            )?;
+            encode(&self.header, &self.input, &self.tokens, &self.views(), |len| {
+                out.resize(len, 0);
+                Ok(&mut out[..])
+            })?;
             Ok(out)
         }
     }
@@ -849,11 +795,7 @@ mod tests {
     fn every_truncation_and_bit_flip_is_rejected() {
         let bytes = Fixture::with_chunks(50, true, 8).encode().unwrap();
         for len in 0..bytes.len() {
-            assert_eq!(
-                decoded(&bytes[..len]).unwrap_err(),
-                Failure::Rejected,
-                "{len}"
-            );
+            assert_eq!(decoded(&bytes[..len]).unwrap_err(), Failure::Rejected, "{len}");
         }
         for at in 0..bytes.len() {
             let mut flipped = bytes.clone();
@@ -874,10 +816,7 @@ mod tests {
         let bytes = Fixture::with_chunks(50, true, 8).encode().unwrap();
         let body = &bytes[..bytes.len() - 8];
         for len in 12..body.len() {
-            assert_eq!(
-                decoded(&signed(body[..len].to_vec())).unwrap_err(),
-                Failure::Rejected
-            );
+            assert_eq!(decoded(&signed(body[..len].to_vec())).unwrap_err(), Failure::Rejected);
         }
         // A trailing byte, a window component in version 2 and a version 3
         // manifest without one.
@@ -940,10 +879,7 @@ mod tests {
         let bytes = f.encode().unwrap();
         let all = decoded(&bytes).unwrap().calls;
         for stop_at in 1..=all {
-            let mut d = Decoded {
-                stop_at: Some(stop_at),
-                ..Decoded::default()
-            };
+            let mut d = Decoded { stop_at: Some(stop_at), ..Decoded::default() };
             assert_eq!(decode(&bytes, &mut d).unwrap_err(), Failure::Stopped);
         }
         let result = encode(&f.header, &f.input, &f.tokens, &f.views(), |_| Err(Stopped));

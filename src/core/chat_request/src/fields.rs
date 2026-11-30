@@ -1,29 +1,10 @@
-//! `json::Value` accessors as the C++ decoders used them, and fallible copies
+//! `json::Value` helpers that `gufo_json::access` lacks, and fallible copies
 //! of input-sized text.
 
 use crate::error::Outcome;
 use gufo_json::{Numbers, Spacing, Style, Value, write};
 
-/// `member_str(key)`: the member's string, or "" when it is missing or not a
-/// string (also on non-objects).
-pub fn member_str<'a>(value: &'a Value, key: &str) -> &'a str {
-    member_str_or(value, key, "")
-}
-
-/// `member_str(key, def)`.
-pub fn member_str_or<'a>(value: &'a Value, key: &str, def: &'a str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or(def)
-}
-
-/// A member that is present and not null.
-pub fn non_null<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.get(key).filter(|value| !matches!(value, Value::Null))
-}
-
-/// `as_double()`, or `None` for non-numbers.
-pub fn number(value: &Value) -> Option<f64> {
-    value.as_number().map(|number| number.value())
-}
+pub use gufo_json::access::member_str_or;
 
 pub fn copy(text: &str) -> Outcome<String> {
     let mut out = String::new();
@@ -68,10 +49,7 @@ pub fn dump_as_parsed(value: &Value) -> Outcome<String> {
 
 /// `value` written compactly, as `dump` writes it.
 pub fn write_value(value: &Value, numbers: Numbers, out: &mut String) -> Outcome<()> {
-    let style = Style {
-        numbers,
-        spacing: Spacing::Compact,
-    };
+    let style = Style { numbers, spacing: Spacing::Compact };
     Ok(write(value, style, out)?)
 }
 
@@ -101,10 +79,7 @@ pub fn body_view(body: &Value) -> Outcome<String> {
     let Some(object) = body.as_object() else {
         return copy("null");
     };
-    let style = Style {
-        numbers: Numbers::AsParsed,
-        spacing: Spacing::Compact,
-    };
+    let style = Style { numbers: Numbers::AsParsed, spacing: Spacing::Compact };
     let mut out = String::new();
     append(&mut out, "{")?;
     for (index, (key, value)) in object.members().iter().enumerate() {
@@ -130,18 +105,6 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         parse_value(text.as_bytes(), Limits::NONE).unwrap()
-    }
-
-    #[test]
-    fn accessors_follow_the_cpp_defaults() {
-        let value = parse(r#"{"a":"x","b":1,"c":null}"#);
-        assert_eq!(member_str(&value, "a"), "x");
-        assert_eq!(member_str(&value, "b"), "");
-        assert_eq!(member_str_or(&value, "z", "d"), "d");
-        assert_eq!(member_str_or(&value, "b", "d"), "d");
-        assert_eq!(member_str(&parse("[1]"), "a"), "");
-        assert!(non_null(&value, "c").is_none());
-        assert!(non_null(&value, "b").is_some());
     }
 
     #[test]

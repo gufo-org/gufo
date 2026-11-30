@@ -71,10 +71,7 @@ pub fn has_source(host: &mut impl Host, reference: &[u8]) -> Result<bool> {
         return Ok(false);
     }
     let owner = reference.split(|&c| c == b'/').next().unwrap_or_default();
-    Ok(host
-        .model_sources()?
-        .iter()
-        .any(|(name, _)| name.as_bytes() == owner))
+    Ok(host.model_sources()?.iter().any(|(name, _)| name.as_bytes() == owner))
 }
 
 /// The SHA-256 of `data`, by the host.
@@ -105,11 +102,9 @@ fn files(host: &mut impl Host, c: &Component, filter: &Value, store: &Path) -> R
     let (include, exclude) = (strings(filter, "include")?, strings(filter, "exclude")?);
     let listing = format!("models/{repo}/tree/{revision}?recursive=true");
     let tree = parse(&host.hub_api(listing.as_bytes(), API_LIMIT)?)?;
-    let entries = tree
-        .as_array()
-        .ok_or_else(|| message!("cannot list {repo}"))?;
+    let entries = tree.as_array().ok_or_else(|| message!("cannot list {repo}"))?;
     let mut files = Vec::new();
-    for entry in entries.iter().filter(|e| member_str(e, "type") == "file") {
+    for entry in entries.iter().filter(|e| member_str(*e, "type") == "file") {
         let path = member_str(entry, "path");
         let wanted = match include.is_empty() {
             true => !exclude.iter().any(|pattern| matches(pattern, path)),
@@ -123,11 +118,7 @@ fn files(host: &mut impl Host, c: &Component, filter: &Value, store: &Path) -> R
         }
         let size = entry.get("size").and_then(Value::as_number);
         let size = size.map_or(0, |n| n.value() as u64);
-        let file = |sha256: &str| File {
-            path: path.to_owned(),
-            size,
-            sha256: sha256.to_owned(),
-        };
+        let file = |sha256: &str| File { path: path.to_owned(), size, sha256: sha256.to_owned() };
         if let Some(lfs) = entry.get("lfs").filter(|lfs| lfs.as_object().is_some()) {
             let sha256 = member_str(lfs, "oid");
             if sha256.len() != 64 {
@@ -184,9 +175,7 @@ pub fn resolve(host: &mut impl Host, reference: &[u8], store: &Path) -> Result<M
         components.push(c);
     }
     if components.iter().filter(|c| c.option == "--model").count() != 1 {
-        return Err(message!(
-            "{reference} must resolve to exactly one --model component"
-        ));
+        return Err(message!("{reference} must resolve to exactly one --model component"));
     }
     Ok(Model {
         id,

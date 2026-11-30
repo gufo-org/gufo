@@ -90,10 +90,7 @@ impl Fft {
             let (w1r, w1i) = twiddles(q, 4 * q, 1);
             let (w2r, w2i) = twiddles(q, 4 * q, 2);
             let (w3r, w3i) = twiddles(q, 4 * q, 3);
-            stages.push(Radix4 {
-                q,
-                w: [w1r, w1i, w2r, w2i, w3r, w3i],
-            });
+            stages.push(Radix4 { q, w: [w1r, w1i, w2r, w2i, w3r, w3i] });
             q /= 4;
         }
         Self { n, half, stages }
@@ -243,9 +240,7 @@ mod tests {
         let mut state = seed;
         (0..n)
             .map(|_| {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 (state >> 40) as f32 / (1u64 << 23) as f32 - 1.0
             })
             .collect()
@@ -267,14 +262,8 @@ mod tests {
                     si += f64::from(xr[t]) * s + f64::from(xi[t]) * c;
                 }
                 let j = bit_reverse(k, bits);
-                assert!(
-                    (f64::from(re[j]) - sr).abs() < 1e-4 * n as f64,
-                    "n {n} bin {k}"
-                );
-                assert!(
-                    (f64::from(im[j]) - si).abs() < 1e-4 * n as f64,
-                    "n {n} bin {k}"
-                );
+                assert!((f64::from(re[j]) - sr).abs() < 1e-4 * n as f64, "n {n} bin {k}");
+                assert!((f64::from(im[j]) - si).abs() < 1e-4 * n as f64, "n {n} bin {k}");
             }
         }
     }

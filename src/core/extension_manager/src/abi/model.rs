@@ -25,11 +25,7 @@ pub unsafe extern "C" fn gufo_model_run(
     exit_code: *mut i32,
 ) -> GufoExtensionStatus {
     // SAFETY: as the caller guarantees.
-    unsafe {
-        run(args, count, config, host, exit_code, |h, c, a| {
-            model::run(h, c, a)
-        })
-    }
+    unsafe { run(args, count, config, host, exit_code, |h, c, a| model::run(h, c, a)) }
 }
 
 /// Reports each argument of the whole command line `args` to replace with
@@ -61,7 +57,7 @@ pub unsafe extern "C" fn gufo_model_resolve_arguments(
         let mut report_one = |index: usize, path: &[u8]| {
             // SAFETY: the caller allows calling `replace` with `context`;
             // `path` outlives the call.
-            match unsafe { replace(context, index, GufoExtensionBytes::of(path)) } {
+            match unsafe { replace(context, index, GufoExtensionBytes::new(path)) } {
                 0 => Ok(()),
                 _ => Err(Error::Stopped),
             }

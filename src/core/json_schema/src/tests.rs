@@ -16,13 +16,9 @@ unsafe extern "C" fn sets(
     // SAFETY: the compiler passes readable bytes.
     let pattern = unsafe { std::slice::from_raw_parts(pattern, len) };
     let ranges: &[(u32, u32)] = match pattern {
-        b"[\\p{Zs}\\u0009-\\u000d\\u2028\\u2029\\ufeff]" => &[
-            (0x09, 0x0d),
-            (0x20, 0x20),
-            (0xa0, 0xa0),
-            (0x2028, 0x2029),
-            (0xfeff, 0xfeff),
-        ],
+        b"[\\p{Zs}\\u0009-\\u000d\\u2028\\u2029\\ufeff]" => {
+            &[(0x09, 0x0d), (0x20, 0x20), (0xa0, 0xa0), (0x2028, 0x2029), (0xfeff, 0xfeff)]
+        }
         b"[\\p{L}]" => &[(0x41, 0x5a), (0x61, 0x7a)],
         b"[\\p{Fail}]" => return GUFO_JSON_SCHEMA_SET_FAILED,
         b"[\\p{Flags}]" => {
@@ -93,13 +89,8 @@ impl Compiled {
 }
 
 fn compile(patterns: &[&str], maximum: u32) -> Result<Compiled, (GufoJsonSchemaStatus, String)> {
-    let entries: Vec<GufoJsonSchemaBytes> = patterns
-        .iter()
-        .map(|p| GufoJsonSchemaBytes {
-            data: p.as_ptr(),
-            len: p.len(),
-        })
-        .collect();
+    let entries: Vec<GufoJsonSchemaBytes> =
+        patterns.iter().map(|p| GufoJsonSchemaBytes { data: p.as_ptr(), len: p.len() }).collect();
     let mut errors: Vec<Vec<u8>> = Vec::new();
     let mut handle = std::ptr::null_mut();
     // SAFETY: the entries, `errors` and `handle` outlive the call.
@@ -182,10 +173,7 @@ fn rejections() {
     assert_eq!(rejected("a{2,1}"), "invalid regex repetition");
     assert_eq!(rejected("a{4294967295}"), "regex repetition is too large");
     assert_eq!(rejected("\\1"), "unsupported regex escape or backreference");
-    assert_eq!(
-        rejected("(?<=a)"),
-        "unsupported regex group, lookbehind or inline flag"
-    );
+    assert_eq!(rejected("(?<=a)"), "unsupported regex group, lookbehind or inline flag");
     assert_eq!(rejected("\\p{Nope}"), "invalid regex Unicode property");
     assert_eq!(rejected("\\pL"), "Unicode property escape requires braces");
     assert_eq!(rejected("[b-a]"), "invalid regex character range");
@@ -194,14 +182,8 @@ fn rejections() {
     assert_eq!(rejected("\\ud800\\u0041"), "unpaired surrogate in regex");
     assert_eq!(rejected("\\u{110000}"), "invalid regex Unicode code point");
     assert_eq!(rejected("\\u{}"), "empty regex Unicode code point");
-    assert_eq!(
-        rejected("\\01"),
-        "legacy octal regex escapes are unsupported"
-    );
-    assert_eq!(
-        rejected("\\c1"),
-        "regex control escape requires an ASCII letter"
-    );
+    assert_eq!(rejected("\\01"), "legacy octal regex escapes are unsupported");
+    assert_eq!(rejected("\\c1"), "regex control escape requires an ASCII letter");
     assert_eq!(rejected("\\xg0"), "invalid regex Unicode escape");
     assert_eq!(
         rejected("(^)*"),
@@ -209,14 +191,8 @@ fn rejections() {
     );
     assert_eq!(rejected(&"(".repeat(40)), "regex nesting exceeds 32 levels");
     assert_eq!(rejected(&"a".repeat(16385)), "regex exceeds 16384 bytes");
-    assert_eq!(
-        rejected("^[ab]*a[ab]{12}$"),
-        "compiled regex exceeds the state budget"
-    );
-    assert!(matches!(
-        compile(&["\\p{Fail}"], u32::MAX),
-        Err((GufoJsonSchemaStatus::Stopped, _))
-    ));
+    assert_eq!(rejected("^[ab]*a[ab]{12}$"), "compiled regex exceeds the state budget");
+    assert!(matches!(compile(&["\\p{Fail}"], u32::MAX), Err((GufoJsonSchemaStatus::Stopped, _))));
 }
 
 #[test]
@@ -280,17 +256,9 @@ fn string_and_format() {
     assert_eq!(status, GufoJsonSchemaStatus::Rejected);
     assert_eq!(texts, [b"unsupported string format".to_vec()]);
     // Every format compiles.
-    for name in [
-        "date",
-        "time",
-        "date-time",
-        "uuid",
-        "ipv4",
-        "ipv6",
-        "hostname",
-        "email",
-        "duration",
-    ] {
+    for name in
+        ["date", "time", "date-time", "uuid", "ipv4", "ipv6", "hostname", "email", "duration"]
+    {
         let (pattern, cap) = string::format(name.as_bytes()).unwrap();
         let compiled = compile(&[&pattern], cap).unwrap();
         let sample = match name {
@@ -307,9 +275,7 @@ fn string_and_format() {
         assert!(compiled.matches(sample), "{name}");
     }
     assert!(
-        !compile(&[&string::format(b"date").unwrap().0], u32::MAX)
-            .unwrap()
-            .matches("2023-02-29")
+        !compile(&[&string::format(b"date").unwrap().0], u32::MAX).unwrap().matches("2023-02-29")
     );
 }
 
@@ -350,10 +316,7 @@ fn number_lexeme() {
         bits
     };
     assert_eq!(check(b"0"), 0);
-    assert_eq!(
-        check(b"1"),
-        GUFO_JSON_SCHEMA_PREFIX | GUFO_JSON_SCHEMA_MATCH
-    );
+    assert_eq!(check(b"1"), GUFO_JSON_SCHEMA_PREFIX | GUFO_JSON_SCHEMA_MATCH);
     assert_eq!(check(b"-"), 0);
     let mut accepted = 0xff;
     // SAFETY: as above.
@@ -473,10 +436,7 @@ fn caller_errors_are_internal() {
     assert_eq!(status, GufoJsonSchemaStatus::Internal);
     // A pattern needing a set without a resolver stops.
     let pattern = b"\\s";
-    let entry = GufoJsonSchemaBytes {
-        data: pattern.as_ptr(),
-        len: pattern.len(),
-    };
+    let entry = GufoJsonSchemaBytes { data: pattern.as_ptr(), len: pattern.len() };
     // SAFETY: the buffers outlive the call.
     let status = unsafe {
         gufo_json_schema_regex_compile(&entry, 1, 0, None, None, std::ptr::null_mut(), &mut handle)

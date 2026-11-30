@@ -28,16 +28,10 @@ pub fn locate(config: &Config) -> Result<Sdk> {
         Some(directory) => vec![PathBuf::from(directory)],
         None => {
             let executable = std::env::current_exe().map_err(|error| {
-                fail(&[
-                    b"cannot determine the executable path: ",
-                    error.to_string().as_bytes(),
-                ])
+                fail(&[b"cannot determine the executable path: ", error.to_string().as_bytes()])
             })?;
             let directory = parent(&executable);
-            vec![
-                parent(&directory).join("lib").join("gufo").join("sdk"),
-                directory.join("sdk"),
-            ]
+            vec![parent(&directory).join("lib").join("gufo").join("sdk"), directory.join("sdk")]
         }
     };
     for candidate in candidates {
@@ -52,10 +46,7 @@ pub fn locate(config: &Config) -> Result<Sdk> {
                 b" belongs to another gufo build",
             ]));
         }
-        return Ok(Sdk {
-            root: candidate,
-            description,
-        });
+        return Ok(Sdk { root: candidate, description });
     }
     Err(fail(&[
         b"this gufo has no extension SDK: install it with gufo (lib/gufo/sdk) or set GUFO_SDK_DIR",
@@ -103,15 +94,10 @@ pub fn preflight(host: &mut impl Host, sdk: &Sdk, needs_git: bool) -> Result<Too
             missing.push("Ninja (ninja)".into());
         }
     }
-    if let Some(compilers) = description
-        .get("compilers")
-        .filter(|c| c.as_object().is_some())
-    {
-        for (language, label) in [
-            ("c", "C compiler"),
-            ("cxx", "C++ compiler"),
-            ("hip", "HIP compiler"),
-        ] {
+    if let Some(compilers) = description.get("compilers").filter(|c| c.as_object().is_some()) {
+        for (language, label) in
+            [("c", "C compiler"), ("cxx", "C++ compiler"), ("hip", "HIP compiler")]
+        {
             let path = member_str(compilers, language);
             if !path.is_empty() && !present(path)? {
                 missing.push(format!("{label} {path}"));
@@ -149,11 +135,7 @@ pub fn preflight(host: &mut impl Host, sdk: &Sdk, needs_git: bool) -> Result<Too
             b"). Use the environment that built gufo, its `nix develop` shell or the gufo-runtime image.",
         ]));
     }
-    Ok(Tools {
-        cmake,
-        generator,
-        make_program,
-    })
+    Ok(Tools { cmake, generator, make_program })
 }
 
 #[cfg(test)]
@@ -163,10 +145,7 @@ mod tests {
     use crate::host::test::Script;
 
     fn sdk(description: &str) -> Sdk {
-        Sdk {
-            root: PathBuf::from("/sdk"),
-            description: parse(description.as_bytes()).unwrap(),
-        }
+        Sdk { root: PathBuf::from("/sdk"), description: parse(description.as_bytes()).unwrap() }
     }
 
     #[test]
@@ -184,22 +163,14 @@ mod tests {
             String::from_utf8(message).unwrap(),
             "missing build tooling for extension modules of this gufo:\n  - CMake (cmake), version 3.27 or newer\n  - Ninja (ninja)\n  - C compiler /missing/cc\n  - HIP compiler /missing/hip\n  - ROCm device libraries /missing/rocm\n  - dependency /missing/dep\n  - Git (git)\nModules must be built with the exact toolchain and libraries gufo was built with (/sdk/profile.cmake). Use the environment that built gufo, its `nix develop` shell or the gufo-runtime image."
         );
-        assert_eq!(
-            host.env,
-            vec![
-                (b"A".to_vec(), b"1".to_vec()),
-                (b"B".to_vec(), b"".to_vec())
-            ]
-        );
+        assert_eq!(host.env, vec![(b"A".to_vec(), b"1".to_vec()), (b"B".to_vec(), b"".to_vec())]);
     }
 
     #[test]
     fn finds_tools_on_path() {
         let mut host = Script::default();
-        host.executables
-            .insert(b"cmake".to_vec(), b"/bin/cmake".to_vec());
-        host.executables
-            .insert(b"ninja".to_vec(), b"/bin/ninja".to_vec());
+        host.executables.insert(b"cmake".to_vec(), b"/bin/cmake".to_vec());
+        host.executables.insert(b"ninja".to_vec(), b"/bin/ninja".to_vec());
         let tools = preflight(&mut host, &sdk(r#"{"generator":"Ninja"}"#), false).unwrap();
         assert_eq!(
             (tools.cmake.as_slice(), tools.make_program.as_slice()),
@@ -208,10 +179,7 @@ mod tests {
         assert_eq!(host.names(), ["find_executable", "find_executable"]);
         let root = fs::scratch("sdk-recorded");
         let recorded = fs::bytes(&root).to_vec();
-        let text = format!(
-            r#"{{"cmake":"{}","generator":"Unix Makefiles"}}"#,
-            root.display()
-        );
+        let text = format!(r#"{{"cmake":"{}","generator":"Unix Makefiles"}}"#, root.display());
         let tools = preflight(&mut host, &sdk(&text), false).unwrap();
         assert_eq!(tools.cmake, recorded);
         assert!(tools.make_program.is_empty());

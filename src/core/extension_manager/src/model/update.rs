@@ -82,18 +82,9 @@ pub fn update(
             continue;
         }
         let kept = |c: &&Component| catalog::find(&old.components, c.role.as_bytes()).is_some();
-        let selected: Vec<&Component> = model
-            .components
-            .iter()
-            .filter(|c| c.install == "required" || kept(c))
-            .collect();
-        say!(
-            host,
-            Out,
-            "Updating {id} to {} {}\n",
-            model.extension,
-            model.extension_version
-        )?;
+        let selected: Vec<&Component> =
+            model.components.iter().filter(|c| c.install == "required" || kept(c)).collect();
+        say!(host, Out, "Updating {id} to {} {}\n", model.extension, model.extension_version)?;
         apply(host, &mut store, model, &selected, connections, "")?;
         say!(host, Out, "Updated {id}\n")?;
     }

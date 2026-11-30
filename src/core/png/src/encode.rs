@@ -14,9 +14,8 @@ use crate::decode::{Error, MAX_DIMENSION};
 /// png crate grows its compressed buffer infallibly; callers bound the input
 /// by their pixel limits.
 pub fn encode_rgba8(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error> {
-    let len = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|pixels| pixels.checked_mul(4));
+    let len =
+        (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4));
     if width == 0
         || height == 0
         || width > MAX_DIMENSION
@@ -88,9 +87,6 @@ mod tests {
         assert_eq!(encode_rgba8(&[0; 15], 2, 2), Err(Error::Internal));
         assert_eq!(encode_rgba8(&[], 0, 1), Err(Error::Internal));
         assert_eq!(encode_rgba8(&[], 1, 0), Err(Error::Internal));
-        assert_eq!(
-            encode_rgba8(&[0; 4 * 1_000_001], 1_000_001, 1),
-            Err(Error::Internal)
-        );
+        assert_eq!(encode_rgba8(&[0; 4 * 1_000_001], 1_000_001, 1), Err(Error::Internal));
     }
 }

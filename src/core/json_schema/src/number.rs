@@ -37,13 +37,8 @@ const fn matched(prefix: bool, complete: bool) -> Match {
     Match { prefix, complete }
 }
 
-pub const KEYWORDS: [&str; 5] = [
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-    "multipleOf",
-];
+pub const KEYWORDS: [&str; 5] =
+    ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"];
 
 impl Number {
     /// `keywords` holds the values of `KEYWORDS`, in order. Numbers of up to
@@ -75,18 +70,10 @@ impl Number {
             }
             let lower = *key == "minimum" || *key == "exclusiveMinimum";
             let exclusive = key.starts_with("exclusive");
-            let bound = if lower {
-                &mut number.lower
-            } else {
-                &mut number.upper
-            };
+            let bound = if lower { &mut number.lower } else { &mut number.upper };
             let comparison = bound.as_ref().map_or(0, |b| compare(&value, &b.value));
             if bound.is_none()
-                || (if lower {
-                    comparison > 0
-                } else {
-                    comparison < 0
-                })
+                || (if lower { comparison > 0 } else { comparison < 0 })
                 || (comparison == 0 && exclusive)
             {
                 *bound = Some(Bound { value, exclusive });
@@ -102,9 +89,7 @@ impl Number {
             }
         }
         if integer {
-            let multiple = number
-                .multiple
-                .get_or_insert_with(|| Decimal::integer(b"1"));
+            let multiple = number.multiple.get_or_insert_with(|| Decimal::integer(b"1"));
             if multiple.scale > 0 {
                 let scale = multiple.scale;
                 multiple.scale = 0;
@@ -203,11 +188,7 @@ impl Number {
         high.negative = negative && !high.is_zero();
         let extend_integer = dot.is_none() && text[0] != b'0';
         for shift in 0..=MAX_SHIFTS {
-            let (first, last) = if negative {
-                (&high, &low)
-            } else {
-                (&low, &high)
-            };
+            let (first, last) = if negative { (&high, &low) } else { (&low, &high) };
             let intersects_lower = self.lower.as_ref().is_none_or(|lower| {
                 let c = compare(last, &lower.value);
                 c > 0 || (negative && !lower.exclusive && c == 0)
@@ -221,14 +202,8 @@ impl Number {
                 if self.multiple.is_none() {
                     return matched(true, complete);
                 }
-                let mut lower = Bound {
-                    value: first.clone(),
-                    exclusive: negative,
-                };
-                let mut upper = Bound {
-                    value: last.clone(),
-                    exclusive: !negative,
-                };
+                let mut lower = Bound { value: first.clone(), exclusive: negative };
+                let mut upper = Bound { value: last.clone(), exclusive: !negative };
                 if let Some(bound) = &self.lower {
                     let c = compare(&bound.value, &lower.value);
                     if c > 0 || (c == 0 && bound.exclusive) {
@@ -294,9 +269,7 @@ impl Number {
                 return false;
             }
         }
-        self.multiple
-            .as_ref()
-            .is_none_or(|step| multiple(value, step))
+        self.multiple.as_ref().is_none_or(|step| multiple(value, step))
     }
 }
 
@@ -315,9 +288,7 @@ pub fn intersect_multiple_of(a: &Value<'_>, b: &Value<'_>) -> Result<Vec<u8>> {
     // Put both steps on the same integer grid, then compute the exact LCM.
     let scale = left.scale.max(right.scale);
     for value in [&mut left, &mut right] {
-        value
-            .digits
-            .extend(std::iter::repeat_n(b'0', (scale - value.scale) as usize));
+        value.digits.extend(std::iter::repeat_n(b'0', (scale - value.scale) as usize));
         value.scale = 0;
     }
     let (mut x, mut y) = (left.clone(), right.clone());
@@ -344,10 +315,7 @@ mod tests {
     use super::*;
 
     fn n(text: &str) -> Value<'_> {
-        Value::Number {
-            value: text.parse().unwrap(),
-            text: text.as_bytes(),
-        }
+        Value::Number { value: text.parse().unwrap(), text: text.as_bytes() }
     }
 
     fn number(keywords: [Value<'_>; 5], integer: bool) -> Result<Number> {
@@ -380,15 +348,11 @@ mod tests {
         use crate::error::Failure;
         assert_eq!(
             number_error([n("2"), n("1"), A, A, A]),
-            Some(Failure::Empty(
-                "numeric constraints describe an empty interval".into()
-            ))
+            Some(Failure::Empty("numeric constraints describe an empty interval".into()))
         );
         assert_eq!(
             number_error([n("1.1"), n("1.9"), A, A, A]),
-            Some(Failure::Empty(
-                "numeric constraints contain no multipleOf value".into()
-            ))
+            Some(Failure::Empty("numeric constraints contain no multipleOf value".into()))
         );
         assert!(Number::new(&[A, A, A, A, n("0.3")], true, 16).is_ok());
         let not_number = [Value::Other, A, A, A, A];
@@ -404,10 +368,7 @@ mod tests {
 
     #[test]
     fn least_common_multiple() {
-        assert_eq!(
-            intersect_multiple_of(&n("0.4"), &n("0.6")).unwrap(),
-            b"12e-1"
-        );
+        assert_eq!(intersect_multiple_of(&n("0.4"), &n("0.6")).unwrap(), b"12e-1");
         assert_eq!(intersect_multiple_of(&n("3"), &n("5")).unwrap(), b"15e0");
         assert!(intersect_multiple_of(&n("-1"), &n("5")).is_err());
         assert!(equal(b"1.20", b"12e-1").unwrap());

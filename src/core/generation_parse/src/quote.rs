@@ -122,9 +122,7 @@ impl QuoteTracker {
         {
             return true;
         }
-        let next = self
-            .unfinished_inline
-            .partition_point(|span| span.begin <= position);
+        let next = self.unfinished_inline.partition_point(|span| span.begin <= position);
         next > 0 && position < self.unfinished_inline[next - 1].end
     }
 
@@ -159,10 +157,7 @@ impl QuoteTracker {
                 self.inline_size = self.run_size;
                 self.inline_begin = self.run_begin + self.run_size;
             } else if self.run_size == self.inline_size {
-                self.spans.push(Span {
-                    begin: self.inline_begin,
-                    end: self.run_begin,
-                });
+                self.spans.push(Span { begin: self.inline_begin, end: self.run_begin });
                 self.inline_size = 0;
             }
         }
@@ -187,10 +182,7 @@ impl QuoteTracker {
         self.flush_run();
         if byte == b'\n' {
             if self.fence_size > 0 && self.closing_fence {
-                self.spans.push(Span {
-                    begin: self.fence_begin,
-                    end: self.close_begin,
-                });
+                self.spans.push(Span { begin: self.fence_begin, end: self.close_begin });
                 self.fence_size = 0;
                 self.fence_char = 0;
             }
@@ -198,10 +190,7 @@ impl QuoteTracker {
                 // A blank line ends an unfinished inline span. Retain its
                 // range so possible calls still require the schema-checked
                 // fallback.
-                self.unfinished_inline.push(Span {
-                    begin: self.inline_begin,
-                    end: cursor,
-                });
+                self.unfinished_inline.push(Span { begin: self.inline_begin, end: cursor });
                 self.inline_size = 0;
             }
             self.closing_fence = false;

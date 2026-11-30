@@ -60,10 +60,7 @@ pub fn verify(host: &mut impl Host, config: &Config, names: &[&[u8]]) -> Result<
         }
     }
     if status != 0 {
-        host.write(
-            Stream::Out,
-            b"Run gufo model install <ID> again to repair a model.\n",
-        )?;
+        host.write(Stream::Out, b"Run gufo model install <ID> again to repair a model.\n")?;
     }
     Ok(status)
 }

@@ -143,8 +143,7 @@ pub mod test {
 
     impl Script {
         fn call(&mut self, name: &'static str, detail: &[u8]) -> Result<()> {
-            self.calls
-                .push(format!("{name} {}", String::from_utf8_lossy(detail)));
+            self.calls.push(format!("{name} {}", String::from_utf8_lossy(detail)));
             match self.failures.get(name) {
                 Some(error) => Err(error.clone()),
                 None => Ok(()),
@@ -152,10 +151,7 @@ pub mod test {
         }
 
         pub fn names(&self) -> Vec<&str> {
-            self.calls
-                .iter()
-                .map(|call| call.split(' ').next().unwrap_or(""))
-                .collect()
+            self.calls.iter().map(|call| call.split(' ').next().unwrap_or("")).collect()
         }
 
         pub fn out_text(&self) -> String {
@@ -189,12 +185,7 @@ pub mod test {
         for &byte in data {
             state = (state ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
         }
-        format!(
-            "{:032x}{state:016x}{:016x}",
-            data.len(),
-            state.rotate_left(17)
-        )
-        .into_bytes()
+        format!("{:032x}{state:016x}{:016x}", data.len(), state.rotate_left(17)).into_bytes()
     }
 
     impl Host for Script {
@@ -378,10 +369,7 @@ pub mod test {
             self.call("registry_metadata", names.join(",").as_bytes())?;
             let missing = |name: &str| Err(format!("no metadata for {name}").into_bytes());
             let answer = |r: &Release| {
-                self.metadata
-                    .get(&r.name)
-                    .cloned()
-                    .unwrap_or_else(|| missing(&r.name))
+                self.metadata.get(&r.name).cloned().unwrap_or_else(|| missing(&r.name))
             };
             Ok(releases.iter().map(answer).collect())
         }

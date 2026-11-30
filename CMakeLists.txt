@@ -77,7 +77,6 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
 # Extension-only libraries come from each selected extension's manifest
 # `packages` (gufo_build_discovered_extensions).
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 # The NPU runtime only needs XRT's coreutil library. Import it directly:
 # XRT's package config validates every exported target, including optional
 # static OpenCL libraries that may not be installed. On Windows, use XRT from
@@ -379,6 +378,8 @@ add_library(gufo_diagnostics STATIC
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
+# For the fingerprint's SHA-256 (src/core/crypto/sha256.hpp).
+target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
 target_compile_definitions(gufo_diagnostics PRIVATE
   GUFO_REVISION="${GUFO_REVISION}")
 
@@ -423,8 +424,7 @@ add_library(gufo_core STATIC
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
   Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP
-  CURL::libcurl
-  OpenSSL::Crypto)
+  CURL::libcurl)
 
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
@@ -687,6 +687,8 @@ if (BUILD_TESTING)
     add_compile_options(/UNDEBUG)
   endif()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  # Only tests that diff Gufo's hashes against OpenSSL link it.
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
   # In-tree test support for model API tests (RFC Step 7b, Card 12).
   # Wraps HTTP and serving fixtures so tests stop reaching src/cli/ directly.
@@ -1120,7 +1122,7 @@ endfunction()
 
   add_executable(websocket_frame_test
     tests/cli/websocket_frame_test.cpp)
-  target_link_libraries(websocket_frame_test PRIVATE gufo_core)
+  target_link_libraries(websocket_frame_test PRIVATE gufo_core OpenSSL::Crypto)
   add_test(NAME websocket_frame_test COMMAND websocket_frame_test)
   set_tests_properties(websocket_frame_test PROPERTIES
     LABELS "cpu;server;correctness")

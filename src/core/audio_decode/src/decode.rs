@@ -124,11 +124,7 @@ fn decode_pcm_wav(
         max_pcm_bits: limits.max_pcm_bits,
     };
     let wav = gufo_wav_decode::parse(bytes, &wav_limits).map_err(wav_error)?;
-    let info = Info {
-        sample_rate: wav.sample_rate,
-        channels: wav.channels,
-        frames: wav.frames,
-    };
+    let info = Info { sample_rate: wav.sample_rate, channels: wav.channels, frames: wav.frames };
     let total = wav.samples();
     let mut block = vec![0.0f32; total.min(WAV_BLOCK_FRAMES * wav.channels as usize)];
     let mut first = 0;
@@ -170,22 +166,11 @@ fn decode_all(
 ) -> Result<Info, Error> {
     let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
     let mut format = symphonia::default::get_probe()
-        .probe(
-            &Hint::new(),
-            source,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
+        .probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default())
         .map_err(|_| Error::Unrecognized)?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(Error::Unrecognized)?;
+    let track = format.default_track(TrackType::Audio).ok_or(Error::Unrecognized)?;
     let (id, declared) = (track.id, track.num_frames);
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or(Error::Unrecognized)?;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(Error::Unrecognized)?;
     if params.codec == CODEC_ID_OPUS {
         let head = params.extra_data.as_deref().and_then(opus::Head::parse);
         return decode_opus(&mut *format, id, head, declared, limits, stop, sink);
@@ -199,11 +184,7 @@ fn decode_all(
         PcmPath::Direct => Pcm::of(params),
         PcmPath::Symphonia => None,
     };
-    let channels = params
-        .channels
-        .as_ref()
-        .map(|c| c.count())
-        .ok_or(Error::Unrecognized)?;
+    let channels = params.channels.as_ref().map(|c| c.count()).ok_or(Error::Unrecognized)?;
     let rate = params.sample_rate.ok_or(Error::Unrecognized)?;
     // An MPEG stream without a Xing/Info header only has an estimated length;
     // keep the samples that decode, as soundfile under librosa does.
@@ -221,11 +202,8 @@ fn decode_all(
         Some(frames) if frames > max_frames => return Err(Error::TooLong),
         _ => {}
     }
-    let mut info = Info {
-        sample_rate: rate,
-        channels: channels as u32,
-        frames: declared.unwrap_or(0),
-    };
+    let mut info =
+        Info { sample_rate: rate, channels: channels as u32, frames: declared.unwrap_or(0) };
     let mut frames = 0u64;
     let mut block = Vec::new();
     loop {
@@ -236,10 +214,7 @@ fn decode_all(
             break;
         };
         let (decoded, float) = match pcm {
-            Some(pcm) => (
-                pcm.convert(&packet.data, channels, &mut block) as u64,
-                pcm == Pcm::F32,
-            ),
+            Some(pcm) => (pcm.convert(&packet.data, channels, &mut block) as u64, pcm == Pcm::F32),
             None => {
                 let decoded = match decoder.decode(&packet) {
                     Ok(decoded) => decoded,
@@ -349,9 +324,7 @@ fn decode_opus(
         let Some(packet) = next_packet(&mut *format, id)? else {
             break;
         };
-        let decoded = decoder
-            .decode(&packet.data, &mut pcm)
-            .ok_or(Error::Truncated)?;
+        let decoded = decoder.decode(&packet.data, &mut pcm).ok_or(Error::Truncated)?;
         // The pre-skip and the end padding at the decoding rate, rounded as
         // libsndfile rounds them.
         let end = (decoded as u64 * factor).saturating_sub(packet.trim_end.get()) / factor;
@@ -459,10 +432,7 @@ mod tests {
     }
 
     fn floats(values: &[f32]) -> Vec<u8> {
-        values
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect()
+        values.iter().flat_map(|value| value.to_le_bytes()).collect()
     }
 
     fn decode_with(bytes: &[u8], path: PcmPath) -> Result<(Info, Vec<f32>), Error> {
@@ -484,12 +454,7 @@ mod tests {
     fn direct_codec(bytes: &[u8]) -> Option<Pcm> {
         let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
         let format = symphonia::default::get_probe()
-            .probe(
-                &Hint::new(),
-                source,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
+            .probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default())
             .ok()?;
         let track = format.default_track(TrackType::Audio)?;
         Pcm::of(track.codec_params.as_ref()?.audio()?)
@@ -505,17 +470,10 @@ mod tests {
             (Ok((info, samples)), Ok((expected_info, expected))) => {
                 assert_eq!(info, expected_info, "{name}: info");
                 assert_eq!(samples.len(), expected.len(), "{name}: length");
-                let same = samples
-                    .iter()
-                    .zip(expected)
-                    .all(|(a, b)| a.to_bits() == b.to_bits());
+                let same = samples.iter().zip(expected).all(|(a, b)| a.to_bits() == b.to_bits());
                 assert!(same, "{name}: samples differ");
             }
-            _ => assert_eq!(
-                direct.as_ref().err(),
-                symphonia.as_ref().err(),
-                "{name}: status"
-            ),
+            _ => assert_eq!(direct.as_ref().err(), symphonia.as_ref().err(), "{name}: status"),
         }
     }
 
@@ -526,17 +484,9 @@ mod tests {
         let every_pcm16: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
         let every_byte: Vec<u8> = (0..=u8::MAX).collect();
         let s = Some;
-        assert_same(
-            "PCM16 every value",
-            &wav(&fmt(PCM, 1, 16), &every_pcm16),
-            s(Pcm::S16),
-        );
+        assert_same("PCM16 every value", &wav(&fmt(PCM, 1, 16), &every_pcm16), s(Pcm::S16));
         assert_same("A-law", &wav(&fmt(ALAW, 1, 8), &every_byte), s(Pcm::ALaw));
-        assert_same(
-            "mu-law",
-            &wav(&fmt(MULAW, 1, 8), &every_byte),
-            s(Pcm::MuLaw),
-        );
+        assert_same("mu-law", &wav(&fmt(MULAW, 1, 8), &every_byte), s(Pcm::MuLaw));
         for channels in [1, 2, 3, 8] {
             let frames = 3_000;
             for (bits, codec) in [(16, Pcm::S16), (24, Pcm::S24), (32, Pcm::S32)] {
@@ -549,25 +499,13 @@ mod tests {
                 .map(|&b| (f32::from(b) - 128.0) / 37.0)
                 .collect();
             let name = format!("float32, {channels} channels");
-            assert_same(
-                &name,
-                &wav(&fmt(FLOAT, channels, 32), &floats(&values)),
-                s(Pcm::F32),
-            );
+            assert_same(&name, &wav(&fmt(FLOAT, channels, 32), &floats(&values)), s(Pcm::F32));
         }
         let special = floats(&[0.0, -0.0, f32::MIN_POSITIVE / 2.0, f32::MAX, -1e-30]);
-        assert_same(
-            "float32 extremes",
-            &wav(&fmt(FLOAT, 1, 32), &special),
-            s(Pcm::F32),
-        );
+        assert_same("float32 extremes", &wav(&fmt(FLOAT, 1, 32), &special), s(Pcm::F32));
         for bad in [f32::NAN, f32::INFINITY] {
             let data = floats(&[0.5, bad]);
-            assert_same(
-                "float32 non-finite",
-                &wav(&fmt(FLOAT, 1, 32), &data),
-                s(Pcm::F32),
-            );
+            assert_same("float32 non-finite", &wav(&fmt(FLOAT, 1, 32), &data), s(Pcm::F32));
         }
 
         // WAVE_FORMAT_EXTENSIBLE, also with fewer valid bits than written.
@@ -581,38 +519,20 @@ mod tests {
         ] {
             let data = noise(3_000 * 2 * usize::from(bits / 8));
             let name = format!("extensible PCM{bits}, {valid} valid bits");
-            assert_same(
-                &name,
-                &wav(&extensible(PCM, 2, bits, valid), &data),
-                s(codec),
-            );
+            assert_same(&name, &wav(&extensible(PCM, 2, bits, valid), &data), s(codec));
         }
         let data = floats(&[0.25, -3.0, 1.5, 0.0]);
-        assert_same(
-            "extensible float32",
-            &wav(&extensible(FLOAT, 2, 32, 32), &data),
-            s(Pcm::F32),
-        );
+        assert_same("extensible float32", &wav(&extensible(FLOAT, 2, 32, 32), &data), s(Pcm::F32));
 
         // A partial last frame, and a data chunk that ends early.
-        assert_same(
-            "partial frame",
-            &wav(&fmt(PCM, 2, 24), &stereo24[..6 * 100 + 4]),
-            s(Pcm::S24),
-        );
+        assert_same("partial frame", &wav(&fmt(PCM, 2, 24), &stereo24[..6 * 100 + 4]), s(Pcm::S24));
         let cut = wav_sized(&fmt(PCM, 2, 24), &stereo24[..600], 1_200);
         assert_same("cut data chunk", &cut, s(Pcm::S24));
 
         // Codecs left to symphonia's decoder.
         assert_same("PCM8", &wav(&fmt(PCM, 1, 8), &every_byte), None);
-        let float64: Vec<u8> = (0..100)
-            .flat_map(|i| (f64::from(i) / 37.0).to_le_bytes())
-            .collect();
+        let float64: Vec<u8> = (0..100).flat_map(|i| (f64::from(i) / 37.0).to_le_bytes()).collect();
         assert_same("float64", &wav(&fmt(FLOAT, 1, 64), &float64), None);
-        assert_same(
-            "extensible PCM8",
-            &wav(&extensible(PCM, 1, 8, 8), &every_byte),
-            None,
-        );
+        assert_same("extensible PCM8", &wav(&extensible(PCM, 1, 8, 8), &every_byte), None);
     }
 }

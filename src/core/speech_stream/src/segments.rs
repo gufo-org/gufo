@@ -83,9 +83,7 @@ mod tests {
             segmenter.push(part);
             out.extend(segmenter.take(granularity, n + 1 == parts.len()));
         }
-        out.into_iter()
-            .map(|s| String::from_utf8(s).unwrap())
-            .collect()
+        out.into_iter().map(|s| String::from_utf8(s).unwrap()).collect()
     }
 
     const TEXT: &str = "Value 3.14 is fine. Next phrase! Then 中文。";
@@ -97,11 +95,7 @@ mod tests {
         let bytes = TEXT.as_bytes();
         for split in 0..=bytes.len() {
             let parts = [&bytes[..split], &bytes[split..]];
-            assert_eq!(
-                run(&parts, Granularity::Sentence),
-                expected,
-                "split {split}"
-            );
+            assert_eq!(run(&parts, Granularity::Sentence), expected, "split {split}");
         }
         let singles: Vec<&[u8]> = bytes.chunks(1).collect();
         assert_eq!(run(&singles, Granularity::Sentence), expected);
@@ -138,14 +132,8 @@ mod tests {
         segmenter.push(b"Hi.");
         assert!(segmenter.take(Granularity::Sentence, false).is_empty());
         segmenter.push(b" there");
-        assert_eq!(
-            segmenter.take(Granularity::Sentence, false),
-            [b"Hi.".to_vec()]
-        );
-        assert_eq!(
-            segmenter.take(Granularity::Sentence, true),
-            [b" there".to_vec()]
-        );
+        assert_eq!(segmenter.take(Granularity::Sentence, false), [b"Hi.".to_vec()]);
+        assert_eq!(segmenter.take(Granularity::Sentence, true), [b" there".to_vec()]);
         assert!(segmenter.take(Granularity::Sentence, true).is_empty());
     }
 }

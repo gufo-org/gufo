@@ -23,9 +23,7 @@ pub fn is_name(text: &[u8]) -> bool {
     match text.split_first() {
         Some((first, rest)) => {
             first.is_ascii_lowercase()
-                && rest
-                    .iter()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+                && rest.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
         }
         None => false,
     }
@@ -58,11 +56,8 @@ pub fn parse(host: &mut impl Host, text: &[u8]) -> Result<Request> {
     let path = fs::path(text);
     if fs::is_directory(&path) {
         let canonical = host.canonical(&path)?;
-        request.source = Source {
-            kind: "path".into(),
-            location: utf8(&canonical)?,
-            revision: String::new(),
-        };
+        request.source =
+            Source { kind: "path".into(), location: utf8(&canonical)?, revision: String::new() };
         return Ok(request);
     }
     let url = [&b"https://"[..], b"http://", b"ssh://", b"file://", b"git@"]
@@ -97,28 +92,16 @@ pub fn parse(host: &mut impl Host, text: &[u8]) -> Result<Request> {
         request.registry_version = String::from_utf8_lossy(version).into_owned();
         return Ok(request);
     }
-    Err(fail(&[
-        b"no such directory, git source or registry name: ",
-        text,
-    ]))
+    Err(fail(&[b"no such directory, git source or registry name: ", text]))
 }
 
 /// How `Installed` and `Updated` lines name the source.
 pub fn describe(installed: &Installed) -> Vec<u8> {
-    let Source {
-        kind,
-        location,
-        revision,
-    } = &installed.source;
+    let Source { kind, location, revision } = &installed.source;
     let (location, revision) = (location.as_bytes(), revision.as_bytes());
     if kind == "registry" {
-        return [
-            b"reviewed release from the extension registry, ",
-            location,
-            b"@",
-            revision,
-        ]
-        .concat();
+        return [b"reviewed release from the extension registry, ", location, b"@", revision]
+            .concat();
     }
     if !revision.is_empty() {
         return [location, b"@", revision].concat();
@@ -130,11 +113,7 @@ pub fn describe(installed: &Installed) -> Vec<u8> {
 /// Warns about unvalidated code; asks unless `--yes`.
 pub fn confirm(host: &mut impl Host, request: &Request) -> Result<bool> {
     let source = &request.source;
-    let at: &[u8] = if source.revision.is_empty() {
-        b""
-    } else {
-        b"@"
-    };
+    let at: &[u8] = if source.revision.is_empty() { b"" } else { b"@" };
     print(
         host,
         Stream::Err,
@@ -176,16 +155,7 @@ mod tests {
         for name in [&b"a"[..], b"a1", b"a_b", b"abc_9"] {
             assert!(is_name(name), "{name:?}");
         }
-        for name in [
-            &b""[..],
-            b"1a",
-            b"_a",
-            b"A",
-            b"a-b",
-            b"a\n",
-            b"a b",
-            b"\xc3\xa9",
-        ] {
+        for name in [&b""[..], b"1a", b"_a", b"A", b"a-b", b"a\n", b"a b", b"\xc3\xa9"] {
             assert!(!is_name(name), "{name:?}");
         }
     }
@@ -193,14 +163,8 @@ mod tests {
     #[test]
     fn registry_references_match_the_pattern() {
         assert_eq!(registry_reference(b"abc"), Some((&b"abc"[..], &b""[..])));
-        assert_eq!(
-            registry_reference(b"abc@1.2.3"),
-            Some((&b"abc"[..], &b"1.2.3"[..]))
-        );
-        assert_eq!(
-            registry_reference(b"abc@01.20.300"),
-            Some((&b"abc"[..], &b"01.20.300"[..]))
-        );
+        assert_eq!(registry_reference(b"abc@1.2.3"), Some((&b"abc"[..], &b"1.2.3"[..])));
+        assert_eq!(registry_reference(b"abc@01.20.300"), Some((&b"abc"[..], &b"01.20.300"[..])));
         for text in [
             &b"abc@"[..],
             b"abc@1.2",
@@ -228,18 +192,11 @@ mod tests {
         assert_eq!(request.source.location.as_bytes(), fs::bytes(&canonical));
         let git = parse(&mut host, b"https://h/r@v1").unwrap().source;
         assert_eq!(
-            (
-                git.kind.as_str(),
-                git.location.as_str(),
-                git.revision.as_str()
-            ),
+            (git.kind.as_str(), git.location.as_str(), git.revision.as_str()),
             ("git", "https://h/r", "v1")
         );
         let ssh = parse(&mut host, b"git@host:r@abc").unwrap().source;
-        assert_eq!(
-            (ssh.location.as_str(), ssh.revision.as_str()),
-            ("git@host:r", "abc")
-        );
+        assert_eq!((ssh.location.as_str(), ssh.revision.as_str()), ("git@host:r", "abc"));
         for text in ["https://h/r", "https://h/r@", "git@host:r", "git@"] {
             assert_eq!(
                 message(parse(&mut host, text.as_bytes())),
@@ -252,10 +209,7 @@ mod tests {
         );
         let named = parse(&mut host, b"abc@1.2.3").unwrap();
         assert_eq!(
-            (
-                named.registry_name.as_str(),
-                named.registry_version.as_str()
-            ),
+            (named.registry_name.as_str(), named.registry_version.as_str()),
             ("abc", "1.2.3")
         );
         assert_eq!(
@@ -296,18 +250,12 @@ mod tests {
             describe(&installed("registry", "https://r", "abc", "d")),
             b"reviewed release from the extension registry, https://r@abc"
         );
-        assert_eq!(
-            describe(&installed("git", "https://r", "abc", "d")),
-            b"https://r@abc"
-        );
+        assert_eq!(describe(&installed("git", "https://r", "abc", "d")), b"https://r@abc");
         assert_eq!(
             describe(&installed("path", "/src", "", "0123456789abcdef")),
             b"/src, sha256 0123456789ab"
         );
-        assert_eq!(
-            describe(&installed("path", "/src", "", "01")),
-            b"/src, sha256 01"
-        );
+        assert_eq!(describe(&installed("path", "/src", "", "01")), b"/src, sha256 01");
     }
 
     #[test]
@@ -320,25 +268,14 @@ mod tests {
             },
             ..Request::default()
         };
-        for (answer, expected) in [
-            ("y", true),
-            ("Y", true),
-            ("yes", true),
-            ("YES", false),
-            ("", false),
-            ("n", false),
-        ] {
+        for (answer, expected) in
+            [("y", true), ("Y", true), ("yes", true), ("YES", false), ("", false), ("n", false)]
+        {
             let mut host = Script::default();
             host.answers.push_back(Some(answer.as_bytes().to_vec()));
             assert_eq!(confirm(&mut host, &request).unwrap(), expected, "{answer}");
-            assert!(
-                host.err_text()
-                    .starts_with("WARNING: https://r@v has not been validated")
-            );
-            assert!(
-                host.err_text()
-                    .ends_with("before continuing.\nContinue? [y/N] ")
-            );
+            assert!(host.err_text().starts_with("WARNING: https://r@v has not been validated"));
+            assert!(host.err_text().ends_with("before continuing.\nContinue? [y/N] "));
         }
         let mut host = Script::default();
         assert!(confirm(&mut host, &request).is_err_and(|error| error
@@ -346,10 +283,7 @@ mod tests {
                 b"pass --yes to install unvalidated code without a terminal".to_vec()
             )));
         let mut host = Script::default();
-        let yes = Request {
-            yes: true,
-            ..request
-        };
+        let yes = Request { yes: true, ..request };
         assert!(confirm(&mut host, &yes).unwrap());
         assert!(!host.names().contains(&"ask"));
     }

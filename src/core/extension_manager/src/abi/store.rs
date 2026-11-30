@@ -25,17 +25,17 @@ unsafe fn read(
     let path = store::directory(&config)?;
     // SAFETY: the caller allows calling `directory` with `context`; the
     // bytes outlive the call.
-    if unsafe { directory(context, GufoExtensionBytes::of(fs::bytes(&path))) } != 0 {
+    if unsafe { directory(context, GufoExtensionBytes::new(fs::bytes(&path))) } != 0 {
         return Err(Error::Stopped);
     }
     for installed in store::read(&path)? {
         let view = GufoExtensionInstalled {
-            name: GufoExtensionBytes::of(installed.name.as_bytes()),
-            version: GufoExtensionBytes::of(installed.version.as_bytes()),
-            kind: GufoExtensionBytes::of(installed.source.kind.as_bytes()),
-            location: GufoExtensionBytes::of(installed.source.location.as_bytes()),
-            revision: GufoExtensionBytes::of(installed.source.revision.as_bytes()),
-            digest: GufoExtensionBytes::of(installed.digest.as_bytes()),
+            name: GufoExtensionBytes::new(installed.name.as_bytes()),
+            version: GufoExtensionBytes::new(installed.version.as_bytes()),
+            kind: GufoExtensionBytes::new(installed.source.kind.as_bytes()),
+            location: GufoExtensionBytes::new(installed.source.location.as_bytes()),
+            revision: GufoExtensionBytes::new(installed.source.revision.as_bytes()),
+            digest: GufoExtensionBytes::new(installed.digest.as_bytes()),
             replace_builtin: u8::from(installed.replace_builtin),
         };
         // SAFETY: as for `directory`; `view` and its bytes outlive the call.

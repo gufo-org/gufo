@@ -168,9 +168,7 @@ fn component(declared: &Value, lock: Option<&Value>) -> Result<Component> {
     let entry = &component.entry;
     if entry.is_empty() {
         if component.files.len() != 1 {
-            return Err(fail(
-                "several files: name the entry, or \".\" for the model directory",
-            ));
+            return Err(fail("several files: name the entry, or \".\" for the model directory"));
         }
         component.entry = component.files[0].path.clone();
     } else if entry != "." && !component.files.iter().any(|f| &f.path == entry) {
@@ -299,11 +297,7 @@ pub fn load(host: &mut impl Host, config: &Config, include_registry: bool) -> Re
     }
     if include_registry {
         let builtins = entries.iter().map(|entry| member_str(entry, "name"));
-        let local: Vec<&str> = installed
-            .iter()
-            .map(|e| e.name.as_str())
-            .chain(builtins)
-            .collect();
+        let local: Vec<&str> = installed.iter().map(|e| e.name.as_str()).chain(builtins).collect();
         let cache = match store.as_os_str().is_empty() {
             true => store.clone(),
             false => store.join(".registry-metadata"),

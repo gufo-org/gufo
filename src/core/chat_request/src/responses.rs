@@ -8,13 +8,13 @@ use crate::content::responses_parts;
 use crate::draft::{Draft, Message, Part, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
 use crate::fields::{
-    append, body_view, concat, copy, member_str, member_str_or, non_null, push, take_text,
-    write_key, write_value,
+    append, body_view, concat, copy, member_str_or, push, take_text, write_key, write_value,
 };
 use crate::host::{Host, HostField};
 use crate::message::{Content, historical, message};
 use crate::reasoning;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::{member_str, non_null};
 use gufo_json::{Numbers, Object, Value};
 
 /// `cache_prompt`, `cache_persist` and `return_progress`: null keeps the
@@ -38,10 +38,7 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
             if member_str(item, "type") != "namespace" || name.is_empty() {
                 continue;
             }
-            let nested = item
-                .get("tools")
-                .and_then(Value::as_array)
-                .ok_or(Failure::Internal)?;
+            let nested = item.get("tools").and_then(Value::as_array).ok_or(Failure::Internal)?;
             for tool in nested {
                 if member_str(tool, "type") == "function" {
                     let pair = (copy(member_str(tool, "name"))?, copy(name)?);
@@ -63,10 +60,7 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
     reasoning::budget(body, &mut draft.reasoning)?;
     if let Some(text) = non_null(body, "text") {
         let Some(object) = text.as_object() else {
-            return Err(bad_request(
-                "invalid_response_format",
-                "'text' must be an object",
-            ));
+            return Err(bad_request("invalid_response_format", "'text' must be an object"));
         };
         for (key, value) in object.members() {
             if key == "verbosity" {
@@ -95,19 +89,15 @@ fn is_function_item(kind: &str) -> bool {
 pub fn item(item: &mut Value, host: &mut impl Host) -> Outcome<Message> {
     let kind = member_str(item, "type");
     if is_function_item(kind) {
-        let Some(id) = item
-            .get("call_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
+        let Some(id) = item.get("call_id").and_then(Value::as_str).filter(|id| !id.is_empty())
         else {
             return invalid("function items require a nonempty call_id");
         };
         let id = copy(id)?;
         if kind == "function_call" || kind == "custom_tool_call" {
             let call = if kind == "custom_tool_call" {
-                let Some(input) = item
-                    .get("input")
-                    .filter(|input| matches!(input, Value::String(_)))
+                let Some(input) =
+                    item.get("input").filter(|input| matches!(input, Value::String(_)))
                 else {
                     return invalid("historical custom tool calls require string input");
                 };
@@ -158,16 +148,10 @@ fn legacy_parts(message: &mut Message) -> Outcome<()> {
     }
     message.parts.try_reserve(2)?;
     if !message.thought.is_empty() {
-        message.parts.push(Part {
-            thought: true,
-            end: message.thought.len(),
-        });
+        message.parts.push(Part { thought: true, end: message.thought.len() });
     }
     if !message.content.is_empty() {
-        message.parts.push(Part {
-            thought: false,
-            end: message.content.len(),
-        });
+        message.parts.push(Part { thought: false, end: message.content.len() });
     }
     Ok(())
 }
@@ -250,9 +234,7 @@ fn input_messages(
             return invalid("");
         }
         let message = item(value, host)?;
-        let after_assistant = messages
-            .last()
-            .is_some_and(|last| last.role == Role::Assistant);
+        let after_assistant = messages.last().is_some_and(|last| last.role == Role::Assistant);
         if matches!(message.role, Role::System | Role::Developer) && after_assistant {
             push(&mut deferred, message)?;
             continue;

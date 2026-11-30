@@ -67,10 +67,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(service: Service) -> Self {
-        Self {
-            service,
-            ..Self::default()
-        }
+        Self { service, ..Self::default() }
     }
 
     /// Handles one client text message and returns the close code.
@@ -98,9 +95,7 @@ impl Session {
         if let Some((name, _)) = message.members().iter().find(|(name, _)| {
             kind != "session.config" && name != "type" && !(kind == "input.text" && name == "text")
         }) {
-            return Err(Stop::Error(format!(
-                "unsupported speech stream field: {name}"
-            )));
+            return Err(Stop::Error(format!("unsupported speech stream field: {name}")));
         }
         if kind == "session.close" {
             return Err(Stop::Close(END));
@@ -111,16 +106,10 @@ impl Session {
         if kind != "input.text" && kind != "input.done" {
             return Err("unsupported speech stream event".into());
         }
-        let granularity = self
-            .config
-            .as_ref()
-            .ok_or("send session.config first")?
-            .granularity;
+        let granularity = self.config.as_ref().ok_or("send session.config first")?.granularity;
         if kind == "input.text" {
-            let text = message
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or("input.text requires text")?;
+            let text =
+                message.get("text").and_then(Value::as_str).ok_or("input.text requires text")?;
             if text.len() > (16 << 10) - self.input_bytes {
                 return Err("utterance exceeds 16384 UTF-8 bytes".into());
             }
@@ -168,10 +157,7 @@ impl Session {
     /// Synthesizes one segment. A thrown call reports its error and drops the
     /// remaining segments; any other failure closes the session.
     fn synthesize(&mut self, host: &dyn Host, text: String) -> Result<(), Stop> {
-        if text
-            .bytes()
-            .all(|b| matches!(b, b' ' | b'\r' | b'\n' | b'\t'))
-        {
+        if text.bytes().all(|b| matches!(b, b' ' | b'\r' | b'\n' | b'\t')) {
             return Ok(());
         }
         let fail = |message: &str| {
@@ -231,10 +217,7 @@ impl Session {
 }
 
 fn send_error(host: &dyn Host, message: &str) -> bool {
-    host.send_text(&format!(
-        r#"{{"type":"error","message":{}}}"#,
-        json_string(message)
-    ))
+    host.send_text(&format!(r#"{{"type":"error","message":{}}}"#, json_string(message)))
 }
 
 fn json_string(text: &str) -> String {

@@ -54,11 +54,7 @@ pub fn apply(
 fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Result<i32> {
     let model = find_installed(&store.installed, id.as_bytes()).ok_or(Error::Internal)?;
     let path = store.directory.join(id);
-    print(
-        host,
-        Stream::Out,
-        &[b"Installed ", shown, b" in ", fs::bytes(&path), b"\n"],
-    )?;
+    print(host, Stream::Out, &[b"Installed ", shown, b" in ", fs::bytes(&path), b"\n"])?;
     say!(host, Out, "Use it with --model {}\n", super::name(model))?;
     // A resolved model's runner finds its other files in the model directory.
     if !model.source.is_empty() {
@@ -67,11 +63,7 @@ fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Resul
     for c in model.components.iter().filter(|c| c.option != "--model") {
         let option = format!("  {} ", c.option);
         let path = store::entry_path(&store.directory, id, c);
-        print(
-            host,
-            Stream::Out,
-            &[option.as_bytes(), fs::bytes(&path), b"\n"],
-        )?;
+        print(host, Stream::Out, &[option.as_bytes(), fs::bytes(&path), b"\n"])?;
     }
     Ok(0)
 }
@@ -84,10 +76,7 @@ fn summary(model: &Model, close: &str, selected: &[&Component], names: &[String]
     };
     let size = bytes(size(selected.iter().copied()));
     let (extension, version) = (&model.extension, &model.extension_version);
-    format!(
-        "{extension} {version}{license}{close}: {} ({size})\n",
-        names.join(", ")
-    )
+    format!("{extension} {version}{license}{close}: {} ({size})\n", names.join(", "))
 }
 
 /// Installs the model a source resolves `reference` to.
@@ -108,16 +97,10 @@ fn install_resolved(
         ));
     }
     let selected: Vec<&Component> = model.components.iter().collect();
-    let names: Vec<String> = selected
-        .iter()
-        .map(|c| format!("{} {}@{}", c.role, c.repo, &c.revision[..8]))
-        .collect();
+    let names: Vec<String> =
+        selected.iter().map(|c| format!("{} {}@{}", c.role, c.repo, &c.revision[..8])).collect();
     let text = format!(" ({}", summary(&model, ")", &selected, &names));
-    print(
-        host,
-        Stream::Out,
-        &[b"Installing ", reference, text.as_bytes()],
-    )?;
+    print(host, Stream::Out, &[b"Installing ", reference, text.as_bytes()])?;
     let source = String::from_utf8_lossy(reference);
     apply(host, &mut store, &model, &selected, connections, &source)?;
     finish(host, &store, reference, &model.id)
@@ -154,11 +137,8 @@ pub fn install(
         .collect();
     let known = |role: &&&[u8]| catalog::find(&model.components, role).is_some();
     if let Some(role) = roles.iter().find(|role| !known(role)) {
-        let all: Vec<String> = model
-            .components
-            .iter()
-            .map(|c| format!("{} ({})", c.role, c.install))
-            .collect();
+        let all: Vec<String> =
+            model.components.iter().map(|c| format!("{} ({})", c.role, c.install)).collect();
         let all = format!("; it has {}", all.join(", "));
         return Err(fail(&[id, b" has no component ", role, all.as_bytes()]));
     }

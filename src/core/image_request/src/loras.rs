@@ -21,27 +21,19 @@ pub fn openai(
     let Item::Json(Value::Array(entries)) = item else {
         return bad_request("loras must be an array");
     };
-    out.try_reserve_exact(entries.len())
-        .map_err(|_| Failure::NoMemory)?;
+    out.try_reserve_exact(entries.len()).map_err(|_| Failure::NoMemory)?;
     for entry in entries {
         let Value::Object(object) = entry else {
             return bad_request("loras entries must be objects");
         };
-        let other = object
-            .members()
-            .iter()
-            .find(|(key, _)| key != "name" && key != "scale");
+        let other = object.members().iter().find(|(key, _)| key != "name" && key != "scale");
         if let Some((key, _)) = other {
             return bad_request_with("unsupported LoRA parameter: ", key.as_bytes());
         }
         let Some(Value::String(name)) = object.get("name") else {
             return bad_request("LoRA name must be a string");
         };
-        let Some(index) = loras
-            .names
-            .iter()
-            .position(|known| *known == name.as_bytes())
-        else {
+        let Some(index) = loras.names.iter().position(|known| *known == name.as_bytes()) else {
             return bad_request_with("unknown LoRA adapter: ", name.as_bytes());
         };
         let scale = match object.get("scale").map(number) {
@@ -66,21 +58,13 @@ pub fn sdapi(body: &Value, loras: &Loras<'_>, out: &mut Vec<GufoImageLora>) -> O
         return Ok(true);
     };
     // One sum per adapter; adapter names are unique.
-    out.try_reserve_exact(loras.names.len())
-        .map_err(|_| Failure::NoMemory)?;
-    for entry in entries
-        .iter()
-        .filter(|entry| matches!(entry, Value::Object(_)))
-    {
+    out.try_reserve_exact(loras.names.len()).map_err(|_| Failure::NoMemory)?;
+    for entry in entries.iter().filter(|entry| matches!(entry, Value::Object(_))) {
         let path = text(entry, "path")?;
         if path.is_empty() {
             return bad_request("lora.path required");
         }
-        let Some(index) = loras
-            .paths
-            .iter()
-            .position(|known| *known == path.as_bytes())
-        else {
+        let Some(index) = loras.paths.iter().position(|known| *known == path.as_bytes()) else {
             return bad_request_with("invalid lora path: ", path.as_bytes());
         };
         let multiplier = real(entry, "multiplier")?.unwrap_or(1.0);
@@ -91,16 +75,10 @@ pub fn sdapi(body: &Value, loras: &Loras<'_>, out: &mut Vec<GufoImageLora>) -> O
         }
         match out.iter_mut().find(|lora| lora.index == index) {
             Some(lora) => lora.scale += multiplier,
-            None => out.push(GufoImageLora {
-                index,
-                scale: multiplier,
-            }),
+            None => out.push(GufoImageLora { index, scale: multiplier }),
         }
     }
-    if out
-        .iter()
-        .any(|lora| !lora.scale.is_finite() || lora.scale.abs() > MAX_SCALE)
-    {
+    if out.iter().any(|lora| !lora.scale.is_finite() || lora.scale.abs() > MAX_SCALE) {
         return bad_request("lora multiplier must be finite and at most 10 in magnitude");
     }
     Ok(false)

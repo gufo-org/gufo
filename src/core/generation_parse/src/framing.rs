@@ -44,10 +44,7 @@ fn declared(tag: &[u8], envelope: &Envelope, tools: &[Tool]) -> bool {
         return false;
     }
     let end = find_byte(value, quote, 1);
-    end != NPOS
-        && tools
-            .iter()
-            .any(|tool| tool.name.as_bytes() == &value[1..end])
+    end != NPOS && tools.iter().any(|tool| tool.name.as_bytes() == &value[1..end])
 }
 
 /// Find a closed or truncated client envelope whose request context
@@ -77,18 +74,10 @@ fn block_start(
         }
     }
     let region = trim_trailing(&full[opening..stop]);
-    if envelope
-        .closers
-        .iter()
-        .any(|closer| region.ends_with(closer))
-    {
+    if envelope.closers.iter().any(|closer| region.ends_with(closer)) {
         return opening;
     }
-    if !envelope
-        .parameters
-        .iter()
-        .any(|parameter| find(region, parameter, 0) != NPOS)
-    {
+    if !envelope.parameters.iter().any(|parameter| find(region, parameter, 0) != NPOS) {
         return NPOS;
     }
     if closers.iter().any(|closer| find(region, closer, 0) != NPOS) {
@@ -127,9 +116,7 @@ pub fn content_before<'a>(
             while cursor < stop && is_space(full[cursor]) {
                 cursor += 1;
             }
-            let tag = closers
-                .iter()
-                .find(|closer| full[cursor..stop].starts_with(closer));
+            let tag = closers.iter().find(|closer| full[cursor..stop].starts_with(closer));
             match tag {
                 Some(tag) if !quotes.quoted_at(cursor) => {
                     cursor += tag.len();
@@ -149,14 +136,9 @@ pub fn content_before<'a>(
     if after_call && trim(slice).is_empty() {
         return &[];
     }
-    let adjacent = after_call
-        && envelope
-            .heads
-            .first()
-            .is_some_and(|head| trim(slice).starts_with(head));
-    let block = block_start(
-        full, stop, begin, closers, envelope, tools, adjacent, quotes,
-    );
+    let adjacent =
+        after_call && envelope.heads.first().is_some_and(|head| trim(slice).starts_with(head));
+    let block = block_start(full, stop, begin, closers, envelope, tools, adjacent, quotes);
     if block != NPOS {
         return trim_trailing(&full[begin..block]);
     }

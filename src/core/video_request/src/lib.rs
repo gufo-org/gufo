@@ -178,12 +178,9 @@ pub unsafe extern "C" fn gufo_video_decode(
         let (Some(request), Some(&host)) = (unsafe { (request.as_ref(), host.as_ref()) }) else {
             return Status::Internal;
         };
-        let (Some(normalize_model), Some(duration_frames), Some(accept), Some(reject)) = (
-            host.normalize_model,
-            host.duration_frames,
-            host.accept,
-            host.reject,
-        ) else {
+        let (Some(normalize_model), Some(duration_frames), Some(accept), Some(reject)) =
+            (host.normalize_model, host.duration_frames, host.accept, host.reject)
+        else {
             return Status::Internal;
         };
         // SAFETY: as above.

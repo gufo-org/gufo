@@ -20,11 +20,7 @@ impl Default for Decimal {
 
 impl Decimal {
     pub fn integer(digits: &[u8]) -> Self {
-        Self {
-            digits: digits.to_vec(),
-            scale: 0,
-            negative: false,
-        }
+        Self { digits: digits.to_vec(), scale: 0, negative: false }
     }
 
     pub fn is_zero(&self) -> bool {
@@ -33,11 +29,8 @@ impl Decimal {
 
     /// Reads a JSON number, or the prefix of one the grammar produced.
     pub fn parse(text: &[u8]) -> Result<Self> {
-        let mut value = Decimal {
-            digits: Vec::with_capacity(text.len()),
-            scale: 0,
-            negative: false,
-        };
+        let mut value =
+            Decimal { digits: Vec::with_capacity(text.len()), scale: 0, negative: false };
         let mut text = text;
         if let [b'-', rest @ ..] = text {
             value.negative = true;
@@ -175,18 +168,10 @@ fn subtract(a: &mut Vec<u8>, b: &[u8]) {
 /// their common decimal grid.
 pub fn divide(value: &Decimal, divisor: &Decimal) -> (Vec<u8>, Vec<u8>) {
     let scale = value.scale.max(divisor.scale);
-    let numerator: Vec<u8> = value
-        .digits
-        .iter()
-        .copied()
-        .chain(zeros(scale - value.scale))
-        .collect();
-    let denominator: Vec<u8> = divisor
-        .digits
-        .iter()
-        .copied()
-        .chain(zeros(scale - divisor.scale))
-        .collect();
+    let numerator: Vec<u8> =
+        value.digits.iter().copied().chain(zeros(scale - value.scale)).collect();
+    let denominator: Vec<u8> =
+        divisor.digits.iter().copied().chain(zeros(scale - divisor.scale)).collect();
     let mut remainder = b"0".to_vec();
     let mut quotient = Vec::new();
     for digit in numerator {
@@ -250,11 +235,7 @@ pub fn add_unit(value: &Decimal, scale: i64) -> Decimal {
     let mut next = value.clone();
     next.negative = false;
     if next.is_zero() {
-        return Decimal {
-            digits: b"1".to_vec(),
-            scale,
-            negative: false,
-        };
+        return Decimal { digits: b"1".to_vec(), scale, negative: false };
     }
     next.digits.extend(zeros(scale - next.scale));
     next.scale = scale;
@@ -283,22 +264,8 @@ mod tests {
     #[test]
     fn parse_normalizes() {
         assert_eq!(d("-0.000"), Decimal::default());
-        assert_eq!(
-            d("120.50"),
-            Decimal {
-                digits: b"1205".to_vec(),
-                scale: 1,
-                negative: false
-            }
-        );
-        assert_eq!(
-            d("1e+22"),
-            Decimal {
-                digits: b"1".to_vec(),
-                scale: -22,
-                negative: false
-            }
-        );
+        assert_eq!(d("120.50"), Decimal { digits: b"1205".to_vec(), scale: 1, negative: false });
+        assert_eq!(d("1e+22"), Decimal { digits: b"1".to_vec(), scale: -22, negative: false });
         assert_eq!(d("5e-324").scale, 324);
         assert!(Decimal::parse(b"1e").is_err());
         assert!(Decimal::parse(b"1e99999999999").is_err());

@@ -3,8 +3,9 @@
 
 use crate::draft::{Tool, Tools};
 use crate::error::{Outcome, invalid};
-use crate::fields::{append, copy, member_str, push, write_key, write_value};
+use crate::fields::{append, copy, push, write_key, write_value};
 use crate::host::Host;
+use gufo_json::access::member_str;
 use gufo_json::{Numbers, Object, Value};
 use std::collections::HashSet;
 
@@ -18,9 +19,7 @@ pub const TOOL_NAME_RULE: &str = "function names require 1-64 printable ASCII ch
 pub fn renderable(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
-        && name
-            .bytes()
-            .all(|c| c > 0x20 && c < 0x7F && !matches!(c, b'<' | b'>' | b'"' | b'\\'))
+        && name.bytes().all(|c| c > 0x20 && c < 0x7F && !matches!(c, b'<' | b'>' | b'"' | b'\\'))
 }
 
 /// Adds `name` to the set; false when it was there.
@@ -73,9 +72,7 @@ fn parse_list(
         if responses && kind == "namespace" {
             // A namespace only groups client-executed functions; calls
             // replay by the plain name, so uniqueness rejects ambiguity.
-            let nested = item
-                .get("tools")
-                .filter(|nested| matches!(nested, Value::Array(_)));
+            let nested = item.get("tools").filter(|nested| matches!(nested, Value::Array(_)));
             let Some(nested) = nested else {
                 return invalid("namespace tools require a tools array");
             };
@@ -106,10 +103,7 @@ fn function_tool(
     }
     let nested = function.is_some();
     let source = function.unwrap_or(item);
-    if source
-        .get("strict")
-        .is_some_and(|strict| !matches!(strict, Value::Null | Value::Bool(_)))
-    {
+    if source.get("strict").is_some_and(|strict| !matches!(strict, Value::Null | Value::Bool(_))) {
         return invalid("function strict must be a boolean or null");
     }
     // OpenAI uses "parameters"; some agent clients send parametersJsonSchema.
@@ -144,11 +138,8 @@ fn function_tool(
     }
     let mut parameters_json = String::new();
     schema.write(Numbers::Canonical, &mut parameters_json)?;
-    let body = Body {
-        members: source.as_object().map_or(&[][..], Object::members),
-        nested,
-        schema,
-    };
+    let body =
+        Body { members: source.as_object().map_or(&[][..], Object::members), nested, schema };
     let mut definition = String::new();
     if nested {
         let members = item.as_object().map_or(&[][..], Object::members);
@@ -244,14 +235,7 @@ impl Body<'_> {
             }
         }
         if !replaced {
-            append(
-                out,
-                if first {
-                    "\"parameters\":"
-                } else {
-                    ",\"parameters\":"
-                },
-            )?;
+            append(out, if first { "\"parameters\":" } else { ",\"parameters\":" })?;
             self.schema.write(Numbers::Canonical, out)?;
         }
         append(out, "}")

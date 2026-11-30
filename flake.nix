@@ -295,10 +295,13 @@
               directories = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.members;
               files = [
                 "rust-toolchain.toml"
+                "rustfmt.toml"
                 "Cargo.toml"
                 "Cargo.lock"
                 "tools/ci/check-rust-workspace.py"
                 "tests/tools/check_rust_workspace_test.py"
+                "tools/ci/check-rust-abi.py"
+                "tests/tools/check_rust_abi_test.py"
               ] ++ map (name: "src/core/${name}/Cargo.toml") (builtins.filter
                 (name: builtins.pathExists (./src/core + "/${name}/Cargo.toml"))
                 (builtins.attrNames (builtins.readDir ./src/core)));
@@ -316,6 +319,8 @@
           '' else ''
             python3 tools/ci/check-rust-workspace.py
             python3 tests/tools/check_rust_workspace_test.py
+            python3 tools/ci/check-rust-abi.py
+            python3 tests/tools/check_rust_abi_test.py
             cargo fmt --all --check
             cargo clippy --workspace --locked --offline --all-targets -- -D warnings
             cargo test --workspace --locked --offline

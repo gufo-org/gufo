@@ -17,10 +17,7 @@ impl<H: Host> Session<H> {
             session.ok_or("session.update requires session")?,
             &["type", "audio", "include"],
         )?;
-        if session
-            .get("type")
-            .is_some_and(|kind| kind.as_str() != Some("transcription"))
-        {
+        if session.get("type").is_some_and(|kind| kind.as_str() != Some("transcription")) {
             return Err("only transcription sessions are supported".into());
         }
         if session
@@ -37,12 +34,7 @@ impl<H: Host> Session<H> {
             None => None,
         };
         if let Some(input) = input {
-            let allowed = [
-                "format",
-                "transcription",
-                "turn_detection",
-                "noise_reduction",
-            ];
+            let allowed = ["format", "transcription", "turn_detection", "noise_reduction"];
             let input = members(input, &allowed)?;
             if let Some(format) = input.get("format") {
                 let format = members(format, &["type", "rate"])?;
@@ -53,10 +45,7 @@ impl<H: Host> Session<H> {
                     return Err("realtime input requires mono PCM16 at 24000 Hz".into());
                 }
             }
-            if input
-                .get("noise_reduction")
-                .is_some_and(|option| !matches!(option, Value::Null))
-            {
+            if input.get("noise_reduction").is_some_and(|option| !matches!(option, Value::Null)) {
                 return Err("noise_reduction must be null".into());
             }
             if let Some(detection) = input.get("turn_detection") {

@@ -4,7 +4,7 @@
 use crate::value::{Limits, ValueError, parse_value};
 use crate::write::{Numbers, Spacing, Style, write};
 use crate::{GufoJsonBytesFn, GufoJsonParse};
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::c_void;
 
 /// Writes tokens as parsed (`Numbers::AsParsed`) instead of canonically.
@@ -30,16 +30,12 @@ pub unsafe extern "C" fn gufo_json_dump(
     error: Option<GufoJsonBytesFn>,
     context: *mut c_void,
 ) -> GufoJsonParse {
-    guard(GufoJsonParse::Internal, || {
+    guard_or(GufoJsonParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(text) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoJsonParse::Internal;
-        };
-        let Some(out) = out else {
-            return GufoJsonParse::Internal;
-        };
+        let text = unsafe { gufo_ffi::input(data, len) }?;
+        let out = out?;
         if flags & !(GUFO_JSON_DUMP_AS_PARSED | GUFO_JSON_DUMP_SPACED) != 0 {
-            return GufoJsonParse::Internal;
+            return None;
         }
         let style = Style {
             numbers: if flags & GUFO_JSON_DUMP_AS_PARSED != 0 {
@@ -61,17 +57,17 @@ pub unsafe extern "C" fn gufo_json_dump(
                     // `context`; `reason` is static.
                     unsafe { error(context, reason.as_ptr(), reason.len()) };
                 }
-                return status(failure);
+                return Some(status(failure));
             }
         };
         let mut written = String::new();
         if write(&value, style, &mut written).is_err() {
-            return GufoJsonParse::NoMemory;
+            return Some(GufoJsonParse::NoMemory);
         }
         // SAFETY: the caller allows calling `out` with `context`; `written`
         // lives until it returns.
         unsafe { out(context, written.as_ptr(), written.len()) };
-        GufoJsonParse::Complete
+        Some(GufoJsonParse::Complete)
     })
 }
 
@@ -102,14 +98,7 @@ mod tests {
         let context = std::ptr::from_mut(&mut seen).cast();
         // SAFETY: `text` and `seen` outlive the call.
         let status = unsafe {
-            gufo_json_dump(
-                text.as_ptr(),
-                text.len(),
-                flags,
-                Some(keep),
-                Some(keep),
-                context,
-            )
+            gufo_json_dump(text.as_ptr(), text.len(), flags, Some(keep), Some(keep), context)
         };
         (status, String::from_utf8(seen).unwrap())
     }
@@ -125,30 +114,17 @@ mod tests {
     #[test]
     fn styles_cross_the_boundary() {
         let text = br#"{"a": [1.0, 2]}"#;
-        assert_eq!(
-            run(text, 0),
-            (GufoJsonParse::Complete, r#"{"a":[1,2]}"#.into())
-        );
+        assert_eq!(run(text, 0), (GufoJsonParse::Complete, r#"{"a":[1,2]}"#.into()));
         assert_eq!(
             run(text, GUFO_JSON_DUMP_AS_PARSED | GUFO_JSON_DUMP_SPACED),
             (GufoJsonParse::Complete, r#"{"a": [1.0, 2]}"#.into())
         );
-        assert_eq!(
-            run(b"[1,]", 0),
-            (GufoJsonParse::Rejected, "bad number".into())
-        );
+        assert_eq!(run(b"[1,]", 0), (GufoJsonParse::Rejected, "bad number".into()));
         assert_eq!(run(b"1", 4).0, GufoJsonParse::Internal);
         // SAFETY: the null pointer comes with a nonzero length, which the
         // function rejects before reading.
         let status = unsafe {
-            gufo_json_dump(
-                std::ptr::null(),
-                1,
-                0,
-                Some(keep),
-                None,
-                std::ptr::null_mut(),
-            )
+            gufo_json_dump(std::ptr::null(), 1, 0, Some(keep), None, std::ptr::null_mut())
         };
         assert_eq!(status, GufoJsonParse::Internal);
     }

@@ -5,7 +5,7 @@ mod decode;
 mod opus;
 mod pcm;
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 use decode::{Error, Formats, Info, Limits};
@@ -78,11 +78,7 @@ fn status(error: Error) -> GufoAudioStatus {
 }
 
 fn c_info(info: &Info) -> GufoAudioInfo {
-    GufoAudioInfo {
-        sample_rate: info.sample_rate,
-        channels: info.channels,
-        frames: info.frames,
-    }
+    GufoAudioInfo { sample_rate: info.sample_rate, channels: info.channels, frames: info.frames }
 }
 
 /// Decodes `bytes` and hands the interleaved samples to `sink` in order.
@@ -102,19 +98,16 @@ pub unsafe extern "C" fn gufo_audio_decode(
     sink: Option<GufoAudioSinkFn>,
     context: *mut c_void,
 ) -> GufoAudioStatus {
-    guard(GufoAudioStatus::Internal, || {
+    guard_or(GufoAudioStatus::Internal, || {
         // SAFETY: the caller upholds the contract above; `as_ref` rejects null.
-        let (Some(limits), Some(sink)) = (unsafe { limits.as_ref() }, sink) else {
-            return GufoAudioStatus::Internal;
-        };
+        let limits = unsafe { limits.as_ref() }?;
+        let sink = sink?;
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoAudioStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let formats = match limits.formats {
             GUFO_AUDIO_FORMATS_PCM_WAV => Formats::PcmWav,
             GUFO_AUDIO_FORMATS_ALL => Formats::All,
-            _ => return GufoAudioStatus::Internal,
+            _ => return None,
         };
         let limits = Limits {
             formats,
@@ -134,11 +127,11 @@ pub unsafe extern "C" fn gufo_audio_decode(
             refused = unsafe { sink(context, &info, samples.as_ptr(), samples.len()) } != 0;
             !refused
         };
-        match decode::decode(bytes, &limits, &mut stop, &mut sink) {
+        Some(match decode::decode(bytes, &limits, &mut stop, &mut sink) {
             Ok(_) => GufoAudioStatus::Ok,
             Err(_) if refused => GufoAudioStatus::Internal,
             Err(error) => status(error),
-        }
+        })
     })
 }
 
@@ -160,27 +153,19 @@ pub unsafe extern "C" fn gufo_audio_resample(
     sink: Option<GufoAudioSinkFn>,
     context: *mut c_void,
 ) -> GufoAudioStatus {
-    guard(GufoAudioStatus::Internal, || {
-        let Some(sink) = sink else {
-            return GufoAudioStatus::Internal;
-        };
+    guard_or(GufoAudioStatus::Internal, || {
+        let sink = sink?;
         // SAFETY: the caller guarantees `len` readable floats.
-        let Some(samples) = (unsafe { gufo_ffi::input(samples, len) }) else {
-            return GufoAudioStatus::Internal;
-        };
+        let samples = unsafe { gufo_ffi::input(samples, len) }?;
         let Ok(output) = gufo_resample::resample(samples, from_rate, to_rate) else {
-            return GufoAudioStatus::OutOfBounds;
+            return Some(GufoAudioStatus::OutOfBounds);
         };
-        let info = GufoAudioInfo {
-            sample_rate: to_rate,
-            channels: 1,
-            frames: output.len() as u64,
-        };
+        let info = GufoAudioInfo { sample_rate: to_rate, channels: 1, frames: output.len() as u64 };
         // SAFETY: the caller allows calling `sink` with `context` here;
         // `info` and `output` stay valid during the call.
-        match unsafe { sink(context, &info, output.as_ptr(), output.len()) } {
+        Some(match unsafe { sink(context, &info, output.as_ptr(), output.len()) } {
             0 => GufoAudioStatus::Ok,
             _ => GufoAudioStatus::Internal,
-        }
+        })
     })
 }

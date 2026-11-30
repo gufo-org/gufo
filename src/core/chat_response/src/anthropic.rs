@@ -117,11 +117,8 @@ impl AnthropicOutput {
         if !self.connected {
             return false;
         }
-        let (delta_type, field) = if reasoning {
-            ("thinking_delta", "thinking")
-        } else {
-            ("text_delta", "text")
-        };
+        let (delta_type, field) =
+            if reasoning { ("thinking_delta", "thinking") } else { ("text_delta", "text") };
         self.scratch.clear();
         let _ = write!(
             self.scratch,
@@ -186,11 +183,8 @@ impl AnthropicOutput {
     ) -> (String, bool) {
         self.close_tool(false, write);
         self.close_block(write);
-        let empty_content = self
-            .message
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(<[Value]>::is_empty);
+        let empty_content =
+            self.message.get("content").and_then(Value::as_array).is_some_and(<[Value]>::is_empty);
         if empty_content {
             self.text.clear();
             self.reasoning = false;
@@ -215,38 +209,20 @@ impl AnthropicOutput {
         } else {
             Value::Null
         };
-        set_member(
-            &mut self.message,
-            "stop_reason",
-            Value::String(stop_reason.to_string()),
-        );
+        set_member(&mut self.message, "stop_reason", Value::String(stop_reason.to_string()));
         set_member(&mut self.message, "stop_sequence", stop_seq_val.clone());
 
-        let uncached = metrics
-            .prompt_tokens
-            .saturating_sub(metrics.cached_prompt_tokens);
+        let uncached = metrics.prompt_tokens.saturating_sub(metrics.cached_prompt_tokens);
         let mut usage = Object::new();
         push_member(&mut usage, "input_tokens", num_usize(uncached));
-        push_member(
-            &mut usage,
-            "output_tokens",
-            num_usize(metrics.completion_tokens),
-        );
+        push_member(&mut usage, "output_tokens", num_usize(metrics.completion_tokens));
         push_member(&mut usage, "cache_creation_input_tokens", num_usize(0));
-        push_member(
-            &mut usage,
-            "cache_read_input_tokens",
-            num_usize(metrics.cached_prompt_tokens),
-        );
+        push_member(&mut usage, "cache_read_input_tokens", num_usize(metrics.cached_prompt_tokens));
         set_member(&mut self.message, "usage", Value::Object(usage.clone()));
         set_member(&mut self.message, "timings", metrics.timings_value());
 
         let mut delta_inner = Object::new();
-        push_member(
-            &mut delta_inner,
-            "stop_reason",
-            Value::String(stop_reason.to_string()),
-        );
+        push_member(&mut delta_inner, "stop_reason", Value::String(stop_reason.to_string()));
         push_member(&mut delta_inner, "stop_sequence", stop_seq_val);
         let mut delta = Self::event("message_delta");
         push_member(&mut delta, "delta", Value::Object(delta_inner));
@@ -351,11 +327,7 @@ impl AnthropicOutput {
         if !self.connected {
             return false;
         }
-        let kind = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let kind = event.get("type").and_then(Value::as_str).unwrap_or("").to_string();
         let frame = named_sse_frame(&kind, &Value::Object(event));
         self.connected = write(&frame);
         self.connected
@@ -408,14 +380,7 @@ mod tests {
     }
 
     fn call<'a>(id: &'a str, arguments: &'a str, complete: bool) -> ToolDelta<'a> {
-        ToolDelta {
-            index: 0,
-            begin: !id.is_empty(),
-            id,
-            name: "f",
-            arguments,
-            complete,
-        }
+        ToolDelta { index: 0, begin: !id.is_empty(), id, name: "f", arguments, complete }
     }
 
     #[test]

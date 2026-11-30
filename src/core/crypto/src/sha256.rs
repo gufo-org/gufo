@@ -16,9 +16,7 @@ pub struct Sha256 {
 
 impl Sha256 {
     pub fn new() -> Self {
-        Self {
-            state: Some(sha2::Sha256::new()),
-        }
+        Self { state: Some(sha2::Sha256::new()) }
     }
 
     pub fn update(&mut self, bytes: &[u8]) -> Result<(), Finished> {

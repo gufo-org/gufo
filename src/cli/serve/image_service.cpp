@@ -361,10 +361,6 @@ struct ImageDecoder {
   core::ffi::CallbackFailure failure{};
 };
 
-ImageDecoder& Of(void* context) {
-  return *static_cast<ImageDecoder*>(context);
-}
-
 std::string_view View(const std::uint8_t* data, std::size_t len) {
   return len == 0 ? std::string_view()
                   : std::string_view(reinterpret_cast<const char*>(data), len);
@@ -393,49 +389,48 @@ std::optional<ext::ImageBuffer> LoadImage(std::int32_t source,
 constexpr GufoImageHost kImageHost{
     .serves_model = [](void* context, const std::uint8_t* name,
                        std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
-        return decoder.service.serves_model(View(name, len)) ? 1 : 0;
-      });
+      return core::ffi::Call<ImageDecoder>(
+          context, -1, [&](ImageDecoder& decoder) {
+            return decoder.service.serves_model(View(name, len)) ? 1 : 0;
+          });
     },
     .load_image = [](void* context, std::int32_t source,
                      const std::uint8_t* bytes, std::size_t len,
                      std::int32_t* width,
                      std::int32_t* height) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
-        auto image = LoadImage(source, std::span(bytes, len));
-        if (!image)
-          return 1;
-        *width = image->width;
-        *height = image->height;
-        if (source == GUFO_IMAGE_UPLOAD)
-          decoder.request.images.push_back(std::move(*image));
-        else
-          decoder.request.init_image = std::move(image);
-        return 0;
-      });
+      return core::ffi::Call<ImageDecoder>(
+          context, -1, [&](ImageDecoder& decoder) {
+            auto image = LoadImage(source, std::span(bytes, len));
+            if (!image)
+              return 1;
+            *width = image->width;
+            *height = image->height;
+            if (source == GUFO_IMAGE_UPLOAD)
+              decoder.request.images.push_back(std::move(*image));
+            else
+              decoder.request.init_image = std::move(image);
+            return 0;
+          });
     },
     .accept = [](void* context,
                  const GufoImageAccepted* accepted) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
-        const auto text = [](GufoImageText value) {
-          return std::string(View(value.data, value.len));
-        };
-        decoder.request.prompt = text(accepted->prompt);
-        decoder.request.negative_prompt = text(accepted->negative_prompt);
-        if (accepted->lora_count != 0)
-          decoder.loras.assign(accepted->loras,
-                               accepted->loras + accepted->lora_count);
-        return 0;
-      });
+      return core::ffi::Call<ImageDecoder>(
+          context, -1, [&](ImageDecoder& decoder) {
+            const auto text = [](GufoImageText value) {
+              return std::string(View(value.data, value.len));
+            };
+            decoder.request.prompt = text(accepted->prompt);
+            decoder.request.negative_prompt = text(accepted->negative_prompt);
+            if (accepted->lora_count != 0)
+              decoder.loras.assign(accepted->loras,
+                                   accepted->loras + accepted->lora_count);
+            return 0;
+          });
     },
     .reject =
         [](void* context, std::int32_t status, const std::uint8_t* message,
            std::size_t len) noexcept {
-          auto& decoder = Of(context);
-          decoder.failure.Guard([&] {
+          core::ffi::Call<ImageDecoder>(context, [&](ImageDecoder& decoder) {
             if (status != 400 && status != 404)
               throw std::logic_error(
                   "image decoder rejected with a status it does not answer");

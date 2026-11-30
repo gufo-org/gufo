@@ -109,9 +109,8 @@ impl Reader {
                 if !read(&mut extended[..count]) {
                     return Step::End;
                 }
-                length = extended[..count]
-                    .iter()
-                    .fold(0, |length, &byte| length << 8 | u64::from(byte));
+                length =
+                    extended[..count].iter().fold(0, |length, &byte| length << 8 | u64::from(byte));
                 // The shortest encoding, and a clear top bit.
                 if (count == 8 && extended[0] & 0x80 != 0)
                     || (count == 2 && length < 126)

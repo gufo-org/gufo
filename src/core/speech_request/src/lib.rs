@@ -8,7 +8,7 @@
 mod options;
 mod voice;
 
-use gufo_ffi::{guard, pointer};
+use gufo_ffi::{guard_or, pointer};
 use gufo_json::{Limits, Value, parse_value};
 use std::borrow::Cow;
 use std::ffi::{c_int, c_void};
@@ -108,11 +108,7 @@ pub fn reject<'a, T>(
     code: &'static str,
     message: impl Into<Cow<'a, [u8]>>,
 ) -> Outcome<'a, T> {
-    Err(Failure::Rejected(Rejection {
-        status,
-        code,
-        message: message.into(),
-    }))
+    Err(Failure::Rejected(Rejection { status, code, message: message.into() }))
 }
 
 pub fn bad_request<'a, T>(code: &'static str, message: &'static str) -> Outcome<'a, T> {
@@ -132,17 +128,12 @@ impl<'a> Voices<'a> {
     /// `'a`, or its length is 0.
     pub unsafe fn new(entries: &'a [GufoSpeechText]) -> Option<Self> {
         // SAFETY: the caller guarantees each entry.
-        entries
-            .iter()
-            .all(|entry| unsafe { entry.get() }.is_some())
-            .then_some(Self(entries))
+        entries.iter().all(|entry| unsafe { entry.get() }.is_some()).then_some(Self(entries))
     }
 
     pub fn iter(self) -> impl Iterator<Item = &'a [u8]> {
         // SAFETY: `new` checked each entry under the caller's guarantee.
-        self.0
-            .iter()
-            .map(|entry| unsafe { entry.get() }.unwrap_or_default())
+        self.0.iter().map(|entry| unsafe { entry.get() }.unwrap_or_default())
     }
 }
 
@@ -276,21 +267,11 @@ impl<'h> Host<'h> for Callbacks {
         let (mut data, mut len) = (std::ptr::null(), 0usize);
         let (base64, call) = (base64.as_bytes(), self.reference_audio);
         // SAFETY: see the impl; `data` and `len` outlive the call.
-        match unsafe {
-            call(
-                self.context,
-                pointer(base64),
-                base64.len(),
-                &mut data,
-                &mut len,
-            )
-        } {
+        match unsafe { call(self.context, pointer(base64), base64.len(), &mut data, &mut len) } {
             0 => Ok(Ok(())),
             // SAFETY: the host returned `len` bytes valid until the decode
             // returns.
-            1 => Ok(Err(
-                unsafe { gufo_ffi::input(data, len) }.ok_or(Failure::Internal)?
-            )),
+            1 => Ok(Err(unsafe { gufo_ffi::input(data, len) }.ok_or(Failure::Internal)?)),
             _ => Err(Failure::Stopped),
         }
     }
@@ -331,7 +312,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
     host: *const GufoSpeechHost,
     context: *mut c_void,
 ) -> GufoSpeechDecode {
-    guard(GufoSpeechDecode::Internal, || {
+    guard_or(GufoSpeechDecode::Internal, || {
         // SAFETY: the caller passes valid pointers, or null.
         let (Some(body), Some(raw), Some(options), Some(host)) = (
             unsafe { gufo_ffi::input(body, len) },
@@ -339,7 +320,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
             unsafe { options.as_mut() },
             unsafe { host.as_ref() },
         ) else {
-            return GufoSpeechDecode::Internal;
+            return None;
         };
         // SAFETY: the caller guarantees every range in `raw`. A mode out of
         // range is a caller error too.
@@ -349,7 +330,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
             unsafe { raw.default_voice.get() },
             raw.reference_audio <= REQUIRED && raw.instructions <= REQUIRED,
         ) else {
-            return GufoSpeechDecode::Internal;
+            return None;
         };
         let conditioning = Conditioning {
             voices,
@@ -360,10 +341,8 @@ pub unsafe extern "C" fn gufo_speech_decode(
             reference_audio: raw.reference_audio,
             instructions: raw.instructions,
         };
-        let Some(mut callbacks) = Callbacks::new(host, context) else {
-            return GufoSpeechDecode::Internal;
-        };
-        match decode(body, &conditioning, *options, &mut callbacks) {
+        let mut callbacks = Callbacks::new(host, context)?;
+        Some(match decode(body, &conditioning, *options, &mut callbacks) {
             Ok(decoded) => {
                 *options = decoded;
                 GufoSpeechDecode::Accepted
@@ -374,7 +353,7 @@ pub unsafe extern "C" fn gufo_speech_decode(
             }
             Err(Failure::Stopped) => GufoSpeechDecode::Stopped,
             Err(Failure::Internal) => GufoSpeechDecode::Internal,
-        }
+        })
     })
 }
 

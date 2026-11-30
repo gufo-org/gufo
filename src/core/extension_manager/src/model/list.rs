@@ -32,12 +32,7 @@ impl<'a> Row<'a> {
         installed: Option<&'a Installed>,
     ) -> Self {
         let status = status.to_owned();
-        Self {
-            id,
-            status,
-            model,
-            installed,
-        }
+        Self { id, status, model, installed }
     }
 
     fn extension(&self) -> &str {
@@ -75,10 +70,8 @@ fn entry(directory: &Path, row: &Row) -> Result<Value> {
         ("extensionStatus", string(status)),
     ];
     if let Some(model) = row.model {
-        let has = |role| {
-            row.installed
-                .is_some_and(|m| catalog::find(&m.components, role).is_some())
-        };
+        let has =
+            |role| row.installed.is_some_and(|m| catalog::find(&m.components, role).is_some());
         let mut components = Vec::new();
         for c in &model.components {
             components.push(object([
@@ -155,9 +148,7 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
         };
         rows.push(Row::new(&model.id, status, Some(model), found));
     }
-    let undeclared = installed
-        .iter()
-        .filter(|m| models.find(m.id.as_bytes()).is_none());
+    let undeclared = installed.iter().filter(|m| models.find(m.id.as_bytes()).is_none());
     for model in undeclared {
         let (id, status) = match model.source.is_empty() {
             false => (&model.source, "installed"),
@@ -168,11 +159,9 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
     rows.sort_by(|a, b| a.id.cmp(b.id));
     if json {
         let entries = rows.iter().map(|row| entry(&directory, row));
-        let sources = source::sources(host)?
-            .into_iter()
-            .map(|(owner, extension)| {
-                object([("owner", string(&owner)), ("extension", string(&extension))])
-            });
+        let sources = source::sources(host)?.into_iter().map(|(owner, extension)| {
+            object([("owner", string(&owner)), ("extension", string(&extension))])
+        });
         let problems = models.problems.iter().map(|p| text(p)).collect();
         let report = object([
             ("store", text(fs::bytes(&directory))),
@@ -186,11 +175,7 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
     for problem in &models.problems {
         print(host, Stream::Err, &[b"Warning: ", problem, b"\n"])?;
     }
-    let heading = [
-        &b"Models (installed in "[..],
-        fs::bytes(&directory),
-        b"):\n",
-    ];
+    let heading = [&b"Models (installed in "[..], fs::bytes(&directory), b"):\n"];
     host.write(Stream::Out, &heading.concat())?;
     for row in &mut rows {
         if let (Some(installed), Some(_)) = (row.installed, row.model) {
@@ -199,10 +184,7 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
         }
     }
     host.write(Stream::Out, table(&rows).as_bytes())?;
-    let offered = |row: &Row| {
-        row.model
-            .is_some_and(|m| m.extension_status == "not installed")
-    };
+    let offered = |row: &Row| row.model.is_some_and(|m| m.extension_status == "not installed");
     if rows.iter().any(offered) {
         host.write(Stream::Out, NOTE.as_bytes())?;
     }
@@ -210,11 +192,7 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool, registry: bool) -
     // the table, as C++ did.
     for (owner, extension) in &source::sources(host)? {
         let usage = format!("gufo model install {owner}/<NAME>\n(https://huggingface.co/{owner})");
-        say!(
-            host,
-            Out,
-            "\nAny {extension} model installs by its repository: {usage}\n"
-        )?;
+        say!(host, Out, "\nAny {extension} model installs by its repository: {usage}\n")?;
     }
     Ok(0)
 }

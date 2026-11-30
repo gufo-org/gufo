@@ -84,20 +84,14 @@ fn size<'a>(components: impl IntoIterator<Item = &'a Component>) -> u64 {
 
 /// What users type for an installed model: its repository, else its ID.
 fn name(model: &Installed) -> &str {
-    if model.source.is_empty() {
-        &model.id
-    } else {
-        &model.source
-    }
+    if model.source.is_empty() { &model.id } else { &model.source }
 }
 
 /// The installed model `name` (an ID, or its repository, whose case
 /// Hugging Face ignores) names.
 fn find_installed<'a>(installed: &'a [Installed], name: &[u8]) -> Option<&'a Installed> {
     let source = |model: &Installed| model.source.as_bytes().eq_ignore_ascii_case(name);
-    installed
-        .iter()
-        .find(|m| m.id.as_bytes() == name || (!m.source.is_empty() && source(m)))
+    installed.iter().find(|m| m.id.as_bytes() == name || (!m.source.is_empty() && source(m)))
 }
 
 /// The store IDs of `names`; fails for one that is not installed.
@@ -132,12 +126,7 @@ fn require<'a>(models: &'a Catalog, id: &[u8]) -> Result<&'a Model> {
     if let Some(model) = models.find(id) {
         return Ok(model);
     }
-    let mut text = [
-        &b"no extension offers a model '"[..],
-        id,
-        b"'; see gufo model list",
-    ]
-    .concat();
+    let mut text = [&b"no extension offers a model '"[..], id, b"'; see gufo model list"].concat();
     for problem in &models.problems {
         text.extend([&b"\n  "[..], problem].concat());
     }
@@ -155,10 +144,7 @@ fn lock(host: &mut impl Host, config: &Config) -> Result<Locked> {
     let directory = store::directory(config)?;
     host.lock_store(&directory)?;
     let installed = store::read(&directory)?;
-    Ok(Locked {
-        directory,
-        installed,
-    })
+    Ok(Locked { directory, installed })
 }
 
 fn parse_connections(text: &[u8]) -> Result<u32> {

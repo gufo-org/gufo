@@ -62,10 +62,7 @@ impl Object {
 
     /// The value of the first member named `key`, as `get` finds it.
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.members
-            .iter_mut()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v)
+        self.members.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     /// Removes the first member named `key` and returns its value, keeping
@@ -207,10 +204,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub const NONE: Self = Self {
-        bytes: usize::MAX,
-        values: usize::MAX,
-    };
+    pub const NONE: Self = Self { bytes: usize::MAX, values: usize::MAX };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,12 +226,7 @@ pub fn parse_value(text: &[u8], limits: Limits) -> Result<Value, ValueError> {
     if text.len() > limits.bytes {
         return Err(ValueError::TooLarge);
     }
-    let mut builder = Builder {
-        open: Vec::new(),
-        root: None,
-        left: limits.values,
-        error: None,
-    };
+    let mut builder = Builder { open: Vec::new(), root: None, left: limits.values, error: None };
     match parse::parse(text, &mut builder) {
         Ok(()) => {}
         Err(Failure::Rejected(reason)) => return Err(ValueError::Rejected(reason)),
@@ -266,8 +255,7 @@ fn owned(bytes: &[u8]) -> Result<String, ValueError> {
     // The parser reports strict UTF-8; anything else is a parser bug.
     let text = std::str::from_utf8(bytes).map_err(|_| ValueError::Internal)?;
     let mut out = String::new();
-    out.try_reserve_exact(text.len())
-        .map_err(|_| ValueError::NoMemory)?;
+    out.try_reserve_exact(text.len()).map_err(|_| ValueError::NoMemory)?;
     out.push_str(text);
     Ok(out)
 }
@@ -302,10 +290,9 @@ impl Builder {
         let value = match event {
             Event::Null => Value::Null,
             Event::Bool(value) => Value::Bool(value),
-            Event::Number(value, token) => Value::Number(Number {
-                value,
-                token: Some(owned(token)?.into_boxed_str()),
-            }),
+            Event::Number(value, token) => {
+                Value::Number(Number { value, token: Some(owned(token)?.into_boxed_str()) })
+            }
             Event::String(bytes) => Value::String(owned(bytes)?),
             Event::Key(bytes) => {
                 let key = owned(bytes)?;
@@ -359,17 +346,12 @@ mod tests {
         let keys: Vec<&str> = object.members().iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["b", "a", "c", "d"]);
         let items = value.get("b").unwrap().as_array().unwrap();
-        let tokens: Vec<_> = items
-            .iter()
-            .map(|v| v.as_number().unwrap().token().unwrap())
-            .collect();
+        let tokens: Vec<_> =
+            items.iter().map(|v| v.as_number().unwrap().token().unwrap()).collect();
         assert_eq!(tokens, ["1", "2.50", "-0"]);
         assert_eq!(items[1].as_number().unwrap().value(), 2.5);
         assert!(items[2].as_number().unwrap().value().is_sign_negative());
-        assert_eq!(
-            value.get("a").unwrap().get("x").unwrap().as_str(),
-            Some("é")
-        );
+        assert_eq!(value.get("a").unwrap().get("x").unwrap().as_str(), Some("é"));
         assert_eq!(value.get("c"), Some(&Value::Null));
         assert_eq!(value.get("d").unwrap().as_bool(), Some(true));
         assert_eq!(value.get("missing"), None);
@@ -381,10 +363,7 @@ mod tests {
         assert_eq!(parse("\"x\""), Value::String("x".into()));
         assert_eq!(parse("[]"), Value::Array(Vec::new()));
         assert_eq!(parse("{}"), Value::Object(Object::new()));
-        assert_eq!(
-            parse_value(b"[1,]", Limits::NONE),
-            Err(ValueError::Rejected("bad number"))
-        );
+        assert_eq!(parse_value(b"[1,]", Limits::NONE), Err(ValueError::Rejected("bad number")));
         assert_eq!(
             parse_value(br#"{"a":1,"a":2}"#, Limits::NONE),
             Err(ValueError::Rejected("duplicate object key"))
@@ -403,21 +382,12 @@ mod tests {
     #[test]
     fn limits_are_checked_before_allocating() {
         let limits = |bytes, values| Limits { bytes, values };
-        assert_eq!(
-            parse_value(b"[1, 2]", limits(5, 9)),
-            Err(ValueError::TooLarge)
-        );
+        assert_eq!(parse_value(b"[1, 2]", limits(5, 9)), Err(ValueError::TooLarge));
         assert!(parse_value(b"[1, 2]", limits(6, 3)).is_ok());
-        assert_eq!(
-            parse_value(b"[1, 2]", limits(6, 2)),
-            Err(ValueError::TooLarge)
-        );
+        assert_eq!(parse_value(b"[1, 2]", limits(6, 2)), Err(ValueError::TooLarge));
         // A member's key counts too.
         assert!(parse_value(br#"{"a":1}"#, limits(7, 3)).is_ok());
-        assert_eq!(
-            parse_value(br#"{"a":1}"#, limits(7, 2)),
-            Err(ValueError::TooLarge)
-        );
+        assert_eq!(parse_value(br#"{"a":1}"#, limits(7, 2)), Err(ValueError::TooLarge));
         // Rejection still wins when the text is bad before the limit.
         assert_eq!(
             parse_value(b"[x, 1, 2]", limits(9, 2)),
@@ -450,11 +420,7 @@ mod tests {
         // `remove` takes the first; the later duplicate becomes visible.
         assert_eq!(duplicates.remove("k"), Some(Value::Bool(true)));
         assert_eq!(duplicates.get("k"), Some(&Value::Bool(false)));
-        let keys: Vec<String> = duplicates
-            .into_members()
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
+        let keys: Vec<String> = duplicates.into_members().into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, ["j", "k"]);
         assert_eq!(Value::Null.into_array(), None);
         assert_eq!(Value::Bool(true).into_string(), None);
@@ -463,12 +429,7 @@ mod tests {
 
     #[test]
     fn broken_event_contracts_are_internal() {
-        let builder = || Builder {
-            open: Vec::new(),
-            root: None,
-            left: usize::MAX,
-            error: None,
-        };
+        let builder = || Builder { open: Vec::new(), root: None, left: usize::MAX, error: None };
         // A key outside an object, an unmatched end, an end with a key
         // waiting, text that is not UTF-8 and a second key in a row.
         let mut b = builder();

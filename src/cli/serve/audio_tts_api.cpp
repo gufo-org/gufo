@@ -162,22 +162,16 @@ struct Decoder {
   core::ffi::CallbackFailure failure;
 };
 
-Decoder& Of(void* context) {
-  return *static_cast<Decoder*>(context);
-}
-
 constexpr GufoSpeechHost kHost{
     .serves_model = [](void* context, const std::uint8_t* name,
                        std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         return decoder.service.serves_model(View(name, len)) ? 1 : 0;
       });
     },
     .preset = [](void* context, const std::uint8_t* voice,
                  std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         decoder.preset =
             decoder.service.voice_preset(std::string(View(voice, len)));
         return decoder.preset != nullptr ? 1 : 0;
@@ -186,8 +180,7 @@ constexpr GufoSpeechHost kHost{
     .reference_audio = [](void* context, const std::uint8_t* base64,
                           std::size_t len, const std::uint8_t** error,
                           std::size_t* error_len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         if (DecodeBase64Wav(View(base64, len), &decoder.reference_audio,
                             &decoder.audio_error))
           return 0;
@@ -199,8 +192,7 @@ constexpr GufoSpeechHost kHost{
     },
     .accept = [](void* context,
                  const GufoSpeechStrings* strings) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         const auto text = [](GufoSpeechText value) {
           return std::string(View(value.data, value.len));
         };
@@ -216,8 +208,7 @@ constexpr GufoSpeechHost kHost{
         [](void* context, std::int32_t status, const std::uint8_t* code,
            std::size_t code_len, const std::uint8_t* message,
            std::size_t message_len) noexcept {
-          auto& decoder = Of(context);
-          decoder.failure.Guard([&] {
+          core::ffi::Call<Decoder>(context, [&](Decoder& decoder) {
             if (status != 400 && status != 413)
               throw std::logic_error(
                   "speech decoder rejected with a status "

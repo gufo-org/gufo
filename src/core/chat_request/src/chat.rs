@@ -3,21 +3,21 @@
 use crate::Defaults;
 use crate::draft::{Draft, Reasoning, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, Rejection, bad_request};
-use crate::fields::{body_view, concat, copy, dump_as_parsed, member_str, non_null, number, push};
+use crate::fields::{body_view, concat, copy, dump_as_parsed, push};
 use crate::host::{Host, HostField};
 use crate::message::{Content, message};
 use crate::reasoning;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::{member_str, non_null, number};
 use gufo_json::{Limits, Value, ValueError, parse_value};
 
 /// `json::parse(body)`; a rejection keeps the C++ "JSON parse error: " prefix.
 pub fn parse_body(text: &[u8]) -> Outcome<Value> {
     match parse_value(text, Limits::NONE) {
         Ok(value) => Ok(value),
-        Err(ValueError::Rejected(reason)) => Err(bad_request(
-            "parse_error",
-            format!("JSON parse error: {reason}"),
-        )),
+        Err(ValueError::Rejected(reason)) => {
+            Err(bad_request("parse_error", format!("JSON parse error: {reason}")))
+        }
         Err(ValueError::NoMemory) => Err(Failure::NoMemory),
         Err(ValueError::TooLarge | ValueError::Internal) => Err(Failure::Internal),
     }
@@ -53,15 +53,9 @@ fn flag(body: &Value, key: &str, code: &'static str) -> Outcome<Option<bool>> {
 pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome<Draft> {
     let mut body = parse_body(text)?;
     if !matches!(body, Value::Object(_)) {
-        return Err(bad_request(
-            "invalid_body",
-            "request body must be a JSON object",
-        ));
+        return Err(bad_request("invalid_body", "request body must be a JSON object"));
     }
-    let mut draft = Draft::new(
-        Reasoning::default(),
-        Tools::new(Vec::new(), ToolChoice::Auto),
-    );
+    let mut draft = Draft::new(Reasoning::default(), Tools::new(Vec::new(), ToolChoice::Auto));
     if non_null(&body, "model").is_some_and(|model| !matches!(model, Value::String(_))) {
         return Err(bad_request("invalid_model", "'model' must be a string"));
     }
@@ -81,12 +75,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     }
     draft.model = Some(model);
 
-    field(
-        host,
-        HostField::ResponseFormat,
-        0,
-        body.get("response_format"),
-    )?;
+    field(host, HostField::ResponseFormat, 0, body.get("response_format"))?;
     draft.cache_prompt = flag(&body, "cache_prompt", "invalid_cache_prompt")?;
     draft.cache_persist = flag(&body, "cache_persist", "invalid_cache_persist")?;
     field(host, HostField::Stop, 0, body.get("stop"))?;
@@ -94,10 +83,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     let items = match body.get_mut("messages") {
         Some(Value::Array(items)) if !items.is_empty() => items,
         _ => {
-            return Err(bad_request(
-                "missing_messages",
-                "'messages' must be a non-empty array",
-            ));
+            return Err(bad_request("missing_messages", "'messages' must be a non-empty array"));
         }
     };
     draft.messages.try_reserve_exact(items.len())?;

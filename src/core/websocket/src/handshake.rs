@@ -25,14 +25,8 @@ mod tests {
 
     #[test]
     fn known_keys() {
-        assert_eq!(
-            &accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="),
-            b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-        );
+        assert_eq!(&accept_key(b"dGhlIHNhbXBsZSBub25jZQ=="), b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
         assert_eq!(&accept_key(b""), b"Kfh9QIsMVZcl6xEPYxPHzW8SZ8w=");
-        assert_eq!(
-            &accept_key(b"AAAAAAAAAAAAAAAAAAAAAA=="),
-            b"ICX+Yqv66kxgM0FcWaLWlFLwTAI="
-        );
+        assert_eq!(&accept_key(b"AAAAAAAAAAAAAAAAAAAAAA=="), b"ICX+Yqv66kxgM0FcWaLWlFLwTAI=");
     }
 }

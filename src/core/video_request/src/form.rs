@@ -66,10 +66,7 @@ fn entry<'b>(field: &Field<'_, 'b>) -> Outcome<Entry<'b>> {
 /// is not a form.
 pub fn read<'b>(content_type: &[u8], body: &'b [u8]) -> Outcome<Option<Form<'b>>> {
     let (mut fields, mut failure) = (Vec::new(), None);
-    let limits = Limits {
-        max_fields: 16,
-        unique_names: true,
-    };
+    let limits = Limits { max_fields: 16, unique_names: true };
     let result = multipart::parse(content_type, body, limits, &mut |field| {
         let taken = entry(&field).and_then(|entry| {
             let name = crate::body::copy(field.name)?;
@@ -97,10 +94,7 @@ pub fn read<'b>(content_type: &[u8], body: &'b [u8]) -> Outcome<Option<Form<'b>>
 fn trim(text: &[u8]) -> &[u8] {
     let space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
     let start = text.iter().position(|b| !space(b)).unwrap_or(text.len());
-    let end = text
-        .iter()
-        .rposition(|b| !space(b))
-        .map_or(start, |at| at + 1);
+    let end = text.iter().rposition(|b| !space(b)).map_or(start, |at| at + 1);
     &text[start..end]
 }
 

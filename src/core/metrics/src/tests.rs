@@ -4,24 +4,13 @@ use std::sync::Arc;
 use crate::{Error, Kind, Registry};
 
 fn series(registry: &Registry, kind: Kind, name: &str, help: &str) -> Arc<crate::Series> {
-    registry
-        .add_family(kind, name, help, &[])
-        .unwrap()
-        .add_series(&[])
-        .unwrap()
+    registry.add_family(kind, name, help, &[]).unwrap().add_series(&[]).unwrap()
 }
 
 #[test]
 fn renders_in_registration_order_with_help_and_type() {
     let registry = Registry::new();
-    series(
-        &registry,
-        Kind::GaugeI64,
-        "b_gauge",
-        "second registered first",
-    )
-    .value
-    .set_i64(-4);
+    series(&registry, Kind::GaugeI64, "b_gauge", "second registered first").value.set_i64(-4);
     let counter = series(&registry, Kind::CounterU64, "a_total", "Counts things");
     counter.value.add_u64(2);
     counter.value.add_u64(3);
@@ -36,18 +25,9 @@ fn renders_in_registration_order_with_help_and_type() {
 fn escapes_help_and_label_values() {
     let registry = Registry::new();
     let family = registry
-        .add_family(
-            Kind::GaugeU64,
-            "m",
-            "back\\slash and\nnewline \"quoted\"",
-            &[],
-        )
+        .add_family(Kind::GaugeU64, "m", "back\\slash and\nnewline \"quoted\"", &[])
         .unwrap();
-    family
-        .add_series(&[("path", "a\\b\"c\nd"), ("kind", "x")])
-        .unwrap()
-        .value
-        .set_u64(1);
+    family.add_series(&[("path", "a\\b\"c\nd"), ("kind", "x")]).unwrap().value.set_u64(1);
     assert_eq!(
         registry.render(),
         "# HELP m back\\\\slash and\\nnewline \"quoted\"\n# TYPE m gauge\n\
@@ -87,11 +67,8 @@ fn an_update_on_a_cell_of_another_kind_is_ignored() {
 #[test]
 fn non_finite_observations_are_counted_but_never_summed() {
     let registry = Registry::new();
-    let cell = registry
-        .add_family(Kind::Histogram, "h", "h", &[1.0])
-        .unwrap()
-        .add_series(&[])
-        .unwrap();
+    let cell =
+        registry.add_family(Kind::Histogram, "h", "h", &[1.0]).unwrap().add_series(&[]).unwrap();
     for value in [0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         cell.value.observe(value);
     }
@@ -109,12 +86,7 @@ fn non_finite_observations_are_counted_but_never_summed() {
 fn histogram_buckets_are_cumulative() {
     let registry = Registry::new();
     let histogram = registry
-        .add_family(
-            Kind::Histogram,
-            "latency_seconds",
-            "Latency",
-            &[0.1, 0.5, 1.0],
-        )
+        .add_family(Kind::Histogram, "latency_seconds", "Latency", &[0.1, 0.5, 1.0])
         .unwrap();
     let ok = histogram.add_series(&[("status", "ok")]).unwrap();
     for value in [0.05, 0.1, 0.3, 0.5, 2.0, f64::NAN] {
@@ -143,11 +115,8 @@ fn histogram_buckets_are_cumulative() {
 #[test]
 fn unlabeled_histogram_has_only_the_le_label() {
     let registry = Registry::new();
-    let cell = registry
-        .add_family(Kind::Histogram, "h", "h", &[1.0])
-        .unwrap()
-        .add_series(&[])
-        .unwrap();
+    let cell =
+        registry.add_family(Kind::Histogram, "h", "h", &[1.0]).unwrap().add_series(&[]).unwrap();
     cell.value.observe(0.5);
     cell.value.observe(1.5);
     assert_eq!(
@@ -189,35 +158,20 @@ fn concurrent_updates_lose_nothing() {
     let total = THREADS * PER_THREAD;
     let text = registry.render();
     assert!(text.contains(&format!("\ncount {total}\n")), "{text}");
-    assert!(
-        text.contains(&format!("\nseconds {}\n", total / 2)),
-        "{text}"
-    );
+    assert!(text.contains(&format!("\nseconds {}\n", total / 2)), "{text}");
     let signed_total = (THREADS / 2) * PER_THREAD * 2 - (THREADS / 2) * PER_THREAD;
-    assert!(
-        text.contains(&format!("\nsigned {signed_total}\n")),
-        "{text}"
-    );
+    assert!(text.contains(&format!("\nsigned {signed_total}\n")), "{text}");
     assert!(text.contains(&format!("\nhigh {}\n", total - 1)), "{text}");
-    assert!(
-        text.contains(&format!("h_bucket{{le=\"+Inf\"}} {total}\nh_sum {total}\n")),
-        "{text}"
-    );
+    assert!(text.contains(&format!("h_bucket{{le=\"+Inf\"}} {total}\nh_sum {total}\n")), "{text}");
 }
 
 #[test]
 fn duplicate_names_and_label_sets_are_rejected() {
     let registry = Registry::new();
     let family = registry.add_family(Kind::CounterU64, "m", "", &[]).unwrap();
-    assert_eq!(
-        registry.add_family(Kind::GaugeU64, "m", "", &[]).err(),
-        Some(Error::Duplicate)
-    );
+    assert_eq!(registry.add_family(Kind::GaugeU64, "m", "", &[]).err(), Some(Error::Duplicate));
     family.add_series(&[("a", "1")]).unwrap();
-    assert_eq!(
-        family.add_series(&[("a", "1")]).err(),
-        Some(Error::Duplicate)
-    );
+    assert_eq!(family.add_series(&[("a", "1")]).err(), Some(Error::Duplicate));
     family.add_series(&[("a", "2")]).unwrap();
 }
 
@@ -226,16 +180,9 @@ fn label_order_does_not_make_a_series_distinct() {
     let registry = Registry::new();
     let family = registry.add_family(Kind::CounterU64, "m", "", &[]).unwrap();
     family.add_series(&[("a", "1"), ("b", "2")]).unwrap();
-    assert_eq!(
-        family.add_series(&[("b", "2"), ("a", "1")]).err(),
-        Some(Error::Duplicate)
-    );
+    assert_eq!(family.add_series(&[("b", "2"), ("a", "1")]).err(), Some(Error::Duplicate));
     family.add_series(&[("b", "1"), ("a", "2")]).unwrap();
-    assert!(
-        registry
-            .render()
-            .contains("m{a=\"1\",b=\"2\"} 0\nm{b=\"1\",a=\"2\"} 0\n")
-    );
+    assert!(registry.render().contains("m{a=\"1\",b=\"2\"} 0\nm{b=\"1\",a=\"2\"} 0\n"));
 }
 
 #[test]
@@ -252,98 +199,53 @@ fn a_series_must_use_the_label_names_of_the_first() {
 #[test]
 fn histogram_sample_names_are_reserved() {
     let registry = Registry::new();
-    registry
-        .add_family(Kind::Histogram, "h_seconds", "", &[1.0])
-        .unwrap();
-    for name in [
-        "h_seconds",
-        "h_seconds_bucket",
-        "h_seconds_sum",
-        "h_seconds_count",
-    ] {
+    registry.add_family(Kind::Histogram, "h_seconds", "", &[1.0]).unwrap();
+    for name in ["h_seconds", "h_seconds_bucket", "h_seconds_sum", "h_seconds_count"] {
         assert_eq!(
             registry.add_family(Kind::CounterU64, name, "", &[]).err(),
             Some(Error::Duplicate),
             "{name}"
         );
     }
-    registry
-        .add_family(Kind::CounterU64, "h_seconds_total", "", &[])
-        .unwrap();
+    registry.add_family(Kind::CounterU64, "h_seconds_total", "", &[]).unwrap();
 
-    registry
-        .add_family(Kind::CounterU64, "g_count", "", &[])
-        .unwrap();
-    assert_eq!(
-        registry.add_family(Kind::Histogram, "g", "", &[1.0]).err(),
-        Some(Error::Duplicate)
-    );
+    registry.add_family(Kind::CounterU64, "g_count", "", &[]).unwrap();
+    assert_eq!(registry.add_family(Kind::Histogram, "g", "", &[1.0]).err(), Some(Error::Duplicate));
 }
 
 #[test]
 fn invalid_names_labels_and_bounds_are_rejected() {
     let registry = Registry::new();
     for name in ["", "1m", "a-b", "a b", "é"] {
-        assert_eq!(
-            registry.add_family(Kind::GaugeU64, name, "", &[]).err(),
-            Some(Error::Invalid)
-        );
+        assert_eq!(registry.add_family(Kind::GaugeU64, name, "", &[]).err(), Some(Error::Invalid));
     }
-    for bounds in [
-        &[][..],
-        &[1.0, 1.0],
-        &[2.0, 1.0],
-        &[f64::INFINITY],
-        &[f64::NAN],
-    ] {
+    for bounds in [&[][..], &[1.0, 1.0], &[2.0, 1.0], &[f64::INFINITY], &[f64::NAN]] {
         assert_eq!(
             registry.add_family(Kind::Histogram, "h", "", bounds).err(),
             Some(Error::Invalid)
         );
     }
-    assert_eq!(
-        registry.add_family(Kind::GaugeU64, "g", "", &[1.0]).err(),
-        Some(Error::Invalid)
-    );
+    assert_eq!(registry.add_family(Kind::GaugeU64, "g", "", &[1.0]).err(), Some(Error::Invalid));
     let counter = registry.add_family(Kind::CounterU64, "c", "", &[]).unwrap();
-    for labels in [
-        &[("1a", "x")][..],
-        &[("a:b", "x")],
-        &[("__x", "x")],
-        &[("a", "1"), ("a", "2")],
-    ] {
+    for labels in [&[("1a", "x")][..], &[("a:b", "x")], &[("__x", "x")], &[("a", "1"), ("a", "2")]]
+    {
         assert_eq!(counter.add_series(labels).err(), Some(Error::Invalid));
     }
-    let histogram = registry
-        .add_family(Kind::Histogram, "h", "", &[1.0])
-        .unwrap();
-    assert_eq!(
-        histogram.add_series(&[("le", "1")]).err(),
-        Some(Error::Invalid)
-    );
+    let histogram = registry.add_family(Kind::Histogram, "h", "", &[1.0]).unwrap();
+    assert_eq!(histogram.add_series(&[("le", "1")]).err(), Some(Error::Invalid));
     counter.add_series(&[("le", "1")]).unwrap();
-    assert_eq!(
-        registry.render(),
-        "# HELP c \n# TYPE c counter\nc{le=\"1\"} 0\n"
-    );
+    assert_eq!(registry.render(), "# HELP c \n# TYPE c counter\nc{le=\"1\"} 0\n");
 }
 
 #[test]
 fn hidden_and_empty_families_render_nothing() {
     let registry = Registry::new();
-    let hidden = registry
-        .add_family(Kind::GaugeU64, "hidden", "h", &[])
-        .unwrap();
+    let hidden = registry.add_family(Kind::GaugeU64, "hidden", "h", &[]).unwrap();
     hidden.add_series(&[]).unwrap().value.set_u64(1);
-    registry
-        .add_family(Kind::GaugeU64, "empty", "e", &[])
-        .unwrap();
+    registry.add_family(Kind::GaugeU64, "empty", "e", &[]).unwrap();
     series(&registry, Kind::GaugeU64, "shown", "s");
     hidden.set_visible(false);
-    assert_eq!(
-        registry.render(),
-        "# HELP shown s\n# TYPE shown gauge\nshown 0\n"
-    );
+    assert_eq!(registry.render(), "# HELP shown s\n# TYPE shown gauge\nshown 0\n");
     hidden.set_visible(true);
     assert!(registry.render().starts_with("# HELP hidden h\n"));
 }
@@ -428,22 +330,13 @@ mod c_interface {
             gufo_metrics_f64_add(cell, 1.0);
             gufo_metrics_u64_add(std::ptr::null(), 1);
             let mut text = String::new();
-            assert_eq!(
-                gufo_metrics_render(registry, Some(collect), (&raw mut text).cast()),
-                0
-            );
+            assert_eq!(gufo_metrics_render(registry, Some(collect), (&raw mut text).cast()), 0);
             assert_eq!(text, "# HELP n h\n# TYPE n counter\nn{k=\"v\"} 42\n");
-            assert_eq!(
-                gufo_metrics_render(registry, Some(refuse), std::ptr::null_mut()),
-                3
-            );
+            assert_eq!(gufo_metrics_render(registry, Some(refuse), std::ptr::null_mut()), 3);
             assert_eq!(gufo_metrics_render(registry, None, std::ptr::null_mut()), 4);
             gufo_metrics_family_set_visible(family, false);
             let mut hidden = String::new();
-            assert_eq!(
-                gufo_metrics_render(registry, Some(collect), (&raw mut hidden).cast()),
-                0
-            );
+            assert_eq!(gufo_metrics_render(registry, Some(collect), (&raw mut hidden).cast()), 0);
             assert_eq!(hidden, "");
             gufo_metrics_registry_free(registry);
             gufo_metrics_registry_free(std::ptr::null_mut());
@@ -489,10 +382,7 @@ mod c_interface {
                 ),
                 4
             );
-            assert_eq!(
-                gufo_metrics_series_new(std::ptr::null(), std::ptr::null(), 0, &mut out),
-                4
-            );
+            assert_eq!(gufo_metrics_series_new(std::ptr::null(), std::ptr::null(), 0, &mut out), 4);
             assert_eq!(
                 gufo_metrics_render(std::ptr::null(), Some(collect), std::ptr::null_mut()),
                 4
@@ -597,14 +487,8 @@ mod c_interface {
                 ),
                 0
             );
-            assert_eq!(
-                gufo_metrics_series_new(family, std::ptr::null(), 0, &mut cell),
-                0
-            );
-            assert_eq!(
-                gufo_metrics_series_new(family, &empty_text, 1, &mut cell),
-                1
-            );
+            assert_eq!(gufo_metrics_series_new(family, std::ptr::null(), 0, &mut cell), 0);
+            assert_eq!(gufo_metrics_series_new(family, &empty_text, 1, &mut cell), 1);
             let mut nonnull_len_without_data = GufoMetricsLabel {
                 name: std::ptr::null(),
                 name_len: 1,
@@ -625,10 +509,7 @@ mod c_interface {
         // SAFETY: the registry is live and freed once; `refuse` ignores its
         // arguments.
         unsafe {
-            assert_eq!(
-                gufo_metrics_render(registry, Some(refuse), std::ptr::null_mut()),
-                3
-            );
+            assert_eq!(gufo_metrics_render(registry, Some(refuse), std::ptr::null_mut()), 3);
             gufo_metrics_registry_free(registry);
         }
     }

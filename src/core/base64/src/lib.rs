@@ -5,7 +5,7 @@ mod codec;
 
 pub use codec::{Error, decode, decoded_capacity, encode, encoded_len};
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::mem::MaybeUninit;
 
 #[repr(C)]
@@ -47,22 +47,17 @@ pub unsafe extern "C" fn gufo_base64_encode(
     out: *mut u8,
     out_len: usize,
 ) -> GufoBase64Status {
-    guard(GufoBase64Status::Internal, || {
+    guard_or(GufoBase64Status::Internal, || {
         if codec::encoded_len(len) != Some(out_len) {
-            return GufoBase64Status::Internal;
+            return None;
         }
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoBase64Status::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         // SAFETY: the caller guarantees writable bytes apart from `bytes`.
         // MaybeUninit<u8> has the same layout and accepts uninitialized bytes.
-        let Some(out) = (unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) })
-        else {
-            return GufoBase64Status::Internal;
-        };
+        let out = unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) }?;
         codec::encode_uninit(bytes, out);
-        GufoBase64Status::Ok
+        Some(GufoBase64Status::Ok)
     })
 }
 
@@ -86,31 +81,24 @@ pub unsafe extern "C" fn gufo_base64_decode(
     out_len: usize,
     written: *mut usize,
 ) -> GufoBase64Status {
-    guard(GufoBase64Status::Internal, || {
+    guard_or(GufoBase64Status::Internal, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects null.
-        let Some(written) = (unsafe { written.as_mut() }) else {
-            return GufoBase64Status::Internal;
-        };
+        let written = unsafe { written.as_mut() }?;
         *written = 0;
         if out_len < codec::decoded_capacity(len) {
-            return GufoBase64Status::Internal;
+            return None;
         }
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(text) = (unsafe { gufo_ffi::input(text, len) }) else {
-            return GufoBase64Status::Internal;
-        };
+        let text = unsafe { gufo_ffi::input(text, len) }?;
         // SAFETY: the caller guarantees writable bytes apart from `text`.
         // MaybeUninit<u8> has the same layout and accepts uninitialized bytes.
-        let Some(out) = (unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) })
-        else {
-            return GufoBase64Status::Internal;
-        };
-        match codec::decode_uninit(text, canonical, max_decoded, out) {
+        let out = unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) }?;
+        Some(match codec::decode_uninit(text, canonical, max_decoded, out) {
             Ok(len) => {
                 *written = len;
                 GufoBase64Status::Ok
             }
             Err(error) => status(error),
-        }
+        })
     })
 }

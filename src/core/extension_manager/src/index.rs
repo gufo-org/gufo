@@ -54,10 +54,7 @@ pub fn fetch(host: &mut impl Host) -> Result<Value> {
     };
     let index = parse(&text)?;
     if member_size(&index, "schema") != 1 || object_member(&index, "extensions").is_none() {
-        return Err(fail(&[
-            b"unsupported extension registry index at ",
-            &location,
-        ]));
+        return Err(fail(&[b"unsupported extension registry index at ", &location]));
     }
     Ok(index)
 }
@@ -82,9 +79,7 @@ pub fn resolve(
         } else {
             format!("; it lists {}", names.join(", "))
         };
-        return Err(format!(
-            "the extension registry has no extension {name}{listed}"
-        ));
+        return Err(format!("the extension registry has no extension {name}{listed}"));
     };
     let platform = config.platform();
     let mut best: Option<Release> = None;
@@ -146,11 +141,7 @@ mod tests {
     use super::*;
 
     fn config() -> Config {
-        Config {
-            api_version: "0.3.2".into(),
-            os_name: "Linux".into(),
-            ..Config::default()
-        }
+        Config { api_version: "0.3.2".into(), os_name: "Linux".into(), ..Config::default() }
     }
 
     fn index(text: &str) -> Value {
@@ -189,10 +180,7 @@ mod tests {
             }
         );
         let exact = resolve(&index, "alpha", "0.1.0", &config()).unwrap();
-        assert_eq!(
-            (exact.revision.as_str(), exact.digest.as_str()),
-            ("r1", "d1")
-        );
+        assert_eq!((exact.revision.as_str(), exact.digest.as_str()), ("r1", "d1"));
     }
 
     #[test]

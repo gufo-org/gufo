@@ -64,13 +64,7 @@ fn reject<T>(reason: &'static str) -> Result<T, Failure> {
 
 /// Parses `text` and reports its values to `sink`.
 pub fn parse(text: &[u8], sink: &mut impl Sink) -> Result<(), Failure> {
-    let mut parser = Parser {
-        s: text,
-        i: 0,
-        scratch: Vec::new(),
-        keys: Vec::new(),
-        objects: 0,
-    };
+    let mut parser = Parser { s: text, i: 0, scratch: Vec::new(), keys: Vec::new(), objects: 0 };
     parser.value(sink, 0)?;
     parser.skip_ws();
     if parser.i != text.len() {
@@ -362,10 +356,7 @@ impl<'a> Parser<'a> {
                     return reject("bad \\u");
                 };
                 let mut buffer = [0; 4];
-                return append(
-                    &mut self.scratch,
-                    scalar.encode_utf8(&mut buffer).as_bytes(),
-                );
+                return append(&mut self.scratch, scalar.encode_utf8(&mut buffer).as_bytes());
             }
             _ => return reject("bad escape"),
         };
@@ -463,9 +454,7 @@ impl<'a> Parser<'a> {
             let value = if negative { -magnitude } else { magnitude };
             return Ok(sink.event(Event::Number(value, token))?);
         }
-        let nonzero = s[start..mantissa_end]
-            .iter()
-            .any(|c| (b'1'..=b'9').contains(c));
+        let nonzero = s[start..mantissa_end].iter().any(|c| (b'1'..=b'9').contains(c));
         // Both parsers round correctly, but Rust reads an exponent exactly up
         // to 655,359 only and `std::from_chars` up to 2^28, while both count
         // every mantissa digit. A long mantissa can offset a larger exponent,
@@ -485,9 +474,7 @@ impl<'a> Parser<'a> {
                 }
             }
             if exponent > 0xffff {
-                let mantissa = s[digits..mantissa_end]
-                    .iter()
-                    .filter(|c| c.is_ascii_digit());
+                let mantissa = s[digits..mantissa_end].iter().filter(|c| c.is_ascii_digit());
                 let zeros = mantissa.clone().take_while(|&&c| c == b'0').count();
                 let shift = (integer_end - digits) as i64 - zeros as i64 + sign * exponent;
                 // Then the value is at least 10^65535 or below 10^-65536.
@@ -513,9 +500,7 @@ impl<'a> Parser<'a> {
         // The grammar above admits ASCII only. `std::from_chars` also reports
         // overflow and underflow to zero as out of range, while subnormal
         // results stay.
-        let Some(value) = std::str::from_utf8(text)
-            .ok()
-            .and_then(|text| text.parse::<f64>().ok())
+        let Some(value) = std::str::from_utf8(text).ok().and_then(|text| text.parse::<f64>().ok())
         else {
             return reject("bad number");
         };
@@ -551,9 +536,7 @@ fn utf8_sequence(bytes: &[u8]) -> Result<usize, Failure> {
         _ => (0x80, 0xBF),
     };
     if !(low..=high).contains(&bytes[1])
-        || bytes[2..length]
-            .iter()
-            .any(|&c| !(0x80..=0xBF).contains(&c))
+        || bytes[2..length].iter().any(|&c| !(0x80..=0xBF).contains(&c))
     {
         return reject("invalid UTF-8");
     }
@@ -675,10 +658,7 @@ mod tests {
             ["\"a\"b\\c/d\u{8}\u{c}\n\r\t\u{e9}\u{20ac}\u{1f600}\u{0}z"]
         );
         // A key decoded into the scratch buffer survives the value's string.
-        assert_eq!(
-            events(br#"{"k\u0031": "v\n"}"#).unwrap(),
-            ["{", "kk1", "\"v\n", ")"]
-        );
+        assert_eq!(events(br#"{"k\u0031": "v\n"}"#).unwrap(), ["{", "kk1", "\"v\n", ")"]);
     }
 
     #[test]
@@ -725,12 +705,7 @@ mod tests {
             (b"2.4703282292062327e-324", "bad number"),
         ];
         for &(text, reason) in cases {
-            assert_eq!(
-                rejected(text),
-                reason,
-                "{:?}",
-                String::from_utf8_lossy(text)
-            );
+            assert_eq!(rejected(text), reason, "{:?}", String::from_utf8_lossy(text));
         }
     }
 
@@ -756,10 +731,7 @@ mod tests {
             (format!("0.{zeros}e999999"), 0.0),
             ("0e4294967296".into(), 0.0),
         ] {
-            assert_eq!(
-                events(token.as_bytes()).unwrap(),
-                [format!("#{value:?}|{token}")]
-            );
+            assert_eq!(events(token.as_bytes()).unwrap(), [format!("#{value:?}|{token}")]);
         }
         for token in [
             format!("1{zeros}e-1000000"),
@@ -804,10 +776,7 @@ mod tests {
     fn nesting_limit() {
         let deep = |n: usize| [vec![b'['; n], vec![b']'; n]].concat();
         assert!(events(&deep(MAX_DEPTH)).is_ok());
-        assert_eq!(
-            rejected(&deep(MAX_DEPTH + 1)),
-            "maximum nesting depth exceeded"
-        );
+        assert_eq!(rejected(&deep(MAX_DEPTH + 1)), "maximum nesting depth exceeded");
         let objects = |n: usize| {
             let mut text = b"{\"a\":".repeat(n);
             text.extend_from_slice(b"1");
@@ -815,17 +784,12 @@ mod tests {
             text
         };
         assert!(events(&objects(MAX_DEPTH)).is_ok());
-        assert_eq!(
-            rejected(&objects(MAX_DEPTH + 1)),
-            "maximum nesting depth exceeded"
-        );
+        assert_eq!(rejected(&objects(MAX_DEPTH + 1)), "maximum nesting depth exceeded");
     }
 
     #[test]
     fn many_keys_switch_to_a_set() {
-        let keys = (0..100)
-            .map(|k| format!("\"k{k}\":{k}"))
-            .collect::<Vec<_>>();
+        let keys = (0..100).map(|k| format!("\"k{k}\":{k}")).collect::<Vec<_>>();
         let mut text = format!("{{{}}}", keys.join(","));
         assert!(events(text.as_bytes()).is_ok());
         text.insert_str(text.len() - 1, ",\"k\\u00357\":0");
@@ -836,10 +800,7 @@ mod tests {
 
     #[test]
     fn stop_is_reported() {
-        let mut record = Record {
-            stop_after: Some(2),
-            ..Record::default()
-        };
+        let mut record = Record { stop_after: Some(2), ..Record::default() };
         assert_eq!(parse(b"[1,2,3]", &mut record), Err(Failure::Stopped));
         assert_eq!(record.events, ["[", "#1.0|1"]);
     }

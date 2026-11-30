@@ -36,6 +36,9 @@ outside this directory. Read them before adding or changing a crate.
   derives the Rust check's source directories from the workspace.
 - Put the C header in `include/gufo/<name>.h` within the component. Use only C
   types; mirror every `#[repr(C)]` layout and status value.
+  `python3 tools/ci/check-rust-abi.py` checks the mirrors and exports. Alias
+  `{data, len}` byte ranges to `gufo_ffi::Text`, as
+  `pub use gufo_ffi::Text as GufoNameBytes;`.
 - Keep OS facilities in `src/core/platform/`, as the root guidance requires.
   Prefer portable Rust std APIs. When std lacks a facility, concentrate OS
   code in one module per facility, with no scattered `cfg` checks; keep
@@ -50,6 +53,13 @@ outside this directory. Read them before adding or changing a crate.
 - Use `gufo_ffi::guard` for every exported function, including destructors.
   It requires unwinding; panic-abort builds fail. Return the internal failure
   value on a panic. Discard partial results and keep handles safe to free.
+  Use `gufo_ffi::guard_or` when `None` can only mean that internal failure
+  value; the call then takes required inputs with `?`.
+- Declare destructors of boxed handles with `gufo_ffi::export_free!`, which
+  guards through `free_box`; allocate them with `gufo_ffi::try_box`. Macros
+  exported from `gufo_ffi` may emit `#[allow(unsafe_code)]` only around a
+  single call to a documented `unsafe fn`: clippy does not check SAFETY
+  comments in another crate's macro expansion.
 - Use `gufo_ffi::input` and `output` for pointer-length slices. Null is accepted
   only at length zero; callers still guarantee alignment, extent, lifetime
   and aliasing rules for nonempty buffers.
@@ -58,13 +68,18 @@ outside this directory. Read them before adding or changing a crate.
   C++ never frees Rust allocations with its own allocator.
 - Make C++ callbacks `noexcept`. Use `core::ffi::CallbackFailure` from
   `src/core/rust/callback.hpp`, and call `Rethrow()` after the Rust call.
+  `core::ffi::Call<State>(context, fallback, body)` runs a callback body on
+  the state behind `context` under its `failure` guard.
 - Distinguish rejected client input (400-class) from internal failures
   (500-class: memory exhaustion, caller errors or parser bugs).
 
 ## Input and dependencies
 
 - Check caller limits or named constants before allocating. Use `try_reserve`
-  for input-sized allocations. Stream parsers must behave the same one byte
+  for input-sized allocations, and `gufo_ffi::try_box` for handles. Test-only
+  helpers, such as the `OneBigBlock` allocator for allocation failure tests,
+  live behind gufo-ffi's `testing` feature; enable it only from
+  `[dev-dependencies]`. Stream parsers must behave the same one byte
   at a time and avoid rescanning bytes already searched.
 - Pin external dependencies exactly (`=x.y.z`), disable default features and
   enable only needed features. Add license text to `licenses/rust.txt`, a row
@@ -94,9 +109,11 @@ outside this directory. Read them before adding or changing a crate.
 cargo fmt --all --check
 cargo clippy --workspace --locked --offline --all-targets -- -D warnings
 cargo test --workspace --locked --offline
+python3 tools/ci/check-rust-abi.py
 nix build .#checks.x86_64-linux.rust
 ```
 
-The Nix command vendors dependencies and runs all three Cargo checks. Unit
-tests use the default test profile, with debug assertions and overflow checks.
+The Nix command vendors dependencies and runs the three Cargo checks, the
+workspace check and the ABI check. Unit tests use the default test profile,
+with debug assertions and overflow checks.
 The Windows build checks C++ callers but does not run Rust unit tests.

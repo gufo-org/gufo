@@ -17,7 +17,7 @@ type Collect = Result<Vec<u8>>;
 fn views<'a>(items: impl ExactSizeIterator<Item = &'a [u8]>) -> Result<Vec<GufoExtensionBytes>> {
     let mut views = Vec::new();
     views.try_reserve_exact(items.len())?;
-    views.extend(items.map(GufoExtensionBytes::of));
+    views.extend(items.map(GufoExtensionBytes::new));
     Ok(views)
 }
 
@@ -94,7 +94,7 @@ impl<'a> Callbacks<'a> {
         let code = unsafe {
             call(
                 self.table.context,
-                GufoExtensionBytes::of(argument),
+                GufoExtensionBytes::new(argument),
                 Some(collect),
                 context(&mut out),
             )
@@ -114,8 +114,8 @@ impl<'a> Callbacks<'a> {
         let code = unsafe {
             call(
                 self.table.context,
-                GufoExtensionBytes::of(first),
-                GufoExtensionBytes::of(second),
+                GufoExtensionBytes::new(first),
+                GufoExtensionBytes::new(second),
             )
         };
         self.status(code)
@@ -133,7 +133,7 @@ impl<'a> Callbacks<'a> {
     fn one(&self, call: Option<Unary>, argument: &[u8]) -> Result<()> {
         let call = call.ok_or(Error::Internal)?;
         // SAFETY: as in `message`; `argument` outlives the call.
-        let code = unsafe { call(self.table.context, GufoExtensionBytes::of(argument)) };
+        let code = unsafe { call(self.table.context, GufoExtensionBytes::new(argument)) };
         self.status(code)
     }
 }
@@ -207,13 +207,8 @@ impl Host for Callbacks<'_> {
     fn write(&mut self, stream: Stream, text: &[u8]) -> Result<()> {
         let call = self.table.write.ok_or(Error::Internal)?;
         // SAFETY: as in `message`; `text` outlives the call.
-        let code = unsafe {
-            call(
-                self.table.context,
-                stream as c_int,
-                GufoExtensionBytes::of(text),
-            )
-        };
+        let code =
+            unsafe { call(self.table.context, stream as c_int, GufoExtensionBytes::new(text)) };
         self.status(code)
     }
 
@@ -256,7 +251,7 @@ impl Host for Callbacks<'_> {
         let code = unsafe {
             call(
                 self.table.context,
-                GufoExtensionBytes::of(program),
+                GufoExtensionBytes::new(program),
                 views.as_ptr(),
                 views.len(),
                 &mut status,
@@ -285,7 +280,7 @@ impl Host for Callbacks<'_> {
     fn sha256_update(&mut self, hasher: u64, data: &[u8]) -> Result<()> {
         let call = self.table.sha256_update.ok_or(Error::Internal)?;
         // SAFETY: as in `message`; `data` outlives the call.
-        let code = unsafe { call(self.table.context, hasher, GufoExtensionBytes::of(data)) };
+        let code = unsafe { call(self.table.context, hasher, GufoExtensionBytes::new(data)) };
         self.status(code)
     }
 
@@ -326,10 +321,10 @@ impl Host for Callbacks<'_> {
         let code = unsafe {
             call(
                 self.table.context,
-                GufoExtensionBytes::of(manifest),
+                GufoExtensionBytes::new(manifest),
                 names.as_ptr(),
                 names.len(),
-                GufoExtensionBytes::of(unavailable),
+                GufoExtensionBytes::new(unavailable),
             )
         };
         self.status(code)
@@ -341,7 +336,7 @@ impl Host for Callbacks<'_> {
 
     fn hub_api(&mut self, path: &[u8], limit: u64) -> Result<Vec<u8>> {
         let call = self.table.hub_api.ok_or(Error::Internal)?;
-        let path = GufoExtensionBytes::of(path);
+        let path = GufoExtensionBytes::new(path);
         // SAFETY: as in `message`; `path` outlives the call.
         self.answer(|host, sink, out| unsafe { call(host, path, limit, sink, out) })
     }
@@ -349,7 +344,7 @@ impl Host for Callbacks<'_> {
     fn hub_file(&mut self, repo: &str, revision: &str, path: &str, limit: u64) -> Result<Vec<u8>> {
         let call = self.table.hub_file.ok_or(Error::Internal)?;
         let [repo, revision, path] =
-            [repo, revision, path].map(|t| GufoExtensionBytes::of(t.as_bytes()));
+            [repo, revision, path].map(|t| GufoExtensionBytes::new(t.as_bytes()));
         // SAFETY: as in `message`; the arguments outlive the call.
         self.answer(|host, sink, out| unsafe { call(host, repo, revision, path, limit, sink, out) })
     }
@@ -357,14 +352,14 @@ impl Host for Callbacks<'_> {
     fn fetch_models(&mut self, items: &[Item], store: &Path, connections: u32) -> Result<()> {
         let call = self.table.fetch_models.ok_or(Error::Internal)?;
         let view = |item: &Item| GufoModelItem {
-            repo: GufoExtensionBytes::of(item.repo.as_bytes()),
-            revision: GufoExtensionBytes::of(item.revision.as_bytes()),
-            path: GufoExtensionBytes::of(item.path.as_bytes()),
-            sha256: GufoExtensionBytes::of(item.sha256.as_bytes()),
+            repo: GufoExtensionBytes::new(item.repo.as_bytes()),
+            revision: GufoExtensionBytes::new(item.revision.as_bytes()),
+            path: GufoExtensionBytes::new(item.path.as_bytes()),
+            sha256: GufoExtensionBytes::new(item.sha256.as_bytes()),
             size: item.size,
         };
         let views: Vec<GufoModelItem> = items.iter().map(view).collect();
-        let store = GufoExtensionBytes::of(fs::bytes(store));
+        let store = GufoExtensionBytes::new(fs::bytes(store));
         let context = self.table.context;
         // SAFETY: as in `message`; `views` and what they borrow outlive it.
         self.status(unsafe { call(context, views.as_ptr(), views.len(), store, connections) })
@@ -372,7 +367,7 @@ impl Host for Callbacks<'_> {
 
     fn clone_file(&mut self, from: &Path, to: &Path) -> Result<bool> {
         let call = self.table.clone_file.ok_or(Error::Internal)?;
-        let [from, to] = [from, to].map(|path| GufoExtensionBytes::of(fs::bytes(path)));
+        let [from, to] = [from, to].map(|path| GufoExtensionBytes::new(fs::bytes(path)));
         let mut cloned = 0u8;
         // SAFETY: as in `message`; the paths and `cloned` outlive the call.
         self.status(unsafe { call(self.table.context, from, to, &mut cloned) })?;
@@ -390,27 +385,20 @@ impl Host for Callbacks<'_> {
     fn registry_metadata(&mut self, releases: &[Release], cache: &Path) -> Result<Vec<Metadata>> {
         let call = self.table.registry_metadata.ok_or(Error::Internal)?;
         let view = |release: &Release| GufoExtensionRelease {
-            name: GufoExtensionBytes::of(release.name.as_bytes()),
-            version: GufoExtensionBytes::of(release.version.as_bytes()),
-            source: GufoExtensionBytes::of(release.source.as_bytes()),
-            revision: GufoExtensionBytes::of(release.revision.as_bytes()),
-            digest: GufoExtensionBytes::of(release.digest.as_bytes()),
+            name: GufoExtensionBytes::new(release.name.as_bytes()),
+            version: GufoExtensionBytes::new(release.version.as_bytes()),
+            source: GufoExtensionBytes::new(release.source.as_bytes()),
+            revision: GufoExtensionBytes::new(release.revision.as_bytes()),
+            digest: GufoExtensionBytes::new(release.digest.as_bytes()),
         };
         let views: Vec<GufoExtensionRelease> = releases.iter().map(view).collect();
-        let cache = GufoExtensionBytes::of(fs::bytes(cache));
+        let cache = GufoExtensionBytes::new(fs::bytes(cache));
         let (context, each) = (self.table.context, Some(each_metadata as EachMetadata));
         let mut out: Result<Vec<Metadata>> = Ok(Vec::new());
         // SAFETY: as in `message`; `views`, what they borrow and `out` outlive
         // the call.
         let code = unsafe {
-            call(
-                context,
-                views.as_ptr(),
-                views.len(),
-                cache,
-                each,
-                (&raw mut out).cast(),
-            )
+            call(context, views.as_ptr(), views.len(), cache, each, (&raw mut out).cast())
         };
         self.status(code)?;
         match out? {

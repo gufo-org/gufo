@@ -75,25 +75,13 @@ impl Message {
     /// Appends one text part.
     pub fn text_part(&mut self, text: &str) -> Outcome<()> {
         crate::fields::append(&mut self.content, text)?;
-        crate::fields::push(
-            &mut self.parts,
-            Part {
-                thought: false,
-                end: self.content.len(),
-            },
-        )
+        crate::fields::push(&mut self.parts, Part { thought: false, end: self.content.len() })
     }
 
     /// Appends one thought part.
     pub fn thought_part(&mut self, text: &str) -> Outcome<()> {
         crate::fields::append(&mut self.thought, text)?;
-        crate::fields::push(
-            &mut self.parts,
-            Part {
-                thought: true,
-                end: self.thought.len(),
-            },
-        )
+        crate::fields::push(&mut self.parts, Part { thought: true, end: self.thought.len() })
     }
 
     /// The parts, when their order says more than the legacy shape (a thought
@@ -200,10 +188,7 @@ impl Tools {
 
     /// Keeps only the first tool named `name`, as `tools = {*found}` did.
     pub fn select(&mut self, name: &str) -> bool {
-        let Some(found) = self
-            .names()
-            .position(|candidate| candidate == name.as_bytes())
-        else {
+        let Some(found) = self.names().position(|candidate| candidate == name.as_bytes()) else {
             return false;
         };
         // An earlier selection left one tool, which is the one found.
@@ -275,18 +260,8 @@ impl Draft {
         }
         let reasoning = self.reasoning;
         let unset = -1;
-        host.emit(
-            Op::ReasoningEnabled,
-            0,
-            reasoning.enabled.map_or(unset, i64::from),
-            &[],
-        )?;
-        host.emit(
-            Op::ReasoningEffort,
-            0,
-            reasoning.effort.map_or(unset, i64::from),
-            &[],
-        )?;
+        host.emit(Op::ReasoningEnabled, 0, reasoning.enabled.map_or(unset, i64::from), &[])?;
+        host.emit(Op::ReasoningEffort, 0, reasoning.effort.map_or(unset, i64::from), &[])?;
         host.emit(
             Op::PreserveThinking,
             0,

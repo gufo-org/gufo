@@ -7,7 +7,7 @@
 pub mod crc;
 mod manifest;
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 use manifest::{Component, Failure, Header, Payload, Sink, Stopped};
@@ -214,17 +214,13 @@ pub unsafe extern "C" fn gufo_cache_checksum(
     seed: u64,
     checksum: *mut u64,
 ) -> GufoCacheStatus {
-    guard(GufoCacheStatus::Internal, || {
+    guard_or(GufoCacheStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoCacheStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(data, len) }?;
         // SAFETY: the caller guarantees a writable value or passes null.
-        let Some(checksum) = (unsafe { checksum.as_mut() }) else {
-            return GufoCacheStatus::Internal;
-        };
+        let checksum = unsafe { checksum.as_mut() }?;
         *checksum = crc::checksum(bytes, seed);
-        GufoCacheStatus::Complete
+        Some(GufoCacheStatus::Complete)
     })
 }
 
@@ -240,16 +236,12 @@ pub unsafe extern "C" fn gufo_cache_manifest_plan(
     len: usize,
     plan: *mut GufoCacheManifestPlan,
 ) -> GufoCacheStatus {
-    guard(GufoCacheStatus::Internal, || {
+    guard_or(GufoCacheStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoCacheStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(data, len) }?;
         // SAFETY: the caller guarantees a writable value or passes null.
-        let Some(out) = (unsafe { plan.as_mut() }) else {
-            return GufoCacheStatus::Internal;
-        };
-        match manifest::plan(bytes) {
+        let out = unsafe { plan.as_mut() }?;
+        Some(match manifest::plan(bytes) {
             Ok(p) => {
                 *out = GufoCacheManifestPlan {
                     input_bytes: p.input_bytes,
@@ -261,7 +253,7 @@ pub unsafe extern "C" fn gufo_cache_manifest_plan(
                 GufoCacheStatus::Complete
             }
             Err(failure) => failure.into(),
-        }
+        })
     })
 }
 
@@ -278,30 +270,20 @@ pub unsafe extern "C" fn gufo_cache_manifest_decode(
     len: usize,
     sink: *const GufoCacheManifestSink,
 ) -> GufoCacheStatus {
-    guard(GufoCacheStatus::Internal, || {
+    guard_or(GufoCacheStatus::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoCacheStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(data, len) }?;
         // SAFETY: the caller guarantees a readable sink or passes null.
-        let Some(sink) = (unsafe { sink.as_ref() }) else {
-            return GufoCacheStatus::Internal;
-        };
+        let sink = unsafe { sink.as_ref() }?;
         let (Some(begin), Some(tokens), Some(component), Some(chunks)) =
             (sink.begin, sink.tokens, sink.component, sink.chunks)
         else {
-            return GufoCacheStatus::Internal;
+            return None;
         };
-        status(manifest::decode(
+        Some(status(manifest::decode(
             bytes,
-            &mut Callbacks {
-                context: sink.context,
-                begin,
-                tokens,
-                component,
-                chunks,
-            },
-        ))
+            &mut Callbacks { context: sink.context, begin, tokens, component, chunks },
+        )))
     })
 }
 
@@ -320,15 +302,14 @@ pub unsafe extern "C" fn gufo_cache_manifest_encode(
     buffer: Option<GufoCacheBufferFn>,
     context: *mut c_void,
 ) -> GufoCacheStatus {
-    guard(GufoCacheStatus::Internal, || {
+    guard_or(GufoCacheStatus::Internal, || {
         // SAFETY: the caller guarantees a readable manifest or passes null.
-        let (Some(m), Some(buffer)) = (unsafe { manifest.as_ref() }, buffer) else {
-            return GufoCacheStatus::Internal;
-        };
+        let m = unsafe { manifest.as_ref() }?;
+        let buffer = buffer?;
         // Rejected before the components are borrowed, so no slice outlives
         // what the caller allocated.
         if m.component_count > manifest::MAX_COMPONENTS {
-            return GufoCacheStatus::Rejected;
+            return Some(GufoCacheStatus::Rejected);
         }
         // SAFETY: the caller guarantees the counts of readable values.
         let (Some(input), Some(tokens), Some(components)) = (unsafe {
@@ -338,17 +319,15 @@ pub unsafe extern "C" fn gufo_cache_manifest_encode(
                 gufo_ffi::input(m.components, m.component_count),
             )
         }) else {
-            return GufoCacheStatus::Internal;
+            return None;
         };
         let mut views = Vec::new();
         if views.try_reserve_exact(components.len()).is_err() {
-            return GufoCacheStatus::NoMemory;
+            return Some(GufoCacheStatus::NoMemory);
         }
         for c in components {
             // SAFETY: the caller guarantees `chunk_count` readable chunks.
-            let Some(chunks) = (unsafe { gufo_ffi::input(c.chunks, c.chunk_count) }) else {
-                return GufoCacheStatus::Internal;
-            };
+            let chunks = unsafe { gufo_ffi::input(c.chunks, c.chunk_count) }?;
             views.push(Component {
                 id: c.id,
                 layout_version: c.layout_version,
@@ -371,7 +350,7 @@ pub unsafe extern "C" fn gufo_cache_manifest_encode(
             purpose: m.purpose,
             rank: m.rank,
         };
-        status(manifest::encode(&header, input, tokens, &views, |len| {
+        Some(status(manifest::encode(&header, input, tokens, &views, |len| {
             // SAFETY: the caller allows this call and returns null or `len`
             // exclusively writable bytes that live until the encoding returns.
             let data = unsafe { buffer(context, len) };
@@ -380,7 +359,7 @@ pub unsafe extern "C" fn gufo_cache_manifest_encode(
                 Some(bytes) if !data.is_null() => Ok(bytes),
                 _ => Err(Stopped),
             }
-        }))
+        })))
     })
 }
 
@@ -446,11 +425,7 @@ mod tests {
     }
 
     fn payload(n: u8, bytes: u64) -> Payload {
-        Payload {
-            file: [n; 16],
-            bytes,
-            checksum: u64::from(n),
-        }
+        Payload { file: [n; 16], bytes, checksum: u64::from(n) }
     }
 
     #[test]

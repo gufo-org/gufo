@@ -61,12 +61,7 @@ fn u16_at(bytes: &[u8], offset: usize) -> u16 {
 }
 
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([
-        bytes[offset],
-        bytes[offset + 1],
-        bytes[offset + 2],
-        bytes[offset + 3],
-    ])
+    u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }
 
 /// Reads the chunks and checks the format against `limits`.
@@ -139,13 +134,7 @@ pub fn parse<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Wav<'a>, Error> {
     if frames > limits.max_seconds.saturating_mul(u64::from(sample_rate)) {
         return Err(Error::TooLong);
     }
-    Ok(Wav {
-        sample_rate,
-        channels: u32::from(channels),
-        frames,
-        encoding,
-        data,
-    })
+    Ok(Wav { sample_rate, channels: u32::from(channels), frames, encoding, data })
 }
 
 impl Wav<'_> {
@@ -213,11 +202,7 @@ mod tests {
         max_seconds: 30,
         max_pcm_bits: 16,
     };
-    const WIDE: Limits = Limits {
-        max_seconds: 30 * 60,
-        max_pcm_bits: 32,
-        ..SHORT
-    };
+    const WIDE: Limits = Limits { max_seconds: 30 * 60, max_pcm_bits: 32, ..SHORT };
 
     fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut bytes = id.to_vec();
@@ -268,10 +253,7 @@ mod tests {
         let pcm16 = wav(1, 1, 16_000, 16, &[0x00, 0x80, 0xFF, 0x7F]);
         assert_eq!(decode(&pcm16, &SHORT).unwrap(), [-1.0, 32_767.0 / 32_768.0]);
         let pcm24 = wav(1, 2, 48_000, 24, &[0, 0, 0x80, 0xFF, 0xFF, 0x7F]);
-        assert_eq!(
-            decode(&pcm24, &WIDE).unwrap(),
-            [-1.0, 8_388_607.0f32 / 8_388_608.0]
-        );
+        assert_eq!(decode(&pcm24, &WIDE).unwrap(), [-1.0, 8_388_607.0f32 / 8_388_608.0]);
         let pcm32 = wav(1, 1, 8_000, 32, &i32::MIN.to_le_bytes());
         assert_eq!(decode(&pcm32, &WIDE).unwrap(), [-1.0]);
     }
@@ -322,10 +304,7 @@ mod tests {
         let fast = wav(1, 1, 192_001, 16, &[0; 2]);
         assert_eq!(decode(&fast, &SHORT), Err(Error::OutOfBounds));
         let slow = wav(1, 1, 7_999, 16, &[0; 2]);
-        let eight_khz = Limits {
-            min_sample_rate: 8_000,
-            ..SHORT
-        };
+        let eight_khz = Limits { min_sample_rate: 8_000, ..SHORT };
         assert_eq!(decode(&slow, &eight_khz), Err(Error::OutOfBounds));
         assert_eq!(decode(&slow, &SHORT).unwrap().len(), 1);
         let silent = riff(&[fmt(1, 1, 8_000, 16), chunk(b"data", &[])]);

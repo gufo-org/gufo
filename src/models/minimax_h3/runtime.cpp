@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstring>
 #include <gufo/ext/safetensors.hpp>
+#include <gufo/ext/sha256.hpp>
 #include <limits>
 #include <map>
 #include <set>
@@ -13,7 +14,6 @@
 #include <utility>
 
 #include "src/models/minimax_h3/json.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
 
 namespace gufo::minimax_h3 {
 
@@ -354,7 +354,7 @@ std::optional<ModelInventory> ModelInventory::Inspect(
     }
     inventory.telemetry_.json_bytes_read += manifest_size;
     if (options.require_pinned_manifest &&
-        Sha256File(source_manifest) != kSourceManifestSha256) {
+        crypto::Sha256FileHex(source_manifest) != kSourceManifestSha256) {
       throw json::Error(
           "source manifest SHA-256 does not match the compiled contract");
     }

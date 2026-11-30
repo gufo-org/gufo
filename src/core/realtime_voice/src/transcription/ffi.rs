@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 use gufo_ffi::{guard, input};
 
 use super::{Call, Failure, Handle, Host, OnText, Session};
-use crate::{GufoRealtimeVoiceBytes, GufoRealtimeVoiceStatus, as_c_bytes};
+use crate::{GufoRealtimeVoiceBytes, GufoRealtimeVoiceStatus};
 
 /// Opaque transcription session handle. Single-threaded: one receive loop
 /// drives it.
@@ -115,15 +115,8 @@ unsafe extern "C" fn on_vad_event(events: Ctx, event: *const GufoRealtimeVadEven
 
 /// Runs a host call with the callbacks of a `GufoRealtimeRun`.
 fn run(on_text_fn: OnText, call: impl FnOnce(Run) -> Code) -> (Code, String) {
-    let mut pending = Pending {
-        on_text: on_text_fn,
-        result: String::new(),
-    };
-    let run = GufoRealtimeRun {
-        call: (&mut pending as *mut Pending).cast(),
-        on_text,
-        on_result,
-    };
+    let mut pending = Pending { on_text: on_text_fn, result: String::new() };
+    let run = GufoRealtimeRun { call: (&mut pending as *mut Pending).cast(), on_text, on_result };
     let code = call(&run);
     (code, pending.result)
 }
@@ -181,23 +174,14 @@ impl Host for CHost {
     ) -> (Call, usize, usize) {
         let (transcribe, context) = (self.0.transcribe.expect("validated"), self.0.context);
         let (language, prompt) = (
-            as_c_bytes(language.as_bytes()),
-            as_c_bytes(prompt.as_bytes()),
+            GufoRealtimeVoiceBytes::new(language.as_bytes()),
+            GufoRealtimeVoiceBytes::new(prompt.as_bytes()),
         );
         let (mut chunks, mut samples) = (0, 0);
         let (data, len) = (pcm16.as_ptr(), pcm16.len());
         // SAFETY: as above.
         let result = run(on_text, |run| unsafe {
-            transcribe(
-                context,
-                data,
-                len,
-                language,
-                prompt,
-                &mut chunks,
-                &mut samples,
-                run,
-            )
+            transcribe(context, data, len, language, prompt, &mut chunks, &mut samples, run)
         });
         (outcome(result), chunks, samples)
     }
@@ -212,17 +196,13 @@ impl Host for CHost {
         let (push, context) = (self.0.live_push.expect("validated"), self.0.context);
         let (data, n) = (samples.as_ptr(), samples.len());
         // SAFETY: as above.
-        outcome(run(on_text, |run| unsafe {
-            push(context, live.as_ptr(), data, n, run)
-        }))
+        outcome(run(on_text, |run| unsafe { push(context, live.as_ptr(), data, n, run) }))
     }
 
     fn live_finish(&self, live: Handle, on_text: OnText) -> Call {
         let (finish, context) = (self.0.live_finish.expect("validated"), self.0.context);
         // SAFETY: as above.
-        outcome(run(on_text, |run| unsafe {
-            finish(context, live.as_ptr(), run)
-        }))
+        outcome(run(on_text, |run| unsafe { finish(context, live.as_ptr(), run) }))
     }
 
     fn live_free(&self, live: Handle) {
@@ -243,11 +223,7 @@ impl Host for CHost {
         events: &mut Vec<GufoRealtimeVadEvent>,
     ) -> bool {
         let push = self.0.vad_push.expect("validated");
-        let (data, n, events) = (
-            samples.as_ptr(),
-            samples.len(),
-            (events as *mut Vec<_>).cast(),
-        );
+        let (data, n, events) = (samples.as_ptr(), samples.len(), (events as *mut Vec<_>).cast());
         // SAFETY: as above.
         unsafe { push(self.0.context, vad.as_ptr(), data, n, on_vad_event, events) }
     }
@@ -298,30 +274,16 @@ pub unsafe extern "C" fn gufo_realtime_transcription_new(
             return std::ptr::null_mut();
         }
         let (id, model) = (String::from_utf8_lossy(id), String::from_utf8_lossy(model));
-        let inner = Session::new(
-            id.into_owned(),
-            model.into_owned(),
-            supports_live,
-            CHost(*host),
-        );
+        let inner = Session::new(id.into_owned(), model.into_owned(), supports_live, CHost(*host));
         Box::into_raw(Box::new(GufoRealtimeTranscription { inner }))
     })
 }
 
-/// Frees a session with the live stream and detector it holds. Null is a
-/// no-op.
-///
-/// # Safety
-/// `session` is null or a live handle from `gufo_realtime_transcription_new`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_realtime_transcription_free(session: *mut GufoRealtimeTranscription) {
-    guard((), || {
-        if !session.is_null() {
-            // SAFETY: the caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(session) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a session with the live stream and detector it holds. Null is a
+    /// no-op.
+    /// `handle` comes from `gufo_realtime_transcription_new`.
+    gufo_realtime_transcription_free(GufoRealtimeTranscription)
 }
 
 /// OK while the socket is open, CLOSED once it closed, INTERNAL on invalid
@@ -365,10 +327,6 @@ pub unsafe extern "C" fn gufo_realtime_transcription_handle(
         // SAFETY: the caller passes a null or live, unaliased handle and `len`
         // readable bytes.
         let (session, raw) = unsafe { (session.as_mut(), input(raw, len)) };
-        status(
-            session
-                .zip(raw)
-                .map(|(session, raw)| session.inner.handle(raw)),
-        )
+        status(session.zip(raw).map(|(session, raw)| session.inner.handle(raw)))
     })
 }

@@ -6,7 +6,7 @@
 
 mod header;
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 use header::{ArrayKind, Failure, Items, Limits, Sink, Stopped, Tensor, Value};
@@ -22,26 +22,7 @@ pub enum GufoGgufParse {
 }
 
 /// Bytes inside the parsed buffer, or items the parser holds during a call.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoGgufSlice {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl GufoGgufSlice {
-    const EMPTY: Self = Self {
-        data: std::ptr::null(),
-        len: 0,
-    };
-
-    fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
+pub use gufo_ffi::Text as GufoGgufSlice;
 
 /// Which field of `GufoGgufMetadata` holds the value.
 #[repr(C)]
@@ -156,7 +137,7 @@ impl<'a> Sink<'a> for Callbacks {
     type Str = GufoGgufSlice;
 
     fn string(bytes: &'a [u8]) -> GufoGgufSlice {
-        GufoGgufSlice::of(bytes)
+        GufoGgufSlice::within(bytes)
     }
 
     #[allow(unsafe_code)]
@@ -228,7 +209,7 @@ impl<'a> Sink<'a> for Callbacks {
         value: Value<'a>,
     ) -> Result<(), Stopped> {
         let mut entry = GufoGgufMetadata {
-            key: GufoGgufSlice::of(key),
+            key: GufoGgufSlice::within(key),
             value_type,
             kind: GufoGgufKind::Unsigned,
             unsigned_value: 0,
@@ -253,7 +234,7 @@ impl<'a> Sink<'a> for Callbacks {
             }
             Value::String(value) => {
                 entry.kind = GufoGgufKind::String;
-                entry.string = GufoGgufSlice::of(value);
+                entry.string = GufoGgufSlice::within(value);
             }
             Value::Array(kind, len) => {
                 entry.kind = match kind {
@@ -277,7 +258,7 @@ impl<'a> Sink<'a> for Callbacks {
     fn tensor(&mut self, tensor: &Tensor<'a>) -> Result<(), Stopped> {
         let dimensions = tensor.dimensions();
         let parsed = GufoGgufTensor {
-            name: GufoGgufSlice::of(tensor.name),
+            name: GufoGgufSlice::within(tensor.name),
             dimensions: dimensions.as_ptr(),
             dimension_count: dimensions.len(),
             ggml_type: tensor.ggml_type,
@@ -324,23 +305,17 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
     context: *mut c_void,
     header: *mut GufoGgufHeader,
 ) -> GufoGgufParse {
-    guard(GufoGgufParse::Internal, || {
+    guard_or(GufoGgufParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(data, len) }) else {
-            return GufoGgufParse::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(data, len) }?;
         // SAFETY: the caller passes a readable `limits`; `as_ref` rejects null.
-        let Some(limits) = (unsafe { limits.as_ref() }) else {
-            return GufoGgufParse::Internal;
-        };
+        let limits = unsafe { limits.as_ref() }?;
         // SAFETY: the caller passes a writable `header`; `as_mut` rejects null.
-        let Some(out) = (unsafe { header.as_mut() }) else {
-            return GufoGgufParse::Internal;
-        };
+        let out = unsafe { header.as_mut() }?;
         let (Some(tensor_bytes), Some(counts), Some(items), Some(metadata), Some(tensor)) =
             (tensor_bytes, counts, items, metadata, tensor)
         else {
-            return GufoGgufParse::Internal;
+            return None;
         };
         let limits = Limits {
             budget: limits.descriptor_budget,
@@ -349,25 +324,15 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
             string_item_bytes: limits.string_item_bytes,
             allow_unsized: limits.allow_unsized_tensors != 0,
         };
-        let mut callbacks = Callbacks {
-            context,
-            tensor_bytes,
-            counts,
-            items,
-            metadata,
-            tensor,
-        };
-        match header::parse(bytes, &limits, &mut callbacks) {
+        let mut callbacks = Callbacks { context, tensor_bytes, counts, items, metadata, tensor };
+        Some(match header::parse(bytes, &limits, &mut callbacks) {
             Ok(parsed) => {
-                *out = GufoGgufHeader {
-                    version: parsed.version,
-                    alignment: parsed.alignment,
-                };
+                *out = GufoGgufHeader { version: parsed.version, alignment: parsed.alignment };
                 GufoGgufParse::Complete
             }
             Err(Failure::Rejected(rejection)) => {
                 let Some(error) = error else {
-                    return GufoGgufParse::Rejected;
+                    return Some(GufoGgufParse::Rejected);
                 };
                 match rejection.message() {
                     Ok(Some(message)) => {
@@ -382,7 +347,7 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
             }
             Err(Failure::NoMemory) => GufoGgufParse::NoMemory,
             Err(Failure::Stopped) => GufoGgufParse::Stopped,
-        }
+        })
     })
 }
 
@@ -407,11 +372,7 @@ mod tests {
     }
 
     unsafe extern "C" fn f32_bytes(_: *mut c_void, ggml_type: u32, elements: u64, _: u64) -> usize {
-        if ggml_type == 0 {
-            elements as usize * 4
-        } else {
-            0
-        }
+        if ggml_type == 0 { elements as usize * 4 } else { 0 }
     }
 
     unsafe extern "C" fn take_counts(
@@ -463,12 +424,7 @@ mod tests {
         // SAFETY: as above.
         let dimensions =
             unsafe { std::slice::from_raw_parts(tensor.dimensions, tensor.dimension_count) };
-        seen(context).tensors.push((
-            name.to_vec(),
-            dimensions.to_vec(),
-            tensor.start,
-            tensor.size,
-        ));
+        seen(context).tensors.push((name.to_vec(), dimensions.to_vec(), tensor.start, tensor.size));
         0
     }
 
@@ -507,11 +463,7 @@ mod tests {
     /// One string array and one F32 tensor of two elements at offset 0.
     fn file() -> Vec<u8> {
         let mut bytes = b"GGUF".to_vec();
-        for value in [
-            3u32.to_le_bytes().as_slice(),
-            &1u64.to_le_bytes(),
-            &1u64.to_le_bytes(),
-        ] {
+        for value in [3u32.to_le_bytes().as_slice(), &1u64.to_le_bytes(), &1u64.to_le_bytes()] {
             bytes.extend_from_slice(value);
         }
         let string = |bytes: &mut Vec<u8>, value: &[u8]| {
@@ -538,10 +490,7 @@ mod tests {
         let bytes = file();
         let mut seen = Seen::default();
         let mut header = GufoGgufHeader::default();
-        assert_eq!(
-            call(&bytes, &mut seen, &mut header),
-            GufoGgufParse::Complete
-        );
+        assert_eq!(call(&bytes, &mut seen, &mut header), GufoGgufParse::Complete);
         assert_eq!((header.version, header.alignment), (3, 32));
         assert_eq!(seen.counts, Some((1, 1)));
         assert_eq!(seen.keys, [b"tokens".to_vec()]);
@@ -555,10 +504,7 @@ mod tests {
         bytes.pop();
         let mut seen = Seen::default();
         let mut header = GufoGgufHeader::default();
-        assert_eq!(
-            call(&bytes, &mut seen, &mut header),
-            GufoGgufParse::Rejected
-        );
+        assert_eq!(call(&bytes, &mut seen, &mut header), GufoGgufParse::Rejected);
         assert_eq!(seen.error, b"Tensor extent or alignment is invalid: w");
         assert!(seen.tensors.is_empty());
         assert_eq!(header.version, 0);
@@ -582,14 +528,8 @@ mod tests {
         };
         assert_eq!(parsed, GufoGgufParse::Rejected);
 
-        let mut seen = Seen {
-            stop: true,
-            ..Seen::default()
-        };
-        assert_eq!(
-            call(&file(), &mut seen, &mut header),
-            GufoGgufParse::Stopped
-        );
+        let mut seen = Seen { stop: true, ..Seen::default() };
+        assert_eq!(call(&file(), &mut seen, &mut header), GufoGgufParse::Stopped);
     }
 
     #[test]

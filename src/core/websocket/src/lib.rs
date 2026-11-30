@@ -4,7 +4,7 @@
 mod frames;
 mod handshake;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or, try_box};
 use std::ffi::{c_int, c_void};
 use std::mem::MaybeUninit;
 
@@ -47,38 +47,13 @@ pub type GufoWsReadFn =
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn gufo_ws_reader_new(max_message: usize) -> *mut GufoWsReader {
-    guard(std::ptr::null_mut(), || {
-        try_box(GufoWsReader(Reader::new(max_message)))
-    })
+    guard(std::ptr::null_mut(), || try_box(GufoWsReader(Reader::new(max_message))))
 }
 
-/// Moves `value` to the heap like `Box::new`, but returns null when memory
-/// runs out instead of aborting the process.
-fn try_box<T>(value: T) -> *mut T {
-    let mut slot = Vec::new();
-    if slot.try_reserve_exact(1).is_err() {
-        return std::ptr::null_mut();
-    }
-    slot.push(value);
-    // One element fills the reserved capacity, so no reallocation happens,
-    // and `[T; 1]` has the layout of `T`: `Box::<T>::from_raw` frees it.
-    Box::<[T; 1]>::try_from(slot.into_boxed_slice())
-        .map_or(std::ptr::null_mut(), |boxed| Box::into_raw(boxed).cast())
-}
-
-/// # Safety
-/// `reader` is null or comes from `gufo_ws_reader_new` and is not used
-/// afterwards.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_ws_reader_free(reader: *mut GufoWsReader) {
-    guard((), || {
-        if !reader.is_null() {
-            // SAFETY: the caller passes a reader from `gufo_ws_reader_new` once,
-            // allocated by the global allocator with the layout of the reader.
-            drop(unsafe { Box::from_raw(reader) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_ws_reader_new`.
+    gufo_ws_reader_free(GufoWsReader)
 }
 
 /// Reads the next event through `read` into `*event`. Pongs are skipped and
@@ -101,12 +76,8 @@ pub unsafe extern "C" fn gufo_ws_reader_next(
     let Some(event) = (unsafe { event.as_mut() }) else {
         return;
     };
-    *event = GufoWsEvent {
-        kind: GufoWsEventKind::Internal,
-        code: 0,
-        data: std::ptr::null(),
-        len: 0,
-    };
+    *event =
+        GufoWsEvent { kind: GufoWsEventKind::Internal, code: 0, data: std::ptr::null(), len: 0 };
     // SAFETY: the caller passes a live reader; `as_mut` rejects null.
     let (Some(reader), Some(read)) = (unsafe { reader.as_mut() }, read) else {
         return;
@@ -123,12 +94,7 @@ pub unsafe extern "C" fn gufo_ws_reader_next(
             Event::Close(bytes) => (GufoWsEventKind::Close, 0, bytes),
             Event::Error(code) => (GufoWsEventKind::Error, code, &[]),
         };
-        GufoWsEvent {
-            kind,
-            code,
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
+        GufoWsEvent { kind, code, data: bytes.as_ptr(), len: bytes.len() }
     });
     *event = next;
 }
@@ -156,24 +122,19 @@ pub unsafe extern "C" fn gufo_ws_accept_key(
     out: *mut u8,
     out_len: usize,
 ) -> GufoWsAcceptStatus {
-    guard(GufoWsAcceptStatus::Internal, || {
+    guard_or(GufoWsAcceptStatus::Internal, || {
         if out_len != ACCEPT_LEN {
-            return GufoWsAcceptStatus::Internal;
+            return None;
         }
         // SAFETY: the caller guarantees `key_len` readable bytes.
-        let Some(key) = (unsafe { gufo_ffi::input(key, key_len) }) else {
-            return GufoWsAcceptStatus::Internal;
-        };
+        let key = unsafe { gufo_ffi::input(key, key_len) }?;
         // SAFETY: the caller guarantees writable bytes apart from `key`.
         // MaybeUninit<u8> has the same layout and accepts uninitialized bytes.
-        let Some(out) = (unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) })
-        else {
-            return GufoWsAcceptStatus::Internal;
-        };
+        let out = unsafe { gufo_ffi::output(out.cast::<MaybeUninit<u8>>(), out_len) }?;
         for (slot, byte) in out.iter_mut().zip(accept_key(key)) {
             slot.write(byte);
         }
-        GufoWsAcceptStatus::Ok
+        Some(GufoWsAcceptStatus::Ok)
     })
 }
 
@@ -211,10 +172,7 @@ mod tests {
         let key = b"dGhlIHNhbXBsZSBub25jZQ==";
         assert_eq!(call(None, 24, ACCEPT_LEN).0, GufoWsAcceptStatus::Internal);
         for out_len in [0, 27, 29] {
-            assert_eq!(
-                call(Some(key), key.len(), out_len).0,
-                GufoWsAcceptStatus::Internal
-            );
+            assert_eq!(call(Some(key), key.len(), out_len).0, GufoWsAcceptStatus::Internal);
         }
         // SAFETY: `key` holds `key.len()` bytes; `out` is null.
         let status = unsafe {

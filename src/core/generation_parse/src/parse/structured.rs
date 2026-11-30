@@ -76,11 +76,7 @@ pub fn parse(
     }
     let trimmed = trim(raw);
     let held_opener = required && trimmed.is_empty() && !raw.is_empty() && is_prefix(raw, markers);
-    let content = if tool_only || held_opener {
-        raw
-    } else {
-        trimmed
-    };
+    let content = if tool_only || held_opener { raw } else { trimmed };
     quotes.reset(content, 0);
     let first = earliest(content, markers, quotes, 0);
     if !tools.is_empty()
@@ -104,11 +100,7 @@ pub fn parse(
         return Ok(native);
     }
     let tool_start = &markup.qwen_open;
-    let mut marker = if tool_only {
-        earliest(content, markers, quotes, 0)
-    } else {
-        0
-    };
+    let mut marker = if tool_only { earliest(content, markers, quotes, 0) } else { 0 };
     if tool_only && required && marker == NPOS {
         let held = held_prefix(content, content.len(), markers, quotes);
         if held > 0 {
@@ -141,10 +133,7 @@ pub fn parse(
                 call.text.try_reserve(part.len())?;
                 call.text.extend_from_slice(part);
                 if track && !part.is_empty() {
-                    call.spans.push(Span {
-                        begin: offset_in(source, part),
-                        size: part.len(),
-                    });
+                    call.spans.push(Span { begin: offset_in(source, part), size: part.len() });
                 }
                 Ok(())
             };

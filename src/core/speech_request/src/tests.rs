@@ -6,10 +6,7 @@
 use super::*;
 
 fn texts(names: &[&'static str]) -> &'static [GufoSpeechText] {
-    let texts: Vec<_> = names
-        .iter()
-        .map(|name| GufoSpeechText::new(name.as_bytes()))
-        .collect();
+    let texts: Vec<_> = names.iter().map(|name| GufoSpeechText::new(name.as_bytes())).collect();
     texts.leak()
 }
 
@@ -76,11 +73,7 @@ impl Host<'static> for Log {
     }
     fn reference_audio(&mut self, base64: &str) -> Outcome<'static, Result<(), &'static [u8]>> {
         self.events.push("audio".into());
-        Ok(if base64 == "bad" {
-            Err(b"not a WAV")
-        } else {
-            Ok(())
-        })
+        Ok(if base64 == "bad" { Err(b"not a WAV") } else { Ok(()) })
     }
     fn accept(&mut self, strings: &GufoSpeechStrings) -> Outcome<'static, ()> {
         // SAFETY: the decoder lends valid ranges during the call.
@@ -123,21 +116,16 @@ fn member(member: &str) -> String {
 }
 
 fn options(member_text: &str) -> Result<GufoSpeechOptions, &'static str> {
-    run(&member(member_text), &custom())
-        .0
-        .map_err(|failure| match failure {
-            Failure::Rejected(rejection) => rejection.code,
-            _ => "failed",
-        })
+    run(&member(member_text), &custom()).0.map_err(|failure| match failure {
+        Failure::Rejected(rejection) => rejection.code,
+        _ => "failed",
+    })
 }
 
 #[test]
 fn floats_narrow_then_must_be_finite() {
     let field = |name: &str, value: &str| options(&format!(r#""{name}":{value}"#));
-    assert_eq!(
-        field("temperature", "3.4028235e38").unwrap().temperature,
-        f32::MAX
-    );
+    assert_eq!(field("temperature", "3.4028235e38").unwrap().temperature, f32::MAX);
     assert_eq!(field("temperature", "3.5e38"), Err("invalid_sampling"));
     assert_eq!(field("temperature", "1e39"), Err("invalid_sampling"));
     // 1e-46 rounds to 0, which no temperature accepts; nor -0.
@@ -145,14 +133,8 @@ fn floats_narrow_then_must_be_finite() {
     assert_eq!(field("temperature", "-0"), Err("invalid_sampling"));
     assert_eq!(field("top_p", "1.00000001").unwrap().top_p, 1.0);
     assert_eq!(field("top_p", "1.0000001"), Err("invalid_sampling"));
-    assert_eq!(
-        field("subtalker_top_p", "0.5").unwrap().predictor_top_p,
-        0.5
-    );
-    assert_eq!(
-        field("repetition_penalty", "\"1\""),
-        Err("invalid_sampling")
-    );
+    assert_eq!(field("subtalker_top_p", "0.5").unwrap().predictor_top_p, 0.5);
+    assert_eq!(field("repetition_penalty", "\"1\""), Err("invalid_sampling"));
 }
 
 #[test]
@@ -164,23 +146,11 @@ fn unsigned_numbers_are_bounded_integers() {
     assert_eq!(field("seed", "1.5"), Err("invalid_seed"));
     assert_eq!(field("seed", "null"), Err("invalid_seed"));
     assert_eq!(field("seed", "\"1\""), Err("invalid_seed"));
-    assert_eq!(
-        field("max_new_tokens", "8192").unwrap().max_new_tokens,
-        8192
-    );
-    assert_eq!(
-        field("max_new_tokens", "8193"),
-        Err("invalid_max_new_tokens")
-    );
+    assert_eq!(field("max_new_tokens", "8192").unwrap().max_new_tokens, 8192);
+    assert_eq!(field("max_new_tokens", "8193"), Err("invalid_max_new_tokens"));
     assert_eq!(field("max_new_tokens", "-0"), Err("invalid_max_new_tokens"));
-    assert_eq!(
-        field("top_k", "4294967295").unwrap().top_k,
-        u32::MAX as usize
-    );
-    assert_eq!(
-        field("subtalker_top_k", "4294967296"),
-        Err("invalid_sampling")
-    );
+    assert_eq!(field("top_k", "4294967295").unwrap().top_k, u32::MAX as usize);
+    assert_eq!(field("subtalker_top_k", "4294967296"), Err("invalid_sampling"));
     let greedy = field("greedy", "true").unwrap();
     assert_eq!((greedy.sample, greedy.predictor_sample), (0, 0));
     let greedy = options(r#""greedy":true,"subtalker_dosample":true"#).unwrap();
@@ -196,14 +166,8 @@ fn the_fallback_voice_is_a_listed_default_or_the_first() {
         ..custom()
     };
     let body = r#"{"model":"m","input":"hi"}"#;
-    assert_eq!(
-        outcome(body, &open(b"vivian", &["ryan", "vivian"])),
-        "hi|vivian|||"
-    );
-    assert_eq!(
-        outcome(body, &open(b"other", &["ryan", "vivian"])),
-        "hi|ryan|||"
-    );
+    assert_eq!(outcome(body, &open(b"vivian", &["ryan", "vivian"])), "hi|vivian|||");
+    assert_eq!(outcome(body, &open(b"other", &["ryan", "vivian"])), "hi|ryan|||");
     assert_eq!(outcome(body, &open(b"", &["ryan", "vivian"])), "hi|ryan|||");
     assert_eq!(outcome(body, &open(b"vivian", &[])), "invalid_voice");
     assert_eq!(outcome(body, &open(b"", &[])), "invalid_voice");
@@ -214,25 +178,12 @@ fn input_size_counts_unescaped_bytes() {
     let body = |text: &str| format!(r#"{{"model":"m","input":"{text}","voice":"ryan"}}"#);
     let limit = "a".repeat(MAX_INPUT_BYTES);
     assert!(run(&body(&limit), &custom()).0.is_ok());
-    assert_eq!(
-        outcome(&body(&format!("{limit}a")), &custom()),
-        "input_too_large"
-    );
+    assert_eq!(outcome(&body(&format!("{limit}a")), &custom()), "input_too_large");
     // 16383 bytes and a two-byte character, escaped or not.
     let short = &limit[1..];
-    assert_eq!(
-        outcome(&body(&format!("{short}é")), &custom()),
-        "input_too_large"
-    );
-    assert_eq!(
-        outcome(&body(&format!("{short}\\u00e9")), &custom()),
-        "input_too_large"
-    );
-    assert!(
-        run(&body(&format!("{}\\u00e9", &limit[2..])), &custom())
-            .0
-            .is_ok()
-    );
+    assert_eq!(outcome(&body(&format!("{short}é")), &custom()), "input_too_large");
+    assert_eq!(outcome(&body(&format!("{short}\\u00e9")), &custom()), "input_too_large");
+    assert!(run(&body(&format!("{}\\u00e9", &limit[2..])), &custom()).0.is_ok());
 }
 
 #[test]
@@ -241,14 +192,8 @@ fn callbacks_follow_the_check_order() {
     // No model lookup after a type failure.
     assert!(events(r#"{"model":"m","input":1}"#, &custom()).is_empty());
     // The preset lookup follows the voice, language and instructions checks.
-    assert_eq!(
-        events(r#"{"model":"m","input":"hi","voice":"x"}"#, &base()),
-        ["model"]
-    );
-    assert_eq!(
-        events(r#"{"model":"m","input":"hi","language":1}"#, &base()),
-        ["model"]
-    );
+    assert_eq!(events(r#"{"model":"m","input":"hi","voice":"x"}"#, &base()), ["model"]);
+    assert_eq!(events(r#"{"model":"m","input":"hi","language":1}"#, &base()), ["model"]);
     let preset = r#"{"model":"m","input":"hi","voice":"it","stream_format":1}"#;
     assert_eq!(events(preset, &base()), ["model", "preset"]);
     // The reference audio follows the text type check and precedes the
@@ -258,34 +203,22 @@ fn callbacks_follow_the_check_order() {
             r#"{{"model":"m","input":"hi","reference_audio":"QQ==","reference_text":"t"{extra}}}"#
         )
     };
-    assert_eq!(
-        events(&clone(r#","stream_format":1"#), &base()),
-        ["model", "preset", "audio"]
-    );
+    assert_eq!(events(&clone(r#","stream_format":1"#), &base()), ["model", "preset", "audio"]);
     let typed = r#"{"model":"m","input":"hi","reference_audio":"QQ==","reference_text":1,
         "voice_clone_mode":"speaker_embedding_only"}"#;
     assert_eq!(run(typed, &base()).1, ["model", "preset"]);
     assert_eq!(outcome(typed, &base()), "invalid_parameter_type");
     let untyped = r#"{"model":"m","input":"hi","reference_audio":"QQ==","reference_text":1}"#;
     assert_eq!(outcome(untyped, &base()), "missing_reference_text");
-    assert_eq!(
-        outcome(&clone("").replace("QQ==", "bad"), &base()),
-        "invalid_reference_audio"
-    );
+    assert_eq!(outcome(&clone("").replace("QQ==", "bad"), &base()), "invalid_reference_audio");
     assert_eq!(outcome(&clone(""), &base()), "hi|voice-clone|||t");
     // The caller applies the preset and default languages.
     let voice = |voice: &str, extra: &str| {
         format!(r#"{{"model":"m","input":"hi","voice":"{voice}"{extra}}}"#)
     };
     assert_eq!(outcome(&voice("it", ""), &base()), "hi|it|||");
-    assert_eq!(
-        outcome(&voice("it", r#","language":"german""#), &base()),
-        "hi|it|german||"
-    );
-    assert_eq!(
-        outcome(&voice("it", r#","reference_text":null"#), &base()),
-        "unsupported_field"
-    );
+    assert_eq!(outcome(&voice("it", r#","language":"german""#), &base()), "hi|it|german||");
+    assert_eq!(outcome(&voice("it", r#","reference_text":null"#), &base()), "unsupported_field");
     // A rejection after the voice accepts nothing.
     let (result, events) = run(&voice("it", r#","speed":2"#), &base());
     assert!(matches!(result, Err(Failure::Rejected(_))));
@@ -332,11 +265,7 @@ unsafe extern "C" fn audio(
     let null_out = calls(context).null_out;
     // SAFETY: the decoder passes writable outputs.
     unsafe {
-        *error = if null_out {
-            std::ptr::null()
-        } else {
-            b"x".as_ptr()
-        };
+        *error = if null_out { std::ptr::null() } else { b"x".as_ptr() };
         *len = 1;
     }
     called(context, "reference_audio", c_int::from(null_out))
@@ -411,26 +340,15 @@ fn abi_accepts_and_writes_options() {
     let mut calls = Calls::default();
     let (status, options) = abi(BODY, &raw(texts(&["voice-clone"])), &HOST, &mut calls);
     assert_eq!(status, GufoSpeechDecode::Accepted);
-    assert_eq!(
-        calls.calls,
-        ["serves_model", "preset", "reference_audio", "accept"]
-    );
+    assert_eq!(calls.calls, ["serves_model", "preset", "reference_audio", "accept"]);
     assert_eq!((options.seed, options.sample), (7, 1));
     let mut calls = Calls::default();
-    let (status, options) = abi(
-        &BODY.replace("hi", ""),
-        &raw(texts(&["voice-clone"])),
-        &HOST,
-        &mut calls,
-    );
+    let (status, options) =
+        abi(&BODY.replace("hi", ""), &raw(texts(&["voice-clone"])), &HOST, &mut calls);
     assert_eq!(status, GufoSpeechDecode::Rejected);
     assert_eq!(
         calls.rejected,
-        Some((
-            400,
-            "missing_input".into(),
-            "'input' must not be empty".into()
-        ))
+        Some((400, "missing_input".into(), "'input' must not be empty".into()))
     );
     assert_eq!(options, defaults());
 }
@@ -438,16 +356,9 @@ fn abi_accepts_and_writes_options() {
 #[test]
 fn abi_callback_failures_stop_at_once() {
     let voices = texts(&["voice-clone"]);
-    for (fail, made) in [
-        ("serves_model", 1),
-        ("preset", 2),
-        ("reference_audio", 3),
-        ("accept", 4),
-    ] {
-        let mut calls = Calls {
-            fail,
-            ..Calls::default()
-        };
+    for (fail, made) in [("serves_model", 1), ("preset", 2), ("reference_audio", 3), ("accept", 4)]
+    {
+        let mut calls = Calls { fail, ..Calls::default() };
         let (status, options) = abi(BODY, &raw(voices), &HOST, &mut calls);
         assert_eq!(status, GufoSpeechDecode::Stopped, "{fail}");
         assert_eq!(calls.calls.len(), made, "{fail}");
@@ -467,14 +378,7 @@ fn abi_caller_errors_are_internal() {
         let mut calls = Calls::default();
         // SAFETY: each call passes null only where the decoder must refuse it.
         let status = unsafe {
-            gufo_speech_decode(
-                body,
-                len,
-                conditioning,
-                options,
-                host,
-                (&raw mut calls).cast(),
-            )
+            gufo_speech_decode(body, len, conditioning, options, host, (&raw mut calls).cast())
         };
         assert_eq!(status, GufoSpeechDecode::Internal);
     };
@@ -482,80 +386,31 @@ fn abi_caller_errors_are_internal() {
     let mut options = defaults();
     let good = raw(voices);
     internal(std::ptr::null(), 1, &good, &mut options, &HOST);
-    internal(
-        body.as_ptr(),
-        body.len(),
-        std::ptr::null(),
-        &mut options,
-        &HOST,
-    );
-    internal(
-        body.as_ptr(),
-        body.len(),
-        &good,
-        std::ptr::null_mut(),
-        &HOST,
-    );
-    internal(
-        body.as_ptr(),
-        body.len(),
-        &good,
-        &mut options,
-        std::ptr::null(),
-    );
+    internal(body.as_ptr(), body.len(), std::ptr::null(), &mut options, &HOST);
+    internal(body.as_ptr(), body.len(), &good, std::ptr::null_mut(), &HOST);
+    internal(body.as_ptr(), body.len(), &good, &mut options, std::ptr::null());
     let mut missing = HOST;
     missing.accept = None;
     internal(body.as_ptr(), body.len(), &good, &mut options, &missing);
-    let no_voices = GufoSpeechConditioning {
-        voices: std::ptr::null(),
-        ..raw(voices)
-    };
+    let no_voices = GufoSpeechConditioning { voices: std::ptr::null(), ..raw(voices) };
     internal(body.as_ptr(), body.len(), &no_voices, &mut options, &HOST);
-    let null_entry = [GufoSpeechText {
-        data: std::ptr::null(),
-        len: 1,
-    }];
-    internal(
-        body.as_ptr(),
-        body.len(),
-        &raw(&null_entry),
-        &mut options,
-        &HOST,
-    );
+    let null_entry = [GufoSpeechText { data: std::ptr::null(), len: 1 }];
+    internal(body.as_ptr(), body.len(), &raw(&null_entry), &mut options, &HOST);
     let null_default = GufoSpeechConditioning {
-        default_voice: GufoSpeechText {
-            data: std::ptr::null(),
-            len: 1,
-        },
+        default_voice: GufoSpeechText { data: std::ptr::null(), len: 1 },
         ..raw(voices)
     };
-    internal(
-        body.as_ptr(),
-        body.len(),
-        &null_default,
-        &mut options,
-        &HOST,
-    );
+    internal(body.as_ptr(), body.len(), &null_default, &mut options, &HOST);
     for (reference_audio, instructions) in [(3, 1), (2, 3)] {
-        let mode = GufoSpeechConditioning {
-            reference_audio,
-            instructions,
-            ..raw(voices)
-        };
+        let mode = GufoSpeechConditioning { reference_audio, instructions, ..raw(voices) };
         internal(body.as_ptr(), body.len(), &mode, &mut options, &HOST);
     }
     assert_eq!(options, defaults());
     // A null error message with a nonzero length.
-    let mut calls = Calls {
-        null_out: true,
-        ..Calls::default()
-    };
+    let mut calls = Calls { null_out: true, ..Calls::default() };
     let (status, _) = abi(BODY, &raw(voices), &HOST, &mut calls);
     assert_eq!(
         (status, calls.calls.as_slice()),
-        (
-            GufoSpeechDecode::Internal,
-            &["serves_model", "preset", "reference_audio"][..]
-        )
+        (GufoSpeechDecode::Internal, &["serves_model", "preset", "reference_audio"][..])
     );
 }

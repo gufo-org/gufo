@@ -29,9 +29,5 @@ impl From<std::collections::TryReserveError> for Failure {
 
 /// `BadRequest(message, code)`.
 pub fn bad_request<T>(code: &'static str, message: impl Into<String>) -> Outcome<T> {
-    Err(Failure::Rejected(Rejection {
-        status: 400,
-        code,
-        message: message.into(),
-    }))
+    Err(Failure::Rejected(Rejection { status: 400, code, message: message.into() }))
 }

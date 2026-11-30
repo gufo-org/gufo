@@ -90,10 +90,7 @@ mod tests {
         assert_eq!(decode(&[b"\xE2\x82", b"\xAC"]), "€".as_bytes());
         assert_eq!(decode(&[b"a\xFFb"]), "a\u{fffd}b".as_bytes());
         assert_eq!(decode(&[b"\xE2\x82"]), "\u{fffd}".as_bytes());
-        assert_eq!(
-            decode(&[b"\xED\xA0\x80"]),
-            "\u{fffd}\u{fffd}\u{fffd}".as_bytes()
-        );
+        assert_eq!(decode(&[b"\xED\xA0\x80"]), "\u{fffd}\u{fffd}\u{fffd}".as_bytes());
         assert_eq!(decode(&[b"\xF0\x9F", b"\x98", b"\x80!"]), "😀!".as_bytes());
     }
 }

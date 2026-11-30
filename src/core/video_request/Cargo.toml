@@ -10,3 +10,6 @@ license.workspace = true
 gufo-ffi = { path = "../ffi" }
 gufo-http = { path = "../http" }
 gufo-json = { path = "../json" }
+
+[dev-dependencies]
+gufo-ffi = { path = "../ffi", features = ["testing"] }

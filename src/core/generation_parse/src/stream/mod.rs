@@ -59,15 +59,8 @@ impl Stream {
     ) -> Result<(), Error> {
         self.filter.push(bytes, false, &self.config, sink)?;
         if !self.config.buffered && self.filter.in_tools() && self.config.markup.native {
-            let generated = parse(
-                self.filter.raw(),
-                &self.config,
-                false,
-                true,
-                false,
-                &mut self.quotes,
-                host,
-            )?;
+            let generated =
+                parse(self.filter.raw(), &self.config, false, true, false, &mut self.quotes, host)?;
             self.tools.update(&generated.calls, sink)?;
         }
         Ok(())
