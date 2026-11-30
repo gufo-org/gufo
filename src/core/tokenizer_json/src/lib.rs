@@ -173,19 +173,10 @@ pub unsafe extern "C" fn gufo_tokenizer_json_parse(
     })
 }
 
-/// Frees a `GufoTokenizerJson` handle. Null is a no-op.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `gufo_tokenizer_json_parse`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tokenizer_json_free(handle: *mut GufoTokenizerJson) {
-    guard((), || {
-        if !handle.is_null() {
-            // SAFETY: caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(handle) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a `GufoTokenizerJson` handle. Null is a no-op.
+    /// `handle` comes from `gufo_tokenizer_json_parse`.
+    gufo_tokenizer_json_free(GufoTokenizerJson)
 }
 
 /// Fills `out` with borrowed metadata views valid for the lifetime of `handle`.

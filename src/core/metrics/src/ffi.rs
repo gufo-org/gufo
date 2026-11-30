@@ -63,12 +63,8 @@ pub extern "C" fn gufo_metrics_registry_new() -> *mut c_void {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_metrics_registry_free(registry: *mut c_void) {
-    guard((), || {
-        if !registry.is_null() {
-            // SAFETY: the caller owns the registry and gives it up here.
-            drop(unsafe { Box::from_raw(registry.cast::<Registry>()) });
-        }
-    })
+    // SAFETY: the caller owns the registry and gives it up here.
+    unsafe { gufo_ffi::free_box(registry.cast::<Registry>()) }
 }
 
 /// # Safety

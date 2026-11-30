@@ -528,20 +528,10 @@ pub unsafe extern "C" fn gufo_realtime_voice_new(
     })
 }
 
-/// Frees a Realtime voice session handle. Null is a no-op.
-///
-/// # Safety
-/// `session` must be null or a pointer returned by `gufo_realtime_voice_new`
-/// that has not yet been freed and is no longer referenced by any thread.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_realtime_voice_free(session: *mut GufoRealtimeVoice) {
-    guard((), || {
-        if !session.is_null() {
-            // SAFETY: caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(session) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a Realtime voice session handle. Null is a no-op.
+    /// `handle` comes from `gufo_realtime_voice_new`.
+    gufo_realtime_voice_free(GufoRealtimeVoice)
 }
 
 /// Formats and sends a `session_unavailable` server error event.

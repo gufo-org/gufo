@@ -466,17 +466,10 @@ pub unsafe extern "C" fn gufo_chat_stream_new(
     })
 }
 
-/// # Safety
-/// `stream` must be null or a live handle returned by `gufo_chat_stream_new`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_chat_stream_free(stream: *mut GufoChatStream) {
-    guard((), || {
-        if !stream.is_null() {
-            // SAFETY: caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(stream) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_chat_stream_new`.
+    gufo_chat_stream_free(GufoChatStream)
 }
 
 /// # Safety
@@ -805,17 +798,10 @@ pub unsafe extern "C" fn gufo_responses_output_new(
     })
 }
 
-/// # Safety
-/// `output` must be null or a live handle returned by `gufo_responses_output_new`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_responses_output_free(output: *mut GufoResponsesOutput) {
-    guard((), || {
-        if !output.is_null() {
-            // SAFETY: caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(output) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_responses_output_new`.
+    gufo_responses_output_free(GufoResponsesOutput)
 }
 
 /// # Safety
@@ -1069,17 +1055,10 @@ pub unsafe extern "C" fn gufo_anthropic_output_new(
     })
 }
 
-/// # Safety
-/// `output` must be null or a live handle returned by `gufo_anthropic_output_new`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_anthropic_output_free(output: *mut GufoAnthropicOutput) {
-    guard((), || {
-        if !output.is_null() {
-            // SAFETY: caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(output) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_anthropic_output_new`.
+    gufo_anthropic_output_free(GufoAnthropicOutput)
 }
 
 /// # Safety

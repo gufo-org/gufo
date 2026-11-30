@@ -238,17 +238,10 @@ pub unsafe extern "C" fn gufo_http_server_stop(server: *mut GufoHttpServer) {
     });
 }
 
-/// # Safety
-/// `server` must be null or a pointer from `gufo_http_server_start` freed once.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_http_server_free(server: *mut GufoHttpServer) {
-    guard((), || {
-        if !server.is_null() {
-            // SAFETY: caller transfers ownership of `server` once.
-            drop(unsafe { Box::from_raw(server) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_http_server_start`.
+    gufo_http_server_free(GufoHttpServer)
 }
 
 /// # Safety
@@ -587,16 +580,8 @@ pub unsafe extern "C" fn gufo_loading_responder_stop(responder: *mut GufoLoading
     });
 }
 
-/// # Safety
-/// `responder` must be null or a pointer from `gufo_loading_responder_start`
-/// freed once.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_loading_responder_free(responder: *mut GufoLoadingResponder) {
-    guard((), || {
-        if !responder.is_null() {
-            // SAFETY: caller transfers ownership of `responder` once.
-            drop(unsafe { Box::from_raw(responder) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_loading_responder_start`.
+    gufo_loading_responder_free(GufoLoadingResponder)
 }

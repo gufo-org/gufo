@@ -197,19 +197,10 @@ pub unsafe extern "C" fn gufo_speech_stream_new(
     })
 }
 
-/// Frees a session. Null is a no-op.
-///
-/// # Safety
-/// `stream` is null or a live handle from `gufo_speech_stream_new`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_speech_stream_free(stream: *mut GufoSpeechStream) {
-    guard((), || {
-        if !stream.is_null() {
-            // SAFETY: the caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(stream) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a session. Null is a no-op.
+    /// `handle` comes from `gufo_speech_stream_new`.
+    gufo_speech_stream_free(GufoSpeechStream)
 }
 
 /// Handles one client text message and returns 0 to keep reading, 1000 to

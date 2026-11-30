@@ -345,19 +345,10 @@ pub unsafe extern "C" fn gufo_json_schema_regex_tables(
     })
 }
 
-/// Frees a compiled pattern; null is ignored.
-///
-/// # Safety
-/// `regex` came from `gufo_json_schema_regex_compile` and is not used again.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_json_schema_regex_free(regex: *mut GufoJsonSchemaRegex) {
-    guard((), || {
-        if !regex.is_null() {
-            // SAFETY: the caller transfers a handle from `Box::into_raw`.
-            drop(unsafe { Box::from_raw(regex) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a compiled pattern; null is ignored.
+    /// `handle` comes from `gufo_json_schema_regex_compile`.
+    gufo_json_schema_regex_free(GufoJsonSchemaRegex)
 }
 
 /// Checks the string keywords `minLength`, `maxLength`, `pattern` and
@@ -552,19 +543,10 @@ pub unsafe extern "C" fn gufo_json_schema_number_accept(
     })
 }
 
-/// Frees a number lexeme; null is ignored.
-///
-/// # Safety
-/// `number` came from `gufo_json_schema_number_new` and is not used again.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_json_schema_number_free(number: *mut GufoJsonSchemaNumber) {
-    guard((), || {
-        if !number.is_null() {
-            // SAFETY: the caller transfers a handle from `Box::into_raw`.
-            drop(unsafe { Box::from_raw(number) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a number lexeme; null is ignored.
+    /// `handle` comes from `gufo_json_schema_number_new`.
+    gufo_json_schema_number_free(GufoJsonSchemaNumber)
 }
 
 /// Reports the exact least common multiple of two `multipleOf` values to

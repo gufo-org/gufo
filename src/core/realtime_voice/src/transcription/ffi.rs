@@ -308,20 +308,11 @@ pub unsafe extern "C" fn gufo_realtime_transcription_new(
     })
 }
 
-/// Frees a session with the live stream and detector it holds. Null is a
-/// no-op.
-///
-/// # Safety
-/// `session` is null or a live handle from `gufo_realtime_transcription_new`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_realtime_transcription_free(session: *mut GufoRealtimeTranscription) {
-    guard((), || {
-        if !session.is_null() {
-            // SAFETY: the caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(session) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a session with the live stream and detector it holds. Null is a
+    /// no-op.
+    /// `handle` comes from `gufo_realtime_transcription_new`.
+    gufo_realtime_transcription_free(GufoRealtimeTranscription)
 }
 
 /// OK while the socket is open, CLOSED once it closed, INTERNAL on invalid

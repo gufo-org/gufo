@@ -99,18 +99,10 @@ pub unsafe extern "C" fn gufo_sha256_finish(state: *mut GufoSha256, out: *mut u8
     })
 }
 
-/// # Safety
-/// `state` is null or a live state, freed once.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_sha256_free(state: *mut GufoSha256) {
-    guard((), || {
-        if !state.is_null() {
-            // SAFETY: `boxed` made `state` with `Box::into_raw`, and the caller
-            // frees it once.
-            drop(unsafe { Box::from_raw(state) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_sha256_new` or `gufo_sha256_clone`.
+    gufo_sha256_free(GufoSha256)
 }
 
 #[cfg(test)]

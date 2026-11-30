@@ -4,7 +4,7 @@
 mod frames;
 mod handshake;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, try_box};
 use std::ffi::{c_int, c_void};
 use std::mem::MaybeUninit;
 
@@ -52,33 +52,10 @@ pub extern "C" fn gufo_ws_reader_new(max_message: usize) -> *mut GufoWsReader {
     })
 }
 
-/// Moves `value` to the heap like `Box::new`, but returns null when memory
-/// runs out instead of aborting the process.
-fn try_box<T>(value: T) -> *mut T {
-    let mut slot = Vec::new();
-    if slot.try_reserve_exact(1).is_err() {
-        return std::ptr::null_mut();
-    }
-    slot.push(value);
-    // One element fills the reserved capacity, so no reallocation happens,
-    // and `[T; 1]` has the layout of `T`: `Box::<T>::from_raw` frees it.
-    Box::<[T; 1]>::try_from(slot.into_boxed_slice())
-        .map_or(std::ptr::null_mut(), |boxed| Box::into_raw(boxed).cast())
-}
-
-/// # Safety
-/// `reader` is null or comes from `gufo_ws_reader_new` and is not used
-/// afterwards.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_ws_reader_free(reader: *mut GufoWsReader) {
-    guard((), || {
-        if !reader.is_null() {
-            // SAFETY: the caller passes a reader from `gufo_ws_reader_new` once,
-            // allocated by the global allocator with the layout of the reader.
-            drop(unsafe { Box::from_raw(reader) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_ws_reader_new`.
+    gufo_ws_reader_free(GufoWsReader)
 }
 
 /// Reads the next event through `read` into `*event`. Pongs are skipped and

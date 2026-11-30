@@ -111,18 +111,10 @@ pub unsafe extern "C" fn gufo_png_decode(
     })
 }
 
-/// # Safety
-/// `decoder` is null or comes from `gufo_png_open` and is not yet closed.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_png_close(decoder: *mut GufoPngDecoder) {
-    guard((), || {
-        if !decoder.is_null() {
-            // SAFETY: `gufo_png_open` made `decoder` with `Box::into_raw`, and the
-            // caller closes it once.
-            drop(unsafe { Box::from_raw(decoder) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_png_open`.
+    gufo_png_close(GufoPngDecoder)
 }
 
 /// # Safety

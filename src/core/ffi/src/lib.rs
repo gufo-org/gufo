@@ -11,6 +11,54 @@ pub fn guard<T>(fallback: T, call: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or(fallback)
 }
 
+/// Moves `value` to the heap like `Box::new`, but returns null when memory
+/// runs out instead of aborting the process.
+pub fn try_box<T>(value: T) -> *mut T {
+    let mut slot = Vec::new();
+    if slot.try_reserve_exact(1).is_err() {
+        return std::ptr::null_mut();
+    }
+    slot.push(value);
+    // One element fills the reserved capacity, so no reallocation happens,
+    // and `[T; 1]` has the layout of `T`: `Box::<T>::from_raw` frees it.
+    Box::<[T; 1]>::try_from(slot.into_boxed_slice())
+        .map_or(std::ptr::null_mut(), |boxed| Box::into_raw(boxed).cast())
+}
+
+/// Drops a boxed handle; null is a no-op, and a panic in `Drop` is caught.
+///
+/// # Safety
+/// `handle` is null, or came from `try_box` or `Box::into_raw` for `T` and is
+/// not used afterwards.
+#[allow(unsafe_code)]
+pub unsafe fn free_box<T>(handle: *mut T) {
+    guard((), || {
+        if !handle.is_null() {
+            // SAFETY: the caller transfers ownership of a live box once.
+            drop(unsafe { Box::from_raw(handle) });
+        }
+    });
+}
+
+/// Exports `name(handle: *mut T)`, which frees a handle through `free_box`.
+/// The doc comments passed in name the constructor that made the handle.
+#[macro_export]
+macro_rules! export_free {
+    ($(#[$meta:meta])* $name:ident($handle:ty)) => {
+        $(#[$meta])*
+        ///
+        /// # Safety
+        /// `handle` is null, or came from the constructor named above and is
+        /// not used afterwards.
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $name(handle: *mut $handle) {
+            // SAFETY: this function's contract is `free_box`'s.
+            unsafe { $crate::free_box(handle) }
+        }
+    };
+}
+
 /// Borrow a C input, accepting null only for an empty slice.
 ///
 /// # Safety
@@ -90,6 +138,23 @@ mod tests {
     fn panic_reports_fallback() {
         assert_eq!(guard(7, || 3), 3);
         assert_eq!(guard(7, || panic!("boundary failure")), 7);
+    }
+
+    export_free! {
+        /// Frees a handle from `try_box`.
+        gufo_ffi_test_free(Vec<u8>)
+    }
+
+    #[test]
+    fn frees_null_and_boxed_handles() {
+        // SAFETY: null is a no-op, and `try_box` made the other handle.
+        unsafe {
+            gufo_ffi_test_free(std::ptr::null_mut());
+            let handle = try_box(vec![1u8, 2]);
+            assert!(!handle.is_null());
+            assert_eq!(*handle, [1, 2]);
+            gufo_ffi_test_free(handle);
+        }
     }
 
     #[test]
