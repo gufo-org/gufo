@@ -48,6 +48,19 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def json_scalars(value):
+    """Yields every key and scalar value of a decoded JSON document."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from json_scalars(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from json_scalars(item)
+    else:
+        yield value
+
+
 def _head_fields(head):
     lines = head.split(b"\r\n")
     path = lines[0].split(b" ")[1].decode("ascii")
@@ -275,9 +288,15 @@ with running() as server:
           "benchmark schema")
     check(report["artifactType"] == "interfaceBenchmark", "artifact type")
     check(report["model"]["id"] == "test-model", "served model not recorded")
-    for leaked in ("127.0.0.1", str(server.server_address[1]), "hello",
-                   '"abc"', "basePath"):
+    for leaked in ("127.0.0.1", "hello", '"abc"', "basePath"):
         check(leaked not in serialized, f"artifact leaks {leaked!r}")
+    # The port's digits can turn up inside a timing float, so look for it
+    # only in strings and as a whole number.
+    port = server.server_address[1]
+    for value in json_scalars(report):
+        check(not (isinstance(value, str) and str(port) in value)
+              and not (type(value) is int and value == port),
+              f"artifact leaks port {port}: {value!r}")
     check(report["endpoint"] == {"tls": False, "hasBasePath": False},
           f"endpoint record: {report['endpoint']}")
     workload = report["workload"]
