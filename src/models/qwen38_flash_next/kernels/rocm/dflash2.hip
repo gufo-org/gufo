@@ -1721,6 +1721,123 @@ void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst) {
 namespace gufo::models::qwen38_flash_next::d2 {
 namespace {
 // f.template operator()<NW, NTILES, MAX_I>() for `nrows` activation rows.
+// k_gemv_q4k with MT 16-row weight tiles per block (each activation
+// fragment serves MT tiles) over NT 16-row activation tiles: a wave loads
+// its unit's weights first, and every thread shares the final sums. One
+// tile of each (up to 16 rows) beats k_gemv_q4k by 5% on the drafter's
+// 8-row GEMVs; more weight tiles lose (registers), and k_gemv_q4k stays
+// faster from 32 rows.
+template<int NW, int MT, int NT, int MAX_I>
+__global__ void __launch_bounds__(NW * 32)
+    k_gemv_q4k_mt(Q4kSet set, int K, const v4i* __restrict__ qa,
+                  const float* __restrict__ qs, const float* __restrict__ xs,
+                  int nrows) {
+  const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const int c16 = lane & 15, half = lane >> 4;
+  int by = blockIdx.x, mi = 0;
+  while (mi + 1 < set.n && by >= set.blocks[mi])
+    by -= set.blocks[mi++];
+  const int r0 = by * 16 * MT;
+  const int nsb = K / 256, nb = K / 32, nunits = nsb * 4;
+  const size_t rowb = (size_t)nsb * 144;
+  const uint8_t* __restrict__ Wrow = set.w[mi] + (size_t)(r0 + c16) * rowb;
+  float acc[MT][NT][MAX_I];
+#pragma unroll
+  for (int t = 0; t < MT; ++t)
+#pragma unroll
+    for (int a = 0; a < NT; ++a)
+#pragma unroll
+      for (int i = 0; i < MAX_I; ++i)
+        acc[t][a][i] = 0.f;
+  const v8i z = {0, 0, 0, 0, 0, 0, 0, 0};
+  const int mask = 0x0F0F0F0F;
+  for (int u = wave; u < nunits; u += NW) {
+    const int sbk = u >> 2, p = u & 3;
+    v4i hd[MT], q0[MT], q1[MT];
+#pragma unroll
+    for (int t = 0; t < MT; ++t) {
+      const uint8_t* blk = Wrow + (size_t)t * 16 * rowb + (size_t)sbk * 144;
+      hd[t] = *(const v4i*)blk;
+      q0[t] = *(const v4i*)(blk + 16 + 32 * p);
+      q1[t] = *(const v4i*)(blk + 32 + 32 * p);
+    }
+#pragma unroll
+    for (int hi = 0; hi < 2; ++hi) {
+      const int j = 2 * p + hi;
+      const int b = sbk * 8 + j;
+      float ws[MT], wm[MT];
+      v4i w0[MT], w1[MT];
+#pragma unroll
+      for (int t = 0; t < MT; ++t) {
+        const float d =
+            __half2float(__ushort_as_half((unsigned short)(hd[t].x & 0xFFFF)));
+        const float dmin = __half2float(
+            __ushort_as_half((unsigned short)((unsigned)hd[t].x >> 16)));
+        const int sw[3] = {hd[t].y, hd[t].z, hd[t].w};
+#define SB(i) ((sw[(i) >> 2] >> (8 * ((i) & 3))) & 0xFF)
+        int scj, mj;
+        if (j < 4) {
+          scj = SB(j) & 63;
+          mj = SB(j + 4) & 63;
+        } else {
+          scj = (SB(j + 4) & 0xF) | ((SB(j - 4) >> 6) << 4);
+          mj = (SB(j + 4) >> 4) | ((SB(j) >> 6) << 4);
+        }
+#undef SB
+        ws[t] = d * scj;
+        wm[t] = dmin * mj;
+        w0[t] = hi ? (q0[t] >> 4) & mask : q0[t] & mask;
+        w1[t] = hi ? (q1[t] >> 4) & mask : q1[t] & mask;
+      }
+#pragma unroll
+      for (int a = 0; a < NT; ++a) {
+        const size_t tb = (size_t)a * nb + b;
+        const v4i a0 = qa[tb * 32 + c16], a1 = qa[tb * 32 + c16 + 16];
+        float sa[MAX_I], sx[MAX_I];
+        row_vals<MAX_I>(qs, tb, half, sa);
+        row_vals<MAX_I>(xs, tb, half, sx);
+#pragma unroll
+        for (int t = 0; t < MT; ++t) {
+          v8i c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true,
+                                                             w0[t], z, false);
+          c = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, w1[t],
+                                                         c, false);
+#pragma unroll
+          for (int i = 0; i < MAX_I; ++i)
+            acc[t][a][i] += ws[t] * sa[i] * (float)c[i] - wm[t] * sx[i];
+        }
+      }
+    }
+  }
+  // reduce over the waves: thread -> (weight tile, activation row, column)
+  constexpr int RPT = MAX_I * 2;
+  __shared__ float red[NW][MT][RPT][16];
+  float* y = set.y[mi];
+  const int M = set.m[mi];
+#pragma unroll
+  for (int a = 0; a < NT; ++a) {
+    if (a > 0)
+      __syncthreads();
+#pragma unroll
+    for (int t = 0; t < MT; ++t)
+#pragma unroll
+      for (int i = 0; i < MAX_I; ++i)
+        red[wave][t][2 * i + half][c16] = acc[t][a][i];
+    __syncthreads();
+    for (int e = threadIdx.x; e < MT * RPT * 16; e += NW * 32) {
+      const int t = e / (RPT * 16), tr = (e / 16) % RPT, c = e % 16;
+      const int gr = a * 16 + tr;
+      if (gr < nrows) {
+        float sum = 0.f;
+#pragma unroll
+        for (int w = 0; w < NW; ++w)
+          sum += red[w][t][tr][c];
+        y[(size_t)gr * M + r0 + 16 * t + c] = sum;
+      }
+    }
+  }
+}
+
 template<int NW, class F>
 void LaunchRows(int nrows, F&& f) {
   if (nrows <= 8)
@@ -1801,9 +1918,16 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
     Chk("q6k gemv");
     return;
   }
-  LaunchRows<NW>(nrows, [&]<int W, int T, int I>() {
-    k_gemv_q4k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
-  });
+  if (nrows <= 8)
+    k_gemv_q4k_mt<NW, 1, 1, 4>
+        <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+  else if (nrows <= 16)
+    k_gemv_q4k_mt<NW, 1, 1, 8>
+        <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+  else
+    LaunchRows<NW>(nrows, [&]<int W, int T, int I>() {
+      k_gemv_q4k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+    });
   Chk("q4k gemv");
 }
 }  // namespace gufo::models::qwen38_flash_next::d2

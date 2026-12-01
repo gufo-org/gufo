@@ -649,7 +649,7 @@ int main() {
       {640, 2560}, {2560, 7680}, {1024, 2560}, {256, 2560}, {2560, 12800}};
   for (const int type : {12, 14, 10})
     for (const auto& s : shapes)
-      for (const int rows : {1, 8, 40}) {
+      for (const int rows : {1, 8, 12, 40}) {
         const double e = CheckGemv(type, s.m, s.k, rows, rng, sc);
         std::printf("gemv type %d %dx%d rows %d: rel err %.2e\n", type, s.m,
                     s.k, rows, e);
