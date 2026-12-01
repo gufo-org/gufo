@@ -687,11 +687,15 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     for (int j = 0; j < rq.n; ++j) {
       rq.tokens[j] = out_tok[o + j];
       rq.confidence[j] = out_conf[o + j];
+      rq.top[j] = rq.confidence[j];  // greedy draws the top candidate
       if (rq.sampled) {
         std::memcpy(rq.ids[j].data(), out_ids + (o + j) * d2::kTopK,
                     d2::kTopK * 4);
         std::memcpy(rq.mass[j].data(), out_mass + (o + j) * d2::kTopK,
                     d2::kTopK * 4);
+        const std::uint32_t top =
+            *std::max_element(rq.mass[j].begin(), rq.mass[j].end());
+        rq.top[j] = static_cast<float>(top) / static_cast<float>(1U << 24);
       }
     }
   }

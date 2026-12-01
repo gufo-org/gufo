@@ -1190,11 +1190,11 @@ struct Session::PendingDecode {
   std::uint32_t policy_concurrency{0};
   /// A copy-only cycle here may verify more than max_speculative() rows.
   bool wide{false};
-  /// DFlash2 proposes this cycle's drafts (D2Append); their drafter
-  /// probabilities feed the acceptance calibration.
+  /// DFlash2 proposes this cycle's drafts (D2Append); their positions'
+  /// top-candidate probabilities feed the acceptance calibration.
   bool d2{false};
   std::uint32_t d2_drafts{0};
-  std::array<float, Dflash2::kMaxDraft> d2_conf{};
+  std::array<float, Dflash2::kMaxDraft> d2_top{};
   /// The session's first row in a batched pass (DecodeBatchImpl).
   std::uint32_t batch_offset{0};
 };
@@ -1395,7 +1395,7 @@ void Session::D2Append(PendingDecode& pending, const Dflash2::Request& rq,
   for (int j = 0; j < width && j < rq.n; ++j) {
     const std::int32_t token = rq.tokens[j];
     pending.chain.push_back(token);
-    pending.d2_conf[pending.d2_drafts++] = rq.confidence[j];
+    pending.d2_top[pending.d2_drafts++] = rq.top[j];
     if (pending.sampled) {
       MtpProposal proposal;
       proposal.size = Dflash2::kTopK;
@@ -1455,17 +1455,19 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
   std::array<int, Dflash2::kMaxSessions> count{}, widths{};
   std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
   std::uint32_t context = 0;
+  bool lookahead = true;  // greedy only: see ChooseDflash2Width
   for (int g = 0; g < n; ++g) {
     auto& session = *requests[who[g]].session;
-    conf[g] = rq[g].confidence.data();
+    conf[g] = rq[g].top.data();
+    lookahead = lookahead && !pending[who[g]].sampled;
     count[g] = rq[g].n;
     cal[g] =
         pending[who[g]].sampled ? &session.d2_cal_sampled_ : &session.d2_cal_;
     context = std::max<std::uint32_t>(context, pending[who[g]].base);
   }
   ChooseDflash2BatchWidths(n, conf.data(), count.data(), cal.data(), context,
-                           Dflash2Costs::Draft(n), widths.data(), fixed_rows,
-                           fixed_sessions);
+                           Dflash2Costs::Draft(n), lookahead, widths.data(),
+                           fixed_rows, fixed_sessions);
   for (int g = 0; g < n; ++g)
     requests[who[g]].session->D2Append(pending[who[g]], rq[g], widths[g],
                                        requests[who[g]].stop_at_eos);
@@ -1634,8 +1636,8 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     Dflash2::Request rq = D2Request(*pending, sampler, anchor);
     model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
     const auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
-    const int w = ChooseDflash2Width(rq.confidence.data(), rq.n, cal, base,
-                                     Dflash2Costs::Draft(1));
+    const int w = ChooseDflash2Width(rq.top.data(), rq.n, cal, base,
+                                     Dflash2Costs::Draft(1), !sampled);
     D2Append(*pending, rq, w, stop_at_eos);
     return true;
   }
@@ -1871,7 +1873,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
     const std::uint32_t seen =
         std::min(pending.d2_drafts, keep - 1 + (result->stop ? 0 : 1));
     for (std::uint32_t j = 0; j < seen; ++j)
-      cal.Observe(pending.d2_conf[j], j + 1 < keep);
+      cal.Observe(pending.d2_top[j], j + 1 < keep);
   }
   if (!gpu_verification || cpu_rows) {
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,

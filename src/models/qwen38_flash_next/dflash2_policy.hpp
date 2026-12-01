@@ -3,12 +3,19 @@
 // A cycle proposes up to seven tokens in one drafter pass (a fixed cost, about
 // a tenth of a decode step), then verifies the anchor plus the first W of
 // them in one target pass whose cost grows with W. The width maximises the
-// expected emitted tokens per cost: the drafter's own probability of each
-// proposal, mapped through an acceptance calibration that keeps learning from
-// the outcomes, gives the chance that a prefix survives. The costs are a
-// fixed table, never request timings, so a seeded sampled request replays the
-// same widths (MtpLengthController's rule). None of this changes a greedy
-// token: verification is exact.
+// expected emitted tokens per cost: the drafter's probability of its top
+// candidate at each position, mapped through an acceptance calibration that
+// keeps learning from the outcomes, gives the chance that a prefix survives.
+// The costs are a fixed table, never request timings, so a seeded sampled
+// request replays the same widths (MtpLengthController's rule). None of this
+// changes a greedy token: verification is exact. A sampled width must also
+// leave the distribution exact: whether a draft is verified may depend only
+// on what was known before it was drawn (the earlier drafts and its
+// position's distribution). Choosing by the drawn token's own probability,
+// or looking past a draft at later positions (whose distributions follow
+// from it), favours the drafter's likely tokens (exact enumeration: up to 5%
+// total variation on a three-token toy), so sampled widths stop at the first
+// width that does not pay.
 #pragma once
 
 #include <algorithm>
@@ -25,12 +32,15 @@ public:
   static constexpr std::size_t kBins = 14;
   /// Priors measured on this drafter with every draft verified (8 chat
   /// prompts x 400 tokens and 4 three-turn conversations, greedy; the same
-  /// prompts seeded at the default sampling, smoothed to rise with the bin).
+  /// prompts at the default sampling, seeds 100..400 and block verification,
+  /// 3,363 cycles, smoothed to rise with the bin). Sampled positions are
+  /// binned by their top candidate's probability; at the default top-p most
+  /// of them are a single candidate (the last bin, 96% kept).
   explicit Dflash2Calibration(bool sampled = false)
       : Dflash2Calibration(
-            sampled ? std::array<double, kBins>{0.34, 0.40, 0.43, 0.48, 0.50,
-                                                0.55, 0.58, 0.61, 0.66, 0.73,
-                                                0.78, 0.82, 0.88, 0.95}
+            sampled ? std::array<double, kBins>{0.26, 0.26, 0.38, 0.43, 0.47,
+                                                0.49, 0.55, 0.60, 0.64, 0.68,
+                                                0.69, 0.70, 0.80, 0.96}
                     : std::array<double, kBins>{0.10, 0.34, 0.19, 0.30, 0.39,
                                                 0.50, 0.54, 0.62, 0.71, 0.85,
                                                 0.89, 0.93, 0.96, 0.99}) {}
@@ -107,13 +117,15 @@ struct Dflash2Costs {
 };
 
 /// The number of drafts (0 .. n) to verify after drafting n, given each
-/// draft's probability: argmax over W of E[emitted] / cost, with E = 1 + the
-/// survival of each prefix and cost = the drafting already spent +
-/// Verify(W + 1).
+/// position's top-candidate probability: argmax over W of E[emitted] / cost,
+/// with E = 1 + the survival of each prefix and cost = the drafting already
+/// spent + Verify(W + 1). Without `lookahead` (sampled drafts) the first W
+/// whose successor does not raise the rate ends the search, so draft W + 1
+/// is kept or dropped by p[0..W] alone.
 [[nodiscard]] inline int ChooseDflash2Width(const float* p, int n,
                                             const Dflash2Calibration& cal,
                                             std::uint32_t context,
-                                            double draft_ms) {
+                                            double draft_ms, bool lookahead) {
   double survive = 1, expect = 1;
   int best = 0;
   double best_rate = 1 / (draft_ms + Dflash2Costs::Verify(1, context));
@@ -125,6 +137,8 @@ struct Dflash2Costs {
     if (rate > best_rate) {
       best_rate = rate;
       best = w;
+    } else if (!lookahead) {
+      break;
     }
   }
   return best;
@@ -134,12 +148,14 @@ struct Dflash2Costs {
 /// rows go one at a time to the session whose next draft is the most likely
 /// to survive, and the row count that maximises E[emitted] / (draft +
 /// Verify(rows)) is kept. `fixed_rows` rows of `fixed_sessions` other
-/// sessions share the pass (each counted as one emitted token).
+/// sessions share the pass (each counted as one emitted token). Without
+/// `lookahead` (a sampled session takes part) the first row that does not
+/// raise the rate ends the search, as in ChooseDflash2Width.
 inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
                                      const int* n,
                                      const Dflash2Calibration* const* cal,
                                      std::uint32_t context, double draft_ms,
-                                     int* w, int fixed_rows = 0,
+                                     bool lookahead, int* w, int fixed_rows = 0,
                                      int fixed_sessions = 0) {
   const int all = sessions + fixed_sessions;
   std::array<double, 8> survive{};
@@ -178,6 +194,8 @@ inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
     if (rate > best_rate) {
       best_rate = rate;
       best_rows = rows;
+    } else if (!lookahead) {
+      break;
     }
   }
   for (int r = sessions + fixed_rows; r < best_rows; ++r)

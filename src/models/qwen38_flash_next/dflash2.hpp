@@ -111,7 +111,10 @@ public:
   /// masses, summing to 2^24) comes back for rejection sampling. `subset`:
   /// the candidates come from the draft vocabulary (Target::prefix and the
   /// session's table) instead of the whole head; a batch scores the whole
-  /// head unless every request may take the subset.
+  /// head unless every request may take the subset. `top` is each
+  /// position's largest candidate probability, fixed before its draw: a
+  /// sampled width may depend on it but not on `confidence` (the drawn
+  /// token's), or the verified tokens stop following the target.
   struct Request {
     State* st = nullptr;
     std::int32_t anchor = 0;
@@ -124,6 +127,7 @@ public:
     // out
     std::array<std::int32_t, kMaxDraft> tokens{};
     std::array<float, kMaxDraft> confidence{};
+    std::array<float, kMaxDraft> top{};
     std::array<std::array<std::int32_t, kTopK>, kMaxDraft> ids{};
     std::array<std::array<std::uint32_t, kTopK>, kMaxDraft> mass{};
   };
