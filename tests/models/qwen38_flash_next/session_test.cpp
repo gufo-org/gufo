@@ -12,12 +12,12 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/inference_backend.hpp"
-#include "src/cli/serve/text_model_runner.hpp"
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
 #include "src/models/qwen38_flash_next/runner.hpp"
+#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 

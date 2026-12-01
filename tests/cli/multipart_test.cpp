@@ -5,7 +5,7 @@
 // consumer. The parser's Rust unit tests check the RFC 7578, RFC 2046 and
 // RFC 9110 rules themselves, including where 0.33.0 read forms differently
 // (see TestDifferences).
-#include "src/cli/serve/multipart.hpp"
+#include "src/serving/api/multipart.hpp"
 
 #include <cstddef>
 #include <cstdio>

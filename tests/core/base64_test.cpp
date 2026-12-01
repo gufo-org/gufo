@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
-#include "src/cli/serve/audio_buffer.hpp"
-#include "src/cli/serve/audio_stream.hpp"
 #include "src/core/image.hpp"
+#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/audio_stream.hpp"
 
 namespace core = gufo::core;
 namespace server = gufo::server;

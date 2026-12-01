@@ -203,7 +203,7 @@ keywords, a few languages and rejections, and the C ABI.
 
 `chat_request_test` checks the Rust chat request decoder
 (`src/core/chat_request`) through its C++ caller,
-`src/cli/serve/chat_request.cpp`, and the three fragment shims
+`src/serving/text/chat_request.cpp`, and the three fragment shims
 `openai_chat_test` calls. A fake environment serves fixed model names, fails
 chosen image URLs, rejects chosen schemas and logs every call. Chat
 Completions, Responses and Messages bodies with every field the decoder reads,
@@ -233,7 +233,7 @@ cover the flows that build, cleanup on failure, the call order and the C ABI.
 
 `embedding_request_test` checks the Rust embeddings request decoder
 (`src/core/embedding_request`) through its C++ caller in
-`src/cli/serve/embeddings_api.cpp`, against a frozen copy of the C++ handler
+`src/serving/api/embeddings_api.cpp`, against a frozen copy of the C++ handler
 it replaced (`tests/cli/embeddings_api_reference.cpp`). Each body runs on both
 handlers, each with its own service and recording runner, with and without
 checkpoint prompts. The responses (status, reason, body, headers and log
@@ -247,7 +247,7 @@ edges, the C ABI and, under a failing allocator, the parse rejection and
 
 `speech_request_test` checks the Rust speech request decoder
 (`src/core/speech_request`) through its C++ caller in
-`src/cli/serve/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
+`src/serving/api/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
 replaced (`tests/cli/audio_tts_api_reference.cpp`). Each body runs on both
 handlers, through `POST /v1/audio/speech` and `ValidateAudioTtsRequest`, each
 with its own service and recording runner. The settings cover CustomVoice,
@@ -264,7 +264,7 @@ allocator, the parse rejection instead of an abort.
 
 `image_request_test` checks the Rust image request decoder
 (`src/core/image_request`) through its C++ callers in
-`src/cli/serve/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
+`src/serving/api/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
 C++ handlers it replaced (`tests/cli/image_api_reference.cpp` and
 `tests/cli/sdapi_reference.cpp`). Each request runs on both handlers, for
 `/v1/images/generations`, `/v1/images/edits`, `/sdapi/v1/txt2img` and
@@ -286,7 +286,7 @@ the C ABI and, under a failing allocator, rejections instead of an abort.
 
 `video_request_test` checks the Rust video request decoder
 (`src/core/video_request`) through `DecodeVideoRequest` in
-`src/cli/serve/video_api.cpp`, against a frozen copy of the C++ handler it
+`src/serving/api/video_api.cpp`, against a frozen copy of the C++ handler it
 replaced (`tests/cli/video_api_reference.cpp`). Both run against one real
 `VideoJobService` with the MiniMax H3 provider and two aliases; the service is
 never ready, and the copy's recording service keeps the request its `Create`

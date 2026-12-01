@@ -6,7 +6,7 @@
 #include <sstream>
 #include <utility>
 
-#include "src/cli/serve/text_model_runner.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 
 namespace gufo::test {
 namespace {

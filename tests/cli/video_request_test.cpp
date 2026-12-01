@@ -21,13 +21,13 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/video_api.hpp"
-#include "src/cli/serve/video_jobs.hpp"
 #include "src/core/base64.hpp"
 #include "src/core/image.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/ext/video.hpp"
+#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/video_api.hpp"
+#include "src/serving/vision/video_jobs.hpp"
 #include "tests/cli/video_api_reference.hpp"
 
 void minimax_h3_register(gufo::ext::Registry&);

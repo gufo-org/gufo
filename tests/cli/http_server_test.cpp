@@ -1,4 +1,4 @@
-#include "src/cli/serve/http_server.hpp"
+#include "src/serving/api/http_server.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -23,14 +23,14 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/decision_service.hpp"
-#include "src/cli/serve/embedding_service.hpp"
-#include "src/cli/serve/rerank_service.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/core/logging/trace.hpp"
 #include "src/core/platform/env.hpp"
 #include "src/core/platform/net.hpp"
 #include "src/core/platform/os_info.hpp"
+#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/embed/embedding_service.hpp"
+#include "src/serving/embed/rerank_service.hpp"
 #include "tests/cli/http_server_test_support.hpp"
 #include "tests/cli/metrics_values.hpp"
 

@@ -1,4 +1,4 @@
-// Frozen copy of src/cli/serve/embeddings_api.cpp before the Rust embedding
+// Frozen copy of src/serving/api/embeddings_api.cpp before the Rust embedding
 // request decoder; only the namespace, the include and the removed
 // IsEmbeddingsApiPath differ.
 #include "tests/cli/embeddings_api_reference.hpp"

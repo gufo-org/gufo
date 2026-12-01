@@ -1,4 +1,4 @@
-#include "src/cli/serve/openai_chat.hpp"
+#include "src/serving/api/openai_chat.hpp"
 
 #include <atomic>
 #include <chrono>

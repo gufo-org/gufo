@@ -1,10 +1,10 @@
-// A frozen copy of the C++ sdapi handler (src/cli/serve/sdapi.cpp before the
+// A frozen copy of the C++ sdapi handler (src/serving/api/sdapi.cpp before the
 // Rust decoder), which image_request_test compares against. Remove it once
 // expected-result tests replace the comparison.
 #ifndef GUFO_TESTS_CLI_SDAPI_REFERENCE_HPP_
 #define GUFO_TESTS_CLI_SDAPI_REFERENCE_HPP_
 
-#include "src/cli/serve/sdapi.hpp"
+#include "src/serving/api/sdapi.hpp"
 
 namespace gufo::server::sdapi_reference {
 

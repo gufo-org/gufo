@@ -7,8 +7,8 @@
 #include <thread>
 #include <vector>
 
-#include "src/cli/serve/component_text_cache.hpp"
-#include "src/cli/serve/text_model_runner.hpp"
+#include "src/serving/text/component_text_cache.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 namespace gufo::server::testing {

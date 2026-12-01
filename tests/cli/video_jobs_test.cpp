@@ -1,4 +1,4 @@
-#include "src/cli/serve/video_jobs.hpp"
+#include "src/serving/vision/video_jobs.hpp"
 
 #include <chrono>
 #include <condition_variable>

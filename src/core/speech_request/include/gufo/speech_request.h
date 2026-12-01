@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust speech request decoder. src/cli/serve/
+/* The C interface of the Rust speech request decoder. src/serving/api/
    audio_tts_api.cpp builds the synthesis request from the strings and options
    it reports, and answers its model, preset and reference audio calls. */
 

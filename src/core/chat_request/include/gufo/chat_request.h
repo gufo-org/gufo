@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust chat request decoder. src/cli/serve/
+/* The C interface of the Rust chat request decoder. src/serving/text/
    chat_request.cpp builds ChatRequest from the events it emits and runs the
    C++ helpers the completions endpoints share when the decoder asks. */
 
@@ -42,7 +42,7 @@ typedef enum GufoChatApi {
 /* Values of an optional field: unset, false or true. */
 #define GUFO_CHAT_UNSET (-1)
 
-/* tokenization::ChatRole; src/cli/serve/chat_request.cpp checks each. */
+/* tokenization::ChatRole; src/serving/text/chat_request.cpp checks each. */
 typedef enum GufoChatRole {
   GUFO_CHAT_ROLE_SYSTEM = 0,
   GUFO_CHAT_ROLE_DEVELOPER = 1,

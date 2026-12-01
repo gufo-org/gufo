@@ -7,7 +7,6 @@
 #include <memory>
 #include <stdexcept>
 
-#include "src/cli/serve/inference_backend.hpp"
 #include "src/core/gguf_identity.hpp"
 #include "src/core/image.hpp"
 #include "src/core/speculative/speculative_verifier.hpp"
@@ -16,6 +15,7 @@
 #include "src/models/qwen/runner.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
 #include "src/models/qwen38_flash_next/runner.hpp"
+#include "src/serving/text/inference_backend.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 namespace {

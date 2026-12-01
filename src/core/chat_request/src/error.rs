@@ -1,8 +1,8 @@
 //! How a decode ends early: a client rejection (400-class) or an internal
 //! failure (500-class).
 
-/// A rejected request, as the C++ `Error` (src/cli/serve/openai_chat.cpp) and
-/// `Err` (src/cli/serve/http_server.cpp) responses spell it.
+/// A rejected request, as the C++ `Error` (src/serving/api/openai_chat.cpp) and
+/// `Err` (src/serving/api/http_server.cpp) responses spell it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
     pub status: i32,

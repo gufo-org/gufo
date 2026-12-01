@@ -11,7 +11,7 @@ extern "C" {
 /* The C interface of the Rust HTTP request parser: request heads as RFC 9112
    defines them (through httparse), body framing, query parameters, token
    lists in header fields and multipart/form-data bodies.
-   src/cli/serve/http_server.cpp reads its requests with it. */
+   src/serving/api/http_server.cpp reads its requests with it. */
 typedef enum GufoHttpParse {
   GUFO_HTTP_COMPLETE = 0,
   /* No empty line has ended the head yet. */

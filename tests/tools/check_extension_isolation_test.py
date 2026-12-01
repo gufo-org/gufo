@@ -528,23 +528,23 @@ qwen::Real real;
     def test_serving_boundary_blocks_cli_includes_from_production_layers(self):
         files = {
             "src/cli/serve/scheduler.hpp": "struct Scheduler {};\n",
-            "src/cli/serve/http_server.hpp": "struct Http {};\n",
+            "src/serving/api/http_server.hpp": "struct Http {};\n",
             "src/cli/serve/serve.hpp": "struct Logger {};\n",
             "src/models/deepseek/engine.cpp":
                 '#include "src/cli/serve/serve.hpp"\n',
             "src/families/qwen/text/template.cpp":
                 '#include "../http.hpp"\n',
-            "src/families/qwen/http.hpp": '#include "src/cli/serve/http_server.hpp"\n',
+            "src/families/qwen/http.hpp": '#include "src/serving/api/http_server.hpp"\n',
             "src/cache/pool.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
             "src/ext/runtime.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
             "include/gufo/ext/serving.hpp":
                 '#include "src/cli/serve/scheduler.hpp"\n',
-            # Serving reaching a model is the cli-excludes-models rule, not this one.
-            "src/cli/serve/inference_backend.cpp":
+            # Serving reaching a model is the cli-and-serving-exclude-models rule, not this one.
+            "src/serving/text/inference_backend.cpp":
                 '#include "src/models/deepseek/engine.hpp"\n',
             # Model test executables in src/models/ must not reach serving either.
             "src/models/qwen3_asr/tests/audio_api_test.cpp":
-                '#include "src/cli/serve/http_server.hpp"\n',
+                '#include "src/serving/api/http_server.hpp"\n',
             # CLI test executables under tests/ keep reaching serving directly.
             "tests/cli/scheduler_test.cpp":
                 '#include "src/cli/serve/scheduler.hpp"\n',
@@ -555,7 +555,7 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = rule_violations("runtime-excludes-cli",
+            violations = rule_violations("runtime-excludes-cli-and-serving",
                                          ISOLATION.inventory(root))
         # The family header reached through `../http.hpp` is itself reported, so
         # the parent-relative edge to it is not a serving edge.
@@ -563,9 +563,9 @@ qwen::Real real;
             "include/gufo/ext/serving.hpp:1: src/cli/serve/scheduler.hpp",
             "src/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
             "src/ext/runtime.cpp:1: src/cli/serve/scheduler.hpp",
-            "src/families/qwen/http.hpp:1: src/cli/serve/http_server.hpp",
+            "src/families/qwen/http.hpp:1: src/serving/api/http_server.hpp",
             "src/models/deepseek/engine.cpp:1: src/cli/serve/serve.hpp",
-            "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/cli/serve/http_server.hpp",
+            "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/serving/api/http_server.hpp",
         ])
 
     def test_model_core_boundary_blocks_core_and_cache_includes_from_production_models(self):
@@ -625,7 +625,7 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = rule_violations("cli-excludes-models",
+            violations = rule_violations("cli-and-serving-exclude-models",
                                          ISOLATION.inventory(root))
         self.assertEqual(violations, [
             "src/cli/serve/bad_asr.cpp:1: src/models/qwen3_asr/audio.hpp",

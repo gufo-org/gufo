@@ -746,7 +746,7 @@ atomic publication.
 (`examples/server/routes_sdapi.cpp`), so A1111 clients such as Open WebUI
 (image engine "Automatic1111"), SillyTavern ("Stable Diffusion WebUI") and
 llama-swap setups written for sd.cpp work unchanged. It is a separate API
-layer (`src/cli/serve/sdapi.cpp`) with its own schema, responses and errors;
+layer (`src/serving/api/sdapi.cpp`) with its own schema, responses and errors;
 it shares only the `ImageService` (`image_service.cpp`), its generation loop
 and the Rust request decoder (`src/core/image_request`, with separate
 `openai.rs` and `sdapi.rs` modules) with the OpenAI routes (`image_api.cpp`).
@@ -890,7 +890,7 @@ On both routes, `embd_normalize` is accepted only as `2`, the Euclidean default 
 ## Internal Request Model
 
 Text endpoints use `ChatRequest` and `SamplingConfig` at the
-[backend boundary](../../src/cli/serve/text_generation_backend.hpp).
+[backend boundary](../../src/serving/text/text_generation_backend.hpp).
 Chat messages retain roles, reasoning, tool calls and image content until the
 model's tokenizer and template turn them into model input. The scheduler owns
 request limits, cancellation, cache accounting and completion state.
@@ -1709,7 +1709,7 @@ with none of them, such as the TTS, image, video and decision servers, answers
 404.
 
 The text server registers its families once, in `TextMetrics`
-(`src/cli/serve/generation_metrics.hpp`), and the scheduler and request paths
+(`src/serving/text/generation_metrics.hpp`), and the scheduler and request paths
 update them through typed handles. An embedding, ASR or rerank server never
 constructs `TextMetrics`, so no `llamacpp:*` family appears there. An update
 neither locks nor allocates. A text scrape sets the process-global gauges and
@@ -1729,7 +1729,7 @@ in its `+Inf` bucket and in `_count` but leaves it out of `_sum`.
 for byte.
 
 The embedding service owns its own registry, built in
-`EmbeddingMetrics` (`src/cli/serve/embedding_metrics.hpp`) when the service is
+`EmbeddingMetrics` (`src/serving/embed/embedding_metrics.hpp`) when the service is
 constructed, and records at `EmbeddingService::EmbedInputs`, so HTTP requests
 and extension callers count alike. The counters cover calls that reach the
 service. The readiness and device-lost gates (503) in `HttpServer` and the
@@ -1760,7 +1760,7 @@ Batching happens inside the extension's runner, so the service has no device
 batch to time and exports no per-batch histogram.
 
 The ASR service owns its registry the same way, built in `AsrMetrics`
-(`src/cli/serve/asr_metrics.hpp`) when the service is constructed. It records
+(`src/serving/audio/asr_metrics.hpp`) when the service is constructed. It records
 in `AsrService::Transcribe` and where the service creates realtime sessions, so
 the HTTP and WebSocket paths and extension callers count alike. A `Transcribe`
 call counts once. It ends `ok`, `cancelled` when it fails and the caller's
@@ -1787,7 +1787,7 @@ releases it. The ASR path does not detect a lost device, so an ASR server
 exports no `gufo_device_lost_total`.
 
 The rerank service owns its registry the same way, built in `RerankMetrics`
-(`src/cli/serve/rerank_metrics.hpp`) when the service is constructed, and
+(`src/serving/embed/rerank_metrics.hpp`) when the service is constructed, and
 records at `RerankService::Rerank`, so HTTP requests and extension callers
 count alike. The counters cover calls that reach the service; the readiness and
 device-lost gates (503) and the handler's 400 rejections run before it, so

@@ -1,6 +1,6 @@
 // Image provider startup options and request capability validation (#974).
 // Host-only: providers are fakes registered in this process, no weights load.
-#include "src/cli/serve/image_api.hpp"
+#include "src/serving/api/image_api.hpp"
 
 #include <array>
 #include <filesystem>
@@ -17,9 +17,9 @@
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/cli/serve/http_server.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/os_info.hpp"
+#include "src/serving/api/http_server.hpp"
 
 namespace {
 using namespace gufo;

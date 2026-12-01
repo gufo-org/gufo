@@ -1,4 +1,4 @@
-// Frozen copy of src/cli/serve/audio_tts_api.cpp before the Rust speech
+// Frozen copy of src/serving/api/audio_tts_api.cpp before the Rust speech
 // request decoder; only the namespace, the include and the removed
 // IsAudioTtsApiPath differ.
 #include "tests/cli/audio_tts_api_reference.hpp"
@@ -15,10 +15,10 @@
 #include <string>
 #include <utility>
 
-#include "src/cli/serve/audio_buffer.hpp"
-#include "src/cli/serve/audio_stream.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/tts.hpp"
+#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/audio_stream.hpp"
 
 namespace gufo::server::audio_tts_api_reference {
 namespace {

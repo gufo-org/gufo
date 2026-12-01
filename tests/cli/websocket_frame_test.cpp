@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/cli/serve/audio_stream.hpp"
+#include "src/serving/audio/audio_stream.hpp"
 
 namespace {
 
@@ -30,7 +30,7 @@ std::string Action(std::string_view name, unsigned opcode,
   return out;
 }
 
-// src/cli/serve/websocket.cpp
+// src/serving/api/websocket.cpp
 constexpr std::size_t kMaximumMessage = 4U << 20;
 constexpr std::size_t kMaximumQueue = 8U << 20;
 
@@ -176,7 +176,7 @@ void Check(const std::string& stream, std::vector<std::string> expected,
 }
 
 // A frozen copy of the Sec-WebSocket-Accept derivation in
-// src/cli/serve/websocket.cpp as of v0.37.0, which gufo_ws_accept_key
+// src/serving/api/websocket.cpp as of v0.37.0, which gufo_ws_accept_key
 // replaced, for the differential test.
 std::string ReferenceAcceptKey(const std::string& key) {
   const auto input = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
