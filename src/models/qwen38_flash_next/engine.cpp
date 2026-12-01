@@ -1285,7 +1285,12 @@ void Session::D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
     d2_.first = d2_.valid = pos0 + keep;
     return;
   }
-  const std::uint32_t lo = std::max(offset, range->first);
+  // only the last window of rows is ever read
+  const std::uint32_t lo =
+      std::max({offset, range->first,
+                end > Dflash2::kWindow
+                    ? end - static_cast<std::uint32_t>(Dflash2::kWindow)
+                    : 0U});
   model_->dflash_->Inject(
       exec.stream(), d2_,
       f.data + static_cast<std::size_t>(range->row + (lo - range->first)) *
