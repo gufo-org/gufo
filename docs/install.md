@@ -135,7 +135,7 @@ toolchain: GCC 16.2 and ROCm 10.1.0. Without Nix, install these first:
 | C++20 compiler, CMake 3.21+, Ninja, pkg-config | Building |
 | ROCm HIP, hipBLAS, hipBLASLt, rocBLAS, hipCUB, rocPRIM, rocWMMA | GPU execution |
 | XRT with the amdxdna plugin | NPU execution |
-| ICU, libcurl, libwebp, OpenSSL | Tokenization, HTTPS, images, test hash references |
+| ICU, libwebp, OpenSSL (tests only) | Tokenization, images, test hash references |
 | Rust 1.88 or newer, libopus | PNG encoding; PNG, JPEG, WAV and audio decoding |
 | FFmpeg libraries | EmbeddingGemma 2 only |
 | CMake 3.26+ (4.2+ on Windows), Python 3.12+, network access | Building the [Loom runtime](models/loom.md#platforms) from its pinned release |
@@ -147,8 +147,7 @@ set up:
 
 ```sh
 sudo apt install build-essential cmake ninja-build pkg-config \
-  libicu-dev libcurl4-openssl-dev libssl-dev libwebp-dev \
-  libopus-dev \
+  libicu-dev libssl-dev libwebp-dev libopus-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev ffmpeg \
   hipblas-dev hipblaslt-dev rocblas-dev \
   hipcub-dev rocprim-dev rocwmma-dev
@@ -214,7 +213,8 @@ store it once.
 
 A Hugging Face token is optional. Set `HF_TOKEN`, or run `hf auth login`, for
 gated models and higher rate limits; Gufo sends it only to Hugging Face, never
-to the download servers it redirects to. `HF_ENDPOINT` selects a mirror.
+to the download servers it redirects to. `HF_ENDPOINT` selects a mirror; see
+[proxies and certificates](cli.md#proxies-and-certificates).
 
 ## Scheduled models on NixOS
 

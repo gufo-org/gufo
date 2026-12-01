@@ -65,7 +65,6 @@ if (NOT WIN32)
 endif()
 find_package(ICU REQUIRED COMPONENTS uc i18n)
 find_package(Threads REQUIRED)
-find_package(CURL REQUIRED)
 if (WIN32)
   # Windows has no system pkg-config; locate the pkgconf tool vcpkg installs.
   # .pc files resolve via CMAKE_PREFIX_PATH, which the vcpkg toolchain already
@@ -423,8 +422,7 @@ add_library(gufo_core STATIC
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
-  Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP
-  CURL::libcurl)
+  Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP)
 
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
@@ -569,7 +567,7 @@ add_executable(gufo
   src/eval/http_client.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core gufo_eval
-  gufo_llm_cli gufo_http gufo_serving CURL::libcurl)
+  gufo_llm_cli gufo_http gufo_serving)
 # Extension directories register their own tests, so CTest is enabled before
 # they are added.
 include(CTest)
@@ -1829,21 +1827,34 @@ endfunction()
   set_tests_properties(eval_http_client_test PROPERTIES LABELS "cpu;quality;eval;http")
   endif()
 
-  # The Rust eval client against the frozen curl client it replaced, through
-  # local HTTP, HTTPS and proxy fixtures.
-  add_executable(eval_http_client_parity
-    tests/quality/eval_http_client_parity.cpp
-    tests/quality/eval_http_client_reference.cpp
-    src/eval/http_client.cpp src/core/crypto/sha256.cpp)
-  target_include_directories(eval_http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(eval_http_client_parity PRIVATE CURL::libcurl gufo_rust Threads::Threads)
-  add_test(NAME eval_http_client_parity_test
+  # The Rust HTTP client against the results of the curl clients it replaced,
+  # through local HTTP, HTTPS and proxy fixtures: eval requests and image URLs.
+  add_executable(http_client_parity
+    tests/quality/http_client_parity.cpp src/eval/http_client.cpp)
+  target_include_directories(http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(http_client_parity PRIVATE gufo_core Threads::Threads)
+  add_test(NAME http_client_parity_test
     COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/eval_http_client_parity.py
-      --driver $<TARGET_FILE:eval_http_client_parity>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_parity.py
+      --driver $<TARGET_FILE:http_client_parity>
       --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls)
-  set_tests_properties(eval_http_client_parity_test PROPERTIES
+  set_tests_properties(http_client_parity_test PROPERTIES
     LABELS "cpu;quality;eval;http")
+
+  # Model downloads and the registry download against results recorded from
+  # the curl implementation they replaced.
+  add_executable(model_download_driver tests/quality/model_download_driver.cpp
+    src/cli/model/download.cpp)
+  target_include_directories(model_download_driver PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(model_download_driver PRIVATE gufo_core Threads::Threads)
+  add_test(NAME http_client_golden_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_golden.py
+      --driver $<TARGET_FILE:model_download_driver> --gufo $<TARGET_FILE:gufo>
+      --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls
+      --expected ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_expected.json)
+  set_tests_properties(http_client_golden_test PROPERTIES
+    LABELS "cpu;quality;http;cli")
 
   add_executable(kernel_bench_test tests/benchmarks/kernel_bench_test.cpp)
   target_link_libraries(kernel_bench_test PRIVATE gufo_kernel_bench_support)

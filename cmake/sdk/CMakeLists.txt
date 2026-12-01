@@ -35,7 +35,7 @@ endif()
 # libraries behind the public link contracts are required.
 find_package(Threads REQUIRED)
 find_package(ICU REQUIRED COMPONENTS uc i18n)
-foreach(package CURL ZLIB OpenMP)
+foreach(package ZLIB OpenMP)
   find_package(${package} QUIET)
 endforeach()
 # Extension-only libraries come from each extension's manifest `packages`.

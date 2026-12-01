@@ -595,11 +595,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'install failed' }
           Copy-Item "$install/bin/*" $dist -Recurse -Force
           if (Test-Path "$install/share") { Copy-Item "$install/share" $dist -Recurse }
-          Copy-Item "$build\gufo.exe", "$build\*.dll", "$env:SDK_ROOT\bin\hipInfo.exe" $dist
+          # OpenSSL, with its legacy provider module, is for tests only;
+          # check_bundle.py proves nothing here needs it.
+          $testOnly = 'libcrypto*', 'libssl*', 'legacy.dll'
+          Copy-Item "$build\gufo.exe", "$build\*.dll", "$env:SDK_ROOT\bin\hipInfo.exe" $dist -Exclude $testOnly
           foreach ($dir in 'rocblas', 'hipblaslt') {
             if (Test-Path "$build\$dir") { Copy-Item "$build\$dir" $dist -Recurse }
           }
-          Get-ChildItem "$build\vcpkg_installed\x64-windows-release\bin\*.dll" |
+          Get-ChildItem "$build\vcpkg_installed\x64-windows-release\bin\*.dll" -Exclude $testOnly |
             Copy-Item -Destination $dist -Force
           # cmake --install put the NPU designs in bin\npu, now npu\ beside gufo.exe.
           if (Test-Path "$build/npu-artifacts.txt") {
