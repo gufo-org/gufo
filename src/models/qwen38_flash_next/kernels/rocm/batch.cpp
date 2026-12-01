@@ -811,10 +811,13 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
     const auto full = rows / kDecodeRows * kDecodeRows;
     return project(0, full) && (full == rows || project(full, rows - full));
   }
-  // Three matrix tiles help 33–48 rows; four tiles cost more than two
-  // 32-row launches. Small outputs with long K sweeps stay at eight.
+  // Every projection of at least 256 rows takes the integer matrix tiles in
+  // one launch per 32 rows: 8-row launches re-read the weights each time
+  // (2560 x 6144 at 24 rows: 118 against 174 us, cold). Three matrix tiles
+  // help 33–48 rows of the wide K=2560 projections; four tiles cost more
+  // than two 32-row launches.
   const auto chunk =
-      ((w.cols == 2560 && w.rows >= 1024) || (w.cols == 320 && w.rows == 10240))
+      w.rows >= 256
           ? (w.cols == 2560 && w.rows >= 8192 && rows > 32 && rows <= 48 ? 48U
                                                                          : 32U)
           : kDecodeRows;
