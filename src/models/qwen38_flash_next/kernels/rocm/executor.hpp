@@ -920,6 +920,9 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::flash_next::Stages* stages_{nullptr};
+  bool allow_decode_graphs_{true};
+  bool allow_decode_overlap_{true};
+  bool reduce_output_hook_{false};
   /// Rollbacks of a verification leave the recurrent state for the next
   /// decode pass to rebuild (Session::gdn_pending_); only with the GGUF
   /// stages, which read that state through GatedDeltaNet alone.
