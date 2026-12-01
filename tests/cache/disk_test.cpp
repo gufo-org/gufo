@@ -1097,6 +1097,43 @@ void VerifiedDependencies() {
   assert(rejected);
   assert(retire() == settled);
 }
+// A descendant inherits its ancestor's chunk id, so one payload file has two
+// owners. Retiring either owner must keep the file, and retiring the last must
+// remove it.
+void RetireKeepsInheritedPayload() {
+  Directory directory;
+  DiskStore store(ledger, directory.path, 1ULL << 30);
+  std::vector<std::uint8_t> chunk(8, 42);
+  std::array<std::uint8_t, 16> state{};
+  auto publish = [&](unsigned checkpoint, bool write_chunk) {
+    auto m = Manifest();
+    m.checkpoint = {checkpoint};
+    m.tokens.resize(2);
+    m.components[0].chunks[0] = {Id(20), chunk.size(), DiskChecksum(chunk)};
+    m.components[0].tail.reset();
+    m.components[0].position.valid_rows = 2;
+    m.components[1].position.valid_rows = 2;
+    state[0] = checkpoint;
+    m.components[1].private_state =
+        DiskPayload{Id(checkpoint + 100), state.size(), DiskChecksum(state)};
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(20), chunk}, {true, Id(checkpoint + 100), state}}};
+    store.Publish(Id(checkpoint), m,
+                  std::span(buffers).subspan(write_chunk ? 0 : 1));
+  };
+  const auto chunk_path = directory.path / "v2/chunks" / DiskFileName(Id(20));
+  const auto private_path = [&](unsigned checkpoint) {
+    return directory.path / "v2/private" / DiskFileName(Id(checkpoint + 100));
+  };
+  publish(7, true);
+  publish(8, false);
+  assert(store.TryRetire({7}, 0) == DiskRetireResult::kRetired);
+  assert(fs::exists(chunk_path) && fs::exists(private_path(8)));
+  assert(!fs::exists(private_path(7)));
+  assert(store.TryRetire({8}, 0) == DiskRetireResult::kRetired);
+  assert(!fs::exists(chunk_path) && !fs::exists(private_path(8)));
+  assert(store.Stats().managed_bytes == 0);
+}
 }  // namespace
 // A window manifest lists the chunks from its window's first row, uses the
 // window format version and size, and shares chunk files with other
@@ -1415,6 +1452,81 @@ void InFlightPublicationKeepsItsTokens() {
          ManifestFile(reference_dir.path, 7));
   assert(SameTokens(store.Tokens({7}), m.tokens));
 }
+void DoubleBufferedStreamWriteAndEmptySourceInheritance() {
+  Directory directory;
+  DiskStore store(ledger, directory.path, 4 << 20);
+  // Three 64 KiB lanes and a short last piece.
+  constexpr std::size_t kChunkBytes = (192 << 10) + 64;
+  std::vector<std::uint8_t> payload(kChunkBytes);
+  for (std::size_t i = 0; i < payload.size(); ++i)
+    payload[i] = static_cast<std::uint8_t>((i * 31 + 7) & 0xff);
+  const auto expected_crc = DiskChecksum(payload);
+  DiskManifest parent;
+  parent.checkpoint = {10};
+  parent.lineage = {1};
+  parent.compatibility[0] = 1;
+  parent.tokens = {1, 2, 3, 4};
+  parent.components.push_back(DiskComponent{
+      .descriptor = ComponentDescriptor{.id = {1},
+                                        .layout_version = 4,
+                                        .kind = ComponentKind::kAppendRows,
+                                        .row_bytes = kChunkBytes / 4,
+                                        .rows_per_chunk = 4},
+      .position = ComponentPosition{.id = {1}, .valid_rows = 4},
+      .chunks = {DiskPayload{Id(100), kChunkBytes, 0}},
+      .tail = std::nullopt,
+      .private_state = std::nullopt});
+  std::vector<std::uint8_t> staging(128 << 10);
+  std::vector<DiskWriteSource> sources{DiskWriteSource{
+      false, Id(100), kChunkBytes,
+      [&](std::uint64_t offset, std::span<std::uint8_t> dst) {
+        std::copy_n(payload.data() + offset, dst.size(), dst.data());
+      },
+      16}};
+  // The lease is held across both lanes and released only after the helper
+  // has written them, as often as it is taken.
+  int acquired = 0, released = 0;
+  bool held = false;
+  const DiskStagingAccess access{
+      [&] {
+        assert(!held);
+        held = true;
+        ++acquired;
+      },
+      [&] {
+        assert(held);
+        held = false;
+        ++released;
+        // Both lanes are on file by then.
+        assert(std::filesystem::file_size(directory.path / "v2/tmp" /
+                                          DiskFileName(Id(100))) ==
+               (released == 1 ? 128u << 10 : kChunkBytes));
+      }};
+  DiskPublicationStats stats;
+  (void)store.PublishStream(Id(10), parent, sources, staging, &stats, &access);
+  assert(!held && acquired == 2 && released == 2);
+  const auto parent_desc = store.Describe({10});
+  assert(parent_desc &&
+         parent_desc->Manifest().components[0].chunks[0].checksum ==
+             expected_crc);
+  {
+    std::ifstream file(directory.path / "v2/chunks" / DiskFileName(Id(100)),
+                       std::ios::binary);
+    std::vector<std::uint8_t> written((std::istreambuf_iterator<char>(file)),
+                                      {});
+    assert(written == payload);
+  }
+  // A streamed continuation that inherits all chunks with checksum 0 and adds
+  // no new sources must still resolve inherited checksums and publish cleanly.
+  DiskManifest child = parent;
+  child.checkpoint = {11};
+  std::vector<DiskWriteSource> empty_sources;
+  (void)store.PublishStream(Id(11), child, empty_sources, staging);
+  const auto child_desc = store.Describe({11});
+  assert(child_desc &&
+         child_desc->Manifest().components[0].chunks[0].checksum ==
+             expected_crc);
+}
 int main() {
   Format();
   ChecksumReference();
@@ -1431,6 +1543,7 @@ int main() {
   ManagedUsageRequiresPayloadMetadata();
   CapacityBeforePayloadReads();
   VerifiedDependencies();
+  RetireKeepsInheritedPayload();
   RootSymlinks();
   ParentPathResolution();
   MetadataAdmission();
@@ -1439,6 +1552,7 @@ int main() {
   SeparateTokenStorageRoundTrip();
   ReleasedTokensAreEmptyNotDangling();
   InFlightPublicationKeepsItsTokens();
+  DoubleBufferedStreamWriteAndEmptySourceInheritance();
   assert(ledger.Snapshot().total_bytes == 0);
   std::cout << "disk format, ownership and metadata index passed\n";
 }

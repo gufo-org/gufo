@@ -1,4 +1,4 @@
-# RFC step 6: nothing below the extension runtime may reach the serving or HTTP
+# Nothing below the extension runtime may reach the serving or HTTP
 # tiers. CMake knows the real dependency edges, so it writes them out and the
 # `extension_link_graph_gate` test fails on a forbidden one.
 #

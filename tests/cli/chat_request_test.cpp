@@ -15,7 +15,7 @@
 // One difference from the 0.35.0 C++ decoders is kept on purpose: a rejected
 // fragment leaves its request or message unchanged, where C++ could have
 // filled part of it (TestFragments).
-#include "src/cli/serve/chat_request.hpp"
+#include "src/serving/text/chat_request.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -28,8 +28,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/cli/serve/openai_chat.hpp"
 #include "src/core/json.hpp"
+#include "src/serving/api/openai_chat.hpp"
 
 namespace {
 
@@ -124,7 +124,7 @@ struct Fixture {
       if (text.find("reject") != std::string::npos)
         throw std::invalid_argument("schema rejected");
     };
-    // Stands in for ReadCompatibilityOptions (http_server.cpp), which
+    // Stands in for ReadCompatibilityOptions (api_routes.cpp), which
     // http_server_test checks: it gets the thinking mode, sets the limit and
     // resolves the sampling defaults.
     environment.compatibility = [this](ChatApi api, const Value& body,

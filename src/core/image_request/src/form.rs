@@ -1,6 +1,6 @@
 //! The `/v1/images/edits` multipart form: uploads are loaded as they arrive,
 //! other fields are kept as bytes or parsed as JSON, in the order and with
-//! the limits of `Multipart` in src/cli/serve/image_api.cpp.
+//! the limits of `Multipart` in src/serving/api/image_api.cpp.
 
 use crate::{Failure, Host, Outcome, Source, bad_request, bad_request_with, concat, parse_json};
 use gufo_http::multipart::{self, Field, Limits};

@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/bandwidth.h"
+#include "src/core/diagnostics/bandwidth.hpp"
 
 #include <algorithm>
 #include <chrono>

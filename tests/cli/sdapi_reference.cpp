@@ -1,4 +1,4 @@
-// Frozen copy of src/cli/serve/sdapi.cpp before the Rust image request
+// Frozen copy of src/serving/api/sdapi.cpp before the Rust image request
 // decoder; only the namespace, the include, the removed IsSdapiPath and the
 // qualified HandleImageLorasRequest call (ADL finds both) differ.
 #include "tests/cli/sdapi_reference.hpp"
@@ -16,11 +16,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/http_server.hpp"
 #include "src/core/base64.hpp"
 #include "src/core/image.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/image.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server::sdapi_reference {
 namespace {

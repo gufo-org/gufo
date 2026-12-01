@@ -256,7 +256,7 @@ public:
   std::size_t ReleaseFree(std::size_t bytes) override {
     return park_->pool().ReleaseFree(bytes);
   }
-  bool SettleRemaps() override { return park_->pool().SettleRemaps(); }
+  bool SettleRemaps() override { return park_->pool().SettleBarrier(); }
 
 private:
   std::shared_ptr<PagePark> park_;

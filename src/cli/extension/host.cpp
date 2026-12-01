@@ -1,6 +1,6 @@
 #include "src/cli/extension/host.hpp"
 
-#include <curl/curl.h>
+#include <gufo/http_client.h>
 
 #include <array>
 #include <cstdint>
@@ -43,41 +43,49 @@ namespace download = model_download;
 
 constexpr std::size_t kMaximumIndexBytes = 16U << 20U;
 
-std::size_t Append(char* data, std::size_t size, std::size_t count,
-                   void* output) {
-  auto* text = static_cast<std::string*>(output);
-  if (text->size() + size * count > kMaximumIndexBytes)
-    return 0;
-  text->append(data, size * count);
-  return size * count;
-}
-
 std::string Download(const std::string& url) {
   if (!url.starts_with("https://"))
     throw std::runtime_error(
         "the extension registry must be served over "
         "HTTPS: " +
         url);
-  const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(
-      curl_easy_init(), curl_easy_cleanup);
-  if (!curl)
-    throw std::runtime_error("cannot initialize libcurl");
-  std::string body;
-  std::array<char, CURL_ERROR_SIZE> error{};
-  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "https");
-  curl_easy_setopt(curl.get(), CURLOPT_REDIR_PROTOCOLS_STR, "https");
-  curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L);
-  curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 15L);
-  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 60L);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, Append);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &body);
-  curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, error.data());
-  if (curl_easy_perform(curl.get()) != CURLE_OK)
-    throw std::runtime_error("cannot fetch the extension registry " + url +
-                             ": " + error.data());
-  return body;
+  struct State {
+    std::string body;
+    std::uint16_t status = 0;
+  } state;
+  GufoHttpRequest request{};
+  request.method = GUFO_HTTP_GET;
+  request.url = {reinterpret_cast<const std::uint8_t*>(url.data()), url.size()};
+  request.connect_timeout_ms = 15000;
+  request.total_timeout_ms = 60000;
+  request.max_body_bytes = kMaximumIndexBytes;
+  request.flags = GUFO_HTTP_HTTPS_ONLY;
+  request.max_redirects = 30;
+  // Statuses from 400 fail before any body is delivered.
+  request.head = [](void* context, const GufoHttpResponse* response) noexcept {
+    static_cast<State*>(context)->status = response->status;
+    return response->status >= 400 ? 1 : 0;
+  };
+  const GufoHttpBodySink append = [](void* context, const std::uint8_t* data,
+                                     std::size_t len) noexcept {
+    try {
+      static_cast<State*>(context)->body.append(
+          reinterpret_cast<const char*>(data), len);
+      return 0;
+    } catch (...) {
+      return 1;
+    }
+  };
+  std::uint16_t status = 0;
+  const char* error = nullptr;
+  const auto code = gufo_http_fetch(&request, append, &state, &status, &error);
+  if (code != GUFO_HTTP_OK)
+    throw std::runtime_error(
+        "cannot fetch the extension registry " + url + ": " +
+        (code == GUFO_HTTP_FAILED ? std::string(error)
+         : state.status >= 400    ? "HTTP " + std::to_string(state.status)
+                                  : std::string("out of memory")));
+  return std::move(state.body);
 }
 
 void CopySource(const fs::path& from, const fs::path& to) {

@@ -1,5 +1,3 @@
-#include "src/cli/serve/http_server.hpp"
-
 #include <atomic>
 #include <cassert>
 #include <cctype>
@@ -23,14 +21,15 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/decision_service.hpp"
-#include "src/cli/serve/embedding_service.hpp"
-#include "src/cli/serve/logging.hpp"
-#include "src/cli/serve/rerank_service.hpp"
-#include "src/cli/serve/trace.hpp"
+#include "src/core/logging/logging.hpp"
+#include "src/core/logging/trace.hpp"
 #include "src/core/platform/env.hpp"
 #include "src/core/platform/net.hpp"
 #include "src/core/platform/os_info.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/embed/embedding_service.hpp"
+#include "src/serving/embed/rerank_service.hpp"
 #include "tests/cli/http_server_test_support.hpp"
 #include "tests/cli/metrics_values.hpp"
 
@@ -1092,6 +1091,26 @@ void TestTextOnlyBackendRefusesImagesBeforeReading() {
     }
   }
   assert(server.backend->calls == calls);
+}
+
+// The server reads image URLs on its blocking threads, where the HTTP client
+// runs its own runtime. Loopback destinations are refused before connecting,
+// with the ordinary message rather than an internal failure.
+void TestImageUrlsRefuseLoopback() {
+  RunningServer server;
+  server.backend->image_support = true;
+  for (const auto* url :
+       {"https://127.0.0.1:9/x.png", "https://localhost:9/x.png",
+        "https://[::1]:9/x.png"}) {
+    const std::string body =
+        std::string(R"({"max_tokens":8,"messages":[{"role":"user","content":[)"
+                    R"({"type":"image","source":{"type":"url","url":")") +
+        url + R"("}}]}]})";
+    const auto rejected = server.Post("/v1/messages", body);
+    ExpectStatus(rejected, 400);
+    assert(rejected.find("cannot download image within size/time limits") !=
+           std::string::npos);
+  }
 }
 
 void TestCompatibilityRequests() {
@@ -4296,6 +4315,7 @@ int main() {
   TestLlamaSlotsAndMetrics();
   TestCompatibilityRequests();
   TestTextOnlyBackendRefusesImagesBeforeReading();
+  TestImageUrlsRefuseLoopback();
   TestResponsesToolImages();
   TestModelInputModalities();
   TestServedModelNames();

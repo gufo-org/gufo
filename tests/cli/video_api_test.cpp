@@ -1,4 +1,4 @@
-#include "src/cli/serve/video_api.hpp"
+#include "src/serving/api/video_api.hpp"
 
 #include <algorithm>
 #include <atomic>

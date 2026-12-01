@@ -43,9 +43,11 @@ constexpr std::size_t kMaxConjunctions = 8 * kMaxRules;
 // Schema 2020-12 core 8.1.1/8.3 and meta-data vocabulary 9), accepted even in
 // strict mode. The Vercel AI SDK always sends "$schema" (#1057).
 bool Annotation(std::string_view key) {
-  static constexpr std::array<std::string_view, 9> keys{
-      "title",    "description", "$schema",  "$comment", "default",
-      "examples", "deprecated",  "readOnly", "writeOnly"};
+  // OpenAPI's "discriminator" (written by Pydantic) names the property a
+  // discriminated oneOf already constrains.
+  static constexpr std::array<std::string_view, 10> keys{
+      "title",    "description", "$schema",  "$comment",  "default",
+      "examples", "deprecated",  "readOnly", "writeOnly", "discriminator"};
   return std::ranges::find(keys, key) != keys.end();
 }
 
@@ -229,9 +231,47 @@ public:
           Invalid("root reference cycle");
         root = Reference(*reference);
       }
-      if (!root->is_object() || root->member_str("type") != "object" ||
-          root->contains("anyOf"))
-        Invalid("the root must have type object");
+      // An anyOf whose every branch is an object is an object too: agent
+      // frameworks send one branch per tool, Pydantic a discriminated oneOf.
+      // A branch without a type takes the object type of the schema around
+      // it, as Visit conjoins them. References make the schema a DAG: memoize
+      // each node so the walk stays linear in the schema, not exponential in
+      // its depth.
+      std::map<std::tuple<const json::Value*, bool, std::size_t>, bool> known;
+      const auto object_root = [&](const auto& self, const json::Value& node,
+                                   bool inherited, std::size_t depth) -> bool {
+        const json::Value* schema = &node;
+        std::set<const json::Value*> seen;
+        while (schema->is_object()) {
+          const auto* reference = schema->find("$ref");
+          if (!reference)
+            break;
+          if (!seen.insert(schema).second)
+            Invalid("root reference cycle");
+          schema = Reference(*reference);
+        }
+        if (depth > 16 || !schema->is_object())
+          return false;
+        const auto key = std::tuple(schema, inherited, depth);
+        if (const auto found = known.find(key); found != known.end())
+          return found->second;
+        const auto* type = schema->find("type");
+        if (type && !IsObjectType(*type))
+          return known[key] = false;
+        const auto* any = schema->find("anyOf");
+        if (const auto* one = schema->find("oneOf");
+            !any && one && Discriminated(*one, type || inherited))
+          any = one;
+        if (!any)
+          return known[key] = type || inherited;
+        return known[key] =
+                   any->is_array() && !any->empty() &&
+                   std::ranges::all_of(any->items(), [&](const auto& branch) {
+                     return self(self, branch, type || inherited, depth + 1);
+                   });
+      };
+      if (!object_root(object_root, *root, false, 0))
+        Invalid("the root must have type object, or be an anyOf of objects");
       grammar_->root_ = Seq({ws_, Visit(schema_, 0), ws_});
       grammar_->prompt_ =
           "Respond with a single JSON object matching this JSON Schema:\n" +
@@ -377,7 +417,9 @@ public:
                                std::string_view::npos))
         return {};
       const std::string& close = tags.value_close;
-      const auto* schema = NativeSchema(original);
+      // A typeless const/enum takes the types of its values, as in Visit.
+      const auto* native = NativeSchema(original);
+      const auto* schema = native ? &ValueTyped(*native) : nullptr;
       const auto* type = schema ? schema->find("type") : nullptr;
       if (!type || !type->is_string() || schema->contains("anyOf")) {
         // Strict unions use the loose native route below.
@@ -565,7 +607,8 @@ public:
       // never relaxes it. Patterns stay raw, as on both routes.
       if (types.count() == 1 && text) {
         try {
-          const auto* schema = NativeSchema(original);
+          const auto* native = NativeSchema(original);
+          const auto* schema = native ? &ValueTyped(*native) : nullptr;
           const auto* type = schema ? schema->find("type") : nullptr;
           if (type && type->is_string() && type->str() == "string" &&
               !schema->contains("anyOf") && !schema->contains("pattern")) {
@@ -1099,7 +1142,7 @@ private:
       const auto siblings = Conjoin(Without(left, {"anyOf"}), right, depth + 1);
       for (const auto& branch : any->items()) {
         try {
-          branches.push_back(Conjoin(branch, siblings, depth + 1));
+          branches.push_back(Conjoin(siblings, branch, depth + 1));
         } catch (const JsonSchemaEmpty&) {
         }
       }
@@ -1643,6 +1686,157 @@ private:
       choices.push_back(Literal("-0"));
     return Alt(choices);
   }
+  static bool IsObjectType(const json::Value& type) {
+    if (type.is_string())
+      return type.str() == "object";
+    return type.is_array() && !type.empty() &&
+           std::ranges::all_of(type.items(), [](const auto& name) {
+             return name.is_string() && name.str() == "object";
+           });
+  }
+  // The schema behind plain references, or nullptr when a reference has
+  // sibling constraints, is malformed or cycles.
+  const json::Value* Resolved(const json::Value& schema) const {
+    const auto* result = &schema;
+    std::set<const json::Value*> seen;
+    try {
+      while (result->is_object()) {
+        const auto* ref = result->find("$ref");
+        if (!ref)
+          break;
+        if (!seen.insert(result).second ||
+            !Constraints(Without(*result, {"$ref", "$defs"})).empty())
+          return nullptr;
+        result = Reference(*ref);
+      }
+    } catch (const std::invalid_argument&) {
+      return nullptr;
+    }
+    return result;
+  }
+  // A oneOf of objects that each require one property whose const/enum
+  // values no other branch shares (a discriminated union, as Pydantic and
+  // one-branch-per-tool frameworks write it) admits exactly what the same
+  // anyOf admits: no value can match two branches.
+  bool Discriminated(const json::Value& choices, bool object) const {
+    if (!choices.is_array() || choices.empty())
+      return false;
+    std::vector<const json::Value*> branches;
+    for (const auto& choice : choices.items()) {
+      const auto* branch = Resolved(choice);
+      if (!branch || !branch->is_object())
+        return false;
+      if (const auto* type = branch->find("type");
+          type ? !IsObjectType(*type) : !object)
+        return false;
+      branches.push_back(branch);
+    }
+    const auto* names = branches.front()->find("required");
+    if (!names || !names->is_array())
+      return false;
+    for (const auto& name : names->items()) {
+      if (!name.is_string())
+        continue;
+      std::vector<json::Value::Array> tags;
+      std::size_t total = 0;
+      for (const auto* branch : branches) {
+        const auto* required = branch->find("required");
+        const auto* properties = branch->find("properties");
+        const auto* property = properties && properties->is_object()
+                                   ? properties->find(name.str())
+                                   : nullptr;
+        if (!property || !required || !required->is_array() ||
+            std::ranges::none_of(required->items(), [&](const auto& field) {
+              return EqualValue(field, name);
+            }))
+          break;
+        const auto* schema = Resolved(*property);
+        if (!schema || !schema->is_object())
+          break;
+        if (const auto* value = schema->find("const"))
+          tags.push_back({*value});
+        else if (const auto* values = schema->find("enum");
+                 values && values->is_array() && !values->empty())
+          tags.push_back(values->items());
+        else
+          break;
+        total += tags.back().size();
+      }
+      if (tags.size() != branches.size() || total > 1000)
+        continue;
+      bool disjoint = true;
+      for (std::size_t i = 0; disjoint && i < tags.size(); ++i)
+        for (std::size_t j = i + 1; disjoint && j < tags.size(); ++j)
+          for (const auto& a : tags[i])
+            if (std::ranges::any_of(
+                    tags[j], [&](const auto& b) { return EqualValue(a, b); }))
+              disjoint = false;
+      if (disjoint)
+        return true;
+    }
+    return false;
+  }
+  bool DiscriminatedOneOf(const json::Value& schema) const {
+    const auto* one = schema.find("oneOf");
+    const auto* type = schema.find("type");
+    return one && !schema.contains("anyOf") &&
+           Discriminated(*one, type && IsObjectType(*type));
+  }
+  // A const or enum without a type takes the types of its values, as JSON
+  // Schema allows: a branch per tool often names its tool {"const":"t3"}.
+  // Keywords for other types do not apply to those values and are dropped,
+  // so {"const":5,"minLength":2} is the number 5.
+  const json::Value& ValueTyped(const json::Value& schema) {
+    if (!schema.is_object() || schema.contains("type") ||
+        (!schema.contains("const") && !schema.contains("enum")))
+      return schema;
+    auto inferred = json::Value::array();
+    const auto add = [&](const json::Value& value) {
+      const char* name = value.is_object()   ? "object"
+                         : value.is_array()  ? "array"
+                         : value.is_string() ? "string"
+                         : value.is_bool()   ? "boolean"
+                         : value.is_number() ? "number"
+                                             : "null";
+      if (!std::ranges::any_of(inferred.items(), [&](const auto& listed) {
+            return listed.str() == name;
+          }))
+        inferred.push_back(json::Value(name));
+    };
+    if (const auto* value = schema.find("const"))
+      add(*value);
+    if (const auto* values = schema.find("enum"); values && values->is_array())
+      for (const auto& value : values->items())
+        add(value);
+    if (inferred.empty())
+      return schema;
+    const auto has = [&](std::string_view name) {
+      return std::ranges::any_of(inferred.items(), [&](const auto& listed) {
+        return listed.str() == name;
+      });
+    };
+    auto typed = json::Value::object();
+    for (const auto& [key, value] : schema.members()) {
+      const bool applies =
+          key == "properties" || key == "required" ||
+                  key == "additionalProperties"
+              ? has("object")
+          : key == "items" || key == "minItems" || key == "maxItems"
+              ? has("array")
+          : key == "minimum" || key == "maximum" || key == "exclusiveMinimum" ||
+                  key == "exclusiveMaximum" || key == "multipleOf"
+              ? has("number")
+          : key == "pattern" || key == "format" || key == "minLength" ||
+                  key == "maxLength"
+              ? has("string")
+              : true;
+      if (applies)
+        typed.append_member(key, value);
+    }
+    typed["type"] =
+        inferred.size() == 1 ? inferred.items().front() : std::move(inferred);
+    return Store(std::move(typed));
+  }
   void Keys(const json::Value& schema) {
     if (!schema.is_object())
       Invalid("each schema must be an object");
@@ -1668,7 +1862,8 @@ private:
                                                     "minLength",
                                                     "maxLength"};
     for (const auto& [key, value] : schema.members()) {
-      if (!allowed.contains(key) && !Annotation(key) && !ignore_unknown_keys_)
+      if (!allowed.contains(key) && !Annotation(key) && !ignore_unknown_keys_ &&
+          !(key == "oneOf" && DiscriminatedOneOf(schema)))
         Invalid("unsupported keyword: " + key);
       if ((key == "title" || key == "description" || key == "$schema" ||
            key == "$comment") &&
@@ -1725,6 +1920,13 @@ private:
         Visit(value, depth);
       }
     }
+    // A discriminated oneOf is its anyOf; Keys refused any other oneOf
+    // unless unknown keys are ignored.
+    if (DiscriminatedOneOf(schema)) {
+      auto any = Without(schema, {"oneOf", "$defs"});
+      any["anyOf"] = *schema.find("oneOf");
+      return Visit(Store(std::move(any)), depth);
+    }
     if (const auto* ref = schema.find("$ref")) {
       const auto siblings = Constraints(Without(schema, {"$ref", "$defs"}));
       return siblings.empty()
@@ -1738,14 +1940,17 @@ private:
       Sequence branches;
       for (const auto& value : any->items()) {
         try {
+          // The shared properties come first, as the schema declares them.
           branches.push_back(
-              Visit(siblings.empty() ? value : Store(Conjoin(value, siblings)),
+              Visit(siblings.empty() ? value : Store(Conjoin(siblings, value)),
                     depth + 1));
         } catch (const JsonSchemaEmpty&) {
         }
       }
       return Alt(branches);
     }
+    if (const auto& typed = ValueTyped(schema); &typed != &schema)
+      return Visit(typed, depth);
     const auto* type = schema.find("type");
     // An unconstrained leaf is a valid JSON Schema, not a reason to discard
     // the requirements on its containing array/object.

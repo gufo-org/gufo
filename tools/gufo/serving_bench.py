@@ -353,18 +353,28 @@ def run_request(
     cache_prompt: bool | None = None,
     messages: list[dict[str, str]] | None = None,
     extra_body: dict[str, Any] | None = None,
+    raw: bool = False,
 ) -> RequestObservation:
     if endpoint_profile not in ENDPOINT_PROFILES:
         raise ValueError("endpoint profile must be gufo or openai")
+    if raw and messages:
+        raise ValueError("a raw completion takes a prompt, not messages")
     payload: dict[str, Any] = {
         "model": model,
-        # `messages` overrides the single-turn prompt for cached-prefix workloads.
-        "messages": messages or [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
+    }
+    if raw:
+        # A text completion: the prompt is the model's input as is (no chat
+        # template), so a task's output starts at the first generated token.
+        payload["prompt"] = prompt
+    else:
+        # `messages` overrides the single-turn prompt for cached-prefix workloads.
+        payload["messages"] = messages or [{"role": "user", "content": prompt}]
+    payload.update({
         **benchmark_sampling(temperature, endpoint_profile),
         "stream": True,
         "stream_options": {"include_usage": True},
-    }
+    })
     if cache_prompt is not None:
         # Both Gufo and llama-server honor this request-level cache policy.
         payload["cache_prompt"] = cache_prompt
@@ -372,7 +382,7 @@ def run_request(
         payload.update(extra_body)
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(
-        base_url.rstrip("/") + "/v1/chat/completions",
+        base_url.rstrip("/") + ("/v1/completions" if raw else "/v1/chat/completions"),
         data=body,
         headers={
             **_authorization_headers(),
@@ -416,7 +426,12 @@ def run_request(
                         + json.dumps(chunk["error"], sort_keys=True)
                     )
                 choices = chunk.get("choices")
-                if isinstance(choices, list) and choices:
+                if raw and isinstance(choices, list) and choices:
+                    text = choices[0].get("text")
+                    if isinstance(text, str) and text:
+                        completion_parts.append(text)
+                        useful_event_times.append(clock())
+                elif isinstance(choices, list) and choices:
                     delta = choices[0].get("delta", {})
                     if isinstance(delta, dict):
                         content = delta.get("content")
@@ -470,7 +485,9 @@ def run_request(
         or not isinstance(completion_tokens, int)
         or completion_tokens < 0
         or not isinstance(details, dict)
-        or (metrics is None and endpoint_profile == "gufo")
+        # (Gufo's text completions carry no `gufo` block: their prefill
+        # follows from the token counts)
+        or (metrics is None and endpoint_profile == "gufo" and not raw)
         or (metrics is not None and not isinstance(metrics, dict))
     ):
         raise RuntimeError("terminal usage has an incompatible schema")

@@ -1,7 +1,7 @@
 //! Decodes Chat Completions, Responses and Messages request bodies into the
 //! request C++ builds (`ChatRequest`), with the checks, check order, error
 //! messages and image reads of the C++ decoders it replaces
-//! (src/cli/serve/openai_chat.cpp and http_server.cpp at Gufo 0.35). The
+//! (src/serving/api/openai_chat.cpp and api_routes.cpp at Gufo 0.35). The
 //! helpers the completions endpoints share stay C++ and run through the host
 //! (`GufoChatHost`); see include/gufo/chat_request.h.
 #![deny(unsafe_code)]

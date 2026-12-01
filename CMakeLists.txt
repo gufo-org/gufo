@@ -65,7 +65,6 @@ if (NOT WIN32)
 endif()
 find_package(ICU REQUIRED COMPONENTS uc i18n)
 find_package(Threads REQUIRED)
-find_package(CURL REQUIRED)
 if (WIN32)
   # Windows has no system pkg-config; locate the pkgconf tool vcpkg installs.
   # .pc files resolve via CMAKE_PREFIX_PATH, which the vcpkg toolchain already
@@ -423,8 +422,7 @@ add_library(gufo_core STATIC
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
-  Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP
-  CURL::libcurl)
+  Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP)
 
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
@@ -477,7 +475,7 @@ else()
   target_link_libraries(gufo_ext_cache INTERFACE $<LINK_ONLY:gufo_cache>)
 endif()
 
-# Card 08 (RFC step 5): the model, comparison and eval tiers that used to be
+# The model, comparison and eval tiers that used to be
 # object files of gufo_core are separate targets now. They are added here,
 # after the warning/sanitizer block, so their sources keep the compile
 # environment they had inside gufo_core.
@@ -500,15 +498,15 @@ add_subdirectory(src/ext)
 # src/ext on its own stay free of Rust.
 target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
-# RFC step 6: the text-serving tier the gufo executable used to compile into
+# The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
 # side of the boundary, while models reach execution through gufo_ext_runtime.
 add_library(gufo_serving STATIC
-  src/cli/serve/component_text_cache.cpp
-  src/cli/serve/text_model_runner.cpp
-  src/cli/serve/text_generation_scheduler.cpp
-  src/cli/serve/inference_backend.cpp)
+  src/serving/text/component_text_cache.cpp
+  src/serving/text/text_model_runner.cpp
+  src/serving/text/text_generation_scheduler.cpp
+  src/serving/text/inference_backend.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -528,31 +526,31 @@ if (ENGINE_ENABLE_HIP)
 endif()
 
 add_library(gufo_http STATIC
-  src/cli/serve/audio_buffer.cpp
-  src/cli/serve/image_api.cpp
-  src/cli/serve/image_service.cpp
-  src/cli/serve/sdapi.cpp
-  src/cli/serve/audio_asr_api.cpp
-  src/cli/serve/asr_service.cpp
-  src/cli/serve/embeddings_api.cpp
-  src/cli/serve/embedding_service.cpp
-  src/cli/serve/rerank_api.cpp
-  src/cli/serve/rerank_service.cpp
-  src/cli/serve/audio_tts_api.cpp
-  src/cli/serve/tts_service.cpp
-  src/cli/serve/video_api.cpp
-  src/cli/serve/video_jobs.cpp
-  src/cli/serve/http_server.cpp
-  src/cli/serve/multipart.cpp
-  src/cli/serve/websocket.cpp
-  src/cli/serve/asr_websocket.cpp
-  src/cli/serve/voice_websocket.cpp
-  src/cli/serve/voice_page.cpp
-  src/cli/serve/decision_service.cpp
-  src/cli/serve/tts_websocket.cpp
-  src/cli/serve/chat_request.cpp
-  src/cli/serve/generation_parse.cpp
-  src/cli/serve/openai_chat.cpp
+  src/serving/audio/audio_buffer.cpp
+  src/serving/api/image_api.cpp
+  src/serving/vision/image_service.cpp
+  src/serving/api/sdapi.cpp
+  src/serving/api/audio_asr_api.cpp
+  src/serving/audio/asr_service.cpp
+  src/serving/api/embeddings_api.cpp
+  src/serving/embed/embedding_service.cpp
+  src/serving/api/rerank_api.cpp
+  src/serving/embed/rerank_service.cpp
+  src/serving/api/audio_tts_api.cpp
+  src/serving/audio/tts_service.cpp
+  src/serving/api/video_api.cpp
+  src/serving/vision/video_jobs.cpp
+  src/serving/api/api_routes.cpp
+  src/serving/api/multipart.cpp
+  src/serving/api/websocket.cpp
+  src/serving/audio/asr_websocket.cpp
+  src/serving/audio/voice_websocket.cpp
+  src/serving/audio/voice_page.cpp
+  src/serving/decision/decision_service.cpp
+  src/serving/audio/tts_websocket.cpp
+  src/serving/text/chat_request.cpp
+  src/serving/text/generation_parse.cpp
+  src/serving/api/openai_chat.cpp
 )
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
 
@@ -569,7 +567,7 @@ add_executable(gufo
   src/eval/http_client.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core gufo_eval
-  gufo_llm_cli gufo_http gufo_serving CURL::libcurl)
+  gufo_llm_cli gufo_http gufo_serving)
 # Extension directories register their own tests, so CTest is enabled before
 # they are added.
 include(CTest)
@@ -690,7 +688,7 @@ if (BUILD_TESTING)
   # Only tests that diff Gufo's hashes against OpenSSL link it.
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
-  # In-tree test support for model API tests (RFC Step 7b, Card 12).
+  # In-tree test support for model API tests.
   # Wraps HTTP and serving fixtures so tests stop reaching src/cli/ directly.
   # Excluded from production, external extensions, and installation.
   add_library(gufo_test_support STATIC tests/support/test_support.cpp
@@ -976,7 +974,7 @@ endfunction()
     tests/cli/transcribe_test.cpp
     src/cli/transcribe/transcribe.cpp
     src/cli/provider_options.cpp
-    src/cli/serve/audio_buffer.cpp)
+    src/serving/audio/audio_buffer.cpp)
   target_link_libraries(transcribe_cli_test PRIVATE gufo_core gufo_ext_runtime)
   add_test(NAME transcribe_cli_test COMMAND transcribe_cli_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav")
@@ -1276,25 +1274,22 @@ endfunction()
   add_test(NAME check_extension_isolation_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_extension_isolation_test.py)
+  # Language mixing, duplicate C++ file names and the file-size ratchet
+  # (tools/ci/source-layout.json).
+  add_test(NAME check_source_layout_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_source_layout_test.py)
+  set_tests_properties(check_source_layout_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
   add_test(NAME extension_isolation_report
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py --mode report
       --json-report "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json")
-  add_test(NAME extension_core_model_includes_gate
+  add_test(NAME extension_layer_rules_gate
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
       --inventory "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json"
-      --fail-on-core-model-includes)
-  add_test(NAME extension_serving_boundary_gate
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
-      --inventory "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json"
-      --fail-on-serving-boundary)
-  add_test(NAME extension_model_core_includes_gate
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
-      --inventory "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json"
-      --fail-on-model-core-includes)
+      --fail-on-layer-rules)
   add_test(NAME extension_family_graph_gate
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
@@ -1309,8 +1304,7 @@ endfunction()
   # gate is selected with -R. Gates keep separate names and failure output.
   set_tests_properties(extension_isolation_report PROPERTIES
     FIXTURES_SETUP gufo_extension_inventory)
-  set_tests_properties(extension_core_model_includes_gate
-    extension_serving_boundary_gate extension_model_core_includes_gate
+  set_tests_properties(extension_layer_rules_gate
     extension_family_graph_gate extension_target_ownership_gate PROPERTIES
     FIXTURES_REQUIRED gufo_extension_inventory)
   set_tests_properties(check_extension_isolation_test PROPERTIES
@@ -1319,20 +1313,9 @@ endfunction()
   # running four tests at once. The gates only read its inventory.
   set_tests_properties(extension_isolation_report PROPERTIES
     LABELS "cpu;repository" TIMEOUT 120)
-  set_tests_properties(extension_core_model_includes_gate
-    extension_family_graph_gate extension_model_core_includes_gate
-    extension_serving_boundary_gate extension_target_ownership_gate
+  set_tests_properties(extension_layer_rules_gate
+    extension_family_graph_gate extension_target_ownership_gate
     PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
-
-  add_test(NAME npu_decoder_plan_test
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/core/npu_decoder_plan_test.py)
-  set_tests_properties(npu_decoder_plan_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
-
-  add_test(NAME npu_prefill_plan_test
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/core/npu_prefill_plan_test.py)
-  set_tests_properties(npu_prefill_plan_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
 
   add_test(NAME check_docs_test
     COMMAND ${Python3_EXECUTABLE}
@@ -1508,7 +1491,7 @@ endfunction()
 
     add_executable(video_jobs_test
       tests/cli/video_jobs_test.cpp
-      src/cli/serve/video_jobs.cpp
+      src/serving/vision/video_jobs.cpp
     )
     target_link_libraries(video_jobs_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1518,8 +1501,8 @@ endfunction()
 
     add_executable(video_api_test
       tests/cli/video_api_test.cpp
-      src/cli/serve/video_api.cpp
-      src/cli/serve/video_jobs.cpp
+      src/serving/api/video_api.cpp
+      src/serving/vision/video_jobs.cpp
     )
     target_link_libraries(video_api_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1532,9 +1515,9 @@ endfunction()
     add_executable(video_request_test
       tests/cli/video_request_test.cpp
       tests/cli/video_api_reference.cpp
-      src/cli/serve/multipart.cpp
-      src/cli/serve/video_api.cpp
-      src/cli/serve/video_jobs.cpp
+      src/serving/api/multipart.cpp
+      src/serving/api/video_api.cpp
+      src/serving/vision/video_jobs.cpp
     )
     target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1829,21 +1812,34 @@ endfunction()
   set_tests_properties(eval_http_client_test PROPERTIES LABELS "cpu;quality;eval;http")
   endif()
 
-  # The Rust eval client against the frozen curl client it replaced, through
-  # local HTTP, HTTPS and proxy fixtures.
-  add_executable(eval_http_client_parity
-    tests/quality/eval_http_client_parity.cpp
-    tests/quality/eval_http_client_reference.cpp
-    src/eval/http_client.cpp src/core/crypto/sha256.cpp)
-  target_include_directories(eval_http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(eval_http_client_parity PRIVATE CURL::libcurl gufo_rust Threads::Threads)
-  add_test(NAME eval_http_client_parity_test
+  # The Rust HTTP client against the results of the curl clients it replaced,
+  # through local HTTP, HTTPS and proxy fixtures: eval requests and image URLs.
+  add_executable(http_client_parity
+    tests/quality/http_client_parity.cpp src/eval/http_client.cpp)
+  target_include_directories(http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(http_client_parity PRIVATE gufo_core Threads::Threads)
+  add_test(NAME http_client_parity_test
     COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/eval_http_client_parity.py
-      --driver $<TARGET_FILE:eval_http_client_parity>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_parity.py
+      --driver $<TARGET_FILE:http_client_parity>
       --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls)
-  set_tests_properties(eval_http_client_parity_test PROPERTIES
+  set_tests_properties(http_client_parity_test PROPERTIES
     LABELS "cpu;quality;eval;http")
+
+  # Model downloads and the registry download against results recorded from
+  # the curl implementation they replaced.
+  add_executable(model_download_driver tests/quality/model_download_driver.cpp
+    src/cli/model/download.cpp)
+  target_include_directories(model_download_driver PRIVATE ${PROJECT_SOURCE_DIR})
+  target_link_libraries(model_download_driver PRIVATE gufo_core Threads::Threads)
+  add_test(NAME http_client_golden_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_golden.py
+      --driver $<TARGET_FILE:model_download_driver> --gufo $<TARGET_FILE:gufo>
+      --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls
+      --expected ${CMAKE_CURRENT_SOURCE_DIR}/tests/quality/http_client_expected.json)
+  set_tests_properties(http_client_golden_test PROPERTIES
+    LABELS "cpu;quality;http;cli")
 
   add_executable(kernel_bench_test tests/benchmarks/kernel_bench_test.cpp)
   target_link_libraries(kernel_bench_test PRIVATE gufo_kernel_bench_support)
@@ -1898,14 +1894,6 @@ endfunction()
     add_dependencies(npu_device_test npu_design_q8gemm)
     add_test(NAME npu_device_test COMMAND npu_device_test "${q8gemm_NPU_DIR}")
     set_tests_properties(npu_device_test PROPERTIES LABELS "npu" SKIP_RETURN_CODE 77)
-  endif()
-  if(GUFO_NPU_DESIGNS_AVAILABLE)
-    add_executable(npu_qwen3dec_device_test tests/core/npu_qwen3dec_device_test.cpp)
-    target_include_directories(npu_qwen3dec_device_test PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(npu_qwen3dec_device_test PRIVATE gufo_npu)
-    add_dependencies(npu_qwen3dec_device_test npu_design_qwen3dec)
-    add_test(NAME npu_qwen3dec_device_test COMMAND npu_qwen3dec_device_test "${qwen3dec_NPU_DIR}" 5)
-    set_tests_properties(npu_qwen3dec_device_test PROPERTIES LABELS "npu" SKIP_RETURN_CODE 77)
   endif()
   if(GUFO_NPU_DESIGNS_AVAILABLE)
     add_executable(npu_bfp_device_test tests/core/npu_bfp_device_test.cpp)
@@ -2205,7 +2193,7 @@ endif()
 
 include(cmake/TargetGraph.cmake)
 if (BUILD_TESTING)
-  # Card 09 (RFC step 6): record the real link edges here, where every target
+  # Record the real link edges here, where every target
   # is defined, and let `extension_link_graph_gate` judge them.
   gufo_write_link_graph("${CMAKE_BINARY_DIR}/gufo-link-graph.json")
   add_test(NAME extension_link_graph_gate
@@ -2219,6 +2207,11 @@ if (BUILD_TESTING)
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_target_graph_test.py ${CMAKE_BINARY_DIR})
   set_tests_properties(check_target_graph_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
+  add_test(NAME extension_sdk_layout_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/extension_sdk_layout_test.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(extension_sdk_layout_test PROPERTIES
     LABELS "cpu;repository" TIMEOUT 60)
 endif()
 

@@ -73,6 +73,47 @@ bool SupportsExport(hipMemAllocationProp prop) {
   return exported;
 }
 
+// Per pool, the copies and clears this thread queued: `failed` is set when
+// another thread's SettleRemaps() gave some up, and `since_settle` while
+// some may be left, so the fast path of a thread with none left reads no
+// atomic. The work holds `failed`, so a thread that ends first leaves
+// nothing dangling; pools live for the whole process.
+struct QueuedWork {
+  const PagePool* pool;
+  std::shared_ptr<std::atomic<bool>> failed;
+  bool since_settle;
+};
+thread_local std::vector<QueuedWork> queued_work;
+
+QueuedWork* FindQueuedWork(const PagePool* pool) {
+  for (auto& work : queued_work)
+    if (work.pool == pool)
+      return &work;
+  return nullptr;
+}
+
+// The flag for work this thread queues on `pool` now.
+std::shared_ptr<std::atomic<bool>> QueuedWorkFailed(const PagePool* pool) {
+  QueuedWork* work = FindQueuedWork(pool);
+  if (work == nullptr)
+    work = &queued_work.emplace_back(
+        QueuedWork{pool, std::make_shared<std::atomic<bool>>(false), false});
+  work->since_settle = true;
+  return work->failed;
+}
+
+// Whether work this thread queued on `pool` was given up; clears that. With
+// `all_done`, none of that work is left (read after unfinished_: work given
+// up is marked before unfinished_ drops), and later work starts afresh.
+bool TakeQueuedWorkFailure(const PagePool* pool, bool all_done) {
+  QueuedWork* const work = FindQueuedWork(pool);
+  if (work == nullptr || !work->since_settle)
+    return false;
+  if (all_done)
+    work->since_settle = false;
+  return work->failed->exchange(false, std::memory_order_acq_rel);
+}
+
 }  // namespace
 
 namespace {
@@ -205,6 +246,21 @@ bool PagePool::Acquire(hipMemGenericAllocationHandle_t* handle,
 }
 
 void PagePool::Release(hipMemGenericAllocationHandle_t handle) {
+  // A done or stuck alias that holds no page of its own and still maps this
+  // one (its unmap refused, or not run yet) keeps it: it comes back once the
+  // alias is unmapped (FreeAliases()). Such an alias was given back before
+  // its page's last holder let go.
+  if (bare_aliases_.load(std::memory_order_acquire) != 0) {
+    const std::lock_guard lock(fixup_mutex_);
+    for (auto& alias : aliases_)
+      if (Bare(alias) && alias.handle == handle) {
+        alias.release = true;
+        // Neither mapped nor pooled meanwhile: no region can take it, so it
+        // does not lower the outstanding bytes.
+        CountFixups();
+        return;
+      }
+  }
   if (ReturnHome(handle)) {
     std::lock_guard lock(mutex_);
     --in_use_;
@@ -217,6 +273,12 @@ void PagePool::Release(hipMemGenericAllocationHandle_t handle) {
     --in_use_;
   }
   wake_.notify_one();
+}
+
+bool PagePool::Bare(const Alias& alias) noexcept {
+  return (alias.state == Alias::State::kDone ||
+          alias.state == Alias::State::kStuck) &&
+         !alias.keep && !alias.release;
 }
 
 bool PagePool::ReturnHome(hipMemGenericAllocationHandle_t handle) {
@@ -335,6 +397,20 @@ hipStream_t PagePool::ZeroStream() {
 }
 
 std::size_t PagePool::ReleaseFree(std::size_t bytes) {
+  // Pages that done or stuck aliases keep come back once those are
+  // unmapped: try that first. No device work is in flight, so the unmap
+  // does not wait.
+  bool waiting = false;
+  {
+    const std::lock_guard lock(fixup_mutex_);
+    waiting = DoneAliases().any();
+  }
+  if (waiting) {
+    // As PagePark::Sweep(): other threads' device work is held back.
+    RemapBarrier::Hold();
+    UnmapDoneAliases();
+    RemapBarrier::Release();
+  }
   std::size_t released = 0;
   while (released < bytes) {
     hipMemGenericAllocationHandle_t handle{};
@@ -381,11 +457,13 @@ std::byte* PagePool::AliasForCopy(hipMemGenericAllocationHandle_t handle) {
   if (hipMemSetAccess(address, kPageBytes, &access_, 1) != hipSuccess) {
     (void)hipGetLastError();
     // Unmapped by the next SettleRemaps(), with the others.
+    aliases_[slot].handle = handle;
     AliasDone(aliases_[slot], nullptr);
     CountFixups();
     return nullptr;
   }
   aliases_[slot].state = Alias::State::kHeld;
+  aliases_[slot].handle = handle;
   // The scratch address had another page until an earlier SettleRemaps():
   // it reaches this one only after the next, which runs before the copy.
   RemapBarrier::NoteRemap();
@@ -412,7 +490,8 @@ void PagePool::AliasDone(Alias& alias, std::shared_ptr<void> keep) {
 void PagePool::QueueCopy(std::byte* destination, const std::byte* source,
                          std::shared_ptr<void> keep) {
   const std::lock_guard lock(fixup_mutex_);
-  fixups_.push_back({destination, source, kPageBytes, std::move(keep)});
+  fixups_.push_back({destination, source, kPageBytes, std::move(keep),
+                     QueuedWorkFailed(this)});
   if (auto* const alias = AliasAt(source);
       alias != nullptr && alias->state == Alias::State::kHeld)
     alias->state = Alias::State::kQueued;
@@ -431,7 +510,7 @@ void PagePool::ReturnAlias(const std::byte* address,
 
 void PagePool::UnmapDoneAliases() {
   // Released after the locks, as in SettleRemaps().
-  std::vector<std::shared_ptr<void>> sources;
+  Freed freed(*this);
   const std::lock_guard settle_lock(settle_mutex_);
   std::bitset<kScratchPages> unmap;
   std::byte* scratch = nullptr;
@@ -442,16 +521,17 @@ void PagePool::UnmapDoneAliases() {
   }
   if (unmap.none())
     return;
-  UnmapAliases(scratch, unmap);
+  const auto unmapped = UnmapAliases(scratch, unmap);
   const std::lock_guard lock(fixup_mutex_);
-  FreeAliases(unmap, sources);
+  FreeAliases(unmap, unmapped, freed);
   CountFixups();
 }
 
 std::bitset<PagePool::kScratchPages> PagePool::DoneAliases() const {
   std::bitset<kScratchPages> done;
   for (std::size_t slot = 0; slot < kScratchPages; ++slot)
-    done[slot] = aliases_[slot].state == Alias::State::kDone;
+    done[slot] = aliases_[slot].state == Alias::State::kDone ||
+                 aliases_[slot].state == Alias::State::kStuck;
   return done;
 }
 
@@ -499,7 +579,8 @@ bool PagePool::DropFixups(const std::byte* begin, const std::byte* end) {
 
 void PagePool::QueueClear(std::byte* destination, std::size_t bytes) {
   const std::lock_guard lock(fixup_mutex_);
-  fixups_.push_back({destination, nullptr, bytes, nullptr});
+  fixups_.push_back(
+      {destination, nullptr, bytes, nullptr, QueuedWorkFailed(this)});
   CountFixups();
 }
 
@@ -510,21 +591,32 @@ void PagePool::CountFixups() {
   unfinished_.store(
       fixups_.size() + taken_.size() + static_cast<std::size_t>(done),
       std::memory_order_release);
+  bare_aliases_.store(static_cast<std::size_t>(std::count_if(
+                          aliases_.begin(), aliases_.end(), Bare)),
+                      std::memory_order_release);
 }
 
 bool PagePool::SettleRemaps() {
+  return Settle(true);
+}
+
+bool PagePool::SettleBarrier() {
+  return Settle(false);
+}
+
+bool PagePool::Settle(bool report) {
   // Work another thread's call runs counts as unfinished: it may be this
   // thread's, so this call waits for it below. So does a done alias (its
   // copy dropped, or given back): a barrier another caller runs directly
   // unmaps none, and AliasForCopy() needs a free one.
   if (unfinished_.load(std::memory_order_acquire) == 0 &&
       !RemapBarrier::Pending())
-    return true;
+    return !report || !TakeQueuedWorkFailure(this, true);
   // Released after the lock and the aliases: a copy may hold the last
   // reference to its source page, which goes back to the pool or to a
   // lender.
   std::vector<Fixup> done;
-  std::vector<std::shared_ptr<void>> sources;
+  Freed freed(*this);
   // Another model's thread may be settling: its barrier does not cover what
   // this thread remapped after it began.
   const std::lock_guard settle_lock(settle_mutex_);
@@ -555,9 +647,10 @@ bool PagePool::SettleRemaps() {
     // the next barrier that succeeds. A region drops what targets the pages
     // it unmaps meanwhile (DropFixups()). The done aliases go now: the
     // device never read them, and an unmap needs no barrier.
+    std::bitset<kScratchPages> unmapped;
     if (unmap.any()) {
       RemapBarrier::Hold();
-      UnmapAliases(scratch, unmap);
+      unmapped = UnmapAliases(scratch, unmap);
       RemapBarrier::Release();
     }
     const std::lock_guard lock(fixup_mutex_);
@@ -565,8 +658,12 @@ bool PagePool::SettleRemaps() {
                   std::make_move_iterator(fixups_.end()));
     fixups_.swap(taken_);
     taken_.clear();
-    FreeAliases(unmap, sources);
+    FreeAliases(unmap, unmapped, freed);
     CountFixups();
+    // This call fails anyway: work given up before is reported with it. This
+    // thread's work may wait here still, for a later call to report.
+    if (report)
+      (void)TakeQueuedWorkFailure(this, false);
     return false;
   }
   unmap |= copied;
@@ -594,23 +691,59 @@ bool PagePool::SettleRemaps() {
       (void)hipGetLastError();
   }
   // Idle here: nothing reads these aliases any more.
-  UnmapAliases(scratch, unmap);
+  const auto unmapped = UnmapAliases(scratch, unmap);
   {
     // Done, or a copy failed and the work is given up: callers waiting for
-    // it may go on.
+    // it may go on, and those whose work this was fail their next call.
     const std::lock_guard lock(fixup_mutex_);
-    FreeAliases(unmap, sources);
+    for (auto& fixup : taken_) {
+      if (!ok && fixup.failed)
+        fixup.failed->store(true, std::memory_order_relaxed);
+      // A stuck alias still maps the page its copy read: it keeps it.
+      if (const std::size_t slot = SlotOf(fixup.source);
+          slot < kScratchPages && unmap[slot] && !unmapped[slot] &&
+          !aliases_[slot].keep)
+        aliases_[slot].keep = std::move(fixup.keep);
+    }
+    FreeAliases(unmap, unmapped, freed);
     done.swap(taken_);
     CountFixups();
   }
   RemapBarrier::Release();
-  return ok;
+  // None of this thread's work is left: this call ran or gave up what it
+  // took, and another call that held some ended before this one began.
+  return !report || (!TakeQueuedWorkFailure(this, true) && ok);
 }
 
-void PagePool::UnmapAliases(std::byte* scratch,
-                            const std::bitset<kScratchPages>& unmap) {
+std::bitset<PagePool::kScratchPages> PagePool::UnmapAliases(
+    std::byte* scratch, const std::bitset<kScratchPages>& unmap) const {
+  std::bitset<kScratchPages> unmapped;
   if (unmap.none())
-    return;
+    return unmapped;
+  const auto unmap_pages = [&](std::size_t first, std::size_t end) {
+    const hipError_t status =
+        hipMemUnmap(scratch + first * kPageBytes, (end - first) * kPageBytes);
+    if (status == hipSuccess) {
+      for (std::size_t slot = first; slot < end; ++slot)
+        unmapped.set(slot);
+      return true;
+    }
+    // A run's failed unmap may have unmapped some of its pages. The driver
+    // refuses to unmap such a page again and to tell its access, as for any
+    // address with nothing mapped (hipErrorInvalidValue on ROCm 10.1). Any
+    // other answer leaves the alias stuck.
+    const auto not_mapped = [](hipError_t answer) {
+      return answer == hipErrorInvalidValue || answer == hipErrorNotMapped;
+    };
+    if (end - first > 1 || !not_mapped(status))
+      return false;
+    unsigned long long flags = 0;
+    const hipMemLocation location = access_.location;
+    if (not_mapped(
+            hipMemGetAccess(&flags, &location, scratch + first * kPageBytes)))
+      unmapped.set(first);
+    return bool{unmapped[first]};
+  };
   for (std::size_t slot = 0; slot < kScratchPages;) {
     if (!unmap[slot]) {
       ++slot;
@@ -620,19 +753,38 @@ void PagePool::UnmapAliases(std::byte* scratch,
     while (end < kScratchPages && unmap[end])
       ++end;
     // One call per run: each waits for device work in flight.
-    (void)hipMemUnmap(scratch + slot * kPageBytes, (end - slot) * kPageBytes);
+    if (!unmap_pages(slot, end) && end - slot > 1)
+      for (std::size_t one = slot; one < end; ++one)
+        (void)unmap_pages(one, one + 1);
     slot = end;
   }
   (void)hipGetLastError();
+  return unmapped;
 }
 
-void PagePool::FreeAliases(const std::bitset<kScratchPages>& unmapped,
-                           std::vector<std::shared_ptr<void>>& sources) {
+PagePool::Freed::~Freed() {
+  sources.clear();
+  for (const auto handle : pages)
+    pool.Release(handle);
+}
+
+void PagePool::FreeAliases(const std::bitset<kScratchPages>& tried,
+                           const std::bitset<kScratchPages>& unmapped,
+                           Freed& freed) {
   for (std::size_t slot = 0; slot < kScratchPages; ++slot) {
-    if (!unmapped[slot])
+    if (!tried[slot])
       continue;
+    if (!unmapped[slot]) {
+      // Still mapped: AliasForCopy() would map over it. It keeps what it
+      // holds.
+      aliases_[slot].state = Alias::State::kStuck;
+      continue;
+    }
     if (aliases_[slot].keep)
-      sources.push_back(std::move(aliases_[slot].keep));
+      freed.sources.push_back(std::move(aliases_[slot].keep));
+    if (aliases_[slot].release)
+      freed.pages.push_back(aliases_[slot].handle);
+    aliases_[slot].release = false;
     aliases_[slot].state = Alias::State::kFree;
   }
 }
@@ -688,7 +840,7 @@ PagePoolStats PagePool::Stats() const {
     stats.fixups = fixups_.size() + taken_.size();
     for (const auto& alias : aliases_) {
       stats.aliases += alias.state != Alias::State::kFree;
-      stats.held_sources += alias.keep != nullptr;
+      stats.held_sources += alias.keep != nullptr || alias.release;
     }
   }
   std::lock_guard lock(mutex_);

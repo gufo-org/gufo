@@ -7,11 +7,11 @@
   pkg-config,
   makeWrapper,
   icu,
-  curl,
   # Only for revisions before the Rust PNG encoder (the CI timing baseline).
   libpng,
   libjpeg,
   libwebp,
+  curl,
   libopus,
   libsndfile,
   soxr,
@@ -27,7 +27,8 @@
   # only for revisions that predate it (the CI timing baseline).
   xrt ? null,
   # The IRON toolchain (.devops/nix/iron): compiles the in-tree NPU designs
-  # (src/core/npu/kernels) into share/gufo/npu. Null builds without them.
+  # (src/core/npu/kernels, src/families/qwen/npu/kernels) into share/gufo/npu.
+  # Null builds without them.
   iron ? null,
   # The Loom runtime (.devops/nix/hrx/loom-runtime.nix) of the loom extension,
   # found through pkg-config. Null builds it from source, which the sandbox
@@ -74,6 +75,9 @@ let
   hasJpegReference = builtins.pathExists (sourceRoot + "/tests/core/jpeg_reference.cpp");
   # Before the Rust PNG encoder, the image service and Qwen-Image linked libpng.
   hasRustPng = builtins.pathExists (sourceRoot + "/src/core/png/Cargo.toml");
+  # Before the Rust HTTP client fetched image URLs, models and the registry,
+  # every build linked libcurl.
+  hasRustHttp = builtins.pathExists (sourceRoot + "/src/core/image_fetch.hpp");
   # A store path has no Git metadata. A flake input or fetcher result still
   # names its commit (`dirtyRev` ends in "-dirty") or at least the hash of its
   # tree; a plain path names nothing.
@@ -177,7 +181,6 @@ stdenv.mkDerivation ({
 
   buildInputs = [
     icu
-    curl
     libwebp
     libopus
     ffmpeg-headless
@@ -189,10 +192,11 @@ stdenv.mkDerivation ({
     rocmPackages.rocwmma
     rocmPackages.rocblas
   ]
-  # Tests diff Gufo's hashes against OpenSSL; curl brings its own.
+  # Only tests link OpenSSL: they diff Gufo's hashes against it.
   ++ lib.optional checked openssl
   ++ lib.optional ((checked && hasJpegReference) || !hasRustJpeg) libjpeg
   ++ lib.optional (!hasRustPng) libpng
+  ++ lib.optional (!hasRustHttp) curl
   ++ lib.optionals (!hasRustAudio) [
     libsndfile
     soxr

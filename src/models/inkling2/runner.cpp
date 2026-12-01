@@ -335,6 +335,14 @@ public:
       return t ? static_cast<g::TextRunnerToken>(*t)
                : g::TextRunnerToken{0xFFFFFFFFu};
     };
+    if (engine_->has_drafter() && engine_->drafter()->dflash2()) {
+      cal_ = DsparkCalibration::Dflash2(false);
+      cal_coupled_ = DsparkCalibration::Dflash2(true);
+      dflash2_ = true;
+    } else {
+      costs_ = costs_.Dspark();
+      costs_batch_ = costs_batch_.Dspark();
+    }
     t_header_ = id(d::kHeader);
     t_text_ = id(d::kContentText);
     t_thinking_ = id(d::kThinking);
@@ -1265,6 +1273,59 @@ public:
     return n;
   }
 
+  /// Copied proposals from a source farther back than the DFlash2 drafter's
+  /// window, once kFarMinMatch generated tokens match it (greedy requests,
+  /// before drafting). The drafter can't propose such a stretch (it reads
+  /// only its window), so waiting for PromptLookup's 12-token match drafted
+  /// the start of every long-range copy at about one kept token a cycle.
+  /// Called after the anchor was committed and lookup.Step / Extend ran.
+  int CopyFar(Inkling2State& st, std::size_t limit, std::int32_t* drafts,
+              std::size_t* start) const {
+    if (limit == 0 || !st.copy_backoff.Copy())
+      return 0;
+    const std::size_t next = st.history.size();
+    const std::size_t window = engine_->drafter()->window_rows();
+    const auto m = st.lookup.Find(
+        st.history, {}, kFarMinMatch,
+        [&](std::size_t source) { return next - source >= window; });
+    if (m.length == 0)
+      return 0;
+    const std::size_t have =
+        std::min(limit, st.lookup.IndexedTokens() - m.start);
+    int n = 0;
+    for (; static_cast<std::size_t>(n) < have; ++n) {
+      const std::int32_t t = st.history[m.start + static_cast<std::size_t>(n)];
+      if (tok_->IsStop(static_cast<g::TextRunnerToken>(t)))
+        break;
+      drafts[n] = t;
+    }
+    *start = m.start;
+    return n;
+  }
+  static constexpr std::size_t kFarMinMatch = 6;
+
+  /// A greedy request's copied proposals in a batched step (the lone step
+  /// interleaves copies with the drafter's proposals instead): an
+  /// established match (CopyAfter's rules) or, with a DFlash2 drafter, a
+  /// source beyond its window (CopyFar). Before, batched greedy requests
+  /// never copied: 8 users copying a passage drafted it at ~20 tok/s each.
+  int ProposeCopyGreedy(Inkling2State& st, std::size_t limit,
+                        std::int32_t* drafts, float* conf,
+                        std::size_t* start) const {
+    const std::size_t pos = st.session().position();
+    if (limit == 0 || !st.history_ok || st.history.size() != pos + 1 ||
+        !st.lookup.Step(pos))
+      return 0;
+    st.lookup.Extend(st.history, false);
+    const bool backing_off = st.copy_backoff.skip > 0;  // one skip per step
+    int n = CopyAfter(st, {}, limit, drafts, start);
+    if (n == 0 && dflash2_ && !backing_off)
+      n = CopyFar(st, limit, drafts, start);
+    for (int j = 0; j < n; ++j)
+      conf[j] = 0.95F;  // the bin of an established copy
+    return n;
+  }
+
   /// Rows a wide copy may verify now (the anchor included).
   static int CopyRows(const Inkling2State& st) {
     return std::max(st.copy_rows, kNarrowRows);
@@ -1284,11 +1345,25 @@ public:
     const auto m = st.lookup.Find(st.history, tail, Lookup::kMinMatch);
     if (m.length == 0)
       return 0;
+    // A source that ends where the context does repeats it with period
+    // context - m.start: past the history, the copy continues from the tail
+    // and its own proposals. Within a repeated token or short cycle
+    // (whitespace, separators) the newest, longest match is one period back;
+    // capped at the indexed history it proposed one token a cycle, and a
+    // copy run kept the drafter from proposing more. A sampled request's
+    // copies stay within its indexed prompt.
+    const std::size_t history = st.history.size();
+    const std::size_t indexed = st.lookup.IndexedTokens();
     const std::size_t have =
-        std::min(limit, st.lookup.IndexedTokens() - m.start);
+        indexed < history ? std::min(limit, indexed - m.start) : limit;
+    const auto source = [&](std::size_t i) {
+      return i < history                 ? st.history[i]
+             : i < history + tail.size() ? tail[i - history]
+                                         : drafts[i - history - tail.size()];
+    };
     int n = 0;
     for (; static_cast<std::size_t>(n) < have; ++n) {
-      const std::int32_t t = st.history[m.start + static_cast<std::size_t>(n)];
+      const std::int32_t t = source(m.start + static_cast<std::size_t>(n));
       if (tok_->IsStop(static_cast<g::TextRunnerToken>(t)))
         break;
       drafts[n] = t;
@@ -1511,6 +1586,17 @@ public:
         copy_only = true;
       }
     }
+    if (copy_width == 0 && lookup_ready && greedy && dflash2_) {
+      const int c = CopyFar(
+          st,
+          std::min<std::size_t>(
+              {static_cast<std::size_t>(kNarrowRows - 1), budget, rows_room}),
+          drafts, &copy_start);
+      if (c > 0) {
+        copy_width = c;
+        copy_only = true;
+      }
+    }
     if (copy_width == 0 && lookup_ready && sampled) {
       const int c = ProposeCopy(
           st, sampled,
@@ -1638,7 +1724,7 @@ public:
     const int drafted = copied ? 0 : width - copy_width;
     {
       const std::lock_guard lock(dsp_mutex_);
-      if (rows.size() <= static_cast<std::size_t>(DsparkCosts::kMaxRows))
+      if (rows.size() <= static_cast<std::size_t>(costs_.MaxRows()))
         costs_.ObserveVerify(
             static_cast<int>(rows.size()),
             std::chrono::duration<double, std::milli>(t2 - t1).count());
@@ -1711,8 +1797,9 @@ public:
       std::size_t pos = 0;
       RowMode mode;
       int n = 0, width = 0;
-      std::int32_t drafts[Drafter::kMaxDraft] = {};
-      float conf[Drafter::kMaxDraft] = {};
+      // (copies may take every row of the step, not only a draft block)
+      std::int32_t drafts[Engine::kMaxBatchVerifyRows] = {};
+      float conf[Engine::kMaxBatchVerifyRows] = {};
       bool copied = false, sampled = false;  // proposals copied (prompt lookup)
       std::size_t copy_start = 0;
     };
@@ -1765,15 +1852,29 @@ public:
           l.sampled = working[l.i].config().temperature > 0;
           if (l.budget == 0)
             continue;
-          const int room = static_cast<int>(Engine::kMaxBatchVerifyRows) - B;
+          const int room = costs_batch_.MaxRows() - B;
+          // the joint width policy spreads `room` rows over the lanes: a
+          // lane rarely takes more than twice its share, and every drafted
+          // row costs the DFlash2 drafter's head a row (up to 32 in all keep
+          // the 2-bit head)
+          const int share =
+              dflash2_ ? std::max(2, std::min(2 * room / B, 32 / B)) : room;
           const int limit = static_cast<int>(std::min<std::size_t>(
               {max_draft_, l.budget, engine_->VerifyRows(*l.ss) - 1,
-               static_cast<std::size_t>(std::max(room, 0))}));
+               static_cast<std::size_t>(std::max(std::min(room, share), 0))}));
           if (limit <= 0)
             continue;
-          // copied proposals first (they cost nothing)
-          l.n = ProposeCopy(*l.st, l.sampled, static_cast<std::size_t>(limit),
-                            l.drafts, l.conf, &l.copy_start);
+          // copied proposals first (they cost nothing; greedy copies may
+          // take every row left, the drafter's head reads none of them)
+          l.n = l.sampled
+                    ? ProposeCopy(*l.st, true, static_cast<std::size_t>(limit),
+                                  l.drafts, l.conf, &l.copy_start)
+                    : ProposeCopyGreedy(
+                          *l.st,
+                          std::min<std::size_t>(
+                              {l.budget, engine_->VerifyRows(*l.ss) - 1,
+                               static_cast<std::size_t>(std::max(room, 0))}),
+                          l.drafts, l.conf, &l.copy_start);
           if (l.n > 0) {
             l.copied = true;
             drafted = true;
@@ -1800,9 +1901,9 @@ public:
                                     costs_batch_.Verify(B) / B;
                                 const double extra =
                                     costs_batch_.Verify(std::min(
-                                        B + i, DsparkCosts::kMaxRows)) -
+                                        B + i, costs_batch_.MaxRows())) -
                                     costs_batch_.Verify(std::min(
-                                        B + i - 1, DsparkCosts::kMaxRows));
+                                        B + i - 1, costs_batch_.MaxRows()));
                                 return sv * per_token > extra;
                               },
                           .coupled = l.mode.coupled ? &l.mode.cp : nullptr});
@@ -2219,6 +2320,7 @@ private:
   // batched cycles: costs by total rows (several sessions' rows; plain batched
   // steps too) and a back-off per batch width
   mutable DsparkCosts costs_batch_ = DsparkCosts::Batched();
+  bool dflash2_ = false;  // the drafter is DFlash2's
   mutable std::array<DsparkBackoff, Engine::kMaxDecodeBatch + 1>
       batch_backoff_{};
   // measured plain batched steps by request count (0: none yet)
@@ -2287,7 +2389,8 @@ cache::Identity BuildIdentity(const ext::TextRunnerOptions& options,
      << "adapters=none\n";
   // A drafter's context rows are part of the checkpoints.
   if (engine.has_drafter())
-    id << "speculative=dspark:"
+    id << (engine.drafter()->dflash2() ? "speculative=dflash2:"
+                                       : "speculative=dspark:")
        << (draft_fingerprint.empty() ? "process" : draft_fingerprint) << '\n';
   else
     id << "speculative=none\n";
@@ -2323,17 +2426,21 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
       }
       reader = std::move(opened);
     }
-    const bool dspark =
-        options.speculative.backend == ext::TextSpeculativeBackend::kDSpark;
+    const bool dflash2 =
+        options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
+    // Both drafters run behind the same speculative loop (Engine::Propose).
+    const bool dspark = dflash2 || options.speculative.backend ==
+                                       ext::TextSpeculativeBackend::kDSpark;
     if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
         !dspark) {
       if (error)
-        *error = "inkling2: the only speculative backend is dspark";
+        *error = "inkling2: the speculative backends are dspark and dflash2";
       return nullptr;
     }
     if (dspark && options.speculative.draft_model_path.empty()) {
       if (error)
-        *error = "inkling2: DSpark needs --dspark-model";
+        *error = dflash2 ? "inkling2: DFlash2 needs --dflash-model"
+                         : "inkling2: DSpark needs --dspark-model";
       return nullptr;
     }
     const std::uint32_t max_context =

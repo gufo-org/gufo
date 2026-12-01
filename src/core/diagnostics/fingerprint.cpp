@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/fingerprint.h"
+#include "src/core/diagnostics/fingerprint.hpp"
 
 #include <cstdint>
 #include <span>

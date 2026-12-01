@@ -34,6 +34,7 @@ gufo_extension_target(
     provider.cpp
   LINK_LIBRARIES
     gufo_qwen3_asr
+    gufo_qwen_npu
     hip::host
     roc::hipblas
     roc::hipblaslt

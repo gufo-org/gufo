@@ -1,7 +1,7 @@
 # NPU runtime
 
 How Gufo runs models on the Strix Halo XDNA NPU through XRT, for contributors
-changing `src/core/npu` or a model's `npu/` runtime.
+changing `src/core/npu`, `src/families/qwen/npu` or a model's `npu/` runtime.
 
 ## Pieces
 
@@ -10,13 +10,16 @@ changing `src/core/npu` or a model's `npu/` runtime.
 | Runtime | `src/core/npu/npu.hpp` | Devices, programs (one xclbin = one hardware context), buffers, instruction streams, dispatch libraries, `FindDesign` |
 | `Q8Gemm` | `src/core/npu/q8_gemm.*`, `kernels/q8gemm` | Q8_0 weights, int16 rows: few-row products, one job per matrix, arena up to 4 GiB |
 | `BfpGemm` | `src/core/npu/bfp_gemm.*`, `kernels/bfpgemm` | bfp16 rows x bfp16ebs8 weights: many-row products (prefill, encoders, embeddings); `bfpgemm_s` serves runs of short products in 128-row bands |
-| `Qwen3Decoder` | `src/core/npu/qwen3_decoder.*`, `kernels/qwen3dec` | One dispatch per decode token for the Qwen3 dense block (28 x 2048): Qwen3-ASR's decoder and the Qwen3-TTS talker |
+| `Qwen3Decoder` | `src/families/qwen/npu/qwen3_decoder.*`, `src/families/qwen/npu/kernels/qwen3dec` | One dispatch per decode token for the Qwen3 dense block (28 x 2048): Qwen3-ASR's decoder and the Qwen3-TTS talker |
+| `Qwen3Prefill` | `src/families/qwen/npu/qwen3_prefill.*`, `src/families/qwen/npu/kernels/qwen3pre` | A whole Qwen3 dense prefill in one dispatch, up to M rows per program (`qwen3pre_<M>`, M = 256, 512, 1024); hands the K/V cache to `Qwen3Decoder` |
 | Host operators | `src/core/npu/host_ops.*` | CPU norms, rotary embeddings, attention, activations, bf16 conversion on a persistent thread pool |
 
 Designs are IRON (mlir-aie) programs compiled at build time when
 `GUFO_IRON_PYTHON` names an IRON Python (`cmake/GufoNpuDesigns.cmake`, list in
 `cmake/GufoNpuDesignList.cmake`; each reruns when a file in its
-`kernels/<name>` changes). They install to `share/gufo/npu/<name>` (Windows:
+`kernels/<name>` changes; the kernel directories are `src/core/npu/kernels` for
+the generic designs and `src/families/qwen/npu/kernels` for `qwen3dec` and
+`qwen3pre`). They install to `share/gufo/npu/<name>` (Windows:
 `npu\<name>` beside `gufo.exe`); `FindDesign` also honors `GUFO_NPU_DESIGNS`.
 The Nix package builds them as a derivation of their own
 (`.devops/nix/npu-designs.nix`, from `cmake/npu-designs`) and installs it with

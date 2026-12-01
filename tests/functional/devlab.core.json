@@ -40,8 +40,8 @@
       "id": "shared-audio",
       "priority": 20,
       "paths": [
-        "src/cli/serve/audio_stream*",
-        "src/cli/serve/audio_websocket*",
+        "src/serving/*/audio_stream*",
+        "src/serving/*/audio_websocket*",
         "tests/cli/audio_websocket*",
         "tests/functional/fixtures/audio/**"
       ],
@@ -67,6 +67,19 @@
         ".devops/nix/xrt/**",
         ".devops/nix/iron/**",
         "tests/core/npu*"
+      ]
+    },
+    {
+      "id": "qwen-npu",
+      "priority": 30,
+      "owners": [
+        "qwen3-asr-npu",
+        "qwen3-tts-custom-npu"
+      ],
+      "paths": [
+        "src/families/qwen/npu/**",
+        "include/gufo/ext/families/qwen/npu/**",
+        "tests/families/qwen/npu*"
       ]
     },
     {
@@ -123,21 +136,21 @@
         "src/core/json_constraint*",
         "src/core/json_schema*",
         "src/core/text_sampling*",
-        "src/cli/serve/text*",
-        "src/cli/serve/component_text*",
-        "src/cli/serve/continuation*",
-        "src/cli/serve/openai*",
-        "src/cli/serve/messages*",
-        "src/cli/serve/response*",
-        "src/cli/serve/stop_sequences*",
-        "src/cli/serve/generation_parse*",
+        "src/serving/*/text*",
+        "src/serving/*/component_text*",
+        "src/serving/*/continuation*",
+        "src/serving/*/openai*",
+        "src/serving/*/messages*",
+        "src/serving/*/response*",
+        "src/serving/*/stop_sequences*",
+        "src/serving/*/generation_parse*",
         "src/core/generation_parse/**",
         "src/cli/sampling_options.hpp",
-        "src/cli/serve/sampling_request.hpp",
-        "src/cli/serve/chat*",
-        "src/cli/serve/token*",
-        "src/cli/serve/tool*",
-        "src/cli/serve/json*"
+        "src/serving/text/sampling_request.hpp",
+        "src/serving/*/chat*",
+        "src/serving/*/token*",
+        "src/serving/*/tool*",
+        "src/serving/*/json*"
       ],
       "owners": [
         "llm"

@@ -1,4 +1,5 @@
 #include <sys/resource.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -19,8 +20,15 @@ using namespace gufo::cache;
 namespace fs = std::filesystem;
 namespace {
 std::atomic<int> fail_sync{-1}, fail_write{-1};
-std::atomic<bool> interrupt_sync{}, short_writes{}, record_io{}, fail_unlink{},
-    unlink_effect_error{};
+// Whether a thread other than the test's wrote a file.
+const auto main_thread = std::this_thread::get_id();
+std::atomic<bool> helper_wrote{};
+// The next syncfs call to fail, counted down like fail_sync, and its errno.
+std::atomic<int> fail_syncfs{-1}, syncfs_errno{EIO};
+// The filesystem type the store sees, so syncfs runs wherever the test does.
+std::atomic<std::uint32_t> filesystem_type{0xEF53u};  // ext4
+std::atomic<bool> interrupt_sync{}, interrupt_syncfs{}, short_writes{},
+    record_io{}, fail_unlink{}, unlink_effect_error{};
 // Payloads are synchronized concurrently, so their events are recorded under a
 // lock.
 std::mutex events_mutex;
@@ -181,6 +189,7 @@ void IoOrderingAndShortWrites() {
   DiskStore store(ledger, dir.path, 100000);
   short_writes = true;
   interrupt_sync = true;
+  interrupt_syncfs = true;
   events.clear();
   record_io = true;
   store.Publish(Id(100), f.manifest, f.buffers);
@@ -188,13 +197,9 @@ void IoOrderingAndShortWrites() {
   short_writes = false;
   // Independently observe the actual fsync descriptors. Process abort tests
   // alone cannot model loss of the kernel page cache on a power failure.
-  // Payloads synchronize concurrently, in any order, before the directories.
+  // Payloads synchronize in one filesystem barrier before the directories.
   std::vector<std::string> expected;
-  for (auto id : {Id(1), Id(11), Id(21)})
-    expected.push_back("sync:" +
-                       (dir.path / "v2/tmp" / DiskFileName(id)).string());
-  std::sort(events.begin(), events.begin() + 3);
-  std::sort(expected.begin(), expected.end());
+  expected.push_back("syncfs:" + (dir.path / "v2/tmp").string());
   for (auto name : {"tmp", "chunks", "private"})
     expected.push_back("sync:" + (dir.path / "v2" / name).string());
   expected.push_back("sync:" +
@@ -212,17 +217,18 @@ void IoOrderingAndShortWrites() {
              (dir.path / "v2/manifests" / DiskFileName(Id(100))).string());
   assert(events[1] == "sync:" + (dir.path / "v2/manifests").string());
   assert(events[2].starts_with("unlink:"));
-  // Partial writes are counted, retained as orphans, and reclaimed later.
+  // Partial writes are counted, and removed with a publication that fails
+  // before its manifest: nothing refers to them.
   short_writes = true;
   fail_write = 1;
   Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
   short_writes = false;
   fail_write = -1;
-  assert(store.Stats().managed_bytes == 2);
-  assert(Managed(dir.path) == 2);
-  store.ReclaimOrphans();
-  store.WaitForReclamation();
   assert(store.Stats().managed_bytes == 0);
+  assert(Managed(dir.path) == 0);
+  // The same payloads then publish.
+  store.Publish(Id(100), f.manifest, f.buffers);
+  CheckPublished(store, dir.path);
 }
 void RejectedStartupBarrier() {
   Directory dir;
@@ -269,9 +275,10 @@ void UncertainManifestBarrier() {
     DiskStore store(ledger, dir.path, 100000);
     store.Publish(Id(100), a.manifest, a.buffers);
     b.buffers.erase(b.buffers.begin());
-    // Two new private payloads: fail the final temporary-directory sync, after
-    // B's manifest rename has already become durable.
-    fail_sync = 7;
+    // Two new private payloads (one syncfs barrier, not counted): fail the
+    // final temporary-directory sync, after B's manifest rename has already
+    // become durable.
+    fail_sync = 5;
     Reject([&] { store.Publish(Id(101), b.manifest, b.buffers); });
     fail_sync = -1;
     assert(fs::exists(dir.path / "v2/manifests" / DiskFileName(Id(101))));
@@ -303,6 +310,26 @@ void UncertainManifestBarrier() {
   assert(reopened.Entries()[0].Manifest().checkpoint.value == 2);
   CheckPublished(reopened, dir.path);
 }
+// A failure no wait reported is reported by the next ReclaimOrphans, which
+// then schedules nothing; the one after schedules again.
+void UnobservedReclamationFailure() {
+  Directory dir;
+  Fixture f;
+  DiskStore store(ledger, dir.path, 100000);
+  store.Publish(Id(100), f.manifest, f.buffers);
+  fail_sync = 0;
+  Reject([&] { (void)store.Retire({1}); });
+  assert(Managed(dir.path) == 28);
+  fail_sync = 0;
+  store.ReclaimOrphans();
+  Reject([&] { store.ReclaimOrphans(); });
+  fail_sync = -1;
+  store.WaitForReclamation();
+  assert(Managed(dir.path) == 28);
+  store.ReclaimOrphans();
+  store.WaitForReclamation();
+  assert(Managed(dir.path) == 0);
+}
 void RetirementFailure() {
   for (int sync : {0, 1, 2}) {
     Directory dir;
@@ -325,6 +352,8 @@ void RetirementFailure() {
     Reject([&] { store.Publish(Id(101), retry.manifest, retry.buffers); });
     fail_sync = 0;
     store.ReclaimOrphans();
+    // Every waiter sees the failure.
+    Reject([&] { store.WaitForReclamation(); });
     Reject([&] { store.WaitForReclamation(); });
     fail_sync = -1;
     Reject([&] { store.Publish(Id(101), retry.manifest, retry.buffers); });
@@ -554,15 +583,18 @@ void ManyPayloads() {
     assert(store.Entries().size() == 1);
     assert(store.Stats().managed_bytes == Managed(dir.path));
     assert(fs::is_empty(dir.path / "v2/tmp"));
-    // One sync per payload, all before the dependency directories.
+    // Batched filesystem syncs (128 payloads per batch), all before the
+    // dependency directories.
     const auto payloads = ManyFixture::kChunks + 2;
-    assert(events.size() == payloads + 6);
-    for (std::size_t i = 0; i < payloads; ++i)
-      assert(events[i].starts_with("sync:" + (dir.path / "v2/tmp/").string()));
-    assert(events[payloads] == "sync:" + (dir.path / "v2/tmp").string());
+    const auto batches = (payloads + 127) / 128;
+    assert(events.size() == batches + 6);
+    for (std::size_t i = 0; i < batches; ++i)
+      assert(events[i] == "syncfs:" + (dir.path / "v2/tmp").string());
+    assert(events[batches] == "sync:" + (dir.path / "v2/tmp").string());
   }
-  // Crashes and sync failures in a later batch leave only reclaimable orphans,
-  // including payloads an earlier batch already renamed into place.
+  // Crashes in a later batch leave only reclaimable orphans, including
+  // payloads an earlier batch already renamed into place; a sync failure
+  // before the manifest removes them instead.
   for (auto [step, occurrence] :
        {std::pair{DiskPublicationStep::kPayloadWritten, 200},
         std::pair{DiskPublicationStep::kPayloadSynced, 150},
@@ -594,11 +626,28 @@ void ManyPayloads() {
   {
     DiskStore store(ledger, dir.path, 100000);
     ManyFixture f;
-    fail_sync = 200;
+    // The second batch's syncfs fails, and so does its per-file fallback.
+    fail_syncfs = 1;
+    fail_sync = 0;
     Reject([&] { store.Publish(Id(2000), f.manifest, f.buffers); });
     fail_sync = -1;
+    fail_syncfs = -1;
     assert(store.Entries().empty());
     assert(store.Stats().managed_bytes == Managed(dir.path));
+  }
+  {
+    // After the first batch's syncfs fails, every later payload is fsynced on
+    // its own: that failure may have consumed one of theirs.
+    Directory other;
+    DiskStore store(ledger, other.path, 100000);
+    ManyFixture f;
+    fail_syncfs = 0;
+    fail_sync = 100000;
+    store.Publish(Id(2000), f.manifest, f.buffers);
+    assert(fail_syncfs == -1);
+    assert(fail_sync ==
+           100000 - 6 - static_cast<int>(ManyFixture::kChunks + 2));
+    fail_sync = -1;
   }
   DiskStore store(ledger, dir.path, 100000);
   assert(store.Entries().empty());
@@ -618,7 +667,8 @@ void Failures() {
     Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
     assert(Managed(dir.path) == 0);
   }
-  for (int sync = 0; sync < 9; ++sync) {
+  // Each fsync of a directory or the manifest; payloads share one syncfs.
+  for (int sync = 0; sync < 6; ++sync) {
     Directory dir;
     {
       DiskStore store(ledger, dir.path, total);
@@ -633,6 +683,114 @@ void Failures() {
     store.ReclaimOrphans();
     store.WaitForReclamation();
     assert(store.Stats().managed_bytes == Managed(dir.path));
+  }
+  {
+    // Exactly the six fsyncs above.
+    Directory dir;
+    DiskStore store(ledger, dir.path, total);
+    fail_sync = 6;
+    store.Publish(Id(100), f.manifest, f.buffers);
+    assert(fail_sync == 0);
+    fail_sync = -1;
+  }
+  {
+    // A filesystem whose syncfs may not flush (here FUSE) fsyncs each
+    // payload instead.
+    Directory dir;
+    DiskStore store(ledger, dir.path, total);
+    filesystem_type = 0x65735546u;
+    fail_syncfs = 0;
+    fail_sync = 100;
+    store.Publish(Id(100), f.manifest, f.buffers);
+    assert(fail_syncfs == 0 &&
+           fail_sync == 100 - 6 - static_cast<int>(f.buffers.size()));
+    fail_sync = -1;
+    fail_syncfs = -1;
+    filesystem_type = 0xEF53u;
+    CheckPublished(store, dir.path);
+  }
+  {
+    // A failed syncfs, which may report other files' errors, falls back to
+    // fsyncing each payload: the publication fails only if one of those does.
+    // An EIO may not recur; any other error disables syncfs for the store.
+    const auto payloads = static_cast<int>(f.buffers.size());
+    for (const int error : {EIO, EPERM}) {
+      Directory dir;
+      DiskStore store(ledger, dir.path, total * 2);
+      syncfs_errno = error;
+      fail_syncfs = 0;
+      fail_sync = 100;
+      store.Publish(Id(100), f.manifest, f.buffers);
+      assert(fail_syncfs < 0 && fail_sync == 100 - 6 - payloads);
+      CheckPublished(store, dir.path);
+      // Its two private payloads; the shared chunk is already published.
+      Fixture next(2);
+      fail_syncfs = 5;
+      fail_sync = 100;
+      store.Publish(Id(101), next.manifest, next.buffers);
+      if (error == EIO)
+        assert(fail_syncfs == 4 && fail_sync == 100 - 6);
+      else
+        assert(fail_syncfs == 5 && fail_sync == 100 - 6 - 2);
+      fail_sync = -1;
+      fail_syncfs = -1;
+      syncfs_errno = EIO;
+    }
+    {
+      // A payload write failing on the double-buffer helper fails the
+      // streamed publication.
+      constexpr std::size_t bytes = (192 << 10) + 64;
+      std::vector<std::uint8_t> payload(bytes, 5);
+      DiskManifest manifest;
+      manifest.checkpoint = {30};
+      manifest.lineage = {1};
+      manifest.compatibility[0] = 1;
+      manifest.tokens = {1, 2, 3, 4};
+      manifest.components.push_back(DiskComponent{
+          .descriptor = ComponentDescriptor{.id = {1},
+                                            .layout_version = 4,
+                                            .kind = ComponentKind::kAppendRows,
+                                            .row_bytes = bytes / 4,
+                                            .rows_per_chunk = 4},
+          .position = ComponentPosition{.id = {1}, .valid_rows = 4},
+          .chunks = {DiskPayload{Id(300), bytes, 0}},
+          .tail = std::nullopt,
+          .private_state = std::nullopt});
+      const std::vector<DiskWriteSource> sources{
+          {false, Id(300), bytes,
+           [&](std::uint64_t offset, std::span<std::uint8_t> destination) {
+             std::copy_n(payload.data() + offset, destination.size(),
+                         destination.data());
+           },
+           16}};
+      std::vector<std::uint8_t> staging(128 << 10);
+      Directory streamed;
+      DiskStore store(ledger, streamed.path, 1 << 20);
+      fail_write = 1;
+      helper_wrote = false;
+      Reject([&] {
+        (void)store.PublishStream(Id(301), manifest, sources, staging);
+      });
+      fail_write = -1;
+      assert(helper_wrote);
+      // Nothing refers to what it wrote: it is gone, manifest included.
+      assert(store.Entries().empty() && store.Stats().managed_bytes == 0 &&
+             Managed(streamed.path) == 0);
+      // Written by the helper, which publishes once nothing fails.
+      Directory clean;
+      DiskStore published(ledger, clean.path, 1 << 20);
+      helper_wrote = false;
+      (void)published.PublishStream(Id(301), manifest, sources, staging);
+      assert(helper_wrote && published.Entries().size() == 1);
+    }
+    Directory failing;
+    DiskStore store(ledger, failing.path, total);
+    fail_syncfs = 0;
+    fail_sync = 0;
+    Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
+    fail_sync = -1;
+    fail_syncfs = -1;
+    assert(store.Entries().empty());
   }
   Directory dir;
   DiskStore store(ledger, dir.path, total * 4);
@@ -667,8 +825,43 @@ extern "C" int __wrap_fsync(int fd) {
   }
   return __real_fsync(fd);
 }
+extern "C" int __real_fstatfs(int, struct statfs*);
+extern "C" int __wrap_fstatfs(int fd, struct statfs* info) {
+  const auto result = __real_fstatfs(fd, info);
+  if (result == 0)
+    info->f_type = filesystem_type;
+  return result;
+}
+// Toolchains building with _FILE_OFFSET_BITS=64 call this one instead.
+extern "C" int __real_fstatfs64(int, struct statfs64*);
+extern "C" int __wrap_fstatfs64(int fd, struct statfs64* info) {
+  const auto result = __real_fstatfs64(fd, info);
+  if (result == 0)
+    info->f_type = filesystem_type;
+  return result;
+}
+// Never calls the host's syncfs, which a sandbox may refuse: these tests
+// check ordering and error handling, not that data reached the disk.
+extern "C" int __wrap_syncfs(int fd) {
+  auto count = fail_syncfs.load();
+  if (count >= 0 && fail_syncfs.fetch_sub(1) == 0) {
+    errno = syncfs_errno;
+    return -1;
+  }
+  if (interrupt_syncfs.exchange(false)) {
+    errno = EINTR;
+    return -1;
+  }
+  if (record_io) {
+    std::lock_guard guard(events_mutex);
+    events.push_back("syncfs:" + FdPath(fd));
+  }
+  return 0;
+}
 extern "C" ssize_t __real_write(int, const void*, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t bytes) {
+  if (std::this_thread::get_id() != main_thread)
+    helper_wrote = true;
   if (fail_write >= 0 && fail_write.fetch_sub(1) == 0) {
     errno = ENOSPC;
     return -1;
@@ -703,6 +896,7 @@ int main() {
   Failures();
   ManyPayloads();
   RetirementFailure();
+  UnobservedReclamationFailure();
   RetirementUnlinkFailure();
   ReclamationSyncFailures();
   RestartDeletionCredits();

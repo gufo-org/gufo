@@ -1,7 +1,7 @@
 // The A1111 (sdapi) image API in stable-diffusion.cpp's dialect, and its
 // separation from the OpenAI image API. Host-only: a callback runner records
 // the requests, so no weights load and no sockets open.
-#include "src/cli/serve/sdapi.hpp"
+#include "src/serving/api/sdapi.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -12,10 +12,10 @@
 #include <string_view>
 #include <vector>
 
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/image_api.hpp"
 #include "src/core/base64.hpp"
 #include "src/core/json.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/image_api.hpp"
 
 namespace {
 using namespace gufo;

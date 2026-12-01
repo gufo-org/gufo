@@ -116,8 +116,8 @@ class ImpactTest(unittest.TestCase):
 
     def test_pr_tier_defers_release_suites_unless_escalated(self):
         mtp = ["flash-next-q4/mtp"]
-        full = impact.plan(self.manifest, ["src/cli/serve/openai_chat.cpp"], mtp)
-        pr = impact.plan(self.manifest, ["src/cli/serve/openai_chat.cpp"], mtp, "pr")
+        full = impact.plan(self.manifest, ["src/serving/api/openai_chat.cpp"], mtp)
+        pr = impact.plan(self.manifest, ["src/serving/api/openai_chat.cpp"], mtp, "pr")
         self.assertEqual((full["tier"], pr["tier"]), ("full", "pr"))
         self.assertFalse(full["release_only"])
         deferred = {row["suite"] for row in pr["release_only"]}
@@ -145,7 +145,7 @@ class ImpactTest(unittest.TestCase):
             impact.validate(broken, impact.suite_names(HERE / "suites.py"))
 
     def test_executor_reports_the_plan_tier(self):
-        plan = impact.plan(self.manifest, ["src/cli/serve/openai_chat.cpp"],
+        plan = impact.plan(self.manifest, ["src/serving/api/openai_chat.cpp"],
                            ["flash-next-q4/mtp"], "pr")
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):
             output = Path(directory) / "results"

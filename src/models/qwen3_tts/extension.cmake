@@ -44,6 +44,7 @@ gufo_extension_target(
   LINK_LIBRARIES
     gufo_qwen3_tts
     gufo_qwen_kernels
+    gufo_qwen_npu
     hip::host
     roc::hipblas
     roc::rocblas

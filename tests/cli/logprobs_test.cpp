@@ -1,11 +1,11 @@
-#include "src/cli/serve/logprobs.hpp"
+#include "src/serving/text/logprobs.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <string>
 #include <vector>
 
-#include "src/cli/serve/responses_logprobs.hpp"
+#include "src/serving/api/responses_logprobs.hpp"
 
 int main() {
   using namespace gufo::server;

@@ -1,4 +1,4 @@
-// Frozen copy of src/cli/serve/image_api.cpp before the Rust image request
+// Frozen copy of src/serving/api/image_api.cpp before the Rust image request
 // decoder; only the namespace and the include differ.
 #include "tests/cli/image_api_reference.hpp"
 
@@ -10,12 +10,12 @@
 #include <stdexcept>
 #include <system_error>
 
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/multipart.hpp"
 #include "src/core/base64.hpp"
 #include "src/core/image.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/image.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/multipart.hpp"
 
 namespace gufo::server::image_api_reference {
 namespace {

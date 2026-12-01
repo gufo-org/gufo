@@ -203,6 +203,27 @@ struct Engine::Impl {
   std::unique_ptr<Drafter> dsp;
   float* d_feat = nullptr;
   float* p_feat = nullptr;
+  // First row of the prefill ubatch the drafter reads (Engine::Forward): its
+  // features are captured and injected from there (T: none). p_feat row 0 is
+  // that row.
+  int draft_from = 0;
+  // The ubatch rows the drafter takes, [a, b) ascending (Engine::Forward;
+  // within [draft_from, T)).
+  std::vector<std::pair<int, int>> draft_ranges;
+  // The DFlash2 drafter's prefill features are F16 (its dense GEMMs' input):
+  // p_feat16 [ubatch][4][2304] instead of p_feat.
+  _Float16* p_feat16 = nullptr;
+  void* p_feat_spill = nullptr;  // the features around a yield (allocated then)
+  /// Captures feature f of rows [0, rows) of `src` into the prefill features.
+  bool F16Features() const { return dsp && dsp->dflash2(); }
+  void CaptureFeatureP(hipStream_t st, const float* src, int rows, int f) {
+    if (F16Features())
+      fs::CvtF16Rows(st, src, rows, kEmbd,
+                     p_feat16 + static_cast<std::size_t>(f) * kEmbd,
+                     static_cast<int>(Drafter::kFeatureFloats));
+    else
+      CaptureFeature(st, src, rows, f, p_feat);
+  }
   static int FeatureIndex(int slot_idx) {
     return slot_idx == 5 ? 0 : slot_idx == 29 ? 1 : slot_idx == 47 ? 2 : -1;
   }
@@ -471,6 +492,17 @@ struct Engine::Impl {
       out[n++] = b;
     return out;
   }
+  /// Bytes of the drafter features captured in the running ubatch.
+  std::size_t FeatureBytes() const {
+    return dsp && draft_from < T
+               ? static_cast<std::size_t>(T - draft_from) *
+                     Drafter::kFeatureFloats * (F16Features() ? 2 : 4)
+               : 0;
+  }
+  void* PrefillFeatures() const {
+    return F16Features() ? static_cast<void*>(p_feat16)
+                         : static_cast<void*>(p_feat);
+  }
   void Spill() {
     EnsureSpill();
     float* live[13];
@@ -480,6 +512,17 @@ struct Engine::Impl {
       Check(hipMemcpyAsync(spill_buf[i], live[i], rows, hipMemcpyDeviceToDevice,
                            s),
             "spill");
+    // another session's prefill overwrites the drafter features
+    if (const std::size_t fb = FeatureBytes(); fb > 0) {
+      if (p_feat_spill == nullptr) {
+        const std::shared_lock<std::shared_mutex> gate(CaptureGate());
+        p_feat_spill =
+            NewBuf(static_cast<std::size_t>(U) * Drafter::kFeatureFloats);
+      }
+      Check(hipMemcpyAsync(p_feat_spill, PrefillFeatures(), fb,
+                           hipMemcpyDeviceToDevice, s),
+            "spill");
+    }
   }
   void Unspill() {
     float* live[13];
@@ -488,6 +531,10 @@ struct Engine::Impl {
     for (int i = 0; i < 13; ++i)
       Check(hipMemcpyAsync(live[i], spill_buf[i], rows, hipMemcpyDeviceToDevice,
                            s),
+            "unspill");
+    if (const std::size_t fb = FeatureBytes(); fb > 0)
+      Check(hipMemcpyAsync(PrefillFeatures(), p_feat_spill, fb,
+                           hipMemcpyDeviceToDevice, s),
             "unspill");
   }
   /// Called after every visit unit; yields at the group boundaries. `mid`:
@@ -507,7 +554,9 @@ struct Engine::Impl {
       return false;
     while (y->k < g && (y->k * y->total + g - 1) / g <= y->done)
       ++y->k;
-    const int saved_T = T, saved_pos0 = pos0, saved_nblocks = nblocks;
+    const int saved_T = T, saved_pos0 = pos0, saved_nblocks = nblocks,
+              saved_draft_from = draft_from;
+    auto saved_ranges = draft_ranges;
     auto* const saved_cps = ubatch_cps;
     ubatch_cps = nullptr;
     if (mid)
@@ -524,12 +573,16 @@ struct Engine::Impl {
     } catch (...) {
       y->lock->lock();
       ubatch_cps = saved_cps;
+      draft_from = saved_draft_from;
+      draft_ranges = std::move(saved_ranges);
       throw;
     }
     y->lock->lock();
     T = saved_T;
     pos0 = saved_pos0;
     nblocks = saved_nblocks;
+    draft_from = saved_draft_from;
+    draft_ranges = std::move(saved_ranges);
     ubatch_cps = saved_cps;
     run = y;
     if (mid) {
@@ -948,8 +1001,9 @@ struct Engine::Impl {
     const LayerFast& F = lf[ip];
     const bool is_swa = !L.is_global;
     Session::Slot& slot = ss.slots_[slot_idx];
-    if (dsp && FeatureIndex(slot_idx) >= 0)
-      CaptureFeature(s, cur, T, FeatureIndex(slot_idx), p_feat);
+    if (dsp && draft_from < T && FeatureIndex(slot_idx) >= 0)
+      CaptureFeatureP(s, cur + static_cast<std::size_t>(draft_from) * kEmbd,
+                      T - draft_from, FeatureIndex(slot_idx));
     // The producers of the projection inputs also write their F16 copies.
     void* const in16[3] = {p_iq16, p_ik16, p_iv16};
     bool have16 = false;
@@ -1686,6 +1740,27 @@ struct Engine::Impl {
       aa.ws_tok = static_cast<int>(kMaxSplit * 8 * 12);
       if (!verify_mode) {
         fs::KvAttnDecode(ds, ka, aa, nb);
+      } else if (!verify_one_session && !swa) {
+        // Several sessions on a global visit: each session's rows read its
+        // K/V once (per row, a 32K context's global visits cost ~5 ms a
+        // row). The split workspace packed by the step's splits holds
+        // kChunk * kMaxSplit / nsplit rows per launch.
+        aa.ws_tok = aa.nsplit * 8 * 12;
+        const int per = std::max(
+            1, kChunk * static_cast<int>(kMaxSplit) / std::max(1, aa.nsplit));
+        for (int c0 = 0; c0 < nb; c0 += per) {
+          const int cn = std::min(per, nb - c0);
+          const std::size_t o = static_cast<std::size_t>(c0);
+          fs::AttnArgs ac = aa;
+          ac.slot = aa.slot + o * 48;
+          ac.pos = aa.pos + o;
+          ac.q = aa.q + o * kSProj;
+          ac.r = aa.r + o * kSProj;
+          ac.gate = aa.gate + o * kSProj;
+          ac.sink = aa.sink + o * 24;
+          ac.out = aa.out + o * kQ;
+          fs::AttnDecodeSegs(ds, ac, cn, VRows() + c0);
+        }
       } else {
         for (int c0 = 0; c0 < nb; c0 += kChunk) {
           const int cn = std::min(kChunk, nb - c0);
@@ -2381,14 +2456,16 @@ struct Engine::Impl {
           has_at_end = true;
       }
     }
-    if (!last_ubatch && !sink && !dsp && !has_cps)
+    const bool inject = dsp && draft_from < T;
+    if (!last_ubatch && !sink && !inject && !has_cps)
       return;
 
-    // output: attention-residual mix, norm, lm head, soft cap, crop
-    const bool need_all = dsp || sink || has_interior;
-    const int out_n = need_all ? T : 1;
-    const std::size_t out_off =
-        need_all ? 0 : static_cast<std::size_t>(T - 1) * kEmbd;
+    // output: attention-residual mix, norm, lm head, soft cap, crop; hn holds
+    // rows [out_from, T)
+    const bool need_all = sink || has_interior;
+    const int out_from = need_all ? 0 : inject ? draft_from : T - 1;
+    const int out_n = T - out_from;
+    const std::size_t out_off = static_cast<std::size_t>(out_from) * kEmbd;
     {
       kk::MixStates st = States(cur);
       for (int i = 0; i < st.n; ++i)
@@ -2398,16 +2475,27 @@ struct Engine::Impl {
     }
     kk::RmsNorm(s, mixf, kEmbd, DF(w->output_norm), hn, kEmbd, kEmbd, out_n,
                 cfg->rms_eps);
-    if (dsp) {
-      CaptureFeature(s, hn, T, 3, p_feat);
+    if (inject) {
+      CaptureFeatureP(
+          s, hn + static_cast<std::size_t>(draft_from - out_from) * kEmbd,
+          T - draft_from, 3);
       std::vector<Drafter::InjectCapture> dcaps;
       if (has_interior) {
         for (const auto& cp : *ubatch_cps)
-          if (cp.draft_f != nullptr)
-            dcaps.push_back({cp.local_t - 1, cp.draft_f});
+          if (cp.draft_f != nullptr && cp.local_t - 1 >= draft_from)
+            dcaps.push_back({cp.local_t - 1 - draft_from, cp.draft_f});
       }
-      dsp->Inject(s, ss.draft_, p_feat, static_cast<std::size_t>(pos0), T,
-                  dcaps);
+      if (F16Features()) {
+        for (const auto& [a, b] : draft_ranges)
+          dsp->InjectPrefill16(
+              s, ss.draft_,
+              p_feat16 + static_cast<std::size_t>(a - draft_from) *
+                             Drafter::kFeatureFloats,
+              static_cast<std::size_t>(pos0 + a), b - a);
+      } else
+        dsp->Inject(s, ss.draft_, p_feat,
+                    static_cast<std::size_t>(pos0 + draft_from), T - draft_from,
+                    dcaps);
       if (!last_ubatch && !sink && !has_cps)
         return;
     }
@@ -2475,8 +2563,7 @@ struct Engine::Impl {
         ss.logits_stale_ = false;
       }
     } else {
-      chunk(hn + static_cast<std::size_t>(need_all ? T - 1 : 0) * kEmbd, 1,
-            &host);
+      chunk(hn + static_cast<std::size_t>(T - 1 - out_from) * kEmbd, 1, &host);
       ss.logits_ = std::move(host);
       ss.logits_stale_ = false;
     }
@@ -2617,7 +2704,7 @@ Engine::StateLayout Engine::DeclareState() const {
   StateLayout layout;
   auto& state = layout.state;
   const std::size_t kv_row = static_cast<std::size_t>(kKV) * 2;  // f16
-  const std::size_t ring = 1024 + ubatch_;
+  const std::size_t ring = ring_rows();
   for (int i = 0; i < 48; ++i) {
     const int phys = i < 24 ? i : 6 + (i - 24) % 12;
     if (weights_.config.global_layer[phys]) {
@@ -2636,8 +2723,8 @@ Engine::StateLayout Engine::DeclareState() const {
   layout.logits =
       state.Fixed(static_cast<std::size_t>(weights_.config.n_vocab_text) * 4);
   if (impl_ != nullptr && impl_->dsp) {
-    for (int l = 0; l < 3; ++l) {
-      if (Drafter::WindowLayer(l)) {
+    for (int l = 0; l < impl_->dsp->layers(); ++l) {
+      if (impl_->dsp->window_layer(l)) {
         layout.dk[l] = state.Fixed(kv_row * ring);
         layout.dv[l] = state.Fixed(kv_row * ring);
       } else {
@@ -2674,7 +2761,7 @@ std::unique_ptr<Session> Engine::NewSession() {
     throw std::runtime_error("inkling2: session state: " + error);
   const auto& state = *s->state_;
   s->bytes_ = state.allocated_bytes();
-  const std::size_t ring = 1024 + ubatch_;
+  const std::size_t ring = ring_rows();
   fs::SlotEntry host[48];
   for (int i = 0; i < 48; ++i) {
     const int phys = i < 24 ? i : 6 + (i - 24) % 12;
@@ -2694,11 +2781,12 @@ std::unique_ptr<Session> Engine::NewSession() {
   s->dlogits_ = state.data<float>(layout.logits);
   s->vocab_ = weights_.config.n_vocab_text;
   if (impl_->dsp) {
-    for (int l = 0; l < 3; ++l) {
+    for (int l = 0; l < impl_->dsp->layers(); ++l) {
       s->draft_.k[l] = state.data(layout.dk[l]);
       s->draft_.v[l] = state.data(layout.dv[l]);
-      s->draft_.cap[l] = Drafter::WindowLayer(l) ? ring : max_context_;
-      if (!Drafter::WindowLayer(l)) {
+      s->draft_.cap[l] = impl_->dsp->window_layer(l) ? ring : max_context_;
+      s->draft_.window[l] = impl_->dsp->window_layer(l);
+      if (!impl_->dsp->window_layer(l)) {
         s->regions_.push_back(state.region(layout.dk[l]));
         s->regions_.push_back(state.region(layout.dv[l]));
       }
@@ -2964,9 +3052,18 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
     return false;
   {
     const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-    if (I.p_feat == nullptr)
+    if (d->dflash2()) {
+      // F16 features and the dense injection's scratch
+      if (I.p_feat16 == nullptr)
+        I.p_feat16 = reinterpret_cast<_Float16*>(I.NewBuf(
+            static_cast<std::size_t>(ubatch_) * Drafter::kFeatureFloats / 2));
+      d->SetPrefillScratch(
+          I.NewBuf(Drafter::PrefillScratchFloats(static_cast<int>(ubatch_))),
+          static_cast<int>(ubatch_));
+    } else if (I.p_feat == nullptr) {
       I.p_feat =
           I.NewBuf(static_cast<std::size_t>(ubatch_) * Drafter::kFeatureFloats);
+    }
     if (I.cp_draft_f == nullptr)
       I.cp_draft_f = I.NewBuf(kMaxPassCheckpoints * kEmbd);
   }
@@ -2974,6 +3071,9 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
   I.DropGraphs();
   I.dsp = std::move(d);
   weight_bytes_ += I.dsp->weight_bytes();
+  // window rings hold the drafter's windows too
+  ring_window_ = std::max<std::uint32_t>(
+      1024, static_cast<std::uint32_t>(I.dsp->window_rows()));
   return true;
 }
 
@@ -2981,8 +3081,12 @@ bool Engine::has_drafter() const {
   return impl_->dsp != nullptr;
 }
 
+const Drafter* Engine::drafter() const {
+  return impl_->dsp.get();
+}
+
 bool Engine::DraftReady(const Session& s) const {
-  return impl_->dsp != nullptr && Drafter::Ready(s.draft_, s.pos_);
+  return impl_->dsp != nullptr && impl_->dsp->Ready(s.draft_, s.pos_);
 }
 
 int Engine::Propose(Session& s, std::int32_t anchor, int n, std::int32_t* out,
@@ -3078,9 +3182,11 @@ bool Engine::CanCaptureInPass(std::size_t offset, std::size_t consumed,
   if (boundary == u_end)
     return true;
   // Every sliding-window ring holds `ring_rows()` rows; rows needed at
-  // `boundary` start at `FirstChunkRow` (256-row chunks covering 1024 window
-  // rows). They stay intact at `u_end` iff `u_end - first_chunk <= ring_rows`.
-  constexpr std::size_t kWin = 1024, kChunk = 256;
+  // `boundary` start at `FirstChunkRow` (256-row chunks covering the longest
+  // window). They stay intact at `u_end` iff `u_end - first_chunk <=
+  // ring_rows`.
+  constexpr std::size_t kChunk = 256;
+  const std::size_t kWin = ring_window_;
   const std::size_t first_chunk =
       boundary <= kWin ? 0 : ((boundary - kWin) / kChunk) * kChunk;
   return u_end - first_chunk <= ring_rows();
@@ -3138,10 +3244,12 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
   impl_->input_rows = rows;
   std::size_t done = 0;
   std::size_t next_cp = 0;
+  const std::size_t start_pos = s.pos_;
   while (done < tokens.size()) {
     const std::size_t n = std::min<std::size_t>(ubatch_, tokens.size() - done);
     const std::size_t u_start = s.pos_;
     const std::size_t u_end = u_start + n;
+    const std::size_t cp_from = next_cp;  // checkpoints at or after u_start
     std::vector<Impl::UbatchCheckpoint> u_cps;
     std::size_t n_interior = 0;
     while (next_cp < checkpoints.size() && checkpoints[next_cp] <= u_end) {
@@ -3204,20 +3312,67 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
     if (s.hooks_ != nullptr)
       s.hooks_->BeforeWrite(s.pos_, s.pos_ + n);
     s.BackRows(s.pos_, s.pos_ + n);
-    // Record drafter first position after gap-restart check for this ubatch.
-    const std::size_t draft_first =
-        impl_->dsp ? ((u_start > s.draft_.valid || u_start < s.draft_.first)
-                          ? u_start
-                          : s.draft_.first)
-                   : 0;
+    // The windowed DFlash2 drafter reads only the rows within its window
+    // before a checkpoint or the end of the pass: the ubatch injects those
+    // ranges (after a skipped row the context restarts, and every window it
+    // is read through is whole: the same drafts). Other drafters: all rows.
+    std::vector<std::pair<int, int>> ranges;  // ubatch rows, ascending
+    if (impl_->dsp && impl_->dsp->dflash2()) {
+      const std::size_t win = impl_->dsp->window_rows();
+      auto need = [&](std::size_t e) {
+        if (e <= u_start)
+          return;
+        const int a = static_cast<int>(
+            std::max(u_start, e > win ? e - win : 0) - u_start);
+        const int b = static_cast<int>(std::min(u_end, e) - u_start);
+        if (a < b)
+          ranges.emplace_back(a, b);
+      };
+      for (std::size_t c = cp_from; c < checkpoints.size(); ++c)
+        need(checkpoints[c]);
+      need(start_pos + tokens.size());
+      std::sort(ranges.begin(), ranges.end());
+      std::size_t m = 0;
+      for (const auto& r : ranges) {
+        if (m > 0 && r.first <= ranges[m - 1].second)
+          ranges[m - 1].second = std::max(ranges[m - 1].second, r.second);
+        else
+          ranges[m++] = r;
+      }
+      ranges.resize(m);
+    } else if (impl_->dsp) {
+      ranges.emplace_back(0, static_cast<int>(n));
+    }
+    // The drafter context's first position at the end of the range holding
+    // local row r (each range after a skipped row restarts it).
+    auto draft_first = [&](int r) -> std::size_t {
+      for (const auto& [a, b] : ranges) {
+        if (r < a || r >= b)
+          continue;
+        if (a > 0 || u_start > s.draft_.valid || u_start < s.draft_.first)
+          return u_start + static_cast<std::size_t>(a);
+        return s.draft_.first;
+      }
+      return u_start;  // not reached: a checkpoint's window is injected
+    };
+    std::vector<std::size_t> cp_first;
+    for (const auto& cp : u_cps)
+      cp_first.push_back(impl_->dsp ? draft_first(cp.local_t - 1) : 0);
     impl_->ubatch_cps = u_cps.empty() ? nullptr : &u_cps;
+    impl_->draft_ranges = std::move(ranges);
+    impl_->draft_from = impl_->draft_ranges.empty()
+                            ? static_cast<int>(n)
+                            : impl_->draft_ranges.front().first;
     impl_->Ubatch(s, tokens.subspan(done, n), static_cast<int>(done),
                   done + n == tokens.size(), sink, yr);
     impl_->ubatch_cps = nullptr;
+    impl_->draft_from = 0;
+    impl_->draft_ranges.clear();
     done += n;
     if (!u_cps.empty()) {
       Check(hipStreamSynchronize(impl_->s), "checkpoint sync");
-      for (const auto& cp : u_cps) {
+      for (std::size_t ci = 0; ci < u_cps.size(); ++ci) {
+        const auto& cp = u_cps[ci];
         PrefillCheckpoint pub{};
         pub.position = cp.position;
         pub.valid_end = u_end;
@@ -3225,7 +3380,7 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
         pub.logits = cp.logits;
         pub.draft_f = cp.draft_f;
         if (impl_->dsp) {
-          pub.draft_first = draft_first;
+          pub.draft_first = cp_first[ci];
           pub.draft_valid = cp.position;
           pub.draft_f_pos = cp.position - 1;
         }

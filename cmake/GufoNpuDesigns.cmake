@@ -1,4 +1,6 @@
-# NPU designs (IRON, src/core/npu/kernels/<name>/<name>.py), listed in
+# NPU designs (IRON, <kernels>/<name>/<name>.py for a directory in
+# GUFO_NPU_KERNELS: the generic ones in src/core/npu/kernels, model-family ones
+# such as src/families/qwen/npu/kernels), listed in
 # GufoNpuDesignList.cmake, compiled at build time when an mlir-aie Python is
 # available: GUFO_IRON_PYTHON (the dev shell sets it; on Windows the venv
 # C:\iron from tools/windows/iron-requirements.txt is found by default), with
@@ -10,8 +12,16 @@
 # (<dir>/<name>/, e.g. the Nix npu-designs derivation) instead.
 include_guard(GLOBAL)
 
-set(GUFO_NPU_KERNELS "${CMAKE_CURRENT_LIST_DIR}/../src/core/npu/kernels")
-get_filename_component(GUFO_NPU_KERNELS "${GUFO_NPU_KERNELS}" ABSOLUTE)
+# .devops/nix/npu-designs.nix reads these paths to select each design's sources.
+set(GUFO_NPU_KERNELS
+  "${CMAKE_CURRENT_LIST_DIR}/../src/core/npu/kernels"
+  "${CMAKE_CURRENT_LIST_DIR}/../src/families/qwen/npu/kernels")
+set(_gufo_npu_kernels)
+foreach(kernels IN LISTS GUFO_NPU_KERNELS)
+  get_filename_component(kernels "${kernels}" ABSOLUTE)
+  list(APPEND _gufo_npu_kernels "${kernels}")
+endforeach()
+set(GUFO_NPU_KERNELS ${_gufo_npu_kernels})
 
 set(GUFO_NPU_PREBUILT_DESIGNS "" CACHE PATH
   "Directory of compiled NPU designs (<name>/ each) to install instead of compiling")
@@ -151,7 +161,16 @@ function(gufo_npu_design name)
     install(FILES ${outputs} DESTINATION "${destination}")
     return()
   endif()
-  set(source_dir "${GUFO_NPU_KERNELS}/${name}")
+  set(source_dir "")
+  foreach(kernels IN LISTS GUFO_NPU_KERNELS)
+    if(EXISTS "${kernels}/${name}/${name}.py")
+      set(source_dir "${kernels}/${name}")
+      break()
+    endif()
+  endforeach()
+  if(NOT source_dir)
+    message(FATAL_ERROR "NPU design ${name}: no ${name}/${name}.py in ${GUFO_NPU_KERNELS}")
+  endif()
   file(GLOB_RECURSE sources CONFIGURE_DEPENDS
     "${source_dir}/*.py" "${source_dir}/*.cc" "${source_dir}/*.h")
   if(ARG_VARIANTS)

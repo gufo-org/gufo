@@ -1,7 +1,7 @@
 //! Decodes `POST /v1/embeddings`, `/embeddings` and `/embedding` bodies into
 //! the inputs and options C++ embeds, with the checks, check order and error
 //! messages of the C++ decoder it replaces (`Embed` in
-//! src/cli/serve/embeddings_api.cpp at Gufo 0.37). See
+//! src/serving/api/embeddings_api.cpp at Gufo 0.37). See
 //! include/gufo/embedding_request.h.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]

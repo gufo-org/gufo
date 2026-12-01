@@ -342,6 +342,11 @@ bool SyncDirectory(const Directory&, std::error_code& ec) noexcept {
   return true;
 }
 
+bool SyncFilesystem(const Directory&, std::error_code& ec) noexcept {
+  ec = std::make_error_code(std::errc::function_not_supported);
+  return false;
+}
+
 bool SyncAncestors(const Directory&, std::error_code& ec) noexcept {
   ec.clear();
   return true;

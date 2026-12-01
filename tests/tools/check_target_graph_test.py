@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression coverage for the serving/runtime link-graph guard (Card 09)."""
+"""Regression coverage for the serving/runtime link-graph guard."""
 
 import importlib.util
 import json

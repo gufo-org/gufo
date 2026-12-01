@@ -19,8 +19,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/embeddings_api.hpp"
 #include "src/core/json.hpp"
+#include "src/serving/api/embeddings_api.hpp"
 #include "tests/cli/embeddings_api_reference.hpp"
 
 namespace {

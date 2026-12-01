@@ -7,7 +7,7 @@
 #include <string>
 
 #include "gufo/ext/text.hpp"
-#include "src/cli/serve/text_generation_backend.hpp"
+#include "src/serving/text/text_generation_backend.hpp"
 
 namespace gufo::cli {
 

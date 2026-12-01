@@ -10,7 +10,7 @@ extern "C" {
 
 /* The C interface of the Rust generation parser: it splits generated text
    into reasoning, content and tool calls, streamed piece by piece or whole.
-   It knows no marker of its own; src/cli/serve/generation_parse.cpp passes
+   It knows no marker of its own; src/serving/text/generation_parse.cpp passes
    every one in, and keeps the Qwen call scanner, the registered dialect
    scanners and the tool grammar behind the callbacks. */
 typedef struct GufoGeneration GufoGeneration;

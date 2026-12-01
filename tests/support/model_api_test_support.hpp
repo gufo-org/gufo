@@ -6,16 +6,16 @@
 // headers under src/cli/. Excluded from the public extension API and production
 // builds.
 
-#include "src/cli/serve/asr_service.hpp"
-#include "src/cli/serve/audio_asr_api.hpp"
-#include "src/cli/serve/audio_stream.hpp"
-#include "src/cli/serve/audio_tts_api.hpp"
-#include "src/cli/serve/embedding_service.hpp"
-#include "src/cli/serve/embeddings_api.hpp"
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/image_api.hpp"
-#include "src/cli/serve/sdapi.hpp"
-#include "src/cli/serve/tts_service.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/audio_asr_api.hpp"
+#include "src/serving/api/audio_tts_api.hpp"
+#include "src/serving/api/embeddings_api.hpp"
+#include "src/serving/api/image_api.hpp"
+#include "src/serving/api/sdapi.hpp"
+#include "src/serving/audio/asr_service.hpp"
+#include "src/serving/audio/audio_stream.hpp"
+#include "src/serving/audio/tts_service.hpp"
+#include "src/serving/embed/embedding_service.hpp"
 
 namespace gufo::test {
 

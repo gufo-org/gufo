@@ -58,8 +58,8 @@
         "src/models/qwen_image_21/**",
         "tests/models/qwen_image_21/**",
         "tools/models/qwen_image_21/**",
-        "src/cli/serve/image*",
-        "src/cli/serve/sdapi*",
+        "src/serving/*/image*",
+        "src/serving/*/sdapi*",
         "src/core/image_request/**",
         "tests/functional/image_service.py"
       ],

@@ -2276,6 +2276,22 @@ void DurableCopyQueryAllocatesNothing() {
   watch_allocations = false;
   assert(durable && watched_allocations == 0);
 }
+void AdmissionProtectsRecentlyPublishedUnreadAncestor() {
+  TieredFixture f;
+  f.Append(8, 0);
+  auto ancestor = f.Capture();
+  auto durable = f.Publish(*ancestor);
+  // Build an incoming manifest extending the just-published unread ancestor.
+  DiskManifest incoming = durable->Manifest();
+  incoming.checkpoint = {ancestor->Id().value + 100};
+  incoming.tokens.push_back(999);
+  // Admission for `incoming` must not evict its just-published unread ancestor.
+  assert(!f.catalog.EvictOne(&incoming));
+  assert(f.catalog.Find(ancestor->Id()) != nullptr);
+  // Normal eviction (without `incoming`) still retires it.
+  assert(f.catalog.EvictOne());
+  assert(f.catalog.Find(ancestor->Id()) == nullptr);
+}
 }  // namespace
 // `oracle` runs only the token oracle, which CTest runs as a test of its own
 // beside the rest.
@@ -2327,4 +2343,5 @@ int main(int argc, char** argv) {
   DurableCheckpointEvictedAheadOfNonDurableUnderPressure();
   DiskCaptureReclaimsSupersededPrefixesFirst();
   DurableCopyQueryAllocatesNothing();
+  AdmissionProtectsRecentlyPublishedUnreadAncestor();
 }

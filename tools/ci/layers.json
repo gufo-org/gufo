@@ -1,0 +1,41 @@
+{
+  "layers": {
+    "cli": ["src/cli/"],
+    "serving": ["src/serving/"],
+    "core": ["src/core/"],
+    "cache": ["src/cache/"],
+    "sched": ["src/sched/"],
+    "ext": ["src/ext/"],
+    "public-api": ["include/gufo/ext/"],
+    "models": ["src/models/"],
+    "families": ["src/families/"]
+  },
+  "unlayered": ["src/eval/", "src/mem/", "src/testing/"],
+  "rules": [
+    {
+      "name": "core-excludes-models",
+      "sources": ["core"],
+      "forbidden": ["models", "families"],
+      "fix": "Core must not depend on a model or model family. Put the dependency behind a core-owned contract."
+    },
+    {
+      "name": "runtime-excludes-cli-and-serving",
+      "sources": ["models", "families", "cache", "sched", "ext", "public-api"],
+      "forbidden": ["cli", "serving"],
+      "fix": "Only the CLI and serving layers include src/cli or src/serving headers. Use the neutral contracts in gufo_ext_runtime or gufo_cache, or gufo_test_support in tests."
+    },
+    {
+      "name": "models-exclude-core",
+      "sources": ["models"],
+      "forbidden": ["core", "cache", "sched"],
+      "production_only": true,
+      "fix": "Production model code includes the extension API as <gufo/ext/...>, not private core, cache or scheduler headers."
+    },
+    {
+      "name": "cli-and-serving-exclude-models",
+      "sources": ["cli", "serving"],
+      "forbidden": ["models"],
+      "fix": "The CLI and serving layers reach models only through ext::Registry and the neutral extension interfaces."
+    }
+  ]
+}

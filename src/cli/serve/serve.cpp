@@ -28,29 +28,29 @@
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
 #include "src/cli/sampling_options.hpp"
-#include "src/cli/serve/asr_service.hpp"
-#include "src/cli/serve/decision_service.hpp"
-#include "src/cli/serve/embedding_service.hpp"
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/image_service.hpp"
-#include "src/cli/serve/inference_backend.hpp"
-#include "src/cli/serve/logging.hpp"
-#include "src/cli/serve/rerank_service.hpp"
-#include "src/cli/serve/sampling_request.hpp"
 #include "src/cli/speculative_settings.hpp"
-#include "src/core/diagnostics/gpu_queues.h"
-#include "src/core/diagnostics/linux_sysfs.h"
+#include "src/core/diagnostics/gpu_queues.hpp"
+#include "src/core/diagnostics/linux_sysfs.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/platform/shutdown_signal.hpp"
 #include "src/mem/ledger.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/audio/asr_service.hpp"
+#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/embed/embedding_service.hpp"
+#include "src/serving/embed/rerank_service.hpp"
+#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/sampling_request.hpp"
+#include "src/serving/vision/image_service.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime_api.h>
 #endif
-#include "src/cli/serve/audio_buffer.hpp"
-#include "src/cli/serve/trace.hpp"
-#include "src/cli/serve/tts_service.hpp"
-#include "src/cli/serve/video_jobs.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/core/logging/trace.hpp"
+#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/tts_service.hpp"
+#include "src/serving/vision/video_jobs.hpp"
 
 namespace gufo::cli {
 namespace {
@@ -1860,8 +1860,9 @@ int RunServe(std::span<const char* const> args) {
           static_cast<std::size_t>(reasoning_budget);
 
     server::TextSpeculativeConfig speculative_config;
-    if (speculative_backend.empty() && !dspark_model_path.empty()) {
-      speculative_backend = "dspark";
+    if (speculative_backend.empty()) {
+      speculative_backend =
+          ImpliedSpeculativeBackend(dflash_model_path, dspark_model_path);
     }
     if (speculative_backend.empty() || speculative_backend == "off") {
       speculative_config.backend = server::TextSpeculativeBackend::kDisabled;

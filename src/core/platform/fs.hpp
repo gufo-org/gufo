@@ -89,6 +89,7 @@ private:
   friend bool MakeDirectoryAt(const Directory&, std::string_view,
                               std::error_code&) noexcept;
   friend bool SyncDirectory(const Directory&, std::error_code&) noexcept;
+  friend bool SyncFilesystem(const Directory&, std::error_code&) noexcept;
   friend bool SyncAncestors(const Directory&, std::error_code&) noexcept;
   friend bool ListDirectory(
       const Directory&,
@@ -174,6 +175,13 @@ bool SyncFile(PlatformFile file, std::error_code& ec) noexcept;
 /// platforms without a directory flush. Returns false and sets `ec` on
 /// failure.
 bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept;
+
+/// Flushes the filesystem containing `dir` in one barrier (Linux `syncfs`).
+/// Returns false with the `fstatfs` error if that fails, and with
+/// `errc::function_not_supported` when unavailable,
+/// and on all but ext2/3/4, XFS, Btrfs, F2FS and tmpfs: elsewhere syncfs may
+/// return without flushing what fsync would.
+bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept;
 
 /// Flushes `dir` and every ancestor directory up to the filesystem root, so
 /// entries created beneath `dir` survive a crash. Returns false and sets

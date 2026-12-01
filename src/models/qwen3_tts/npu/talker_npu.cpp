@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "gufo/ext/experimental/npu.hpp"
+#include "gufo/ext/families/qwen/npu/qwen3_decoder.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/npu_common.hpp"
 #include "src/models/qwen3_tts/prompt.hpp"

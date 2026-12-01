@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust video request decoder. src/cli/serve/
+/* The C interface of the Rust video request decoder. src/serving/api/
    video_api.cpp answers its model and duration calls, then runs the
    provider's preset, output-format and keyframe checks on what it accepts. */
 

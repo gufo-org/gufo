@@ -30,15 +30,15 @@ BIOS:
 1. In the BIOS, set the GPU's dedicated memory (UMA frame buffer or iGPU
    memory size) to its minimum, 512 MiB.
 2. Add these kernel parameters to the boot command line (on NixOS,
-   `boot.kernelParams`). For 128 GiB of RAM they give the GPU 124 GiB and leave
-   4 GiB to the system:
+   `boot.kernelParams`): the GPU gets all the memory the kernel manages
+   (`MemTotal`, less than the installed RAM) except 4 GiB for the system.
+   With 128 GiB of RAM and a `MemTotal` of 125,635 MiB, that is
+   `amdgpu.gttsize=121539 ttm.pages_limit=31113984`. For another `MemTotal`:
 
-   ```text
-   amdgpu.gttsize=126976 ttm.pages_limit=32505856
+   ```sh
+   gtt=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 - 4096 ))
+   echo "amdgpu.gttsize=$gtt ttm.pages_limit=$(( gtt * 256 ))"
    ```
-
-   For another size, `amdgpu.gttsize` is your RAM in MiB minus 4096, and
-   `ttm.pages_limit` is that value times 256 (4 KiB pages).
 3. Allow unlimited locked memory: `LimitMEMLOCK=infinity` for a systemd
    service, or `memlock unlimited` in `/etc/security/limits.d/` for your
    user.
@@ -47,7 +47,7 @@ Reboot and check (`gufo diagnose` warns on a low GTT and prints these values):
 
 ```sh
 cat /sys/class/drm/card*/device/mem_info_vram_total   # 536870912 (512 MiB)
-cat /sys/class/drm/card*/device/mem_info_gtt_total    # about your RAM minus 4 GiB
+cat /sys/class/drm/card*/device/mem_info_gtt_total    # MemTotal minus 4 GiB, in bytes
 ulimit -l                                             # unlimited
 ```
 
@@ -135,7 +135,7 @@ toolchain: GCC 16.2 and ROCm 10.1.0. Without Nix, install these first:
 | C++20 compiler, CMake 3.21+, Ninja, pkg-config | Building |
 | ROCm HIP, hipBLAS, hipBLASLt, rocBLAS, hipCUB, rocPRIM, rocWMMA | GPU execution |
 | XRT with the amdxdna plugin | NPU execution |
-| ICU, libcurl, libwebp, OpenSSL | Tokenization, HTTPS, images, test hash references |
+| ICU, libwebp, OpenSSL (tests only) | Tokenization, images, test hash references |
 | Rust 1.88 or newer, libopus | PNG encoding; PNG, JPEG, WAV and audio decoding |
 | FFmpeg libraries | EmbeddingGemma 2 only |
 | CMake 3.26+ (4.2+ on Windows), Python 3.12+, network access | Building the [Loom runtime](models/loom.md#platforms) from its pinned release |
@@ -147,8 +147,7 @@ set up:
 
 ```sh
 sudo apt install build-essential cmake ninja-build pkg-config \
-  libicu-dev libcurl4-openssl-dev libssl-dev libwebp-dev \
-  libopus-dev \
+  libicu-dev libssl-dev libwebp-dev libopus-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev ffmpeg \
   hipblas-dev hipblaslt-dev rocblas-dev \
   hipcub-dev rocprim-dev rocwmma-dev
@@ -214,7 +213,8 @@ store it once.
 
 A Hugging Face token is optional. Set `HF_TOKEN`, or run `hf auth login`, for
 gated models and higher rate limits; Gufo sends it only to Hugging Face, never
-to the download servers it redirects to. `HF_ENDPOINT` selects a mirror.
+to the download servers it redirects to. `HF_ENDPOINT` selects a mirror; see
+[proxies and certificates](cli.md#proxies-and-certificates).
 
 ## Scheduled models on NixOS
 

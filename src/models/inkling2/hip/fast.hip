@@ -20,6 +20,9 @@ typedef uint32_t v4u_a2 __attribute__((ext_vector_type(4), aligned(2)));
 typedef uint32_t v4u_a4 __attribute__((ext_vector_type(4), aligned(4)));
 
 constexpr int FMT_Q8 = 0, FMT_NVFP4 = 1;
+// K-quant weights of the dense prefill GEMM (k_gemm4 only: the DFlash2
+// drafter's context injection)
+constexpr int FMT_Q4K = 2, FMT_Q6K = 3;
 template<int F>
 struct Fm;
 template<>
@@ -2848,17 +2851,15 @@ __global__ __launch_bounds__(NW * 32) void attn_decode(AttnArgs a) {
 // 0 for every row); keys past a row's position are masked, which leaves its
 // sums exactly as attn_decode computes them, so each row's result is
 // attn_decode's.
+// The rows g0 .. g0 + nrow - 1 (nrow <= NB) of kv head kvh.
 template<int NW, int NB>
-__global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
+__device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
+                                               int kvh) {
   constexpr int NR = 3 * NB;
-  // blockIdx.x = kv head * groups + group: a step's groups of up to NB rows
-  // are adjacent blocks, which run at the same time and share the K/V tiles
-  // through L2 (read once from memory)
-  const int groups = (a.nrows + NB - 1) / NB;
-  const int g0 = (blockIdx.x % groups) * NB, nrow = min(NB, a.nrows - g0);
   a.q += (size_t)g0 * a.ldp;
   a.r += (size_t)g0 * a.ldp;
   a.pos += g0;
+  a.slot += (size_t)g0 * 48;
   a.ws_o += (size_t)g0 * a.ws_tok * 128;
   a.ws_m += (size_t)g0 * a.ws_tok;
   a.ws_l += (size_t)g0 * a.ws_tok;
@@ -2870,9 +2871,9 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
   __shared__ __attribute__((aligned(16))) float sO[NW][NR][HD];
   __shared__ float sM[NW][16], sL[NW][16];
   const int tid = threadIdx.x, lane = tid & 31, w = tid >> 5;
-  const int kvh = blockIdx.x / groups, split = blockIdx.y;
+  const int split = blockIdx.y;
   const int plast = a.pos[nrow - 1];
-  const SlotEntry* slot = a.slot;  // every row is the same session
+  const SlotEntry* slot = a.slot;  // every row of the group is one session
   const __half* kc = (const __half*)slot->k;
   const __half* vc = (const __half*)slot->v;
   const int cap = slot->cap;
@@ -3065,6 +3066,37 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
   }
 }
 
+template<int NW, int NB>
+__global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
+  // blockIdx.x = kv head * groups + group: a step's groups of up to NB rows
+  // are adjacent blocks, which run at the same time and share the K/V tiles
+  // through L2 (read once from memory)
+  const int groups = (a.nrows + NB - 1) / NB;
+  const int g0 = (blockIdx.x % groups) * NB;
+  attn_rows_body<NW, NB>(a, g0, min(NB, a.nrows - g0), blockIdx.x / groups);
+}
+
+// The rows of several sessions' verification (each session's rows consecutive
+// positions; rowj[r] is row r's index within its session's rows): each
+// session's rows split evenly into groups of up to NB, and each group takes
+// attn_decode_rows's arithmetic, so every row's result is attn_decode's and
+// every session's K/V tiles are read once per step. blockIdx.x = kv head *
+// rows + row; only the blocks of a group's first row run.
+template<int NW, int NB>
+__global__ __launch_bounds__(NW * 32) void attn_decode_segs(AttnArgs a,
+                                                            const int* rowj) {
+  const int n = a.nrows, r = blockIdx.x % n, kvh = blockIdx.x / n;
+  const int start = max(0, r - rowj[r]);  // this session's first row here
+  int end = r + 1;
+  while (end < n && rowj[end] != 0)
+    ++end;
+  const int len = end - start, groups = (len + NB - 1) / NB;
+  const int per = (len + groups - 1) / groups, off = r - start;
+  if (off % per != 0)
+    return;
+  attn_rows_body<NW, NB>(a, r, min(per, len - off), kvh);
+}
+
 // Combines the splits of head h, token tk (128 threads): the sink, the gate.
 __device__ __forceinline__ void reduce_head(const AttnArgs& a, int h, int tk,
                                             float* sc /*[1024]*/,
@@ -3209,13 +3241,124 @@ __device__ __forceinline__ v16h dq_q8_16(v4u w, float d) {
   return (__builtin_bit_cast(v16h, r) - (_Float16)1152.0f) * (_Float16)d;
 }
 
+// K-quant 64-value chunks for the dense prefill GEMMs (FMT_Q4K: 144 bytes
+// per 256 values; FMT_Q6K: 210): kq_gload reads chunk kb of a weight row for
+// the thread's half wh (32 values), kq_sstore writes them as F16 (one F16
+// product per weight).
+template<int FMT>
+__device__ __forceinline__ void kq_gload(const uint8_t* wp, int kb, int wh,
+                                         uint32_t* raw) {
+  if constexpr (FMT == FMT_Q4K) {
+    // the superblock header and the 32 nibble bytes of chunk kb & 3 (this
+    // half: their low or high nibbles)
+    const uint8_t* b = wp + (size_t)(kb >> 2) * 144;
+    const v4u h = *(const v4u*)b;
+    const v4u a = *(const v4u*)(b + 16 + 32 * (kb & 3)),
+              c = *(const v4u*)(b + 32 + 32 * (kb & 3));
+    raw[0] = h.x;
+    raw[1] = h.y;
+    raw[2] = h.z;
+    raw[3] = h.w;
+    raw[4] = a.x;
+    raw[5] = a.y;
+    raw[6] = a.z;
+    raw[7] = a.w;
+    raw[8] = c.x;
+    raw[9] = c.y;
+    raw[10] = c.z;
+    raw[11] = c.w;
+  } else {
+    // values 128n + 32r + l of the superblock, r = 2 (kb & 1) + wh: 32
+    // low-bit bytes, 32 high-bit bytes, two scales, d
+    const uint8_t* b = wp + (size_t)(kb >> 2) * 210;
+    const int n = (kb & 3) >> 1, r = 2 * (kb & 1) + wh;
+    const uint8_t* ql = b + 64 * n + 32 * (r & 1);
+    const uint8_t* qh = b + 128 + 32 * n;
+#pragma unroll
+    for (int i = 0; i < 2; i++) {
+      const v4u l = *(const v4u_a2*)(ql + 16 * i),
+                q = *(const v4u_a2*)(qh + 16 * i);
+      raw[4 * i] = l.x;
+      raw[4 * i + 1] = l.y;
+      raw[4 * i + 2] = l.z;
+      raw[4 * i + 3] = l.w;
+      raw[8 + 4 * i] = q.x;
+      raw[8 + 4 * i + 1] = q.y;
+      raw[8 + 4 * i + 2] = q.z;
+      raw[8 + 4 * i + 3] = q.w;
+    }
+    raw[16] = *(const uint16_t*)(b + 192 + 8 * n + 2 * r);
+    raw[17] = *(const uint16_t*)(b + 208);
+  }
+}
+template<int FMT>
+__device__ __forceinline__ void kq_sstore(const uint32_t* raw, int kb, int wh,
+                                          _Float16* dst) {
+  if constexpr (FMT == FMT_Q4K) {
+    // sub-block j = 2 (kb & 3) + wh: d sc_j q - dmin m_j
+    const int j = 2 * (kb & 3) + wh;
+    auto sb = [&](int i) {
+      return (int)((raw[1 + (i >> 2)] >> (8 * (i & 3))) & 0xFFu);
+    };
+    int sc, mn;
+    if (j < 4) {
+      sc = sb(j) & 63;
+      mn = sb(j + 4) & 63;
+    } else {
+      sc = (sb(j + 4) & 0xF) | ((sb(j - 4) >> 6) << 4);
+      mn = (sb(j + 4) >> 4) | ((sb(j) >> 6) << 4);
+    }
+    const float d = __half2float(__ushort_as_half((unsigned short)raw[0]));
+    const float dm =
+        __half2float(__ushort_as_half((unsigned short)(raw[0] >> 16)));
+    const _Float16 a = (_Float16)(d * sc), c = (_Float16)(dm * mn);
+#pragma unroll
+    for (int h = 0; h < 2; h++) {
+      v8u r;
+#pragma unroll
+      for (int i = 0; i < 4; i++) {
+        const uint32_t w = raw[4 + 4 * h + i];
+        const uint32_t q = wh ? (w >> 4) & 0x0F0F0F0Fu : w & 0x0F0F0F0Fu;
+        r[2 * i] = __builtin_amdgcn_perm(q, 0x64646464u, 0x00050004u);
+        r[2 * i + 1] = __builtin_amdgcn_perm(q, 0x64646464u, 0x00070006u);
+      }
+      *(v16h_a16*)(dst + 16 * h) =
+          (__builtin_bit_cast(v16h, r) - (_Float16)1024.0f) * a - c;
+    }
+  } else {
+    // (q - 32) d sc: the first 16 values with one scale, the rest the next
+    const int r6 = 2 * (kb & 1) + wh;
+    const float d = __half2float(__ushort_as_half((unsigned short)raw[17]));
+#pragma unroll
+    for (int h = 0; h < 2; h++) {
+      const _Float16 a =
+          (_Float16)(d * (float)(int8_t)((raw[16] >> (8 * h)) & 0xFFu));
+      v8u r;
+#pragma unroll
+      for (int i = 0; i < 4; i++) {
+        const uint32_t q =
+            ((raw[4 * h + i] >> (4 * (r6 >> 1))) & 0x0F0F0F0Fu) |
+            (((raw[8 + 4 * h + i] >> (2 * r6)) & 0x03030303u) << 4);
+        r[2 * i] = __builtin_amdgcn_perm(q, 0x64646464u, 0x00050004u);
+        r[2 * i + 1] = __builtin_amdgcn_perm(q, 0x64646464u, 0x00070006u);
+      }
+      *(v16h_a16*)(dst + 16 * h) =
+          (__builtin_bit_cast(v16h, r) - (_Float16)1056.0f) * a;
+    }
+  }
+}
 // EPI 0: f32 out[pos*ldo+row]; EPI 1: gate/up + SITU -> outh[pos*FF+j]; EPI 2:
 // down, atomicAdd into out[postok[pos]*ldo+row] weighted by posw*expert scale.
+// FMT_Q4K / FMT_Q6K (EPI 0): K-quant rows of 144 / 210 bytes per 256 values,
+// dequantised per 64-value chunk to F16 (one F16 product per weight).
 template<int FMT, int EPI, int BN, int K, int RG>
 __global__ void __launch_bounds__(64 * RG) k_gemm4(GP3 p, int rgn) {
   constexpr int FF = 1152, STR = 72, NT = 64 * RG, BM = 32 * RG, TTW = BN / 32,
                 NK = K / 64, NCH = (BN * 8 + NT - 1) / NT;
-  constexpr size_t RB = FMT == FMT_Q8 ? (K / 32) * 34 : (K / 64) * 36;
+  constexpr size_t RB = FMT == FMT_Q8    ? (K / 32) * 34
+                        : FMT == FMT_Q4K ? (K / 256) * 144
+                        : FMT == FMT_Q6K ? (K / 256) * 210
+                                         : (K / 64) * 36;
   __shared__ _Float16 Ws[2][BM * STR];
   // GA: activations go straight from global memory into the WMMA A operand (one
   // token row of 16 consecutive k values per lane) when at most two waves share
@@ -3239,7 +3382,8 @@ __global__ void __launch_bounds__(64 * RG) k_gemm4(GP3 p, int rgn) {
       srow = rgi * BM + wr;
     }
     const uint8_t* wp = We + (size_t)srow * RB;
-    uint32_t raw[9];
+    uint32_t raw[FMT == FMT_Q6K ? 18 : FMT == FMT_Q4K ? 12 : 9];
+    int rkb = 0;  // the chunk in raw
     v4u areg[NCH];
     const _Float16* ap[NCH];
     int arow_l[NCH];
@@ -3263,7 +3407,10 @@ __global__ void __launch_bounds__(64 * RG) k_gemm4(GP3 p, int rgn) {
       }
     }
     auto gload = [&](int kb) {
-      if (FMT == FMT_NVFP4) {
+      rkb = kb;
+      if (FMT == FMT_Q4K || FMT == FMT_Q6K) {
+        kq_gload<FMT>(wp, kb, wh, raw);
+      } else if (FMT == FMT_NVFP4) {
         const uint8_t* b = wp + (size_t)kb * 36;
         raw[0] = *(const uint32_t*)b;
         v4u q = *(const v4u_a4*)(b + 4 + 16 * wh);
@@ -3291,7 +3438,9 @@ __global__ void __launch_bounds__(64 * RG) k_gemm4(GP3 p, int rgn) {
     };
     auto sstore = [&](int buf) {
       _Float16* dst = &Ws[buf][wr * STR + 32 * wh];
-      if (FMT == FMT_NVFP4) {
+      if (FMT == FMT_Q4K || FMT == FMT_Q6K) {
+        kq_sstore<FMT>(raw, rkb, wh, dst);
+      } else if (FMT == FMT_NVFP4) {
 #pragma unroll
         for (int s2 = 0; s2 < 2; s2++) {
           float ds = ue4m3((raw[0] >> (16 * wh + 8 * s2)) & 0xFFu);
@@ -3550,7 +3699,10 @@ template<int FMT, int EPI, int K>
 __device__ __forceinline__ void g128_unit(const GP3& p, int unit, int rgn,
                                           _Float16* Ws, int* Ps, float* Pw) {
   constexpr int STR = 72, BM = 128, NK = K / 64;
-  constexpr size_t RB = FMT == FMT_Q8 ? (K / 32) * 34 : (K / 64) * 36;
+  constexpr size_t RB = FMT == FMT_Q8    ? (K / 32) * 34
+                        : FMT == FMT_Q4K ? (K / 256) * 144
+                        : FMT == FMT_Q6K ? (K / 256) * 210
+                                         : (K / 64) * 36;
   const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, ln = lane & 15,
             hi = lane >> 4, cg = wave & 1, tg = wave >> 1;
   {
@@ -3567,9 +3719,13 @@ __device__ __forceinline__ void g128_unit(const GP3& p, int unit, int rgn,
       const int pos = row < n ? start + row : start;
       arow[t] = p.ah + (size_t)(p.actrow ? p.actrow[pos] : pos) * K;
     }
-    uint32_t raw[9];
+    uint32_t raw[FMT == FMT_Q6K ? 18 : FMT == FMT_Q4K ? 12 : 9];
+    int rkb = 0;  // the chunk in raw
     auto gload = [&](int kb) {
-      if (FMT == FMT_NVFP4) {
+      rkb = kb;
+      if (FMT == FMT_Q4K || FMT == FMT_Q6K) {
+        kq_gload<FMT>(wp, kb, wh, raw);
+      } else if (FMT == FMT_NVFP4) {
         const uint8_t* b = wp + (size_t)kb * 36;
         raw[0] = *(const uint32_t*)b;
         v4u q = *(const v4u_a4*)(b + 4 + 16 * wh);
@@ -3593,7 +3749,9 @@ __device__ __forceinline__ void g128_unit(const GP3& p, int unit, int rgn,
     };
     auto sstore = [&]() {
       _Float16* dst = &Ws[wr * STR + 32 * wh];
-      if (FMT == FMT_NVFP4) {
+      if (FMT == FMT_Q4K || FMT == FMT_Q6K) {
+        kq_sstore<FMT>(raw, rkb, wh, dst);
+      } else if (FMT == FMT_NVFP4) {
 #pragma unroll
         for (int s2 = 0; s2 < 2; s2++) {
           float ds = ue4m3((raw[0] >> (16 * wh + 8 * s2)) & 0xFFu);
@@ -5010,6 +5168,14 @@ void AttnDecodeRows(hipStream_t s, const AttnArgs& a0, int nb) {
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode_rows");
 }
+void AttnDecodeSegs(hipStream_t s, const AttnArgs& a0, int nb,
+                    const int* rowj) {
+  AttnArgs a = a0;
+  a.nrows = nb;
+  ia::attn_decode_segs<4, 5><<<dim3(8 * nb, a.nsplit, 1), 128, 0, s>>>(a, rowj);
+  ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
+  Chk("attn_decode_segs");
+}
 void ConvResid(hipStream_t s, const ConvResidArgs& a, int nb) {
   k_conv_resid<<<dim3(9, 1, nb), 256, 0, s>>>(a);
   Chk("conv_resid");
@@ -5289,7 +5455,52 @@ void RouteBuild(hipStream_t s, const int* ids, int p, int e, int* off,
 }
 
 // ---------------------------------------------------------------------------------------------
+__global__ void __launch_bounds__(256)
+    k_cvt_f16_rows(const float* __restrict__ x, int cols4, size_t n4,
+                   _Float16* __restrict__ h, int ldh) {
+  const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x;
+  if (i >= n4)
+    return;
+  const size_t r = i / cols4, c = (i % cols4) * 4;
+  const float4 v = *(const float4*)(x + i * 4);
+  _Float16* o = h + r * ldh + c;
+  o[0] = (_Float16)v.x;
+  o[1] = (_Float16)v.y;
+  o[2] = (_Float16)v.z;
+  o[3] = (_Float16)v.w;
+}
+__global__ void k_gemm_items(int m, int tile, int* it, int slots) {
+  const int i = threadIdx.x, n = (m + tile - 1) / tile;
+  if (i == 0)
+    it[0] = n;
+  if (i < n) {
+    it[1 + i] = 0;
+    it[1 + slots + i] = tile * i;
+    it[1 + 2 * slots + i] = min(tile, m - tile * i);
+  }
+}
+
 // prefill host API
+void CvtF16Rows(hipStream_t s, const float* x, int rows, int cols, void* h,
+                int ldh) {
+  if (cols % 4 != 0 || ldh % 4 != 0)
+    throw std::runtime_error("inkling2 fast: cvt rows shape");
+  const size_t n4 = (size_t)rows * (cols / 4);
+  k_cvt_f16_rows<<<(unsigned)((n4 + 255) / 256), 256, 0, s>>>(
+      x, cols / 4, n4, static_cast<_Float16*>(h), ldh);
+  Chk("cvt_f16_rows");
+}
+GemmItems DenseItemsOf(hipStream_t s, int m, int tile, int* it, int slots) {
+  if (m < 1 || (tile != 64 && tile != 128) || (m + tile - 1) / tile > slots ||
+      slots > 1024)
+    throw std::runtime_error("inkling2 fast: dense items shape");
+  k_gemm_items<<<1, slots, 0, s>>>(m, tile, it, slots);
+  Chk("gemm_items");
+  return {
+      it,  it + 1, it + 1 + slots, it + 1 + 2 * slots, (m + tile - 1) / tile,
+      tile};
+}
+
 void CvtF16(hipStream_t s, const float* x, void* h, size_t n) {
   k_cvt_f16<<<(unsigned)((n / 4 + 255) / 256), 256, 0, s>>>(
       x, static_cast<_Float16*>(h), n);
@@ -5427,6 +5638,49 @@ void GemmDense(hipStream_t s, const void* w, int m, int k, const void* ah,
   else
     throw std::runtime_error("inkling2 fast: unsupported dense gemm K");
   Chk("gemm_dense");
+}
+
+void GemmDenseK(hipStream_t s, int type, const void* w, int m, int k,
+                const void* ah, float* out, const GemmItems& it) {
+  if (type == 8) {
+    GemmDense(s, w, m, k, ah, out, it);
+    return;
+  }
+  GP3 p{};
+  p.W = static_cast<const uint8_t*>(w);
+  p.ah = static_cast<const _Float16*>(ah);
+  p.nitems = it.nitems;
+  p.item_e = it.item_e;
+  p.item_start = it.item_start;
+  p.item_n = it.item_n;
+  p.out = out;
+  p.ldo = m;
+  constexpr int RG = 2, BM = 32 * RG;
+  if (m % (it.tile == 128 ? 128 : BM) || (it.tile != 64 && it.tile != 128) ||
+      (type != 12 && type != 14) || (k != 2304 && k != 9216))
+    throw std::runtime_error("inkling2 fast: unsupported k-quant gemm");
+  auto go = [&]<int F>() {
+    if (it.tile == 128) {
+      const int rgn = m / 128;
+      const dim3 grid(it.max_items * rgn);
+      if (k == 2304)
+        k_g128<F, 0, 2304><<<grid, 256, 0, s>>>(p, rgn);
+      else
+        k_g128<F, 0, 9216><<<grid, 256, 0, s>>>(p, rgn);
+      return;
+    }
+    const int rgn = m / BM;
+    const dim3 grid(it.max_items * rgn);
+    if (k == 2304)
+      k_gemm4<F, 0, 64, 2304, RG><<<grid, 64 * RG, 0, s>>>(p, rgn);
+    else
+      k_gemm4<F, 0, 64, 9216, RG><<<grid, 64 * RG, 0, s>>>(p, rgn);
+  };
+  if (type == 12)
+    go.template operator()<FMT_Q4K>();
+  else
+    go.template operator()<FMT_Q6K>();
+  Chk("gemm_dense_k");
 }
 
 void MoeRoute(hipStream_t s, const int* ids, const float* wts, int p, int tile,

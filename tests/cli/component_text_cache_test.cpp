@@ -1,4 +1,4 @@
-#include "src/cli/serve/component_text_cache.hpp"
+#include "src/serving/text/component_text_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,12 +25,12 @@
 
 #include "src/cache/disk.hpp"
 #include "src/cache/retention.hpp"
-#include "src/cli/serve/component_cache_metrics.hpp"
-#include "src/cli/serve/logging.hpp"
-#include "src/cli/serve/text_model_runner.hpp"
 #include "src/core/hip/component_cache_resources.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/ledger.hpp"
+#include "src/serving/text/component_cache_metrics.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 #include "tests/cache/fake_adapter.hpp"
 #include "tests/cli/fake_cache_resources.hpp"
 #include "tests/support/temporary_directory.hpp"
@@ -5990,6 +5990,67 @@ void InPlaceWriteWaits() {
     assert(r.served && r.cached == 0 && r.waits.empty());
   }
 }
+// #1498: a capture taken while a shallower write of its branch is still
+// queued inherits that write's chunk files instead of writing them again.
+void CaptureInheritsFromQueuedWrite() {
+  std::vector<TextRunnerToken> prompt(512);
+  std::iota(prompt.begin(), prompt.end(), 10);
+  auto deeper = prompt;
+  for (const TextRunnerToken token : {4, 5, 20, 21, 22, 23, 24, 25})
+    deeper.push_back(token);
+  const auto write = [](HeldWriteRunner& runner,
+                        std::unique_ptr<ComponentTextCache::Lease> lease,
+                        const std::vector<TextRunnerToken>& tokens) {
+    auto& state = dynamic_cast<TextRunnerState&>(lease->state());
+    (void)runner.Prefill(state, tokens, lease->cached_tokens(), tokens.size());
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), tokens.size(),
+                                     false, SnapshotPurpose::kContinuation,
+                                     tokens));
+    auto snapshot = lease->Capture();
+    assert(snapshot);
+    (void)lease->PublishSnapshot(tokens, std::move(snapshot), false);
+    auto frontier = tokens;
+    frontier.push_back(4);
+    frontier.push_back(5);
+    runner.Advance(state, 4);
+    runner.Advance(state, 5);
+    (void)lease->Commit({}, {}, frontier);
+    assert(lease->Metrics().disk_queued_bytes);
+  };
+  const TemporaryDirectory temp("gufo-component-pending-inherit-test");
+  const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                        .capacity_bytes = 1 << 24,
+                                        .min_checkpoint_step_tokens = 1};
+  auto runner = std::make_shared<HeldWriteRunner>();
+  runner->row_bytes = 64;
+  {
+    ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
+    // The shallower write starts and holds; the deeper one is captured
+    // while it is still being written.
+    const auto entered = runner->Hold(true);
+    write(*runner, cache.Acquire(prompt, {}, {}, true, 0, true), prompt);
+    runner->AwaitReading(entered);
+    write(*runner, cache.Acquire(deeper, {}, {}, true, 0, true), deeper);
+    (void)runner->Hold(false);
+  }
+  cache::ResourceLedger ledger({1 << 24, 1 << 24, 1 << 20, 1 << 20});
+  cache::DiskStore store(ledger, temp.path(), 1 << 24);
+  std::vector<cache::DiskFileId> shallow_files, deeper_files;
+  for (const auto& entry : store.Entries()) {
+    const auto& manifest = entry.Manifest();
+    if (manifest.tokens.size() != prompt.size() &&
+        manifest.tokens.size() != deeper.size())
+      continue;
+    auto& files =
+        manifest.tokens.size() == prompt.size() ? shallow_files : deeper_files;
+    for (const auto& component : manifest.components)
+      for (const auto& chunk : component.chunks)
+        files.push_back(chunk.file);
+  }
+  assert(!shallow_files.empty() && deeper_files.size() >= shallow_files.size());
+  for (const auto& file : shallow_files)
+    assert(std::ranges::find(deeper_files, file) != deeper_files.end());
+}
 // Another conversation's writes queued on the slot an acquire takes: it
 // waits only for the writes the writer runs now or next, rechecks what the
 // rest save each time one publishes, and discards the queued writes whose
@@ -6546,6 +6607,7 @@ int main() {
   OverBudgetAgentAdvancesItsDiskCheckpoint(true);
   InPlaceWriteWaits();
   InPlaceWriteWaitsForOtherConversations();
+  CaptureInheritsFromQueuedWrite();
   RamBudgetBelowContextWarns();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();
   RetokenizedAnswerContinuesTheLiveFrontier();

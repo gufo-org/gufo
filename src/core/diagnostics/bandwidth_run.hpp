@@ -5,7 +5,7 @@
 #include <chrono>
 #include <stdexcept>
 
-#include "src/core/diagnostics/bandwidth.h"
+#include "src/core/diagnostics/bandwidth.hpp"
 
 namespace gufo::diagnostics::detail {
 

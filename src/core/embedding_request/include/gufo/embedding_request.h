@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust embedding request decoder. src/cli/serve/
+/* The C interface of the Rust embedding request decoder. src/serving/api/
    embeddings_api.cpp builds the inputs from the parts it reports and answers
    its model and prompt lookups. */
 

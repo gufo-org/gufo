@@ -1,11 +1,13 @@
 #include "src/cli/model/download.hpp"
 
-#include <curl/curl.h>
+#include <gufo/http_client.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -13,15 +15,18 @@
 #include <iostream>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 #include "src/core/crypto/sha256.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/fs.hpp"
 #include "src/core/platform/os_info.hpp"
+#include "src/core/rust/callback.hpp"
 
 namespace gufo::cli::model_download {
 namespace {
@@ -52,23 +57,27 @@ std::string ReadFirstLine(const fs::path& path) {
   return line;
 }
 
-std::string Escape(CURL* curl, std::string_view path) {
+// RFC 3986 unreserved bytes and '/' stay; the rest become %XX.
+std::string Escape(std::string_view path) {
+  constexpr std::string_view kHex = "0123456789ABCDEF";
   std::string escaped;
-  std::size_t start = 0;
-  while (start <= path.size()) {
-    const auto end = std::min(path.find('/', start), path.size());
-    const auto segment = path.substr(start, end - start);
-    char* part = curl_easy_escape(curl, segment.data(),
-                                  static_cast<int>(segment.size()));
-    if (part == nullptr)
-      throw std::runtime_error("cannot escape " + std::string(path));
-    escaped += part;
-    curl_free(part);
-    if (end < path.size())
-      escaped += '/';
-    start = end + 1;
+  for (const char c : path) {
+    const auto byte = static_cast<unsigned char>(c);
+    const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    if (alpha || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' ||
+        c == '~' || c == '/') {
+      escaped += c;
+    } else {
+      escaped += '%';
+      escaped += kHex[byte >> 4U];
+      escaped += kHex[byte & 15U];
+    }
   }
   return escaped;
+}
+
+GufoHttpBytes Span(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
 std::string Bytes(std::uint64_t bytes) {
@@ -105,6 +114,7 @@ struct Job {
   std::size_t done = 0;
   int active = 0;
   std::unique_ptr<std::fstream> out;
+  std::mutex out_mutex;  // workers of this job share `out`
   std::future<std::string> hash;
   bool hashing = false;
   bool finished = false;
@@ -113,16 +123,23 @@ struct Job {
 
 class Downloader;
 
+// One request on its own worker thread. The main thread reads the results
+// only after joining it.
 struct Transfer {
   Downloader* owner = nullptr;
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> easy{nullptr,
-                                                           curl_easy_cleanup};
   Job* job = nullptr;
   Chunk* chunk = nullptr;  // null while resolving
+  std::string url;
+  std::string range;
+  bool authenticate = false;
   std::vector<char> buffer;
-  bool rejected = false;    // wrong status or more bytes than requested
+  bool rejected = false;  // wrong status or more bytes than requested
+  std::uint16_t status = 0;
   std::uint64_t total = 0;  // Content-Range total, while resolving
-  std::array<char, CURL_ERROR_SIZE> error{};
+  std::string effective_url;
+  std::int32_t code = GUFO_HTTP_OK;
+  std::string error;  // the client's failure name
+  std::thread thread;
 };
 
 class Downloader {
@@ -132,16 +149,9 @@ public:
         options_(options),
         endpoint_(Endpoint()),
         token_(Token()),
-        multi_(curl_multi_init(), curl_multi_cleanup),
         terminal_(platform::StderrIsTerminal()) {
-    if (!multi_)
-      throw std::runtime_error("cannot initialize libcurl");
-    // One connection per transfer: multiplexed HTTP/2 streams would share
-    // one TCP window.
-    curl_multi_setopt(multi_.get(), CURLMOPT_PIPELINING, CURLPIPE_NOTHING);
-    curl_multi_setopt(multi_.get(), CURLMOPT_MAX_TOTAL_CONNECTIONS,
-                      static_cast<long>(options_.connections));
-    protocols_ = endpoint_.starts_with("http://") ? "http,https" : "https";
+    // An http:// endpoint may redirect between http and https.
+    flags_ = endpoint_.starts_with("http://") ? 0U : GUFO_HTTP_HTTPS_ONLY;
   }
 
   void Run(const std::vector<Item>& items) {
@@ -156,7 +166,7 @@ public:
       job.part = store_ / "downloads" / (item.sha256 + ".part");
       job.progress = store_ / "downloads" / (item.sha256 + ".progress");
       job.resolve_url = endpoint_ + "/" + item.repo + "/resolve/" +
-                        item.revision + "/" + Escape(Scratch(), item.path);
+                        item.revision + "/" + Escape(item.path);
       if (Reuse(job))
         continue;
       Prepare(job);
@@ -230,6 +240,9 @@ private:
     const auto size = job.item.size;
     const auto chunk = options_.chunk_bytes;
     job.ranged = size > chunk;
+    // A retry after a SHA-256 mismatch prepares the job again.
+    job.chunks.clear();
+    job.done = 0;
     for (std::uint64_t begin = 0; begin < size; begin += chunk)
       job.chunks.push_back({begin, std::min(size, begin + chunk), begin});
     std::error_code ec;
@@ -329,125 +342,129 @@ private:
     Prepare(job);
   }
 
-  CURL* Scratch() {
-    if (!scratch_)
-      scratch_.reset(curl_easy_init());
-    return scratch_.get();
-  }
-
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> Easy(
-      Transfer& transfer, const std::string& url, bool authenticate) {
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> easy(curl_easy_init(),
-                                                             curl_easy_cleanup);
-    if (!easy)
-      throw std::runtime_error("cannot initialize libcurl");
-    auto* curl = easy.get();
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_PRIVATE, &transfer);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, protocols_.c_str());
-    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, protocols_.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "gufo-model");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
-    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
-    curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 512L * 1024L);
-    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, transfer.error.data());
-    // A bearer token goes only to the endpoint: libcurl drops it when a
-    // redirect leaves the host.
-    if (authenticate && !token_.empty()) {
-      curl_easy_setopt(curl, CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
-      curl_easy_setopt(curl, CURLOPT_XOAUTH2_BEARER, token_.c_str());
+  // Runs one transfer on its worker thread: one connection, each with its
+  // own TCP window. The low-speed limit also covers connecting and waiting
+  // for the head; a stopped downloader cancels every worker within a second.
+  void Work(Transfer& transfer) noexcept {
+    try {
+      const std::string range = "bytes=" + transfer.range;
+      const std::string authorization = "Bearer " + token_;
+      std::vector<GufoHttpHeader> headers{
+          {Span("User-Agent"), Span("gufo-model")},
+          {Span("Range"), Span(range)}};
+      // The client sends the token only while redirects keep the endpoint's
+      // scheme, host and port.
+      if (transfer.authenticate && !token_.empty())
+        headers.push_back({Span("Authorization"), Span(authorization)});
+      GufoHttpRequest request{};
+      request.method = GUFO_HTTP_GET;
+      request.url = Span(transfer.url);
+      request.headers = headers.data();
+      request.header_count = headers.size();
+      request.connect_timeout_ms = 30000;
+      request.max_body_bytes = UINT64_MAX;  // OnBody checks the range
+      request.flags = flags_;
+      request.max_redirects = 30;
+      request.low_speed_bytes = 1024;
+      request.low_speed_seconds = 60;
+      request.head = OnHead;
+      request.cancelled = [](void* context) noexcept {
+        return static_cast<Transfer*>(context)->owner->stop_.load() ? 1 : 0;
+      };
+      const GufoHttpBodySink discard = [](void*, const std::uint8_t*,
+                                          std::size_t) noexcept { return 0; };
+      std::uint16_t status = 0;
+      const char* error = nullptr;
+      transfer.code =
+          gufo_http_fetch(&request, transfer.chunk ? OnBody : discard,
+                          &transfer, &status, &error);
+      if (transfer.code == GUFO_HTTP_FAILED)
+        transfer.error = error;
+    } catch (...) {
+      transfer.code = GUFO_HTTP_FAILED;
+      transfer.error = "internal_error";
     }
-    return easy;
   }
 
-  static long Status(CURL* curl) {
-    long status = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    return status;
-  }
-
-  static std::size_t OnHeader(char* data, std::size_t size, std::size_t count,
-                              void* user) {
-    auto* transfer = static_cast<Transfer*>(user);
-    const std::string_view line(data, size * count);
-    constexpr std::string_view kRange = "content-range:";
-    if (line.size() > kRange.size()) {
-      std::string lower(line.substr(0, kRange.size()));
-      std::ranges::transform(lower, lower.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-      });
-      if (lower == kRange) {
-        const auto slash = line.rfind('/');
-        if (slash != std::string_view::npos)
-          transfer->total = std::strtoull(
-              std::string(line.substr(slash + 1)).c_str(), nullptr, 10);
+  // The final response: its status, its URL and, while resolving, the
+  // Content-Range total. A server that ignores the range must not overwrite
+  // other ranges.
+  static int OnHead(void* context, const GufoHttpResponse* response) noexcept {
+    auto& transfer = *static_cast<Transfer*>(context);
+    transfer.status = response->status;
+    try {
+      transfer.effective_url.assign(
+          reinterpret_cast<const char*>(response->url.data), response->url.len);
+    } catch (...) {
+      return 1;
+    }
+    for (const auto& header :
+         std::span(response->headers, response->header_count)) {
+      const std::string_view name(
+          reinterpret_cast<const char*>(header.name.data), header.name.len);
+      const std::string_view value(
+          reinterpret_cast<const char*>(header.value.data), header.value.len);
+      const auto slash = value.rfind('/');
+      if (name == "content-range" && slash != std::string_view::npos)
+        transfer.total = std::strtoull(
+            std::string(value.substr(slash + 1)).c_str(), nullptr, 10);
+    }
+    if (const auto* chunk = transfer.chunk) {
+      const bool whole =
+          chunk->cursor == 0 && chunk->end == transfer.job->item.size;
+      if (transfer.status != 206 && !(transfer.status == 200 && whole)) {
+        transfer.rejected = true;
+        return 1;
       }
     }
-    return size * count;
+    return 0;
   }
 
-  // While resolving, one byte proves access and the size; the rest is dropped.
-  static std::size_t OnResolveBody(char*, std::size_t size, std::size_t count,
-                                   void*) {
-    return size * count;
-  }
-
+  // Writes the buffer at the chunk's cursor. The job's workers share its
+  // file, so every access to it holds the job's lock.
   void Flush(Transfer& transfer) {
     if (transfer.buffer.empty())
       return;
-    auto& out = *transfer.job->out;
-    out.seekp(static_cast<std::streamoff>(transfer.chunk->cursor));
-    out.write(transfer.buffer.data(),
-              static_cast<std::streamsize>(transfer.buffer.size()));
-    if (!out)
-      throw std::runtime_error("cannot write " + transfer.job->part.string());
+    {
+      const std::lock_guard lock(transfer.job->out_mutex);
+      auto& out = *transfer.job->out;
+      out.seekp(static_cast<std::streamoff>(transfer.chunk->cursor));
+      out.write(transfer.buffer.data(),
+                static_cast<std::streamsize>(transfer.buffer.size()));
+      if (!out)
+        throw std::runtime_error("cannot write " + transfer.job->part.string());
+    }
     transfer.chunk->cursor += transfer.buffer.size();
     done_bytes_ += transfer.buffer.size();
     transfer.buffer.clear();
   }
 
-  static std::size_t OnBody(char* data, std::size_t size, std::size_t count,
-                            void* user) {
-    auto* transfer = static_cast<Transfer*>(user);
-    const auto bytes = size * count;
+  static int OnBody(void* context, const std::uint8_t* data,
+                    std::size_t bytes) noexcept {
+    auto* transfer = static_cast<Transfer*>(context);
     auto* chunk = transfer->chunk;
-    if (transfer->buffer.empty() && !transfer->rejected) {
-      // A server that ignores the range must not overwrite other ranges.
-      const long status = Status(transfer->easy.get());
-      const bool whole =
-          chunk->cursor == 0 && chunk->end == transfer->job->item.size;
-      if (status != 206 && !(status == 200 && whole))
-        transfer->rejected = true;
-    }
     if (transfer->rejected ||
         chunk->cursor + transfer->buffer.size() + bytes > chunk->end) {
       transfer->rejected = true;
-      return 0;
+      return 1;
     }
-    transfer->buffer.insert(transfer->buffer.end(), data, data + bytes);
-    if (transfer->buffer.size() >= kFlushBytes) {
-      try {
+    try {
+      transfer->buffer.insert(transfer->buffer.end(), data, data + bytes);
+      if (transfer->buffer.size() >= kFlushBytes)
         transfer->owner->Flush(*transfer);
-      } catch (const std::exception&) {
-        return 0;
-      }
+    } catch (...) {
+      return 1;
     }
-    return bytes;
+    return 0;
   }
 
   void StartResolve(Job& job) {
+    // One byte proves access and the size; the body is dropped.
     auto transfer = std::make_unique<Transfer>();
     transfer->job = &job;
-    transfer->easy = Easy(*transfer, job.resolve_url, true);
-    auto* curl = transfer->easy.get();
-    curl_easy_setopt(curl, CURLOPT_RANGE, "0-0");
-    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, OnHeader);
-    curl_easy_setopt(curl, CURLOPT_HEADERDATA, transfer.get());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, OnResolveBody);
+    transfer->url = job.resolve_url;
+    transfer->authenticate = true;
+    transfer->range = "0-0";
     job.resolving = true;
     Add(std::move(transfer));
   }
@@ -463,14 +480,10 @@ private:
     transfer->job = &job;
     transfer->chunk = &chunk;
     // A ranged file goes straight to its CDN location, without the token.
-    transfer->easy = job.ranged ? Easy(*transfer, job.url, false)
-                                : Easy(*transfer, job.resolve_url, true);
-    auto* curl = transfer->easy.get();
-    const auto range =
+    transfer->url = job.ranged ? job.url : job.resolve_url;
+    transfer->authenticate = !job.ranged;
+    transfer->range =
         std::to_string(chunk.cursor) + "-" + std::to_string(chunk.end - 1);
-    curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, OnBody);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, transfer.get());
     transfer->buffer.reserve(kFlushBytes + (512U << 10U));
     chunk.active = true;
     ++job.active;
@@ -479,9 +492,16 @@ private:
 
   void Add(std::unique_ptr<Transfer> transfer) {
     transfer->owner = this;
-    if (curl_multi_add_handle(multi_.get(), transfer->easy.get()) != CURLM_OK)
-      throw std::runtime_error("cannot start a transfer");
+    auto* started = transfer.get();
     active_.push_back(std::move(transfer));
+    started->thread = std::thread([this, started] {
+      Work(*started);
+      {
+        const std::lock_guard lock(finished_mutex_);
+        finished_.push_back(started);
+      }
+      finished_ready_.notify_one();
+    });
   }
 
   // Starts work until every connection is busy, in file order so files
@@ -511,8 +531,8 @@ private:
     return Clock::now() + std::chrono::seconds(std::min(30, 1 << attempts));
   }
 
-  std::string Describe(const Transfer& transfer, CURLcode code,
-                       long status) const {
+  std::string Describe(const Transfer& transfer) const {
+    const auto status = transfer.status;
     const auto& item = transfer.job->item;
     std::string where =
         item.repo + "@" + item.revision.substr(0, 12) + " " + item.path + ": ";
@@ -523,32 +543,29 @@ private:
       return where + "not found at the pinned revision (HTTP 404)";
     if (status >= 400)
       return where + "HTTP " + std::to_string(status);
-    if (code != CURLE_OK)
-      return where + (transfer.error[0] != '\0' ? transfer.error.data()
-                                                : curl_easy_strerror(code));
+    if (transfer.code == GUFO_HTTP_FAILED)
+      return where + transfer.error;
     return where + "unexpected response";
   }
 
-  void Complete(Transfer& transfer, CURLcode code) {
+  // On the main thread, after the worker joined.
+  void Complete(Transfer& transfer) {
     auto& job = *transfer.job;
-    const long status = Status(transfer.easy.get());
+    const bool ok = transfer.code == GUFO_HTTP_OK;
+    const auto status = transfer.status;
     if (transfer.chunk == nullptr) {
       job.resolving = false;
-      if (code == CURLE_OK && (status == 206 || status == 200)) {
+      if (ok && (status == 206 || status == 200)) {
         if (status == 206 && transfer.total != job.item.size)
-          throw std::runtime_error(Describe(transfer, code, status) + " is " +
-                                   std::to_string(transfer.total) +
-                                   " bytes; the lock says " +
-                                   std::to_string(job.item.size));
-        char* effective = nullptr;
-        curl_easy_getinfo(transfer.easy.get(), CURLINFO_EFFECTIVE_URL,
-                          &effective);
-        job.url = effective != nullptr ? effective : job.resolve_url;
+          throw std::runtime_error(
+              Describe(transfer) + " is " + std::to_string(transfer.total) +
+              " bytes; the lock says " + std::to_string(job.item.size));
+        job.url = transfer.effective_url;
         return;
       }
       if (status == 401 || status == 403 || status == 404 ||
           ++job.resolve_attempts > kMaximumAttempts)
-        throw std::runtime_error(Describe(transfer, code, status));
+        throw std::runtime_error(Describe(transfer));
       job.resolve_not_before = Backoff(job.resolve_attempts);
       return;
     }
@@ -557,29 +574,35 @@ private:
     --job.active;
     if (!transfer.rejected)
       Flush(transfer);
-    if (code == CURLE_OK && !transfer.rejected && chunk.cursor == chunk.end) {
+    if (ok && !transfer.rejected && chunk.cursor == chunk.end) {
       chunk.done = true;
       ++job.done;
-      job.out->flush();
+      {
+        const std::lock_guard lock(job.out_mutex);
+        job.out->flush();
+      }
       SaveProgress(job);
       if (job.done == job.chunks.size() && job.active == 0)
         StartHash(job);
       return;
     }
-    if (code == CURLE_OK && !transfer.rejected && status < 400) {
+    if (ok && !transfer.rejected && status < 400) {
       // A short body without an error: retry the remainder.
     } else if (job.ranged &&
                (status == 401 || status == 403 || status == 410)) {
-      // The signed CDN location expired: resolve the file again.
-      if (job.url.empty() || ++job.resolve_attempts > kMaximumAttempts)
-        throw std::runtime_error(Describe(transfer, code, status));
-      job.url.clear();
+      // The signed CDN location expired: resolve the file again, once for
+      // all the chunks that used it. The others retry after the resolve.
+      if (transfer.url == job.url) {
+        if (++job.resolve_attempts > kMaximumAttempts)
+          throw std::runtime_error(Describe(transfer));
+        job.url.clear();
+      }
     } else if (status == 401 || status == 403 || status == 404 ||
                status == 416) {
-      throw std::runtime_error(Describe(transfer, code, status));
+      throw std::runtime_error(Describe(transfer));
     }
     if (++chunk.attempts > kMaximumAttempts)
-      throw std::runtime_error(Describe(transfer, code, status));
+      throw std::runtime_error(Describe(transfer));
     chunk.not_before = Backoff(chunk.attempts);
   }
 
@@ -593,21 +616,21 @@ private:
     reported_ = now;
     const double seconds =
         std::chrono::duration<double>(now - started_).count();
-    const double rate =
-        seconds > 0 ? static_cast<double>(done_bytes_) / seconds : 0.0;
+    const std::uint64_t done = done_bytes_;
+    const double rate = seconds > 0 ? static_cast<double>(done) / seconds : 0.0;
     std::array<char, 64> speed{};
     std::snprintf(speed.data(), speed.size(), "%.0f MB/s", rate / 1e6);
     std::string text;
     if (last) {
       std::array<char, 32> elapsed{};
       std::snprintf(elapsed.data(), elapsed.size(), "%.1f s", seconds);
-      text = "Downloaded " + Bytes(done_bytes_) + " in " + elapsed.data() +
-             " (" + speed.data() + ")";
+      text = "Downloaded " + Bytes(done) + " in " + elapsed.data() + " (" +
+             speed.data() + ")";
     } else {
-      text = Bytes(done_bytes_) + " / " + Bytes(total_) + "  " + speed.data();
+      text = Bytes(done) + " / " + Bytes(total_) + "  " + speed.data();
       if (rate > 0) {
         const auto left = static_cast<long long>(
-            static_cast<double>(total_ - std::min(total_, done_bytes_)) / rate);
+            static_cast<double>(total_ - std::min(total_, done)) / rate);
         text += "  " + std::to_string(left / 60) + "m" +
                 std::to_string(left % 60) + "s left";
       }
@@ -629,31 +652,32 @@ private:
                               [](const Job& job) { return job.finished; }))
         return;
       Fill();
-      int running = 0;
-      if (curl_multi_perform(multi_.get(), &running) != CURLM_OK)
-        throw std::runtime_error("libcurl transfer loop failed");
-      int queued = 0;
-      while (CURLMsg* message = curl_multi_info_read(multi_.get(), &queued)) {
-        if (message->msg != CURLMSG_DONE)
-          continue;
-        auto* easy = message->easy_handle;
-        const auto code = message->data.result;
-        curl_multi_remove_handle(multi_.get(), easy);
+      std::vector<Transfer*> finished;
+      {
+        std::unique_lock lock(finished_mutex_);
+        finished_ready_.wait_for(lock, std::chrono::milliseconds(100),
+                                 [this] { return !finished_.empty(); });
+        finished.swap(finished_);
+      }
+      for (auto* done : finished) {
+        done->thread.join();
         const auto found = std::ranges::find_if(
-            active_, [&](const auto& t) { return t->easy.get() == easy; });
+            active_, [&](const auto& t) { return t.get() == done; });
         auto transfer = std::move(*found);
         active_.erase(found);
-        Complete(*transfer, code);
+        Complete(*transfer);
       }
       Report(false);
-      curl_multi_poll(multi_.get(), nullptr, 0, 100, nullptr);
     }
   }
 
 public:
   ~Downloader() {
-    for (auto& transfer : active_)
-      curl_multi_remove_handle(multi_.get(), transfer->easy.get());
+    stop_ = true;
+    for (auto& transfer : active_) {
+      if (transfer->thread.joinable())
+        transfer->thread.join();
+    }
     for (auto& job : jobs_) {
       if (job.hashing)
         job.hash.wait();
@@ -665,17 +689,18 @@ private:
   Options options_;
   std::string endpoint_;
   std::string token_;
-  std::string protocols_;
-  std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi_;
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> scratch_{
-      nullptr, curl_easy_cleanup};
+  std::uint32_t flags_ = 0;
   std::list<Job> jobs_;  // stable addresses for transfers
   std::vector<std::unique_ptr<Transfer>> active_;
+  std::atomic<bool> stop_{false};
+  std::mutex finished_mutex_;
+  std::condition_variable finished_ready_;
+  std::vector<Transfer*> finished_;  // workers that ended, not yet joined
   bool terminal_ = false;
   std::size_t reused_files_ = 0;
   std::uint64_t reused_bytes_ = 0;
   std::uint64_t total_ = 0;
-  std::uint64_t done_bytes_ = 0;
+  std::atomic<std::uint64_t> done_bytes_{0};
   Clock::time_point started_{};
   Clock::time_point reported_{};
 };
@@ -705,60 +730,46 @@ fs::path HubCache() {
 }
 
 std::string Get(const std::string& url, std::uint64_t limit) {
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
-                                                           curl_easy_cleanup);
-  if (!curl)
-    throw std::runtime_error("cannot initialize libcurl");
-  struct Body {
-    std::string text;
-    std::uint64_t limit;
-  } body{{}, limit};
-  const auto write = +[](char* data, std::size_t size, std::size_t count,
-                         void* user) -> std::size_t {
-    auto* out = static_cast<Body*>(user);
-    if (out->text.size() + size * count > out->limit)
-      return 0;
-    out->text.append(data, size * count);
-    return size * count;
-  };
-  const std::string protocols =
-      Endpoint().starts_with("http://") ? "http,https" : "https";
-  std::array<char, CURL_ERROR_SIZE> error{};
-  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, protocols.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_REDIR_PROTOCOLS_STR, protocols.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "gufo-model");
-  curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 30L);
-  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 300L);
-  curl_easy_setopt(curl.get(), CURLOPT_ERRORBUFFER, error.data());
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &body);
-  // libcurl sends the bearer token to the first host only.
   const auto token = Token();
-  if (!token.empty()) {
-    curl_easy_setopt(curl.get(), CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
-    curl_easy_setopt(curl.get(), CURLOPT_XOAUTH2_BEARER, token.c_str());
-  }
-  const auto result = curl_easy_perform(curl.get());
-  if (result != CURLE_OK)
-    throw std::runtime_error("cannot read " + url + ": " +
-                             (error[0] != 0 ? std::string(error.data())
-                                            : curl_easy_strerror(result)));
-  long status = 0;
-  curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
+  const std::string authorization = "Bearer " + token;
+  std::vector<GufoHttpHeader> headers{{Span("User-Agent"), Span("gufo-model")}};
+  // The client sends the token only while redirects keep the first
+  // request's scheme, host and port.
+  if (!token.empty())
+    headers.push_back({Span("Authorization"), Span(authorization)});
+  GufoHttpRequest request{};
+  request.method = GUFO_HTTP_GET;
+  request.url = Span(url);
+  request.headers = headers.data();
+  request.header_count = headers.size();
+  request.connect_timeout_ms = 30000;
+  request.total_timeout_ms = 300000;
+  request.max_body_bytes = limit;
+  request.flags = Endpoint().starts_with("http://") ? 0U : GUFO_HTTP_HTTPS_ONLY;
+  request.max_redirects = 30;
+  std::pair<std::string, core::ffi::CallbackFailure> body;
+  const GufoHttpBodySink append = [](void* context, const std::uint8_t* data,
+                                     std::size_t len) noexcept {
+    auto& state = *static_cast<decltype(body)*>(context);
+    return state.second.Guard(1, [&] {
+      state.first.append(reinterpret_cast<const char*>(data), len);
+      return 0;
+    });
+  };
+  std::uint16_t status = 0;
+  const char* error = nullptr;
+  const auto code = gufo_http_fetch(&request, append, &body, &status, &error);
+  body.second.Rethrow();
+  if (code != GUFO_HTTP_OK)
+    throw std::runtime_error("cannot read " + url + ": " + error);
   if (status >= 400)
     throw std::runtime_error("cannot read " + url + ": HTTP " +
                              std::to_string(status));
-  return std::move(body.text);
+  return std::move(body.first);
 }
 
 std::string EscapePath(std::string_view path) {
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
-                                                           curl_easy_cleanup);
-  if (!curl)
-    throw std::runtime_error("cannot initialize libcurl");
-  return Escape(curl.get(), path);
+  return Escape(path);
 }
 
 void Fetch(const std::vector<Item>& items, const fs::path& store,

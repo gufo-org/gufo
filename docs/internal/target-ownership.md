@@ -54,7 +54,7 @@ the generated extension registry, not a direct link.
 
 ## The link-graph guard
 
-`gufo_serving` (`src/cli/serve/`: the text scheduler, runner, cache facade and
+`gufo_serving` (`src/serving/text/`: the text scheduler, runner, cache facade and
 inference backend) and `gufo_http` are the serving tier. Nothing below them may
 link them. `cmake/TargetGraph.cmake` writes `build/<dir>/gufo-link-graph.json`
 at the end of a configure with `BUILD_TESTING=ON`, listing the transitive
@@ -76,9 +76,10 @@ and only in a build without HIP.
 `gufo_cache`, `gufo_sched` and, with HIP, `gufo_cache_hip` and `hip::host`. It
 links no model. Some model test executables under `tests/models/` link
 `gufo_serving` to drive a real runner through the scheduler; that is the
-intended direction. `--fail-on-serving-boundary` also keeps `src/models/**`,
-`src/families/**`, `src/cache/**`, `src/ext/**` and `include/gufo/ext/**` free
-of `src/cli` includes.
+intended direction. The `runtime-excludes-cli-and-serving` rule in
+`tools/ci/layers.json` also keeps `src/models/**`, `src/families/**`,
+`src/cache/**`, `src/sched/**`, `src/ext/**` and `include/gufo/ext/**` free of
+`src/cli` and `src/serving` includes.
 
 ## Build conditions
 

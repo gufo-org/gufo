@@ -52,9 +52,10 @@ def curated(planned, suites):
 
 
 def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
-    """`base_models`: the model ids the base revision's registry lists, or None
-    when unknown. A model the base lacks (added by the change) has no main
-    server to time against, so it gets correctness only."""
+    """`base_models`: the base revision's registry models by id, or None when
+    unknown. A model the base lacks (added by the change), or one whose
+    speculative mode the change switches, has no main server to time against,
+    so it gets correctness only."""
     manifest = json.loads((HERE / 'impact.json').read_text())
     names = impact.suite_names(HERE / 'suites.py')
     impact.validate(manifest, names)
@@ -99,11 +100,15 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
               'timing_qualification': 'paired main/candidate server phases; no averaging across requests'}
     for key, reasons in sorted(selected.items()):
         model = data['models'][key]
-        new = base_models is not None and key not in base_models
+        new = None
+        if base_models is not None and key not in base_models:
+            new = 'not on the base revision: no main server to time against'
+        elif base_models is not None and base_models[key].get('mode') != model.get('mode'):
+            new = f"{model['mode']} replaces the base revision's {base_models[key].get('mode')}: no main server to time against"
         result['models'].append({'id': key, 'category': model['category'], 'reasons': reasons,
                                  'timing_checks': [] if new else timing_checks(model, reasons)})
         if new:
-            result['models'][-1]['new'] = 'not on the base revision: no main server to time against'
+            result['models'][-1]['new'] = new
         # The model's CTest labels (GPU tests from the checked package) run when
         # its private paths change, and on release runs.
         config = model.get('ctest')
@@ -130,7 +135,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
                 result[field].extend(planned[field])
         else:
             suites = {'embedding': ['embedding-text', 'embedding-images', 'embedding-audio', 'embedding-video'],
-                      'asr': ['asr-http'], 'tts': ['tts-http'],
+                      'asr': ['asr-http'], 'tts': ['tts-http'], 'rerank': ['rerank-http'],
                       'image': ['image-smoke' if tier == 'pr' else 'image-http'],
                       'loom': ['loom-smoke']}[model['category']]
             result['groups'].append({'profile': key + ('/npu' if model.get('npu') else '/native'),
@@ -292,7 +297,7 @@ def main():
         listed = subprocess.run(['git', '-C', str(args.repo), 'show', args.base + ':tests/functional/devlab.json'],
                                 capture_output=True, text=True)
         if listed.returncode == 0:
-            base_models = set(json.loads(listed.stdout)['models'])
+            base_models = json.loads(listed.stdout)['models']
     planned = select(paths, registry(), args.tier, args.ar, args.benchmark, base_models)
     planned.update(base=args.base, head=args.head, shards=shard(planned),
                    # The hosted checked build bundles these labels' test executables.

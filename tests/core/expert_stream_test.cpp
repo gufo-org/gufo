@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "src/core/hip/expert_stream/store.hpp"
+#include "src/core/hip/remap_barrier_device.hpp"
 #include "src/core/platform/mapped_file.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/mem/ledger.hpp"
@@ -582,6 +583,51 @@ void TeardownSettlesReleasedRanges() {
         "teardown settles the released ranges");
 }
 
+// Regrowth whose remap barrier fails tries the barrier again only after a
+// back-off, not on every miss, and misses read correctly meanwhile.
+void FailedRegrowthBacksOff(int32_t* routes) {
+  if (!DevicePages())
+    return;
+  Model m(16, 2, {{3000}, {3000}});
+  Check(m.ok, "back-off fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 64 * m.Slot(0);
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{0, 0, 2}, {0, 1, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "back-off create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{3000} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + 4 * m.Slot(0)) && store->Release(1) > 0 &&
+            store->Restore() > 0,
+        "back-off release and restore");
+  using gufo::mem::RemapBarrier;
+  RemapBarrier::SetTranslationFlush(+[]() noexcept { return false; });
+  const auto before = RemapBarrier::Stats();
+  bool read = true;
+  for (int pass = 0; pass < 4; ++pass)
+    read = read && run.Run(0, {4, 6}) && run.Run(1, {5, 7});
+  Check(read && store->GetStats().cache_bytes == 0,
+        "back-off misses read without growth");
+  // Each of the 8 calls tries to grow; the barrier runs on the first and
+  // then only once a back-off ended (100 ms, twice as long after each).
+  const uint64_t tries = RemapBarrier::Stats().unflushed - before.unflushed;
+  Check(tries >= 1 && tries < 8, "back-off skips the barrier on most misses");
+  gufo::mem::InstallRemapBarrierDevice();
+  // Past the last back-off.
+  std::this_thread::sleep_for(std::chrono::milliseconds(
+      50 + (100 << std::min<uint64_t>(tries > 0 ? tries - 1 : 0, 7))));
+  const auto hits = store->GetStats().hits;
+  Check(
+      run.Run(0, {4, 6}) && run.Run(0, {4, 6}) && store->GetStats().hits > hits,
+      "back-off regrows once it ends");
+}
+
 int main() {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
@@ -596,6 +642,7 @@ int main() {
   FailedPrepareCachesNothing(routes);
   PrefetchWindowWraps(routes);
   TeardownSettlesReleasedRanges();
+  FailedRegrowthBacksOff(routes);
   InvalidLayouts();
   (void)hipFree(routes);
   return ok ? 0 : 1;

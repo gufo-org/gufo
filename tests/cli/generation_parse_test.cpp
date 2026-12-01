@@ -1,5 +1,5 @@
 // Expected results of the generation parser (src/core/generation_parse,
-// through the C ABI and src/cli/serve/generation_parse.hpp) over the corpus
+// through the C ABI and src/serving/text/generation_parse.hpp) over the corpus
 // in tests/fixtures/generation_parse, with the real Qwen and DeepSeek
 // scanners and tool grammar and a registered extension dialect.
 //
@@ -16,7 +16,7 @@
 // only at a stride, and does not check the split-dependence counts. --write
 // rewrites the expected files from the current parser; review the diff.
 
-#include "src/cli/serve/generation_parse.hpp"
+#include "src/serving/text/generation_parse.hpp"
 
 #include <algorithm>
 #include <array>

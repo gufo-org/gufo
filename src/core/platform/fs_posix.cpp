@@ -8,6 +8,7 @@
 #if defined(__linux__)
 #include <linux/fs.h>
 #include <sys/ioctl.h>
+#include <sys/vfs.h>
 #endif
 
 #include <algorithm>
@@ -254,6 +255,43 @@ bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept {
     return false;
   }
   return true;
+}
+
+bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept {
+  ec.clear();
+#ifdef __linux__
+  // Only local filesystems whose syncfs commits like fsync and reports
+  // writeback errors: FUSE, network and stacked ones (eCryptfs) may return
+  // without flushing to stable storage. Others fsync each file.
+  struct statfs info{};
+  if (::fstatfs(dir.fd_, &info) != 0) {
+    ec = Errno();
+    return false;
+  }
+  switch (static_cast<std::uint32_t>(info.f_type)) {
+    case 0x0000EF53u:  // ext2, ext3, ext4
+    case 0x58465342u:  // XFS
+    case 0x9123683Eu:  // Btrfs
+    case 0xF2F52010u:  // F2FS
+    case 0x01021994u:  // tmpfs
+      break;
+    default:
+      ec = std::make_error_code(std::errc::function_not_supported);
+      return false;
+  }
+  for (;;) {
+    if (::syncfs(dir.fd_) == 0)
+      return true;
+    if (errno == EINTR)
+      continue;
+    ec = Errno();
+    return false;
+  }
+#else
+  (void)dir;
+  ec = std::make_error_code(std::errc::function_not_supported);
+  return false;
+#endif
 }
 
 bool SyncAncestors(const Directory& dir, std::error_code& ec) noexcept {

@@ -4,52 +4,51 @@ use std::error::Error as StdError;
 use std::ffi::CStr;
 use std::{fmt, io};
 
-/// Why a request failed; `code()` is its stable name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
-    /// The connect or the total deadline passed.
-    RequestTimeout,
-    InvalidRequest,
-    /// A SOCKS, HTTPS or unknown proxy scheme.
-    ProxyUnsupported,
-    /// The proxy refused or broke the CONNECT tunnel.
-    ProxyFailed,
-    ResolveFailed,
-    ConnectFailed,
-    TlsFailed,
-    CertificateInvalid,
-    TlsRootsUnavailable,
-    TransferFailed,
-    /// The connection closed before the response was complete.
-    ResponseIncomplete,
-    ProtocolError,
-    ResponseTooLarge,
-    InternalError,
-    /// The body sink stopped the transfer.
-    Aborted,
+/// Declares `Error` and the stable name `code()` returns for each variant.
+macro_rules! codes {
+    ($($(#[$doc:meta])* $variant:ident = $code:literal,)*) => {
+        /// Why a request failed; `code()` is its stable name.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Error { $($(#[$doc])* $variant,)* }
+
+        impl Error {
+            /// The failure's name.
+            pub fn code(self) -> &'static CStr {
+                match self { $(Self::$variant => $code,)* }
+            }
+        }
+    };
 }
 
-impl Error {
-    /// The failure's name.
-    pub fn code(self) -> &'static CStr {
-        match self {
-            Self::RequestTimeout => c"request_timeout",
-            Self::InvalidRequest => c"invalid_request",
-            Self::ProxyUnsupported => c"proxy_unsupported",
-            Self::ProxyFailed => c"proxy_failed",
-            Self::ResolveFailed => c"resolve_failed",
-            Self::ConnectFailed => c"connect_failed",
-            Self::TlsFailed => c"tls_failed",
-            Self::CertificateInvalid => c"certificate_invalid",
-            Self::TlsRootsUnavailable => c"tls_roots_unavailable",
-            Self::TransferFailed => c"transfer_failed",
-            Self::ResponseIncomplete => c"response_incomplete",
-            Self::ProtocolError => c"protocol_error",
-            Self::ResponseTooLarge => c"response_too_large",
-            Self::InternalError => c"internal_error",
-            Self::Aborted => c"aborted",
-        }
-    }
+codes! {
+    /// The connect or the total deadline passed.
+    RequestTimeout = c"request_timeout",
+    InvalidRequest = c"invalid_request",
+    /// A SOCKS4, HTTPS or unknown proxy scheme.
+    ProxyUnsupported = c"proxy_unsupported",
+    /// The proxy refused or broke the CONNECT or SOCKS5 tunnel.
+    ProxyFailed = c"proxy_failed",
+    ResolveFailed = c"resolve_failed",
+    ConnectFailed = c"connect_failed",
+    /// The address filter refused every address of the target.
+    AddressRefused = c"address_refused",
+    TlsFailed = c"tls_failed",
+    CertificateInvalid = c"certificate_invalid",
+    TlsRootsUnavailable = c"tls_roots_unavailable",
+    TransferFailed = c"transfer_failed",
+    /// Below the low-speed limit for a whole window.
+    TransferTooSlow = c"transfer_too_slow",
+    /// The connection closed before the response was complete.
+    ResponseIncomplete = c"response_incomplete",
+    ProtocolError = c"protocol_error",
+    ResponseTooLarge = c"response_too_large",
+    /// More redirects than the request allows.
+    TooManyRedirects = c"too_many_redirects",
+    /// A redirect to a refused scheme or an unusable `Location`.
+    RedirectRefused = c"redirect_refused",
+    InternalError = c"internal_error",
+    /// A callback stopped the transfer.
+    Aborted = c"aborted",
 }
 
 impl fmt::Display for Error {

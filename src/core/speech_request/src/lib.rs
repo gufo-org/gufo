@@ -1,6 +1,6 @@
 //! Decodes `POST /v1/audio/speech` bodies into the text, voice and options C++
 //! synthesizes, with the checks, check order and error messages of the C++
-//! decoder it replaces (`Speech` in src/cli/serve/audio_tts_api.cpp at Gufo
+//! decoder it replaces (`Speech` in src/serving/api/audio_tts_api.cpp at Gufo
 //! 0.37). See include/gufo/speech_request.h.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
@@ -84,7 +84,7 @@ pub struct GufoSpeechHost {
 }
 
 /// A rejected request, as `Error(status, reason, message, code)` in
-/// src/cli/serve/audio_tts_api.cpp answers it.
+/// src/serving/api/audio_tts_api.cpp answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection<'a> {
     pub status: i32,

@@ -58,9 +58,9 @@
       "mode": "dspark",
       "vision": false
     },
-    "inkling-2-mini/dspark": {
+    "inkling-2-mini/dflash2": {
       "model": "inkling-2-mini",
-      "mode": "dspark",
+      "mode": "dflash2",
       "vision": true
     },
     "inkling-2-mini/off": {
@@ -462,7 +462,7 @@
       "escalate": [
         "src/core/sampling.*",
         "src/core/speculative/**",
-        "src/cli/serve/sampling_request.hpp",
+        "src/serving/text/sampling_request.hpp",
         "tests/functional/reasoning_budget.py"
       ]
     },
@@ -840,11 +840,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "src/models/qwen38_flash_next/**"
       ]
@@ -992,11 +992,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "tests/functional/cache_growth.py"
       ]
@@ -1021,11 +1021,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "src/models/qwen38_flash_next/**",
         "tests/functional/cache_depth.py"
@@ -1052,11 +1052,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "tests/functional/cache_stalls.py"
       ]
@@ -1081,11 +1081,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "tests/functional/cache_rotation.py"
       ]
@@ -1111,11 +1111,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "tests/functional/cache_concurrency.py"
       ]
@@ -1141,11 +1141,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "tests/functional/cache_shared_prefix.py"
       ]
@@ -1170,11 +1170,11 @@
       "tier": "release",
       "escalate": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.*",
-        "src/cli/serve/component_cache_metrics.hpp",
-        "src/cli/serve/text_generation_scheduler.*",
-        "src/cli/serve/text_model_runner.*",
+        "src/serving/*/continuation_*",
+        "src/serving/*/component_text_cache.*",
+        "src/serving/text/component_cache_metrics.hpp",
+        "src/serving/*/text_generation_scheduler.*",
+        "src/serving/*/text_model_runner.*",
         "src/models/qwen38_flash_next/continuation_*",
         "tests/functional/cache_bridge.py"
       ]
@@ -1328,7 +1328,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -1355,7 +1355,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -1386,7 +1386,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -1534,9 +1534,9 @@
       "id": "text-continuation",
       "paths": [
         "src/cache/**",
-        "src/cli/serve/continuation_*",
-        "src/cli/serve/component_text_cache.hpp",
-        "src/cli/serve/component_cache_metrics.hpp"
+        "src/serving/*/continuation_*",
+        "src/serving/text/component_text_cache.hpp",
+        "src/serving/text/component_cache_metrics.hpp"
       ],
       "priority": 20,
       "profiles": [
@@ -1549,7 +1549,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "continuation"
@@ -1562,7 +1562,7 @@
       "paths": [
         "src/core/json_constraint.*",
         "src/core/json_schema_*",
-        "src/cli/serve/response_format.hpp"
+        "src/serving/text/response_format.hpp"
       ],
       "priority": 20,
       "profiles": [
@@ -1575,7 +1575,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "structured",
@@ -1590,7 +1590,7 @@
         "src/core/sampling.*",
         "src/core/text_sampling_defaults.hpp",
         "src/cli/sampling_options.hpp",
-        "src/cli/serve/sampling_request.hpp"
+        "src/serving/text/sampling_request.hpp"
       ],
       "priority": 20,
       "profiles": [
@@ -1603,7 +1603,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "sampling"
@@ -1614,9 +1614,9 @@
     {
       "id": "framing-and-stops",
       "paths": [
-        "src/cli/serve/generation_parse.*",
+        "src/serving/*/generation_parse.*",
         "src/core/generation_parse/**",
-        "src/cli/serve/stop_sequences.hpp"
+        "src/serving/text/stop_sequences.hpp"
       ],
       "priority": 20,
       "profiles": [
@@ -1629,7 +1629,7 @@
         "deepseek4/off",
         "deepseek4/dspark",
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "framing",
@@ -1664,7 +1664,7 @@
       "priority": 10,
       "profiles": [
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"
@@ -1688,7 +1688,7 @@
       "deepseek4/off",
       "deepseek4/dspark",
       "inkling-2-mini/off",
-      "inkling-2-mini/dspark"
+      "inkling-2-mini/dflash2"
     ],
     "affects": [
       "*"

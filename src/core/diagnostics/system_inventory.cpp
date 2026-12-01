@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/system_inventory.h"
+#include "src/core/diagnostics/system_inventory.hpp"
 
 #include <cctype>
 #include <iomanip>

@@ -8,8 +8,8 @@
 #include <string>
 #include <string_view>
 
-#include "src/cli/serve/http_server.hpp"
 #include "src/core/platform/net.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "tests/cli/http_server_test_support.hpp"
 
 namespace gufo::server::testing {

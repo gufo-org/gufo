@@ -48,6 +48,18 @@ if (ENGINE_ENABLE_HIP)
       COMMAND mem_remap_barrier_device_test)
     set_tests_properties(mem_remap_barrier_device_test PROPERTIES
       LABELS "mem;hip;gpu;gfx1151" TIMEOUT 120)
+    # Fails HIP calls on purpose through GNU ld's --wrap.
+    add_executable(mem_region_fault_test region_fault_test.cpp)
+    set_source_files_properties(region_fault_test.cpp PROPERTIES LANGUAGE HIP)
+    target_link_libraries(mem_region_fault_test PRIVATE gufo_mem_hip)
+    target_compile_options(mem_region_fault_test PRIVATE -UNDEBUG)
+    target_link_options(mem_region_fault_test PRIVATE
+      -Wl,--wrap=hipMemMap -Wl,--wrap=hipMemSetAccess
+      -Wl,--wrap=hipMemUnmap -Wl,--wrap=hipMemsetAsync
+      -Wl,--wrap=hipMemGetAccess)
+    add_test(NAME mem_region_fault_test COMMAND mem_region_fault_test)
+    set_tests_properties(mem_region_fault_test PROPERTIES
+      LABELS "mem;hip;gpu;gfx1151" TIMEOUT 60)
   endif()
 endif()
 

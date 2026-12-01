@@ -1,5 +1,5 @@
 //! The body's members, from a multipart form or JSON, as `ParseMultipartBody`
-//! and `json::parse` in src/cli/serve/video_api.cpp read them.
+//! and `json::parse` in src/serving/api/video_api.cpp read them.
 
 use crate::{Failure, Outcome, bad_request, reject};
 use gufo_http::multipart::{self, Failure as Parse, Field, Limits};

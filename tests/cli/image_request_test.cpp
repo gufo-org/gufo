@@ -22,12 +22,12 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/image_api.hpp"
-#include "src/cli/serve/image_service.hpp"
-#include "src/cli/serve/logging.hpp"
-#include "src/cli/serve/sdapi.hpp"
 #include "src/core/base64.hpp"
+#include "src/core/logging/logging.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/image_api.hpp"
+#include "src/serving/api/sdapi.hpp"
+#include "src/serving/vision/image_service.hpp"
 #include "tests/cli/image_api_reference.hpp"
 #include "tests/cli/sdapi_reference.hpp"
 

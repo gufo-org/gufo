@@ -203,7 +203,7 @@ keywords, a few languages and rejections, and the C ABI.
 
 `chat_request_test` checks the Rust chat request decoder
 (`src/core/chat_request`) through its C++ caller,
-`src/cli/serve/chat_request.cpp`, and the three fragment shims
+`src/serving/text/chat_request.cpp`, and the three fragment shims
 `openai_chat_test` calls. A fake environment serves fixed model names, fails
 chosen image URLs, rejects chosen schemas and logs every call. Chat
 Completions, Responses and Messages bodies with every field the decoder reads,
@@ -233,7 +233,7 @@ cover the flows that build, cleanup on failure, the call order and the C ABI.
 
 `embedding_request_test` checks the Rust embeddings request decoder
 (`src/core/embedding_request`) through its C++ caller in
-`src/cli/serve/embeddings_api.cpp`, against a frozen copy of the C++ handler
+`src/serving/api/embeddings_api.cpp`, against a frozen copy of the C++ handler
 it replaced (`tests/cli/embeddings_api_reference.cpp`). Each body runs on both
 handlers, each with its own service and recording runner, with and without
 checkpoint prompts. The responses (status, reason, body, headers and log
@@ -247,7 +247,7 @@ edges, the C ABI and, under a failing allocator, the parse rejection and
 
 `speech_request_test` checks the Rust speech request decoder
 (`src/core/speech_request`) through its C++ caller in
-`src/cli/serve/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
+`src/serving/api/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
 replaced (`tests/cli/audio_tts_api_reference.cpp`). Each body runs on both
 handlers, through `POST /v1/audio/speech` and `ValidateAudioTtsRequest`, each
 with its own service and recording runner. The settings cover CustomVoice,
@@ -264,7 +264,7 @@ allocator, the parse rejection instead of an abort.
 
 `image_request_test` checks the Rust image request decoder
 (`src/core/image_request`) through its C++ callers in
-`src/cli/serve/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
+`src/serving/api/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
 C++ handlers it replaced (`tests/cli/image_api_reference.cpp` and
 `tests/cli/sdapi_reference.cpp`). Each request runs on both handlers, for
 `/v1/images/generations`, `/v1/images/edits`, `/sdapi/v1/txt2img` and
@@ -286,7 +286,7 @@ the C ABI and, under a failing allocator, rejections instead of an abort.
 
 `video_request_test` checks the Rust video request decoder
 (`src/core/video_request`) through `DecodeVideoRequest` in
-`src/cli/serve/video_api.cpp`, against a frozen copy of the C++ handler it
+`src/serving/api/video_api.cpp`, against a frozen copy of the C++ handler it
 replaced (`tests/cli/video_api_reference.cpp`). Both run against one real
 `VideoJobService` with the MiniMax H3 provider and two aliases; the service is
 never ready, and the copy's recording service keeps the request its `Create`
@@ -428,7 +428,8 @@ python3 tests/cli/cli_parity.py --record build/cpu-test/gufo tests/fixtures/cli_
 
 The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and
 sets `GUFO_IRON_PYTHON`. CMake then compiles the in-tree NPU designs
-(`src/core/npu/kernels`, `cmake/GufoNpuDesigns.cmake`) and adds
+(`src/core/npu/kernels`, `src/families/qwen/npu/kernels`,
+`cmake/GufoNpuDesigns.cmake`) and adds
 `npu_device_test`, which runs `npu::Q8Gemm` against a double reference. It
 exits as skipped without an NPU. `gufo diagnose --section npu` reports the
 accel node, driver, firmware and whether XRT opens the device.
@@ -439,16 +440,48 @@ nix develop -c cmake --build --preset cpu-test --target npu_device_test
 nix develop -c ctest --preset cpu-test -R '^npu_device_test$' --output-on-failure
 ```
 
-## Boundary and link-graph gates
+## Source layout check
 
-Three repository gates describe who may reach the serving tier; all three are
-`cpu;repository` CTest tests and run in the hosted selection.
+`tools/ci/check-source-layout.py` (CTest `check_source_layout_test`) checks
+three rules under `src/`, with exceptions recorded in
+`tools/ci/source-layout.json`:
+
+- No directory directly holds both Rust and C++ sources; a crate's C++ facade
+  lives in a child directory.
+- A new C++ source must not reuse the file name of a C++ source in another
+  directory. Existing shared names are listed with their paths; Rust modules
+  and `src/models/` are exempt.
+- A source over 3,000 lines must not grow, and a new one must not cross the
+  limit. Existing large files are capped at their length; `src/models/` is
+  exempt.
+
+A moved file fails at its new path until its entry in the baseline names it.
+After files shrink, merge or disappear, run
+`python3 tools/ci/check-source-layout.py --tighten` to lower caps and drop
+stale entries; it never raises a cap.
 
 ```sh
-# No src/cli include from a model, family, cache, src/ext or public API source
-python3 tools/ci/check-extension-isolation.py --fail-on-serving-boundary
-# The same scan with every location listed
-python3 tools/ci/check-extension-isolation.py --fail-on-serving-boundary --details
+python3 tools/ci/check-source-layout.py
+```
+
+## Boundary and link-graph gates
+
+Two repository gates describe which layer may reach which; both are
+`cpu;repository` CTest tests and run in the hosted selection.
+
+`tools/ci/layers.json` maps each layer (`cli`, `core`, `cache`, `sched`, `ext`,
+`public-api`, `models`, `families`) to its directories and lists the include
+rules between them. Each rule has a name and a `fix` text printed on failure.
+When a directory moves, update its layer's paths in the map; the rules and the
+checker stay as they are. The gate also fails when the map is out of date: a
+listed path that no longer exists, a path listed twice, or a top-level
+directory under `src/` that is in no layer and not in `"unlayered"`.
+
+```sh
+# Every include rule in tools/ci/layers.json (CTest extension_layer_rules_gate)
+python3 tools/ci/check-extension-isolation.py --fail-on-layer-rules
+# The same scan with the full inventory printed
+python3 tools/ci/check-extension-isolation.py --fail-on-layer-rules --details
 # No link edge from below gufo_ext_runtime to gufo_serving or gufo_http
 python3 tools/ci/check-target-graph.py --report build/<dir>/gufo-link-graph.json
 ```

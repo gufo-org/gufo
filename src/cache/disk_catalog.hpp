@@ -125,12 +125,20 @@ public:
   void Touch(CheckpointId);
   // Quiescent maintenance/shutdown only: persist dirty advisory access history.
   // May perform filesystem I/O. Track and Touch only update in-memory history.
-  void FlushUses();
+  // Returns the number of dirty records that could not be flushed.
+  std::size_t FlushUses();
   // Evict an unpinned entry, superseded history before conversation frontiers.
-  // Busy writers cause an immediate false result;
+  // Waits once for startup orphan reclamation when it holds the store, then
+  // a still-busy store causes an immediate empty result. Callers must not
+  // hold a lock a publisher's staging access or model-idle callback takes.
+  // The wait swallows a reclamation failure, which then counts as reported
+  // (DiskStore::ReclaimOrphans); callers that log it wait first.
   // capacity is credited only after DiskStore's durable retirement succeeds.
+  // When `incoming` is provided, never-read non-superseded ancestors of
+  // `incoming` are skipped so admission does not evict a checkpoint in favour
+  // of a write that extends it.
   // Returns the retired entry, or an empty result when nothing was retired.
-  DiskEviction EvictOne();
+  DiskEviction EvictOne(const DiskManifest* incoming = nullptr);
   // Reverse dependency quarantine is immediate, with no I/O-lock wait. Retire
   // quarantined manifests at a later idle boundary after reader pins settle.
   void Invalidate(bool private_file, DiskFileId);

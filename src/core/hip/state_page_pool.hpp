@@ -95,7 +95,8 @@ public:
                              bool* recycled);
   /// A stream of the pool's own for zeroing recycled pages, created once.
   [[nodiscard]] hipStream_t ZeroStream();
-  /// Returns a page that is no longer mapped.
+  /// Returns a page no region maps any more. One a scratch alias still maps
+  /// (AliasForCopy()) comes back once that alias is unmapped.
   void Release(hipMemGenericAllocationHandle_t handle);
   /// Maps `rows` of `region` on the pool thread. Requests for the same
   /// region coalesce; the larger target wins.
@@ -148,8 +149,9 @@ public:
 
   /// Gives up to `bytes` of free pages back to the driver, and so to the
   /// host, and returns the bytes released; the pool makes pages again as
-  /// regions need them. Releasing waits for the device: call it only while
-  /// no GPU work is in flight.
+  /// regions need them. Pages that stuck scratch aliases keep come back
+  /// first where their unmap now succeeds. Releasing
+  /// waits for the device: call it only while no GPU work is in flight.
   std::size_t ReleaseFree(std::size_t bytes);
 
   // Remaps and what must follow them. Memory mapped at an address that
@@ -188,12 +190,22 @@ public:
   /// work another thread's call runs now, which may be this thread's. False
   /// when the barrier failed, and then no queued work runs and it waits for
   /// the next call, or when a copy or a clear it ran failed, and then that
-  /// work is given up. Call it after a batch of
-  /// Region::PrepareWrite() or Region::Restore() calls and before the device
-  /// uses those rows, on the thread that runs the model, between its
-  /// launches. With no remap pending, no work queued or running in any
-  /// thread and no alias left to unmap, it costs two atomic reads.
+  /// work is given up. Work given up in another call (another thread's, or a
+  /// SettleBarrier()) fails this thread's next call, when this thread queued
+  /// any of it. Call it after a batch of Region::PrepareWrite() or
+  /// Region::Restore() calls and before the device uses those rows, on the
+  /// thread that runs the model, between its launches. With no remap
+  /// pending, no work queued or running in any thread and no alias left to
+  /// unmap, it costs two atomic reads and a look at this thread's list of
+  /// pools.
   [[nodiscard]] bool SettleRemaps();
+  /// SettleRemaps() for a call within a map or a write that needs only the
+  /// barrier (a region that maps a dirty address or needs a free scratch
+  /// address, a cache capture): false only when the barrier failed. Work it
+  /// gives up fails the next SettleRemaps() of the threads that queued it,
+  /// this one's included. Same thread rule; two atomic reads when nothing
+  /// waits.
+  [[nodiscard]] bool SettleBarrier();
   static constexpr std::size_t kScratchPages = 64;
 
   /// Free pages kept for map-ahead and first writes.
@@ -214,14 +226,26 @@ private:
     const std::byte* source;  // Null: clear.
     std::size_t bytes;
     std::shared_ptr<void> keep;
+    /// Set when the work is given up after it failed: the next
+    /// SettleRemaps() of the thread that queued it fails.
+    std::shared_ptr<std::atomic<bool>> failed;
   };
   /// A scratch address: handed out by AliasForCopy(), read by a queued copy,
   /// or done (its copy ran or was dropped, or it came back) and waiting for
   /// SettleRemaps() to unmap it, with the page it maps held until then.
+  /// Stuck: the driver refused its unmap. It is never handed out again
+  /// while mapped; a SettleRemaps() that runs work, UnmapDoneAliases() or
+  /// ReleaseFree() tries the unmap again. The fast paths do not wait for
+  /// it.
   struct Alias {
-    enum class State : std::uint8_t { kFree, kHeld, kQueued, kDone };
+    enum class State : std::uint8_t { kFree, kHeld, kQueued, kDone, kStuck };
     State state{State::kFree};
     std::shared_ptr<void> keep;
+    /// The page it maps, and whether that came back to the pool meanwhile
+    /// (Release()): released once the alias is unmapped, and counted as
+    /// neither mapped nor pooled until then.
+    hipMemGenericAllocationHandle_t handle{};
+    bool release{false};
   };
   void Run();
   [[nodiscard]] bool CreatePage(hipMemGenericAllocationHandle_t* handle);
@@ -231,7 +255,10 @@ private:
   void BorrowBelowFloor(std::size_t pages);
   /// Sends a page with a home back to it. Called without the pool lock.
   [[nodiscard]] bool ReturnHome(hipMemGenericAllocationHandle_t handle);
-  /// Stores unfinished_, under fixup_mutex_.
+  /// Done or stuck, holding no page of its own, and its mapped page not
+  /// come back yet: Release() looks for these.
+  [[nodiscard]] static bool Bare(const Alias& alias) noexcept;
+  /// Stores unfinished_ and bare_aliases_, under fixup_mutex_.
   void CountFixups();
   /// The scratch slot of `address`, kScratchPages for any other address.
   [[nodiscard]] std::size_t SlotOf(const std::byte* address) const;
@@ -239,17 +266,33 @@ private:
   [[nodiscard]] Alias* AliasAt(const std::byte* address);
   /// Marks an alias done, holding `keep`; under fixup_mutex_.
   static void AliasDone(Alias& alias, std::shared_ptr<void> keep);
+  /// SettleRemaps() with `report`, SettleBarrier() without.
+  [[nodiscard]] bool Settle(bool report);
   /// Unmaps the aliases marked in `unmap` at `scratch`, one call per run of
-  /// neighbours.
-  static void UnmapAliases(std::byte* scratch,
-                           const std::bitset<kScratchPages>& unmap);
-  /// The done aliases; under fixup_mutex_.
+  /// neighbours, and returns those that are unmapped: a run whose unmap
+  /// fails is tried again page by page, and a page the driver says has
+  /// nothing mapped any more counts as unmapped.
+  [[nodiscard]] std::bitset<kScratchPages> UnmapAliases(
+      std::byte* scratch, const std::bitset<kScratchPages>& unmap) const;
+  /// The done and the stuck aliases; under fixup_mutex_.
   [[nodiscard]] std::bitset<kScratchPages> DoneAliases() const;
-  /// Frees the slots marked in `unmapped`, moving the pages they held into
-  /// `sources`; under fixup_mutex_. A failed unmap is ignored, as for every
-  /// other unmap of the pool, the regions and the park.
-  void FreeAliases(const std::bitset<kScratchPages>& unmapped,
-                   std::vector<std::shared_ptr<void>>& sources);
+  /// What FreeAliases() lets go, released when this goes out of scope,
+  /// after the caller's locks: what the aliases held, and the pages that
+  /// came back to the pool while an alias mapped them.
+  struct Freed {
+    explicit Freed(PagePool& owner) : pool(owner) {}
+    Freed(const Freed&) = delete;
+    Freed& operator=(const Freed&) = delete;
+    ~Freed();
+    PagePool& pool;
+    std::vector<std::shared_ptr<void>> sources;
+    std::vector<hipMemGenericAllocationHandle_t> pages;
+  };
+  /// Frees the slots marked in `unmapped`, moving what they held into
+  /// `freed`, and marks the others of `tried` stuck, keeping what they hold;
+  /// under fixup_mutex_.
+  void FreeAliases(const std::bitset<kScratchPages>& tried,
+                   const std::bitset<kScratchPages>& unmapped, Freed& freed);
 
   int device_;
   std::function<bool(std::uint64_t)> may_create_;
@@ -275,9 +318,12 @@ private:
   std::vector<Fixup> taken_;
   /// fixups_, taken_ and the done aliases, stored under fixup_mutex_
   /// (CountFixups()): zero only when SettleRemaps() has no copy or clear to
-  /// finish and no alias to unmap. The fast paths of SettleRemaps() and
-  /// DropFixups() read it.
+  /// finish and no alias to unmap but stuck ones. The fast paths of
+  /// SettleRemaps() and DropFixups() read it.
   std::atomic<std::size_t> unfinished_{0};
+  /// The Bare() aliases, stored with unfinished_: Release() looks for one
+  /// that maps its page only while there are any.
+  std::atomic<std::size_t> bare_aliases_{0};
   std::byte* scratch_{nullptr};
   /// Under fixup_mutex_: the scratch addresses.
   std::array<Alias, kScratchPages> aliases_;

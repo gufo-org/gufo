@@ -25,7 +25,6 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "hipCUB",
     "rocPRIM",
     "rocWMMA",
-    "OpenSSL",
     "libwebp",
     "libopus",
     "httparse (Rust crate)",
@@ -42,7 +41,6 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "ccv TensorOps ancestry",
     "llama.cpp / ggml",
     "ICU",
-    "curl / libcurl",
     "FFmpeg",
     "Loom / hrx-system",
 }
@@ -116,7 +114,6 @@ def verify_dependencies(
         for dep in [
             "rocmPackages",
             "icu",
-            "curl",
             "ffmpeg-headless",
         ]:
             if dep not in pkg_content:

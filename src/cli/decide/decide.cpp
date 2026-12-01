@@ -12,8 +12,8 @@
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/cli/serve/decision_service.hpp"
 #include "src/core/json.hpp"
+#include "src/serving/decision/decision_service.hpp"
 
 namespace gufo::cli {
 int RunDecide(std::span<const char* const> args) {
