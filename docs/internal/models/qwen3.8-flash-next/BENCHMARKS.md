@@ -129,6 +129,31 @@ drafter. Where MTP leads (follow-up turns that rework earlier answers), its
 full-context head accepts more of its drafts (for example 69% against 51%
 in the third turn of the JSON chat).
 
+### Round 4 (December 1, 2026)
+
+Same harness, prompts and settings, against the build of the table above
+(`41683779`). Block verification decides each sampled block jointly (+1.6
+points of kept drafts); batched decode passes chain their recurrent state
+instead of storing it (and its first-row snapshot) every pass; ungated
+batched projections take one matrix launch per 32 rows. Greedy outputs are
+byte-identical in every greedy cell.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| C1 greedy | 66.54 | 66.60 | flat |
+| C1 sampled, seeds 100 / 200 / 300 / 400 | 62.0 / 67.2 / 61.2 / 64.2 | 64.4 / 65.4 / 63.7 / 68.6 | +3.0% (geomean) |
+| C2 greedy (sum of four waves) | 298.3 | 305.8 | +2.5% |
+| C2 sampled, seed 9 (sum of four waves) | 295.1 | 291.4 | −1.2% |
+| C4 sampled, seed 9 (two waves) | 85.1 / 76.3 | 93.2 / 87.5 | +11.9% |
+| C8 greedy | 103.3 | 107.4 | +4.0% |
+| MTP C8 greedy | 89.8 | 95.9 | +6.7% |
+
+The sampled concurrent cells compare different draws of the same prompts. At
+C8 a pass of 23.8 rows takes 147 ms: routed experts 95 ms (at the
+distinct-expert byte floor), dense projections and head 40 ms (about twice
+their byte floor at 24 rows; at 1-8 rows the vector kernels are at it),
+recurrent layers 8.6 ms and attention 3.4 ms.
+
 Width-policy replays of full-width traces (every draft verified) put the
 calibrated policy within 1% of the best fixed gate and 16% below a perfect
 predictor; faster-forgetting calibrations, per-position calibration and cost
