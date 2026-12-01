@@ -142,9 +142,10 @@ struct DiskReadStats {
   std::uint64_t bytes{}, filesystem_ns{}, checksum_ns{};
   bool verification_cached{};
 };
-// Optional piece lease. acquire runs before touching staging; release runs on
-// every exit, including acquire/read failure, and must not throw. Neither runs
-// under index locks.
+// Optional staging lease, held over up to two pieces at once (writes and
+// verification fill one while checksumming the other). acquire runs before
+// touching staging; release runs on every exit, including acquire/read
+// failure, and must not throw. Neither runs under index locks.
 struct DiskStagingAccess {
   std::function<void()> acquire, release;
 };
@@ -284,7 +285,9 @@ public:
   [[nodiscard]] DiskPublicationStats PublicationStats() const;
   void Publish(DiskFileId manifest_file, const DiskManifest&,
                std::span<const DiskWriteBuffer>);
-  // Reuses one caller-admitted staging piece. No payload-sized allocation.
+  // Reuses caller-admitted staging, holding `access` across the pieces it
+  // fills at once: with room for two pieces of 64 KiB or more, it reads one
+  // while checksumming and writing the other. No payload-sized allocation.
   [[nodiscard]] DiskPublicationStats PublishStream(
       DiskFileId, const DiskManifest&, std::span<const DiskWriteSource>,
       std::span<std::uint8_t> staging,
@@ -350,8 +353,12 @@ public:
   // manifest before releasing any dependency; shared chunks remain referenced.
   bool Retire(CheckpointId);
   [[nodiscard]] DiskRetireResult TryRetire(CheckpointId, std::uint64_t epoch);
-  // Explicitly schedule a worker after complete startup discovery. Errors are
-  // delivered by WaitForReclamation(); destruction joins the worker.
+  // Explicitly schedule a worker after complete startup discovery. A run's
+  // failure is reported by every WaitForReclamation() until the next
+  // ReclaimOrphans(), which clears it and schedules a new run; if no wait has
+  // reported it, that call reports it instead of scheduling. Destruction
+  // joins the worker. Both are safe to call concurrently and wait for a
+  // running worker.
   void ReclaimOrphans();
   void WaitForReclamation();
 #ifdef GUFO_CACHE_TESTING

@@ -301,19 +301,31 @@ struct DiskCatalog::Impl {
     }
   }
   std::size_t Metadata() const { return metadata_bytes + tries.bytes; }
-  void FlushUses() noexcept {
+  std::size_t FlushUses() noexcept {
+    try {
+      store->WaitForReclamation();
+    } catch (...) {
+      // Advisory use history must not fail serving or teardown if startup
+      // orphan reclamation failed.
+    }
+    std::size_t skipped{};
     for (auto& [id, record] : records) {
+      if (!record.use_dirty)
+        continue;
       try {
-        if (record.use_dirty &&
-            store->TryRecordUse(
+        if (store->TryRecordUse(
                 {id},
                 DiskUseHistory{record.used, admitted_bytes, record.reused_at}))
           record.use_dirty = false;
+        else
+          ++skipped;
       } catch (...) {
         // Advisory use history must not fail serving or teardown when a
         // path allocation or host I/O setup fails before the store's write.
+        ++skipped;
       }
     }
+    return skipped;
   }
   std::uint64_t Tick() {
     if (clock == UINT64_MAX)
@@ -521,7 +533,7 @@ struct DiskCatalog::Impl {
   }
   // Retire the best ranked untried record. Later calls continue along the
   // same ranking, which retirements leave slightly stale.
-  DiskEviction RetireRanked() {
+  DiskEviction RetireRanked(const DiskManifest* incoming = nullptr) {
     while (true) {
       auto record = records.end();
       for (auto it = records.begin(); it != records.end(); ++it) {
@@ -534,12 +546,29 @@ struct DiskCatalog::Impl {
       if (record == records.end())
         return {};
       const auto tier = record->second.eviction_order[0];
-      // Mark reader-pinned candidates as tried without allocating a side
-      // table.
+      // Mark reader-pinned or protected candidates as tried without allocating
+      // a side table.
       record->second.eviction_order.fill(UINT64_MAX);
       auto description = record->second.description;
+      if (incoming && !record->second.invalid &&
+          !record->second.reused_at.has_value() && tier != 0 &&
+          clock - record->second.published <= 1 &&
+          description->Manifest().compatibility == incoming->compatibility &&
+          record->second.tokens <= incoming->tokens.size() &&
+          record->second.node &&
+          Trie::PathIsPrefix(*record->second.node, record->second.tokens,
+                             incoming->tokens))
+        continue;
       auto result = store->TryRetire(description->Manifest().checkpoint,
                                      description->Epoch());
+      if (result == DiskRetireResult::kBusy) {
+        try {
+          store->WaitForReclamation();
+        } catch (...) {
+        }
+        result = store->TryRetire(description->Manifest().checkpoint,
+                                  description->Epoch());
+      }
       if (result == DiskRetireResult::kBusy)
         return {};
       if (result == DiskRetireResult::kPinned)
@@ -784,12 +813,12 @@ void DiskCatalog::Touch(CheckpointId id) {
   impl_->lru.insert(std::move(node));
   it->second.use_dirty = true;
 }
-void DiskCatalog::FlushUses() {
-  impl_->FlushUses();
+std::size_t DiskCatalog::FlushUses() {
+  return impl_->FlushUses();
 }
-DiskEviction DiskCatalog::EvictOne() {
+DiskEviction DiskCatalog::EvictOne(const DiskManifest* incoming) {
   impl_->Rank();
-  return impl_->RetireRanked();
+  return impl_->RetireRanked(incoming);
 }
 void DiskCatalog::Invalidate(bool private_file, DiskFileId file) {
   impl_->store->InvalidateDependency(private_file, file);
@@ -819,6 +848,14 @@ std::size_t DiskCatalog::ReclaimInvalid() {
     const auto& description = *current->second.description;
     auto result = impl_->store->TryRetire(description.Manifest().checkpoint,
                                           description.Epoch());
+    if (result == DiskRetireResult::kBusy) {
+      try {
+        impl_->store->WaitForReclamation();
+      } catch (...) {
+      }
+      result = impl_->store->TryRetire(description.Manifest().checkpoint,
+                                       description.Epoch());
+    }
     if (result == DiskRetireResult::kBusy)
       break;
     if (result == DiskRetireResult::kPinned)
