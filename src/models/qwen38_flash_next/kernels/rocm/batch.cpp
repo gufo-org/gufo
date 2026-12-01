@@ -1213,7 +1213,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                       rows, error))
         return false;
       if (dflash2())
-        CaptureDflash(il, base.res, 0, rows, false);
+        CaptureDflash(il, base.res, rows, false, {});
       if (l.linear) {
         if ((!l.ssm_in.empty()
                  ? !DenseBatch(l.ssm_in, base.mixed, base.qkvz, rows, error)

@@ -328,7 +328,8 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
 
 std::size_t Dflash2::StateBytes() noexcept {
   return static_cast<std::size_t>(kLayers) * 2 * kRingRows * d2::kKV *
-         sizeof(_Float16);
+             sizeof(_Float16) +
+         (kRingRows + kWindow) * kWindowRowBytes;
 }
 
 bool Dflash2::NewState(State* st, std::string* error) const {
@@ -344,8 +345,10 @@ bool Dflash2::NewState(State* st, std::string* error) const {
     st->k[l] = base + (2 * l) * ring;
     st->v[l] = base + (2 * l + 1) * ring;
   }
+  st->ctx = base + 2 * kLayers * ring;
+  st->restore = st->ctx + kRingRows * kE;
   st->memory = p;
-  st->first = st->valid = 0;
+  st->first = st->valid = st->pending = st->pending_end = 0;
   return true;
 }
 
@@ -362,16 +365,25 @@ void Dflash2::Truncate(State& st, std::size_t pos) noexcept {
   st.first = std::min(st.first, pos);
 }
 
-void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
-                     std::size_t pos0, int n) {
+Dflash2::Window Dflash2::LiveWindow(const State& st) noexcept {
+  Window w;
+  const std::size_t lo =
+      std::max(st.first, st.valid > kWindow ? st.valid - kWindow : 0);
+  const std::size_t rows = st.valid - lo;
+  w.header.rows = static_cast<std::uint32_t>(rows);
+  w.header.end = st.valid;
+  const std::size_t r0 = lo % kRingRows;
+  const std::size_t head = std::min(rows, kRingRows - r0);
+  w.data[0] = st.ctx + r0 * kE;
+  w.bytes[0] = head * kWindowRowBytes;
+  w.data[1] = st.ctx;
+  w.bytes[1] = (rows - head) * kWindowRowBytes;
+  return w;
+}
+
+void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
+                           std::size_t pos0, int n, bool quantized) {
   Impl& D = *impl_;
-  if (n <= 0)
-    return;
-  // a gap (or a rewrite reaching back past the ring's slack): the context
-  // before pos0 is missing
-  if (pos0 > st.valid || pos0 < st.first ||
-      st.valid - pos0 > kRingRows - kWindow)
-    st.first = pos0;
   Mat w[2 * kLayers];
   int mm[2 * kLayers];
   float* y[2 * kLayers];
@@ -385,10 +397,10 @@ void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
   }
   for (int done = 0; done < n; done += kInjectRows) {
     const int m = std::min(n - done, kInjectRows);
-    D.Gemv(s, D.fc, kE, d2::kFeat,
-           feats + static_cast<std::size_t>(done) * d2::kFeat, D.c, m);
-    d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, D.Kq());
-    D.Gemv(s, 2 * kLayers, w, mm, kE, D.c16, y, m, true);
+    const _Float16* c = c16 + static_cast<std::size_t>(done) * kE;
+    const int p = static_cast<int>(pos0 + static_cast<std::size_t>(done));
+    // every layer's K and V of the same rows, quantized once
+    D.Gemv(s, 2 * kLayers, w, mm, kE, c, y, m, quantized && n <= kInjectRows);
     d2::KvStore5Args ka{};
     for (int l = 0; l < kLayers; ++l) {
       ka.k[l] = D.kraw + l * kv;
@@ -399,13 +411,57 @@ void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
       ka.cap[l] = static_cast<int>(kRingRows);
     }
     ka.ld = d2::kKV;
-    ka.pos0 = static_cast<int>(pos0 + static_cast<std::size_t>(done));
+    ka.pos0 = p;
     ka.n = m;
     ka.theta = D.theta;
     ka.eps = D.eps;
     d2::KvStore5(s, ka);
+    d2::StoreRing(s, c, st.ctx, static_cast<int>(kRingRows), p, m);
+  }
+}
+
+void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
+                     std::size_t pos0, int n) {
+  Impl& D = *impl_;
+  if (n <= 0)
+    return;
+  // a gap (or a rewrite reaching back past the ring's slack): the context
+  // before pos0 is missing
+  if (pos0 > st.valid || pos0 < st.first ||
+      st.valid - pos0 > kRingRows - kWindow)
+    st.first = pos0;
+  for (int done = 0; done < n; done += kInjectRows) {
+    const int m = std::min(n - done, kInjectRows);
+    D.Gemv(s, D.fc, kE, d2::kFeat,
+           feats + static_cast<std::size_t>(done) * d2::kFeat, D.c, m);
+    // the encoded rows, and their int8 copy for the K/V projections
+    d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, D.Kq());
+    StoreContext(s, st, D.c16, pos0 + static_cast<std::size_t>(done), m, true);
   }
   st.valid = pos0 + static_cast<std::size_t>(n);
+}
+
+void Dflash2::Encode(hipStream_t s, const _Float16* feats, int n,
+                     _Float16* out) {
+  Impl& D = *impl_;
+  for (int done = 0; done < n; done += kInjectRows) {
+    const int m = std::min(n - done, kInjectRows);
+    D.Gemv(s, D.fc, kE, d2::kFeat,
+           feats + static_cast<std::size_t>(done) * d2::kFeat, D.c, m);
+    d2::RmsNorm(s, D.c, D.enc_norm, nullptr,
+                out + static_cast<std::size_t>(done) * kE, m, D.eps);
+  }
+}
+
+void Dflash2::Rebuild(hipStream_t s, State& st) {
+  if (st.pending == 0)
+    return;
+  const std::size_t n = std::min(st.pending, kWindow);
+  const std::size_t pos0 = st.pending_end - n;
+  st.pending = 0;
+  StoreContext(s, st, st.restore, pos0, static_cast<int>(n), false);
+  st.first = pos0;
+  st.valid = st.pending_end;
 }
 
 void Dflash2::Propose(hipStream_t s, std::span<Request> req) {

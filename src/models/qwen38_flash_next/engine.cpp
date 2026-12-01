@@ -510,7 +510,7 @@ void Session::ResetImpl(bool reuse_mtp) {
   lookup_.Clear();
   hidden_base_ = 0;
   draft_length_.Reset();
-  d2_.first = d2_.valid = 0;
+  d2_.first = d2_.valid = d2_.pending = 0;
   model_->executor_->MtpRewind(*session_, 0);
   if (continuation_hooks_)
     continuation_hooks_->AfterReset();
@@ -735,8 +735,9 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   lookup_.Restore(header.lookup);
   logits_ = std::move(logits);
   hidden_base_ = info.position - info.hidden_rows;
-  // (snapshots carry no drafter context: it restarts at the restored end)
+  // (session snapshots carry no drafter context: it restarts at the end)
   d2_.first = d2_.valid = info.position;
+  d2_.pending = 0;
   draft_token_ = 0;
   draft_length_ = restored_policy;
   stats_ = {};
@@ -963,6 +964,15 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
       exec.ClearDflashFeatures(prefill);
     if (!exec.Forward(*session_, chunk_rows, 1, logits_.data(), mode, error_msg,
                       views, next)) {
+      return false;
+    }
+    for (auto* view : views)
+      D2CheckpointWindow(*view, tokens_.size());
+    // The checkpoints' consumers read (and release) their storage beside
+    // this stream: their windows must be written first.
+    if (D2Enabled() && !views.empty() &&
+        hipStreamSynchronize(exec.stream()) != hipSuccess) {
+      AssignError(error_msg, "DFlash2 checkpoint window failed");
       return false;
     }
     D2Commit(prefill, tokens_.size(), static_cast<std::uint32_t>(n));
@@ -1247,20 +1257,75 @@ void Session::D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
   if (!D2Enabled() || keep == 0)
     return;
   auto& exec = *model_->executor_;
+  model_->dflash_->Rebuild(exec.stream(), d2_);
   const auto f = exec.LastDflashFeatures(prompt);
-  const std::uint32_t lo = std::max(offset, f.first);
-  const std::uint32_t hi = std::min(offset + keep, f.first + f.rows);
-  if (f.data == nullptr || hi <= lo) {
+  // the captured range holding the last kept row, from its start
+  const std::uint32_t end = offset + keep;
+  const rocm::Executor::DflashRange* range = nullptr;
+  for (std::uint32_t i = 0; i < f.count; ++i)
+    if (end - 1 >= f.ranges[i].first &&
+        end - 1 < f.ranges[i].first + f.ranges[i].rows)
+      range = &f.ranges[i];
+  if (f.data == nullptr || range == nullptr) {
     // no features: the context restarts after these rows
     d2_.first = d2_.valid = pos0 + keep;
     return;
   }
+  const std::uint32_t lo = std::max(offset, range->first);
   model_->dflash_->Inject(
       exec.stream(), d2_,
-      f.data + static_cast<std::size_t>(lo - f.first) * Dflash2::kFeatureValues,
-      pos0 + (lo - offset), static_cast<int>(hi - lo));
-  if (hi < offset + keep)  // (rows past the captured ones: none expected)
-    d2_.first = d2_.valid = pos0 + keep;
+      f.data + static_cast<std::size_t>(range->row + (lo - range->first)) *
+                   Dflash2::kFeatureValues,
+      pos0 + (lo - offset), static_cast<int>(end - lo));
+}
+
+void Session::D2CheckpointWindow(rocm::PrefillCheckpoint& checkpoint,
+                                 std::size_t pos0) {
+  if (!D2Enabled() || checkpoint.dflash_window == nullptr)
+    return;
+  auto& exec = *model_->executor_;
+  model_->dflash_->Rebuild(exec.stream(), d2_);
+  const auto f = exec.LastDflashFeatures(true);
+  const std::size_t t = checkpoint.tokens;  // pass rows before the boundary
+  const std::size_t boundary = pos0 + t;
+  const std::size_t lo =
+      boundary > Dflash2::kWindow ? boundary - Dflash2::kWindow : 0;
+  // the pass's captured rows ending at the boundary
+  const rocm::Executor::DflashRange* range = nullptr;
+  for (std::uint32_t i = 0; i < f.count; ++i)
+    if (t >= 1 && t - 1 >= f.ranges[i].first &&
+        t - 1 < f.ranges[i].first + f.ranges[i].rows)
+      range = &f.ranges[i];
+  std::size_t pass_lo = boundary;  // first position from the pass's rows
+  if (range != nullptr)
+    pass_lo = std::max(lo, pos0 + range->first);
+  // older rows from the ring (the context before this pass)
+  std::size_t ring_lo = pass_lo;
+  if (pass_lo == pos0 && d2_.valid == pos0)
+    ring_lo = std::max(
+        {lo, d2_.first, pos0 > Dflash2::kWindow ? pos0 - Dflash2::kWindow : 0});
+  auto* out = static_cast<_Float16*>(checkpoint.dflash_window);
+  constexpr std::size_t kRow = Dflash2::kWindowRowBytes;
+  std::size_t at = 0;
+  for (std::size_t p = ring_lo; p < pass_lo;) {
+    const std::size_t r = p % Dflash2::kRingRows;
+    const std::size_t n = std::min(pass_lo - p, Dflash2::kRingRows - r);
+    (void)hipMemcpyAsync(reinterpret_cast<std::byte*>(out) + at * kRow,
+                         reinterpret_cast<const std::byte*>(d2_.ctx) + r * kRow,
+                         n * kRow, hipMemcpyDeviceToDevice, exec.stream());
+    at += n;
+    p += n;
+  }
+  if (range != nullptr && pass_lo < boundary) {
+    const std::size_t row = range->row + (pass_lo - pos0 - range->first);
+    model_->dflash_->Encode(exec.stream(),
+                            f.data + row * Dflash2::kFeatureValues,
+                            static_cast<int>(boundary - pass_lo),
+                            reinterpret_cast<_Float16*>(
+                                reinterpret_cast<std::byte*>(out) + at * kRow));
+    at += boundary - pass_lo;
+  }
+  checkpoint.dflash_rows = static_cast<std::uint32_t>(at);
 }
 
 Dflash2::Request Session::D2Request(const PendingDecode& pending,
@@ -1521,6 +1586,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   if (d2) {
     pending->d2 = true;
     pending->gated = false;
+    model_->dflash_->Rebuild(exec.stream(), d2_);
     // A restored or reused context without drafter rows restarts it here.
     if (!Dflash2::Ready(d2_, base))
       d2_.first = d2_.valid = base;

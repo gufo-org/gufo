@@ -295,6 +295,10 @@ struct PrefillCheckpoint {
   std::uint32_t tokens = 0;
   std::uint32_t hidden_rows = 0;
   std::vector<float> logits;
+  /// DFlash2: the checkpoint's context window (Executor::kDflashPrefillRows
+  /// encoded rows of 2560 F16, the first `dflash_rows` valid), in its slot.
+  void* dflash_window = nullptr;
+  std::uint32_t dflash_rows = 0;
 };
 
 /// Runs the trunk graph on the GPU for one session at a time. Buffers are
@@ -347,15 +351,27 @@ public:
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
-  /// the four-stream mean of the residual at each capture layer, for pass
-  /// rows [first, first + rows).
-  struct DflashFeatures {
-    const _Float16* data{nullptr};
+  /// the four-stream mean of the residual at each capture layer. `ranges`
+  /// map pass rows [first, first + rows) to buffer rows from `row`.
+  struct DflashRange {
     std::uint32_t first{0};
     std::uint32_t rows{0};
+    std::uint32_t row{0};
   };
-  /// Most rows of a prompt pass whose features are kept: the last ones
-  /// (the drafter's context window).
+  struct DflashFeatures {
+    const _Float16* data{nullptr};
+    std::array<DflashRange, kMaxPassCheckpoints + 1> ranges{};
+    std::uint32_t count{0};
+    /// The buffer row of pass row `r`, or -1 when it was not captured.
+    [[nodiscard]] std::int64_t Row(std::uint32_t r) const noexcept {
+      for (std::uint32_t i = 0; i < count; ++i)
+        if (r >= ranges[i].first && r < ranges[i].first + ranges[i].rows)
+          return ranges[i].row + (r - ranges[i].first);
+      return -1;
+    }
+  };
+  /// The drafter's context window: a prompt pass keeps the rows ending at
+  /// its end and at each in-pass checkpoint.
   static constexpr std::uint32_t kDflashPrefillRows = 2048;
   [[nodiscard]] bool dflash2() const noexcept {
     return options_.dflash2_layers[0] != 0;
@@ -369,8 +385,13 @@ public:
   /// captured graphs without the host: their rows [0, n) (n <= kWideRows)
   /// are always at the start of the small buffer.
   [[nodiscard]] DflashFeatures LastDflashFeatures(bool prompt) const noexcept {
-    return prompt ? dflash_last_[1]
-                  : DflashFeatures{dflash_small_, 0, kWideRows};
+    if (prompt)
+      return dflash_last_[1];
+    DflashFeatures f;
+    f.data = dflash_small_;
+    f.ranges[0] = {0, kWideRows, 0};
+    f.count = 1;
+    return f;
   }
   void ClearDflashFeatures(bool prompt) const noexcept {
     dflash_last_[prompt ? 1 : 0] = {};
@@ -1217,10 +1238,13 @@ private:
   _Float16* dflash_small_{nullptr};
   _Float16* dflash_wide_{nullptr};
   mutable std::array<DflashFeatures, 2> dflash_last_{};
-  /// Captures layer `il`'s input features of rows [row0, row0 + n) of
-  /// `res` when `il` is a DFlash2 layer (call after its attention mixer).
-  void CaptureDflash(std::uint32_t il, const float* res, std::uint32_t row0,
-                     std::uint32_t n, bool wide) const;
+  /// Captures layer `il`'s input features of an n-row pass in `res` when
+  /// `il` is a DFlash2 layer (call after its attention mixer): a prompt
+  /// pass (`wide`) its windows ending at its end and at each checkpoint,
+  /// others all rows.
+  void CaptureDflash(std::uint32_t il, const float* res, std::uint32_t n,
+                     bool wide,
+                     std::span<PrefillCheckpoint* const> checkpoints) const;
   /// Compact sampled candidates of a wide verification's rows.
   mutable std::vector<std::vector<sampling::LogitCandidate>> wide_candidates_;
   bool EnsureWideSegments(std::uint32_t segments, std::string* error) const;

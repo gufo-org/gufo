@@ -208,6 +208,10 @@ void HcMean(hipStream_t s, const float* res, int row0, int n, _Float16* out,
 void DequantRows256(hipStream_t s, int type, const void* w, const int* ids,
                     int n, float* out);
 
+/// ring[(pos0 + r) % cap] = src[r] for rows r < n of kEmbd F16 values.
+void StoreRing(hipStream_t s, const _Float16* src, _Float16* ring, int cap,
+               int pos0, int n);
+
 /// dst[i] = float(src[i]), i < n.
 void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst);
 

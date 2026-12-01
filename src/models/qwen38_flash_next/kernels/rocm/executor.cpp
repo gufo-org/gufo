@@ -809,6 +809,8 @@ std::size_t Executor::CheckpointSlotBytes(const Session& session) const {
           std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
   if (c.ple_layer >= 0)
     floats += std::size_t{c.PleConvHistory()} * c.HcDim();
+  if (dflash2())  // the drafter's window (PrefillCheckpoint::dflash_window)
+    floats += std::size_t{kDflashPrefillRows} * c.hidden_size / 2;
   return floats * sizeof(float);
 }
 
@@ -920,8 +922,12 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
     view.ple_history_ = storage;
     storage += std::size_t{c.PleConvHistory()} * c.HcDim();
   }
-  if (source.mtp_enabled_)
+  if (source.mtp_enabled_) {
     view.mtp_.target_hidden = storage;
+    storage += std::size_t{options_.max_speculative} * c.HcDim();
+  }
+  if (dflash2())
+    checkpoint->dflash_window = storage;
   return checkpoint;
 }
 
@@ -1082,7 +1088,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                          kWideRows * row),
                "DFlash2 features", error_msg) ||
         !Check(hipMalloc(reinterpret_cast<void**>(&e->dflash_wide_),
-                         kDflashPrefillRows * row),
+                         (kMaxPassCheckpoints + 1) * kDflashPrefillRows * row),
                "DFlash2 features", error_msg))
       return nullptr;
   }
@@ -4694,25 +4700,53 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   return true;
 }
 
-void Executor::CaptureDflash(std::uint32_t il, const float* res,
-                             std::uint32_t row0, std::uint32_t n,
-                             bool wide) const {
+void Executor::CaptureDflash(
+    std::uint32_t il, const float* res, std::uint32_t n, bool wide,
+    std::span<PrefillCheckpoint* const> checkpoints) const {
   const auto& layers = options_.dflash2_layers;
   const auto it = std::find(layers.begin(), layers.end(), il);
   if (it == layers.end() || n == 0)
     return;
-  _Float16* out = wide ? dflash_wide_ : dflash_small_;
-  // a prompt pass: its last rows (the drafter's window); others: all of
-  // their rows (at most kWideRows)
-  const std::uint32_t cap = wide ? kDflashPrefillRows : kWideRows;
-  if (n > cap) {
-    if (wide)
-      row0 += n - cap;
-    n = cap;
+  DflashFeatures f;
+  if (!wide) {
+    f = LastDflashFeatures(false);
+    f.ranges[0].rows = std::min(n, kWideRows);
+  } else {
+    // windows ending at each checkpoint and at the pass end, merged
+    f.data = dflash_wide_;
+    std::array<std::pair<std::uint32_t, std::uint32_t>, kMaxPassCheckpoints + 1>
+        w{};
+    std::size_t nw = 0;
+    for (const auto* c : checkpoints)
+      if (nw < kMaxPassCheckpoints && c->tokens <= n)
+        w[nw++] = {c->tokens > kDflashPrefillRows
+                       ? c->tokens - kDflashPrefillRows
+                       : 0U,
+                   c->tokens};
+    w[nw++] = {n > kDflashPrefillRows ? n - kDflashPrefillRows : 0U, n};
+    std::sort(w.begin(), w.begin() + nw);
+    std::uint32_t row = 0;
+    for (std::size_t i = 0; i < nw; ++i) {
+      auto [lo, hi] = w[i];
+      if (f.count &&
+          lo < f.ranges[f.count - 1].first + f.ranges[f.count - 1].rows) {
+        auto& last = f.ranges[f.count - 1];
+        const auto end = std::max(last.first + last.rows, hi);
+        row += end - (last.first + last.rows);
+        last.rows = end - last.first;
+        continue;
+      }
+      f.ranges[f.count++] = {lo, hi - lo, row};
+      row += hi - lo;
+    }
   }
-  d2::HcMean(stream_, res, static_cast<int>(row0), static_cast<int>(n), out,
-             d2::kFeat, static_cast<int>(it - layers.begin()));
-  dflash_last_[wide ? 1 : 0] = {out, row0, n};
+  for (std::uint32_t i = 0; i < f.count; ++i)
+    d2::HcMean(stream_, res, static_cast<int>(f.ranges[i].first),
+               static_cast<int>(f.ranges[i].rows),
+               (wide ? dflash_wide_ : dflash_small_) +
+                   std::size_t{f.ranges[i].row} * d2::kFeat,
+               d2::kFeat, static_cast<int>(it - layers.begin()));
+  dflash_last_[wide ? 1 : 0] = f;
 }
 
 bool Executor::ForwardBody(Session& session, std::uint32_t n,
@@ -4772,7 +4806,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     // The mixer settled the residual (a decode pass's last combine runs in
     // it): the drafter's features of this layer's input.
     if (dflash2())
-      CaptureDflash(il, s_.res, 0, n, prefill_phase);
+      CaptureDflash(il, s_.res, n, prefill_phase, checkpoints);
     // The last target layer's query outputs have no later cache consumer.
     // Preserve all K/V/indexer rows and the final query's original tile.
     const bool last_attention = WidePrefill(n) && !session.mtp_enabled_ &&

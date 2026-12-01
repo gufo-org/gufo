@@ -460,6 +460,10 @@ private:
   /// width of drafts. Batched: DecodeBatchImpl.
   void D2Append(PendingDecode& pending, const Dflash2::Request& rq, int width,
                 bool stop_at_eos);
+  /// Fills an in-pass checkpoint's drafter window (call after its pass,
+  /// before D2Commit): the ring's rows before the pass, then the pass's.
+  void D2CheckpointWindow(rocm::PrefillCheckpoint& checkpoint,
+                          std::size_t pos0);
   [[nodiscard]] Dflash2::Request D2Request(
       const PendingDecode& pending, const sampling::SamplerState& sampler,
       std::int32_t anchor);

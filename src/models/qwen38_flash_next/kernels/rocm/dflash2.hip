@@ -1623,6 +1623,23 @@ void DequantRows256(hipStream_t s, int type, const void* w, const int* ids,
   Chk("dequant rows");
 }
 __global__ void __launch_bounds__(256)
+    k_store_ring(const uint4* __restrict__ src, uint4* ring, int cap,
+                 int pos0) {
+  constexpr int kVec = kEmbd * 2 / 16;  // uint4 per row
+  const int r = blockIdx.x;
+  uint4* dst = ring + (size_t)((pos0 + r) % cap) * kVec;
+  for (int i = threadIdx.x; i < kVec; i += 256)
+    dst[i] = src[(size_t)r * kVec + i];
+}
+void StoreRing(hipStream_t s, const _Float16* src, _Float16* ring, int cap,
+               int pos0, int n) {
+  if (n <= 0)
+    return;
+  k_store_ring<<<n, 256, 0, s>>>(reinterpret_cast<const uint4*>(src),
+                                 reinterpret_cast<uint4*>(ring), cap, pos0);
+  Chk("store ring");
+}
+__global__ void __launch_bounds__(256)
     k_hc_mean(const float* __restrict__ res, int row0, _Float16* out, int ld,
               int slot) {
   const int r = blockIdx.y;

@@ -55,14 +55,43 @@ public:
   };
 
   /// One session's context: the K/V rings of the five layers (F16
-  /// [kRingRows][1024], position p at row p % kRingRows) and the committed
-  /// positions they hold: [first, valid), of which the last kWindow count.
+  /// [kRingRows][1024], position p at row p % kRingRows), the encoded
+  /// context rows they came from (F16 [kRingRows][2560], the same rows; a
+  /// cached window), and the committed positions they hold: [first, valid),
+  /// of which the last kWindow count. `restore` receives a cached window;
+  /// `pending` of its rows, ending at position `pending_end`, replace the
+  /// context before the next use (Rebuild).
   struct State {
     std::array<_Float16*, kLayers> k{};
     std::array<_Float16*, kLayers> v{};
+    _Float16* ctx = nullptr;
+    _Float16* restore = nullptr;
     std::size_t first = 0, valid = 0;
+    std::size_t pending = 0, pending_end = 0;
     void* memory = nullptr;
   };
+
+  /// A cached context window (a continuation component): this header, then
+  /// kWindow rows of encoded context (F16 [kWindow][2560]), the first `rows`
+  /// of them valid, ending at position `end`.
+  struct WindowHeader {
+    std::uint32_t magic = kWindowMagic;
+    std::uint32_t rows = 0;
+    std::uint64_t end = 0;
+    std::array<std::uint8_t, 48> reserved{};
+  };
+  static constexpr std::uint32_t kWindowMagic = 0x32574644;  // "DFW2"
+  static constexpr std::size_t kWindowRowBytes = 2560 * sizeof(_Float16);
+  static constexpr std::size_t kWindowBytes =
+      sizeof(WindowHeader) + kWindow * kWindowRowBytes;
+  /// The window of a live context: its header and the (up to two) device
+  /// ranges of its rows in the ring, oldest first.
+  struct Window {
+    WindowHeader header;
+    std::array<const void*, 2> data{};
+    std::array<std::size_t, 2> bytes{};
+  };
+  [[nodiscard]] static Window LiveWindow(const State& st) noexcept;
 
   /// A proposal request: up to `n` (<= kMaxDraft) drafts after `anchor`,
   /// the token at position `pos` (== st->valid). Greedy: the selector's
@@ -117,6 +146,12 @@ public:
   /// their features (F16 [n][kFeatureValues]).
   void Inject(hipStream_t s, State& st, const _Float16* feats, std::size_t pos0,
               int n);
+  /// The encoded context rows of `n` feature rows (F16 [n][2560] to `out`):
+  /// a window cached at an in-pass checkpoint.
+  void Encode(hipStream_t s, const _Float16* feats, int n, _Float16* out);
+  /// Replaces the context with a restored window (State::pending rows of
+  /// State::restore); a no-op without one.
+  void Rebuild(hipStream_t s, State& st);
   /// One block per request (1..kMaxSessions), then waits for the stream.
   void Propose(hipStream_t s, std::span<Request> req);
 
@@ -125,6 +160,10 @@ private:
   explicit Dflash2(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
   std::size_t weight_bytes_ = 0;
+  /// The K/V rows of encoded context rows `c16` (F16 [n][2560]) at
+  /// positions [pos0, pos0 + n), and the rows themselves into the ring.
+  void StoreContext(hipStream_t s, State& st, const _Float16* c16,
+                    std::size_t pos0, int n, bool quantized);
 };
 
 }  // namespace gufo::models::qwen38_flash_next
