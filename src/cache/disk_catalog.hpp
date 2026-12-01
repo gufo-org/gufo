@@ -128,7 +128,8 @@ public:
   // Returns the number of dirty records that could not be flushed.
   std::size_t FlushUses();
   // Evict an unpinned entry, superseded history before conversation frontiers.
-  // Busy writers cause an immediate false result;
+  // Waits once for startup orphan reclamation when it holds the store, then
+  // a still-busy store causes an immediate empty result;
   // capacity is credited only after DiskStore's durable retirement succeeds.
   // When `incoming` is provided, never-read non-superseded ancestors of
   // `incoming` are skipped so admission does not evict a checkpoint in favour

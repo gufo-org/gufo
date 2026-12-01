@@ -217,17 +217,18 @@ void IoOrderingAndShortWrites() {
              (dir.path / "v2/manifests" / DiskFileName(Id(100))).string());
   assert(events[1] == "sync:" + (dir.path / "v2/manifests").string());
   assert(events[2].starts_with("unlink:"));
-  // Partial writes are counted, retained as orphans, and reclaimed later.
+  // Partial writes are counted, and removed with a publication that fails
+  // before its manifest: nothing refers to them.
   short_writes = true;
   fail_write = 1;
   Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
   short_writes = false;
   fail_write = -1;
-  assert(store.Stats().managed_bytes == 2);
-  assert(Managed(dir.path) == 2);
-  store.ReclaimOrphans();
-  store.WaitForReclamation();
   assert(store.Stats().managed_bytes == 0);
+  assert(Managed(dir.path) == 0);
+  // The same payloads then publish.
+  store.Publish(Id(100), f.manifest, f.buffers);
+  CheckPublished(store, dir.path);
 }
 void RejectedStartupBarrier() {
   Directory dir;
@@ -822,6 +823,14 @@ extern "C" int __wrap_fsync(int fd) {
 extern "C" int __real_fstatfs(int, struct statfs*);
 extern "C" int __wrap_fstatfs(int fd, struct statfs* info) {
   const auto result = __real_fstatfs(fd, info);
+  if (result == 0)
+    info->f_type = filesystem_type;
+  return result;
+}
+// Toolchains building with _FILE_OFFSET_BITS=64 call this one instead.
+extern "C" int __real_fstatfs64(int, struct statfs64*);
+extern "C" int __wrap_fstatfs64(int fd, struct statfs64* info) {
+  const auto result = __real_fstatfs64(fd, info);
   if (result == 0)
     info->f_type = filesystem_type;
   return result;

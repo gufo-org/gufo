@@ -3,6 +3,7 @@
 #include <gufo/cache_manifest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1666,8 +1667,27 @@ struct DiskStore::Impl {
       if (manifest_attempted)
         recovery_required = true;
       entries.pop_back();
-      // Conservatively retain every byte as an orphan, including an uncertain
-      // manifest rename. Recovery removes manifests durably before payloads.
+      // Conservatively retain every byte as an orphan once the manifest may
+      // be durable. Recovery removes manifests durably before payloads.
+      // Before that, no manifest refers to the payloads this publication
+      // created (an existing one was refused above): remove them, so a
+      // later write of the same shared chunk, which the persistence queue
+      // hands to a dependent, does not find it taken. Best effort: what
+      // stays is reclaimed as an orphan at startup.
+      if (!manifest_attempted)
+        for (const auto& [key, dependency] : dependencies) {
+          if (dependency.attested || (!dependency.buffer && !dependency.source))
+            continue;
+          const auto& dir = key.first ? private_files : chunks;
+          if (Referenced(dir, dependency.payload.file))
+            continue;
+          const auto name = DiskFileName(dependency.payload.file);
+          try {
+            (void)Remove(temporary, name);
+            (void)Remove(dir, name);
+          } catch (...) {
+          }
+        }
       throw;
     }
   }

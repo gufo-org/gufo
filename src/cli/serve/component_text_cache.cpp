@@ -2205,8 +2205,11 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                                             ancestor->Manifest().checkpoint,
                                             ancestor->Epoch(), capture_tokens)))
       ancestor.reset();
+    // Inputs are known up to the prompt: a longer checkpoint's input is
+    // its prompt's, as for this capture (capture_input).
     if (ancestor &&
-        ancestor->Manifest().input != At(input, ancestor->TokenCount()))
+        ancestor->Manifest().input !=
+            At(input, std::min(ancestor->TokenCount(), prompt.size())))
       ancestor.reset();
     // A longer prefix whose write the queue has taken but not finished
     // lends its chunks too: this write then waits for that one, and fails
@@ -2221,11 +2224,11 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
       const auto queued_tokens = queued->manifest.tokens.size();
       if (queued_tokens <= best_tokens || queued_tokens > capture_tokens.size())
         continue;
-      if (queued->manifest.input != At(input, queued_tokens))
-        continue;
       if (!std::ranges::equal(queued->manifest.tokens,
                               std::span<const cache::Token>(capture_tokens)
-                                  .first(queued_tokens)))
+                                  .first(queued_tokens)) ||
+          queued->manifest.input !=
+              At(input, std::min(queued_tokens, prompt.size())))
         continue;
       pending_ancestor = queued;
       best_tokens = queued_tokens;

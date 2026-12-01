@@ -13,6 +13,11 @@ Disk store (`src/cache/disk.hpp`):
   while it checksums and writes the other, and holds the staging access across
   both, so a foreground restore can wait up to two pieces for it. Verifying
   an inherited chunk likewise reads up to two pieces per staging lease.
+- A streamed publication may leave the checksum of a chunk another
+  checkpoint already published at 0, with or without new sources: the store
+  takes the published checksum and verifies the file against it.
+- A publication that fails before writing its manifest removes the payload
+  files it created instead of keeping them as orphans until reclamation.
 - `DiskStore::ReclaimOrphans` and `WaitForReclamation` are safe to call
   concurrently. A failed reclamation is reported to every
   `WaitForReclamation` call until the next `ReclaimOrphans`, which clears it,

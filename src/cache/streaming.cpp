@@ -1219,17 +1219,20 @@ struct PersistenceQueue::Impl {
   };
   PersistenceJob* failed{};
   template<class Visit>
+  void ForReleasedJobs(Visit&& visit) {
+    for (std::size_t i = 0; i < chosen.size(); ++i)
+      if (chosen[i] && pending[i])
+        visit(*pending[i]);
+    if (failed)
+      visit(*failed);
+  }
+  template<class Visit>
   void ForReleased(Visit&& visit) {
-    const auto sources = [&](PersistenceJob& job) {
+    ForReleasedJobs([&](PersistenceJob& job) {
       for (auto& source : job.sources_)
         if (source.dependency_)
           visit(source);
-    };
-    for (std::size_t i = 0; i < chosen.size(); ++i)
-      if (chosen[i] && pending[i])
-        sources(*pending[i]);
-    if (failed)
-      sources(*failed);
+    });
   }
   // A job that leaves the queue unwritten for its own reasons (a failed
   // write, a lost dependency) still hands its shared sources to dependents
@@ -1276,12 +1279,9 @@ struct PersistenceQueue::Impl {
       }
     std::fill(extra.begin(), extra.end(), 0);
     Release result;
-    for (std::size_t i = 0; i < chosen.size(); ++i) {
-      const auto& item = pending[i];
-      if (!chosen[i] || !item)
-        continue;
+    ForReleasedJobs([&](const PersistenceJob& item) {
       std::size_t kept = 0;
-      for (const auto& source : item->sources_) {
+      for (const auto& source : item.sources_) {
         const auto* heir =
             source.dependency_ ? source.dependency_->heir : nullptr;
         if (!heir)
@@ -1295,8 +1295,8 @@ struct PersistenceQueue::Impl {
         for (std::size_t j = 0; j < pending.size(); ++j)
           extra[j] += pending[j].get() == heir;
       }
-      result.freed += item->pinned_bytes_ - kept;
-    }
+      result.freed += item.pinned_bytes_ - kept;
+    });
     return result;
   }
   // Charges metadata for `count` more moved-in sources and reserves room for
@@ -1557,6 +1557,14 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   } unmarking{*impl_};
   const auto release = impl_->Mark(&job);
   {
+    // Rows retired since capture cannot be pinned or written: refuse before
+    // changing anything, so no job is released for one that fails.
+    if (std::ranges::any_of(job.sources_, [](const PersistenceSource& source) {
+          return source.rows_ && !source.rows_->IsValid();
+        })) {
+      ++impl_->stats.skipped;
+      return false;
+    }
     const auto pinned = impl_->stats.pinned_bytes - release.freed;
     const auto incoming = job.pinned_bytes_ + release.incoming_bytes;
     if (impl_->stats.pending - displaced >= impl_->pending.size() ||
@@ -1623,6 +1631,8 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
       impl_->Unmark();
     unmarking.armed = false;
     ++impl_->stats.skipped;
+    // Moves may already have readied a pending heir.
+    ++impl_->generation;
   }
   guard.unlock();
   if (impl_->completed)
