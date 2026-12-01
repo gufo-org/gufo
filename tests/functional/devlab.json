@@ -232,6 +232,22 @@
         "Qwen3.5-2B-Q4_K_M.gguf",
         "mmproj-F16.gguf"
       ]
+    },
+    "reranker": {
+      "repo": "Qwen/Qwen3-Reranker-0.6B",
+      "revision": "e61197ed45024b0ed8a2d74b80b4d909f1255473",
+      "patterns": [
+        "*.json",
+        "*.safetensors",
+        "*.txt",
+        "*.jinja"
+      ],
+      "required": [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "chat_template.jinja"
+      ]
     }
   },
   "models": {
@@ -446,6 +462,12 @@
       "category": "loom",
       "asset": "loom-qwen35-2b",
       "checkpoint_asset": "loom-qwen35-2b-gguf"
+    },
+    "qwen3-reranker-0.6b": {
+      "title": "Qwen3-Reranker-0.6B",
+      "category": "rerank",
+      "asset": "reranker",
+      "service": "rerank"
     }
   },
   "rules": [
@@ -799,6 +821,18 @@
       ],
       "owners": [
         "inkling-2-mini"
+      ]
+    },
+    {
+      "id": "rerank",
+      "priority": 20,
+      "paths": [
+        "src/models/qwen3_reranker/**",
+        "src/cli/serve/rerank*",
+        "tests/functional/rerank_service.py"
+      ],
+      "owners": [
+        "qwen3-reranker-0.6b"
       ]
     }
   ]

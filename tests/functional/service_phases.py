@@ -213,6 +213,14 @@ def measure_arm(model_id, binary, assets, output, audio_root):
                     files={'file': ('speech.wav', (audio_root / 'clear-english-voice.wav').read_bytes(), 'audio/wav')})
                 assert payload['text'].strip(), payload
                 work = {'text_sha256': hashlib.sha256(payload['text'].encode()).hexdigest()}
+            elif model['category'] == 'rerank':
+                count = 4 if label != 'second' else 40
+                documents = [f'Passage {i}: the river flows past the garden and the old stone mill.'
+                             for i in range(count)]
+                payload = evidence.json(url + '/rerank', label=label, json={
+                    'model': 'phases', 'query': 'where does the river flow', 'documents': documents})
+                assert len(payload['results']) == count, payload
+                work = {}
             elif model['category'] == 'image':
                 payload = evidence.json(url + '/images/generations', label=label, json={
                     'model': 'phases', 'prompt': 'A small red cottage beside a lake at sunset',
@@ -270,6 +278,9 @@ def measure_arm(model_id, binary, assets, output, audio_root):
             for phase in ('prompt', 'denoise', 'vae'):
                 row['metrics'][phase + '_ms'] = number(generated[phase + '_ms'], phase + '_ms')
             row['work'].update(size=generated['size'], steps=number(generated['steps'], 'steps'))
+        elif category == 'rerank':
+            for key in ('documents', 'prompt_tokens'):
+                row['work'][key] = number(log[key], key)
         else:
             for key in ('prompt_tokens', 'inputs', 'dimensions'):
                 row['work'][key] = number(log[key], key)

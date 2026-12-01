@@ -128,5 +128,6 @@
   ],
   "test_labels": [
     "qwen3-reranker"
-  ]
+  ],
+  "functional": "functional/"
 }
