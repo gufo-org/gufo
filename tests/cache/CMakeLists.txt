@@ -151,6 +151,7 @@ if (NOT WIN32)
 
   add_executable(cache_disk_perf_test disk_perf_test.cpp)
   target_link_libraries(cache_disk_perf_test PRIVATE gufo_cache)
+  target_compile_options(cache_disk_perf_test PRIVATE -UNDEBUG)
   add_test(NAME cache_disk_perf_test COMMAND cache_disk_perf_test)
   # Builds its sparse tiers (96 GiB of apparent bytes) before it measures
   # anything.
