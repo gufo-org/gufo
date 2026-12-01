@@ -204,7 +204,7 @@ Requests that end before admission or before a token are not observed, and
 buckets run from 1 ms to 1,200 s. `/slots` shows what each session is doing,
 `/props` which model, build and settings are running, and
 `POST /apply-template` the prompt a chat request becomes.
-[Troubleshooting](troubleshooting.md) covers the logs.
+See the [GPUStack Grafana setup](../examples/gpustack/README.md) for model dashboards and [troubleshooting](troubleshooting.md) for logs.
 
 `gufo serve embedding`, `asr` and `rerank` answer `/metrics` with
 `gufo_embedding_*`, `gufo_asr_*` or `gufo_rerank_*` families instead of the
