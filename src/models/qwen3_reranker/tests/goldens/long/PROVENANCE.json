@@ -1,0 +1,67 @@
+{
+ "license": "MIT",
+ "source": {
+  "repo": "gufo-org/gufo",
+  "commit": "c14cef2d",
+  "note": "Passages are verbatim sections of Gufo's MIT-licensed docs/**/*.md at commit c14cef2 (paths per doc), except docs marked with an 'edit'. Queries are original. Per-document source file and heading-section index are in `documents` below (section_index is the number of the heading-delimited section within the file; null with an `edit` means a whole file or a cut of one). Documents with a non-null `edit` are not verbatim sections. Some passages quote file paths (for example under /home/) that appear in Gufo's public documentation; they are public MIT text, not paths of this project's machines.",
+  "copyright": "Copyright (c) 2026 gufo contributors"
+ },
+ "reference": {
+  "torch": "2.15.0+cpu",
+  "transformers": "5.24.1",
+  "dtype": "float32",
+  "model": "Qwen3-Reranker-0.6B e61197ed BF16 weights run as fp32",
+  "attn": "sdpa"
+ },
+ "documents": {
+  "q10-d1-cut": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "whole file"
+   }
+  ],
+  "q10-d2-cut": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to hit 8144 body tokens"
+   }
+  ],
+  "q10-d6-cut": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to hit 8145 body tokens"
+   }
+  ],
+  "q10-lad1024": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to 1024 body tokens"
+   }
+  ],
+  "q10-lad2048": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to 2048 body tokens"
+   }
+  ],
+  "q10-lad4096": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to 4096 body tokens"
+   }
+  ],
+  "q10-lad6144": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to 6144 body tokens"
+   }
+  ]
+ }
+}

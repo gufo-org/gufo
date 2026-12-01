@@ -1,0 +1,49 @@
+// The canonical reranker prompt and its tokenization (docs/FORWARD.md, "Prompt").
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace qrr {
+
+inline constexpr char kDefaultInstruction[] =
+    "Given a web search query, retrieve relevant passages that answer the query";
+inline constexpr int kMaxPairTokens = 8192;
+
+struct BuiltPrompt {
+  std::vector<std::int32_t> ids;  // prefix + body + suffix; the score is read at the last token
+  std::size_t body_tokens{0};     // body tokens before truncation
+  bool truncated{false};
+};
+
+class PromptBuilder {
+ public:
+  // Loads <model_dir>/tokenizer.json (NFC normalizer, Qwen pre-tokenizer, byte-level BPE).
+  static std::unique_ptr<PromptBuilder> Load(const std::string& model_dir, std::size_t vocab,
+                                             std::string* err);
+  ~PromptBuilder();
+  PromptBuilder(const PromptBuilder&) = delete;
+  PromptBuilder& operator=(const PromptBuilder&) = delete;
+
+  // The official transformers snippet: prefix_ids + tokenize(body)[:8192-48] + suffix_ids, where
+  // body = "<Instruct>: {instruction}\n<Query>: {query}\n<Document>: {document}". An empty
+  // instruction selects the default one.
+  [[nodiscard]] BuiltPrompt Build(std::string_view query, std::string_view instruction,
+                                  std::string_view document, int max_tokens = kMaxPairTokens) const;
+
+  [[nodiscard]] const std::vector<std::int32_t>& prefix_ids() const { return prefix_; }
+  [[nodiscard]] const std::vector<std::int32_t>& suffix_ids() const { return suffix_; }
+  // Token ids of an arbitrary string (special-token strings are parsed, NFC applied).
+  [[nodiscard]] std::vector<std::int32_t> Encode(std::string_view text) const;
+
+ private:
+  PromptBuilder();
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  std::vector<std::int32_t> prefix_, suffix_;
+};
+
+}  // namespace qrr

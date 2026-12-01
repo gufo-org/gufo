@@ -8,6 +8,7 @@
     "minimax_h3",
     "qwen",
     "qwen3_asr",
+    "qwen3_reranker",
     "qwen3_tts",
     "qwen38_flash_next",
     "qwen_image_21"

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "qwen3_reranker",
+  "target": "gufo_qwen3_reranker",
+  "kind": "static",
+  "purpose": "Qwen3-Reranker host tier (configuration, probe, prompt template and tokenization) under its ROCm runtime gufo_qwen3_reranker_hip.",
+  "consumers": []
+}

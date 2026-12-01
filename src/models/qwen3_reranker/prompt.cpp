@@ -1,0 +1,87 @@
+#include "prompt.hpp"
+
+#include <gufo/ext/families/qwen/text/tokenizer.hpp>
+
+#include <fstream>
+#include <sstream>
+
+namespace qrr {
+namespace {
+
+constexpr char kPrefix[] =
+    "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the "
+    "Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n";
+constexpr char kSuffix[] = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
+}  // namespace
+
+struct PromptBuilder::Impl {
+  std::unique_ptr<gufo::tokenization::QwenTokenizer> tok;
+};
+
+PromptBuilder::PromptBuilder() : impl_(std::make_unique<Impl>()) {}
+PromptBuilder::~PromptBuilder() = default;
+
+std::unique_ptr<PromptBuilder> PromptBuilder::Load(const std::string& model_dir, std::size_t vocab,
+                                                   std::string* err) {
+  std::ifstream f(model_dir + "/tokenizer.json", std::ios::binary);
+  if (!f) {
+    if (err) *err = "cannot read " + model_dir + "/tokenizer.json";
+    return nullptr;
+  }
+  std::ostringstream ss;
+  ss << f.rdbuf();
+  const std::string json = ss.str();
+  std::string msg;
+  auto tok = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(json, vocab, &msg);
+  if (!tok) {
+    if (err) *err = "tokenizer.json: " + msg;
+    return nullptr;
+  }
+  std::unique_ptr<PromptBuilder> b(new PromptBuilder());
+  b->impl_->tok = std::move(tok);
+  b->prefix_ = b->Encode(kPrefix);
+  b->suffix_ = b->Encode(kSuffix);
+  if (b->prefix_.size() != 39 || b->suffix_.size() != 9) {
+    if (err) *err = "unexpected template token counts (" + std::to_string(b->prefix_.size()) + "/" +
+                    std::to_string(b->suffix_.size()) + "); the tokenizer does not match the reference";
+    return nullptr;
+  }
+  return b;
+}
+
+std::vector<std::int32_t> PromptBuilder::Encode(std::string_view text) const {
+  gufo::tokenization::TokenizerOptions o;
+  o.add_bos = false;
+  o.add_eos = false;
+  o.parse_special_tokens = true;
+  const auto ids = impl_->tok->Encode(text, o);
+  return std::vector<std::int32_t>(ids.begin(), ids.end());
+}
+
+BuiltPrompt PromptBuilder::Build(std::string_view query, std::string_view instruction,
+                                 std::string_view document, int max_tokens) const {
+  std::string body;
+  body.reserve(document.size() + query.size() + 96);
+  body += "<Instruct>: ";
+  body += instruction.empty() ? std::string_view(kDefaultInstruction) : instruction;
+  body += "\n<Query>: ";
+  body += query;
+  body += "\n<Document>: ";
+  body += document;
+  std::vector<std::int32_t> b = Encode(body);
+  BuiltPrompt out;
+  out.body_tokens = b.size();
+  const std::size_t cap = static_cast<std::size_t>(max_tokens) - prefix_.size() - suffix_.size();
+  if (b.size() > cap) {
+    b.resize(cap);  // the document's tail is cut; prefix and suffix are always kept
+    out.truncated = true;
+  }
+  out.ids.reserve(prefix_.size() + b.size() + suffix_.size());
+  out.ids.insert(out.ids.end(), prefix_.begin(), prefix_.end());
+  out.ids.insert(out.ids.end(), b.begin(), b.end());
+  out.ids.insert(out.ids.end(), suffix_.begin(), suffix_.end());
+  return out;
+}
+
+}  // namespace qrr
