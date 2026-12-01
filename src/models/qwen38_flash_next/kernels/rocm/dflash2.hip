@@ -732,112 +732,128 @@ __global__ void __launch_bounds__(kTkThreads)
 }
 
 // ---- candidate path walk: block per session, thread per rank dim ------------
+// Wave 0 then scores, ranks and samples the 16 candidates one per lane
+// (lanes 16-31 mirror 0-15); the order-dependent float sums still run in
+// candidate (or score) order, so every value matches a serial walk.
 __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
   __shared__ float red[8][kTopK];
-  __shared__ float corr[kTopK];
   __shared__ int pred;  // the candidate chosen for the previous proposal
   const SelectSeq& q = b.seq[blockIdx.x];
   const int r = threadIdx.x, w = r / 32, l = r % 32;
+  // a proposal's successor rows and hidden value do not depend on the
+  // previous pick: the next proposal's load while this one is chosen
+  float sf[kTopK], hid = 0.f;
+  const auto load = [&](int j) {
+#pragma unroll
+    for (int c = 0; c < kTopK; ++c)
+      sf[c] = q.sf[((size_t)j * kTopK + c) * kRank + r];
+    hid = q.hid[j * kRank + r];
+  };
+  if (q.n > 0)
+    load(0);
   for (int j = 0; j < q.n; ++j) {
     const float* pr =
         j == 0 ? q.pa : q.pf + ((size_t)(j - 1) * kTopK + pred) * kRank;
-    const float a = pr[r] * q.hid[j * kRank + r];
+    const float a = pr[r] * hid;
+    float v[kTopK];
+#pragma unroll
+    for (int c = 0; c < kTopK; ++c)
+      v[c] = a * sf[c];
+    if (j + 1 < q.n)
+      load(j + 1);
 #pragma unroll
     for (int c = 0; c < kTopK; ++c) {
-      const float v = wsum(a * q.sf[((size_t)j * kTopK + c) * kRank + r]);
+      const float sv = wsum(v[c]);
       if (l == 0)
-        red[w][c] = v;
+        red[w][c] = sv;
     }
     __syncthreads();
-    if (r < kTopK) {
+    if (w == 0) {
+      const int c = l % kTopK;
       float t = 0.f;
       for (int x = 0; x < 8; ++x)
-        t += red[x][r];
-      corr[r] = t;
-    }
-    __syncthreads();
-    if (r == 0) {
-      float sc[kTopK], mx = -INFINITY;
-      int best = 0;
-      for (int c = 0; c < kTopK; ++c) {
-        const float z = q.vals[j * kTopK + c] + corr[c];
-        sc[c] = cap > 0.f ? cap * tanhf(z / cap) : z;
-        if (sc[c] > mx) {
-          mx = sc[c];
-          best = c;
-        }
-      }
+        t += red[x][c];
+      const float z = q.vals[j * kTopK + c] + t;
+      const float sc = cap > 0.f ? cap * tanhf(z / cap) : z;
+      float mx = sc;
+#pragma unroll
+      for (int o = 8; o > 0; o /= 2)
+        mx = fmaxf(mx, __shfl_xor(mx, o, 32));
+      // the first candidate with the best score
+      const int best = __ffsll((long long)__ballot(sc == mx && l < kTopK)) - 1;
       int tok;
       float conf;
+      int chosen;
       if (q.temperature <= 0.f) {
-        float z = 0.f;
-        for (int c = 0; c < kTopK; ++c)
-          z += __expf(sc[c] - mx);
+        const float e = __expf(sc - mx);
+        float zs = 0.f;
+        for (int x = 0; x < kTopK; ++x)
+          zs += __shfl(e, x, 32);
         tok = q.ids[j * kTopK + best];
-        conf = 1.f / z;
-        pred = best;
+        conf = 1.f / zs;
+        chosen = best;
       } else {
-        // candidate order by score (stable: candidate index among ties)
-        int ord[kTopK];
-        for (int c = 0; c < kTopK; ++c)
-          ord[c] = c;
-        for (int x = 1; x < kTopK; ++x)
-          for (int y = x; y > 0 && sc[ord[y]] > sc[ord[y - 1]]; --y) {
-            const int t = ord[y];
-            ord[y] = ord[y - 1];
-            ord[y - 1] = t;
-          }
-        const float t = q.temperature;
-        float p[kTopK], z = 0.f;
-        for (int c = 0; c < kTopK; ++c) {
-          p[c] = __expf((sc[c] - mx) / t);
-          z += p[c];
+        // rank in score order (stable: candidate index among ties)
+        int rank = 0;
+        for (int x = 0; x < kTopK; ++x) {
+          const float o = __shfl(sc, x, 32);
+          rank += o > sc || (o == sc && x < c);
         }
+        const float tt = q.temperature;
+        const float p = __expf((sc - mx) / tt);
+        float zs = 0.f;
+        for (int x = 0; x < kTopK; ++x)
+          zs += __shfl(p, x, 32);
         // top-p over the score order, then min-p against the best
+        const int first = __ffsll((long long)__ballot(rank == 0 && l < kTopK)) - 1;
+        const float p_first = __shfl(p, first, 32);
         float keep_z = 0.f;
         bool cut = false;
+        unsigned kept = 0;
         for (int x = 0; x < kTopK; ++x) {
-          const int c = ord[x];
-          if (cut || p[c] < q.min_p * p[ord[0]]) {
-            p[c] = 0.f;
+          const int cx =
+              __ffsll((long long)__ballot(rank == x && l < kTopK)) - 1;
+          const float px = __shfl(p, cx, 32);
+          if (cut || px < q.min_p * p_first)
             continue;
-          }
-          keep_z += p[c];
-          if (keep_z >= q.top_p * z)
+          kept |= 1u << cx;
+          keep_z += px;
+          if (keep_z >= q.top_p * zs)
             cut = true;
         }
         constexpr unsigned kUnits = 1u << 24;
-        unsigned m[kTopK], total = 0;
-        for (int c = 0; c < kTopK; ++c) {
-          m[c] = (unsigned)floorf(p[c] / keep_z * (float)kUnits);
-          m[c] = min(m[c], kUnits);
-          total += m[c];
-        }
+        const float pk = (kept >> c) & 1u ? p : 0.f;
+        unsigned m = (unsigned)floorf(pk / keep_z * (float)kUnits);
+        m = min(m, kUnits);
+        unsigned total = 0;
+        for (int x = 0; x < kTopK; ++x)
+          total += __shfl(m, x, 32);
         // the remainder (or a rounding excess) to the best candidate: the
         // masses sum to exactly 2^24
-        if (total > kUnits)
-          m[ord[0]] -= total - kUnits;
-        else
-          m[ord[0]] += kUnits - total;
+        if (c == first)
+          m = total > kUnits ? m - (total - kUnits) : m + (kUnits - total);
         const unsigned draw =
             min((unsigned)(q.u[j] * (float)kUnits), kUnits - 1);
         unsigned run = 0;
-        int pick = ord[0];
-        for (int c = 0; c < kTopK; ++c) {
-          run += m[c];
+        int pick = first;
+        for (int x = 0; x < kTopK; ++x) {
+          run += __shfl(m, x, 32);
           if (draw < run) {
-            pick = c;
+            pick = x;
             break;
           }
         }
-        for (int c = 0; c < kTopK; ++c)
-          q.mass[j * kTopK + c] = m[c];
+        if (l < kTopK)
+          q.mass[j * kTopK + c] = m;
         tok = q.ids[j * kTopK + pick];
-        conf = (float)m[pick] / (float)kUnits;
-        pred = pick;
+        conf = (float)__shfl(m, pick, 32) / (float)kUnits;
+        chosen = pick;
       }
-      q.tokens[j] = tok;
-      q.conf[j] = conf;
+      if (l == 0) {
+        q.tokens[j] = tok;
+        q.conf[j] = conf;
+        pred = chosen;
+      }
     }
     __syncthreads();
   }
@@ -1877,10 +1893,13 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
   if (!quantized)
     k_quant_act<<<(qwarps + 7) / 8, 256, 0, s>>>(x, nrows, k, qap, qs, xs,
                                                  type == 10 ? xs16 : nullptr);
-  // gfx1151, 8 rows: 8 waves per 16-row tile beat 2, 4 and 16, and one
-  // 64-value unit in flight per wave beat 2 and 3. The 8-row Q2_K head takes
-  // 6 waves: its 18 128-value units per row split evenly (1.3% faster).
-  constexpr int NW = 8, Q2NW = 6;
+  // gfx1151, measured at K 2560 / 4096 / 7680 (cold weights): Q4_K up to 16
+  // rows keeps 8 waves per 16-row tile; wider Q4_K and every Q6_K launch
+  // take 4 (64 rows: gate/up 284 -> 266 us, Q6_K down 166 -> 153 us). The
+  // Q2_K head's 20 128-value units per row take 4 waves up to 8 rows (6 left
+  // waves with 3 or 4 units: 448 -> 392 us) and 2 beyond (56 rows: 1947 ->
+  // 1589 us).
+  constexpr int NW = 8, Q2NW = 4, Q2NWB = 2, NW4 = 8, NW4B = 4, NW6 = 4;
   if (type == 10) {  // Q2_K
     // up to 8 rows: two weight tiles per block (activation loads serve both;
     // more tiles cost registers)
@@ -1897,35 +1916,35 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
       k_gemv_q2k<Q2NW, 1, 4>
           <<<blocks, Q2NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
     else if (nrows <= 16)
-      k_gemv_q2k<NW, 1, 8>
-          <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+      k_gemv_q2k<Q2NWB, 1, 8>
+          <<<blocks, Q2NWB * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
     else if (nrows <= 32)
-      k_gemv_q2k<NW, 2, 8>
-          <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+      k_gemv_q2k<Q2NWB, 2, 8>
+          <<<blocks, Q2NWB * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
     else if (nrows <= 48)
-      k_gemv_q2k<NW, 3, 8>
-          <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+      k_gemv_q2k<Q2NWB, 3, 8>
+          <<<blocks, Q2NWB * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
     else
-      k_gemv_q2k<NW, 4, 8>
-          <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+      k_gemv_q2k<Q2NWB, 4, 8>
+          <<<blocks, Q2NWB * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
     Chk("q2k gemv");
     return;
   }
   if (type == 14) {  // Q6_K
-    LaunchRows<NW>(nrows, [&]<int W, int T, int I>() {
+    LaunchRows<NW6>(nrows, [&]<int W, int T, int I>() {
       k_gemv_q6k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, nrows);
     });
     Chk("q6k gemv");
     return;
   }
   if (nrows <= 8)
-    k_gemv_q4k_mt<NW, 1, 1, 4>
-        <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+    k_gemv_q4k_mt<NW4, 1, 1, 4>
+        <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
   else if (nrows <= 16)
-    k_gemv_q4k_mt<NW, 1, 1, 8>
-        <<<blocks, NW * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+    k_gemv_q4k_mt<NW4, 1, 1, 8>
+        <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
   else
-    LaunchRows<NW>(nrows, [&]<int W, int T, int I>() {
+    LaunchRows<NW4B>(nrows, [&]<int W, int T, int I>() {
       k_gemv_q4k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
     });
   Chk("q4k gemv");
