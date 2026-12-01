@@ -1379,12 +1379,12 @@ struct ComponentTextCache::Impl {
                     if (capture && capture->inherits &&
                         wrote(capture->dependencies))
                       capture->inherits->pins.push_back(pin);
-                  std::erase_if(handed_over, [&](const auto& weak) {
-                    const auto coverage = weak.lock();
-                    if (coverage && wrote(coverage->provides))
+                  for (const auto& weak : handed_over)
+                    if (const auto coverage = weak.lock();
+                        coverage && wrote(coverage->provides))
                       coverage->pins.push_back(pin);
-                    return !coverage;
-                  });
+                  std::erase_if(handed_over,
+                                [](const auto& c) { return c.expired(); });
                 }
               } catch (const std::bad_alloc&) {
               }
@@ -1846,22 +1846,6 @@ struct ComponentTextCache::Impl {
     // A write a later capture inherits chunks from is not unused: that
     // capture, whose prompt extends it, would fail with it. A chosen write
     // is flagged until discarded, so no capture starts inheriting from it.
-    // The queue may also have moved a superseded write's chunks, which a
-    // capture still inherits, into any queued write: while such chunks are
-    // unwritten, keep every write.
-    {
-      const std::lock_guard lock(mutex);
-      const auto unwritten = [](const auto& dependency) {
-        return !dependency.Written() && !dependency.Lost();
-      };
-      std::erase_if(handed_over, [](const auto& c) { return c.expired(); });
-      if (std::ranges::any_of(handed_over, [&](const auto& weak) {
-            const auto coverage = weak.lock();
-            return coverage &&
-                   std::ranges::any_of(coverage->provides, unwritten);
-          }))
-        return;
-    }
     for (std::size_t i = 0; i < pending_durable.size(); ++i) {
       std::shared_ptr<DurableCapture> capture;
       {
@@ -1873,7 +1857,9 @@ struct ComponentTextCache::Impl {
           continue;
         capture->discarding = true;
       }
-      if (!queue->DiscardPending(capture->manifest.checkpoint)) {
+      // The queue keeps a write it moved another write's chunks into: a
+      // capture may inherit them before that write's completion says so.
+      if (!queue->DiscardPending(capture->manifest.checkpoint, true)) {
         const std::lock_guard lock(mutex);
         capture->discarding = false;
       }
@@ -2180,8 +2166,9 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
       sizeof(DurableCapture) + sizeof(ComponentSnapshot) +
       capture_tokens.size() * sizeof(cache::Token) + capture_input.size() +
       descriptors.size() * sizeof(cache::DiskComponent) +
+      sizeof(ChunkCoverage) +
       pieces * (sizeof(cache::DiskPayload) + sizeof(cache::PersistenceSource) +
-                sizeof(Copy) + 256);
+                sizeof(Copy) + 256 + 2 * sizeof(cache::PersistenceDependency));
   // A full ledger reclaims RAM checkpoints and retries, as staging does
   // below; with nothing left to reclaim, or no pending-write slot for the
   // write (see ReclaimFor), the capture is refused.

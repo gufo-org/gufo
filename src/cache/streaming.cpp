@@ -1185,9 +1185,17 @@ struct PersistenceQueue::Impl {
         }
         // As for discarded jobs, dependents take over or see the loss
         // before the completion runs.
+        // Its pins leave the stats here, with the move, so the heirs'
+        // share is never counted twice.
         if (!succeeded) {
-          std::lock_guard guard(mutex);
-          HandOver(*active);
+          {
+            std::lock_guard guard(mutex);
+            HandOver(*active);
+            stats.pinned_bytes -= active->pinned_bytes_;
+            active->pinned_bytes_ = 0;
+            ++generation;
+          }
+          wake.notify_all();
         }
         if (completed) {
           try {
@@ -1260,7 +1268,7 @@ struct PersistenceQueue::Impl {
     try {
       Reserve(nullptr, release);
       Move(job, nullptr);
-    } catch (const std::bad_alloc&) {
+    } catch (...) {
       Unmark();
     }
     failed = nullptr;
@@ -1662,13 +1670,15 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   impl_->wake.notify_all();
   return accepted;
 }
-bool PersistenceQueue::DiscardPending(CheckpointId id) {
+bool PersistenceQueue::DiscardPending(CheckpointId id, bool keep_heirs) {
   std::unique_ptr<PersistenceJob> discarded;
   {
     std::lock_guard guard(impl_->mutex);
     for (auto& job : impl_->pending) {
       if (!job || job->manifest_.checkpoint != id)
         continue;
+      if (keep_heirs && job->transferred_sources_)
+        return false;
       // Queued writes that inherited its shared chunks keep them: they take
       // over the sources. Without room for that, they fail with it.
       auto& chosen = impl_->chosen;
@@ -1678,10 +1688,11 @@ bool PersistenceQueue::DiscardPending(CheckpointId id) {
       try {
         impl_->Reserve(nullptr, release);
         impl_->Move(*job, nullptr);
-      } catch (const std::bad_alloc&) {
+      } catch (...) {
         impl_->Unmark();
       }
       Impl::LoseKept(*job);
+      ++impl_->generation;
       impl_->stats.pinned_bytes -= job->pinned_bytes_;
       --impl_->stats.pending;
       ++impl_->stats.superseded;
@@ -1692,6 +1703,8 @@ bool PersistenceQueue::DiscardPending(CheckpointId id) {
   }
   if (!discarded)
     return false;
+  // A heir may be ready now: wake the worker before the callback runs.
+  impl_->wake.notify_all();
   discarded.reset();
   if (impl_->completed) {
     try {

@@ -35,6 +35,8 @@ Persistence queue (`src/cache/streaming.hpp`):
   refuses a dependency that is lost or that no queued job holds. A coalesced,
   displaced or discarded job's source moves to the earliest queued job that
   requires it.
+- `PersistenceQueue::DiscardPending` takes an optional `keep_heirs`: it then
+  keeps a job holding sources moved in from another job.
 - `PersistenceQueue::WritesAhead(CheckpointId)` reports how many writes the
   worker runs before a queued one. The worker now picks the oldest job whose
   sources are preserved and dependencies written, not strictly the oldest.

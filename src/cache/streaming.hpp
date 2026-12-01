@@ -255,7 +255,9 @@ public:
   // Queued jobs that inherited its shared files take over those sources.
   // Reports false completion outside the queue lock before returning; counted
   // as superseded work. Drain also waits for this completion callback.
-  bool DiscardPending(CheckpointId);
+  // With `keep_heirs`, a job holding sources moved in from another job is
+  // kept: a capture not yet submitted may inherit them.
+  bool DiscardPending(CheckpointId, bool keep_heirs = false);
   // Writes the worker runs before `id`'s: 0 while active. SIZE_MAX when `id`
   // is not queued, or waits on slot preservation (directly or through an
   // earlier job's dependency), which completes outside the queue.
