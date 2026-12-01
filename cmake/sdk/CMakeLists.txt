@@ -98,6 +98,8 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/GufoExtensionVersion.cmake)
 configure_file("${CMAKE_CURRENT_LIST_DIR}/cmake/GufoExtensionVersion.hpp.in"
   "${generated}/gufo/ext/detail/api_version.hpp" @ONLY)
 add_library(gufo_ext_runtime INTERFACE)
+# public-include holds only stubs that reject the old src/ spelling of
+# internal headers; the headers themselves are under include/gufo/ext/internal.
 target_include_directories(gufo_ext_runtime INTERFACE
   "${CMAKE_CURRENT_LIST_DIR}/include" "${CMAKE_CURRENT_LIST_DIR}/public-include"
   "${generated}")
@@ -130,7 +132,7 @@ endif()
 if(NOT GUFO_EXTENSION_MODULES)
   message(FATAL_ERROR "GUFO_EXTENSION_MODULES names the extensions to build")
 endif()
-set(GUFO_SURFACE_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/public-include")
+set(GUFO_SURFACE_DIGESTS "${CMAKE_CURRENT_LIST_DIR}/surface-digests.txt")
 gufo_extension_build_id(build_id)
 if(NOT build_id STREQUAL GUFO_SDK_BUILD_ID)
   message(FATAL_ERROR "this toolchain does not match the gufo build that "

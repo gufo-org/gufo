@@ -81,7 +81,7 @@ list(APPEND gufo_pr_tests
   check_extension_isolation_test extension_isolation_report
   extension_core_model_includes_gate extension_serving_boundary_gate
   extension_family_graph_gate extension_metadata_test
-  check_target_graph_test extension_link_graph_gate
+  check_target_graph_test extension_link_graph_gate extension_sdk_layout_test
   extension_discovery_test extension_api_policy_test extension_api_surface
   extension_cli_provenance_test extension_module_cli_test
   extension_model_cli_test extension_model_locks_test)
