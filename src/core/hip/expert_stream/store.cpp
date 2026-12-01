@@ -82,6 +82,19 @@ struct ClassRange {
   uint64_t released_at = 0;
 };
 
+/* Whether pages mapped at the end of `range` now need RemapBarrier::Settle
+ * before any table points there. */
+bool NeedsSettle(const ClassRange& range) {
+  return range.mapped < range.high_water &&
+         !mem::RemapBarrier::Clean(range.released_at);
+}
+
+/* After a failed remap barrier, growth that needs one waits this long before
+ * it tries again, twice as long after each further failure: a barrier
+ * costs its flush attempts and a warning. */
+constexpr std::chrono::milliseconds kSettleRetryFirst{100};
+constexpr std::chrono::milliseconds kSettleRetryMax{10000};
+
 hipMemAllocationProp DeviceProp(int device) {
   hipMemAllocationProp prop{};
   prop.type = hipMemAllocationTypePinned;
@@ -135,8 +148,9 @@ void UnmapPages(uint8_t* at, const hipMemGenericAllocationHandle_t* pages,
 /* Maps `bytes` (a multiple of kPageBytes) of new device pages at the end of
  * `range`, reserving the range first; nothing stays held unless it returns
  * kMapped. Pages mapped where the range lost pages before are reached only
- * after RemapBarrier::Settle, which this runs when needed (kUnsettled when it
- * fails): call it on the thread that runs the model, between its launches. */
+ * after RemapBarrier::Settle, which this runs first when needed (kUnsettled
+ * when it fails, before any page is made): call it on the thread that runs
+ * the model, between its launches. */
 enum class MapResult { kMapped, kRefused, kUnsettled };
 MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
                         Chunk& chunk) {
@@ -157,6 +171,11 @@ MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
   }
   if (range.mapped + bytes > range.reserved)
     return MapResult::kRefused;
+  // The device reaches the pages these addresses had before until a barrier
+  // flushed its translations (RemapBarrier). One that begins after they lost
+  // them settles them for whatever is mapped there afterwards.
+  if (NeedsSettle(range) && !mem::RemapBarrier::Settle())
+    return MapResult::kUnsettled;
   uint8_t* const at = range.base + range.mapped;
   std::vector<hipMemGenericAllocationHandle_t> pages;
   for (uint64_t offset = 0; offset < bytes; offset += kPageBytes) {
@@ -176,16 +195,6 @@ MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
       hipMemSetAccess(at, bytes, &access, 1) != hipSuccess) {
     UnmapPages(at, pages.data(), pages.size());
     return MapResult::kRefused;
-  }
-  // The device reaches the pages these addresses had before until a barrier
-  // flushed its translations (RemapBarrier): settle before any table points
-  // here.
-  if (range.mapped < range.high_water &&
-      !mem::RemapBarrier::Clean(range.released_at) &&
-      !mem::RemapBarrier::Settle()) {
-    UnmapPages(at, pages.data(), pages.size());
-    range.released_at = mem::RemapBarrier::Stamp();
-    return MapResult::kUnsettled;
   }
   chunk.base = at;
   chunk.bytes = bytes;
@@ -779,8 +788,14 @@ struct Store::Impl {
   std::vector<Chunk> chunks;
   std::vector<ClassRange> ranges;  // per size class, with device pages
   int device = 0;
-  bool device_pages = false;          // DevicePagesAvailable at Create
-  bool pages_refused = false;         // until chunks are freed
+  bool device_pages = false;   // DevicePagesAvailable at Create
+  bool pages_refused = false;  // until chunks are freed
+  /* After a failed remap barrier (stamped settle_failed_at): growth that
+   * needs one waits until settle_retry, settle_backoff after the failure. A
+   * barrier that succeeds after it, here or elsewhere, ends the back-off. */
+  std::chrono::steady_clock::time_point settle_retry{};
+  std::chrono::milliseconds settle_backoff{0};
+  uint64_t settle_failed_at = 0;
   std::vector<uint32_t> chunk_first;  // first slot index of each chunk
   /* Per-layer device tables of each expert's weight base (slot data or stage
    * row) with pinned host mirrors of what was uploaded, and the hit/miss
@@ -1007,14 +1022,26 @@ struct Store::Impl {
           end > range.mapped
               ? (end - range.mapped + kPageBytes - 1) / kPageBytes * kPageBytes
               : kPageBytes;
+      if (settle_backoff.count() != 0 &&
+          mem::RemapBarrier::Clean(settle_failed_at)) {
+        settle_backoff = std::chrono::milliseconds{0};
+        settle_retry = {};
+      }
+      if (NeedsSettle(range) && std::chrono::steady_clock::now() < settle_retry)
+        return false;
       const MapResult mapped = MapClassPages(device, range, bytes, chunk);
       if (mapped == MapResult::kUnsettled) {
-        // Not the heap: a later growth tries again.
+        // Not the heap: a later growth tries again, after a back-off.
+        settle_backoff =
+            std::clamp(2 * settle_backoff, kSettleRetryFirst, kSettleRetryMax);
+        settle_retry = std::chrono::steady_clock::now() + settle_backoff;
+        settle_failed_at = mem::RemapBarrier::Stamp();
         gufo::server::Logger::LogFormatted(
             gufo::server::LogLevel::kWarn, policy.log_tag.c_str(),
             "expert cache pages not settled at %.2f GiB: the remap barrier "
-            "failed",
-            static_cast<double>(stats.cache_bytes) / kGiB);
+            "failed; growth tries again in %lld ms",
+            static_cast<double>(stats.cache_bytes) / kGiB,
+            static_cast<long long>(settle_backoff.count()));
         return false;
       }
       if (mapped != MapResult::kMapped) {
