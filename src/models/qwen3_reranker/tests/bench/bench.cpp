@@ -45,9 +45,6 @@ int main(int argc, char** argv) {
       opts.max_batch_tokens = std::atoi(next().c_str());
     else if (a == "--no-trim")
       opts.last_layer_trim = false;
-    else if (a == "--no-canon")
-      opts.canonical_tiling =
-          false;  // tile every pair from position 0 (the pre-canonical tiling)
     else if (a == "--profile")
       opts.profile = true;
     else if (a == "--repeat")

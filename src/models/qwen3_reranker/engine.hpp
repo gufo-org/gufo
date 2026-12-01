@@ -13,21 +13,23 @@
 
 namespace gufo::models::qwen3_reranker {
 
+// The runner uses the defaults. The tests and the bench change them to check
+// that every setting returns the same bits, and to time the stages.
 struct EngineOptions {
-  int max_batch_tokens{
-      49152};  // tokens per forward; a longer sequence runs alone
-  bool last_layer_trim{true};  // exact: last layer's Q/attention/O/FFN only for
-                               // each pair's last row
-  bool profile{
-      false};  // per-stage GPU timing (adds events; sums into Profile())
-  bool dump_hidden{false};  // keep the fp32 final hidden row of every pair
+  // Tokens per forward; a longer sequence runs alone.
+  int max_batch_tokens{49152};
+  // Exact: the last layer's Q, attention, O and FFN run only for each pair's
+  // last row.
+  bool last_layer_trim{true};
+  // Per-stage GPU timing (adds events; sums into Profile()).
+  bool profile{false};
+  // Keep the fp32 final hidden row of every pair.
+  bool dump_hidden{false};
   // Canonical tiling: every pair's query tiles are split at the pair's own
-  // boundary (the token after the marker below), in every path, so a prefix row
-  // runs the identical tile and WMMA sequence whether the prefix is shared or
-  // recomputed per pair.
-  bool canonical_tiling{true};
-  // Token ids of "<Document" and ">:" (Qwen3 tokenizer): the boundary is the
-  // index just past their first occurrence.
+  // boundary (the token after the marker below), in every path, so a prefix
+  // row runs the identical tile and WMMA sequence whether the prefix is shared
+  // or recomputed per pair. Token ids of "<Document" and ">:" (Qwen3
+  // tokenizer): the boundary is the index just past their first occurrence.
   std::vector<std::int32_t> boundary_marker{75692, 26818};
 };
 
@@ -62,7 +64,7 @@ public:
                std::size_t shared_prefix = 0);
 
   // The pair's canonical boundary: the index just past the first boundary
-  // marker in `ids`, 0 when absent or when tiling is off. A shared prefix must
+  // marker in `ids`, 0 when absent. A shared prefix must
   // have exactly this length for every pair.
   [[nodiscard]] std::size_t Boundary(
       const std::vector<std::int32_t>& ids) const;

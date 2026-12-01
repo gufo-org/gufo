@@ -170,7 +170,7 @@ struct Engine::Impl {
 
   std::size_t BoundaryOf(const std::vector<std::int32_t>& ids) const {
     const auto& mk = opts.boundary_marker;
-    if (!opts.canonical_tiling || mk.empty() || ids.size() < mk.size())
+    if (mk.empty() || ids.size() < mk.size())
       return 0;
     for (std::size_t i = 0; i + mk.size() <= ids.size(); ++i) {
       if (std::equal(mk.begin(), mk.end(),
@@ -411,7 +411,7 @@ Status Engine::Impl::Forward(
   // then are the pair's own rows instead of the shared ones), so the tile table
   // of a prefix row is the same with or without sharing.
   std::vector<int> bnd(static_cast<std::size_t>(P), 0);
-  if (shared == 0 && opts.canonical_tiling) {
+  if (shared == 0) {
     for (int p = 0; p < P; ++p) {
       const std::size_t b = BoundaryOf(*batch[static_cast<std::size_t>(p)]);
       if (b > 0 &&
@@ -677,7 +677,7 @@ Status Engine::Score(const std::vector<std::vector<std::int32_t>>& seqs,
                    " does not start with the declared shared prefix";
           return Status::kInvalid;
         }
-        if (m.opts.canonical_tiling && m.BoundaryOf(seqs[q]) != shared_prefix) {
+        if (m.BoundaryOf(seqs[q]) != shared_prefix) {
           if (err)
             *err = "sequence " + std::to_string(q) +
                    ": the shared prefix is not this pair's canonical boundary";
