@@ -30,15 +30,15 @@ BIOS:
 1. In the BIOS, set the GPU's dedicated memory (UMA frame buffer or iGPU
    memory size) to its minimum, 512 MiB.
 2. Add these kernel parameters to the boot command line (on NixOS,
-   `boot.kernelParams`). For 128 GiB of RAM they give the GPU 124 GiB and leave
-   4 GiB to the system:
+   `boot.kernelParams`): the GPU gets all the memory the kernel manages
+   (`MemTotal`, less than the installed RAM) except 4 GiB for the system.
+   With 128 GiB of RAM and a `MemTotal` of 125,635 MiB, that is
+   `amdgpu.gttsize=121539 ttm.pages_limit=31113984`. For another `MemTotal`:
 
-   ```text
-   amdgpu.gttsize=126976 ttm.pages_limit=32505856
+   ```sh
+   gtt=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 - 4096 ))
+   echo "amdgpu.gttsize=$gtt ttm.pages_limit=$(( gtt * 256 ))"
    ```
-
-   For another size, `amdgpu.gttsize` is your RAM in MiB minus 4096, and
-   `ttm.pages_limit` is that value times 256 (4 KiB pages).
 3. Allow unlimited locked memory: `LimitMEMLOCK=infinity` for a systemd
    service, or `memlock unlimited` in `/etc/security/limits.d/` for your
    user.
@@ -47,7 +47,7 @@ Reboot and check (`gufo diagnose` warns on a low GTT and prints these values):
 
 ```sh
 cat /sys/class/drm/card*/device/mem_info_vram_total   # 536870912 (512 MiB)
-cat /sys/class/drm/card*/device/mem_info_gtt_total    # about your RAM minus 4 GiB
+cat /sys/class/drm/card*/device/mem_info_gtt_total    # MemTotal minus 4 GiB, in bytes
 ulimit -l                                             # unlimited
 ```
 
