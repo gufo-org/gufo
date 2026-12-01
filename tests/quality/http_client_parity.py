@@ -202,7 +202,9 @@ def image_cases(case, https, http, secure_port, p):
          base=f"https://user@127.0.0.1:{secure_port}")
     case("image http", "error:image URL must use HTTPS or a base64 data URL", "/", base=http)
     # curl sent these bytes raw; they are percent-encoded as in a redirect.
-    case("image non-ASCII path", "ok", "/caf\u00e9 x", seen="/caf%C3%A9%20x")
+    # Windows passes argv in the ANSI code page, not UTF-8; servers get URLs from JSON.
+    if sys.platform != "win32":
+        case("image non-ASCII path", "ok", "/caf\u00e9 x", seen="/caf%C3%A9%20x")
     case("image proxy ignored", ok, "/status/200", env={"https_proxy": p, "all_proxy": p})
     size = int(ok[3:])
     case("image budget exact", ok, "/status/200", budget=size)
@@ -283,8 +285,8 @@ def main():
                     problems.append("the bearer token reached the proxy")
             if opt.get("public") and secure.records:
                 problems.append("the origin was reached")
-            if "seen" in opt and secure.records[-1][0].split(" ")[1] != opt["seen"]:
-                problems.append(f"origin saw {secure.records[-1][0]}")
+            if "seen" in opt and [r[0].split(" ")[1] for r in secure.records[-1:]] != [opt["seen"]]:
+                problems.append(f"origin saw {[r[0] for r in secure.records[-1:]]}")
             if "timeout" in opt and seconds > 5:
                 problems.append(f"took {seconds:.1f} s")
             print(f"{'FAIL' if problems else 'ok':4} {name}: {got} {'; '.join(problems)}")
