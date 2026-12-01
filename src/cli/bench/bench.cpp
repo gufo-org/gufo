@@ -266,8 +266,9 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
     return std::nullopt;
   }
 
-  if (!speculative_explicit && !opt.dspark_model_path.empty()) {
-    opt.speculative_backend = "dspark";
+  if (!speculative_explicit) {
+    opt.speculative_backend =
+        ImpliedSpeculativeBackend(opt.dflash_model_path, opt.dspark_model_path);
   }
   try {
     (void)SpeculativeConfigFor(opt.speculative_backend, opt.mtp_model_path,

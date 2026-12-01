@@ -303,6 +303,11 @@ place loading immediately before memory in the rendered card:
    output: the mixed workload asks for a detailed summary
    and a story (generic prose, `workload: prose`); the repetitive workload
    asks the model to copy the passage word for word (`workload: repetition`).
+   Chat models may reason before copying (Inkling 2 Mini spends 256 tokens
+   on it even with thinking off); `workload: raw-copy` sends the prefix and
+   passage as one text completion (`/v1/completions`) ending in a copy cue,
+   so the copy starts at the first generated token. Gufo's text completions
+   carry no `gufo` usage block; their prefill follows from the token counts.
    The AR depth table uses the prose task; keep one AR workload for each
    fixed depth and batch configuration instead of repeating it by text category.
    The table's `workloads` map retains `single-<spec>` and

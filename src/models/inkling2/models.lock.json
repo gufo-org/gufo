@@ -52,6 +52,23 @@
             "sha256": "3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0"
           }
         ]
+      },
+      "dflash2": {
+        "source": {
+          "hf": "gufo-org/Inkling-2-Mini-DFlash2-GGUF",
+          "revision": "96e03104870e60b3ac1220ed24150bba9c4eb5a6"
+        },
+        "include": [
+          "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+            "size": 300207584,
+            "sha256": "cdc7f89ee6e257a3639ec2a2eec202931ad83ef5c757d7885f6f32b4173ed421"
+          }
+        ]
       }
     }
   }

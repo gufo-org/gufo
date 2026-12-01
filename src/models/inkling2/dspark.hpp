@@ -10,6 +10,10 @@
 // head applied to h_i + W_o(latent_i) + b_o, latent_i depending on the previous
 // proposal. The drafter only proposes: Engine::Verify checks every proposal
 // exactly, so its arithmetic is not part of the model's numerical contract.
+//
+// The same class also runs incoai's DFlash2 drafter (dflash2.cpp): five
+// sliding-window layers over the same four features, fused by one projection,
+// and a candidate selector instead of the Markov head.
 #pragma once
 
 #include <cstddef>
@@ -41,11 +45,13 @@ public:
   /// positions [first, valid) are injected (after a restore the context
   /// starts again at the restored position, and drafts attend to what there
   /// is); `f` is the Markov context of position f_pos.
+  static constexpr int kMaxLayers = 5;
   struct State {
-    void* k[3] = {};
-    void* v[3] = {};
-    std::size_t cap[3] = {};  // rows (window layers: rings)
-    float* f = nullptr;       // [2304]
+    void* k[kMaxLayers] = {};
+    void* v[kMaxLayers] = {};
+    std::size_t cap[kMaxLayers] = {};  // rows (window layers: rings)
+    bool window[kMaxLayers] = {};      // layer keeps a window (a ring)
+    float* f = nullptr;                // [2304]
     std::size_t first = 0, valid = 0;
     std::size_t f_pos = static_cast<std::size_t>(-1);
   };
@@ -62,8 +68,21 @@ public:
   Drafter& operator=(const Drafter&) = delete;
 
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
-  /// Whether layer l keeps only a window (a ring of `ring` rows).
+  /// Whether layer l of the DSpark drafter keeps only a window (a ring of
+  /// `ring` rows).
   [[nodiscard]] static bool WindowLayer(int l) { return l != 1; }
+  /// Whether this is the DFlash2 drafter.
+  [[nodiscard]] bool dflash2() const { return d2_ != nullptr; }
+  /// The drafter's context layers, and whether layer l keeps a window.
+  [[nodiscard]] int layers() const { return d2_ ? 5 : 3; }
+  [[nodiscard]] bool window_layer(int l) const {
+    return d2_ ? true : WindowLayer(l);
+  }
+  /// Context rows a window layer reads (the cache keeps them).
+  [[nodiscard]] std::size_t window_rows() const {
+    return d2_ ? kD2Window : kWindow;
+  }
+  static constexpr std::size_t kD2Window = 2048;
 
   /// Optional in-pass capture of a row's Markov context vector (`dst`: device
   /// [2304] floats) during Inject.
@@ -85,9 +104,17 @@ public:
     int n = 0;
   };
   void InjectRows(hipStream_t s, std::span<const Rows> rows);
+  /// DFlash2 prefill injection: the features as F16 ([n][4][2304]) through
+  /// dense F16 GEMMs (every row the same whatever the chunking; decode
+  /// steps' rows take the int8 GEMVs). The engine provides the scratch
+  /// (PrefillScratchFloats of its ubatch) before the first call.
+  [[nodiscard]] static std::size_t PrefillScratchFloats(int rows);
+  void SetPrefillScratch(float* scratch, int rows);
+  void InjectPrefill16(hipStream_t s, State& st, const _Float16* feats,
+                       std::size_t pos0, int n);
   /// Whether Propose can run at `pos` (context and Markov state present).
-  [[nodiscard]] static bool Ready(const State& st, std::size_t pos) {
-    return pos > 0 && st.valid == pos && st.f_pos == pos - 1;
+  [[nodiscard]] bool Ready(const State& st, std::size_t pos) const {
+    return pos > 0 && st.valid == pos && (d2_ || st.f_pos == pos - 1);
   }
   /// After proposal i (1-based) with the probabilities so far: whether to
   /// draft the next one.
@@ -123,10 +150,21 @@ public:
   };
   void ProposeBatch(hipStream_t s, std::span<Request> requests);
 
+  /// The DFlash2 implementation (dflash2.hpp).
+  struct D2;
+
 private:
   Drafter() = default;
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<D2> d2_;
+  [[nodiscard]] bool OpenDflash2(const std::string& path, const Target& target,
+                                 std::string* error);
+  /// The rows of every session behind one read of the context weights (a
+  /// session's rows in chunks when they exceed one GEMV).
+  void D2Inject(hipStream_t s, std::span<const Rows> rows);
+
+  void D2ProposeBatch(hipStream_t s, std::span<Request> requests);
   std::size_t weight_bytes_ = 0;
 };
 

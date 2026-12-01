@@ -5,9 +5,10 @@
 // history. The 8 full-attention visits are append rows (the whole history); the
 // 40 sliding-window visits are window rows (the last 1024). Everything else
 // (conv state, logits of the last token, position and block framing) is private
-// state that is valid only at its exact boundary. With a DSpark drafter the
-// drafter's context rows (two window layers, one global layer, same row shape)
-// and its Markov vector join them, so a restored prompt keeps its proposals.
+// state that is valid only at its exact boundary. With a drafter its context
+// rows (DSpark: two window layers and one global layer; DFlash2: five layers
+// with windows of 2048; same row shape) and DSpark's Markov vector join them,
+// so a restored prompt keeps its proposals.
 //
 // Host-side arithmetic only (no HIP): the engine access lives in
 // SessionStateAccess (state_layout.cpp), the single place that knows how a
@@ -38,7 +39,7 @@ inline constexpr cache::Rows kRowsPerChunk = 256;
 inline constexpr cache::Rows kWindowRows = 1024;
 inline constexpr std::size_t kMetaBytes = 64;
 /// Drafter layers after the 48 target visits: visit kVisits + l.
-inline constexpr std::uint32_t kDraftLayers = 3;
+inline constexpr std::uint32_t kMaxDraftLayers = 5;
 inline constexpr std::size_t kDraftFBytes = 2304 * 4;  // Markov vector, F32
 
 enum class Part : std::uint8_t { kMeta, kLogits, kConv, kKey, kValue, kDraftF };
@@ -77,12 +78,22 @@ struct StateMeta {
 };
 static_assert(sizeof(StateMeta) == kMetaBytes);
 
+/// The context layers a drafter adds to a session (none: layers == 0).
+struct DraftShape {
+  std::uint32_t layers = 0;
+  cache::Rows window = kWindowRows;  // rows a window layer keeps
+  std::array<bool, kMaxDraftLayers> global{};
+  /// The shape of `drafter` (null: none). Defined in state_layout.cpp.
+  [[nodiscard]] static DraftShape Of(const class Drafter* drafter);
+};
+
 class StateLayout {
 public:
   /// `ring_rows`: rows of one sliding-window ring (at least window + chunk -
-  /// 1). `drafter`: the session also holds a DSpark drafter's context.
+  /// 1, also for the drafter's windows). `drafter`: the drafter context the
+  /// session also holds.
   StateLayout(const Inkling2Config& config, std::uint32_t ring_rows,
-              bool drafter = false);
+              DraftShape drafter = {});
 
   [[nodiscard]] std::span<const StateComponent> components() const {
     return components_;

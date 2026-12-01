@@ -100,7 +100,8 @@ Inkling2CacheAdapter::Inkling2CacheAdapter(std::shared_ptr<Engine> engine,
                                            cache::Identity identity,
                                            bool durable, std::size_t plan_step)
     : engine_(std::move(engine)),
-      layout_(engine_->config(), engine_->ring_rows(), engine_->has_drafter()),
+      layout_(engine_->config(), engine_->ring_rows(),
+              DraftShape::Of(engine_->drafter())),
       identity_(std::move(identity)),
       durable_(durable),
       plan_step_(plan_step) {

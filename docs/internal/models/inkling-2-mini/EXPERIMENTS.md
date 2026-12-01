@@ -86,6 +86,54 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Drafter Q8_0 GEMVs with four blocks of loads in flight per wave (Nov 29) | propose −0.03 ms, kept: standalone they already stream at 193–213 GB/s |
 | A proposal head of the first token ids, as the Qwen draft vocabulary (Nov 27) | not built: ids are not in frequency order here (the first 65,536 cover 25% of prose tokens, the 65,536 largest `markov_w1` rows 98.8%, the 32,768 largest 90.6%) |
 
+## DFlash2
+
+Measured November 29–30, 2026: incoai's DFlash2 drafter, HTTP, eight chat
+prompts of 400 tokens, single user unless noted.
+
+| Variant | Result |
+| --- | --- |
+| Q8_0 drafter (every matrix Q8_0, 538 MB) instead of Q4_K_M | same drafts (44.2% against 43.4% of proposals kept with all seven verified), layers 2.5 ms against 1.9 per proposal: slower |
+| Q2_K FFN, or Q2_K for every layer matrix | 2.97 / 2.76 tokens per cycle against 3.17; −1.7% / −6.5% |
+| `fc`, selector and convolution projections kept Q8_0 beside Q4_K_M | +0.5% greedy, within noise sampled; not the published recipe |
+| K-quant GEMVs on F32 activations (Qwen's small-batch quant GEMM, or the generic `kk::Gemm`) | about 100 GB/s, layers 2.4 to 3.5 ms; also fewer kept drafts with every draft verified (39.4% against 43.6% for the int8 path) although the products agree to 1e-2: not explained |
+| Q4_K GEMV with 4 or 16 waves per tile, or 2 to 3 superblock halves in flight per wave | slower than 8 waves, one in flight |
+| Head as the Q8_0 rows themselves, or a draft-only Q4_K copy | 2.6 ms / 1.2 ms per proposal against 0.9 + 0.2 for the Q2_K shortlist; the Q4_K copy is 0.5% slower greedy, equal sampled |
+| Head rows: the 65,536 or 98,304 largest DSpark `markov_w1` rows (Q8_0 head) | +0.6% only; a prefix of the token ids −35% (ids are not frequency ordered, the control tokens are at the end) |
+| Coupled draws over the whole vocabulary (head weights between the candidates, the target's linear draw order), stopping or falling back to the 16 candidates on a draw between them | kept drafts 0.77 → 0.82, but fewer drafted per cycle: −2 to −4% sampled |
+| `--draft-tokens` 3 to 7 | 90.1 to 90.4 tok/s: the width policy already stops early (a verified row costs about 5 ms) |
+| DSpark's calibration prior for DFlash2 | the greedy policy stopped verifying the 0.4–0.5 bin after three early rejections (3.00 tokens per cycle against 3.26 with the measured prior) |
+| Rejection sampling (min(1, p/q), residual) instead of the coupled draw | no gain possible: the coupled draw's acceptance already equals the maximal coupling (first draft 0.772 against E[Σ min(p, q)] 0.778, Nov 30) |
+| 1-bit head sketch (sign or two levels, per 32 / 128 / row) for the shortlist | the true top 16 within its top 64 to 512 only 0.67–0.86 (2-bit: 0.994–1.0); 2-bit with larger groups saves ~20 MB |
+| Two 16-row weight tiles per wave in the Q4_K GEMV (each activation load feeds both) | slower at every width (64 rows: qkv 113 → 183 µs): wide batches are bound by the WMMA epilogue, not by activation traffic |
+| Pruning verify rows after the first core pass (logit-lens or drafter prior) | not built: the lens agrees with the final token 6–11% before the coda, and a perfect predictor bounds it at ~6.8% |
+| Next GEMV's weights read into the MALL by extra blocks of the attention and residual-norm kernels (cached reads ~950 GB/s against 240 from DRAM) | those GEMVs 30–45% faster (wo 28 → 15 µs) but the attention 24 → 40 µs and the norms 9 → 20 µs: +53 µs per proposal |
+| 12 or 16 waves per 16-row tile for the few-block GEMVs (o, down, conv, injected K/V) | no change: their loss is the launch ramp and tail (a plain 5.3 MB read takes 25.5 µs, the GEMV 37) |
+| Q4_K waves taking 128-value halves of a superblock (as Q6_K now does) | slower (gate+up 95 → 104 µs at 8 rows) |
+| Q2_K group scales applied after one WMMA per group instead of in the int8 operand | 820 → 842 µs |
+| Four 16-row tiles per Q2_K head block, or one | 4: 174 VGPRs, 784 µs; 1: 833 µs; 2 (kept): 715 µs |
+| Low-rank (SVD) head for the shortlist | rank 1,024: true top 16 within its top 64 only 0.65 |
+| Width by the long-run rate (argmax E[W] − λ·cost(W), λ = running tokens/ms) instead of each cycle's E[W]/cost(W) | offline on 2,403 full-width cycles +0.9 to +1.2% greedy, −0.2 to +0.7% sampled; over HTTP −0.3% greedy, +0.7 / 0% seeded sampled, 0% at 8K: fewer rows verified, same rate |
+| Acceptance estimate also by the request's recent acceptance (running average, 5 bins) | offline −0.2 to −0.8%: the drafter's probability already carries it. A perfect predictor would give +18% |
+| Target decode attention with smaller splits (window layers 128 → 64 or 32 keys per split, global layers half the chunk) | AR decode at 512 / 8K / 32K within ±0.3% (32-key splits 1.5% slower): the attention already overlaps the decode weight prefetch |
+| Tree verification: a sibling row with the drafter's runner-up candidate beside a chain draft (EAGLE-2 / SpecInfer style) | not built. Measured at 1,775 first rejections (every draft verified): the target's token is the runner-up 34% of the time greedy (45% at the first draft, under 20% at drafts 6–7) and 26% sampled. A sibling row reads its own experts (a second row already costs 5.1 ms, ~70% new experts), and on 2,403 full-width cycles a sibling pays only if it costs under half a chain row and the runner-up hits at least 40–60% of the time: −0.5 to −1.6% at full row cost, +1.2% / +2.6% even if it always hit. MoE verification cost follows the union of routed experts (MoE-Spec, arXiv 2602.16052), so trees suit dense targets (Nov 30) |
+| The convolution's first side in the coefficient GEMV's epilogue (side-0 rows permuted at load so a 16-row tile holds both taps of 8 groups; bit-identical) | proposal 2.35 ms either way: the epilogue blocks take what the separate kernel took |
+| Verification cost model with a context term (a fixed cost per step from the global visits, the per-row steps of the short-context table) instead of the table scaled by the one-row cost | offline at 16K costs (2,403 full-width cycles): true, scaled and short-context tables within 0.3% of each other (Nov 30) |
+| Window visits of a verification step in one block per key block for all rows, as the global visits (splits of absolute 128- or 160-key blocks, exact against decode) | 8K: 6 and 8 rows −0.24 / −0.5 ms, 2 to 4 rows +0 to +0.35 ms, plain decode +0.08 to +0.2 ms (9 splits or uneven 160-key splits): window visits are bound by latency and parallelism, not by their 4 MB reads (Nov 30) |
+| Decode attention K tiles read two whole rows per load instruction and staged through LDS (bit-identical) | isolated 30K-key read 690 → 530 µs, but decode at 2K +0.09 to +0.24 ms and 30K −0.1 to +0.03 ms, 4-row verification +0.13 ms: the LDS tile halves the blocks per CU. A cache layout with each kv head's 16-key tile contiguous reads the same keys in 590 µs in isolation, no faster than the real kernel's ~600 µs per global visit; the sequential ceiling is 506 (Nov 30) |
+| Batched verification capped at 16 rows | at 8 users every step hit the cap with 93% of the drafts kept; 32 rows with the cost prior extended (8 users: 24–30 rows) +7 to +12% |
+| Prefill injection through the decode steps' int8 GEMVs in 64-row chunks (kept until Nov 30) | 16.2 ms per 2,165-row ubatch (~12 TOPS: each 16-row weight block reads the whole activation tile again), prefill 1.3–2.4% behind AR |
+| The same GEMV arithmetic as a GEMM (128 weight rows per block, eight per-wave partial sums kept so every output is bit-identical to the GEMV) | 11.6 ms: bound by the per-32-value scale epilogue (about five float operations per output per WMMA pair; gfx1151 has no packed F32 ops, and the compiler already dual-issues) |
+| Prefill injection through F16 WMMA dense GEMMs (`k_gemm4` / `k_g128` with Q4_K / Q6_K weights dequantised per 64-value chunk; kept) | 7.5 ms per 2,049 rows, about 31 TFLOPS (the target's Q8_0 dense GEMM measures 28.5 on the same shapes); rows agree with a CPU product to 3e-4 against 5e-3 for the int8 path, and kept drafts at 8K rose 71.6% → 73.0% |
+| 2,048- or 4,096-row injection chunks instead of 1,024 | 4,096 rows: K/V 15 ms against 2 × 4.3 (operands and outputs leave the 32 MB MALL); 2,048 rows 6 to 14% slower than 1,024 isolated |
+| Grouped item order for the K-quant dense GEMMs (eight items take each row group in turn, sharing cached weight rows) | 7.57 against 7.59 ms per 2,049 rows: no gain |
+| Skipping the rows no window reads (injection only within 2,048 rows before a checkpoint or the pass end; kept) | the same drafts (in-pass checkpoint test bit-exact); saves little in serving: the cache plans in-pass checkpoints mid-step (2,048, 6,144, 18,432, ...), and each 4,096-token step's end window is injected because the model runner does not see later steps' checkpoints |
+| Several sessions' verification rows on a global visit through `attn_decode_segs` (each session's rows read its K/V once, as `attn_decode_rows` does for one session; kept) only from 8,192 tokens of context | short prompts, 8 users (where the gate leaves the per-row kernel): 144 / 145 / 163 against 159–164 for the other builds. The two low runs drafted a third less from their first requests on (about 1.1 drafts per cycle); one of six runs of the ungated build did the same, so it is the batched width policy settling low, not the kernel. No gain from the gate: every context takes the kernel |
+| Narrower widths on ~10K-token questions about a pasted `engine.cpp` (calibrated survival scaled by 0.95 to 0.8, replayed on 316 logged cycles) | within ±1% of the policy's widths: DFlash2's probabilities stay calibrated there (kept/estimated 0.90–0.96 against 0.94–1.07 on chat); its drafts are just no better than DSpark's there (2.74 against 2.93 tokens kept per cycle on the same question; DSpark's global layer reads the code), and each DFlash2 cycle costs more |
+| A drafter window of 8,192 tokens instead of the checkpoint's 2,048 (rings and checkpoints sized to match) on the same questions | the same drafts kept (162 / 216 / 182 against 162 / 216 / 183 tokens): the drafter makes no use of the farther context, so the gap is the drafter's, not its window's. 8K-context chat 84.9 → 79.3 tok/s (longer attention) |
+| Copy-first from a source beyond DFlash2's window after 4 matching generated tokens (6 kept) | raw-copy 8K 201 → 254 like 6 tokens, but 64K 157 → 156 (6 tokens: 192): shorter matches pick wrong sources and the copy back-off then stops copying |
+| Prompt lookup with 3 to 8 matching tokens (instead of 12) on the same questions | at the drafter's 41–78 first rejections per request the copy would be right 1–10 times, while proposing more wrong tokens than right ones at 3 tokens; without tree verification a copy replacing a draft also loses where the drafter was right: not built |
+
 ## Host
 
 | Variant | Result |

@@ -5,13 +5,21 @@
       "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
       "patterns": [
         "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-        "mmproj-BF16.gguf",
-        "dspark-Inkling-2-Mini-Q8_0.gguf"
+        "mmproj-BF16.gguf"
       ],
       "required": [
         "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-        "mmproj-BF16.gguf",
-        "dspark-Inkling-2-Mini-Q8_0.gguf"
+        "mmproj-BF16.gguf"
+      ]
+    },
+    "inkling2-dflash2": {
+      "repo": "gufo-org/Inkling-2-Mini-DFlash2-GGUF",
+      "revision": "96e03104870e60b3ac1220ed24150bba9c4eb5a6",
+      "patterns": [
+        "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
+      ],
+      "required": [
+        "Inkling-2-Mini-DFlash2-Q4_K_M.gguf"
       ]
     }
   },
@@ -22,10 +30,10 @@
       "asset": "inkling2",
       "target": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
       "projector": "mmproj-BF16.gguf",
-      "draft_asset": "inkling2",
-      "draft": "dspark-Inkling-2-Mini-Q8_0.gguf",
-      "draft_option": "--dspark-model",
-      "mode": "dspark",
+      "draft_asset": "inkling2-dflash2",
+      "draft": "Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+      "draft_option": "--dflash-model",
+      "mode": "dflash2",
       "sampling": "provider",
       "thinking_off_reasons": true,
       "suites": [

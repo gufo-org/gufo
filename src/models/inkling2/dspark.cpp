@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "src/models/inkling2/dflash2.hpp"
 #include "src/models/inkling2/hip/dspark.hpp"
 #include "src/models/inkling2/hip/fast.hpp"
 #include "src/models/inkling2/hip/kernels.hpp"
@@ -165,6 +166,13 @@ std::unique_ptr<Drafter> Drafter::Open(const std::string& path,
     if (!impl->reader)
       throw std::runtime_error(err);
     const GgufReader& r = *impl->reader;
+    if (r.FindTensor("selector_hidden.weight") != nullptr) {
+      // incoai's DFlash2 drafter (llama.cpp's DFlash2 layout)
+      impl.reset();
+      if (!d->OpenDflash2(path, target, error))
+        return nullptr;
+      return d;
+    }
     if (r.GetMetadataString("general.architecture").value_or("") != "dflash")
       throw std::runtime_error("not a DFlash/DSpark GGUF");
     // llama.cpp's layout (#32218): per-layer ctx_mix (already softmaxed),
@@ -427,6 +435,11 @@ Drafter::~Drafter() = default;
 void Drafter::Inject(hipStream_t s, State& st, const float* feats,
                      std::size_t pos0, int n,
                      std::span<const InjectCapture> captures) {
+  if (d2_) {
+    const Rows r{.st = &st, .feats = feats, .pos0 = pos0, .n = n};
+    D2Inject(s, std::span<const Rows>(&r, 1));
+    return;
+  }
   Impl& I = *impl_;
   if (n <= 0)
     return;
@@ -513,6 +526,10 @@ void Drafter::Inject(hipStream_t s, State& st, const float* feats,
 }
 
 void Drafter::InjectRows(hipStream_t s, std::span<const Rows> rows) {
+  if (d2_) {
+    D2Inject(s, rows);
+    return;
+  }
   Impl& I = *impl_;
   int m = 0;
   for (const auto& r : rows)
@@ -611,6 +628,10 @@ int Drafter::Propose(hipStream_t s, State& st, std::int32_t anchor,
 }
 
 void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
+  if (d2_) {
+    D2ProposeBatch(s, req);
+    return;
+  }
   Impl& I = *impl_;
   const int S = static_cast<int>(req.size());
   if (S < 1 || S > kMaxSessions)

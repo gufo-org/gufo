@@ -5,9 +5,9 @@
       "mode": "off",
       "vision": true
     },
-    "inkling-2-mini/dspark": {
+    "inkling-2-mini/dflash2": {
       "model": "inkling-2-mini",
-      "mode": "dspark",
+      "mode": "dflash2",
       "vision": true
     }
   },
@@ -20,7 +20,7 @@
       "priority": 10,
       "profiles": [
         "inkling-2-mini/off",
-        "inkling-2-mini/dspark"
+        "inkling-2-mini/dflash2"
       ],
       "affects": [
         "*"

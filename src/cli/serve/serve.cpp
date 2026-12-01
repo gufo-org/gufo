@@ -1860,8 +1860,9 @@ int RunServe(std::span<const char* const> args) {
           static_cast<std::size_t>(reasoning_budget);
 
     server::TextSpeculativeConfig speculative_config;
-    if (speculative_backend.empty() && !dspark_model_path.empty()) {
-      speculative_backend = "dspark";
+    if (speculative_backend.empty()) {
+      speculative_backend =
+          ImpliedSpeculativeBackend(dflash_model_path, dspark_model_path);
     }
     if (speculative_backend.empty() || speculative_backend == "off") {
       speculative_config.backend = server::TextSpeculativeBackend::kDisabled;
