@@ -328,7 +328,7 @@ public:
   void CopyNativeKeys(const Session& s, const __half* rows, std::uint32_t first,
                       std::uint32_t count, bool pooled,
                       const qwen::vision::DeviceRope* rope, __half* destination,
-                      hipStream_t stream) const;
+                      hipStream_t stream, bool draft = false) const;
 
   struct Options {
     /// The model's per-launch operator table (required).
@@ -725,6 +725,10 @@ public:
     return options_.max_speculative;
   }
   [[nodiscard]] bool has_mtp() const noexcept { return model_->has_mtp(); }
+  /// The heads of every trunk layer (see DeviceModel).
+  [[nodiscard]] const MixerHeads& trunk_heads() const noexcept {
+    return model_->trunk_heads();
+  }
 
 private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
@@ -1210,6 +1214,10 @@ private:
   mutable bool wide_pass_running_{false};
   [[nodiscard]] Scratch RowScratch(const Scratch& base,
                                    std::uint32_t offset) const;
+  /// The same view for rows whose GDN and attention activations have the
+  /// widths of `heads`.
+  [[nodiscard]] Scratch RowScratch(const Scratch& base, std::uint32_t offset,
+                                   const MixerHeads& heads) const;
   void UseScratch(const Scratch& scratch) const;
   bool DenseBatch(const DeviceTensor& w, const float* x, float* out,
                   std::uint32_t rows, std::string* error_msg) const;
