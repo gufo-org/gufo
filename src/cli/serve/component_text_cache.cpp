@@ -2166,7 +2166,8 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
       sizeof(DurableCapture) + sizeof(ComponentSnapshot) +
       capture_tokens.size() * sizeof(cache::Token) + capture_input.size() +
       descriptors.size() * sizeof(cache::DiskComponent) +
-      sizeof(ChunkCoverage) +
+      // inherits and coverage, a few pins each.
+      2 * (sizeof(ChunkCoverage) + 4 * sizeof(cache::DiskReadPin)) +
       pieces * (sizeof(cache::DiskPayload) + sizeof(cache::PersistenceSource) +
                 sizeof(Copy) + 256 + 2 * sizeof(cache::PersistenceDependency));
   // A full ledger reclaims RAM checkpoints and retries, as staging does

@@ -1354,7 +1354,8 @@ void CoalescedAncestorHandsSourcesToItsDescendant() {
     }
     auto stats = queue.Stats();
     assert(stats.superseded == 1 && stats.coalesced == 1);
-    assert(!queue.DiscardPending({3}));
+    // The heir holding them is kept from a discard that keeps heirs.
+    assert(!queue.DiscardPending({4}, true));
     // Its own dependencies on them are gone: it is ready behind the anchor.
     assert(queue.WritesAhead({4}) == 2);
     idle = true;

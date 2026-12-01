@@ -142,9 +142,10 @@ struct DiskReadStats {
   std::uint64_t bytes{}, filesystem_ns{}, checksum_ns{};
   bool verification_cached{};
 };
-// Optional piece lease. acquire runs before touching staging; release runs on
-// every exit, including acquire/read failure, and must not throw. Neither runs
-// under index locks.
+// Optional staging lease, held over up to two pieces at once (writes and
+// verification fill one while checksumming the other). acquire runs before
+// touching staging; release runs on every exit, including acquire/read
+// failure, and must not throw. Neither runs under index locks.
 struct DiskStagingAccess {
   std::function<void()> acquire, release;
 };

@@ -16,8 +16,9 @@ Disk store (`src/cache/disk.hpp`):
 - A streamed publication may leave the checksum of a chunk another
   checkpoint already published at 0, with or without new sources: the store
   takes the published checksum and verifies the file against it.
-- A publication that fails before writing its manifest removes the payload
-  files it created instead of keeping them as orphans until reclamation.
+- A publication that fails before its manifest rename is attempted removes
+  the payload files and temporary manifest it created instead of keeping
+  them as orphans until reclamation.
 - `DiskStore::ReclaimOrphans` and `WaitForReclamation` are safe to call
   concurrently. A failed reclamation is reported to every
   `WaitForReclamation` call until the next `ReclaimOrphans`, which clears it,
@@ -41,5 +42,5 @@ Persistence queue (`src/cache/streaming.hpp`):
   worker runs before a queued one. The worker now picks the oldest job whose
   sources are preserved and dependencies written, not strictly the oldest.
 
-Existing callers keep compiling and behave as before. They must be rebuilt
-against the new headers.
+Existing callers keep compiling; the behaviour changes are listed above. They
+must be rebuilt against the new headers.

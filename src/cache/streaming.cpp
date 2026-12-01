@@ -1088,8 +1088,9 @@ struct PersistenceQueue::Impl {
             wake.wait(guard, [&] { return stopped || stats.pending != 0; });
             if (stopped)
               return;
-            // A lost dependency fails its job unwritten; the job's own
-            // sources are then lost too, so its dependents follow.
+            // A lost dependency fails its job unwritten. Its own sources go
+            // to dependents that do not need what it lacked (HandOver); the
+            // rest are lost, so dependents needing them follow.
             const auto lost =
                 std::ranges::find_if(pending, [](const auto& job) {
                   return job &&
@@ -1098,6 +1099,7 @@ struct PersistenceQueue::Impl {
                 });
             if (lost != pending.end()) {
               doomed = std::move(*lost);
+              poll = kPreservationPoll;
               HandOver(*doomed);
               stats.pinned_bytes -= doomed->pinned_bytes_;
               --stats.pending;
@@ -1191,6 +1193,8 @@ struct PersistenceQueue::Impl {
           {
             std::lock_guard guard(mutex);
             HandOver(*active);
+            // Its pins go with its budget: what no heir took is dropped.
+            std::vector<PersistenceSource>().swap(active->sources_);
             stats.pinned_bytes -= active->pinned_bytes_;
             active->pinned_bytes_ = 0;
             ++generation;

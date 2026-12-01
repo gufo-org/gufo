@@ -592,8 +592,9 @@ void ManyPayloads() {
       assert(events[i] == "syncfs:" + (dir.path / "v2/tmp").string());
     assert(events[batches] == "sync:" + (dir.path / "v2/tmp").string());
   }
-  // Crashes and sync failures in a later batch leave only reclaimable orphans,
-  // including payloads an earlier batch already renamed into place.
+  // Crashes in a later batch leave only reclaimable orphans, including
+  // payloads an earlier batch already renamed into place; a sync failure
+  // before the manifest removes them instead.
   for (auto [step, occurrence] :
        {std::pair{DiskPublicationStep::kPayloadWritten, 200},
         std::pair{DiskPublicationStep::kPayloadSynced, 150},
@@ -766,10 +767,12 @@ void Failures() {
       Directory streamed;
       DiskStore store(ledger, streamed.path, 1 << 20);
       fail_write = 1;
+      helper_wrote = false;
       Reject([&] {
         (void)store.PublishStream(Id(301), manifest, sources, staging);
       });
       fail_write = -1;
+      assert(helper_wrote);
       // Nothing refers to what it wrote: it is gone, manifest included.
       assert(store.Entries().empty() && store.Stats().managed_bytes == 0 &&
              Managed(streamed.path) == 0);
