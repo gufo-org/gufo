@@ -2226,6 +2226,11 @@ if (BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_target_graph_test.py ${CMAKE_BINARY_DIR})
   set_tests_properties(check_target_graph_test PROPERTIES
     LABELS "cpu;repository" TIMEOUT 60)
+  add_test(NAME extension_sdk_layout_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/extension_sdk_layout_test.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(extension_sdk_layout_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
 endif()
 
 if (BUILD_TESTING)

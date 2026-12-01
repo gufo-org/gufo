@@ -134,6 +134,15 @@ executable (5.6 KB of `.text`, 24.6 KB of `.hip_fatbin`); the rest was linked
 already. Windows refuses both kinds of link in module mode, since `gufo.exe`
 doesn't export that code yet.
 
+The SDK stages the public headers under `include/gufo/ext/` and the private
+headers they reach (the non-`include/` entries of `SURFACE`) under
+`include/gufo/ext/internal/`, mirroring their source paths. It rewrites every
+staged `#include "src/..."` to that location, so internal paths can move
+between releases without breaking modules. `public-include/` keeps one stub
+per private header at its source path, which fails with the public header to
+include instead. Because the staged copies are rewritten, the SDK carries the
+source digests in `surface-digests.txt` for the build identity.
+
 `gufo_extension_build_id()` hashes the public headers in `SURFACE`, the API
 version, compilers and their versions, ROCm, global flags, GPU architecture,
 build type and sanitizers, and writes `build/<dir>/extension-build-id.txt`.
