@@ -18,6 +18,12 @@ namespace gufo::models::qwen3_reranker {
 struct EngineOptions {
   // Tokens per forward; a longer sequence runs alone.
   int max_batch_tokens{49152};
+  // Attention key slots per forward (2 KiB of K and 2 KiB of V each). Every
+  // pair holds its own copy of the keys it reads: a shared prefix runs once
+  // but is copied into each pair's slots, so a long query beside many short
+  // documents needs far more slots than tokens. The default holds a full
+  // token batch of ordinary pairs; a sequence over it runs alone.
+  int max_kv_slots{98304};
   // Exact: the last layer's Q, attention, O and FFN run only for each pair's
   // last row.
   bool last_layer_trim{true};

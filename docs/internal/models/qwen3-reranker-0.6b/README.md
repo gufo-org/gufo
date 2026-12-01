@@ -28,7 +28,8 @@ are sections of Gufo's own documentation at `c14cef2d`. Changes made here:
 - `config.json`, the probe and the safetensors header are read with the core
   readers (`gufo/ext/json.hpp`, `gufo/ext/safetensors.hpp`) instead of a
   private JSON parser.
-- No environment variables. The micro-batch budget is fixed at 49,152 tokens,
+- No runtime environment variables. The micro-batch budget is fixed at 49,152
+  tokens and 98,304 attention key slots,
   the shared prefix and the last-layer trim are always on, and the
   pre-canonical tiling path is gone. A request's `truncate` alone decides
   whether an over-length pair is cut. Profiling and margin dumps moved to
@@ -36,6 +37,9 @@ are sections of Gufo's own documentation at `c14cef2d`. Changes made here:
 - The prompt frame is built from the shared Qwen control tokens
   (`kImStart`, `kImEnd`); the rendered text is checked against
   `tests/goldens/render.json` from `reference/run_official.py`.
+- The query, instruction and document are tokenized as text: a control-token
+  string in them is not a control token, unlike the model card's snippet
+  (FORWARD.md, "Prompt"). The goldens follow (`run_official.py refresh`).
 - Tests take `--model` on the command line and the goldens directory is
   compiled in, as for Inkling 2 Mini.
 - The host and HIP tiers link `gufo_core`.
@@ -89,15 +93,16 @@ new baseline.
 | --- | --- |
 | `qwen3_reranker_probe_test` | Probe and resolve on synthetic model directories (CPU, CTest `qwen3_reranker.probe`) |
 | `qwen3_reranker_prompt_test [--model DIR]` | Rendered template text against `tests/goldens/render.json` (CPU, CTest `qwen3_reranker.prompt`); with a model also the token IDs of all 447 golden pairs against the HF tokenizer, including the 705-token NFD pair, truncation and special tokens in documents |
-| `qwen3_reranker_engine_test --model DIR [--full] [--max-tokens N]` | GPU: accuracy and rank rules against the fp32 reference on the three golden sets, and every guarantee in [QUALITY.md](QUALITY.md#exactness-guarantees) bit for bit; `--full` adds the 8,192-token pairs |
+| `qwen3_reranker_engine_test --model DIR [--full] [--max-tokens N]` | GPU: accuracy and rank rules against the fp32 reference on the three golden sets, and every guarantee in [QUALITY.md](QUALITY.md#exactness-guarantees) bit for bit; `--full` adds the 8,192-token pairs. CTest `qwen3_reranker.engine` (label `qwen3-reranker-gpu`) runs it with the model directory in `GUFO_QWEN3_RERANKER_MODEL`, and skips without one |
 | `qwen3_reranker_bench --model DIR --ids IDS` | GPU: timing (`--repeat`, `--replicate`, `--profile` per stage), margin dumps (`--out`) for the byte gate, and the variations the guarantees cover (`--batch`, `--no-trim`, `--order`, `--shared-prefix`) |
 | `tests/oracle/bytecmp.py A B` | Byte gate between two dumps or two directories of dumps |
 | `tests/oracle/compare_ref.py DUMP REF PAIRS` | A dump against the fp32 reference: error statistics, top-1, top-5, Kendall tau |
-| `reference/run_official.py` | `render`: the template goldens; `goldens`: the golden sets from the HF tokenizer and fp32 transformers runs |
+| `reference/run_official.py` | `render`: the template goldens; `goldens`: the golden sets from the HF tokenizer and fp32 transformers runs; `refresh`: the token IDs from the committed pairs, and the fp32 transformers margins of every pair whose IDs changed (or of all, with `--all`) |
 
-The GPU tests need the model and run by hand. PR CI builds the host code with
-HIP off and runs the two CPU tests; Windows builds run in `devlab-windows` and
-releases.
+The engine test needs the model: Devlab runs `qwen3-reranker-gpu` from the
+checked package when the model's paths change, and on release runs. PR CI
+builds the host code with HIP off and runs the two CPU tests; Windows builds
+run in `devlab-windows` and releases.
 
 ## Possible improvements
 

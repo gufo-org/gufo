@@ -22,7 +22,18 @@
       "title": "Qwen3-Reranker-0.6B",
       "category": "rerank",
       "asset": "reranker",
-      "service": "rerank"
+      "service": "rerank",
+      "ctest": {
+        "labels": [
+          "qwen3-reranker-gpu"
+        ],
+        "rules": [
+          "rerank"
+        ],
+        "environment": {
+          "GUFO_QWEN3_RERANKER_MODEL": "asset"
+        }
+      }
     }
   },
   "rules": [

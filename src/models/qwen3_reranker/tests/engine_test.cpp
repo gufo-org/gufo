@@ -1,7 +1,10 @@
-// GPU test, run by hand: accuracy against the fp32 reference and the bit-exact
-// guarantees (docs/internal/models/qwen3-reranker-0.6b/QUALITY.md).
+// GPU test: accuracy against the fp32 reference and the bit-exact guarantees
+// (docs/internal/models/qwen3-reranker-0.6b/QUALITY.md).
 //
 //   qwen3_reranker_engine_test --model DIR [--full] [--max-tokens N]
+//
+// CTest runs it as qwen3_reranker.engine with the model directory in
+// GUFO_QWEN3_RERANKER_MODEL, and skips it (77) without one.
 //
 // The golden sets (tests/goldens/{g120,g40,long}) are compiled in. --full runs
 // every pair of every set, including the 8,192-token ones; the default keeps
@@ -278,9 +281,20 @@ int main(int argc, char** argv) {
     }
   }
   if (model.empty()) {
-    std::fprintf(stderr, "usage: %s --model DIR [--full] [--max-tokens N]\n",
-                 argv[0]);
-    return 2;
+    // CTest (and Devlab's bundle) pass the model in the environment.
+    if (const char* env = std::getenv("GUFO_QWEN3_RERANKER_MODEL");
+        env != nullptr && env[0] != '\0' && argc == 1) {
+      model = env;
+    } else if (argc == 1) {
+      std::printf(
+          "SKIP: pass --model DIR or set GUFO_QWEN3_RERANKER_MODEL to the "
+          "Qwen3-Reranker-0.6B directory\n");
+      return 77;
+    } else {
+      std::fprintf(stderr, "usage: %s --model DIR [--full] [--max-tokens N]\n",
+                   argv[0]);
+      return 2;
+    }
   }
   const std::string gold = QWEN3_RERANKER_GOLDENS_DIR;
   std::string err;
@@ -371,6 +385,19 @@ int main(int argc, char** argv) {
     auto e2 = Engine::Create(model, o2, &err);
     Check(e2 && Run(*e2, sub) == base,
           "microbatch budget " + std::to_string(budget) + " tokens");
+  }
+  {
+    // A key-slot budget far below the token budget splits the forwards by
+    // slots: with and without a shared prefix, every score keeps its bits.
+    EngineOptions o2;
+    o2.max_kv_slots = 2048;
+    auto e2 = Engine::Create(model, o2, &err);
+    bool ok = e2 && Run(*e2, sub) == base;
+    std::size_t checked = 0, min_p = 1u << 30;
+    for (const auto& s : sets)
+      if (ok && s.name == "g40")
+        ok = PrefixReuse(*e2, s, &checked, &min_p) && checked > 0;
+    Check(ok, "key-slot budget 2048 (full prefill and shared prefix)");
   }
   {
     EngineOptions o2;

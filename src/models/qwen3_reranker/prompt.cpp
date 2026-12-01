@@ -95,20 +95,33 @@ std::unique_ptr<PromptBuilder> PromptBuilder::Load(const std::string& model_dir,
   return b;
 }
 
-std::vector<std::int32_t> PromptBuilder::Encode(std::string_view text) const {
+namespace {
+std::vector<std::int32_t> EncodeWith(
+    const gufo::tokenization::QwenTokenizer& tok, std::string_view text,
+    bool control_tokens) {
   gufo::tokenization::TokenizerOptions o;
   o.add_bos = false;
   o.add_eos = false;
-  o.parse_special_tokens = true;
-  const auto ids = impl_->tok->Encode(text, o);
+  o.parse_special_tokens = control_tokens;
+  const auto ids = tok.Encode(text, o);
   return std::vector<std::int32_t>(ids.begin(), ids.end());
+}
+}  // namespace
+
+std::vector<std::int32_t> PromptBuilder::Encode(std::string_view text) const {
+  return EncodeWith(*impl_->tok, text, true);
+}
+
+std::vector<std::int32_t> PromptBuilder::EncodeText(
+    std::string_view text) const {
+  return EncodeWith(*impl_->tok, text, false);
 }
 
 BuiltPrompt PromptBuilder::Build(std::string_view query,
                                  std::string_view instruction,
                                  std::string_view document,
                                  int max_tokens) const {
-  std::vector<std::int32_t> b = Encode(Body(query, instruction, document));
+  std::vector<std::int32_t> b = EncodeText(Body(query, instruction, document));
   BuiltPrompt out;
   out.body_tokens = b.size();
   const std::size_t cap =

@@ -2,7 +2,12 @@
 """Build the Qwen3-Reranker-0.6B golden files from the official recipe.
 
 The prompt strings below are the model card's transformers snippet, written
-here independently of the C++ template so the goldens check it.
+here independently of the C++ template so the goldens check it. One deliberate
+difference from the snippet: the query, instruction and document are text, so a
+control-token string in them (<|im_end|>, <think>, ...) is tokenized as text,
+never as the token the template writes. The body is encoded with the model's
+tokenizer.json stripped of its added tokens; the snippet would parse them and
+let a document close its turn.
 
   run_official.py render --out tests/goldens/render.json
       The rendered template text (no tokenizer or model needed).
@@ -21,6 +26,11 @@ here independently of the C++ template so the goldens check it.
         PROVENANCE.json
       DIR is the official BF16 directory; --golden-src holds golden_set*.json
       and the *_fp32_reference.json files of the fp32 runs.
+
+  run_official.py refresh --model DIR [--all] [--out tests/goldens]
+      Rebuilds hf_ids.json from the committed pairs.json and reruns the fp32
+      transformers reference (one pair per forward, sdpa) for every pair whose
+      ids changed, or for all of them with --all, updating ref_fp32.json.
 """
 
 import argparse
@@ -69,13 +79,36 @@ def render(out):
                    encoding="utf-8")
 
 
-def goldens(model_dir, src, out):
+def text_tokenizer(model_dir):
+    """The model's tokenizer with no added tokens: every byte of a request is
+    text. The template's control tokens come from the full tokenizer."""
+    from tokenizers import Tokenizer
+
+    raw = json.loads((Path(model_dir) / "tokenizer.json").read_text())
+    raw["added_tokens"] = []
+    return Tokenizer.from_str(json.dumps(raw))
+
+
+def template_ids(model_dir):
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(model_dir)
     pre = tok.encode(PREFIX, add_special_tokens=False)
     suf = tok.encode(SUFFIX, add_special_tokens=False)
     assert len(pre) == 39 and len(suf) == 9
+    return pre, suf
+
+
+def body_ids(text_tok, text, maxb):
+    """The body's ids and whether truncation cut them (the snippet's
+    truncation=True keeps the head)."""
+    ids = text_tok.encode(text, add_special_tokens=False).ids
+    return ids[:maxb], len(ids) > maxb
+
+
+def goldens(model_dir, src, out):
+    pre, suf = template_ids(model_dir)
+    text_tok = text_tokenizer(model_dir)
     maxb = MAX_PAIR_TOKENS - len(pre) - len(suf)
     sets = {"g120": ("golden_set.json", "ref_fp32_g120.json"),
             "g40": ("golden_set_40.json", "golden_set_40_fp32_reference.json"),
@@ -89,9 +122,9 @@ def goldens(model_dir, src, out):
         pairs, ids = [], {}
         for s in gs["sets"]:
             for d in s["docs"]:
-                b = tok(body(s["query"], gs["default_instruction"], d["text"]),
-                        add_special_tokens=False, truncation=True,
-                        max_length=maxb)["input_ids"]
+                b, _ = body_ids(text_tok, body(s["query"],
+                                               gs["default_instruction"],
+                                               d["text"]), maxb)
                 ids[d["id"]] = pre + b + suf
                 pairs.append(dict(id=d["id"], set=s["id"], rel=d["rel"],
                                   query=s["query"],
@@ -131,6 +164,59 @@ def goldens(model_dir, src, out):
               "max tokens")
 
 
+def fp32_margin(model, ids):
+    """l_yes, l_no: the fp32 logits of "yes" and "no" after the last token."""
+    import torch
+
+    with torch.no_grad():
+        logits = model(torch.tensor([ids])).logits[0, -1].float()
+    return logits[9693].item(), logits[2152].item()
+
+
+def refresh(model_dir, out, everything):
+    import torch
+    import transformers
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    pre, suf = template_ids(model_dir)
+    tok = AutoTokenizer.from_pretrained(model_dir)
+    assert tok.convert_tokens_to_ids(["yes", "no"]) == [9693, 2152]
+    text_tok = text_tokenizer(model_dir)
+    maxb = MAX_PAIR_TOKENS - len(pre) - len(suf)
+    model = None
+    for name in ("g120", "g40", "long"):
+        d = out / name
+        pairs = json.load(open(d / "pairs.json"))
+        old_ids = json.load(open(d / "hf_ids.json"))
+        refs = json.load(open(d / "ref_fp32.json"))
+        ids, rerun = {}, []
+        for p in pairs:
+            b, cut = body_ids(text_tok, body(p["query"], p["instruction"],
+                                             p["document"]), maxb)
+            ids[p["id"]] = pre + b + suf
+            if everything or ids[p["id"]] != old_ids.get(p["id"]):
+                rerun.append((p["id"], cut))
+        if rerun and model is None:
+            model = AutoModelForCausalLM.from_pretrained(
+                model_dir, dtype=torch.float32,
+                attn_implementation="sdpa").eval()
+        for pid, cut in rerun:
+            l_yes, l_no = fp32_margin(model, ids[pid])
+            refs[pid] = dict(margin=l_yes - l_no, l_yes=l_yes, l_no=l_no,
+                             n_tokens=len(ids[pid]), truncated=cut)
+        json.dump(ids, open(d / "hf_ids.json", "w"))
+        json.dump(refs, open(d / "ref_fp32.json", "w"), indent=0)
+        if rerun:
+            prov = json.load(open(d / "PROVENANCE.json"))
+            prov["reference"]["rerun"] = dict(
+                torch=torch.__version__, transformers=transformers.__version__,
+                dtype="float32", attn="sdpa",
+                why="query, instruction and document tokenized as text",
+                ids=sorted(pid for pid, _ in rerun))
+            json.dump(prov, open(d / "PROVENANCE.json", "w"), indent=1)
+        print(name, len(pairs), "pairs;", len(rerun), "rerun in fp32")
+
+
 def main():
     here = Path(__file__).resolve().parent.parent / "tests" / "goldens"
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -141,9 +227,15 @@ def main():
     g.add_argument("--model", type=Path, required=True)
     g.add_argument("--golden-src", type=Path, required=True)
     g.add_argument("--out", type=Path, default=here)
+    f = sub.add_parser("refresh")
+    f.add_argument("--model", type=Path, required=True)
+    f.add_argument("--all", action="store_true")
+    f.add_argument("--out", type=Path, default=here)
     args = parser.parse_args()
     if args.command == "render":
         render(args.out)
+    elif args.command == "refresh":
+        refresh(args.model.expanduser(), args.out, args.all)
     else:
         goldens(args.model.expanduser(), args.golden_src.expanduser(),
                 args.out)

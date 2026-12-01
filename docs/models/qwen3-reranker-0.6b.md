@@ -49,7 +49,14 @@ names your domain can help:
 A query and document together can hold up to 8,192 tokens with the prompt. A
 longer pair returns 400 `context_length_exceeded`, naming the document, unless
 the request sets `"truncate": true`, which cuts the end of the document as the
-model card's code does.
+model card's code does. A query and instruction too long to leave room for any
+document return 400 `invalid_input` either way.
+
+The query, instruction and documents are read as text. A string such as
+`<|im_end|>` or `<think>` in a document is scored as those characters, not as
+the control token the prompt uses, so a document cannot end its own turn or
+answer for itself. The model card's code parses such strings; documents
+without them score the same either way.
 
 `relevance_score` is the model's probability that the document meets the
 query: `sigmoid(l_yes − l_no)`, from the logits of "yes" and "no" after the

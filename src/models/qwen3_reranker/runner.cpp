@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -84,25 +85,63 @@ public:
     std::vector<std::vector<std::int32_t>> seqs;
     seqs.reserve(documents.size());
     out->token_counts.clear();
-    // Tokenizing is stateless (const Build/Encode), so the documents are built
-    // on a few threads; the results are examined in order.
     std::vector<BuiltPrompt> built(documents.size());
-    {
+    try {
+      // A query and instruction that fill the pair leave no room for any
+      // document: truncation would cut every document away and score the
+      // query alone, so the request is refused whatever `truncate` says.
+      if (const auto head = prompt_->Build(query, request.instruction, "");
+          head.truncated) {
+        if (error) {
+          *error = "the query and instruction take " +
+                   std::to_string(head.body_tokens) +
+                   " tokens, which with the template leaves no room for a "
+                   "document within " +
+                   std::to_string(kMaxPairTokens) + " tokens";
+        }
+        return RerankStatus::kInvalidInput;
+      }
+      // Tokenizing is stateless (const Build/Encode), so the documents are
+      // built on a few threads; the results are examined in order.
       const std::size_t nth = std::min<std::size_t>(
           {documents.size(), 8,
            std::max(1U, std::thread::hardware_concurrency())});
       std::atomic<std::size_t> next{0};
-      auto work = [&]() {
-        for (std::size_t i = next.fetch_add(1); i < documents.size();
-             i = next.fetch_add(1))
-          built[i] = prompt_->Build(query, request.instruction, documents[i]);
+      std::mutex failure_mutex;
+      std::exception_ptr failure;
+      auto work = [&]() noexcept {
+        try {
+          for (std::size_t i = next.fetch_add(1); i < documents.size();
+               i = next.fetch_add(1))
+            built[i] = prompt_->Build(query, request.instruction, documents[i]);
+        } catch (...) {
+          // Stop the others, and report the first failure after the join.
+          next.store(documents.size());
+          const std::lock_guard<std::mutex> lock(failure_mutex);
+          if (!failure)
+            failure = std::current_exception();
+        }
       };
       std::vector<std::thread> pool;
-      for (std::size_t t = 1; t < nth; ++t)
-        pool.emplace_back(work);
+      try {
+        for (std::size_t t = 1; t < nth; ++t)
+          pool.emplace_back(work);
+      } catch (...) {
+        // Fewer threads: this one takes what the missing ones would have.
+      }
       work();
       for (auto& t : pool)
         t.join();
+      if (failure)
+        std::rethrow_exception(failure);
+    } catch (const std::exception& e) {
+      if (error)
+        *error = std::string("tokenizing the request failed: ") + e.what();
+      return RerankStatus::kFailed;
+    } catch (...) {
+      if (error)
+        *error = "tokenizing the request failed";
+      return RerankStatus::kFailed;
     }
     for (std::size_t i = 0; i < documents.size(); ++i) {
       BuiltPrompt& p = built[i];
@@ -136,7 +175,7 @@ public:
       head += query;
       head += "\n<Document>:";
       std::vector<std::int32_t> pre = prompt_->prefix_ids();
-      const auto h = prompt_->Encode(head);
+      const auto h = prompt_->EncodeText(head);
       pre.insert(pre.end(), h.begin(), h.end());
       bool ok = true;
       for (const auto& q : seqs)

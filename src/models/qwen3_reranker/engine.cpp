@@ -685,18 +685,34 @@ Status Engine::Score(const std::vector<std::vector<std::int32_t>>& seqs,
         }
       }
     }
+    // Key slots a sequence of the attention plan owns: 32-aligned, holding
+    // its prefix keys and its own (BuildAttnPlan).
+    const auto aligned = [](std::size_t n) { return (n + 31) / 32 * 32; };
+    // A pair's slots: with a shared prefix, one sequence over the prefix and
+    // its own rows; without, its canonical boundary splits it in two, and the
+    // second half also holds the keys before the boundary.
+    const auto pair_slots = [&](const std::vector<std::int32_t>& s) {
+      if (shared_prefix > 0)
+        return aligned(s.size());
+      const std::size_t b = m.BoundaryOf(s);
+      return b > 0 && b < s.size() ? aligned(b) + aligned(s.size())
+                                   : aligned(s.size());
+    };
     std::size_t i = 0;
     while (i < seqs.size()) {
       std::vector<const std::vector<std::int32_t>*> batch;
-      std::size_t tokens = 0;
       std::size_t j = i;
-      tokens = shared_prefix;
+      std::size_t tokens = shared_prefix;
+      std::size_t slots = aligned(shared_prefix);
       while (j < seqs.size() &&
              (batch.empty() ||
-              tokens + seqs[j].size() - shared_prefix <=
-                  static_cast<std::size_t>(m.opts.max_batch_tokens))) {
+              (tokens + seqs[j].size() - shared_prefix <=
+                   static_cast<std::size_t>(m.opts.max_batch_tokens) &&
+               slots + pair_slots(seqs[j]) <=
+                   static_cast<std::size_t>(m.opts.max_kv_slots)))) {
         batch.push_back(&seqs[j]);
         tokens += seqs[j].size() - shared_prefix;
+        slots += pair_slots(seqs[j]);
         ++j;
       }
       const Status st = m.Forward(

@@ -36,7 +36,10 @@ public:
   // The official transformers snippet: prefix_ids + tokenize(body)[:8192-48] +
   // suffix_ids, where body = "<Instruct>: {instruction}\n<Query>:
   // {query}\n<Document>: {document}". An empty instruction selects the default
-  // one.
+  // one. The body is the request's text (EncodeText): a control-token string in
+  // it is text, never the turn or role tokens the template writes.
+  // The model card's snippet parses them (split_special_tokens=false), which
+  // lets a document close the user turn and answer for itself.
   [[nodiscard]] BuiltPrompt Build(std::string_view query,
                                   std::string_view instruction,
                                   std::string_view document,
@@ -56,9 +59,13 @@ public:
   [[nodiscard]] const std::vector<std::int32_t>& suffix_ids() const {
     return suffix_;
   }
-  // Token ids of an arbitrary string (special-token strings are parsed, NFC
-  // applied).
+  // Token ids of template text: control-token strings are parsed, NFC
+  // applied.
   [[nodiscard]] std::vector<std::int32_t> Encode(std::string_view text) const;
+  // Token ids of request text: every byte is text, so a control-token string
+  // is never a control token. NFC applied.
+  [[nodiscard]] std::vector<std::int32_t> EncodeText(
+      std::string_view text) const;
 
 private:
   PromptBuilder();

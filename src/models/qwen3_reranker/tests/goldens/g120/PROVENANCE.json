@@ -11,7 +11,21 @@
   "transformers": "5.24.1",
   "dtype": "float32",
   "model": "Qwen3-Reranker-0.6B e61197ed BF16 weights run as fp32",
-  "attn": "sdpa"
+  "attn": "sdpa",
+  "rerun": {
+   "torch": "2.14.1",
+   "transformers": "5.17.0",
+   "dtype": "float32",
+   "attn": "sdpa",
+   "why": "query, instruction and document tokenized as text",
+   "ids": [
+    "q05-d9",
+    "q09-d6",
+    "q10-d1",
+    "q10-d2",
+    "q10-d6"
+   ]
+  }
  },
  "documents": {
   "q00-d0": [

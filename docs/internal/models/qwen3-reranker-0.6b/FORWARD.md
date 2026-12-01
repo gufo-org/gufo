@@ -16,14 +16,21 @@ search query, retrieve relevant passages that answer the query`:
 ```
 
 - The template prefix (39 tokens) and suffix (9 tokens) are tokenized on their
-  own. The body (`<Instruct>: ...<Document>: {document}`) is tokenized as one
-  string, with the NFC normalizer and with special-token strings parsed. No
-  BOS token. `prompt.cpp` builds the frame from the shared Qwen control tokens;
+  own, with their control tokens. The body (`<Instruct>: ...<Document>:
+  {document}`) is tokenized as one string of text, with the NFC normalizer: a
+  control-token string in the query, instruction or document (`<|im_end|>`,
+  `<think>`, ...) is text, never the token the template writes. The model
+  card's snippet parses them, which lets a document close the user turn and
+  write the answer's start; Gufo writes control tokens only where the template
+  puts them, as its chat templates do. No BOS token. `prompt.cpp` builds the frame from the shared Qwen control tokens;
   `tests/goldens/render.json` holds the reference text.
 - The body is cut from the right to `8192 - 39 - 9 = 8144` tokens. The prefix
   and suffix are always kept, so the total is at most 8,192. A request with
   `truncate` false (the default) that holds an over-length pair returns
   `kInputTooLong`; `truncate: true` cuts the tail like the card's snippet.
+  A query and instruction that leave no room for any document are refused
+  (`kInvalidInput`) whatever `truncate` says: cutting would score the query
+  alone, the same for every document.
 - Positions run 0..n-1 for every pair. Nothing is padded.
 
 ## Score
@@ -91,8 +98,12 @@ sequence's result does not depend on where it sits in the pack.
 ## Exact savings
 
 - **Varlen packing.** All pairs of a request are one packed forward, up to
-  49,152 tokens per forward; a longer request splits between pairs and a
-  longer pair runs alone. Each token attends only inside its own pair.
+  49,152 tokens and 98,304 attention key slots (2 KiB of K and of V each) per
+  forward; a longer request splits between pairs and a longer pair runs alone.
+  Each token attends only inside its own pair. Each pair owns the slots of
+  every key it reads, its prefix included, so the slot budget is what bounds a
+  long query beside many short documents: without it, a 3,000-token query
+  with 1,000 five-token documents took 12 GiB of K/V in one forward.
 - **Two-row head.** Only rows 9693 and 2152 of the head matrix are read.
 - **Last-layer trim.** In the last layer every token still needs K and V, but
   Q, attention, O, the FFN and the head run for each pair's last position only
@@ -101,7 +112,8 @@ sequence's result does not depend on where it sits in the pack.
   which runs the same `NormRope`.
 - **Shared prefix.** The template head through `<Document>:`, identical for
   every pair of a request, runs once per micro-batch as its own sequence; each
-  pair's slot range holds copies of its K/V. Bit-identical to a full prefill
+  pair's slot range holds copies of its K/V (counted against the slot
+  budget). Bit-identical to a full prefill
   by construction (canonical tiling, below).
 
 ## WMMA zero columns

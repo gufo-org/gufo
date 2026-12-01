@@ -1,7 +1,7 @@
 # Qwen3-Reranker-0.6B quality
 
 **Gufo's margins stay within 0.10 of an FP32 transformers reference on every
-golden pair (mean 0.011 to 0.018), with the reference's top-1 on every query,
+golden pair (mean 0.015 to 0.018), with the reference's top-1 on every query,
 and every score is the same bits however the documents are packed, ordered or
 split.** [Implementation notes](README.md) · [Forward pass](FORWARD.md) ·
 [Benchmarks](BENCHMARKS.md)
@@ -13,6 +13,13 @@ and reproduced on December 1, 2026 by the core build on Gufo `9ed257a7`:
 passed every check, and the byte gate found all 447 margins bit-identical to
 the extension built on the same revision and toolchain (README, "Numerical
 contract"). Re-run both before quoting them for a new revision.
+
+Since then the query, instruction and document are tokenized as text
+(FORWARD.md, "Prompt"). That changed the IDs of the ten golden pairs whose
+documents quote Qwen control tokens; `run_official.py refresh` reran their
+fp32 references (torch 2.14.1, transformers 5.17.0, recorded in
+`PROVENANCE.json`), and the results below are from the core build after that
+change.
 
 ## Reference
 
@@ -27,12 +34,14 @@ from sections of Gufo's own documentation at `c14cef2d` with original queries
 
 | Set | Pairs | Content |
 | --- | ---: | --- |
-| `g120` | 120 | 12 queries × 10 documents; 2 pairs cut at the 8,192-token cap |
+| `g120` | 120 | 12 queries × 10 documents; 3 pairs cut at the 8,192-token cap |
 | `g40` | 320 | 8 queries × 40 documents, 200 to 900 tokens each |
-| `long` | 7 | One query; ladder prefixes of 1,072 to 6,192 tokens and three different documents that cut to the same 8,192 tokens |
+| `long` | 7 | One query; ladder prefixes of 1,072 to 6,198 tokens and three different documents that cut to the same 8,192 tokens |
 
-`hf_ids.json` holds the HF tokenizer's IDs of every pair and `ref_fp32.json`
-the reference margins (`reference/run_official.py goldens`).
+`hf_ids.json` holds the reference IDs of every pair (the HF tokenizer for the
+template, and the same tokenizer without its added tokens for the body) and
+`ref_fp32.json` the reference margins (`reference/run_official.py goldens`,
+then `refresh`).
 
 ## Tolerances
 
@@ -61,9 +70,9 @@ The emulation measured mean 0.0153 / p99 0.045 / max 0.047 on `g120` and
 
 | Set | Pairs | Mean | p99 | Max | Rank rules |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `g120` | 120 | 0.0167 | 0.0638 | 0.0675 | 0 gap violations, top-1 12/12, top-5/10 equal |
-| `g40` | 320 | 0.0184 | 0.0569 | 0.0999 | 0 gap violations, top-1 8/8, top-5/10 equal, tau mean 0.9949, min 0.9897 |
-| `long` | 7 | 0.0111 | 0.0261 | 0.0261 | 0 gap violations, top-1 equal; no growth with length |
+| `g120` | 120 | 0.0174 | 0.0638 | 0.0675 | 0 gap violations, top-1 12/12, top-5/10 equal |
+| `g40` | 320 | 0.0184 | 0.0603 | 0.0999 | 0 gap violations, top-1 8/8, top-5/10 equal, tau mean 0.9946, min 0.9897 |
+| `long` | 7 | 0.0153 | 0.0261 | 0.0261 | 0 gap violations, top-1 equal; no growth with length |
 
 Every row passes every tolerance. For scale, llama.cpp with Q8_0 weights
 (Vulkan build) against the same reference on `g40`: mean 0.129, p99 0.59, max
@@ -74,9 +83,9 @@ reference's 705.
 ## Tokenizer
 
 `qwen3_reranker_prompt_test --model DIR` checks the IDs of all 447 golden
-pairs against `hf_ids.json`, including the two truncated pairs and the NFD
-pair (705 tokens), that a literal `<|im_end|>` in a document is a special
-token (HF `split_special_tokens=false`), that the separately tokenized head
+pairs against `hf_ids.json`, including the six truncated pairs and the NFD
+pair (705 tokens), that control-token strings in the query, instruction and
+document are text, that the separately tokenized head
 through `<Document>:` equals the in-pair tokens (the shared-prefix condition),
 and that truncation keeps the suffix and caps the pair at 8,192 tokens.
 Without a model it checks the rendered prefix, suffix and body against
@@ -91,7 +100,7 @@ Bit for bit, in the default configuration, by `qwen3_reranker_engine_test`:
 | A pair packed with others equals the pair alone | `packed == alone (16 pairs)` |
 | Document order does not matter | `reversed document order`, `shuffled document order, seed 1`, `seed 2` |
 | Any split of a request into calls gives the same scores | `request split in two at 1, 5, 8, 15` |
-| Any micro-batch budget gives the same scores | `microbatch budget 1300 tokens`, `4000 tokens` |
+| Any micro-batch budget gives the same scores | `microbatch budget 1300 tokens`, `4000 tokens`, `key-slot budget 2048 (full prefill and shared prefix)` |
 | The trimmed last layer equals the untrimmed one | `last-layer trim == untrimmed` |
 | The shared prefix equals each pair's own prefill | `<set>: prefix reuse == full prefill` (all 21 query sets) |
 | Cancellation reports cancelled and leaves the next request unchanged | `cancelled request reports kCancelled`, `request after a cancelled one is unchanged` |

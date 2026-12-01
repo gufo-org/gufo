@@ -46,8 +46,9 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_qwen3_reranker
 )
 
-# GPU tools, run by hand with the model: accuracy and exactness guarantees, and
-# the margin dumper behind the byte gate and the timings.
+# GPU test of the accuracy and exactness guarantees (CTest with the model in
+# GUFO_QWEN3_RERANKER_MODEL), and the margin dumper behind the byte gate and the
+# timings.
 gufo_extension_target(
   NAME qwen3_reranker_engine_test
   SOURCES tests/engine_test.cpp
@@ -73,4 +74,11 @@ endif()
 if(TARGET qwen3_reranker_prompt_test)
   add_test(NAME qwen3_reranker.prompt COMMAND qwen3_reranker_prompt_test)
   set_tests_properties(qwen3_reranker.prompt PROPERTIES LABELS qwen3-reranker)
+endif()
+if(TARGET qwen3_reranker_engine_test)
+  add_test(NAME qwen3_reranker.engine COMMAND qwen3_reranker_engine_test)
+  set_tests_properties(qwen3_reranker.engine PROPERTIES
+    LABELS "gpu;hip;gfx1151;qwen3-reranker-gpu;quality;external-model"
+    RESOURCE_LOCK qwen3_reranker_model
+    SKIP_RETURN_CODE 77)
 endif()
