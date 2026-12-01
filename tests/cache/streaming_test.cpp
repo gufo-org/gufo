@@ -118,10 +118,13 @@ struct Fixture {
       manifest.components.push_back(std::move(component));
     }
   }
-  std::vector<PersistenceSource> Sources(std::function<void()> on_copy = {},
-                                         std::function<void()> on_settle = {}) {
+  std::vector<PersistenceSource> Sources(
+      std::function<void()> on_copy = {}, std::function<void()> on_settle = {},
+      std::span<const DiskFileId> skip = {}) {
     std::vector<PersistenceSource> result;
     for (const auto& buffer : buffers) {
+      if (std::ranges::find(skip, buffer.file) != skip.end())
+        continue;
       auto* data = buffer.owner->data();
       result.emplace_back(
           buffer.private_file, buffer.file, buffer.owner->size(),
@@ -1090,6 +1093,199 @@ void FirstPendingAnchorSurvivesCoalescing() {
                          *destination, timing));
   assert(latest.adapter.RecurrentHash(*destination) == latest.hash);
 }
+// A capture of `child` that inherits `parent`'s chunk files while the
+// parent's write is still queued, as ComponentTextCache's captures do: its own
+// sources cover the rest, and it depends on the parent's shared sources.
+struct Inheriting {
+  DiskManifest manifest;
+  std::vector<PersistenceSource> sources;
+  std::vector<PersistenceDependency> dependencies;
+};
+Inheriting Inherit(Fixture& child, const Fixture& parent,
+                   std::vector<PersistenceSource>& parent_sources) {
+  Inheriting result{child.manifest, {}, {}};
+  std::vector<DiskFileId> replaced, inherited;
+  for (std::size_t i = 0; i < result.manifest.components.size(); ++i) {
+    auto& chunks = result.manifest.components[i].chunks;
+    const auto& from = parent.manifest.components[i].chunks;
+    for (std::size_t j = 0; j < std::min(chunks.size(), from.size()); ++j) {
+      replaced.push_back(chunks[j].file);
+      inherited.push_back(from[j].file);
+      chunks[j] = {from[j].file, from[j].bytes, 0};
+    }
+  }
+  assert(!inherited.empty());
+  for (auto& source : parent_sources)
+    if (auto dependency = source.Dependency();
+        dependency &&
+        std::ranges::find(inherited, dependency.File()) != inherited.end())
+      result.dependencies.push_back(std::move(dependency));
+  assert(result.dependencies.size() == inherited.size());
+  result.sources = child.Sources({}, {}, replaced);
+  return result;
+}
+// Starts a queue's first job and leaves it yielding to the model until
+// `idle`, so later jobs stay queued.
+void AwaitStarted(const std::atomic<bool>& started) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!started && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::yield();
+  assert(started);
+}
+// A job runs only after the writes it inherits chunks from, whatever their
+// submission order, and restores whole.
+void DependentWriteWaitsForItsAncestor() {
+  Directory dir;
+  ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};
+  DiskStore disk(ledger, dir.path, 1 << 20);
+  StreamedStore streams(ledger, disk, 16, Allocate, Lease);
+  Fixture active(ledger, 1, 100), parent(ledger, 2, 200, 40),
+      child(ledger, 3, 300, 56);
+  active.manifest.compatibility[1] = 1;
+  std::atomic<bool> idle{}, started{};
+  std::vector<unsigned> order;
+  std::mutex order_mutex;
+  PersistenceQueue queue(
+      ledger, streams, 3, 1 << 20,
+      [&] {
+        started = true;
+        return idle.load();
+      },
+      [&](CheckpointId id, bool success) {
+        assert(success);
+        const std::lock_guard lock(order_mutex);
+        order.push_back(id.value);
+      },
+      {}, std::chrono::hours(1));
+  assert(queue.TrySubmit(
+      PersistenceJob(ledger, Id(1000), active.manifest, active.Sources())));
+  AwaitStarted(started);
+  auto parent_sources = parent.Sources();
+  auto inheriting = Inherit(child, parent, parent_sources);
+  const auto dependency = inheriting.dependencies.front();
+  // Submitted first, the child is still written second.
+  assert(queue.TrySubmit(PersistenceJob(ledger, Id(1002), inheriting.manifest,
+                                        std::move(inheriting.sources),
+                                        inheriting.dependencies)));
+  assert(queue.WritesAhead({3}) == 1 && queue.WritesAhead({1}) == 0);
+  assert(queue.TrySubmit(PersistenceJob(ledger, Id(1001), parent.manifest,
+                                        std::move(parent_sources))));
+  assert(queue.WritesAhead({9}) == SIZE_MAX);
+  assert(!dependency.Written() && !dependency.Lost());
+  idle = true;
+  queue.Drain();
+  assert((order == std::vector<unsigned>{1, 2, 3}));
+  assert(dependency.Written() && dependency.Writer() == CheckpointId{2});
+  assert(disk.Open({2}) && disk.Open({3}));
+  auto destination = child.adapter.CreateSlot(child.guard);
+  TransferTiming timing;
+  assert(streams.Restore({3}, child.manifest.compatibility, child.adapter,
+                         *destination, timing));
+  assert(child.adapter.RecurrentHash(*destination) == child.hash);
+}
+// A discarded ancestor's dependents fail unwritten, and later jobs that
+// depend on it are refused.
+void LostAncestorFailsItsDependents() {
+  Directory dir;
+  ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};
+  DiskStore disk(ledger, dir.path, 1 << 20);
+  StreamedStore streams(ledger, disk, 16, Allocate, Lease);
+  Fixture active(ledger, 1, 100), parent(ledger, 2, 200, 40),
+      child(ledger, 3, 300, 56), late(ledger, 4, 400, 64);
+  active.manifest.compatibility[1] = 1;
+  std::atomic<bool> idle{}, started{};
+  std::vector<std::pair<unsigned, bool>> completions;
+  std::mutex completions_mutex;
+  PersistenceQueue queue(
+      ledger, streams, 3, 1 << 20,
+      [&] {
+        started = true;
+        return idle.load();
+      },
+      [&](CheckpointId id, bool success) {
+        const std::lock_guard lock(completions_mutex);
+        completions.emplace_back(id.value, success);
+      },
+      {}, std::chrono::hours(1));
+  assert(queue.TrySubmit(
+      PersistenceJob(ledger, Id(1000), active.manifest, active.Sources())));
+  AwaitStarted(started);
+  auto parent_sources = parent.Sources();
+  auto inheriting = Inherit(child, parent, parent_sources);
+  auto late_inheriting = Inherit(late, parent, parent_sources);
+  assert(queue.TrySubmit(PersistenceJob(ledger, Id(1001), parent.manifest,
+                                        std::move(parent_sources))));
+  assert(queue.TrySubmit(PersistenceJob(ledger, Id(1002), inheriting.manifest,
+                                        std::move(inheriting.sources),
+                                        inheriting.dependencies)));
+  assert(queue.DiscardPending({2}));
+  assert(inheriting.dependencies.front().Lost());
+  assert(!queue.TrySubmit(PersistenceJob(
+      ledger, Id(1003), late_inheriting.manifest,
+      std::move(late_inheriting.sources), late_inheriting.dependencies)));
+  idle = true;
+  queue.Drain();
+  const auto stats = queue.Stats();
+  assert(stats.pending == 0 && stats.pinned_bytes == 0 && stats.failed == 1 &&
+         stats.superseded == 1 && stats.completed == 1);
+  assert((completions == std::vector<std::pair<unsigned, bool>>{{2, false},
+                                                                {3, false},
+                                                                {1, true}} ||
+          completions == std::vector<std::pair<unsigned, bool>>{
+                             {2, false}, {1, true}, {3, false}}));
+  assert(disk.Open({1}) && !disk.Open({2}) && !disk.Open({3}));
+}
+// Coalescing an ancestor moves the sources of the chunks its descendant
+// inherited into that descendant, which then writes them itself.
+void CoalescedAncestorHandsSourcesToItsDescendant() {
+  Directory dir;
+  ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};
+  DiskStore disk(ledger, dir.path, 1 << 20);
+  StreamedStore streams(ledger, disk, 16, Allocate, Lease);
+  Fixture active(ledger, 1, 120), anchor(ledger, 2, 30),
+      middle(ledger, 3, 60, 48), latest(ledger, 4, 90, 56);
+  active.manifest.compatibility[1] = 1;
+  std::atomic<bool> idle{}, started{};
+  PersistenceQueue queue(
+      ledger, streams, 3, 1 << 20,
+      [&] {
+        started = true;
+        return idle.load();
+      },
+      {}, {}, std::chrono::hours(1));
+  assert(queue.TrySubmit(
+      PersistenceJob(ledger, Id(1000), active.manifest, active.Sources())));
+  AwaitStarted(started);
+  assert(queue.TrySubmit(
+      PersistenceJob(ledger, Id(1001), anchor.manifest, anchor.Sources())));
+  auto middle_sources = middle.Sources();
+  auto inheriting = Inherit(latest, middle, middle_sources);
+  assert(queue.TrySubmit(PersistenceJob(ledger, Id(1002), middle.manifest,
+                                        std::move(middle_sources))));
+  const auto before = queue.Stats().pinned_bytes;
+  assert(queue.TrySubmit(PersistenceJob(ledger, Id(1003), inheriting.manifest,
+                                        std::move(inheriting.sources),
+                                        inheriting.dependencies)));
+  auto stats = queue.Stats();
+  assert(stats.superseded == 1 && stats.coalesced == 1 && stats.pending == 3);
+  // The moved sources stay pinned, now by the descendant.
+  assert(stats.pinned_bytes > before - 1 && !queue.DiscardPending({3}));
+  // Its own dependencies on them are gone: it is ready behind the anchor.
+  assert(queue.WritesAhead({4}) == 2);
+  idle = true;
+  queue.Drain();
+  stats = queue.Stats();
+  assert(stats.pinned_bytes == 0 && stats.failed == 0 && stats.completed == 3);
+  assert(inheriting.dependencies.front().Written() &&
+         inheriting.dependencies.front().Writer() == CheckpointId{4});
+  assert(disk.Open({1}) && disk.Open({2}) && disk.Open({4}) && !disk.Open({3}));
+  auto destination = latest.adapter.CreateSlot(latest.guard);
+  TransferTiming timing;
+  assert(streams.Restore({4}, latest.manifest.compatibility, latest.adapter,
+                         *destination, timing));
+  assert(latest.adapter.RecurrentHash(*destination) == latest.hash);
+}
 // #1250: a slow writer must not decide which turn ends reach disk. Each
 // generated frontier is a branch point; it coalesces into newer turn ends only
 // when the queue has no room for the next one.
@@ -1528,6 +1724,9 @@ int main() {
   BusyModelYieldIsBounded();
   NewestPendingFrontierSurvives();
   FirstPendingAnchorSurvivesCoalescing();
+  DependentWriteWaitsForItsAncestor();
+  LostAncestorFailsItsDependents();
+  CoalescedAncestorHandsSourcesToItsDescendant();
   TurnEndsSurviveWhileQueueHasRoom();
   TurnEndBacklogLeavesRoomForOtherConversations();
   NewestTurnEndCoalescesEnoughToFit();

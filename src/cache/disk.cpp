@@ -462,6 +462,8 @@ struct DiskStore::Impl {
   std::uint64_t budget_bytes;
   DiskPublicationStats publication_stats;
   bool recovery_required{};
+  // Publications batch durability with one syncfs until it fails other
+  // than with EIO; then they fsync each payload. Under the publish lock.
   bool use_syncfs{true};
   std::uint64_t next_epoch{1};
   DiskTokenStorage token_storage;
@@ -1406,11 +1408,14 @@ struct DiskStore::Impl {
             finish_written(syncing);
             return;
           }
-          const auto ec = syncfs_error;
+          // syncfs also reports other files' writeback errors on this
+          // filesystem, and sandboxes or filesystems may refuse it. Settle
+          // this batch with per-file fsync, which reports only its own
+          // errors. An I/O error may not recur; anything else means syncfs
+          // does not work here.
+          if (syncfs_error != std::errc::io_error)
+            use_syncfs = false;
           syncfs_error.clear();
-          if (ec != std::errc::function_not_supported)
-            IoError("sync cache filesystem", ec);
-          use_syncfs = false;
           syncing_files.clear();
           for (const auto& w : syncing)
             syncing_files.push_back(w.fd.Get());

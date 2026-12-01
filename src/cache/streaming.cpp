@@ -423,6 +423,48 @@ bool CopyingBesideDecode() noexcept {
   return copying_beside_decode;
 }
 
+struct PersistenceDependency::State {
+  explicit State(DiskFileId f) : file(f) {}
+  enum : std::uint8_t { kPending, kWritten, kLost };
+  DiskFileId file;
+  // Set before `value` becomes kWritten (release), read after (acquire).
+  CheckpointId writer{};
+  std::atomic<std::uint8_t> value{kPending};
+  // TrySubmit scratch, under the queue mutex: the source is in a job being
+  // coalesced or displaced, and the remaining job that inherits it.
+  bool releasing{};
+  PersistenceJob* heir{};
+};
+PersistenceDependency::PersistenceDependency(std::shared_ptr<State> state)
+    : state_(std::move(state)) {}
+DiskFileId PersistenceDependency::File() const noexcept {
+  return state_ ? state_->file : DiskFileId{};
+}
+CheckpointId PersistenceDependency::Writer() const noexcept {
+  return Written() ? state_->writer : CheckpointId{};
+}
+bool PersistenceDependency::Written() const noexcept {
+  return state_ &&
+         state_->value.load(std::memory_order_acquire) == State::kWritten;
+}
+bool PersistenceDependency::Lost() const noexcept {
+  return state_ &&
+         state_->value.load(std::memory_order_acquire) == State::kLost;
+}
+PersistenceSource::~PersistenceSource() {
+  if (!dependency_)
+    return;
+  auto pending = std::uint8_t{PersistenceDependency::State::kPending};
+  (void)dependency_->value.compare_exchange_strong(
+      pending, PersistenceDependency::State::kLost, std::memory_order_acq_rel);
+}
+PersistenceDependency PersistenceSource::Dependency() {
+  if (private_file_)
+    return {};
+  if (!dependency_)
+    dependency_ = std::make_shared<PersistenceDependency::State>(file_);
+  return PersistenceDependency(dependency_);
+}
 PersistenceSource::PersistenceSource(bool private_file, DiskFileId file,
                                      std::uint64_t bytes, std::size_t alignment,
                                      ResourceCharge charge,
@@ -951,26 +993,42 @@ bool StreamedStore::Restore(
 }
 PersistenceJob::PersistenceJob(ResourceLedger& ledger, DiskFileId file,
                                const DiskManifest& manifest,
-                               std::vector<PersistenceSource> sources)
+                               std::vector<PersistenceSource> sources,
+                               std::vector<PersistenceDependency> dependencies)
     : file_(file) {
+  std::size_t states = 0;
+  for (const auto& source : sources)
+    states += bool(source.dependency_);
   auto reservation = ledger.Reserve(
       ResourceCategory::kMetadata,
-      Add(Add(sizeof(PersistenceJob), ManifestCapacity(manifest)),
-          Multiply(sources.capacity(), sizeof(PersistenceSource))));
+      Add(Add(Add(sizeof(PersistenceJob), ManifestCapacity(manifest)),
+              Multiply(sources.capacity(), sizeof(PersistenceSource))),
+          Add(Multiply(states, sizeof(PersistenceDependency::State)),
+              Multiply(dependencies.capacity(),
+                       sizeof(PersistenceDependency)))));
   try {
     manifest_ = manifest;
     sources_ = std::move(sources);
-    for (const auto& source : sources_)
-      pinned_bytes_ = Add(pinned_bytes_, source.Capacity());
+    requires_ = std::move(dependencies);
+    std::erase_if(requires_, [](const auto& d) { return !d; });
+    for (auto& source : sources_) {
+      source.counted_ = source.Capacity();
+      pinned_bytes_ = Add(pinned_bytes_, source.counted_);
+    }
     metadata_ = reservation.Convert();
   } catch (...) {
     manifest_ = {};
     std::vector<PersistenceSource>().swap(sources_);
+    std::vector<PersistenceDependency>().swap(requires_);
     throw;
   }
 }
 struct PersistenceQueue::Impl {
+  // How often an idle worker rechecks jobs waiting on slot preservation, as
+  // StreamedStore::Write does once a job runs.
+  static constexpr std::chrono::milliseconds kPreservationPoll{1};
   ResourceCharge metadata;
+  ResourceLedger* ledger;
   StreamedStore* store;
   std::size_t max_bytes;
   std::function<bool()> idle;
@@ -983,18 +1041,24 @@ struct PersistenceQueue::Impl {
   std::vector<std::unique_ptr<PersistenceJob>> pending;
   // TrySubmit scratch, sized with pending so submission allocates nothing.
   std::vector<bool> chosen;
+  // Per pending slot: sources it inherits from the jobs TrySubmit releases.
+  std::vector<std::size_t> extra;
   std::unique_ptr<PersistenceJob> active;
   PersistenceQueueStats stats;
   bool stopped{};
   std::size_t discard_callbacks{};
   std::uint64_t sequence{};
+  // Advances on every queue event the worker may wait for.
+  std::uint64_t generation{};
   std::jthread worker;
-  Impl(ResourceReservation reservation, StreamedStore& streams,
-       std::size_t depth, std::size_t bytes, std::function<bool()> model_idle,
+  Impl(ResourceLedger& ledger_ref, ResourceReservation reservation,
+       StreamedStore& streams, std::size_t depth, std::size_t bytes,
+       std::function<bool()> model_idle,
        std::function<void(CheckpointId, bool)> on_completed,
        std::function<bool(const DiskManifest&)> on_reclaim,
        std::chrono::milliseconds limit)
       : metadata(reservation.Convert()),
+        ledger(&ledger_ref),
         store(&streams),
         max_bytes(bytes),
         idle(std::move(model_idle)),
@@ -1002,62 +1066,75 @@ struct PersistenceQueue::Impl {
         reclaim(std::move(on_reclaim)),
         yield_limit(limit),
         pending(depth),
-        chosen(depth) {
+        chosen(depth),
+        extra(depth) {
     if (!depth || !bytes || !idle)
       throw std::invalid_argument("invalid persistence queue limits");
-    const auto ready_to_write = [](const PersistenceJob& job) {
-      for (const auto& source : job.sources_) {
-        if (!source.rows_ || !source.rows_->HasBacking() || source.live_reads_)
-          continue;
-        if (!source.rows_->IsValid() || source.rows_->PreservationFailed())
-          return true;
-        if (source.rows_->Location())
-          return false;
-      }
-      return true;
-    };
-    worker = std::jthread([this, ready_to_write](std::stop_token stop) {
+    worker = std::jthread([this](std::stop_token stop) {
       for (;;) {
+        std::unique_ptr<PersistenceJob> doomed;
         {
           std::unique_lock guard(mutex);
-          auto depends_on_earlier = [&](const PersistenceJob& job) {
-            for (const auto& earlier : pending) {
-              if (!earlier || earlier->submitted_ >= job.submitted_)
-                continue;
-              for (const auto& component : job.manifest_.components)
-                for (const auto& chunk : component.chunks)
-                  for (const auto& src : earlier->sources_)
-                    if (!src.private_file_ && src.file_ == chunk.file)
-                      return true;
-            }
-            return false;
-          };
-          auto pick_ready = [&] {
-            auto best = pending.end();
-            for (auto it = pending.begin(); it != pending.end(); ++it) {
-              if (!*it || !ready_to_write(**it) || depends_on_earlier(**it))
-                continue;
-              if (best == pending.end() ||
-                  (*it)->submitted_ < (*best)->submitted_)
-                best = it;
-            }
-            return best;
-          };
-          auto it = pending.end();
           for (;;) {
             wake.wait(guard, [&] { return stopped || stats.pending != 0; });
             if (stopped)
               return;
-            it = pick_ready();
-            if (it != pending.end())
+            // A lost dependency fails its job unwritten; the job's own
+            // sources are then lost too, so its dependents follow.
+            const auto lost =
+                std::ranges::find_if(pending, [](const auto& job) {
+                  return job &&
+                         std::ranges::any_of(job->requires_,
+                                             &PersistenceDependency::Lost);
+                });
+            if (lost != pending.end()) {
+              doomed = std::move(*lost);
+              stats.pinned_bytes -= doomed->pinned_bytes_;
+              --stats.pending;
+              ++stats.failed;
+              ++discard_callbacks;
               break;
-            // All queued jobs are waiting on idle-spill preservation; wait
-            // briefly so a newly submitted ready job or completed preservation
-            // can proceed without head-of-line blocking.
-            wake.wait_for(guard, std::chrono::milliseconds(5),
-                          [&] { return stopped; });
+            }
+            bool preserving = false;
+            auto it = pending.end();
+            for (auto job = pending.begin(); job != pending.end(); ++job) {
+              if (!*job ||
+                  !std::ranges::all_of((*job)->requires_,
+                                       &PersistenceDependency::Written))
+                continue;
+              if (!Preserved(**job)) {
+                preserving = true;
+                continue;
+              }
+              if (it == pending.end() || (*job)->submitted_ < (*it)->submitted_)
+                it = job;
+            }
+            if (it != pending.end()) {
+              active = std::move(*it);
+              break;
+            }
+            // Dependencies change only through queue events, which notify.
+            // Preservation completes outside the queue: poll it, as the
+            // writer polled it before jobs could run out of order.
+            const auto seen = generation;
+            const auto changed = [&] { return stopped || generation != seen; };
+            if (preserving)
+              wake.wait_for(guard, kPreservationPoll, changed);
+            else
+              wake.wait(guard, changed);
           }
-          active = std::move(*it);
+        }
+        if (doomed) {
+          const auto id = doomed->manifest_.checkpoint;
+          doomed.reset();
+          if (completed) {
+            try {
+              completed(id, false);
+            } catch (...) {
+            }
+          }
+          Notify([&] { --discard_callbacks; });
+          continue;
         }
         bool succeeded{};
         TransferTiming timing;
@@ -1073,6 +1150,13 @@ struct PersistenceQueue::Impl {
             store->Write(active->file_, active->manifest_, active->sources_,
                          timing, stop, idle_or_late);
             succeeded = true;
+            for (auto& source : active->sources_)
+              if (source.dependency_) {
+                source.dependency_->writer = active->manifest_.checkpoint;
+                source.dependency_->value.store(
+                    PersistenceDependency::State::kWritten,
+                    std::memory_order_release);
+              }
             break;
           } catch (const DiskCapacityExhausted&) {
             try {
@@ -1102,10 +1186,34 @@ struct PersistenceQueue::Impl {
           --stats.pending;
           // Free the job before its admission/pin accounting can be reused.
           active.reset();
+          ++generation;
         }
         wake.notify_all();
       }
     });
+  }
+  // Backed borrowed rows wait for preservation unless read live.
+  static bool Preserved(const PersistenceJob& job) {
+    for (const auto& source : job.sources_) {
+      if (!source.rows_ || !source.rows_->HasBacking() || source.live_reads_)
+        continue;
+      if (!source.rows_->IsValid() || source.rows_->PreservationFailed())
+        return true;
+      if (source.rows_->Location())
+        return false;
+    }
+    return true;
+  }
+  // Runs `change` and advances the generation under the mutex, then wakes
+  // the worker and Drain.
+  template<class Change>
+  void Notify(Change&& change) {
+    {
+      std::lock_guard guard(mutex);
+      change();
+      ++generation;
+    }
+    wake.notify_all();
   }
 };
 PersistenceQueue::PersistenceQueue(
@@ -1115,6 +1223,7 @@ PersistenceQueue::PersistenceQueue(
     std::function<bool(const DiskManifest&)> reclaim,
     std::chrono::milliseconds yield_limit)
     : impl_(std::make_unique<Impl>(
+          ledger,
           ledger.Reserve(ResourceCategory::kMetadata,
                          Add(sizeof(Impl), Multiply(depth, sizeof(void*) + 1))),
           store, depth, bytes, std::move(model_idle), std::move(completed),
@@ -1124,7 +1233,9 @@ PersistenceQueue::~PersistenceQueue() {
 }
 bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   std::unique_lock guard(impl_->mutex);
-  if (impl_->stopped) {
+  // A lost dependency can never be written: the job would only fail.
+  if (impl_->stopped ||
+      std::ranges::any_of(job.requires_, &PersistenceDependency::Lost)) {
     ++impl_->stats.skipped;
     return false;
   }
@@ -1157,29 +1268,6 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   std::fill(chosen.begin(), chosen.end(), false);
   const auto present = [&](const auto& item) {
     return item && !chosen[&item - impl_->pending.data()];
-  };
-  const auto references_chunk = [](const PersistenceJob& child,
-                                   DiskFileId file) {
-    for (const auto& component : child.manifest_.components)
-      for (const auto& chunk : component.chunks)
-        if (chunk.file == file)
-          return true;
-    return false;
-  };
-  const auto transferred_bytes = [&](const PersistenceJob& ancestor) {
-    std::size_t kept = 0;
-    for (const auto& src : ancestor.sources_) {
-      if (src.private_file_)
-        continue;
-      bool needed = references_chunk(job, src.file_);
-      for (const auto& peer : impl_->pending)
-        if (!needed && present(peer) && &(*peer) != &ancestor &&
-            references_chunk(*peer, src.file_))
-          needed = true;
-      if (needed)
-        kept += src.Capacity();
-    }
-    return std::min(kept, ancestor.pinned_bytes_);
   };
   const auto covered = [&](const auto& other) {
     if (!present(other) ||
@@ -1242,7 +1330,7 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     if (replacement == impl_->pending.end())
       replacement = it;
     chosen[it - impl_->pending.begin()] = true;
-    released += (*it)->pinned_bytes_ - transferred_bytes(**it);
+    released += (*it)->pinned_bytes_;
     ++displaced;
     if (!generated || !full || fits())
       break;
@@ -1271,98 +1359,132 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     }
     if (replacement != impl_->pending.end()) {
       chosen[replacement - impl_->pending.begin()] = true;
-      released =
-          (*replacement)->pinned_bytes_ - transferred_bytes(**replacement);
+      released = (*replacement)->pinned_bytes_;
       displaced = 1;
     }
   }
-  // Compute exact final transfer totals against the surviving set of pending
-  // jobs + `job` so budget checks and pre-allocations are order-independent.
-  std::size_t final_released = 0;
-  std::size_t next_extra_bytes = 0;
-  std::size_t next_extra_sources = 0;
-  std::vector<std::size_t> peer_extra_sources(impl_->pending.size(), 0);
+  // A coalesced or displaced job's shared sources move to the earliest
+  // remaining job that requires them, else to this job when it does, so a
+  // later capture that inherited them still has its rows written. Mark the
+  // released states, find each heir, then size the result before changing
+  // anything. Jobs only require states that earlier jobs hold, so an heir
+  // never waits on its own dependents.
+  const auto for_released = [&](auto&& visit) {
+    for (std::size_t i = 0; i < chosen.size(); ++i)
+      if (chosen[i] && impl_->pending[i])
+        for (auto& source : impl_->pending[i]->sources_)
+          if (source.dependency_)
+            visit(source);
+  };
+  const auto unmark = [&] {
+    for_released([](PersistenceSource& source) {
+      source.dependency_->releasing = false;
+      source.dependency_->heir = nullptr;
+    });
+  };
+  for_released([](PersistenceSource& source) {
+    source.dependency_->releasing = true;
+    source.dependency_->heir = nullptr;
+  });
+  const auto inherit = [](PersistenceJob& heir) {
+    for (const auto& dependency : heir.requires_) {
+      auto& state = *dependency.state_;
+      if (state.releasing &&
+          (!state.heir || heir.submitted_ < state.heir->submitted_))
+        state.heir = &heir;
+    }
+  };
+  for (std::size_t i = 0; i < chosen.size(); ++i)
+    if (!chosen[i] && impl_->pending[i])
+      inherit(*impl_->pending[i]);
+  for (const auto& dependency : job.requires_) {
+    auto& state = *dependency.state_;
+    if (state.releasing && !state.heir)
+      state.heir = &job;
+  }
+  auto& extra = impl_->extra;
+  std::fill(extra.begin(), extra.end(), 0);
+  std::size_t final_released = 0, incoming_bytes = 0, incoming_sources = 0;
   for (std::size_t i = 0; i < chosen.size(); ++i) {
     const auto& item = impl_->pending[i];
     if (!chosen[i] || !item)
       continue;
-    std::size_t kept_for_peers = 0;
-    for (const auto& src : item->sources_) {
-      if (src.private_file_)
+    std::size_t kept = 0;
+    for (const auto& source : item->sources_) {
+      if (!source.dependency_ || !source.dependency_->heir)
         continue;
-      std::size_t target_idx = impl_->pending.size();
-      for (std::size_t j = 0; j < impl_->pending.size(); ++j) {
-        const auto& peer = impl_->pending[j];
-        if (!peer || chosen[j] || !references_chunk(*peer, src.file_))
-          continue;
-        if (target_idx == impl_->pending.size() ||
-            peer->submitted_ < impl_->pending[target_idx]->submitted_)
-          target_idx = j;
-      }
-      if (target_idx < impl_->pending.size()) {
-        ++peer_extra_sources[target_idx];
-        kept_for_peers += src.Capacity();
-      } else if (references_chunk(job, src.file_)) {
-        ++next_extra_sources;
-        next_extra_bytes += src.Capacity();
+      const auto* heir = source.dependency_->heir;
+      if (heir == &job) {
+        incoming_bytes += source.counted_;
+        ++incoming_sources;
+      } else {
+        kept += source.counted_;
+        for (std::size_t j = 0; j < impl_->pending.size(); ++j)
+          extra[j] += impl_->pending[j].get() == heir;
       }
     }
-    final_released +=
-        item->pinned_bytes_ - std::min(kept_for_peers, item->pinned_bytes_);
+    final_released += item->pinned_bytes_ - kept;
   }
   {
     const auto pinned = impl_->stats.pinned_bytes - final_released;
-    const auto incoming_pinned = job.pinned_bytes_ + next_extra_bytes;
-    const bool final_fits =
-        impl_->stats.pending - displaced < impl_->pending.size() &&
-        incoming_pinned <= impl_->max_bytes - pinned &&
-        (!generated || incoming_pinned <=
-                           frontier_budget - std::min(frontier_budget, pinned));
-    if (!final_fits) {
+    const auto incoming = job.pinned_bytes_ + incoming_bytes;
+    if (impl_->stats.pending - displaced >= impl_->pending.size() ||
+        incoming > impl_->max_bytes - pinned ||
+        (generated &&
+         incoming > frontier_budget - std::min(frontier_budget, pinned))) {
+      unmark();
       ++impl_->stats.skipped;
       return false;
     }
   }
+  // Charges metadata for `count` more moved-in sources and reserves room for
+  // them, so the moves below allocate nothing. A later failure leaves only
+  // spare capacity and a larger charge behind.
+  const auto make_room = [&](PersistenceJob& heir, std::size_t count) {
+    auto reservation = impl_->ledger->Reserve(
+        ResourceCategory::kMetadata,
+        Multiply(heir.transferred_sources_ + count, sizeof(PersistenceSource)));
+    heir.sources_.reserve(heir.sources_.size() + count);
+    heir.transferred_metadata_ = reservation.Convert();
+  };
   std::vector<CheckpointId> superseded;
   bool accepted = false;
   try {
-    // Allocate job metadata and reserve transferred source capacity before
-    // discarding anything. Release the old pins before admitting new pins,
-    // including on a subsequent admission failure.
+    // Allocate job metadata and room for moved sources before discarding
+    // anything. Release the old pins before admitting new pins, including on
+    // a subsequent admission failure.
     auto next = std::make_unique<PersistenceJob>(std::move(job));
-    if (next_extra_sources)
-      next->sources_.reserve(next->sources_.size() + next_extra_sources);
+    // `job` is moved from: its heir marks now name `next`.
+    for_released([&](PersistenceSource& source) {
+      if (source.dependency_->heir == &job)
+        source.dependency_->heir = next.get();
+    });
+    if (incoming_sources)
+      make_room(*next, incoming_sources);
     for (std::size_t j = 0; j < impl_->pending.size(); ++j)
-      if (peer_extra_sources[j] && impl_->pending[j])
-        impl_->pending[j]->sources_.reserve(impl_->pending[j]->sources_.size() +
-                                            peer_extra_sources[j]);
+      if (extra[j] && impl_->pending[j])
+        make_room(*impl_->pending[j], extra[j]);
     superseded.reserve(displaced);
     for (std::size_t i = 0; i < chosen.size(); ++i) {
       auto& item = impl_->pending[i];
       if (!chosen[i] || !item)
         continue;
-      // Transfer any chunk sources still referenced by a remaining pending job
-      // or the incoming job so coalescing/displacement never strands a chain.
-      for (auto& src : item->sources_) {
-        if (src.private_file_)
+      for (auto& source : item->sources_) {
+        if (!source.dependency_)
           continue;
-        PersistenceJob* target = nullptr;
-        for (std::size_t j = 0; j < impl_->pending.size(); ++j) {
-          auto& peer = impl_->pending[j];
-          if (!peer || chosen[j] || !references_chunk(*peer, src.file_))
-            continue;
-          if (!target || peer->submitted_ < target->submitted_)
-            target = peer.get();
-        }
-        if (!target && references_chunk(*next, src.file_))
-          target = next.get();
-        if (target) {
-          const auto cap = src.Capacity();
-          target->pinned_bytes_ += cap;
-          if (target != next.get())
-            impl_->stats.pinned_bytes += cap;
-          target->sources_.push_back(std::move(src));
-        }
+        auto* const heir = source.dependency_->heir;
+        source.dependency_->releasing = false;
+        source.dependency_->heir = nullptr;
+        if (!heir)
+          continue;
+        std::erase_if(heir->requires_, [&](const auto& dependency) {
+          return dependency.state_ == source.dependency_;
+        });
+        heir->pinned_bytes_ += source.counted_;
+        ++heir->transferred_sources_;
+        if (heir != next.get())
+          impl_->stats.pinned_bytes += source.counted_;
+        heir->sources_.push_back(std::move(source));
       }
       superseded.push_back(item->manifest_.checkpoint);
       impl_->stats.pinned_bytes -= item->pinned_bytes_;
@@ -1386,7 +1508,9 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     impl_->stats.peak_pinned_bytes =
         std::max(impl_->stats.peak_pinned_bytes, impl_->stats.pinned_bytes);
     accepted = true;
+    ++impl_->generation;
   } catch (const std::bad_alloc&) {
+    unmark();
     ++impl_->stats.skipped;
   }
   guard.unlock();
@@ -1424,12 +1548,34 @@ bool PersistenceQueue::DiscardPending(CheckpointId id) {
     } catch (...) {
     }
   }
-  {
-    std::lock_guard guard(impl_->mutex);
-    --impl_->discard_callbacks;
-  }
-  impl_->wake.notify_all();
+  impl_->Notify([&] { --impl_->discard_callbacks; });
   return true;
+}
+std::size_t PersistenceQueue::WritesAhead(CheckpointId id) const {
+  std::lock_guard guard(impl_->mutex);
+  if (impl_->active && impl_->active->manifest_.checkpoint == id)
+    return 0;
+  const auto target = std::ranges::find_if(
+      impl_->pending,
+      [&](const auto& job) { return job && job->manifest_.checkpoint == id; });
+  if (target == impl_->pending.end() || !Impl::Preserved(**target))
+    return SIZE_MAX;
+  // Earlier jobs hold every unwritten dependency, so they run first; only
+  // preservation, which completes outside the queue, can hold them back.
+  const bool waits = !std::ranges::all_of((*target)->requires_,
+                                          &PersistenceDependency::Written);
+  std::size_t ahead = bool(impl_->active);
+  for (const auto& job : impl_->pending) {
+    if (!job || job->submitted_ >= (*target)->submitted_)
+      continue;
+    if (!Impl::Preserved(*job)) {
+      if (waits)
+        return SIZE_MAX;
+      continue;
+    }
+    ++ahead;
+  }
+  return ahead;
 }
 void PersistenceQueue::Drain() {
   std::unique_lock guard(impl_->mutex);

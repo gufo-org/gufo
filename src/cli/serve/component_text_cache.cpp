@@ -108,7 +108,6 @@ thread_local const ComponentTextCache::WriteWaitTesting* write_wait_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
-thread_local bool coalescing_submit{};
 class FrontierHeadroomRefused final : public std::runtime_error {
 public:
   FrontierHeadroomRefused() : std::runtime_error("frontier capture headroom") {}
@@ -161,9 +160,14 @@ std::size_t FixedCheckpointBytes(
 struct DurableCapture {
   cache::ResourceCharge metadata;
   std::shared_ptr<const void> branch;
-  cache::DiskReadPin ancestor_pin;
-  cache::CheckpointId pending_ancestor_id{};
-  bool ancestor_failed{};
+  // Published checkpoints whose chunks the manifest inherits. Publications
+  // of `dependencies` add theirs, under the serving mutex.
+  std::vector<cache::DiskReadPin> ancestor_pins;
+  // Shared chunks inherited from a still-queued capture's write, and every
+  // shared chunk this capture can hand to its own descendants (its sources'
+  // and `dependencies`), sorted by file.
+  std::vector<cache::PersistenceDependency> dependencies;
+  std::vector<cache::PersistenceDependency> provides;
   cache::DiskManifest manifest;
   std::vector<cache::PersistenceSource> sources;
   // When the queue took the write, in submission order (Impl::queued_sequence);
@@ -411,7 +415,6 @@ struct ComponentTextCache::Impl {
     bool own{};
     std::size_t writes{};
     double saved{};
-    std::uint64_t queued{};
   };
   // The writes an acquire waits for: their checkpoints and in-place
   // component writes, the deepest-saving one's tokens and `own`, how long to
@@ -497,26 +500,16 @@ struct ComponentTextCache::Impl {
           estimate.PrefillSeconds(from, tokens.size()) -
           estimate.RestoreSeconds(PayloadBytes(manifest), true);
       if (saved > 0)
-        worthy.push_back(
-            {id, tokens.size(), own, writes, saved, (*capture)->queued});
+        worthy.push_back({id, tokens.size(), own, writes, saved});
     }
     return worthy;
   }
-  // Writes the persistence queue runs before the one it took `queued`th:
-  // its single writer takes them in submission order, and submission_mutex
-  // numbers each write before the next is submitted, so every unnumbered
-  // write is behind every numbered one. Counts a superseded, discarded or
-  // finished write until its completion, which only overcounts. Unknown
-  // (SIZE_MAX) while the write is not numbered yet. Requires mutex.
-  std::size_t WritesAhead(std::uint64_t queued) const {
-    if (!queued)
-      return SIZE_MAX;
-    std::size_t ahead = 0;
-    for (std::size_t i = 0; i < pending.size(); ++i)
-      ahead += pending[i] && pending_queued[i] && pending_queued[i] < queued;
-    for (const auto& capture : pending_durable)
-      ahead += capture && capture->queued && capture->queued < queued;
-    return ahead;
+  // Writes the persistence queue runs before `id`'s, which it may take out
+  // of submission order (PersistenceQueue::WritesAhead). Unknown (SIZE_MAX)
+  // while the write is not queued, or waits on preservation or another
+  // write. Requires mutex; the queue never calls back under its own lock.
+  std::size_t WritesAhead(cache::CheckpointId id) const {
+    return queue ? queue->WritesAhead(id) : SIZE_MAX;
   }
   // How long `candidate` alone is worth waiting for: its saving, within
   // kWriteWaitCap for a prefix of the prompt and other_write_wait_cap for
@@ -536,7 +529,7 @@ struct ComponentTextCache::Impl {
         std::ranges::max_element(candidates, {}, &WriteCandidate::saved);
     if (deepest != candidates.end() && !deepest->own)
       std::erase_if(candidates, [&](const WriteCandidate& candidate) {
-        return !candidate.own && WritesAhead(candidate.queued) > 1;
+        return !candidate.own && WritesAhead(candidate.id) > 1;
       });
   }
   // The writes worth waiting for before a cold acquire of `e` (WorthyWrites),
@@ -737,8 +730,10 @@ struct ComponentTextCache::Impl {
   // Optional: a failure leaves them to fail. A concurrent ObservedWrites(e),
   // as ReclaimState's runs over busy entries too, can erase the retired
   // rows between the retiring Acquire and this call; those writes are then
-  // missed and fail after admission, as without the discard. Rare and
-  // benign: the discard only spares evictions.
+  // missed and fail after admission, as without the discard. So are rows
+  // whose sources the queue moved to a descendant's write when it coalesced
+  // theirs (PersistenceQueue): that write keeps another checkpoint ID. Rare
+  // and benign: the discard only spares evictions.
   void DiscardRetiredWrites(Entry& e) noexcept {
     if (!queue)
       return;
@@ -848,10 +843,7 @@ struct ComponentTextCache::Impl {
       pending;
   std::array<std::shared_ptr<DurableCapture>, 2 * kPersistenceDepth>
       pending_durable;
-  // When the queue took each `pending` write (DurableCapture::queued holds
-  // it for pending_durable), numbered as TrySubmit accepts it; 0 before.
-  // The queue's single writer runs writes in that order (WritesAhead).
-  std::array<std::uint64_t, 2 * kPersistenceDepth> pending_queued{};
+  // Numbers DurableCapture::queued as TrySubmit accepts each capture.
   std::uint64_t queued_sequence{};
   // Held from TrySubmit through numbering its write, so the cache numbers
   // writes in the queue's order. Taken before mutex, never under it:
@@ -1271,7 +1263,7 @@ struct ComponentTextCache::Impl {
             } const settled{write_settled};
             if (success)
               WaitForDiskReclamation();
-            std::unique_lock lock(mutex);
+            const std::lock_guard lock(mutex);
             const bool was_demoted = id == demotion_id;
             if (was_demoted)
               demotion_id = {};
@@ -1297,40 +1289,20 @@ struct ComponentTextCache::Impl {
               ~ReleaseTokens() { store.ReleaseTokens(id); }
             } const release{*disk, id};
             if (!success) {
-              if (coalescing_submit && completed) {
-                // TrySubmit transferred this coalesced/displaced ancestor's
-                // chunk sources to its successor; hand over any published
-                // grandparent pin and repoint direct children instead of
-                // discarding them.
-                for (auto& child : pending_durable) {
-                  if (child && child->pending_ancestor_id == id) {
-                    if (!child->ancestor_pin && completed->ancestor_pin)
-                      child->ancestor_pin = completed->ancestor_pin;
-                    child->pending_ancestor_id = completed->pending_ancestor_id;
-                  }
-                }
-                lock.unlock();
-                Logger::Info(
-                    "cache",
-                    "schema=component-cache-v1 event=persistence_incomplete "
-                    "checkpoint_id=" +
-                        std::to_string(id.value) +
-                        " tokens=" + std::to_string(tokens));
-                return;
-              }
-              const bool retired = id.value == discarding_checkpoint;
-              DiscardDirectDescendants(lock, id, retired, tokens);
+              Logger::Info(
+                  "cache",
+                  "schema=component-cache-v1 event=persistence_incomplete "
+                  "checkpoint_id=" +
+                      std::to_string(id.value) +
+                      " tokens=" + std::to_string(tokens) +
+                      (id.value == discarding_checkpoint ? " reason=retired"
+                                                         : ""));
               return;
             }
             // Over the metadata allowance, older checkpoints retire first.
-            try {
-              catalog->Track(id, [](const auto& eviction) {
-                (void)LogDiskEviction(eviction, "metadata");
-              });
-            } catch (...) {
-              DiscardDirectDescendants(lock, id, false, 0, false);
-              throw;
-            }
+            catalog->Track(id, [](const auto& eviction) {
+              (void)LogDiskEviction(eviction, "metadata");
+            });
             if (catalog->MetadataBytes() > catalog->MetadataAllowance())
               Logger::Warn(
                   "cache",
@@ -1341,10 +1313,14 @@ struct ComponentTextCache::Impl {
                       std::to_string(catalog->MetadataAllowance()));
             if (const auto description = catalog->Find(id)) {
               const auto count = description->TokenCount();
+              // Captures still to be written that inherit this write's
+              // chunks keep it from eviction until their own writes finish.
               for (auto& capture : pending_durable)
-                if (capture && capture->pending_ancestor_id == id &&
-                    !capture->ancestor_pin)
-                  capture->ancestor_pin = description->Pin();
+                if (capture && std::ranges::any_of(capture->dependencies,
+                                                   [&](const auto& d) {
+                                                     return d.Writer() == id;
+                                                   }))
+                  capture->ancestor_pins.push_back(description->Pin());
               if (completed)
                 for (auto& entry : entries)
                   if (entry->branch == completed->branch &&
@@ -1384,8 +1360,6 @@ struct ComponentTextCache::Impl {
                       " spacing_exempt=" + std::to_string(spacing_exempt) +
                       " payload_bytes=" +
                       std::to_string(PayloadBytes(description->Manifest())));
-            } else {
-              DiscardDirectDescendants(lock, id, false, 0, false);
             }
           },
           [this](const cache::DiskManifest& manifest) {
@@ -1483,37 +1457,6 @@ struct ComponentTextCache::Impl {
     }
     for (auto& entry : entries)
       entry->slot->StopIdleSpill();
-  }
-  void DiscardDirectDescendants(std::unique_lock<std::mutex>& lock,
-                                cache::CheckpointId id, bool retired,
-                                std::size_t tokens,
-                                bool log_incomplete = true) {
-    std::vector<cache::CheckpointId> children;
-    for (auto& capture : pending_durable) {
-      if (capture && capture->pending_ancestor_id == id &&
-          !capture->ancestor_failed) {
-        capture->ancestor_failed = true;
-        children.push_back(capture->manifest.checkpoint);
-      }
-    }
-    lock.unlock();
-    if (log_incomplete)
-      Logger::Info("cache",
-                   "schema=component-cache-v1 event=persistence_incomplete "
-                   "checkpoint_id=" +
-                       std::to_string(id.value) +
-                       " tokens=" + std::to_string(tokens) +
-                       (retired ? " reason=retired" : ""));
-    if (!children.empty() && queue) {
-      const auto saved_discarding = discarding_checkpoint;
-      for (const auto dep_id : children) {
-        if (retired)
-          discarding_checkpoint = dep_id.value;
-        (void)queue->DiscardPending(dep_id);
-      }
-      if (retired)
-        discarding_checkpoint = saved_discarding;
-    }
   }
   void WaitForDiskReclamation() {
     if (!disk)
@@ -1700,10 +1643,8 @@ struct ComponentTextCache::Impl {
       const std::lock_guard lock(mutex);
       auto position = std::find(pending.begin(), pending.end(), nullptr);
       pending_slot = position - pending.begin();
-      if (position != pending.end()) {
+      if (position != pending.end())
         *position = checkpoint;
-        pending_queued[pending_slot] = 0;
-      }
     }
     if (pending_slot == pending.size())
       return skipped("pending_full");
@@ -1712,12 +1653,8 @@ struct ComponentTextCache::Impl {
       const std::lock_guard submitting(submission_mutex);
       accepted = queue->TrySubmit(std::move(job));
       const std::lock_guard lock(mutex);
-      if (pending[pending_slot] == checkpoint) {
-        if (accepted)
-          pending_queued[pending_slot] = ++queued_sequence;
-        else
-          pending[pending_slot].reset();
-      }
+      if (!accepted && pending[pending_slot] == checkpoint)
+        pending[pending_slot].reset();
     }
     return accepted ? bytes : skipped("queue_refused");
   }
@@ -1913,7 +1850,8 @@ struct ComponentTextCache::Impl {
     std::optional<cache::PersistenceJob> job;
     try {
       job.emplace(ledger, File(1, capture->manifest.checkpoint.value),
-                  capture->manifest, std::move(capture->sources));
+                  capture->manifest, std::move(capture->sources),
+                  capture->dependencies);
     } catch (const std::bad_alloc&) {
       capture->sources.clear();
       Logger::Info("cache",
@@ -1923,71 +1861,41 @@ struct ComponentTextCache::Impl {
       return 0;
     }
     std::size_t pending_slot;
-    bool ancestor_failed = false;
     {
       const std::lock_guard lock(mutex);
-      if (capture->pending_ancestor_id.value && !capture->ancestor_pin) {
-        const bool still_pending =
-            std::ranges::any_of(pending_durable, [&](const auto& queued) {
-              return queued && queued->manifest.checkpoint ==
-                                   capture->pending_ancestor_id;
-            });
-        if (!still_pending) {
-          if (const auto desc =
-                  catalog ? catalog->Find(capture->pending_ancestor_id)
-                          : nullptr)
-            capture->ancestor_pin = desc->Pin();
-          if (!capture->ancestor_pin)
-            ancestor_failed = true;
-        }
-      }
-      if (ancestor_failed) {
+      const auto position =
+          std::find(pending_durable.begin(), pending_durable.end(), nullptr);
+      if (position == pending_durable.end()) {
         capture->sources.clear();
         pending_slot = pending_durable.size();
       } else {
-        const auto position =
-            std::find(pending_durable.begin(), pending_durable.end(), nullptr);
-        if (position == pending_durable.end()) {
-          capture->sources.clear();
-          pending_slot = pending_durable.size();
-        } else {
-          pending_slot = position - pending_durable.begin();
-          *position = capture;
-        }
+        pending_slot = position - pending_durable.begin();
+        *position = capture;
+        // A dependency written since capture: pin its checkpoint, unless
+        // its completion has not tracked it yet and pins it then.
+        if (catalog)
+          for (const auto& dependency : capture->dependencies)
+            if (const auto writer = dependency.Writer(); writer.value)
+              if (const auto description = catalog->Find(writer))
+                capture->ancestor_pins.push_back(description->Pin());
       }
     }
     // Log outside the serving mutex.
-    if (ancestor_failed)
-      return skipped("ancestor_failed");
     if (pending_slot == pending_durable.size())
       return skipped("pending_full");
     bool accepted;
-    bool discard_failed_ancestor = false;
     {
       const std::lock_guard submitting(submission_mutex);
-      struct CoalescingGuard {
-        bool previous;
-        CoalescingGuard() : previous(coalescing_submit) {
-          coalescing_submit = true;
-        }
-        ~CoalescingGuard() { coalescing_submit = previous; }
-      } const coalescing_guard;
       accepted = queue->TrySubmit(std::move(*job));
-      std::unique_lock lock(mutex);
-      if (accepted) {
+      const std::lock_guard lock(mutex);
+      if (accepted)
         capture->queued = ++queued_sequence;
-        discard_failed_ancestor = capture->ancestor_failed;
-      } else {
-        if (pending_durable[pending_slot] == capture)
-          pending_durable[pending_slot].reset();
-        DiscardDirectDescendants(lock, capture->manifest.checkpoint, false, 0,
-                                 false);
-      }
+      else if (pending_durable[pending_slot] == capture)
+        pending_durable[pending_slot].reset();
     }
-    if (discard_failed_ancestor) {
-      (void)queue->DiscardPending(capture->manifest.checkpoint);
+    if (!accepted && std::ranges::any_of(capture->dependencies,
+                                         &cache::PersistenceDependency::Lost))
       return skipped("ancestor_failed");
-    }
     return accepted ? PayloadBytes(capture->manifest)
                     : skipped("queue_refused");
   }
@@ -2184,9 +2092,12 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     if (ancestor &&
         ancestor->Manifest().input != At(input, ancestor->TokenCount()))
       ancestor.reset();
+    // A longer prefix whose write the queue has taken but not finished
+    // lends its chunks too: this write then waits for that one, and fails
+    // with it. Only taken writes, so the queue holds every pending one.
     std::size_t best_tokens = ancestor ? ancestor->TokenCount() : 0;
     for (const auto& queued : cache->pending_durable) {
-      if (!queued || queued->ancestor_failed || queued->branch != entry->branch)
+      if (!queued || !queued->queued || queued->branch != entry->branch)
         continue;
       const auto queued_tokens = queued->manifest.tokens.size();
       if (queued_tokens <= best_tokens || queued_tokens > capture_tokens.size())
@@ -2202,12 +2113,15 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     }
     if (pending_ancestor) {
       ancestor.reset();
-      durable->pending_ancestor_id = pending_ancestor->manifest.checkpoint;
+      // Its pins cover the published chunks it inherited in turn.
+      durable->ancestor_pins = pending_ancestor->ancestor_pins;
     }
   }
   if (ancestor) {
-    durable->ancestor_pin = ancestor->Pin();
-    if (!durable->ancestor_pin)
+    auto pin = ancestor->Pin();
+    if (pin)
+      durable->ancestor_pins.push_back(std::move(pin));
+    else
       ancestor.reset();
   }
   auto& manifest = durable->manifest;
@@ -2261,6 +2175,14 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
         component.chunks.assign(previous->chunks.begin() + skip,
                                 previous->chunks.begin() + skip + chunks);
         inherited = start + chunks * d.rows_per_chunk;
+        if (pending_ancestor)
+          for (const auto& chunk : component.chunks) {
+            const auto& provides = pending_ancestor->provides;
+            const auto found = std::ranges::lower_bound(
+                provides, chunk.file, {}, &cache::PersistenceDependency::File);
+            if (found != provides.end() && found->File() == chunk.file)
+              durable->dependencies.push_back(*found);
+          }
       }
     }
     std::shared_ptr<cache::BorrowedRows> rows;
@@ -2423,6 +2345,15 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
           return cache::Completion(std::make_unique<SettledSignal>());
         });
   }
+  durable->provides.reserve(durable->sources.size() +
+                            durable->dependencies.size());
+  for (auto& source : durable->sources)
+    if (auto dependency = source.Dependency())
+      durable->provides.push_back(std::move(dependency));
+  durable->provides.insert(durable->provides.end(),
+                           durable->dependencies.begin(),
+                           durable->dependencies.end());
+  std::ranges::sort(durable->provides, {}, &cache::PersistenceDependency::File);
   ++metrics.captures;
   metrics.captured_checkpoint_ids.push_back(durable->manifest.checkpoint.value);
   if (!observed.empty()) {

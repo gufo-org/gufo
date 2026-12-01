@@ -19,6 +19,8 @@ using namespace gufo::cache;
 namespace fs = std::filesystem;
 namespace {
 std::atomic<int> fail_sync{-1}, fail_write{-1};
+// The next syncfs call to fail with EIO, counted down like fail_sync.
+std::atomic<int> fail_syncfs{-1};
 std::atomic<bool> interrupt_sync{}, short_writes{}, record_io{}, fail_unlink{},
     unlink_effect_error{};
 // Payloads are synchronized concurrently, so their events are recorded under a
@@ -265,10 +267,10 @@ void UncertainManifestBarrier() {
     DiskStore store(ledger, dir.path, 100000);
     store.Publish(Id(100), a.manifest, a.buffers);
     b.buffers.erase(b.buffers.begin());
-    // Two new private payloads (one filesystem sync barrier): fail the final
-    // temporary-directory sync, after B's manifest rename has already become
-    // durable.
-    fail_sync = 6;
+    // Two new private payloads (one syncfs barrier, not counted): fail the
+    // final temporary-directory sync, after B's manifest rename has already
+    // become durable.
+    fail_sync = 5;
     Reject([&] { store.Publish(Id(101), b.manifest, b.buffers); });
     fail_sync = -1;
     assert(fs::exists(dir.path / "v2/manifests" / DiskFileName(Id(101))));
@@ -593,9 +595,12 @@ void ManyPayloads() {
   {
     DiskStore store(ledger, dir.path, 100000);
     ManyFixture f;
-    fail_sync = 1;
+    // The second batch's syncfs fails, and so does its per-file fallback.
+    fail_syncfs = 1;
+    fail_sync = 0;
     Reject([&] { store.Publish(Id(2000), f.manifest, f.buffers); });
     fail_sync = -1;
+    fail_syncfs = -1;
     assert(store.Entries().empty());
     assert(store.Stats().managed_bytes == Managed(dir.path));
   }
@@ -617,7 +622,8 @@ void Failures() {
     Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
     assert(Managed(dir.path) == 0);
   }
-  for (int sync = 0; sync < 7; ++sync) {
+  // Each fsync of a directory or the manifest; payloads share one syncfs.
+  for (int sync = 0; sync < 6; ++sync) {
     Directory dir;
     {
       DiskStore store(ledger, dir.path, total);
@@ -632,6 +638,35 @@ void Failures() {
     store.ReclaimOrphans();
     store.WaitForReclamation();
     assert(store.Stats().managed_bytes == Managed(dir.path));
+  }
+  {
+    // Exactly the six fsyncs above.
+    Directory dir;
+    DiskStore store(ledger, dir.path, total);
+    fail_sync = 6;
+    store.Publish(Id(100), f.manifest, f.buffers);
+    assert(fail_sync == 0);
+    fail_sync = -1;
+  }
+  {
+    // A failed syncfs, which may report other files' errors, falls back to
+    // fsyncing each payload: the publication fails only if one of those does.
+    Directory dir;
+    {
+      DiskStore store(ledger, dir.path, total);
+      fail_syncfs = 0;
+      store.Publish(Id(100), f.manifest, f.buffers);
+      assert(fail_syncfs < 0);
+      CheckPublished(store, dir.path);
+    }
+    Directory failing;
+    DiskStore store(ledger, failing.path, total);
+    fail_syncfs = 0;
+    fail_sync = 0;
+    Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
+    fail_sync = -1;
+    fail_syncfs = -1;
+    assert(store.Entries().empty());
   }
   Directory dir;
   DiskStore store(ledger, dir.path, total * 4);
@@ -668,8 +703,8 @@ extern "C" int __wrap_fsync(int fd) {
 }
 extern "C" int __real_syncfs(int);
 extern "C" int __wrap_syncfs(int fd) {
-  auto count = fail_sync.load();
-  if (count >= 0 && fail_sync.fetch_sub(1) == 0) {
+  auto count = fail_syncfs.load();
+  if (count >= 0 && fail_syncfs.fetch_sub(1) == 0) {
     errno = EIO;
     return -1;
   }

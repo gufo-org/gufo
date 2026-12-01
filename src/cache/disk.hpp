@@ -284,7 +284,9 @@ public:
   [[nodiscard]] DiskPublicationStats PublicationStats() const;
   void Publish(DiskFileId manifest_file, const DiskManifest&,
                std::span<const DiskWriteBuffer>);
-  // Reuses one caller-admitted staging piece. No payload-sized allocation.
+  // Reuses caller-admitted staging, holding `access` across the pieces it
+  // fills at once: with room for two pieces of 64 KiB or more, it reads one
+  // while checksumming and writing the other. No payload-sized allocation.
   [[nodiscard]] DiskPublicationStats PublishStream(
       DiskFileId, const DiskManifest&, std::span<const DiskWriteSource>,
       std::span<std::uint8_t> staging,
