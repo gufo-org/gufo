@@ -486,14 +486,14 @@ struct DiskStore::Impl {
   std::mutex verification_mutex;
   // One entry per payload file whose bytes matched its checksum, until the
   // file is removed. A matching identity skips the next re-read.
-  std::map<std::pair<bool, DiskFileId>, VerifiedFile> verified;
-  bool VerificationCached(std::pair<bool, DiskFileId> key,
+  std::map<std::pair<bool, DiskFileIdKey>, VerifiedFile> verified;
+  bool VerificationCached(std::pair<bool, DiskFileIdKey> key,
                           const FileIdentity& identity) {
     std::lock_guard guard(verification_mutex);
     auto it = verified.find(key);
     return it != verified.end() && it->second.identity == identity;
   }
-  void RememberVerified(std::pair<bool, DiskFileId> key,
+  void RememberVerified(std::pair<bool, DiskFileIdKey> key,
                         const FileIdentity& identity) {
     std::lock_guard guard(verification_mutex);
     auto it = verified.find(key);
@@ -515,7 +515,7 @@ struct DiskStore::Impl {
       // Verification caching is optional; the completed read remains valid.
     }
   }
-  void ForgetVerified(std::pair<bool, DiskFileId> key) {
+  void ForgetVerified(std::pair<bool, DiskFileIdKey> key) {
     std::unique_lock guard(verification_mutex);
     auto node = verified.extract(key);
     guard.unlock();
@@ -624,8 +624,9 @@ struct DiskStore::Impl {
     for (const platform::Directory* directory :
          {&manifests, &chunks, &private_files, &temporary})
       SyncDirectoryFd(*directory);
-    std::sort(entries.begin(), entries.end(),
-              [](const auto& a, const auto& b) { return a.file_ < b.file_; });
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+      return DiskFileLess{}(a.file_, b.file_);
+    });
   }
   ~Impl() {
     if (reclamation.valid())
@@ -693,7 +694,7 @@ struct DiskStore::Impl {
       std::uint64_t observed_bytes{};
       bool regular{}, conflict{};
     };
-    using Key = std::pair<bool, DiskFileId>;
+    using Key = std::pair<bool, DiskFileIdKey>;
     std::size_t references{};
     for (const auto& entry : entries)
       for (const auto& c : entry.manifest_->components)
@@ -720,7 +721,8 @@ struct DiskStore::Impl {
       throw std::logic_error("unexpected disk validation capacity");
     for (std::size_t i = 0; i < entries.size(); ++i) {
       const auto check = [&](bool is_private, const DiskPayload& p) {
-        auto [it, inserted] = claims.try_emplace({is_private, p.file});
+        auto [it, inserted] =
+            claims.try_emplace({is_private, DiskFileKey(p.file)});
         auto& observed = it->second;
         if (inserted) {
           ++stats.dependency_stats;
@@ -776,7 +778,7 @@ struct DiskStore::Impl {
       const auto claim = [&](bool is_private, const DiskPayload& p,
                              const ComponentDescriptor& d, Rows first) {
         const Claim current{&m, &d, &p, first};
-        auto& previous = claims.at({is_private, p.file});
+        auto& previous = claims.at({is_private, DiskFileKey(p.file)});
         if (!previous.manifest)
           previous = current;
         else if (is_private ||
@@ -800,7 +802,7 @@ struct DiskStore::Impl {
       if (rejected[i])
         continue;
       const auto conflict = [&](bool is_private, const DiskPayload& p) {
-        return claims.at({is_private, p.file}).conflict;
+        return claims.at({is_private, DiskFileKey(p.file)}).conflict;
       };
       for (const auto& c : entries[i].manifest_->components) {
         for (const auto& p : c.chunks)
@@ -864,7 +866,7 @@ struct DiskStore::Impl {
     for (const auto& c : candidate.components)
       references = Add(references,
                        c.chunks.size() + bool(c.tail) + bool(c.private_state));
-    using Claims = std::map<std::pair<bool, DiskFileId>, Geometry>;
+    using Claims = std::map<std::pair<bool, DiskFileIdKey>, Geometry>;
     // Map records plus tree links and allocator overhead per reference.
     auto working =
         ledger->Reserve(ResourceCategory::kMetadata,
@@ -872,7 +874,8 @@ struct DiskStore::Impl {
     Claims claims;
     each_reference(candidate, [&](bool is_private, const DiskFileId& file,
                                   const Geometry& geometry) {
-      auto [it, inserted] = claims.try_emplace({is_private, file}, geometry);
+      auto [it, inserted] =
+          claims.try_emplace({is_private, DiskFileKey(file)}, geometry);
       if (!inserted && (is_private || it->second != geometry))
         Invalid();
     });
@@ -883,7 +886,7 @@ struct DiskStore::Impl {
       const bool compatible = m.compatibility == candidate.compatibility;
       each_reference(m, [&](bool is_private, const DiskFileId& file,
                             const Geometry& geometry) {
-        auto it = claims.find({is_private, file});
+        auto it = claims.find({is_private, DiskFileKey(file)});
         if (it != claims.end() &&
             (is_private || !compatible || it->second != geometry))
           Invalid();
@@ -934,7 +937,7 @@ struct DiskStore::Impl {
       return false;
     if (&directory == &chunks || &directory == &private_files)
       if (auto id = ParseName(name))
-        ForgetVerified({&directory == &private_files, *id});
+        ForgetVerified({&directory == &private_files, DiskFileKey(*id)});
     if (!platform::Unlink(directory, name, ec))
       IoError("remove cache file", ec);
     {
@@ -1138,7 +1141,7 @@ struct DiskStore::Impl {
       DependencyFailure(private_file, payload.file);
     // Each publication inherits the chunks of earlier checkpoints. Re-read
     // only those whose identity changed since this store last verified them.
-    const auto key = std::make_pair(private_file, payload.file);
+    const auto key = std::make_pair(private_file, DiskFileKey(payload.file));
     const FileIdentity identity{st, payload.checksum};
     if (VerificationCached(key, identity))
       return;
@@ -1234,18 +1237,19 @@ struct DiskStore::Impl {
       bool conflicting{};
       bool inherited_checksum{};
     };
-    std::map<std::pair<bool, DiskFileId>, Dependency> dependencies;
+    std::map<std::pair<bool, DiskFileIdKey>, Dependency> dependencies;
     for (const auto& c : m.components) {
       for (const auto& p : c.chunks)
-        dependencies.try_emplace({false, p.file}, Dependency{p});
+        dependencies.try_emplace({false, DiskFileKey(p.file)}, Dependency{p});
       for (auto p : {c.tail, c.private_state})
         if (p)
-          dependencies.try_emplace({true, p->file}, Dependency{*p});
+          dependencies.try_emplace({true, DiskFileKey(p->file)},
+                                   Dependency{*p});
     }
     // Reject surplus/duplicate buffers; a reused chunk may have a supplied
     // buffer, but its existing immutable file is still independently verified.
     for (const auto& b : buffers) {
-      auto it = dependencies.find({b.private_file, b.file});
+      auto it = dependencies.find({b.private_file, DiskFileKey(b.file)});
       if (it == dependencies.end() || it->second.buffer ||
           b.bytes.size() != it->second.payload.bytes ||
           DiskChecksum(b.bytes) != it->second.payload.checksum)
@@ -1253,7 +1257,8 @@ struct DiskStore::Impl {
       it->second.buffer = &b;
     }
     for (const auto& source : sources) {
-      auto it = dependencies.find({source.private_file, source.file});
+      auto it =
+          dependencies.find({source.private_file, DiskFileKey(source.file)});
       if (it == dependencies.end() || it->second.source ||
           source.bytes != it->second.payload.bytes || !source.read ||
           !source.alignment || staging.size() < source.alignment ||
@@ -1266,7 +1271,7 @@ struct DiskStore::Impl {
     if (!dependencies.empty()) {
       std::lock_guard guard(index_mutex);
       const auto attest = [&](bool is_private, const DiskPayload& payload) {
-        auto it = dependencies.find({is_private, payload.file});
+        auto it = dependencies.find({is_private, DiskFileKey(payload.file)});
         if (it == dependencies.end())
           return;
         auto& dependency = it->second;
@@ -1287,7 +1292,8 @@ struct DiskStore::Impl {
     const auto apply_checksums = [&](DiskManifest& manifest,
                                      bool inherited_only) {
       const auto apply = [&](bool is_private, DiskPayload& payload) {
-        const auto& dependency = dependencies.at({is_private, payload.file});
+        const auto& dependency =
+            dependencies.at({is_private, DiskFileKey(payload.file)});
         if (!inherited_only || dependency.inherited_checksum)
           payload.checksum = dependency.payload.checksum;
       };
@@ -1372,10 +1378,11 @@ struct DiskStore::Impl {
         continue;
       for (const auto& component : entry.manifest_->components) {
         for (const auto& chunk : component.chunks)
-          if (dependencies.contains({false, chunk.file}))
+          if (dependencies.contains({false, DiskFileKey(chunk.file)}))
             throw DiskDependencyError(false, chunk.file);
         for (const auto& payload : {component.tail, component.private_state})
-          if (payload && dependencies.contains({true, payload->file}))
+          if (payload &&
+              dependencies.contains({true, DiskFileKey(payload->file)}))
             throw DiskDependencyError(true, payload->file);
       }
     }
@@ -2045,7 +2052,7 @@ DiskReadStats DiskStore::ReadPayload(
     impl_->DependencyFailure(private_file, payload.file);
   const Impl::FileIdentity identity{before, payload.checksum};
   stats.filesystem_ns += elapsed(begin);
-  const auto key = std::make_pair(private_file, payload.file);
+  const auto key = std::make_pair(private_file, DiskFileKey(payload.file));
   stats.verification_cached = impl_->VerificationCached(key, identity);
   std::uint64_t offset{}, checksum{};
   while (offset < payload.bytes) {
