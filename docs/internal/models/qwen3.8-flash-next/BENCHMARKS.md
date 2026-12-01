@@ -85,7 +85,7 @@ request decode rates. C1 cross-checks the single-user table.
 ## DFlash2 against MTP (December 1, 2026)
 
 HTTP decode, gfx1151, UD-Q4_K_XL target; DFlash2 is incoai's Q4_K_M drafter,
-MTP the shared Q8_0 head on main `9ed257a7`. Eight chat prompts (code, prose,
+MTP the shared Q8_0 head on main `9ed257a7`. One matched run per cell. Eight chat prompts (code, prose,
 Italian, JSON, C++, math, rewrite, reasoning; thinking on), geometric mean of
 per-request decode tok/s; concurrent rows are the aggregate of each wave
 (`--sessions 8 --context 65536`: MTP does not fit eight 262,144-token
@@ -94,32 +94,40 @@ cell.
 
 | Workload | AR | MTP | DFlash2 | DFlash2 vs MTP |
 | --- | ---: | ---: | ---: | ---: |
-| C1 greedy, 400 tokens | 31.9 | 63.1 | 65.5 | +3.8% |
-| C1 sampled (default), seed 100 | | 56.7 | 63.1 | +11.3% |
-| C1 sampled (default), seed 200 | | 57.8 | 61.8 | +6.9% |
-| C4 greedy, 300 tokens (two waves) | | 75.4 / 81.5 | 86.0 / 83.6 | +9.8% |
-| C4 sampled, seed 7 | | 64.9 / 66.2 | 87.4 / 79.7 | +27% |
-| C8 greedy, 300 tokens | 81.9 | 89.6 | 102.1 | +14.0% |
-| C8 sampled, seed 9 | | 81.3 | 100.1 | +23.1% |
-| C1 greedy, 8K shared context | | 62.8 | 63.9 | +1.8% |
-| C1 greedy, 30K shared context | | 62.3 | 61.7 | −1.0% |
-| C4 greedy, 30K (per-request geomean) | | 24.5 | 27.8 | +13% |
-| 4 interleaved 3-turn chats, turn 1 / 2 / 3 | | 58.5 / 52.3 / 55.4 | 59.4 / 52.9 / 52.2 | +1.5% / +1.1% / −5.8% |
+| C1 greedy, 400 tokens | 31.9 | 63.11 | 66.55 | +5.4% |
+| C1 sampled (default), seeds 100 / 200 / 300 / 400 | | 56.7 / 57.9 / 55.4 / 58.7 | 61.9 / 67.2 / 61.2 / 64.3 | +11.3% (geomean) |
+| C4 greedy, 300 tokens (two waves) | | 75.5 / 82.4 | 86.6 / 87.3 | +10.1% |
+| C4 sampled, seed 9 (two waves) | | 66.6 / 70.4 | 88.6 / 76.3 | +20.3% |
+| C8 greedy, 300 tokens | 81.9 | 90.3 | 102.7 | +13.8% |
+| C8 sampled, seed 9 | | 81.7 | 99.9 | +22.2% |
+| C1 greedy, 8K shared context | | 62.85 | 65.24 | +3.8% |
+| C1 greedy, 30K shared context | | 62.21 | 62.47 | +0.4% |
+| C4 greedy, 30K (aggregate / per-request geomean) | | 83.1 / 24.3 | 86.0 / 28.0 | +3.5% / +15.2% |
+| 4 interleaved 3-turn chats, turn 1 / 2 / 3 | | 58.5 / 52.4 / 55.4 | 60.7 / 54.2 / 53.2 | +3.7% / +3.5% / −4.0% |
 
-DFlash2 proposes seven tokens in 2.9 ms (drafter layers 1.70 ms, Q2_K head
-shortlist and rescoring 1.14 ms, selector 0.06 ms) where MTP pays about
-4.8 ms per proposal; one-session verification costs 37.0 / 41.7 / 45.9 /
-50.0 / 53.5 / 58.3 / 63.0 ms for 2..8 rows. A C1 greedy cycle averages
-51.9 ms and 3.31 tokens. Eight sessions share a 6.5 ms draft pass, and a
-verification of n sessions costs 31.6 (1) .. 95.5 (8) ms plus about 4.2 ms
-per further row. Where MTP leads (deep shared contexts, follow-up turns that
-rework earlier answers), its full-context head accepts more of its drafts
-(for example 69% against 51% in the third turn of the JSON chat).
+Sampled outputs differ between modes (the same distribution, different
+draws), so sampled cells compare different texts of the same prompts; a
+single seed moves by up to ±7%.
+
+A C1 greedy cycle spends 93% of its time in verification (37.0 / 41.7 /
+45.9 / 50.0 / 53.5 / 58.3 / 63.0 ms for 2..8 rows), 2.2 ms proposing seven
+tokens (drafter layers 1.4 ms, the draft-vocabulary Q2_K shortlist 0.4 ms,
+the rest small kernels), 0.24 ms injecting the kept rows and about 0.2 ms in
+host gaps; MTP pays about 4.8 ms per proposal. At 30K tokens verification
+costs only about 1 ms more. Eight sessions share a 5.6 ms draft pass (3.3%
+of their cycle), and a verification of n sessions costs 31.6 (1) .. 95.5
+(8) ms plus about 4.2 ms per further row. Read at full DRAM bandwidth the
+drafter's 377 MB per cycle would take 1.6 ms: at most 2% is left in the
+drafter. Where MTP leads (follow-up turns that rework earlier answers), its
+full-context head accepts more of its drafts (for example 69% against 51%
+in the third turn of the JSON chat).
 
 Width-policy replays of full-width traces (every draft verified) put the
 calibrated policy within 1% of the best fixed gate and 16% below a perfect
 predictor; faster-forgetting calibrations, per-position calibration and cost
-scaling were all within ±0.5%. Restoring the cached drafter window gained
+scaling were all within ±0.5%. Proposal temperatures 0.5x and 0.7x the
+request's lowered sampled acceptance from 62% to 53-57%; 1.25x and 1.5x
+did not raise it. Restoring the cached drafter window gained
 3–4% on interleaved chats' later turns and nothing measurable on single
 deep prompts. Capturing the drafter's proposal as a HIP graph did not change
 C1 speed (65.57 against 65.55): the GPU is not launch bound there.

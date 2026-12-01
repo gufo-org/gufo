@@ -45,11 +45,11 @@ MTP adapts how many tokens it proposes, up to seven. When
 proposals keep failing, a request falls back to AR for a while.
 
 DFlash2 always proposes a whole block of seven tokens, which costs about a
-tenth of a decode step, and then checks only the prefix that is likely to be
-kept: it learns from each request's outcomes how often its proposals at each
-confidence are accepted. Requests decoding together share one draft pass, and
-the checked tokens go to the requests most likely to keep them. Prefer DFlash2
-for sampling and for several concurrent users; see
+fourteenth of a decode step, and then checks only the prefix that is likely to
+be kept: it learns from each request's outcomes how often its proposals at
+each confidence are accepted. Requests decoding together share one draft pass,
+and the checked tokens go to the requests most likely to keep them. Prefer
+DFlash2 for sampling and for several concurrent users; see
 [Performance](#performance).
 
 MTP also proposes copies of earlier text from the same conversation, which
@@ -101,9 +101,10 @@ As of October 18, 2026, on Strix Halo:
 | Decode, 8 concurrent users, MTP | 245.81 tokens/s in total |
 
 As of December 1, 2026, on eight chat prompts with thinking on, DFlash2
-decodes 4% faster than MTP for one greedy user, 7–11% faster with default
-sampling and 14–23% faster for eight users; MTP stays slightly ahead on long
-shared contexts and on follow-up turns that rework earlier answers.
+decodes 5% faster than MTP for one greedy user, 11% faster with default
+sampling and 10–22% faster for four or eight users; on a 30K shared context
+it matches MTP. MTP stays ahead on follow-up turns that rework earlier
+answers (4% in a third "summarize" turn).
 
 The [full benchmarks](../internal/models/qwen3.8-flash-next/BENCHMARKS.md)
 compare with llama.cpp. The
