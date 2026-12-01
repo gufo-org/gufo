@@ -152,8 +152,8 @@ broken output, then delete the file: it holds whole conversations.
 - **Video:** `gufo serve video` and `gufo video`; see
   [MiniMax H3](models/minimax-h3.md).
 - **Reranking:** `gufo serve rerank --model DIR` scores documents against a
-  query; see [Reranking](internal/server.md#reranking). The model comes from an
-  extension, which may add its own options.
+  query; see [Qwen3-Reranker 0.6B](models/qwen3-reranker-0.6b.md). Models from
+  extensions may add their own options.
 - **Decisions:** `gufo serve decision --model PATH` answers at
   `POST /v1/systemone`, and `gufo decide --model PATH --request request.json`
   (or `--jsonl` on standard input) answers without HTTP. `--context` limits

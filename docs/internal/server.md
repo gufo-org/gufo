@@ -1645,8 +1645,10 @@ LiteLLM's `cohere/` provider post) share one handler, `HandleRerankApiRequest`,
 which the server calls before the route table so that a rerank-only server
 needs no text backend and the llama-server stubs do not shadow it. Without a
 rerank service, a text server keeps the stubs and answers 501, and other
-servers answer 404. Gufo ships no reranking model; an extension registers a
-`RerankProvider` (`gufo/ext/rerank.hpp`). llama-swap does not route
+servers answer 404. The in-tree model is
+[Qwen3-Reranker 0.6B](models/qwen3-reranker-0.6b/README.md)
+(`src/models/qwen3_reranker`); other extensions register a `RerankProvider`
+(`gufo/ext/rerank.hpp`) the same way. llama-swap does not route
 `/v2/rerank` by model; give Cohere clients the base URL
 `http://<llama-swap>/upstream/<model>`, which it forwards with the prefix
 removed.
