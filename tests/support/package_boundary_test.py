@@ -83,7 +83,7 @@ def link_violations(metadata: Path, allowed: set[str], target: str = "gufo_cache
 class BoundaryTests(unittest.TestCase):
     def test_forbidden_direct_and_transitive_includes(self):
         for suffix in SOURCE_SUFFIXES:
-            for include in ("src/cli/serve/logging.hpp", "src/models/qwen/config.hpp",
+            for include in ("src/cli/serve/serve.hpp", "src/models/qwen/config.hpp",
                             "text_model_runner.hpp", "hip/hip_runtime.h", "src/core/hip/stream.hpp",
                             "hipblas/hipblas.h", "rocblas/rocblas.h", "hipcub/hipcub.hpp"):
                 with self.subTest(suffix=suffix, include=include), tempfile.TemporaryDirectory() as tmp:

@@ -21,8 +21,8 @@
 #include <vector>
 
 #include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/logging.hpp"
-#include "src/cli/serve/trace.hpp"
+#include "src/core/logging/logging.hpp"
+#include "src/core/logging/trace.hpp"
 #include "src/core/platform/net.hpp"
 #include "src/core/prompt_too_long.hpp"
 

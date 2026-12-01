@@ -523,9 +523,9 @@ qwen::Real real;
         files = {
             "src/cli/serve/scheduler.hpp": "struct Scheduler {};\n",
             "src/cli/serve/http_server.hpp": "struct Http {};\n",
-            "src/cli/serve/logging.hpp": "struct Logger {};\n",
+            "src/cli/serve/serve.hpp": "struct Logger {};\n",
             "src/models/deepseek/engine.cpp":
-                '#include "src/cli/serve/logging.hpp"\n',
+                '#include "src/cli/serve/serve.hpp"\n',
             "src/families/qwen/text/template.cpp":
                 '#include "../http.hpp"\n',
             "src/families/qwen/http.hpp": '#include "src/cli/serve/http_server.hpp"\n',
@@ -558,7 +558,7 @@ qwen::Real real;
             "src/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
             "src/ext/runtime.cpp:1: src/cli/serve/scheduler.hpp",
             "src/families/qwen/http.hpp:1: src/cli/serve/http_server.hpp",
-            "src/models/deepseek/engine.cpp:1: src/cli/serve/logging.hpp",
+            "src/models/deepseek/engine.cpp:1: src/cli/serve/serve.hpp",
             "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/cli/serve/http_server.hpp",
         ])
 

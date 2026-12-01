@@ -18,8 +18,8 @@
 #include "gufo/ext/embeddings.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/cli/serve/embedding_metrics.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/core/json.hpp"
+#include "src/core/logging/logging.hpp"
 
 namespace gufo::server {
 

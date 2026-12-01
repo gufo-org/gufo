@@ -21,9 +21,9 @@
 
 #include "src/cache/disk_catalog.hpp"
 #include "src/cache/retention.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/text_model_runner.hpp"
 #include "src/core/crypto/sha256.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/mem/ledger.hpp"
 #if defined(ENGINE_ENABLE_HIP)

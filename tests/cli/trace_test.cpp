@@ -1,4 +1,4 @@
-#include "src/cli/serve/trace.hpp"
+#include "src/core/logging/trace.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>

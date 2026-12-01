@@ -14,8 +14,8 @@
 
 #include "src/cache/ledger.hpp"
 #include "src/cli/serve/component_text_cache.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/core/json.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/ledger.hpp"
 #if defined(ENGINE_ENABLE_HIP)

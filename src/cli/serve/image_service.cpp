@@ -16,9 +16,9 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/core/base64.hpp"
 #include "src/core/image.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/rust/callback.hpp"
 #include "src/ext/image.hpp"
 

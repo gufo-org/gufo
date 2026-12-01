@@ -23,9 +23,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/logging.hpp"
 #include "src/core/crypto/sha256.hpp"
 #include "src/core/json.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/ext/video.hpp"
 
