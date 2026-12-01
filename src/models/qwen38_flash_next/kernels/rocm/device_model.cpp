@@ -448,9 +448,10 @@ struct Uploader {
     return {Copy(m.norm), Copy(m.down), Copy(m.up), CopyF32(m.inject)};
   }
 
-  DeviceLayer Layer(const LayerWeights& l) {
+  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads) {
     DeviceLayer d;
     d.linear = l.linear;
+    d.heads = heads;
     d.hc_attn = Mixer(l.hc_attn);
     d.hc_ffn = Mixer(l.hc_ffn);
     // Projections of one input are stacked into one Q8_0 GEMV where the
@@ -520,7 +521,7 @@ struct Uploader {
   }
 
   Uploaded Model(const ModelWeights& w, const MtpWeights* mtp,
-                 std::uint32_t trunk_shards) {
+                 std::uint32_t trunk_shards, const MixerHeads& heads) {
     Uploaded u;
     u.token_embd = Copy(w.token_embd);
     u.output =
@@ -530,14 +531,14 @@ struct Uploader {
     u.hc_head = Mixer(w.hc_head);
     u.layers.reserve(w.layers.size());
     for (const auto& l : w.layers) {
-      u.layers.push_back(Layer(l));
+      u.layers.push_back(Layer(l, heads));
       if (!ok) {
         return u;
       }
     }
     if (mtp != nullptr) {
       shard_base = trunk_shards;
-      u.mtp = Layer(mtp->block);
+      u.mtp = Layer(mtp->block, MixerHeads::All(w.config));
     }
     return u;
   }
@@ -706,6 +707,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   }
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
+  m->trunk_heads_ = MixerHeads::All(w.config);
   auto stager = hip::WeightUpload::Create(shards, error_msg);
   if (!stager) {
     return nullptr;
@@ -722,7 +724,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     Uploader measure{*stager, nullptr,       conversions, allocations,
                      bytes,   max_half_cols, max_q8_cols, error_msg};
     measure.source = source;
-    (void)measure.Model(w, mtp, shard_count);
+    (void)measure.Model(w, mtp, shard_count, m->trunk_heads_);
     if (source != nullptr)
       source->UploadDone(true);
     if (!measure.ok) {
@@ -736,7 +738,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
               m->bytes_, m->max_half_cols_, m->max_q8_cols_, error_msg};
   up.measured = measured;
   up.source = source;
-  Uploaded uploaded = up.Model(w, mtp, shard_count);
+  Uploaded uploaded = up.Model(w, mtp, shard_count, m->trunk_heads_);
   // The source hears of the walk's end only once its queued region reads
   // have landed, so it may free what they read into.
   bool finished = false;
