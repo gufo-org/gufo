@@ -540,13 +540,24 @@ void TestRootAnyOfObjects() {
   assert(Accepts(*inherited, R"({"b":"x"})"));
   assert(!Accepts(*inherited, R"({"a":"x"})"));
   assert(!Accepts(*inherited, R"({"c":1})"));
-  for (
-      const char* input :
-      {R"({"anyOf":[{"type":"object","properties":{}},{"type":"string"}]})",
-       R"({"anyOf":[{"type":"object","properties":{}},{"properties":{}}]})",
-       R"({"anyOf":[]})", R"({"anyOf":{"type":"object"}})",
-       R"({"type":"string","anyOf":[{"type":"object"}]})",
-       R"({"anyOf":[{"$ref":"#/$defs/S"}],"$defs":{"S":{"type":"string"}}})"}) {
+  for (const char* input :
+       {R"({"anyOf":[{"type":"object","properties":{}},{"type":"string"}]})",
+        R"({"anyOf":[{"type":"object","properties":{}},{"properties":{}}]})",
+        R"({"anyOf":[]})", R"({"anyOf":{"type":"object"}})",
+        R"({"type":"string","anyOf":[{"type":"object"}]})",
+        R"({"anyOf":[{"$ref":"#/$defs/S"}],"$defs":{"S":{"type":"string"}}})",
+        // A oneOf whose branches share a tag value is not exclusive.
+        R"({"oneOf":[
+         {"type":"object","properties":{"k":{"const":"a"}},"required":["k"],
+          "additionalProperties":false},
+         {"type":"object","properties":{"k":{"enum":["a","b"]}},
+          "required":["k"],"additionalProperties":false}]})",
+        // Nor is one whose tag is optional.
+        R"({"oneOf":[
+         {"type":"object","properties":{"k":{"const":"a"}},
+          "additionalProperties":false},
+         {"type":"object","properties":{"k":{"const":"b"}},
+          "additionalProperties":false}]})"}) {
     bool rejected = false;
     try {
       (void)JsonConstraint::Compile(parse(input), true);
@@ -555,6 +566,99 @@ void TestRootAnyOfObjects() {
     }
     assert(rejected);
   }
+  // References make a schema a DAG: a short $defs chain of 15 levels, each an
+  // anyOf of four references to the next, must not walk its 4^15 paths. The
+  // last root branch is a string, so the root is refused.
+  std::string defs;
+  for (int level = 0; level < 15; ++level) {
+    defs += (level ? R"(,"L)" : R"("L)") + std::to_string(level) +
+            R"(":{"anyOf":[)";
+    for (int branch = 0; branch < 4; ++branch)
+      defs +=
+          (branch ? "," : "") +
+          (level == 0 && branch == 3
+               ? std::string(R"({"type":"string"})")
+               : R"({"$ref":"#/$defs/L)" + std::to_string(level + 1) + R"("})");
+    defs += "]}";
+  }
+  defs += R"(,"L15":{"type":"object"})";
+  bool refused = false;
+  try {
+    (void)JsonConstraint::Compile(
+        parse(R"({"$defs":{)" + defs + R"(},"$ref":"#/$defs/L0"})"), false,
+        true);
+  } catch (const std::invalid_argument& error) {
+    refused = std::string_view(error.what()).find("anyOf of objects") !=
+              std::string_view::npos;
+  }
+  assert(refused);
+  // A root "type": ["object"] is an object.
+  const auto listed = JsonConstraint::Compile(
+      parse(R"({"type":["object"],"properties":{"a":{"type":"integer"}},
+                "required":["a"]})"),
+      false, true);
+  assert(Accepts(*listed, R"({"a":1})"));
+  assert(!Accepts(*listed, "1"));
+  // A discriminated oneOf, as Pydantic writes it, is its anyOf; strict too.
+  const auto pydantic = JsonConstraint::Compile(parse(R"({
+    "oneOf":[{"$ref":"#/$defs/Cat"},{"$ref":"#/$defs/Dog"}],
+    "discriminator":{"propertyName":"pet",
+                     "mapping":{"cat":"#/$defs/Cat","dog":"#/$defs/Dog"}},
+    "$defs":{
+      "Cat":{"type":"object","title":"Cat","properties":{
+        "pet":{"const":"cat","title":"Pet"},"lives":{"type":"integer"}},
+        "required":["pet","lives"],"additionalProperties":false},
+      "Dog":{"type":"object","title":"Dog","properties":{
+        "pet":{"const":"dog","title":"Pet"},"bark":{"type":"string"}},
+        "required":["pet","bark"],"additionalProperties":false}}})"),
+                                                true);
+  assert(Accepts(*pydantic, R"({"pet":"cat","lives":9})"));
+  assert(Accepts(*pydantic, R"({"pet":"dog","bark":"woof"})"));
+  assert(!Accepts(*pydantic, R"({"pet":"cat","bark":"woof"})"));
+  assert(!Accepts(*pydantic, R"({"pet":"cow","lives":1})"));
+  // A typeless const ignores the keywords of other types, as JSON Schema
+  // does: minLength does not apply to the number 5.
+  const auto number = JsonConstraint::Compile(
+      parse(R"({"type":"object","properties":{"x":{"const":5,"minLength":2}},
+                "required":["x"],"additionalProperties":false})"),
+      true);
+  assert(Accepts(*number, R"({"x":5})"));
+  assert(!Accepts(*number, R"({"x":6})"));
+  // The root's shared properties come before each branch's, as declared.
+  const auto shared = JsonConstraint::Compile(
+      parse(R"({"type":"object","properties":{"id":{"type":"integer"}},
+                "required":["id"],"anyOf":[
+                  {"properties":{"a":{"type":"string"}},"required":["a"]},
+                  {"properties":{"b":{"type":"string"}},"required":["b"]}]})"),
+      false, true);
+  assert(Accepts(*shared, R"({"id":1,"a":"x"})"));
+  assert(Accepts(*shared, R"({"id":1,"b":"x"})"));
+  assert(!Accepts(*shared, R"({"id":1})"));
+  // Native tags enforce a typeless string enum as they do a typed one.
+  using Format = JsonConstraint::ToolFormat;
+  const auto modes = parse(R"({"type":"object","properties":{
+    "mode":{"enum":["eco","boost"]}},"required":["mode"],
+    "additionalProperties":false})");
+  for (const auto format : {Format::kQwen, Format::kDeepSeek})
+    for (const bool strict : {true, false}) {
+      const auto call = [&](std::string_view mode) {
+        return format == Format::kQwen
+                   ? "<tool_call>\n<function=f>\n<parameter=mode>\n" +
+                         std::string(mode) +
+                         "\n</parameter>\n</function>\n</tool_call>"
+                   : "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"f\">\n"
+                     "<｜DSML｜parameter name=\"mode\" string=\"true\">" +
+                         std::string(mode) +
+                         "</｜DSML｜parameter>\n</｜DSML｜invoke>\n"
+                         "</｜DSML｜tool_calls>";
+      };
+      const auto tools = JsonConstraint::WithTools(
+          nullptr,
+          {{"f", JsonConstraint::ToolParameters(modes, strict, format)}}, true,
+          false, format);
+      assert(Accepts(*tools, call("boost")));
+      assert(!Accepts(*tools, call("turbo")));
+    }
 }
 
 // Annotations describe a schema without constraining values, so even strict
