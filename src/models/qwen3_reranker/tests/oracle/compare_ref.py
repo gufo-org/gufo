@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare an engine margin dump with the fp32 reference: |dmargin| stats, rank agreement.
-usage: compare_ref.py dump.json goldens/ref_fp32.json goldens/pairs.json [--tol MAX_ABS]"""
+usage: compare_ref.py DUMP tests/goldens/<set>/ref_fp32.json tests/goldens/<set>/pairs.json [--tol MAX_ABS]
+DUMP is the --out of qwen3_reranker_bench."""
 import json, sys, itertools, statistics as st
 dump = json.load(open(sys.argv[1])); ref = json.load(open(sys.argv[2])); pairs = json.load(open(sys.argv[3]))
 tol = float(sys.argv[sys.argv.index("--tol") + 1]) if "--tol" in sys.argv else None

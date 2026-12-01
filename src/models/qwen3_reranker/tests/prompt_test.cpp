@@ -1,14 +1,23 @@
-// CPU test: template and tokenization match the official transformers snippet
-// exactly. Env: MODEL_DIR (directory with tokenizer.json), GOLDEN_DIR
-// (goldens/). Exit 77 (skip) when unset.
+// CPU test: the template and tokenization match the official transformers
+// snippet exactly.
+//
+//   qwen3_reranker_prompt_test               rendered template text against
+//                                            tests/goldens/render.json
+//   qwen3_reranker_prompt_test --model DIR   also the token ids of all golden
+//                                            pairs against the HF tokenizer
+//                                            (tests/goldens/*/hf_ids.json)
+//
+// The goldens come from reference/run_official.py, independently of the C++
+// template.
 #include "src/models/qwen3_reranker/prompt.hpp"
 
+#include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <gufo/ext/json.hpp>
-#include <map>
 #include <sstream>
+#include <string>
+#include <vector>
 
 using namespace gufo::models::qwen3_reranker;
 
@@ -26,14 +35,50 @@ void Expect(bool ok, const std::string& what) {
     ++failures;
   }
 }
+
+// The rendered text: prefix, suffix and body, byte for byte. No tokenizer.
+void CheckRender(const std::string& gold) {
+  const auto render = gufo::json::parse(Slurp(gold + "/render.json"));
+  Expect(PromptBuilder::Prefix() == render.member_str("prefix"),
+         "template prefix equals the reference text");
+  Expect(PromptBuilder::Suffix() == render.member_str("suffix"),
+         "template suffix equals the reference text");
+  std::size_t cases = 0;
+  if (const auto* list = render.find("cases"); list != nullptr) {
+    for (const auto& c : list->items()) {
+      Expect(
+          PromptBuilder::Body(c.member_str("query"),
+                              c.member_str("instruction"),
+                              c.member_str("document")) == c.member_str("body"),
+          "body equals the reference text for case " + std::to_string(cases));
+      ++cases;
+    }
+  }
+  Expect(cases >= 3, "render cases present");
+  Expect(kMaxPairTokens == 8192, "pairs are capped at 8,192 tokens");
+  std::printf("render: %zu cases checked\n", cases);
+}
 }  // namespace
 
-int main() {
-  const char* model = std::getenv("MODEL_DIR");
-  const char* gold = std::getenv("GOLDEN_DIR");
-  if (!model || !gold) {
-    std::printf("SKIP: set MODEL_DIR and GOLDEN_DIR\n");
-    return 77;
+int main(int argc, char** argv) {
+  std::string model;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--model" && i + 1 < argc) {
+      model = argv[++i];
+    } else {
+      std::fprintf(stderr, "usage: %s [--model DIR]\n", argv[0]);
+      return 2;
+    }
+  }
+  const std::string gold = QWEN3_RERANKER_GOLDENS_DIR;
+  CheckRender(gold);
+  if (model.empty()) {
+    std::printf(
+        "RESULT prompt_test %s (render only; pass --model DIR for the "
+        "token ids)\n",
+        failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
   }
   std::string err;
   auto pb = PromptBuilder::Load(model, 151669, &err);
@@ -50,7 +95,7 @@ int main() {
   std::size_t n = 0, truncated = 0, nfd_checked = 0, shared_prefix_ok = 0,
               total_sets = 0;
   for (const char* set : {"g120", "g40", "long"}) {
-    const std::string gd = std::string(gold) + "/" + set;
+    const std::string gd = gold + "/" + set;
     const auto pairs = gufo::json::parse(Slurp(gd + "/pairs.json"));
     const auto hf = gufo::json::parse(Slurp(gd + "/hf_ids.json"));
     const auto ref = gufo::json::parse(Slurp(gd + "/ref_fp32.json"));
@@ -76,9 +121,9 @@ int main() {
       truncated += built.truncated;
       if (w.size() == 705)
         ++nfd_checked;
-      // The shared-prefix property (DESIGN-0 section 2): the tokens up to
-      // "<Document>:" of the full sequence equal the tokens of that prefix
-      // string tokenized on its own.
+      // The shared-prefix condition (the runner shares the head only when it
+      // holds): the tokens up to "<Document>:" of the full sequence equal the
+      // tokens of that head tokenized on its own.
       const std::string head =
           std::string("<Instruct>: ") + p.find("instruction")->str() +
           "\n<Query>: " + p.find("query")->str() + "\n<Document>:";

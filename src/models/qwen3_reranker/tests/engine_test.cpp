@@ -1,9 +1,11 @@
-// GPU test: accuracy against the fp32 reference (tolerances:
-// goldens/TOLERANCES.md) and the bit-exact guarantees (docs/QUALITY.md). Env:
-// MODEL_DIR, GOLDEN_DIR (goldens/ with g120/, g40/, long/). QRR_TEST_FULL=1
-// runs every pair of every set, including the 8,192-token ones; the default
-// keeps pairs up to QRR_TEST_MAX_TOKENS (4200). Exit 77 (skip) when
-// MODEL_DIR/GOLDEN_DIR are unset.
+// GPU test, run by hand: accuracy against the fp32 reference and the bit-exact
+// guarantees (docs/internal/models/qwen3-reranker-0.6b/QUALITY.md).
+//
+//   qwen3_reranker_engine_test --model DIR [--full] [--max-tokens N]
+//
+// The golden sets (tests/goldens/{g120,g40,long}) are compiled in. --full runs
+// every pair of every set, including the 8,192-token ones; the default keeps
+// pairs up to N tokens (4,200).
 #include "src/models/qwen3_reranker/engine.hpp"
 
 #include <algorithm>
@@ -22,8 +24,7 @@
 using namespace gufo::models::qwen3_reranker;
 
 namespace {
-// goldens/TOLERANCES.md section 2 (QUAL, derived from the bf16 emulation of
-// this engine).
+// QUALITY.md, "Tolerances" (derived from a bf16 emulation of this engine).
 constexpr double kHardAbs = 0.15, kMeanAbs = 0.030, kP99Abs = 0.10,
                  kLongAbs = 0.10;
 constexpr double kGap = 0.15, kTau40 = 0.98;
@@ -103,8 +104,8 @@ bool LoadSet(const std::string& dir, const std::string& name, bool full,
   return !s->ids.empty();
 }
 
-// Accuracy and rank rules of TOLERANCES.md. Returns |dmargin| stats through the
-// printout.
+// Accuracy and rank rules of QUALITY.md, "Tolerances". Returns |dmargin| stats
+// through the printout.
 void Evaluate(const Set& s) {
   const std::size_t n = s.ids.size();
   std::vector<double> d(n);
@@ -259,18 +260,29 @@ bool PrefixReuse(Engine& eng, const Set& s, std::size_t* sets_checked,
 }
 }  // namespace
 
-int main() {
-  const char* model = std::getenv("MODEL_DIR");
-  const char* gold = std::getenv("GOLDEN_DIR");
-  if (!model || !gold) {
-    std::printf("SKIP: set MODEL_DIR and GOLDEN_DIR\n");
-    return 77;
+int main(int argc, char** argv) {
+  std::string model;
+  bool full = false;
+  std::size_t max_tokens = 4200;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--model" && i + 1 < argc) {
+      model = argv[++i];
+    } else if (a == "--full") {
+      full = true;
+    } else if (a == "--max-tokens" && i + 1 < argc) {
+      max_tokens = static_cast<std::size_t>(std::atol(argv[++i]));
+    } else {
+      model.clear();
+      break;
+    }
   }
-  const bool full = std::getenv("QRR_TEST_FULL") != nullptr;
-  const std::size_t max_tokens =
-      std::getenv("QRR_TEST_MAX_TOKENS")
-          ? std::atoi(std::getenv("QRR_TEST_MAX_TOKENS"))
-          : 4200;
+  if (model.empty()) {
+    std::fprintf(stderr, "usage: %s --model DIR [--full] [--max-tokens N]\n",
+                 argv[0]);
+    return 2;
+  }
+  const std::string gold = QWEN3_RERANKER_GOLDENS_DIR;
   std::string err;
   EngineOptions opts;
   auto eng = Engine::Create(model, opts, &err);
@@ -297,7 +309,7 @@ int main() {
     sets.push_back(std::move(s));
   }
   if (sets.empty()) {
-    std::printf("FAIL  no golden sets found under %s\n", gold);
+    std::printf("FAIL  no golden sets found under %s\n", gold.c_str());
     return 1;
   }
 
@@ -387,8 +399,7 @@ int main() {
         "packing/determinism: the same 8,192 tokens at different pack "
         "positions return identical margins";
     if (!full)
-      NotApplicable(what,
-                    "needs QRR_TEST_FULL=1; the 8,192-token pairs are skipped");
+      NotApplicable(what, "needs --full; the 8,192-token pairs are skipped");
     else
       Check(cut.size() >= 2 &&
                 std::all_of(cut.begin(), cut.end(),

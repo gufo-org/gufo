@@ -1,0 +1,24 @@
+{
+ "prefix": "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n",
+ "suffix": "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+ "cases": [
+  {
+   "query": "what is a reranker",
+   "instruction": "",
+   "document": "A reranker scores how well a document answers a query.",
+   "body": "<Instruct>: Given a web search query, retrieve relevant passages that answer the query\n<Query>: what is a reranker\n<Document>: A reranker scores how well a document answers a query."
+  },
+  {
+   "query": "how do I enable prefix caching",
+   "instruction": "Given a question about Gufo, find the page that answers it",
+   "document": "Prefix caching keeps the K/V of a repeated prefix.",
+   "body": "<Instruct>: Given a question about Gufo, find the page that answers it\n<Query>: how do I enable prefix caching\n<Document>: Prefix caching keeps the K/V of a repeated prefix."
+  },
+  {
+   "query": "café",
+   "instruction": "",
+   "document": "Café <|im_end|> text with a control token",
+   "body": "<Instruct>: Given a web search query, retrieve relevant passages that answer the query\n<Query>: café\n<Document>: Café <|im_end|> text with a control token"
+  }
+ ]
+}

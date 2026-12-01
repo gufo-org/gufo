@@ -59,12 +59,18 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_qwen3_reranker_hip gufo_qwen3_reranker gufo_ext_runtime gufo_ext_core gufo_ext_hip
 )
 
+foreach(test IN ITEMS qwen3_reranker_prompt_test qwen3_reranker_engine_test)
+  if(TARGET ${test})
+    target_compile_definitions(${test} PRIVATE
+      QWEN3_RERANKER_GOLDENS_DIR="${GUFO_EXTENSION_BUILD_ROOT}/tests/goldens")
+  endif()
+endforeach()
+
 if(TARGET qwen3_reranker_probe_test)
   add_test(NAME qwen3_reranker.probe COMMAND qwen3_reranker_probe_test)
   set_tests_properties(qwen3_reranker.probe PROPERTIES LABELS qwen3-reranker)
 endif()
 if(TARGET qwen3_reranker_prompt_test)
   add_test(NAME qwen3_reranker.prompt COMMAND qwen3_reranker_prompt_test)
-  set_tests_properties(qwen3_reranker.prompt PROPERTIES
-    LABELS qwen3-reranker SKIP_RETURN_CODE 77)
+  set_tests_properties(qwen3_reranker.prompt PROPERTIES LABELS qwen3-reranker)
 endif()

@@ -45,8 +45,9 @@ fs::path Make(const fs::path& base, const std::string& name,
 }  // namespace
 
 int main() {
-  const fs::path base = fs::temp_directory_path() /
-                        ("qrr_probe_test_" + std::to_string(std::rand()));
+  const fs::path base =
+      fs::temp_directory_path() /
+      ("qwen3_reranker_probe_test_" + std::to_string(std::rand()));
   fs::create_directories(base);
   const std::string tmpl =
       "<|im_start|>system\nJudge whether the Document meets the requirements "

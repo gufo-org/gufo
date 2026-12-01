@@ -1,11 +1,13 @@
-// Developer CLI for the engine, with no Gufo dependency.
-//   rerank_cli --model DIR --ids ids.json [--only id,id] [--out margins.json]
-//   [--batch N]
-//              [--no-trim] [--repeat N] [--profile] [--order
-//              reverse|shuffle:SEED] [--pack-size N]
-// ids.json: {"<id>": [token ids], ...} (goldens/hf_ids.json). Output: {"<id>":
-// {"margin","l_yes","l_no","bits"}}. `bits` is the margin's IEEE-754 pattern:
-// byte-identical dumps compare equal by `bits`.
+// Engine timing and margin dumps, run by hand on the GPU. The dumps are the
+// byte gate of the numerical contract (tests/oracle/bytecmp.py).
+//
+//   qwen3_reranker_bench --model DIR --ids IDS [--only id,id] [--out DUMP]
+//       [--batch N] [--no-trim] [--repeat N] [--replicate N] [--profile]
+//       [--order reverse|shuffle:SEED] [--shared-prefix N|auto]
+//
+// IDS: {"<id>": [token ids], ...}, for example tests/goldens/g40/hf_ids.json.
+// DUMP: {"<id>": {"margin", "l_yes", "l_no", "bits"}}; `bits` is the margin's
+// IEEE-754 pattern, so byte-identical dumps compare equal by `bits`.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -27,8 +29,9 @@ int main(int argc, char** argv) {
   EngineOptions opts;
   int repeat = 1;
   int replicate = 1;
-  long shared = 0;  // --shared-prefix N | auto (longest common prefix of the
-                    // selected sequences)
+  // --shared-prefix N, or auto: the canonical boundary of the first selected
+  // pair (meaningful when --only selects one query set).
+  long shared = 0;
   bool shared_auto = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -49,10 +52,8 @@ int main(int argc, char** argv) {
       opts.profile = true;
     else if (a == "--repeat")
       repeat = std::atoi(next().c_str());
-    else if (a == "--replicate")
-      replicate = std::atoi(
-          next()
-              .c_str());  // repeat the selected list N times (timing payloads)
+    else if (a == "--replicate")  // the selected list N times (timing payloads)
+      replicate = std::atoi(next().c_str());
     else if (a == "--shared-prefix") {
       const std::string v = next();
       if (v == "auto")
