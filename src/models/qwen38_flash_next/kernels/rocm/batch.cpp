@@ -936,10 +936,22 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       (wide && items.size() != 1)) {
     return Fail(error, "decode batch must contain 1..8 sessions");
   }
-  // These passes read the recurrent state as it is.
-  for (const auto& item : items)
-    if (item.session != nullptr && !MaterializeGdn(*item.session, error))
+  // Batched GatedDeltaNet launches chain each request's recurrent state as
+  // the single-request decode route does (GdnBatchItem::ring); every other
+  // pass reads the recurrent state as it is.
+  const bool batch_gdn =
+      items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
+  const bool chain_gdn = batch_gdn && !wide && lazy_rollback_;
+  for (const auto& item : items) {
+    if (item.session == nullptr)
+      continue;
+    if (!MaterializeGdn(*item.session, error,
+                        !chain_gdn || item.session->gdn_pending_ != 0))
       return false;
+    if (chain_gdn && item.session->ring_allocation_ == nullptr &&
+        !AllocateGdnRing(*item.session, error))
+      return false;
+  }
   std::array<std::uint32_t, kBatchSessions> offsets{};
   std::array<bool, kBatchSessions> sparse{};
   std::array<std::uint32_t, kBatchSessions> complete{};
@@ -1070,8 +1082,18 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
              error)) {
     return false;
   }
-  const bool batch_gdn =
-      items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
+  // Each request's chain words; a flush stores the rebuilt state first.
+  std::array<GdnChainWords, kBatchSessions> chains{};
+  if (chain_gdn) {
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      const auto& session = *items[i].session;
+      chains[i] = {session.gdn_conv_pending_, session.chain_start_,
+                   session.chain_rows_,
+                   session.chain_rows_ +
+                           static_cast<std::uint32_t>(items[i].tokens.size()) >
+                       kGdnChainRows};
+    }
+  }
   if (batch_gdn) {
     const std::size_t bytes =
         std::size_t{c.num_layers} * kBatchSessions * sizeof(GdnBatchItem);
@@ -1300,8 +1322,14 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                 base.conv_scratch +
                     std::size_t{offsets[i]} * c.SsmConvChannels(),
                 view.qn, view.kn, view.gdn_raw, state.state, view.gdn_out,
-                item.speculative ? state.state_snapshots : RollbackRows{},
-                item.speculative ? state.conv_snapshots : RollbackRows{}, n};
+                item.speculative && !chain_gdn ? state.state_snapshots
+                                               : RollbackRows{},
+                item.speculative ? state.conv_snapshots : RollbackRows{}, n,
+                chain_gdn ? state.ring : nullptr,
+                chain_gdn && chains[i].conv != 0
+                    ? state.conv_snapshots.rows[chains[i].conv - 1]
+                    : nullptr,
+                chains[i]};
             gdn_active |= 1U << i;
           } else if (!LinearAttention(l, session.linear_[il], s_.mixed,
                                       s_.block_out, n, item.speculative, error,
@@ -1416,9 +1444,20 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   for (std::size_t i = 0; i < items.size(); ++i) {
     if (items[i].session->Cancelled())
       continue;
-    items[i].session->position_ += items[i].tokens.size();
+    auto& session = *items[i].session;
+    session.position_ += items[i].tokens.size();
     if (sparse[i]) {
-      items[i].session->blocks_ = complete[i];
+      session.blocks_ = complete[i];
+    }
+    session.chain_spec_ = chain_gdn && items[i].speculative;
+    if (chain_gdn) {
+      if (chains[i].flush != 0) {
+        session.chain_start_ =
+            (session.chain_start_ + session.chain_rows_) % kGdnChainSlots;
+        session.chain_rows_ = 0;
+      }
+      session.chain_rows_ += static_cast<std::uint32_t>(items[i].tokens.size());
+      session.gdn_conv_pending_ = 0;
     }
   }
   batch_rows_ = rows;
