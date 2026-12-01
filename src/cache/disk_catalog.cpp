@@ -5,6 +5,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include "src/cache/token_trie.hpp"
@@ -228,6 +229,18 @@ std::size_t DiskMetadataAllowance(std::size_t ram_budget) {
 }
 struct DiskCatalog::Impl {
   using Key = std::pair<bool, DiskFileId>;
+  // Rank asks the reverse index whether one payload is still referenced by
+  // any record, once per payload of every record. The index is looked up by
+  // exact key only and never iterated, so a hash map answers those lookups
+  // without the ordered tree's key comparisons.
+  struct KeyHash {
+    [[nodiscard]] std::size_t operator()(const Key& key) const noexcept {
+      // The flag keeps a private payload and a chunk with the same id in
+      // different buckets; equality still compares it, so this only spreads
+      // the two namespaces apart in the table.
+      return DiskFileHash(key.second) ^ (key.first ? 0x9e3779b97f4a7c15ULL : 0);
+    }
+  };
   struct Record {
     ResourceCharge metadata;
     std::shared_ptr<const DiskDescription> description;
@@ -257,7 +270,7 @@ struct DiskCatalog::Impl {
   DiskStore* store;
   PrefixIndex* index;
   ResourceCharge metadata;
-  std::map<Key, Bucket> reverse;
+  std::unordered_map<Key, Bucket, KeyHash> reverse;
   // Declared before the records, which release their trie nodes.
   CatalogTries tries;
   // Recovered tokens awaiting their records while the catalog loads.

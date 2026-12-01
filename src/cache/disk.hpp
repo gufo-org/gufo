@@ -2,6 +2,7 @@
 #define GUFO_CACHE_DISK_HPP_
 
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -57,6 +58,23 @@ struct DiskManifest {
 [[nodiscard]] std::vector<std::uint8_t> EncodeManifest(const DiskManifest&);
 [[nodiscard]] DiskManifest DecodeManifest(std::span<const std::uint8_t>);
 [[nodiscard]] std::string DiskFileName(DiskFileId);
+// The hash for any container keyed by a file id: the reverse index, and the
+// sets the maintenance sweeps build. Ids are digests or counters, so the two
+// words are finalised rather than merely combined -- a family of sequential
+// counters must not land in neighbouring buckets. Ordering is a separate
+// question, so this reads the words as they are stored.
+[[nodiscard]] inline std::uint64_t DiskFileHash(const DiskFileId& id) noexcept {
+  std::uint64_t words[2];
+  std::memcpy(words, id.data(), sizeof words);
+  const auto finalise = [](std::uint64_t x) noexcept {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+  };
+  return finalise(words[0]) ^ finalise(words[1] + 0x9e3779b97f4a7c15ULL);
+}
 
 namespace detail {
 struct DiskAvailability;
