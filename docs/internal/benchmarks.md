@@ -12,6 +12,7 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 - [Qwen3.8 27B](models/qwen3.8-27b/BENCHMARKS.md)
 - [Qwen3.8 Flash-Next](models/qwen3.8-flash-next/BENCHMARKS.md)
 - [Qwen3-ASR](models/qwen3-asr/BENCHMARKS.md)
+- [Qwen3-Reranker-0.6B](models/qwen3-reranker-0.6b/BENCHMARKS.md)
 - [Qwen3-TTS](models/qwen3-tts/BENCHMARKS.md)
 
 ## Model benchmark driver
