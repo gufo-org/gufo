@@ -191,6 +191,10 @@ private:
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
   std::uint32_t draft_specials_{0};
+  /// DFlash2: those special tokens, and whether the drafter has the draft
+  /// vocabulary.
+  std::vector<std::int32_t> d2_specials_;
+  bool d2_subset_{false};
   /// Prefix and special tokens: always in the small head.
   [[nodiscard]] bool InDraftSubset(std::int32_t token) const;
 
@@ -467,6 +471,10 @@ private:
   [[nodiscard]] Dflash2::Request D2Request(
       const PendingDecode& pending, const sampling::SamplerState& sampler,
       std::int32_t anchor);
+  /// Brings the drafter's draft vocabulary table up to the committed tokens
+  /// (SyncDraftVocab's rule); whether a proposal after `anchor` may draft
+  /// from the draft vocabulary.
+  [[nodiscard]] bool D2DraftSubset(std::int32_t anchor);
   /// One drafter pass for every DFlash2 session of a batched step that
   /// proposes, widths chosen jointly.
   static void D2ProposeBatch(std::span<const DecodeRequest> requests,

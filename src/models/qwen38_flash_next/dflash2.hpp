@@ -52,7 +52,12 @@ public:
     const void* token_embd = nullptr;
     const void* output = nullptr;
     int vocab = 0;
+    /// The draft vocabulary's leading head rows (draft_vocab.hpp; 0: none):
+    /// a subset Request scores them and its session's table.
+    int prefix = 0;
   };
+  /// Rows of a session's draft vocabulary table.
+  static constexpr std::size_t kTableRows = 1024;
 
   /// One session's context: the K/V rings of the five layers (F16
   /// [kRingRows][1024], position p at row p % kRingRows), the encoded
@@ -60,7 +65,9 @@ public:
   /// cached window), and the committed positions they hold: [first, valid),
   /// of which the last kWindow count. `restore` receives a cached window;
   /// `pending` of its rows, ending at position `pending_end`, replace the
-  /// context before the next use (Rebuild).
+  /// context before the next use (Rebuild). `table`: the first
+  /// `table_count` head rows of the session's draft vocabulary table
+  /// (device; `host_table` stages them).
   struct State {
     std::array<_Float16*, kLayers> k{};
     std::array<_Float16*, kLayers> v{};
@@ -68,6 +75,9 @@ public:
     _Float16* restore = nullptr;
     std::size_t first = 0, valid = 0;
     std::size_t pending = 0, pending_end = 0;
+    std::int32_t* table = nullptr;
+    std::int32_t* host_table = nullptr;
+    std::size_t table_count = 0;
     void* memory = nullptr;
   };
 
@@ -98,13 +108,17 @@ public:
   /// argmax path; `sampled`: each draft is drawn from the selector's
   /// distribution over the 16 candidates (temperature, top-p, min-p) with
   /// the uniforms `u`, and the exact proposal (candidate ids and 2^24-unit
-  /// masses, summing to 2^24) comes back for rejection sampling.
+  /// masses, summing to 2^24) comes back for rejection sampling. `subset`:
+  /// the candidates come from the draft vocabulary (Target::prefix and the
+  /// session's table) instead of the whole head; a batch scores the whole
+  /// head unless every request may take the subset.
   struct Request {
     State* st = nullptr;
     std::int32_t anchor = 0;
     std::size_t pos = 0;
     int n = 0;
     bool sampled = false;
+    bool subset = false;
     float temperature = 1.f, top_p = 1.f, min_p = 0.f;
     std::array<float, kMaxDraft> u{};
     // out
@@ -141,6 +155,11 @@ public:
   }
   /// The positions before `pos` stay; later rows are forgotten.
   static void Truncate(State& st, std::size_t pos) noexcept;
+  /// The table's rows from `at` become `ids` (at + ids.size() <=
+  /// kTableRows); the table then ends there.
+  static void SetTable(hipStream_t s, State& st, std::size_t at,
+                       std::span<const std::int32_t> ids);
+  [[nodiscard]] bool HasSubset() const noexcept;
 
   /// Writes the context rows of committed positions [pos0, pos0 + n) from
   /// their features (F16 [n][kFeatureValues]).

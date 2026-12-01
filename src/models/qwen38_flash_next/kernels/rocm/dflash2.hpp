@@ -179,6 +179,27 @@ struct SelectBatch {
 };
 void Select(hipStream_t s, float cap, const SelectBatch& b);
 
+/// The draft vocabulary's table (draft_vocab.hpp) of each session: head
+/// rows its draft rows [row0, row0 + rows) score beside the head's prefix.
+inline constexpr int kTableRows = 1024;
+struct TableSeq {
+  const int* ids;  // device [count]
+  int count, row0, rows;
+};
+struct TableBatch {
+  TableSeq seq[kMaxSelect];
+  int count;
+};
+/// out[r][c] = Q8_0 head row ids[c] of row r's table . h[r] (F16
+/// [rows][kEmbd]), c < the table's count; out is [rows][kTableRows].
+void RescoreTable(hipStream_t s, const void* head, const _Float16* h,
+                  const TableBatch& b, float* out);
+/// Top16OfList over each row's kShortlist pairs and, for the batch's rows,
+/// its table's scores (`tab` [rows][kTableRows]).
+void Top16OfListTable(hipStream_t s, const float* v, const int* id,
+                      const float* tab, const TableBatch& b, int rows,
+                      float* vals, int* ids);
+
 inline constexpr int kMaxGemvMats = 12;
 /// y[i][r][m] = W_i[m] . x[r] for n (<= kMaxGemvMats) matrices of one K-quant
 /// type (ggml 10: Q2_K in Q8ToQ2K's tiled layout, 12: Q4_K, 14: Q6_K) and one

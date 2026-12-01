@@ -1433,12 +1433,46 @@ __global__ void __launch_bounds__(256)
     out[wid] = acc;
 }
 
-// The 16 best of each row's `kShortlist` (value, id) pairs: wave per row.
+// The table rows' exact scores: wave per (row, table entry).
+__global__ void __launch_bounds__(256)
+    k_rescore_table(const uint8_t* __restrict__ head,
+                    const _Float16* __restrict__ h, TableBatch tb,
+                    float* __restrict__ out) {
+  const int g = blockIdx.y, l = threadIdx.x % 32;
+  const TableSeq& q = tb.seq[g];
+  const int wid = blockIdx.x * 8 + threadIdx.x / 32;
+  if (wid >= q.rows * q.count)
+    return;
+  const int r = q.row0 + wid / q.count, c = wid % q.count;
+  const uint8_t* w = head + (size_t)q.ids[c] * (kEmbd / 32) * 34;
+  const _Float16* x = h + (size_t)r * kEmbd;
+  float acc = 0.f;
+  for (int b = 0; b < kEmbd / 32; ++b) {
+    const uint8_t* blk = w + b * 34;
+    acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
+           (float)x[b * 32 + l];
+  }
+  acc = wsum(acc);
+  if (l == 0)
+    out[(size_t)r * kTableRows + c] = acc;
+}
+
+// The 16 best of each row's `kShortlist` (value, id) pairs, and of its
+// table's (TableBatch: none for rows outside it): wave per row.
 __global__ void __launch_bounds__(32)
     k_top16_of_list(const float* __restrict__ v, const int* __restrict__ id,
-                    float* vals, int* ids) {
+                    const float* __restrict__ tab, TableBatch tb, float* vals,
+                    int* ids) {
   constexpr int P = kShortlist / 32;
   const int row = blockIdx.x, l = threadIdx.x;
+  int tn = 0;
+  const int* tid = nullptr;
+  for (int g = 0; g < tb.count; ++g)
+    if (row >= tb.seq[g].row0 && row < tb.seq[g].row0 + tb.seq[g].rows) {
+      tn = tb.seq[g].count;
+      tid = tb.seq[g].ids;
+    }
+  const float* tv = tab + (size_t)row * kTableRows;
   float cv[P];
   int ci[P];
 #pragma unroll
@@ -1457,6 +1491,14 @@ __global__ void __launch_bounds__(32)
         bv = cv[p];
         bi = ci[p];
       }
+    for (int t = l; t < tn; t += 32) {
+      const float x = tv[t];
+      const int xi = tid[t];
+      if (before(lv, li, x, xi) && before(x, xi, bv, bi)) {
+        bv = x;
+        bi = xi;
+      }
+    }
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
       const float ov = __shfl_xor(bv, o, 32);
@@ -1786,7 +1828,31 @@ void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
 }
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
                  float* vals, int* ids) {
-  k_top16_of_list<<<rows, 32, 0, s>>>(v, id, vals, ids);
+  k_top16_of_list<<<rows, 32, 0, s>>>(v, id, nullptr, TableBatch{}, vals,
+                                      ids);
+  Chk("top16 of list");
+}
+void RescoreTable(hipStream_t s, const void* head, const _Float16* h,
+                  const TableBatch& b, float* out) {
+  if (b.count < 1 || b.count > kMaxSelect)
+    throw std::runtime_error("flash-next dflash2: bad table batch");
+  int waves = 0;
+  for (int g = 0; g < b.count; ++g) {
+    if (b.seq[g].count < 0 || b.seq[g].count > kTableRows)
+      throw std::runtime_error("flash-next dflash2: bad table");
+    const int w = b.seq[g].rows * b.seq[g].count;
+    waves = w > waves ? w : waves;
+  }
+  if (waves == 0)
+    return;
+  k_rescore_table<<<dim3((waves + 7) / 8, b.count), 256, 0, s>>>(
+      static_cast<const uint8_t*>(head), h, b, out);
+  Chk("rescore table");
+}
+void Top16OfListTable(hipStream_t s, const float* v, const int* id,
+                      const float* tab, const TableBatch& b, int rows,
+                      float* vals, int* ids) {
+  k_top16_of_list<<<rows, 32, 0, s>>>(v, id, tab, b, vals, ids);
   Chk("top16 of list");
 }
 }  // namespace gufo::models::qwen38_flash_next::d2

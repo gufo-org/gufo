@@ -31,6 +31,7 @@ constexpr int kInjectRows = 64;  // rows per injection GEMV pass
 constexpr std::size_t kAttnWs = static_cast<std::size_t>(d2::kHeads) *
                                 d2::kAttnSplits * B * (d2::kHead + 2);
 static_assert(d2::kFeat == static_cast<int>(Dflash2::kFeatureValues));
+static_assert(d2::kTableRows == static_cast<int>(Dflash2::kTableRows));
 
 /// A K-quant weight matrix of the Q4_K_M recipe (Q4_K or Q6_K).
 struct Mat {
@@ -65,7 +66,7 @@ struct Dflash2::Impl {
   int *tk_ids, *d_anchor, *d_pos, *d_tok;
   unsigned* d_mass;
   _Float16 *h16, *hc16, *a16, *o16;
-  float *cand_v, *cand_x;
+  float *cand_v, *cand_x, *tab_x;
   int* cand_i;
   float *succ_f, *pred_f, *panc_f;
   void* qa = nullptr;
@@ -281,6 +282,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.cand_v = D.Alloc<float>(R * d2::kShortlist);
     D.cand_x = D.Alloc<float>(R * d2::kShortlist);
     D.cand_i = D.Alloc<int>(R * d2::kShortlist);
+    D.tab_x = D.Alloc<float>(R * d2::kTableRows);
     D.wsa = D.Alloc<float>(static_cast<std::size_t>(S) * kAttnWs);
     D.tk_ws =
         D.Alloc<float>(d2::TopKWorkspace(static_cast<int>(R), D.head_rows));
@@ -329,7 +331,25 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
 std::size_t Dflash2::StateBytes() noexcept {
   return static_cast<std::size_t>(kLayers) * 2 * kRingRows * d2::kKV *
              sizeof(_Float16) +
-         (kRingRows + kWindow) * kWindowRowBytes;
+         (kRingRows + kWindow) * kWindowRowBytes +
+         kTableRows * sizeof(std::int32_t);
+}
+
+bool Dflash2::HasSubset() const noexcept {
+  return impl_->target.prefix > 0;
+}
+
+void Dflash2::SetTable(hipStream_t s, State& st, std::size_t at,
+                       std::span<const std::int32_t> ids) {
+  if (at + ids.size() > kTableRows)
+    throw std::runtime_error("flash-next dflash2: table overflow");
+  if (!ids.empty()) {
+    std::copy(ids.begin(), ids.end(), st.host_table + at);
+    Check(hipMemcpyAsync(st.table + at, st.host_table + at, ids.size() * 4,
+                         hipMemcpyHostToDevice, s),
+          "table");
+  }
+  st.table_count = at + ids.size();
 }
 
 bool Dflash2::NewState(State* st, std::string* error) const {
@@ -347,6 +367,15 @@ bool Dflash2::NewState(State* st, std::string* error) const {
   }
   st->ctx = base + 2 * kLayers * ring;
   st->restore = st->ctx + kRingRows * kE;
+  st->table = reinterpret_cast<std::int32_t*>(st->restore + kWindow * kE);
+  if (hipHostMalloc(reinterpret_cast<void**>(&st->host_table),
+                    kTableRows * sizeof(std::int32_t)) != hipSuccess) {
+    (void)hipFree(p);
+    if (error)
+      *error = "DFlash2 session table allocation failed";
+    return false;
+  }
+  st->table_count = 0;
   st->memory = p;
   st->first = st->valid = st->pending = st->pending_end = 0;
   return true;
@@ -355,6 +384,8 @@ bool Dflash2::NewState(State* st, std::string* error) const {
 void Dflash2::FreeState(State& st) noexcept {
   if (st.memory)
     (void)hipFree(st.memory);
+  if (st.host_table)
+    (void)hipHostFree(st.host_table);
   st = {};
 }
 
@@ -568,16 +599,35 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     hh = D.hc16;
   }
   // a shortlist from the draft-only Q2_K head, its exact Q8_0 logits, the
-  // best 16
+  // best 16. The draft vocabulary shortlists the head's leading rows and
+  // adds its table's rows, exactly scored.
+  bool subset = D.target.prefix > 0;
+  for (int g = 0; g < ns; ++g)
+    subset = subset && (req[g].n == 0 || req[g].subset);
   {
     const void* w = D.head2;
     float* y = D.logits;
-    d2::GemvK(s, 10, 1, &w, &D.head_rows, kE, hh, &y, hrows, D.qa, D.qs, D.xs,
-              D.xs16);
-    d2::TopK(s, D.logits, D.head_rows, D.target.vocab, hrows, D.tk_ws, D.cand_v,
-             D.cand_i, d2::kShortlist);
+    const int m = subset ? D.target.prefix : D.head_rows;
+    const int n = subset ? D.target.prefix : D.target.vocab;
+    d2::GemvK(s, 10, 1, &w, &m, kE, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16);
+    d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
+             d2::kShortlist);
     d2::Rescore(s, D.target.output, hh, D.cand_i, hrows, D.cand_x);
-    d2::Top16OfList(s, D.cand_x, D.cand_i, hrows, D.tk_vals, D.tk_ids);
+    if (subset) {
+      d2::TableBatch tb{};
+      for (int g = 0; g < ns; ++g)
+        if (req[g].n > 0)
+          tb.seq[tb.count++] = {
+              .ids = req[g].st->table,
+              .count = static_cast<int>(req[g].st->table_count),
+              .row0 = off[g],
+              .rows = req[g].n};
+      d2::RescoreTable(s, D.target.output, hh, tb, D.tab_x);
+      d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows, D.tk_vals,
+                           D.tk_ids);
+    } else {
+      d2::Top16OfList(s, D.cand_x, D.cand_i, hrows, D.tk_vals, D.tk_ids);
+    }
   }
   // the selector's GEMV reads the Q2_K head's int8 copy of the rows
   D.Gemv(s, D.sel_hidden, d2::kRank, kE, hh, D.hid, hrows, true);

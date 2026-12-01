@@ -3,8 +3,8 @@
 // format, the draft-only Q8_0 -> Q2_K head copy against the Q8_0 rows, the
 // batched block attention against a CPU softmax, the top-k selection, the
 // target-feature stream mean, the codebook row decode and the sampled
-// selector's exact proposal masses. No model: random blocks, activations and
-// caches.
+// selector's exact proposal masses, and the draft vocabulary table's scores
+// and merge. No model: random blocks, activations and caches.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -543,6 +543,102 @@ int CheckSelect(std::mt19937& rng) {
 
 }  // namespace
 
+// The draft vocabulary's table: exact Q8_0 scores of each session's table
+// rows, then the 16 best of a row's shortlist and its table.
+int CheckTable(std::mt19937& rng) {
+  const int vocab = 2048, k = d2::kEmbd, rows = 5;
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<std::uint8_t> q8(static_cast<std::size_t>(vocab) * (k / 32) * 34);
+  for (std::size_t o = 0; o < q8.size(); o += 34) {
+    F2H(0.01f, &q8[o]);
+    for (int i = 0; i < 32; ++i)
+      q8[o + 2 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
+          std::max(-127.f, std::min(127.f, std::round(40.f * nd(rng))))));
+  }
+  std::vector<_Float16> h(static_cast<std::size_t>(rows) * k);
+  for (auto& x : h)
+    x = static_cast<_Float16>(nd(rng));
+  // rows 0..2: session 0 (3 table rows); rows 3..4: session 1 (40 rows)
+  std::vector<int> t0 = {1500, 1700, 2000}, t1;
+  for (int i = 0; i < 40; ++i)
+    t1.push_back(1024 + 13 * i);
+  std::vector<float> lv(static_cast<std::size_t>(rows) * d2::kShortlist);
+  std::vector<int> li(lv.size());
+  for (int r = 0; r < rows; ++r)
+    for (int c = 0; c < d2::kShortlist; ++c) {
+      li[r * d2::kShortlist + c] = (r * 97 + c * 11) % 1024;
+      lv[r * d2::kShortlist + c] = 3.f * nd(rng);
+    }
+  const auto dot = [&](int id, int r) {
+    double acc = 0;
+    for (int b = 0; b < k / 32; ++b) {
+      const std::uint8_t* blk =
+          &q8[(static_cast<std::size_t>(id) * (k / 32) + b) * 34];
+      for (int i = 0; i < 32; ++i)
+        acc +=
+            H2F(blk) * static_cast<std::int8_t>(blk[2 + i]) *
+            static_cast<float>(h[static_cast<std::size_t>(r) * k + b * 32 + i]);
+    }
+    return acc;
+  };
+  void *dq8, *dh, *dt0, *dt1, *dtab, *dlv, *dli, *dv, *di;
+  Hip(hipMalloc(&dq8, q8.size()));
+  Hip(hipMalloc(&dh, h.size() * 2));
+  Hip(hipMalloc(&dt0, t0.size() * 4));
+  Hip(hipMalloc(&dt1, t1.size() * 4));
+  Hip(hipMalloc(&dtab, static_cast<std::size_t>(rows) * d2::kTableRows * 4));
+  Hip(hipMalloc(&dlv, lv.size() * 4));
+  Hip(hipMalloc(&dli, li.size() * 4));
+  Hip(hipMalloc(&dv, rows * d2::kTopK * 4));
+  Hip(hipMalloc(&di, rows * d2::kTopK * 4));
+  Hip(hipMemcpy(dq8, q8.data(), q8.size(), hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dh, h.data(), h.size() * 2, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dt0, t0.data(), t0.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dt1, t1.data(), t1.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dlv, lv.data(), lv.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dli, li.data(), li.size() * 4, hipMemcpyHostToDevice));
+  d2::TableBatch tb{};
+  tb.seq[0] = {static_cast<const int*>(dt0), 3, 0, 3};
+  tb.seq[1] = {static_cast<const int*>(dt1), 40, 3, 2};
+  tb.count = 2;
+  d2::RescoreTable(nullptr, dq8, static_cast<const _Float16*>(dh), tb,
+                   static_cast<float*>(dtab));
+  d2::Top16OfListTable(nullptr, static_cast<const float*>(dlv),
+                       static_cast<const int*>(dli),
+                       static_cast<const float*>(dtab), tb, rows,
+                       static_cast<float*>(dv), static_cast<int*>(di));
+  std::vector<float> tab(static_cast<std::size_t>(rows) * d2::kTableRows),
+      gv(rows * d2::kTopK);
+  std::vector<int> gi(gv.size());
+  Hip(hipMemcpy(tab.data(), dtab, tab.size() * 4, hipMemcpyDeviceToHost));
+  Hip(hipMemcpy(gv.data(), dv, gv.size() * 4, hipMemcpyDeviceToHost));
+  Hip(hipMemcpy(gi.data(), di, gi.size() * 4, hipMemcpyDeviceToHost));
+  int bad = 0;
+  for (int r = 0; r < rows; ++r) {
+    const auto& t = r < 3 ? t0 : t1;
+    std::vector<std::pair<float, int>> all;
+    for (int c = 0; c < d2::kShortlist; ++c)
+      all.emplace_back(lv[r * d2::kShortlist + c], li[r * d2::kShortlist + c]);
+    for (std::size_t c = 0; c < t.size(); ++c) {
+      const double ref = dot(t[c], r);
+      const float got = tab[static_cast<std::size_t>(r) * d2::kTableRows + c];
+      if (std::fabs(got - ref) > 1e-3 * (1 + std::fabs(ref)))
+        ++bad;
+      all.emplace_back(got, t[c]);
+    }
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+      return a.first > b.first || (a.first == b.first && a.second < b.second);
+    });
+    for (int j = 0; j < d2::kTopK; ++j)
+      if (gi[r * d2::kTopK + j] != all[j].second ||
+          gv[r * d2::kTopK + j] != all[j].first)
+        ++bad;
+  }
+  for (void* p : {dq8, dh, dt0, dt1, dtab, dlv, dli, dv, di})
+    (void)hipFree(p);
+  return bad;
+}
+
 int main() {
   std::mt19937 rng(1234);
   const Scratch sc;
@@ -593,6 +689,11 @@ int main() {
     REQUIRE(e < 0.45, "q2_k copy rel err %.3f", e);
     (void)hipFree(d8);
     (void)hipFree(d2k);
+  }
+  {
+    const int bad = CheckTable(rng);
+    std::printf("draft vocabulary table: %d mismatches\n", bad);
+    REQUIRE(bad == 0, "table: %d mismatches", bad);
   }
   // attention: short context, a ring wrap, the full window, a late first row
   struct At {

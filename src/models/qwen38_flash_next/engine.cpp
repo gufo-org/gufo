@@ -183,7 +183,7 @@ std::shared_ptr<Model> Model::Load(
          !m->device_->UseDraftSource(rocm::FromTensor(head), error_msg)))
       return nullptr;
   }
-  if (m->mtp_weights_ &&
+  if ((m->mtp_weights_ || !options.dflash_model_path.empty()) &&
       m->device_->output().rows > speculative::kDraftVocabPrefix) {
     std::vector<std::int32_t> specials;
     for (std::uint32_t id = speculative::kDraftVocabPrefix;
@@ -192,7 +192,13 @@ std::shared_ptr<Model> Model::Load(
         specials.push_back(static_cast<std::int32_t>(id));
     // A vocabulary with more special tokens than table rows drafts over the
     // full head.
-    if (specials.size() < speculative::kDraftVocabExtraRows) {
+    if (specials.size() < speculative::kDraftVocabExtraRows &&
+        !m->mtp_weights_) {
+      // DFlash2 (Dflash2::Target::prefix): the drafter keeps the tables.
+      m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
+      m->d2_specials_ = std::move(specials);
+      m->d2_subset_ = true;
+    } else if (specials.size() < speculative::kDraftVocabExtraRows) {
       m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
       if (!m->device_->SetDraftVocab(speculative::kDraftVocabPrefix,
                                      std::move(specials), error_msg))
@@ -210,11 +216,15 @@ std::shared_ptr<Model> Model::Load(
                   "DFlash2 needs the Q8_0 token embedding and output head");
       return nullptr;
     }
-    m->dflash_ = Dflash2::Open(options.dflash_model_path,
-                               {.token_embd = embd.data,
-                                .output = head.data,
-                                .vocab = static_cast<int>(c.vocab_size)},
-                               error_msg);
+    m->dflash_ = Dflash2::Open(
+        options.dflash_model_path,
+        {.token_embd = embd.data,
+         .output = head.data,
+         .vocab = static_cast<int>(c.vocab_size),
+         .prefix = m->d2_subset_
+                       ? static_cast<int>(speculative::kDraftVocabPrefix)
+                       : 0},
+        error_msg);
     if (!m->dflash_)
       return nullptr;
   }
@@ -1328,12 +1338,32 @@ void Session::D2CheckpointWindow(rocm::PrefillCheckpoint& checkpoint,
   checkpoint.dflash_rows = static_cast<std::uint32_t>(at);
 }
 
+bool Session::D2DraftSubset(std::int32_t anchor) {
+  if (!model_->dflash_->HasSubset())
+    return false;
+  const hipStream_t s = model_->executor_->stream();
+  if (draft_vocab_stale_ || draft_vocab_.scanned() == 0 ||
+      draft_vocab_.scanned() > tokens_.size()) {
+    draft_vocab_.Reset();
+    draft_vocab_stale_ = false;
+    Dflash2::SetTable(s, d2_, 0, model_->d2_specials_);
+  }
+  const auto common = [&](std::int32_t token) {
+    return model_->InDraftSubset(token);
+  };
+  draft_added_.clear();
+  draft_vocab_.CatchUp(tokens_, common, &draft_added_);
+  Dflash2::SetTable(s, d2_, d2_.table_count, draft_added_);
+  return draft_vocab_.Fits(anchor, common);
+}
+
 Dflash2::Request Session::D2Request(const PendingDecode& pending,
                                     const sampling::SamplerState& sampler,
                                     std::int32_t anchor) {
   Dflash2::Request rq;
   rq.st = &d2_;
   rq.anchor = anchor;
+  rq.subset = D2DraftSubset(anchor);
   rq.pos = pending.base;
   rq.n = static_cast<int>(pending.width) - 1;
   rq.sampled = pending.sampled;
