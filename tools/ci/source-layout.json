@@ -1,0 +1,68 @@
+{
+  "duplicate_names": {
+    "exclude": [
+      "src/models/"
+    ],
+    "allowed": {
+      "adapter.hpp": [
+        "src/cache/adapter.hpp",
+        "src/core/lora/adapter.hpp"
+      ],
+      "aie_arch.h": [
+        "src/core/npu/kernels/bfpgemm/vendor/aie_arch.h",
+        "src/core/npu/kernels/qwen3pre/vendor/aie_arch.h"
+      ],
+      "aie_kernel_utils.h": [
+        "src/core/npu/kernels/bfpgemm/vendor/aie_kernel_utils.h",
+        "src/core/npu/kernels/qwen3pre/vendor/aie_kernel_utils.h"
+      ],
+      "bandwidth.cpp": [
+        "src/core/diagnostics/bandwidth.cpp",
+        "src/core/hip/bandwidth.cpp"
+      ],
+      "image.hpp": [
+        "src/core/image.hpp",
+        "src/ext/image.hpp"
+      ],
+      "ledger.cpp": [
+        "src/cache/ledger.cpp",
+        "src/mem/ledger.cpp"
+      ],
+      "ledger.hpp": [
+        "src/cache/ledger.hpp",
+        "src/mem/ledger.hpp"
+      ],
+      "prompt.cpp": [
+        "src/cli/prompt/prompt.cpp",
+        "src/families/qwen/vision/prompt.cpp"
+      ],
+      "prompt.hpp": [
+        "src/cli/prompt/prompt.hpp",
+        "src/families/qwen/vision/prompt.hpp"
+      ],
+      "store.cpp": [
+        "src/cli/extension/store.cpp",
+        "src/core/hip/expert_stream/store.cpp"
+      ],
+      "store.hpp": [
+        "src/cli/extension/store.hpp",
+        "src/core/hip/expert_stream/store.hpp"
+      ],
+      "video.hpp": [
+        "src/cli/video/video.hpp",
+        "src/ext/video.hpp"
+      ]
+    }
+  },
+  "file_size": {
+    "limit": 3000,
+    "exclude": [
+      "src/models/"
+    ],
+    "caps": {
+      "src/cli/serve/component_text_cache.cpp": 4541,
+      "src/cli/serve/text_generation_scheduler.cpp": 3403,
+      "src/core/json_constraint.cpp": 3497
+    }
+  }
+}

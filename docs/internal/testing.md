@@ -439,6 +439,30 @@ nix develop -c cmake --build --preset cpu-test --target npu_device_test
 nix develop -c ctest --preset cpu-test -R '^npu_device_test$' --output-on-failure
 ```
 
+## Source layout check
+
+`tools/ci/check-source-layout.py` (CTest `check_source_layout_test`) checks
+three rules under `src/`, with exceptions recorded in
+`tools/ci/source-layout.json`:
+
+- No directory directly holds both Rust and C++ sources; a crate's C++ facade
+  lives in a child directory.
+- A new C++ source must not reuse the file name of a C++ source in another
+  directory. Existing shared names are listed with their paths; Rust modules
+  and `src/models/` are exempt.
+- A source over 3,000 lines must not grow, and a new one must not cross the
+  limit. Existing large files are capped at their length; `src/models/` is
+  exempt.
+
+A moved file fails at its new path until its entry in the baseline names it.
+After files shrink, merge or disappear, run
+`python3 tools/ci/check-source-layout.py --tighten` to lower caps and drop
+stale entries; it never raises a cap.
+
+```sh
+python3 tools/ci/check-source-layout.py
+```
+
 ## Boundary and link-graph gates
 
 Two repository gates describe which layer may reach which; both are
