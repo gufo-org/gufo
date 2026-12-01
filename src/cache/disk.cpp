@@ -380,6 +380,31 @@ bool Contains(const DiskManifest& manifest, bool private_file,
       return true;
   return false;
 }
+// The nine values that must agree before two manifests may share one payload
+// file: one lineage, one component layout, the same rows, bytes and checksum.
+// Recovery checks them between every pair already on disk and publication
+// checks them against the candidate, so the rule has exactly one definition;
+// comparison is defaulted, which compares members in order and stops at the
+// first difference.
+struct Geometry {
+  std::uint64_t lineage{}, descriptor{}, layout_version{}, row_bytes{},
+      rows_per_chunk{}, first{}, bytes{}, checksum{}, window_rows{};
+  friend bool operator==(const Geometry&, const Geometry&) = default;
+};
+[[nodiscard]] inline Geometry GeometryOf(const DiskManifest& manifest,
+                                         const ComponentDescriptor& descriptor,
+                                         const DiskPayload& payload,
+                                         Rows first) noexcept {
+  return {manifest.lineage.value,
+          descriptor.id.value,
+          descriptor.layout_version,
+          descriptor.row_bytes,
+          descriptor.rows_per_chunk,
+          first,
+          payload.bytes,
+          payload.checksum,
+          descriptor.window_rows};
+}
 }  // namespace
 std::uint64_t DiskChecksum(std::span<const std::uint8_t> bytes,
                            std::uint64_t crc) {
@@ -854,19 +879,10 @@ struct DiskStore::Impl {
     // Reuse observations only within this exclusive-ownership recovery. An
     // external writer ignoring LOCK is not made safe by repeated stat calls;
     // restore must still check its opened file, identity and payload checksum.
-    std::size_t available{};
     const auto geometry = [](const Claim& c) {
-      const auto& d = *c.descriptor;
-      return std::array<std::uint64_t, 9>{c.manifest->lineage.value,
-                                          d.id.value,
-                                          d.layout_version,
-                                          d.row_bytes,
-                                          d.rows_per_chunk,
-                                          c.first,
-                                          c.payload->bytes,
-                                          c.payload->checksum,
-                                          d.window_rows};
+      return GeometryOf(*c.manifest, *c.descriptor, *c.payload, c.first);
     };
+    std::size_t available{};
     for (std::size_t i = 0; i < entries.size(); ++i) {
       const auto& m = *entries[i].manifest_;
       if (rejected[i])
@@ -940,15 +956,12 @@ struct DiskStore::Impl {
   // ledger, would refuse every later publication (#1030).
   void ValidateCandidate() {
     const auto& candidate = *entries.back().manifest_;
-    using Geometry = std::array<std::uint64_t, 9>;
     const auto each_reference = [](const DiskManifest& m, auto&& visit) {
       for (const auto& c : m.components) {
         const auto& d = c.descriptor;
         Rows first = FirstChunkRow(d, c.position.valid_rows);
         const auto geometry = [&](const DiskPayload& p) {
-          return Geometry{m.lineage.value, d.id.value,       d.layout_version,
-                          d.row_bytes,     d.rows_per_chunk, first,
-                          p.bytes,         p.checksum,       d.window_rows};
+          return GeometryOf(m, d, p, first);
         };
         for (const auto& p : c.chunks) {
           visit(false, p.file, geometry(p));
