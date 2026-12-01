@@ -1,4 +1,5 @@
 #include <sys/resource.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -21,6 +22,8 @@ namespace {
 std::atomic<int> fail_sync{-1}, fail_write{-1};
 // The next syncfs call to fail, counted down like fail_sync, and its errno.
 std::atomic<int> fail_syncfs{-1}, syncfs_errno{EIO};
+// The filesystem type the store sees, so syncfs runs wherever the test does.
+std::atomic<std::uint32_t> filesystem_type{0xEF53u};  // ext4
 std::atomic<bool> interrupt_sync{}, short_writes{}, record_io{}, fail_unlink{},
     unlink_effect_error{};
 // Payloads are synchronized concurrently, so their events are recorded under a
@@ -663,6 +666,22 @@ void Failures() {
     fail_sync = -1;
   }
   {
+    // A filesystem whose syncfs may not flush (here FUSE) fsyncs each
+    // payload instead.
+    Directory dir;
+    DiskStore store(ledger, dir.path, total);
+    filesystem_type = 0x65735546u;
+    fail_syncfs = 0;
+    fail_sync = 100;
+    store.Publish(Id(100), f.manifest, f.buffers);
+    assert(fail_syncfs == 0 &&
+           fail_sync == 100 - 6 - static_cast<int>(f.buffers.size()));
+    fail_sync = -1;
+    fail_syncfs = -1;
+    filesystem_type = 0xEF53u;
+    CheckPublished(store, dir.path);
+  }
+  {
     // A failed syncfs, which may report other files' errors, falls back to
     // fsyncing each payload: the publication fails only if one of those does.
     // An EIO may not recur; any other error disables syncfs for the store.
@@ -689,7 +708,43 @@ void Failures() {
       fail_syncfs = -1;
       syncfs_errno = EIO;
     }
-    Directory dir;
+    {
+      // A payload write failing on the double-buffer helper fails the
+      // streamed publication.
+      constexpr std::size_t bytes = (192 << 10) + 64;
+      std::vector<std::uint8_t> payload(bytes, 5);
+      DiskManifest manifest;
+      manifest.checkpoint = {30};
+      manifest.lineage = {1};
+      manifest.compatibility[0] = 1;
+      manifest.tokens = {1, 2, 3, 4};
+      manifest.components.push_back(DiskComponent{
+          .descriptor = ComponentDescriptor{.id = {1},
+                                            .layout_version = 4,
+                                            .kind = ComponentKind::kAppendRows,
+                                            .row_bytes = bytes / 4,
+                                            .rows_per_chunk = 4},
+          .position = ComponentPosition{.id = {1}, .valid_rows = 4},
+          .chunks = {DiskPayload{Id(300), bytes, 0}},
+          .tail = std::nullopt,
+          .private_state = std::nullopt});
+      const std::vector<DiskWriteSource> sources{
+          {false, Id(300), bytes,
+           [&](std::uint64_t offset, std::span<std::uint8_t> destination) {
+             std::copy_n(payload.data() + offset, destination.size(),
+                         destination.data());
+           },
+           16}};
+      std::vector<std::uint8_t> staging(128 << 10);
+      Directory streamed;
+      DiskStore store(ledger, streamed.path, 1 << 20);
+      fail_write = 1;
+      Reject([&] {
+        (void)store.PublishStream(Id(301), manifest, sources, staging);
+      });
+      fail_write = -1;
+      assert(store.Entries().empty());
+    }
     Directory failing;
     DiskStore store(ledger, failing.path, total);
     fail_syncfs = 0;
@@ -731,6 +786,13 @@ extern "C" int __wrap_fsync(int fd) {
     events.push_back("sync:" + FdPath(fd));
   }
   return __real_fsync(fd);
+}
+extern "C" int __real_fstatfs(int, struct statfs*);
+extern "C" int __wrap_fstatfs(int fd, struct statfs* info) {
+  const auto result = __real_fstatfs(fd, info);
+  if (result == 0)
+    info->f_type = filesystem_type;
+  return result;
 }
 extern "C" int __real_syncfs(int);
 extern "C" int __wrap_syncfs(int fd) {

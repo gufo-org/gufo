@@ -178,8 +178,8 @@ bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept;
 
 /// Flushes the filesystem containing `dir` in one barrier (Linux `syncfs`).
 /// Returns false with `errc::function_not_supported` when unavailable,
-/// including on FUSE and network filesystems, where syncfs may return
-/// without flushing what fsync would.
+/// and on all but ext2/3/4, XFS, Btrfs, F2FS and tmpfs: elsewhere syncfs may
+/// return without flushing what fsync would.
 bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept;
 
 /// Flushes `dir` and every ancestor directory up to the filesystem root, so

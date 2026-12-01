@@ -5990,11 +5990,6 @@ void InPlaceWriteWaits() {
     assert(r.served && r.cached == 0 && r.waits.empty());
   }
 }
-// Another conversation's writes queued on the slot an acquire takes: it
-// waits only for the writes the writer runs now or next, rechecks what the
-// rest save each time one publishes, and discards the queued writes whose
-// rows it retires, before their admission can evict a disk checkpoint. Holds
-// and releases are signals, as in InPlaceWriteWaits.
 // #1498: a capture taken while a shallower write of its branch is still
 // queued inherits that write's chunk files instead of writing them again.
 void CaptureInheritsFromQueuedWrite() {
@@ -6043,12 +6038,11 @@ void CaptureInheritsFromQueuedWrite() {
   std::vector<cache::DiskFileId> shallow_files, deeper_files;
   for (const auto& entry : store.Entries()) {
     const auto& manifest = entry.Manifest();
-    auto& files = manifest.tokens.size() == prompt.size()   ? shallow_files
-                  : manifest.tokens.size() == deeper.size() ? deeper_files
-                                                            : shallow_files;
     if (manifest.tokens.size() != prompt.size() &&
         manifest.tokens.size() != deeper.size())
       continue;
+    auto& files =
+        manifest.tokens.size() == prompt.size() ? shallow_files : deeper_files;
     for (const auto& component : manifest.components)
       for (const auto& chunk : component.chunks)
         files.push_back(chunk.file);
@@ -6057,6 +6051,11 @@ void CaptureInheritsFromQueuedWrite() {
   for (const auto& file : shallow_files)
     assert(std::ranges::find(deeper_files, file) != deeper_files.end());
 }
+// Another conversation's writes queued on the slot an acquire takes: it
+// waits only for the writes the writer runs now or next, rechecks what the
+// rest save each time one publishes, and discards the queued writes whose
+// rows it retires, before their admission can evict a disk checkpoint. Holds
+// and releases are signals, as in InPlaceWriteWaits.
 void InPlaceWriteWaitsForOtherConversations() {
   const auto contains = [](const std::string& line, std::string_view text) {
     return line.find(text) != std::string::npos;

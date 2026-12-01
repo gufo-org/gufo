@@ -260,26 +260,24 @@ bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept {
 bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept {
   ec.clear();
 #ifdef __linux__
-  // FUSE (sshfs, s3fs, virtiofs) and network filesystems may return success
-  // from syncfs without flushing to their server, where fsync does flush.
-  // Report them as unsupported, so callers fsync each file.
+  // Only local filesystems whose syncfs commits like fsync and reports
+  // writeback errors: FUSE, network and stacked ones (eCryptfs) may return
+  // without flushing to stable storage. Others fsync each file.
   struct statfs info{};
   if (::fstatfs(dir.fd_, &info) != 0) {
     ec = Errno();
     return false;
   }
   switch (static_cast<std::uint32_t>(info.f_type)) {
-    case 0x65735546u:  // FUSE
-    case 0x00006969u:  // NFS
-    case 0x0000517Bu:  // SMB
-    case 0xFF534D42u:  // CIFS
-    case 0xFE534D42u:  // SMB2
-    case 0x01021997u:  // 9p
-    case 0x00C36400u:  // Ceph
+    case 0x0000EF53u:  // ext2, ext3, ext4
+    case 0x58465342u:  // XFS
+    case 0x9123683Eu:  // Btrfs
+    case 0xF2F52010u:  // F2FS
+    case 0x01021994u:  // tmpfs
+      break;
+    default:
       ec = std::make_error_code(std::errc::function_not_supported);
       return false;
-    default:
-      break;
   }
   for (;;) {
     if (::syncfs(dir.fd_) == 0)

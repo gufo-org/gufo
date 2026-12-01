@@ -4,8 +4,8 @@ Platform (`src/core/platform/fs.hpp`, forwarded via
 `include/gufo/ext/platform/fs.hpp`):
 - `gufo::platform::SyncFilesystem(const Directory&, std::error_code&) noexcept`
   flushes the filesystem that holds the directory with one `syncfs(2)` barrier
-  on Linux, retrying on `EINTR`. Elsewhere, and on FUSE and network
-  filesystems, it returns `false` with `std::errc::function_not_supported`, so
+  on Linux ext2/3/4, XFS, Btrfs, F2FS and tmpfs, retrying on `EINTR`.
+  Elsewhere it returns `false` with `std::errc::function_not_supported`, so
   callers fall back to per-file synchronization.
 
 Disk store (`src/cache/disk.hpp`):
@@ -14,7 +14,8 @@ Disk store (`src/cache/disk.hpp`):
   both, so a foreground restore can wait up to two pieces for it.
 - `DiskStore::ReclaimOrphans` and `WaitForReclamation` are safe to call
   concurrently. A failed reclamation is reported to every
-  `WaitForReclamation` call until the next `ReclaimOrphans`.
+  `WaitForReclamation` call until the next `ReclaimOrphans`, which clears it,
+  and reports it instead of scheduling another run when no wait has.
 
 Persistence queue (`src/cache/streaming.hpp`):
 - `PersistenceDependency` names a shared chunk file that an earlier queued job

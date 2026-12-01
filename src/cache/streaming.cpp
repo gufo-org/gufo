@@ -1001,6 +1001,8 @@ PersistenceJob::PersistenceJob(ResourceLedger& ledger, DiskFileId file,
                                std::vector<PersistenceSource> sources,
                                std::vector<PersistenceDependency> dependencies)
     : file_(file) {
+  // Dependency states are charged to the job whose sources create them,
+  // though dependents may keep them, a few dozen bytes each, a little longer.
   std::size_t states = 0;
   for (const auto& source : sources)
     states += bool(source.dependency_);
@@ -1432,11 +1434,17 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   // A released job's shared sources that a queued job, or this one, still
   // requires stay pinned by their heir: count requirers, so the choice below
   // credits coalescing only with what it frees.
+  const auto clear = [](const PersistenceJob& item) {
+    for (const auto& source : item.sources_)
+      if (source.dependency_)
+        source.dependency_->required = 0;
+    for (const auto& dependency : item.requires_)
+      dependency.state_->required = 0;
+  };
   for (const auto& item : impl_->pending)
     if (item)
-      for (const auto& source : item->sources_)
-        if (source.dependency_)
-          source.dependency_->required = 0;
+      clear(*item);
+  clear(job);
   const auto require = [](const PersistenceJob& requirer, bool add) {
     for (const auto& dependency : requirer.requires_)
       add ? ++dependency.state_->required : --dependency.state_->required;
@@ -1531,6 +1539,8 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     // anything. Release the old pins before admitting new pins, including on
     // a subsequent admission failure.
     auto next = std::make_unique<PersistenceJob>(std::move(job));
+    // Moved-in sources keep the pins their jobs took.
+    const auto own_sources = next->sources_.size();
     // `job` is moved from: its heir marks now name `next`.
     impl_->ForReleased([&](PersistenceSource& source) {
       if (source.dependency_->heir == &job)
@@ -1554,7 +1564,8 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     unmarking.armed = false;
     if (replacement != impl_->pending.end())
       slot = replacement;
-    for (auto& source : next->sources_) {
+    for (std::size_t i = 0; i < own_sources; ++i) {
+      auto& source = next->sources_[i];
       source.pin_ = source.Pin();
       if (source.dependency_)
         source.dependency_->held = true;
@@ -1570,8 +1581,11 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
         std::max(impl_->stats.peak_pinned_bytes, impl_->stats.pinned_bytes);
     accepted = true;
     ++impl_->generation;
-  } catch (const std::bad_alloc&) {
-    impl_->Unmark();
+  } catch (...) {
+    // Allocation, or pinning rows retired since capture. Superseded jobs
+    // still report their completion below.
+    if (unmarking.armed)
+      impl_->Unmark();
     unmarking.armed = false;
     ++impl_->stats.skipped;
   }

@@ -352,10 +352,12 @@ public:
   // manifest before releasing any dependency; shared chunks remain referenced.
   bool Retire(CheckpointId);
   [[nodiscard]] DiskRetireResult TryRetire(CheckpointId, std::uint64_t epoch);
-  // Explicitly schedule a worker after complete startup discovery. Errors are
-  // delivered by every WaitForReclamation() until the next ReclaimOrphans(),
-  // which reports the previous run's first; destruction joins the worker.
-  // Both are safe to call concurrently and wait for a running worker.
+  // Explicitly schedule a worker after complete startup discovery. A run's
+  // failure is reported by every WaitForReclamation() until the next
+  // ReclaimOrphans(), which clears it and schedules a new run; if no wait has
+  // reported it, that call reports it instead of scheduling. Destruction
+  // joins the worker. Both are safe to call concurrently and wait for a
+  // running worker.
   void ReclaimOrphans();
   void WaitForReclamation();
 #ifdef GUFO_CACHE_TESTING

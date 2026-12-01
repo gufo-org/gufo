@@ -1335,13 +1335,27 @@ struct ComponentTextCache::Impl {
             if (const auto description = catalog->Find(id)) {
               const auto count = description->TokenCount();
               // Captures that inherit this write's chunks, written or not,
-              // now keep it alone from eviction until they finish.
-              if (completed && completed->coverage &&
-                  completed->coverage.use_count() > 1) {
-                auto& coverage = *completed->coverage;
-                coverage.pins.clear();
-                coverage.pins.push_back(description->Pin());
-                coverage.pending.reset();
+              // now keep it alone from eviction until they finish. A capture
+              // whose chunks it wrote for a superseded ancestor pins it too.
+              // Optional: without the pin, such a write fails, never
+              // publishes a missing chunk.
+              try {
+                if (auto pin = description->Pin()) {
+                  if (completed && completed->coverage &&
+                      completed->coverage.use_count() > 1) {
+                    std::vector<cache::DiskReadPin> pins{pin};
+                    completed->coverage->pins.swap(pins);
+                    completed->coverage->pending.reset();
+                  }
+                  for (auto& capture : pending_durable)
+                    if (capture && capture->inherits &&
+                        std::ranges::any_of(capture->dependencies,
+                                            [&](const auto& dependency) {
+                                              return dependency.Writer() == id;
+                                            }))
+                      capture->inherits->pins.push_back(pin);
+                }
+              } catch (const std::bad_alloc&) {
               }
               if (completed)
                 for (auto& entry : entries)
@@ -1798,8 +1812,11 @@ struct ComponentTextCache::Impl {
                  ? checkpoint.Id()
                  : cache::CheckpointId{};
     });
+    // A write a later capture inherits chunks from is not unused: that
+    // capture, whose prompt extends it, would fail with it.
     discard(pending_durable, [](const auto& capture) {
-      return capture.manifest.purpose == cache::CheckpointPurpose::kGenerated
+      return capture.manifest.purpose == cache::CheckpointPurpose::kGenerated &&
+                     !(capture.coverage && capture.coverage.use_count() > 1)
                  ? capture.manifest.checkpoint
                  : cache::CheckpointId{};
     });
@@ -1898,6 +1915,25 @@ struct ComponentTextCache::Impl {
       } else {
         pending_slot = position - pending_durable.begin();
         *position = capture;
+        // Dependencies written since capture, possibly by a write that
+        // took them over from a superseded ancestor: pin those writers,
+        // unless a completion has not tracked one yet and pins it then.
+        if (catalog && capture->inherits) {
+          try {
+            cache::CheckpointId pinned{};
+            for (const auto& dependency : capture->dependencies) {
+              const auto writer = dependency.Writer();
+              if (!writer.value || writer == pinned)
+                continue;
+              pinned = writer;
+              if (const auto description = catalog->Find(writer))
+                if (auto pin = description->Pin())
+                  capture->inherits->pins.push_back(std::move(pin));
+            }
+          } catch (const std::bad_alloc&) {
+            // Optional, as at completion: an unpinned write may fail.
+          }
+        }
       }
     }
     // Log outside the serving mutex.

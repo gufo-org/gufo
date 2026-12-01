@@ -462,8 +462,9 @@ struct DiskStore::Impl {
   std::uint64_t budget_bytes;
   DiskPublicationStats publication_stats;
   bool recovery_required{};
-  // Publications batch durability with one syncfs until it fails other
-  // than with EIO; then they fsync each payload. Under the publish lock.
+  // Publications batch durability with one syncfs until it fails other than
+  // with a writeback error; then they fsync each payload. Under the publish
+  // lock.
   bool use_syncfs{true};
   std::uint64_t next_epoch{1};
   DiskTokenStorage token_storage;
@@ -531,12 +532,14 @@ struct DiskStore::Impl {
   do {                  \
   } while (false)
 #endif
-  // Declared last: future joins before state/FDs/lock are destroyed.
   // Serializes scheduling and waiting on `reclamation`; `reclamation_error`
-  // keeps its failure for every later waiter until the next schedule.
+  // keeps its failure for every later waiter until the next ReclaimOrphans,
+  // which reports it unless a waiter has (`reclamation_error_reported`).
   std::mutex reclamation_mutex;
-  std::future<void> reclamation;
   std::exception_ptr reclamation_error;
+  bool reclamation_error_reported{};
+  // Declared last: future joins before state/FDs/lock are destroyed.
+  std::future<void> reclamation;
 
   Impl(ResourceLedger& l, const std::filesystem::path& path,
        std::uint64_t budget, ResourceReservation reservation,
@@ -1422,7 +1425,8 @@ struct DiskStore::Impl {
           // this batch with per-file fsync, which reports only its own
           // errors. An I/O error may not recur; anything else means syncfs
           // does not work here.
-          if (syncfs_error != std::errc::io_error)
+          if (syncfs_error != std::errc::io_error &&
+              syncfs_error != std::errc::no_space_on_device)
             use_syncfs = false;
           syncfs_failed = true;
           syncfs_error.clear();
@@ -1454,7 +1458,7 @@ struct DiskStore::Impl {
           };
           try {
             syncfs_worker.emplace(sync_filesystem);
-          } catch (const std::system_error&) {
+          } catch (const std::exception&) {
             // No thread to spare: sync here, without the overlap.
             sync_filesystem();
             syncfs_worker.emplace();
@@ -1511,6 +1515,8 @@ struct DiskStore::Impl {
             }
           });
         } catch (const std::system_error&) {
+          return false;
+        } catch (const std::bad_alloc&) {
           return false;
         }
         return true;
@@ -2262,9 +2268,15 @@ void DiskStore::ReclaimOrphans() {
   std::lock_guard guard(impl_->reclamation_mutex);
   if (impl_->reclamation.valid()) {
     auto future = std::move(impl_->reclamation);
-    future.get();
+    try {
+      future.get();
+    } catch (...) {
+      impl_->reclamation_error = std::current_exception();
+    }
   }
-  impl_->reclamation_error = nullptr;
+  if (const auto error = std::exchange(impl_->reclamation_error, nullptr);
+      error && !std::exchange(impl_->reclamation_error_reported, false))
+    std::rethrow_exception(error);
   impl_->reclamation = std::async(std::launch::async, [state = impl_.get()] {
     std::lock_guard lock(state->mutex);
     state->Reclaim();
@@ -2280,8 +2292,10 @@ void DiskStore::WaitForReclamation() {
       impl_->reclamation_error = std::current_exception();
     }
   }
-  if (impl_->reclamation_error)
+  if (impl_->reclamation_error) {
+    impl_->reclamation_error_reported = true;
     std::rethrow_exception(impl_->reclamation_error);
+  }
 }
 #ifdef GUFO_CACHE_TESTING
 void DiskStore::SetReferenceValidationHook(void (*hook)(bool) noexcept) {

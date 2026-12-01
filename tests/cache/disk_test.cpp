@@ -1418,7 +1418,8 @@ void InFlightPublicationKeepsItsTokens() {
 void DoubleBufferedStreamWriteAndEmptySourceInheritance() {
   Directory directory;
   DiskStore store(ledger, directory.path, 4 << 20);
-  constexpr std::size_t kChunkBytes = 192 << 10;
+  // Three 64 KiB lanes and a short last piece.
+  constexpr std::size_t kChunkBytes = (192 << 10) + 64;
   std::vector<std::uint8_t> payload(kChunkBytes);
   for (std::size_t i = 0; i < payload.size(); ++i)
     payload[i] = static_cast<std::uint8_t>((i * 31 + 7) & 0xff);
@@ -1445,13 +1446,34 @@ void DoubleBufferedStreamWriteAndEmptySourceInheritance() {
         std::copy_n(payload.data() + offset, dst.size(), dst.data());
       },
       16}};
+  // The lease is held across both lanes and released only after the helper
+  // has written them, as often as it is taken.
+  int acquired = 0, released = 0;
+  bool held = false;
+  const DiskStagingAccess access{[&] {
+                                   assert(!held);
+                                   held = true;
+                                   ++acquired;
+                                 },
+                                 [&] {
+                                   assert(held);
+                                   held = false;
+                                   ++released;
+                                 }};
   DiskPublicationStats stats;
-  (void)store.PublishStream(Id(10), parent, sources, staging, &stats);
+  (void)store.PublishStream(Id(10), parent, sources, staging, &stats, &access);
+  assert(!held && acquired == 2 && released == 2);
   const auto parent_desc = store.Describe({10});
   assert(parent_desc &&
          parent_desc->Manifest().components[0].chunks[0].checksum ==
              expected_crc);
-  assert(stats.fsync_calls > 0);
+  {
+    std::ifstream file(directory.path / "v2/chunks" / DiskFileName(Id(100)),
+                       std::ios::binary);
+    std::vector<std::uint8_t> written((std::istreambuf_iterator<char>(file)),
+                                      {});
+    assert(written == payload);
+  }
   // A streamed continuation that inherits all chunks with checksum 0 and adds
   // no new sources must still resolve inherited checksums and publish cleanly.
   DiskManifest child = parent;
