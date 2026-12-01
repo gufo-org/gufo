@@ -15,7 +15,7 @@ gufo_extension_target(
     gufo::qwen_family
 )
 if(TARGET gufo_qwen3_reranker)
-  target_include_directories(gufo_qwen3_reranker PUBLIC ${GUFO_EXTENSION_BUILD_ROOT})
+  target_include_directories(gufo_qwen3_reranker PUBLIC ${PROJECT_SOURCE_DIR})
 endif()
 
 # The engine, runner and provider registration.

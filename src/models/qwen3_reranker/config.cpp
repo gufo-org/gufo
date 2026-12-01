@@ -1,16 +1,17 @@
-#include "config.hpp"
+#include "src/models/qwen3_reranker/config.hpp"
 
 #include <fstream>
 #include <sstream>
 
-#include "mini_json.hpp"
+#include "src/models/qwen3_reranker/mini_json.hpp"
 
-namespace qrr {
+namespace gufo::models::qwen3_reranker {
 namespace {
 
 bool ReadFile(const std::string& path, std::string* out) {
   std::ifstream f(path, std::ios::binary);
-  if (!f) return false;
+  if (!f)
+    return false;
   std::ostringstream ss;
   ss << f.rdbuf();
   *out = ss.str();
@@ -19,10 +20,12 @@ bool ReadFile(const std::string& path, std::string* out) {
 
 }  // namespace
 
-bool ReadModelConfig(const std::string& dir, ModelConfig* cfg, std::string* err) {
+bool ReadModelConfig(const std::string& dir, ModelConfig* cfg,
+                     std::string* err) {
   std::string text;
   if (!ReadFile(dir + "/config.json", &text)) {
-    if (err) *err = "cannot read " + dir + "/config.json";
+    if (err)
+      *err = "cannot read " + dir + "/config.json";
     return false;
   }
   try {
@@ -41,20 +44,24 @@ bool ReadModelConfig(const std::string& dir, ModelConfig* cfg, std::string* err)
     cfg->eps = static_cast<float>(num("rms_norm_eps", 1e-6));
     cfg->rope_theta = num("rope_theta", 1e6);
     const json::Value* tie = v.Find("tie_word_embeddings");
-    cfg->tied = tie != nullptr && tie->kind == json::Value::Kind::kBool ? tie->b : true;
+    cfg->tied =
+        tie != nullptr && tie->kind == json::Value::Kind::kBool ? tie->b : true;
   } catch (const std::exception& e) {
-    if (err) *err = std::string("config.json: ") + e.what();
+    if (err)
+      *err = std::string("config.json: ") + e.what();
     return false;
   }
   return true;
 }
 
 bool SupportedShape(const ModelConfig& c, std::string* why) {
-  const bool ok = c.layers == 28 && c.hidden == 1024 && c.heads == 16 &&
-                  c.kv_heads == 8 && c.head_dim == 128 && c.inter == 3072 &&
-                  c.tied && c.vocab > 9693;  // the yes/no token rows (9693, 2152) must exist
-  if (!ok && why) *why = "unsupported model shape (this build runs Qwen3-Reranker-0.6B only)";
+  const bool ok =
+      c.layers == 28 && c.hidden == 1024 && c.heads == 16 && c.kv_heads == 8 &&
+      c.head_dim == 128 && c.inter == 3072 && c.tied &&
+      c.vocab > 9693;  // the yes/no token rows (9693, 2152) must exist
+  if (!ok && why)
+    *why = "unsupported model shape (this build runs Qwen3-Reranker-0.6B only)";
   return ok;
 }
 
-}  // namespace qrr
+}  // namespace gufo::models::qwen3_reranker

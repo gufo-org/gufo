@@ -3,7 +3,7 @@
 
 #include <string>
 
-namespace qrr {
+namespace gufo::models::qwen3_reranker {
 
 struct ModelConfig {
   int layers{28};
@@ -18,9 +18,12 @@ struct ModelConfig {
   bool tied{true};
 };
 
-// Reads <dir>/config.json. Returns false with *err when the file is absent or unreadable.
-bool ReadModelConfig(const std::string& dir, ModelConfig* cfg, std::string* err);
-// True when the config is a shape this engine runs (today: Qwen3-Reranker-0.6B).
+// Reads <dir>/config.json. Returns false with *err when the file is absent or
+// unreadable.
+bool ReadModelConfig(const std::string& dir, ModelConfig* cfg,
+                     std::string* err);
+// True when the config is a shape this engine runs (today:
+// Qwen3-Reranker-0.6B).
 bool SupportedShape(const ModelConfig& cfg, std::string* why);
 
-}  // namespace qrr
+}  // namespace gufo::models::qwen3_reranker
