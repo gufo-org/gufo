@@ -515,6 +515,8 @@ struct DiskStore::Impl {
       // Verification caching is optional; the completed read remains valid.
     }
   }
+  // Told of every chunk or private file unlinked; see SetRemovalObserver.
+  std::function<void(bool, DiskFileId)> removal_observer;
   void ForgetVerified(std::pair<bool, DiskFileId> key) {
     std::unique_lock guard(verification_mutex);
     auto node = verified.extract(key);
@@ -941,6 +943,14 @@ struct DiskStore::Impl {
       std::lock_guard guard(stats_mutex);
       stats.managed_bytes -= st.size;
     }
+    if (removal_observer &&
+        (&directory == &chunks || &directory == &private_files))
+      if (auto id = ParseName(name))
+        try {
+          removal_observer(&directory == &private_files, *id);
+        } catch (...) {
+          // Observation is advisory; the removal already happened.
+        }
     return true;
   }
   // The live ids of one directory, sorted for lookup. Reclaim() builds these
@@ -2381,6 +2391,11 @@ void DiskStore::WaitForReclamation() {
     impl_->reclamation_error_reported = true;
     std::rethrow_exception(impl_->reclamation_error);
   }
+}
+void DiskStore::SetRemovalObserver(
+    std::function<void(bool private_file, DiskFileId)> observer) {
+  std::lock_guard guard(impl_->mutex);
+  impl_->removal_observer = std::move(observer);
 }
 #ifdef GUFO_CACHE_TESTING
 void DiskStore::SetReferenceValidationHook(void (*hook)(bool) noexcept) {
