@@ -271,6 +271,103 @@ std::optional<DiskFileId> ParseName(const std::string& name) {
   }
   return id;
 }
+// The set of file ids one directory must keep.
+//
+// The manifest set is a DAG: a descendant inherits its ancestor's chunks, so
+// one id appears once per manifest that carries it. A vector of every
+// reference therefore holds a copy per manifest -- a million copies over a
+// thousand checkpoints that share a thousand chunks -- and sorting it orders
+// all of them to answer questions about a thousand distinct ids. Open
+// addressing costs one probe per reference and one slot per distinct id, and
+// the sweep's answers are the same; only the order it visits them in differs.
+class IdSet {
+public:
+  // Holds `expected` ids below the load factor in one allocation, for a caller
+  // that knows how many distinct ids it will insert. Sizing for anything larger
+  // is worse than growing: doubling rehashes only the ids already present,
+  // while an oversized table pays in the pages it touches.
+  void Reserve(std::size_t expected) {
+    auto wanted = kInitialSlots;
+    while (wanted < MinSlots(expected))
+      wanted *= 2;
+    if (wanted > slots_.size())
+      Rehash(wanted);
+  }
+  void Insert(const DiskFileId& id) {
+    if (size_ + 1 > Capacity())
+      Rehash(slots_.size() * 2);
+    auto slot = Probe(id);
+    if (state_[slot] & kUsed)
+      return;
+    slots_[slot] = id;
+    state_[slot] = kUsed;
+    ++size_;
+  }
+  [[nodiscard]] bool Contains(const DiskFileId& id) const {
+    return state_[Probe(id)] & kUsed;
+  }
+  // Marks distinguish the ids a retirement asks about, so the same table
+  // serves a sweep (Contains) and a retirement (Mark, then ForEachUnmarked).
+  // A slot starts unmarked and keeps its mark across a rehash: marking after
+  // an insert would otherwise be a question about a different table.
+  void Mark(const DiskFileId& id) {
+    const auto slot = Probe(id);
+    if (state_[slot] & kUsed)
+      state_[slot] |= kMarked;
+  }
+  template<class F>
+  void ForEachUnmarked(F&& visit) const {
+    for (std::size_t slot = 0; slot < slots_.size(); ++slot)
+      if (state_[slot] == kUsed)
+        visit(slots_[slot]);
+  }
+
+private:
+  // An all-zero id is a legal file id, so the state byte, not the key, tells
+  // a free slot from an occupied one.
+  static constexpr std::uint8_t kUsed = 1;
+  static constexpr std::uint8_t kMarked = 2;
+  static constexpr std::size_t kMaxLoadPercent = 70;
+  // Ids the table holds at the load factor. Both the growth test and the
+  // reserve arithmetic read the percent through a helper, so the two cannot
+  // disagree about its scale: an insert past the capacity would leave no free
+  // slot to end a probe run, which is a spin, not a wrong answer.
+  [[nodiscard]] std::size_t Capacity() const noexcept {
+    return slots_.size() * kMaxLoadPercent / 100;
+  }
+  static std::size_t MinSlots(std::size_t ids) {
+    return (ids * 100 + kMaxLoadPercent - 1) / kMaxLoadPercent;
+  }
+  // Returns the slot holding id, or the free slot its probe run ends on.
+  [[nodiscard]] std::size_t Probe(const DiskFileId& id) const {
+    const auto mask = slots_.size() - 1;
+    std::size_t slot = DiskFileHash(id) & mask;
+    while ((state_[slot] & kUsed) && slots_[slot] != id)
+      slot = (slot + 1) & mask;
+    return slot;
+  }
+  void Rehash(std::size_t wider) {
+    std::vector<DiskFileId> ids(wider, DiskFileId{});
+    std::vector<std::uint8_t> state(wider, 0);
+    for (std::size_t slot = 0; slot < state_.size(); ++slot) {
+      if (!(state_[slot] & kUsed))
+        continue;
+      std::size_t target = DiskFileHash(slots_[slot]) & (wider - 1);
+      while (state[target] & kUsed)
+        target = (target + 1) & (wider - 1);
+      ids[target] = slots_[slot];
+      state[target] = state_[slot];
+    }
+    slots_.swap(ids);
+    state_.swap(state);
+  }
+  static constexpr std::size_t kInitialSlots = 16;
+  std::vector<DiskFileId> slots_ =
+      std::vector<DiskFileId>(kInitialSlots, DiskFileId{});
+  std::vector<std::uint8_t> state_ =
+      std::vector<std::uint8_t>(kInitialSlots, 0);
+  std::size_t size_{};
+};
 bool Regular(const platform::FileInfo& info) {
   return info.regular && info.links == 1;
 }
@@ -946,43 +1043,28 @@ struct DiskStore::Impl {
     }
     return true;
   }
-  // The live ids of one directory, sorted for lookup. Reclaim() builds these
-  // once: asking the question per file, as Referenced() did, costs
-  // O(files x references) and a full cache held the store lock for hours.
-  using LiveIds = std::vector<DiskFileId>;
-  // A descendant component inherits its ancestor's chunk ids, so the same id
-  // can appear in several manifests. Duplicates do not change a lookup, they
-  // only waste the vector.
-  static void SortUnique(LiveIds& ids) {
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-  }
-  void IndexLiveIds(LiveIds& live_manifests, LiveIds& live_chunks,
-                    LiveIds& live_private) const {
-    std::size_t chunk_refs{}, private_refs{};
-    for (const auto& entry : entries)
-      for (const auto& c : entry.manifest_->components) {
-        chunk_refs = Add(chunk_refs, c.chunks.size());
-        private_refs =
-            Add(private_refs, (c.tail ? 1 : 0) + (c.private_state ? 1 : 0));
-      }
-    live_manifests.reserve(entries.size());
-    live_chunks.reserve(chunk_refs);
-    live_private.reserve(private_refs);
+  // The ids one directory keeps, built once per sweep: asking the question per
+  // file, as Referenced() did, costs O(files x references) and a full cache
+  // held the store lock for hours.
+  void IndexLiveIds(IdSet& live_manifests, IdSet& live_chunks,
+                    IdSet& live_private) const {
+    // The manifest set knows its own size. The payload sets are not sized:
+    // how many distinct ids they hold depends on how much the checkpoints
+    // share, and reserving for every reference would size the table for the
+    // duplicates the set exists to drop. Growing by doubling rehashes only
+    // the distinct ids, so the sweeps pay for what they keep.
+    live_manifests.Reserve(entries.size());
     for (const auto& entry : entries) {
-      live_manifests.push_back(entry.file_);
+      live_manifests.Insert(entry.file_);
       for (const auto& c : entry.manifest_->components) {
         for (const auto& p : c.chunks)
-          live_chunks.push_back(p.file);
+          live_chunks.Insert(p.file);
         if (c.tail)
-          live_private.push_back(c.tail->file);
+          live_private.Insert(c.tail->file);
         if (c.private_state)
-          live_private.push_back(c.private_state->file);
+          live_private.Insert(c.private_state->file);
       }
     }
-    SortUnique(live_manifests);
-    SortUnique(live_chunks);
-    SortUnique(live_private);
   }
   void RequireRecovered() const {
     if (recovery_required)
@@ -998,13 +1080,13 @@ struct DiskStore::Impl {
     // lookup. The per-file query was O(entries x references): a 700k-file
     // cache over 1.8k manifests spent ~5e11 comparisons and was still running
     // after 15 minutes, holding the store lock the publisher waits for.
-    LiveIds live_manifests, live_chunks, live_private;
+    IdSet live_manifests, live_chunks, live_private;
     IndexLiveIds(live_manifests, live_chunks, live_private);
     const auto sweep = [&](const platform::Directory& directory,
-                           const LiveIds& live) {
+                           const IdSet& live) {
       Scan(directory, [&](const auto& name, const auto&) {
         auto id = ParseName(name);
-        if (id && !std::binary_search(live.begin(), live.end(), *id))
+        if (id && !live.Contains(*id))
           Remove(directory, name);
       });
       Sync(directory);
@@ -2233,38 +2315,39 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
     // remains still references (a descendant inherits its ancestor's chunks).
     // One pass marks all of them: asking every manifest per file is
     // O(retired files x references), seconds per eviction on a full cache.
-    std::vector<DiskFileId> chunk_ids, private_ids;
+    IdSet retired_chunks, retired_private;
+    std::size_t owned_chunks{};
+    for (const auto& c : retired.manifest_->components)
+      owned_chunks = Add(owned_chunks, c.chunks.size());
+    retired_chunks.Reserve(owned_chunks);
     for (const auto& c : retired.manifest_->components) {
       for (const auto& p : c.chunks)
-        chunk_ids.push_back(p.file);
+        retired_chunks.Insert(p.file);
       for (auto p : {c.tail, c.private_state})
         if (p)
-          private_ids.push_back(p->file);
+          retired_private.Insert(p->file);
     }
-    SortUnique(chunk_ids);
-    SortUnique(private_ids);
-    std::vector<bool> chunk_referenced(chunk_ids.size());
-    std::vector<bool> private_referenced(private_ids.size());
-    const auto mark = [](const std::vector<DiskFileId>& ids,
-                         std::vector<bool>& referenced, DiskFileId id) {
-      const auto it = std::lower_bound(ids.begin(), ids.end(), id);
-      if (it != ids.end() && *it == id)
-        referenced[static_cast<std::size_t>(it - ids.begin())] = true;
-    };
     for (const auto& entry : entries)
       for (const auto& c : entry.manifest_->components) {
         for (const auto& p : c.chunks)
-          mark(chunk_ids, chunk_referenced, p.file);
+          retired_chunks.Mark(p.file);
         for (auto p : {c.tail, c.private_state})
           if (p)
-            mark(private_ids, private_referenced, p->file);
+            retired_private.Mark(p->file);
       }
-    for (std::size_t i = 0; i < chunk_ids.size(); ++i)
-      if (!chunk_referenced[i])
-        Remove(chunks, DiskFileName(chunk_ids[i]));
-    for (std::size_t i = 0; i < private_ids.size(); ++i)
-      if (!private_referenced[i])
-        Remove(private_files, DiskFileName(private_ids[i]));
+    // Unlinked in id order, as before: the order is what the filesystem sees,
+    // and sorting the distinct ids costs a thousand comparisons, not a million.
+    const auto unlink_unmarked = [&](const IdSet& retired,
+                                     const platform::Directory& directory) {
+      std::vector<DiskFileId> gone;
+      retired.ForEachUnmarked(
+          [&](const DiskFileId& id) { gone.push_back(id); });
+      std::sort(gone.begin(), gone.end(), DiskFileLess{});
+      for (const auto& id : gone)
+        Remove(directory, DiskFileName(id));
+    };
+    unlink_unmarked(retired_chunks, chunks);
+    unlink_unmarked(retired_private, private_files);
     if (Remove(uses, DiskFileName(retired.file_)))
       Sync(uses);
     Sync(chunks);

@@ -121,12 +121,6 @@ struct DiskFileLess {
     return DiskFileKey(a) < DiskFileKey(b);
   }
 };
-struct DiskFileEqual {
-  [[nodiscard]] bool operator()(const DiskFileId& a,
-                                const DiskFileId& b) const noexcept {
-    return DiskFileKey(a) == DiskFileKey(b);
-  }
-};
 
 namespace detail {
 struct DiskAvailability;
