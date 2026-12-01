@@ -74,9 +74,10 @@ private:
 /// decode at short context (2026-12-01): a verification pass over `rows`
 /// rows of `sessions` sessions, and the drafter's pass over the sessions'
 /// blocks. A session's one-row step is an ordinary decode; each further row
-/// adds the experts it routes to (fewer new ones as the union fills). The
-/// context term follows the MTP tables' measured slopes. Fixed, never request
-/// timings: a seeded sampled request replays the same widths.
+/// adds the experts it routes to (fewer new ones as the union fills). Context
+/// costs little (GDN layers and sparse attention): at 30K tokens one session's
+/// pass takes about 1 ms more at any width, four sessions' a few ms. Fixed,
+/// never request timings: a seeded sampled request replays the same widths.
 struct Dflash2Costs {
   static constexpr int kMaxRows = 64;
   [[nodiscard]] static double Verify(int rows, std::uint32_t context = 0,
@@ -97,7 +98,7 @@ struct Dflash2Costs {
       ms = kBase[sessions] + slope * (rows - sessions);
     }
     const double k = std::min<double>(context, 262144) / 4096.0;
-    ms += k * (0.03 * kBase[sessions] + 0.12 * (rows - sessions));
+    ms += k * (0.1 * sessions + 0.02 * (rows - sessions));
     return ms;
   }
   [[nodiscard]] static double Draft(int sessions) {
