@@ -475,7 +475,7 @@ else()
   target_link_libraries(gufo_ext_cache INTERFACE $<LINK_ONLY:gufo_cache>)
 endif()
 
-# Card 08 (RFC step 5): the model, comparison and eval tiers that used to be
+# The model, comparison and eval tiers that used to be
 # object files of gufo_core are separate targets now. They are added here,
 # after the warning/sanitizer block, so their sources keep the compile
 # environment they had inside gufo_core.
@@ -498,7 +498,7 @@ add_subdirectory(src/ext)
 # src/ext on its own stay free of Rust.
 target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
-# RFC step 6: the text-serving tier the gufo executable used to compile into
+# The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
 # side of the boundary, while models reach execution through gufo_ext_runtime.
@@ -688,7 +688,7 @@ if (BUILD_TESTING)
   # Only tests that diff Gufo's hashes against OpenSSL link it.
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
-  # In-tree test support for model API tests (RFC Step 7b, Card 12).
+  # In-tree test support for model API tests.
   # Wraps HTTP and serving fixtures so tests stop reaching src/cli/ directly.
   # Excluded from production, external extensions, and installation.
   add_library(gufo_test_support STATIC tests/support/test_support.cpp
@@ -1278,21 +1278,11 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py --mode report
       --json-report "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json")
-  add_test(NAME extension_core_model_includes_gate
+  add_test(NAME extension_layer_rules_gate
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
       --inventory "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json"
-      --fail-on-core-model-includes)
-  add_test(NAME extension_serving_boundary_gate
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
-      --inventory "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json"
-      --fail-on-serving-boundary)
-  add_test(NAME extension_model_core_includes_gate
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
-      --inventory "${CMAKE_CURRENT_BINARY_DIR}/extension-isolation.json"
-      --fail-on-model-core-includes)
+      --fail-on-layer-rules)
   add_test(NAME extension_family_graph_gate
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py
@@ -1307,8 +1297,7 @@ endfunction()
   # gate is selected with -R. Gates keep separate names and failure output.
   set_tests_properties(extension_isolation_report PROPERTIES
     FIXTURES_SETUP gufo_extension_inventory)
-  set_tests_properties(extension_core_model_includes_gate
-    extension_serving_boundary_gate extension_model_core_includes_gate
+  set_tests_properties(extension_layer_rules_gate
     extension_family_graph_gate extension_target_ownership_gate PROPERTIES
     FIXTURES_REQUIRED gufo_extension_inventory)
   set_tests_properties(check_extension_isolation_test PROPERTIES
@@ -1317,9 +1306,8 @@ endfunction()
   # running four tests at once. The gates only read its inventory.
   set_tests_properties(extension_isolation_report PROPERTIES
     LABELS "cpu;repository" TIMEOUT 120)
-  set_tests_properties(extension_core_model_includes_gate
-    extension_family_graph_gate extension_model_core_includes_gate
-    extension_serving_boundary_gate extension_target_ownership_gate
+  set_tests_properties(extension_layer_rules_gate
+    extension_family_graph_gate extension_target_ownership_gate
     PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
   add_test(NAME npu_decoder_plan_test
@@ -2216,7 +2204,7 @@ endif()
 
 include(cmake/TargetGraph.cmake)
 if (BUILD_TESTING)
-  # Card 09 (RFC step 6): record the real link edges here, where every target
+  # Record the real link edges here, where every target
   # is defined, and let `extension_link_graph_gate` judge them.
   gufo_write_link_graph("${CMAKE_BINARY_DIR}/gufo-link-graph.json")
   add_test(NAME extension_link_graph_gate

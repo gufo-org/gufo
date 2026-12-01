@@ -76,9 +76,9 @@ and only in a build without HIP.
 `gufo_cache`, `gufo_sched` and, with HIP, `gufo_cache_hip` and `hip::host`. It
 links no model. Some model test executables under `tests/models/` link
 `gufo_serving` to drive a real runner through the scheduler; that is the
-intended direction. `--fail-on-serving-boundary` also keeps `src/models/**`,
-`src/families/**`, `src/cache/**`, `src/ext/**` and `include/gufo/ext/**` free
-of `src/cli` includes.
+intended direction. The `runtime-excludes-cli` rule in `tools/ci/layers.json`
+also keeps `src/models/**`, `src/families/**`, `src/cache/**`, `src/sched/**`,
+`src/ext/**` and `include/gufo/ext/**` free of `src/cli` includes.
 
 ## Build conditions
 

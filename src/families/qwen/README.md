@@ -60,8 +60,9 @@ python3 tools/ci/check-extension-isolation.py --fail-on-family-graph
 CTest `extension_family_graph_gate` fails when a header under `src/families/`
 is not inside a declared library, when `depends` and the real include edges
 differ in either direction, when the declared graph has a cycle, or when family
-code reaches `src/models/**`. `--fail-on-core-model-includes` keeps `src/core`
-free of model and family headers.
+code reaches `src/models/**`. The `core-excludes-models` rule in
+`tools/ci/layers.json` (`--fail-on-layer-rules`) keeps `src/core` free of model
+and family headers.
 
 ## Why these boundaries
 
