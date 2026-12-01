@@ -157,6 +157,7 @@ struct ScheduledRequest {
   double last_decode_progress_ms{0.0};
   std::optional<TextGenerationScheduler::Clock::time_point> prefill_start;
   bool decode_due{false};
+  bool decode_waits_for_capture{false};
   std::optional<TextRunnerToken> preview_token;
   bool advance_pending{false};
   bool preview_stops{false};
@@ -1824,8 +1825,10 @@ struct TextGenerationScheduler::Impl {
     }
 
     if (request->advance_pending) {
-      if (!request->runner_request.PreparePromptSnapshot())
+      if (!request->runner_request.PreparePromptSnapshot()) {
+        request->decode_waits_for_capture = true;
         return std::nullopt;
+      }
       request->advance_pending = false;
       if (skip_final_advance &&
           request->result.tokens.size() >= request->token_limit) {
@@ -2084,8 +2087,10 @@ struct TextGenerationScheduler::Impl {
                       TextGenerationBackend::FinishReason::kStopSequence);
       return false;
     }
-    if (!request->runner_request.PreparePromptSnapshot())
+    if (!request->runner_request.PreparePromptSnapshot()) {
+      request->decode_waits_for_capture = true;
       return false;
+    }
     if (request->preview_stops) {
       CompleteSuccess(request, TextGenerationBackend::FinishReason::kStop);
       return false;
@@ -2409,7 +2414,8 @@ struct TextGenerationScheduler::Impl {
   }
 
   /// One decode work unit: a batch from the front of `decoding`, in turn.
-  /// Returns how many requests it stepped.
+  /// Returns how many requests left the front of this round, including
+  /// requests that now have to wait for a capture.
   std::size_t RunDecodeUnit(
       const sched::DecodeWork& decode,
       std::deque<std::shared_ptr<ScheduledRequest>>& decoding,
@@ -2424,6 +2430,7 @@ struct TextGenerationScheduler::Impl {
     for (std::size_t index = 0; index < batch_size; ++index) {
       auto request = PopDecoder(decoding, decode.due_only);
       request->decode_due = false;
+      request->decode_waits_for_capture = false;
       batch.push_back(std::move(request));
     }
     const auto start = Clock::now();
@@ -2434,17 +2441,24 @@ struct TextGenerationScheduler::Impl {
       for (const auto& request : batch)
         CompleteFailure(request, failure);
     }
-    last_decode_unit = {std::chrono::duration_cast<std::chrono::microseconds>(
-                            Clock::now() - start),
-                        batch_size};
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        Clock::now() - start);
+    std::size_t attempted = batch_size;
     for (auto& request : batch) {
+      if (request->decode_waits_for_capture)
+        --attempted;
       if (!IsTerminal(request)) {
-        if (request->runner_request.SnapshotPending())
+        // Even if the capture became ready after the skipped step, put the
+        // request through ResumeCaptured, which restores its due flag.
+        if (request->decode_waits_for_capture ||
+            request->runner_request.SnapshotPending())
           capturing.push_back(std::move(request));
         else
           decoding.push_back(std::move(request));
       }
     }
+    if (attempted != 0)
+      last_decode_unit = {elapsed, attempted};
     return batch_size;
   }
 
@@ -2565,8 +2579,8 @@ struct TextGenerationScheduler::Impl {
                   .count();
         }
       } add_time{start, yield_ms};
-      // Stepped requests move to the back, so the front `remaining` have not
-      // stepped in this round yet.
+      // Stepped requests move to the back. Blocked captures leave this
+      // round and rejoin as due when the next round resumes captures.
       for (std::size_t remaining = decoding.size();
            remaining != 0 && !decoding.empty();) {
         remaining = std::min(remaining, decoding.size());
