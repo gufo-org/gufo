@@ -10,11 +10,11 @@
       ],
       "aie_arch.h": [
         "src/core/npu/kernels/bfpgemm/vendor/aie_arch.h",
-        "src/core/npu/kernels/qwen3pre/vendor/aie_arch.h"
+        "src/families/qwen/npu/kernels/qwen3pre/vendor/aie_arch.h"
       ],
       "aie_kernel_utils.h": [
         "src/core/npu/kernels/bfpgemm/vendor/aie_kernel_utils.h",
-        "src/core/npu/kernels/qwen3pre/vendor/aie_kernel_utils.h"
+        "src/families/qwen/npu/kernels/qwen3pre/vendor/aie_kernel_utils.h"
       ],
       "bandwidth.cpp": [
         "src/core/diagnostics/bandwidth.cpp",

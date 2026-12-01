@@ -1317,16 +1317,6 @@ endfunction()
     extension_family_graph_gate extension_target_ownership_gate
     PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
-  add_test(NAME npu_decoder_plan_test
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/core/npu_decoder_plan_test.py)
-  set_tests_properties(npu_decoder_plan_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
-
-  add_test(NAME npu_prefill_plan_test
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/core/npu_prefill_plan_test.py)
-  set_tests_properties(npu_prefill_plan_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
-
   add_test(NAME check_docs_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_docs_test.py)
@@ -1904,14 +1894,6 @@ endfunction()
     add_dependencies(npu_device_test npu_design_q8gemm)
     add_test(NAME npu_device_test COMMAND npu_device_test "${q8gemm_NPU_DIR}")
     set_tests_properties(npu_device_test PROPERTIES LABELS "npu" SKIP_RETURN_CODE 77)
-  endif()
-  if(GUFO_NPU_DESIGNS_AVAILABLE)
-    add_executable(npu_qwen3dec_device_test tests/core/npu_qwen3dec_device_test.cpp)
-    target_include_directories(npu_qwen3dec_device_test PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(npu_qwen3dec_device_test PRIVATE gufo_npu)
-    add_dependencies(npu_qwen3dec_device_test npu_design_qwen3dec)
-    add_test(NAME npu_qwen3dec_device_test COMMAND npu_qwen3dec_device_test "${qwen3dec_NPU_DIR}" 5)
-    set_tests_properties(npu_qwen3dec_device_test PROPERTIES LABELS "npu" SKIP_RETURN_CODE 77)
   endif()
   if(GUFO_NPU_DESIGNS_AVAILABLE)
     add_executable(npu_bfp_device_test tests/core/npu_bfp_device_test.cpp)

@@ -1,4 +1,4 @@
-#include "src/core/npu/qwen3_prefill.hpp"
+#include "src/families/qwen/npu/qwen3_prefill.hpp"
 
 #include <algorithm>
 #include <bit>

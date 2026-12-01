@@ -16,6 +16,7 @@
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
+#   npu              Qwen3 decoder and prefill on the NPU (IRON designs)
 #
 # gufo::qwen_family bundles them as one experimental extension link target; its
 # headers are the forwards under include/gufo/ext/families/qwen/.
@@ -28,6 +29,7 @@ if (ENGINE_ENABLE_HIP)
   add_subdirectory(kernels)
 endif()
 add_subdirectory(vision)
+add_subdirectory(npu)
 
 # The experimental Qwen family extension library. Like gufo_ext_core it adds no
 # repository include path: the forwarding headers under
@@ -38,7 +40,8 @@ add_library(gufo_qwen_family INTERFACE)
 target_link_libraries(gufo_qwen_family INTERFACE
   $<LINK_ONLY:gufo_qwen_config>
   $<LINK_ONLY:gufo_qwen_text>
-  $<LINK_ONLY:gufo_qwen_vision>)
+  $<LINK_ONLY:gufo_qwen_vision>
+  $<LINK_ONLY:gufo_qwen_npu>)
 if (ENGINE_ENABLE_HIP)
   target_link_libraries(gufo_qwen_family INTERFACE $<LINK_ONLY:gufo_qwen_kernels>)
 endif()

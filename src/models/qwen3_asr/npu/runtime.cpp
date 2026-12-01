@@ -11,6 +11,8 @@
 #include <utility>
 
 #include "gufo/ext/experimental/npu.hpp"
+#include "gufo/ext/families/qwen/npu/qwen3_decoder.hpp"
+#include "gufo/ext/families/qwen/npu/qwen3_prefill.hpp"
 #include "src/models/qwen3_asr/config.hpp"
 #include "src/models/qwen3_asr/loader.hpp"
 #include "src/models/qwen3_asr/npu/split_q8.hpp"

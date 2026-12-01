@@ -14,6 +14,7 @@ and family code never includes a model header.
 | `text` | `gufo_qwen_text` | static (CPU) | Tokenizer and bounded deterministic ChatML template. | Qwen 27B, Flash-Next, Qwen-Image-2.1 |
 | `kernels` | `gufo_qwen_kernels` | static (HIP) | Shared Qwen HIP operators: `ops.hpp`, `ops/` launcher interfaces and the kernel translation units. | Qwen 27B, Flash-Next, Qwen3-TTS |
 | `vision` | `gufo_qwen_vision` | static | Vision encoder, device image input, image prompt expansion and image cache. | Qwen 27B, Flash-Next |
+| `npu` | `gufo_qwen_npu` | static | Qwen3 dense-stack NPU runtimes over `src/core/npu`: `Qwen3Decoder` (one decode token per dispatch) and `Qwen3Prefill`, with their IRON designs in `npu/kernels/` (`qwen3dec`, `qwen3pre`). Uses no other family library. | Qwen3-ASR, Qwen3-TTS |
 
 Dependency order (each library may use the ones above it):
 
@@ -26,6 +27,8 @@ control_tokens   hip_common
         |
    (Qwen 27B model, src/models/qwen)
 ```
+
+`npu` stands apart: it uses only `gufo_core`'s NPU runtime.
 
 ## Public extension library
 

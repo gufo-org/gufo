@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "npu",
+  "target": "gufo_qwen_npu",
+  "kind": "static",
+  "purpose": "Qwen3 dense-stack NPU runtimes (Qwen3Decoder, Qwen3Prefill) and their IRON designs, used by Qwen3-ASR and Qwen3-TTS.",
+  "depends": []
+}

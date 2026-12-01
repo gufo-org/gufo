@@ -1,4 +1,4 @@
-#include "src/core/npu/qwen3_decoder.hpp"
+#include "src/families/qwen/npu/qwen3_decoder.hpp"
 
 #include <algorithm>
 #include <bit>

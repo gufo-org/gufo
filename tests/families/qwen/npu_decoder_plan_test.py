@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location(
-    'decoder_layout', ROOT / 'src/core/npu/kernels/qwen3dec/layout.py')
+    'decoder_layout', ROOT / 'src/families/qwen/npu/kernels/qwen3dec/layout.py')
 LAYOUT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LAYOUT)
 # Capture TAP operands without importing IRON or touching an NPU.
