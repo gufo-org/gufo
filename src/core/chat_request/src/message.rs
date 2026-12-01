@@ -1,10 +1,11 @@
 //! Chat messages: roles, content, reasoning and historical tool calls.
 
 use crate::content::{Rewrite, chat_content, parts, rewritten};
-use crate::draft::{Argument, Call, Message, Role};
+use crate::draft::{Argument, Call, Message, Part, Role};
 use crate::error::{Failure, Outcome, invalid};
-use crate::fields::{copy, member_str, member_str_or, push, take_text};
+use crate::fields::{copy, member_str_or, push, take_text};
 use crate::host::Host;
+use gufo_json::access::member_str;
 use gufo_json::{Limits, Numbers, Value, ValueError, parse_value};
 
 /// `IsKnownRole` and `ParseRole`.
@@ -45,11 +46,7 @@ pub fn arguments(text: &str) -> Outcome<Vec<Argument>> {
     out.try_reserve_exact(object.len())?;
     for (name, value) in object.into_members() {
         let argument = match value {
-            Value::String(value) => Argument {
-                name,
-                value,
-                is_string: true,
-            },
+            Value::String(value) => Argument { name, value, is_string: true },
             other => Argument {
                 name,
                 value: gufo_json::tojson(&other, Numbers::AsParsed)?,
@@ -76,11 +73,7 @@ pub fn historical(
     if name.contains('\0') {
         return invalid("historical function names cannot contain NUL");
     }
-    Ok(Call {
-        id,
-        name: copy(name)?,
-        arguments: arguments(text)?,
-    })
+    Ok(Call { id, name: copy(name)?, arguments: arguments(text)? })
 }
 
 /// How the content of a message is read: as Chat parts, or as the Responses
@@ -104,25 +97,32 @@ pub fn message(value: &mut Value, content: Content, host: &mut impl Host) -> Out
     match content {
         Content::Chat => chat_content(value.get_mut("content"), &mut message, host)?,
         Content::Rewritten(kinds) => {
-            let items = value
-                .get("content")
-                .and_then(Value::as_array)
-                .ok_or(Failure::Internal)?;
-            let views = kinds
-                .iter()
-                .zip(items)
-                .map(|(kind, part)| rewritten(*kind, part));
+            let items = value.get("content").and_then(Value::as_array).ok_or(Failure::Internal)?;
+            let views = kinds.iter().zip(items).map(|(kind, part)| rewritten(*kind, part));
             parts(views, &mut message, host)?;
         }
     }
-    if let Some(reasoning) = value
-        .get_mut("reasoning_content")
-        .filter(|reasoning| !matches!(reasoning, Value::Null))
+    if let Some(reasoning) =
+        value.get_mut("reasoning_content").filter(|reasoning| !matches!(reasoning, Value::Null))
     {
         if role != Role::Assistant || !matches!(reasoning, Value::String(_)) {
             return invalid("'reasoning_content' is only valid as a string on assistant messages");
         }
-        message.thought = take_text(reasoning);
+        let mut thought = take_text(reasoning);
+        if !message.parts.is_empty() && !thought.is_empty() {
+            // It is the first thought, before the content's parts.
+            let shift = thought.len();
+            for part in &mut message.parts {
+                if part.thought {
+                    part.end += shift;
+                }
+            }
+            message.parts.try_reserve(1)?;
+            message.parts.insert(0, Part { thought: true, end: shift });
+            thought.try_reserve(message.thought.len())?;
+            thought.push_str(&message.thought);
+        }
+        message.thought = thought;
     }
 
     let Some(tool_calls) = value.get("tool_calls") else {
@@ -137,9 +137,8 @@ pub fn message(value: &mut Value, content: Content, host: &mut impl Host) -> Out
         {
             return invalid("only function tool calls are supported");
         }
-        let Some(function) = item
-            .get("function")
-            .filter(|function| matches!(function, Value::Object(_)))
+        let Some(function) =
+            item.get("function").filter(|function| matches!(function, Value::Object(_)))
         else {
             return invalid("assistant tool calls require a function object");
         };
@@ -157,22 +156,13 @@ mod tests {
     #[test]
     fn arguments_keep_spelling_and_tojson_spacing() {
         let parsed = arguments(r#"{"a":"x","b":[1.0,{"c":2.50}],"d":-0}"#).unwrap();
-        let values: Vec<_> = parsed
-            .iter()
-            .map(|a| (a.name.as_str(), a.value.as_str(), a.is_string))
-            .collect();
+        let values: Vec<_> =
+            parsed.iter().map(|a| (a.name.as_str(), a.value.as_str(), a.is_string)).collect();
         assert_eq!(
             values,
-            [
-                ("a", "x", true),
-                ("b", r#"[1.0, {"c": 2.50}]"#, false),
-                ("d", "-0", false)
-            ]
+            [("a", "x", true), ("b", r#"[1.0, {"c": 2.50}]"#, false), ("d", "-0", false)]
         );
-        assert_eq!(
-            arguments("[1]"),
-            invalid("tool arguments must encode a JSON object")
-        );
+        assert_eq!(arguments("[1]"), invalid("tool arguments must encode a JSON object"));
         assert!(matches!(
             arguments("{"),
             Err(Failure::Invalid(message)) if message.starts_with("tool arguments are not valid JSON: JSON parse error: ")

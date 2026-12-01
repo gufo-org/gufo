@@ -1,20 +1,25 @@
 #include "src/cli/serve/audio_tts_api.hpp"
 
+#include <gufo/speech_request.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <initializer_list>
 #include <limits>
-#include <ranges>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "src/cli/serve/audio_buffer.hpp"
 #include "src/cli/serve/audio_stream.hpp"
 #include "src/core/json.hpp"
+#include "src/core/rust/callback.hpp"
 #include "src/ext/tts.hpp"
 
 namespace gufo::server {
@@ -22,8 +27,6 @@ namespace {
 
 constexpr std::string_view kSpeechPath = "/v1/audio/speech";
 constexpr std::string_view kVoicesPath = "/v1/audio/voices";
-constexpr std::size_t kMaximumInputBytes = 16U << 10U;
-constexpr std::size_t kMaximumNewTokens = 8192;
 
 std::uint64_t AudioDurationMs(std::size_t samples,
                               std::uint32_t sample_rate) noexcept {
@@ -32,51 +35,6 @@ std::uint64_t AudioDurationMs(std::size_t samples,
   const auto count = static_cast<std::uint64_t>(samples);
   return (count / sample_rate) * 1000ULL +
          ((count % sample_rate) * 1000ULL) / sample_rate;
-}
-
-bool ReadUnsigned(const json::Value& body, std::string_view name,
-                  std::size_t default_value, std::size_t maximum,
-                  std::size_t* output) {
-  const json::Value* value = body.find(std::string(name));
-  if (value == nullptr) {
-    *output = default_value;
-    return true;
-  }
-  if (!value->is_number()) {
-    return false;
-  }
-  const double number = value->as_double();
-  if (!std::isfinite(number) || number < 0.0 || std::floor(number) != number ||
-      number > static_cast<double>(maximum)) {
-    return false;
-  }
-  *output = static_cast<std::size_t>(number);
-  return true;
-}
-
-bool ReadFloat(const json::Value& body, std::string_view name, float* output) {
-  const auto* value = body.find(std::string(name));
-  if (value == nullptr) {
-    return true;
-  }
-  if (!value->is_number()) {
-    return false;
-  }
-  *output = static_cast<float>(value->as_double());
-  return std::isfinite(*output);
-}
-
-bool ValidSamplingOptions(const ext::TtsSamplingOptions& options) {
-  const auto temperature = [](float value) {
-    return std::isfinite(value) && value > 0.0F;
-  };
-  const auto top_p = [](float value) {
-    return std::isfinite(value) && value > 0.0F && value <= 1.0F;
-  };
-  return temperature(options.temperature) &&
-         temperature(options.predictor_temperature) &&
-         temperature(options.repetition_penalty) && top_p(options.top_p) &&
-         top_p(options.predictor_top_p);
 }
 
 HttpResponse Error(int status, std::string reason, std::string message,
@@ -175,258 +133,186 @@ HttpResponse Voices(TtsService& service) {
   };
 }
 
+static_assert(GUFO_SPEECH_MODE_UNSUPPORTED ==
+              static_cast<int>(ext::TtsConditioningMode::kUnsupported));
+static_assert(GUFO_SPEECH_MODE_OPTIONAL ==
+              static_cast<int>(ext::TtsConditioningMode::kOptional));
+static_assert(GUFO_SPEECH_MODE_REQUIRED ==
+              static_cast<int>(ext::TtsConditioningMode::kRequired));
+
+std::string_view View(const std::uint8_t* data, std::size_t len) {
+  return len == 0 ? std::string_view()
+                  : std::string_view(reinterpret_cast<const char*>(data), len);
+}
+
+GufoSpeechText Borrow(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+/// What the Rust decoder (src/core/speech_request) asks and reports.
+struct Decoder {
+  explicit Decoder(TtsService& service) : service(service) {}
+
+  TtsService& service;
+  const TtsVoicePreset* preset{nullptr};
+  AudioBuffer reference_audio;
+  std::string audio_error;
+  std::string text, speaker, language, instruct, reference_text;
+  std::optional<HttpResponse> rejection;
+  core::ffi::CallbackFailure failure;
+};
+
+constexpr GufoSpeechHost kHost{
+    .serves_model = [](void* context, const std::uint8_t* name,
+                       std::size_t len) noexcept -> int {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
+        return decoder.service.serves_model(View(name, len)) ? 1 : 0;
+      });
+    },
+    .preset = [](void* context, const std::uint8_t* voice,
+                 std::size_t len) noexcept -> int {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
+        decoder.preset =
+            decoder.service.voice_preset(std::string(View(voice, len)));
+        return decoder.preset != nullptr ? 1 : 0;
+      });
+    },
+    .reference_audio = [](void* context, const std::uint8_t* base64,
+                          std::size_t len, const std::uint8_t** error,
+                          std::size_t* error_len) noexcept -> int {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
+        if (DecodeBase64Wav(View(base64, len), &decoder.reference_audio,
+                            &decoder.audio_error))
+          return 0;
+        const GufoSpeechText message = Borrow(decoder.audio_error);
+        *error = message.data;
+        *error_len = message.len;
+        return 1;
+      });
+    },
+    .accept = [](void* context,
+                 const GufoSpeechStrings* strings) noexcept -> int {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
+        const auto text = [](GufoSpeechText value) {
+          return std::string(View(value.data, value.len));
+        };
+        decoder.text = text(strings->text);
+        decoder.speaker = text(strings->speaker);
+        decoder.language = text(strings->language);
+        decoder.instruct = text(strings->instruct);
+        decoder.reference_text = text(strings->reference_text);
+        return 0;
+      });
+    },
+    .reject =
+        [](void* context, std::int32_t status, const std::uint8_t* code,
+           std::size_t code_len, const std::uint8_t* message,
+           std::size_t message_len) noexcept {
+          core::ffi::Call<Decoder>(context, [&](Decoder& decoder) {
+            if (status != 400 && status != 413)
+              throw std::logic_error(
+                  "speech decoder rejected with a status "
+                  "it does not answer");
+            decoder.rejection = Error(
+                status, status == 400 ? "Bad Request" : "Payload Too Large",
+                std::string(View(message, message_len)),
+                std::string(View(code, code_len)));
+          });
+        },
+};
+
 HttpResponse Speech(const HttpRequest& request, TtsService& service,
                     bool validate_only = false) {
-  json::Value body;
-  try {
-    body = json::parse(request.body);
-  } catch (const std::exception&) {
-    return Error(400, "Bad Request", "request body must be valid JSON",
-                 "parse_error");
-  }
-  // As in vLLM and the other OpenAI-compatible servers, unknown members are
-  // ignored.
-  if (!body.is_object()) {
-    return Error(400, "Bad Request", "request body must be a JSON object",
-                 "invalid_body");
-  }
-  const json::Value* model = body.find("model");
-  const json::Value* input = body.find("input");
-  const json::Value* voice = body.find("voice");
-  if (model == nullptr || !model->is_string() || input == nullptr ||
-      !input->is_string() || (voice != nullptr && !voice->is_string())) {
-    return Error(400, "Bad Request",
-                 "'model' and 'input' must be strings; 'voice' must be a "
-                 "string when supplied",
-                 "invalid_parameter_type");
-  }
-  if (!service.serves_model(model->str())) {
-    return Error(400, "Bad Request", "unsupported audio speech model",
-                 "invalid_model");
-  }
-  if (input->str().empty()) {
-    return Error(400, "Bad Request", "'input' must not be empty",
-                 "missing_input");
-  }
-  if (input->str().size() > kMaximumInputBytes) {
-    return Error(413, "Payload Too Large",
-                 "audio speech input exceeds 16384 UTF-8 bytes",
-                 "input_too_large");
-  }
+  // The Rust decoder checks the body and reports its strings; the
+  // conditioning and the request defaults go in, the decoded values come out.
   const auto& cond = service.conditioning();
   const std::vector<std::string> voices = service.voices();
-  if (cond.require_voice && voice == nullptr) {
-    return Error(400, "Bad Request",
-                 "this TTS model requires a 'voice' speaker", "missing_voice");
-  }
-  std::string fallback_voice = cond.default_voice;
-  if ((fallback_voice.empty() ||
-       std::ranges::find(voices, fallback_voice) == voices.end()) &&
-      !voices.empty()) {
-    fallback_voice = voices.front();
-  }
-  const std::string selected_voice =
-      voice != nullptr ? voice->str() : fallback_voice;
-  if (std::ranges::find(voices, selected_voice) == voices.end()) {
-    return Error(400, "Bad Request", "unsupported Qwen3-TTS voice",
-                 "invalid_voice");
-  }
-  for (const std::string_view name : {"language", "instructions"}) {
-    const json::Value* value = body.find(std::string(name));
-    if (value != nullptr && !value->is_string()) {
-      return Error(400, "Bad Request",
-                   "'" + std::string(name) + "' must be a string",
-                   "invalid_parameter_type");
-    }
-  }
-  const std::string instructions = body.member_str("instructions");
-  if (cond.instructions == ext::TtsConditioningMode::kRequired &&
-      instructions.empty()) {
-    return Error(400, "Bad Request",
-                 "VoiceDesign requests require non-empty 'instructions'",
-                 "missing_instruction");
-  }
-  if (cond.instructions == ext::TtsConditioningMode::kUnsupported &&
-      body.find("instructions") != nullptr && !instructions.empty()) {
-    return Error(400, "Bad Request",
-                 "instructions are not supported by this TTS model",
-                 "unsupported_field");
-  }
-  const bool has_reference_fields = body.find("reference_audio") != nullptr ||
-                                    body.find("reference_text") != nullptr ||
-                                    body.find("voice_clone_mode") != nullptr;
-  AudioBuffer reference_audio;
-  std::string reference_text;
-  bool speaker_embedding_only = false;
-  const TtsVoicePreset* preset = service.voice_preset(selected_voice);
-  if (preset != nullptr) {
-    if (!cond.reference_presets) {
-      return Error(400, "Bad Request",
-                   "voice presets are not supported by this TTS model",
-                   "unsupported_field");
-    }
-    // The named preset already carries the reference audio, so accepting
-    // per-request reference fields too would leave which one wins ambiguous.
-    if (has_reference_fields) {
-      return Error(400, "Bad Request",
-                   "voice '" + selected_voice +
-                       "' is a preset that already supplies reference audio",
-                   "unsupported_field");
-    }
-    reference_audio = preset->reference_audio;
-    reference_text = preset->reference_text;
-    speaker_embedding_only = preset->speaker_embedding_only;
-  } else if (has_reference_fields ||
-             cond.reference_audio == ext::TtsConditioningMode::kRequired ||
-             !cond.unconditioned) {
-    if (cond.reference_audio == ext::TtsConditioningMode::kUnsupported) {
-      return Error(400, "Bad Request",
-                   "reference audio fields are not supported by this TTS "
-                   "model",
-                   "unsupported_field");
-    }
-    const json::Value* encoded_audio = body.find("reference_audio");
-    const json::Value* clone_text = body.find("reference_text");
-    const json::Value* clone_mode = body.find("voice_clone_mode");
-    if (encoded_audio == nullptr || !encoded_audio->is_string()) {
-      return Error(400, "Bad Request",
-                   "voice cloning requires base64 WAV "
-                   "'reference_audio'",
-                   "missing_reference_audio");
-    }
-    if (clone_mode != nullptr &&
-        (!clone_mode->is_string() ||
-         (clone_mode->str() != "icl" &&
-          clone_mode->str() != "speaker_embedding_only"))) {
-      return Error(400, "Bad Request",
-                   "'voice_clone_mode' must be 'icl' or "
-                   "'speaker_embedding_only'",
-                   "invalid_voice_clone_mode");
-    }
-    speaker_embedding_only =
-        clone_mode != nullptr && clone_mode->str() == "speaker_embedding_only";
-    if (!speaker_embedding_only &&
-        (clone_text == nullptr || !clone_text->is_string() ||
-         clone_text->str().empty())) {
-      return Error(400, "Bad Request",
-                   "ICL voice cloning requires non-empty "
-                   "'reference_text'",
-                   "missing_reference_text");
-    }
-    if (clone_text != nullptr && !clone_text->is_string()) {
-      return Error(400, "Bad Request", "'reference_text' must be a string",
-                   "invalid_parameter_type");
-    }
-    std::string audio_error;
-    if (!DecodeBase64Wav(encoded_audio->str(), &reference_audio,
-                         &audio_error)) {
-      return Error(400, "Bad Request", std::move(audio_error),
-                   "invalid_reference_audio");
-    }
-    reference_text = clone_text == nullptr ? std::string{} : clone_text->str();
-  }
-  const auto* stream_format = body.find("stream_format");
-  if (stream_format != nullptr &&
-      (!stream_format->is_string() ||
-       (stream_format->str() != "audio" && stream_format->str() != "sse"))) {
-    return Error(400, "Bad Request", "'stream_format' must be 'audio' or 'sse'",
-                 "invalid_stream_format");
-  }
-  const bool sse = stream_format != nullptr && stream_format->str() == "sse";
-  const auto* format = body.find("response_format");
-  const bool pcm = format != nullptr ? format->str() == "pcm" : sse;
-  if (format != nullptr && (!format->is_string() || (format->str() != "wav" &&
-                                                     format->str() != "pcm"))) {
-    return Error(400, "Bad Request", "'response_format' must be 'wav' or 'pcm'",
-                 "invalid_response_format");
-  }
-  if (sse && !pcm)
-    return Error(400, "Bad Request", "SSE audio requires response_format 'pcm'",
-                 "invalid_response_format");
-  if (const json::Value* speed = body.find("speed");
-      speed != nullptr && (!speed->is_number() || speed->as_double() != 1.0)) {
-    return Error(400, "Bad Request",
-                 "Qwen3-TTS currently supports speed 1.0 only",
-                 "invalid_speed");
-  }
-  std::size_t max_new_tokens = 0;
-  if (!ReadUnsigned(body, "max_new_tokens", 3000, kMaximumNewTokens,
-                    &max_new_tokens) ||
-      max_new_tokens == 0) {
-    return Error(400, "Bad Request",
-                 "'max_new_tokens' must be between 1 and 8192",
-                 "invalid_max_new_tokens");
-  }
-  std::size_t seed = 0;
-  if (!ReadUnsigned(body, "seed", 42, std::numeric_limits<std::uint32_t>::max(),
-                    &seed)) {
-    return Error(400, "Bad Request", "'seed' must be a uint32", "invalid_seed");
-  }
-  bool greedy = false;
-  if (const json::Value* value = body.find("greedy")) {
-    if (!value->is_bool()) {
-      return Error(400, "Bad Request", "'greedy' must be a boolean",
-                   "invalid_greedy");
-    }
-    greedy = value->as_bool();
-  }
-  ext::TtsSamplingOptions sampling;
-  sampling.seed = static_cast<std::uint32_t>(seed);
-  sampling.sample = !greedy;
-  sampling.predictor_sample = !greedy;
-  if (const auto* value = body.find("subtalker_dosample")) {
-    if (!value->is_bool()) {
-      return Error(400, "Bad Request", "'subtalker_dosample' must be boolean",
-                   "invalid_sampling");
-    }
-    sampling.predictor_sample = value->as_bool();
-  }
-  if (!ReadUnsigned(body, "top_k", sampling.top_k,
-                    std::numeric_limits<std::uint32_t>::max(),
-                    &sampling.top_k) ||
-      !ReadUnsigned(body, "subtalker_top_k", sampling.predictor_top_k,
-                    std::numeric_limits<std::uint32_t>::max(),
-                    &sampling.predictor_top_k) ||
-      !ReadFloat(body, "temperature", &sampling.temperature) ||
-      !ReadFloat(body, "top_p", &sampling.top_p) ||
-      !ReadFloat(body, "repetition_penalty", &sampling.repetition_penalty) ||
-      !ReadFloat(body, "subtalker_temperature",
-                 &sampling.predictor_temperature) ||
-      !ReadFloat(body, "subtalker_top_p", &sampling.predictor_top_p) ||
-      !ValidSamplingOptions(sampling)) {
-    return Error(400, "Bad Request", "invalid Qwen3-TTS sampling options",
-                 "invalid_sampling");
-  }
-
+  std::vector<GufoSpeechText> voice_texts;
+  voice_texts.reserve(voices.size());
+  for (const std::string& voice : voices)
+    voice_texts.push_back(Borrow(voice));
+  const GufoSpeechConditioning conditioning{
+      .voices = voice_texts.data(),
+      .voice_count = voice_texts.size(),
+      .default_voice = Borrow(cond.default_voice),
+      .unconditioned = cond.unconditioned,
+      .require_voice = cond.require_voice,
+      .reference_presets = cond.reference_presets,
+      .reference_audio = static_cast<std::uint8_t>(cond.reference_audio),
+      .instructions = static_cast<std::uint8_t>(cond.instructions),
+  };
+  // The request defaults go in; the flags are out only.
+  const ext::SynthesisRequest defaults;
+  const ext::TtsSamplingOptions& sampling = defaults.sampling;
+  GufoSpeechOptions decoded{};
+  decoded.seed = sampling.seed;
+  decoded.max_new_tokens = defaults.max_new_tokens;
+  decoded.top_k = sampling.top_k;
+  decoded.predictor_top_k = sampling.predictor_top_k;
+  decoded.temperature = sampling.temperature;
+  decoded.top_p = sampling.top_p;
+  decoded.predictor_temperature = sampling.predictor_temperature;
+  decoded.predictor_top_p = sampling.predictor_top_p;
+  decoded.repetition_penalty = sampling.repetition_penalty;
+  Decoder decoder(service);
+  const auto status = gufo_speech_decode(
+      reinterpret_cast<const std::uint8_t*>(request.body.data()),
+      request.body.size(), &conditioning, &decoded, &kHost, &decoder);
+  decoder.failure.Rethrow();
+  if (status == GUFO_SPEECH_REJECTED && decoder.rejection)
+    return std::move(*decoder.rejection);
+  if (status != GUFO_SPEECH_ACCEPTED)
+    throw std::logic_error("speech decoder failed");
+  if (validate_only)
+    return {};
+  const bool pcm = decoded.pcm != 0;
+  const bool sse = decoded.sse != 0;
   // A registered voice may declare the language it speaks, which spares
   // callers from repeating it -- naming an Italian voice without a language
   // would otherwise synthesize it as English. An explicit request language
   // still wins, so one voice can be driven in another language on purpose.
-  std::string language = body.member_str("language");
+  const TtsVoicePreset* preset = decoder.preset;
+  std::string language = std::move(decoder.language);
   if (language.empty()) {
     language = (preset != nullptr && !preset->language.empty())
                    ? preset->language
                    : std::string("english");
   }
-
+  // A preset carries its reference; otherwise it is the body's.
+  AudioBuffer reference_audio = preset != nullptr
+                                    ? preset->reference_audio
+                                    : std::move(decoder.reference_audio);
   ext::SynthesisRequest synthesis{
-      .text = input->str(),
-      .speaker = selected_voice,
+      .text = std::move(decoder.text),
+      .speaker = std::move(decoder.speaker),
       .language = std::move(language),
-      .instruct = std::move(instructions),
+      .instruct = std::move(decoder.instruct),
       .reference_audio =
           ext::TtsAudioBuffer{
               .sample_rate = reference_audio.sample_rate,
               .channels = reference_audio.channels,
               .samples = std::move(reference_audio.samples),
           },
-      .reference_text = std::move(reference_text),
-      .speaker_embedding_only = speaker_embedding_only,
-      .max_new_tokens = max_new_tokens,
-      .sampling = sampling,
+      .reference_text = preset != nullptr ? preset->reference_text
+                                          : std::move(decoder.reference_text),
+      .speaker_embedding_only = preset != nullptr
+                                    ? preset->speaker_embedding_only
+                                    : decoded.speaker_embedding_only != 0,
+      .max_new_tokens = decoded.max_new_tokens,
+      .sampling =
+          {
+              .sample = decoded.sample != 0,
+              .seed = decoded.seed,
+              .top_k = decoded.top_k,
+              .temperature = decoded.temperature,
+              .top_p = decoded.top_p,
+              .predictor_sample = decoded.predictor_sample != 0,
+              .predictor_top_k = decoded.predictor_top_k,
+              .predictor_temperature = decoded.predictor_temperature,
+              .predictor_top_p = decoded.predictor_top_p,
+              .repetition_penalty = decoded.repetition_penalty,
+          },
   };
-  if (validate_only)
-    return {};
   if (pcm) {
     auto log = std::make_shared<HttpResponse::StreamLog>();
     HttpResponse response;

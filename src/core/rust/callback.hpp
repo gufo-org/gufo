@@ -38,4 +38,19 @@ private:
   std::exception_ptr failure_;
 };
 
+// Runs `body` on the `State` that a C callback's `context` points to, under
+// the state's `failure` guard, which returns `fallback` after an exception.
+template<class State, class R, class F>
+R Call(void* context, R fallback, F&& body) noexcept {
+  auto& state = *static_cast<State*>(context);
+  return state.failure.Guard(fallback,
+                             [&] { return std::forward<F>(body)(state); });
+}
+
+template<class State, class F>
+void Call(void* context, F&& body) noexcept {
+  auto& state = *static_cast<State*>(context);
+  state.failure.Guard([&] { std::forward<F>(body)(state); });
+}
+
 }  // namespace gufo::core::ffi

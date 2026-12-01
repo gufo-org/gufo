@@ -180,7 +180,6 @@ stdenv.mkDerivation ({
     curl
     libwebp
     libopus
-    openssl
     ffmpeg-headless
     rocmPackages.clr
     rocmPackages.hipblas
@@ -190,6 +189,8 @@ stdenv.mkDerivation ({
     rocmPackages.rocwmma
     rocmPackages.rocblas
   ]
+  # Tests diff Gufo's hashes against OpenSSL; curl brings its own.
+  ++ lib.optional checked openssl
   ++ lib.optional ((checked && hasJpegReference) || !hasRustJpeg) libjpeg
   ++ lib.optional (!hasRustPng) libpng
   ++ lib.optionals (!hasRustAudio) [

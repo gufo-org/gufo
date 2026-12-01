@@ -81,9 +81,7 @@ pub fn tile(extents: &mut [(u64, u64, usize)], payload: u64) -> Result<(), Until
 /// either end of the payload lie in none.
 pub fn holder(extents: &[(u64, u64, usize)], at: u64) -> Option<usize> {
     // The last extent that begins at or before `at`.
-    let last = extents
-        .partition_point(|&(begin, _, _)| begin <= at)
-        .checked_sub(1)?;
+    let last = extents.partition_point(|&(begin, _, _)| begin <= at).checked_sub(1)?;
     let (begin, end, tensor) = extents[last];
     (begin < at && at < end).then_some(tensor)
 }
@@ -103,23 +101,14 @@ mod tests {
             header_length(&prefix(2), 9),
             Err((Reason::Length, "runs past the end of the file"))
         );
-        assert_eq!(
-            header_length(&prefix(0), 100),
-            Err((Reason::Length, "length is 0"))
-        );
+        assert_eq!(header_length(&prefix(0), 100), Err((Reason::Length, "length is 0")));
         assert_eq!(
             header_length(&prefix(u64::MAX), u64::MAX),
             Err((Reason::Length, "length is above 32 MiB"))
         );
         let largest = MAX_HEADER_BYTES + LENGTH_BYTES;
-        assert_eq!(
-            header_length(&prefix(MAX_HEADER_BYTES), largest),
-            Ok(MAX_HEADER_BYTES)
-        );
-        assert_eq!(
-            reason(&prefix(MAX_HEADER_BYTES + 1), largest + 1),
-            Err(Reason::Length)
-        );
+        assert_eq!(header_length(&prefix(MAX_HEADER_BYTES), largest), Ok(MAX_HEADER_BYTES));
+        assert_eq!(reason(&prefix(MAX_HEADER_BYTES + 1), largest + 1), Err(Reason::Length));
         // Short files, and prefixes shorter than the length.
         assert_eq!(header_length(&prefix(1), 7), Err(SHORT));
         assert_eq!(header_length(&[1, 0, 0, 0, 0, 0, 0], 100), Err(SHORT));
@@ -137,17 +126,11 @@ mod tests {
         assert_eq!(tile(&mut [(1, 6, 0)], 6), Err(Untiled::Gap(0)));
         assert_eq!(
             tile(&mut [(4, 6, 2), (0, 4, 0), (3, 6, 1)], 6),
-            Err(Untiled::Overlap {
-                tensor: 1,
-                other: 0
-            })
+            Err(Untiled::Overlap { tensor: 1, other: 0 })
         );
         assert_eq!(
             tile(&mut [(0, 4, 0), (0, 4, 1)], 4),
-            Err(Untiled::Overlap {
-                tensor: 1,
-                other: 0
-            })
+            Err(Untiled::Overlap { tensor: 1, other: 0 })
         );
         assert_eq!(tile(&mut [(0, 4, 0), (4, 5, 1)], 6), Err(Untiled::Trailing));
     }

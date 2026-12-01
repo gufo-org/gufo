@@ -60,6 +60,10 @@ pub(crate) struct ConnectionOptions {
 struct TrackedConnection {
     serving: bool,
     parked_since: Option<Instant>,
+    /// A response ended while only part of the next request head had
+    /// arrived: the connection still holds a serving slot while hyper waits
+    /// for the rest, which the keep-alive idle timeout bounds.
+    waiting_since: Option<Instant>,
     evict: Arc<Notify>,
 }
 
@@ -72,10 +76,7 @@ pub(crate) struct ConnectionTracker {
 
 impl ConnectionTracker {
     pub(crate) fn new() -> Self {
-        Self {
-            next_id: AtomicUsize::new(1),
-            conns: Mutex::new(HashMap::new()),
-        }
+        Self { next_id: AtomicUsize::new(1), conns: Mutex::new(HashMap::new()) }
     }
 
     /// Tries to admit a new connection. Returns `Some((id, evict_notify))` if
@@ -108,6 +109,7 @@ impl ConnectionTracker {
             TrackedConnection {
                 serving: true,
                 parked_since: None,
+                waiting_since: None,
                 evict: Arc::clone(&evict),
             },
         );
@@ -119,15 +121,28 @@ impl ConnectionTracker {
             if let Some(entry) = guard.get_mut(&id) {
                 entry.serving = serving;
                 entry.parked_since = parked.then(Instant::now);
+                entry.waiting_since = None;
             }
         }
     }
 
-    fn parked_since(&self, id: usize) -> Option<Instant> {
-        self.conns
-            .lock()
-            .ok()
-            .and_then(|guard| guard.get(&id).and_then(|entry| entry.parked_since))
+    /// The connection holds its slot while the next request head arrives.
+    fn set_waiting(&self, id: usize) {
+        if let Ok(mut guard) = self.conns.lock() {
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.waiting_since = Some(Instant::now());
+            }
+        }
+    }
+
+    /// When the current parked, or waiting, state exceeds `timeout`.
+    fn wait_deadline(&self, id: usize, timeout: Duration) -> Option<Instant> {
+        self.conns.lock().ok().and_then(|guard| {
+            guard
+                .get(&id)
+                .and_then(|entry| entry.parked_since.or(entry.waiting_since))
+                .map(|since| since + timeout)
+        })
     }
 
     fn remove(&self, id: usize) {
@@ -150,17 +165,14 @@ impl ConnectionTracker {
 pub(crate) struct ConnSlot {
     tracker: Arc<ConnectionTracker>,
     id: usize,
-    /// Signalled each time the connection parks, for its idle timer.
-    parked: Notify,
+    /// Signalled each time the connection parks or starts waiting for the
+    /// rest of a next request head, for its idle timer.
+    wait: Notify,
 }
 
 impl ConnSlot {
     pub(crate) fn new(tracker: Arc<ConnectionTracker>, id: usize) -> Self {
-        Self {
-            tracker,
-            id,
-            parked: Notify::new(),
-        }
+        Self { tracker, id, wait: Notify::new() }
     }
 
     /// A request is in progress: it counts toward the limit.
@@ -171,22 +183,31 @@ impl ConnSlot {
     /// The connection waits idle for its next request and may be evicted.
     fn mark_parked(&self) {
         self.tracker.set_state(self.id, false, true);
-        self.parked.notify_one();
+        self.wait.notify_one();
     }
 
-    /// Resolves once the connection has stayed parked for `timeout`. A new
-    /// request or an eviction leaves the parked state and restarts the wait.
+    /// The response ended with only part of the next request head
+    /// buffered: the connection still counts toward the limit, so unlike a
+    /// parked connection it cannot be evicted, but the idle timeout bounds
+    /// how long it may keep holding its slot for the rest of that head.
+    fn mark_waiting(&self) {
+        self.tracker.set_waiting(self.id);
+        self.wait.notify_one();
+    }
+
+    /// Resolves once the connection has stayed parked, or kept its slot for
+    /// a partially delivered next request head, for `timeout`. A new
+    /// request or an eviction leaves that state and restarts the wait.
     async fn idle_expired(&self, timeout: Duration) {
         loop {
-            match self.tracker.parked_since(self.id) {
-                Some(since) => {
-                    let deadline = since + timeout;
+            match self.tracker.wait_deadline(self.id, timeout) {
+                Some(deadline) => {
                     if Instant::now() >= deadline {
                         return;
                     }
                     tokio::time::sleep_until(deadline.into()).await;
                 }
-                None => self.parked.notified().await,
+                None => self.wait.notified().await,
             }
         }
     }
@@ -210,9 +231,13 @@ enum AfterResponse {
     Park,
     /// The connection closes after this response.
     Release,
-    /// A pipelined request already arrived, or an upgraded session continues:
-    /// the connection stays serving.
+    /// An upgraded session continues: the connection stays serving.
     Keep,
+    /// Bytes after the request head already arrived, so the connection stays
+    /// serving rather than evictable; how much of the next head actually
+    /// arrived is unknown, so its wait is held to the keep-alive idle
+    /// timeout, released when the next request dispatches.
+    KeepWaiting,
 }
 
 /// A response body that updates the connection slot once hyper has finished
@@ -229,6 +254,7 @@ impl Drop for ConnectionBody {
             AfterResponse::Park => self.slot.mark_parked(),
             AfterResponse::Release => self.slot.mark_released(),
             AfterResponse::Keep => {}
+            AfterResponse::KeepWaiting => self.slot.mark_waiting(),
         }
     }
 }
@@ -363,17 +389,9 @@ pub(crate) async fn serve_connection(
     peer_addr: Option<std::net::SocketAddr>,
     ctx: ConnectionContext,
 ) {
-    let ConnectionContext {
-        slot,
-        evict,
-        mut shutdown,
-        options,
-        runtime,
-    } = ctx;
+    let ConnectionContext { slot, evict, mut shutdown, options, runtime } = ctx;
     let _ = stream.set_nodelay(true);
-    let peer_str = peer_addr
-        .map(format_peer_addr)
-        .unwrap_or_else(|| "anonymous".to_string());
+    let peer_str = peer_addr.map(format_peer_addr).unwrap_or_else(|| "anonymous".to_string());
     let served_count = Arc::new(AtomicUsize::new(0));
     let pipelined = Arc::new(AtomicBool::new(false));
 
@@ -384,15 +402,12 @@ pub(crate) async fn serve_connection(
         stall_timeout: STALL_TIMEOUT,
     });
     let mut builder = http1::Builder::new();
-    builder
-        .keep_alive(true)
-        .title_case_headers(true)
-        .max_headers(101)
-        .timer(TokioTimer::new());
+    builder.keep_alive(true).title_case_headers(true).max_headers(101).timer(TokioTimer::new());
     // hyper times every request head, including the wait before it, with one
     // timeout. It gets the stall allowance, so a first request may arrive as
     // late as before; the keep-alive idle limit is timed separately, from the
-    // moment a response parks the connection.
+    // moment a response parks the connection or leaves it holding a slot for
+    // the rest of a partially delivered next head.
     let idle_timeout = (options.keep_alive && !options.keep_alive_idle_timeout.is_zero())
         .then_some(options.keep_alive_idle_timeout);
     builder.header_read_timeout(idle_timeout.map_or(STALL_TIMEOUT, |idle| idle.max(STALL_TIMEOUT)));
@@ -442,7 +457,7 @@ pub(crate) async fn serve_connection(
             } else if closing {
                 AfterResponse::Release
             } else if !has_body && saw_trailing {
-                AfterResponse::Keep
+                AfterResponse::KeepWaiting
             } else {
                 AfterResponse::Park
             };
@@ -497,16 +512,9 @@ fn client_requests_keep_alive(req: &Request<Incoming>) -> bool {
             .get_all(http::header::CONNECTION)
             .iter()
             .filter_map(|v| v.to_str().ok())
-            .any(|v| {
-                v.split(',')
-                    .any(|item| item.trim().eq_ignore_ascii_case(token))
-            })
+            .any(|v| v.split(',').any(|item| item.trim().eq_ignore_ascii_case(token)))
     };
-    if req.version() == Version::HTTP_11 {
-        !conn_has("close")
-    } else {
-        conn_has("keep-alive")
-    }
+    if req.version() == Version::HTTP_11 { !conn_has("close") } else { conn_has("keep-alive") }
 }
 
 /// Status a request is refused with before its handler runs, or `None`.
@@ -519,26 +527,16 @@ fn reject_head(req: &Request<Incoming>, options: &ConnectionOptions) -> Option<u
     // could not undo, are refused, and so is Content-Length beside
     // Transfer-Encoding (RFC 9112 6.3). hyper drops a Content-Length that
     // follows Transfer-Encoding and frames that request as chunked.
-    let mut codings = req
-        .headers()
-        .get_all(http::header::TRANSFER_ENCODING)
-        .iter();
+    let mut codings = req.headers().get_all(http::header::TRANSFER_ENCODING).iter();
     if let Some(coding) = codings.next() {
         let chunked_only = codings.next().is_none()
-            && coding
-                .as_bytes()
-                .trim_ascii()
-                .eq_ignore_ascii_case(b"chunked");
+            && coding.as_bytes().trim_ascii().eq_ignore_ascii_case(b"chunked");
         if !chunked_only || req.headers().contains_key(http::header::CONTENT_LENGTH) {
             return Some(400);
         }
     }
     if let Some(cl_val) = req.headers().get(http::header::CONTENT_LENGTH) {
-        let Some(cl) = cl_val
-            .to_str()
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-        else {
+        let Some(cl) = cl_val.to_str().ok().and_then(|s| s.trim().parse::<u64>().ok()) else {
             return Some(400);
         };
         if cl > options.max_request_body_bytes as u64 {
@@ -558,16 +556,11 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
             Err(_) => return Err(400),
             Ok(None) => break,
             Ok(Some(Err(err))) => {
-                return Err(
-                    if err
-                        .downcast_ref::<http_body_util::LengthLimitError>()
-                        .is_some()
-                    {
-                        413
-                    } else {
-                        400
-                    },
-                );
+                return Err(if err.downcast_ref::<http_body_util::LengthLimitError>().is_some() {
+                    413
+                } else {
+                    400
+                });
             }
             Ok(Some(Ok(frame))) => frame,
         };
@@ -595,19 +588,10 @@ async fn handle_hyper_request(
     let mut rejection = reject_head(&req, options);
 
     let is_upgrade = rejection.is_none()
-        && req
-            .headers()
-            .get(http::header::UPGRADE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("websocket"))
-            });
-    let on_upgrade = if is_upgrade {
-        Some(hyper::upgrade::on(&mut req))
-    } else {
-        None
-    };
+        && req.headers().get(http::header::UPGRADE).and_then(|v| v.to_str().ok()).is_some_and(
+            |v| v.split(',').any(|token| token.trim().eq_ignore_ascii_case("websocket")),
+        );
+    let on_upgrade = if is_upgrade { Some(hyper::upgrade::on(&mut req)) } else { None };
 
     let method = req.method().as_str().to_string();
     let is_head = *req.method() == Method::HEAD;
@@ -635,10 +619,7 @@ async fn handle_hyper_request(
     let force_close = force_close || rejection.is_some();
 
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut cancel_guard = CancelOnDrop {
-        cancel: Arc::clone(&cancel),
-        armed: true,
-    };
+    let mut cancel_guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
     let (resp_tx, resp_rx) = oneshot::channel();
     let handler = Arc::clone(&options.handler);
     let peer = peer_addr.to_string();
@@ -742,10 +723,7 @@ fn json_error(
         format!(r#"{{"error":{{"message":"{message}","type":"{err_type}","code":"{code}"}}}}"#,);
     let mut builder = Response::builder()
         .status(status)
-        .header(
-            http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        )
+        .header(http::header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
         .header(http::header::CONTENT_LENGTH, body.len().to_string());
     if close {
         builder = builder.header(http::header::CONNECTION, HeaderValue::from_static("close"));
@@ -761,12 +739,9 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_client_fails_the_write() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let client = TcpStream::connect(listener.local_addr().expect("address"))
-            .await
-            .expect("connect");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let client =
+            TcpStream::connect(listener.local_addr().expect("address")).await.expect("connect");
         let (server, _) = listener.accept().await.expect("accept");
         let mut stream = TrackedStream {
             inner: server,

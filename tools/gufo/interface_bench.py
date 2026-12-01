@@ -755,6 +755,7 @@ def _stream_round(
     clock: Callable[[], float],
 ) -> list[StreamSample]:
     start = threading.Event()
+    abort = threading.Event()
     started_condition = threading.Condition()
     started = 0
     target = min(concurrency, requests)
@@ -765,6 +766,8 @@ def _stream_round(
             started += 1
             started_condition.notify_all()
         start.wait()
+        if abort.is_set():
+            raise RuntimeError("stream round aborted before request start")
         return measure_stream(
             endpoint,
             model=model,
@@ -781,8 +784,10 @@ def _stream_round(
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=concurrency
     ) as pool:
-        futures = [pool.submit(worker, index) for index in range(requests)]
+        futures: list[concurrent.futures.Future[StreamSample]] = []
         try:
+            for index in range(requests):
+                futures.append(pool.submit(worker, index))
             with started_condition:
                 if not started_condition.wait_for(
                     lambda: started >= target, timeout=timeout
@@ -791,6 +796,7 @@ def _stream_round(
             start.set()
             return [future.result() for future in futures]
         except BaseException:
+            abort.set()
             # Queued requests would otherwise each run to completion, up to
             # the timeout, before the failure is reported.
             for future in futures:

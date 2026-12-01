@@ -458,56 +458,53 @@ struct Decoder {
         arguments.back().is_string = on;
         return;
       }
+      case GUFO_CHAT_OP_PART:
+        Message().parts.push_back(
+            {.thought = event.index != 0,
+             .end = static_cast<std::size_t>(event.integer)});
+        return;
     }
     throw std::logic_error("unknown chat builder step");
   }
 };
 
-Decoder& Of(void* context) {
-  return *static_cast<Decoder*>(context);
-}
-
 constexpr GufoChatHost kHost{
     .serves_model = [](void* context, const std::uint8_t* name,
                        std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         return decoder.environment.serves_model(Text(name, len)) ? 1 : 0;
       });
     },
     .read_image = [](void* context, const std::uint8_t* url, std::size_t len,
                      std::uint32_t* image_id,
                      const GufoChatMessage* error) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(-1, [&] {
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
         return decoder.ReadImage(Text(url, len), image_id, error);
       });
     },
     .compile_schema = [](void* context, const std::uint8_t* text,
                          std::size_t len,
                          const GufoChatMessage* error) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(
-          -1, [&] { return decoder.CompileSchema(Text(text, len), error); });
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
+        return decoder.CompileSchema(Text(text, len), error);
+      });
     },
     .host_field = [](void* context, GufoChatHostField field,
                      std::int32_t argument, const std::uint8_t* text,
                      std::size_t len) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(
-          -1, [&] { return decoder.Field(field, argument, Text(text, len)); });
+      return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
+        return decoder.Field(field, argument, Text(text, len));
+      });
     },
     .emit = [](void* context, const GufoChatEvent* event) noexcept -> int {
-      auto& decoder = Of(context);
-      return decoder.failure.Guard(1, [&] {
+      return core::ffi::Call<Decoder>(context, 1, [&](Decoder& decoder) {
         decoder.Emit(*event);
         return 0;
       });
     },
     .reject =
         [](void* context, const GufoChatRejection* rejection) noexcept {
-          auto& decoder = Of(context);
-          decoder.failure.Guard([&] {
+          core::ffi::Call<Decoder>(context, [&](Decoder& decoder) {
             decoder.rejection_message =
                 Text(rejection->message, rejection->message_len);
             decoder.rejection =

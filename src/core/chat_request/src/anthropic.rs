@@ -8,12 +8,13 @@ use crate::chat::{field, parse_body, thinking_argument};
 use crate::content::{anthropic_image, read_text_content};
 use crate::draft::{Draft, Message, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
-use crate::fields::{append, body_view, copy, dump, member_str, member_str_or, push, string};
+use crate::fields::{append, body_view, copy, dump, member_str_or, push, string};
 use crate::host::{Host, HostField};
 use crate::message::{historical, role_from};
 use crate::reasoning;
 use crate::responses::compatible;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::member_str;
 use gufo_json::{Object, Value};
 
 /// A `tool_addition` or `tool_removal` block of a Messages system turn.
@@ -41,9 +42,7 @@ fn tool_changes(body: &Value) -> Outcome<Vec<&Value>> {
                     "tool_addition and tool_removal blocks are only allowed in messages with role \"system\"",
                 ));
             }
-            let tool = block
-                .get("tool")
-                .filter(|tool| matches!(tool, Value::Object(_)));
+            let tool = block.get("tool").filter(|tool| matches!(tool, Value::Object(_)));
             let kind = tool.map_or("", |tool| member_str(tool, "type"));
             let reference = kind == "tool_reference"
                 && tool
@@ -70,11 +69,9 @@ fn tool_changes(body: &Value) -> Outcome<Vec<&Value>> {
 /// A Messages tool declaration as a Chat function tool, with its name.
 fn chat_tool(tool: &mut Value) -> Outcome<(String, Value)> {
     let schema = tool.get("input_schema");
-    let (true, "custom", true) = (
-        matches!(tool, Value::Object(_)),
-        member_str_or(tool, "type", "custom"),
-        schema.is_some(),
-    ) else {
+    let (true, "custom", true) =
+        (matches!(tool, Value::Object(_)), member_str_or(tool, "type", "custom"), schema.is_some())
+    else {
         return Err(bad_request(
             "invalid_tools",
             "only custom tools with an input_schema are supported",
@@ -141,9 +138,7 @@ pub fn tool_controls(body: &mut Value, draft: &mut Draft, host: &mut impl Host) 
             } else {
                 member_str(tool, "name")
             };
-            let Some(slot) = declared
-                .iter_mut()
-                .find(|(declared, ..)| declared.as_str() == name)
+            let Some(slot) = declared.iter_mut().find(|(declared, ..)| declared.as_str() == name)
             else {
                 return Err(bad_request(
                     "invalid_tools",
@@ -155,10 +150,7 @@ pub fn tool_controls(body: &mut Value, draft: &mut Draft, host: &mut impl Host) 
         let mut functions = Vec::new();
         functions.try_reserve_exact(declared.len())?;
         functions.extend(
-            declared
-                .into_iter()
-                .filter(|(_, _, active)| *active)
-                .map(|(_, wrapped, _)| wrapped),
+            declared.into_iter().filter(|(_, _, active)| *active).map(|(_, wrapped, _)| wrapped),
         );
         converted.push(copy("tools")?, Value::Array(functions))?;
     }
@@ -208,39 +200,33 @@ pub fn tool_controls(body: &mut Value, draft: &mut Draft, host: &mut impl Host) 
             }
         }
     }
-    parse_tool_controls(
-        &Value::Object(converted),
-        &mut draft.tools,
-        false,
-        false,
-        host,
-    )
+    parse_tool_controls(&Value::Object(converted), &mut draft.tools, false, false, host)
 }
 
-/// A text block of a tool turn.
-fn read_text(part: &Value, out: &mut String) -> Outcome<()> {
+/// A text block of a tool turn, one part of `message`.
+fn read_text(part: &Value, message: &mut Message) -> Outcome<()> {
     match part.get("text").and_then(Value::as_str) {
-        Some(text) if member_str(part, "type") == "text" => append(out, text),
+        Some(text) if member_str(part, "type") == "text" => message.text_part(text),
         _ => invalid("unsupported Messages content block"),
     }
 }
 
 /// A `tool_reference` block of a tool search result. Every declared tool is
 /// already in the prompt, so the reference reads as one line naming it.
-fn tool_reference(block: &Value, out: &mut String) -> Outcome<()> {
-    let Some(name) = block
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
+/// It is one text part of `message`.
+fn tool_reference(block: &Value, message: &mut Message) -> Outcome<()> {
+    let Some(name) = block.get("tool_name").and_then(Value::as_str).filter(|name| !name.is_empty())
     else {
         return invalid("tool_reference blocks require a tool_name");
     };
-    if !out.is_empty() && !out.ends_with('\n') {
-        append(out, "\n")?;
+    let mut line = String::new();
+    if !message.content.is_empty() && !message.content.ends_with('\n') {
+        append(&mut line, "\n")?;
     }
-    append(out, "Tool loaded: ")?;
-    append(out, name)?;
-    append(out, "\n")
+    append(&mut line, "Tool loaded: ")?;
+    append(&mut line, name)?;
+    append(&mut line, "\n")?;
+    message.text_part(&line)
 }
 
 /// A user text, image or tool result block.
@@ -248,7 +234,7 @@ fn read_part(part: &Value, target: &mut Message, host: &mut impl Host) -> Outcom
     if matches!(part, Value::Object(_)) && member_str(part, "type") == "image" {
         return anthropic_image(part, target, host);
     }
-    read_text(part, &mut target.content)
+    read_text(part, target)
 }
 
 /// `ParseAnthropicToolMessage`: each tool_result becomes a tool message,
@@ -274,16 +260,11 @@ fn tool_message(item: &Value, messages: &mut Vec<Message>, host: &mut impl Host)
                     let Some(thinking) = part.get("thinking").and_then(Value::as_str) else {
                         return invalid("thinking blocks require thinking text");
                     };
-                    append(&mut message.thought, thinking)?;
+                    message.thought_part(thinking)?;
                 }
                 "tool_use" => {
-                    let id = part
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|id| !id.is_empty());
-                    let input = part
-                        .get("input")
-                        .filter(|input| matches!(input, Value::Object(_)));
+                    let id = part.get("id").and_then(Value::as_str).filter(|id| !id.is_empty());
+                    let input = part.get("input").filter(|input| matches!(input, Value::Object(_)));
                     let (Some(id), Some(input)) = (id, input) else {
                         return invalid(
                             "tool_use blocks require a non-empty id and an object input",
@@ -293,7 +274,7 @@ fn tool_message(item: &Value, messages: &mut Vec<Message>, host: &mut impl Host)
                     let call = historical(copy(id)?, part.get("name"), Some(&arguments))?;
                     push(&mut message.calls, call)?;
                 }
-                _ => read_text(part, &mut message.content)?,
+                _ => read_text(part, &mut message)?,
             }
         }
         return push(messages, message);
@@ -309,10 +290,7 @@ fn tool_message(item: &Value, messages: &mut Vec<Message>, host: &mut impl Host)
         if let Some(message) = text.take() {
             push(messages, message)?;
         }
-        let id = part
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty());
+        let id = part.get("tool_use_id").and_then(Value::as_str).filter(|id| !id.is_empty());
         let failed = part.get("is_error");
         let Some(id) = id.filter(|_| failed.is_none_or(|failed| matches!(failed, Value::Bool(_))))
         else {
@@ -328,7 +306,7 @@ fn tool_message(item: &Value, messages: &mut Vec<Message>, host: &mut impl Host)
                     if matches!(block, Value::Object(_))
                         && member_str(block, "type") == "tool_reference"
                     {
-                        tool_reference(block, &mut result.content)?;
+                        tool_reference(block, &mut result)?;
                     } else {
                         read_part(block, &mut result, host)?;
                     }
@@ -437,12 +415,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
             other => other,
         },
     )?;
-    field(
-        host,
-        HostField::StopSequences,
-        0,
-        body.get("stop_sequences"),
-    )?;
+    field(host, HostField::StopSequences, 0, body.get("stop_sequences"))?;
     draft.stream = Some(body.get("stream").and_then(Value::as_bool) == Some(true));
     if let Some(model) = body.get("model").and_then(Value::as_str) {
         draft.model = Some(copy(model)?);

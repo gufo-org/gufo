@@ -134,6 +134,9 @@ public:
     [[nodiscard]] TextDecodeSelection SelectNext();
     void Advance();
     [[nodiscard]] TextDecodeStep DecodeStep(std::size_t max_tokens);
+    /// The text the runner's pieces hold back (TextModelRunner::HeldText),
+    /// counting a selected token not advanced yet.
+    [[nodiscard]] std::string HeldText() const;
 
     /// Publishes a reusable continuation boundary.
     ///
@@ -215,7 +218,12 @@ public:
                          const std::function<void()>& copies)>;
   /// With `state`, the session the request lands on claims its tokens from
   /// the ticket's reservation. A restore runs its copies through
-  /// `run_copies` when given.
+  /// `run_copies` when given and restores_beside_decode(); a wait for a disk
+  /// write runs through it whenever given, and then calls `is_cancelled` on
+  /// the thread that runs it, not only on the caller's. Admission does not
+  /// wait for the disk write `waited_checkpoint`
+  /// (TextPendingPublication::checkpoint_id): pass it only when the caller
+  /// already waited for that write as long as it is worth, or 0.
   [[nodiscard]] Request Acquire(
       std::vector<TextRunnerToken> prompt,
       const sampling::SamplingConfig& sampling,
@@ -223,7 +231,8 @@ public:
       std::shared_ptr<const TextPromptContext> context = {},
       bool reuse_prompt = true, std::size_t cache_prefix_tokens = 0,
       bool stop_at_eos = true, bool persist = true,
-      StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {});
+      StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {},
+      std::uint64_t waited_checkpoint = 0);
 
   /// Whether sessions share their demand-mapped state (#715): more sessions
   /// are configured at full context than fit at once. Each request then

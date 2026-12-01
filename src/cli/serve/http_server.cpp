@@ -41,6 +41,8 @@
 #include "src/cli/serve/image_api.hpp"
 #include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/openai_chat.hpp"
+#include "src/cli/serve/rerank_api.hpp"
+#include "src/cli/serve/rerank_service.hpp"
 #include "src/cli/serve/responses_logprobs.hpp"
 #include "src/cli/serve/sampling_request.hpp"
 #include "src/cli/serve/sdapi.hpp"
@@ -52,6 +54,7 @@
 #include "src/cli/serve/websocket.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/shutdown_signal.hpp"
+#include "src/core/prompt_too_long.hpp"
 #include "src/core/rust/callback.hpp"
 #include "src/core/utf8.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
@@ -313,9 +316,12 @@ std::optional<HttpResponse> ReadCompatibilityOptions(
     const auto* value = body.find(field);
     if (value == nullptr)
       continue;
+    // As on Chat Completions, an explicit null leaves the flag unset, which
+    // these endpoints serve as false.
+    if (value->is_null())
+      continue;
     if (field == "stream" && allowances.stream) {
-      // As on Chat Completions, null leaves streaming off.
-      if (!value->is_null() && !value->is_bool())
+      if (!value->is_bool())
         return InvalidCompatibilityRequest("'stream' must be a boolean");
       continue;
     }
@@ -407,7 +413,8 @@ HttpResponse ListModels(TextGenerationBackend* backend,
                         const TtsService* tts, const AsrService* asr,
                         const ImageService* images,
                         const EmbeddingService* embeddings,
-                        const DecisionService* decisions) {
+                        const DecisionService* decisions,
+                        const RerankService* rerank) {
   json::Value resp = json::Value::object();
   resp["object"] = "list";
   json::Value data = json::Value::array();
@@ -505,6 +512,18 @@ HttpResponse ListModels(TextGenerationBackend* backend,
       model["created"] = Now();
       model["owned_by"] = "operator-supplied-gemma";
       model["capability"] = "embedding";
+      data.push_back(std::move(model));
+    }
+  }
+  if (rerank != nullptr && rerank->ready()) {
+    for (const auto& id :
+         ServedIds(rerank->model_id(), rerank->model_aliases())) {
+      json::Value model = json::Value::object();
+      model["id"] = id;
+      model["object"] = "model";
+      model["created"] = Now();
+      model["owned_by"] = "gufo";
+      model["capability"] = "rerank";
       data.push_back(std::move(model));
     }
   }
@@ -867,6 +886,14 @@ HttpResponse AnthropicMessages(const HttpRequest& req,
   return CreateAnthropicMessage(
       req, b, decoded.chat, decoded.max_tokens.value_or(0), decoded.sampling,
       decoded.stream, decoded.model ? *decoded.model : b.model_id());
+} catch (const core::PromptTooLong& error) {
+  // Anthropic's wording, which Claude Code answers by compacting the
+  // conversation instead of failing the turn.
+  const auto message = "prompt is too long: " + std::to_string(error.tokens()) +
+                       " tokens > " + std::to_string(error.maximum()) +
+                       " maximum";
+  return Err(400, "Bad Request", message.c_str(), "invalid_request_error",
+             "context_length_exceeded");
 } catch (const std::length_error& error) {
   return Err(400, "Bad Request", error.what(), "invalid_request_error",
              "context_length_exceeded");
@@ -1163,11 +1190,17 @@ HttpResponse LlamaMetrics(TextGenerationBackend& b) {
 
 std::function<HttpResponse()> MetricsEndpoint(
     const std::shared_ptr<TextGenerationBackend>& text,
-    const std::shared_ptr<EmbeddingService>& embeddings) {
+    const std::shared_ptr<EmbeddingService>& embeddings,
+    const std::shared_ptr<AsrService>& asr,
+    const std::shared_ptr<RerankService>& rerank) {
   if (text != nullptr)
     return [text] { return LlamaMetrics(*text); };
   if (embeddings != nullptr)
     return [embeddings] { return PrometheusText(embeddings->RenderMetrics()); };
+  if (asr != nullptr)
+    return [asr] { return PrometheusText(asr->RenderMetrics()); };
+  if (rerank != nullptr)
+    return [rerank] { return PrometheusText(rerank->RenderMetrics()); };
   return {};
 }
 
@@ -1252,7 +1285,8 @@ HttpServer::HttpServer(std::string host, int port,
                        HttpServerOptions options,
                        std::shared_ptr<ImageService> images,
                        std::shared_ptr<EmbeddingService> embeddings,
-                       std::shared_ptr<DecisionService> decisions)
+                       std::shared_ptr<DecisionService> decisions,
+                       std::shared_ptr<RerankService> rerank)
     : host_(std::move(host)),
       port_(port),
       backend_(std::move(backend)),
@@ -1262,8 +1296,9 @@ HttpServer::HttpServer(std::string host, int port,
       images_(std::move(images)),
       embeddings_(std::move(embeddings)),
       decisions_(std::move(decisions)),
+      rerank_(std::move(rerank)),
       options_(std::move(options)),
-      metrics_(MetricsEndpoint(backend_, embeddings_)) {
+      metrics_(MetricsEndpoint(backend_, embeddings_, asr_, rerank_)) {
   if (options_.max_request_body_bytes == 0 || options_.max_connections == 0) {
     throw std::invalid_argument("HTTP server limits must be positive");
   }
@@ -1301,6 +1336,8 @@ void HttpServer::register_routes() {
   add("POST", "/v1/rerank", NotImplemented);
   add("POST", "/v1/reranking", NotImplemented);
   add("POST", "/rerank", NotImplemented);
+  add("POST", "/reranking", NotImplemented);
+  add("POST", "/v2/rerank", NotImplemented);
   add("POST", "/infill", NotImplemented);
   add("POST", "/completion", LlamaCompletion);
   add("POST", "/apply-template", HandleApplyTemplate);
@@ -1469,6 +1506,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
                        (tts_ != nullptr && tts_->ready()) ||
                        (asr_ != nullptr && asr_->ready()) ||
                        (embeddings_ != nullptr && embeddings_->ready()) ||
+                       (rerank_ != nullptr && rerank_->ready()) ||
                        images_ != nullptr || decisions_ != nullptr;
     if (!ready) {
       return Err(503, "Service Unavailable", "model service is not ready",
@@ -1484,6 +1522,8 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       body["model"] = tts_->model_id();
     } else if (embeddings_ != nullptr && embeddings_->ready()) {
       body["model"] = embeddings_->model_id();
+    } else if (rerank_ != nullptr && rerank_->ready()) {
+      body["model"] = rerank_->model_id();
     } else if (decisions_ != nullptr) {
       body["model"] = decisions_->model_id;
     } else if (images_ != nullptr) {
@@ -1496,7 +1536,8 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
   if (req.method == "GET" &&
       (req.path == "/v1/models" || req.path == "/models")) {
     return ListModels(backend_.get(), video_jobs_.get(), tts_.get(), asr_.get(),
-                      images_.get(), embeddings_.get(), decisions_.get());
+                      images_.get(), embeddings_.get(), decisions_.get(),
+                      rerank_.get());
   }
   if (req.path == "/v1/systemone") {
     if (req.method != "POST")
@@ -1593,6 +1634,20 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       return DeviceLost();
     return response;
   }
+  // Likewise: without a rerank service the llama-server stubs below answer.
+  if (rerank_ != nullptr && IsRerankApiPath(req.path)) {
+    if (device_lost())
+      return DeviceLost();
+    if (!rerank_->ready()) {
+      return Err(503, "Service Unavailable", "rerank service is not ready",
+                 "server_error", "rerank_service_unavailable");
+    }
+    auto response = HandleRerankApiRequest(req, *rerank_);
+    // The request that finds the device lost runs the shutdown hook.
+    if (device_lost())
+      return DeviceLost();
+    return response;
+  }
   if (metrics_ && req.method == "GET" &&
       (req.path == "/metrics" || req.path == "/v1/metrics")) {
     return metrics_();
@@ -1611,6 +1666,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
 bool HttpServer::device_lost() {
   const bool lost = (backend_ != nullptr && backend_->device_lost()) ||
                     (embeddings_ != nullptr && embeddings_->device_lost()) ||
+                    (rerank_ != nullptr && rerank_->device_lost()) ||
                     (images_ != nullptr && images_->device_lost());
   if (!lost)
     return false;

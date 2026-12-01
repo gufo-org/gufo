@@ -101,8 +101,7 @@ public:
       for (; it != mapped_end && it->begin < span.begin + span.size; ++it) {
         if (it->emitted)
           continue;
-        auto entries = ChatLogprobs(std::span(&it->values, 1), count_);
-        result.push_back(entries.find("content")->items().front());
+        AppendChatLogprob(result, it->values, count_);
         it->emitted = true;
       }
     }

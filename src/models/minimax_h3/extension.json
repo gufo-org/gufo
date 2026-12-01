@@ -170,6 +170,12 @@
       "windows_build": true
     },
     {
+      "target": "video_request_test",
+      "ctest": "video_request_test",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
       "target": "minimax_h3_sampling_test",
       "ctest": "minimax_h3_sampling_test",
       "check_pr": true,

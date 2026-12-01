@@ -60,10 +60,8 @@ impl Host for Stub {
             if name_end == NPOS {
                 return Ok(scan);
             }
-            let mut call = ScannedCall {
-                name: text[begin + 6..name_end].to_vec(),
-                ..ScannedCall::default()
-            };
+            let mut call =
+                ScannedCall { name: text[begin + 6..name_end].to_vec(), ..ScannedCall::default() };
             let mut at = name_end + 1;
             loop {
                 if text[at..].starts_with(b"</call>") {
@@ -114,12 +112,7 @@ impl Host for Stub {
 }
 
 fn config(initial: Initial, choice: ToolChoice, dialect: bool) -> Config {
-    let bytes = |values: &[&str]| {
-        values
-            .iter()
-            .map(|value| value.as_bytes().to_vec())
-            .collect()
-    };
+    let bytes = |values: &[&str]| values.iter().map(|value| value.as_bytes().to_vec()).collect();
     Config {
         initial,
         mode: Mode::Plain,
@@ -129,19 +122,12 @@ fn config(initial: Initial, choice: ToolChoice, dialect: bool) -> Config {
         reasoning: Reasoning {
             open: b"<think>".to_vec(),
             close: b"</think>".to_vec(),
+            repeats: false,
         },
         markup: Markup {
-            markers: bytes(if dialect {
-                &["<call:"]
-            } else {
-                &["<tool_call>"]
-            }),
+            markers: bytes(if dialect { &["<call:"] } else { &["<tool_call>"] }),
             reasoning_markers: Vec::new(),
-            closers: bytes(if dialect {
-                &["</call>"]
-            } else {
-                &["</tool_call>"]
-            }),
+            closers: bytes(if dialect { &["</call>"] } else { &["</tool_call>"] }),
             qwen_calls: !dialect,
             native: dialect,
             dialect,
@@ -175,38 +161,21 @@ fn run(config: &Config, pieces: &[&[u8]], interrupted: bool) -> (Vec<String>, Op
         match event {
             Event::ReasoningDelta { text, .. } => reasoning.extend_from_slice(text),
             Event::ContentDelta { text, .. } => content.extend_from_slice(text),
-            Event::ToolDelta {
-                index,
-                name,
-                arguments,
-                begin,
-                complete,
-            } => {
+            Event::ToolDelta { index, name, arguments, begin, complete } => {
                 if begin {
                     assert_eq!(index, tools.len());
-                    tools.push((
-                        String::from_utf8(name.to_vec()).unwrap(),
-                        String::new(),
-                        false,
-                    ));
+                    tools.push((String::from_utf8(name.to_vec()).unwrap(), String::new(), false));
                 }
-                tools[index]
-                    .1
-                    .push_str(std::str::from_utf8(arguments).unwrap());
+                tools[index].1.push_str(std::str::from_utf8(arguments).unwrap());
                 tools[index].2 = complete;
             }
-            Event::FinalReasoning { text } => finals.push(format!(
-                "final reasoning {:?}",
-                String::from_utf8_lossy(text)
-            )),
+            Event::FinalReasoning { text } => {
+                finals.push(format!("final reasoning {:?}", String::from_utf8_lossy(text)))
+            }
             Event::FinalContent { text, .. } => {
                 finals.push(format!("final content {:?}", String::from_utf8_lossy(text)))
             }
-            Event::FinalCall {
-                index,
-                name,
-                arguments,
-            } => finals.push(format!(
+            Event::FinalCall { index, name, arguments } => finals.push(format!(
                 "final call {index} {} {}",
                 String::from_utf8_lossy(name),
                 String::from_utf8_lossy(arguments)
@@ -242,12 +211,7 @@ fn check(config: &Config, text: &str) -> (Vec<String>, Option<Error>) {
     let text = text.as_bytes();
     let whole = run(config, &[text], false);
     let bytes: Vec<&[u8]> = text.chunks(1).collect();
-    assert_eq!(
-        run(config, &bytes, false),
-        whole,
-        "bytes of {:?}",
-        String::from_utf8_lossy(text)
-    );
+    assert_eq!(run(config, &bytes, false), whole, "bytes of {:?}", String::from_utf8_lossy(text));
     for at in 1..text.len() {
         assert_eq!(
             run(config, &[&text[..at], &text[at..]], false),
@@ -270,6 +234,78 @@ fn reasoning_and_content_split_the_same_one_byte_at_a_time() {
     assert_eq!(out[1], r#"content "The answer is 3 < 5.""#);
 }
 
+fn repeating(initial: Initial) -> Config {
+    let mut config = config(initial, ToolChoice::Auto, false);
+    config.reasoning.repeats = true;
+    config
+}
+
+// A model that writes its turn as blocks (Inkling 2) can think again after
+// answering. Its later thoughts join the reasoning and never reach the
+// content, streamed or final, as llama.cpp, vLLM and SGLang return them.
+#[test]
+fn repeating_reasoning_moves_later_thoughts_out_of_the_content() {
+    let (out, error) = check(
+        &repeating(Initial::Auto),
+        "<think>Plan.</think>\r\nAnswer.<think>Again.</think>\r\nMore.",
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "Plan.Again.""#);
+    assert_eq!(out[1], r#"content "Answer.More.""#);
+    assert!(out.contains(&r#"final reasoning "Plan.Again.""#.to_string()));
+    assert!(out.contains(&r#"final content "Answer.More.""#.to_string()));
+}
+
+#[test]
+fn repeating_reasoning_ends_before_a_call_and_at_the_end() {
+    let (out, error) = check(
+        &repeating(Initial::Content),
+        r#"Checking.<think>Need the city.</think><tool_call>{"name":"weather","arguments":{"city":"Paris"}}</tool_call>"#,
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "Need the city.""#);
+    assert_eq!(out[1], r#"content "Checking.""#);
+    assert!(out.contains(&r#"final call 0 weather {"city":"Paris"}"#.to_string()));
+
+    let (out, error) = check(&repeating(Initial::Content), "Done.<think>Unfinished");
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "Unfinished""#);
+    assert_eq!(out[1], r#"content "Done.""#);
+}
+
+// Requests with tools parse under the tool grammar (`Mode::ToolOnly`), where
+// the same turns occur.
+#[test]
+fn repeating_reasoning_under_the_tool_grammar() {
+    let mut config = repeating(Initial::Auto);
+    config.mode = Mode::ToolOnly;
+    let (out, error) = check(&config, "Answer.<think>Again.</think>\r\nMore.");
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "Again.""#);
+    assert_eq!(out[1], r#"content "Answer.More.""#);
+    assert!(out.contains(&r#"final content "Answer.More.""#.to_string()));
+
+    let (out, error) = check(
+        &config,
+        r#"<think>Plan.</think>Checking.<think>Need the city.</think><tool_call>{"name":"weather","arguments":{"city":"Paris"}}</tool_call>"#,
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "Plan.Need the city.""#);
+    assert_eq!(out[1], r#"content "Checking.""#);
+    assert!(out.contains(&r#"final call 0 weather {"city":"Paris"}"#.to_string()));
+}
+
+#[test]
+fn without_repeating_reasoning_a_later_opener_stays_content() {
+    let (out, error) = check(
+        &config(Initial::Auto, ToolChoice::Auto, false),
+        "<think>Plan.</think>\r\nAnswer.<think>Again.</think>More.",
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "Plan.""#);
+    assert_eq!(out[1], r#"content "Answer.<think>Again.</think>More.""#);
+}
+
 #[test]
 fn a_qwen_json_call_parses_one_byte_at_a_time() {
     let (out, error) = check(
@@ -278,10 +314,7 @@ fn a_qwen_json_call_parses_one_byte_at_a_time() {
     );
     assert_eq!(error, None);
     assert_eq!(out[1], r#"content "Calling.""#);
-    assert!(
-        out.iter()
-            .any(|line| line == r#"final call 0 weather {"city":"Paris"}"#)
-    );
+    assert!(out.iter().any(|line| line == r#"final call 0 weather {"city":"Paris"}"#));
 }
 
 #[test]
@@ -303,22 +336,13 @@ fn dialect_calls_stream_partial_arguments_that_only_grow() {
     let (streamed, error) = run(&config, &bytes, false);
     assert_eq!(error, None);
     assert_eq!(streamed, whole);
-    assert_eq!(
-        streamed[2],
-        r#"tools [("weather", "{\"city\":\"Paris\"}", true)]"#
-    );
+    assert_eq!(streamed[2], r#"tools [("weather", "{\"city\":\"Paris\"}", true)]"#);
 }
 
 #[test]
 fn required_calls_fail_when_none_is_produced() {
-    let (_, error) = check(
-        &config(Initial::Content, ToolChoice::Required, false),
-        "No call.",
-    );
-    assert_eq!(
-        error,
-        Some(Error::ToolChoiceUnsatisfied(Unsatisfied::NotProduced))
-    );
+    let (_, error) = check(&config(Initial::Content, ToolChoice::Required, false), "No call.");
+    assert_eq!(error, Some(Error::ToolChoiceUnsatisfied(Unsatisfied::NotProduced)));
 }
 
 #[test]
@@ -336,14 +360,8 @@ fn a_retracted_streamed_call_ends_the_stream_unsafely() {
 fn a_stopping_sink_stops_the_stream() {
     let mut stream = Stream::new(config(Initial::Content, ToolChoice::None, false));
     let mut sink = |_: Event<'_>| false;
-    assert_eq!(
-        stream.feed(b"text", &mut Stub, &mut sink),
-        Err(Error::Stopped)
-    );
-    assert_eq!(
-        stream.finish(true, false, &mut Stub, &mut sink),
-        Err(Error::Internal)
-    );
+    assert_eq!(stream.feed(b"text", &mut Stub, &mut sink), Err(Error::Stopped));
+    assert_eq!(stream.finish(true, false, &mut Stub, &mut sink), Err(Error::Internal));
 }
 
 /// A host whose Qwen scanner panics.
@@ -376,14 +394,8 @@ fn a_panic_inside_feed_leaves_the_stream_refusing_input() {
         stream.feed(b"<tool_call>{", &mut Panicking, &mut sink)
     }));
     assert!(panicked.is_err());
-    assert_eq!(
-        stream.feed(b"x", &mut Stub, &mut sink),
-        Err(Error::Internal)
-    );
-    assert_eq!(
-        stream.finish(true, false, &mut Stub, &mut sink),
-        Err(Error::Internal)
-    );
+    assert_eq!(stream.feed(b"x", &mut Stub, &mut sink), Err(Error::Internal));
+    assert_eq!(stream.finish(true, false, &mut Stub, &mut sink), Err(Error::Internal));
 }
 
 #[test]

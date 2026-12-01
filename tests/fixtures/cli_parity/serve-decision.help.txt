@@ -1,0 +1,22 @@
+Usage: gufo serve decision [OPTIONS]
+
+Serve decision models (/v1/systemone).
+
+Model:
+  -m, --model <PATH>         Decision model artifact
+      --mmproj <GGUF>        Image/audio projector sidecar of models that take one
+      --served-model-name <NAME> Public API model ID (repeatable; the first is primary)
+  -c, --context <N>          Longest complete decision prompt (default: 8192)
+
+Server:
+  -i, --host <IP>            Bind address
+  -p, --port <N>             Port to listen on
+      --max-connections <N>  Maximum simultaneous HTTP connections
+      --max-request-bytes <N> Maximum HTTP request body bytes
+
+Logging:
+      --log-level <LEVEL>    Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose              Shorthand for --log-level=debug
+
+General:
+  -h, --help                 Print help

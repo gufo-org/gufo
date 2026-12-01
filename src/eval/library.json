@@ -17,6 +17,11 @@
       "target": "eval_http_client_test",
       "source": "src/eval/http_client.cpp",
       "reason": "The test drives the raw-socket client against a local listener and links nothing else from the eval tier."
+    },
+    {
+      "target": "eval_http_client_parity",
+      "source": "src/eval/http_client.cpp",
+      "reason": "The parity driver runs the client beside the frozen curl reference and links nothing else from the eval tier."
     }
   ]
 }

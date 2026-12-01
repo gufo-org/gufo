@@ -53,11 +53,11 @@ pub enum Failure {
 
 /// One field of a form.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Field<'a> {
-    pub name: &'a [u8],
+pub struct Field<'n, 'b> {
+    pub name: &'n [u8],
     /// Its Content-Disposition has a `filename` (or `filename*`) parameter.
     pub has_filename: bool,
-    pub content: &'a [u8],
+    pub content: &'b [u8],
 }
 
 /// Reads the form in `body`, handing each field to `on_field` in order, each
@@ -66,11 +66,11 @@ pub struct Field<'a> {
 /// preamble, but then a malformed first boundary line would drop the parts up
 /// to the next one without an error. An epilogue after the last boundary is
 /// ignored.
-pub fn parse(
+pub fn parse<'b>(
     content_type: &[u8],
-    body: &[u8],
+    body: &'b [u8],
     limits: Limits,
-    on_field: &mut dyn FnMut(Field<'_>) -> bool,
+    on_field: &mut dyn FnMut(Field<'_, 'b>) -> bool,
 ) -> Result<(), Failure> {
     let boundary = boundary(content_type)?;
     // CRLF "--" boundary; the first delimiter lacks the CRLF.
@@ -102,11 +102,7 @@ pub fn parse(
             }
             names.try_reserve(1).map_err(|_| Failure::NoMemory)?;
         }
-        let field = Field {
-            name: &name,
-            has_filename,
-            content,
-        };
+        let field = Field { name: &name, has_filename, content };
         if !on_field(field) {
             return Err(Failure::Stopped);
         }
@@ -136,13 +132,8 @@ fn delimiter_at(body: &[u8], dash_boundary: &[u8], at: usize) -> Option<Option<u
         let padding = after_padding(after);
         return (padding.is_empty() || padding.starts_with(b"\r\n")).then_some(None);
     }
-    let padding = rest
-        .iter()
-        .take_while(|&&byte| byte == b' ' || byte == b'\t')
-        .count();
-    rest[padding..]
-        .starts_with(b"\r\n")
-        .then_some(Some(at + dash_boundary.len() + padding + 2))
+    let padding = rest.iter().take_while(|&&byte| byte == b' ' || byte == b'\t').count();
+    rest[padding..].starts_with(b"\r\n").then_some(Some(at + dash_boundary.len() + padding + 2))
 }
 
 fn after_padding(bytes: &[u8]) -> &[u8] {
@@ -181,9 +172,8 @@ fn part_headers(part: &[u8]) -> Result<(usize, Vec<u8>, bool), Failure> {
     if (0..len).any(|index| block[index] == b'\n' && (index == 0 || block[index - 1] != b'\r')) {
         return Err(Failure::Malformed(HEADERS));
     }
-    let mut dispositions = headers
-        .iter()
-        .filter(|header| header.name.eq_ignore_ascii_case("content-disposition"));
+    let mut dispositions =
+        headers.iter().filter(|header| header.name.eq_ignore_ascii_case("content-disposition"));
     let (Some(disposition), None) = (dispositions.next(), dispositions.next()) else {
         return Err(Failure::Malformed(ONE_DISPOSITION));
     };
@@ -199,19 +189,12 @@ fn part_headers(part: &[u8]) -> Result<(usize, Vec<u8>, bool), Failure> {
         .ok_or(Failure::Malformed(NO_NAME))?;
     let has_filename =
         lookup(&parameters, b"filename").is_some() || lookup(&parameters, b"filename*").is_some();
-    Ok((
-        len,
-        copy_bytes(name).map_err(|_| Failure::NoMemory)?,
-        has_filename,
-    ))
+    Ok((len, copy_bytes(name).map_err(|_| Failure::NoMemory)?, has_filename))
 }
 
 /// The boundary of a `multipart/form-data` Content-Type.
 fn boundary(content_type: &[u8]) -> Result<Vec<u8>, Failure> {
-    let media_type = content_type
-        .split(|&byte| byte == b';')
-        .next()
-        .unwrap_or_default();
+    let media_type = content_type.split(|&byte| byte == b';').next().unwrap_or_default();
     if !trim(media_type).eq_ignore_ascii_case(b"multipart/form-data") {
         return Err(Failure::NotFormData);
     }
@@ -251,14 +234,8 @@ fn is_blank(byte: u8) -> bool {
 }
 
 fn trim(value: &[u8]) -> &[u8] {
-    let start = value
-        .iter()
-        .position(|&byte| !is_blank(byte))
-        .unwrap_or(value.len());
-    let end = value
-        .iter()
-        .rposition(|&byte| !is_blank(byte))
-        .map_or(start, |end| end + 1);
+    let start = value.iter().position(|&byte| !is_blank(byte)).unwrap_or(value.len());
+    let end = value.iter().rposition(|&byte| !is_blank(byte)).map_or(start, |end| end + 1);
     &value[start..end]
 }
 
@@ -295,10 +272,7 @@ fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, ParameterError> {
 }
 
 fn parameters(value: &[u8]) -> Result<(&[u8], Parameters<'_>), ParameterError> {
-    let type_end = value
-        .iter()
-        .position(|&byte| byte == b';')
-        .unwrap_or(value.len());
+    let type_end = value.iter().position(|&byte| byte == b';').unwrap_or(value.len());
     let kind = trim(&value[..type_end]);
     if kind.is_empty() {
         return Err(ParameterError::Malformed);
@@ -336,15 +310,10 @@ fn parameters(value: &[u8]) -> Result<(&[u8], Parameters<'_>), ParameterError> {
             rest = &quoted[len..];
             value
         } else {
-            let len = rest
-                .iter()
-                .take_while(|&&byte| byte != b';' && !is_blank(byte))
-                .count();
+            let len = rest.iter().take_while(|&&byte| byte != b';' && !is_blank(byte)).count();
             let token = &rest[..len];
             if token.is_empty()
-                || token
-                    .iter()
-                    .any(|&byte| byte == b'"' || byte < 0x21 || byte == 0x7f)
+                || token.iter().any(|&byte| byte == b'"' || byte < 0x21 || byte == 0x7f)
             {
                 return Err(ParameterError::Malformed);
             }
@@ -364,10 +333,7 @@ fn quoted_string(text: &[u8]) -> Result<(Cow<'_, [u8]>, usize), ParameterError> 
     loop {
         match *text.get(index).ok_or(ParameterError::Malformed)? {
             b'"' => {
-                return Ok((
-                    value.map_or(Cow::Borrowed(&text[..index]), Cow::Owned),
-                    index + 1,
-                ));
+                return Ok((value.map_or(Cow::Borrowed(&text[..index]), Cow::Owned), index + 1));
             }
             b'\\' => {
                 let escaped = *text.get(index + 1).ok_or(ParameterError::Malformed)?;
@@ -430,19 +396,14 @@ fn find_byte(haystack: &[u8], byte: u8, from: usize) -> Option<usize> {
         at += 8;
     }
     let tail = haystack.get(at..)?;
-    tail.iter()
-        .position(|&candidate| candidate == byte)
-        .map(|index| at + index)
+    tail.iter().position(|&candidate| candidate == byte).map(|index| at + index)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ANY: Limits = Limits {
-        max_fields: 100,
-        unique_names: false,
-    };
+    const ANY: Limits = Limits { max_fields: 100, unique_names: false };
     const CONTENT_TYPE: &[u8] = b"multipart/form-data; boundary=b";
 
     /// Names, whether each has a filename, and contents.
@@ -470,10 +431,7 @@ mod tests {
     fn reads_fields_in_order() {
         let body = [
             part(r#"form-data; name="model""#, "m"),
-            part(
-                r#"form-data; name="file"; filename="a.wav""#,
-                "RIFF\r\n--bx",
-            ),
+            part(r#"form-data; name="file"; filename="a.wav""#, "RIFF\r\n--bx"),
             part(r#"form-data; name="empty""#, ""),
             "--b--\r\n".into(),
         ]
@@ -506,11 +464,7 @@ mod tests {
         }
         // A part without content: the headers' CRLF starts the delimiter.
         assert_eq!(
-            read(
-                CONTENT_TYPE,
-                b"--b\r\nContent-Disposition: form-data; name=a\r\n\r\n--b--",
-                ANY
-            ),
+            read(CONTENT_TYPE, b"--b\r\nContent-Disposition: form-data; name=a\r\n\r\n--b--", ANY),
             Ok(vec![field("a", false, "")])
         );
         for (body, message) in [
@@ -520,53 +474,23 @@ mod tests {
                 NO_OPENING,
             ),
             // A malformed first line drops no parts silently.
-            (
-                "--b\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--b--",
-                NO_OPENING,
-            ),
+            ("--b\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--b--", NO_OPENING),
             ("", NO_OPENING),
-            (
-                "--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1",
-                NO_CLOSING,
-            ),
-            (
-                "--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--bx",
-                NO_CLOSING,
-            ),
+            ("--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1", NO_CLOSING),
+            ("--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--bx", NO_CLOSING),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n", HEADERS),
-            (
-                "--b\r\nContent-Disposition : form-data; name=a\r\n\r\n\r\n--b--",
-                HEADERS,
-            ),
+            ("--b\r\nContent-Disposition : form-data; name=a\r\n\r\n\r\n--b--", HEADERS),
             ("--b\r\nX: a\r\n b\r\n\r\n\r\n--b--", HEADERS),
-            (
-                "--b\r\nContent-Disposition: form-data; name=a\n\n1\r\n--b--",
-                HEADERS,
-            ),
-            (
-                "--b\r\nContent-Type: text/plain\r\n\r\n\r\n--b--",
-                ONE_DISPOSITION,
-            ),
+            ("--b\r\nContent-Disposition: form-data; name=a\n\n1\r\n--b--", HEADERS),
+            ("--b\r\nContent-Type: text/plain\r\n\r\n\r\n--b--", ONE_DISPOSITION),
             (
                 "--b\r\nContent-Disposition: form-data; name=a\r\ncontent-disposition: form-data; name=a\r\n\r\n\r\n--b--",
                 ONE_DISPOSITION,
             ),
-            (
-                "--b\r\nContent-Disposition: attachment; name=a\r\n\r\n\r\n--b--",
-                DISPOSITION,
-            ),
-            (
-                "--b\r\nContent-Disposition: form-data; name=\"a\r\n\r\n\r\n--b--",
-                DISPOSITION,
-            ),
-            (
-                "--b\r\nContent-Disposition: form-data; name=\"\"\r\n\r\n\r\n--b--",
-                NO_NAME,
-            ),
-            (
-                "--b\r\nContent-Disposition: form-data\r\n\r\n\r\n--b--",
-                NO_NAME,
-            ),
+            ("--b\r\nContent-Disposition: attachment; name=a\r\n\r\n\r\n--b--", DISPOSITION),
+            ("--b\r\nContent-Disposition: form-data; name=\"a\r\n\r\n\r\n--b--", DISPOSITION),
+            ("--b\r\nContent-Disposition: form-data; name=\"\"\r\n\r\n\r\n--b--", NO_NAME),
+            ("--b\r\nContent-Disposition: form-data\r\n\r\n\r\n--b--", NO_NAME),
         ] {
             assert_eq!(
                 read(CONTENT_TYPE, body.as_bytes(), ANY),
@@ -594,10 +518,7 @@ mod tests {
         }
         for ending in ["--b--", "--b-- \t", "--b-- \t\r\nepilogue"] {
             let body = format!("{}{ending}", part("form-data; name=f", "v"));
-            assert_eq!(
-                read(CONTENT_TYPE, body.as_bytes(), ANY),
-                Ok(vec![field("f", false, "v")])
-            );
+            assert_eq!(read(CONTENT_TYPE, body.as_bytes(), ANY), Ok(vec![field("f", false, "v")]));
         }
     }
 
@@ -608,10 +529,7 @@ mod tests {
             read(CONTENT_TYPE, body.as_bytes(), ANY).map(|fields| fields[0].0.clone())
         };
         let invalid = Err(Failure::Malformed(DISPOSITION));
-        assert_eq!(
-            named(r#"form-data; filename="a;name=x"; name="n""#),
-            Ok("n".into())
-        );
+        assert_eq!(named(r#"form-data; filename="a;name=x"; name="n""#), Ok("n".into()));
         assert_eq!(named(r#"Form-Data; NAME="a\"b\\c""#), Ok(r#"a"b\c"#.into()));
         assert_eq!(named("form-data;name=n;"), Ok("n".into()));
         assert_eq!(named("form-data; name=\"\u{e4}\""), Ok("\u{e4}".into()));
@@ -626,19 +544,10 @@ mod tests {
         // time.
         let others =
             |count: usize| -> String { (1..=count).map(|index| format!("; x{index}=v")).collect() };
-        assert_eq!(
-            named(&format!("form-data; name=n{}", others(15))),
-            Ok("n".into())
-        );
+        assert_eq!(named(&format!("form-data; name=n{}", others(15))), Ok("n".into()));
         assert_eq!(named(&format!("form-data; name=n{}", others(16))), invalid);
-        let file = format!(
-            "{}--b--",
-            part("form-data; name=f; filename*=UTF-8''a.png", "v")
-        );
-        assert_eq!(
-            read(CONTENT_TYPE, file.as_bytes(), ANY),
-            Ok(vec![field("f", true, "v")])
-        );
+        let file = format!("{}--b--", part("form-data; name=f; filename*=UTF-8''a.png", "v"));
+        assert_eq!(read(CONTENT_TYPE, file.as_bytes(), ANY), Ok(vec![field("f", true, "v")]));
 
         let body = format!("{}--b--", part("form-data; name=a", "1"));
         for content_type in [
@@ -647,10 +556,7 @@ mod tests {
             "multipart/form-data;boundary=b;charset=utf-8",
             " multipart/form-data\t; boundary=b ",
         ] {
-            assert!(
-                read(content_type.as_bytes(), body.as_bytes(), ANY).is_ok(),
-                "{content_type}"
-            );
+            assert!(read(content_type.as_bytes(), body.as_bytes(), ANY).is_ok(), "{content_type}");
         }
         for (content_type, failure) in [
             ("multipart/mixed; boundary=b", Failure::NotFormData),
@@ -660,10 +566,7 @@ mod tests {
             ("multipart/form-data; boundary=", Failure::Boundary),
             ("multipart/form-data; boundary=\"\"", Failure::Boundary),
             ("multipart/form-data; boundary=\"b", Failure::Boundary),
-            (
-                "multipart/form-data; boundary=b; boundary=c",
-                Failure::Boundary,
-            ),
+            ("multipart/form-data; boundary=b; boundary=c", Failure::Boundary),
         ] {
             assert_eq!(
                 read(content_type.as_bytes(), body.as_bytes(), ANY),
@@ -675,10 +578,7 @@ mod tests {
         assert!(read(content_type.as_bytes(), body.as_bytes(), ANY).is_ok());
         for count in [16, 10_000] {
             let content_type = format!("multipart/form-data; boundary=b{}", others(count));
-            assert_eq!(
-                read(content_type.as_bytes(), body.as_bytes(), ANY),
-                Err(Failure::Boundary)
-            );
+            assert_eq!(read(content_type.as_bytes(), body.as_bytes(), ANY), Err(Failure::Boundary));
         }
         // RFC 2046: 1 to 70 of its characters, the last one not a space.
         let long = "x".repeat(70);
@@ -708,16 +608,11 @@ mod tests {
     #[test]
     fn applies_limits() {
         let form = |names: &[&str]| {
-            let parts: String = names
-                .iter()
-                .map(|name| part(&format!("form-data; name={name}"), "v"))
-                .collect();
+            let parts: String =
+                names.iter().map(|name| part(&format!("form-data; name={name}"), "v")).collect();
             parts + "--b--"
         };
-        let two = Limits {
-            max_fields: 2,
-            unique_names: true,
-        };
+        let two = Limits { max_fields: 2, unique_names: true };
         assert!(read(CONTENT_TYPE, form(&["a", "b"]).as_bytes(), two).is_ok());
         assert_eq!(
             read(CONTENT_TYPE, form(&["a", "b", "c"]).as_bytes(), two),
@@ -744,12 +639,8 @@ mod tests {
 
     #[test]
     fn stops_where_the_caller_says() {
-        let body = [
-            part("form-data; name=a", "1"),
-            part("form-data; name=b", "2"),
-            "--b--".into(),
-        ]
-        .concat();
+        let body = [part("form-data; name=a", "1"), part("form-data; name=b", "2"), "--b--".into()]
+            .concat();
         let mut seen = 0;
         let result = parse(CONTENT_TYPE, body.as_bytes(), ANY, &mut |_| {
             seen += 1;
@@ -771,13 +662,9 @@ mod tests {
         };
         for len in 0..34usize {
             for fill in [0x00, 0x01, 0x0c, 0x0e, 0x80, 0xff] {
-                for matches in [
-                    vec![],
-                    vec![0],
-                    vec![len / 2],
-                    vec![7, 8],
-                    vec![len.saturating_sub(1)],
-                ] {
+                for matches in
+                    [vec![], vec![0], vec![len / 2], vec![7, 8], vec![len.saturating_sub(1)]]
+                {
                     let mut haystack = vec![fill; len];
                     for &index in matches.iter().filter(|&&index| index < len) {
                         haystack[index] = b'\r';
@@ -807,11 +694,7 @@ mod tests {
                 let expected = (from..=haystack.len().saturating_sub(needle.len()))
                     .find(|&index| haystack[index..].starts_with(needle))
                     .filter(|_| haystack.len() >= needle.len());
-                assert_eq!(
-                    find(&haystack, needle, from),
-                    expected,
-                    "{needle:?} from {from}"
-                );
+                assert_eq!(find(&haystack, needle, from), expected, "{needle:?} from {from}");
             }
         }
     }

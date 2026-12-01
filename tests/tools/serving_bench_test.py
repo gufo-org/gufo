@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 
 import json
+from contextlib import redirect_stdout
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -24,6 +26,55 @@ from gufo.model_bench.servers import HipMemory, Server
 def check(condition, message):
     if not condition:
         raise AssertionError(message)
+
+# A subprocess keeps the suite bounded if executor shutdown ever deadlocks.
+subprocess.run(
+    [sys.executable, "-c", """
+import sys
+import threading
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+from gufo import serving_bench
+
+def check_partial_launch(run, **kwargs):
+    original_start = threading.Thread.start
+    started = False
+    passed_gate = threading.Event()
+    error = RuntimeError("worker creation failed")
+
+    def wait_for_start(*, start_gate, **kwargs):
+        start_gate.wait()
+        passed_gate.set()
+
+    def start(thread):
+        nonlocal started
+        if started:
+            raise error
+        original_start(thread)
+        started = True
+
+    with patch.object(threading.Thread, "start", start), \\
+         patch.object(serving_bench, "run_request", wait_for_start):
+        try:
+            run(base_url="http://localhost", model="test", max_tokens=1,
+                temperature=0, timeout_seconds=1, concurrency=2,
+                repetition=0, **kwargs)
+        except RuntimeError as caught:
+            assert caught is error
+        else:
+            raise AssertionError("the original launch failure must propagate")
+        assert not passed_gate.is_set()
+
+check_partial_launch(serving_bench._run_round, prompt="test", run_nonce="test")
+check_partial_launch(
+    serving_bench._run_corpus_round, group_index=0,
+    cases=[serving_bench.PromptCase("id", "test", "test")] * 2,
+)
+""", str(ROOT / "tools")],
+    check=True,
+    timeout=10,
+)
 
 
 with tempfile.TemporaryDirectory() as temporary:
@@ -447,12 +498,34 @@ check(
 )
 check(llama.server_inter_token_ms == 10.0, "llama ITL derived from timings")
 
+partial = dict(LLAMA_TIMINGS)
+del partial["prompt_n"]
+cached = request_with(
+    lambda request, timeout: FakeResponse(usage=OPENAI_USAGE, timings=partial),
+    endpoint_profile="openai",
+)
+check(
+    cached.cached_prompt_tokens == 2 and cached.prefill_tokens == 10,
+    "partial timings account for the cache before filling in prefill tokens",
+)
+
 try:
     request_with(fake_urlopen_llama, endpoint_profile="gufo")
 except RuntimeError as exception:
     check("incompatible schema" in str(exception), "gufo profile is strict")
 else:
     raise AssertionError("gufo profile must reject a missing gufo block")
+
+mismatch = request_with(
+    lambda request, timeout: FakeResponse(
+        usage=OPENAI_USAGE, timings={**LLAMA_TIMINGS, "predicted_n": 4}
+    ),
+    endpoint_profile="openai",
+)
+check(
+    mismatch.server_inter_token_ms is None and mismatch.decode_ms == 10,
+    "mismatched token counts leave the derived interval unavailable",
+)
 
 # Aggregate throughput: total completion tokens over the slowest request.
 fast = serving_bench.RequestObservation(
@@ -731,6 +804,15 @@ check(
     and "hashes" not in diverging_report["reference"],
     "external reference identity is recorded without hashes",
 )
+
+# Empty completions have no draft-per-output rate, even within a report that
+# also contains measured categories.
+summary = diverging_report["results"]["c1"]["categories"]["code"]
+with patch.dict(summary, {"draftedPerOutputToken": None}):
+    printed = io.StringIO()
+    with redirect_stdout(printed):
+        serving_bench.print_human(diverging_report)
+    check("draft/output=-" in printed.getvalue(), "missing category rate renders as '-'")
 
 # Suite category filters.
 with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:

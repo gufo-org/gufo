@@ -1,7 +1,13 @@
-#include <algorithm>
-#include <cctype>
+#include <gufo/realtime_voice.h>
+
+#include <cstdint>
+#include <exception>
 #include <memory>
 #include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "src/cli/serve/asr_service.hpp"
 #include "src/cli/serve/audio_buffer.hpp"
@@ -10,40 +16,185 @@
 #include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/voice_activity.hpp"
 #include "src/cli/serve/websocket.hpp"
-#include "src/core/json.hpp"
+#include "src/core/rust/callback.hpp"
 
 namespace gufo::server {
 namespace {
-void Members(const json::Value& object,
-             std::initializer_list<std::string_view> allowed) {
-  if (!object.is_object())
-    throw std::invalid_argument("configuration must be an object");
-  for (const auto& [name, unused] : object.members()) {
-    (void)unused;
-    if (std::find(allowed.begin(), allowed.end(), name) == allowed.end())
-      throw std::invalid_argument("unsupported transcription field: " + name);
-  }
+
+// The socket and the ASR service behind one Rust transcription session
+// (include/gufo/realtime_voice.h), which owns all protocol state and the
+// live streams and detectors it opens here.
+struct Host {
+  WebSocket& socket;
+  AsrService& service;
+  const std::string& request_id;
+  core::ffi::CallbackFailure failure;
+};
+
+Host& Of(void* context) {
+  return *static_cast<Host*>(context);
 }
-// Mono floats of little-endian PCM16 bytes.
-std::vector<float> Pcm16(std::string_view bytes) {
-  std::vector<float> samples(bytes.size() / 2);
-  for (std::size_t i = 0; i < samples.size(); ++i) {
-    const auto bits = static_cast<std::uint16_t>(
-        static_cast<unsigned char>(bytes[2 * i]) |
-        (static_cast<unsigned char>(bytes[2 * i + 1]) << 8));
-    samples[i] = static_cast<std::int16_t>(bits) / 32768.0F;
-  }
-  return samples;
+
+std::string_view View(const std::uint8_t* data, std::size_t len) {
+  return {reinterpret_cast<const char*>(data), len};
 }
-// Live transcription models are English-only.
-bool English(const std::optional<std::string>& language) {
-  if (!language)
-    return true;
-  std::string lower = *language;
-  for (auto& c : lower)
-    c = char(std::tolower(static_cast<unsigned char>(c)));
-  return lower == "en" || lower == "english";
+
+const std::uint8_t* Data(std::string_view text) {
+  return reinterpret_cast<const std::uint8_t*>(text.data());
 }
+
+// Ends a runner call with its transcript (OK) or failure.
+GufoRealtimeCall Result(const GufoRealtimeRun* run, std::string_view text,
+                        GufoRealtimeCall result) {
+  run->on_result(run->call, Data(text), text.size());
+  return result;
+}
+
+// A runner call: text goes to Rust, a std::exception is THREW with what().
+template<class F>
+GufoRealtimeCall Run(void* context, const GufoRealtimeRun* run,
+                     F&& call) noexcept {
+  return Of(context).failure.Guard(GUFO_REALTIME_CALL_THREW, [&] {
+    try {
+      std::string failure;
+      const auto text = [run](std::string_view piece) {
+        return run->on_text(run->call, Data(piece), piece.size());
+      };
+      const auto transcript = call(Of(context), text, &failure);
+      return transcript ? Result(run, *transcript, GUFO_REALTIME_CALL_OK)
+                        : Result(run, failure, GUFO_REALTIME_CALL_FAILED);
+    } catch (const std::exception& exception) {
+      return Result(run, exception.what(), GUFO_REALTIME_CALL_THREW);
+    }
+  });
+}
+
+LiveTranscription& Live(void* live) {
+  return *static_cast<LiveTranscription*>(live);
+}
+
+VoiceActivity& Vad(void* vad) {
+  return *static_cast<VoiceActivity*>(vad);
+}
+
+using Transcript = std::optional<std::string>;
+
+GufoRealtimeTranscriptionHost Callbacks(Host* host) {
+  return {
+      .context = host,
+      .send_text =
+          [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
+            return Of(c).failure.Guard(
+                false, [&] { return Of(c).socket.SendText(View(data, len)); });
+          },
+      .cancelled =
+          [](void* c) noexcept {
+            return Of(c).failure.Guard(
+                true, [&] { return Of(c).socket.cancelled(); });
+          },
+      .serves_model =
+          [](void* c, const std::uint8_t* name, std::size_t len) noexcept {
+            return Of(c).failure.Guard(false, [&] {
+              return Of(c).service.serves_model(View(name, len));
+            });
+          },
+      .log_info =
+          [](void* c, const std::uint8_t* line, std::size_t len) noexcept {
+            Of(c).failure.Guard([&] {
+              Logger::Info("asr", "request=" + Of(c).request_id + " " +
+                                      std::string(View(line, len)));
+            });
+          },
+      .transcribe =
+          [](void* c, const std::uint8_t* pcm16, std::size_t len,
+             GufoRealtimeVoiceBytes language, GufoRealtimeVoiceBytes prompt,
+             std::size_t* chunks, std::size_t* samples,
+             const GufoRealtimeRun* run) noexcept {
+            return Run(
+                c, run, [&](Host& host, auto text, std::string* failure) {
+                  const auto pcm = ResampleMono16k(
+                      {.sample_rate = 24000,
+                       .channels = 1,
+                       .samples = DecodePcm16(View(pcm16, len))});
+                  *samples = pcm.size();
+                  const std::string lang(View(language.data, language.len));
+                  ext::TranscriptionResult result;
+                  const bool ok = host.service.Transcribe(
+                      {.wav = {},
+                       .context = std::string(View(prompt.data, prompt.len)),
+                       .language =
+                           lang.empty() ? std::nullopt : std::optional(lang),
+                       .max_new_tokens = 256,
+                       .pcm16k = pcm,
+                       .on_text = text},
+                      [&host] { return host.socket.cancelled(); }, &result,
+                      failure);
+                  *chunks = result.chunks;
+                  return ok ? Transcript{result.text} : Transcript{};
+                });
+          },
+      .live_open =
+          [](void* c, const GufoRealtimeRun* run) noexcept {
+            void* live = nullptr;
+            (void)Run(c, run, [&](Host& host, auto, std::string* failure) {
+              live = host.service.CreateLiveTranscription(24000, failure)
+                         .release();
+              return live ? Transcript{""} : Transcript{};
+            });
+            return live;
+          },
+      .live_push =
+          [](void* c, void* live, const float* samples, std::size_t n,
+             const GufoRealtimeRun* run) noexcept {
+            return Run(c, run, [&](Host&, auto text, std::string* failure) {
+              return Live(live).Push(std::span(samples, n), text, failure)
+                         ? Transcript{""}
+                         : Transcript{};
+            });
+          },
+      .live_finish =
+          [](void* c, void* live, const GufoRealtimeRun* run) noexcept {
+            return Run(c, run, [&](Host&, auto text, std::string* failure) {
+              return Live(live).Finish(text, failure)
+                         ? Transcript{Live(live).text()}
+                         : Transcript{};
+            });
+          },
+      .live_free = [](void*, void* live) noexcept { delete &Live(live); },
+      .vad_open =
+          [](void* c, double threshold, std::int32_t silence_duration_ms,
+             const GufoRealtimeRun* run) noexcept {
+            void* vad = nullptr;
+            (void)Run(c, run, [&](Host&, auto, std::string*) {
+              vad = new VoiceActivity(
+                  {.threshold = threshold,
+                   .silence_duration_ms = silence_duration_ms},
+                  24000);
+              return Transcript{""};
+            });
+            return vad;
+          },
+      .vad_push =
+          [](void* c, void* vad, const float* samples, std::size_t n,
+             void (*on_event)(void*, const GufoRealtimeVadEvent*),
+             void* events) noexcept {
+            return Of(c).failure.Guard(false, [&] {
+              for (const auto& event : Vad(vad).Push(std::span(samples, n))) {
+                const GufoRealtimeVadEvent out{
+                    .start = event.start,
+                    .noise = !event.start &&
+                             event.voiced_ms < VoiceActivity::kMinSpeechMs,
+                    .sample = event.sample,
+                    .offset = event.offset};
+                on_event(events, &out);
+              }
+              return Vad(vad).speaking();
+            });
+          },
+      .vad_free = [](void*, void* vad) noexcept { delete &Vad(vad); },
+  };
+}
+
 }  // namespace
 
 HttpResponse HandleAsrWebSocket(const HttpRequest& request,
@@ -62,386 +213,25 @@ HttpResponse HandleAsrWebSocket(const HttpRequest& request,
     return HandleVoiceWebSocket(request, service);
   return UpgradeWebSocket(request, [&service, id = request.request_id](
                                        WebSocket& socket) {
-    std::size_t sequence = 0;
-    std::size_t item_sequence = 0;
-    std::string previous_item;
-    std::string audio_bytes;
-    // Live transcription decodes text while audio arrives; the deltas belong
-    // to the item the next commit creates. live_bytes counts its input.
-    std::unique_ptr<LiveTranscription> live;
-    std::size_t live_bytes = 0;
-    std::optional<std::string> language;
-    std::string prompt;
-    // Server turn detection: speech commits itself after its trailing
-    // silence; audio before speech waits in ring for the prefix padding.
-    std::optional<VoiceActivity> vad;
-    std::string ring;
-    constexpr std::size_t maximum_bytes = 120U * 24000 * 2;
-    auto config = json::parse(
-        R"({"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":{},"turn_detection":null,"noise_reduction":null}}})");
-    config["id"] = "sess_" + id;
-    config["audio"]["input"]["transcription"]["model"] = service.model_id();
-    const auto send = [&](json::Value event) {
-      event["event_id"] = "event_" + id + "_" + std::to_string(++sequence);
-      return socket.SendText(event.dump());
-    };
-    const auto session_event = [&](std::string type) {
-      auto event = json::Value::object();
-      event["type"] = std::move(type);
-      event["session"] = config;
-      return send(std::move(event));
-    };
-    const auto error = [&](std::string message, std::string client_event = {}) {
-      auto event = json::Value::object();
-      event["type"] = "error";
-      event["error"] = json::Value::object();
-      event["error"]["type"] = "invalid_request_error";
-      event["error"]["code"] = "invalid_audio_event";
-      event["error"]["message"] = std::move(message);
-      if (!client_event.empty())
-        event["error"]["event_id"] = std::move(client_event);
-      return send(std::move(event));
-    };
-    // Text arrives while audio is pushed when the session transcribes live;
-    // otherwise the audio waits for the commit.
-    const auto push = [&](const std::string& bytes) -> bool {
-      if (bytes.empty())
-        return true;
-      if (!live && audio_bytes.empty() && service.supports_live() &&
-          prompt.empty() && English(language)) {
-        std::string failure;
-        live = service.CreateLiveTranscription(24000, &failure);
-        if (!live)
-          throw std::runtime_error(failure);
-      }
-      if (live) {
-        const auto item =
-            "item_" + id + "_" + std::to_string(item_sequence + 1);
-        live_bytes += bytes.size();
-        std::string failure;
-        bool sent = true;
-        if (!live->Push(
-                Pcm16(bytes),
-                [&](std::string_view text) {
-                  auto delta = json::Value::object();
-                  delta["type"] =
-                      "conversation.item.input_audio_transcription.delta";
-                  delta["item_id"] = item;
-                  delta["content_index"] = 0;
-                  delta["delta"] = std::string(text);
-                  return sent = send(std::move(delta));
-                },
-                &failure)) {
-          live.reset();
-          live_bytes = 0;
-          if (!sent)
-            return false;
-          throw std::runtime_error("live transcription failed: " + failure);
-        }
-      } else
-        audio_bytes.append(bytes);
-      return true;
-    };
-    // Closes the buffered utterance as the next item and transcribes it.
-    const auto commit = [&]() -> bool {
-      const auto item = "item_" + id + "_" + std::to_string(++item_sequence);
-      auto committed = json::Value::object();
-      committed["type"] = "input_audio_buffer.committed";
-      committed["item_id"] = item;
-      committed["previous_item_id"] =
-          previous_item.empty() ? json::Value{} : json::Value(previous_item);
-      if (!send(std::move(committed)))
-        return false;
-      auto created = json::Value::object();
-      created["type"] = "conversation.item.created";
-      created["previous_item_id"] =
-          previous_item.empty() ? json::Value{} : json::Value(previous_item);
-      created["item"] = json::parse(
-          R"({"type":"message","role":"user","status":"completed","content":[{"type":"input_audio","transcript":null}]})");
-      created["item"]["id"] = item;
-      if (!send(std::move(created)))
-        return false;
-      previous_item = item;
-      if (live) {
-        auto stream = std::move(live);
-        const auto samples = live_bytes / 2;
-        live_bytes = 0;
-        std::string failure;
-        bool sent = true;
-        const bool ok = stream->Finish(
-            [&](std::string_view text) {
-              auto delta = json::Value::object();
-              delta["type"] =
-                  "conversation.item.input_audio_transcription.delta";
-              delta["item_id"] = item;
-              delta["content_index"] = 0;
-              delta["delta"] = std::string(text);
-              return sent = send(std::move(delta));
-            },
-            &failure);
-        if (!sent || socket.cancelled())
-          return false;
-        auto completed = json::Value::object();
-        completed["type"] =
-            ok ? "conversation.item.input_audio_transcription.completed"
-               : "conversation.item.input_audio_transcription.failed";
-        completed["item_id"] = item;
-        completed["content_index"] = 0;
-        if (ok)
-          completed["transcript"] = stream->text();
-        else {
-          completed["error"] = json::Value::object();
-          completed["error"]["type"] = "server_error";
-          completed["error"]["code"] = "transcription_failed";
-          completed["error"]["message"] = failure;
-        }
-        if (!send(std::move(completed)))
-          return false;
-        Logger::Info("asr",
-                     "request=" + id +
-                         " event=transcription_complete item=" + item +
-                         " live=true audio_samples=" + std::to_string(samples) +
-                         " outcome=" + (ok ? "completed" : "failed"));
-        return true;
-      }
-      AudioBuffer audio{.sample_rate = 24000, .channels = 1, .samples = {}};
-      audio.samples = Pcm16(audio_bytes);
-      audio_bytes.clear();
-      const auto pcm = ResampleMono16k(audio);
-      ext::TranscriptionRequest transcription{.wav = {},
-                                              .context = prompt,
-                                              .language = language,
-                                              .max_new_tokens = 256,
-                                              .pcm16k = pcm,
-                                              .on_text = {}};
-      std::string published;
-      transcription.on_text = [&](std::string_view text) {
-        if (!text.starts_with(published))
-          return false;
-        if (text.size() == published.size())
-          return !socket.cancelled();
-        auto delta = json::Value::object();
-        delta["type"] = "conversation.item.input_audio_transcription.delta";
-        delta["item_id"] = item;
-        delta["content_index"] = 0;
-        delta["delta"] = std::string(text.substr(published.size()));
-        published = text;
-        return send(std::move(delta));
-      };
-      ext::TranscriptionResult result;
-      std::string failure;
-      const bool ok = service.Transcribe(
-          transcription, [&] { return socket.cancelled(); }, &result, &failure);
-      if (socket.cancelled())
-        return false;
-      auto completed = json::Value::object();
-      completed["type"] =
-          ok ? "conversation.item.input_audio_transcription.completed"
-             : "conversation.item.input_audio_transcription.failed";
-      completed["item_id"] = item;
-      completed["content_index"] = 0;
-      if (ok)
-        completed["transcript"] = result.text;
-      else {
-        completed["error"] = json::Value::object();
-        completed["error"]["type"] = "server_error";
-        completed["error"]["code"] = "transcription_failed";
-        completed["error"]["message"] = failure;
-      }
-      if (!send(std::move(completed)))
-        return false;
-      Logger::Info("asr", "request=" + id +
-                              " event=transcription_complete item=" + item +
-                              " chunks=" + std::to_string(result.chunks) +
-                              " audio_samples=" + std::to_string(pcm.size()) +
-                              " outcome=" + (ok ? "completed" : "failed"));
-      return true;
-    };
-    if (!session_event("session.created"))
-      return;
+    Host host{
+        .socket = socket, .service = service, .request_id = id, .failure = {}};
+    const auto callbacks = Callbacks(&host);
+    const auto model_id = service.model_id();
+    const std::unique_ptr<GufoRealtimeTranscription,
+                          decltype(&gufo_realtime_transcription_free)>
+        session(gufo_realtime_transcription_new(
+                    Data(id), id.size(), Data(model_id), model_id.size(),
+                    service.supports_live(), &callbacks),
+                &gufo_realtime_transcription_free);
+    auto status = session ? gufo_realtime_transcription_start(session.get())
+                          : GUFO_REALTIME_VOICE_INTERNAL;
     std::string raw;
-    while (socket.Receive(&raw)) {
-      std::string client_event;
-      try {
-        const auto message = json::parse(raw);
-        if (!message.is_object())
-          throw std::invalid_argument("event must be an object");
-        client_event = message.member_str("event_id");
-        const auto type = message.member_str("type");
-        if (type == "session.update") {
-          Members(message, {"type", "event_id", "session"});
-          if (!audio_bytes.empty() || live)
-            throw std::invalid_argument(
-                "commit or clear audio before session.update");
-          const auto* session = message.find("session");
-          if (!session)
-            throw std::invalid_argument("session.update requires session");
-          Members(*session, {"type", "audio", "include"});
-          if (const auto* kind = session->find("type");
-              kind && (!kind->is_string() || kind->str() != "transcription"))
-            throw std::invalid_argument(
-                "only transcription sessions are supported");
-          if (const auto* include = session->find("include");
-              include && (!include->is_array() || !include->items().empty()))
-            throw std::invalid_argument(
-                "transcription logprobs are not supported");
-          auto next = config;
-          auto next_language = language;
-          auto next_prompt = prompt;
-          std::optional<VadSettings> next_vad;
-          bool vad_changed = false;
-          if (const auto* audio = session->find("audio")) {
-            Members(*audio, {"input"});
-            if (const auto* input = audio->find("input")) {
-              Members(*input, {"format", "transcription", "turn_detection",
-                               "noise_reduction"});
-              if (const auto* format = input->find("format")) {
-                Members(*format, {"type", "rate"});
-                if (format->member_str("type") != "audio/pcm" ||
-                    (format->find("rate") &&
-                     (!format->find("rate")->is_number() ||
-                      format->find("rate")->as_double() != 24000)))
-                  throw std::invalid_argument(
-                      "realtime input requires mono PCM16 at 24000 Hz");
-              }
-              if (const auto* option = input->find("noise_reduction");
-                  option && !option->is_null())
-                throw std::invalid_argument("noise_reduction must be null");
-              if (const auto* detection = input->find("turn_detection")) {
-                next_vad = ParseTurnDetection(*detection);
-                vad_changed = true;
-                next["audio"]["input"]["turn_detection"] =
-                    TurnDetectionJson(next_vad);
-              }
-              if (const auto* transcription = input->find("transcription")) {
-                Members(*transcription, {"model", "language", "prompt"});
-                for (const auto& [name, value] : transcription->members()) {
-                  if (!value.is_string())
-                    throw std::invalid_argument(name + " must be a string");
-                  if (name == "model" && !service.serves_model(value.str()))
-                    throw std::invalid_argument(
-                        "unsupported transcription model");
-                  if (name == "language")
-                    next_language =
-                        value.str().empty()
-                            ? std::nullopt
-                            : std::optional<std::string>{value.str()};
-                  if (name == "prompt")
-                    next_prompt = value.str();
-                  next["audio"]["input"]["transcription"][name] = value;
-                }
-              }
-            }
-          }
-          if (next_prompt.size() > 16384 ||
-              (next_language && next_language->size() > 64))
-            throw std::length_error(
-                "transcription configuration exceeds its text limit");
-          config = std::move(next);
-          prompt = std::move(next_prompt);
-          language = std::move(next_language);
-          if (vad_changed) {
-            vad.reset();
-            ring.clear();
-            if (next_vad)
-              vad.emplace(*next_vad, 24000);
-          }
-          if (!session_event("session.updated"))
-            return;
-        } else if (type == "input_audio_buffer.append") {
-          Members(message, {"type", "event_id", "audio"});
-          const auto* audio = message.find("audio");
-          std::string bytes;
-          if (!audio || !audio->is_string() ||
-              !DecodeAudioBase64(
-                  audio->str(), maximum_bytes - audio_bytes.size() - live_bytes,
-                  &bytes) ||
-              bytes.size() % 2 != 0)
-            throw std::invalid_argument(
-                "invalid PCM16 audio or 120-second input buffer exceeded");
-          if (!vad) {
-            if (!push(bytes))
-              return;
-            continue;
-          }
-          const auto events = vad->Push(Pcm16(bytes));
-          std::size_t cursor = 0;
-          for (const auto& event : events) {
-            const auto at = std::min(bytes.size(), event.offset * 2);
-            auto out = json::Value::object();
-            out["item_id"] =
-                "item_" + id + "_" + std::to_string(item_sequence + 1);
-            if (event.start) {
-              out["type"] = "input_audio_buffer.speech_started";
-              out["audio_start_ms"] = std::int64_t(event.sample * 1000 / 24000);
-              if (!send(std::move(out)))
-                return;
-              ring.append(bytes, cursor, at - cursor);
-              if (!push(ring))
-                return;
-              ring.clear();
-            } else {
-              if (!push(bytes.substr(cursor, at - cursor)))
-                return;
-              out["type"] = "input_audio_buffer.speech_stopped";
-              out["audio_end_ms"] = std::int64_t(event.sample * 1000 / 24000);
-              if (!send(std::move(out)))
-                return;
-              if (event.voiced_ms < VoiceActivity::kMinSpeechMs) {
-                // Too little speech is noise: drop the utterance.
-                audio_bytes.clear();
-                live.reset();
-                live_bytes = 0;
-                auto cleared = json::Value::object();
-                cleared["type"] = "input_audio_buffer.cleared";
-                if (!send(std::move(cleared)))
-                  return;
-              } else if (audio_bytes.size() + live_bytes >= 2400 * 2 &&
-                         !commit())
-                return;
-            }
-            cursor = at;
-          }
-          if (vad->speaking()) {
-            if (!push(bytes.substr(cursor)))
-              return;
-          } else {
-            // Prefix padding plus the 60 ms that confirm a start.
-            ring.append(bytes, cursor);
-            const auto keep =
-                std::size_t(vad->settings().prefix_padding_ms + 60) * 24000 /
-                1000 * 2;
-            if (ring.size() > keep)
-              ring.erase(0, ring.size() - keep);
-          }
-        } else if (type == "input_audio_buffer.clear") {
-          Members(message, {"type", "event_id"});
-          audio_bytes.clear();
-          live.reset();
-          live_bytes = 0;
-          ring.clear();
-          if (vad)
-            vad.emplace(vad->settings(), 24000);
-          auto event = json::Value::object();
-          event["type"] = "input_audio_buffer.cleared";
-          if (!send(std::move(event)))
-            return;
-        } else if (type == "input_audio_buffer.commit") {
-          Members(message, {"type", "event_id"});
-          if (audio_bytes.size() + live_bytes < 2400 * 2)
-            throw std::invalid_argument(
-                "commit requires at least 100 ms of audio");
-          if (!commit())
-            return;
-        } else {
-          throw std::invalid_argument(
-              "unsupported realtime transcription event");
-        }
-      } catch (const std::exception& exception) {
-        if (!error(exception.what(), client_event))
-          return;
-      }
-    }
+    while (status == GUFO_REALTIME_VOICE_OK && socket.Receive(&raw))
+      status = gufo_realtime_transcription_handle(session.get(), Data(raw),
+                                                  raw.size());
+    host.failure.Rethrow();
+    if (status == GUFO_REALTIME_VOICE_INTERNAL)
+      socket.Close(1011);
   });
 }
 

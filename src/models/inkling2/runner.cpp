@@ -98,10 +98,26 @@ public:
   /// (the tokens the template writes for it), then the invoke token (see
   /// Select). Token ids of each declared name (of every request that may
   /// call one; see Piece()), as the template writes it, and the name tokens
-  /// written since the last header.
+  /// written since the last header. The requirement ends at the call's
+  /// invoke token. Per request.
   bool call_required{false};
   std::vector<std::vector<g::TextRunnerToken>> call_names;
   std::vector<g::TextRunnerToken> call_prefix;
+  /// The request allows at most one call (no parallel calls): once a call's
+  /// block closes only the stop token follows, whether the call was required
+  /// or chosen under `auto`. The grammar bans a second call there, and a
+  /// model that reopens a block after it either kept writing name tokens the
+  /// grammar had banned (no token left, #1528) or, unmasked, re-plans the
+  /// call in thoughts and text until the token limit. Per request.
+  bool single_call{false};
+  bool call_done{false};
+  /// The request may call a tool and no response format constrains the
+  /// answer: text after a header that is not a declared name may still head a
+  /// call (the model sometimes writes one of its own action verbs there,
+  /// "read" before {"name":"edit"}, or a command, "cat /tmp/app.py"), so it is
+  /// held back until the block shows whether it is a call or text (see
+  /// ContinuesName()).
+  bool header_names{false};
   /// The request's images (set by SetPromptContext; null for a text-only
   /// prompt).
   std::shared_ptr<const Inkling2PromptContext> prompt;
@@ -275,11 +291,21 @@ struct ImageEntry {
 /// What a request tells the runner beyond its tokens (SetPromptContext).
 struct Inkling2PromptContext final : g::TextPromptContext {
   bool call_required{false};
+  bool single_call{false};
   std::vector<std::vector<g::TextRunnerToken>> call_names;
+  /// Any text after a header may head a call (see Inkling2State).
+  bool header_names{false};
   std::vector<std::unique_ptr<ImageEntry>> images;
   /// The prompt's tokens, for copy drafts (a request whose whole prompt is
   /// restored from the cache never prefills).
   std::vector<std::int32_t> tokens;
+  /// Tool names and the call requirement come from the request, not its
+  /// tokens. Image rows sit at token positions. Copy drafts only propose, so
+  /// another tokenization of the same text costs drafts, never output (and
+  /// prefill replaces the copy history with the tokens it ran).
+  [[nodiscard]] bool TokenizationIndependent() const override {
+    return images.empty();
+  }
 };
 
 std::vector<std::int32_t> ToIds(std::span<const g::TextRunnerToken> t) {
@@ -417,36 +443,66 @@ public:
   // A grammar sees each token's own bytes, so it never allows <|content_text|>:
   // under a response format the model writes its answer right after the header
   // (unless a thought came first). An ordinary token after a header is
-  // therefore a function name only when it starts a declared one; otherwise it
-  // opens a text block.
-  [[nodiscard]] bool StartsName(const Inkling2State& st,
-                                g::TextRunnerToken token) const {
-    return std::any_of(
-        st.call_names.begin(), st.call_names.end(),
-        [&](const auto& name) { return !name.empty() && name[0] == token; });
+  // therefore a function name only when it continues a declared one, or, with
+  // `header_names`, any text at all (ContinuesName()); otherwise it opens a
+  // text block. A held header ends as llama.cpp, vLLM and SGLang read it: the
+  // invoke token makes it a call's header, which is dropped (the JSON names
+  // the call), and so does a block opener; <|end_message|>, another header or
+  // the end of generation (HeldText()) shows it was the block's text. A call
+  // written after a text block's words (the invoke token) still ends that
+  // block as a call.
+  [[nodiscard]] bool IsFraming(g::TextRunnerToken token) const {
+    return token == t_header_ || token == t_text_ || token == t_thinking_ ||
+           token == t_invoke_ || token == t_end_message_;
+  }
+  /// Whether `token`, after the tokens written since the header
+  /// (`call_prefix`), still belongs to the header: it continues a declared
+  /// name, or (`header_names`) it is not framing.
+  [[nodiscard]] bool ContinuesName(const Inkling2State& st,
+                                   g::TextRunnerToken token) const {
+    const auto& prefix = st.call_prefix;
+    for (const auto& name : st.call_names)
+      if (name.size() > prefix.size() &&
+          std::equal(prefix.begin(), prefix.end(), name.begin()) &&
+          name[prefix.size()] == token)
+        return true;
+    return st.header_names && !IsFraming(token);
+  }
+  /// The header tokens held back since the last header, as text.
+  [[nodiscard]] std::string HeldName(const Inkling2State& st) const {
+    std::string out;
+    for (const auto t : st.call_prefix)
+      out += tok_->TokenBytes(t);
+    return out;
   }
   [[nodiscard]] std::string Piece(const Inkling2State& st,
                                   g::TextRunnerToken token) const {
     if (token == t_header_)
-      return {};
+      return st.block == Block::kTool ? HeldName(st) : std::string{};
     switch (st.block) {
       case Block::kAfterHeader:
+      case Block::kTool:
+        // A block opener drops held header text (vLLM and SGLang read it as
+        // the header's metadata).
         if (token == t_text_)
           return {};
         if (token == t_thinking_)
           return std::string(::inkling2::text::dialect::kHeader) +
                  std::string(tok_->TokenBytes(token));
-        // The invoke token right after a header (a call written without the
-        // first function name): the call starts here. The first token of a
-        // function name is written again inside the JSON.
+        // The invoke token after a header, with or without a function name
+        // before it: the call starts here, and the JSON names it.
         if (token == t_invoke_)
           return std::string(tok_->TokenBytes(token));
-        if (token == t_end_message_ || StartsName(st, token))
-          return {};  // an empty block, or a name
-        break;
-      case Block::kTool:
-        return token == t_invoke_ ? std::string(tok_->TokenBytes(token))
-                                  : std::string{};
+        if (ContinuesName(st, token))
+          return {};  // a name, or header text held back
+        if (st.block == Block::kAfterHeader)
+          return token == t_end_message_ ? std::string{}  // an empty block
+                                         : std::string(tok_->TokenBytes(token));
+        // Not a name after all: the held words are text. A block that ends
+        // here was the answer (a response written right after the header).
+        return token == t_end_message_
+                   ? HeldName(st)
+                   : HeldName(st) + std::string(tok_->TokenBytes(token));
       case Block::kText:
         if (token == t_end_message_)
           return {};
@@ -462,6 +518,7 @@ public:
       return Block::kAfterHeader;
     switch (st.block) {
       case Block::kAfterHeader:
+      case Block::kTool:
         if (token == t_text_)
           return Block::kText;
         if (token == t_thinking_)
@@ -470,14 +527,30 @@ public:
           return Block::kToolBody;
         if (token == t_end_message_)
           return Block::kIdle;
-        return StartsName(st, token) ? Block::kTool : Block::kText;
-      case Block::kTool:
-        if (token == t_invoke_)
+        return ContinuesName(st, token) ? Block::kTool : Block::kText;
+      case Block::kText:
+        // The invoke token ends the block's words as a call's header
+        // (streamed as content), and the call itself follows.
+        if (token == t_invoke_ && !st.call_names.empty())
           return Block::kToolBody;
         return token == t_end_message_ ? Block::kIdle : st.block;
       default:
         return token == t_end_message_ ? Block::kIdle : st.block;
     }
+  }
+  /// The header text Piece() holds back after the committed tokens and
+  /// `unadvanced` (a selected token not committed yet).
+  [[nodiscard]] std::string HeldText(
+      const g::TextRunnerState& state,
+      std::optional<g::TextRunnerToken> unadvanced) const override {
+    const auto& st = Require(state);
+    if (!unadvanced)
+      return st.block == Block::kTool ? HeldName(st) : std::string{};
+    // Otherwise the token's own piece settled the header.
+    if ((st.block != Block::kAfterHeader && st.block != Block::kTool) ||
+        *unadvanced == t_header_ || NextBlock(st, *unadvanced) != Block::kTool)
+      return {};
+    return HeldName(st) + std::string(tok_->TokenBytes(*unadvanced));
   }
 
   // ---- text front-end (src/text) ----
@@ -500,8 +573,12 @@ public:
     // The streamed text carries the open framing and one <|end_message|>
     // closing the block (see Piece(); a text block's own header is dropped, so
     // no <|content_text|> follows the close).
+    // A turn is a list of blocks: the model can think again after an answer
+    // block (text, thought, text). The later thought streams the same opener
+    // and joins the reasoning, as llama.cpp, vLLM and SGLang return it.
     return {std::string(::inkling2::text::dialect::kReasoningOpen),
-            std::string(::inkling2::text::dialect::kEndMessage)};
+            std::string(::inkling2::text::dialect::kEndMessage),
+            /*repeats=*/true};
   }
   /// Grammars see the tokens' own bytes. The prompt already wrote the
   /// thought's header, so the model opens it with <|content_thinking|> alone
@@ -605,6 +682,11 @@ public:
     if (max_draft_ > 0)
       context->tokens.assign(tokens->begin(), tokens->end());
     context->call_required = ga::CallRequired(request);
+    // (the grammar's rule: parallel calls only without a response format)
+    context->single_call =
+        !request.tools.empty() &&
+        request.tool_choice != g::ChatRequest::ToolChoice::kNone &&
+        (!request.parallel_tool_calls || request.response_format != nullptr);
     if (!request.tools.empty() &&
         request.tool_choice != g::ChatRequest::ToolChoice::kNone) {
       for (const auto& tool : request.tools) {
@@ -612,6 +694,7 @@ public:
         tok_->EncodeOrdinary(tool.name, &ids);
         context->call_names.emplace_back(ids.begin(), ids.end());
       }
+      context->header_names = request.response_format == nullptr;
     }
     if (!images.empty()) {
       // The placeholders of image k are the next images[k]->count entries of
@@ -676,7 +759,10 @@ public:
     st.budget_closed = false;
     st.thought_closed = false;
     st.call_required = c != nullptr && c->call_required;
+    st.single_call = c != nullptr && c->single_call;
+    st.call_done = false;
     st.call_names = c != nullptr ? c->call_names : decltype(st.call_names){};
+    st.header_names = c != nullptr && c->header_names;
     st.call_prefix.clear();
     st.pending.reset();
     st.backoff = {};
@@ -916,11 +1002,14 @@ public:
       throw std::runtime_error("Inkling 2 Mini token selection has no logits");
     return Select(st, sampler, raw, st.session().position());
   }
-  /// Whether Inkling's runner-level masks (`budget_closed`, `call_required`)
-  /// allow `tok` in the current block state.
+  /// Whether Inkling's runner-level masks (`budget_closed`, `call_required`,
+  /// `call_done`) allow `tok` in the current block state.
   [[nodiscard]] bool RunnerAllowsToken(const Inkling2State& st,
                                        g::TextRunnerToken tok) const {
-    if (st.budget_closed && st.block == Block::kAfterHeader &&
+    if (st.call_done)
+      return tok_->IsStop(tok);
+    if (st.budget_closed &&
+        (st.block == Block::kAfterHeader || st.block == Block::kTool) &&
         tok == t_thinking_)
       return false;
     if (st.call_required &&
@@ -955,12 +1044,20 @@ public:
   }
 
   /// Applies Inkling's runner-level token masks (`budget_closed`,
-  /// `call_required`) to `raw`; returns `raw` unchanged when no mask applies.
+  /// `call_required`, `call_done`) to `raw`; returns `raw` unchanged when no
+  /// mask applies.
   [[nodiscard]] std::span<const float> ApplyRunnerMasks(
       const Inkling2State& st, std::span<const float> raw,
       std::vector<float>& masked) const {
     masked.clear();
-    if (st.budget_closed && st.block == Block::kAfterHeader) {
+    if (const auto eos = static_cast<g::TextRunnerToken>(tok_->eos_id());
+        st.call_done && eos < raw.size()) {
+      masked.assign(raw.size(), -std::numeric_limits<float>::infinity());
+      masked[eos] = raw[eos];
+      return masked;
+    }
+    if (st.budget_closed &&
+        (st.block == Block::kAfterHeader || st.block == Block::kTool)) {
       masked.assign(raw.begin(), raw.end());
       if (t_thinking_ < masked.size())
         masked[t_thinking_] = -std::numeric_limits<float>::infinity();
@@ -1023,12 +1120,20 @@ public:
       st.history.push_back(static_cast<std::int32_t>(token));
     if (st.block == Block::kThinking && token == t_end_message_)
       st.thought_closed = true;
+    // NextBlock() reads `call_prefix` as Piece() did: the name tokens before
+    // `token`.
+    const Block next = NextBlock(st, token);
+    if (next == Block::kToolBody)
+      st.call_required = false;  // the required call is written (#1528)
+    if (st.single_call && st.block == Block::kToolBody &&
+        token == t_end_message_)
+      st.call_done = true;
     if (token == t_header_)
       st.call_prefix.clear();
     else if ((st.block == Block::kAfterHeader || st.block == Block::kTool) &&
              token != t_invoke_)
       st.call_prefix.push_back(token);
-    st.block = NextBlock(st, token);
+    st.block = next;
   }
   /// One token for each of several sessions in a single weight pass
   /// (Engine::DecodeBatch).
@@ -1106,7 +1211,7 @@ public:
     m.gpu_linear = m.coupled && cfg.temperature >= 0.1F &&
                    !cfg.reasoning_budget && !cfg.penalties_enabled() &&
                    cfg.min_p == 0.0F && !cfg.logprobs && !st.budget_closed &&
-                   !st.call_required;
+                   !st.call_required && !st.call_done;
     if (m.coupled) {
       m.cp.temperature = cfg.temperature;
       m.cp.min_p = cfg.min_p;
@@ -1242,7 +1347,7 @@ public:
         cfg.temperature >= 0.1F && !cfg.constraint && !working.ForcedToken() &&
         !cfg.reasoning_budget && !cfg.penalties_enabled() && cfg.top_k == 0 &&
         cfg.top_p == 1 && cfg.min_p == 0 && !st.budget_closed &&
-        !st.call_required &&
+        !st.call_required && !st.call_done &&
         pos + static_cast<std::size_t>(width) + 1 < max_context_;
     std::array<std::uint64_t, Engine::kMaxVerifyRows + 1> draws{};
     std::array<g::TextRunnerToken, Engine::kMaxVerifyRows> sampled{};

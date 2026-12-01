@@ -8,9 +8,11 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust WebSocket frame reader: the frames a client
-   sends (RFC 6455, section 5). src/cli/serve/websocket.cpp reads its
-   connections with it. */
+/* The C interface of the Rust WebSocket component (RFC 6455): the frame
+   reader for the frames a client sends (section 5), which the Rust HTTP
+   server reads its connections with, and the Sec-WebSocket-Accept key of the
+   opening handshake (section 4.2.2), which src/cli/serve/websocket.cpp
+   answers upgrades with. */
 typedef struct GufoWsReader GufoWsReader;
 
 typedef enum GufoWsEventKind {
@@ -55,6 +57,23 @@ void gufo_ws_reader_free(GufoWsReader* reader);
    internal event, the connection is over. */
 void gufo_ws_reader_next(GufoWsReader* reader, GufoWsReadFn read, void* context,
                          GufoWsEvent* event);
+
+/* The length of a Sec-WebSocket-Accept value (base64 of a SHA-1 digest). */
+#define GUFO_WS_ACCEPT_LEN 28
+
+typedef enum GufoWsAcceptStatus {
+  GUFO_WS_ACCEPT_OK = 0,
+  /* A caller bug (null pointer with a nonzero length, out_len other than
+     GUFO_WS_ACCEPT_LEN) or a bug in the derivation. */
+  GUFO_WS_ACCEPT_INTERNAL = 1,
+} GufoWsAcceptStatus;
+
+/* Writes the Sec-WebSocket-Accept value for the Sec-WebSocket-Key of
+   key_len bytes (RFC 6455, section 4.2.2): base64 of SHA-1 of the key and
+   the GUID. out holds out_len == GUFO_WS_ACCEPT_LEN bytes, which may be
+   uninitialized; it is fully written on success. The key is not validated. */
+GufoWsAcceptStatus gufo_ws_accept_key(const uint8_t* key, size_t key_len,
+                                      uint8_t* out, size_t out_len);
 
 #ifdef __cplusplus
 }

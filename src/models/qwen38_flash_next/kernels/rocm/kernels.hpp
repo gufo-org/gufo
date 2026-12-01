@@ -32,6 +32,55 @@ constexpr std::size_t GdnRollbackRowFloats(std::uint32_t row,
   return row == 0 ? std::size_t{v_heads} * dim * dim
                   : std::size_t{k_heads} * dim + v_heads * (dim + 2);
 }
+/// Rollback inputs of every linear-attention layer (RestoreGdnLayers).
+struct GdnRestoreLayers {
+  static constexpr int kMax = 40;
+  float* state[kMax]{};
+  RollbackRows rows[kMax]{};
+  float* conv[kMax]{};
+  const float* conv_src[kMax]{};
+  int count{0};
+};
+
+/// RestoreGdnState of every layer plus its convolution history copy
+/// (conv_src to conv, conv_elems floats) in one launch. False, with nothing
+/// queued, when an address is not 16-byte aligned or there are too many
+/// layers; the caller then restores the layers one by one.
+bool RestoreGdnLayers(const GdnRestoreLayers& layers, std::uint32_t keep,
+                      std::uint32_t k_heads, std::uint32_t v_heads,
+                      std::uint32_t conv_elems, hipStream_t stream);
+
+/// Deferred recurrent-state writes of the fused decode route. A layer's
+/// state is the one in memory followed by `rows` update rows (keys, decays,
+/// betas and errors, GdnRollbackRowFloats(1, ...)) in its ring of
+/// kGdnChainSlots, from slot `start`. A decode pass rebuilds the state from
+/// them with RestoreGdnState's arithmetic, appends its own rows after them
+/// and stores no state; with `flush` it first stores the rebuilt state. The
+/// host flushes before the chain would exceed kGdnChainRows, so a pass's rows
+/// never overwrite the ones it replays.
+inline constexpr std::uint32_t kGdnChainSlots = 24;
+inline constexpr std::uint32_t kGdnChainRows = 16;
+// A pass of up to eight rows writes after a chain of kGdnChainRows.
+static_assert(kGdnChainSlots >= kGdnChainRows + 8);
+struct GdnChainWords {
+  std::uint32_t conv;   ///< kept rows of a chained verification's history
+  std::uint32_t start;  ///< first ring slot of the chain
+  std::uint32_t rows;   ///< update rows in the chain
+  std::uint32_t flush;  ///< nonzero: store the rebuilt state first
+};
+/// The chains of every linear-attention layer (ApplyGdnChains).
+struct GdnChainLayers {
+  static constexpr int kMax = 40;
+  float* state[kMax]{};
+  const float* ring[kMax]{};
+  int count{0};
+};
+/// Stores every layer's rebuilt state: `rows` update rows from ring slot
+/// `start`.
+void ApplyGdnChains(const GdnChainLayers& layers, std::uint32_t start,
+                    std::uint32_t rows, std::uint32_t k_heads,
+                    std::uint32_t v_heads, hipStream_t stream);
+
 void RestoreGdnState(float* state, RollbackRows snapshots, std::uint32_t keep,
                      std::uint32_t k_heads, std::uint32_t v_heads,
                      hipStream_t stream);
@@ -46,6 +95,20 @@ enum class WeightType : std::uint32_t {
   kQ5_K = 13,
   kBF16 = 30,
 };
+
+/// Byte ranges a decode pass reads soon (weights): PrefetchRanges reads them
+/// so that their later reads hit the last-level cache (MALL).
+struct PrefetchRanges {
+  static constexpr int kMax = 4;
+  const void* data[kMax]{};
+  std::size_t bytes[kMax]{};
+  int count{0};
+};
+
+/// Reads every range of `ranges` with `blocks` blocks; the values are
+/// discarded. Only the cache state changes.
+void PrefetchRangesKernelLaunch(const PrefetchRanges& ranges,
+                                std::uint32_t blocks, hipStream_t stream);
 
 /// res[t][s][hidden] = table[tokens[t]] for every stream s (Q8_0 rows).
 void EmbedTokens(const void* table, WeightType type, const std::int32_t* tokens,
@@ -132,6 +195,20 @@ struct HcFusedMix {
   std::uint32_t rank;
   float eps;
   float scale;  ///< the SiLU input scale, 1 / streams
+  /// Optional: the first `next_bytes` (a multiple of 16) of the weights the
+  /// next kernel reads, loaded into the cache by blocks left idle.
+  const void* next{nullptr};
+  std::size_t next_bytes{0};
+  /// Optional: MoeEpilogue's operands. With `moe_out`, the launch first runs
+  /// MoeEpilogueKernel (at most 16 slots) into `moe_block_out`, which must be
+  /// `block_out`, and the combine waits for it.
+  const float* moe_out{nullptr};  ///< F32 slot rows [t][k][hidden]
+  float* moe_block_out{nullptr};
+  const float* moe_weights{nullptr};
+  const float* moe_shared{nullptr};
+  const float* moe_gate{nullptr};  ///< per token, at moe_gate_stride
+  std::uint32_t moe_gate_stride{0};
+  std::uint32_t moe_k{0};
 };
 /// Device bytes of HcMixQ8Fused's counters and intermediates. Allocate them
 /// zeroed once; every launch leaves its counters zero again, so captured
@@ -397,6 +474,35 @@ struct GdnCheckpoint {
   std::uint32_t count = 0;
 };
 
+/// The alpha/beta projection GatedDeltaNet runs before its recurrence:
+/// out[t][2 * v_heads] = SmallGemm(w [2 * v_heads][k], x [t][k]). `out` is the
+/// `alpha_beta` argument. A fused decode pass computes it in the same launch.
+struct GdnAlphaBeta {
+  const void* w{nullptr};
+  WeightType type{WeightType::kF32};
+  const float* x{nullptr};
+  float* out{nullptr};
+  std::uint32_t k{0};
+};
+
+/// A verification rollback that the next decode pass applies itself
+/// (Executor::Rollback): when `*keep` is nonzero at run time, the layer's
+/// recurrent state and convolution history are the ones after the first
+/// `keep` rows of the last verification, rebuilt from its rollback rows
+/// (RestoreGdnState's arithmetic and the history copy) instead of read from
+/// `state` and `conv_state`. A null `keep` reads them as they are. The row
+/// addresses are read from device memory at run time, so a captured graph
+/// sees rows allocated after its capture.
+struct GdnPending {
+  const std::uint32_t* keep{nullptr};
+  const RollbackRows* state_rows{nullptr};  ///< device
+  const RollbackRows* conv_rows{nullptr};   ///< device
+  /// With a ring, the pass takes the fused route and chains its recurrent
+  /// state (GdnChainWords, device; `keep` is then zero).
+  const GdnChainWords* chain{nullptr};
+  float* ring{nullptr};  ///< [kGdnChainSlots][update row]
+};
+
 /// Gated DeltaNet over a chunk of tokens for one layer. Runs the causal
 /// conv (with rolling `conv_state`, [kernel-1][channels]) and the recurrence
 /// on `state` ([v_heads][d][d]) sequentially over tokens, parallel over heads
@@ -434,7 +540,13 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    bool convolved, float eps, hipStream_t stream,
                    __half* out_half = nullptr, GdnCheckpoint checkpoint = {},
                    std::uint32_t out_half_stride = 0, void* out_q8_1 = nullptr,
-                   hipEvent_t z_ready = nullptr);
+                   hipEvent_t z_ready = nullptr, void* fused_state = nullptr,
+                   GdnAlphaBeta projection = {}, GdnPending pending = {});
+
+/// Bytes of the zeroed device state GatedDeltaNet's `fused_state` points to.
+/// With it, a pass of one to eight rows that keeps its convolution history
+/// (128-wide heads, F32 output, no in-pass checkpoint) runs as one launch.
+std::size_t GdnFusedStateBytes();
 
 /// Private rows for one request in a decode batch. Scratch regions and all
 /// recurrent/history/rollback buffers must be disjoint between requests.
@@ -615,6 +727,49 @@ void RouterTopK(const float* logits, std::uint32_t stride, std::int32_t* ids,
                 float* weights, std::uint32_t n_tokens, std::uint32_t n_experts,
                 std::uint32_t k, hipStream_t stream);
 
+/// Bytes of the zeroed device state IndexerDecodeFused takes.
+std::size_t IndexerFusedStateBytes();
+
+struct IndexerFusedArgs {
+  const void* wk;  ///< key projection [dim][k]
+  const void* wq;  ///< query projection [heads * dim][k], same type
+  WeightType type;
+  const float* x;  ///< [n_tokens][k]
+  std::uint32_t k;
+  float* ik;    ///< raw keys [n_tokens][dim]
+  float* iq;    ///< normalized, rotated queries [n_tokens][heads][dim]
+  float* ring;  ///< raw key ring [capacity][dim]
+  const float* q_gamma;
+  const float* k_gamma;
+  __half* blocks;  ///< pooled block keys
+  const std::uint32_t* first_block;
+  const std::uint32_t* start_pos;
+  std::uint32_t n_tokens, heads, dim, ratio, rotary_dim;
+  float theta, eps;
+  std::uint32_t capacity;     ///< ring rows, a power of two
+  std::uint32_t pool_blocks;  ///< PoolIndexerBlocks' grid_blocks
+  const qwen::vision::DeviceRope* rope;
+  YarnRope yarn;
+  void* state;  ///< IndexerFusedStateBytes() of zeroed device memory
+};
+
+/// One launch for a sparse decode pass's indexer: the key and query
+/// projections (SmallGemm), StoreRows of the keys, RmsNormRows and Rope of
+/// the queries and PoolIndexerBlocks, with the same values. Returns false
+/// without launching for a shape it does not cover.
+bool IndexerDecodeFused(const IndexerFusedArgs& args, hipStream_t stream);
+
+/// Bytes of the zeroed device state RouterFused takes.
+std::size_t RouterFusedStateBytes();
+
+/// SmallGemm of the router rows (logits [t][m], rows `m` apart) and RouterTopK
+/// over their first `n_experts` columns in one launch, with the same values.
+/// Returns false without launching for a shape it does not cover.
+bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
+                 std::int32_t* ids, float* weights, std::uint32_t n_tokens,
+                 std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
+                 std::uint32_t top_k, void* state, hipStream_t stream);
+
 /// out[t][i] = sum_s weights[t][s] * expert_out[t*k + s][i]
 ///           + sigmoid(gate[t * gate_stride]) * shared[t][i].
 void MoeEpilogue(const float* expert_out, const float* weights,
@@ -701,6 +856,20 @@ void VerificationCandidates(const float* logits, GreedyPenaltyRows penalties,
 /// values. One launch; the result depends only on the input bytes.
 void QuantizeQ8_0ToQ4K(const void* q8, void* q4k, std::size_t rows,
                        std::uint32_t cols, hipStream_t stream);
+
+/// Two-bit codes of 32 draft-head weights: weight 16 h + 4 s + b is bits
+/// 8 b + 2 s of words[h], so (word >> 2 s) & 0x03030303 holds the codes of
+/// four consecutive weights, in the byte order of their Q8_1 inputs. Code c
+/// stands for (c - 1.5) times the group's scale.
+struct DraftSketchGroup {
+  std::uint32_t words[2];
+};
+
+/// A two-bit sketch of Q4_K rows (cols a multiple of 256, at most 256
+/// groups): per 32 weights one DraftSketchGroup and one byte e, the group's
+/// scale being row_scales[row] * 2^(-e / 16).
+void SketchQ4K(const void* q4k, void* codes, void* scales, void* row_scales,
+               std::size_t rows, std::uint32_t cols, hipStream_t stream);
 
 /// Draft logits of empty table slots (table[i] < 0) become -infinity.
 void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,

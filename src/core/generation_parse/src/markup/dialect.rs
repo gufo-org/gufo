@@ -33,9 +33,8 @@ fn accepted_count(
         if argument.is_string {
             continue;
         }
-        let Some(property) = std::str::from_utf8(&argument.name)
-            .ok()
-            .and_then(|name| properties.get(name))
+        let Some(property) =
+            std::str::from_utf8(&argument.name).ok().and_then(|name| properties.get(name))
         else {
             continue;
         };
@@ -111,11 +110,7 @@ pub fn parse_calls(
         if let Some(unfinished) = &invocation.unfinished
             && schema_valid
         {
-            partial_string(
-                &mut call,
-                &utf8(&unfinished.name)?,
-                &utf8(&unfinished.value)?,
-            )?;
+            partial_string(&mut call, &utf8(&unfinished.name)?, &utf8(&unfinished.value)?)?;
         }
         if call.partial_arguments.is_none() {
             call.partial_arguments = Some(prefix(&call)?);

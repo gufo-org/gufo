@@ -33,10 +33,7 @@ pub fn append_spans(output: &mut Vec<Span>, source: &[Span], mut offset: usize, 
         }
         let count = size.min(span.size - offset);
         if count > 0 {
-            output.push(Span {
-                begin: span.begin + offset,
-                size: count,
-            });
+            output.push(Span { begin: span.begin + offset, size: count });
         }
         size -= count;
         if size == 0 {
@@ -58,10 +55,7 @@ pub(crate) fn set_text(
     parsed.text.extend_from_slice(text);
     parsed.spans.clear();
     if track && !text.is_empty() {
-        parsed.spans.push(Span {
-            begin: offset_in(source, text),
-            size: text.len(),
-        });
+        parsed.spans.push(Span { begin: offset_in(source, text), size: text.len() });
     }
     Ok(())
 }
@@ -96,46 +90,97 @@ pub fn parse(
     // call.
     let partial = partial && config.markup.native;
     match config.mode {
-        Mode::Plain => plain::parse(
-            raw,
-            config.initial,
-            config,
-            enforce_required,
-            quotes,
-            partial,
-            track,
-            host,
-        ),
-        Mode::Structured | Mode::ToolOnly => structured::parse(
-            raw,
-            config.initial,
-            config,
-            enforce_required,
-            config.mode == Mode::ToolOnly,
-            quotes,
-            partial,
-            track,
-            host,
-        ),
+        Mode::Plain => {
+            let mut parsed = plain::parse(
+                raw,
+                config.initial,
+                config,
+                enforce_required,
+                quotes,
+                partial,
+                track,
+                host,
+            )?;
+            if config.reasoning.repeats {
+                later_thoughts(&mut parsed, config)?;
+            }
+            Ok(parsed)
+        }
+        Mode::Structured | Mode::ToolOnly => {
+            let mut parsed = structured::parse(
+                raw,
+                config.initial,
+                config,
+                enforce_required,
+                config.mode == Mode::ToolOnly,
+                quotes,
+                partial,
+                track,
+                host,
+            )?;
+            // A response format is one value; only tool turns hold blocks.
+            if config.mode == Mode::ToolOnly && config.reasoning.repeats {
+                later_thoughts(&mut parsed, config)?;
+            }
+            Ok(parsed)
+        }
     }
+}
+
+/// Moves the thoughts content opened (`Reasoning::repeats`) from the content
+/// to the reasoning, in order, as the streamed filter separates them: each
+/// runs from an opener to its close (or the end), and the framing whitespace
+/// after a close is dropped.
+fn later_thoughts(parsed: &mut Parsed, config: &Config) -> Result<(), Error> {
+    use crate::text::{NPOS, find, trim};
+    let open = &config.reasoning.open;
+    let close = &config.reasoning.close;
+    if open.is_empty() || find(&parsed.text, open, 0) == NPOS {
+        return Ok(());
+    }
+    let text = std::mem::take(&mut parsed.text);
+    let spans = std::mem::take(&mut parsed.spans);
+    let mut content = Vec::new();
+    content.try_reserve(text.len())?;
+    let mut content_spans = Vec::new();
+    let mut keep = |from: usize, to: usize| {
+        content.extend_from_slice(&text[from..to]);
+        append_spans(&mut content_spans, &spans, from, to - from);
+    };
+    let mut at = 0;
+    loop {
+        let opener = find(&text, open, at);
+        if opener == NPOS {
+            keep(at, text.len());
+            break;
+        }
+        keep(at, opener);
+        let begin = opener + open.len();
+        let end = find(&text, close, begin);
+        let thought = trim(&text[begin..if end == NPOS { text.len() } else { end }]);
+        parsed.reasoning.try_reserve(thought.len())?;
+        parsed.reasoning.extend_from_slice(thought);
+        if end == NPOS {
+            break;
+        }
+        let rest = crate::reasoning::after_separator(
+            &text[end + close.len()..],
+            &config.markup.reasoning_separator,
+        );
+        at = text.len() - rest.len();
+    }
+    parsed.text = content;
+    parsed.spans = content_spans;
+    Ok(())
 }
 
 /// Reports `parsed` as final events.
 pub fn emit_final(parsed: &Parsed, sink: &mut dyn Sink) -> Result<(), Error> {
     let stop = |accepted: bool| {
-        if accepted {
-            Ok(())
-        } else {
-            Err(Error::Stopped)
-        }
+        if accepted { Ok(()) } else { Err(Error::Stopped) }
     };
-    stop(sink.event(Event::FinalReasoning {
-        text: &parsed.reasoning,
-    }))?;
-    stop(sink.event(Event::FinalContent {
-        text: &parsed.text,
-        spans: &parsed.spans,
-    }))?;
+    stop(sink.event(Event::FinalReasoning { text: &parsed.reasoning }))?;
+    stop(sink.event(Event::FinalContent { text: &parsed.text, spans: &parsed.spans }))?;
     for (index, call) in parsed.calls.iter().enumerate() {
         let arguments = arguments_json(&call.arguments, Numbers::AsParsed)?;
         stop(sink.event(Event::FinalCall {
@@ -144,7 +189,5 @@ pub fn emit_final(parsed: &Parsed, sink: &mut dyn Sink) -> Result<(), Error> {
             arguments: arguments.as_bytes(),
         }))?;
     }
-    stop(sink.event(Event::FinalEnd {
-        hide_tool_markup: parsed.hide_tool_markup,
-    }))
+    stop(sink.event(Event::FinalEnd { hide_tool_markup: parsed.hide_tool_markup }))
 }

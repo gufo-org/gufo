@@ -131,6 +131,16 @@ public:
   /// draft_vocab.hpp): a Q4_K copy of a Q8_0 head, else those rows in
   /// place; empty when the draft projects the full vocabulary.
   const DeviceTensor& draft_output() const noexcept { return draft_output_; }
+  /// A two-bit sketch of a Q4_K draft_output() (SketchQ4K, 2.25 bits per
+  /// weight) and the two device counters its greedy draft head uses; null
+  /// without one. It halves the bytes a greedy draft step's head reads.
+  struct DraftSketch {
+    const void* codes{nullptr};
+    const void* scales{nullptr};
+    const float* row_scales{nullptr};
+    std::uint32_t* counters{nullptr};
+  };
+  const DraftSketch& draft_sketch() const noexcept { return draft_sketch_; }
   /// Special tokens above the prefix: the first rows of each session's
   /// draft table.
   std::span<const std::int32_t> draft_specials() const noexcept {
@@ -189,6 +199,7 @@ private:
   DeviceTensor output_;
   std::size_t output_bytes_{0};
   DeviceTensor draft_output_;
+  DraftSketch draft_sketch_;
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;

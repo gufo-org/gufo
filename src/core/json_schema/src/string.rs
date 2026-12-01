@@ -31,11 +31,7 @@ pub fn format(name: &[u8]) -> Result<(String, u32)> {
         b"ipv6" => ipv6(ipv4),
         _ => return invalid("unsupported string format"),
     };
-    let cap = if name == b"hostname" {
-        HOSTNAME_LENGTH
-    } else {
-        u32::MAX
-    };
+    let cap = if name == b"hostname" { HOSTNAME_LENGTH } else { u32::MAX };
     Ok((pattern, cap))
 }
 
@@ -99,11 +95,7 @@ pub fn plan(keywords: &[Value<'_>; 4]) -> Result<Plan> {
             patterns.push(text.to_vec());
         }
     }
-    Ok(Plan {
-        minimum,
-        maximum,
-        patterns,
-    })
+    Ok(Plan { minimum, maximum, patterns })
 }
 
 #[cfg(test)]
@@ -117,23 +109,16 @@ mod tests {
 
     #[test]
     fn keywords() {
-        let plan = plan(&[
-            number(2.0),
-            number(400.0),
-            Value::String(b"a+"),
-            Value::String(b"hostname"),
-        ])
-        .unwrap();
+        let plan =
+            plan(&[number(2.0), number(400.0), Value::String(b"a+"), Value::String(b"hostname")])
+                .unwrap();
         assert_eq!((plan.minimum, plan.maximum), (2, 253));
         assert_eq!(plan.patterns[0], b"a+");
         assert_eq!(plan.patterns[1], format(b"hostname").unwrap().0.as_bytes());
         let lengths = "string lengths must be nonnegative integers up to 1048576";
         for bad in [-1.0, 1.5, 1048577.0, f64::NAN, f64::INFINITY] {
             let keywords = [number(bad), Value::Absent, Value::Absent, Value::Absent];
-            assert_eq!(
-                super::plan(&keywords),
-                Err(Failure::Rejected(lengths.into()))
-            );
+            assert_eq!(super::plan(&keywords), Err(Failure::Rejected(lengths.into())));
         }
         let keywords = [number(3.0), number(2.0), Value::Absent, Value::Absent];
         assert_eq!(
@@ -145,10 +130,7 @@ mod tests {
             super::plan(&keywords),
             Err(Failure::Rejected("format must be a string".into()))
         );
-        assert_eq!(
-            format(b"color"),
-            Err(Failure::Rejected("unsupported string format".into()))
-        );
+        assert_eq!(format(b"color"), Err(Failure::Rejected("unsupported string format".into())));
     }
 
     #[test]

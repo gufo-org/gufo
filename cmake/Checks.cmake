@@ -18,9 +18,9 @@ set(gufo_pr_targets
   sched_policy_test
   extension_runtime_test extension_role_test
   arg_parser_test transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
-  gguf_identity_test
+  gguf_identity_test sha256_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
-  http_request_test multipart_test chat_request_test
+  http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test extension_manager_test model_manager_test
   heap_placement_test
   admission_memory_test
   platform_publish_test platform_prefault_test platform_mapped_file_test
@@ -32,7 +32,8 @@ set(gufo_pr_targets
   text_generation_scheduler_test layered_prefill_conformance_test
   component_text_cache_test text_model_runner_test
   bench_cli_test prompt_cli_test text_cli_dispatch_test eval_http_client_test
-  extension_diagnostics_test
+  eval_http_client_parity
+  extension_diagnostics_test rerank_api_test
   # BEGIN GENERATED MODEL PR TARGETS
   deepseek_v4_flash_continuation_identity_test ds4_chat_template_test ds4_cli_test
   ds4_sampling_test embedding_gemma2_batch_scheduler_test embedding_gemma2_config_test
@@ -45,11 +46,12 @@ set(gufo_pr_targets
   qwen38_flash_next_probe_test qwen38_flash_next_rope_scaling_test qwen38_flash_next_runner_options_test
   qwen3_asr_audio_api_test qwen3_asr_config_test qwen3_asr_decode_test qwen3_tts_audio_api_test
   qwen3_tts_config_test qwen_chat_template_test qwen_image_21_lora_test qwen_image_21_test
-  qwen_image_21_weights_test qwen_tokenizer_test video_api_test
+  qwen_image_21_weights_test qwen_tokenizer_test video_api_test video_request_test
   # END GENERATED MODEL PR TARGETS
 )
 set(gufo_pr_tests ${gufo_pr_targets})
-list(REMOVE_ITEM gufo_pr_tests text_cli_dispatch_test)
+list(REMOVE_ITEM gufo_pr_tests text_cli_dispatch_test eval_http_client_parity)
+list(APPEND gufo_pr_tests eval_http_client_parity_test)
 list(APPEND gufo_pr_tests text_cli_dispatch_prompt text_cli_dispatch_chat text_cli_dispatch_bench)
 # One test per generation parse corpus file.
 list(REMOVE_ITEM gufo_pr_tests generation_parse_test)
@@ -70,8 +72,8 @@ list(APPEND gufo_pr_tests
   "qwen38_flash_next\.runner_options")
 # END GENERATED MODEL CTEST OVERRIDES
 list(APPEND gufo_pr_tests
-  gufo_version gufo_help serve_cli_test eval_http_test functional_runner_test
-  cache_workloads_test cache_disk_faults_test
+  gufo_version gufo_help serve_cli_test cli_parity_test eval_http_test functional_runner_test
+  cache_workloads_test cache_disk_faults_test cache_tiered_oracle_test
   cache_boundary_test sched_boundary_test
   npu_decoder_plan_test npu_prefill_plan_test kernel_resources_parser_test check_docs_test check_pr_title_test
   cache_growth_test prune_caches_test
@@ -87,7 +89,8 @@ if (WIN32)
   # Linux-only hosted suites: RLIMIT_FSIZE and fork()-based tests, the
   # dup2/mmap/socket fixture tests, the permission-fault disk-store cases,
   # the cache tests that fork or wrap libc symbols, and the 1,250-chunk
-  # per-file fsync stress in component_text_cache_test.
+  # per-file fsync stress in component_text_cache_test, and the CLI parity
+  # goldens, which are recorded on Linux.
   set(gufo_pr_linux_only
     gguf_reader_test gguf_identity_test platform_publish_test
     trace_test http_server_signals_test
@@ -95,7 +98,8 @@ if (WIN32)
     component_text_cache_test eval_http_client_test cache_disk_faults_test
     cache_boundary_test sched_boundary_test cache_adapter_test cache_slot_test
     cache_disk_test
-    cache_streaming_test cache_tiered_test cache_disk_publication_test)
+    cache_streaming_test cache_tiered_test cache_tiered_oracle_test
+    cache_disk_publication_test cli_parity_test)
   list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_linux_only})
   list(REMOVE_ITEM gufo_pr_tests ${gufo_pr_linux_only})
 endif()

@@ -82,6 +82,30 @@ weights (`dspark_fuse`, `dflare_norm`, padded `markov_w1`, `hidden_out`; now
   products quantize their F16 activations to int8 (one scale per 32 values)
   and run on int8 WMMA; this changes only the proposals, never the verified
   tokens.
+- **Attention.** `k_attn_kv` runs one block per KV head and split: each
+  32-key tile of K and V goes once from memory to LDS for the head's 24 query
+  rows (three query heads x 8 block rows; the block rows' own keys rounded to
+  F16). Four waves take the scores with F16 WMMA (keys as rows, the queries
+  in registers), then every wave runs the online softmax and value sums of
+  three rows, and the next tile loads while this one is used. As of November
+  2026 the global layer takes 356 µs at a 16,384-token context and 657 µs at
+  32,000 (747 and 1,415 µs when every query head read its KV head), a window
+  layer about 38 µs.
+- **Q8 inputs.** The kernels that produce a Q8_0 matrix product's input
+  (embed, add-norm, SwiGLU, attention combine) also quantize it in the
+  product's scratch layout (`dsp::QuantOut`, the same values as
+  `k_quant_q8`), so the products (`Gemv8NQ`, `SketchGemvQ`) launch alone.
+- **Sketched head.** Greedy proposals read a two-bit sketch of the head
+  (`dsp::BuildSketch2` at load: four levels per 32-weight group, an 8-bit log
+  step under the row's largest; 42.7 MB) instead of its 160 MB. Each Markov
+  step then gives every row within 10 of the largest sketched logit the dense
+  head's logit, bit for bit (`dsp::RescoreArgmax` repeats `k_gemv_wmma`'s FMA
+  chains and `k_lr_logits8_batch`'s sum), so the proposed token is the dense
+  head's whenever the sketch errs by less than the margin; confidences sum
+  sketched logits for the other rows. On bench and HTTP text the dense
+  argmax was at most 4.9 below the sketch's largest (mean sketch error 1.2,
+  about 200 rows rescored per step), and proposals and acceptance were
+  identical. Sampled proposals, which need every logit, keep the dense head.
 - **Verification.** `Engine::Verify` evaluates the anchor and up to seven
   proposals of one session in one batched-decode graph (decode steps are 8
   rows wide; batches of sessions stay at 4). On global visits up to five rows
@@ -223,6 +247,64 @@ tokens the next turn's render writes; the host's grammar constrains the
 streamed call (`stream_dialect.hpp`). The template writes call arguments
 with sorted keys, so the model emits them alphabetically.
 
+The header's name and the JSON's name can differ: asked to call a tool named
+like one of its own actions, the model writes another verb in the header,
+`read` before `{"name":"edit"}` (also `Read` before `Edit`, `read_file`
+before `edit_file` and `write_file`, `shell` before `apply_patch`), and
+sampled runs sometimes write a command, `cat /tmp/app.py` (#1436). The JSON
+names the call. With tools callable and no response format, the runner
+therefore holds back whatever follows a header until the block shows what it
+is, as llama.cpp, vLLM and SGLang read it: the invoke token makes it a call's
+header, which is dropped, and so does `<|content_text|>` or
+`<|content_thinking|>`; `<|end_message|>`, another header or the end of
+generation (the end-of-turn token or the token limit; the scheduler asks
+`TextModelRunner::HeldText()`) shows it was the block's text. An invoke token
+after a text block's words still starts a call; those words stay content.
+
+The template differs from Thinking Machines' renderer (`tml-renderers`
+0.5.0, `renderers.Inkling2()`) in how it spells numbers, and Gufo follows the
+renderer, as vLLM and SGLang do. Floats are positional for decimal exponents
+in [-5, 16) and otherwise use unpadded exponents: tool declarations write
+`1e+20`, call arguments `1e20`, and `1e-5` is `0.00001` in both (Python's
+`repr` writes `1e-05`). A numeric effort is rounded to thousandths, then to
+hundredths, halves to even (0.125 is "0.12"). The reference refuses integers
+over 64 bits; Gufo keeps them, as the template does. The four render goldens
+that hold such numbers are marked `"spelling": "tml-renderers"`. As of
+November 26, 2026, every other checked prompt matched the renderer's token
+IDs, apart from the header Gufo appends. Across 92 agent prompts the model
+writes that header first with probability at least 1 - 1.1e-8.
+
+vLLM and SGLang add a `tool_choice` instruction that `tml-renderers` does
+not write. The text is the same in both: a required call, a named function
+and `parallel_tool_calls: false` each append one sentence to a leading system
+message, or else to the effort directive. Gufo keeps `tool_choice` out of the
+prompt, so a conversation that switches it stays cached (#619); the grammar
+forces the call. Sampled without a grammar, the model called a tool 0 times
+in 12 for "Hi" and "17 × 23" without the sentence and 12 times in 12 with it.
+Under the grammar alone, its thought decided against a call, and 3 of 6
+forced calls on the arithmetic question asked for the weather in some city.
+With the sentence, every forced call was a search, but thoughts before a
+required call grew (greeting 41-151 tokens without it, 324-757 with it).
+
+A turn is a list of blocks, and the model can think again after an answer
+block: text, then a thought, then text. A block-boundary probe over 184 agent
+replies found this only where the model doubted a finished answer, at 21% in
+that context and about 0 elsewhere. After a call, only further calls followed.
+The reasoning markup sets `repeats`: the parsers move each later thought to
+the reasoning in order, as llama.cpp, vLLM and SGLang return it, so Chat
+Completions joins the thoughts and the text. Responses and Messages stream
+the blocks as separate items. `ChatMessage::parts` replays them in place,
+from Chat `thinking` parts, Messages blocks or consecutive Responses items,
+and each text part renders as its own block, as in the reference.
+`tml-renderers` itself refuses to write a thought after text in OpenAI Chat
+form ("a thinking part after content has no OpenAI Chat form"); its
+`bridge_to_next_turn` keeps the sampled tokens.
+
+The prompt context declares itself independent of the tokenization when it
+holds no images. The host then aligns a replayed answer to the frontier's
+sampled tokens (#1154). The model sometimes samples splits that differ from
+the tokenizer's own, for example " cha", "î", "nes" for "chaînes".
+
 ## Numerical contract
 
 Every optimisation kept the per-output arithmetic: the same dequantisation,
@@ -244,7 +326,8 @@ single-session decode.
 | `inkling2_oracle` | Teacher-forced dumps; `tests/oracle/compare_dumps.py` scores KL and top-1 against a reference dump |
 | `tests/oracle/llama_dump.cpp` | The llama.cpp side of the same dump (CPU backend, or `NGL` layers on the GPU) |
 | `inkling2_spec_test --model GGUF [--dspark DRAFT]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy DSpark on a real chat prompt equal to plain decoding with at least 20% of proposals kept (26% measured) |
-| `inkling2_bench` | Prefill and decode speed, batched decode, `--verify`; `--spec R` verification timing, `--dspark` speculative speed, acceptance and calibration |
+| `inkling2_dspark_head_test` | GPU, no model: the sketched proposal head on random weights; every rescored row equals the dense head's logit bit for bit, the others keep their sketched logits, and an infinite margin reproduces the dense token and confidence |
+| `inkling2_bench` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--dspark` speculative speed, acceptance and calibration |
 
 The GPU tests need the model and run by hand; hosted CI builds the model
 (Linux and Windows) and runs the two CPU tests.

@@ -1,0 +1,16 @@
+Usage: gufo eval [OPTIONS]
+
+Run the pinned Antirez DS4 capability questions against an OpenAI-compatible server.
+
+Endpoint:
+      --base-url <URL>       OpenAI-compatible API root (default: http://127.0.0.1:8080/v1)
+
+Evaluation:
+      --questions <N>        Run the first N pinned cases (default: 75)
+      --greedy               Send temperature: 0 (otherwise omit temperature)
+
+Output:
+      --output <PATH>        Write the sanitized machine-readable JSON result
+
+General:
+  -h, --help                 Print help

@@ -51,18 +51,11 @@ impl HeartbeatCallback {
         func: Option<extern "C" fn(*mut std::ffi::c_void, *const u8, usize)>,
         ctx: *mut std::ffi::c_void,
     ) -> Option<Self> {
-        func.map(|f| Self {
-            func: f,
-            ctx: ctx as usize,
-        })
+        func.map(|f| Self { func: f, ctx: ctx as usize })
     }
 
     fn notify(&self, bytes: &[u8]) {
-        (self.func)(
-            self.ctx as *mut std::ffi::c_void,
-            bytes.as_ptr(),
-            bytes.len(),
-        );
+        (self.func)(self.ctx as *mut std::ffi::c_void, bytes.as_ptr(), bytes.len());
     }
 }
 
@@ -502,10 +495,7 @@ impl GufoHttpStream {
         }
         if self.connected
             && self.started
-            && self
-                .chunk_tx
-                .blocking_send(StreamItem::End(complete))
-                .is_err()
+            && self.chunk_tx.blocking_send(StreamItem::End(complete)).is_err()
         {
             self.connected = false;
         }

@@ -4,9 +4,10 @@
 
 use crate::draft::Reasoning;
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
-use crate::fields::{concat, non_null, number};
+use crate::fields::concat;
 use crate::host;
 use gufo_json::Value;
+use gufo_json::access::{non_null, number};
 
 /// `ParseReasoningEffortName`: the `ReasoningEffort` value of a name.
 pub fn effort_name(value: &str) -> Option<u8> {
@@ -73,10 +74,7 @@ pub fn chat_options(body: &Value, options: &mut Reasoning) -> Outcome<()> {
         let Some(effort) = effort.as_str() else {
             return invalid("'reasoning_effort' must be a string");
         };
-        or_message(
-            assign_effort(options, effort, true),
-            "'reasoning_effort' must be a string",
-        )?;
+        or_message(assign_effort(options, effort, true), "'reasoning_effort' must be a string")?;
     }
     let Some(kwargs) = body.get("chat_template_kwargs") else {
         return Ok(());
@@ -154,10 +152,7 @@ pub fn responses(body: &Value, reasoning: &mut Reasoning) -> Outcome<()> {
         return Ok(());
     };
     let Some(object) = value.as_object() else {
-        return Err(bad_request(
-            "invalid_reasoning",
-            "'reasoning' must be an object",
-        ));
+        return Err(bad_request("invalid_reasoning", "'reasoning' must be an object"));
     };
     for (key, value) in object.members() {
         if key == "summary" {
@@ -202,14 +197,9 @@ pub fn messages_thinking(body: &Value, reasoning: &mut Reasoning) -> Outcome<()>
     let Some(thinking) = body.get("thinking") else {
         return Ok(());
     };
-    let kind = thinking
-        .as_object()
-        .and_then(|_| thinking.get("type"))
-        .and_then(Value::as_str);
+    let kind = thinking.as_object().and_then(|_| thinking.get("type")).and_then(Value::as_str);
     let Some(kind @ ("enabled" | "adaptive" | "disabled")) = kind else {
-        return Err(compatibility(
-            "'thinking.type' must be enabled, adaptive, or disabled",
-        ));
+        return Err(compatibility("'thinking.type' must be enabled, adaptive, or disabled"));
     };
     if let Some(budget) = thinking.get("budget_tokens") {
         let value = number(budget);
@@ -230,9 +220,7 @@ pub fn messages_thinking(body: &Value, reasoning: &mut Reasoning) -> Outcome<()>
     if let Some(display) = thinking.get("display")
         && !matches!(display.as_str(), Some("summarized" | "omitted" | "updates"))
     {
-        return Err(compatibility(
-            "'thinking.display' must be summarized, omitted, or updates",
-        ));
+        return Err(compatibility("'thinking.display' must be summarized, omitted, or updates"));
     }
     if kind != "adaptive" {
         reasoning.enabled = Some(kind == "enabled");
@@ -251,18 +239,12 @@ pub fn messages_output_config(body: &Value, reasoning: &mut Reasoning) -> Outcom
     };
     for (key, value) in object.members() {
         if key != "effort" {
-            return Err(compatibility(concat(&[
-                "unsupported output_config member: ",
-                key,
-            ])?));
+            return Err(compatibility(concat(&["unsupported output_config member: ", key])?));
         }
         if matches!(value, Value::Null) {
             continue;
         }
-        let effort = value
-            .as_str()
-            .filter(|effort| *effort != "minimal")
-            .and_then(effort_name);
+        let effort = value.as_str().filter(|effort| *effort != "minimal").and_then(effort_name);
         let Some(effort) = effort else {
             return Err(compatibility(
                 "'output_config.effort' must be low, medium, high, xhigh, or max",
@@ -314,12 +296,7 @@ mod tests {
 
     #[test]
     fn budgets_keep_minus_one_and_bound_the_rest() {
-        assert_eq!(
-            decode(r#"{"reasoning_budget_tokens":-1}"#)
-                .unwrap()
-                .budget_tokens,
-            None
-        );
+        assert_eq!(decode(r#"{"reasoning_budget_tokens":-1}"#).unwrap().budget_tokens, None);
         assert_eq!(
             decode(r#"{"reasoning_budget_tokens":null,"thinking_budget_tokens":5}"#)
                 .unwrap()

@@ -5,16 +5,16 @@
 use crate::Defaults;
 use crate::chat::{field, parse_body, thinking_argument};
 use crate::content::responses_parts;
-use crate::draft::{Draft, Message, Role, ToolChoice, Tools};
+use crate::draft::{Draft, Message, Part, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
 use crate::fields::{
-    append, body_view, concat, copy, member_str, member_str_or, non_null, push, take_text,
-    write_key, write_value,
+    append, body_view, concat, copy, member_str_or, push, take_text, write_key, write_value,
 };
 use crate::host::{Host, HostField};
 use crate::message::{Content, historical, message};
 use crate::reasoning;
 use crate::tool_choice::parse_tool_controls;
+use gufo_json::access::{member_str, non_null};
 use gufo_json::{Numbers, Object, Value};
 
 /// `cache_prompt`, `cache_persist` and `return_progress`: null keeps the
@@ -38,10 +38,7 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
             if member_str(item, "type") != "namespace" || name.is_empty() {
                 continue;
             }
-            let nested = item
-                .get("tools")
-                .and_then(Value::as_array)
-                .ok_or(Failure::Internal)?;
+            let nested = item.get("tools").and_then(Value::as_array).ok_or(Failure::Internal)?;
             for tool in nested {
                 if member_str(tool, "type") == "function" {
                     let pair = (copy(member_str(tool, "name"))?, copy(name)?);
@@ -63,10 +60,7 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
     reasoning::budget(body, &mut draft.reasoning)?;
     if let Some(text) = non_null(body, "text") {
         let Some(object) = text.as_object() else {
-            return Err(bad_request(
-                "invalid_response_format",
-                "'text' must be an object",
-            ));
+            return Err(bad_request("invalid_response_format", "'text' must be an object"));
         };
         for (key, value) in object.members() {
             if key == "verbosity" {
@@ -95,19 +89,15 @@ fn is_function_item(kind: &str) -> bool {
 pub fn item(item: &mut Value, host: &mut impl Host) -> Outcome<Message> {
     let kind = member_str(item, "type");
     if is_function_item(kind) {
-        let Some(id) = item
-            .get("call_id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
+        let Some(id) = item.get("call_id").and_then(Value::as_str).filter(|id| !id.is_empty())
         else {
             return invalid("function items require a nonempty call_id");
         };
         let id = copy(id)?;
         if kind == "function_call" || kind == "custom_tool_call" {
             let call = if kind == "custom_tool_call" {
-                let Some(input) = item
-                    .get("input")
-                    .filter(|input| matches!(input, Value::String(_)))
+                let Some(input) =
+                    item.get("input").filter(|input| matches!(input, Value::String(_)))
                 else {
                     return invalid("historical custom tool calls require string input");
                 };
@@ -148,6 +138,22 @@ fn rewritten_message(converted: &mut Value, host: &mut impl Host) -> Outcome<Mes
         None => Content::Chat,
     };
     message(converted, content, host)
+}
+
+/// Gives `message` the parts of its legacy shape (its thought, then its
+/// text) unless it records them already.
+fn legacy_parts(message: &mut Message) -> Outcome<()> {
+    if !message.parts.is_empty() {
+        return Ok(());
+    }
+    message.parts.try_reserve(2)?;
+    if !message.thought.is_empty() {
+        message.parts.push(Part { thought: true, end: message.thought.len() });
+    }
+    if !message.content.is_empty() {
+        message.parts.push(Part { thought: false, end: message.content.len() });
+    }
+    Ok(())
 }
 
 /// The Responses branch of `ReadTextMessages`; `Failure::Invalid` with an
@@ -203,7 +209,20 @@ fn input_messages(
                     _ => return invalid(""),
                 }
             }
-            flush(messages, &mut deferred, reasoning)?;
+            match messages.last_mut() {
+                // A thought after the answer of the same turn, as a model that
+                // writes its turn as blocks returns it: one item each.
+                Some(last)
+                    if deferred.is_empty()
+                        && last.role == Role::Assistant
+                        && !last.content.is_empty()
+                        && last.calls.is_empty() =>
+                {
+                    legacy_parts(last)?;
+                    last.thought_part(&reasoning.thought)?;
+                }
+                _ => flush(messages, &mut deferred, reasoning)?,
+            }
             continue;
         }
         let role = member_str(value, "role");
@@ -215,9 +234,7 @@ fn input_messages(
             return invalid("");
         }
         let message = item(value, host)?;
-        let after_assistant = messages
-            .last()
-            .is_some_and(|last| last.role == Role::Assistant);
+        let after_assistant = messages.last().is_some_and(|last| last.role == Role::Assistant);
         if matches!(message.role, Role::System | Role::Developer) && after_assistant {
             push(&mut deferred, message)?;
             continue;
@@ -229,7 +246,35 @@ fn input_messages(
                     && last.content.is_empty()
                     && !last.thought.is_empty() =>
             {
+                // The item's own thought is not kept here, so neither are its
+                // thought parts.
+                if !message.parts.is_empty() {
+                    legacy_parts(last)?;
+                    let text = message.parts.iter().filter(|part| !part.thought);
+                    last.parts.try_reserve(text.clone().count())?;
+                    last.parts.extend(text);
+                }
                 last.content = message.content;
+            }
+            // The answer after a later thought of the same turn. An item that
+            // brings its own thought starts a turn instead.
+            Some(last)
+                if message.role == Role::Assistant
+                    && message.thought.is_empty()
+                    && last.role == Role::Assistant
+                    && last.parts.last().is_some_and(|part| part.thought)
+                    && !last.content.is_empty()
+                    && last.calls.is_empty() =>
+            {
+                if message.parts.is_empty() {
+                    last.text_part(&message.content)?;
+                } else {
+                    let mut begin = 0;
+                    for part in message.parts.iter().filter(|part| !part.thought) {
+                        last.text_part(&message.content[begin..part.end])?;
+                        begin = part.end;
+                    }
+                }
             }
             _ => flush(messages, &mut deferred, message)?,
         }

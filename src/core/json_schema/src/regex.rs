@@ -71,12 +71,7 @@ impl Expression {
     }
 
     fn new(kind: Kind, children: Vec<Id>, low: Id, high: Id) -> Self {
-        Self {
-            kind,
-            children,
-            low,
-            high,
-        }
+        Self { kind, children, low, high }
     }
 }
 
@@ -132,20 +127,14 @@ impl Expressions {
         let minimum = match node.kind {
             Kind::Empty => infinite,
             Kind::Chars => 1,
-            Kind::Or => node
-                .children
-                .iter()
-                .map(|&c| self.minimums[c as usize])
-                .fold(infinite, u64::min),
+            Kind::Or => {
+                node.children.iter().map(|&c| self.minimums[c as usize]).fold(infinite, u64::min)
+            }
             Kind::Concat => node
                 .children
                 .iter()
                 .fold(0, |sum, &c| infinite.min(sum + self.minimums[c as usize])),
-            Kind::And => node
-                .children
-                .iter()
-                .map(|&c| self.minimums[c as usize])
-                .fold(0, u64::max),
+            Kind::And => node.children.iter().map(|&c| self.minimums[c as usize]).fold(0, u64::max),
             Kind::Repeat => {
                 infinite.min(self.minimums[node.children[0] as usize] * u64::from(node.low))
             }
@@ -165,12 +154,7 @@ impl Expressions {
         self.word_boundaries = true;
         // Include word membership in the DFA alphabet.
         self.chars(words())?;
-        self.add(Expression::new(
-            Kind::Boundary,
-            Vec::new(),
-            u32::from(positive),
-            0,
-        ))
+        self.add(Expression::new(Kind::Boundary, Vec::new(), u32::from(positive), 0))
     }
 
     fn chars(&mut self, mut set: Chars) -> Result<Id> {
@@ -215,11 +199,8 @@ impl Expressions {
                     continue;
                 }
             } else {
-                let (absorbing, identity) = if kind == Kind::Or {
-                    (self.all, self.empty)
-                } else {
-                    (self.empty, self.all)
-                };
+                let (absorbing, identity) =
+                    if kind == Kind::Or { (self.all, self.empty) } else { (self.empty, self.all) };
                 if part == absorbing {
                     return Ok(part);
                 }
@@ -240,11 +221,7 @@ impl Expressions {
             for &part in &flat {
                 let node = &self.nodes[part as usize];
                 if node.kind == Kind::Not && flat.binary_search(&node.children[0]).is_ok() {
-                    return Ok(if kind == Kind::Or {
-                        self.all
-                    } else {
-                        self.empty
-                    });
+                    return Ok(if kind == Kind::Or { self.all } else { self.empty });
                 }
             }
         }
@@ -345,11 +322,7 @@ impl Expressions {
             Kind::Repeat => {
                 let child = node.children[0];
                 let derivative = self.derive(child, cp, at_start, previous_word)?;
-                let high = if node.high == INFINITE {
-                    INFINITE
-                } else {
-                    node.high - 1
-                };
+                let high = if node.high == INFINITE { INFINITE } else { node.high - 1 };
                 let rest = self.repeat(child, node.low.saturating_sub(1), high)?;
                 self.combine(Kind::Concat, vec![derivative, rest])?
             }
@@ -385,14 +358,7 @@ struct Syntax {
 
 impl Syntax {
     fn new(kind: SyntaxKind) -> Self {
-        Self {
-            kind,
-            atom: 0,
-            low: 0,
-            high: 0,
-            assertion: false,
-            children: Vec::new(),
-        }
+        Self { kind, atom: 0, low: 0, high: 0, assertion: false, children: Vec::new() }
     }
 }
 
@@ -415,12 +381,7 @@ impl<'a> Parser<'a> {
             return Err(crate::error::Failure::NoMemory);
         }
         text.extend(decoded.chars().map(u32::from));
-        Ok(Self {
-            e,
-            sets,
-            text,
-            position: 0,
-        })
+        Ok(Self { e, sets, text, position: 0 })
     }
 
     fn parse(&mut self) -> Result<Id> {
@@ -623,19 +584,13 @@ impl<'a> Parser<'a> {
         }
         while !self.is(b']') {
             let cp = self.take()?;
-            let mut chars = if cp == u32::from(b'\\') {
-                self.escape(true)?
-            } else {
-                Chars::single(cp)
-            };
+            let mut chars =
+                if cp == u32::from(b'\\') { self.escape(true)? } else { Chars::single(cp) };
             if self.is(b'-') && self.at(self.position + 1) != u32::from(b']') {
                 self.position += 1;
                 let cp = self.take()?;
-                let end = if cp == u32::from(b'\\') {
-                    self.escape(true)?
-                } else {
-                    Chars::single(cp)
-                };
+                let end =
+                    if cp == u32::from(b'\\') { self.escape(true)? } else { Chars::single(cp) };
                 match (chars.first(), end.first()) {
                     (Some(first), Some(last))
                         if chars.size() == 1 && end.size() == 1 && first <= last =>
@@ -729,28 +684,17 @@ impl<'a> Parser<'a> {
                     _ => atom.atom = self.e.chars(Chars::single(cp))?,
                 }
                 let quantifier = self.peek();
-                if [b'*', b'+', b'?', b'{']
-                    .map(u32::from)
-                    .contains(&quantifier)
-                {
+                if [b'*', b'+', b'?', b'{'].map(u32::from).contains(&quantifier) {
                     self.position += 1;
                     let mut repeated = Syntax::new(SyntaxKind::Repeat);
                     repeated.low = Id::from(quantifier == u32::from(b'+'));
-                    repeated.high = if quantifier == u32::from(b'?') {
-                        1
-                    } else {
-                        INFINITE
-                    };
+                    repeated.high = if quantifier == u32::from(b'?') { 1 } else { INFINITE };
                     if quantifier == u32::from(b'{') {
                         repeated.low = self.count()?;
                         repeated.high = repeated.low;
                         if self.is(b',') {
                             self.position += 1;
-                            repeated.high = if self.is(b'}') {
-                                INFINITE
-                            } else {
-                                self.count()?
-                            };
+                            repeated.high = if self.is(b'}') { INFINITE } else { self.count()? };
                         }
                         if self.take()? != u32::from(b'}') || repeated.high < repeated.low {
                             return invalid("invalid regex repetition");
@@ -909,22 +853,15 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
         classes: alphabet.len(),
     };
     states.intern((root, true, false), 0)?;
-    let representatives: Vec<u32> = alphabet
-        .iter()
-        .map(|chars| chars.first().unwrap_or(0))
-        .collect();
+    let representatives: Vec<u32> =
+        alphabet.iter().map(|chars| chars.first().unwrap_or(0)).collect();
     let mut accepting: Vec<u8> = Vec::new();
     let mut next: Vec<Id> = Vec::new();
     let mut i = 0;
     while i < states.pending.len() {
         let (expression, at_start, previous_word) = states.pending[i];
         let depth = states.depths[i];
-        accepting.push(u8::from(e.nullable(
-            expression,
-            at_start,
-            previous_word,
-            false,
-        )));
+        accepting.push(u8::from(e.nullable(expression, at_start, previous_word, false)));
         i += 1;
         // BFS discovers each state at its minimum reachable length. Beyond the
         // schema's maxLength no transition can contribute to an accepted value.
@@ -937,10 +874,7 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
             next.push(if derivative == e.empty {
                 DEAD
             } else {
-                states.intern(
-                    (derivative, false, e.word_boundaries && word(cp)),
-                    depth + 1,
-                )?
+                states.intern((derivative, false, e.word_boundaries && word(cp)), depth + 1)?
             });
         }
     }
@@ -982,12 +916,7 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
             *target = DEAD;
         }
     }
-    let maximum_suffix = distance
-        .iter()
-        .copied()
-        .filter(|&d| d != DEAD)
-        .max()
-        .unwrap_or(0);
+    let maximum_suffix = distance.iter().copied().filter(|&d| d != DEAD).max().unwrap_or(0);
     Ok(Dfa {
         alphabet,
         next,

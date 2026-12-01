@@ -2,10 +2,11 @@
 
 use crate::draft::{ToolChoice, Tools};
 use crate::error::{Outcome, bad_request, invalid};
-use crate::fields::{copy, member_str};
+use crate::fields::copy;
 use crate::host::Host;
 use crate::tools::parse_tools;
 use gufo_json::Value;
+use gufo_json::access::member_str;
 
 /// `ParseToolChoice`.
 fn parse_choice(value: Option<&Value>, tools: &mut Tools) -> Outcome<()> {
@@ -62,10 +63,7 @@ pub fn parse_tool_controls(
         && !(nullable_parallel && matches!(parallel, Value::Null))
     {
         let Some(parallel) = parallel.as_bool() else {
-            return Err(bad_request(
-                "invalid_tools",
-                "'parallel_tool_calls' must be a boolean",
-            ));
+            return Err(bad_request("invalid_tools", "'parallel_tool_calls' must be a boolean"));
         };
         tools.parallel = Some(parallel);
     }

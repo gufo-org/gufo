@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -106,16 +107,55 @@ public:
                      bool ram_enabled = true,
                      TextRunnerExpertCacheClaim experts = {});
   ~ComponentTextCache();
+  // Tests only. While one is alive, caches constructed on its thread wait at
+  // most `other_cap` for another conversation's disk writes that read the
+  // slot an acquire takes, in place of 1.5 s: a test write may take longer
+  // than that on a loaded host.
+  class WriteWaitTesting {
+  public:
+    explicit WriteWaitTesting(std::chrono::milliseconds other_cap);
+    ~WriteWaitTesting();
+    WriteWaitTesting(const WriteWaitTesting&) = delete;
+    WriteWaitTesting& operator=(const WriteWaitTesting&) = delete;
+    std::chrono::milliseconds other_cap;
+
+  private:
+    const WriteWaitTesting* previous_;
+  };
+  // Tests only. While one is alive, caches constructed on its thread use
+  // `allowance_bytes` in place of cache::DiskMetadataAllowance and pass their
+  // disk store to `recovered` before fitting recovered checkpoints to it.
+  class DiskMetadataTesting {
+  public:
+    explicit DiskMetadataTesting(
+        std::size_t allowance_bytes,
+        std::function<void(cache::DiskStore&)> recovered = {});
+    ~DiskMetadataTesting();
+    DiskMetadataTesting(const DiskMetadataTesting&) = delete;
+    DiskMetadataTesting& operator=(const DiskMetadataTesting&) = delete;
+    std::size_t allowance_bytes;
+    std::function<void(cache::DiskStore&)> recovered;
+
+  private:
+    const DiskMetadataTesting* previous_;
+  };
   // With `state_tokens`, the session the prompt lands on claims them from
   // the shared state budget (StateAccount::Claim), drawing on
   // `reservation` first. Throws StateMemoryShort when the budget cannot
-  // cover them; the scheduler reserves first, so it does not.
+  // cover them; the scheduler reserves first, so it does not. A restore's
+  // copies run through `run_copies` only when restores_beside_decode(); a
+  // wait for disk writes that read the slot in place runs through it
+  // whenever given, since it touches no stream, and calls the cancellation
+  // check on the thread that runs it, not only on the caller's. That wait
+  // skips `waited_checkpoint`, a write the caller already waited for as long
+  // as it is worth; 0 skips none.
   [[nodiscard]] std::unique_ptr<Lease> Acquire(
       std::span<const ContinuationToken>, const std::function<bool()>&,
       std::shared_ptr<const TextPromptContext>, bool, std::size_t, bool,
       bool persist = true, std::size_t state_tokens = 0,
       mem::StateReservation* reservation = nullptr,
-      const RestoreRunner& run_copies = {});
+      const RestoreRunner& run_copies = {},
+      std::uint64_t waited_checkpoint = 0);
   // Whether sessions share their demand-mapped state (#715).
   [[nodiscard]] bool shared_state() const noexcept;
   // Whether restores copy where decode work cannot hold them up, and so may

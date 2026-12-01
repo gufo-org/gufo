@@ -25,14 +25,16 @@ typedef enum GufoBase64Status {
 } GufoBase64Status;
 
 /* Encodes len bytes into out_len characters; out_len must be
-   ceil(len / 3) * 4. */
+   ceil(len / 3) * 4. Output may be uninitialized and is completely written
+   on success. */
 GufoBase64Status gufo_base64_encode(const uint8_t* bytes, size_t len,
                                     uint8_t* out, size_t out_len);
 
 /* Decodes len characters into out, which holds at least len / 4 * 3 bytes,
-   and stores the decoded length in *written (0 on an error). With canonical,
-   the bits that padding hides must be zero; more than max_decoded bytes is
-   GUFO_BASE64_TOO_LONG. */
+   and stores the decoded length in *written (0 on an error). Output may be
+   uninitialized. On success only the decoded prefix is initialized. With
+   canonical, the bits that padding hides must be zero; more than max_decoded
+   bytes is GUFO_BASE64_TOO_LONG. */
 GufoBase64Status gufo_base64_decode(const uint8_t* text, size_t len,
                                     bool canonical, size_t max_decoded,
                                     uint8_t* out, size_t out_len,

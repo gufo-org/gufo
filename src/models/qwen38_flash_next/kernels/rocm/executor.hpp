@@ -6,6 +6,7 @@
 #include <hipblas/hipblas.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -172,6 +173,7 @@ private:
     float* state{nullptr};         ///< [v_heads][d][d]
     RollbackRows conv_snapshots;   ///< [max_spec-1][kernel-1][channels]
     RollbackRows state_snapshots;  ///< [max_spec-1][v_heads][d][d]
+    float* ring{nullptr};          ///< GdnChainWords' update rows of this layer
   };
   struct AttentionState {
     const qwen::vision::DeviceRope* rope{nullptr};
@@ -188,6 +190,8 @@ private:
     std::uint32_t mtp_position;  ///< first position of the draft batch
     std::int32_t hidden_row;     ///< kept trunk row the draft reads, or -1
     std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
+    std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
+    GdnChainWords gdn_chain;     ///< the fused route's chained state
   };
   struct MtpState {
     __half* k_cache{nullptr};
@@ -229,6 +233,21 @@ private:
   mutable NgramCounters ngram_counters_;
   std::uint32_t spec_base_{0};    ///< position before the speculative batch
   std::uint32_t spec_tokens_{0};  ///< tokens of the pending speculative batch
+  /// Kept rows of a rollback whose recurrent state and convolution history
+  /// the next decode pass rebuilds from the rollback rows (GdnPending), or
+  /// 0. Until then those buffers still hold the verification's last rows;
+  /// Executor::MaterializeGdn() applies the rollback for any other reader.
+  mutable std::atomic<std::uint32_t> gdn_pending_{0};
+  /// The chained recurrent state (GdnChainWords) of decode passes: update
+  /// rows from ring slot chain_start_ that the state in memory still lacks,
+  /// and the kept rows of the last chained verification's convolution
+  /// history, or 0. MaterializeGdn() applies both.
+  mutable std::uint32_t chain_start_{0};
+  mutable std::uint32_t chain_rows_{0};
+  mutable std::uint32_t gdn_conv_pending_{0};
+  /// The pending speculative batch chained its recurrent state.
+  bool chain_spec_{false};
+  float* ring_allocation_{nullptr};
   MtpState mtp_;
   Control* control_{nullptr};
   std::uint32_t blocks_{0};  ///< host shadow of Control::blocks
@@ -254,6 +273,9 @@ private:
   std::function<bool()> is_cancelled_;
   std::vector<float*> rollback_allocations_;
   std::uint32_t rollback_depth_{0};
+  /// Device copy of every layer's state_snapshots, then conv_snapshots
+  /// ([2][num_layers]), which GdnPending reads; updated as rows are added.
+  RollbackRows* rollback_table_{nullptr};
   void TrimRollback(std::uint32_t depth) noexcept;
   mutable std::shared_ptr<SnapshotRegistry> snapshots_;
   mutable std::shared_ptr<const SnapshotLineage> snapshot_lineage_;
@@ -473,6 +495,15 @@ public:
   [[nodiscard]] bool Rollback(Session& session, std::uint32_t keep,
                               std::string* error_msg,
                               float* logits = nullptr) const;
+  /// Applies a rollback the next decode pass would otherwise rebuild
+  /// (Session::gdn_pending_) to the session's recurrent state and
+  /// convolution history, and waits for it. Every reader of those buffers
+  /// other than a decode Forward calls this first.
+  /// With `chain` false, the chained state (Session::chain_rows_) and its
+  /// history stay pending (Rollback trims them instead).
+  [[nodiscard]] bool MaterializeGdn(const Session& session,
+                                    std::string* error_msg = nullptr,
+                                    bool chain = true) const;
 
   /// Runs the draft block over `tokens` (at most max_batch) at the session's
   /// MTP position. The hidden input of token i is the trunk residual of row
@@ -783,6 +814,13 @@ private:
                         std::string* error_msg, bool last_only,
                         bool projections_ready, bool project_output,
                         PassCheckpoints checkpoints) const;
+  /// Queues reads of the first `bytes` of each weight on prefetch_stream_
+  /// once the main stream reaches this point (decode passes only).
+  void Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
+                std::size_t a_bytes, const DeviceTensor* b = nullptr,
+                std::size_t b_bytes = 0) const;
+  /// Orders the main stream after the queued prefetches.
+  void JoinPrefetch() const;
   /// Orders the main stream after the work queued on side_stream_.
   bool JoinSide(std::string* error_msg) const;
   /// Routing, then the MoeFfn stage (stages_).
@@ -802,6 +840,8 @@ private:
   /// to the following combine when `out` is s_.block_out.
   void MoeEpilogueRows(float* out, std::uint32_t n_tokens,
                        bool half_down) const;
+  /// The F32 epilogue MoeEpilogueRows left to the combine, into s_.block_out.
+  void PendingMoeEpilogue(std::uint32_t n_tokens) const;
   /// Whether MoeExperts takes the routed F16 WMMA route, whose epilogue the
   /// following combine absorbs (see Moe).
   bool WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const;
@@ -820,8 +860,11 @@ private:
   DeviceTensor DraftTable(const Session& session) const noexcept;
   /// Small-head draft logits: prefix rows, then the table rows with empty
   /// slots at -infinity.
+  /// With `sketch` (a greedy draft: only its argmax and confidence are
+  /// read), the prefix rows near the argmax are exact and the rest come
+  /// from DeviceModel::draft_sketch().
   bool DraftLogits(const Session& session, const float* x, float* logits,
-                   std::string* error_msg) const;
+                   bool sketch, std::string* error_msg) const;
   /// Selects the greedy token or compact candidates from MTP draft logits.
   /// With `draft`, the logits come from that session's small head and the
   /// returned IDs are remapped to token IDs.
@@ -877,6 +920,32 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::flash_next::Stages* stages_{nullptr};
+  /// Rollbacks of a verification leave the recurrent state for the next
+  /// decode pass to rebuild (Session::gdn_pending_); only with the GGUF
+  /// stages, which read that state through GatedDeltaNet alone.
+  bool lazy_rollback_{false};
+  /// The pending-rollback word a Forward's GatedDeltaNet launches read
+  /// (Session::Control::gdn_keep), or null outside Forward.
+  mutable const std::uint32_t* gdn_keep_{nullptr};
+  /// The chain words a Forward's fused GatedDeltaNet launches read, or null
+  /// when the pass does not chain its recurrent state.
+  mutable const GdnChainWords* gdn_chain_{nullptr};
+  mutable const RollbackRows* gdn_table_{nullptr};
+  mutable const Session::LinearState* gdn_layers_{nullptr};
+  /// The GdnPending of layer state `s` of the Forward in progress (none
+  /// outside one).
+  [[nodiscard]] GdnPending PendingFor(const Session::LinearState& s) const {
+    if (gdn_keep_ == nullptr)
+      return {};
+    const auto il = static_cast<std::size_t>(&s - gdn_layers_);
+    return {gdn_keep_, gdn_table_ + il, gdn_table_ + config().num_layers + il,
+            gdn_chain_, gdn_chain_ != nullptr ? s.ring : nullptr};
+  }
+  [[nodiscard]] bool UploadRollbackTable(Session& session,
+                                         std::string* error_msg) const;
+  /// Allocates every linear layer's Session::LinearState::ring.
+  [[nodiscard]] bool AllocateGdnRing(Session& session,
+                                     std::string* error_msg) const;
   ext::qwen::flash_next::DefaultStagesImpl stage_impl_{};
   ext::qwen::flash_next::DefaultStages stage_defaults_{&stage_impl_};
   void* stage_scratch_{nullptr};
@@ -915,6 +984,18 @@ private:
   hipEvent_t side_start_{nullptr};
   hipEvent_t side_done_{nullptr};
   mutable bool side_pending_{false};  ///< side_done_ not yet waited on
+  /// The weights the kernel after the next fused decode mixer reads.
+  mutable const DeviceTensor* mix_next_{nullptr};
+  /// Decode weight prefetch (Prefetch): a read-only side stream that warms
+  /// the last-level cache with the weights a later kernel of the pass reads,
+  /// while short latency-bound kernels leave DRAM idle.
+  hipStream_t prefetch_stream_{nullptr};
+  hipEvent_t prefetch_fork_{nullptr};
+  hipEvent_t prefetch_done_{nullptr};
+  mutable bool prefetch_pending_{false};
+  /// Set with decode_overlap_ (Create): both depend on cheap cross-stream
+  /// dependencies inside decode graphs.
+  bool decode_prefetch_{false};
   /// Whether 1-8-row decode passes run the shared expert on side_stream_.
   /// Their graphs then fork and join once per MoE layer, and what those two
   /// cross-stream dependencies cost depends on the runtime. On Linux/ROCm
@@ -1166,6 +1247,11 @@ private:
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.
   mutable bool moe_pending_{false};
+  /// Set around a decode pass's Moe whose combine joins the next fused
+  /// mixer (see ForwardBody): its F32 epilogue may then run in that launch.
+  mutable bool moe_defer_ok_{false};
+  /// Set by MoeEpilogueRows when it left the F32 epilogue to Combine.
+  mutable bool moe_vec_pending_{false};
   /// Set before an attention-side combine whose FFN combine fuses the MoE
   /// epilogue: that combine may then leave its residual update to the next
   /// one (res_deferred_), which reads s_.block_out and s_.hc_defer_w.
@@ -1213,6 +1299,9 @@ private:
     float* xn{nullptr};
     void* xn_q8{nullptr};
     std::uint32_t n{0};
+    /// block_out is the MoE epilogue's, still to be computed from its slot
+    /// rows (see MoeEpilogueRows).
+    bool moe{false};
   };
   mutable PendingCombine pending_combine_;
   mutable std::vector<std::uint32_t> hook_layers_;
@@ -1224,7 +1313,10 @@ private:
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};  ///< HcMixQ8Fused's counters (zeroed)
+  void* hc_fused_state_{nullptr};       ///< HcMixQ8Fused's counters (zeroed)
+  void* gdn_fused_state_{nullptr};      ///< GatedDeltaNet's fused-pass counters
+  void* router_fused_state_{nullptr};   ///< RouterFused's counters
+  void* indexer_fused_state_{nullptr};  ///< IndexerDecodeFused's counters
 };
 
 }  // namespace gufo::models::qwen38_flash_next::rocm

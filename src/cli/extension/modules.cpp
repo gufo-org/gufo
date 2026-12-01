@@ -2,17 +2,21 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
 #include "src/cli/extension/store.hpp"
+#include "src/core/crypto/sha256.hpp"
 #include "src/core/platform/module.hpp"
 
 namespace gufo::cli::extension_modules {
@@ -22,6 +26,28 @@ using ManifestFn = const char* (*)();
 using RegisterFn = void (*)(ext::Registry*, const char*);
 
 std::atomic<bool> g_disabled{false};
+
+// The in-tree extensions built into this executable that a module may list in
+// `depends`, each with the identity its dependents are built against ("" for
+// one that exports nothing). Empty where modules cannot have dependencies.
+const std::vector<std::pair<std::string, std::string>>& HostExtensions() {
+  // `name=identity` pairs joined by commas (gufo_extension_host_identities).
+  static const auto extensions = [] {
+    std::vector<std::pair<std::string, std::string>> parsed;
+    std::string_view text = GUFO_EXTENSION_HOST_EXTENSIONS;
+    while (!text.empty()) {
+      const auto comma = text.find(',');
+      const auto pair = text.substr(0, comma);
+      const auto equals = pair.find('=');
+      parsed.emplace_back(std::string(pair.substr(0, equals)),
+                          std::string(pair.substr(equals + 1)));
+      text = comma == std::string_view::npos ? std::string_view{}
+                                             : text.substr(comma + 1);
+    }
+    return parsed;
+  }();
+  return extensions;
+}
 
 struct Module {
   std::string name;
@@ -41,6 +67,7 @@ ext::Capability ParseCapability(const std::string& name) {
           {"image_generation", ext::Capability::kImageGeneration},
           {"video_generation", ext::Capability::kVideoGeneration},
           {"decision", ext::Capability::kDecision},
+          {"rerank", ext::Capability::kRerank},
       };
   const auto found = kCapabilities.find(name);
   if (found == kCapabilities.end())
@@ -121,7 +148,7 @@ Module Load(const std::filesystem::path& path) {
       reinterpret_cast<BuildIdFn>(symbol("gufo_ext_module_build_id_v1"))();
   module.manifest = json::parse(
       reinterpret_cast<ManifestFn>(symbol("gufo_ext_module_manifest_v1"))());
-  const auto expected = extension_store::ModuleBuildId(module.manifest);
+  const auto expected = ModuleBuildId(module.manifest);
   if (build_id != expected)
     throw std::runtime_error(path.string() + " was built for build identity " +
                              std::string(build_id) + ", this gufo expects " +
@@ -149,8 +176,8 @@ const std::vector<Module>& Modules() {
       return;
     }
     try {
-      const auto store = extension_store::StoreDirectory();
-      for (const auto& installed : extension_store::Read(store)) {
+      std::filesystem::path store;
+      for (const auto& installed : extension_store::ReadStore(store)) {
         std::filesystem::path path;
         try {
           // Checked before loading: a module whose dependency this gufo
@@ -188,6 +215,33 @@ const std::vector<Module>& Modules() {
 }
 }  // namespace
 
+std::string_view HostBuildId() {
+  return GUFO_EXTENSION_BUILD_ID;
+}
+
+std::string ModuleBuildId(const json::Value& manifest) {
+  std::vector<std::string> depends;
+  if (const auto* array = manifest.find("depends");
+      array && array->is_array()) {
+    for (const auto& value : array->items())
+      depends.push_back(value.get_str());
+  }
+  std::ranges::sort(depends);
+  std::string lines;
+  for (const auto& dependency : depends) {
+    for (const auto& [name, identity] : HostExtensions()) {
+      if (name == dependency && !identity.empty())
+        lines += "host_extension=" + name + ":" + identity + "\n";
+    }
+  }
+  const std::string base(HostBuildId());
+  if (lines.empty())
+    return base;
+  const auto material = base + "\n" + lines;
+  return crypto::Sha256Hex(std::span(
+      reinterpret_cast<const std::uint8_t*>(material.data()), material.size()));
+}
+
 void Disable() {
   g_disabled = true;
 }
@@ -212,7 +266,7 @@ void CheckConflicts(const json::Value& manifest, const json::Value& other) {
 
 std::vector<std::string> HostExtensionNames() {
   std::vector<std::string> names;
-  for (const auto& [name, identity] : extension_store::HostExtensions())
+  for (const auto& [name, identity] : HostExtensions())
     names.push_back(name);
   return names;
 }

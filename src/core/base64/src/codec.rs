@@ -1,6 +1,8 @@
 //! Standard base64 (RFC 4648, section 4): the alphabet `A-Z a-z 0-9 + /`
 //! with `=` padding.
 
+use std::mem::MaybeUninit;
+
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Not a digit; `=` included.
@@ -42,15 +44,23 @@ pub fn encoded_len(len: usize) -> Option<usize> {
 
 /// Encodes `bytes` into `out`, which holds exactly `encoded_len` characters.
 pub fn encode(bytes: &[u8], out: &mut [u8]) {
+    encode_into(bytes, out, std::convert::identity);
+}
+
+pub(crate) fn encode_uninit(bytes: &[u8], out: &mut [MaybeUninit<u8>]) {
+    encode_into(bytes, out, MaybeUninit::new);
+}
+
+fn encode_into<T>(bytes: &[u8], out: &mut [T], byte: impl Fn(u8) -> T) {
     let mut quads = out.chunks_exact_mut(4);
     for (group, quad) in bytes.chunks(3).zip(&mut quads) {
         let at = |i: usize| group.get(i).copied().map_or(0, u32::from);
         let word = at(0) << 16 | at(1) << 8 | at(2);
         let digit = |shift: u32| ALPHABET[(word >> shift) as usize & 63];
-        quad[0] = digit(18);
-        quad[1] = digit(12);
-        quad[2] = if group.len() > 1 { digit(6) } else { b'=' };
-        quad[3] = if group.len() > 2 { digit(0) } else { b'=' };
+        quad[0] = byte(digit(18));
+        quad[1] = byte(digit(12));
+        quad[2] = byte(if group.len() > 1 { digit(6) } else { b'=' });
+        quad[3] = byte(if group.len() > 2 { digit(0) } else { b'=' });
     }
 }
 
@@ -68,6 +78,39 @@ pub fn decode(
     canonical: bool,
     max_decoded: usize,
     out: &mut [u8],
+) -> Result<usize, Error> {
+    decode_into(text, canonical, max_decoded, out, |out, bytes| {
+        out.copy_from_slice(bytes);
+    })
+}
+
+// Keep the hot loop separate from the FFI guard, as in the initialized path.
+#[inline(never)]
+pub(crate) fn decode_uninit(
+    text: &[u8],
+    canonical: bool,
+    max_decoded: usize,
+    out: &mut [MaybeUninit<u8>],
+) -> Result<usize, Error> {
+    decode_into(text, canonical, max_decoded, out, write_uninit)
+}
+
+#[allow(unsafe_code)]
+fn write_uninit(out: &mut [MaybeUninit<u8>], bytes: &[u8]) {
+    assert_eq!(out.len(), bytes.len());
+    // SAFETY: the slices are disjoint and have the same length. Each
+    // MaybeUninit<u8> occupies one byte, and the copy only writes to out.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr().cast::<u8>(), bytes.len());
+    }
+}
+
+fn decode_into<T>(
+    text: &[u8],
+    canonical: bool,
+    max_decoded: usize,
+    out: &mut [T],
+    write: impl Fn(&mut [T], &[u8]),
 ) -> Result<usize, Error> {
     if !text.len().is_multiple_of(4) {
         return Err(Error::Length);
@@ -87,7 +130,7 @@ pub fn decode(
             | u32::from(digits[1]) << 12
             | u32::from(digits[2]) << 6
             | u32::from(digits[3]);
-        bytes.copy_from_slice(&[(word >> 16) as u8, (word >> 8) as u8, word as u8]);
+        write(bytes, &[(word >> 16) as u8, (word >> 8) as u8, word as u8]);
         written += 3;
     }
     let (word, padding) = read_quad(last, true)?;
@@ -96,7 +139,7 @@ pub fn decode(
     }
     let count = 3 - padding;
     let tail = [(word >> 16) as u8, (word >> 8) as u8, word as u8];
-    out[written..written + count].copy_from_slice(&tail[..count]);
+    write(&mut out[written..written + count], &tail[..count]);
     written += count;
     if written > max_decoded {
         return Err(Error::TooLong);
@@ -158,10 +201,7 @@ mod tests {
             ("foobar", "Zm9vYmFy"),
         ] {
             assert_eq!(encoded(plain.as_bytes()), text.as_bytes());
-            assert_eq!(
-                decoded(text.as_bytes(), true, usize::MAX).unwrap(),
-                plain.as_bytes()
-            );
+            assert_eq!(decoded(text.as_bytes(), true, usize::MAX).unwrap(), plain.as_bytes());
         }
     }
 
@@ -195,9 +235,6 @@ mod tests {
         assert_eq!(error("Zm9=", true), Some(Error::NonCanonical));
         assert_eq!(decoded(b"Zh==", false, usize::MAX).unwrap(), b"f");
         // A later error outranks the length limit.
-        assert_eq!(
-            decoded(b"Zm9vZm9v!AAA", true, 2).err(),
-            Some(Error::Character)
-        );
+        assert_eq!(decoded(b"Zm9vZm9v!AAA", true, 2).err(), Some(Error::Character));
     }
 }

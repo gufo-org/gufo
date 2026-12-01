@@ -1,0 +1,27 @@
+Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [ARGS...]
+
+Transcribe a recording with native HIP speech recognition.
+
+Model:
+  -m, --model <PATH>         Speech recognition model (Qwen3-ASR-1.7B directory, or an extension model's artifact)
+      --mmproj <GGUF>        Audio projector sidecar of models that take one (default: the model's own lookup)
+
+Input:
+  -f, --audio <PATH>         Input audio: WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus
+  -l, --language <NAME>      Optional language name or ISO code; auto-detect by default
+      --prompt <TEXT>        Optional transcription context
+      --live                 Live transcription, for models that support it: feed the audio in 100 ms pieces and print text as it is decoded
+
+Generation:
+  -n, --max-tokens <N>       Maximum generated tokens per audio chunk (default: 256)
+  -c, --context <N>          Prompt plus generation capacity (default: 1024)
+
+Benchmark:
+      --repeat <N>           Measured transcriptions with one loaded runtime (default: 1)
+      --warmup <N>           Discarded warmup transcriptions (default: 0)
+
+Output:
+      --format <NAME>        Output format: text or json (default: text)
+
+General:
+  -h, --help                 Print help

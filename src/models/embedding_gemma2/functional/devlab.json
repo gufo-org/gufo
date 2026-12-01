@@ -42,6 +42,7 @@
         "tests/fixtures/embedding_gemma2/**",
         "tools/models/embedding_gemma2/**",
         "src/cli/serve/embedding*",
+        "src/core/embedding_request/**",
         "src/cli/embedding*",
         "tests/functional/embedding*"
       ],

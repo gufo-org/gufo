@@ -2,28 +2,24 @@
 
 #include <algorithm>
 #include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <iterator>
-#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "src/cli/serve/http_server.hpp"
 #include "src/core/base64.hpp"
-#include "src/core/image.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/image.hpp"
 
 namespace gufo::server {
 namespace {
 
-// The OpenAI route's `n` cap; stable-diffusion.cpp has none.
-constexpr std::int64_t kMaxBatchSize = 10;
 // Qwen-Image samples the flow-matching schedule with Euler steps; requested
 // samplers and schedulers have no equivalent and are ignored.
 constexpr const char* kSampler = "Euler";
@@ -68,189 +64,6 @@ double Decimal(float value) {
 const json::Value* Field(const json::Value& body, const char* name) {
   const auto* value = body.find(name);
   return value && !value->is_null() ? value : nullptr;
-}
-
-std::string Text(const json::Value& body, const char* name) {
-  const auto* value = Field(body, name);
-  if (!value)
-    return {};
-  if (!value->is_string())
-    throw std::invalid_argument(std::string(name) + " must be a string");
-  return value->str();
-}
-
-std::optional<double> Real(const json::Value& body, const char* name) {
-  const auto* value = Field(body, name);
-  if (!value)
-    return std::nullopt;
-  if (!value->is_number() || !std::isfinite(value->as_double()))
-    throw std::invalid_argument(std::string(name) + " must be a number");
-  return value->as_double();
-}
-
-std::optional<std::int64_t> Integer(const json::Value& body, const char* name,
-                                    std::int64_t low, std::int64_t high) {
-  const auto value = Real(body, name);
-  if (!value)
-    return std::nullopt;
-  if (std::floor(*value) != *value || *value < static_cast<double>(low) ||
-      *value > static_cast<double>(high))
-    throw std::invalid_argument(
-        std::string(name) + " must be an integer from " + std::to_string(low) +
-        " to " + std::to_string(high));
-  return static_cast<std::int64_t>(*value);
-}
-
-/// Plain base64 or a base64 data URL; URLs are never fetched.
-ext::ImageBuffer InitImage(const json::Value& value) {
-  if (value.is_string()) {
-    const auto& text = value.str();
-    if (text.starts_with("data:"))
-      return DecodeImage(core::ReadImageUrl(text));
-    std::vector<std::uint8_t> bytes;
-    if (core::DecodeBase64(text, {.max_decoded = core::kMaxEncodedImageBytes},
-                           bytes) == core::Base64Status::kOk)
-      return DecodeImage(bytes);
-  }
-  throw std::invalid_argument(
-      "init_images entries must be base64 images or data URLs");
-}
-
-/// The init image's canvas on the 32-pixel grid, scaled down to fit the
-/// 4096-pixel side and 4.5-megapixel limits.
-std::pair<int, int> InitCanvas(int width, int height) {
-  constexpr double kMaxPixels = 4718592, kMaxSide = 4096;
-  const double scale = std::min({1.0, std::sqrt(kMaxPixels / width / height),
-                                 kMaxSide / width, kMaxSide / height});
-  const auto grid = [&](int side, bool down) {
-    const double units = side * scale / 32;
-    return 32 * std::max(1, static_cast<int>(down ? std::floor(units)
-                                                  : std::nearbyint(units)));
-  };
-  int w = grid(width, false), h = grid(height, false);
-  if (w > kMaxSide || h > kMaxSide || static_cast<double>(w) * h > kMaxPixels)
-    w = grid(width, true), h = grid(height, true);
-  return {w, h};
-}
-
-/// `lora`, as in stable-diffusion.cpp: an array (even empty) replaces the
-/// server defaults, non-object entries are skipped and repeated paths sum
-/// their multipliers. High-noise entries select the second stage of
-/// two-stage models; single-stage models validate and skip them.
-std::vector<ext::ImageLora> Loras(const json::Value& body,
-                                  const ImageService& service) {
-  const auto* value = body.find("lora");
-  if (!value || !value->is_array())
-    return service.loras().defaults;
-  const auto listings = service.LoraListings();
-  std::vector<std::pair<std::string, double>> sums;
-  for (const auto& entry : value->items()) {
-    if (!entry.is_object())
-      continue;
-    const auto path = Text(entry, "path");
-    if (path.empty())
-      throw std::invalid_argument("lora.path required");
-    const auto listing =
-        std::ranges::find(listings, path, &ImageLoraListing::path);
-    if (listing == listings.end())
-      throw std::invalid_argument("invalid lora path: " + path);
-    const double multiplier = Real(entry, "multiplier").value_or(1);
-    const auto* high_noise = Field(entry, "is_high_noise");
-    if (high_noise && !high_noise->is_bool())
-      throw std::invalid_argument("lora.is_high_noise must be a boolean");
-    if (high_noise && high_noise->as_bool())
-      continue;
-    const auto& name = service.loras().files[listing - listings.begin()].first;
-    const auto sum =
-        std::ranges::find(sums, name, &std::pair<std::string, double>::first);
-    if (sum == sums.end())
-      sums.emplace_back(name, multiplier);
-    else
-      sum->second += multiplier;
-  }
-  std::vector<ext::ImageLora> loras;
-  for (const auto& [name, multiplier] : sums) {
-    // Converting an out-of-range double to float is undefined.
-    if (!std::isfinite(multiplier) || std::abs(multiplier) > 10)
-      throw std::invalid_argument(
-          "lora multiplier must be finite and at most 10 in magnitude");
-    loras.push_back({name, static_cast<float>(multiplier)});
-  }
-  return loras;
-}
-
-struct Generation {
-  ext::ImageRequest request;
-  std::size_t count{1};
-};
-
-/// stable-diffusion.cpp's `build_sdapi_img_gen_request`, with the image
-/// service's defaults instead of A1111's processing defaults.
-Generation Parse(const json::Value& body, const ImageService& service,
-                 bool img2img) {
-  Generation parsed;
-  auto& generation = parsed.request;
-  generation.prompt = Text(body, "prompt");
-  if (generation.prompt.empty())
-    throw std::invalid_argument("prompt required");
-  generation.negative_prompt = Text(body, "negative_prompt");
-  if (const auto scale = Real(body, "cfg_scale")) {
-    if (*scale < 0 || *scale > 100)
-      throw std::invalid_argument("cfg_scale must be from 0 to 100");
-    generation.guidance_scale = static_cast<float>(*scale);
-  }
-  // Omitted steps keep zero so the runner applies its checkpoint default.
-  generation.steps =
-      static_cast<int>(Integer(body, "steps", 2, 100).value_or(0));
-  // Any negative seed is random, as -1 is in A1111.
-  constexpr auto kSeedBound = static_cast<std::int64_t>(kMaxImageSeed);
-  const auto seed = Integer(body, "seed", -kSeedBound, kSeedBound).value_or(-1);
-  generation.seed =
-      seed < 0 ? RandomImageSeed() : static_cast<std::uint64_t>(seed);
-  parsed.count = static_cast<std::size_t>(
-      Integer(body, "batch_size", 1, kMaxBatchSize).value_or(1));
-  std::optional<int> width, height;
-  for (const auto& [name, side] :
-       {std::pair{"width", &width}, {"height", &height}}) {
-    const auto value = Real(body, name);
-    if (value && *value <= 0)
-      throw std::invalid_argument("width and height must be positive");
-    if (value)
-      *side = static_cast<int>(Integer(body, name, 1, 65536).value());
-  }
-  generation.loras = Loras(body, service);
-  if (img2img) {
-    const auto* images = Field(body, "init_images");
-    if (!images || !images->is_array() || images->empty())
-      throw std::invalid_argument("init_images required");
-    if (Field(body, "mask"))
-      throw std::invalid_argument("mask (inpainting) is not supported");
-    // Only the first entry is used, as in stable-diffusion.cpp.
-    generation.init_image = InitImage(images->items().front());
-    // Omitted or negative values use sd.cpp's and A1111's 0.75; the
-    // pipeline needs at least 0.01.
-    const auto strength = Real(body, "denoising_strength");
-    generation.strength =
-        strength && *strength >= 0 ? std::clamp(*strength, 0.01, 1.0) : 0.75;
-    const auto [w, h] =
-        InitCanvas(generation.init_image->width, generation.init_image->height);
-    // A single given side keeps the init image's aspect ratio.
-    const auto other = [](int side, int from, int to) {
-      return std::max(32, static_cast<int>(std::nearbyint(
-                              side * static_cast<double>(to) / from / 32)) *
-                              32);
-    };
-    const int iw = generation.init_image->width;
-    const int ih = generation.init_image->height;
-    generation.width = width.value_or(height ? other(*height, ih, iw) : w);
-    generation.height = height.value_or(width ? other(*width, iw, ih) : h);
-  } else {
-    if (width)
-      generation.width = *width;
-    if (height)
-      generation.height = *height;
-  }
-  return parsed;
 }
 
 /// stable-diffusion.cpp's `prepare_info_field`: an A1111 `info` object.
@@ -329,31 +142,29 @@ std::string Info(const ext::ImageRequest& request, bool img2img,
 
 HttpResponse Generate(const HttpRequest& request, ImageService& service,
                       bool img2img) {
-  if (request.body.empty())
-    return Error(400, "empty body");
-  json::Value body;
   try {
-    body = json::parse(request.body);
-  } catch (const std::exception& error) {
-    return Error(400, std::string("invalid JSON: ") + error.what());
-  }
-  if (!body.is_object())
-    return Error(400, "request body must be a JSON object");
-  try {
-    auto parsed = Parse(body, service, img2img);
-    ValidateImageRequest(parsed.request);
-    service.Validate(parsed.request);
-    const auto images = GenerateImages(
-        service, parsed.request, parsed.count, request.request_id,
-        img2img ? "img2img" : "txt2img", request.is_cancelled);
+    // The Rust decoder (src/core/image_request) checks the body as
+    // stable-diffusion.cpp's `build_sdapi_img_gen_request` does, with the
+    // image service's defaults instead of A1111's processing defaults.
+    auto decoded = DecodeImageRequest(
+        img2img ? GUFO_IMAGE_API_IMG2IMG : GUFO_IMAGE_API_TXT2IMG, request,
+        service);
+    if (const auto* rejection = std::get_if<ImageRequestRejection>(&decoded))
+      return Error(rejection->status, rejection->message);
+    const auto& [generation, count] = std::get<DecodedImageRequest>(decoded);
+    ValidateImageRequest(generation);
+    service.Validate(generation);
+    const auto images =
+        GenerateImages(service, generation, count, request.request_id,
+                       img2img ? "img2img" : "txt2img", request.is_cancelled);
     auto out = json::Value::object();
     auto encoded = json::Value::array();
     for (const auto& image : images)
       encoded.push_back(core::EncodeBase64(image.png));
     // Not a mistake: A1111 sends `info` as a JSON string.
-    auto info = Info(parsed.request, img2img, images, service.model_id());
+    auto info = Info(generation, img2img, images, service.model_id());
     out["images"] = std::move(encoded);
-    out["parameters"] = std::move(body);
+    out["parameters"] = json::parse(request.body);
     out["info"] = std::move(info);
     return Reply(200, out);
   } catch (const std::invalid_argument& error) {

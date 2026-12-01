@@ -31,7 +31,8 @@
         "tests/models/minimax_h3*",
         "tools/h3/**",
         "tools/gufo/h3*",
-        "tests/cli/video*"
+        "tests/cli/video*",
+        "src/core/video_request/**"
       ],
       "owners": []
     },

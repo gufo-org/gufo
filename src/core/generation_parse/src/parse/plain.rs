@@ -38,11 +38,7 @@ pub fn parse(
     let recognize = config.recognize_tools();
     let tool_marker = |text: &[u8], quotes: &mut QuoteTracker| {
         quotes.reset(text, 0);
-        if recognize {
-            earliest(text, markers, quotes, 0)
-        } else {
-            NPOS
-        }
+        if recognize { earliest(text, markers, quotes, 0) } else { NPOS }
     };
 
     match initial {
@@ -178,9 +174,7 @@ pub fn parse(
                 )?;
             }
         }
-        parsed
-            .calls
-            .retain(|call| tools.iter().any(|tool| tool.name == call.name));
+        parsed.calls.retain(|call| tools.iter().any(|tool| tool.name == call.name));
         if parsed.calls.is_empty() && unfinished_reasoning_quote && !required {
             // The tentative implicit end of reasoning was an invalid quoted
             // example. Preserve it in its original phase, including a later
@@ -283,12 +277,7 @@ pub fn parse(
         );
         let mut spans = Vec::new();
         if !part.is_empty() {
-            append_spans(
-                &mut spans,
-                &parsed.spans,
-                offset_in(&parsed.text, part),
-                part.len(),
-            );
+            append_spans(&mut spans, &parsed.spans, offset_in(&parsed.text, part), part.len());
         }
         let part = copy(part)?;
         parsed.text = part;

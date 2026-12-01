@@ -5,6 +5,8 @@
 // `sdapi`): provider selection, adapters, request bounds, PNG coding and the
 // generation loop. The API layers own their payloads and never share them.
 
+#include <gufo/image_request.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "src/ext/image.hpp"
@@ -26,6 +29,8 @@ class Registry;
 }
 
 namespace gufo::server {
+
+struct HttpRequest;
 
 /// Adapts a callback to `ext::ImageRunner` with explicit capabilities; used to
 /// inject runners in tests and embeddings without a registered provider.
@@ -156,6 +161,23 @@ struct GeneratedImage {
   std::uint64_t seed{0};
   ext::ImageMetrics metrics;
 };
+
+/// A request body decoded by the Rust image request decoder
+/// (src/core/image_request), with the number of images it asks for.
+struct DecodedImageRequest {
+  ext::ImageRequest request;
+  std::size_t count{1};
+};
+/// A body the API rejects: 400, or 404 for a model this service does not
+/// serve. Each API answers it in its own error shape.
+struct ImageRequestRejection {
+  int status{400};
+  std::string message;
+};
+/// Decodes the body of `request` for `api`, loading its images. Throws what
+/// image decoding throws, std::bad_alloc, or std::runtime_error.
+std::variant<DecodedImageRequest, ImageRequestRejection> DecodeImageRequest(
+    GufoImageApi api, const HttpRequest& request, const ImageService& service);
 
 /// Runs `count` generations of `request`, the seed advancing by one per
 /// image, and logs each one under `request_id` with `mode`. The request must

@@ -6,7 +6,7 @@ mod parser;
 
 use std::ffi::c_void;
 
-use gufo_ffi::{guard, input};
+use gufo_ffi::{guard, guard_or, input};
 use parser::{ParseError, TokenizerJson};
 
 pub struct GufoTokenizerJson {
@@ -21,12 +21,7 @@ pub enum GufoTokenizerJsonStatus {
     Internal = 2,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoTokenizerJsonBytes {
-    pub data: *const u8,
-    pub len: usize,
-}
+pub use gufo_ffi::Text as GufoTokenizerJsonBytes;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -115,17 +110,6 @@ pub struct GufoTokenizerJsonMeta {
 pub type GufoTokenizerJsonErrorFn =
     unsafe extern "C" fn(ctx: *mut c_void, data: *const u8, len: usize);
 
-fn as_bytes(s: &str) -> GufoTokenizerJsonBytes {
-    GufoTokenizerJsonBytes {
-        data: if s.is_empty() {
-            std::ptr::null()
-        } else {
-            s.as_ptr()
-        },
-        len: s.len(),
-    }
-}
-
 /// Parses a `tokenizer.json` byte buffer into an opaque `GufoTokenizerJson` handle.
 ///
 /// # Safety
@@ -141,17 +125,15 @@ pub unsafe extern "C" fn gufo_tokenizer_json_parse(
     on_error: Option<GufoTokenizerJsonErrorFn>,
     error_ctx: *mut c_void,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if out.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `out` is a valid writable pointer.
         unsafe { out.write(std::ptr::null_mut()) };
         // SAFETY: caller guarantees `data` has `len` readable bytes.
-        let Some(slice) = (unsafe { input(data, len) }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
-        match parser::parse(slice, max_token_id) {
+        let slice = unsafe { input(data, len) }?;
+        Some(match parser::parse(slice, max_token_id) {
             Ok(inner) => {
                 // SAFETY: caller guarantees `out` is a valid writable pointer.
                 unsafe { out.write(Box::into_raw(Box::new(GufoTokenizerJson { inner }))) };
@@ -163,29 +145,20 @@ pub unsafe extern "C" fn gufo_tokenizer_json_parse(
                     ParseError::Internal(m) => (GufoTokenizerJsonStatus::Internal, m),
                 };
                 if let Some(cb) = on_error {
-                    let b = as_bytes(&msg);
+                    let b = GufoTokenizerJsonBytes::new(msg.as_bytes());
                     // SAFETY: caller guarantees `on_error` and `error_ctx` are valid.
                     unsafe { cb(error_ctx, b.data, b.len) };
                 }
                 status
             }
-        }
+        })
     })
 }
 
-/// Frees a `GufoTokenizerJson` handle. Null is a no-op.
-///
-/// # Safety
-/// `handle` must be null or a live pointer returned by `gufo_tokenizer_json_parse`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tokenizer_json_free(handle: *mut GufoTokenizerJson) {
-    guard((), || {
-        if !handle.is_null() {
-            // SAFETY: caller transfers ownership of a live handle.
-            drop(unsafe { Box::from_raw(handle) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a `GufoTokenizerJson` handle. Null is a no-op.
+    /// `handle` comes from `gufo_tokenizer_json_parse`.
+    gufo_tokenizer_json_free(GufoTokenizerJson)
 }
 
 /// Fills `out` with borrowed metadata views valid for the lifetime of `handle`.
@@ -198,14 +171,12 @@ pub unsafe extern "C" fn gufo_tokenizer_json_meta(
     handle: *const GufoTokenizerJson,
     out: *mut GufoTokenizerJsonMeta,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if out.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `handle` is live.
-        let Some(h) = (unsafe { handle.as_ref() }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
+        let h = unsafe { handle.as_ref() }?;
         let m = &h.inner.meta;
         let value = GufoTokenizerJsonMeta {
             truncation_is_null: m.truncation_is_null,
@@ -214,46 +185,54 @@ pub unsafe extern "C" fn gufo_tokenizer_json_meta(
             has_vocab: m.has_vocab,
             has_merges: m.has_merges,
             has_added_tokens: m.has_added_tokens,
-            model_type: as_bytes(&m.model_type),
+            model_type: GufoTokenizerJsonBytes::new(m.model_type.as_bytes()),
             has_dropout: m.has_dropout,
             dropout_is_null: m.dropout_is_null,
-            continuing_subword_prefix: as_bytes(&m.continuing_subword_prefix),
-            end_of_word_suffix: as_bytes(&m.end_of_word_suffix),
+            continuing_subword_prefix: GufoTokenizerJsonBytes::new(
+                m.continuing_subword_prefix.as_bytes(),
+            ),
+            end_of_word_suffix: GufoTokenizerJsonBytes::new(m.end_of_word_suffix.as_bytes()),
             has_byte_fallback: m.has_byte_fallback,
             byte_fallback: m.byte_fallback,
             has_ignore_merges: m.has_ignore_merges,
             ignore_merges: m.ignore_merges,
             has_unk_token: m.has_unk_token,
             unk_token_is_null: m.unk_token_is_null,
-            unk_token: as_bytes(&m.unk_token),
+            unk_token: GufoTokenizerJsonBytes::new(m.unk_token.as_bytes()),
             has_normalizer: m.has_normalizer,
-            normalizer_type: as_bytes(&m.normalizer_type),
-            normalizer_pattern_string: as_bytes(&m.normalizer_pattern_string),
-            normalizer_content: as_bytes(&m.normalizer_content),
+            normalizer_type: GufoTokenizerJsonBytes::new(m.normalizer_type.as_bytes()),
+            normalizer_pattern_string: GufoTokenizerJsonBytes::new(
+                m.normalizer_pattern_string.as_bytes(),
+            ),
+            normalizer_content: GufoTokenizerJsonBytes::new(m.normalizer_content.as_bytes()),
             has_pre_tokenizer: m.has_pre_tokenizer,
-            pre_tokenizer_type: as_bytes(&m.pre_tokenizer_type),
-            pre_tokenizer_pattern_string: as_bytes(&m.pre_tokenizer_pattern_string),
-            pre_tokenizer_behavior: as_bytes(&m.pre_tokenizer_behavior),
+            pre_tokenizer_type: GufoTokenizerJsonBytes::new(m.pre_tokenizer_type.as_bytes()),
+            pre_tokenizer_pattern_string: GufoTokenizerJsonBytes::new(
+                m.pre_tokenizer_pattern_string.as_bytes(),
+            ),
+            pre_tokenizer_behavior: GufoTokenizerJsonBytes::new(
+                m.pre_tokenizer_behavior.as_bytes(),
+            ),
             has_pre_tokenizer_invert: m.has_pre_tokenizer_invert,
             pre_tokenizer_invert: m.pre_tokenizer_invert,
             pre_tokenizer_sub_count: m.pre_tokenizer_sub_count,
-            split_type: as_bytes(&m.split_type),
-            split_behavior: as_bytes(&m.split_behavior),
+            split_type: GufoTokenizerJsonBytes::new(m.split_type.as_bytes()),
+            split_behavior: GufoTokenizerJsonBytes::new(m.split_behavior.as_bytes()),
             has_split_invert: m.has_split_invert,
             split_invert: m.split_invert,
-            split_regex: as_bytes(&m.split_regex),
-            byte_level_type: as_bytes(&m.byte_level_type),
+            split_regex: GufoTokenizerJsonBytes::new(m.split_regex.as_bytes()),
+            byte_level_type: GufoTokenizerJsonBytes::new(m.byte_level_type.as_bytes()),
             has_add_prefix_space: m.has_add_prefix_space,
             add_prefix_space: m.add_prefix_space,
             has_use_regex: m.has_use_regex,
             use_regex: m.use_regex,
             has_post_processor: m.has_post_processor,
             post_processor_valid: m.post_processor_valid,
-            post_processor_error: as_bytes(&m.post_processor_error),
+            post_processor_error: GufoTokenizerJsonBytes::new(m.post_processor_error.as_bytes()),
         };
         // SAFETY: caller guarantees `out` is a valid writable pointer.
         unsafe { out.write(value) };
-        GufoTokenizerJsonStatus::Ok
+        Some(GufoTokenizerJsonStatus::Ok)
     })
 }
 
@@ -277,25 +256,23 @@ pub unsafe extern "C" fn gufo_tokenizer_json_vocab_at(
     index: usize,
     out: *mut GufoTokenizerJsonVocabEntry,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if out.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `handle` is live.
-        let Some(h) = (unsafe { handle.as_ref() }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
+        let h = unsafe { handle.as_ref() }?;
         let Some(entry) = h.inner.vocab.get(index) else {
-            return GufoTokenizerJsonStatus::Invalid;
+            return Some(GufoTokenizerJsonStatus::Invalid);
         };
         // SAFETY: caller guarantees `out` is a valid writable pointer.
         unsafe {
             out.write(GufoTokenizerJsonVocabEntry {
-                token: as_bytes(&entry.token),
+                token: GufoTokenizerJsonBytes::new(entry.token.as_bytes()),
                 id: entry.id,
             });
         }
-        GufoTokenizerJsonStatus::Ok
+        Some(GufoTokenizerJsonStatus::Ok)
     })
 }
 
@@ -319,26 +296,24 @@ pub unsafe extern "C" fn gufo_tokenizer_json_merge_at(
     index: usize,
     out: *mut GufoTokenizerJsonMergeEntry,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if out.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `handle` is live.
-        let Some(h) = (unsafe { handle.as_ref() }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
+        let h = unsafe { handle.as_ref() }?;
         let Some(entry) = h.inner.merges.get(index) else {
-            return GufoTokenizerJsonStatus::Invalid;
+            return Some(GufoTokenizerJsonStatus::Invalid);
         };
         // SAFETY: caller guarantees `out` is a valid writable pointer.
         unsafe {
             out.write(GufoTokenizerJsonMergeEntry {
-                left: as_bytes(&entry.left),
-                right: as_bytes(&entry.right),
+                left: GufoTokenizerJsonBytes::new(entry.left.as_bytes()),
+                right: GufoTokenizerJsonBytes::new(entry.right.as_bytes()),
                 was_string: entry.was_string,
             });
         }
-        GufoTokenizerJsonStatus::Ok
+        Some(GufoTokenizerJsonStatus::Ok)
     })
 }
 
@@ -362,21 +337,19 @@ pub unsafe extern "C" fn gufo_tokenizer_json_added_at(
     index: usize,
     out: *mut GufoTokenizerJsonAddedToken,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if out.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `handle` is live.
-        let Some(h) = (unsafe { handle.as_ref() }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
+        let h = unsafe { handle.as_ref() }?;
         let Some(entry) = h.inner.added_tokens.get(index) else {
-            return GufoTokenizerJsonStatus::Invalid;
+            return Some(GufoTokenizerJsonStatus::Invalid);
         };
         // SAFETY: caller guarantees `out` is a valid writable pointer.
         unsafe {
             out.write(GufoTokenizerJsonAddedToken {
-                content: as_bytes(&entry.content),
+                content: GufoTokenizerJsonBytes::new(entry.content.as_bytes()),
                 id: entry.id,
                 has_single_word: entry.has_single_word,
                 single_word: entry.single_word,
@@ -389,7 +362,7 @@ pub unsafe extern "C" fn gufo_tokenizer_json_added_at(
                 flags_valid: entry.flags_valid,
             });
         }
-        GufoTokenizerJsonStatus::Ok
+        Some(GufoTokenizerJsonStatus::Ok)
     })
 }
 
@@ -402,14 +375,12 @@ pub unsafe extern "C" fn gufo_tokenizer_json_prefix_ids(
     data: *mut *const u32,
     len: *mut usize,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if data.is_null() || len.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `handle` is live.
-        let Some(h) = (unsafe { handle.as_ref() }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
+        let h = unsafe { handle.as_ref() }?;
         let ptr = if h.inner.prefix_ids.is_empty() {
             std::ptr::null()
         } else {
@@ -420,7 +391,7 @@ pub unsafe extern "C" fn gufo_tokenizer_json_prefix_ids(
             len.write(h.inner.prefix_ids.len());
             data.write(ptr);
         }
-        GufoTokenizerJsonStatus::Ok
+        Some(GufoTokenizerJsonStatus::Ok)
     })
 }
 
@@ -433,14 +404,12 @@ pub unsafe extern "C" fn gufo_tokenizer_json_suffix_ids(
     data: *mut *const u32,
     len: *mut usize,
 ) -> GufoTokenizerJsonStatus {
-    guard(GufoTokenizerJsonStatus::Internal, || {
+    guard_or(GufoTokenizerJsonStatus::Internal, || {
         if data.is_null() || len.is_null() {
-            return GufoTokenizerJsonStatus::Internal;
+            return None;
         }
         // SAFETY: caller guarantees `handle` is live.
-        let Some(h) = (unsafe { handle.as_ref() }) else {
-            return GufoTokenizerJsonStatus::Internal;
-        };
+        let h = unsafe { handle.as_ref() }?;
         let ptr = if h.inner.suffix_ids.is_empty() {
             std::ptr::null()
         } else {
@@ -451,6 +420,6 @@ pub unsafe extern "C" fn gufo_tokenizer_json_suffix_ids(
             len.write(h.inner.suffix_ids.len());
             data.write(ptr);
         }
-        GufoTokenizerJsonStatus::Ok
+        Some(GufoTokenizerJsonStatus::Ok)
     })
 }

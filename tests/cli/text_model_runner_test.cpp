@@ -911,6 +911,11 @@ void TestCgroupAvailableCountsReclaimableCache() {
   level("pod/ctr", "max", 79 * gib, 32 * gib);
   Expect(CgroupAvailableBytes(root, member, host) == host,
          "unlimited cgroups leave host availability unchanged");
+  level("", std::to_string(16 * gib), 4 * gib, 0);
+  Expect(CgroupAvailableBytes(root, "0::/\n", host) == 12 * gib,
+         "root membership reads the root's limit");
+  Expect(CgroupAvailableBytes(root, "0:://\n", host) == host,
+         "a rooted remainder supplies no cgroup limit");
   fs::remove_all(root);
 }
 
@@ -1343,7 +1348,8 @@ void TestProviderToolDialectSelection() {
            "the runner's identity selects the provider dialect");
     if (choice == ChatRequest::ToolChoice::kNone) {
       Expect(!constrained && !sampling.constraint,
-             "tool_choice none leaves the output unconstrained");
+             "tool_choice none without earlier calls leaves the output "
+             "unconstrained");
       continue;
     }
     Expect(constrained && sampling.constraint &&
@@ -1362,6 +1368,39 @@ void TestProviderToolDialectSelection() {
     Expect(accepts(grammar, "Plain answer.") ==
                (choice == ChatRequest::ToolChoice::kAuto),
            "only automatic tool choice admits a plain answer");
+  }
+  // A request that allows no calls after earlier ones (Open WebUI ends tool
+  // loops with tools [] and tool_choice "none") keeps its prompt and bans the
+  // dialect's call marker.
+  for (const bool declared : {true, false}) {
+    ChatRequest request;
+    request.messages.emplace_back(gufo::tokenization::ChatRole::kUser, "go");
+    auto& assistant = request.messages.emplace_back(
+        gufo::tokenization::ChatRole::kAssistant, "");
+    assistant.tool_calls.push_back({.id = "c1", .name = "record"});
+    request.messages.emplace_back(gufo::tokenization::ChatRole::kTool, "error");
+    if (declared) {
+      request.tool_choice = ChatRequest::ToolChoice::kNone;
+      request.tools = {
+          {.name = "record", .parameters_json = R"({"type":"object"})"}};
+    }
+    gufo::sampling::SamplingConfig sampling;
+    std::optional<Constraint::ToolFormat> format;
+    const auto constrained =
+        gufo::server::ConstrainChatRequest(request, runner, &sampling, &format);
+    Expect(constrained && sampling.constraint &&
+               constrained->messages.size() == request.messages.size() &&
+               std::ranges::all_of(constrained->messages,
+                                   [](const auto& message) {
+                                     return message.framing_suffix.empty();
+                                   }),
+           "a history with calls keeps the prompt and constrains the output");
+    const auto& grammar = *sampling.constraint->grammar;
+    Expect(accepts(grammar, "Plain answer.") &&
+               accepts(grammar, "A <<invoke is only text."),
+           "a request without calls admits text");
+    Expect(!accepts(grammar, call) && !accepts(grammar, "See " + call),
+           "a request without calls bans the dialect's call marker");
   }
   // ToolGrammarSyntax and ReasoningGrammarMarkers select the grammar's
   // spelling; parsing stays canonical.
@@ -1413,6 +1452,56 @@ void TestProviderToolDialectSelection() {
                 grammar,
                 R"(<tool_call>{"name":"record","arguments":{"text":"hi"}}</tool_call>)"),
         "the grammar is written in the model's own spelling");
+  }
+  // Under the ban, a grammar close that extends the parser's is strict, the
+  // thought is required and the parser's close ends the answer: Inkling's
+  // close is a text block's framing, which a call block never writes, so a
+  // call would otherwise pass as reasoning or follow the answer.
+  {
+    class BlockRunner final : public FakeRunner {
+    public:
+      BlockRunner() : FakeRunner(std::make_shared<FakeStats>()) {}
+      std::string ToolDialectId() const override { return "ledger-runner"; }
+      std::shared_ptr<const gufo::sampling::ConstraintVocabulary>
+      BuildConstraintVocabulary() const override {
+        return std::make_shared<gufo::sampling::ConstraintVocabulary>(
+            256, [](std::uint32_t id) {
+              return gufo::sampling::ConstraintVocabulary::Piece{
+                  std::string(1, static_cast<char>(id)), false};
+            });
+      }
+      gufo::ext::ReasoningMarkup ReasoningDelimiters() const override {
+        return {"[[raw>>", "<<raw]]"};
+      }
+      std::optional<gufo::ext::ReasoningMarkup> ReasoningGrammarMarkers(
+          const ChatRequest&) const override {
+        return gufo::ext::ReasoningMarkup{"[[raw>>", "<<raw]]<<text>>"};
+      }
+    };
+    const BlockRunner block;
+    ChatRequest request;
+    request.messages.emplace_back(gufo::tokenization::ChatRole::kUser, "go");
+    auto& assistant = request.messages.emplace_back(
+        gufo::tokenization::ChatRole::kAssistant, "");
+    assistant.tool_calls.push_back({.id = "c1", .name = "record"});
+    request.messages.emplace_back(gufo::tokenization::ChatRole::kTool, "error");
+    gufo::sampling::SamplingConfig sampling;
+    (void)gufo::server::ConstrainChatRequest(request, block, &sampling);
+    const auto& grammar = *sampling.constraint->grammar;
+    Expect(accepts(grammar, "[[raw>>Use <<invoke: again?<<raw]]<<text>>No.") &&
+               accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>"),
+           "a banned answer is a thought, then a text block");
+    Expect(
+        accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>No.<<raw]]") &&
+            !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>No.<<raw]]record") &&
+            !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>No.<<raw]]" + call),
+        "the parser's close ends the banned answer");
+    Expect(!accepts(grammar, "[[raw>>Plan.<<raw]]record" + call) &&
+               !accepts(grammar, "[[raw>>Plan.<<raw]]" + call) &&
+               !accepts(grammar, "[[raw>>Plan.<<raw]]<<text>>Now " + call) &&
+               !accepts(grammar, "record" + call) &&
+               !accepts(grammar, "Plain answer."),
+           "a call block is banned before or after the thought");
   }
   // The reasoning phase of the grammar uses the runner's delimiters.
   const auto constrain = [](const DialectRunner& reasoner, bool tools,

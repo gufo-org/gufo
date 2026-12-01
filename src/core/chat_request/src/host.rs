@@ -2,6 +2,7 @@
 //! implementation over the C callbacks of `GufoChatHost`.
 
 use crate::error::{Failure, Outcome};
+use gufo_ffi::pointer;
 use std::ffi::{c_int, c_void};
 
 /// `GufoChatOp`.
@@ -42,6 +43,7 @@ pub enum Op {
     CallName = 48,
     Argument = 49,
     ArgumentValue = 50,
+    Part = 51,
 }
 
 /// `GufoChatHostField`: a C++ helper and the value it reads.
@@ -152,15 +154,6 @@ pub struct GufoChatHost {
         Option<unsafe extern "C" fn(context: *mut c_void, rejection: *const GufoChatRejection)>,
 }
 
-/// An empty buffer's pointer may dangle; C++ gets null instead.
-fn pointer(bytes: &[u8]) -> *const u8 {
-    if bytes.is_empty() {
-        std::ptr::null()
-    } else {
-        bytes.as_ptr()
-    }
-}
-
 /// Collects a helper's failure message.
 #[allow(unsafe_code)]
 unsafe extern "C" fn set_message(state: *mut c_void, data: *const u8, len: usize) {
@@ -257,10 +250,7 @@ impl Host for Callbacks {
     #[allow(unsafe_code)]
     fn read_image(&mut self, url: &[u8]) -> Outcome<u32> {
         let mut message: Option<Vec<u8>> = Some(Vec::new());
-        let sink = GufoChatMessage {
-            state: (&raw mut message).cast(),
-            set: Some(set_message),
-        };
+        let sink = GufoChatMessage { state: (&raw mut message).cast(), set: Some(set_message) };
         let mut id = 0u32;
         // SAFETY: as in `reject`; `url`, `id` and `sink` (with the message it
         // writes) outlive the call.
@@ -274,10 +264,7 @@ impl Host for Callbacks {
     #[allow(unsafe_code)]
     fn compile_schema(&mut self, json: &[u8]) -> Outcome<()> {
         let mut message: Option<Vec<u8>> = Some(Vec::new());
-        let sink = GufoChatMessage {
-            state: (&raw mut message).cast(),
-            set: Some(set_message),
-        };
+        let sink = GufoChatMessage { state: (&raw mut message).cast(), set: Some(set_message) };
         // SAFETY: as in `read_image`.
         match unsafe { (self.compile_schema)(self.context, pointer(json), json.len(), &sink) } {
             0 => Ok(()),
@@ -300,13 +287,7 @@ impl Host for Callbacks {
 
     #[allow(unsafe_code)]
     fn emit(&mut self, op: Op, index: u32, integer: i64, text: &[u8]) -> Outcome<()> {
-        let event = GufoChatEvent {
-            op,
-            index,
-            integer,
-            text: pointer(text),
-            len: text.len(),
-        };
+        let event = GufoChatEvent { op, index, integer, text: pointer(text), len: text.len() };
         // SAFETY: as in `reject`; `event` and `text` outlive the call.
         match unsafe { (self.emit)(self.context, &event) } {
             0 => Ok(()),

@@ -1,7 +1,7 @@
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or};
 
 use crate::registry::{Error, Family, Kind, Registry, Series};
 
@@ -52,9 +52,7 @@ unsafe fn text<'a>(data: *const u8, len: usize) -> Option<&'a str> {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn gufo_metrics_registry_new() -> *mut c_void {
-    guard(std::ptr::null_mut(), || {
-        Box::into_raw(Box::new(Registry::new())).cast()
-    })
+    guard(std::ptr::null_mut(), || Box::into_raw(Box::new(Registry::new())).cast())
 }
 
 /// # Safety
@@ -63,12 +61,8 @@ pub extern "C" fn gufo_metrics_registry_new() -> *mut c_void {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_metrics_registry_free(registry: *mut c_void) {
-    guard((), || {
-        if !registry.is_null() {
-            // SAFETY: the caller owns the registry and gives it up here.
-            drop(unsafe { Box::from_raw(registry.cast::<Registry>()) });
-        }
-    })
+    // SAFETY: the caller owns the registry and gives it up here.
+    unsafe { gufo_ffi::free_box(registry.cast::<Registry>()) }
 }
 
 /// # Safety
@@ -90,18 +84,16 @@ pub unsafe extern "C" fn gufo_metrics_family_new(
     guard(INTERNAL, || {
         // SAFETY: the caller supplies a live registry and a writable `out`.
         let (Some(registry), Some(out)) =
-            (unsafe { registry.cast::<Registry>().as_ref() }, unsafe {
-                out.as_mut()
-            })
+            (unsafe { registry.cast::<Registry>().as_ref() }, unsafe { out.as_mut() })
         else {
             return INTERNAL;
         };
         // SAFETY: the caller supplies readable buffers of these lengths.
-        let (Some(name), Some(help), Some(bounds)) = (
-            unsafe { text(name, name_len) },
-            unsafe { text(help, help_len) },
-            unsafe { gufo_ffi::input(bounds, bounds_len) },
-        ) else {
+        let (Some(name), Some(help), Some(bounds)) =
+            (unsafe { text(name, name_len) }, unsafe { text(help, help_len) }, unsafe {
+                gufo_ffi::input(bounds, bounds_len)
+            })
+        else {
             return INVALID;
         };
         let Some(kind) = kind(kind_value) else {
@@ -129,34 +121,32 @@ pub unsafe extern "C" fn gufo_metrics_series_new(
     labels_len: usize,
     out: *mut *const c_void,
 ) -> u32 {
-    guard(INTERNAL, || {
+    guard_or(INTERNAL, || {
         // SAFETY: the caller supplies a live family and a writable `out`.
-        let (Some(family), Some(out)) = (unsafe { family.cast::<Family>().as_ref() }, unsafe {
-            out.as_mut()
-        }) else {
-            return INTERNAL;
+        let (Some(family), Some(out)) =
+            (unsafe { family.cast::<Family>().as_ref() }, unsafe { out.as_mut() })
+        else {
+            return None;
         };
         // SAFETY: the caller supplies `labels_len` readable entries.
-        let Some(entries) = (unsafe { gufo_ffi::input(labels, labels_len) }) else {
-            return INTERNAL;
-        };
+        let entries = unsafe { gufo_ffi::input(labels, labels_len) }?;
         let mut pairs = Vec::with_capacity(entries.len());
         for entry in entries {
             // SAFETY: the caller supplies readable strings of these lengths.
             let (Some(name), Some(value)) = (unsafe { text(entry.name, entry.name_len) }, unsafe {
                 text(entry.value, entry.value_len)
             }) else {
-                return INVALID;
+                return Some(INVALID);
             };
             pairs.push((name, value));
         }
-        match family.add_series(&pairs) {
+        Some(match family.add_series(&pairs) {
             Ok(series) => {
                 *out = Arc::as_ptr(&series).cast();
                 OK
             }
             Err(error) => status(error),
-        }
+        })
     })
 }
 
@@ -190,11 +180,7 @@ pub unsafe extern "C" fn gufo_metrics_render(
             return INTERNAL;
         };
         let text = registry.render();
-        if write(context, text.as_ptr(), text.len()) != 0 {
-            CALLBACK
-        } else {
-            OK
-        }
+        if write(context, text.as_ptr(), text.len()) != 0 { CALLBACK } else { OK }
     })
 }
 

@@ -46,12 +46,13 @@ struct TieredFixture {
   ExecutionHistory history{ExecutionHistory::Cold(
       ledger, adapter.Components(), adapter.CompatibilityIdentity())};
   CompatibilityDigest digest{};
-  DiskStore disk{ledger, directory.path, 1 << 24};
+  DiskStore disk;
   PrefixIndex index{ledger};
   DiskCatalog catalog{ledger, disk, index};
   StreamedStore streams{ledger, disk, 16, TieredStaging,
                         [] { return std::make_unique<FakeStream>(true); }};
-  TieredFixture() {
+  explicit TieredFixture(DiskTokenStorage storage = DiskTokenStorage::kManifest)
+      : disk(ledger, directory.path, 1 << 24, storage) {
     digest[0] = 42;
     index.Register(adapter.CompatibilityIdentity(), adapter.Components(),
                    digest);
@@ -66,21 +67,26 @@ struct TieredFixture {
   }
   std::shared_ptr<const Checkpoint> Capture(
       CheckpointPurpose purpose = CheckpointPurpose::kPrompt) {
-    return history.Capture(
-        {tokens, InputIdentity(tokens.size()), adapter.Positions(*slot),
-         purpose, 1},
+    return Capture(history, *slot, tokens, purpose);
+  }
+  // The same from another slot, whose history and tokens the caller keeps.
+  std::shared_ptr<const Checkpoint> Capture(
+      ExecutionHistory& from, const Slot& source, std::span<const Token> at,
+      CheckpointPurpose purpose = CheckpointPurpose::kPrompt) {
+    return from.Capture(
+        {at, InputIdentity(at.size()), adapter.Positions(source), purpose, 1},
         [&](const PayloadRequest& request) {
           auto admission =
               ledger.Reserve(ResourceCategory::kBackingFree, request.bytes);
           auto bytes = std::make_shared<std::vector<std::byte>>(request.bytes);
           auto pool = admission.Convert();
           auto assigned = pool.ReserveBacking(request.category);
-          auto completion =
-              request.category == ResourceCategory::kPrivateState
-                  ? adapter.CapturePrivate(*slot, request.component, *bytes,
-                                           stream)
-                  : adapter.CopyRowsOut(*slot, request.component, request.first,
-                                        request.end, *bytes, stream);
+          auto completion = request.category == ResourceCategory::kPrivateState
+                                ? adapter.CapturePrivate(
+                                      source, request.component, *bytes, stream)
+                                : adapter.CopyRowsOut(
+                                      source, request.component, request.first,
+                                      request.end, *bytes, stream);
           assert(completion.Wait() == TransferResult::kSucceeded);
           return Payload::Committed(assigned.Convert(), bytes);
         });

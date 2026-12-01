@@ -15,8 +15,11 @@
 #include <variant>
 
 #include "gufo/ext/registry.hpp"
+#include "src/cli/serve/http_server.hpp"
 #include "src/cli/serve/logging.hpp"
+#include "src/core/base64.hpp"
 #include "src/core/image.hpp"
+#include "src/core/rust/callback.hpp"
 #include "src/ext/image.hpp"
 
 namespace gufo::server {
@@ -345,6 +348,182 @@ std::vector<GeneratedImage> GenerateImages(
     request.seed = (request.seed + 1) & kMaxImageSeed;
   }
   return images;
+}
+
+namespace {
+
+/// What the Rust image request decoder asks and reports.
+struct ImageDecoder {
+  const ImageService& service;
+  ext::ImageRequest request{};
+  std::vector<GufoImageLora> loras{};
+  std::optional<ImageRequestRejection> rejection{};
+  core::ffi::CallbackFailure failure{};
+};
+
+std::string_view View(const std::uint8_t* data, std::size_t len) {
+  return len == 0 ? std::string_view()
+                  : std::string_view(reinterpret_cast<const char*>(data), len);
+}
+
+GufoImageText Borrow(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+/// An upload's bytes, or base64 or a data URL inline; URLs are never fetched.
+/// Nullopt for inline text that is not base64.
+std::optional<ext::ImageBuffer> LoadImage(std::int32_t source,
+                                          std::span<const std::uint8_t> bytes) {
+  if (source == GUFO_IMAGE_UPLOAD)
+    return DecodeImage(bytes);
+  const auto text = View(bytes.data(), bytes.size());
+  if (text.starts_with("data:"))
+    return DecodeImage(core::ReadImageUrl(text));
+  std::vector<std::uint8_t> decoded;
+  if (core::DecodeBase64(text, {.max_decoded = core::kMaxEncodedImageBytes},
+                         decoded) != core::Base64Status::kOk)
+    return std::nullopt;
+  return DecodeImage(decoded);
+}
+
+constexpr GufoImageHost kImageHost{
+    .serves_model = [](void* context, const std::uint8_t* name,
+                       std::size_t len) noexcept -> int {
+      return core::ffi::Call<ImageDecoder>(
+          context, -1, [&](ImageDecoder& decoder) {
+            return decoder.service.serves_model(View(name, len)) ? 1 : 0;
+          });
+    },
+    .load_image = [](void* context, std::int32_t source,
+                     const std::uint8_t* bytes, std::size_t len,
+                     std::int32_t* width,
+                     std::int32_t* height) noexcept -> int {
+      return core::ffi::Call<ImageDecoder>(
+          context, -1, [&](ImageDecoder& decoder) {
+            auto image = LoadImage(source, std::span(bytes, len));
+            if (!image)
+              return 1;
+            *width = image->width;
+            *height = image->height;
+            if (source == GUFO_IMAGE_UPLOAD)
+              decoder.request.images.push_back(std::move(*image));
+            else
+              decoder.request.init_image = std::move(image);
+            return 0;
+          });
+    },
+    .accept = [](void* context,
+                 const GufoImageAccepted* accepted) noexcept -> int {
+      return core::ffi::Call<ImageDecoder>(
+          context, -1, [&](ImageDecoder& decoder) {
+            const auto text = [](GufoImageText value) {
+              return std::string(View(value.data, value.len));
+            };
+            decoder.request.prompt = text(accepted->prompt);
+            decoder.request.negative_prompt = text(accepted->negative_prompt);
+            if (accepted->lora_count != 0)
+              decoder.loras.assign(accepted->loras,
+                                   accepted->loras + accepted->lora_count);
+            return 0;
+          });
+    },
+    .reject =
+        [](void* context, std::int32_t status, const std::uint8_t* message,
+           std::size_t len) noexcept {
+          core::ffi::Call<ImageDecoder>(context, [&](ImageDecoder& decoder) {
+            if (status != 400 && status != 404)
+              throw std::logic_error(
+                  "image decoder rejected with a status it does not answer");
+            decoder.rejection = {status, std::string(View(message, len))};
+          });
+        },
+};
+
+}  // namespace
+
+std::variant<DecodedImageRequest, ImageRequestRejection> DecodeImageRequest(
+    GufoImageApi api, const HttpRequest& request, const ImageService& service) {
+  // sdapi selects adapters by listing path, OpenAI by name.
+  const auto& files = service.loras().files;
+  const bool sdapi =
+      api == GUFO_IMAGE_API_TXT2IMG || api == GUFO_IMAGE_API_IMG2IMG;
+  const auto listings =
+      sdapi ? service.LoraListings() : std::vector<ImageLoraListing>{};
+  std::vector<GufoImageText> names, paths;
+  names.reserve(files.size());
+  for (const auto& [name, path] : files)
+    names.push_back(Borrow(name));
+  for (const auto& listing : listings)
+    paths.push_back(Borrow(listing.path));
+  const std::string content_type = request.header("content-type");
+  const GufoImageRequest input{
+      .api = static_cast<std::int32_t>(api),
+      .content_type = Borrow(content_type),
+      .body = Borrow(request.body),
+      .loras = {
+          .names = names.data(), .paths = paths.data(), .count = names.size()}};
+  // The request defaults go in; the decoded values come out.
+  ImageDecoder decoder{.service = service};
+  GufoImageOptions options{};
+  options.width = decoder.request.width;
+  options.height = decoder.request.height;
+  options.strength = decoder.request.strength;
+  const auto status =
+      gufo_image_decode(&input, &options, &kImageHost, &decoder);
+  decoder.failure.Rethrow();
+  switch (status) {
+    case GUFO_IMAGE_ACCEPTED:
+      break;
+    case GUFO_IMAGE_REJECTED:
+      if (decoder.rejection)
+        return std::move(*decoder.rejection);
+      throw std::logic_error("image decoder rejected without a reason");
+    case GUFO_IMAGE_NO_MEMORY:
+      throw std::bad_alloc();
+    case GUFO_IMAGE_MULTIPART_INTERNAL:
+      throw std::runtime_error("Rust multipart parser failed internally");
+    case GUFO_IMAGE_STOPPED:
+    case GUFO_IMAGE_INTERNAL:
+      throw std::logic_error("image request decoder failed");
+  }
+  auto& generation = decoder.request;
+  generation.width = options.width;
+  generation.height = options.height;
+  generation.steps = options.steps;
+  generation.strength = options.strength;
+  if (options.has_guidance)
+    generation.guidance_scale = static_cast<float>(options.guidance_scale);
+  generation.seed = options.random_seed ? RandomImageSeed() : options.seed;
+  if (options.default_loras)
+    generation.loras = service.loras().defaults;
+  for (const auto& lora : decoder.loras)
+    // Converting an out-of-range double to float is undefined; the decoder
+    // bounds every scale to 10 in magnitude.
+    generation.loras.push_back({.name = files.at(lora.index).first,
+                                .scale = static_cast<float>(lora.scale)});
+  if (options.init_from_upload) {
+    // Below full strength, the first upload is the start image; any further
+    // images stay references.
+    if (generation.images.empty())
+      throw std::logic_error("image decoder chose a missing upload");
+    generation.init_image = std::move(generation.images.front());
+    generation.images.erase(generation.images.begin());
+  }
+  switch (options.background) {
+    case 0:
+      generation.background = ext::ImageBackground::kAuto;
+      break;
+    case 1:
+      generation.background = ext::ImageBackground::kOpaque;
+      break;
+    case 2:
+      generation.background = ext::ImageBackground::kTransparent;
+      break;
+    default:
+      throw std::logic_error("image decoder returned an unknown background");
+  }
+  return DecodedImageRequest{.request = std::move(generation),
+                             .count = options.count};
 }
 
 }  // namespace gufo::server

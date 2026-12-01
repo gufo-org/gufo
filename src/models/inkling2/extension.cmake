@@ -121,6 +121,14 @@ gufo_extension_target(
     gufo_inkling2_hip
 )
 gufo_extension_target(
+  NAME inkling2_dspark_head_test
+  SOURCES
+    tests/spec/dspark_head_test.cpp
+  LINK_LIBRARIES
+    gufo_inkling2_hip
+    hip::host
+)
+gufo_extension_target(
   NAME inkling2_cache_test
   SOURCES
     tests/cache/cache_test.cpp

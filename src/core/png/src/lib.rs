@@ -7,7 +7,7 @@ mod rgba;
 
 use std::ffi::c_void;
 
-use gufo_ffi::guard;
+use gufo_ffi::{guard, guard_or};
 
 use decode::{Error, Format};
 
@@ -59,28 +59,26 @@ pub unsafe extern "C" fn gufo_png_open(
     decoder: *mut *mut GufoPngDecoder,
     out: *mut GufoPngDimensions,
 ) -> GufoPngStatus {
-    guard(GufoPngStatus::Internal, || {
+    guard_or(GufoPngStatus::Internal, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects nulls.
         let (Some(decoder), Some(out)) = (unsafe { decoder.as_mut() }, unsafe { out.as_mut() })
         else {
-            return GufoPngStatus::Internal;
+            return None;
         };
         *decoder = std::ptr::null_mut();
         // SAFETY: the caller keeps the bytes readable and unchanged until the
         // decoder that borrows them is closed, so `'static` never outlives them.
-        let Some(bytes) = (unsafe { gufo_ffi::input(bytes, len) }) else {
-            return GufoPngStatus::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let format = match format {
             FORMAT_RGB8 => Format::Rgb8,
             FORMAT_RGBA8 => Format::Rgba8,
-            _ => return GufoPngStatus::Internal,
+            _ => return None,
         };
-        status(decode::open(bytes, format).map(|png| {
+        Some(status(decode::open(bytes, format).map(|png| {
             let (width, height) = png.size();
             *out = GufoPngDimensions { width, height };
             *decoder = Box::into_raw(Box::new(GufoPngDecoder { png: Some(png) }));
-        }))
+        })))
     })
 }
 
@@ -94,35 +92,21 @@ pub unsafe extern "C" fn gufo_png_decode(
     pixels: *mut u8,
     len: usize,
 ) -> GufoPngStatus {
-    guard(GufoPngStatus::Internal, || {
+    guard_or(GufoPngStatus::Internal, || {
         // SAFETY: the caller upholds the contract above; `as_mut` rejects null.
-        let Some(decoder) = (unsafe { decoder.as_mut() }) else {
-            return GufoPngStatus::Internal;
-        };
+        let decoder = unsafe { decoder.as_mut() }?;
         // A decoder decodes once.
-        let Some(png) = decoder.png.take() else {
-            return GufoPngStatus::Internal;
-        };
+        let png = decoder.png.take()?;
         // SAFETY: the caller supplies an exclusive writable output buffer.
-        let Some(pixels) = (unsafe { gufo_ffi::output(pixels, len) }) else {
-            return GufoPngStatus::Internal;
-        };
-        status(png.decode(pixels))
+        let pixels = unsafe { gufo_ffi::output(pixels, len) }?;
+        Some(status(png.decode(pixels)))
     })
 }
 
-/// # Safety
-/// `decoder` is null or comes from `gufo_png_open` and is not yet closed.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_png_close(decoder: *mut GufoPngDecoder) {
-    guard((), || {
-        if !decoder.is_null() {
-            // SAFETY: `gufo_png_open` made `decoder` with `Box::into_raw`, and the
-            // caller closes it once.
-            drop(unsafe { Box::from_raw(decoder) });
-        }
-    });
+gufo_ffi::export_free! {
+    /// Frees a handle; null is a no-op.
+    /// `handle` comes from `gufo_png_open`.
+    gufo_png_close(GufoPngDecoder)
 }
 
 /// # Safety

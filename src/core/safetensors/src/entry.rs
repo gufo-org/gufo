@@ -105,12 +105,10 @@ pub fn check(raw: &Raw, payload: u64) -> Result<Entry, Problem> {
     }
     let mut dimensions = [0; MAX_RANK];
     for (slot, dimension) in dimensions.iter_mut().zip(&shape.values[..shape.len]) {
-        *slot = dimension
-            .filter(|dimension| *dimension <= MAX_DIMENSION)
-            .ok_or((
-                Reason::Dimension,
-                "shape holds a dimension that is not an integer from 0 to 2147483647",
-            ))?;
+        *slot = dimension.filter(|dimension| *dimension <= MAX_DIMENSION).ok_or((
+            Reason::Dimension,
+            "shape holds a dimension that is not an integer from 0 to 2147483647",
+        ))?;
     }
     let shape = &dimensions[..shape.len];
     // The bits of the tensor, none without elements. A shape larger than the
@@ -151,18 +149,9 @@ pub fn check(raw: &Raw, payload: u64) -> Result<Entry, Problem> {
     }
     // `bits` is at most `room`, so the bytes fit a u64.
     if u128::from(end - begin) * 8 != bits {
-        return Err((
-            Reason::Extent,
-            "data_offsets do not span exactly the shape's bytes",
-        ));
+        return Err((Reason::Extent, "data_offsets do not span exactly the shape's bytes"));
     }
-    Ok(Entry {
-        dtype,
-        dimensions,
-        rank: shape.len(),
-        begin,
-        end,
-    })
+    Ok(Entry { dtype, dimensions, rank: shape.len(), begin, end })
 }
 
 #[cfg(test)]
@@ -216,15 +205,7 @@ mod tests {
     fn integers() {
         assert_eq!(integer(b"0"), Some(0));
         assert_eq!(integer(b"18446744073709551615"), Some(u64::MAX));
-        for token in [
-            &b""[..],
-            b"18446744073709551616",
-            b"-0",
-            b"1.0",
-            b"1e0",
-            b"+1",
-            b" 1",
-        ] {
+        for token in [&b""[..], b"18446744073709551616", b"-0", b"1.0", b"1e0", b"+1", b" 1"] {
             assert_eq!(integer(token), None, "{token:?}");
         }
     }
@@ -232,18 +213,12 @@ mod tests {
     #[test]
     fn reads_an_entry() {
         assert_eq!(
-            check_text(
-                r#"{"dtype":"BF16","shape":[2,3],"data_offsets":[4,16]}"#,
-                16
-            ),
+            check_text(r#"{"dtype":"BF16","shape":[2,3],"data_offsets":[4,16]}"#, 16),
             Ok((Dtype::BF16, vec![2, 3], 4, 16))
         );
         // A scalar, extra members, and members in any order.
         assert_eq!(
-            check_text(
-                r#"{"data_offsets":[0,4],"x":[],"shape":[],"dtype":"F32"}"#,
-                4
-            ),
+            check_text(r#"{"data_offsets":[0,4],"x":[],"shape":[],"dtype":"F32"}"#, 4),
             Ok((Dtype::F32, vec![], 0, 4))
         );
         // Sub-byte types fill whole bytes.
@@ -265,12 +240,7 @@ mod tests {
         let wide = r#"{"dtype":"C64","shape":[2147483647,2147483647,0,2147483647,2147483647],"data_offsets":[0,0]}"#;
         assert_eq!(
             check_text(wide, 0),
-            Ok((
-                Dtype::C64,
-                vec![2147483647, 2147483647, 0, 2147483647, 2147483647],
-                0,
-                0
-            ))
+            Ok((Dtype::C64, vec![2147483647, 2147483647, 0, 2147483647, 2147483647], 0, 0))
         );
         // Multiplied in order, they must fit 64 bits up to the first 0.
         let first =
@@ -286,26 +256,11 @@ mod tests {
             ))
         );
         for (text, expected) in [
-            (
-                r#"{"dtype":"U8","shape":[0,2147483648],"data_offsets":[0,0]}"#,
-                Reason::Dimension,
-            ),
-            (
-                r#"{"dtype":"U8","shape":[0,1,1,1,1,1],"data_offsets":[0,0]}"#,
-                Reason::Layout,
-            ),
-            (
-                r#"{"dtype":"U8","shape":[0],"data_offsets":[9,9]}"#,
-                Reason::Extent,
-            ),
-            (
-                r#"{"dtype":"U8","shape":[0],"data_offsets":[0,1]}"#,
-                Reason::Extent,
-            ),
-            (
-                r#"{"dtype":"U8","shape":[0],"data_offsets":[1,0]}"#,
-                Reason::Extent,
-            ),
+            (r#"{"dtype":"U8","shape":[0,2147483648],"data_offsets":[0,0]}"#, Reason::Dimension),
+            (r#"{"dtype":"U8","shape":[0,1,1,1,1,1],"data_offsets":[0,0]}"#, Reason::Layout),
+            (r#"{"dtype":"U8","shape":[0],"data_offsets":[9,9]}"#, Reason::Extent),
+            (r#"{"dtype":"U8","shape":[0],"data_offsets":[0,1]}"#, Reason::Extent),
+            (r#"{"dtype":"U8","shape":[0],"data_offsets":[1,0]}"#, Reason::Extent),
         ] {
             assert_eq!(reason(text, 8), expected, "{text}");
         }
@@ -337,26 +292,15 @@ mod tests {
             assert_eq!(reason(text, 1), Reason::Layout, "{text}");
         }
         assert!(
-            check_text(
-                r#"{"dtype":"U8","shape":[1,1,1,1,1],"data_offsets":[0,1]}"#,
-                1
-            )
-            .is_ok()
+            check_text(r#"{"dtype":"U8","shape":[1,1,1,1,1],"data_offsets":[0,1]}"#, 1).is_ok()
         );
     }
 
     #[test]
     fn rejects_bad_dimensions() {
-        for shape in [
-            "-1",
-            "1.0",
-            "1e0",
-            "\"1\"",
-            "null",
-            "[1]",
-            "2147483648",
-            "18446744073709551616",
-        ] {
+        for shape in
+            ["-1", "1.0", "1e0", "\"1\"", "null", "[1]", "2147483648", "18446744073709551616"]
+        {
             let text = format!(r#"{{"dtype":"U8","shape":[{shape}],"data_offsets":[0,1]}}"#);
             assert_eq!(reason(&text, u64::MAX), Reason::Dimension, "{shape}");
         }
@@ -396,10 +340,7 @@ mod tests {
         );
         assert!(check_text(r#"{"dtype":"U16","shape":[1],"data_offsets":[4,6]}"#, 6).is_ok());
         // Bits that do not fill whole bytes.
-        assert_eq!(
-            reason(r#"{"dtype":"F4","shape":[3],"data_offsets":[0,2]}"#, 2),
-            Reason::Extent
-        );
+        assert_eq!(reason(r#"{"dtype":"F4","shape":[3],"data_offsets":[0,2]}"#, 2), Reason::Extent);
         assert_eq!(
             reason(r#"{"dtype":"F6_E2M3","shape":[2],"data_offsets":[0,2]}"#, 2),
             Reason::Extent
@@ -410,28 +351,12 @@ mod tests {
     fn says_what_is_wrong() {
         for (text, payload, expected) in [
             (r#"{"shape":[1],"data_offsets":[0,1]}"#, 1, "missing dtype"),
-            (
-                r#"{"dtype":1,"shape":[1],"data_offsets":[0,1]}"#,
-                1,
-                "dtype is not a string",
-            ),
-            (
-                r#"{"dtype":"Q4","shape":[1],"data_offsets":[0,1]}"#,
-                1,
-                "unsupported dtype",
-            ),
+            (r#"{"dtype":1,"shape":[1],"data_offsets":[0,1]}"#, 1, "dtype is not a string"),
+            (r#"{"dtype":"Q4","shape":[1],"data_offsets":[0,1]}"#, 1, "unsupported dtype"),
             (r#"{"dtype":"U8","data_offsets":[0,1]}"#, 1, "missing shape"),
-            (
-                r#"{"dtype":"U8","shape":1,"data_offsets":[0,1]}"#,
-                1,
-                "shape is not an array",
-            ),
+            (r#"{"dtype":"U8","shape":1,"data_offsets":[0,1]}"#, 1, "shape is not an array"),
             (r#"{"dtype":"U8","shape":[1]}"#, 1, "missing data_offsets"),
-            (
-                r#"{"dtype":"U8","shape":[1],"data_offsets":{}}"#,
-                1,
-                "data_offsets is not an array",
-            ),
+            (r#"{"dtype":"U8","shape":[1],"data_offsets":{}}"#, 1, "data_offsets is not an array"),
             (
                 r#"{"dtype":"U8","shape":[1,1,1,1,1,1],"data_offsets":[0,1]}"#,
                 1,
@@ -462,11 +387,7 @@ mod tests {
                 1,
                 "shape does not fill whole bytes",
             ),
-            (
-                r#"{"dtype":"U8","shape":[1],"data_offsets":[1,0]}"#,
-                1,
-                "data_offsets decrease",
-            ),
+            (r#"{"dtype":"U8","shape":[1],"data_offsets":[1,0]}"#, 1, "data_offsets decrease"),
             (
                 r#"{"dtype":"U8","shape":[1],"data_offsets":[1,2]}"#,
                 1,

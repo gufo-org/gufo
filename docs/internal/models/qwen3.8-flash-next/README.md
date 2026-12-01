@@ -40,6 +40,13 @@ planner and may use measured cycle costs. Each request keeps private caches,
 rollback and RNG; snapshots preserve the learned acceptance history.
 See [MTP qualification](QUALITY.md).
 
+A verification's recurrent rollback is deferred to the next decode pass: its
+fused Gated DeltaNet launch rebuilds the kept rows' state and convolution
+history from the rollback rows, with the eager restore's arithmetic. Every
+other reader of that state (prefill, batched and wide passes, snapshots,
+checkpoints, continuation captures) applies the rollback first; extension
+stages keep the eager restore.
+
 MTP decoding also proposes copies from the context, with one to eight sessions.
 The context (committed tokens plus the chain so far) is matched against the
 session's own earlier tokens by its last three tokens; when the best of the 16

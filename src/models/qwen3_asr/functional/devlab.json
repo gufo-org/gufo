@@ -42,7 +42,9 @@
         "src/models/qwen3_asr/**",
         "src/cli/serve/asr*",
         "src/cli/serve/audio_asr*",
+        "src/cli/serve/voice_*",
         "src/cli/transcribe*",
+        "src/core/realtime_voice/**",
         "tests/functional/asr_service.py"
       ],
       "owners": [

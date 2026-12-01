@@ -58,13 +58,7 @@ impl Kaiser {
         let width = (stop - pass) / rate as f64;
         let beta = 0.1102 * (ATTENUATION - 8.7);
         let half = (ATTENUATION - 7.95) / (2.285 * 2.0 * PI * width) / 2.0;
-        Self {
-            cutoff,
-            half,
-            beta,
-            norm: bessel_i0(beta),
-            k: half.ceil() as usize,
-        }
+        Self { cutoff, half, beta, norm: bessel_i0(beta), k: half.ceil() as usize }
     }
 
     /// The impulse response `d` samples from its center.
@@ -74,11 +68,7 @@ impl Kaiser {
             return 0.0;
         }
         let x = 2.0 * self.cutoff * d;
-        let sinc = if x == 0.0 {
-            1.0
-        } else {
-            (PI * x).sin() / (PI * x)
-        };
+        let sinc = if x == 0.0 { 1.0 } else { (PI * x).sin() / (PI * x) };
         let window = bessel_i0(self.beta * (1.0 - r * r).sqrt()) / self.norm;
         (2.0 * self.cutoff * sinc * window) as f32
     }
@@ -116,11 +106,8 @@ impl Polyphase {
         let k = kaiser.k;
         let taps = (2 * k).next_multiple_of(LANES);
         let interpolated = l > EXACT_PHASES;
-        let (rows, step) = if interpolated {
-            (INTERPOLATED_PHASES + 1, INTERPOLATED_PHASES)
-        } else {
-            (l, l)
-        };
+        let (rows, step) =
+            if interpolated { (INTERPOLATED_PHASES + 1, INTERPOLATED_PHASES) } else { (l, l) };
         let mut table = vec![0.0f32; rows * taps];
         for (p, row) in table.chunks_exact_mut(taps).enumerate() {
             let frac = p as f64 / step as f64;
@@ -128,14 +115,7 @@ impl Polyphase {
                 *tap = kaiser.tap((j as isize - k as isize + 1) as f64 - frac);
             }
         }
-        Self {
-            l,
-            m,
-            k,
-            taps,
-            interpolated,
-            table,
-        }
+        Self { l, m, k, taps, interpolated, table }
     }
 
     /// How many input samples `run(x, count)` reads, counting zeros past the
@@ -164,10 +144,8 @@ impl Polyphase {
                 let f = (rem * INTERPOLATED_PHASES) as f64 / self.l as f64;
                 let p = f as usize;
                 let t = (f - p as f64) as f32;
-                let (a, b) = (
-                    dot_padded(x, first, self.row(p)),
-                    dot_padded(x, first, self.row(p + 1)),
-                );
+                let (a, b) =
+                    (dot_padded(x, first, self.row(p)), dot_padded(x, first, self.row(p + 1)));
                 a + (b - a) * t
             } else {
                 dot_padded(x, first, self.row(rem))

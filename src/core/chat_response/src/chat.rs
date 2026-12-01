@@ -67,11 +67,7 @@ pub fn tool_calls_json(calls: &[ToolCall]) -> Value {
     for call in calls {
         let mut function = Object::new();
         push_member(&mut function, "name", Value::String(call.name.clone()));
-        push_member(
-            &mut function,
-            "arguments",
-            Value::String(call.arguments.clone()),
-        );
+        push_member(&mut function, "arguments", Value::String(call.arguments.clone()));
         let mut item = Object::new();
         push_member(&mut item, "id", Value::String(call.id.clone()));
         push_member(&mut item, "type", Value::String("function".to_string()));
@@ -84,11 +80,7 @@ pub fn tool_calls_json(calls: &[ToolCall]) -> Value {
 pub fn base_chunk(id: &str, created: i64, model: &str) -> Object {
     let mut chunk = Object::new();
     push_member(&mut chunk, "id", Value::String(id.to_string()));
-    push_member(
-        &mut chunk,
-        "object",
-        Value::String("chat.completion.chunk".to_string()),
-    );
+    push_member(&mut chunk, "object", Value::String("chat.completion.chunk".to_string()));
     push_member(&mut chunk, "created", num_i64(created));
     push_member(&mut chunk, "model", Value::String(model.to_string()));
     chunk
@@ -117,11 +109,7 @@ pub fn choice_chunk(
             None => Value::Null,
         },
     );
-    push_member(
-        &mut chunk,
-        "choices",
-        Value::Array(vec![Value::Object(choice)]),
-    );
+    push_member(&mut chunk, "choices", Value::Array(vec![Value::Object(choice)]));
     chunk
 }
 
@@ -129,20 +117,12 @@ pub fn non_streaming_response(input: &NonStreamingInput<'_>) -> String {
     let mut message = Object::new();
     push_member(&mut message, "role", Value::String("assistant".to_string()));
     if !input.reasoning.is_empty() {
-        push_member(
-            &mut message,
-            "reasoning_content",
-            Value::String(input.reasoning.to_string()),
-        );
+        push_member(&mut message, "reasoning_content", Value::String(input.reasoning.to_string()));
     }
     if input.text.is_empty() && !input.calls.is_empty() {
         push_member(&mut message, "content", Value::Null);
     } else {
-        push_member(
-            &mut message,
-            "content",
-            Value::String(input.text.to_string()),
-        );
+        push_member(&mut message, "content", Value::String(input.text.to_string()));
     }
     if !input.calls.is_empty() {
         push_member(&mut message, "tool_calls", tool_calls_json(input.calls));
@@ -157,39 +137,18 @@ pub fn non_streaming_response(input: &NonStreamingInput<'_>) -> String {
     push_member(
         &mut choice,
         "finish_reason",
-        Value::String(
-            input
-                .finish_reason
-                .as_chat_str(!input.calls.is_empty())
-                .to_string(),
-        ),
+        Value::String(input.finish_reason.as_chat_str(!input.calls.is_empty()).to_string()),
     );
 
     let mut response = Object::new();
     push_member(&mut response, "id", Value::String(input.id.to_string()));
-    push_member(
-        &mut response,
-        "object",
-        Value::String("chat.completion".to_string()),
-    );
+    push_member(&mut response, "object", Value::String("chat.completion".to_string()));
     push_member(&mut response, "created", num_i64(input.created));
-    push_member(
-        &mut response,
-        "model",
-        Value::String(input.model.to_string()),
-    );
-    push_member(
-        &mut response,
-        "choices",
-        Value::Array(vec![Value::Object(choice)]),
-    );
+    push_member(&mut response, "model", Value::String(input.model.to_string()));
+    push_member(&mut response, "choices", Value::Array(vec![Value::Object(choice)]));
     push_member(&mut response, "usage", usage_json(input.metrics));
     push_member(&mut response, "timings", input.metrics.timings_value());
-    push_member(
-        &mut response,
-        "cache_persist",
-        Value::Bool(input.cache_persist),
-    );
+    push_member(&mut response, "cache_persist", Value::Bool(input.cache_persist));
     dump_json(&Value::Object(response))
 }
 
@@ -213,13 +172,7 @@ impl ChatStream {
         prefix.push_str(",\"model\":\"");
         push_json_escaped(&mut prefix, &model);
         prefix.push_str("\",\"choices\":[{\"index\":0,\"delta\":");
-        Self {
-            id,
-            created,
-            model,
-            prefix,
-            scratch: String::with_capacity(256),
-        }
+        Self { id, created, model, prefix, scratch: String::with_capacity(256) }
     }
 
     pub fn emit_role(&mut self, write: &mut dyn FnMut(&str) -> bool) -> bool {
@@ -236,11 +189,7 @@ impl ChatStream {
         if text.is_empty() {
             return true;
         }
-        let field = if reasoning {
-            "reasoning_content"
-        } else {
-            "content"
-        };
+        let field = if reasoning { "reasoning_content" } else { "content" };
         self.scratch.clear();
         self.scratch.push_str(&self.prefix);
         self.scratch.push_str("{\"");
@@ -275,16 +224,11 @@ impl ChatStream {
         }
         self.scratch.clear();
         self.scratch.push_str(&self.prefix);
-        let _ = write!(
-            self.scratch,
-            "{{\"tool_calls\":[{{\"index\":{}",
-            delta.index
-        );
+        let _ = write!(self.scratch, "{{\"tool_calls\":[{{\"index\":{}", delta.index);
         if delta.begin {
             self.scratch.push_str(",\"id\":\"");
             push_json_escaped(&mut self.scratch, delta.id);
-            self.scratch
-                .push_str("\",\"type\":\"function\",\"function\":{\"name\":\"");
+            self.scratch.push_str("\",\"type\":\"function\",\"function\":{\"name\":\"");
             push_json_escaped(&mut self.scratch, delta.name);
             self.scratch.push_str("\",\"arguments\":\"");
         } else {
@@ -347,11 +291,7 @@ impl ChatStream {
             push_member(&mut usage_chunk, "choices", Value::Array(Vec::new()));
             push_member(&mut usage_chunk, "usage", usage_json(metrics));
             push_member(&mut usage_chunk, "timings", timings);
-            push_member(
-                &mut usage_chunk,
-                "cache_persist",
-                Value::Bool(cache_persist),
-            );
+            push_member(&mut usage_chunk, "cache_persist", Value::Bool(cache_persist));
             if !write(&sse_frame(&Value::Object(usage_chunk))) {
                 return false;
             }
@@ -380,11 +320,7 @@ impl ChatStream {
 pub fn stream_error_sse(message: &str, code: &str, write: &mut dyn FnMut(&str) -> bool) -> bool {
     let mut detail = Object::new();
     push_member(&mut detail, "message", Value::String(message.to_string()));
-    push_member(
-        &mut detail,
-        "type",
-        Value::String("server_error".to_string()),
-    );
+    push_member(&mut detail, "type", Value::String("server_error".to_string()));
     push_member(&mut detail, "code", Value::String(code.to_string()));
     let mut err = Object::new();
     push_member(&mut err, "error", Value::Object(detail));

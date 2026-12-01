@@ -15,7 +15,7 @@ pub use entry::{Entry, MAX_DIMENSION, MAX_RANK};
 pub use header::{Failure, Header, METADATA, Rejection, parse};
 pub use layout::{LENGTH_BYTES, MAX_HEADER_BYTES, header_length};
 
-use gufo_ffi::guard;
+use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};
 
 /// Why the reader rejects a file: it breaks the format, or one of Gufo's
@@ -78,21 +78,7 @@ pub enum GufoSafetensorsParse {
 }
 
 /// Bytes valid during a callback only.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoSafetensorsSlice {
-    pub data: *const u8,
-    pub len: usize,
-}
-
-impl GufoSafetensorsSlice {
-    fn of(bytes: &[u8]) -> Self {
-        Self {
-            data: bytes.as_ptr(),
-            len: bytes.len(),
-        }
-    }
-}
+pub use gufo_ffi::Text as GufoSafetensorsSlice;
 
 /// A rejected file: why, the tensor or metadata key that fails (empty for
 /// the file or the header as a whole) and what is wrong, in words. Callers
@@ -142,8 +128,8 @@ fn report(reject: Option<GufoSafetensorsRejectFn>, context: *mut c_void, rejecti
     };
     let rejection = GufoSafetensorsRejection {
         reason: rejection.reason,
-        name: GufoSafetensorsSlice::of(rejection.name.as_bytes()),
-        message: GufoSafetensorsSlice::of(rejection.message.as_bytes()),
+        name: GufoSafetensorsSlice::within(rejection.name.as_bytes()),
+        message: GufoSafetensorsSlice::within(rejection.message.as_bytes()),
     };
     // SAFETY: the caller allows calling `reject` with `context`;
     // `rejection` and the bytes it points to live until it returns.
@@ -155,7 +141,7 @@ fn report(reject: Option<GufoSafetensorsRejectFn>, context: *mut c_void, rejecti
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn gufo_safetensors_dtype_name(dtype: u32) -> GufoSafetensorsSlice {
-    GufoSafetensorsSlice::of(Dtype::from_value(dtype).map_or("", Dtype::name).as_bytes())
+    GufoSafetensorsSlice::within(Dtype::from_value(dtype).map_or("", Dtype::name).as_bytes())
 }
 
 /// The size in bits of one element of the type whose value is `dtype`; 0
@@ -185,31 +171,24 @@ pub unsafe extern "C" fn gufo_safetensors_header_length(
     context: *mut c_void,
     header_len: *mut u64,
 ) -> GufoSafetensorsParse {
-    guard(GufoSafetensorsParse::Internal, || {
+    guard_or(GufoSafetensorsParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(prefix) = (unsafe { gufo_ffi::input(prefix, len) }) else {
-            return GufoSafetensorsParse::Internal;
-        };
+        let prefix = unsafe { gufo_ffi::input(prefix, len) }?;
         // SAFETY: the caller passes a writable `header_len`; `as_mut`
         // rejects null.
-        let Some(out) = (unsafe { header_len.as_mut() }) else {
-            return GufoSafetensorsParse::Internal;
-        };
-        match header_length(prefix, file_size) {
+        let out = unsafe { header_len.as_mut() }?;
+        Some(match header_length(prefix, file_size) {
             Ok(length) => {
                 *out = length;
                 GufoSafetensorsParse::Complete
             }
             Err((reason, message)) => {
-                let rejection = Rejection {
-                    reason,
-                    name: String::new(),
-                    message: message.to_owned(),
-                };
+                let rejection =
+                    Rejection { reason, name: String::new(), message: message.to_owned() };
                 report(reject, context, &rejection);
                 GufoSafetensorsParse::Rejected
             }
-        }
+        })
     })
 }
 
@@ -235,38 +214,35 @@ pub unsafe extern "C" fn gufo_safetensors_parse_header(
     reject: Option<GufoSafetensorsRejectFn>,
     context: *mut c_void,
 ) -> GufoSafetensorsParse {
-    guard(GufoSafetensorsParse::Internal, || {
+    guard_or(GufoSafetensorsParse::Internal, || {
         // SAFETY: the caller guarantees `len` readable bytes.
-        let Some(bytes) = (unsafe { gufo_ffi::input(header, len) }) else {
-            return GufoSafetensorsParse::Internal;
-        };
-        let (Some(metadata), Some(tensor)) = (metadata, tensor) else {
-            return GufoSafetensorsParse::Internal;
-        };
+        let bytes = unsafe { gufo_ffi::input(header, len) }?;
+        let metadata = metadata?;
+        let tensor = tensor?;
         let parsed = match parse(bytes, file_size) {
             Ok(parsed) => parsed,
             Err(Failure::Rejected(rejection)) => {
                 report(reject, context, &rejection);
-                return GufoSafetensorsParse::Rejected;
+                return Some(GufoSafetensorsParse::Rejected);
             }
-            Err(Failure::NoMemory) => return GufoSafetensorsParse::NoMemory,
-            Err(Failure::Internal) => return GufoSafetensorsParse::Internal,
+            Err(Failure::NoMemory) => return Some(GufoSafetensorsParse::NoMemory),
+            Err(Failure::Internal) => return None,
         };
         for (key, value) in parsed.metadata() {
             let entry = GufoSafetensorsMetadata {
-                key: GufoSafetensorsSlice::of(key.as_bytes()),
-                value: GufoSafetensorsSlice::of(value.as_bytes()),
+                key: GufoSafetensorsSlice::within(key.as_bytes()),
+                value: GufoSafetensorsSlice::within(value.as_bytes()),
             };
             // SAFETY: the caller allows this call; `entry` and the bytes it
             // points to live until it returns.
             if unsafe { metadata(context, &entry) } != 0 {
-                return GufoSafetensorsParse::Stopped;
+                return Some(GufoSafetensorsParse::Stopped);
             }
         }
         for (name, entry) in parsed.tensors() {
             let shape = entry.shape();
             let parsed = GufoSafetensorsTensor {
-                name: GufoSafetensorsSlice::of(name.as_bytes()),
+                name: GufoSafetensorsSlice::within(name.as_bytes()),
                 dtype: entry.dtype,
                 shape: shape.as_ptr(),
                 rank: shape.len(),
@@ -276,10 +252,10 @@ pub unsafe extern "C" fn gufo_safetensors_parse_header(
             // SAFETY: the caller allows this call; `parsed` and what it
             // points to live until it returns.
             if unsafe { tensor(context, &parsed) } != 0 {
-                return GufoSafetensorsParse::Stopped;
+                return Some(GufoSafetensorsParse::Stopped);
             }
         }
-        GufoSafetensorsParse::Complete
+        Some(GufoSafetensorsParse::Complete)
     })
 }
 
@@ -305,9 +281,7 @@ mod tests {
 
     fn bytes(slice: GufoSafetensorsSlice) -> Vec<u8> {
         // SAFETY: the reader passes slices valid during the callback.
-        unsafe { gufo_ffi::input(slice.data, slice.len) }
-            .unwrap()
-            .to_vec()
+        unsafe { gufo_ffi::input(slice.data, slice.len) }.unwrap().to_vec()
     }
 
     unsafe extern "C" fn take_metadata(
@@ -316,9 +290,7 @@ mod tests {
     ) -> c_int {
         // SAFETY: the reader passes a live entry.
         let entry = unsafe { &*entry };
-        seen(context)
-            .metadata
-            .push((bytes(entry.key), bytes(entry.value)));
+        seen(context).metadata.push((bytes(entry.key), bytes(entry.value)));
         0
     }
 
@@ -329,17 +301,9 @@ mod tests {
         // SAFETY: the reader passes a live tensor.
         let tensor = unsafe { &*tensor };
         // SAFETY: `shape` holds `rank` dimensions during the callback.
-        let shape = unsafe { gufo_ffi::input(tensor.shape, tensor.rank) }
-            .unwrap()
-            .to_vec();
+        let shape = unsafe { gufo_ffi::input(tensor.shape, tensor.rank) }.unwrap().to_vec();
         let seen = seen(context);
-        seen.tensors.push((
-            bytes(tensor.name),
-            tensor.dtype,
-            shape,
-            tensor.begin,
-            tensor.end,
-        ));
+        seen.tensors.push((bytes(tensor.name), tensor.dtype, shape, tensor.begin, tensor.end));
         c_int::from(seen.stop_after == Some(seen.tensors.len()))
     }
 
@@ -349,11 +313,8 @@ mod tests {
     ) {
         // SAFETY: the reader passes a live rejection.
         let rejection = unsafe { &*rejection };
-        seen(context).rejection = Some((
-            rejection.reason,
-            bytes(rejection.name),
-            bytes(rejection.message),
-        ));
+        seen(context).rejection =
+            Some((rejection.reason, bytes(rejection.name), bytes(rejection.message)));
     }
 
     fn run(header: &[u8], file_size: u64, seen: &mut Seen) -> GufoSafetensorsParse {
@@ -429,10 +390,7 @@ mod tests {
 
     #[test]
     fn stops_when_asked() {
-        let mut seen = Seen {
-            stop_after: Some(1),
-            ..Seen::default()
-        };
+        let mut seen = Seen { stop_after: Some(1), ..Seen::default() };
         let size = 8 + HEADER.len() as u64 + 6;
         assert_eq!(run(HEADER, size, &mut seen), GufoSafetensorsParse::Stopped);
         assert_eq!(seen.tensors.len(), 1);
@@ -525,11 +483,7 @@ mod tests {
         }
         assert_eq!(
             seen.rejection,
-            Some((
-                Reason::Length,
-                Vec::new(),
-                b"runs past the end of the file".to_vec()
-            ))
+            Some((Reason::Length, Vec::new(), b"runs past the end of the file".to_vec()))
         );
     }
 }

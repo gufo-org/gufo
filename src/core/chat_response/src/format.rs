@@ -7,19 +7,13 @@ use gufo_json::{
 };
 
 pub const SSE_DONE: &str = "data: [DONE]\n\n";
-const COMPACT_STYLE: Style = Style {
-    numbers: Numbers::Canonical,
-    spacing: Spacing::Compact,
-};
+const COMPACT_STYLE: Style = Style { numbers: Numbers::Canonical, spacing: Spacing::Compact };
 
 pub fn dump_json(value: &Value) -> String {
     dump(value, Numbers::Canonical).expect("JSON serialization out of memory")
 }
 
-const JSON_LIMITS: Limits = Limits {
-    bytes: 64 << 20,
-    values: 1_000_000,
-};
+const JSON_LIMITS: Limits = Limits { bytes: 64 << 20, values: 1_000_000 };
 
 pub fn parse_json(raw: &str) -> Option<Value> {
     if raw.is_empty() {
@@ -106,11 +100,7 @@ pub fn text_generation_error_json(
 ) -> String {
     let mut detail = Object::new();
     push_member(&mut detail, "message", Value::String(message.to_string()));
-    push_member(
-        &mut detail,
-        "type",
-        Value::String("server_error".to_string()),
-    );
+    push_member(&mut detail, "type", Value::String("server_error".to_string()));
     push_member(&mut detail, "code", Value::String(code.to_string()));
     if let Some(req) = required_bytes {
         push_member(&mut detail, "required_bytes", num_usize(req));
@@ -138,11 +128,7 @@ pub fn text_generation_error_json(
 
 pub fn input_tokens_json(input_tokens: usize) -> String {
     let mut root = Object::new();
-    push_member(
-        &mut root,
-        "object",
-        Value::String("response.input_tokens".to_string()),
-    );
+    push_member(&mut root, "object", Value::String("response.input_tokens".to_string()));
     push_member(&mut root, "input_tokens", num_usize(input_tokens));
     dump_json(&Value::Object(root))
 }

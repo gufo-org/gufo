@@ -53,9 +53,7 @@ fn index(digits: &[u8]) -> Option<usize> {
         return None;
     }
     digits.iter().try_fold(0usize, |value, &digit| {
-        value
-            .checked_mul(10)?
-            .checked_add(usize::from(digit - b'0'))
+        value.checked_mul(10)?.checked_add(usize::from(digit - b'0'))
     })
 }
 
@@ -146,9 +144,9 @@ fn accepts_at(
     if let Some(kind) = schema.get("type") {
         return Ok(match kind {
             Value::String(kind) => is_type(kind, value),
-            Value::Array(kinds) => kinds
-                .iter()
-                .any(|item| item.as_str().is_some_and(|kind| is_type(kind, value))),
+            Value::Array(kinds) => {
+                kinds.iter().any(|item| item.as_str().is_some_and(|kind| is_type(kind, value)))
+            }
             _ => false,
         });
     }
@@ -169,9 +167,7 @@ fn accepts_at(
         }
     }
     if schema.get("properties").is_some()
-        || schema
-            .get("additionalProperties")
-            .is_some_and(|extra| extra.as_bool() != Some(true))
+        || schema.get("additionalProperties").is_some_and(|extra| extra.as_bool() != Some(true))
     {
         return Ok(matches!(value, Value::Object(_)));
     }
@@ -299,16 +295,8 @@ mod tests {
             &json(r#"{"anyOf":[{"type":"null"},{"type":"string"}]}"#),
             &json("null"),
         ));
-        assert!(!accepted(
-            &root,
-            &json(r#"{"additionalProperties":false}"#),
-            &json("1"),
-        ));
-        assert!(accepted(
-            &root,
-            &json(r#"{"additionalProperties":true}"#),
-            &json("1"),
-        ));
+        assert!(!accepted(&root, &json(r#"{"additionalProperties":false}"#), &json("1"),));
+        assert!(accepted(&root, &json(r#"{"additionalProperties":true}"#), &json("1"),));
         assert!(string_only(&root, &json(r#"{"enum":["a","b"]}"#)).unwrap());
         assert!(!string_only(&root, &json(r#"{"enum":[]}"#)).unwrap());
     }
@@ -331,30 +319,24 @@ mod tests {
         if let Some(kind) = schema.get("type") {
             return match kind {
                 Value::String(kind) => is_type(kind, value),
-                Value::Array(kinds) => kinds
-                    .iter()
-                    .any(|item| item.as_str().is_some_and(|kind| is_type(kind, value))),
+                Value::Array(kinds) => {
+                    kinds.iter().any(|item| item.as_str().is_some_and(|kind| is_type(kind, value)))
+                }
                 _ => false,
             };
         }
         for name in ["anyOf", "oneOf"] {
             if let Some(choices) = schema.get(name).and_then(Value::as_array) {
-                return choices
-                    .iter()
-                    .any(|item| unmemoised_accepts(root, item, value, depth + 1));
+                return choices.iter().any(|item| unmemoised_accepts(root, item, value, depth + 1));
             }
         }
         if schema.get("properties").is_some()
-            || schema
-                .get("additionalProperties")
-                .is_some_and(|extra| extra.as_bool() != Some(true))
+            || schema.get("additionalProperties").is_some_and(|extra| extra.as_bool() != Some(true))
         {
             return matches!(value, Value::Object(_));
         }
         if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
-            return parts
-                .iter()
-                .all(|item| unmemoised_accepts(root, item, value, depth + 1));
+            return parts.iter().all(|item| unmemoised_accepts(root, item, value, depth + 1));
         }
         if schema.get("items").is_some() || schema.get("prefixItems").is_some() {
             return matches!(value, Value::Array(_));
@@ -391,9 +373,7 @@ mod tests {
         for key in ["anyOf", "oneOf"] {
             if let Some(values) = schema.get(key).and_then(Value::as_array) {
                 return !values.is_empty()
-                    && values
-                        .iter()
-                        .all(|value| unmemoised_string_only(root, value, depth + 1));
+                    && values.iter().all(|value| unmemoised_string_only(root, value, depth + 1));
             }
         }
         false
@@ -436,9 +416,7 @@ mod tests {
     fn generated_root(seed: u64, shape: Shape, definitions: usize) -> Value {
         let mut state = seed;
         let mut next = |bound: usize| {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((state >> 33) as usize) % bound
         };
         let reference = |index: usize| format!(r##"{{"$ref":"#/$defs/d{index}"}}"##);
@@ -509,10 +487,7 @@ mod tests {
                 let inside = resolve(&root, &start);
                 // A copy lives outside root, as a property schema can.
                 let outside = inside.cloned();
-                for schema in [Some(&start), inside, outside.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
+                for schema in [Some(&start), inside, outside.as_ref()].into_iter().flatten() {
                     let expected = unmemoised_string_only(&root, schema, 0);
                     assert_eq!(string_only(&root, schema).unwrap(), expected, "seed {seed}");
                     for value in &values {

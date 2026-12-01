@@ -55,6 +55,11 @@ def listing():
     return json.loads(gufo("extension", "list", "--json").stdout)["extensions"]
 
 
+def last_line(result):
+    """The line gufo prints after the build output it passes through."""
+    return result.stdout.splitlines()[-1]
+
+
 def installed_extensions():
     return [e for e in listing() if e["installed"]]
 
@@ -74,7 +79,11 @@ with tempfile.TemporaryDirectory() as temp:
     assert refused.returncode != 0 and "--yes" in refused.stderr, refused.stderr
     assert "has not been validated" in refused.stderr
 
-    gufo("extension", "install", str(fixture), "--yes")
+    fixture_version = json.loads((fixture / "extension.json").read_text())["version"]
+    result = gufo("extension", "install", str(fixture), "--yes")
+    assert last_line(result) == (f"Installed module_fixture {fixture_version} "
+                                 f"({os.path.realpath(fixture)}, sha256 "
+                                 f"{tree_digest(fixture)[7:19]})"), result.stdout
     [installed] = installed_extensions()
     assert installed["name"] == "module_fixture" and installed["status"] == "ready", installed
     assert installed["sourceKind"] == "path" and len(installed["digest"]) == 64
@@ -102,11 +111,14 @@ with tempfile.TemporaryDirectory() as temp:
     stale = gufo("diagnose", "--section", "extensions", "--json")
     assert "gufo extension update module_fixture" in stale.stderr, stale.stderr
     assert all(e["name"] != "module_fixture" for e in json.loads(stale.stdout)["builtExtensions"])
-    gufo("extension", "update", "module_fixture")
-    assert "is up to date" in gufo("extension", "update").stdout
+    result = gufo("extension", "update", "module_fixture")
+    assert last_line(result) == f"Updated module_fixture {fixture_version} for this gufo", result.stdout
+    result = gufo("extension", "update")
+    assert result.stdout == f"module_fixture {fixture_version} is up to date\n", result.stdout
     assert installed_extensions()[0]["status"] == "ready"
 
-    gufo("extension", "remove", "module_fixture")
+    removed = "Removed module_fixture. Running gufo processes keep it until they exit.\n"
+    assert gufo("extension", "remove", "module_fixture").stdout == removed
     assert installed_extensions() == []
     assert not (Path(temp) / "store" / "module_fixture").exists()
 
@@ -151,7 +163,9 @@ with tempfile.TemporaryDirectory() as temp:
     assert available["newest"] == "0.1.0" and not available["installed"], available
     mistyped = gufo("extension", "install", "list", check=False)
     assert mistyped.returncode != 0 and "did you mean 'gufo extension list'" in mistyped.stderr
-    gufo("extension", "install", "module_fixture")
+    reviewed = "reviewed release from the extension registry, " + repository.as_uri()
+    result = gufo("extension", "install", "module_fixture")
+    assert last_line(result) == f"Installed module_fixture 0.1.0 ({reviewed}@{first})", result.stdout
     [installed] = installed_extensions()
     assert installed["sourceKind"] == "registry" and installed["revision"] == first, installed
     assert installed["version"] == "0.1.0" and installed["status"] == "ready", installed
@@ -163,10 +177,11 @@ with tempfile.TemporaryDirectory() as temp:
     [offered] = [e for e in listing() if e["name"] == "module_fixture"]
     assert offered["installed"] and offered["version"] == "0.1.0" and offered["newest"] == "0.2.0"
     assert "[installed, ready; 0.2.0 available]" in gufo("extension", "list").stdout
-    assert "to 0.2.0" in gufo("extension", "update").stdout
+    result = gufo("extension", "update")
+    assert last_line(result) == f"Updated module_fixture 0.1.0 to 0.2.0 ({reviewed}@{second})", result.stdout
     [installed] = installed_extensions()
     assert installed["version"] == "0.2.0" and installed["revision"] == second, installed
-    gufo("extension", "remove", "module_fixture")
+    assert gufo("extension", "remove", "module_fixture").stdout == removed
 
     # A module may depend on an in-tree extension built into gufo and link its
     # export and the Qwen family library; their code resolves from gufo.

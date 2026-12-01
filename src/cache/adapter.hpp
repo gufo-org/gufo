@@ -89,8 +89,10 @@ public:
     return {};
   }
   // Optional fixed model/mode estimate. Unknown adapters retain the existing
-  // token-based behavior; estimates are diagnostic until independently
-  // qualified.
+  // token-based behavior. Retention and capture thresholds stay
+  // token-based; the component cache uses the estimate only to bound how
+  // long a cold acquire waits for in-place disk writes (CostEstimate), and
+  // without one it does not wait.
   [[nodiscard]] virtual std::optional<CostEstimate> Cost() const { return {}; }
   [[nodiscard]] virtual Capabilities GetCapabilities() const = 0;
   // Descriptors are stable for the adapter lifetime; each ID is unique.

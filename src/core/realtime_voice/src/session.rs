@@ -13,23 +13,20 @@ use gufo_json::{Limits, Number, Numbers, Object, Value, ValueError, dump, parse_
 pub const SAMPLE_RATE: u32 = 24_000;
 /// One user turn holds at most two minutes of audio.
 pub const MAX_TURN_SAMPLES: usize = 120 * SAMPLE_RATE as usize;
-const MAX_TURN_BYTES: usize = MAX_TURN_SAMPLES * 2;
+pub(crate) const MAX_TURN_BYTES: usize = MAX_TURN_SAMPLES * 2;
 const MIN_COMMIT_SAMPLES: usize = SAMPLE_RATE as usize / 10;
 const MAX_INSTRUCTIONS_BYTES: usize = 65_536;
 const MAX_TOOLS: usize = 64;
 const MAX_OUTPUT_TOKENS: usize = 4_096;
 const MAX_PENDING_OUTPUTS: usize = 64;
-const MAX_TRANSCRIPTION_PROMPT_BYTES: usize = 16_384;
-const MAX_NAME_BYTES: usize = 64;
+pub(crate) const MAX_TRANSCRIPTION_PROMPT_BYTES: usize = 16_384;
+pub(crate) const MAX_NAME_BYTES: usize = 64;
 /// System message items and the session's instructions, together.
 const MAX_SYSTEM_BYTES: usize = 256 << 10;
 const MAX_SYSTEM_ITEMS: usize = 64;
 const MAX_METADATA: usize = 16;
 const MAX_METADATA_VALUE_BYTES: usize = 512;
-const CLIENT_EVENT_LIMITS: Limits = Limits {
-    bytes: 16 << 20,
-    values: 65_536,
-};
+const CLIENT_EVENT_LIMITS: Limits = Limits { bytes: 16 << 20, values: 65_536 };
 
 const INITIAL_CONFIG: &str = r#"{"type":"realtime","object":"realtime.session","output_modalities":["audio"],"instructions":"","tools":[],"tool_choice":"auto","max_output_tokens":"inf","audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":null,"turn_detection":null,"noise_reduction":null},"output":{"format":{"type":"audio/pcm","rate":24000}}}}"#;
 
@@ -153,24 +150,34 @@ struct SystemItem {
     before: String,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     id: String,
     sequence: AtomicUsize,
     items: AtomicUsize,
 }
 
 impl Shared {
+    pub(crate) fn new(id: String) -> Self {
+        Self { id, sequence: AtomicUsize::new(0), items: AtomicUsize::new(0) }
+    }
+
     fn next_event_id(&self) -> String {
         let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         format!("event_{}_{}", self.id, seq)
     }
 
-    fn next_item_id(&self) -> String {
+    pub(crate) fn next_item_id(&self) -> String {
         let n = self.items.fetch_add(1, Ordering::Relaxed) + 1;
         format!("item_{}_{}", self.id, n)
     }
 
-    fn format_event(&self, mut event: Object) -> String {
+    /// The id `next_item_id` returns next.
+    pub(crate) fn peek_item_id(&self) -> String {
+        let n = self.items.load(Ordering::Relaxed) + 1;
+        format!("item_{}_{}", self.id, n)
+    }
+
+    pub(crate) fn format_event(&self, mut event: Object) -> String {
         set_member(&mut event, "event_id", Value::String(self.next_event_id()));
         dump_json(&Value::Object(event))
     }
@@ -184,21 +191,13 @@ impl Shared {
         self.format_event(event)
     }
 
-    fn error_event(&self, message: &str, client_event: &str, code: &str) -> String {
+    pub(crate) fn error_event(&self, message: &str, client_event: &str, code: &str) -> String {
         let mut error = Object::new();
-        push_member(
-            &mut error,
-            "type",
-            Value::String("invalid_request_error".to_string()),
-        );
+        push_member(&mut error, "type", Value::String("invalid_request_error".to_string()));
         push_member(&mut error, "code", Value::String(code.to_string()));
         push_member(&mut error, "message", Value::String(message.to_string()));
         if !client_event.is_empty() {
-            push_member(
-                &mut error,
-                "event_id",
-                Value::String(client_event.to_string()),
-            );
+            push_member(&mut error, "event_id", Value::String(client_event.to_string()));
         }
         self.simple_event("error", Some(("error", Value::Object(error))))
     }
@@ -252,11 +251,7 @@ impl Session {
             set_member(obj, "model", Value::String(model));
         }
         Self {
-            shared: Shared {
-                id,
-                sequence: AtomicUsize::new(0),
-                items: AtomicUsize::new(0),
-            },
+            shared: Shared::new(id),
             state: Mutex::new(State {
                 config,
                 settings: Settings::default(),
@@ -277,16 +272,8 @@ impl Session {
 
     pub fn session_unavailable(message: &str) -> String {
         let mut error = Object::new();
-        push_member(
-            &mut error,
-            "type",
-            Value::String("server_error".to_string()),
-        );
-        push_member(
-            &mut error,
-            "code",
-            Value::String("session_unavailable".to_string()),
-        );
+        push_member(&mut error, "type", Value::String("server_error".to_string()));
+        push_member(&mut error, "code", Value::String("session_unavailable".to_string()));
         push_member(&mut error, "message", Value::String(message.to_string()));
         let mut event = Object::new();
         push_member(&mut event, "type", Value::String("error".to_string()));
@@ -296,8 +283,7 @@ impl Session {
 
     pub fn session_created(&self) -> String {
         let config = self.state.lock().expect("session lock").config.clone();
-        self.shared
-            .simple_event("session.created", Some(("session", config)))
+        self.shared.simple_event("session.created", Some(("session", config)))
     }
 
     pub fn error_event(&self, message: &str, client_event: &str, code: &str) -> String {
@@ -413,32 +399,18 @@ impl Session {
         let message = match parse_value(raw, CLIENT_EVENT_LIMITS) {
             Ok(v) => v,
             Err(e) => {
-                let err = self
-                    .shared
-                    .error_event(&format_json_error(e), "", "invalid_request");
-                return if host.send_event(&err) {
-                    Ok(false)
-                } else {
-                    Err(())
-                };
+                let err = self.shared.error_event(&format_json_error(e), "", "invalid_request");
+                return if host.send_event(&err) { Ok(false) } else { Err(()) };
             }
         };
-        let client_event = message
-            .as_object()
-            .map(|o| member_str(o, "event_id").to_string())
-            .unwrap_or_default();
+        let client_event =
+            message.as_object().map(|o| member_str(o, "event_id").to_string()).unwrap_or_default();
         match self.dispatch_client_event(&mut state, &message, audio_open, host) {
             Ok(start_response) => Ok(start_response),
             Err(DispatchError::Closed) => Err(()),
             Err(DispatchError::Protocol(msg)) => {
-                let err = self
-                    .shared
-                    .error_event(&msg, &client_event, "invalid_request");
-                if host.send_event(&err) {
-                    Ok(false)
-                } else {
-                    Err(())
-                }
+                let err = self.shared.error_event(&msg, &client_event, "invalid_request");
+                if host.send_event(&err) { Ok(false) } else { Err(()) }
             }
         }
     }
@@ -455,11 +427,7 @@ impl Session {
             Err(DispatchError::Closed) => Err(()),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, "", "invalid_request");
-                if host.send_event(&err) {
-                    Ok(())
-                } else {
-                    Err(())
-                }
+                if host.send_event(&err) { Ok(()) } else { Err(()) }
             }
         }
     }
@@ -468,11 +436,7 @@ impl Session {
         let mut state = self.state.lock().expect("session lock");
         if let Err(msg) = host.clear_audio() {
             let err = self.shared.error_event(&msg, "", "invalid_request");
-            return if host.send_event(&err) {
-                Ok(())
-            } else {
-                Err(())
-            };
+            return if host.send_event(&err) { Ok(()) } else { Err(()) };
         }
         state.turn_samples = 0;
         let ev = self.shared.simple_event("input_audio_buffer.cleared", None);
@@ -484,11 +448,7 @@ impl Session {
             Err(DispatchError::Closed) => Err(()),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, "", "invalid_request");
-                if host.send_event(&err) {
-                    Ok(())
-                } else {
-                    Err(())
-                }
+                if host.send_event(&err) { Ok(()) } else { Err(()) }
             }
         }
     }
@@ -515,11 +475,7 @@ impl Session {
             Err(DispatchError::Closed) => Err(()),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, "", "invalid_request");
-                if host.send_event(&err) {
-                    Ok(false)
-                } else {
-                    Err(())
-                }
+                if host.send_event(&err) { Ok(false) } else { Err(()) }
             }
         }
     }
@@ -553,13 +509,7 @@ impl Session {
         };
         active.reasoning.push_str(text);
         open_response_item(&self.shared, active, send)?;
-        send_delta(
-            &self.shared,
-            active,
-            "response.reasoning_text.delta",
-            text,
-            send,
-        )
+        send_delta(&self.shared, active, "response.reasoning_text.delta", text, send)
     }
 
     pub fn response_text(&self, text: &str, send: &mut dyn FnMut(&str) -> bool) -> Result<(), ()> {
@@ -606,11 +556,7 @@ impl Session {
         };
         let mut output: Vec<Value> = Vec::new();
         if !active.item.is_empty() {
-            let kind = if active.settings.audio_output {
-                "audio"
-            } else {
-                "text"
-            };
+            let kind = if active.settings.audio_output { "audio" } else { "text" };
             if active.settings.audio_output {
                 let mut done = Object::new();
                 push_member(
@@ -618,11 +564,7 @@ impl Session {
                     "type",
                     Value::String("response.output_audio.done".to_string()),
                 );
-                push_member(
-                    &mut done,
-                    "response_id",
-                    Value::String(active.response_id.clone()),
-                );
+                push_member(&mut done, "response_id", Value::String(active.response_id.clone()));
                 push_member(&mut done, "item_id", Value::String(active.item.clone()));
                 push_member(&mut done, "output_index", num_i64(0));
                 push_member(&mut done, "content_index", num_i64(0));
@@ -643,25 +585,13 @@ impl Session {
                     .to_string(),
                 ),
             );
-            push_member(
-                &mut text_done,
-                "response_id",
-                Value::String(active.response_id.clone()),
-            );
-            push_member(
-                &mut text_done,
-                "item_id",
-                Value::String(active.item.clone()),
-            );
+            push_member(&mut text_done, "response_id", Value::String(active.response_id.clone()));
+            push_member(&mut text_done, "item_id", Value::String(active.item.clone()));
             push_member(&mut text_done, "output_index", num_i64(0));
             push_member(&mut text_done, "content_index", num_i64(0));
             push_member(
                 &mut text_done,
-                if active.settings.audio_output {
-                    "transcript"
-                } else {
-                    "text"
-                },
+                if active.settings.audio_output { "transcript" } else { "text" },
                 Value::String(active.transcript.clone()),
             );
             if !send(&self.shared.format_event(text_done)) {
@@ -672,11 +602,7 @@ impl Session {
             push_member(&mut part, "type", Value::String(kind.to_string()));
             push_member(
                 &mut part,
-                if active.settings.audio_output {
-                    "transcript"
-                } else {
-                    "text"
-                },
+                if active.settings.audio_output { "transcript" } else { "text" },
                 Value::String(active.transcript.clone()),
             );
             let part_val = Value::Object(part);
@@ -687,16 +613,8 @@ impl Session {
                 "type",
                 Value::String("response.content_part.done".to_string()),
             );
-            push_member(
-                &mut part_done,
-                "response_id",
-                Value::String(active.response_id.clone()),
-            );
-            push_member(
-                &mut part_done,
-                "item_id",
-                Value::String(active.item.clone()),
-            );
+            push_member(&mut part_done, "response_id", Value::String(active.response_id.clone()));
+            push_member(&mut part_done, "item_id", Value::String(active.item.clone()));
             push_member(&mut part_done, "output_index", num_i64(0));
             push_member(&mut part_done, "content_index", num_i64(0));
             push_member(&mut part_done, "part", part_val.clone());
@@ -705,11 +623,7 @@ impl Session {
             }
 
             let mut message = Object::new();
-            push_member(
-                &mut message,
-                "object",
-                Value::String("realtime.item".to_string()),
-            );
+            push_member(&mut message, "object", Value::String("realtime.item".to_string()));
             push_member(&mut message, "type", Value::String("message".to_string()));
             push_member(&mut message, "role", Value::String("assistant".to_string()));
             push_member(&mut message, "id", Value::String(active.item.clone()));
@@ -717,12 +631,7 @@ impl Session {
                 &mut message,
                 "status",
                 Value::String(
-                    if status == "completed" {
-                        "completed"
-                    } else {
-                        "incomplete"
-                    }
-                    .to_string(),
+                    if status == "completed" { "completed" } else { "incomplete" }.to_string(),
                 ),
             );
             push_member(&mut message, "content", Value::Array(vec![part_val]));
@@ -734,11 +643,7 @@ impl Session {
                 "type",
                 Value::String("response.output_item.done".to_string()),
             );
-            push_member(
-                &mut item_done,
-                "response_id",
-                Value::String(active.response_id.clone()),
-            );
+            push_member(&mut item_done, "response_id", Value::String(active.response_id.clone()));
             push_member(&mut item_done, "output_index", num_i64(0));
             push_member(&mut item_done, "item", message_val.clone());
             if !send(&self.shared.format_event(item_done)) {
@@ -757,21 +662,9 @@ impl Session {
             let call_id = format!("call_{call_item}");
             let mut entry = Object::new();
             push_member(&mut entry, "id", Value::String(call_item.clone()));
-            push_member(
-                &mut entry,
-                "object",
-                Value::String("realtime.item".to_string()),
-            );
-            push_member(
-                &mut entry,
-                "type",
-                Value::String("function_call".to_string()),
-            );
-            push_member(
-                &mut entry,
-                "status",
-                Value::String("in_progress".to_string()),
-            );
+            push_member(&mut entry, "object", Value::String("realtime.item".to_string()));
+            push_member(&mut entry, "type", Value::String("function_call".to_string()));
+            push_member(&mut entry, "status", Value::String("in_progress".to_string()));
             push_member(&mut entry, "call_id", Value::String(call_id.clone()));
             push_member(&mut entry, "name", Value::String(call.name.clone()));
             push_member(&mut entry, "arguments", Value::String(String::new()));
@@ -782,11 +675,7 @@ impl Session {
                 "type",
                 Value::String("response.output_item.added".to_string()),
             );
-            push_member(
-                &mut added,
-                "response_id",
-                Value::String(active.response_id.clone()),
-            );
+            push_member(&mut added, "response_id", Value::String(active.response_id.clone()));
             push_member(&mut added, "output_index", num_i64(index));
             push_member(&mut added, "item", Value::Object(entry.clone()));
             if !send(&self.shared.format_event(added)) {
@@ -799,42 +688,22 @@ impl Session {
                 "type",
                 Value::String("response.function_call_arguments.done".to_string()),
             );
-            push_member(
-                &mut arguments,
-                "response_id",
-                Value::String(active.response_id.clone()),
-            );
+            push_member(&mut arguments, "response_id", Value::String(active.response_id.clone()));
             push_member(&mut arguments, "item_id", Value::String(call_item.clone()));
             push_member(&mut arguments, "output_index", num_i64(index));
             push_member(&mut arguments, "call_id", Value::String(call_id));
             push_member(&mut arguments, "name", Value::String(call.name.clone()));
-            push_member(
-                &mut arguments,
-                "arguments",
-                Value::String(call.arguments.clone()),
-            );
+            push_member(&mut arguments, "arguments", Value::String(call.arguments.clone()));
             if !send(&self.shared.format_event(arguments)) {
                 return Err(());
             }
 
             set_member(&mut entry, "status", Value::String("completed".to_string()));
-            set_member(
-                &mut entry,
-                "arguments",
-                Value::String(call.arguments.clone()),
-            );
+            set_member(&mut entry, "arguments", Value::String(call.arguments.clone()));
             let entry_val = Value::Object(entry);
             let mut done = Object::new();
-            push_member(
-                &mut done,
-                "type",
-                Value::String("response.output_item.done".to_string()),
-            );
-            push_member(
-                &mut done,
-                "response_id",
-                Value::String(active.response_id.clone()),
-            );
+            push_member(&mut done, "type", Value::String("response.output_item.done".to_string()));
+            push_member(&mut done, "response_id", Value::String(active.response_id.clone()));
             push_member(&mut done, "output_index", num_i64(index));
             push_member(&mut done, "item", entry_val.clone());
             if !send(&self.shared.format_event(done)) {
@@ -846,11 +715,7 @@ impl Session {
             output.push(entry_val);
         }
 
-        set_member(
-            &mut active.response,
-            "status",
-            Value::String(status.to_string()),
-        );
+        set_member(&mut active.response, "status", Value::String(status.to_string()));
         set_member(&mut active.response, "output", Value::Array(output));
         if !outcome.ok {
             let mut err = Object::new();
@@ -859,11 +724,7 @@ impl Session {
             let mut details = Object::new();
             push_member(&mut details, "type", Value::String("failed".to_string()));
             push_member(&mut details, "error", Value::Object(err));
-            set_member(
-                &mut active.response,
-                "status_details",
-                Value::Object(details),
-            );
+            set_member(&mut active.response, "status_details", Value::Object(details));
         } else {
             let mut usage = Object::new();
             push_member(&mut usage, "input_tokens", num_i64(outcome.input_tokens));
@@ -875,20 +736,15 @@ impl Session {
             );
             set_member(&mut active.response, "usage", Value::Object(usage));
             if !active.reasoning.is_empty() {
-                set_member(
-                    &mut active.response,
-                    "reasoning",
-                    Value::String(active.reasoning),
-                );
+                set_member(&mut active.response, "reasoning", Value::String(active.reasoning));
             }
         }
         if !active.settings.out_of_band && active.item.is_empty() && outcome.calls.is_empty() {
             state.deletable = active.deletable;
         }
-        let ev = self.shared.simple_event(
-            "response.done",
-            Some(("response", Value::Object(active.response))),
-        );
+        let ev = self
+            .shared
+            .simple_event("response.done", Some(("response", Value::Object(active.response))));
         if send(&ev) { Ok(()) } else { Err(()) }
     }
 
@@ -1085,13 +941,7 @@ impl Session {
             "conversation.item.truncate" => {
                 check_members(
                     obj,
-                    &[
-                        "type",
-                        "event_id",
-                        "item_id",
-                        "content_index",
-                        "audio_end_ms",
-                    ],
+                    &["type", "event_id", "item_id", "content_index", "audio_end_ms"],
                     "event",
                 )?;
                 let item_id = member_str(obj, "item_id");
@@ -1110,20 +960,21 @@ impl Session {
                         "audio_end_ms must be a number".to_string(),
                     ));
                 }
-                let samples = (end * f64::from(SAMPLE_RATE) / 1000.0) as usize;
-                host.truncate_reply(samples)
-                    .map_err(DispatchError::Protocol)?;
+                let samples = end * f64::from(SAMPLE_RATE) / 1000.0;
+                // usize::MAX can round up as f64, so use the exclusive bound.
+                if !samples.is_finite() || samples >= 2.0_f64.powi(usize::BITS as i32) {
+                    return Err(DispatchError::Protocol(
+                        "audio_end_ms is out of range".to_string(),
+                    ));
+                }
+                host.truncate_reply(samples as usize).map_err(DispatchError::Protocol)?;
                 let mut event = Object::new();
                 push_member(
                     &mut event,
                     "type",
                     Value::String("conversation.item.truncated".to_string()),
                 );
-                push_member(
-                    &mut event,
-                    "item_id",
-                    Value::String(state.last_reply_item.clone()),
-                );
+                push_member(&mut event, "item_id", Value::String(state.last_reply_item.clone()));
                 push_member(&mut event, "content_index", num_i64(0));
                 push_member(&mut event, "audio_end_ms", num_i64(end as i64));
                 if !host.send_event(&self.shared.format_event(event)) {
@@ -1195,18 +1046,12 @@ impl Session {
                 }
                 let item = self.shared.next_item_id();
                 if !self.commit_turn(state, &item, host)? {
-                    return Err(DispatchError::Protocol(
-                        "the audio buffer is empty".to_string(),
-                    ));
+                    return Err(DispatchError::Protocol("the audio buffer is empty".to_string()));
                 }
                 Ok(false)
             }
             "conversation.item.create" => {
-                check_members(
-                    obj,
-                    &["type", "event_id", "previous_item_id", "item"],
-                    "event",
-                )?;
+                check_members(obj, &["type", "event_id", "previous_item_id", "item"], "event")?;
                 let item_val = obj.get("item").ok_or_else(|| {
                     DispatchError::Protocol("conversation.item.create requires item".to_string())
                 })?;
@@ -1214,9 +1059,7 @@ impl Session {
                     && !is_null(previous)
                     && previous.as_str() != Some(state.previous_item.as_str())
                 {
-                    return Err(DispatchError::Protocol(
-                        "items can only be appended".to_string(),
-                    ));
+                    return Err(DispatchError::Protocol("items can only be appended".to_string()));
                 }
                 let item_obj = item_val
                     .as_object()
@@ -1232,9 +1075,7 @@ impl Session {
                 }
                 let mut echo = item_obj.clone();
                 if let Some(id) = item_obj.get("id")
-                    && !id
-                        .as_str()
-                        .is_some_and(|id| !id.is_empty() && id.len() <= MAX_NAME_BYTES)
+                    && !id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= MAX_NAME_BYTES)
                 {
                     return Err(DispatchError::Protocol(
                         "item.id must be a non-empty string of at most 64 bytes".to_string(),
@@ -1243,11 +1084,7 @@ impl Session {
                 if item_obj.get("id").is_none() {
                     set_member(&mut echo, "id", Value::String(self.shared.next_item_id()));
                 }
-                set_member(
-                    &mut echo,
-                    "object",
-                    Value::String("realtime.item".to_string()),
-                );
+                set_member(&mut echo, "object", Value::String("realtime.item".to_string()));
                 set_member(&mut echo, "status", Value::String("completed".to_string()));
                 if item_kind == "function_call_output" {
                     check_members(item_obj, &["type", "id", "call_id", "output"], "item")?;
@@ -1278,9 +1115,7 @@ impl Session {
                         return Err(DispatchError::Protocol(format!("item {id} already exists")));
                     }
                     if state.system_items.len() >= MAX_SYSTEM_ITEMS {
-                        return Err(DispatchError::Protocol(
-                            "at most 64 system items".to_string(),
-                        ));
+                        return Err(DispatchError::Protocol("at most 64 system items".to_string()));
                     }
                     let text = system_text(item_obj)?;
                     state.system_items.push(SystemItem {
@@ -1335,9 +1170,7 @@ impl Session {
                     ));
                 }
                 if let Some(pcm) = spoken {
-                    let res = host
-                        .append_audio(&pcm, false)
-                        .and_then(|()| host.commit_audio());
+                    let res = host.append_audio(&pcm, false).and_then(|()| host.commit_audio());
                     match res {
                         Ok(true) => {}
                         Ok(false) => {
@@ -1434,8 +1267,7 @@ impl Session {
         if !audio_open {
             flush_outputs(state, host)?;
         }
-        host.append_audio(pcm, state.transcription.is_some())
-            .map_err(DispatchError::Protocol)?;
+        host.append_audio(pcm, state.transcription.is_some()).map_err(DispatchError::Protocol)?;
         state.turn_samples += samples;
         Ok(())
     }
@@ -1457,11 +1289,7 @@ impl Session {
             Value::String("input_audio_buffer.committed".to_string()),
         );
         push_member(&mut committed, "item_id", Value::String(item.to_string()));
-        push_member(
-            &mut committed,
-            "previous_item_id",
-            previous_item_value(&state.previous_item),
-        );
+        push_member(&mut committed, "previous_item_id", previous_item_value(&state.previous_item));
         if !host.send_event(&self.shared.format_event(committed)) {
             return Err(DispatchError::Closed);
         }
@@ -1470,22 +1298,10 @@ impl Session {
         push_member(&mut part, "transcript", Value::Null);
         let mut created = Object::new();
         push_member(&mut created, "type", Value::String("message".to_string()));
-        push_member(
-            &mut created,
-            "object",
-            Value::String("realtime.item".to_string()),
-        );
+        push_member(&mut created, "object", Value::String("realtime.item".to_string()));
         push_member(&mut created, "role", Value::String("user".to_string()));
-        push_member(
-            &mut created,
-            "status",
-            Value::String("completed".to_string()),
-        );
-        push_member(
-            &mut created,
-            "content",
-            Value::Array(vec![Value::Object(part)]),
-        );
+        push_member(&mut created, "status", Value::String("completed".to_string()));
+        push_member(&mut created, "content", Value::Array(vec![Value::Object(part)]));
         push_member(&mut created, "id", Value::String(item.to_string()));
         self.emit_user_item(state, Value::Object(created), host)?;
         if let Some(transcription) = state.transcription.clone() {
@@ -1521,11 +1337,7 @@ impl Session {
 
     fn emit_deleted(&self, item: String, host: &mut dyn Host) -> Result<bool, DispatchError> {
         let mut event = Object::new();
-        push_member(
-            &mut event,
-            "type",
-            Value::String("conversation.item.deleted".to_string()),
-        );
+        push_member(&mut event, "type", Value::String("conversation.item.deleted".to_string()));
         push_member(&mut event, "item_id", Value::String(item));
         if !host.send_event(&self.shared.format_event(event)) {
             return Err(DispatchError::Closed);
@@ -1563,16 +1375,8 @@ impl Session {
             }
             Err(message) => {
                 let mut error = Object::new();
-                push_member(
-                    &mut error,
-                    "type",
-                    Value::String("server_error".to_string()),
-                );
-                push_member(
-                    &mut error,
-                    "code",
-                    Value::String("transcription_failed".to_string()),
-                );
+                push_member(&mut error, "type", Value::String("server_error".to_string()));
+                push_member(&mut error, "code", Value::String("transcription_failed".to_string()));
                 push_member(&mut error, "message", Value::String(message));
                 let mut failed = event("conversation.item.input_audio_transcription.failed");
                 push_member(&mut failed, "error", Value::Object(error));
@@ -1608,16 +1412,8 @@ impl Session {
         host: &mut dyn Host,
     ) -> Result<(), DispatchError> {
         let mut event = Object::new();
-        push_member(
-            &mut event,
-            "type",
-            Value::String("conversation.item.created".to_string()),
-        );
-        push_member(
-            &mut event,
-            "previous_item_id",
-            previous_item_value(&state.previous_item),
-        );
+        push_member(&mut event, "type", Value::String("conversation.item.created".to_string()));
+        push_member(&mut event, "previous_item_id", previous_item_value(&state.previous_item));
         if let Some(id) = item.as_object().map(|o| member_str(o, "id")) {
             state.previous_item = id.to_string();
         }
@@ -1641,27 +1437,14 @@ impl Session {
         };
         let mut response = Object::new();
         push_member(&mut response, "id", Value::String(response_id.clone()));
-        push_member(
-            &mut response,
-            "object",
-            Value::String("realtime.response".to_string()),
-        );
-        push_member(
-            &mut response,
-            "status",
-            Value::String("in_progress".to_string()),
-        );
+        push_member(&mut response, "object", Value::String("realtime.response".to_string()));
+        push_member(&mut response, "status", Value::String("in_progress".to_string()));
         push_member(&mut response, "output", Value::Array(Vec::new()));
         push_member(
             &mut response,
             "output_modalities",
             Value::Array(vec![Value::String(
-                if settings.audio_output {
-                    "audio"
-                } else {
-                    "text"
-                }
-                .to_string(),
+                if settings.audio_output { "audio" } else { "text" }.to_string(),
             )]),
         );
         push_member(
@@ -1703,8 +1486,7 @@ fn flush_outputs(state: &mut State, host: &mut dyn Host) -> Result<(), DispatchE
         return Ok(());
     }
     let outputs = std::mem::take(&mut state.outputs);
-    host.add_tool_outputs(&outputs)
-        .map_err(DispatchError::Protocol)
+    host.add_tool_outputs(&outputs).map_err(DispatchError::Protocol)
 }
 
 fn open_response_item(
@@ -1719,32 +1501,16 @@ fn open_response_item(
     active.item = item_id.clone();
 
     let mut item = Object::new();
-    push_member(
-        &mut item,
-        "object",
-        Value::String("realtime.item".to_string()),
-    );
+    push_member(&mut item, "object", Value::String("realtime.item".to_string()));
     push_member(&mut item, "type", Value::String("message".to_string()));
     push_member(&mut item, "role", Value::String("assistant".to_string()));
-    push_member(
-        &mut item,
-        "status",
-        Value::String("in_progress".to_string()),
-    );
+    push_member(&mut item, "status", Value::String("in_progress".to_string()));
     push_member(&mut item, "content", Value::Array(Vec::new()));
     push_member(&mut item, "id", Value::String(item_id.clone()));
 
     let mut added = Object::new();
-    push_member(
-        &mut added,
-        "type",
-        Value::String("response.output_item.added".to_string()),
-    );
-    push_member(
-        &mut added,
-        "response_id",
-        Value::String(active.response_id.clone()),
-    );
+    push_member(&mut added, "type", Value::String("response.output_item.added".to_string()));
+    push_member(&mut added, "response_id", Value::String(active.response_id.clone()));
     push_member(&mut added, "output_index", num_i64(0));
     push_member(&mut added, "item", Value::Object(item));
     if !send(&shared.format_event(added)) {
@@ -1755,35 +1521,16 @@ fn open_response_item(
     push_member(
         &mut part_obj,
         "type",
-        Value::String(
-            if active.settings.audio_output {
-                "audio"
-            } else {
-                "text"
-            }
-            .to_string(),
-        ),
+        Value::String(if active.settings.audio_output { "audio" } else { "text" }.to_string()),
     );
     push_member(
         &mut part_obj,
-        if active.settings.audio_output {
-            "transcript"
-        } else {
-            "text"
-        },
+        if active.settings.audio_output { "transcript" } else { "text" },
         Value::String(String::new()),
     );
     let mut part = Object::new();
-    push_member(
-        &mut part,
-        "type",
-        Value::String("response.content_part.added".to_string()),
-    );
-    push_member(
-        &mut part,
-        "response_id",
-        Value::String(active.response_id.clone()),
-    );
+    push_member(&mut part, "type", Value::String("response.content_part.added".to_string()));
+    push_member(&mut part, "response_id", Value::String(active.response_id.clone()));
     push_member(&mut part, "item_id", Value::String(item_id));
     push_member(&mut part, "output_index", num_i64(0));
     push_member(&mut part, "content_index", num_i64(0));
@@ -1882,19 +1629,15 @@ fn push_json_escaped(out: &mut String, text: &str) {
     }
 }
 
-fn previous_item_value(previous: &str) -> Value {
-    if previous.is_empty() {
-        Value::Null
-    } else {
-        Value::String(previous.to_string())
-    }
+pub(crate) fn previous_item_value(previous: &str) -> Value {
+    if previous.is_empty() { Value::Null } else { Value::String(previous.to_string()) }
 }
 
 fn dump_json(value: &Value) -> String {
     dump(value, Numbers::AsParsed).expect("JSON serialization out of memory")
 }
 
-fn format_json_error(err: ValueError) -> String {
+pub(crate) fn format_json_error(err: ValueError) -> String {
     match err {
         ValueError::Rejected(reason) => format!("JSON parse error: {reason}"),
         ValueError::TooLarge => "JSON input too large".to_string(),
@@ -1907,19 +1650,17 @@ fn is_null(value: &Value) -> bool {
     matches!(value, Value::Null)
 }
 
-fn as_f64(value: &Value) -> Option<f64> {
+pub(crate) fn as_f64(value: &Value) -> Option<f64> {
     value.as_number().map(Number::value)
 }
 
-fn member_str<'a>(obj: &'a Object, key: &str) -> &'a str {
-    obj.get(key).and_then(Value::as_str).unwrap_or("")
-}
+pub(crate) use gufo_json::access::member_str;
 
-fn push_member(obj: &mut Object, key: &str, value: Value) {
+pub(crate) fn push_member(obj: &mut Object, key: &str, value: Value) {
     let _ = obj.push(key.to_string(), value);
 }
 
-fn set_member(obj: &mut Object, key: &str, value: Value) {
+pub(crate) fn set_member(obj: &mut Object, key: &str, value: Value) {
     if let Some(slot) = obj.get_mut(key) {
         *slot = value;
     } else {
@@ -1927,7 +1668,7 @@ fn set_member(obj: &mut Object, key: &str, value: Value) {
     }
 }
 
-fn num_i64(v: i64) -> Value {
+pub(crate) fn num_i64(v: i64) -> Value {
     Value::Number(Number::new(v as f64).expect("i64 is finite"))
 }
 
@@ -1935,7 +1676,7 @@ fn num_f64(v: f64) -> Value {
     Value::Number(Number::new(v).expect("number is finite"))
 }
 
-fn check_members(obj: &Object, allowed: &[&str], what: &str) -> Result<(), String> {
+pub(crate) fn check_members(obj: &Object, allowed: &[&str], what: &str) -> Result<(), String> {
     for (name, _) in obj.members() {
         if !allowed.contains(&name.as_str()) {
             return Err(format!("unsupported {what} field: {name}"));
@@ -1957,24 +1698,25 @@ fn check_object_members<'a>(
 }
 
 fn decode_audio_pcm(audio: Option<&Value>) -> Result<Vec<u8>, String> {
-    let err = || "audio must be base64 PCM16 (mono, 24 kHz)".to_string();
-    let Some(text) = audio.and_then(Value::as_str) else {
-        return Err(err());
-    };
+    audio
+        .and_then(Value::as_str)
+        .and_then(|text| decode_pcm16(text, MAX_TURN_BYTES))
+        .ok_or_else(|| "audio must be base64 PCM16 (mono, 24 kHz)".to_string())
+}
+
+/// Strict canonical base64 of an even number of bytes, at most `limit`.
+pub(crate) fn decode_pcm16(text: &str, limit: usize) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(4) || bytes.len() / 4 > MAX_TURN_BYTES.div_ceil(3) {
-        return Err(err());
+    if !bytes.len().is_multiple_of(4) || bytes.len() / 4 > limit.div_ceil(3) {
+        return None;
     }
     let cap = gufo_base64::decoded_capacity(bytes.len());
     let mut out = Vec::new();
-    out.try_reserve_exact(cap).map_err(|_| err())?;
+    out.try_reserve_exact(cap).ok()?;
     out.resize(cap, 0);
-    let written = gufo_base64::decode(bytes, true, MAX_TURN_BYTES, &mut out).map_err(|_| err())?;
+    let written = gufo_base64::decode(bytes, true, limit, &mut out).ok()?;
     out.truncate(written);
-    if !out.len().is_multiple_of(2) {
-        return Err(err());
-    }
-    Ok(out)
+    out.len().is_multiple_of(2).then_some(out)
 }
 
 #[cfg(test)]
@@ -2007,16 +1749,13 @@ fn parse_output_tokens(value: &Value) -> Result<usize, String> {
 /// `["audio"]` and `["audio", "text"]` (audio replies stream their
 /// transcript) speak; `["text"]` writes.
 fn parse_audio_modality(value: &Value) -> Result<bool, String> {
-    let modes: Option<Vec<&str>> = value
-        .as_array()
-        .and_then(|items| items.iter().map(Value::as_str).collect());
+    let modes: Option<Vec<&str>> =
+        value.as_array().and_then(|items| items.iter().map(Value::as_str).collect());
     match modes.as_deref() {
         Some(["audio"] | ["audio", "text"] | ["text", "audio"]) => Ok(true),
         Some(["text"]) => Ok(false),
-        _ => Err(
-            "output_modalities must be [\"audio\"], [\"text\"] or [\"audio\", \"text\"]"
-                .to_string(),
-        ),
+        _ => Err("output_modalities must be [\"audio\"], [\"text\"] or [\"audio\", \"text\"]"
+            .to_string()),
     }
 }
 
@@ -2040,9 +1779,7 @@ fn parse_metadata(value: &Value) -> Result<Value, String> {
     }
     for (key, field) in obj.members() {
         let ok = key.len() <= MAX_NAME_BYTES
-            && field
-                .as_str()
-                .is_some_and(|v| v.len() <= MAX_METADATA_VALUE_BYTES);
+            && field.as_str().is_some_and(|v| v.len() <= MAX_METADATA_VALUE_BYTES);
         if !ok {
             return Err(err());
         }
@@ -2209,16 +1946,14 @@ fn parse_tool(tool: &Value) -> Result<String, String> {
 
 fn check_audio_format(format: &Value) -> Result<(), String> {
     let obj = check_object_members(format, &["type", "rate"], "audio format")?;
-    let bad_rate = obj
-        .get("rate")
-        .is_some_and(|r| as_f64(r) != Some(f64::from(SAMPLE_RATE)));
+    let bad_rate = obj.get("rate").is_some_and(|r| as_f64(r) != Some(f64::from(SAMPLE_RATE)));
     if member_str(obj, "type") != "audio/pcm" || bad_rate {
         return Err("audio is mono PCM16 at 24000 Hz".to_string());
     }
     Ok(())
 }
 
-fn parse_turn_detection(value: &Value) -> Result<Option<VadSettings>, String> {
+pub(crate) fn parse_turn_detection(value: &Value) -> Result<Option<VadSettings>, String> {
     if is_null(value) {
         return Ok(None);
     }
@@ -2278,33 +2013,17 @@ fn parse_turn_detection(value: &Value) -> Result<Option<VadSettings>, String> {
     Ok(Some(settings))
 }
 
-fn turn_detection_json(vad: Option<VadSettings>) -> Value {
+pub(crate) fn turn_detection_json(vad: Option<VadSettings>) -> Value {
     let Some(vad) = vad else {
         return Value::Null;
     };
     let mut obj = Object::new();
     push_member(&mut obj, "type", Value::String("server_vad".to_string()));
     push_member(&mut obj, "threshold", num_f64(vad.threshold));
-    push_member(
-        &mut obj,
-        "prefix_padding_ms",
-        num_i64(i64::from(vad.prefix_padding_ms)),
-    );
-    push_member(
-        &mut obj,
-        "silence_duration_ms",
-        num_i64(i64::from(vad.silence_duration_ms)),
-    );
-    push_member(
-        &mut obj,
-        "create_response",
-        Value::Bool(vad.create_response),
-    );
-    push_member(
-        &mut obj,
-        "interrupt_response",
-        Value::Bool(vad.interrupt_response),
-    );
+    push_member(&mut obj, "prefix_padding_ms", num_i64(i64::from(vad.prefix_padding_ms)));
+    push_member(&mut obj, "silence_duration_ms", num_i64(i64::from(vad.silence_duration_ms)));
+    push_member(&mut obj, "create_response", Value::Bool(vad.create_response));
+    push_member(&mut obj, "interrupt_response", Value::Bool(vad.interrupt_response));
     Value::Object(obj)
 }
 
@@ -2388,9 +2107,7 @@ mod tests {
 
         fn transcribe_turn(&mut self, transcription: &Transcription) -> Result<String, String> {
             self.transcripts.push(transcription.clone());
-            self.transcript
-                .clone()
-                .ok_or_else(|| "decoder failed".to_string())
+            self.transcript.clone().ok_or_else(|| "decoder failed".to_string())
         }
 
         fn supports_response_options(&mut self) -> bool {
@@ -2423,15 +2140,10 @@ mod tests {
     #[test]
     fn open_webui_call_transcribes_turns() {
         let session = Session::new("ow".to_string(), "voice".to_string());
-        let mut host = FakeHost {
-            transcript: Some("Hello there.".to_string()),
-            ..FakeHost::default()
-        };
+        let mut host =
+            FakeHost { transcript: Some("Hello there.".to_string()), ..FakeHost::default() };
         let update = br#"{"type":"session.update","session":{"type":"realtime","output_modalities":["audio"],"instructions":"Be brief.","audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":{"model":"voice","language":"en"},"turn_detection":{"type":"server_vad","interrupt_response":false,"create_response":false}},"output":{"format":{"type":"audio/pcm","rate":24000},"voice":"female"}},"tools":[{"type":"function","name":"generate_chat_completion","parameters":{"type":"object"}}],"tool_choice":"auto"}}"#;
-        assert_eq!(
-            session.handle_client_event(update, false, &mut host),
-            Ok(false)
-        );
+        assert_eq!(session.handle_client_event(update, false, &mut host), Ok(false));
         assert_eq!(event_types(&host), vec!["session.updated"]);
         let updated = parse_value(host.events[0].as_bytes(), Limits::NONE).unwrap();
         let config = updated.as_object().unwrap().get("session").unwrap();
@@ -2449,10 +2161,7 @@ mod tests {
         // A server turn without create_response transcribes and waits.
         host.events.clear();
         let (item, _) = session.vad_speech_started(0);
-        assert_eq!(
-            session.handle_vad_audio(&[1u8; 4800], false, &mut host),
-            Ok(())
-        );
+        assert_eq!(session.handle_vad_audio(&[1u8; 4800], false, &mut host), Ok(()));
         assert_eq!(
             session.handle_vad_commit(&item, vad.create_response, false, &mut host),
             Ok(false)
@@ -2470,10 +2179,7 @@ mod tests {
         assert!(host.events[3].contains(r#""transcript":"Hello there.""#));
         assert_eq!(
             host.transcripts,
-            vec![Transcription {
-                language: "en".to_string(),
-                prompt: String::new(),
-            }]
+            vec![Transcription { language: "en".to_string(), prompt: String::new() }]
         );
 
         // The client answers transcribed turns itself.
@@ -2513,29 +2219,20 @@ mod tests {
             Ok(false)
         );
         let types = event_types(&host);
-        assert_eq!(
-            types.last().unwrap(),
-            "conversation.item.input_audio_transcription.failed"
-        );
+        assert_eq!(types.last().unwrap(), "conversation.item.input_audio_transcription.failed");
         assert!(host.events.last().unwrap().contains("decoder failed"));
         let turn = parse_value(host.events[0].as_bytes(), Limits::NONE).unwrap();
         let turn = member_str(turn.as_object().unwrap(), "item_id").to_string();
         host.events.clear();
         let delete = format!(r#"{{"type":"conversation.item.delete","item_id":"{turn}"}}"#);
-        assert_eq!(
-            session.handle_client_event(delete.as_bytes(), false, &mut host),
-            Ok(false)
-        );
+        assert_eq!(session.handle_client_event(delete.as_bytes(), false, &mut host), Ok(false));
         assert_eq!(event_types(&host), vec!["conversation.item.deleted"]);
         assert_eq!(host.deleted_turns, 1);
         assert_eq!(session.state.lock().unwrap().previous_item, reply);
 
         // Only the latest user message can go: not twice, not a reply.
         host.events.clear();
-        assert_eq!(
-            session.handle_client_event(delete.as_bytes(), false, &mut host),
-            Ok(false)
-        );
+        assert_eq!(session.handle_client_event(delete.as_bytes(), false, &mut host), Ok(false));
         let reply_delete = format!(r#"{{"type":"conversation.item.delete","item_id":"{reply}"}}"#);
         assert_eq!(
             session.handle_client_event(reply_delete.as_bytes(), false, &mut host),
@@ -2555,9 +2252,7 @@ mod tests {
         let mut host = FakeHost::default();
         let send = |session: &Session, host: &mut FakeHost, event: &str, audio_open: bool| {
             host.events.clear();
-            session
-                .handle_client_event(event.as_bytes(), audio_open, host)
-                .unwrap()
+            session.handle_client_event(event.as_bytes(), audio_open, host).unwrap()
         };
         let tool = r#"{"type":"function","name":"generate_chat_completion","parameters":{"type":"object"}}"#;
         send(
@@ -2600,12 +2295,7 @@ mod tests {
         assert_eq!(event_types(&host), vec!["conversation.item.created"]);
         assert_eq!(host.configured.len(), configured);
         send(&session, &mut host, &append_event(4800), false);
-        send(
-            &session,
-            &mut host,
-            r#"{"type":"input_audio_buffer.commit"}"#,
-            true,
-        );
+        send(&session, &mut host, r#"{"type":"input_audio_buffer.commit"}"#, true);
         assert_eq!(host.configured.len(), configured + 1);
         assert_eq!(
             host.configured.last().unwrap().instructions,
@@ -2680,9 +2370,7 @@ mod tests {
             .unwrap();
         assert!(settings.out_of_band);
         assert!(oob[0].contains(r#""conversation_id":null"#));
-        session
-            .response_text("Still working.", &mut send_event)
-            .unwrap();
+        session.response_text("Still working.", &mut send_event).unwrap();
         session.response_finish(&outcome, &mut send_event).unwrap();
         assert_eq!(session.state.lock().unwrap().previous_item, before);
         assert_eq!(host.tool_outputs.len(), flushed);
@@ -2697,10 +2385,7 @@ mod tests {
                 r#"{"type":"response.create","response":{"input":[{"type":"message"}]}}"#,
                 "input must be empty",
             ),
-            (
-                r#"{"type":"response.create","response":{"metadata":{"k":7}}}"#,
-                "metadata",
-            ),
+            (r#"{"type":"response.create","response":{"metadata":{"k":7}}}"#, "metadata"),
             (
                 r#"{"type":"conversation.item.delete","item_id":"chat_context_1"}"#,
                 "only the latest item",
@@ -2737,20 +2422,14 @@ mod tests {
             input_tokens: 1,
             output_tokens: 1,
             calls: Vec::new(),
-            failure: if ok {
-                String::new()
-            } else {
-                "failed".to_string()
-            },
+            failure: if ok { String::new() } else { "failed".to_string() },
         };
         session.response_finish(&outcome, &mut send).unwrap();
     }
 
     fn commit_spoken_turn(session: &Session, host: &mut FakeHost) -> String {
         host.events.clear();
-        session
-            .handle_client_event(append_event(4800).as_bytes(), false, host)
-            .unwrap();
+        session.handle_client_event(append_event(4800).as_bytes(), false, host).unwrap();
         session
             .handle_client_event(br#"{"type":"input_audio_buffer.commit"}"#, true, host)
             .unwrap();
@@ -2761,19 +2440,14 @@ mod tests {
     fn delete(session: &Session, host: &mut FakeHost, item: &str, audio_open: bool) -> String {
         host.events.clear();
         let event = format!(r#"{{"type":"conversation.item.delete","item_id":"{item}"}}"#);
-        session
-            .handle_client_event(event.as_bytes(), audio_open, host)
-            .unwrap();
+        session.handle_client_event(event.as_bytes(), audio_open, host).unwrap();
         event_type(host.events.last().unwrap())
     }
 
     #[test]
     fn transcripts_precede_replies_and_deletion_keeps_state() {
         let session = Session::new("d".to_string(), "voice".to_string());
-        let mut host = FakeHost {
-            transcript: Some("Hi.".to_string()),
-            ..FakeHost::default()
-        };
+        let mut host = FakeHost { transcript: Some("Hi.".to_string()), ..FakeHost::default() };
         session
             .handle_client_event(
                 br#"{"type":"session.update","session":{"output_modalities":["text","audio"],"audio":{"input":{"transcription":{"model":null}},"output":{"voice":"female"}}}}"#,
@@ -2795,23 +2469,15 @@ mod tests {
         // With create_response the transcript still comes before the reply.
         host.events.clear();
         let (item, _) = session.vad_speech_started(0);
-        session
-            .handle_vad_audio(&[1u8; 4800], false, &mut host)
-            .unwrap();
-        assert_eq!(
-            session.handle_vad_commit(&item, true, false, &mut host),
-            Ok(true)
-        );
+        session.handle_vad_audio(&[1u8; 4800], false, &mut host).unwrap();
+        assert_eq!(session.handle_vad_commit(&item, true, false, &mut host), Ok(true));
         assert_eq!(
             event_types(&host).last().unwrap(),
             "conversation.item.input_audio_transcription.completed"
         );
         // A reply that adds no item leaves the turn deletable.
         finish(&session, false);
-        assert_eq!(
-            delete(&session, &mut host, &item, false),
-            "conversation.item.deleted"
-        );
+        assert_eq!(delete(&session, &mut host, &item, false), "conversation.item.deleted");
 
         // Open audio and a failing conversation keep the turn and the state.
         let turn = commit_spoken_turn(&session, &mut host);
@@ -2821,10 +2487,7 @@ mod tests {
         assert_eq!(session.state.lock().unwrap().previous_item, turn);
         host.delete_fails = false;
         assert_eq!(delete(&session, &mut host, "", false), "error");
-        assert_eq!(
-            delete(&session, &mut host, &turn, false),
-            "conversation.item.deleted"
-        );
+        assert_eq!(delete(&session, &mut host, &turn, false), "conversation.item.deleted");
         assert_eq!(host.deleted_turns, 2);
 
         // Text messages can be deleted; client item ids are checked.
@@ -2844,10 +2507,7 @@ mod tests {
                 &mut host,
             )
             .unwrap();
-        assert_eq!(
-            delete(&session, &mut host, "mine", false),
-            "conversation.item.deleted"
-        );
+        assert_eq!(delete(&session, &mut host, "mine", false), "conversation.item.deleted");
     }
 
     #[test]
@@ -2864,10 +2524,7 @@ mod tests {
             r#"{"type":"session.update","session":{"output_modalities":[]}}"#,
         ] {
             host.events.clear();
-            assert_eq!(
-                session.handle_client_event(update.as_bytes(), false, &mut host),
-                Ok(false)
-            );
+            assert_eq!(session.handle_client_event(update.as_bytes(), false, &mut host), Ok(false));
             assert_eq!(event_types(&host), vec!["error"], "{update}");
             errors.push(host.events[0].clone());
         }
@@ -2887,10 +2544,7 @@ mod tests {
             ),
         ] {
             host.events.clear();
-            assert_eq!(
-                session.handle_client_event(update.as_bytes(), false, &mut host),
-                Ok(false)
-            );
+            assert_eq!(session.handle_client_event(update.as_bytes(), false, &mut host), Ok(false));
             assert_eq!(event_types(&host), vec!["session.updated"], "{update}");
             assert_eq!(host.configured.last().unwrap().audio_output, audio);
         }
@@ -2898,9 +2552,7 @@ mod tests {
 
         // Without transcription a commit sends no transcript events.
         host.events.clear();
-        session
-            .handle_client_event(append_event(4800).as_bytes(), false, &mut host)
-            .unwrap();
+        session.handle_client_event(append_event(4800).as_bytes(), false, &mut host).unwrap();
         session
             .handle_client_event(br#"{"type":"input_audio_buffer.commit"}"#, true, &mut host)
             .unwrap();
@@ -2914,11 +2566,7 @@ mod tests {
 
     fn event_type(raw: &str) -> String {
         let v = parse_value(raw.as_bytes(), Limits::NONE).unwrap();
-        v.as_object()
-            .and_then(|o| o.get("type"))
-            .and_then(Value::as_str)
-            .unwrap()
-            .to_string()
+        v.as_object().and_then(|o| o.get("type")).and_then(Value::as_str).unwrap().to_string()
     }
 
     #[test]
@@ -2932,14 +2580,9 @@ mod tests {
         assert!(created.contains(r#""model":"voice""#));
 
         let pcm = vec![1u8; 4800];
-        let append = format!(
-            r#"{{"type":"input_audio_buffer.append","audio":"{}"}}"#,
-            encode_base64(&pcm)
-        );
-        assert_eq!(
-            session.handle_client_event(append.as_bytes(), false, &mut host),
-            Ok(false)
-        );
+        let append =
+            format!(r#"{{"type":"input_audio_buffer.append","audio":"{}"}}"#, encode_base64(&pcm));
+        assert_eq!(session.handle_client_event(append.as_bytes(), false, &mut host), Ok(false));
         assert_eq!(host.audio_bytes, 4800);
 
         assert_eq!(
@@ -2951,10 +2594,7 @@ mod tests {
             Ok(false)
         );
         assert_eq!(
-            host.events
-                .iter()
-                .map(|e| event_type(e))
-                .collect::<Vec<_>>(),
+            host.events.iter().map(|e| event_type(e)).collect::<Vec<_>>(),
             vec!["input_audio_buffer.committed", "conversation.item.created"]
         );
 
@@ -2983,10 +2623,7 @@ mod tests {
         };
         assert!(session.response_finish(&outcome, &mut send).is_ok());
         assert_eq!(
-            host.events
-                .iter()
-                .map(|e| event_type(e))
-                .collect::<Vec<_>>(),
+            host.events.iter().map(|e| event_type(e)).collect::<Vec<_>>(),
             vec![
                 "response.created",
                 "response.output_item.added",
@@ -3066,10 +2703,7 @@ mod tests {
         };
         assert!(session.response_finish(&outcome, &mut send).is_ok());
         assert_eq!(
-            host.events
-                .iter()
-                .map(|e| event_type(e))
-                .collect::<Vec<_>>(),
+            host.events.iter().map(|e| event_type(e)).collect::<Vec<_>>(),
             vec![
                 "response.created",
                 "response.output_item.added",
@@ -3118,10 +2752,7 @@ mod tests {
         };
         assert!(session.response_finish(&text_outcome, &mut send).is_ok());
         assert_eq!(
-            host.events
-                .iter()
-                .map(|e| event_type(e))
-                .collect::<Vec<_>>(),
+            host.events.iter().map(|e| event_type(e)).collect::<Vec<_>>(),
             vec![
                 "response.created",
                 "response.output_item.added",
@@ -3134,12 +2765,7 @@ mod tests {
                 "response.done",
             ]
         );
-        assert!(
-            host.events
-                .last()
-                .unwrap()
-                .contains(r#""reasoning":"thinking""#)
-        );
+        assert!(host.events.last().unwrap().contains(r#""reasoning":"thinking""#));
 
         let reply_item = parse_value(host.events[1].as_bytes(), Limits::NONE)
             .unwrap()
@@ -3156,15 +2782,30 @@ mod tests {
             .to_string();
 
         host.events.clear();
-        let truncate = format!(
-            r#"{{"type":"conversation.item.truncate","item_id":"{reply_item}","content_index":0,"audio_end_ms":40}}"#
-        );
+        let truncate = |end_ms: f64| {
+            format!(
+                r#"{{"type":"conversation.item.truncate","item_id":"{reply_item}","content_index":0,"audio_end_ms":{end_ms}}}"#
+            )
+        };
+        let limit = 2.0_f64.powi(usize::BITS as i32) / 24.0;
+        for end_ms in [limit, 1e18, f64::MAX] {
+            assert_eq!(
+                session.handle_client_event(truncate(end_ms).as_bytes(), false, &mut host),
+                Ok(false)
+            );
+            assert_eq!(host.truncated_samples, None);
+            assert_eq!(host.events.len(), 1);
+            assert_eq!(event_type(&host.events[0]), "error");
+            assert!(host.events[0].contains("audio_end_ms is out of range"));
+            host.events.clear();
+        }
         assert_eq!(
-            session.handle_client_event(truncate.as_bytes(), false, &mut host),
+            session.handle_client_event(truncate(40.0625).as_bytes(), false, &mut host),
             Ok(false)
         );
-        assert_eq!(host.truncated_samples, Some(960));
+        assert_eq!(host.truncated_samples, Some(961));
         assert_eq!(event_type(&host.events[0]), "conversation.item.truncated");
+        assert!(host.events[0].contains(r#""audio_end_ms":40"#));
 
         // Wrong item_id is rejected.
         host.events.clear();
@@ -3199,10 +2840,8 @@ mod tests {
 
         // Classify append when VAD is active -> VadAudio.
         let pcm = vec![0u8; 4800];
-        let append = format!(
-            r#"{{"type":"input_audio_buffer.append","audio":"{}"}}"#,
-            encode_base64(&pcm)
-        );
+        let append =
+            format!(r#"{{"type":"input_audio_buffer.append","audio":"{}"}}"#, encode_base64(&pcm));
         assert_eq!(
             session.classify_client_event(append.as_bytes(), true, false),
             ClientDecision::VadAudio(pcm.clone())
@@ -3215,15 +2854,9 @@ mod tests {
 
         host.events.clear();
         assert!(session.handle_vad_audio(&pcm, false, &mut host).is_ok());
+        assert_eq!(session.handle_vad_commit(&item_id, true, false, &mut host), Ok(true));
         assert_eq!(
-            session.handle_vad_commit(&item_id, true, false, &mut host),
-            Ok(true)
-        );
-        assert_eq!(
-            host.events
-                .iter()
-                .map(|e| event_type(e))
-                .collect::<Vec<_>>(),
+            host.events.iter().map(|e| event_type(e)).collect::<Vec<_>>(),
             vec!["input_audio_buffer.committed", "conversation.item.created"]
         );
 

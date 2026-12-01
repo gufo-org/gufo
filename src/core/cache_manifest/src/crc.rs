@@ -156,10 +156,7 @@ pub mod fold {
     #[inline]
     #[target_feature(enable = "pclmulqdq,ssse3")]
     fn reverse(value: __m128i) -> __m128i {
-        _mm_shuffle_epi8(
-            value,
-            _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
-        )
+        _mm_shuffle_epi8(value, _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0))
     }
 
     /// Loads 16 bytes as a polynomial whose low limb is in the low lane: the
@@ -199,10 +196,8 @@ pub mod fold {
         );
         let high = _mm_srli_si128::<8>(t);
         // Barrett: the quotient of high * x^64 by P, then its remainder.
-        let quotient = _mm_xor_si128(
-            _mm_srli_si128::<8>(_mm_clmulepi64_si128::<0x10>(high, constants)),
-            high,
-        );
+        let quotient =
+            _mm_xor_si128(_mm_srli_si128::<8>(_mm_clmulepi64_si128::<0x10>(high, constants)), high);
         let product = _mm_clmulepi64_si128::<0x00>(quotient, _mm_set_epi64x(0, POLYNOMIAL as i64));
         (_mm_cvtsi128_si64(t) ^ _mm_cvtsi128_si64(product)) as u64
     }

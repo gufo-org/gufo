@@ -2,13 +2,16 @@
 """Paired main/PR server timings for embedding, ASR, TTS and image workloads."""
 
 import argparse
+import base64
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
 import re
 import subprocess
 import time
+import wave
 
 from devlab_models import HERE, registry, service_command
 from phases import MAX_REPEATS, Server, cool_down, gpu_temperature, repeat_paired, verdict
@@ -21,6 +24,13 @@ IMAGE_STEPS = 8
 # The server loads image weights on the first request, not at startup.
 # A second prompt at the same size adds no phase the warm replay lacks.
 IMAGE_REQUESTS = {'short': 'First 512×512 image (loads weights)', 'repeat': 'Warm 512×512 replay'}
+# ASR and TTS also stream over WebSocket; each event is timed from the send it answers.
+WEBSOCKET = {'websocket': 'WebSocket events'}
+TTS_VOICES = {'base': 'narrator', 'custom': 'ryan', 'design': 'voice-design'}
+TTS_INSTRUCTIONS = 'A clear English voice speaking calmly and naturally.'
+TTS_STREAM_TEXT = 'The little brown dog ran across the garden. Please bring a glass of water to the table.'
+ASR_DELTA = 'conversation.item.input_audio_transcription.delta'
+ASR_COMPLETED = 'conversation.item.input_audio_transcription.completed'
 
 
 def completed_log(path, request_id, event='completed'):
@@ -48,6 +58,132 @@ def npu_fallbacks(log_path):
     """Server lines reporting an NPU program that fell back to a slower path."""
     return [line for line in log_path.read_text().splitlines()
             if ' npu: ' in line and ' unavailable ' in line]
+
+
+def websocket_metrics(events, reference):
+    """Milliseconds from `reference` to each ASR delta and completion, or to each TTS
+    sentence start, binary audio frame and done; cumulative, so a per-event cost shows
+    in every later phase."""
+    metrics, deltas, frames, sentence = {}, 0, {}, None
+    for event in events:
+        kind = event.get('type')
+        if kind == ASR_DELTA:
+            deltas += 1
+            name = f'delta_{deltas}_ms'
+        elif kind == ASR_COMPLETED:
+            name = 'completed_ms'
+        elif kind == 'audio.start':
+            sentence = event['event']['sentence_index']
+            name = f'start_{sentence}_ms'
+        elif kind == 'audio':
+            frames[sentence] = frames.get(sentence, 0) + 1
+            name = f'audio_{sentence}_{frames[sentence]}_ms'
+        elif kind == 'audio.done':
+            name = f'done_{event["event"]["sentence_index"]}_ms'
+        elif kind == 'session.done':
+            name = 'session_done_ms'
+        else:
+            continue
+        metrics[name] = (event['time'] - reference) * 1000
+    return metrics
+
+
+def pcm24k(wav_bytes):
+    """Mono PCM16 at 24 kHz, the Realtime input rate, from a mono PCM16 WAV."""
+    import numpy
+    with wave.open(io.BytesIO(wav_bytes)) as audio:
+        assert (audio.getnchannels(), audio.getsampwidth()) == (1, 2), 'mono PCM16 WAV'
+        rate, data = audio.getframerate(), audio.readframes(audio.getnframes())
+    samples = numpy.frombuffer(data, '<i2').astype(numpy.float64)
+    times = numpy.arange(round(len(samples) * 24000 / rate)) * rate / 24000
+    return numpy.round(numpy.interp(times, numpy.arange(len(samples)), samples)).astype('<i2').tobytes()
+
+
+class Stream:
+    """A WebSocket session whose frames are kept with their times."""
+
+    def __init__(self, root, path):
+        from service_http import WebSocket
+        self.socket, self.events = WebSocket(root, path), []
+
+    def send(self, message):
+        sent = self.socket.send_text(json.dumps(message))
+        self.events.append({'time': sent, 'sent': message['type']})
+        return sent
+
+    def receive(self):
+        opcode, payload, received = self.socket.receive()
+        if opcode == 1:
+            event = json.loads(payload)
+            assert event.get('type') != 'error', event
+            self.events.append({'time': received, 'type': event['type'], 'event': event})
+        else:
+            assert opcode == 2, ('unexpected WebSocket frame', opcode, payload[:200])
+            self.events.append({'time': received, 'type': 'audio', 'bytes': len(payload)})
+        return self.events[-1], payload
+
+    def save(self, path, reference):
+        with path.open('w') as evidence:
+            for event in self.events:
+                evidence.write(json.dumps({'ms': (event['time'] - reference) * 1000,
+                                           **{k: v for k, v in event.items() if k != 'time'}}) + '\n')
+
+
+def websocket_row(model, root, audio_root, output):
+    """Times the streamed events of one ASR transcription or TTS utterance."""
+    from service_http import audio_check
+    if model['category'] == 'asr':
+        stream = Stream(root, '/v1/realtime?intent=transcription&model=phases')
+        assert stream.receive()[0]['type'] == 'session.created'
+        stream.send({'type': 'session.update', 'session': {'type': 'transcription', 'audio': {
+            'input': {'transcription': {'language': 'English'}}}}})
+        assert stream.receive()[0]['type'] == 'session.updated'
+        pcm = pcm24k((audio_root / 'clear-english-voice.wav').read_bytes())
+        for at in range(0, len(pcm), 4800):
+            stream.send({'type': 'input_audio_buffer.append',
+                         'audio': base64.b64encode(pcm[at:at + 4800]).decode()})
+        reference = stream.send({'type': 'input_audio_buffer.commit'})
+        replies = []
+        while not replies or replies[-1]['type'] != ASR_COMPLETED:
+            replies.append(stream.receive()[0])
+        types = [event['type'] for event in replies]
+        assert types[:2] == ['input_audio_buffer.committed', 'conversation.item.created'], types
+        assert len(types) > 3 and set(types[2:-1]) == {ASR_DELTA}, types
+        text = ''.join(event['event']['delta'] for event in replies[2:-1])
+        assert text.strip() and text == replies[-1]['event']['transcript'], replies[-1]
+        work = {'deltas': len(types) - 3, 'text_sha256': hashlib.sha256(text.encode()).hexdigest()}
+    else:
+        stream = Stream(root, '/v1/audio/speech/stream')
+        config = {'type': 'session.config', 'model': 'phases', 'voice': TTS_VOICES[model['variant']],
+                  'language': 'English', 'seed': 42, 'max_new_tokens': 180, 'response_format': 'pcm',
+                  'stream_audio': True, 'split_granularity': 'sentence'}
+        if model['variant'] == 'design':
+            config['instructions'] = TTS_INSTRUCTIONS
+        stream.send(config)
+        # The first sentence is synthesized while input.text is handled.
+        reference = stream.send({'type': 'input.text', 'text': TTS_STREAM_TEXT})
+        stream.send({'type': 'input.done'})
+        sentences, starts, rate = {}, [], None
+        while True:
+            event, payload = stream.receive()
+            if event['type'] == 'session.done':
+                break
+            if event['type'] == 'audio.start':
+                starts.append(event['event']['sentence_index'])
+                rate = event['event']['sample_rate']
+                sentences[starts[-1]] = []
+            elif event['type'] == 'audio':
+                sentences[starts[-1]].append(payload)
+        assert starts == [0, 1] and event['event']['total_sentences'] == 2, (starts, event)
+        pcm = [b''.join(sentences[index]) for index in starts]
+        for audio in pcm:
+            audio_check(audio, wav=False, rate=rate)
+        # As in the HTTP rows, the work is the amount of audio, not its bits.
+        work = {'frames': [len(sentences[index]) for index in starts],
+                'samples': [len(audio) // 2 for audio in pcm]}
+    stream.socket.close()
+    stream.save(output / 'websocket.jsonl', reference)
+    return {'metrics': websocket_metrics(stream.events, reference), 'work': work}
 
 
 def measure_arm(model_id, binary, assets, output, audio_root):
@@ -87,11 +223,10 @@ def measure_arm(model_id, binary, assets, output, audio_root):
             else:
                 text = ('The little brown dog ran across the garden.' if label != 'second'
                         else 'Please bring a glass of water to the table.')
-                body = {'model': 'phases', 'voice': {'base': 'narrator', 'custom': 'ryan',
-                    'design': 'voice-design'}[model['variant']], 'input': text, 'seed': 42,
-                    'language': 'English', 'max_new_tokens': 180}
+                body = {'model': 'phases', 'voice': TTS_VOICES[model['variant']], 'input': text,
+                        'seed': 42, 'language': 'English', 'max_new_tokens': 180}
                 if model['variant'] == 'design':
-                    body['instructions'] = 'A clear English voice speaking calmly and naturally.'
+                    body['instructions'] = TTS_INSTRUCTIONS
                 status, payload, _ = evidence.call(url + '/audio/speech', label=label, json=body)
                 assert status == 200, payload[:1000]
                 audio_check(payload)
@@ -99,6 +234,9 @@ def measure_arm(model_id, binary, assets, output, audio_root):
             request = report['requests'][-1]
             rows[label] = {'request_id': request['headers']['x-request-id'],
                            'headers': request['headers'], 'work': work}
+        if model['category'] in ('asr', 'tts'):
+            rows['websocket'] = websocket_row(model, f'http://127.0.0.1:{server.port}',
+                                              audio_root, output)
         report['status'] = 'passed'
     except BaseException:
         report['status'] = 'failed'
@@ -112,6 +250,8 @@ def measure_arm(model_id, binary, assets, output, audio_root):
         if fallbacks:
             raise RuntimeError('NPU programs unavailable: ' + '; '.join(fallbacks))
     for label, row in rows.items():
+        if 'metrics' in row:
+            continue  # timed by the client; no server log line
         log = completed_log(output / 'server.log', row['request_id'])
         row['metrics'] = {'server_ms': number(log['duration_ms'], 'duration_ms')}
         category = model['category']
@@ -161,7 +301,8 @@ def summarize(arms):
         if not comparable and unsupported is None:
             diverged.append(label)
         for metric in by['head'][0]['requests'][label]['metrics']:
-            values = {side: [value(arm, lambda arm: arm['requests'][label]['metrics'][metric])
+            # Arms whose work differs may lack a per-event metric.
+            values = {side: [value(arm, lambda arm: arm['requests'][label]['metrics'].get(metric))
                              for arm in by[side]] for side in by}
             phase = {'group': label, 'key': label + '.' + metric, 'label': metric, **values}
             if unsupported:
@@ -236,12 +377,14 @@ def main():
     repeats, confirmations = repeat_paired(measure, args.repeats, args.max_repeats,
                                            lambda: summarize(arms)[0], args.timing_checks)
     phases, diverged = summarize(arms)
-    image = registry()['models'][args.model_id]['category'] == 'image'
+    category = registry()['models'][args.model_id]['category']
+    requests = (IMAGE_REQUESTS if category == 'image'
+                else {**REQUESTS, **WEBSOCKET} if category in ('asr', 'tts') else REQUESTS)
     result = {'schema': 1, 'status': 'passed', 'model': args.model_id,
               'revisions': {'base': args.base_revision, 'head': args.head_revision},
               'settings': {'repeats': repeats, 'initial_repeats': args.repeats,
                            'max_repeats': args.max_repeats, 'slowdown': SLOWDOWN, 'noise_ms': NOISE_MS,
-                           'requests': IMAGE_REQUESTS if image else REQUESTS, 'idle_temp_c': idle},
+                           'requests': requests, 'idle_temp_c': idle},
               'wall_s': time.perf_counter() - started, 'arms': arms,
               'phases': phases, 'diverged': diverged, 'confirmations': confirmations}
     args.output.write_text(json.dumps(result, indent=2) + '\n')

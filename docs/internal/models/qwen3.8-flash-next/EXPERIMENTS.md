@@ -1,5 +1,157 @@
 # Qwen3.8 Flash-Next experiments
 
+## Lone greedy MTP gate and decode placement (November 29, 2026)
+
+PR #1459 head `030b996a`, ROCm 10.1, UD-Q4_K_XL, single user, `gufo bench -p 128 -n 256 -r 1`
+(fresh process per run), alternating pairs. Greedy output hashes are byte-identical
+throughout; eight greedy HTTP chat prompts (600 and 16 tokens) return identical replies.
+
+| Experiment | Outcome |
+| --- | --- |
+| Greedy confidence gate 0.75 instead of 0.85 for a request decoding alone (not jointly planned, occupancy 1) | **Retained**: drafts (1.24 ms with the sketch head) and verification rows (about 4.3 ms each, the new routed experts) now cost less than when 0.85 was chosen. Bench sweep at depth 0: 0.92 71.79, 0.85 73.35, 0.80 74.73, 0.75 75.60, 0.70 75.67, 0.65 76.41, 0.55 73.92, 0.45 70.79 tok/s; depth 4,096: 0.85 62.22, 0.75 63.77, 0.70 63.21, 0.65 64.32, 0.45 58.78. HTTP 600-token prompts, geometric mean against 0.85 (two rounds for 0.65 and 0.75): 0.65 +1.5%, 0.70 +1.9%, 0.75 +1.8%, 0.80 +1.6%. With the build: MTP 73.41 → 75.67 (+3.1%), d4096 62.24 → 63.74 (+2.4%), d32768 134.56 → 134.54 (copied drafts); HTTP code +9.5%, edit +2.8%, think +1.6%, json +1.4%, cpp +0.8%, prose, Italian and math within 0.2%; 16-token replies −0.7% geometric mean (json +11%, edit −10%, think −3%, the rest flat). AR and the seeded sampled hash (temperature 0.7, seed 42) are unchanged. Concurrent requests keep 0.85. |
+| Rescaling the length controller's marginal cycle costs to the current per-row cost (0.75 and 0.6 of the table's) | Rejected: 75.62 → 75.70 and 75.67 tok/s; the gate, not the cost cap, ends the chains. |
+| Fused Gated DeltaNet launch: phase timestamps (`wall_clock64` per block) | Measured: 3.1 MB of state per layer reads in 14 µs alone (225 GB/s), the launch takes 23.4 µs with an empty chain and about 0.8 µs more per chained row (34.9 µs at 15 rows). Every load issued beside the state stream returns near its end: the alpha/beta projection finishes at 16 µs, the convolution at 10 µs, and the norms see the convolution's counter 3–5 µs after it is set. At 121 VGPRs only 98–120 of the 156 blocks are resident, so the last recurrence blocks start when the others exit. |
+| Fused Gated DeltaNet reschedules, all exact | Rejected: waiting for the gates and norms before streaming the state (the dependent phases finish by 5 µs, the launch takes 24.0–31.1 µs against 22.7–28.6); loading the whole alpha/beta row before its first product (29.7 against 28.6 µs); recurrence blocks dispatched first (41 µs: the alpha/beta blocks cannot start until 20 µs); 16 waves per SIMD (95 VGPRs, no spills: 26.7 against 22.5 µs with an empty chain, 44.4 against 29.8 at four rows); chained update rows staged in LDS in one load round (no faster: the replay is VALU-bound, 132 VGPRs); polling the counters through scalar loads (unchanged); the alpha/beta projection outside the launch (1–2 µs less in isolation, before the cost of another launch). |
+| The decode attention chain in fewer launches: the indexer's raw-key rows as extra blocks of `PrepareAttentionKernel`, storing their ring rows themselves, and the split merge applying `SigmoidMulQ8Kernel` | Rejected: three launches fewer per attention layer, and the attention chain shortens by about 14 µs in a trace, but production decode is unchanged (31.99 against 31.995 tok/s): the weight prefetch keeps the memory busy across those gaps. Without the prefetch it gains 0.3% (31.405 → 31.49). |
+| Instruction-cache placement of the fused decode kernels | Measured: the 1-row fused mixer (22.9 KB), Gated DeltaNet (about 22 KB) and attention (38 KB) kernels are near the instruction cache's size. Edits that move code ahead of them shifted AR by up to −0.45% with the kernels' code unchanged: Gated DeltaNet took 709 → 1,179 instruction-cache misses per dispatch and 2.5 µs longer in every layer, the mixer about 1 µs. Uniform padding before them moves AR by 0.1–0.2%; aligning the three kernels to 4 KiB did not restore it. New kernels go after the existing ones when timing small changes. |
+| The shared expert serially with the weight prefetch kept | Rejected: AR 32.0 → 31.51, MTP 73.46 → 72.45. Skipping it (not exact) gains 1.06 ms per token, 22 µs per layer, its bytes at peak bandwidth: the overlap costs nothing more. |
+| Routed expert read ceiling | Measured: a streaming kernel reading 20 random 0.92 MB expert blocks reaches 222–224 GB/s (231 GB/s for 80), the same as contiguous blocks, so the expert kernels' 200–220 GB/s is close to the access pattern's limit. |
+
+## Decode launch fusion and n-gram read latency (November 28, 2026)
+
+Main `b41b259e`, ROCm 10.1, UD-Q4_K_XL, single user, `gufo bench -p 128 -n 256 -r 1`
+(one fresh process per run, so every n-gram row comes from the SSD), three
+main/candidate pairs at depth 0 and two at depth. Greedy output hashes and
+208 matched-token decode logit rows are byte-identical to main.
+
+| Experiment | Outcome |
+| --- | --- |
+| Keep the SSD awake between decode gathers (`NgramTable::KeepWarm`) | **Retained**: on a WD SN7100 behind dm-crypt a 4 KiB direct read takes 0.15 ms up to 24 ms after the previous read and 0.95 ms from 33 ms on (kernel-default NVMe power states). A decode step is longer, so each token's 16-row gather took 1.03 ms while layer 0, the only work queued before the PLE layer, takes 0.65 ms: the GPU idled on 63 of 64 first-pass steps. One 4 KiB read every 10 ms while decode-sized gathers arrive (stopping 250 ms after the last) brings the wait to 0.22 ms and the idle steps to 0; first-pass step 32.77 → 32.35 ms. Text whose rows are in the 128 MiB row cache is unchanged. |
+| One launch for a decode pass's Gated DeltaNet (`GdnDecodeFusedKernel`) | **Retained**: convolution, q/k norms, recurrence and epilogue of one to eight rows as consecutive block ranges of one grid, each waiting for the previous range, with the recurrence blocks reading their state rows meanwhile. 108 fewer launches per token; AR tg128 30.49 → 30.67 tok/s with warm rows (two pairs, `-r 3`), about 1.9 µs per removed launch. `gdn_ops_test` compares every output, state and rollback byte with the separate launches for 1–8 rows. |
+| Both changes | AR tg256 30.45 → 30.87 tok/s at depth 0 (+1.4%), 29.62 → 30.12 at d4096 (+1.7%), 29.83 → 30.00 at d32768 (+0.6%); MTP 69.70 → 70.25 (+0.8%), 58.49 → 59.04 at d4096 (+0.9%), d32768 (repetitive, rows cached) within run-to-run spread. |
+| Native AIO for the decode gather (`io_submit` from the scheduling thread, polled) | Rejected: the wait stayed at 0.98 ms. The latency is the drive leaving its idle state, not the reader threads' wake-up. |
+| Reuse `GdnPrefillKernel` for one-row decode | Not exact: it normalizes q and k inside the recurrence, with different rounding from the decode kernels. |
+
+A second pass on `b0c21ca2` (the two changes above), same commands, three
+alternating AR pairs and two MTP pairs at depth 0, one pair at depth. Hashes
+and the 208 logit rows stay byte-identical to main.
+
+| Experiment | Outcome |
+| --- | --- |
+| Router projection and top-k in one launch (`RouterFusedKernel`), alpha/beta projection inside `GdnDecodeFusedKernel` | **Retained**: 802 → 718 launches per token; 3.2 µs and 3.7 µs less per layer in a kernel trace without side streams. End to end AR 30.89 → 30.96 tok/s (+0.2%), 30.12 → 30.18 at d4096; MTP 70.22 → 70.42 (+0.3%), 59.05 → 59.21 at d4096. The gain is smaller than the trace's because the weight prefetch already overlapped part of those gaps. |
+| Routed gate/up, by-expert quantization and down projection in one launch | Rejected: 158 µs against 153 µs for the three launches (standalone, cold weights, byte-identical). The grid needs 256-thread blocks, and block barriers over eight waves cost more than the two launch gaps. Counting per wave instead: 167 µs. Waiting down waves reading their rows ahead: 166 µs. |
+| Prefetch the routed down rows on the prefetch stream once the router has chosen | Rejected: AR 15.8, 21.4, 28.6, 30.85 and 30.54 tok/s with 1, 2, 8, 24 and 64 blocks against 30.97 without. |
+| Dependent launches on two alternating streams, ordered by in-kernel counters instead of stream order | Rejected: the counters cost 1.9 µs per pair of launches and hide 2.6 µs of gaps. |
+| Four rows per wave in the gated Q4_K expert kernel; reading 16 blocks ahead inside it | Rejected: 94.5 µs unchanged; 101 µs. With its weights cached the kernel takes 27 µs, so it waits on DRAM. |
+
+The routed expert kernels take 95 and 64 µs in Gated DeltaNet layers and 85
+and 60 µs in attention layers: the recurrence's 3.1 MB of written state leaves
+the 32 MiB cache about 30 MB of weight streaming later, during the experts.
+
+A third pass on `9d6341fa`, `gufo bench -p 128 -n 256 -r 1` in fresh
+processes, alternating pairs. Greedy hashes at depth 0, 4,096 and 32,768
+and the 208 matched-token logit rows after 406- and 3,198-token prompts stay
+byte-identical.
+
+| Experiment | Outcome |
+| --- | --- |
+| Non-temporal stores of the Gated DeltaNet state, its rollback snapshot and the restored state | **Retained**: the lines leave the cache while the recurrence writes them (32.9 instead of 27.7 µs, with read bandwidth to spare) rather than as dirty evictions during the experts, which drop from 94.3/63.5 to 87.7/61.8 µs (85/60 in attention layers). AR 30.97 → 31.10 tok/s, MTP 70.49 → 70.65. Non-temporal state loads: no change. |
+| One-row HC down tiles with four iterations of loads in flight | **Retained** for one row: AR +0.4%, invisible in a trace without the weight prefetch, so the gain is on rows already in the cache. Fast-math had compiled the down sum to `fma(dw * dot, dx, sum)` in one accumulator; the deeper unroll split it into two (different output), so the product, FMA and a register barrier are now written out. Two to eight rows keep two iterations: four cost MTP 0.1%. |
+| `mul_mat_vec_q8_ahead` for one-row dense GEMVs (five iterations ahead at K 2560, four at K 6144) | **Retained**: AR +0.3%; the output head 2.98 → 2.90 ms per token, `ssm_out`/`attn_out` faster with their prefetched rows. Eight and ten steps, or twelve at K 6144: no better. |
+| One launch for a sparse decode pass's indexer (`IndexerDecodeFusedKernel`): key and query projections, raw-key store, query norm and RoPE, block pooling | **Retained**: six launches become one per attention layer past 2,048 tokens. AR 30.45 → 30.54 at d4096, 30.33 → 30.43 at d32768; MTP 59.40 → 59.55 at d4096. |
+| Read-ahead variant of the two-to-eight-row dense GEMV | Rejected: not exact (MTP output changed), and slower. |
+| Five or ten steps ahead in the K 2560 F16/BF16 `SmallGemmRow` (router, alpha/beta) | Rejected: within noise. |
+| Pricing a lone greedy request's MTP cycles with the small-head curve | Rejected: no change at depth 0 or 4,096; the confidence gate, not the cost cap, ends these chains. The cost audit's full-head mode drafts through the 248K-row Q8 head (3.9 ms per proposal) while production greedy drafts through the Q4_K prefix (1.52 ms per proposal in a trace). |
+
+A fourth pass on `54d24f1f`, same commands. Greedy hashes and the 208
+matched-token logit rows after 406- and 3,198-token prompts stay
+byte-identical.
+
+| Experiment | Outcome |
+| --- | --- |
+| Idle blocks of the fused decode mixer load the first 1 MiB of the next projection (the attention or recurrence input projection after the attention mixer, the router after the FFN mixer) once the down tiles are done | **Retained**: AR 31.20 → 31.39 tok/s; MTP unchanged. In a trace the router drops from 19.2 to 14.1 µs and the input projections by 3.4 µs, while the mixer grows 3.5 µs. 512 KiB, 2 MiB and starting at three quarters of the down tiles measured the same; 3 MiB slower. |
+| Fork the shared expert before the router instead of after it | Rejected: AR unchanged, MTP 70.6 → 68.3–70.6. |
+| The router's projection blocks load the shared expert's first gate/up rows during the top-k | Rejected: AR 30.6 and 27.1 tok/s against 31.4. |
+| Mixer units taken before the down tiles, their up rows loaded first or after the combine | Rejected: 41.2 and 42.8 µs against 40.6 (one row, cold weights). At 157 VGPRs only 80 of the 120 blocks are resident, so 44 units start when the down tiles end; but a barrier or fence after a block issues its up loads waits for them, which stalls the down tiles. |
+| Late units' up rows touched into the cache by the early units; `amdgpu_waves_per_eu(12)` (120 VGPRs, spills); eight up rows in registers (still 142 VGPRs) | Rejected: 44.3 and 53.5 µs; no residency change. |
+| Down weights loaded before the combine finishes, double-buffered | Rejected: 40.8 µs against 40.6. |
+| Draft vocabulary prefix of 65,536 or 49,152 rows | Rejected: MTP 70.6 → 70.2 and 69.0 tok/s, 59.5 → 57.8 at d4096; the lost acceptance outweighs the cheaper head. |
+| Entropy coding of the Q8_0 weights | Not tried: the codes carry 7.45–7.65 bits each, at most 8% of the dense bytes. |
+
+A fifth pass on `4a1db4b3`, same commands, three alternating pairs at depth
+0 and one at depth. Greedy hashes at depth 0, 4,096 and 32,768 and the 208
+matched-token logit rows after 406- and 3,198-token prompts stay
+byte-identical.
+
+| Experiment | Outcome |
+| --- | --- |
+| The MoE epilogue as the first phase of the next layer's fused mixer (`HcFusedMix::moe_out`): blocks take `MoeEpilogueKernel`'s (token, 256-element) items, and the combine waits for them | **Retained**: one main-stream launch fewer per layer for one to eight rows. AR 31.35–31.38 → 31.53–31.56 tok/s (+0.5%), 30.65 → 30.80 at d4096, 30.59 → 30.67 at d32768; MTP 70.50–70.55 → 70.58–70.60, 59.55 → 59.63 at d4096. Computing the epilogue inside the combine items instead (ten elements per thread, ten slot reads each) took the mixer to 256 VGPRs with spills (AR 23.6 tok/s); five elements at a time, 184 VGPRs. |
+| The Gated DeltaNet recurrence publishes its raw rows before its state stores | **Retained** with the above: the epilogue no longer waits for the 3.1 MB state drain. AR +0.2%, MTP +0.1% alone (one pair each). Holding the first row's rollback snapshot in registers until then as well: MTP neutral. |
+| `quantize_q8_1_by_expert` as leading blocks of the routed down launch, the projection blocks waiting on a counter | Rejected: exact, but AR 31.56 → 31.24 and MTP 70.61 → 70.50. 1,290 blocks spinning on one counter and an exit atomic each cost more than the launch gap. |
+| The router projection and top-k as the FFN mixer's last phases, each row loaded whole before waiting for the mix units | Rejected: exact; AR 31.52 → 31.54/31.57, MTP 70.75 → 69.89. The separate launch with its first 1 MiB warmed by idle mixer blocks is as fast for one row and faster for verification rows. |
+
+A trace at d32768 puts the sparse chain at 113 µs per attention layer on 13
+launches against 43 µs on 6 below 2,048 tokens; the indexer fusion removes
+five of the launches. MTP host gaps at cycle boundaries take 0.6% of MTP time
+and `RestoreGdnLayersKernel` 1.0% (19 restores per 128 tokens, 1.03 ms each).
+
+A sixth pass on `8c821a5e`, same commands, two alternating MTP pairs at depth
+0 and one pair elsewhere. Greedy hashes at depth 0 and 4,096 stay
+byte-identical. In an MTP trace the fused mixer takes 10.7% of the time
+(2,999 launches, median 54.6 µs; 45.6 µs for one row, 51.7–72.9 µs for two
+to eight). Per-block timestamps in `hc_mix_bench` replays, with the down
+weights in the MALL as the decode prefetch leaves them: one row spans
+27.8 µs (combine done at 4.1, down tiles at 15.7, units at 26.3), eight rows
+46.8 µs with 20 µs of up phase. At 159–174 VGPRs only 80 of the 120 blocks are
+resident, so 44 units load their up rows from DRAM after the down tiles.
+
+| Experiment | Outcome |
+| --- | --- |
+| Deferred recurrent rollback (`GdnPending`): `Rollback` leaves the kept-row count in the session's control block, and the next decode pass's fused Gated DeltaNet launch rebuilds the state and convolution history from the rollback rows in registers, with `RestoreGdnState`'s arithmetic | **Retained**: the 224 MB restore no longer runs between cycles. MTP 70.61–70.68 → 71.23–71.28 tok/s (+0.85%), 59.61 → 60.17 at d4096 (+0.9%); AR 31.56 → 31.56, 30.77 → 30.79 at d4096. The rollback rows' keys, decays and betas, which other blocks of the next pass would overwrite while it replays them, are now stored by the epilogue blocks. The row addresses come from a per-session device table, so graphs recorded before deeper rows existed still find them. Prefill, batched and wide passes, snapshots, checkpoints and continuation captures apply the rollback first (`Executor::MaterializeGdn`); extension stages keep the eager restore. |
+| Down tiles of the fused mixer reading 10, 8, 5 or 4 blocks ahead (by row count) instead of 4 or 2 | Rejected: with the down weights in the MALL the down phase stays 9 µs, about 390 GB/s, so it is bandwidth-bound, not latency-bound; eight rows 52.1 → 56.5 µs in the bench. |
+| Early mixer units warming the up rows of a late unit (its mirror) while the down tiles run | Rejected: the up phase drops 10.6 → 7.3 µs, but the down tiles slow 15.7 → 19.6 µs on the shared fabric; one row 27.8 → 29.2 µs. Holding the rows in registers: residency drops below 80 blocks. |
+| Dispatching decode kernels as raw AQL packets without the start-of-kernel acquire | Rejected without a build: a dependent kernel takes 1.80 µs as raw packets with agent-scope fences, the same as a HIP graph (1.86), and 1.05 µs without the acquire. Skipping it safely needs each kernel to invalidate its own caches: 1.47 µs at 120 blocks but 5.75 against 3.10 µs at 1,024 blocks, and 7.9 against 6.4 µs for a 320-block stream, so at most about 0.3 µs per small launch. |
+
+MTP cycle boundaries leave about 200 µs of host gaps per cycle (draft to
+verification, verification to rollback, rollback to the next draft).
+
+A seventh pass on `c26a71da`, `gufo bench -p 128 -n 256 -r 1` in fresh
+processes, alternating pairs. Greedy hashes at depth 0, 4,096 and 32,768, the
+seeded sampled hash (temperature 0.7, seed 42) and eight greedy HTTP replies
+stay byte-identical. In an MTP trace a draft step takes 1.53 ms, 0.60 ms of it
+the 141.6 MB Q4_K draft head; verification rows cost what their distinct
+routed experts read (200–220 GB/s on distinct bytes at two to eight rows).
+
+| Experiment | Outcome |
+| --- | --- |
+| Greedy draft head through a two-bit sketch (`SketchQ4K`, `mul_mat_vec_sketch2`, `mul_mat_vec_q4k_rescore`): four levels per weight, one 8-bit log scale per 32 weights under each row's largest, 71.2 MB; every row whose sketch logit lies within 10 of the largest gets `mul_mat_vec_q4k_dense<1>`'s logit | **Retained**: head 602 → 361 µs per draft (sketch 349 µs at 225 GB/s, rescoring 12 µs). MTP 71.27–71.29 → 72.19–72.25 tok/s (+1.3%), 60.20 → 60.96 at d4096 (+1.3%), 134.3 → 134.5 at d32768 (repetitive, mostly copies). Eight HTTP greedy prompts (code, prose, Italian, JSON, C++, math, editing, reasoning; two rounds per arm): +0.7% to +1.6% each, outputs identical. Over 3,520 checked drafts the argmax always matched the dense head's; the exact argmax lay at most 5.9 below the largest sketch logit (mean sketch error 0.66, logits up to 43), and 0.2% of confidence-gate decisions differed, since the gate sums sketch terms for the tail. Sampled drafts keep the dense head. F16 group scales (78.6 MB): 0.2% slower. |
+| Down tiles of the fused mixer loading 40 (one row) or 24 (two to four rows) of their blocks into registers before waiting for the combine | Rejected: −2.1 and −1.0 µs per mixer in `hc_mix_bench` (cold, warm), end to end AR 31.49/31.54 → 31.52/31.46 and MTP 71.26/71.29 → 71.29/71.37: the decode prefetch already leaves these rows in the MALL. Unrolling the whole down loop for eight rows took the mixer to 270 µs. |
+| Remaining measured costs | AR pass in a trace without side streams 32.56 ms (busy 31.26, 670 launch gaps 1.31 ms); d32768 33.25 ms, sparse attention +0.7 ms. MTP host round trips (draft token download, next upload) 1.1% under the profiler. |
+
+An eighth pass on `3fe454e9`, same commands, three alternating pairs at
+depth 0 and one at depth. Greedy hashes at depth 0, 4,096 and 32,768, the
+seeded sampled hashes (MTP and AR), eight greedy HTTP replies and the 208
+matched-token logit rows after 406- and 3,198-token prompts stay
+byte-identical. A token reads about 6.55 GB, 27.2 ms at the measured
+241 GB/s; the recurrent state is 112 MB of it, written again every pass, and
+a verification also wrote its 112 MB first-row snapshot (GDN time 1.39 ms
+at one row, 1.87 ms at two).
+
+| Experiment | Outcome |
+| --- | --- |
+| Chained recurrent state (`GdnChainWords`): a fused decode pass replays the update rows (keys, decays, betas, errors) its predecessors left in a 24-slot ring, appends its own and stores no state; the host flushes, storing the rebuilt state, before the chain passes 16 rows. A rollback shortens the chain, and the verification writes no first-row snapshot. Every other reader applies the chain first (`ApplyGdnChains`). | **Retained**: the replay is `RestoreGdnState`'s arithmetic, which is the recurrence's. AR 31.38–31.55 → 31.76–31.98 (+1.4% median), MTP 72.02–72.27 → 72.96–73.45 (+1.6%); d4096 AR 30.80 → 31.24, MTP 61.09 → 62.27 (+1.9%); d32768 AR 30.70 → 31.13, MTP flat (mostly wide verifications of copied drafts, which keep their snapshots). Eight HTTP greedy prompts, two rounds per arm: +1.3% to +2.4% each. Skipping the store altogether (not exact) bounds AR at 32.09. Chains of 8 and 24 rows: AR 31.95 and 31.89, MTP 73.20 and 73.46 against 31.98 and 73.44. |
+| Read-ahead two-to-eight-row Q8_0 GEMV (`mul_mat_vec_q8_rows_ahead`, the scattered kernel's products and order with two to ten iterations of loads in flight) | Rejected: byte-identical, but 75.4–79.5 µs against 75.5–76.6 at K 6144 and no faster at K 2560 (cold weights, standalone). The verification pass's slower `ssm_out` (86.8 against 76 µs) was the recurrent state's stores draining, which the chain removes. |
+
+## Decode prefetch and depth tuning (November 27, 2026)
+
+Main `f0733481`, ROCm 10.1, UD-Q4_K_XL, autoregressive, `gufo bench -p 2048 -n 64 -d 0,16384`.
+Every change below is exact (prefetch only warms MALL).
+
+| Experiment | Outcome |
+| --- | --- |
+| Skip `attn_out` + `hc_ffn.down` MALL prefetch during sparse attention (`!sparse`) | **Accepted**: avoids competing with sparse attention KV and Lightning Indexer DRAM reads at deep contexts (`tg64 @ d16384` 29.32 → 29.67 tok/s, relative depth drop −1.18 → −1.09 ms/tok). |
+| Reduce `kPrefetchBlocks` from 40 to 12 in `PrefetchRangesKernel` | **Rejected**: `tg64` at d=0 regressed 30.66 → 29.66 tok/s (−3.3%); 12 blocks cannot saturate DRAM before the output projection starts. |
+
 ## Sampled MTP decode (November 13, 2026)
 
 Main `6858788b`, default sampling (thinking on: temperature 1, top-k 20,

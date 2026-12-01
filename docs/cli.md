@@ -39,6 +39,7 @@ gufo serve [server options] <modality> [model options]
 | `image` | Image generation and editing | `/v1/images/generations`, `/v1/images/edits` |
 | `video` | Video generation | `/v1/videos` |
 | `decision` | Decision models | `/v1/systemone` |
+| `rerank` | Reranking models | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking`, `/v2/rerank` |
 
 One process serves one model. To offer several models under one URL, put
 them behind [llama-swap](server.md#llama-swap).
@@ -150,6 +151,9 @@ broken output, then delete the file: it holds whole conversations.
   ([LoRA adapters](models/qwen-image-2.1.md#lora-adapters)).
 - **Video:** `gufo serve video` and `gufo video`; see
   [MiniMax H3](models/minimax-h3.md).
+- **Reranking:** `gufo serve rerank --model DIR` scores documents against a
+  query; see [Reranking](internal/server.md#reranking). The model comes from an
+  extension, which may add its own options.
 - **Decisions:** `gufo serve decision --model PATH` answers at
   `POST /v1/systemone`, and `gufo decide --model PATH --request request.json`
   (or `--jsonl` on standard input) answers without HTTP. `--context` limits
@@ -167,3 +171,20 @@ gufo bench --model "$MODEL" --n-prompt 2048 --n-gen 128
 
 `gufo eval` sends a pinned set of questions to a running server and grades the
 answers, to check that a setup gives correct results as well as fast ones.
+
+When a request fails before an HTTP status arrives, the report sets that
+question's `execution.status` to `transport_error` and `execution.error_code`
+to one of: `request_timeout`, `invalid_request`, `resolve_failed`,
+`connect_failed`, `proxy_unsupported`, `proxy_failed`, `tls_failed`,
+`certificate_invalid`, `tls_roots_unavailable`, `transfer_failed`,
+`response_incomplete`, `protocol_error`, `response_too_large` or
+`internal_error`. Redirects are not followed.
+
+`gufo eval` reads proxies as curl does: `http_proxy` for `http://` servers
+(`HTTP_PROXY` is ignored except on Windows, where variable names ignore case),
+`https_proxy` or `HTTPS_PROXY` for `https://`
+servers, then `all_proxy` or `ALL_PROXY`, and skips hosts listed in `no_proxy`
+or `NO_PROXY`. Only plain `http://` proxies work; SOCKS and HTTPS proxies fail
+with `proxy_unsupported`. HTTPS servers are verified against
+`NIX_SSL_CERT_FILE` when it is set, otherwise `SSL_CERT_FILE` or
+`SSL_CERT_DIR`, otherwise the system's certificates.

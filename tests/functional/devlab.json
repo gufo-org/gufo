@@ -471,7 +471,8 @@
         "tests/models/minimax_h3*",
         "tools/h3/**",
         "tools/gufo/h3*",
-        "tests/cli/video*"
+        "tests/cli/video*",
+        "src/core/video_request/**"
       ],
       "owners": []
     },
@@ -520,6 +521,7 @@
         "tests/fixtures/embedding_gemma2/**",
         "tools/models/embedding_gemma2/**",
         "src/cli/serve/embedding*",
+        "src/core/embedding_request/**",
         "src/cli/embedding*",
         "tests/functional/embedding*"
       ],
@@ -535,7 +537,9 @@
         "src/models/qwen3_asr/**",
         "src/cli/serve/asr*",
         "src/cli/serve/audio_asr*",
+        "src/cli/serve/voice_*",
         "src/cli/transcribe*",
+        "src/core/realtime_voice/**",
         "tests/functional/asr_service.py"
       ],
       "owners": [
@@ -551,6 +555,8 @@
         "tests/models/qwen3_tts/**",
         "src/cli/serve/tts*",
         "src/cli/serve/audio_tts*",
+        "src/core/speech_request/**",
+        "src/core/speech_stream/**",
         "tests/functional/tts_service.py"
       ],
       "owners": [
@@ -566,6 +572,8 @@
         "tests/models/qwen_image_21/**",
         "tools/models/qwen_image_21/**",
         "src/cli/serve/image*",
+        "src/cli/serve/sdapi*",
+        "src/core/image_request/**",
         "tests/functional/image_service.py"
       ],
       "owners": [

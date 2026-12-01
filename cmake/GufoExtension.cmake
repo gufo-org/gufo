@@ -240,7 +240,7 @@ function(gufo_extension)
       _gufo_identifier("${id}" "^[a-z][a-z0-9_-]*$" "provider ID")
       _gufo_identifier("${entry}" "^[A-Za-z_][A-Za-z0-9_]*$" "provider entry")
       _gufo_entry_symbol("${entry}")
-      if(NOT capability MATCHES "^(text_generation|embeddings|speech_recognition|speech_synthesis|image_generation|video_generation|decision)$")
+      if(NOT capability MATCHES "^(text_generation|embeddings|speech_recognition|speech_synthesis|image_generation|video_generation|decision|rerank)$")
         message(FATAL_ERROR "extension metadata: unknown capability ${capability}")
       endif()
       get_property(owner GLOBAL PROPERTY "GUFO_EXT_PROVIDER_${id}" SET)
@@ -887,6 +887,7 @@ function(_gufo_provider_constant out json index enabled reason)
   set(capability_image_generation kImageGeneration)
   set(capability_video_generation kVideoGeneration)
   set(capability_decision kDecision)
+  set(capability_rerank kRerank)
   foreach(field keys model_ids speculative)
     _gufo_optional(array "${provider}" ${field} "[]")
     _gufo_strings(values "${array}")
@@ -1453,7 +1454,7 @@ endfunction()
 # for each host extension it depends on that exports anything, that
 # extension's identity. A standalone module has the host's identity, so a
 # change to a host extension invalidates only the modules that depend on it.
-# src/cli/extension/store.cpp computes the same value.
+# src/cli/extension/modules.cpp computes the same value.
 function(_gufo_module_build_id out name)
   gufo_extension_build_id(id)
   get_property(depends GLOBAL PROPERTY "GUFO_EXT_${name}_DEPENDS")

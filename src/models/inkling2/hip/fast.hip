@@ -201,6 +201,39 @@ __device__ __forceinline__ void nv_unit(const uint8_t* p, const v4u* aq,
   nv_unit_c<B, K, VS>(sw, q0, q1, aq, asc, u, vb, acc);
 }
 
+// Streamed weight reads that bypass last-level-cache (MALL) allocation: buffer
+// loads with DLC. They run at the same rate as plain loads, but do not evict
+// what the decode prefetch placed in the cache. The resource is wave-uniform
+// (an expert's or a matrix's base); offsets stay below 2^31.
+__device__ __forceinline__ __amdgpu_buffer_rsrc_t wrsrc(const void* base) {
+  return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(base), (short)0,
+                                           0x7FFFFFFF, 0x31004000);
+}
+constexpr int kDlc = 4;  // cache policy: DLC (no MALL allocation)
+__device__ __forceinline__ v4u wld16(__amdgpu_buffer_rsrc_t r, int off) {
+  return __builtin_bit_cast(
+      v4u, __builtin_amdgcn_raw_buffer_load_b128(r, off, 0, kDlc));
+}
+template<int B, int K, int VS = 1>
+__device__ __forceinline__ void q8_unit_dl(__amdgpu_buffer_rsrc_t r, int off,
+                                           const v4u* aq, const float* asc,
+                                           int u, int vb, float (&acc)[B]) {
+  v4u w0 = wld16(r, off + 2);
+  v4u w1 = wld16(r, off + 18);
+  float d = __half2float(
+      __ushort_as_half(__builtin_amdgcn_raw_buffer_load_b16(r, off, 0, kDlc)));
+  q8_unit_c<B, K, VS>(w0, w1, d, aq, asc, u, vb, acc);
+}
+template<int B, int K, int VS = 1>
+__device__ __forceinline__ void nv_unit_dl(__amdgpu_buffer_rsrc_t r, int off,
+                                           const v4u* aq, const float* asc,
+                                           int u, int vb, float (&acc)[B]) {
+  uint32_t sw = __builtin_amdgcn_raw_buffer_load_b32(r, off, 0, kDlc);
+  v4u q0 = wld16(r, off + 4);
+  v4u q1 = wld16(r, off + 20);
+  nv_unit_c<B, K, VS>(sw, q0, q1, aq, asc, u, vb, acc);
+}
+
 // A lane's units of one weight row, loaded ahead of the products (the same
 // units, products and order as row_dot).
 template<int FMT, int K, int LPR>
@@ -231,6 +264,31 @@ __device__ __forceinline__ void row_load(const uint8_t* row, int lir,
         r.h[i] = *(const uint32_t*)p;
         r.q0[i] = *(const v4u_a4*)(p + 4);
         r.q1[i] = *(const v4u_a4*)(p + 20);
+      }
+    }
+  }
+}
+// row_load with the row at byte `roff` of the resource r (DLC reads).
+template<int FMT, int K, int LPR, bool TS = false>
+__device__ __forceinline__ void row_load_dl(__amdgpu_buffer_rsrc_t rs, int roff,
+                                            int lir, RowRegs<FMT, K, LPR>& r) {
+  using R = RowRegs<FMT, K, LPR>;
+  constexpr int BY = Fm<FMT>::BYTES, T = R::NU % LPR;
+#pragma unroll
+  for (int i = 0; i < R::NI; ++i) {
+    const int u = (TS && T > 0 && i == R::NI - 1)
+                      ? (R::NU / LPR) * LPR + lir % (T > 0 ? T : 1)
+                      : i * LPR + lir;
+    if (TS || (R::NU % LPR == 0) || u < R::NU) {
+      const int off = roff + u * BY;
+      if (FMT == FMT_Q8) {
+        r.h[i] = __builtin_amdgcn_raw_buffer_load_b16(rs, off, 0, kDlc);
+        r.q0[i] = wld16(rs, off + 2);
+        r.q1[i] = wld16(rs, off + 18);
+      } else {
+        r.h[i] = __builtin_amdgcn_raw_buffer_load_b32(rs, off, 0, kDlc);
+        r.q0[i] = wld16(rs, off + 4);
+        r.q1[i] = wld16(rs, off + 20);
       }
     }
   }
@@ -274,6 +332,39 @@ __device__ __forceinline__ void row_dot(const uint8_t* row, const v4u* aq,
         if (res)
           nv_unit<B, K, VS>(row + (size_t)u * BY, aq + plq, asc + pls, u, vb,
                             acc);
+      }
+    }
+  }
+#pragma unroll
+  for (int b = 0; b < B; b++)
+#pragma unroll
+    for (int off = LPR / 2; off > 0; off >>= 1)
+      acc[b] += __shfl_xor(acc[b], off, WS);
+}
+
+// row_dot with the row at byte `roff` of the resource r (DLC reads).
+template<int FMT, int K, int LPR, int B, int VS = 1>
+__device__ __forceinline__ void row_dot_dl(__amdgpu_buffer_rsrc_t r, int roff,
+                                           const v4u* aq, const float* asc,
+                                           int plq, int pls, int res, int vb,
+                                           int lir, float (&acc)[B]) {
+  constexpr int NU = K / Fm<FMT>::UEL, BY = Fm<FMT>::BYTES;
+#pragma unroll
+  for (int b = 0; b < B; b++)
+    acc[b] = 0.f;
+#pragma unroll
+  for (int u0 = 0; u0 < NU; u0 += LPR) {
+    int u = u0 + lir;
+    if ((NU % LPR == 0) || u < NU) {
+      const int off = roff + u * BY;
+      if (FMT == FMT_Q8) {
+        q8_unit_dl<B, K, VS>(r, off, aq, asc, u, vb, acc);
+        if (res)
+          q8_unit_dl<B, K, VS>(r, off, aq + plq, asc + pls, u, vb, acc);
+      } else {
+        nv_unit_dl<B, K, VS>(r, off, aq, asc, u, vb, acc);
+        if (res)
+          nv_unit_dl<B, K, VS>(r, off, aq + plq, asc + pls, u, vb, acc);
       }
     }
   }
@@ -851,6 +942,7 @@ __global__ void __launch_bounds__(BW* WS)
   float sc = escale ? escale[e] : 1.f;
   size_t rb = (size_t)NU * Fm<FMT>::BYTES;
   const uint8_t* We = W + (size_t)e * 2 * FF * rb;
+  const __amdgpu_buffer_rsrc_t wr = wrsrc(We);
   int wave = threadIdx.x / WS, lane = threadIdx.x % WS, g = lane / LPR,
       lir = lane % LPR, isup = g & 1, pg = g >> 1;
   int base = (rbk * BW + wave) * RPP * NIT;
@@ -859,8 +951,8 @@ __global__ void __launch_bounds__(BW* WS)
     int j = base + it * RPP + pg;
     int jj = j < FF ? j : FF - 1;
     float acc[1];
-    row_dot<FMT, K, LPR, 1>(We + rb * (isup ? FF + jj : jj), aq, asc, CPU * NU,
-                            K / 16, res, 0, lir, acc);
+    row_dot_dl<FMT, K, LPR, 1>(wr, (int)(rb * (isup ? FF + jj : jj)), aq, asc,
+                               CPU * NU, K / 16, res, 0, lir, acc);
     float other = __shfl_xor(acc[0], LPR, WS);
     if (!isup && lir == 0 && j < FF)
       a[(size_t)p * FF + j] = situ(acc[0] * sc, other * sc);
@@ -887,6 +979,7 @@ __global__ void __launch_bounds__(BW* WS)
   const int e = ids[p];
   const float ew = wts[p] * (escale ? escale[e] : 1.f);
   size_t rb = (size_t)NU * Fm<FMT>::BYTES;
+  const __amdgpu_buffer_rsrc_t wr = wrsrc(W + (size_t)e * D * rb);
   int wave = threadIdx.x / WS, lane = threadIdx.x % WS, g = lane / LPR,
       lir = lane % LPR;
   int base = (rbk * BW + wave) * RPW * NIT;
@@ -895,10 +988,121 @@ __global__ void __launch_bounds__(BW* WS)
     int row = base + it * RPW + g;
     int rr = row < D ? row : D - 1;
     float acc[1];
-    row_dot<FMT, K, LPR, 1>(W + ((size_t)e * D + rr) * rb, aq, asc, CPU * NU,
-                            K / 16, res, 0, lir, acc);
+    row_dot_dl<FMT, K, LPR, 1>(wr, (int)(rr * rb), aq, asc, CPU * NU, K / 16,
+                               res, 0, lir, acc);
     if (row < D && lir == 0)
       yp[(size_t)p * D + row] = ew * acc[0];
+  }
+}
+
+// ---------------- MoE gate/up + SITU and down in one launch ----------------
+// NVFP4 experts, per pair: the first `ngu` blocks are k_moe_gu's (same pair and
+// row block order, same products), the rest k_moe_down_e's. A down block loads
+// its weight units before it waits for the gate/up blocks of its pair (their
+// count in cnt[p]), so its weight stream starts while the gate/up tail runs
+// instead of after a kernel boundary. Blocks dispatch in index order, so every
+// gate/up block is resident or done once a down block waits. The last down
+// block of a pair resets both counters for the next launch.
+template<int K1, int K2, int LPR1, int LPR2, int BW>
+__global__ void __launch_bounds__(BW* WS)
+    k_moe_gu_down(const uint8_t* __restrict__ Wgu,
+                  const float* __restrict__ gscale,
+                  const uint8_t* __restrict__ Wd,
+                  const float* __restrict__ dscale, const float* __restrict__ x,
+                  const int* __restrict__ ids, const float* __restrict__ wts,
+                  float* __restrict__ a, float* __restrict__ yp,
+                  unsigned* __restrict__ cnt, int FF, int D, int npair,
+                  int gu_rb, int dn_rb, int rows_first, int res) {
+  using F = Fm<FMT_NVFP4>;
+  constexpr int UEL = F::UEL, BY = F::BYTES, CPU = UEL / 16;
+  constexpr int NU1 = K1 / UEL, NU2 = K2 / UEL;
+  constexpr int RPP = WS / LPR1 / 2, RPW = WS / LPR2;
+  __shared__ v4u aq[2 * CPU * NU1];
+  __shared__ float asc[2 * (K1 / 16)];
+  const int ngu = npair * gu_rb;
+  const int wave = threadIdx.x / WS, lane = threadIdx.x % WS;
+  if ((int)blockIdx.x < ngu) {
+    const int b = blockIdx.x;
+    const int p = rows_first ? b / gu_rb : b % npair,
+              rbk = rows_first ? b % gu_rb : b / npair;
+    quant_act<K1, 1, UEL>(x + (size_t)(p >> 3) * K1, aq, asc, res);
+    const int e = ids[p];
+    const float sc = gscale ? gscale[e] : 1.f;
+    const size_t rb = (size_t)NU1 * BY;
+    const uint8_t* We = Wgu + (size_t)e * 2 * FF * rb;
+    const __amdgpu_buffer_rsrc_t wr = wrsrc(We);
+    const int g = lane / LPR1, lir = lane % LPR1, isup = g & 1, pg = g >> 1;
+    const int j = (rbk * BW + wave) * RPP + pg;
+    const int jj = j < FF ? j : FF - 1;
+    float acc[1];
+    row_dot_dl<FMT_NVFP4, K1, LPR1, 1>(wr, (int)(rb * (isup ? FF + jj : jj)),
+                                       aq, asc, CPU * NU1, K1 / 16, res, 0, lir,
+                                       acc);
+    const float other = __shfl_xor(acc[0], LPR1, WS);
+    if (!isup && lir == 0 && j < FF)
+      a[(size_t)p * FF + j] = situ(acc[0] * sc, other * sc);
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+    __syncthreads();
+    if (threadIdx.x == 0)
+      __hip_atomic_fetch_add(&cnt[p], 1u, __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_AGENT);
+    return;
+  }
+  const int b = blockIdx.x - ngu;
+  const int p = rows_first ? b / dn_rb : b % npair,
+            rbk = rows_first ? b % dn_rb : b / npair;
+  const int e = ids[p];
+  const size_t rb = (size_t)NU2 * BY;
+  const __amdgpu_buffer_rsrc_t wr = wrsrc(Wd + (size_t)e * D * rb);
+  const int g = lane / LPR2, lir = lane % LPR2;
+  const int row = (rbk * BW + wave) * RPW + g;
+  const int rr = row < D ? row : D - 1;
+  // this lane's weight units (row_dot's units and order), loaded first
+  constexpr int NI = (NU2 + LPR2 - 1) / LPR2;
+  uint32_t sw[NI];
+  v4u q0[NI], q1[NI];
+#pragma unroll
+  for (int i = 0; i < NI; ++i) {
+    const int u = i * LPR2 + lir;
+    if ((NU2 % LPR2 == 0) || u < NU2) {
+      const int off = (int)(rr * rb) + u * BY;
+      sw[i] = __builtin_amdgcn_raw_buffer_load_b32(wr, off, 0, kDlc);
+      q0[i] = wld16(wr, off + 4);
+      q1[i] = wld16(wr, off + 20);
+    }
+  }
+  if (threadIdx.x == 0)
+    while (__hip_atomic_load(&cnt[p], __ATOMIC_RELAXED,
+                             __HIP_MEMORY_SCOPE_AGENT) < (unsigned)gu_rb)
+      __builtin_amdgcn_s_sleep(1);
+  __syncthreads();
+  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+  quant_act<K2, 1, UEL>(a + (size_t)p * K2, aq, asc, res);
+  const float ew = wts[p] * (dscale ? dscale[e] : 1.f);
+  float acc[1] = {0.f};
+#pragma unroll
+  for (int i = 0; i < NI; ++i) {
+    const int u = i * LPR2 + lir;
+    if ((NU2 % LPR2 == 0) || u < NU2) {
+      nv_unit_c<1, K2>(sw[i], q0[i], q1[i], aq, asc, u, 0, acc);
+      if (res)
+        nv_unit_c<1, K2>(sw[i], q0[i], q1[i], aq + CPU * NU2, asc + K2 / 16, u,
+                         0, acc);
+    }
+  }
+#pragma unroll
+  for (int off = LPR2 / 2; off > 0; off >>= 1)
+    acc[0] += __shfl_xor(acc[0], off, WS);
+  if (row < D && lir == 0)
+    yp[(size_t)p * D + row] = ew * acc[0];
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    const unsigned done = __hip_atomic_fetch_add(
+        &cnt[npair + p], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+    if (done == (unsigned)dn_rb - 1) {
+      cnt[p] = 0;
+      cnt[npair + p] = 0;
+    }
   }
 }
 
@@ -1244,7 +1448,8 @@ __global__ void __launch_bounds__(BW* WS)
     const int j = (rbk * BW + wave) * RPP + pg;
     const int jj = j < FF ? j : FF - 1;
     RowRegs<FMT, K, LPR> wr;
-    row_load<FMT, K, LPR, true>(We + rb * (isup ? FF + jj : jj), lir, wr);
+    row_load_dl<FMT, K, LPR, true>(wrsrc(We), (int)(rb * (isup ? FF + jj : jj)),
+                                   lir, wr);
     [[maybe_unused]] RowDec<K, LPR> wd;
     if constexpr (FMT == FMT_NVFP4)
       row_decode<K, LPR, true>(wr, lir, wd);
@@ -1310,7 +1515,8 @@ __global__ void __launch_bounds__(BW* WS)
     const int row = (rbk * BW + wave) * RPW + g;
     const int rr = row < D ? row : D - 1;
     RowRegs<FMT, K, LPR> wr;
-    row_load<FMT, K, LPR, true>(W + ((size_t)e * D + rr) * rb, lir, wr);
+    row_load_dl<FMT, K, LPR, true>(wrsrc(W + (size_t)e * D * rb),
+                                   (int)(rr * rb), lir, wr);
     [[maybe_unused]] RowDec<K, LPR> wd;
     if constexpr (FMT == FMT_NVFP4)
       row_decode<K, LPR, true>(wr, lir, wd);
@@ -1396,7 +1602,7 @@ __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
     if (j < 3)
       for (int l = j + 1; l <= 3; ++l)
         xin[3 - l] = st[3 - l + j];
-    a.cap[((size_t)a.conv_off + c) * kVerifyRows + tok] = xc;
+    a.cap[(size_t)tok * 6656 + a.conv_off + c] = xc;
   }
   float y = 0.f;
 #pragma unroll
@@ -1421,72 +1627,68 @@ __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
 // one dependent chain per element.
 __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
                                                  int tok) {
-  constexpr int R = 5;  // ceil(2304 / 512)
+  constexpr int R = 4;  // 2304 / 576 = 4 exact
   const size_t to = (size_t)tok * 2304;
   const SlotEntry* sl = a.slot + tok * 48;
   float xin[R][4], wv[R][4], cv[R];
 #pragma unroll
   for (int r = 0; r < R; ++r) {
-    const int c = threadIdx.x + r * 512;
-    if (c < 2304) {
-      const float* st = sl->conv + (size_t)a.conv_off * 3 + (size_t)c * 3;
-      xin[r][0] = st[0];
-      xin[r][1] = st[1];
-      xin[r][2] = st[2];
-      auto input = [&](int row) {
-        float xc;
-        if (a.nsum == 8) {
-          float v[8];
+    const int c = threadIdx.x + r * 576;
+    const float* st = sl->conv + (size_t)a.conv_off * 3 + (size_t)c * 3;
+    xin[r][0] = st[0];
+    xin[r][1] = st[1];
+    xin[r][2] = st[2];
+    auto input = [&](int row) {
+      float xc;
+      if (a.nsum == 8) {
+        float v[8];
 #pragma unroll
-          for (int e = 0; e < 8; ++e)
-            v[e] = a.x[((size_t)row * 8 + e) * 2304 + c];
-          xc = 0.f;
+        for (int e = 0; e < 8; ++e)
+          v[e] = a.x[((size_t)row * 8 + e) * 2304 + c];
+        xc = 0.f;
 #pragma unroll
-          for (int e = 0; e < 8; ++e)
-            xc += v[e];
-        } else {
-          xc = a.x[(size_t)row * 2304 + c];
-        }
-        return xc;
-      };
-      const float xc = input(tok);
-      xin[r][3] = xc;
-      if (a.cap) {
-        const int j = a.ri ? a.ri[tok] : tok;
-        for (int l = 1; l <= 3 && l <= j; ++l)
-          xin[r][3 - l] = input(tok - l);
-        if (j < 3)
-          for (int l = j + 1; l <= 3; ++l)
-            xin[r][3 - l] = st[3 - l + j];
-        a.cap[((size_t)a.conv_off + c) * kVerifyRows + tok] = xc;
+        for (int e = 0; e < 8; ++e)
+          xc += v[e];
+      } else {
+        xc = a.x[(size_t)row * 2304 + c];
       }
-#pragma unroll
-      for (int i = 0; i < 4; ++i)
-        wv[r][i] = a.w[(size_t)c * 4 + i];
-      cv[r] = a.cur[to + c];
+      return xc;
+    };
+    const float xc = input(tok);
+    xin[r][3] = xc;
+    if (a.cap) {
+      const int j = a.ri ? a.ri[tok] : tok;
+      for (int l = 1; l <= 3 && l <= j; ++l)
+        xin[r][3 - l] = input(tok - l);
+      if (j < 3)
+        for (int l = j + 1; l <= 3; ++l)
+          xin[r][3 - l] = st[3 - l + j];
+      a.cap[(size_t)tok * 6656 + a.conv_off + c] = xc;
     }
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      wv[r][i] = a.w[(size_t)c * 4 + i];
+    cv[r] = a.cur[to + c];
   }
 #pragma unroll
   for (int r = 0; r < R; ++r) {
-    const int c = threadIdx.x + r * 512;
-    if (c < 2304) {
-      float* st = sl->conv + (size_t)a.conv_off * 3 + (size_t)c * 3;
-      float y = 0.f;
+    const int c = threadIdx.x + r * 576;
+    float* st = sl->conv + (size_t)a.conv_off * 3 + (size_t)c * 3;
+    float y = 0.f;
 #pragma unroll
-      for (int i = 0; i < 4; ++i)
-        y += wv[r][i] * xin[r][i];
-      if (!a.cap) {
-        st[0] = xin[r][1];
-        st[1] = xin[r][2];
-        st[2] = xin[r][3];
-      }
-      const float o = (xin[r][3] + y) * a.scale;
-      if (a.blk) {
-        a.blk[to + c] = cv[r];
-        a.cur[to + c] = o;
-      } else {
-        a.cur[to + c] = cv[r] + o;
-      }
+    for (int i = 0; i < 4; ++i)
+      y += wv[r][i] * xin[r][i];
+    if (!a.cap) {
+      st[0] = xin[r][1];
+      st[1] = xin[r][2];
+      st[2] = xin[r][3];
+    }
+    const float o = (xin[r][3] + y) * a.scale;
+    if (a.blk) {
+      a.blk[to + c] = cv[r];
+      a.cur[to + c] = o;
+    } else {
+      a.cur[to + c] = cv[r] + o;
     }
   }
 }
@@ -1496,11 +1698,11 @@ __global__ void __launch_bounds__(256) k_conv_resid(ConvResidArgs a) {
     conv_resid_elem(a, c, blockIdx.z);
 }
 
-// Attention-residual mix, one block (16 waves) per query row. Optional
-// prologue: the previous op's post-conv + residual (single-row jobs); optional
-// epilogue: RMS norm with weights.
-__global__ void __launch_bounds__(512) k_mix(MixJob j, float eps) {
-  __shared__ float sc[8], coef[8], red[16];
+// Attention-residual mix, one block (18 waves = 576 threads = 2304/4) per query
+// row. Optional prologue: the previous op's post-conv + residual (single-row
+// jobs); optional epilogue: RMS norm with weights.
+__global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
+  __shared__ float sc[8], coef[8], red[18];
   const int q = blockIdx.x, tok = blockIdx.y, wave = threadIdx.x / 32,
             lane = threadIdx.x % 32;
   const size_t toff = (size_t)tok * 2304;
@@ -1541,63 +1743,48 @@ __global__ void __launch_bounds__(512) k_mix(MixJob j, float eps) {
       sc[i] = sc[i] / z * coef[i];
   }
   __syncthreads();
-  float4 a[2];
-  float ssq = 0.f;
-#pragma unroll
-  for (int r = 0; r < 2; ++r) {
-    const int i = threadIdx.x + r * 512;
-    a[r] = make_float4(0.f, 0.f, 0.f, 0.f);
-    if (i < 576) {
-      for (int k = 0; k < j.n; ++k) {
-        const float4 x = ((const float4*)(j.st[k] + toff))[i];
-        a[r].x += sc[k] * x.x;
-        a[r].y += sc[k] * x.y;
-        a[r].z += sc[k] * x.z;
-        a[r].w += sc[k] * x.w;
-      }
-      ssq +=
-          a[r].x * a[r].x + a[r].y * a[r].y + a[r].z * a[r].z + a[r].w * a[r].w;
-    }
+  const int i = threadIdx.x;
+  float4 a = make_float4(0.f, 0.f, 0.f, 0.f);
+  for (int k = 0; k < j.n; ++k) {
+    const float4 x = ((const float4*)(j.st[k] + toff))[i];
+    a.x += sc[k] * x.x;
+    a.y += sc[k] * x.y;
+    a.z += sc[k] * x.z;
+    a.w += sc[k] * x.w;
   }
   float scale = 1.0f;
   const float* nw = q < 4 ? j.nw[q] : nullptr;  // up to 4 normed queries
   if (nw) {
-    ssq = wsum(ssq);
+    float ssq = wsum(a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w);
     if (lane == 0)
       red[wave] = ssq;
     __syncthreads();
     float t = 0.f;
-    for (int k = 0; k < 16; ++k)
+    for (int k = 0; k < 18; ++k)
       t += red[k];
     scale = rsqrtf(t * (1.0f / 2304.0f) + eps);
   }
-#pragma unroll
-  for (int r = 0; r < 2; ++r) {
-    const int i = threadIdx.x + r * 512;
-    if (i < 576) {
-      float4 o = a[r];
-      if (nw) {
-        const float4 w = ((const float4*)nw)[i];
-        o.x *= scale * w.x;
-        o.y *= scale * w.y;
-        o.z *= scale * w.z;
-        o.w *= scale * w.w;
-      }
-      float* ob = q < 4 && j.outq[q]
-                      ? j.outq[q] + toff
-                      : j.out +
-                            (j.ostride ? (size_t)tok * j.ostride
-                                       : (size_t)tok * j.nq * 2304) +
-                            (size_t)q * 2304;
-      ((float4*)ob)[i] = o;
-      if (q < 4 && j.outh[q]) {
-        _Float16* hb = static_cast<_Float16*>(j.outh[q]) + toff + 4 * i;
-        hb[0] = (_Float16)o.x;
-        hb[1] = (_Float16)o.y;
-        hb[2] = (_Float16)o.z;
-        hb[3] = (_Float16)o.w;
-      }
-    }
+  float4 o = a;
+  if (nw) {
+    const float4 w = ((const float4*)nw)[i];
+    o.x *= scale * w.x;
+    o.y *= scale * w.y;
+    o.z *= scale * w.z;
+    o.w *= scale * w.w;
+  }
+  float* ob = q < 4 && j.outq[q]
+                  ? j.outq[q] + toff
+                  : j.out +
+                        (j.ostride ? (size_t)tok * j.ostride
+                                   : (size_t)tok * j.nq * 2304) +
+                        (size_t)q * 2304;
+  ((float4*)ob)[i] = o;
+  if (q < 4 && j.outh[q]) {
+    _Float16* hb = static_cast<_Float16*>(j.outh[q]) + toff + 4 * i;
+    hb[0] = (_Float16)o.x;
+    hb[1] = (_Float16)o.y;
+    hb[2] = (_Float16)o.z;
+    hb[3] = (_Float16)o.w;
   }
 }
 
@@ -1691,8 +1878,9 @@ __device__ __forceinline__ void ctl_apply_elem(const CtlJobs& j, int i, int s,
   float ga = 0.f, fo = 0.f;
 #pragma unroll
   for (int k = 0; k < 16; ++k) {
-    const float4 gv = g[k], a = ld4w(j.gain[s], (size_t)i * 16 + k, H),
-                 b = ld4w(j.forget[s], (size_t)i * 16 + k, H);
+    const size_t woff = H ? ((size_t)k * 2304 + i) : ((size_t)i * 16 + k);
+    const float4 gv = g[k], a = ld4w(j.gain[s], woff, H),
+                 b = ld4w(j.forget[s], woff, H);
     ga += a.x * gv.x + a.y * gv.y + a.z * gv.z + a.w * gv.w;
     fo += b.x * gv.x + b.y * gv.y + b.z * gv.z + b.w * gv.w;
   }
@@ -1776,8 +1964,8 @@ __device__ __forceinline__ void kvprep_block(const KvPrepArgs& a, int kvh,
         kx[3 - l] = sk[3 - l + j];
         vx[3 - l] = sv[3 - l + j];
       }
-    a.cap[((size_t)a.conv_off_k + c) * kVerifyRows + tk] = kx[3];
-    a.cap[((size_t)a.conv_off_v + c) * kVerifyRows + tk] = vx[3];
+    a.cap[(size_t)tk * 6656 + a.conv_off_k + c] = kx[3];
+    a.cap[(size_t)tk * 6656 + a.conv_off_v + c] = vx[3];
   }
   float ky = 0.f, vy = 0.f;
 #pragma unroll
@@ -1867,10 +2055,9 @@ __device__ __forceinline__ float4 load_w4(const void* W, size_t off, int half) {
   if (!half)
     return *(const float4*)(static_cast<const float*>(W) + off);
   const uint2 u = *(const uint2*)(static_cast<const uint16_t*>(W) + off);
-  return make_float4(__uint_as_float(u.x << 16),
-                     __uint_as_float(u.x & 0xFFFF0000u),
-                     __uint_as_float(u.y << 16),
-                     __uint_as_float(u.y & 0xFFFF0000u));
+  return make_float4(
+      __uint_as_float(u.x << 16), __uint_as_float(u.x & 0xFFFF0000u),
+      __uint_as_float(u.y << 16), __uint_as_float(u.y & 0xFFFF0000u));
 }
 
 // Register-tiled: a block computes 64 tokens x 64 rows, each thread 4 x 4 of
@@ -2177,14 +2364,12 @@ __global__ void __launch_bounds__(256) k_ctl_apply_v4(CtlPJobs jobs, int T) {
         if constexpr (H) {
           const uint2 ug = *(const uint2*)&wg[(tr + 16 * i) * LS + k4];
           const uint2 uf = *(const uint2*)&wf[(tr + 16 * i) * LS + k4];
-          a[i] = make_float4(__uint_as_float(ug.x << 16),
-                             __uint_as_float(ug.x & 0xFFFF0000u),
-                             __uint_as_float(ug.y << 16),
-                             __uint_as_float(ug.y & 0xFFFF0000u));
-          b[i] = make_float4(__uint_as_float(uf.x << 16),
-                             __uint_as_float(uf.x & 0xFFFF0000u),
-                             __uint_as_float(uf.y << 16),
-                             __uint_as_float(uf.y & 0xFFFF0000u));
+          a[i] = make_float4(
+              __uint_as_float(ug.x << 16), __uint_as_float(ug.x & 0xFFFF0000u),
+              __uint_as_float(ug.y << 16), __uint_as_float(ug.y & 0xFFFF0000u));
+          b[i] = make_float4(
+              __uint_as_float(uf.x << 16), __uint_as_float(uf.x & 0xFFFF0000u),
+              __uint_as_float(uf.y << 16), __uint_as_float(uf.y & 0xFFFF0000u));
         } else {
           a[i] = *(const float4*)&wg[(tr + 16 * i) * LS + k4];
           b[i] = *(const float4*)&wf[(tr + 16 * i) * LS + k4];
@@ -3133,8 +3318,20 @@ __global__ void __launch_bounds__(64 * RG) k_gemm4(GP3 p, int rgn) {
     gload(0);
     sstore(0);
     __syncthreads();
+    // A wave whose 16-token tiles all lie past the item's end computes only
+    // padding: it keeps loading and dequantising its weights but skips the
+    // products (one straight-line body per case).
+    const bool dead = TTW == 1 && th * (BN / 2) >= n;
     for (int kb = 0; kb < NK; kb++) {
       int cur = kb & 1;
+      if (dead) {
+        if (kb + 1 < NK) {
+          gload(kb + 1);
+          sstore(cur ^ 1);
+        }
+        __syncthreads();
+        continue;
+      }
       // A struct per fragment: clang 24 (ROCm 10.1) promotes small plain
       // fragment arrays to one wide vector and extracts each fragment through
       // an integer, 16 extra VALU instructions per fragment.
@@ -3967,6 +4164,19 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
   if (ntiles > 1)
     gload(1);
   int tile = 0;
+  // A wave whose 16 queries all lie past the ubatch (a short last block) only
+  // helps to move the tiles: the other waves' steps do not wait for its
+  // products.
+  if (tb >= a.U) {
+    for (; tile < ntiles; tile++) {
+      if (tile + 1 < ntiles)
+        store(tile + 1, (tile & 1) ^ 1);
+      __syncthreads();
+      if (tile + 2 < ntiles)
+        gload(tile + 2);
+    }
+    return;
+  }
   // Far tiles (global layers): every key is at least WIN before the block's
   // first query, so no row masks a key or adds a bias, and the same steps run
   // without that work. The accumulators are rescaled only in the steps where
@@ -4680,30 +4890,59 @@ void MoeDownE(hipStream_t s, int fmt, const void* w, const float* escale,
   Chk("moe_down_e");
 }
 
-// Reads [p, p + n16 * 16) so that a later kernel finds it in the last-level
-// cache; the loaded values only feed a store that never happens.
-__global__ void __launch_bounds__(256)
-    k_touch(const uint4* __restrict__ p, size_t n16,
-            const uint4* __restrict__ p2, size_t n2, unsigned* sink) {
+bool MoeGuDown(hipStream_t s, int fmt, const void* wgu, const float* gscale,
+               const void* wd, const float* dscale, const float* x,
+               const int* ids, const float* wts, float* a, float* yp,
+               unsigned* cnt, int ff, int d, float beta, float lb, int nb) {
+  if (fmt != kFmtNvfp4 || ff != 1152 || d != 2304)
+    return false;
+  CheckSitu(beta, lb);
+  constexpr int BW = 8, LPR1 = 16, LPR2 = 8;
+  const int gu_rb = ff / (BW * (WS / LPR1 / 2)), dn_rb = d / (BW * (WS / LPR2));
+  const int npair = 8 * nb;
+  k_moe_gu_down<2304, 1152, LPR1, LPR2, BW>
+      <<<npair*(gu_rb + dn_rb), BW * WS, 0, s>>>(
+          static_cast<const uint8_t*>(wgu), gscale,
+          static_cast<const uint8_t*>(wd), dscale, x, ids, wts, a, yp, cnt, ff,
+          d, npair, gu_rb, dn_rb, nb == 1 ? 1 : 0, g_res);
+  Chk("moe_gu_down");
+  return true;
+}
+
+// Reads every range of the list so that a later kernel finds it in the
+// last-level cache; the loaded values only feed a store that never happens.
+__global__ void __launch_bounds__(256) k_touchn(TouchList l, unsigned* sink) {
+  // four loads in flight per thread: a few blocks reach the DRAM rate
+  constexpr int U = 4;
   uint32_t acc = 0;
-  for (size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; i < n16 + n2;
-       i += (size_t)gridDim.x * 256) {
-    const uint4 v = i < n16 ? p[i] : p2[i - n16];
-    acc ^= v.x ^ v.y ^ v.z ^ v.w;
+  for (int r = 0; r < l.n; ++r) {
+    const uint4* p = static_cast<const uint4*>(l.p[r]);
+    const size_t n16 = l.bytes[r] / 16;
+    size_t i = (size_t)blockIdx.x * 256 * U + threadIdx.x;
+    for (; i + 256 * (U - 1) < n16; i += (size_t)gridDim.x * 256 * U) {
+      uint4 v[U];
+#pragma unroll
+      for (int u = 0; u < U; ++u)
+        v[u] = p[i + 256 * u];
+#pragma unroll
+      for (int u = 0; u < U; ++u)
+        acc ^= v[u].x ^ v[u].y ^ v[u].z ^ v[u].w;
+    }
+    for (; i < n16; i += 256)
+      acc ^= p[i].x;
   }
   if (acc == 0x9e3779b9u && sink)
     *sink = acc;
 }
-void Touch(hipStream_t s, const void* p, size_t bytes, int blocks,
-           const void* p2, size_t bytes2) {
-  k_touch<<<blocks, 256, 0, s>>>(static_cast<const uint4*>(p), bytes / 16,
-                                 static_cast<const uint4*>(p2), bytes2 / 16,
-                                 nullptr);
-  Chk("touch");
+void TouchN(hipStream_t s, const TouchList& l, int blocks) {
+  if (l.n == 0)
+    return;
+  k_touchn<<<blocks, 256, 0, s>>>(l, nullptr);
+  Chk("touchn");
 }
 
 void Mix(hipStream_t s, const MixJob& j, float eps) {
-  k_mix<<<dim3(j.nq, j.ntok), 512, 0, s>>>(j, eps);
+  k_mix<<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
   Chk("mix");
 }
 void Rms(hipStream_t s, const NormJobs& j, float eps, int nb) {
@@ -4781,12 +5020,13 @@ __global__ void __launch_bounds__(256)
   if (ch >= 6656)
     return;
   float* st = tbl[slot].conv + (size_t)ch * 3;
-  const float* cp = cap + ((size_t)slot * 6656 + ch) * kVerifyRows + row0;
+  // the slot's rows [kVerifyRows][6656], from step row row0
+  const float* cp = cap + ((size_t)slot * kVerifyRows + row0) * 6656 + ch;
   // the last three of [st[0..3), cp[0..keep)]
   float v[3];
   for (int i = 0; i < 3; ++i) {
     const int j = keep + i;
-    v[i] = j < 3 ? st[j] : cp[j - 3];
+    v[i] = j < 3 ? st[j] : cp[(size_t)(j - 3) * 6656];
   }
   for (int i = 0; i < 3; ++i)
     st[i] = v[i];
@@ -5348,19 +5588,40 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
   Chk("attn_prefill");
 }
 
+// Short ubatches leave most of the GPU idle behind a few 64-token gate blocks
+// that are bound by their own instruction stream: smaller blocks spread the
+// same products (ascending k per output) over more compute units. 16-token
+// tiles: 16 tokens 99 -> 82 ms, 256 tokens 233 -> 217 ms; 32-token tiles:
+// 512 tokens 350 -> 343 ms; equal or slower from about 900 tokens.
+static bool GateSmall(hipStream_t s, const GateJobs& g, int t, int rows,
+                      int jobs, float eps) {
+  constexpr int kGate16Tokens = 320, kGate32Tokens = 768;
+  if (t <= kGate16Tokens)
+    k_gate_v2<16, 32>
+        <<<dim3((t + 15) / 16, rows / 32, jobs), 256, 0, s>>>(g, t, eps);
+  else if (t <= kGate32Tokens)
+    k_gate_v2<32, 32>
+        <<<dim3((t + 31) / 32, rows / 32, jobs), 256, 0, s>>>(g, t, eps);
+  else
+    return false;
+  return true;
+}
+
 void CtlPrefill(hipStream_t s, const CtlPJobs& jobs, int t, float eps) {
   GateJobs g{};
   for (int i = 0; i < jobs.n; ++i) {
     const CtlPJob& c = jobs.j[i];
-    g.j[i] = {c.x,    c.ldx, c.msg,  c.ldm,  c.down, 4608, 2304, 2304,
-              1,      c.g64, 64,     0,      c.minv, c.xinv, c.half};
+    g.j[i] = {c.x, c.ldx, c.msg, c.ldm, c.down, 4608,   2304,  2304,
+              1,   c.g64, 64,    0,     c.minv, c.xinv, c.half};
   }
   // One job has too few token blocks for k_gate_p64's serial chunks; three
   // jobs keep the GPU busy and k_gate_p64 moves fewer bytes.
-  if (jobs.n == 1)
-    k_gate_v2<64, 64><<<dim3((t + 63) / 64, 1, 1), 256, 0, s>>>(g, t, eps);
-  else
-    k_gate_p64<<<dim3((t + 63) / 64, 1, jobs.n), 256, 0, s>>>(g, t, eps);
+  if (!GateSmall(s, g, t, 64, jobs.n, eps)) {
+    if (jobs.n == 1)
+      k_gate_v2<64, 64><<<dim3((t + 63) / 64, 1, 1), 256, 0, s>>>(g, t, eps);
+    else
+      k_gate_p64<<<dim3((t + 63) / 64, 1, jobs.n), 256, 0, s>>>(g, t, eps);
+  }
   if (jobs.n > 0 && jobs.j[0].nw) {
     // 4 tokens per block (2 and 8 measured slower)
     constexpr int R = 4;
@@ -5370,17 +5631,18 @@ void CtlPrefill(hipStream_t s, const CtlPJobs& jobs, int t, float eps) {
     k_ctl_apply_v4<true>
         <<<dim3(36, (t + 63) / 64, jobs.n), 256, 0, s>>>(jobs, t);
   else
-    k_ctl_apply_v4<false><<<dim3(36, (t + 63) / 64, jobs.n), 256, 0, s>>>(jobs,
-                                                                          t);
+    k_ctl_apply_v4<false>
+        <<<dim3(36, (t + 63) / 64, jobs.n), 256, 0, s>>>(jobs, t);
   Chk("ctl_prefill");
 }
 
 void RouterPrefill(hipStream_t s, const void* w, const float* x, float* logits,
                    int t, bool half) {
   GateJobs g{};
-  g.j[0] = {x, 2304, nullptr, 0,       w,       2304,        2304, 0,
-            0, logits, 128,   0, nullptr, nullptr, half ? 1 : 0};
-  k_gate_p64<<<dim3((t + 63) / 64, 2, 1), 256, 0, s>>>(g, t, 0.f);
+  g.j[0] = {x, 2304,   nullptr, 0, w,       2304,    2304,        0,
+            0, logits, 128,     0, nullptr, nullptr, half ? 1 : 0};
+  if (!GateSmall(s, g, t, 128, 1, 0.f))
+    k_gate_p64<<<dim3((t + 63) / 64, 2, 1), 256, 0, s>>>(g, t, 0.f);
   Chk("router_prefill");
 }
 
@@ -5394,7 +5656,8 @@ void SkinnyPrefill(hipStream_t s, const float* x, int ldx, const float* w,
                    int rows, float* out, int ldo, int t) {
   GateJobs g{};
   g.j[0] = {x, ldx, nullptr, 0, w, 2304, 2304, 0, 0, out, ldo, rows};
-  k_gate_v2<64, 32><<<dim3((t + 63) / 64, 1, 1), 256, 0, s>>>(g, t, 0.f);
+  if (!GateSmall(s, g, t, 32, 1, 0.f))
+    k_gate_v2<64, 32><<<dim3((t + 63) / 64, 1, 1), 256, 0, s>>>(g, t, 0.f);
   Chk("skinny_prefill");
 }
 

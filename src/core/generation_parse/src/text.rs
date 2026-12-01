@@ -64,18 +64,12 @@ pub fn find_last_byte(haystack: &[u8], byte: u8, before: usize) -> usize {
         return NPOS;
     }
     let end = before.min(haystack.len() - 1) + 1;
-    haystack[..end]
-        .iter()
-        .rposition(|&candidate| candidate == byte)
-        .unwrap_or(NPOS)
+    haystack[..end].iter().rposition(|&candidate| candidate == byte).unwrap_or(NPOS)
 }
 
 /// `value.find_first_not_of(set)`.
 pub fn find_first_not_of(value: &[u8], set: &[u8]) -> usize {
-    value
-        .iter()
-        .position(|byte| !set.contains(byte))
-        .unwrap_or(NPOS)
+    value.iter().position(|byte| !set.contains(byte)).unwrap_or(NPOS)
 }
 
 /// `value.substr(from, count)`, clamped as `std::string_view::substr` is.
@@ -87,18 +81,12 @@ pub fn substr(value: &[u8], from: usize, count: usize) -> &[u8] {
 
 /// `value` without its trailing whitespace.
 pub fn trim_trailing(value: &[u8]) -> &[u8] {
-    let end = value
-        .iter()
-        .rposition(|&byte| !is_space(byte))
-        .map_or(0, |last| last + 1);
+    let end = value.iter().rposition(|&byte| !is_space(byte)).map_or(0, |last| last + 1);
     &value[..end]
 }
 
 pub fn trim(value: &[u8]) -> &[u8] {
-    let begin = value
-        .iter()
-        .position(|&byte| !is_space(byte))
-        .unwrap_or(value.len());
+    let begin = value.iter().position(|&byte| !is_space(byte)).unwrap_or(value.len());
     trim_trailing(&value[begin..])
 }
 
