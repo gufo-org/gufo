@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/gpu_queues.h"
+#include "src/core/diagnostics/gpu_queues.hpp"
 
 #include <cstdlib>
 #include <filesystem>

@@ -1,5 +1,5 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_BANDWIDTH_H_
-#define GUFO_CORE_DIAGNOSTICS_BANDWIDTH_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_BANDWIDTH_HPP_
+#define GUFO_CORE_DIAGNOSTICS_BANDWIDTH_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/diagnostics/fingerprint.h"
+#include "src/core/diagnostics/fingerprint.hpp"
 
 namespace gufo::diagnostics {
 
@@ -60,4 +60,4 @@ struct BandwidthReport {
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_BANDWIDTH_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_BANDWIDTH_HPP_

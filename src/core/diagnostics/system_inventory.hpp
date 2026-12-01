@@ -1,5 +1,5 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_SYSTEM_INVENTORY_H_
-#define GUFO_CORE_DIAGNOSTICS_SYSTEM_INVENTORY_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_SYSTEM_INVENTORY_HPP_
+#define GUFO_CORE_DIAGNOSTICS_SYSTEM_INVENTORY_HPP_
 
 #include <cstdint>
 #include <map>
@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-#include "src/core/diagnostics/linux_sysfs.h"
+#include "src/core/diagnostics/linux_sysfs.hpp"
 
 namespace gufo::diagnostics {
 
@@ -75,4 +75,4 @@ struct SystemInventory {
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_SYSTEM_INVENTORY_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_SYSTEM_INVENTORY_HPP_

@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/linux_sysfs.h"
+#include "src/core/diagnostics/linux_sysfs.hpp"
 
 #include <algorithm>
 #include <charconv>

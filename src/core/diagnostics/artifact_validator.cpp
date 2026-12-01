@@ -1,11 +1,11 @@
-#include "src/core/diagnostics/artifact_validator.h"
+#include "src/core/diagnostics/artifact_validator.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
 
-#include "src/core/diagnostics/fingerprint.h"
+#include "src/core/diagnostics/fingerprint.hpp"
 #include "src/core/json.hpp"
 
 namespace gufo::diagnostics {

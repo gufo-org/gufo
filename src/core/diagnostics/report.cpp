@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/report.h"
+#include "src/core/diagnostics/report.hpp"
 
 #include <chrono>
 #include <ctime>

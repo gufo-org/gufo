@@ -1,5 +1,5 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_LINUX_SYSFS_H_
-#define GUFO_CORE_DIAGNOSTICS_LINUX_SYSFS_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_LINUX_SYSFS_HPP_
+#define GUFO_CORE_DIAGNOSTICS_LINUX_SYSFS_HPP_
 
 #include <cstdint>
 #include <filesystem>
@@ -106,4 +106,4 @@ private:
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_LINUX_SYSFS_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_LINUX_SYSFS_HPP_

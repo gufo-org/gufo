@@ -1,5 +1,5 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_REPORT_H_
-#define GUFO_CORE_DIAGNOSTICS_REPORT_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_REPORT_HPP_
+#define GUFO_CORE_DIAGNOSTICS_REPORT_HPP_
 
 #include <cstdint>
 #include <map>
@@ -8,9 +8,9 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/diagnostics/compatibility.h"
-#include "src/core/diagnostics/fingerprint.h"
-#include "src/core/diagnostics/system_inventory.h"
+#include "src/core/diagnostics/compatibility.hpp"
+#include "src/core/diagnostics/fingerprint.hpp"
+#include "src/core/diagnostics/system_inventory.hpp"
 
 namespace gufo::diagnostics {
 
@@ -87,4 +87,4 @@ private:
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_REPORT_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_REPORT_HPP_
