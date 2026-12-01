@@ -16,8 +16,6 @@
 // (kernels/rocm/dflash2.hpp).
 #pragma once
 
-#include <hip/hip_runtime.h>
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +23,10 @@
 #include <span>
 #include <string>
 #include <vector>
+
+// The HIP stream type, declared as hip_runtime.h does (this header is also
+// read by host-only code).
+typedef struct ihipStream_t* hipStream_t;
 
 namespace gufo::core {
 class GgufReader;
