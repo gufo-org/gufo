@@ -18,8 +18,8 @@
 
 #include "src/core/image.hpp"
 #include "src/core/json.hpp"
-#include "src/core/rust/callback.hpp"
 #include "src/ext/video.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {
 namespace {

@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {
 namespace {

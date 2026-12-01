@@ -8,10 +8,17 @@
     "ext": ["src/ext/"],
     "public-api": ["include/gufo/ext/"],
     "models": ["src/models/"],
-    "families": ["src/families/"]
+    "families": ["src/families/"],
+    "platform": ["src/platform/"]
   },
   "unlayered": ["src/eval/", "src/mem/", "src/testing/"],
   "rules": [
+    {
+      "name": "platform-is-lowest",
+      "sources": ["platform"],
+      "forbidden": ["cli", "serving", "core", "cache", "sched", "ext", "public-api", "models", "families"],
+      "fix": "src/platform is the lowest layer: it includes only itself, the standard library and third-party headers. Move the dependency into src/platform or invert it through a callback."
+    },
     {
       "name": "core-excludes-models",
       "sources": ["core"],
@@ -27,9 +34,9 @@
     {
       "name": "models-exclude-core",
       "sources": ["models"],
-      "forbidden": ["core", "cache", "sched"],
+      "forbidden": ["core", "cache", "sched", "platform"],
       "production_only": true,
-      "fix": "Production model code includes the extension API as <gufo/ext/...>, not private core, cache or scheduler headers."
+      "fix": "Production model code includes the extension API as <gufo/ext/...>, not private core, cache, scheduler or platform headers."
     },
     {
       "name": "cli-and-serving-exclude-models",

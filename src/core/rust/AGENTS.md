@@ -67,7 +67,7 @@ outside this directory. Read them before adding or changing a crate.
   caller-owned buffer, or return an opaque handle with an explicit `_free`.
   C++ never frees Rust allocations with its own allocator.
 - Make C++ callbacks `noexcept`. Use `core::ffi::CallbackFailure` from
-  `src/core/rust/callback.hpp`, and call `Rethrow()` after the Rust call.
+  `src/platform/ffi/cpp/rust_callback.hpp`, and call `Rethrow()` after the Rust call.
   `core::ffi::Call<State>(context, fallback, body)` runs a callback body on
   the state behind `context` under its `failure` guard.
 - Distinguish rejected client input (400-class) from internal failures

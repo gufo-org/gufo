@@ -18,12 +18,13 @@ class RegistrationTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         paths = ['Cargo.toml', 'src/core/rust/src/lib.rs', 'src/core/rust/CMakeLists.txt']
-        paths += [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/core').glob('*/Cargo.toml')]
+        paths += [p.relative_to(ROOT).as_posix() for parent in checker.CRATE_PARENTS
+                  for p in (ROOT / parent).glob('*/Cargo.toml')]
         for name in paths:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
-        for path in (ROOT / 'src/core').glob('*/include'):
+        for path in (p for parent in checker.CRATE_PARENTS for p in (ROOT / parent).glob('*/include')):
             (self.root / path.relative_to(ROOT)).mkdir(parents=True)
 
     def test_complete_registration(self):

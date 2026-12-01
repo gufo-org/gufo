@@ -93,7 +93,7 @@ class AbiTest(unittest.TestCase):
     def test_text_alias(self):
         # chat_request mirrors GufoChatBytes with `pub use gufo_ffi::Text as ...`:
         # it passes as is and fails once Text's layout changes.
-        self.edit('src/core/ffi/src/lib.rs', '    pub data: *const u8,\n    pub len: usize,\n',
+        self.edit('src/platform/ffi/src/lib.rs', '    pub data: *const u8,\n    pub len: usize,\n',
                   '    pub len: usize,\n    pub data: *const u8,\n')
         errors = checker.check(self.root)
         self.assertTrue(any('chat_request.h' in e and 'GufoChatBytes fields' in e for e in errors), errors)

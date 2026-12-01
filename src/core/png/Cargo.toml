@@ -7,5 +7,5 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-gufo-ffi = { path = "../ffi" }
+gufo-ffi = { path = "../../platform/ffi" }
 png = "=0.18.1"

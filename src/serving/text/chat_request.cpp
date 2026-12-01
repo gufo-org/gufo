@@ -9,7 +9,7 @@
 #include <utility>
 
 #include "src/core/json_constraint.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/text/logprobs.hpp"
 #include "src/serving/text/response_format.hpp"

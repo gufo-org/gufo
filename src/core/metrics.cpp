@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::core::metrics {
 namespace {

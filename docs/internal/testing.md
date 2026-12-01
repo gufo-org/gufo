@@ -468,8 +468,8 @@ python3 tools/ci/check-source-layout.py
 Two repository gates describe which layer may reach which; both are
 `cpu;repository` CTest tests and run in the hosted selection.
 
-`tools/ci/layers.json` maps each layer (`cli`, `core`, `cache`, `sched`, `ext`,
-`public-api`, `models`, `families`) to its directories and lists the include
+`tools/ci/layers.json` maps each layer (`cli`, `serving`, `core`, `cache`,
+`sched`, `ext`, `public-api`, `models`, `families`, `platform`) to its directories and lists the include
 rules between them. Each rule has a name and a `fix` text printed on failure.
 When a directory moves, update its layer's paths in the map; the rules and the
 checker stay as they are. The gate also fails when the map is out of date: a

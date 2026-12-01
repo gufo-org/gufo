@@ -181,6 +181,7 @@
       "paths": [
         "src/core/**",
         "src/runtime/**",
+        "src/platform/**",
         "src/cli/**",
         "CMakeLists.txt",
         "CMakePresets.json",

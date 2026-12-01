@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "src/core/audio.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace core = gufo::core;
 void Require(bool value) {

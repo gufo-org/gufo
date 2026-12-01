@@ -18,8 +18,8 @@
 #include "src/core/base64.hpp"
 #include "src/core/image.hpp"
 #include "src/core/logging/logging.hpp"
-#include "src/core/rust/callback.hpp"
 #include "src/ext/image.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {

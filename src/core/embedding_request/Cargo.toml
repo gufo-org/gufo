@@ -7,8 +7,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-gufo-ffi = { path = "../ffi" }
+gufo-ffi = { path = "../../platform/ffi" }
 gufo-json = { path = "../json" }
 
 [dev-dependencies]
-gufo-ffi = { path = "../ffi", features = ["testing"] }
+gufo-ffi = { path = "../../platform/ffi", features = ["testing"] }

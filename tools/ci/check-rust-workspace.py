@@ -5,12 +5,14 @@ import re
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+# Directories whose children may be Rust components.
+CRATE_PARENTS = ('src/core', 'src/platform')
 
 
 def check(root):
     workspace = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['members']
     discovered = {p.parent.relative_to(root).as_posix()
-                  for p in (root / 'src/core').glob('*/Cargo.toml')}
+                  for parent in CRATE_PARENTS for p in (root / parent).glob('*/Cargo.toml')}
     errors = []
     if set(workspace) != discovered:
         errors.append(f'workspace members differ from component manifests: {set(workspace) ^ discovered}')
@@ -37,7 +39,7 @@ def check(root):
         errors.append(f'gufo-rust dependencies and extern crates differ: {direct ^ externs}')
     expected = {p + '/include' for p in workspace if (root / p / 'include').is_dir()}
     cmake = (root / 'src/core/rust/CMakeLists.txt').read_text()
-    includes = set(re.findall(r'\$\{PROJECT_SOURCE_DIR\}/(src/core/[^;" ]+/include)', cmake))
+    includes = set(re.findall(r'\$\{PROJECT_SOURCE_DIR\}/(src/(?:core|platform)/[^;" ]+/include)', cmake))
     if includes != expected:
         errors.append(f'CMake include directories differ from component headers: {includes ^ expected}')
     return errors
