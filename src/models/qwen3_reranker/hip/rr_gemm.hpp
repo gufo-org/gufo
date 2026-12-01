@@ -570,11 +570,14 @@ inline void LaunchCfg(const uint16_t* w, const uint16_t* x, int tokens, int n,
 // path, otherwise a 128 x 128 / K-stage-32 fallback), ldw / ldx multiples of 8
 // elements. The prefetch depth is picked per (k, tokens) on the host; it never
 // changes a bit of the output (invariance tests).
+// The qkv block and residual-norm epilogues (kBlock, kPost) take D = 3 and skip
+// idle waves at every M: without the idle-wave skip they keep registers in
+// scratch, and D = 2 is slower for them. The other epilogues take D = 2: with
+// D = 3 they keep registers in scratch.
 template<class Epi>
-constexpr int DepthMid() {
+constexpr int Depth() {
   return (Epi::kBlock || Epi::kPost) ? 3 : 2;
-}  // D = 2 with the qkv block epilogue spills 3 VGPRs; D = 3 is slower for the
-   // O/down residual epilogues
+}
 }  // namespace gemm_detail
 
 template<class Epi, class RowMap = gemm_detail::RowMapId>
@@ -582,16 +585,19 @@ inline void GemmEpi(const uint16_t* w, const uint16_t* x, int tokens, int n,
                     int k, int ldw, int ldx, Epi epi, hipStream_t st = 0,
                     RowMap rmap = RowMap{}) {
   using namespace gemm_detail;
-  constexpr int kDmid = DepthMid<Epi>();
+  constexpr int kD = Depth<Epi>();
   const bool small = tokens < 1024;  // few token tiles: let waves whose tokens
                                      // are all >= M skip their loads and WMMAs
   if (k % 64 == 0) {
-    if (small)
-      LaunchCfg<2, 4, 4, 4, 4, 3, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
-                                        rmap);
+    if constexpr (Epi::kBlock || Epi::kPost)
+      LaunchCfg<2, 4, 4, 4, 4, kD, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
+                                         rmap);
+    else if (small)
+      LaunchCfg<2, 4, 4, 4, 4, kD, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
+                                         rmap);
     else
-      LaunchCfg<2, 4, 4, 4, 4, kDmid, false>(w, x, tokens, n, k, ldw, ldx, epi,
-                                             st, rmap);
+      LaunchCfg<2, 4, 4, 4, 4, kD, false>(w, x, tokens, n, k, ldw, ldx, epi, st,
+                                          rmap);
   } else if constexpr (!Epi::kPost) {
     LaunchCfg<2, 4, 4, 2, 2, 1, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
                                       rmap);

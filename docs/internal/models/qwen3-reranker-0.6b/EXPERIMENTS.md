@@ -40,6 +40,17 @@ Decisions behind the current engine, made on the extension before the port
   | GEMM raster group sized by weights (32 at k = 1,024, was 8) | 1.26 s |
   | Residual rows padded by 128 bytes | 1.26 s |
 
+- **Spill-free GEMMs (core build, December 1, 2026).** With the Nix toolchain
+  (ROCm 10.1, HIP Clang 24), the five 64 × 64 wave-tile GEMM instances with
+  prefetch depth 3 kept 28 to 84 bytes per lane in scratch. The qkv and
+  residual-norm epilogues now take depth 3 with the idle-wave skip at every
+  token count, the others depth 2 (`Depth()` in `hip/rr_gemm.hpp`); no GEMM
+  uses scratch. 0 of 447 margins changed; `qwen3_reranker_bench --profile`
+  1.239 s to 1.217 s (`gemm_qkv` 310 to 288 ms), and the served request 2.1%
+  faster than the extension build in 20 alternating pairs. Moving the token
+  prefetch after the fragment build changed nothing; storing the next weight
+  stage after the first K step made the spills larger.
+
 ## Not taken
 
 - **hipBLASLt.** About 15% faster at some shapes, but its algorithm choice
