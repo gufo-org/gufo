@@ -340,6 +340,42 @@ private:
   Counters& c_;
 };
 
+struct ReduceCounters {
+  int mixer{0};
+  int moe{0};
+  bool invalid{false};
+  std::uint32_t cols{0};
+};
+
+class ReduceHookStages final : public fn::Stages {
+public:
+  explicit ReduceHookStages(ReduceCounters& counters) : c_(counters) {}
+
+  [[nodiscard]] std::uint32_t Hooks() const override {
+    return fn::kNoDecodeGraphs | fn::kNoDecodeOverlap | fn::kReduceOutputs;
+  }
+
+  bool ReduceOutput(const fn::StageContext& ctx, float* out, std::uint32_t rows,
+                    std::uint32_t cols, fn::StageOutputKind kind) override {
+    if (out == nullptr || !ctx.layer.valid() || rows == 0 || cols == 0) {
+      c_.invalid = true;
+      return false;
+    }
+    if (c_.cols == 0)
+      c_.cols = cols;
+    else if (c_.cols != cols)
+      c_.invalid = true;
+    if (kind == fn::StageOutputKind::kMixer)
+      ++c_.mixer;
+    else
+      ++c_.moe;
+    return true;
+  }
+
+private:
+  ReduceCounters& c_;
+};
+
 struct Result {
   std::vector<float> prefill;
   std::vector<std::vector<float>> decode;
@@ -497,6 +533,24 @@ int main() {
       check(c.validated == 1, "neutral,config_validated");
       check(c.upload_walks_done == 2, "neutral,upload_done");
       check(c.ngram_rows.load() > 0, "neutral,encoded_ngram_rows");
+    }
+    {
+      ReduceCounters rc;
+      auto stages = std::make_unique<ReduceHookStages>(rc);
+      const Result r = Run(model, head, std::move(stages), nullptr);
+      float diff = MaxDiff(r.prefill, reference.prefill);
+      for (std::size_t i = 0;
+           i < std::min(r.decode.size(), reference.decode.size()); ++i)
+        diff = std::max(diff, MaxDiff(r.decode[i], reference.decode[i]));
+      std::cout << "reduce,max_logit_difference," << diff << '\n';
+      check(std::isfinite(diff) && diff < 3.0F,
+            "reduce,max_logit_difference_bounded");
+      check(std::equal(r.ar_tokens.begin(), r.ar_tokens.begin() + kDecodeSteps,
+                       reference.ar_tokens.begin()),
+            "reduce,first_ar_tokens");
+      check(r.mtp_tokens == r.ar_tokens, "reduce,mtp_equals_ar");
+      check(!rc.invalid && rc.cols > 0 && rc.mixer > 0 && rc.moe >= rc.mixer,
+            "reduce,hooks");
     }
     {
       Counters c;

@@ -963,7 +963,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     if (!e->stages_->Attach({e->stage_scratch_, bytes, e->stream_, limits},
                             error_msg))
       return nullptr;
-    e->prompt_layer_hook_ = (e->stages_->Hooks() & fn::kPromptLayers) != 0;
+    const std::uint32_t hooks = e->stages_->Hooks();
+    e->prompt_layer_hook_ = (hooks & fn::kPromptLayers) != 0;
+    e->allow_decode_graphs_ = (hooks & fn::kNoDecodeGraphs) == 0;
+    e->allow_decode_overlap_ = (hooks & fn::kNoDecodeOverlap) == 0;
+    e->reduce_output_hook_ = (hooks & fn::kReduceOutputs) != 0;
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
   }
@@ -1187,6 +1191,8 @@ void Executor::ReleaseWidePasses() const {
 
 bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
   decode_overlap_ = false;
+  if (!allow_decode_overlap_)
+    return true;
   const auto& layers = model_->layers();
   // Only Q8_0 shared experts overlap (see Moe).
   if (std::none_of(layers.begin(), layers.end(), [](const DeviceLayer& l) {
