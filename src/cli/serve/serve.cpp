@@ -34,12 +34,12 @@
 #include "src/cli/serve/http_server.hpp"
 #include "src/cli/serve/image_service.hpp"
 #include "src/cli/serve/inference_backend.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/rerank_service.hpp"
 #include "src/cli/serve/sampling_request.hpp"
 #include "src/cli/speculative_settings.hpp"
 #include "src/core/diagnostics/gpu_queues.h"
 #include "src/core/diagnostics/linux_sysfs.h"
+#include "src/core/logging/logging.hpp"
 #include "src/core/platform/shutdown_signal.hpp"
 #include "src/mem/ledger.hpp"
 
@@ -47,10 +47,10 @@
 #include <hip/hip_runtime_api.h>
 #endif
 #include "src/cli/serve/audio_buffer.hpp"
-#include "src/cli/serve/trace.hpp"
 #include "src/cli/serve/tts_service.hpp"
 #include "src/cli/serve/video_jobs.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/core/logging/trace.hpp"
 
 namespace gufo::cli {
 namespace {

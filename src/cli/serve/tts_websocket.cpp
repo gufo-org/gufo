@@ -8,8 +8,8 @@
 
 #include "src/cli/serve/audio_tts_api.hpp"
 #include "src/cli/serve/audio_websocket.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/websocket.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/rust/callback.hpp"
 
 namespace gufo::server {

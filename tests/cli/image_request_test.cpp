@@ -25,9 +25,9 @@
 #include "src/cli/serve/http_server.hpp"
 #include "src/cli/serve/image_api.hpp"
 #include "src/cli/serve/image_service.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/sdapi.hpp"
 #include "src/core/base64.hpp"
+#include "src/core/logging/logging.hpp"
 #include "tests/cli/image_api_reference.hpp"
 #include "tests/cli/sdapi_reference.hpp"
 

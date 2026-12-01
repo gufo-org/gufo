@@ -22,11 +22,11 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/video_api.hpp"
 #include "src/cli/serve/video_jobs.hpp"
 #include "src/core/base64.hpp"
 #include "src/core/image.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/ext/video.hpp"
 #include "tests/cli/video_api_reference.hpp"
 

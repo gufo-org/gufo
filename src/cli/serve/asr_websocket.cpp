@@ -13,9 +13,9 @@
 #include "src/cli/serve/audio_buffer.hpp"
 #include "src/cli/serve/audio_stream.hpp"
 #include "src/cli/serve/audio_websocket.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/voice_activity.hpp"
 #include "src/cli/serve/websocket.hpp"
+#include "src/core/logging/logging.hpp"
 #include "src/core/rust/callback.hpp"
 
 namespace gufo::server {

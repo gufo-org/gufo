@@ -25,9 +25,9 @@
 
 #include "src/cache/streaming.hpp"
 #include "src/cli/serve/generation_metrics.hpp"
-#include "src/cli/serve/logging.hpp"
 #include "src/cli/serve/stop_sequences.hpp"
-#include "src/cli/serve/trace.hpp"
+#include "src/core/logging/logging.hpp"
+#include "src/core/logging/trace.hpp"
 #include "src/core/prompt_too_long.hpp"
 #include "src/mem/ledger.hpp"
 #include "src/sched/policy.hpp"
