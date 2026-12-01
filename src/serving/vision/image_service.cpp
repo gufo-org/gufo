@@ -20,7 +20,7 @@
 #include "src/core/logging/logging.hpp"
 #include "src/core/rust/callback.hpp"
 #include "src/ext/image.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
 namespace {

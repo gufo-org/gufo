@@ -2,7 +2,7 @@
 #define GUFO_SERVER_OPENAI_CHAT_HPP_
 
 #include "src/core/image.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
 

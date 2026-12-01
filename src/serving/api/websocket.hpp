@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 struct GufoWsSession;
 

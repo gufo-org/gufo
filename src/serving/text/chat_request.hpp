@@ -11,7 +11,7 @@
 
 #include "src/core/image.hpp"
 #include "src/core/json.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
 
@@ -34,7 +34,7 @@ struct ChatDecodeEnvironment {
       read_image;
   /// Compiles a strict tool's parameters; throws std::exception.
   std::function<void(const json::Value&)> compile_schema;
-  /// Responses and Messages: ReadCompatibilityOptions (http_server.cpp) on
+  /// Responses and Messages: ReadCompatibilityOptions (api_routes.cpp) on
   /// the body, with the thinking mode that resolves sampling defaults.
   std::function<std::optional<HttpResponse>(
       ChatApi, const json::Value& body, std::optional<bool> thinking,
@@ -82,7 +82,7 @@ bool DecodeResponseItem(const json::Value& item,
                         tokenization::ChatMessage* message,
                         core::ImageReadBudget& budget, std::string* error);
 
-/// The rejection body Error (openai_chat.cpp) and Err (http_server.cpp) share.
+/// The rejection body Error (openai_chat.cpp) and Err (api_routes.cpp) share.
 HttpResponse ChatRejection(int status, std::string message,
                            std::string_view code);
 

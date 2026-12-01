@@ -7,7 +7,7 @@
 #include "src/core/base64.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/image.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
 namespace {

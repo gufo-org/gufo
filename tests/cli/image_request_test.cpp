@@ -24,7 +24,7 @@
 
 #include "src/core/base64.hpp"
 #include "src/core/logging/logging.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/sdapi.hpp"
 #include "src/serving/vision/image_service.hpp"

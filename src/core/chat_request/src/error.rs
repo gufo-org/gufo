@@ -2,7 +2,7 @@
 //! failure (500-class).
 
 /// A rejected request, as the C++ `Error` (src/serving/api/openai_chat.cpp) and
-/// `Err` (src/serving/api/http_server.cpp) responses spell it.
+/// `Err` (src/serving/api/api_routes.cpp) responses spell it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
     pub status: i32,

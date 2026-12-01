@@ -540,7 +540,7 @@ add_library(gufo_http STATIC
   src/serving/audio/tts_service.cpp
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs.cpp
-  src/serving/api/http_server.cpp
+  src/serving/api/api_routes.cpp
   src/serving/api/multipart.cpp
   src/serving/api/websocket.cpp
   src/serving/audio/asr_websocket.cpp

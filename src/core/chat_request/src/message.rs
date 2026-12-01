@@ -20,7 +20,7 @@ pub fn known_role(role: &str) -> Option<Role> {
     }
 }
 
-/// `RoleFrom` (src/serving/api/http_server.cpp): unknown roles are user.
+/// `RoleFrom` (src/serving/api/api_routes.cpp): unknown roles are user.
 pub fn role_from(role: &str) -> Role {
     known_role(role).unwrap_or(Role::User)
 }

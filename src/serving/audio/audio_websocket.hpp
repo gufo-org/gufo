@@ -1,7 +1,7 @@
 #ifndef GUFO_SERVER_AUDIO_WEBSOCKET_HPP_
 #define GUFO_SERVER_AUDIO_WEBSOCKET_HPP_
 
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
 HttpResponse HandleTtsWebSocket(const HttpRequest& request,

@@ -178,7 +178,7 @@ pub fn anthropic_image(block: &Value, message: &mut Message, host: &mut impl Hos
     push(&mut message.images, Image { id, offset, low: false })
 }
 
-/// `ReadTextContent` (src/serving/api/http_server.cpp): `Ok(false)` where it
+/// `ReadTextContent` (src/serving/api/api_routes.cpp): `Ok(false)` where it
 /// returned false; an image's failure message is `Failure::Invalid`. With
 /// `thought`, thinking blocks add to the message's thought; with `images`,
 /// image blocks are read into it.
