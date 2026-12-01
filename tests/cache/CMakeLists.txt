@@ -148,4 +148,13 @@ if (NOT WIN32)
     target_link_libraries(cache_disk_publication_bench PRIVATE gufo_cache)
     target_compile_options(cache_disk_publication_bench PRIVATE -UNDEBUG)
   endif()
+
+  add_executable(cache_disk_perf_test disk_perf_test.cpp)
+  target_link_libraries(cache_disk_perf_test PRIVATE gufo_cache)
+  target_compile_options(cache_disk_perf_test PRIVATE -UNDEBUG)
+  add_test(NAME cache_disk_perf_test COMMAND cache_disk_perf_test)
+  # Builds its sparse tiers (96 GiB of apparent bytes) before it measures
+  # anything.
+  set_tests_properties(cache_disk_perf_test PROPERTIES
+    LABELS "cpu;cache;performance" TIMEOUT 300)
 endif()

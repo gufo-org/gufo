@@ -2,6 +2,9 @@
 #define GUFO_CACHE_DISK_HPP_
 
 #include <array>
+#include <bit>
+#include <compare>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -57,6 +60,67 @@ struct DiskManifest {
 [[nodiscard]] std::vector<std::uint8_t> EncodeManifest(const DiskManifest&);
 [[nodiscard]] DiskManifest DecodeManifest(std::span<const std::uint8_t>);
 [[nodiscard]] std::string DiskFileName(DiskFileId);
+// The hash for any container keyed by a file id: the reverse index, and the
+// sets the maintenance sweeps build. Ids are digests or counters, so the two
+// words are finalised rather than merely combined -- a family of sequential
+// counters must not land in neighbouring buckets. Ordering is a separate
+// question, so this reads the words as they are stored.
+[[nodiscard]] inline std::uint64_t DiskFileHash(const DiskFileId& id) noexcept {
+  std::uint64_t words[2];
+  std::memcpy(words, id.data(), sizeof words);
+  const auto finalise = [](std::uint64_t x) noexcept {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+  };
+  return finalise(words[0]) ^ finalise(words[1] + 0x9e3779b97f4a7c15ULL);
+}
+// The two 64-bit words of a file id, each read big-endian, so that comparing
+// the pair as integers orders ids exactly as their sixteen bytes do. Ordered
+// containers keyed by this pay two register compares instead of a memcmp call
+// per node. Used only in memory: the id itself stays std::array and remains
+// what the manifest codec and the C ABI carry.
+struct DiskFileIdKey {
+  std::uint64_t high{}, low{};
+  friend bool operator==(const DiskFileIdKey&, const DiskFileIdKey&) = default;
+  friend std::strong_ordering operator<=>(const DiskFileIdKey&,
+                                          const DiskFileIdKey&) = default;
+};
+// One eight-byte half of an id at `offset`, read big-endian. Loading the word
+// and swapping it is what keeps the comparison to two loads; assembling it a
+// byte at a time compiles to eight dependent loads and measured slower than
+// the memcmp this replaces.
+[[nodiscard]] inline std::uint64_t DiskFileWord(const DiskFileId& id,
+                                                std::size_t offset) noexcept {
+  std::uint64_t word{};
+  std::memcpy(&word, id.data() + offset, sizeof word);
+  if constexpr (std::endian::native == std::endian::little) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap64(word);
+#else
+    std::uint64_t swapped{};
+    for (std::uint64_t byte{}; byte < 8; ++byte)
+      swapped |= ((word >> (8 * byte)) & 0xffU) << (8 * (7 - byte));
+    return swapped;
+#endif
+  } else {
+    return word;
+  }
+}
+[[nodiscard]] inline DiskFileIdKey DiskFileKey(const DiskFileId& id) noexcept {
+  return {DiskFileWord(id, 0), DiskFileWord(id, 8)};
+}
+// Function objects rather than free functions: a free function passed to
+// std::sort or std::binary_search decays to a pointer and costs an indirect
+// call per comparison, which measured slower than the memcmp it replaced.
+struct DiskFileLess {
+  [[nodiscard]] bool operator()(const DiskFileId& a,
+                                const DiskFileId& b) const noexcept {
+    return DiskFileKey(a) < DiskFileKey(b);
+  }
+};
 
 namespace detail {
 struct DiskAvailability;

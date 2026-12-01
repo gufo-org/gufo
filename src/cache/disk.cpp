@@ -271,6 +271,103 @@ std::optional<DiskFileId> ParseName(const std::string& name) {
   }
   return id;
 }
+// The set of file ids one directory must keep.
+//
+// The manifest set is a DAG: a descendant inherits its ancestor's chunks, so
+// one id appears once per manifest that carries it. A vector of every
+// reference therefore holds a copy per manifest -- a million copies over a
+// thousand checkpoints that share a thousand chunks -- and sorting it orders
+// all of them to answer questions about a thousand distinct ids. Open
+// addressing costs one probe per reference and one slot per distinct id, and
+// the sweep's answers are the same; only the order it visits them in differs.
+class IdSet {
+public:
+  // Holds `expected` ids below the load factor in one allocation, for a caller
+  // that knows how many distinct ids it will insert. Sizing for anything larger
+  // is worse than growing: doubling rehashes only the ids already present,
+  // while an oversized table pays in the pages it touches.
+  void Reserve(std::size_t expected) {
+    auto wanted = kInitialSlots;
+    while (wanted < MinSlots(expected))
+      wanted *= 2;
+    if (wanted > slots_.size())
+      Rehash(wanted);
+  }
+  void Insert(const DiskFileId& id) {
+    if (size_ + 1 > Capacity())
+      Rehash(slots_.size() * 2);
+    auto slot = Probe(id);
+    if (state_[slot] & kUsed)
+      return;
+    slots_[slot] = id;
+    state_[slot] = kUsed;
+    ++size_;
+  }
+  [[nodiscard]] bool Contains(const DiskFileId& id) const {
+    return state_[Probe(id)] & kUsed;
+  }
+  // Marks distinguish the ids a retirement asks about, so the same table
+  // serves a sweep (Contains) and a retirement (Mark, then ForEachUnmarked).
+  // A slot starts unmarked and keeps its mark across a rehash: marking after
+  // an insert would otherwise be a question about a different table.
+  void Mark(const DiskFileId& id) {
+    const auto slot = Probe(id);
+    if (state_[slot] & kUsed)
+      state_[slot] |= kMarked;
+  }
+  template<class F>
+  void ForEachUnmarked(F&& visit) const {
+    for (std::size_t slot = 0; slot < slots_.size(); ++slot)
+      if (state_[slot] == kUsed)
+        visit(slots_[slot]);
+  }
+
+private:
+  // An all-zero id is a legal file id, so the state byte, not the key, tells
+  // a free slot from an occupied one.
+  static constexpr std::uint8_t kUsed = 1;
+  static constexpr std::uint8_t kMarked = 2;
+  static constexpr std::size_t kMaxLoadPercent = 70;
+  // Ids the table holds at the load factor. Both the growth test and the
+  // reserve arithmetic read the percent through a helper, so the two cannot
+  // disagree about its scale: an insert past the capacity would leave no free
+  // slot to end a probe run, which is a spin, not a wrong answer.
+  [[nodiscard]] std::size_t Capacity() const noexcept {
+    return slots_.size() * kMaxLoadPercent / 100;
+  }
+  static std::size_t MinSlots(std::size_t ids) {
+    return (ids * 100 + kMaxLoadPercent - 1) / kMaxLoadPercent;
+  }
+  // Returns the slot holding id, or the free slot its probe run ends on.
+  [[nodiscard]] std::size_t Probe(const DiskFileId& id) const {
+    const auto mask = slots_.size() - 1;
+    std::size_t slot = DiskFileHash(id) & mask;
+    while ((state_[slot] & kUsed) && slots_[slot] != id)
+      slot = (slot + 1) & mask;
+    return slot;
+  }
+  void Rehash(std::size_t wider) {
+    std::vector<DiskFileId> ids(wider, DiskFileId{});
+    std::vector<std::uint8_t> state(wider, 0);
+    for (std::size_t slot = 0; slot < state_.size(); ++slot) {
+      if (!(state_[slot] & kUsed))
+        continue;
+      std::size_t target = DiskFileHash(slots_[slot]) & (wider - 1);
+      while (state[target] & kUsed)
+        target = (target + 1) & (wider - 1);
+      ids[target] = slots_[slot];
+      state[target] = state_[slot];
+    }
+    slots_.swap(ids);
+    state_.swap(state);
+  }
+  static constexpr std::size_t kInitialSlots = 16;
+  std::vector<DiskFileId> slots_ =
+      std::vector<DiskFileId>(kInitialSlots, DiskFileId{});
+  std::vector<std::uint8_t> state_ =
+      std::vector<std::uint8_t>(kInitialSlots, 0);
+  std::size_t size_{};
+};
 bool Regular(const platform::FileInfo& info) {
   return info.regular && info.links == 1;
 }
@@ -282,6 +379,31 @@ bool Contains(const DiskManifest& manifest, bool private_file,
                            c.chunks.end())
       return true;
   return false;
+}
+// The nine values that must agree before two manifests may share one payload
+// file: one lineage, one component layout, the same rows, bytes and checksum.
+// Recovery checks them between every pair already on disk and publication
+// checks them against the candidate, so the rule has exactly one definition;
+// comparison is defaulted, which compares members in order and stops at the
+// first difference.
+struct Geometry {
+  std::uint64_t lineage{}, descriptor{}, layout_version{}, row_bytes{},
+      rows_per_chunk{}, first{}, bytes{}, checksum{}, window_rows{};
+  friend bool operator==(const Geometry&, const Geometry&) = default;
+};
+[[nodiscard]] inline Geometry GeometryOf(const DiskManifest& manifest,
+                                         const ComponentDescriptor& descriptor,
+                                         const DiskPayload& payload,
+                                         Rows first) noexcept {
+  return {manifest.lineage.value,
+          descriptor.id.value,
+          descriptor.layout_version,
+          descriptor.row_bytes,
+          descriptor.rows_per_chunk,
+          first,
+          payload.bytes,
+          payload.checksum,
+          descriptor.window_rows};
 }
 }  // namespace
 std::uint64_t DiskChecksum(std::span<const std::uint8_t> bytes,
@@ -486,14 +608,14 @@ struct DiskStore::Impl {
   std::mutex verification_mutex;
   // One entry per payload file whose bytes matched its checksum, until the
   // file is removed. A matching identity skips the next re-read.
-  std::map<std::pair<bool, DiskFileId>, VerifiedFile> verified;
-  bool VerificationCached(std::pair<bool, DiskFileId> key,
+  std::map<std::pair<bool, DiskFileIdKey>, VerifiedFile> verified;
+  bool VerificationCached(std::pair<bool, DiskFileIdKey> key,
                           const FileIdentity& identity) {
     std::lock_guard guard(verification_mutex);
     auto it = verified.find(key);
     return it != verified.end() && it->second.identity == identity;
   }
-  void RememberVerified(std::pair<bool, DiskFileId> key,
+  void RememberVerified(std::pair<bool, DiskFileIdKey> key,
                         const FileIdentity& identity) {
     std::lock_guard guard(verification_mutex);
     auto it = verified.find(key);
@@ -515,7 +637,7 @@ struct DiskStore::Impl {
       // Verification caching is optional; the completed read remains valid.
     }
   }
-  void ForgetVerified(std::pair<bool, DiskFileId> key) {
+  void ForgetVerified(std::pair<bool, DiskFileIdKey> key) {
     std::unique_lock guard(verification_mutex);
     auto node = verified.extract(key);
     guard.unlock();
@@ -624,8 +746,9 @@ struct DiskStore::Impl {
     for (const platform::Directory* directory :
          {&manifests, &chunks, &private_files, &temporary})
       SyncDirectoryFd(*directory);
-    std::sort(entries.begin(), entries.end(),
-              [](const auto& a, const auto& b) { return a.file_ < b.file_; });
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+      return DiskFileLess{}(a.file_, b.file_);
+    });
   }
   ~Impl() {
     if (reclamation.valid())
@@ -693,7 +816,7 @@ struct DiskStore::Impl {
       std::uint64_t observed_bytes{};
       bool regular{}, conflict{};
     };
-    using Key = std::pair<bool, DiskFileId>;
+    using Key = std::pair<bool, DiskFileIdKey>;
     std::size_t references{};
     for (const auto& entry : entries)
       for (const auto& c : entry.manifest_->components)
@@ -720,7 +843,8 @@ struct DiskStore::Impl {
       throw std::logic_error("unexpected disk validation capacity");
     for (std::size_t i = 0; i < entries.size(); ++i) {
       const auto check = [&](bool is_private, const DiskPayload& p) {
-        auto [it, inserted] = claims.try_emplace({is_private, p.file});
+        auto [it, inserted] =
+            claims.try_emplace({is_private, DiskFileKey(p.file)});
         auto& observed = it->second;
         if (inserted) {
           ++stats.dependency_stats;
@@ -755,19 +879,10 @@ struct DiskStore::Impl {
     // Reuse observations only within this exclusive-ownership recovery. An
     // external writer ignoring LOCK is not made safe by repeated stat calls;
     // restore must still check its opened file, identity and payload checksum.
-    std::size_t available{};
     const auto geometry = [](const Claim& c) {
-      const auto& d = *c.descriptor;
-      return std::array<std::uint64_t, 9>{c.manifest->lineage.value,
-                                          d.id.value,
-                                          d.layout_version,
-                                          d.row_bytes,
-                                          d.rows_per_chunk,
-                                          c.first,
-                                          c.payload->bytes,
-                                          c.payload->checksum,
-                                          d.window_rows};
+      return GeometryOf(*c.manifest, *c.descriptor, *c.payload, c.first);
     };
+    std::size_t available{};
     for (std::size_t i = 0; i < entries.size(); ++i) {
       const auto& m = *entries[i].manifest_;
       if (rejected[i])
@@ -776,7 +891,7 @@ struct DiskStore::Impl {
       const auto claim = [&](bool is_private, const DiskPayload& p,
                              const ComponentDescriptor& d, Rows first) {
         const Claim current{&m, &d, &p, first};
-        auto& previous = claims.at({is_private, p.file});
+        auto& previous = claims.at({is_private, DiskFileKey(p.file)});
         if (!previous.manifest)
           previous = current;
         else if (is_private ||
@@ -800,7 +915,7 @@ struct DiskStore::Impl {
       if (rejected[i])
         continue;
       const auto conflict = [&](bool is_private, const DiskPayload& p) {
-        return claims.at({is_private, p.file}).conflict;
+        return claims.at({is_private, DiskFileKey(p.file)}).conflict;
       };
       for (const auto& c : entries[i].manifest_->components) {
         for (const auto& p : c.chunks)
@@ -841,15 +956,12 @@ struct DiskStore::Impl {
   // ledger, would refuse every later publication (#1030).
   void ValidateCandidate() {
     const auto& candidate = *entries.back().manifest_;
-    using Geometry = std::array<std::uint64_t, 9>;
     const auto each_reference = [](const DiskManifest& m, auto&& visit) {
       for (const auto& c : m.components) {
         const auto& d = c.descriptor;
         Rows first = FirstChunkRow(d, c.position.valid_rows);
         const auto geometry = [&](const DiskPayload& p) {
-          return Geometry{m.lineage.value, d.id.value,       d.layout_version,
-                          d.row_bytes,     d.rows_per_chunk, first,
-                          p.bytes,         p.checksum,       d.window_rows};
+          return GeometryOf(m, d, p, first);
         };
         for (const auto& p : c.chunks) {
           visit(false, p.file, geometry(p));
@@ -864,7 +976,7 @@ struct DiskStore::Impl {
     for (const auto& c : candidate.components)
       references = Add(references,
                        c.chunks.size() + bool(c.tail) + bool(c.private_state));
-    using Claims = std::map<std::pair<bool, DiskFileId>, Geometry>;
+    using Claims = std::map<std::pair<bool, DiskFileIdKey>, Geometry>;
     // Map records plus tree links and allocator overhead per reference.
     auto working =
         ledger->Reserve(ResourceCategory::kMetadata,
@@ -872,7 +984,8 @@ struct DiskStore::Impl {
     Claims claims;
     each_reference(candidate, [&](bool is_private, const DiskFileId& file,
                                   const Geometry& geometry) {
-      auto [it, inserted] = claims.try_emplace({is_private, file}, geometry);
+      auto [it, inserted] =
+          claims.try_emplace({is_private, DiskFileKey(file)}, geometry);
       if (!inserted && (is_private || it->second != geometry))
         Invalid();
     });
@@ -883,7 +996,7 @@ struct DiskStore::Impl {
       const bool compatible = m.compatibility == candidate.compatibility;
       each_reference(m, [&](bool is_private, const DiskFileId& file,
                             const Geometry& geometry) {
-        auto it = claims.find({is_private, file});
+        auto it = claims.find({is_private, DiskFileKey(file)});
         if (it != claims.end() &&
             (is_private || !compatible || it->second != geometry))
           Invalid();
@@ -934,7 +1047,7 @@ struct DiskStore::Impl {
       return false;
     if (&directory == &chunks || &directory == &private_files)
       if (auto id = ParseName(name))
-        ForgetVerified({&directory == &private_files, *id});
+        ForgetVerified({&directory == &private_files, DiskFileKey(*id)});
     if (!platform::Unlink(directory, name, ec))
       IoError("remove cache file", ec);
     {
@@ -943,43 +1056,28 @@ struct DiskStore::Impl {
     }
     return true;
   }
-  // The live ids of one directory, sorted for lookup. Reclaim() builds these
-  // once: asking the question per file, as Referenced() did, costs
-  // O(files x references) and a full cache held the store lock for hours.
-  using LiveIds = std::vector<DiskFileId>;
-  // A descendant component inherits its ancestor's chunk ids, so the same id
-  // can appear in several manifests. Duplicates do not change a lookup, they
-  // only waste the vector.
-  static void SortUnique(LiveIds& ids) {
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-  }
-  void IndexLiveIds(LiveIds& live_manifests, LiveIds& live_chunks,
-                    LiveIds& live_private) const {
-    std::size_t chunk_refs{}, private_refs{};
-    for (const auto& entry : entries)
-      for (const auto& c : entry.manifest_->components) {
-        chunk_refs = Add(chunk_refs, c.chunks.size());
-        private_refs =
-            Add(private_refs, (c.tail ? 1 : 0) + (c.private_state ? 1 : 0));
-      }
-    live_manifests.reserve(entries.size());
-    live_chunks.reserve(chunk_refs);
-    live_private.reserve(private_refs);
+  // The ids one directory keeps, built once per sweep: asking the question per
+  // file, as Referenced() did, costs O(files x references) and a full cache
+  // held the store lock for hours.
+  void IndexLiveIds(IdSet& live_manifests, IdSet& live_chunks,
+                    IdSet& live_private) const {
+    // The manifest set knows its own size. The payload sets are not sized:
+    // how many distinct ids they hold depends on how much the checkpoints
+    // share, and reserving for every reference would size the table for the
+    // duplicates the set exists to drop. Growing by doubling rehashes only
+    // the distinct ids, so the sweeps pay for what they keep.
+    live_manifests.Reserve(entries.size());
     for (const auto& entry : entries) {
-      live_manifests.push_back(entry.file_);
+      live_manifests.Insert(entry.file_);
       for (const auto& c : entry.manifest_->components) {
         for (const auto& p : c.chunks)
-          live_chunks.push_back(p.file);
+          live_chunks.Insert(p.file);
         if (c.tail)
-          live_private.push_back(c.tail->file);
+          live_private.Insert(c.tail->file);
         if (c.private_state)
-          live_private.push_back(c.private_state->file);
+          live_private.Insert(c.private_state->file);
       }
     }
-    SortUnique(live_manifests);
-    SortUnique(live_chunks);
-    SortUnique(live_private);
   }
   void RequireRecovered() const {
     if (recovery_required)
@@ -995,13 +1093,13 @@ struct DiskStore::Impl {
     // lookup. The per-file query was O(entries x references): a 700k-file
     // cache over 1.8k manifests spent ~5e11 comparisons and was still running
     // after 15 minutes, holding the store lock the publisher waits for.
-    LiveIds live_manifests, live_chunks, live_private;
+    IdSet live_manifests, live_chunks, live_private;
     IndexLiveIds(live_manifests, live_chunks, live_private);
     const auto sweep = [&](const platform::Directory& directory,
-                           const LiveIds& live) {
+                           const IdSet& live) {
       Scan(directory, [&](const auto& name, const auto&) {
         auto id = ParseName(name);
-        if (id && !std::binary_search(live.begin(), live.end(), *id))
+        if (id && !live.Contains(*id))
           Remove(directory, name);
       });
       Sync(directory);
@@ -1138,7 +1236,7 @@ struct DiskStore::Impl {
       DependencyFailure(private_file, payload.file);
     // Each publication inherits the chunks of earlier checkpoints. Re-read
     // only those whose identity changed since this store last verified them.
-    const auto key = std::make_pair(private_file, payload.file);
+    const auto key = std::make_pair(private_file, DiskFileKey(payload.file));
     const FileIdentity identity{st, payload.checksum};
     if (VerificationCached(key, identity))
       return;
@@ -1234,18 +1332,19 @@ struct DiskStore::Impl {
       bool conflicting{};
       bool inherited_checksum{};
     };
-    std::map<std::pair<bool, DiskFileId>, Dependency> dependencies;
+    std::map<std::pair<bool, DiskFileIdKey>, Dependency> dependencies;
     for (const auto& c : m.components) {
       for (const auto& p : c.chunks)
-        dependencies.try_emplace({false, p.file}, Dependency{p});
+        dependencies.try_emplace({false, DiskFileKey(p.file)}, Dependency{p});
       for (auto p : {c.tail, c.private_state})
         if (p)
-          dependencies.try_emplace({true, p->file}, Dependency{*p});
+          dependencies.try_emplace({true, DiskFileKey(p->file)},
+                                   Dependency{*p});
     }
     // Reject surplus/duplicate buffers; a reused chunk may have a supplied
     // buffer, but its existing immutable file is still independently verified.
     for (const auto& b : buffers) {
-      auto it = dependencies.find({b.private_file, b.file});
+      auto it = dependencies.find({b.private_file, DiskFileKey(b.file)});
       if (it == dependencies.end() || it->second.buffer ||
           b.bytes.size() != it->second.payload.bytes ||
           DiskChecksum(b.bytes) != it->second.payload.checksum)
@@ -1253,7 +1352,8 @@ struct DiskStore::Impl {
       it->second.buffer = &b;
     }
     for (const auto& source : sources) {
-      auto it = dependencies.find({source.private_file, source.file});
+      auto it =
+          dependencies.find({source.private_file, DiskFileKey(source.file)});
       if (it == dependencies.end() || it->second.source ||
           source.bytes != it->second.payload.bytes || !source.read ||
           !source.alignment || staging.size() < source.alignment ||
@@ -1266,7 +1366,7 @@ struct DiskStore::Impl {
     if (!dependencies.empty()) {
       std::lock_guard guard(index_mutex);
       const auto attest = [&](bool is_private, const DiskPayload& payload) {
-        auto it = dependencies.find({is_private, payload.file});
+        auto it = dependencies.find({is_private, DiskFileKey(payload.file)});
         if (it == dependencies.end())
           return;
         auto& dependency = it->second;
@@ -1287,7 +1387,8 @@ struct DiskStore::Impl {
     const auto apply_checksums = [&](DiskManifest& manifest,
                                      bool inherited_only) {
       const auto apply = [&](bool is_private, DiskPayload& payload) {
-        const auto& dependency = dependencies.at({is_private, payload.file});
+        const auto& dependency =
+            dependencies.at({is_private, DiskFileKey(payload.file)});
         if (!inherited_only || dependency.inherited_checksum)
           payload.checksum = dependency.payload.checksum;
       };
@@ -1372,10 +1473,11 @@ struct DiskStore::Impl {
         continue;
       for (const auto& component : entry.manifest_->components) {
         for (const auto& chunk : component.chunks)
-          if (dependencies.contains({false, chunk.file}))
+          if (dependencies.contains({false, DiskFileKey(chunk.file)}))
             throw DiskDependencyError(false, chunk.file);
         for (const auto& payload : {component.tail, component.private_state})
-          if (payload && dependencies.contains({true, payload->file}))
+          if (payload &&
+              dependencies.contains({true, DiskFileKey(payload->file)}))
             throw DiskDependencyError(true, payload->file);
       }
     }
@@ -2045,7 +2147,7 @@ DiskReadStats DiskStore::ReadPayload(
     impl_->DependencyFailure(private_file, payload.file);
   const Impl::FileIdentity identity{before, payload.checksum};
   stats.filesystem_ns += elapsed(begin);
-  const auto key = std::make_pair(private_file, payload.file);
+  const auto key = std::make_pair(private_file, DiskFileKey(payload.file));
   stats.verification_cached = impl_->VerificationCached(key, identity);
   std::uint64_t offset{}, checksum{};
   while (offset < payload.bytes) {
@@ -2226,38 +2328,39 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
     // remains still references (a descendant inherits its ancestor's chunks).
     // One pass marks all of them: asking every manifest per file is
     // O(retired files x references), seconds per eviction on a full cache.
-    std::vector<DiskFileId> chunk_ids, private_ids;
+    IdSet retired_chunks, retired_private;
+    std::size_t owned_chunks{};
+    for (const auto& c : retired.manifest_->components)
+      owned_chunks = Add(owned_chunks, c.chunks.size());
+    retired_chunks.Reserve(owned_chunks);
     for (const auto& c : retired.manifest_->components) {
       for (const auto& p : c.chunks)
-        chunk_ids.push_back(p.file);
+        retired_chunks.Insert(p.file);
       for (auto p : {c.tail, c.private_state})
         if (p)
-          private_ids.push_back(p->file);
+          retired_private.Insert(p->file);
     }
-    SortUnique(chunk_ids);
-    SortUnique(private_ids);
-    std::vector<bool> chunk_referenced(chunk_ids.size());
-    std::vector<bool> private_referenced(private_ids.size());
-    const auto mark = [](const std::vector<DiskFileId>& ids,
-                         std::vector<bool>& referenced, DiskFileId id) {
-      const auto it = std::lower_bound(ids.begin(), ids.end(), id);
-      if (it != ids.end() && *it == id)
-        referenced[static_cast<std::size_t>(it - ids.begin())] = true;
-    };
     for (const auto& entry : entries)
       for (const auto& c : entry.manifest_->components) {
         for (const auto& p : c.chunks)
-          mark(chunk_ids, chunk_referenced, p.file);
+          retired_chunks.Mark(p.file);
         for (auto p : {c.tail, c.private_state})
           if (p)
-            mark(private_ids, private_referenced, p->file);
+            retired_private.Mark(p->file);
       }
-    for (std::size_t i = 0; i < chunk_ids.size(); ++i)
-      if (!chunk_referenced[i])
-        Remove(chunks, DiskFileName(chunk_ids[i]));
-    for (std::size_t i = 0; i < private_ids.size(); ++i)
-      if (!private_referenced[i])
-        Remove(private_files, DiskFileName(private_ids[i]));
+    // Unlinked in id order, as before: the order is what the filesystem sees,
+    // and sorting the distinct ids costs a thousand comparisons, not a million.
+    const auto unlink_unmarked = [&](const IdSet& retired,
+                                     const platform::Directory& directory) {
+      std::vector<DiskFileId> gone;
+      retired.ForEachUnmarked(
+          [&](const DiskFileId& id) { gone.push_back(id); });
+      std::sort(gone.begin(), gone.end(), DiskFileLess{});
+      for (const auto& id : gone)
+        Remove(directory, DiskFileName(id));
+    };
+    unlink_unmarked(retired_chunks, chunks);
+    unlink_unmarked(retired_private, private_files);
     if (Remove(uses, DiskFileName(retired.file_)))
       Sync(uses);
     Sync(chunks);
