@@ -29,15 +29,15 @@
 #include <tuple>
 #include <vector>
 
-#include "src/cli/serve/asr_service.hpp"
-#include "src/cli/serve/audio_stream.hpp"
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/realtime_audio.hpp"
-#include "src/cli/serve/tts_service.hpp"
-#include "src/cli/serve/voice_activity.hpp"
-#include "src/cli/serve/websocket.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/net.hpp"
+#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/websocket.hpp"
+#include "src/serving/audio/asr_service.hpp"
+#include "src/serving/audio/audio_stream.hpp"
+#include "src/serving/audio/realtime_audio.hpp"
+#include "src/serving/audio/tts_service.hpp"
+#include "src/serving/audio/voice_activity.hpp"
 
 namespace {
 namespace net = gufo::net;

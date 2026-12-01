@@ -1,4 +1,4 @@
-// Frozen copy of src/cli/serve/video_api.cpp before the Rust video request
+// Frozen copy of src/serving/api/video_api.cpp before the Rust video request
 // decoder; only the namespace and the include differ.
 #include "tests/cli/video_api_reference.hpp"
 
@@ -18,10 +18,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/multipart.hpp"
 #include "src/core/image.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/video.hpp"
+#include "src/serving/api/multipart.hpp"
 
 namespace gufo::server::video_api_reference {
 namespace {

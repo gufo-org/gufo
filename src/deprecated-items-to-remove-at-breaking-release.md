@@ -11,7 +11,7 @@ client compatibility. Do not interpret it as measured sharing or alias it to
 component-cache capacity metrics. See [issue #925](https://github.com/gufo-org/gufo/issues/925).
 
 At the breaking release, remove the compatibility key from
-`src/cli/serve/openai_chat.cpp` and its assertion in
+`src/serving/api/openai_chat.cpp` and its assertion in
 `tests/cli/openai_chat_test.cpp`.
 
 ## `--prefill-chunk N`

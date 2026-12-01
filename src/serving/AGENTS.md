@@ -1,0 +1,47 @@
+# Serving
+
+`src/serving/` is the application layer between the HTTP and CLI front ends and
+the engine: request handling, per-capability services and the text generation
+pipeline. `src/cli/serve/` keeps only the `gufo serve` command (`serve.cpp`).
+
+## Contexts
+
+| Directory | Holds |
+| --- | --- |
+| `api/` | `HttpServer` and the thin HTTP handlers: OpenAI-compatible chat and Responses, embeddings, rerank, image, video, audio, sdapi, multipart, WebSocket framing |
+| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, the chat request and generation parse facades |
+| `audio/` | ASR and TTS services, voice activity, voice and audio WebSockets, audio buffers |
+| `vision/` | Image generation service, video jobs |
+| `embed/` | Embedding and rerank services and their metrics |
+| `decision/` | Decision service |
+
+Name a new file after its context and concept (`embedding_service.cpp`, not
+`service.cpp`); `tools/ci/check-source-layout.py` rejects a C++ file name
+already used elsewhere under `src/`.
+
+## Boundaries
+
+`tools/ci/layers.json` defines the `serving` layer; CTest
+`extension_layer_rules_gate` enforces it:
+
+- Serving reaches models only through `ext::Registry` and the neutral
+  extension interfaces, never by including `src/models/` or `src/families/`
+  model code.
+- Nothing below serving (`src/core/`, `src/cache/`, `src/sched/`, `src/ext/`,
+  models, families, the public extension API) includes `src/serving/`.
+- Wire formats stop at the Rust request and response crates (`src/core/*_request`,
+  `src/core/chat_response`, `src/core/http_server`); handlers here receive
+  parsed C++ values.
+
+## Build and test
+
+`gufo_serving` (text pipeline) and `gufo_http` (handlers and services) are the
+CMake targets; `CMakeLists.txt` lists their sources.
+
+```sh
+cmake --preset cpu-test
+cmake --build --preset cpu-test --target gufo http_server_test text_generation_scheduler_test component_text_cache_test
+ctest --preset cpu-test -R '^(http_server_test|text_generation_scheduler_test|component_text_cache_test|extension_layer_rules_gate)$' --output-on-failure
+```
+
+Tests for serving code are under `tests/cli/`.

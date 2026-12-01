@@ -20,11 +20,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/http_server.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/core/logging/trace.hpp"
 #include "src/core/platform/net.hpp"
 #include "src/core/prompt_too_long.hpp"
+#include "src/serving/api/http_server.hpp"
 
 namespace {
 namespace net = gufo::net;

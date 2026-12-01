@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "src/cli/serve/asr_service.hpp"
+#include "src/serving/audio/asr_service.hpp"
 #include "tests/cli/http_server_test_support.hpp"
 #include "tests/cli/metrics_scrape.hpp"
 

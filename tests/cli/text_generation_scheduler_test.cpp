@@ -1,4 +1,4 @@
-#include "src/cli/serve/text_generation_scheduler.hpp"
+#include "src/serving/text/text_generation_scheduler.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -29,10 +29,6 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/generation_metrics.hpp"
-#include "src/cli/serve/http_server.hpp"
-#include "src/cli/serve/inference_backend.hpp"
-#include "src/cli/serve/stop_sequences.hpp"
 #include "src/core/json.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/core/logging/trace.hpp"
@@ -41,6 +37,10 @@
 #include "src/core/prompt_too_long.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/ledger.hpp"
+#include "src/serving/api/http_server.hpp"
+#include "src/serving/text/generation_metrics.hpp"
+#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/stop_sequences.hpp"
 #include "tests/cache/fake_adapter.hpp"
 #include "tests/cli/fake_cache_resources.hpp"
 #include "tests/cli/metrics_values.hpp"

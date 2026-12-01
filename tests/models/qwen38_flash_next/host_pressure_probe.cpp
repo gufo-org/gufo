@@ -20,10 +20,10 @@
 #include <string>
 #include <vector>
 
-#include "src/cli/serve/text_model_runner.hpp"
 #include "src/ext/host_budget.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
 #include "src/models/qwen38_flash_next/runner.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 
 namespace qfn = gufo::models::qwen38_flash_next;
 namespace server = gufo::server;

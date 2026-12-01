@@ -1,4 +1,4 @@
-#include "src/cli/serve/component_text_cache.hpp"
+#include "src/serving/text/component_text_cache.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,12 +25,12 @@
 
 #include "src/cache/disk.hpp"
 #include "src/cache/retention.hpp"
-#include "src/cli/serve/component_cache_metrics.hpp"
-#include "src/cli/serve/text_model_runner.hpp"
 #include "src/core/hip/component_cache_resources.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/ledger.hpp"
+#include "src/serving/text/component_cache_metrics.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 #include "tests/cache/fake_adapter.hpp"
 #include "tests/cli/fake_cache_resources.hpp"
 #include "tests/support/temporary_directory.hpp"

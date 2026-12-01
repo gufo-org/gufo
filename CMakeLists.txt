@@ -503,10 +503,10 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 # live here; queueing, retention/admission and API policy stay on this core
 # side of the boundary, while models reach execution through gufo_ext_runtime.
 add_library(gufo_serving STATIC
-  src/cli/serve/component_text_cache.cpp
-  src/cli/serve/text_model_runner.cpp
-  src/cli/serve/text_generation_scheduler.cpp
-  src/cli/serve/inference_backend.cpp)
+  src/serving/text/component_text_cache.cpp
+  src/serving/text/text_model_runner.cpp
+  src/serving/text/text_generation_scheduler.cpp
+  src/serving/text/inference_backend.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -526,31 +526,31 @@ if (ENGINE_ENABLE_HIP)
 endif()
 
 add_library(gufo_http STATIC
-  src/cli/serve/audio_buffer.cpp
-  src/cli/serve/image_api.cpp
-  src/cli/serve/image_service.cpp
-  src/cli/serve/sdapi.cpp
-  src/cli/serve/audio_asr_api.cpp
-  src/cli/serve/asr_service.cpp
-  src/cli/serve/embeddings_api.cpp
-  src/cli/serve/embedding_service.cpp
-  src/cli/serve/rerank_api.cpp
-  src/cli/serve/rerank_service.cpp
-  src/cli/serve/audio_tts_api.cpp
-  src/cli/serve/tts_service.cpp
-  src/cli/serve/video_api.cpp
-  src/cli/serve/video_jobs.cpp
-  src/cli/serve/http_server.cpp
-  src/cli/serve/multipart.cpp
-  src/cli/serve/websocket.cpp
-  src/cli/serve/asr_websocket.cpp
-  src/cli/serve/voice_websocket.cpp
-  src/cli/serve/voice_page.cpp
-  src/cli/serve/decision_service.cpp
-  src/cli/serve/tts_websocket.cpp
-  src/cli/serve/chat_request.cpp
-  src/cli/serve/generation_parse.cpp
-  src/cli/serve/openai_chat.cpp
+  src/serving/audio/audio_buffer.cpp
+  src/serving/api/image_api.cpp
+  src/serving/vision/image_service.cpp
+  src/serving/api/sdapi.cpp
+  src/serving/api/audio_asr_api.cpp
+  src/serving/audio/asr_service.cpp
+  src/serving/api/embeddings_api.cpp
+  src/serving/embed/embedding_service.cpp
+  src/serving/api/rerank_api.cpp
+  src/serving/embed/rerank_service.cpp
+  src/serving/api/audio_tts_api.cpp
+  src/serving/audio/tts_service.cpp
+  src/serving/api/video_api.cpp
+  src/serving/vision/video_jobs.cpp
+  src/serving/api/http_server.cpp
+  src/serving/api/multipart.cpp
+  src/serving/api/websocket.cpp
+  src/serving/audio/asr_websocket.cpp
+  src/serving/audio/voice_websocket.cpp
+  src/serving/audio/voice_page.cpp
+  src/serving/decision/decision_service.cpp
+  src/serving/audio/tts_websocket.cpp
+  src/serving/text/chat_request.cpp
+  src/serving/text/generation_parse.cpp
+  src/serving/api/openai_chat.cpp
 )
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
 
@@ -974,7 +974,7 @@ endfunction()
     tests/cli/transcribe_test.cpp
     src/cli/transcribe/transcribe.cpp
     src/cli/provider_options.cpp
-    src/cli/serve/audio_buffer.cpp)
+    src/serving/audio/audio_buffer.cpp)
   target_link_libraries(transcribe_cli_test PRIVATE gufo_core gufo_ext_runtime)
   add_test(NAME transcribe_cli_test COMMAND transcribe_cli_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav")
@@ -1501,7 +1501,7 @@ endfunction()
 
     add_executable(video_jobs_test
       tests/cli/video_jobs_test.cpp
-      src/cli/serve/video_jobs.cpp
+      src/serving/vision/video_jobs.cpp
     )
     target_link_libraries(video_jobs_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1511,8 +1511,8 @@ endfunction()
 
     add_executable(video_api_test
       tests/cli/video_api_test.cpp
-      src/cli/serve/video_api.cpp
-      src/cli/serve/video_jobs.cpp
+      src/serving/api/video_api.cpp
+      src/serving/vision/video_jobs.cpp
     )
     target_link_libraries(video_api_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1525,9 +1525,9 @@ endfunction()
     add_executable(video_request_test
       tests/cli/video_request_test.cpp
       tests/cli/video_api_reference.cpp
-      src/cli/serve/multipart.cpp
-      src/cli/serve/video_api.cpp
-      src/cli/serve/video_jobs.cpp
+      src/serving/api/multipart.cpp
+      src/serving/api/video_api.cpp
+      src/serving/vision/video_jobs.cpp
     )
     target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)

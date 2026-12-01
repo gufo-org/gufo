@@ -1,6 +1,6 @@
 // The rerank routes and service against an injected runner: no model files, no
 // device and no socket. The test calls the HTTP handler directly.
-#include "src/cli/serve/rerank_api.hpp"
+#include "src/serving/api/rerank_api.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -17,8 +17,8 @@
 
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/rerank.hpp"
-#include "src/cli/serve/rerank_service.hpp"
 #include "src/core/json.hpp"
+#include "src/serving/embed/rerank_service.hpp"
 
 namespace {
 

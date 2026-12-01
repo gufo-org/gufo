@@ -115,7 +115,7 @@ class PlanTest(unittest.TestCase):
 
     def test_shared_llm_covers_every_llm(self):
         for path in ('src/core/sampling.cpp', 'src/cache/cache.cpp',
-                     'src/cli/serve/text_model_runner.cpp'):
+                     'src/serving/text/text_model_runner.cpp'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
 
@@ -170,7 +170,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Its CPU test sources need no model either; the code they test still selects.
         self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'tests/cli/http_server_test.cpp'), set())
-        self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'src/cli/serve/openai_chat.cpp'),
+        self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
         self.assertEqual(self.models('tests/cli/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
@@ -179,10 +179,10 @@ class PlanTest(unittest.TestCase):
     def test_category_and_fixture_ownership(self):
         for path, expected in [
             ('src/models/embedding_gemma2/hip/ops.hip', {'embedding-gemma2', 'embedding-gemma2-npu'}),
-            ('src/cli/serve/audio_asr_api.cpp', {'qwen3-asr', 'qwen3-asr-npu'}),
+            ('src/serving/api/audio_asr_api.cpp', {'qwen3-asr', 'qwen3-asr-npu'}),
             # The WebSocket protocols' Rust homes and the shared turn detector (#1507).
             ('src/core/realtime_voice/src/session.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
-            ('src/cli/serve/voice_activity.hpp', {'qwen3-asr', 'qwen3-asr-npu'}),
+            ('src/serving/audio/voice_activity.hpp', {'qwen3-asr', 'qwen3-asr-npu'}),
             ('src/core/speech_stream/src/lib.rs',
              {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('src/models/qwen3_tts/hip/synthesis_runtime.cpp', {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
@@ -190,7 +190,7 @@ class PlanTest(unittest.TestCase):
              {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('src/core/npu/bfp_gemm.cpp', NPU_MODELS),
             ('src/models/qwen_image_21/hip/denoise.hip', {'qwen-image-turbo'}),
-            ('src/cli/serve/image_api.cpp', {'qwen-image-turbo'})]:
+            ('src/serving/api/image_api.cpp', {'qwen-image-turbo'})]:
             self.assertEqual(self.models(path), expected)
         self.assertEqual(self.models('docs/server.md'), set())
         self.assertEqual(self.models('src/models/minimax_h3/runtime.cpp'), set())
@@ -246,11 +246,11 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn('startup.*', production['models'][0]['timing_checks'])
 
     def test_dependency_downloads_are_plan_scoped(self):
-        self.assertEqual(devlab_models.asset_keys(self.plan('src/cli/serve/audio_tts_api.cpp'), self.data),
+        self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/api/audio_tts_api.cpp'), self.data),
                          ['asr', 'tts-base', 'tts-custom', 'tts-design'])
         self.assertEqual(devlab_models.asset_keys(self.plan('src/models/deepseek_v4_flash/model.cpp'), self.data),
                          ['deepseek4', 'dspark'])
-        self.assertEqual(devlab_models.asset_keys(self.plan('src/cli/serve/image_service.cpp'), self.data),
+        self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/vision/image_service.cpp'), self.data),
                          ['image-turbo'])
         self.assertEqual(devlab_models.asset_keys(self.plan('docs/server.md'), self.data), [])
         for asset in self.data['assets'].values():
@@ -286,7 +286,7 @@ class PlanTest(unittest.TestCase):
 class ExecutionTest(unittest.TestCase):
     def test_ephemeral_download_fetches_only_selected_assets_and_checks_required_files(self):
         data = devlab_models.registry()
-        plan = devlab_plan.select(['src/cli/serve/audio_asr_api.cpp'], data)
+        plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp'], data)
         fetched = []
         def snapshot(**kwargs):
             fetched.append(kwargs)
@@ -306,7 +306,7 @@ class ExecutionTest(unittest.TestCase):
                     devlab_models.download(plan, Path(directory), data)
 
     def test_model_failure_does_not_hide_other_models_or_speed(self):
-        plan = devlab_plan.select(['src/cli/serve/audio_asr_api.cpp', 'src/models/embedding_gemma2/model.cpp'],
+        plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp', 'src/models/embedding_gemma2/model.cpp'],
                                   without_npu(devlab_models.registry()))
         plan.update(base='a'*40, head='b'*40)
         calls = []
@@ -611,10 +611,10 @@ class GpuTestsTest(unittest.TestCase):
         self.assertEqual(set(deepseek['ctest']['environment']),
                          {'GUFO_DEEPSEEK_V4_FLASH_MODEL', 'GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL'})
         # A shared change selects DeepSeek's suites, not its GPU tests, outside release runs.
-        shared = self.plan('src/cli/serve/text_model_runner.cpp')
+        shared = self.plan('src/serving/text/text_model_runner.cpp')
         self.assertTrue(any(model['id'] == 'deepseek4' for model in shared['models']))
         self.assertFalse(any(model.get('ctest') for model in shared['models']))
-        release = self.plan('src/cli/serve/text_model_runner.cpp', tier='full')
+        release = self.plan('src/serving/text/text_model_runner.cpp', tier='full')
         self.assertTrue(any(model.get('ctest') for model in release['models'] if model['id'] == 'deepseek4'))
 
     def test_a_runner_change_runs_the_gpu_tests_and_every_model(self):
@@ -887,7 +887,7 @@ class TimingTest(unittest.TestCase):
             self.assertIn('— → 120 ms', comment)
 
     def test_report_does_not_pass_missing_models_or_speed(self):
-        plan = devlab_plan.select(['src/cli/serve/audio_asr_api.cpp'], without_npu(devlab_models.registry()))
+        plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp'], without_npu(devlab_models.registry()))
         plan.update(base='a'*40, head='b'*40)
         row = {**plan['groups'][0], 'status': 'passed'}
         summary = {'groups': [row], 'models': [{'id': 'qwen3-asr', 'correctness': 'passed', 'timing': 'passed'}]}

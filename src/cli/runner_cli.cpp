@@ -7,11 +7,11 @@
 #include <string>
 #include <vector>
 
-#include "src/cli/serve/text_generation_backend.hpp"
 #include "src/cli/speculative_settings.hpp"
+#include "src/serving/text/text_generation_backend.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
-#include "src/cli/serve/inference_backend.hpp"
+#include "src/serving/text/inference_backend.hpp"
 #endif
 
 namespace gufo::cli {
