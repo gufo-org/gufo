@@ -104,8 +104,15 @@ cell.
 | C1 greedy, 30K shared context | | 62.21 | 62.47 | +0.4% |
 | C4 greedy, 30K (aggregate / per-request geomean) | | 83.1 / 24.3 | 86.0 / 28.0 | +3.5% / +15.2% |
 | 4 interleaved 3-turn chats, turn 1 / 2 / 3 | | 58.5 / 52.4 / 55.4 | 60.7 / 54.2 / 53.2 | +3.7% / +3.5% / −4.0% |
+| Copy prompts after 3K tokens of code (copy / code / edit, thinking on) | | 78.8 / 65.3 / 69.8 | 76.5 / 67.4 / 72.7 | +1.4% |
+| Verbatim copies, thinking off (raw / renamed), 800 tokens | | 194.5 / 164.4 | 186.6 / 156.9 | −4.3% |
 
-Sampled outputs differ between modes (the same distribution, different
+A verbatim copy of text more than 2,048 tokens back starts with a few
+cycles the drafter cannot predict (it sees the last 2,048 positions) until
+the prompt lookup's 12-token match takes over; MTP's head predicts them.
+Once a request's copies mostly fail, a new copy source must match 24
+tokens before it replaces the drafter's proposal (thinking-heavy copy
+prompts +5.5%). Sampled outputs differ between modes (the same distribution, different
 draws), so sampled cells compare different texts of the same prompts; a
 single seed moves by up to ±7%.
 
