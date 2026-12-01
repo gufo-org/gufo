@@ -1325,14 +1325,23 @@ sequences and does not guarantee complete JSON. Token limits return `"length"`
 in Chat or `status: "incomplete"` with reason `max_output_tokens` in Responses.
 
 Supported: objects, arrays, type unions (including nullable types), `enum`/`const`,
-`anyOf`, recursive local
+`anyOf`, a discriminated `oneOf`, recursive local
 `$ref`/`$defs`, numeric bounds/`multipleOf`, string patterns/lengths/formats and
 array length bounds. Formats include date/time, duration, email, hostname,
 IP addresses and UUID. Annotations that do not constrain values (`$schema`,
 `$comment`, `title`, `description`, `default`, `examples`, `deprecated`,
-`readOnly` and `writeOnly`) are accepted and ignored, including in strict schemas.
+`readOnly`, `writeOnly` and OpenAPI's `discriminator`) are accepted and ignored,
+including in strict schemas. A `oneOf` is accepted when it is discriminated: its
+branches are objects that each require one property whose `const`/`enum` values
+no other branch shares, as Pydantic writes unions. No value can then match two
+branches, so it compiles as the same `anyOf`; any other `oneOf` is refused.
 
-The root must resolve to an object. As in llama.cpp, an object that declares
+The root must resolve to an object (`"type": "object"` or `["object"]`), or to
+an `anyOf` (or discriminated `oneOf`) whose every branch is an object, as agent
+frameworks send one branch per tool; a branch without `type` takes the object
+type of the root, and the root's shared properties come before the branch's. A
+`const` or `enum` without `type` takes the types of its values, also in native
+tool tags, and keywords of other types do not apply to it. As in llama.cpp, an object that declares
 `properties` admits no other keys unless `additionalProperties` is `true` or a
 schema for their values; extra keys then follow the declared properties. An
 object without `properties` admits any keys unless `additionalProperties` is
