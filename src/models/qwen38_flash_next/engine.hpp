@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "src/models/qwen38_flash_next/config.hpp"
+#include "src/models/qwen38_flash_next/dflash2.hpp"
+#include "src/models/qwen38_flash_next/dflash2_policy.hpp"
 #include "src/models/qwen38_flash_next/mtp_policy.hpp"
 #include "src/models/qwen38_flash_next/ngram.hpp"
 
@@ -51,6 +53,9 @@ struct ModelOptions {
   /// Optional MTP draft sidecar (`mtp-...-shared-*.gguf`). Empty leaves
   /// speculative decoding off.
   std::string mtp_model_path;
+  /// Optional DFlash2 draft model (incoai's Q4_K_M GGUF, dflash2.hpp); the
+  /// alternative to `mtp_model_path`.
+  std::string dflash_model_path;
   /// Maximum proposals per cycle; acceptance history selects the length.
   std::uint32_t max_draft_tokens = kMaxMtpDraftTokens;
   std::string vision_model_path;
@@ -124,6 +129,7 @@ public:
     return options_.max_context;
   }
   [[nodiscard]] bool HasMtp() const noexcept;
+  [[nodiscard]] bool HasDflash2() const noexcept { return dflash_ != nullptr; }
   /// Trunk tensors the official GGUF keeps in F32 but this artifact stores
   /// as Q8_0 (see `ExpandedQ8_0Tensors`). The official MTP sidecar ships its
   /// inject as Q8_0, so the draft block is not counted.
@@ -174,6 +180,7 @@ private:
   std::uint32_t prefill_chunk_{0};
   std::unique_ptr<ModelWeights> weights_;
   std::unique_ptr<MtpWeights> mtp_weights_;
+  std::unique_ptr<Dflash2> dflash_;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
   std::unique_ptr<NgramTable> ngram_;
   std::unique_ptr<rocm::DeviceModel> device_;
@@ -436,6 +443,30 @@ private:
   /// Brings the draft table up to the committed tokens.
   bool SyncDraftVocab(std::string* error_msg);
   [[nodiscard]] bool MtpEnabled() const noexcept;
+
+  /// DFlash2 sessions (speculative mode with a DFlash2 drafter): the
+  /// drafter's context rings and acceptance calibrations.
+  Dflash2::State d2_{};
+  Dflash2Calibration d2_cal_{false};
+  Dflash2Calibration d2_cal_sampled_{true};
+  [[nodiscard]] bool D2Enabled() const noexcept {
+    return d2_.memory != nullptr;
+  }
+  /// Writes the drafter context of the last pass's rows [offset, offset +
+  /// keep) (a prompt pass: `prompt`), committed at positions from `pos0`.
+  void D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
+                std::uint32_t offset = 0);
+  /// Proposes for `pending` (its anchor at chain[0]); appends the chosen
+  /// width of drafts. Batched: DecodeBatchImpl.
+  void D2Append(PendingDecode& pending, const Dflash2::Request& rq, int width,
+                bool stop_at_eos);
+  [[nodiscard]] Dflash2::Request D2Request(
+      const PendingDecode& pending, const sampling::SamplerState& sampler,
+      std::int32_t anchor);
+  /// One drafter pass for every DFlash2 session of a batched step that
+  /// proposes, widths chosen jointly.
+  static void D2ProposeBatch(std::span<const DecodeRequest> requests,
+                             std::vector<PendingDecode>& pending);
 };
 
 /// Immutable session checkpoint. Committed cache rows may still reside in

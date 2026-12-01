@@ -199,6 +199,8 @@ src/mem/remap_barrier.hpp
 src/mem/shared_rows.hpp
 src/mem/state_declaration.hpp
 src/models/qwen38_flash_next/config.hpp
+src/models/qwen38_flash_next/dflash2.hpp
+src/models/qwen38_flash_next/dflash2_policy.hpp
 src/models/qwen38_flash_next/engine.hpp
 src/models/qwen38_flash_next/mtp_costs.hpp
 src/models/qwen38_flash_next/mtp_policy.hpp

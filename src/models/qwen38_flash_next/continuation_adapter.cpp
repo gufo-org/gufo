@@ -245,14 +245,16 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
     : model_(std::move(model)),
       mode_(mode),
       context_(context),
-      layout_(model_ ? model_->config() : Config{},
-              mode == core::SessionMode::kSpeculative, context,
-              model_ ? model_->executor_->max_speculative() : 0),
+      layout_(
+          model_ ? model_->config() : Config{},
+          mode == core::SessionMode::kSpeculative && model_ && model_->HasMtp(),
+          context, model_ ? model_->executor_->max_speculative() : 0),
       identity_(std::move(identity)) {
   if ((mode != core::SessionMode::kAutoregressive &&
        mode != core::SessionMode::kSpeculative) ||
       identity_.empty() || context > model_->MaxContext() ||
-      (mode == core::SessionMode::kSpeculative && !model_->HasMtp()))
+      (mode == core::SessionMode::kSpeculative && !model_->HasMtp() &&
+       !model_->HasDflash2()))
     throw std::invalid_argument("invalid Flash-Next adapter configuration");
   const auto put = [&](std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i)
@@ -261,7 +263,8 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
   put(2);  // Private components attest the target checkpoint boundary.
   put(Session::kSnapshotPayloadVersion);
   put(context);
-  put(mode == core::SessionMode::kSpeculative);
+  // (a DFlash2 session's components are the autoregressive ones)
+  put(mode == core::SessionMode::kSpeculative && model_->HasMtp());
   put(model_->executor_->max_speculative());
   put(model_->PrefillCapacity());
   put(model_->DecodeConcurrency());
@@ -332,7 +335,7 @@ void ContinuationAdapter::PrefillThrough(
 std::optional<cache::CostEstimate> ContinuationAdapter::Cost() const {
   // Fixed least-squares fit of the retained gfx1151 depth sweep; see this
   // model's BENCHMARKS.md. Restore rates are shared measured hardware controls.
-  return mode_ == core::SessionMode::kSpeculative
+  return mode_ == core::SessionMode::kSpeculative && model_->HasMtp()
              ? cache::CostEstimate{0.000591766466, 0.000067029640, 96e9, 3.3e9}
              : cache::CostEstimate{0.000573457239, 0.000058015348, 96e9, 3.3e9};
 }
@@ -395,7 +398,9 @@ ContinuationAdapter::PrefillCheckpointPositions(const cache::Slot& slot,
   const auto& native = *state.session->session_;
   const auto& config = model_->config();
   const auto draft =
-      mode_ == core::SessionMode::kSpeculative ? boundary - 1 : 0;
+      mode_ == core::SessionMode::kSpeculative && model_->HasMtp()
+          ? boundary - 1
+          : 0;
   return layout_.Positions(
       boundary, draft,
       boundary > config.indexer_top_k ? boundary / config.compress_ratio
@@ -1048,6 +1053,8 @@ bool ContinuationAdapter::Validate(
   // this session to the factor its positions need.
   model_->executor_->AdoptYarnFactor(native, 1.0F);
   session.hidden_base_ = metadata.hidden_base;
+  // (no drafter context is cached: DFlash2 restarts it at the frontier)
+  session.d2_.first = session.d2_.valid = metadata.target;
   session.draft_length_ = policy;
   session.lookup_.Restore(metadata.lookup);
   session.draft_token_ = 0;

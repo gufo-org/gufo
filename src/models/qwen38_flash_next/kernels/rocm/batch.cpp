@@ -949,8 +949,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     const auto& item = items[i];
     if (item.session == nullptr || item.session->owner_ != this ||
         item.tokens.empty() ||
-        (wide ? item.tokens.size() > max_copy_rows() || !item.speculative ||
-                    !item.session->mtp_enabled_
+        (wide ? item.tokens.size() > max_copy_rows() || !item.speculative
               : item.tokens.size() > kDecodeRows ||
                     item.tokens.size() > options_.max_logit_rows ||
                     (item.speculative &&
@@ -1213,6 +1212,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       if (!HcMixBatch(l.hc_attn, base.res, normed, base.mixed, base.inject,
                       rows, error))
         return false;
+      if (dflash2())
+        CaptureDflash(il, base.res, 0, rows, false);
       if (l.linear) {
         if ((!l.ssm_in.empty()
                  ? !DenseBatch(l.ssm_in, base.mixed, base.qkvz, rows, error)

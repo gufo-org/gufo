@@ -270,6 +270,7 @@ public:
       : model_(std::move(model)),
         max_context_(max_context),
         use_mtp_(use_mtp),
+        speculative_(use_mtp || model_->HasDflash2()),
         max_draft_tokens_(max_draft_tokens) {
     // The typed in-process API owns an immutable loaded model but need not
     // supply file fingerprints when disk caching is disabled. Its model
@@ -314,8 +315,8 @@ public:
     return hip::CreateHipComponentCacheResources(
         std::make_unique<models::qwen38_flash_next::ContinuationAdapter>(
             model_,
-            use_mtp_ ? core::SessionMode::kSpeculative
-                     : core::SessionMode::kAutoregressive,
+            speculative_ ? core::SessionMode::kSpeculative
+                         : core::SessionMode::kAutoregressive,
             max_context_, component_identity_),
         ledger, std::move(hooks));
   }
@@ -342,10 +343,10 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                .multi_token_decode = use_mtp_,
-                .batched_multi_token_decode = use_mtp_,
+                .multi_token_decode = speculative_,
+                .batched_multi_token_decode = speculative_,
                 .batched_multi_token_decode_max_width =
-                    use_mtp_ ? kMaxBatchWidth : 0u,
+                    speculative_ ? kMaxBatchWidth : 0u,
                 .prefix_reuse = true,
                 .in_pass_checkpoint = true,
                 .partial_prefill_retention = true,
@@ -366,8 +367,8 @@ public:
   }
 
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
-    const auto mode = use_mtp_ ? gufo::core::SessionMode::kSpeculative
-                               : gufo::core::SessionMode::kAutoregressive;
+    const auto mode = speculative_ ? gufo::core::SessionMode::kSpeculative
+                                   : gufo::core::SessionMode::kAutoregressive;
     const auto session_bytes = model_->SessionBytes(mode, max_context_);
     std::optional<std::size_t> capacity;
     if (const auto memory = gufo::hip::QueryAdmissionMemory()) {
@@ -652,7 +653,7 @@ public:
   [[nodiscard]] TextDecodeStep DecodeStep(
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler) const override {
-    if (!use_mtp_ || max_tokens == 1) {
+    if (!speculative_ || max_tokens == 1) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     if (max_tokens == 0) {
@@ -727,7 +728,7 @@ public:
 
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const override {
-    if (decodes.size() < 2 || !use_mtp_) {
+    if (decodes.size() < 2 || !speculative_) {
       return TextModelRunner::DecodeBatch(decodes);
     }
     const auto count = decodes.size();
@@ -824,6 +825,8 @@ private:
   std::shared_ptr<QwenFlashNextModel> model_;
   std::uint32_t max_context_;
   bool use_mtp_;
+  /// MTP or DFlash2 sessions (speculative decoding).
+  bool speculative_;
   std::uint32_t max_draft_tokens_;
   cache::Identity component_identity_;
 };
@@ -874,12 +877,19 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   }
   const bool use_mtp =
       options.speculative.backend == ext::TextSpeculativeBackend::kMtp;
+  const bool use_dflash =
+      options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
   if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
-      !use_mtp) {
+      !use_mtp && !use_dflash) {
     if (error)
       *error =
-          "Qwen3.8-Flash-Next HTTP models support only MTP speculative "
+          "Qwen3.8-Flash-Next HTTP models support MTP and DFlash2 speculative "
           "decoding";
+    return nullptr;
+  }
+  if (use_dflash && options.speculative.draft_model_path.empty()) {
+    if (error)
+      *error = "Qwen3.8-Flash-Next DFlash2 decoding requires --dflash-model";
     return nullptr;
   }
   if (use_mtp && mtp_path.empty()) {
@@ -888,17 +898,19 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     return nullptr;
   }
   std::string load_error;
-  auto model =
-      Model::Load(options.model_path,
-                  ModelOptions{
-                      .max_context = max_context,
-                      .mtp_model_path = use_mtp ? mtp_path : std::string{},
-                      .vision_model_path = options.vision_model_path,
-                      .decode_concurrency =
-                          DecodeConcurrencyForSessions(options.session_count),
-                      .rope_scaling = rope_scaling,
-                  },
-                  std::move(stages), std::move(weights), &load_error);
+  auto model = Model::Load(
+      options.model_path,
+      ModelOptions{
+          .max_context = max_context,
+          .mtp_model_path = use_mtp ? mtp_path : std::string{},
+          .dflash_model_path =
+              use_dflash ? options.speculative.draft_model_path : std::string{},
+          .vision_model_path = options.vision_model_path,
+          .decode_concurrency =
+              DecodeConcurrencyForSessions(options.session_count),
+          .rope_scaling = rope_scaling,
+      },
+      std::move(stages), std::move(weights), &load_error);
   if (!model) {
     if (error)
       *error = "Failed to load Flash-Next model: " + load_error;
@@ -924,7 +936,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   // until the configured sessions fit, rather than refusing a session count
   // the ordinary verifier width fits.
   if (std::size_t free_bytes = 0, total_bytes = 0;
-      use_mtp && mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
+      (use_mtp || use_dflash) &&
+      mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
     const std::size_t sessions =
         std::max<std::size_t>(options.session_count, 1);
     const auto mode = gufo::core::SessionMode::kSpeculative;

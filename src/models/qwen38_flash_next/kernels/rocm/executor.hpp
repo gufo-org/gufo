@@ -6,6 +6,7 @@
 #include <hipblas/hipblas.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -338,7 +339,42 @@ public:
     /// Per-layer stages (stages.hpp); null runs the GGUF defaults. Must
     /// outlive the executor.
     ext::qwen::flash_next::Stages* stages{nullptr};
+    /// A DFlash2 drafter is attached (dflash2.hpp): speculative sessions
+    /// verify its proposals, and every pass captures its target features
+    /// (DflashFeatures) at the inputs of these layers (the completed outputs
+    /// of layers 5, 15, 25, 35 and 45); all zero: none.
+    std::array<std::uint32_t, 5> dflash2_layers{};
   };
+
+  /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
+  /// the four-stream mean of the residual at each capture layer, for pass
+  /// rows [first, first + rows).
+  struct DflashFeatures {
+    const _Float16* data{nullptr};
+    std::uint32_t first{0};
+    std::uint32_t rows{0};
+  };
+  /// Most rows of a prompt pass whose features are kept: the last ones
+  /// (the drafter's context window).
+  static constexpr std::uint32_t kDflashPrefillRows = 2048;
+  [[nodiscard]] bool dflash2() const noexcept {
+    return options_.dflash2_layers[0] != 0;
+  }
+  /// Whether speculative sessions are possible (MTP or DFlash2).
+  [[nodiscard]] bool speculative() const noexcept {
+    return has_mtp() || dflash2();
+  }
+  /// The last prompt pass's (`prompt`; empty after ClearDflashFeatures
+  /// until one captures them) or other pass's features. Other passes replay
+  /// captured graphs without the host: their rows [0, n) (n <= kWideRows)
+  /// are always at the start of the small buffer.
+  [[nodiscard]] DflashFeatures LastDflashFeatures(bool prompt) const noexcept {
+    return prompt ? dflash_last_[1]
+                  : DflashFeatures{dflash_small_, 0, kWideRows};
+  }
+  void ClearDflashFeatures(bool prompt) const noexcept {
+    dflash_last_[prompt ? 1 : 0] = {};
+  }
 
   ~Executor();
   [[nodiscard]] hipStream_t stream() const noexcept { return stream_; }
@@ -463,8 +499,9 @@ public:
   /// parks these rows of the prefill pass it interrupts.
   static constexpr std::uint32_t kHookParkedRows = kWideRows;
   [[nodiscard]] std::uint32_t max_copy_rows() const noexcept {
-    return has_mtp() ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
-                     : 0;
+    return speculative()
+               ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
+               : 0;
   }
   /// Caps max_copy_rows() before any session is created, so the wide
   /// rollback rows fit beside the configured sessions.
@@ -1173,6 +1210,17 @@ private:
   /// Rows of the pending wide verification, or 0.
   mutable std::uint32_t wide_rows_{0};
   std::uint32_t copy_rows_cap_{kWideRows};
+  /// DFlash2 feature rows (Options::dflash2_layers): decode, verification
+  /// and batched passes (at most kWideRows rows), and prompt passes (their
+  /// last kDflashPrefillRows rows), separate so a decode step between a
+  /// prompt pass's layer groups keeps the prompt's rows.
+  _Float16* dflash_small_{nullptr};
+  _Float16* dflash_wide_{nullptr};
+  mutable std::array<DflashFeatures, 2> dflash_last_{};
+  /// Captures layer `il`'s input features of rows [row0, row0 + n) of
+  /// `res` when `il` is a DFlash2 layer (call after its attention mixer).
+  void CaptureDflash(std::uint32_t il, const float* res, std::uint32_t row0,
+                     std::uint32_t n, bool wide) const;
   /// Compact sampled candidates of a wide verification's rows.
   mutable std::vector<std::vector<sampling::LogitCandidate>> wide_candidates_;
   bool EnsureWideSegments(std::uint32_t segments, std::string* error) const;

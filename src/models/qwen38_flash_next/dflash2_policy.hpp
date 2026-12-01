@@ -1,0 +1,185 @@
+// Adaptive DFlash2 verification width for Qwen3.8 Flash-Next (host only).
+//
+// A cycle proposes up to seven tokens in one drafter pass (a fixed cost, about
+// a tenth of a decode step), then verifies the anchor plus the first W of
+// them in one target pass whose cost grows with W. The width maximises the
+// expected emitted tokens per cost: the drafter's own probability of each
+// proposal, mapped through an acceptance calibration that keeps learning from
+// the outcomes, gives the chance that a prefix survives. The costs are a
+// fixed table, never request timings, so a seeded sampled request replays the
+// same widths (MtpLengthController's rule). None of this changes a greedy
+// token: verification is exact.
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace gufo::models::qwen38_flash_next {
+
+/// P(accepted | the drafter's probability), as running counts that start
+/// from a measured prior. Tenths below 0.9, then bins by how close to 1.
+class Dflash2Calibration {
+public:
+  static constexpr std::size_t kBins = 14;
+  /// The Inkling 2 Mini DFlash2 drafter's measured priors (PR #1527; the
+  /// same architecture and training recipe).
+  explicit Dflash2Calibration(bool sampled = false)
+      : Dflash2Calibration(
+            sampled ? std::array<double, kBins>{0.18, 0.34, 0.43, 0.47, 0.53,
+                                                0.54, 0.57, 0.66, 0.70, 0.75,
+                                                0.78, 0.87, 0.91, 0.98}
+                    : std::array<double, kBins>{0.10, 0.25, 0.22, 0.28, 0.44,
+                                                0.50, 0.52, 0.64, 0.74, 0.82,
+                                                0.89, 0.93, 0.98, 0.99}) {}
+  explicit Dflash2Calibration(const std::array<double, kBins>& prior) {
+    for (std::size_t b = 0; b < kBins; ++b) {
+      seen_[b] = kPriorWeight;
+      hit_[b] = kPriorWeight * prior[b];
+    }
+  }
+  [[nodiscard]] double Estimate(float p) const {
+    const std::size_t b = Bin(p);
+    return hit_[b] / seen_[b];
+  }
+  void Observe(float p, bool accepted) {
+    const std::size_t b = Bin(p);
+    seen_[b] += 1;
+    hit_[b] += accepted ? 1 : 0;
+    if (seen_[b] > kWindow) {  // forget slowly
+      seen_[b] *= 0.5;
+      hit_[b] *= 0.5;
+    }
+  }
+
+private:
+  static constexpr double kPriorWeight = 16, kWindow = 1024;
+  static std::size_t Bin(float p) {
+    if (p != p)  // NaN: the lowest bin
+      p = 0.f;
+    if (p < 0.9f)
+      return static_cast<std::size_t>(std::clamp(p * 10.f, 0.f, 8.f));
+    constexpr std::array<float, 4> edge{0.95f, 0.98f, 0.99f, 0.998f};
+    std::size_t b = 9;
+    for (const float e : edge)
+      b += p >= e ? 1 : 0;
+    return b;
+  }
+  std::array<double, kBins> seen_{}, hit_{};
+};
+
+/// Cycle costs in milliseconds (gfx1151, Q4 target), measured with HTTP
+/// decode at short context (2026-12-01): a verification pass over `rows`
+/// rows of `sessions` sessions, and the drafter's pass over the sessions'
+/// blocks. A session's one-row step is an ordinary decode; each further row
+/// adds the experts it routes to (fewer new ones as the union fills). The
+/// context term follows the MTP tables' measured slopes. Fixed, never request
+/// timings: a seeded sampled request replays the same widths.
+struct Dflash2Costs {
+  static constexpr int kMaxRows = 64;
+  [[nodiscard]] static double Verify(int rows, std::uint32_t context = 0,
+                                     int sessions = 1) {
+    // one session: measured per width (1..8 rows)
+    static constexpr std::array<double, 9> kOne{0.0,  31.6, 37.0, 41.7, 45.9,
+                                                50.0, 53.5, 58.3, 63.0};
+    // sessions x one row, then the per-row slope of a batch
+    static constexpr std::array<double, 9> kBase{0.0,  31.6, 46.8, 53.4, 65.0,
+                                                 76.7, 85.6, 94.5, 95.5};
+    sessions = std::clamp(sessions, 1, 8);
+    rows = std::max(rows, sessions);
+    double ms;
+    if (sessions == 1 && rows <= 8) {
+      ms = kOne[rows];
+    } else {
+      const double slope = sessions <= 3 ? 4.8 : sessions == 4 ? 4.5 : 4.15;
+      ms = kBase[sessions] + slope * (rows - sessions);
+    }
+    const double k = std::min<double>(context, 262144) / 4096.0;
+    ms += k * (0.03 * kBase[sessions] + 0.12 * (rows - sessions));
+    return ms;
+  }
+  [[nodiscard]] static double Draft(int sessions) {
+    return 3.0 + 0.9 * (std::max(sessions, 1) - 1);
+  }
+};
+
+/// The number of drafts (0 .. n) to verify after drafting n, given each
+/// draft's probability: argmax over W of E[emitted] / cost, with E = 1 + the
+/// survival of each prefix and cost = the drafting already spent +
+/// Verify(W + 1).
+[[nodiscard]] inline int ChooseDflash2Width(const float* p, int n,
+                                            const Dflash2Calibration& cal,
+                                            std::uint32_t context,
+                                            double draft_ms) {
+  double survive = 1, expect = 1;
+  int best = 0;
+  double best_rate = 1 / (draft_ms + Dflash2Costs::Verify(1, context));
+  for (int w = 1; w <= n; ++w) {
+    survive *= cal.Estimate(p[w - 1]);
+    expect += survive;
+    const double rate =
+        expect / (draft_ms + Dflash2Costs::Verify(w + 1, context));
+    if (rate > best_rate) {
+      best_rate = rate;
+      best = w;
+    }
+  }
+  return best;
+}
+
+/// Widths of a batched cycle (several sessions in one verification pass):
+/// rows go one at a time to the session whose next draft is the most likely
+/// to survive, and the row count that maximises E[emitted] / (draft +
+/// Verify(rows)) is kept. `fixed_rows` rows of `fixed_sessions` other
+/// sessions share the pass (each counted as one emitted token).
+inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
+                                     const int* n,
+                                     const Dflash2Calibration* const* cal,
+                                     std::uint32_t context, double draft_ms,
+                                     int* w, int fixed_rows = 0,
+                                     int fixed_sessions = 0) {
+  const int all = sessions + fixed_sessions;
+  std::array<double, 8> survive{};
+  std::array<int, 8> at{};
+  std::array<int, Dflash2Costs::kMaxRows + 1> order{};
+  for (int i = 0; i < sessions; ++i) {
+    survive[i] = 1;
+    w[i] = 0;
+  }
+  int rows = sessions + fixed_rows;
+  double expect = sessions + fixed_rows;
+  double best_rate =
+      expect / (draft_ms + Dflash2Costs::Verify(rows, context, all));
+  int best_rows = rows;
+  while (rows < Dflash2Costs::kMaxRows) {
+    int pick = -1;
+    double gain = 0;
+    for (int i = 0; i < sessions; ++i) {
+      if (at[i] >= n[i])
+        continue;
+      const double g = survive[i] * cal[i]->Estimate(p[i][at[i]]);
+      if (pick < 0 || g > gain) {
+        pick = i;
+        gain = g;
+      }
+    }
+    if (pick < 0)
+      break;
+    survive[pick] *= cal[pick]->Estimate(p[pick][at[pick]]);
+    ++at[pick];
+    order[rows] = pick;
+    ++rows;
+    expect += gain;
+    const double rate =
+        expect / (draft_ms + Dflash2Costs::Verify(rows, context, all));
+    if (rate > best_rate) {
+      best_rate = rate;
+      best_rows = rows;
+    }
+  }
+  for (int r = sessions + fixed_rows; r < best_rows; ++r)
+    ++w[order[r]];
+}
+
+}  // namespace gufo::models::qwen38_flash_next
