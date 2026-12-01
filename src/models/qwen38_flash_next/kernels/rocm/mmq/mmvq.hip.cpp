@@ -141,6 +141,11 @@ __launch_bounds__(32, 1) static __global__
 // eight inputs takes two parts per product: columns 0-7 hold parts 0 and 2
 // of its inputs, columns 8-15 parts 1 and 3 (the same sums, at half the
 // products and conversions of a full tile).
+// With `biased` sums each product starts at 1.5 * 2^23, so its integer bits
+// read as the float 1.5 * 2^23 + dot (|dot| <= 2^17 < 2^22). One fma with
+// the exact -d0 * 1.5 * 2^23 (d0 has 11 significant bits) then rounds
+// d0 * dot once, as d0 * float(dot) does, without the conversion. Two plain
+// tiles keep the conversion: their multiplies already pair (VOPD).
 template<int token_tiles, bool ragged, bool grouped = false,
          bool packed = false>
 __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
@@ -163,6 +168,16 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
   static_assert(!packed || !ragged);
   float acc[token_tiles][4][8]{};
   float acc_packed[2][8]{};
+  constexpr bool biased = token_tiles != 2 || packed;
+  constexpr int kBias = 0x4B400000;  // 1.5 * 2^23
+  constexpr Int8 start = biased ? Int8{kBias, kBias, kBias, kBias, kBias,
+                                       kBias, kBias, kBias}
+                                : Int8{};
+  // d0 * dot from a product: see `biased` above
+  const auto scaled = [](float d0, int dot, float bias) {
+    return biased ? __fmaf_rn(d0, __int_as_float(dot), bias)
+                  : __fmul_rn(d0, float(dot));
+  };
   const int odd = sub / 8;  // a packed column's part parity
   const int packed_token = min(token_tiles * 16 + sub % 8, tokens - 1);
   for (int kb = wave; kb < blocks; kb += 8) {
@@ -172,6 +187,10 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
 #pragma unroll
     for (int i = 0; i < 8; ++i)
       scales[i] = __shfl(scale, 2 * i + half, 32);
+    float bias[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      bias[i] = __fmul_rn(scales[i], -12582912.0f);
     Int4 codes[4];
 #pragma unroll
     for (int part = 0; part < 4; ++part)
@@ -188,13 +207,13 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
       for (int part = 0; part < 4; ++part) {
         const Int4 values = {get_int_b4(x->qs, 2 * part),
                               get_int_b4(x->qs, 2 * part + 1), 0, 0};
-        Int8 dots{};
+        Int8 dots = start;
         dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, codes[part], true, values, dots, false);
 #pragma unroll
         for (int i = 0; i < 8; ++i)
           acc[tile][part][i] =
-              __fmaf_rn(x_scale, __fmul_rn(scales[i], float(dots[i])),
+              __fmaf_rn(x_scale, scaled(scales[i], dots[i], bias[i]),
                         acc[tile][part][i]);
       }
     }
@@ -210,13 +229,13 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
         const int a0 = get_int_b4(x->qs, 2 * part);
         const int a1 = get_int_b4(x->qs, 2 * part + 1);
         const Int4 values = odd ? Int4{0, 0, a0, a1} : Int4{a0, a1, 0, 0};
-        Int8 dots{};
+        Int8 dots = start;
         dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, two_parts, true, values, dots, false);
 #pragma unroll
         for (int i = 0; i < 8; ++i)
           acc_packed[pair][i] =
-              __fmaf_rn(x_scale, __fmul_rn(scales[i], float(dots[i])),
+              __fmaf_rn(x_scale, scaled(scales[i], dots[i], bias[i]),
                         acc_packed[pair][i]);
       }
     }
