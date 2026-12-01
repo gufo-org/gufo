@@ -23,16 +23,17 @@ namespace gufo::models::qwen38_flash_next {
 class Dflash2Calibration {
 public:
   static constexpr std::size_t kBins = 14;
-  /// The Inkling 2 Mini DFlash2 drafter's measured priors (PR #1527; the
-  /// same architecture and training recipe).
+  /// Priors measured on this drafter with every draft verified (8 chat
+  /// prompts x 400 tokens and 4 three-turn conversations, greedy; the same
+  /// prompts seeded at the default sampling, smoothed to rise with the bin).
   explicit Dflash2Calibration(bool sampled = false)
       : Dflash2Calibration(
-            sampled ? std::array<double, kBins>{0.18, 0.34, 0.43, 0.47, 0.53,
-                                                0.54, 0.57, 0.66, 0.70, 0.75,
-                                                0.78, 0.87, 0.91, 0.98}
-                    : std::array<double, kBins>{0.10, 0.25, 0.22, 0.28, 0.44,
-                                                0.50, 0.52, 0.64, 0.74, 0.82,
-                                                0.89, 0.93, 0.98, 0.99}) {}
+            sampled ? std::array<double, kBins>{0.34, 0.40, 0.43, 0.48, 0.50,
+                                                0.55, 0.58, 0.61, 0.66, 0.73,
+                                                0.78, 0.82, 0.88, 0.95}
+                    : std::array<double, kBins>{0.10, 0.34, 0.19, 0.30, 0.39,
+                                                0.50, 0.54, 0.62, 0.71, 0.85,
+                                                0.89, 0.93, 0.96, 0.99}) {}
   explicit Dflash2Calibration(const std::array<double, kBins>& prior) {
     for (std::size_t b = 0; b < kBins; ++b) {
       seen_[b] = kPriorWeight;

@@ -82,6 +82,48 @@ request decode rates. C1 cross-checks the single-user table.
 
 ![Multiple users, MTP](artifacts/charts/multi-mtp.svg)
 
+## DFlash2 against MTP (December 1, 2026)
+
+HTTP decode, gfx1151, UD-Q4_K_XL target; DFlash2 is incoai's Q4_K_M drafter,
+MTP the shared Q8_0 head on main `9ed257a7`. Eight chat prompts (code, prose,
+Italian, JSON, C++, math, rewrite, reasoning; thinking on), geometric mean of
+per-request decode tok/s; concurrent rows are the aggregate of each wave
+(`--sessions 8 --context 65536`: MTP does not fit eight 262,144-token
+sessions). Greedy outputs are identical across AR, MTP and DFlash2 in every
+cell.
+
+| Workload | AR | MTP | DFlash2 | DFlash2 vs MTP |
+| --- | ---: | ---: | ---: | ---: |
+| C1 greedy, 400 tokens | 31.9 | 63.1 | 65.5 | +3.8% |
+| C1 sampled (default), seed 100 | | 56.7 | 63.1 | +11.3% |
+| C1 sampled (default), seed 200 | | 57.8 | 61.8 | +6.9% |
+| C4 greedy, 300 tokens (two waves) | | 75.4 / 81.5 | 86.0 / 83.6 | +9.8% |
+| C4 sampled, seed 7 | | 64.9 / 66.2 | 87.4 / 79.7 | +27% |
+| C8 greedy, 300 tokens | 81.9 | 89.6 | 102.1 | +14.0% |
+| C8 sampled, seed 9 | | 81.3 | 100.1 | +23.1% |
+| C1 greedy, 8K shared context | | 62.8 | 63.9 | +1.8% |
+| C1 greedy, 30K shared context | | 62.3 | 61.7 | −1.0% |
+| C4 greedy, 30K (per-request geomean) | | 24.5 | 27.8 | +13% |
+| 4 interleaved 3-turn chats, turn 1 / 2 / 3 | | 58.5 / 52.3 / 55.4 | 59.4 / 52.9 / 52.2 | +1.5% / +1.1% / −5.8% |
+
+DFlash2 proposes seven tokens in 2.9 ms (drafter layers 1.70 ms, Q2_K head
+shortlist and rescoring 1.14 ms, selector 0.06 ms) where MTP pays about
+4.8 ms per proposal; one-session verification costs 37.0 / 41.7 / 45.9 /
+50.0 / 53.5 / 58.3 / 63.0 ms for 2..8 rows. A C1 greedy cycle averages
+51.9 ms and 3.31 tokens. Eight sessions share a 6.5 ms draft pass, and a
+verification of n sessions costs 31.6 (1) .. 95.5 (8) ms plus about 4.2 ms
+per further row. Where MTP leads (deep shared contexts, follow-up turns that
+rework earlier answers), its full-context head accepts more of its drafts
+(for example 69% against 51% in the third turn of the JSON chat).
+
+Width-policy replays of full-width traces (every draft verified) put the
+calibrated policy within 1% of the best fixed gate and 16% below a perfect
+predictor; faster-forgetting calibrations, per-position calibration and cost
+scaling were all within ±0.5%. Restoring the cached drafter window gained
+3–4% on interleaved chats' later turns and nothing measurable on single
+deep prompts. Capturing the drafter's proposal as a HIP graph did not change
+C1 speed (65.57 against 65.55): the GPU is not launch bound there.
+
 ## Loading time
 
 C1, context capacity 262144, MTP. Cold target/sidecar files to HTTP readiness.
