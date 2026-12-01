@@ -3,10 +3,10 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <gufo/ext/json.hpp>
 #include <sstream>
 
 #include "src/models/qwen3_reranker/config.hpp"
-#include "src/models/qwen3_reranker/mini_json.hpp"
 
 namespace gufo::models::qwen3_reranker {
 namespace {
@@ -52,12 +52,12 @@ bool ProbeQwen3Reranker(std::string_view model_root) {
     std::string cfg;
     if (!Slurp(root / "config.json", &cfg))
       return false;
-    const json::Value v = json::Parse(cfg);
-    const json::Value* arch = v.Find("architectures");
+    const json::Value v = json::parse(cfg);
+    const json::Value* arch = v.find("architectures");
     bool is_qwen3 = false;
-    if (arch != nullptr && arch->IsArray()) {
-      for (const auto& a : arch->arr)
-        is_qwen3 = is_qwen3 || (a.IsString() && a.str == "Qwen3ForCausalLM");
+    if (arch != nullptr && arch->is_array()) {
+      for (const auto& a : arch->items())
+        is_qwen3 = is_qwen3 || (a.is_string() && a.str() == "Qwen3ForCausalLM");
     }
     if (!is_qwen3)
       return false;

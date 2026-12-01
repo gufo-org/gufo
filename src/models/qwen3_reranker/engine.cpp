@@ -3,15 +3,17 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <gufo/ext/safetensors.hpp>
 #include <stdexcept>
 
 #include "src/models/qwen3_reranker/hip/kernels.hpp"
-#include "src/models/qwen3_reranker/mini_json.hpp"
 
 namespace gufo::models::qwen3_reranker {
 namespace {
@@ -210,46 +212,33 @@ void Engine::Impl::LoadWeights(const std::string& dir) {
   std::ifstream f(path, std::ios::binary);
   if (!f)
     throw std::runtime_error("cannot open " + path);
-  std::uint64_t hlen = 0;
-  f.read(reinterpret_cast<char*>(&hlen), 8);
-  if (!f || hlen == 0 || hlen > (std::uint64_t{32} << 20))
-    throw std::runtime_error("bad safetensors header length");
-  std::string header(hlen, '\0');
-  f.read(header.data(), static_cast<std::streamsize>(hlen));
-  const json::Value hv = json::Parse(header);
-  const std::uint64_t base = 8 + hlen;
+  // The core reader checks the header (types, shapes, extents, tiling); the
+  // tensor bytes are read from the file below.
+  const std::uint64_t file_size = std::filesystem::file_size(path);
+  std::array<std::byte, safetensors::kLengthBytes> prefix{};
+  f.read(reinterpret_cast<char*>(prefix.data()),
+         static_cast<std::streamsize>(prefix.size()));
+  if (!f)
+    throw std::runtime_error("cannot read " + path);
+  const std::uint64_t hlen = safetensors::HeaderLength(prefix, file_size);
+  std::vector<std::byte> header_bytes(static_cast<std::size_t>(hlen));
+  f.read(reinterpret_cast<char*>(header_bytes.data()),
+         static_cast<std::streamsize>(hlen));
+  if (!f)
+    throw std::runtime_error("cannot read the header of " + path);
+  const safetensors::Header header =
+      safetensors::ParseHeader(header_bytes, file_size);
+  const std::uint64_t base = header.payload_offset;
 
   struct Info {
     std::uint64_t b{0}, e{0};
     std::vector<std::uint64_t> shape;
   };
   std::map<std::string, Info> tensors;
-  for (const auto& kv : hv.obj) {
-    if (kv.first == "__metadata__")
-      continue;
-    const json::Value* dt = kv.second.Find("dtype");
-    if (!dt || dt->str != "BF16")
-      throw std::runtime_error("tensor " + kv.first + " is not BF16");
-    const json::Value* off = kv.second.Find("data_offsets");
-    const json::Value* sh = kv.second.Find("shape");
-    if (!off || off->arr.size() != 2 || !sh)
-      throw std::runtime_error("bad tensor entry " + kv.first);
-    Info i;
-    i.b = static_cast<std::uint64_t>(off->arr[0].num);
-    i.e = static_cast<std::uint64_t>(off->arr[1].num);
-    std::uint64_t elems = 1;
-    for (const auto& d : sh->arr) {
-      const auto dim = static_cast<std::uint64_t>(d.num);
-      i.shape.push_back(dim);
-      if (dim != 0 && elems > (std::uint64_t{1} << 40) / dim)
-        throw std::runtime_error("bad shape for " + kv.first);
-      elems *= dim;
-    }
-    if (i.e < i.b || i.e - i.b != elems * 2) {
-      throw std::runtime_error("tensor " + kv.first +
-                               ": data_offsets do not match shape x 2 bytes");
-    }
-    tensors[kv.first] = i;
+  for (const safetensors::Tensor& t : header.tensors) {
+    if (t.dtype != safetensors::Dtype::kBF16)
+      throw std::runtime_error("tensor " + t.name + " is not BF16");
+    tensors[t.name] = Info{t.begin, t.end, t.shape};
   }
   std::vector<char> staging;
   auto read = [&](const std::string& name,

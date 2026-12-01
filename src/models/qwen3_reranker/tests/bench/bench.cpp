@@ -12,13 +12,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <gufo/ext/json.hpp>
 #include <numeric>
 #include <random>
 #include <set>
 #include <sstream>
 
 #include "src/models/qwen3_reranker/engine.hpp"
-#include "src/models/qwen3_reranker/mini_json.hpp"
 
 using namespace gufo::models::qwen3_reranker;
 
@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
   std::ifstream f(ids_path);
   std::stringstream ss;
   ss << f.rdbuf();
-  const auto root = json::Parse(ss.str());
+  const auto root = gufo::json::parse(ss.str());
   std::set<std::string> want;
   if (!only.empty()) {
     std::stringstream os(only);
@@ -85,13 +85,13 @@ int main(int argc, char** argv) {
   }
   std::vector<std::string> names;
   std::vector<std::vector<std::int32_t>> seqs;
-  for (const auto& kv : root.obj) {
+  for (const auto& kv : root.members()) {
     if (!want.empty() && !want.count(kv.first))
       continue;
     names.push_back(kv.first);
     std::vector<std::int32_t> s;
-    for (const auto& v : kv.second.arr)
-      s.push_back(static_cast<std::int32_t>(v.num));
+    for (const auto& v : kv.second.items())
+      s.push_back(static_cast<std::int32_t>(v.as_double()));
     seqs.push_back(std::move(s));
   }
   std::vector<std::size_t> perm(names.size());

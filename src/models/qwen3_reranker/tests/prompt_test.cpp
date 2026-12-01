@@ -6,10 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <gufo/ext/json.hpp>
 #include <map>
 #include <sstream>
-
-#include "src/models/qwen3_reranker/mini_json.hpp"
 
 using namespace gufo::models::qwen3_reranker;
 
@@ -52,27 +51,27 @@ int main() {
               total_sets = 0;
   for (const char* set : {"g120", "g40", "long"}) {
     const std::string gd = std::string(gold) + "/" + set;
-    const auto pairs = json::Parse(Slurp(gd + "/pairs.json"));
-    const auto hf = json::Parse(Slurp(gd + "/hf_ids.json"));
-    const auto ref = json::Parse(Slurp(gd + "/ref_fp32.json"));
+    const auto pairs = gufo::json::parse(Slurp(gd + "/pairs.json"));
+    const auto hf = gufo::json::parse(Slurp(gd + "/hf_ids.json"));
+    const auto ref = gufo::json::parse(Slurp(gd + "/ref_fp32.json"));
     ++total_sets;
-    for (const auto& p : pairs.arr) {
-      const std::string id = p.Find("id")->str;
-      const json::Value* want = hf.Find(id);
+    for (const auto& p : pairs.items()) {
+      const std::string id = p.find("id")->str();
+      const gufo::json::Value* want = hf.find(id);
       Expect(want != nullptr, "golden ids for " + id);
       if (!want)
         continue;
       const auto built =
-          pb->Build(p.Find("query")->str, p.Find("instruction")->str,
-                    p.Find("document")->str);
+          pb->Build(p.find("query")->str(), p.find("instruction")->str(),
+                    p.find("document")->str());
       std::vector<std::int32_t> w;
-      for (const auto& v : want->arr)
-        w.push_back(static_cast<std::int32_t>(v.num));
+      for (const auto& v : want->items())
+        w.push_back(static_cast<std::int32_t>(v.as_double()));
       Expect(built.ids == w, std::string(set) + " ids equal HF for " + id +
                                  " (" + std::to_string(built.ids.size()) +
                                  " vs " + std::to_string(w.size()) + ")");
       Expect(static_cast<double>(built.ids.size()) ==
-                 ref.Find(id)->Find("n_tokens")->num,
+                 ref.find(id)->find("n_tokens")->as_double(),
              "token count equals the fp32 run for " + id);
       truncated += built.truncated;
       if (w.size() == 705)
@@ -81,8 +80,8 @@ int main() {
       // "<Document>:" of the full sequence equal the tokens of that prefix
       // string tokenized on its own.
       const std::string head =
-          std::string("<Instruct>: ") + p.Find("instruction")->str +
-          "\n<Query>: " + p.Find("query")->str + "\n<Document>:";
+          std::string("<Instruct>: ") + p.find("instruction")->str() +
+          "\n<Query>: " + p.find("query")->str() + "\n<Document>:";
       const auto hp = pb->Encode(head);
       bool prefix_ok = built.ids.size() >= pb->prefix_ids().size() + hp.size();
       for (std::size_t i = 0; prefix_ok && i < hp.size(); ++i)

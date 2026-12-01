@@ -12,13 +12,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <gufo/ext/json.hpp>
 #include <map>
 #include <numeric>
 #include <random>
 #include <set>
 #include <sstream>
-
-#include "src/models/qwen3_reranker/mini_json.hpp"
 
 using namespace gufo::models::qwen3_reranker;
 
@@ -84,21 +83,21 @@ bool LoadSet(const std::string& dir, const std::string& name, bool full,
              std::size_t max_tokens, Set* s) {
   s->name = name;
   const std::string d = dir + "/" + name;
-  const auto ids = json::Parse(Slurp(d + "/hf_ids.json"));
-  const auto ref = json::Parse(Slurp(d + "/ref_fp32.json"));
-  const auto pairs = json::Parse(Slurp(d + "/pairs.json"));
+  const auto ids = gufo::json::parse(Slurp(d + "/hf_ids.json"));
+  const auto ref = gufo::json::parse(Slurp(d + "/ref_fp32.json"));
+  const auto pairs = gufo::json::parse(Slurp(d + "/pairs.json"));
   std::map<std::string, std::string> qset;
-  for (const auto& p : pairs.arr)
-    qset[p.Find("id")->str] = p.Find("set")->str;
-  for (const auto& kv : ids.obj) {
-    if (!full && kv.second.arr.size() > max_tokens)
+  for (const auto& p : pairs.items())
+    qset[p.find("id")->str()] = p.find("set")->str();
+  for (const auto& kv : ids.members()) {
+    if (!full && kv.second.items().size() > max_tokens)
       continue;
     s->ids.push_back(kv.first);
     std::vector<std::int32_t> q;
-    for (const auto& v : kv.second.arr)
-      q.push_back(static_cast<std::int32_t>(v.num));
+    for (const auto& v : kv.second.items())
+      q.push_back(static_cast<std::int32_t>(v.as_double()));
     s->seqs.push_back(std::move(q));
-    s->ref.push_back(ref.Find(kv.first)->Find("margin")->num);
+    s->ref.push_back(ref.find(kv.first)->find("margin")->as_double());
     s->query.push_back(qset[kv.first]);
   }
   return !s->ids.empty();

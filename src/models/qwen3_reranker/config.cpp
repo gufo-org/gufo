@@ -1,9 +1,9 @@
 #include "src/models/qwen3_reranker/config.hpp"
 
+#include <exception>
 #include <fstream>
+#include <gufo/ext/json.hpp>
 #include <sstream>
-
-#include "src/models/qwen3_reranker/mini_json.hpp"
 
 namespace gufo::models::qwen3_reranker {
 namespace {
@@ -29,10 +29,10 @@ bool ReadModelConfig(const std::string& dir, ModelConfig* cfg,
     return false;
   }
   try {
-    const json::Value v = json::Parse(text);
+    const json::Value v = json::parse(text);
     auto num = [&](const char* key, double dflt) {
-      const json::Value* f = v.Find(key);
-      return (f && f->IsNumber()) ? f->num : dflt;
+      const json::Value* f = v.find(key);
+      return (f != nullptr && f->is_number()) ? f->as_double() : dflt;
     };
     cfg->layers = static_cast<int>(num("num_hidden_layers", 0));
     cfg->hidden = static_cast<int>(num("hidden_size", 0));
@@ -43,9 +43,8 @@ bool ReadModelConfig(const std::string& dir, ModelConfig* cfg,
     cfg->vocab = static_cast<int>(num("vocab_size", 0));
     cfg->eps = static_cast<float>(num("rms_norm_eps", 1e-6));
     cfg->rope_theta = num("rope_theta", 1e6);
-    const json::Value* tie = v.Find("tie_word_embeddings");
-    cfg->tied =
-        tie != nullptr && tie->kind == json::Value::Kind::kBool ? tie->b : true;
+    const json::Value* tie = v.find("tie_word_embeddings");
+    cfg->tied = tie != nullptr && tie->is_bool() ? tie->as_bool() : true;
   } catch (const std::exception& e) {
     if (err)
       *err = std::string("config.json: ") + e.what();
