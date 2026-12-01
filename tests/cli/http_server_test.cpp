@@ -1,5 +1,3 @@
-#include "src/serving/api/http_server.hpp"
-
 #include <atomic>
 #include <cassert>
 #include <cctype>
@@ -28,6 +26,7 @@
 #include "src/core/platform/env.hpp"
 #include "src/core/platform/net.hpp"
 #include "src/core/platform/os_info.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/decision/decision_service.hpp"
 #include "src/serving/embed/embedding_service.hpp"
 #include "src/serving/embed/rerank_service.hpp"

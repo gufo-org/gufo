@@ -4,7 +4,7 @@
 #include <string_view>
 #include <variant>
 
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/vision/video_jobs.hpp"
 
 namespace gufo::server {

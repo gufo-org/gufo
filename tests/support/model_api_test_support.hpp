@@ -6,10 +6,10 @@
 // headers under src/cli/. Excluded from the public extension API and production
 // builds.
 
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/embeddings_api.hpp"
-#include "src/serving/api/http_server.hpp"
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/sdapi.hpp"
 #include "src/serving/audio/asr_service.hpp"

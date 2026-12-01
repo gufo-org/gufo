@@ -25,7 +25,7 @@
 #include "src/core/image.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/ext/video.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/vision/video_jobs.hpp"
 #include "tests/cli/video_api_reference.hpp"

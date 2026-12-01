@@ -19,7 +19,7 @@
 #include "src/cli/provider_options.hpp"
 #include "src/core/json.hpp"
 #include "src/core/platform/os_info.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace {
 using namespace gufo;

@@ -1705,7 +1705,7 @@ and service without a socket, and `TestRerankService` in
 for C++ by `src/core/metrics.hpp`) in the Prometheus text format. A process
 serves one model class, and `HttpServer` answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
-`http_server.cpp` picks the registry once, from the text backend, then the
+`src/serving/api/api_routes.cpp` picks the registry once, from the text backend, then the
 embedding service, then the ASR service, then the rerank service. A server
 with none of them, such as the TTS, image, video and decision servers, answers
 404.

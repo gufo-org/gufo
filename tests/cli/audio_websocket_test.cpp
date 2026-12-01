@@ -31,7 +31,7 @@
 
 #include "src/core/json.hpp"
 #include "src/core/platform/net.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/websocket.hpp"
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/audio_stream.hpp"

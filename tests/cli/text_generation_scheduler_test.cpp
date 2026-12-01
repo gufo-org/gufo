@@ -37,7 +37,7 @@
 #include "src/core/prompt_too_long.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/ledger.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/stop_sequences.hpp"

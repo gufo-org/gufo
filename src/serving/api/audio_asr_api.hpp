@@ -3,7 +3,7 @@
 
 #include <string_view>
 
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/audio/asr_service.hpp"
 
 namespace gufo::server {

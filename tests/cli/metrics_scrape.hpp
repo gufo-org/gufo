@@ -9,7 +9,7 @@
 #include <string_view>
 
 #include "src/core/platform/net.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "tests/cli/http_server_test_support.hpp"
 
 namespace gufo::server::testing {

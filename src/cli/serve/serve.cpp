@@ -34,7 +34,7 @@
 #include "src/core/logging/logging.hpp"
 #include "src/core/platform/shutdown_signal.hpp"
 #include "src/mem/ledger.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/decision/decision_service.hpp"
 #include "src/serving/embed/embedding_service.hpp"

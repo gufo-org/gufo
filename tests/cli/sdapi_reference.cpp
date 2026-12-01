@@ -20,7 +20,7 @@
 #include "src/core/image.hpp"
 #include "src/core/json.hpp"
 #include "src/ext/image.hpp"
-#include "src/serving/api/http_server.hpp"
+#include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server::sdapi_reference {
 namespace {
