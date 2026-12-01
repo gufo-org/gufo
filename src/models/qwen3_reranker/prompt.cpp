@@ -1,21 +1,57 @@
 #include "src/models/qwen3_reranker/prompt.hpp"
 
 #include <fstream>
+#include <gufo/ext/families/qwen/control_tokens/control_tokens.hpp>
 #include <gufo/ext/families/qwen/text/tokenizer.hpp>
 #include <sstream>
 
 namespace gufo::models::qwen3_reranker {
 namespace {
 
-constexpr char kPrefix[] =
-    "<|im_start|>system\nJudge whether the Document meets the requirements "
-    "based on the Query and the "
-    "Instruct provided. Note that the answer can only be \"yes\" or "
-    "\"no\".<|im_end|>\n<|im_start|>user\n";
-constexpr char kSuffix[] =
-    "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+using tokenization::ConcatControlText;
+using tokenization::kImEnd;
+using tokenization::kImStart;
+
+// The model card's template: a system turn, the user turn that holds the body,
+// and an assistant turn with an empty thought, after which the model would
+// answer "yes" or "no".
+constexpr std::string_view kSystemTurn =
+    "system\nJudge whether the Document meets the requirements based on the "
+    "Query and the Instruct provided. Note that the answer can only be "
+    "\"yes\" or \"no\".";
+constexpr std::string_view kNewline = "\n";
+constexpr std::string_view kUserRole = "user\n";
+constexpr std::string_view kAssistantTurn =
+    "assistant\n<think>\n\n</think>\n\n";
+constexpr auto kPrefixText = ConcatControlText<kImStart, kSystemTurn, kImEnd,
+                                               kNewline, kImStart, kUserRole>();
+constexpr auto kSuffixText =
+    ConcatControlText<kImEnd, kNewline, kImStart, kAssistantTurn>();
 
 }  // namespace
+
+std::string_view PromptBuilder::Prefix() {
+  return {kPrefixText.data(), kPrefixText.size()};
+}
+
+std::string_view PromptBuilder::Suffix() {
+  return {kSuffixText.data(), kSuffixText.size()};
+}
+
+std::string PromptBuilder::Body(std::string_view query,
+                                std::string_view instruction,
+                                std::string_view document) {
+  std::string body;
+  body.reserve(document.size() + query.size() + 96);
+  body += "<Instruct>: ";
+  body +=
+      instruction.empty() ? std::string_view(kDefaultInstruction) : instruction;
+  body += "\n<Query>: ";
+  body += query;
+  body += "\n<Document>: ";
+  body += document;
+  return body;
+}
 
 struct PromptBuilder::Impl {
   std::unique_ptr<gufo::tokenization::QwenTokenizer> tok;
@@ -46,8 +82,8 @@ std::unique_ptr<PromptBuilder> PromptBuilder::Load(const std::string& model_dir,
   }
   std::unique_ptr<PromptBuilder> b(new PromptBuilder());
   b->impl_->tok = std::move(tok);
-  b->prefix_ = b->Encode(kPrefix);
-  b->suffix_ = b->Encode(kSuffix);
+  b->prefix_ = b->Encode(Prefix());
+  b->suffix_ = b->Encode(Suffix());
   if (b->prefix_.size() != 39 || b->suffix_.size() != 9) {
     if (err)
       *err = "unexpected template token counts (" +
@@ -72,16 +108,7 @@ BuiltPrompt PromptBuilder::Build(std::string_view query,
                                  std::string_view instruction,
                                  std::string_view document,
                                  int max_tokens) const {
-  std::string body;
-  body.reserve(document.size() + query.size() + 96);
-  body += "<Instruct>: ";
-  body +=
-      instruction.empty() ? std::string_view(kDefaultInstruction) : instruction;
-  body += "\n<Query>: ";
-  body += query;
-  body += "\n<Document>: ";
-  body += document;
-  std::vector<std::int32_t> b = Encode(body);
+  std::vector<std::int32_t> b = Encode(Body(query, instruction, document));
   BuiltPrompt out;
   out.body_tokens = b.size();
   const std::size_t cap =

@@ -42,6 +42,14 @@ public:
                                   std::string_view document,
                                   int max_tokens = kMaxPairTokens) const;
 
+  // The template text around the body (the official snippet's prefix and
+  // suffix strings) and the body itself, before tokenization.
+  [[nodiscard]] static std::string_view Prefix();
+  [[nodiscard]] static std::string_view Suffix();
+  [[nodiscard]] static std::string Body(std::string_view query,
+                                        std::string_view instruction,
+                                        std::string_view document);
+
   [[nodiscard]] const std::vector<std::int32_t>& prefix_ids() const {
     return prefix_;
   }
