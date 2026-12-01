@@ -1846,6 +1846,22 @@ struct ComponentTextCache::Impl {
     // A write a later capture inherits chunks from is not unused: that
     // capture, whose prompt extends it, would fail with it. A chosen write
     // is flagged until discarded, so no capture starts inheriting from it.
+    // The queue may also have moved a superseded write's chunks, which a
+    // capture still inherits, into any queued write: while such chunks are
+    // unwritten, keep every write.
+    {
+      const std::lock_guard lock(mutex);
+      const auto unwritten = [](const auto& dependency) {
+        return !dependency.Written() && !dependency.Lost();
+      };
+      std::erase_if(handed_over, [](const auto& c) { return c.expired(); });
+      if (std::ranges::any_of(handed_over, [&](const auto& weak) {
+            const auto coverage = weak.lock();
+            return coverage &&
+                   std::ranges::any_of(coverage->provides, unwritten);
+          }))
+        return;
+    }
     for (std::size_t i = 0; i < pending_durable.size(); ++i) {
       std::shared_ptr<DurableCapture> capture;
       {

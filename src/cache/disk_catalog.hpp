@@ -129,7 +129,10 @@ public:
   std::size_t FlushUses();
   // Evict an unpinned entry, superseded history before conversation frontiers.
   // Waits once for startup orphan reclamation when it holds the store, then
-  // a still-busy store causes an immediate empty result;
+  // a still-busy store causes an immediate empty result. Callers must not
+  // hold a lock a publisher's staging access or model-idle callback takes.
+  // The wait swallows a reclamation failure, which then counts as reported
+  // (DiskStore::ReclaimOrphans); callers that log it wait first.
   // capacity is credited only after DiskStore's durable retirement succeeds.
   // When `incoming` is provided, never-read non-superseded ancestors of
   // `incoming` are skipped so admission does not evict a checkpoint in favour

@@ -1130,8 +1130,9 @@ struct PersistenceQueue::Impl {
             const auto seen = generation;
             const auto changed = [&] { return stopped || generation != seen; };
             if (preserving) {
-              wake.wait_for(guard, poll, changed);
-              poll = std::min(2 * poll, kPreservationPollMax);
+              poll = wake.wait_for(guard, poll, changed)
+                         ? kPreservationPoll
+                         : std::min(2 * poll, kPreservationPollMax);
             } else
               wake.wait(guard, changed);
           }
@@ -1182,6 +1183,12 @@ struct PersistenceQueue::Impl {
             break;
           }
         }
+        // As for discarded jobs, dependents take over or see the loss
+        // before the completion runs.
+        if (!succeeded) {
+          std::lock_guard guard(mutex);
+          HandOver(*active);
+        }
         if (completed) {
           try {
             completed(active->manifest_.checkpoint, succeeded);
@@ -1194,8 +1201,6 @@ struct PersistenceQueue::Impl {
           std::lock_guard guard(mutex);
           succeeded ? ++stats.completed : ++stats.failed;
           Accumulate(stats.timing, timing);
-          if (!succeeded)
-            HandOver(*active);
           stats.pinned_bytes -= active->pinned_bytes_;
           --stats.pending;
           // Free the job before its admission/pin accounting can be reused.
@@ -1234,6 +1239,17 @@ struct PersistenceQueue::Impl {
           visit(source);
     });
   }
+  // Marks the shared sources a leaving job kept (no heir took them) lost
+  // while still under the mutex, so no submission in between sees them held.
+  static void LoseKept(PersistenceJob& job) {
+    for (auto& source : job.sources_)
+      if (source.dependency_) {
+        auto pending = std::uint8_t{PersistenceDependency::State::kPending};
+        (void)source.dependency_->value.compare_exchange_strong(
+            pending, PersistenceDependency::State::kLost,
+            std::memory_order_acq_rel);
+      }
+  }
   // A job that leaves the queue unwritten for its own reasons (a failed
   // write, a lost dependency) still hands its shared sources to dependents
   // that do not need what it lacked. Under the mutex; `job` is not pending.
@@ -1248,6 +1264,7 @@ struct PersistenceQueue::Impl {
       Unmark();
     }
     failed = nullptr;
+    LoseKept(job);
   }
   void Unmark() {
     ForReleased([](PersistenceSource& source) {
@@ -1664,6 +1681,7 @@ bool PersistenceQueue::DiscardPending(CheckpointId id) {
       } catch (const std::bad_alloc&) {
         impl_->Unmark();
       }
+      Impl::LoseKept(*job);
       impl_->stats.pinned_bytes -= job->pinned_bytes_;
       --impl_->stats.pending;
       ++impl_->stats.superseded;

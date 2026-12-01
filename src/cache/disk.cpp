@@ -1670,24 +1670,28 @@ struct DiskStore::Impl {
       // Conservatively retain every byte as an orphan once the manifest may
       // be durable. Recovery removes manifests durably before payloads.
       // Before that, no manifest refers to the payloads this publication
-      // created (an existing one was refused above): remove them, so a
-      // later write of the same shared chunk, which the persistence queue
-      // hands to a dependent, does not find it taken. Best effort: what
-      // stays is reclaimed as an orphan at startup.
-      if (!manifest_attempted)
+      // created, nor to its temporary manifest (existing files were refused
+      // above, and publications are serialized): remove them, so a later
+      // write of the same shared chunk, which the persistence queue hands to
+      // a dependent, does not find it taken. Outside the index lock, as
+      // retirement removes files. Best effort: what stays is reclaimed as an
+      // orphan at startup.
+      index_guard.unlock();
+      if (!manifest_attempted) {
+        const auto remove = [&](const platform::Directory& dir, DiskFileId id) {
+          try {
+            (void)Remove(dir, DiskFileName(id));
+          } catch (...) {
+          }
+        };
+        remove(temporary, file);
         for (const auto& [key, dependency] : dependencies) {
           if (dependency.attested || (!dependency.buffer && !dependency.source))
             continue;
-          const auto& dir = key.first ? private_files : chunks;
-          if (Referenced(dir, dependency.payload.file))
-            continue;
-          const auto name = DiskFileName(dependency.payload.file);
-          try {
-            (void)Remove(temporary, name);
-            (void)Remove(dir, name);
-          } catch (...) {
-          }
+          remove(temporary, dependency.payload.file);
+          remove(key.first ? private_files : chunks, dependency.payload.file);
         }
+      }
       throw;
     }
   }

@@ -770,7 +770,9 @@ void Failures() {
         (void)store.PublishStream(Id(301), manifest, sources, staging);
       });
       fail_write = -1;
-      assert(store.Entries().empty());
+      // Nothing refers to what it wrote: it is gone, manifest included.
+      assert(store.Entries().empty() && store.Stats().managed_bytes == 0 &&
+             Managed(streamed.path) == 0);
       // Written by the helper, which publishes once nothing fails.
       Directory clean;
       DiskStore published(ledger, clean.path, 1 << 20);
