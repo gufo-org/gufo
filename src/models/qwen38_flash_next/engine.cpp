@@ -1438,12 +1438,8 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
   }
   if (n == 0)
     return;
-  // The batch policy verifies few drafts per session when many share the
-  // pass; proposals past this cap only cost head rows (the head turns
-  // compute bound past 32 rows).
-  const int cap = std::clamp(32 / n, 3, Dflash2::kMaxDraft);
-  for (int g = 0; g < n; ++g)
-    rq[g].n = std::min(rq[g].n, cap);
+  // Every session proposes its whole block: the joint widths use them
+  // (capping eight sessions at four drafts each cost 0.8%, at two 3.5%).
   auto& model = *requests.front().session->model_;
   model.dflash_->Propose(model.executor_->stream(), std::span(rq).first(n));
   std::array<const float*, Dflash2::kMaxSessions> conf{};
