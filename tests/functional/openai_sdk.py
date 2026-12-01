@@ -1523,6 +1523,18 @@ def check_structured_outputs(client, model, checks, vision=False):
                                      "usage": response.usage.to_dict()})
 
 
+def call_limits(complete_tokens, limits):
+    """Token limits that stop inside the model's own call.
+
+    A compact call dialect can finish within a fixed limit (#1545), so each
+    limit stays two tokens below the complete call: neither the closing token
+    nor a counted end-of-turn token can fit.
+    """
+    cap = complete_tokens - 2
+    assert cap >= 1, complete_tokens
+    return sorted({min(limit, cap) for limit in limits})
+
+
 def check_strict_tools(client, model, checks):
     """Strict arguments work without imposing a JSON response on ordinary text."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1572,7 +1584,7 @@ def check_strict_tools(client, model, checks):
     assert all(result["usage"]["prompt_tokens_details"]["cached_tokens"] > 0
                for result in concurrent), concurrent
     record("strict_tool_concurrent_replay", concurrent)
-    for limit in (2, 12):
+    for limit in call_limits(baseline["usage"]["completion_tokens"], (2, 12)):
         partial = chat_result(client, {**sampled, "max_completion_tokens": limit}, True)
         assert partial["finish"] == "length" and not partial["tools"], partial
         # Native DeepSeek calls may begin with ordinary whitespace. No partial
@@ -1657,6 +1669,7 @@ def check_native_tools(client, model, checks, vision=False):
         assert json.loads(calls[0].arguments) == {"value": value}, response
         return calls[0].name, calls[0].arguments
 
+    complete_tokens = None
     for sampled in (False, True):
         request = base if not sampled else {
             **base, "temperature": .7, "top_p": .8, "extra_body": {
@@ -1665,6 +1678,7 @@ def check_native_tools(client, model, checks, vision=False):
                 "repeat_penalty": 1.1}}
         first = client.responses.create(**request)
         expected = signature(first)
+        complete_tokens = complete_tokens or first.usage.output_tokens
         with client.responses.stream(**request) as stream:
             events = list(stream)
             replay = stream.get_final_response()
@@ -1688,7 +1702,7 @@ def check_native_tools(client, model, checks, vision=False):
     signature(followup)
     assert followup.usage.input_tokens_details.cached_tokens > 0, followup
     record("responses_tool_history_cache", followup.to_dict())
-    for limit in (1, 12):
+    for limit in call_limits(complete_tokens, (1, 12)):
         with client.responses.create(
                 **{**base, "max_output_tokens": limit}, stream=True) as stream:
             events = list(stream)
@@ -2097,6 +2111,7 @@ def check_auto_tools(client, model, checks, vision=False):
                    for call in calls), result
         return result["text"], result["reasoning"], calls
 
+    complete_tokens = None
     for sampled in (False, True):
         request = {**common, "temperature": .7 if sampled else 0}
         if sampled:
@@ -2108,6 +2123,7 @@ def check_auto_tools(client, model, checks, vision=False):
         replay = chat_result(client, request, True)
         assert signature(first) == signature(replay), (first, replay)
         assert replay["usage"]["cached_tokens"] > 0, replay
+        complete_tokens = complete_tokens or first["usage"]["completion_tokens"]
         record(f"auto_chat_sampled{sampled}_cache_replay", replay)
     prose = {**common, "messages": [{"role": "user", "content":
              "Do not call any tools. Reply with the single word Hello."}]}
@@ -2125,7 +2141,7 @@ def check_auto_tools(client, model, checks, vision=False):
         "extra_body": {"presence_penalty": 0}}, True)
     signature(thought)
     record("auto_chat_thinking_high", thought)
-    for limit in (2, 12):
+    for limit in call_limits(complete_tokens, (2, 12)):
         result = chat_result(client, {**common, "max_completion_tokens": limit}, True)
         assert result["finish"] == "length" and not result["tools"], result
         record(f"auto_chat_limit{limit}", result)
