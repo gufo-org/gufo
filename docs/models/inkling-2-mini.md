@@ -36,7 +36,7 @@ takes 32 KiB per token and is mapped only as a conversation grows.
 | Mode | Options | What happens |
 | --- | --- | --- |
 | AR | none | The model produces one token per step. |
-| DFlash2 | `--speculative dflash2 --dflash-model PATH` | incoai's DFlash2 drafter proposes seven tokens in one pass, choosing a path through its 16 best candidates per position; one step checks them and keeps those the model agrees with. |
+| DFlash2 | `--dflash-model PATH` | incoai's DFlash2 drafter proposes seven tokens in one pass, choosing a path through its 16 best candidates per position; one step checks them and keeps those the model agrees with. |
 | DSpark | `--dspark-model PATH` | The model's own drafter proposes up to seven tokens (fewer when it is unsure); the step that checks them is the same. |
 
 Both drafters return exactly AR's tokens, greedy or sampled; they change only
