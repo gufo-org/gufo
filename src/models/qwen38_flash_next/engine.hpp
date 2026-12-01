@@ -409,8 +409,10 @@ private:
   /// Whether the chain ends after its latest neural proposal.
   static bool GateStops(const PendingDecode& pending);
   /// Appends copies within the prepared budget, stopping at EOG when enabled.
+  /// `long_match`: a new source needs the sampled match length.
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
-                    std::size_t minimum = 1, bool require_resume = false);
+                    std::size_t minimum = 1, bool require_resume = false,
+                    bool long_match = false);
   bool FinishDecode(const DecodeRequest& request, const PendingDecode& pending,
                     std::string* error_msg);
 
@@ -432,6 +434,10 @@ private:
   std::uint32_t copy_rows_{0};
   /// Whole copies accepted in a row at copy_rows_ (two widen it).
   std::uint32_t copy_streak_{0};
+  /// DFlash2: the request's recent share of accepted copied tokens (decayed
+  /// per copy). Below one half, a new copy source must match as long as a
+  /// sampled one before it replaces the drafter's proposal.
+  float copy_trust_{1.0F};
   SpeculativeStats stats_;
   std::shared_ptr<const qwen::vision::Prompt> image_prompt_;
   [[nodiscard]] std::span<const std::uint8_t> ImageIdentity(

@@ -497,6 +497,7 @@ void Session::ResetDraftPolicy() {
   lookup_.BeginRequest();
   copy_rows_ = 0;
   copy_streak_ = 0;
+  copy_trust_ = 1.0F;
 }
 
 std::uint32_t Session::Position() const noexcept {
@@ -1115,6 +1116,7 @@ bool Session::SyncImpl(
   lookup_.BeginRequest();
   copy_rows_ = 0;
   copy_streak_ = 0;
+  copy_trust_ = 1.0F;
   if (!valid_)
     Reset();
   // Recurrent state cannot be rewound, so any divergence restarts the
@@ -1216,7 +1218,8 @@ void Session::AppendDraft(PendingDecode& pending) {
 }
 
 bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
-                           std::size_t minimum, bool require_resume) {
+                           std::size_t minimum, bool require_resume,
+                           bool long_match) {
   const auto cap = pending.lookup_cap;
   if (pending.chain.size() >= cap) {
     return false;
@@ -1224,11 +1227,12 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   if (stop_at_eos && model_->IsStopToken(pending.chain.back())) {
     return false;
   }
-  const auto match = lookup_.Find(
-      tokens_, pending.chain,
-      pending.sampled ? speculative::PromptLookup<>::kSampledMinMatch
-                      : speculative::PromptLookup<>::kMinMatch,
-      require_resume);
+  const auto match =
+      lookup_.Find(tokens_, pending.chain,
+                   pending.sampled || long_match
+                       ? speculative::PromptLookup<>::kSampledMinMatch
+                       : speculative::PromptLookup<>::kMinMatch,
+                   require_resume);
   if (match.length == 0) {
     return false;
   }
@@ -1605,7 +1609,11 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   // established its source and a full sampled match still holds. New or
   // short matches retain the neural proposal: replacing it based only on
   // shared syntax previously regressed an identical Pi code write by 9%.
-  if (AppendLookup(*pending, stop_at_eos, 3, sampled)) {
+  // DFlash2's drafts are cheap and good: once the request's copies mostly
+  // fail (copy_trust_), a new 12..23-token match no longer displaces them
+  // (thinking-heavy copy prompts +5.5%; resumed copies keep their rule).
+  if (AppendLookup(*pending, stop_at_eos, 3, sampled,
+                   d2 && copy_trust_ < 0.5F)) {
     return defer_head || d2 || DraftCatchUp(anchor, false, error_msg);
   }
   pending->lookup_cap = std::min(pending->lookup_cap, cap);
@@ -1872,6 +1880,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
   if (pending.lookup != 0) {
     lookup_.Observe(pending.lookup_start, pending.lookup,
                     keep - 1 - mtp_accepted);
+    if (mtp_accepted == mtp_drafts)  // the copy was reached
+      copy_trust_ = 0.7F * copy_trust_ +
+                    0.3F * static_cast<float>(keep - 1 - mtp_accepted) /
+                        static_cast<float>(pending.lookup);
     // Only a copy-only cycle that may verify wide sets the width
     // (PrepareDecode): two whole copies in a row at the current width
     // double it, and any rejected copy returns it to the ordinary width.
