@@ -11,7 +11,7 @@ gufo_extension_target(
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
-    gufo_ext_core
+    gufo_core
     gufo::qwen_family
 )
 if(TARGET gufo_qwen3_reranker)
@@ -27,9 +27,9 @@ gufo_extension_target(
     provider.cpp
   LINK_LIBRARIES
     gufo_qwen3_reranker
-    gufo_ext_runtime
-    gufo_ext_core
+    gufo_core
     gufo_ext_hip
+    hip::host
 )
 if(TARGET gufo_qwen3_reranker_hip)
   gufo_extension_hip_sources(gufo_qwen3_reranker_hip SOURCES hip/kernels.hip)
@@ -38,12 +38,12 @@ endif()
 gufo_extension_target(
   NAME qwen3_reranker_probe_test
   SOURCES tests/probe_test.cpp
-  LINK_LIBRARIES gufo_qwen3_reranker gufo_ext_runtime gufo_ext_core
+  LINK_LIBRARIES gufo_qwen3_reranker
 )
 gufo_extension_target(
   NAME qwen3_reranker_prompt_test
   SOURCES tests/prompt_test.cpp
-  LINK_LIBRARIES gufo_qwen3_reranker gufo_ext_runtime gufo_ext_core gufo::qwen_family
+  LINK_LIBRARIES gufo_qwen3_reranker
 )
 
 # GPU tools, run by hand with the model: accuracy and exactness guarantees, and
@@ -51,12 +51,12 @@ gufo_extension_target(
 gufo_extension_target(
   NAME qwen3_reranker_engine_test
   SOURCES tests/engine_test.cpp
-  LINK_LIBRARIES gufo_qwen3_reranker_hip gufo_qwen3_reranker gufo_ext_runtime gufo_ext_core gufo_ext_hip
+  LINK_LIBRARIES gufo_qwen3_reranker_hip
 )
 gufo_extension_target(
   NAME qwen3_reranker_bench
   SOURCES tests/bench/bench.cpp
-  LINK_LIBRARIES gufo_qwen3_reranker_hip gufo_qwen3_reranker gufo_ext_runtime gufo_ext_core gufo_ext_hip
+  LINK_LIBRARIES gufo_qwen3_reranker_hip
 )
 
 foreach(test IN ITEMS qwen3_reranker_prompt_test qwen3_reranker_engine_test)
