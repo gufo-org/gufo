@@ -1,7 +1,7 @@
 //! The JSON parser, a value tree built from its events and a writer that
 //! spells values as C++ `json::Value::dump` does, for Rust callers; and the
 //! C interface of the parser, from whose events `gufo::json::parse`
-//! (src/core/json.cpp) builds its values.
+//! (src/core/json/cpp/json.cpp) builds its values.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 

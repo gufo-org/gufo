@@ -102,11 +102,11 @@ src/cache/slot.hpp
 src/cache/stream.hpp
 src/cache/streaming.hpp
 src/cache/types.hpp
-src/core/audio.hpp
+src/core/audio_decode/cpp/audio.hpp
 src/core/cancellable_gate.hpp
 src/core/crypto/sha256.hpp
-src/core/gguf_identity.hpp
-src/core/gguf_reader.hpp
+src/core/gguf/cpp/gguf_identity.hpp
+src/core/gguf/cpp/gguf_reader.hpp
 src/core/hip/admission_memory.hpp
 src/core/hip/admission_query.hpp
 src/core/hip/component_cache_resources.hpp
@@ -130,7 +130,7 @@ src/core/hip/state_shared_page.hpp
 src/core/hip/transfer_pool.hpp
 src/core/hip/weight_upload.hpp
 src/core/image.hpp
-src/core/json.hpp
+src/core/json/cpp/json.hpp
 src/core/json_constraint.hpp
 src/core/json_schema_lexeme.hpp
 src/core/logging/logging.hpp
@@ -154,7 +154,7 @@ src/core/platform/rocblas_kernels.hpp
 src/core/quant/ggml_dequant.hpp
 src/core/quant/ggml_gemm.hpp
 src/core/reasoning.hpp
-src/core/safetensors.hpp
+src/core/safetensors/cpp/safetensors.hpp
 src/core/sampling.hpp
 src/core/session_mode.hpp
 src/core/speculative/draft_backend.hpp

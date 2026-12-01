@@ -1,4 +1,4 @@
-#include "src/core/gguf_identity.hpp"
+#include "src/core/gguf/cpp/gguf_identity.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/platform/env.hpp"
 
 namespace {

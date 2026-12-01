@@ -14,9 +14,9 @@
 #include <string>
 #include <utility>
 
-#include "src/core/base64.hpp"
+#include "src/core/base64/cpp/base64.hpp"
 #include "src/core/image_fetch.hpp"
-#include "src/core/png.hpp"
+#include "src/core/png/cpp/png.hpp"
 
 namespace gufo::core {
 namespace {

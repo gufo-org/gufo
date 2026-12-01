@@ -11,8 +11,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "src/core/json.hpp"
-#include "src/core/metrics.hpp"
+#include "src/core/json/cpp/json.hpp"
+#include "src/core/metrics/cpp/metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
 namespace gufo::server {

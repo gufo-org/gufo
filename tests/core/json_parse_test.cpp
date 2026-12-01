@@ -19,7 +19,7 @@
 #include <string_view>
 #include <utility>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 namespace {
 // Counts down the allocations until one fails; negative never fails.

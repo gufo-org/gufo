@@ -182,8 +182,8 @@ qwen::Real real;
                 '#include "src/models/qwen/verifier.hpp"\n',
             "src/core/speculative/near.cpp":
                 '#include "../../families/qwen/speculation.hpp"\n',
-            "src/core/sampling.hpp": '#include "src/core/json.hpp"\n',
-            "src/core/json.hpp": "struct Json {};\n",
+            "src/core/sampling.hpp": '#include "src/core/json/cpp/json.hpp"\n',
+            "src/core/json/cpp/json.hpp": "struct Json {};\n",
             "src/cli/serve/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
             "tests/core/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
         }
@@ -590,11 +590,11 @@ qwen::Real real;
 
     def test_model_core_boundary_blocks_core_and_cache_includes_from_production_models(self):
         files = {
-            "src/core/json.hpp": "struct Json {};\n",
+            "src/core/json/cpp/json.hpp": "struct Json {};\n",
             "src/cache/types.hpp": "struct Types {};\n",
             "src/core/hip/hip_utils.hpp": "struct HipUtils {};\n",
             "src/models/demo/demo.hpp": '#include "src/cache/types.hpp"\n',
-            "src/models/demo/demo.cpp": '#include "src/core/json.hpp"\n',
+            "src/models/demo/demo.cpp": '#include "src/core/json/cpp/json.hpp"\n',
             "src/models/demo/hip/ops.hip": '#include "src/core/hip/hip_utils.hpp"\n',
             "src/models/demo/valid.cpp": (
                 '#include <gufo/ext/json.hpp>\n'
@@ -603,8 +603,8 @@ qwen::Real real;
             "src/families/qwen/foo.hpp": "struct Foo {};\n",
             "include/gufo/ext/json.hpp": "struct ExtJson {};\n",
             # Test files are exempt from this rule; they use gufo_test_support.
-            "src/models/demo/tests/demo_test.cpp": '#include "src/core/json.hpp"\n',
-            "tests/models/demo/other_test.cpp": '#include "src/core/json.hpp"\n',
+            "src/models/demo/tests/demo_test.cpp": '#include "src/core/json/cpp/json.hpp"\n',
+            "tests/models/demo/other_test.cpp": '#include "src/core/json/cpp/json.hpp"\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -615,7 +615,7 @@ qwen::Real real;
             violations = rule_violations("models-exclude-core",
                                          ISOLATION.inventory(root))
         self.assertEqual(violations, [
-            "src/models/demo/demo.cpp:1: src/core/json.hpp",
+            "src/models/demo/demo.cpp:1: src/core/json/cpp/json.hpp",
             "src/models/demo/demo.hpp:1: src/cache/types.hpp",
             "src/models/demo/hip/ops.hip:1: src/core/hip/hip_utils.hpp",
         ])

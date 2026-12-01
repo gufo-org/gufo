@@ -11,7 +11,7 @@
 #include "src/core/diagnostics/artifact_validator.hpp"
 #include "src/core/diagnostics/fingerprint.hpp"
 #include "src/core/diagnostics/system_inventory.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 namespace {
 

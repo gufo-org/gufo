@@ -25,10 +25,10 @@
 #include <tuple>
 #include <utility>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/mapped_file.hpp"
 #include "src/core/quant/ggml_dequant.hpp"
-#include "src/core/safetensors.hpp"
+#include "src/core/safetensors/cpp/safetensors.hpp"
 
 namespace gufo::lora {
 namespace {

@@ -1,4 +1,4 @@
-#include "src/core/safetensors.hpp"
+#include "src/core/safetensors/cpp/safetensors.hpp"
 
 #include <gufo/safetensors.h>
 

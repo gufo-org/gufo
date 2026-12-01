@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/core/base64.hpp"
+#include "src/core/base64/cpp/base64.hpp"
 #include "src/core/image.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/ext/video.hpp"

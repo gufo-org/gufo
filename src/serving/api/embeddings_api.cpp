@@ -16,8 +16,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/base64.hpp"
-#include "src/core/json.hpp"
+#include "src/core/base64/cpp/base64.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {

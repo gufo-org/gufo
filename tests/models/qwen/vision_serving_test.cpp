@@ -7,7 +7,7 @@
 #include <memory>
 #include <stdexcept>
 
-#include "src/core/gguf_identity.hpp"
+#include "src/core/gguf/cpp/gguf_identity.hpp"
 #include "src/core/image.hpp"
 #include "src/core/speculative/speculative_verifier.hpp"
 #include "src/models/qwen/hip/dflash.hpp"

@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/env.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"

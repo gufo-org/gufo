@@ -10,8 +10,8 @@
 #include <vector>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
-#include "src/core/json.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "tests/models/chat_template_golden_helpers.hpp"

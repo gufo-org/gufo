@@ -13,7 +13,7 @@
 #include <utility>
 
 #include "src/cache/ledger.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/mem/account.hpp"
 #include "src/mem/ledger.hpp"

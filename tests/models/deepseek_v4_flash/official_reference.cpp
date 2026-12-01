@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/models/deepseek_v4_flash/engine.hpp"
 #include "tests/support/source_path.hpp"
 

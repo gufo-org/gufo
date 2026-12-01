@@ -1,4 +1,4 @@
-//! `json::Value` accessors (src/core/json.hpp) on `gufo_json::Value`: a
+//! `json::Value` accessors (src/core/json/cpp/json.hpp) on `gufo_json::Value`: a
 //! missing member or a value of another type reads as the default. Also the
 //! builders for the objects the command writes.
 

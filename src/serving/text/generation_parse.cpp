@@ -7,7 +7,7 @@
 #include <utility>
 
 #include "gufo/generation_parse.h"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/json_constraint.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"

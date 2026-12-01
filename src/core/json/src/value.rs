@@ -1,5 +1,5 @@
 //! A JSON value tree built from the parser's events, as `gufo::json::parse`
-//! (src/core/json.cpp) builds `json::Value`: members keep their order,
+//! (src/core/json/cpp/json.cpp) builds `json::Value`: members keep their order,
 //! numbers keep the token they were read from, and lookups take the first
 //! member with a key. The parser rejects duplicate keys, so only values
 //! built with `Object::push` can hold them.

@@ -6,7 +6,7 @@
 #include <span>
 #include <stdexcept>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/sampling.hpp"
 #include "src/families/qwen/hip_common/rope.hpp"
 

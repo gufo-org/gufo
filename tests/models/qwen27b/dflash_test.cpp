@@ -19,8 +19,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/json.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/speculative/speculative_verifier.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/models/qwen/dflash_weights.hpp"

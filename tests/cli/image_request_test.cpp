@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/base64.hpp"
+#include "src/core/base64/cpp/base64.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/image_api.hpp"

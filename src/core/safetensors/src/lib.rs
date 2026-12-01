@@ -1,5 +1,5 @@
 //! The safetensors header reader and its C interface, which
-//! `gufo::safetensors` (src/core/safetensors.cpp) wraps for the model
+//! `gufo::safetensors` (src/core/safetensors/cpp/safetensors.cpp) wraps for the model
 //! loaders. Only the header is read; the tensor data stays in the caller's
 //! file or mapping.
 #![deny(unsafe_code)]

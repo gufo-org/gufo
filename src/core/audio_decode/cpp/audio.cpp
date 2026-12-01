@@ -1,4 +1,4 @@
-#include "src/core/audio.hpp"
+#include "src/core/audio_decode/cpp/audio.hpp"
 
 #include <gufo/audio_decode.h>
 

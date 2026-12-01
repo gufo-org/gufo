@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/os_info.hpp"
 
 namespace embedding_gemma2 = gufo::models::embedding_gemma2;

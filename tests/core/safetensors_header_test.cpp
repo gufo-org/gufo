@@ -26,7 +26,7 @@
 #include <vector>
 
 #include "src/core/platform/mapped_file.hpp"
-#include "src/core/safetensors.hpp"
+#include "src/core/safetensors/cpp/safetensors.hpp"
 #include "tests/core/safetensors_reference.hpp"
 
 namespace {

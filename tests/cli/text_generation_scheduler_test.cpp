@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/core/logging/trace.hpp"
 #include "src/core/platform/env.hpp"

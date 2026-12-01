@@ -1,5 +1,5 @@
 // Expected results through the C ABI and the production callers.
-#include "src/core/base64.hpp"
+#include "src/core/base64/cpp/base64.hpp"
 
 #include <array>
 #include <iostream>

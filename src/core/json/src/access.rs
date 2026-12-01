@@ -1,4 +1,4 @@
-//! `json::Value` accessors with the semantics of src/core/json.hpp, for the
+//! `json::Value` accessors with the semantics of src/core/json/cpp/json.hpp, for the
 //! Rust decoders that replace C++ ones.
 
 use crate::{Object, Value};

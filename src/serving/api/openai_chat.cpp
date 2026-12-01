@@ -27,7 +27,7 @@
 #include "gufo/chat_response.h"
 #include "gufo/ext/text.hpp"
 #include "src/core/image.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/core/utf8.hpp"
 #include "src/families/qwen/text/chat_template.hpp"

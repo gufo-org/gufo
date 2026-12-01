@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/json_constraint.hpp"
 #include "src/core/sampling_logit_row.hpp"
 

@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 namespace gufo::safetensors::reference {
 

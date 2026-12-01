@@ -6,7 +6,7 @@
 #include <sstream>
 
 #include "src/core/diagnostics/fingerprint.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 namespace gufo::diagnostics {
 

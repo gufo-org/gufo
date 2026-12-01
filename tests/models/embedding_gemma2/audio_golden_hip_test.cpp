@@ -9,7 +9,7 @@
 #include <stdexcept>
 
 #include "src/core/hip/hip_utils.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/models/embedding_gemma2/audio_decoder.hpp"
 #include "src/models/embedding_gemma2/audio_processor.hpp"
 #include "src/models/embedding_gemma2/hip/audio_runtime.hpp"

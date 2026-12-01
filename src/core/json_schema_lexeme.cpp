@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/json_number_limits.hpp"
+#include "src/core/json/cpp/json_number_limits.hpp"
 #include "src/core/json_schema_call.hpp"
 #include "src/core/json_schema_regex.hpp"
 

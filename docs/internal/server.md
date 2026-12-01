@@ -1702,7 +1702,7 @@ and service without a socket, and `TestRerankService` in
 ## Metrics
 
 `/metrics` renders a registry that lives in Rust (`src/core/metrics`, wrapped
-for C++ by `src/core/metrics.hpp`) in the Prometheus text format. A process
+for C++ by `src/core/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
 serves one model class, and `HttpServer` answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
 `src/serving/api/api_routes.cpp` picks the registry once, from the text backend, then the
