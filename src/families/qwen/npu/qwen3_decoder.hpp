@@ -4,7 +4,7 @@
 // 2048, 16 query and 8 KV heads of 128, SwiGLU 6144, per-head q/k RMSNorm,
 // NeoX RoPE) of Qwen3-ASR's text decoder and Qwen3-TTS's talker, plus an
 // output head of up to 152064 rows. The program is the IRON design in
-// src/core/npu/kernels/qwen3dec (a phase interpreter on all 32 cores);
+// src/families/qwen/npu/kernels/qwen3dec (a phase interpreter on all 32 cores);
 // weights are Q8_0, activations are quantized to Q8_0 on the cores, the KV
 // cache is bf16 and holds up to 4096 positions.
 //

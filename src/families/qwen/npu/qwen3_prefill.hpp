@@ -2,10 +2,11 @@
 
 // A whole Qwen3 dense prefill (28 layers x 2048, 16 query / 8 KV heads of
 // 128, SwiGLU 6144) in one NPU dispatch: the IRON design in
-// src/core/npu/kernels/qwen3pre runs every GEMM, residual + RMSNorm, q/k norm
-// + RoPE and causal attention on the NPU cores, for up to M rows per program
-// (qwen3pre_<M>.xclbin, one per M). The host stages the input rows and reads
-// back the K/V cache entries, for handing the sequence over to Qwen3Decoder.
+// src/families/qwen/npu/kernels/qwen3pre runs every GEMM, residual + RMSNorm,
+// q/k norm + RoPE and causal attention on the NPU cores, for up to M rows per
+// program (qwen3pre_<M>.xclbin, one per M). The host stages the input rows and
+// reads back the K/V cache entries, for handing the sequence over to
+// Qwen3Decoder.
 //
 // GEMMs run as bf16 x bfp16 (about 1% relative per product); the residual
 // stream and activations are bf16.

@@ -1,4 +1,4 @@
-# The in-tree NPU designs (src/core/npu/kernels/<name>), for gufo_npu_design
+# The in-tree NPU designs (<name>/ under a GUFO_NPU_KERNELS directory), for gufo_npu_design
 # (GufoNpuDesigns.cmake). Included by the main build and by the standalone
 # designs-only project (cmake/npu-designs), which Nix builds as a derivation of
 # its own so CI reuses it until a design changes.

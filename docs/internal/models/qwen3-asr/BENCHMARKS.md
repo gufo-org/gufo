@@ -73,6 +73,6 @@ of `tests/functional/fixtures/audio/clear-english-voice.wav` (10 s) and of a
 
 On the 10 s clip the audio encoder takes 77 ms (matrix products on
 `BfpGemm`), the 145-token prefill 165 ms and decoding 36.4 ms per token on the
-fused one-dispatch Qwen3 decoder (`src/core/npu/kernels/qwen3dec`), near the
+fused one-dispatch Qwen3 decoder (`src/families/qwen/npu/kernels/qwen3dec`), near the
 NPU's DRAM ceiling for 1.83 GB of Q8_0 weights per token. See
 [the NPU notes](../../npu.md).

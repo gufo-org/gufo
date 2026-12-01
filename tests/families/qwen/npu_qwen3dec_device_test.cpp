@@ -12,7 +12,7 @@
 #include <random>
 #include <vector>
 
-#include "src/core/npu/qwen3_decoder.hpp"
+#include "src/families/qwen/npu/qwen3_decoder.hpp"
 
 namespace npu = gufo::npu;
 using D = npu::Qwen3Decoder;

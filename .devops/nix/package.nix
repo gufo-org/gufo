@@ -27,7 +27,8 @@
   # only for revisions that predate it (the CI timing baseline).
   xrt ? null,
   # The IRON toolchain (.devops/nix/iron): compiles the in-tree NPU designs
-  # (src/core/npu/kernels) into share/gufo/npu. Null builds without them.
+  # (src/core/npu/kernels, src/families/qwen/npu/kernels) into share/gufo/npu.
+  # Null builds without them.
   iron ? null,
   # The Loom runtime (.devops/nix/hrx/loom-runtime.nix) of the loom extension,
   # found through pkg-config. Null builds it from source, which the sandbox

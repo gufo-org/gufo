@@ -428,7 +428,8 @@ python3 tests/cli/cli_parity.py --record build/cpu-test/gufo tests/fixtures/cli_
 
 The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and
 sets `GUFO_IRON_PYTHON`. CMake then compiles the in-tree NPU designs
-(`src/core/npu/kernels`, `cmake/GufoNpuDesigns.cmake`) and adds
+(`src/core/npu/kernels`, `src/families/qwen/npu/kernels`,
+`cmake/GufoNpuDesigns.cmake`) and adds
 `npu_device_test`, which runs `npu::Q8Gemm` against a double reference. It
 exits as skipped without an NPU. `gufo diagnose --section npu` reports the
 accel node, driver, firmware and whether XRT opens the device.

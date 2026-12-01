@@ -835,6 +835,19 @@
       ]
     },
     {
+      "id": "qwen-npu",
+      "priority": 30,
+      "owners": [
+        "qwen3-asr-npu",
+        "qwen3-tts-custom-npu"
+      ],
+      "paths": [
+        "src/families/qwen/npu/**",
+        "include/gufo/ext/families/qwen/npu/**",
+        "tests/families/qwen/npu*"
+      ]
+    },
+    {
       "id": "rerank",
       "priority": 20,
       "paths": [
