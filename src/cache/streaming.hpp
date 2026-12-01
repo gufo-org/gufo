@@ -57,9 +57,9 @@ struct TransferTiming {
 // A later job may reference a shared chunk file that an earlier queued job
 // still has to write. The writer's source hands out a dependency on that file:
 // pending until the queue publishes the writer, written after, and lost once
-// the source is destroyed unwritten (failure, discard, or supersession with no
-// queued job that needs the file). A coalesced or displaced job's source moves
-// to the earliest remaining job that requires it.
+// the source is destroyed unwritten (a failed write, or a discarded,
+// coalesced or displaced job that no queued job needs the file from). Such a
+// job's source otherwise moves to the earliest remaining job that requires it.
 class PersistenceDependency {
 public:
   PersistenceDependency() = default;
@@ -197,7 +197,8 @@ class PersistenceJob {
 public:
   // `dependencies` names shared files the manifest inherits from jobs that may
   // still be queued; the queue writes this job only after each is written,
-  // and drops it once one is lost.
+  // and drops it once one is lost. TrySubmit refuses a dependency that is
+  // lost, or pending without a queued job holding it.
   PersistenceJob(ResourceLedger&, DiskFileId, const DiskManifest&,
                  std::vector<PersistenceSource>,
                  std::vector<PersistenceDependency> dependencies = {});
@@ -250,6 +251,7 @@ public:
   PersistenceQueue& operator=(const PersistenceQueue&) = delete;
   bool TrySubmit(PersistenceJob);
   // Discard one queued (never active) write and release its source pins.
+  // Queued jobs that inherited its shared files take over those sources.
   // Reports false completion outside the queue lock before returning; counted
   // as superseded work. Drain also waits for this completion callback.
   bool DiscardPending(CheckpointId);

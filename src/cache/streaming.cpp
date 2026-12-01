@@ -430,10 +430,15 @@ struct PersistenceDependency::State {
   // Set before `value` becomes kWritten (release), read after (acquire).
   CheckpointId writer{};
   std::atomic<std::uint8_t> value{kPending};
-  // TrySubmit scratch, under the queue mutex: the source is in a job being
-  // coalesced or displaced, and the remaining job that inherits it.
+  // Under the queue mutex. Set once the queue takes the source; a pending
+  // state stays held until it is written or lost.
+  bool held{};
+  // Release scratch, under the queue mutex: the source is in a job being
+  // coalesced, displaced or discarded, and the remaining job that inherits
+  // it; and how many queued jobs (and the incoming one) still require it.
   bool releasing{};
   PersistenceJob* heir{};
+  std::size_t required{};
 };
 PersistenceDependency::PersistenceDependency(std::shared_ptr<State> state)
     : state_(std::move(state)) {}
@@ -1192,6 +1197,114 @@ struct PersistenceQueue::Impl {
       }
     });
   }
+  // Releasing jobs (`chosen`) hand each shared source to the earliest
+  // remaining pending job that requires it, else to `incoming` when it does,
+  // so a capture that inherited the source still has its rows written. Jobs
+  // only require states that earlier jobs hold, so an heir never waits on its
+  // own dependents. Under the mutex. Mark, then Reserve, then Move; Unmark
+  // on any exit that does not Move.
+  struct Release {
+    // Pinned bytes the released jobs free, and those `incoming` takes.
+    std::size_t freed{}, incoming_bytes{}, incoming_sources{};
+  };
+  template<class Visit>
+  void ForReleased(Visit&& visit) {
+    for (std::size_t i = 0; i < chosen.size(); ++i)
+      if (chosen[i] && pending[i])
+        for (auto& source : pending[i]->sources_)
+          if (source.dependency_)
+            visit(source);
+  }
+  void Unmark() {
+    ForReleased([](PersistenceSource& source) {
+      source.dependency_->releasing = false;
+      source.dependency_->heir = nullptr;
+    });
+  }
+  Release Mark(PersistenceJob* incoming) {
+    ForReleased([](PersistenceSource& source) {
+      source.dependency_->releasing = true;
+      source.dependency_->heir = nullptr;
+    });
+    const auto inherit = [](PersistenceJob& heir) {
+      for (const auto& dependency : heir.requires_) {
+        auto& state = *dependency.state_;
+        if (state.releasing &&
+            (!state.heir || heir.submitted_ < state.heir->submitted_))
+          state.heir = &heir;
+      }
+    };
+    for (std::size_t i = 0; i < chosen.size(); ++i)
+      if (!chosen[i] && pending[i])
+        inherit(*pending[i]);
+    if (incoming)
+      for (const auto& dependency : incoming->requires_) {
+        auto& state = *dependency.state_;
+        if (state.releasing && !state.heir)
+          state.heir = incoming;
+      }
+    std::fill(extra.begin(), extra.end(), 0);
+    Release result;
+    for (std::size_t i = 0; i < chosen.size(); ++i) {
+      const auto& item = pending[i];
+      if (!chosen[i] || !item)
+        continue;
+      std::size_t kept = 0;
+      for (const auto& source : item->sources_) {
+        const auto* heir =
+            source.dependency_ ? source.dependency_->heir : nullptr;
+        if (!heir)
+          continue;
+        if (heir == incoming) {
+          result.incoming_bytes += source.counted_;
+          ++result.incoming_sources;
+          continue;
+        }
+        kept += source.counted_;
+        for (std::size_t j = 0; j < pending.size(); ++j)
+          extra[j] += pending[j].get() == heir;
+      }
+      result.freed += item->pinned_bytes_ - kept;
+    }
+    return result;
+  }
+  // Charges metadata for `count` more moved-in sources and reserves room for
+  // them, so Move allocates nothing. A later failure leaves only spare
+  // capacity and a larger charge behind.
+  void MakeRoom(PersistenceJob& heir, std::size_t count) {
+    auto reservation = ledger->Reserve(
+        ResourceCategory::kMetadata,
+        Multiply(heir.transferred_sources_ + count, sizeof(PersistenceSource)));
+    heir.sources_.reserve(heir.sources_.size() + count);
+    heir.transferred_metadata_ = reservation.Convert();
+  }
+  void Reserve(PersistenceJob* incoming, const Release& release) {
+    if (incoming && release.incoming_sources)
+      MakeRoom(*incoming, release.incoming_sources);
+    for (std::size_t j = 0; j < pending.size(); ++j)
+      if (extra[j] && pending[j])
+        MakeRoom(*pending[j], extra[j]);
+  }
+  // Moves `item`'s marked sources to their heirs. Allocates nothing.
+  void Move(PersistenceJob& item, const PersistenceJob* incoming) {
+    for (auto& source : item.sources_) {
+      if (!source.dependency_)
+        continue;
+      auto* const heir = source.dependency_->heir;
+      source.dependency_->releasing = false;
+      source.dependency_->heir = nullptr;
+      if (!heir)
+        continue;
+      std::erase_if(heir->requires_, [&](const auto& dependency) {
+        return dependency.state_ == source.dependency_;
+      });
+      heir->pinned_bytes_ += source.counted_;
+      ++heir->transferred_sources_;
+      if (heir != incoming)
+        stats.pinned_bytes += source.counted_;
+      heir->sources_.push_back(std::move(source));
+    }
+  }
   // Backed borrowed rows wait for preservation unless read live.
   static bool Preserved(const PersistenceJob& job) {
     for (const auto& source : job.sources_) {
@@ -1233,9 +1346,13 @@ PersistenceQueue::~PersistenceQueue() {
 }
 bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   std::unique_lock guard(impl_->mutex);
-  // A lost dependency can never be written: the job would only fail.
+  // A lost dependency can never be written, and one no queued job holds
+  // never will be: the job would only fail, or wait forever.
   if (impl_->stopped ||
-      std::ranges::any_of(job.requires_, &PersistenceDependency::Lost)) {
+      std::ranges::any_of(job.requires_, [](const auto& dependency) {
+        return dependency.Lost() ||
+               (!dependency.Written() && !dependency.state_->held);
+      })) {
     ++impl_->stats.skipped;
     return false;
   }
@@ -1312,6 +1429,29 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
                                 Extends(other->manifest_, earlier->manifest_);
                        });
   };
+  // A released job's shared sources that a queued job, or this one, still
+  // requires stay pinned by their heir: count requirers, so the choice below
+  // credits coalescing only with what it frees.
+  for (const auto& item : impl_->pending)
+    if (item)
+      for (const auto& source : item->sources_)
+        if (source.dependency_)
+          source.dependency_->required = 0;
+  const auto require = [](const PersistenceJob& requirer, bool add) {
+    for (const auto& dependency : requirer.requires_)
+      add ? ++dependency.state_->required : --dependency.state_->required;
+  };
+  for (const auto& item : impl_->pending)
+    if (item)
+      require(*item, true);
+  require(job, true);
+  const auto frees = [](const PersistenceJob& item) {
+    std::size_t kept = 0;
+    for (const auto& source : item.sources_)
+      if (source.dependency_ && source.dependency_->required)
+        kept += source.counted_;
+    return item.pinned_bytes_ - std::min(kept, item.pinned_bytes_);
+  };
   std::size_t released = 0, displaced = 0;
   const auto fits = [&] {
     const auto pinned = impl_->stats.pinned_bytes - released;
@@ -1330,7 +1470,8 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     if (replacement == impl_->pending.end())
       replacement = it;
     chosen[it - impl_->pending.begin()] = true;
-    released += (*it)->pinned_bytes_;
+    released += frees(**it);
+    require(**it, false);
     ++displaced;
     if (!generated || !full || fits())
       break;
@@ -1359,94 +1500,30 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     }
     if (replacement != impl_->pending.end()) {
       chosen[replacement - impl_->pending.begin()] = true;
-      released = (*replacement)->pinned_bytes_;
       displaced = 1;
     }
   }
-  // A coalesced or displaced job's shared sources move to the earliest
-  // remaining job that requires them, else to this job when it does, so a
-  // later capture that inherited them still has its rows written. Mark the
-  // released states, find each heir, then size the result before changing
-  // anything. Jobs only require states that earlier jobs hold, so an heir
-  // never waits on its own dependents.
-  const auto for_released = [&](auto&& visit) {
-    for (std::size_t i = 0; i < chosen.size(); ++i)
-      if (chosen[i] && impl_->pending[i])
-        for (auto& source : impl_->pending[i]->sources_)
-          if (source.dependency_)
-            visit(source);
-  };
-  const auto unmark = [&] {
-    for_released([](PersistenceSource& source) {
-      source.dependency_->releasing = false;
-      source.dependency_->heir = nullptr;
-    });
-  };
-  for_released([](PersistenceSource& source) {
-    source.dependency_->releasing = true;
-    source.dependency_->heir = nullptr;
-  });
-  const auto inherit = [](PersistenceJob& heir) {
-    for (const auto& dependency : heir.requires_) {
-      auto& state = *dependency.state_;
-      if (state.releasing &&
-          (!state.heir || heir.submitted_ < state.heir->submitted_))
-        state.heir = &heir;
+  // Exact sizes for the released set, before changing anything.
+  struct Unmarking {
+    Impl& impl;
+    bool armed{true};
+    ~Unmarking() {
+      if (armed)
+        impl.Unmark();
     }
-  };
-  for (std::size_t i = 0; i < chosen.size(); ++i)
-    if (!chosen[i] && impl_->pending[i])
-      inherit(*impl_->pending[i]);
-  for (const auto& dependency : job.requires_) {
-    auto& state = *dependency.state_;
-    if (state.releasing && !state.heir)
-      state.heir = &job;
-  }
-  auto& extra = impl_->extra;
-  std::fill(extra.begin(), extra.end(), 0);
-  std::size_t final_released = 0, incoming_bytes = 0, incoming_sources = 0;
-  for (std::size_t i = 0; i < chosen.size(); ++i) {
-    const auto& item = impl_->pending[i];
-    if (!chosen[i] || !item)
-      continue;
-    std::size_t kept = 0;
-    for (const auto& source : item->sources_) {
-      if (!source.dependency_ || !source.dependency_->heir)
-        continue;
-      const auto* heir = source.dependency_->heir;
-      if (heir == &job) {
-        incoming_bytes += source.counted_;
-        ++incoming_sources;
-      } else {
-        kept += source.counted_;
-        for (std::size_t j = 0; j < impl_->pending.size(); ++j)
-          extra[j] += impl_->pending[j].get() == heir;
-      }
-    }
-    final_released += item->pinned_bytes_ - kept;
-  }
+  } unmarking{*impl_};
+  const auto release = impl_->Mark(&job);
   {
-    const auto pinned = impl_->stats.pinned_bytes - final_released;
-    const auto incoming = job.pinned_bytes_ + incoming_bytes;
+    const auto pinned = impl_->stats.pinned_bytes - release.freed;
+    const auto incoming = job.pinned_bytes_ + release.incoming_bytes;
     if (impl_->stats.pending - displaced >= impl_->pending.size() ||
         incoming > impl_->max_bytes - pinned ||
         (generated &&
          incoming > frontier_budget - std::min(frontier_budget, pinned))) {
-      unmark();
       ++impl_->stats.skipped;
       return false;
     }
   }
-  // Charges metadata for `count` more moved-in sources and reserves room for
-  // them, so the moves below allocate nothing. A later failure leaves only
-  // spare capacity and a larger charge behind.
-  const auto make_room = [&](PersistenceJob& heir, std::size_t count) {
-    auto reservation = impl_->ledger->Reserve(
-        ResourceCategory::kMetadata,
-        Multiply(heir.transferred_sources_ + count, sizeof(PersistenceSource)));
-    heir.sources_.reserve(heir.sources_.size() + count);
-    heir.transferred_metadata_ = reservation.Convert();
-  };
   std::vector<CheckpointId> superseded;
   bool accepted = false;
   try {
@@ -1455,37 +1532,17 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     // a subsequent admission failure.
     auto next = std::make_unique<PersistenceJob>(std::move(job));
     // `job` is moved from: its heir marks now name `next`.
-    for_released([&](PersistenceSource& source) {
+    impl_->ForReleased([&](PersistenceSource& source) {
       if (source.dependency_->heir == &job)
         source.dependency_->heir = next.get();
     });
-    if (incoming_sources)
-      make_room(*next, incoming_sources);
-    for (std::size_t j = 0; j < impl_->pending.size(); ++j)
-      if (extra[j] && impl_->pending[j])
-        make_room(*impl_->pending[j], extra[j]);
+    impl_->Reserve(next.get(), release);
     superseded.reserve(displaced);
     for (std::size_t i = 0; i < chosen.size(); ++i) {
       auto& item = impl_->pending[i];
       if (!chosen[i] || !item)
         continue;
-      for (auto& source : item->sources_) {
-        if (!source.dependency_)
-          continue;
-        auto* const heir = source.dependency_->heir;
-        source.dependency_->releasing = false;
-        source.dependency_->heir = nullptr;
-        if (!heir)
-          continue;
-        std::erase_if(heir->requires_, [&](const auto& dependency) {
-          return dependency.state_ == source.dependency_;
-        });
-        heir->pinned_bytes_ += source.counted_;
-        ++heir->transferred_sources_;
-        if (heir != next.get())
-          impl_->stats.pinned_bytes += source.counted_;
-        heir->sources_.push_back(std::move(source));
-      }
+      impl_->Move(*item, next.get());
       superseded.push_back(item->manifest_.checkpoint);
       impl_->stats.pinned_bytes -= item->pinned_bytes_;
       --impl_->stats.pending;
@@ -1494,10 +1551,14 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
         ++impl_->stats.coalesced;
       item.reset();
     }
+    unmarking.armed = false;
     if (replacement != impl_->pending.end())
       slot = replacement;
-    for (auto& source : next->sources_)
+    for (auto& source : next->sources_) {
       source.pin_ = source.Pin();
+      if (source.dependency_)
+        source.dependency_->held = true;
+    }
     next->submitted_ = ++impl_->sequence;
     *slot = std::move(next);
     ++impl_->stats.accepted;
@@ -1510,7 +1571,8 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     accepted = true;
     ++impl_->generation;
   } catch (const std::bad_alloc&) {
-    unmark();
+    impl_->Unmark();
+    unmarking.armed = false;
     ++impl_->stats.skipped;
   }
   guard.unlock();
@@ -1531,6 +1593,18 @@ bool PersistenceQueue::DiscardPending(CheckpointId id) {
     for (auto& job : impl_->pending) {
       if (!job || job->manifest_.checkpoint != id)
         continue;
+      // Queued writes that inherited its shared chunks keep them: they take
+      // over the sources. Without room for that, they fail with it.
+      auto& chosen = impl_->chosen;
+      std::fill(chosen.begin(), chosen.end(), false);
+      chosen[&job - impl_->pending.data()] = true;
+      const auto release = impl_->Mark(nullptr);
+      try {
+        impl_->Reserve(nullptr, release);
+        impl_->Move(*job, nullptr);
+      } catch (const std::bad_alloc&) {
+        impl_->Unmark();
+      }
       impl_->stats.pinned_bytes -= job->pinned_bytes_;
       --impl_->stats.pending;
       ++impl_->stats.superseded;

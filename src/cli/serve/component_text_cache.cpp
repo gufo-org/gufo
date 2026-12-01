@@ -157,12 +157,23 @@ std::size_t FixedCheckpointBytes(
       bytes += (d.window_rows + d.rows_per_chunk - 1) * d.row_bytes;
   return bytes;
 }
+// Keeps published chunks on disk for the captures that inherit them: pins on
+// published checkpoints, and the coverage of a still-queued capture they
+// inherit from. Under the serving mutex.
+struct ChunkCoverage {
+  std::vector<cache::DiskReadPin> pins;
+  std::shared_ptr<ChunkCoverage> pending;
+};
 struct DurableCapture {
   cache::ResourceCharge metadata;
   std::shared_ptr<const void> branch;
-  // Published checkpoints whose chunks the manifest inherits. Publications
-  // of `dependencies` add theirs, under the serving mutex.
-  std::vector<cache::DiskReadPin> ancestor_pins;
+  // What keeps the chunks this capture inherits on disk: a pin on its
+  // published ancestor, or the queued capture's `coverage` it inherits from.
+  // `coverage` covers this capture's own chunks for its descendants: through
+  // `inherits` until it publishes, then a pin on itself alone. The
+  // completion lets go of both, so a capture held on for RAM pins nothing it
+  // does not inherit. Under the serving mutex.
+  std::shared_ptr<ChunkCoverage> inherits, coverage;
   // Shared chunks inherited from a still-queued capture's write, and every
   // shared chunk this capture can hand to its own descendants (its sources'
   // and `dependencies`), sorted by file.
@@ -1280,6 +1291,16 @@ struct ComponentTextCache::Impl {
                 tokens = capture->manifest.tokens.size();
                 capture.reset();
               }
+            // Its descendants hold what they need of its coverage.
+            struct LetGo {
+              DurableCapture* capture;
+              ~LetGo() {
+                if (capture) {
+                  capture->inherits.reset();
+                  capture->coverage.reset();
+                }
+              }
+            } const let_go{completed.get()};
             // Once tracked and indexed, the publication's tokens live only
             // in the catalog's and the index's tries; release the store's
             // copy on every exit, including a failed Track.
@@ -1313,14 +1334,15 @@ struct ComponentTextCache::Impl {
                       std::to_string(catalog->MetadataAllowance()));
             if (const auto description = catalog->Find(id)) {
               const auto count = description->TokenCount();
-              // Captures still to be written that inherit this write's
-              // chunks keep it from eviction until their own writes finish.
-              for (auto& capture : pending_durable)
-                if (capture && std::ranges::any_of(capture->dependencies,
-                                                   [&](const auto& d) {
-                                                     return d.Writer() == id;
-                                                   }))
-                  capture->ancestor_pins.push_back(description->Pin());
+              // Captures that inherit this write's chunks, written or not,
+              // now keep it alone from eviction until they finish.
+              if (completed && completed->coverage &&
+                  completed->coverage.use_count() > 1) {
+                auto& coverage = *completed->coverage;
+                coverage.pins.clear();
+                coverage.pins.push_back(description->Pin());
+                coverage.pending.reset();
+              }
               if (completed)
                 for (auto& entry : entries)
                   if (entry->branch == completed->branch &&
@@ -1458,12 +1480,17 @@ struct ComponentTextCache::Impl {
     for (auto& entry : entries)
       entry->slot->StopIdleSpill();
   }
+  // The store reports a failed startup reclamation to every waiter: warn
+  // once.
+  std::atomic<bool> reclamation_failure_logged{};
   void WaitForDiskReclamation() {
     if (!disk)
       return;
     try {
       disk->WaitForReclamation();
     } catch (const std::exception& error) {
+      if (reclamation_failure_logged.exchange(true))
+        return;
       Logger::Warn("cache", std::string("schema=component-cache-v1 "
                                         "event=disk_reclamation_failed "
                                         "reason=") +
@@ -1871,18 +1898,22 @@ struct ComponentTextCache::Impl {
       } else {
         pending_slot = position - pending_durable.begin();
         *position = capture;
-        // A dependency written since capture: pin its checkpoint, unless
-        // its completion has not tracked it yet and pins it then.
-        if (catalog)
-          for (const auto& dependency : capture->dependencies)
-            if (const auto writer = dependency.Writer(); writer.value)
-              if (const auto description = catalog->Find(writer))
-                capture->ancestor_pins.push_back(description->Pin());
       }
     }
     // Log outside the serving mutex.
     if (pending_slot == pending_durable.size())
       return skipped("pending_full");
+    // An ancestor's write failed or was dropped: this one would only fail.
+    if (std::ranges::any_of(capture->dependencies,
+                            &cache::PersistenceDependency::Lost)) {
+      {
+        const std::lock_guard lock(mutex);
+        if (pending_durable[pending_slot] == capture)
+          pending_durable[pending_slot].reset();
+      }
+      job.reset();
+      return skipped("ancestor_failed");
+    }
     bool accepted;
     {
       const std::lock_guard submitting(submission_mutex);
@@ -1893,9 +1924,6 @@ struct ComponentTextCache::Impl {
       else if (pending_durable[pending_slot] == capture)
         pending_durable[pending_slot].reset();
     }
-    if (!accepted && std::ranges::any_of(capture->dependencies,
-                                         &cache::PersistenceDependency::Lost))
-      return skipped("ancestor_failed");
     return accepted ? PayloadBytes(capture->manifest)
                     : skipped("queue_refused");
   }
@@ -2097,7 +2125,10 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     // with it. Only taken writes, so the queue holds every pending one.
     std::size_t best_tokens = ancestor ? ancestor->TokenCount() : 0;
     for (const auto& queued : cache->pending_durable) {
-      if (!queued || !queued->queued || queued->branch != entry->branch)
+      if (!queued || !queued->queued || !queued->coverage ||
+          queued->branch != entry->branch ||
+          std::ranges::any_of(queued->provides,
+                              &cache::PersistenceDependency::Lost))
         continue;
       const auto queued_tokens = queued->manifest.tokens.size();
       if (queued_tokens <= best_tokens || queued_tokens > capture_tokens.size())
@@ -2113,17 +2144,20 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     }
     if (pending_ancestor) {
       ancestor.reset();
-      // Its pins cover the published chunks it inherited in turn.
-      durable->ancestor_pins = pending_ancestor->ancestor_pins;
+      durable->inherits = std::make_shared<ChunkCoverage>();
+      durable->inherits->pending = pending_ancestor->coverage;
     }
   }
   if (ancestor) {
     auto pin = ancestor->Pin();
-    if (pin)
-      durable->ancestor_pins.push_back(std::move(pin));
-    else
+    if (pin) {
+      durable->inherits = std::make_shared<ChunkCoverage>();
+      durable->inherits->pins.push_back(std::move(pin));
+    } else
       ancestor.reset();
   }
+  durable->coverage = std::make_shared<ChunkCoverage>();
+  durable->coverage->pending = durable->inherits;
   auto& manifest = durable->manifest;
   manifest.checkpoint = cache::ExecutionHistory::AllocateCheckpointId();
   manifest.lineage = pending_ancestor ? pending_ancestor->manifest.lineage
@@ -2293,7 +2327,10 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                 " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
                 " frontier=" + (generated_frontier ? "1" : "0") + " ram=" +
                 (cache->ram_enabled ? "1" : "0") + " ancestor_tokens=" +
-                std::to_string(ancestor ? ancestor->TokenCount() : 0));
+                std::to_string(pending_ancestor
+                                   ? pending_ancestor->manifest.tokens.size()
+                               : ancestor ? ancestor->TokenCount()
+                                          : 0));
       } catch (...) {
       }
       throw DurableCaptureRefused(

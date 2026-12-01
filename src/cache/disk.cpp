@@ -532,8 +532,11 @@ struct DiskStore::Impl {
   } while (false)
 #endif
   // Declared last: future joins before state/FDs/lock are destroyed.
+  // Serializes scheduling and waiting on `reclamation`; `reclamation_error`
+  // keeps its failure for every later waiter until the next schedule.
   std::mutex reclamation_mutex;
   std::future<void> reclamation;
+  std::exception_ptr reclamation_error;
 
   Impl(ResourceLedger& l, const std::filesystem::path& path,
        std::uint64_t budget, ResourceReservation reservation,
@@ -1383,6 +1386,10 @@ struct DiskStore::Impl {
       // Declared after syncfs_error and syncfs_ns so it joins before they
       // unwind on an exception.
       std::optional<std::jthread> syncfs_worker;
+      // A failed syncfs may have reported, and so consumed, the writeback
+      // error of a payload written beside it: fsync each payload from then
+      // on, which reports each file's own errors.
+      bool syncfs_failed = false;
       const auto finish_written = [&](std::vector<Written>& batch) {
         for (auto& w : batch) {
           {
@@ -1399,7 +1406,9 @@ struct DiskStore::Impl {
       };
       const auto finish_sync = [&] {
         if (syncfs_worker) {
-          syncfs_worker->join();
+          // Not joinable when the sync ran inline.
+          if (syncfs_worker->joinable())
+            syncfs_worker->join();
           syncfs_worker.reset();
           publication_stats.fsync_ns += syncfs_ns;
           syncfs_ns = 0;
@@ -1415,6 +1424,7 @@ struct DiskStore::Impl {
           // does not work here.
           if (syncfs_error != std::errc::io_error)
             use_syncfs = false;
+          syncfs_failed = true;
           syncfs_error.clear();
           syncing_files.clear();
           for (const auto& w : syncing)
@@ -1433,15 +1443,22 @@ struct DiskStore::Impl {
         if (written.empty())
           return;
         syncing.swap(written);
-        if (use_syncfs) {
+        if (use_syncfs && !syncfs_failed) {
           syncfs_error.clear();
           syncfs_ns = 0;
-          syncfs_worker.emplace([&] {
+          const auto sync_filesystem = [&] {
             CostTimer timer(syncfs_ns);
             std::error_code ec;
             if (!platform::SyncFilesystem(temporary, ec))
               syncfs_error = ec;
-          });
+          };
+          try {
+            syncfs_worker.emplace(sync_filesystem);
+          } catch (const std::system_error&) {
+            // No thread to spare: sync here, without the overlap.
+            sync_filesystem();
+            syncfs_worker.emplace();
+          }
           return;
         }
         syncing_files.clear();
@@ -1461,37 +1478,42 @@ struct DiskStore::Impl {
       bool handoff_stop = false;
       std::exception_ptr handoff_error;
       std::jthread double_buf_writer;
-      const auto ensure_writer = [&] {
+      const auto ensure_writer = [&]() -> bool {
         if (double_buf_writer.joinable())
-          return;
-        double_buf_writer = std::jthread([&] {
-          std::unique_lock lk(handoff_mutex);
-          for (;;) {
-            handoff_cv.wait(lk,
-                            [&] { return handoff_has_work || handoff_stop; });
-            if (handoff_stop && !handoff_has_work)
-              return;
-            const auto fd_val = handoff_fd;
-            const auto piece = handoff_piece;
-            auto* crc_ptr = handoff_crc;
-            lk.unlock();
-            std::exception_ptr err;
-            try {
-              {
-                CostTimer timer(publication_stats.checksum_ns);
-                *crc_ptr = DiskChecksum(piece, *crc_ptr);
+          return true;
+        try {
+          double_buf_writer = std::jthread([&] {
+            std::unique_lock lk(handoff_mutex);
+            for (;;) {
+              handoff_cv.wait(lk,
+                              [&] { return handoff_has_work || handoff_stop; });
+              if (handoff_stop && !handoff_has_work)
+                return;
+              const auto fd_val = handoff_fd;
+              const auto piece = handoff_piece;
+              auto* crc_ptr = handoff_crc;
+              lk.unlock();
+              std::exception_ptr err;
+              try {
+                {
+                  CostTimer timer(publication_stats.checksum_ns);
+                  *crc_ptr = DiskChecksum(piece, *crc_ptr);
+                }
+                WriteFile(fd_val, piece);
+              } catch (...) {
+                err = std::current_exception();
               }
-              WriteFile(fd_val, piece);
-            } catch (...) {
-              err = std::current_exception();
+              lk.lock();
+              if (err && !handoff_error)
+                handoff_error = err;
+              handoff_has_work = false;
+              handoff_cv.notify_one();
             }
-            lk.lock();
-            if (err && !handoff_error)
-              handoff_error = err;
-            handoff_has_work = false;
-            handoff_cv.notify_one();
-          }
-        });
+          });
+        } catch (const std::system_error&) {
+          return false;
+        }
+        return true;
       };
       const auto wait_writer = [&] {
         std::unique_lock lk(handoff_mutex);
@@ -1526,15 +1548,13 @@ struct DiskStore::Impl {
           std::uint64_t offset{}, crc{};
           const auto half =
               (staging.size() / 2) / source->alignment * source->alignment;
-          if (half >= (std::size_t{64} << 10) && half >= source->alignment &&
-              p.bytes > half) {
-            ensure_writer();
+          // Without a helper thread to spare, write one piece at a time.
+          if (half >= (std::size_t{64} << 10) && p.bytes > half &&
+              ensure_writer()) {
             std::array<std::span<std::uint8_t>, 2> lanes{
                 staging.subspan(0, half), staging.subspan(half, half)};
             std::size_t current = 0;
             while (offset < p.bytes) {
-              if (access)
-                access->acquire();
               Finally release{[&] {
                 {
                   std::unique_lock lk(handoff_mutex);
@@ -1543,6 +1563,8 @@ struct DiskStore::Impl {
                 if (access)
                   access->release();
               }};
+              if (access)
+                access->acquire();
               while (offset < p.bytes) {
                 auto piece = lanes[current].first(
                     std::min<std::uint64_t>(half, p.bytes - offset));
@@ -1567,12 +1589,12 @@ struct DiskStore::Impl {
             const auto piece_bytes =
                 staging.size() / source->alignment * source->alignment;
             while (offset < p.bytes) {
-              if (access)
-                access->acquire();
               Finally release{[&] {
                 if (access)
                   access->release();
               }};
+              if (access)
+                access->acquire();
               auto piece = staging.first(
                   std::min<std::uint64_t>(piece_bytes, p.bytes - offset));
               source->read(offset, piece);
@@ -2235,12 +2257,14 @@ DiskReadPin DiskDescription::Pin() const {
 }
 
 void DiskStore::ReclaimOrphans() {
-  // Scheduling/joining are caller-ordered, independent of worker store locking.
+  // Waiting is serialized with scheduling, independent of worker store
+  // locking. A previous run's failure is reported here, then replaced.
   std::lock_guard guard(impl_->reclamation_mutex);
   if (impl_->reclamation.valid()) {
     auto future = std::move(impl_->reclamation);
     future.get();
   }
+  impl_->reclamation_error = nullptr;
   impl_->reclamation = std::async(std::launch::async, [state = impl_.get()] {
     std::lock_guard lock(state->mutex);
     state->Reclaim();
@@ -2250,8 +2274,14 @@ void DiskStore::WaitForReclamation() {
   std::lock_guard guard(impl_->reclamation_mutex);
   if (impl_->reclamation.valid()) {
     auto future = std::move(impl_->reclamation);
-    future.get();
+    try {
+      future.get();
+    } catch (...) {
+      impl_->reclamation_error = std::current_exception();
+    }
   }
+  if (impl_->reclamation_error)
+    std::rethrow_exception(impl_->reclamation_error);
 }
 #ifdef GUFO_CACHE_TESTING
 void DiskStore::SetReferenceValidationHook(void (*hook)(bool) noexcept) {

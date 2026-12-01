@@ -8,6 +8,7 @@
 #if defined(__linux__)
 #include <linux/fs.h>
 #include <sys/ioctl.h>
+#include <sys/vfs.h>
 #endif
 
 #include <algorithm>
@@ -259,6 +260,27 @@ bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept {
 bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept {
   ec.clear();
 #ifdef __linux__
+  // FUSE (sshfs, s3fs, virtiofs) and network filesystems may return success
+  // from syncfs without flushing to their server, where fsync does flush.
+  // Report them as unsupported, so callers fsync each file.
+  struct statfs info{};
+  if (::fstatfs(dir.fd_, &info) != 0) {
+    ec = Errno();
+    return false;
+  }
+  switch (static_cast<std::uint32_t>(info.f_type)) {
+    case 0x65735546u:  // FUSE
+    case 0x00006969u:  // NFS
+    case 0x0000517Bu:  // SMB
+    case 0xFF534D42u:  // CIFS
+    case 0xFE534D42u:  // SMB2
+    case 0x01021997u:  // 9p
+    case 0x00C36400u:  // Ceph
+      ec = std::make_error_code(std::errc::function_not_supported);
+      return false;
+    default:
+      break;
+  }
   for (;;) {
     if (::syncfs(dir.fd_) == 0)
       return true;

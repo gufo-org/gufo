@@ -19,8 +19,8 @@ using namespace gufo::cache;
 namespace fs = std::filesystem;
 namespace {
 std::atomic<int> fail_sync{-1}, fail_write{-1};
-// The next syncfs call to fail with EIO, counted down like fail_sync.
-std::atomic<int> fail_syncfs{-1};
+// The next syncfs call to fail, counted down like fail_sync, and its errno.
+std::atomic<int> fail_syncfs{-1}, syncfs_errno{EIO};
 std::atomic<bool> interrupt_sync{}, short_writes{}, record_io{}, fail_unlink{},
     unlink_effect_error{};
 // Payloads are synchronized concurrently, so their events are recorded under a
@@ -604,6 +604,20 @@ void ManyPayloads() {
     assert(store.Entries().empty());
     assert(store.Stats().managed_bytes == Managed(dir.path));
   }
+  {
+    // After the first batch's syncfs fails, every later payload is fsynced on
+    // its own: that failure may have consumed one of theirs.
+    Directory other;
+    DiskStore store(ledger, other.path, 100000);
+    ManyFixture f;
+    fail_syncfs = 0;
+    fail_sync = 100000;
+    store.Publish(Id(2000), f.manifest, f.buffers);
+    assert(fail_syncfs == -1);
+    assert(fail_sync ==
+           100000 - 6 - static_cast<int>(ManyFixture::kChunks + 2));
+    fail_sync = -1;
+  }
   DiskStore store(ledger, dir.path, 100000);
   assert(store.Entries().empty());
   store.ReclaimOrphans();
@@ -651,14 +665,31 @@ void Failures() {
   {
     // A failed syncfs, which may report other files' errors, falls back to
     // fsyncing each payload: the publication fails only if one of those does.
-    Directory dir;
-    {
-      DiskStore store(ledger, dir.path, total);
+    // An EIO may not recur; any other error disables syncfs for the store.
+    const auto payloads = static_cast<int>(f.buffers.size());
+    for (const int error : {EIO, EPERM}) {
+      Directory dir;
+      DiskStore store(ledger, dir.path, total * 2);
+      syncfs_errno = error;
       fail_syncfs = 0;
+      fail_sync = 100;
       store.Publish(Id(100), f.manifest, f.buffers);
-      assert(fail_syncfs < 0);
+      assert(fail_syncfs < 0 && fail_sync == 100 - 6 - payloads);
       CheckPublished(store, dir.path);
+      // Its two private payloads; the shared chunk is already published.
+      Fixture next(2);
+      fail_syncfs = 5;
+      fail_sync = 100;
+      store.Publish(Id(101), next.manifest, next.buffers);
+      if (error == EIO)
+        assert(fail_syncfs == 4 && fail_sync == 100 - 6);
+      else
+        assert(fail_syncfs == 5 && fail_sync == 100 - 6 - 2);
+      fail_sync = -1;
+      fail_syncfs = -1;
+      syncfs_errno = EIO;
     }
+    Directory dir;
     Directory failing;
     DiskStore store(ledger, failing.path, total);
     fail_syncfs = 0;
@@ -705,7 +736,7 @@ extern "C" int __real_syncfs(int);
 extern "C" int __wrap_syncfs(int fd) {
   auto count = fail_syncfs.load();
   if (count >= 0 && fail_syncfs.fetch_sub(1) == 0) {
-    errno = EIO;
+    errno = syncfs_errno;
     return -1;
   }
   if (interrupt_sync.exchange(false)) {

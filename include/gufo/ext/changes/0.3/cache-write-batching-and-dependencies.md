@@ -4,14 +4,17 @@ Platform (`src/core/platform/fs.hpp`, forwarded via
 `include/gufo/ext/platform/fs.hpp`):
 - `gufo::platform::SyncFilesystem(const Directory&, std::error_code&) noexcept`
   flushes the filesystem that holds the directory with one `syncfs(2)` barrier
-  on Linux, retrying on `EINTR`. Elsewhere it returns `false` with
-  `std::errc::function_not_supported`, so callers fall back to per-file
-  synchronization.
+  on Linux, retrying on `EINTR`. Elsewhere, and on FUSE and network
+  filesystems, it returns `false` with `std::errc::function_not_supported`, so
+  callers fall back to per-file synchronization.
 
 Disk store (`src/cache/disk.hpp`):
 - `DiskStore::PublishStream` may fill two staging pieces at once, reading one
   while it checksums and writes the other, and holds the staging access across
-  both.
+  both, so a foreground restore can wait up to two pieces for it.
+- `DiskStore::ReclaimOrphans` and `WaitForReclamation` are safe to call
+  concurrently. A failed reclamation is reported to every
+  `WaitForReclamation` call until the next `ReclaimOrphans`.
 
 Persistence queue (`src/cache/streaming.hpp`):
 - `PersistenceDependency` names a shared chunk file that an earlier queued job
@@ -21,8 +24,10 @@ Persistence queue (`src/cache/streaming.hpp`):
   file, and an empty one for a private file. A source destroyed unwritten marks
   its dependency lost.
 - `PersistenceJob` takes an optional list of dependencies. The queue writes the
-  job only once each is written, refuses or fails it once one is lost, and moves
-  a coalesced or displaced job's source to the earliest job that requires it.
+  job only once each is written, and fails it once one is lost. `TrySubmit`
+  refuses a dependency that is lost or that no queued job holds. A coalesced,
+  displaced or discarded job's source moves to the earliest queued job that
+  requires it.
 - `PersistenceQueue::WritesAhead(CheckpointId)` reports how many writes the
   worker runs before a queued one. The worker now picks the oldest job whose
   sources are preserved and dependencies written, not strictly the oldest.
