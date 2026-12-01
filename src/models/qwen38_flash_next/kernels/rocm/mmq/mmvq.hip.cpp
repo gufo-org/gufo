@@ -137,7 +137,12 @@ __launch_bounds__(32, 1) static __global__
 // Integer matrix products reuse each Q8 weight across up to 48 inputs.
 // Keep four separate K8 sums per wave: merging them into a K32 integer sum
 // would change the scalar kernel's rounded products, FMA chain and reduction.
-template<int token_tiles, bool ragged, bool grouped = false>
+// A K8 product fills half of a K16 tile, so a `packed` last tile of up to
+// eight inputs takes two parts per product: columns 0-7 hold parts 0 and 2
+// of its inputs, columns 8-15 parts 1 and 3 (the same sums, at half the
+// products and conversions of a full tile).
+template<int token_tiles, bool ragged, bool grouped = false,
+         bool packed = false>
 __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
     const block_q8_0* __restrict__ weights,
     const block_q8_1* __restrict__ input, float* __restrict__ output,
@@ -155,7 +160,11 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
   const int half = lane / 16;
   const int first_row = blockIdx.x * 16;
   const int blocks = k / QK8_0;
+  static_assert(!packed || !ragged);
   float acc[token_tiles][4][8]{};
+  float acc_packed[2][8]{};
+  const int odd = sub / 8;  // a packed column's part parity
+  const int packed_token = min(token_tiles * 16 + sub % 8, tokens - 1);
   for (int kb = wave; kb < blocks; kb += 8) {
     const auto* w = weights + min(first_row + sub, rows - 1) * blocks + kb;
     const float scale = __half2float(w->d);
@@ -189,18 +198,54 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
                         acc[tile][part][i]);
       }
     }
+    if constexpr (packed) {
+      const auto* x = input + packed_token * input_stride + kb;
+      const float x_scale = __low2float(x->ds);
+#pragma unroll
+      for (int pair = 0; pair < 2; ++pair) {
+        const int part = 2 * pair + odd;
+        const Int4 two_parts = {codes[2 * pair][0], codes[2 * pair][1],
+                                codes[2 * pair + 1][0],
+                                codes[2 * pair + 1][1]};
+        const int a0 = get_int_b4(x->qs, 2 * part);
+        const int a1 = get_int_b4(x->qs, 2 * part + 1);
+        const Int4 values = odd ? Int4{0, 0, a0, a1} : Int4{a0, a1, 0, 0};
+        Int8 dots{};
+        dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+            true, two_parts, true, values, dots, false);
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+          acc_packed[pair][i] =
+              __fmaf_rn(x_scale, __fmul_rn(scales[i], float(dots[i])),
+                        acc_packed[pair][i]);
+      }
+    }
   }
   // Reuse the 32 KiB transpose for each token tile. One thread reduces each
   // output in the original lane-zero tree, avoiding duplicate wave sums.
 #pragma unroll
-  for (int tile = 0; tile < token_tiles; ++tile) {
+  for (int tile = 0; tile < token_tiles + packed; ++tile) {
+    if (tile < token_tiles) {
 #pragma unroll
-    for (int part = 0; part < 4; ++part) {
+      for (int part = 0; part < 4; ++part) {
 #pragma unroll
-      for (int i = 0; i < 8; ++i) {
-        const int out = sub * 16 + 2 * i + half;
-        const int swizzle = (out ^ (out >> 4)) & 31;
-        partial[out * 32 + ((wave * 4 + part) ^ swizzle)] = acc[tile][part][i];
+        for (int i = 0; i < 8; ++i) {
+          const int out = sub * 16 + 2 * i + half;
+          const int swizzle = (out ^ (out >> 4)) & 31;
+          partial[out * 32 + ((wave * 4 + part) ^ swizzle)] =
+              acc[tile][part][i];
+        }
+      }
+    } else {
+#pragma unroll
+      for (int pair = 0; pair < 2; ++pair) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+          const int out = sub % 8 * 16 + 2 * i + half;
+          const int swizzle = (out ^ (out >> 4)) & 31;
+          partial[out * 32 + ((wave * 4 + 2 * pair + odd) ^ swizzle)] =
+              acc_packed[pair][i];
+        }
       }
     }
     __syncthreads();
@@ -218,7 +263,7 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
     }
     const int row = first_row + out % 16;
     const int token = tile * 16 + out / 16;
-    if (row < rows && (!ragged || token < tokens))
+    if (row < rows && ((!ragged && !packed) || token < tokens))
       output[token * rows + row] = sums[0];
     __syncthreads();
   }
@@ -695,7 +740,12 @@ template<int token_tiles>
 static void launch_q8_matrix(const void* weights, const block_q8_1* input,
                              float* output, int k, int rows, int tokens,
                              int input_stride, hipStream_t stream) {
-  if (tokens == 16 * token_tiles)
+  if (tokens > 16 * token_tiles)
+    mul_mat_q8_decode_batch<token_tiles, false, false, true>
+        <<<(rows + 15) / 16, 256, 0, stream>>>(
+            static_cast<const block_q8_0*>(weights), input, output, k, rows,
+            input_stride, tokens);
+  else if (tokens == 16 * token_tiles)
     mul_mat_q8_decode_batch<token_tiles, false>
         <<<(rows + 15) / 16, 256, 0, stream>>>(
             static_cast<const block_q8_0*>(weights), input, output, k, rows,
@@ -958,10 +1008,11 @@ void mul_mat_vec_q8_dispatch(const void* weights, const void* gate,
     return;
   }
   if (!gate && matrix_shape && tokens >= 9 && tokens <= 48) {
-    if (tokens <= 16)
+    // 17-24 and 33-40 inputs: full tiles and a packed one
+    if (tokens <= 24)
       launch_q8_matrix<1>(weights, input, output, k, rows, tokens, input_stride,
                            stream);
-    else if (tokens <= 32)
+    else if (tokens <= 40)
       launch_q8_matrix<2>(weights, input, output, k, rows, tokens, input_stride,
                            stream);
     else
