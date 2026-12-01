@@ -79,8 +79,8 @@ A request for another model ID returns 404 `model_not_found`;
 
 ## Performance
 
-As of November 2026, on Strix Halo, one request of 40 documents of about 1,070
-tokens each (42,765 tokens) takes **1.26 s** over HTTP, **33.9k tokens/s**.
+As of December 2026, on Strix Halo, one request of 40 documents of about 1,070
+tokens each (42,765 tokens) takes **1.25 s** over HTTP, **34.2k tokens/s**.
 Scores stay within 0.10 of an FP32 reference on the test sets, with the same
 top results. See the [benchmarks](../internal/models/qwen3-reranker-0.6b/BENCHMARKS.md)
 and the [quality report](../internal/models/qwen3-reranker-0.6b/QUALITY.md).

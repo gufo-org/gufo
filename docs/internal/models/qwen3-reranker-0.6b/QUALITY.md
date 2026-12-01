@@ -7,10 +7,12 @@ split.** [Implementation notes](README.md) · [Forward pass](FORWARD.md) ·
 [Benchmarks](BENCHMARKS.md)
 
 The numbers below were measured on the extension build this port comes from
-(`c9fe5fd`'s code, extension commit `f79ca8d`, on Gufo `f79f98a0`, gfx1151).
-The core build must reproduce them byte for byte (README, "Numerical
-contract"); re-run `qwen3_reranker_engine_test --model DIR --full` and the
-byte gate before quoting them for a new revision.
+(`c9fe5fd`'s code, extension commit `f79ca8d`, on Gufo `f79f98a0`, gfx1151),
+and reproduced on December 1, 2026 by the core build on Gufo `9ed257a7`:
+`qwen3_reranker_engine_test --model DIR --full` printed the same values and
+passed every check, and the byte gate found all 447 margins bit-identical to
+the extension built on the same revision and toolchain (README, "Numerical
+contract"). Re-run both before quoting them for a new revision.
 
 ## Reference
 
