@@ -1274,6 +1274,13 @@ endfunction()
   add_test(NAME check_extension_isolation_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_extension_isolation_test.py)
+  # Language mixing, duplicate C++ file names and the file-size ratchet
+  # (tools/ci/source-layout.json).
+  add_test(NAME check_source_layout_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_source_layout_test.py)
+  set_tests_properties(check_source_layout_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
   add_test(NAME extension_isolation_report
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/check-extension-isolation.py --mode report
