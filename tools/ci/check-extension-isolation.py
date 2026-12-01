@@ -1,26 +1,20 @@
 #!/usr/bin/env python3
-"""Report extension coupling; enforce the migrated core boundary.
+"""Report extension coupling; enforce the layer rules.
 
 This is a lexical inventory, not a C++ name resolver. Includes and qualified
 model/family namespace references are separate evidence. Conditional includes
 are inventoried even when disabled. JSON retains every location for later
 ratchets; no baseline or exception silently hides current dependencies.
 
-Enforcement ratchet (one boundary per migrated layer): with
---fail-on-core-model-includes, no file under src/core/** may include a header
-under src/models/** or src/families/**. Card 06 (RFC step 4) retired the last
-such include, so a new violation fails the check. --fail-on-serving-boundary
-audits the Card 09 (RFC step 6) split: no src/cli/** include from production
-sources under src/models/**, src/families/**, src/cache/**, src/sched/**,
-src/ext/** or include/gufo/ext/**; sources under a tests/ tree stay exempt until step 7b.
---fail-on-model-core-includes audits the Card 11 (RFC step 7) migration:
-no production file under src/models/** may include src/core/**, src/cache/**
-or src/sched/**.
---fail-on-family-graph audits the Card 07 family manifests. --fail-on-target-ownership audits the Card 08
-(RFC step 5) target graph: every model directory needs a manifest, and every
-target that links, compiles or includes a library must be claimed by it, so
-excluding a library cannot leave an unregistered test or tool behind. Other
-layers stay report only until their cards migrate them.
+--fail-on-layer-rules enforces the include rules in tools/ci/layers.json. The
+map names each layer's directories once (cli, core, cache, sched, ext,
+public-api, models, families) and states which layers may not include which;
+moving a directory edits the map, not this script.
+--fail-on-family-graph audits the family library manifests.
+--fail-on-target-ownership audits the target graph: every model directory
+needs a manifest, and every target that links, compiles or includes a library
+must be claimed by it, so excluding a library cannot leave an unregistered
+test or tool behind.
 """
 
 import argparse
@@ -33,8 +27,8 @@ from collections import Counter
 from pathlib import Path
 
 CODE_SUFFIXES = {".cpp", ".c", ".cc", ".h", ".hpp", ".hip", ".cuh"}
-# The RFC step-1 header inventory followed the Qwen code when Card 07 extracted
-# the family libraries, so it now covers both trees.
+# The Qwen header inventory covers both the model and the family libraries
+# extracted from it.
 QWEN_PREFIXES = ("src/models/qwen/", "src/families/qwen/")
 CONFIG_SUFFIXES = {".cmake", ".nix", ".json", ".yaml", ".yml", ".py", ".sh"}
 SKIP_DIRS = {"__pycache__", "vendor", ".git", ".jj"}
@@ -319,8 +313,7 @@ def cycle_violations(libraries):
 
 # --- target ownership -------------------------------------------------------
 #
-# Card 08 (RFC step 5) gave the model, comparison and eval tiers their own
-# targets. A target depends on a library when it links the library target,
+# The model, comparison and eval tiers have their own targets. A target depends on a library when it links the library target,
 # compiles a file from the library directory, or includes a header from it.
 # Every such target outside the library's own directory must be named by that
 # library's library.json, so dropping a library cannot leave an unregistered
@@ -643,26 +636,7 @@ def target_ownership(root):
     return libraries, sorted(edges), sorted(set(violations))
 
 
-def core_boundary_violations(report):
-    """Return src/core -> src/models|src/families include edges.
-
-    Card 06 moved Qwen-specific speculation out of src/core/speculative/, so
-    the core layer is now free of model includes and must stay that way.
-    """
-    violations = []
-    for edge in report["includes"]:
-        if not edge["path"].startswith("src/core/"):
-            continue
-        target = edge["resolved"] or posixpath.normpath(
-            posixpath.join(posixpath.dirname(edge["path"]), edge["include"]))
-        if target.startswith("src/models/") or target.startswith("src/families/"):
-            violations.append(f"{edge['path']}:{edge['line']}: {edge['include']}")
-    return sorted(violations)
-
-
-# Layers that reach execution only through neutral contracts (RFC step 6).
-BOUNDARY_LAYERS = ("src/models/", "src/families/", "src/cache/", "src/sched/",
-                   "src/ext/", "include/gufo/ext/")
+LAYER_MAP = Path(__file__).resolve().with_name("layers.json")
 
 
 def in_test_tree(path):
@@ -670,80 +644,82 @@ def in_test_tree(path):
     return any(part in ("tests", "test") for part in path.split("/")[:-1])
 
 
-def serving_boundary_violations(report):
-    """Return model/runtime/cache/API includes of a src/cli/** header.
+def load_layer_rules(path=LAYER_MAP):
+    """Return the include rules of the layer map, with layer names resolved to path prefixes.
 
-    Card 09 separated serving policy from extension execution: models, family
-    libraries, the cache tier, the extension runtime and the public extension
-    API must compile without a serving or HTTP implementation header. Card 12
-    (RFC step 7b) introduced gufo_test_support, eliminating the test-tree
-    exemption: all sources under BOUNDARY_LAYERS (including model tests under
-    src/models/) must compile without a serving or HTTP implementation header.
+    tools/ci/layers.json names each layer's directories once, so moving a
+    directory edits the map and not the rules or this script.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    layers = data["layers"]
+    for name, prefixes in layers.items():
+        if not prefixes or any(not prefix.endswith("/") for prefix in prefixes):
+            raise ValueError(f"{path}: layer {name} needs directory prefixes ending in '/'")
+    rules = []
+    for rule in data["rules"]:
+        unknown = sorted({name for name in rule["sources"] + rule["forbidden"]
+                          if name not in layers})
+        if unknown:
+            raise ValueError(f"{path}: rule {rule['name']} names unknown layers {unknown}")
+        rules.append(dict(
+            rule,
+            source_prefixes=tuple(p for name in rule["sources"] for p in layers[name]),
+            forbidden_prefixes=tuple(p for name in rule["forbidden"] for p in layers[name])))
+    return rules
+
+
+def layer_map_violations(root, path=LAYER_MAP):
+    """Return the ways tools/ci/layers.json disagrees with the directory tree.
+
+    Every layer and "unlayered" prefix must name an existing directory, and
+    every top-level directory under src/ must appear in exactly one of them.
+    Without this, moving or adding a directory would leave rules that match
+    nothing and still pass.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    listed = [(f'layer "{name}"', prefix)
+              for name, prefixes in data["layers"].items() for prefix in prefixes]
+    listed += [('"unlayered"', prefix) for prefix in data.get("unlayered", [])]
+    violations = []
+    for owner, prefix in listed:
+        if not (root / prefix).is_dir():
+            violations.append(f"{owner} points to {prefix}, which does not exist. "
+                              f"Moved or removed it? Update {path.name}.")
+    owners = Counter(prefix for _, prefix in listed)
+    for prefix, count in sorted(owners.items()):
+        if count > 1:
+            violations.append(f"{prefix} is listed {count} times in {path.name}; "
+                              f"keep it in one place.")
+    for directory in sorted((root / "src").iterdir()):
+        if not directory.is_dir() or directory.name in SKIP_DIRS:
+            continue
+        top = f"src/{directory.name}/"
+        if not any(prefix.startswith(top) for _, prefix in listed):
+            violations.append(f"{top} is in no layer. Add it to a layer, or to "
+                              f'"unlayered", in {path.name}.')
+    return violations
+
+
+def layer_rule_violations(report, rule):
+    """Return the include edges that break one layer rule, as `path:line: include`.
+
+    An edge breaks the rule when its source lies in a source layer and either
+    its resolved target or its literal include text lies in a forbidden layer.
+    Rules marked production_only skip sources below a tests/ directory.
     """
     violations = []
     for edge in report["includes"]:
         path = edge["path"]
-        if not path.startswith(BOUNDARY_LAYERS):
+        if not path.startswith(rule["source_prefixes"]):
             continue
-        target = edge["resolved"] or posixpath.normpath(
-            posixpath.join(posixpath.dirname(path), edge["include"]))
-        if target.startswith("src/cli/"):
-            violations.append(f"{path}:{edge['line']}: {edge['include']}")
-    return sorted(violations)
-
-
-def model_core_boundary_violations(report):
-    """Return production src/models/** includes of src/core/**, src/cache/** or src/sched/** headers.
-
-    Card 11 (RFC step 7) migrated all eight model implementations to public
-    extension headers under <gufo/ext/...>. Production sources under
-    src/models/** must not include src/core/**, src/cache/** or src/sched/**.
-    """
-    violations = []
-    for edge in report["includes"]:
-        path = edge["path"]
-        if not path.startswith("src/models/") or in_test_tree(path):
+        if rule.get("production_only") and in_test_tree(path):
             continue
-        inc = edge["include"]
+        include = edge["include"]
         target = edge["resolved"] or posixpath.normpath(
-            posixpath.join(posixpath.dirname(path), inc))
-        if (target.startswith(("src/core/", "src/cache/", "src/sched/"))
-                or inc.startswith(("src/core/", "src/cache/", "src/sched/"))):
-            violations.append(f"{path}:{edge['line']}: {inc}")
-    return sorted(violations)
-
-
-MIGRATED_EXTENSIONS = (
-    "src/models/deepseek_v4_flash/",
-    "src/models/embedding_gemma2/",
-    "src/models/minimax_h3/",
-    "src/models/qwen/",
-    "src/models/qwen3_asr/",
-    "src/models/qwen3_tts/",
-    "src/models/qwen38_flash_next/",
-    "src/models/qwen_image_21/",
-)
-
-
-def extension_boundary_violations(report):
-    """Return src/cli/** includes of migrated model extensions.
-
-    Cards 13 and 15–18 migrated EmbeddingGemma 2, Qwen3-ASR, Qwen3-TTS,
-    Qwen-Image-2.1, and MiniMax H3 to the neutral extension runtime.
-    The CLI and serving layer must not include headers from migrated extensions,
-    interacting only via ext::Registry and neutral extension interfaces.
-    """
-    violations = []
-    for edge in report["includes"]:
-        path = edge["path"]
-        if not path.startswith("src/cli/"):
-            continue
-        inc = edge["include"]
-        target = edge["resolved"] or posixpath.normpath(
-            posixpath.join(posixpath.dirname(path), inc))
-        if (target.startswith(MIGRATED_EXTENSIONS)
-                or inc.startswith(MIGRATED_EXTENSIONS)):
-            violations.append(f"{path}:{edge['line']}: {inc}")
+            posixpath.join(posixpath.dirname(path), include))
+        if target.startswith(rule["forbidden_prefixes"]) or include.startswith(
+                rule["forbidden_prefixes"]):
+            violations.append(f"{path}:{edge['line']}: {include}")
     return sorted(violations)
 
 
@@ -877,19 +853,11 @@ def main():
     parser.add_argument("--details", action="store_true", help="Print the full JSON inventory")
     parser.add_argument("--legacy-counts", action="store_true",
                         help="Print legacy unclassified flat cross-owner counts")
-    parser.add_argument("--fail-on-core-model-includes", action="store_true",
-                        help="Fail if any src/core file includes a model or family header")
     parser.add_argument("--fail-on-family-graph", action="store_true",
                         help="Fail unless every family library is declared, assigned, "
                              "acyclic and free of model includes")
-    parser.add_argument("--fail-on-serving-boundary", action="store_true",
-                        help="Fail if a model, family, cache, extension-runtime or "
-                             "public-API file includes a src/cli serving or HTTP header")
-    parser.add_argument("--fail-on-model-core-includes", action="store_true",
-                        help="Fail if any production model file includes a core or cache header")
-    parser.add_argument("--fail-on-extension-boundary", "--fail-on-cli-model-includes",
-                        dest="fail_on_extension_boundary", action="store_true",
-                        help="Fail if any src/cli file includes a migrated extension (src/models/{embedding_gemma2,minimax_h3,qwen3_asr,qwen3_tts,qwen_image_21})")
+    parser.add_argument("--fail-on-layer-rules", action="store_true",
+                        help="Fail if an include breaks a rule in tools/ci/layers.json")
     parser.add_argument("--fail-on-target-ownership", action="store_true",
                         help="Fail unless every model directory has a manifest and every "
                              "target that links, compiles or includes a library claims it")
@@ -916,48 +884,30 @@ def main():
             print(f"  family: {violation}")
         for limitation in report["limitations"]:
             print(f"  Note: {limitation}")
-    if args.fail_on_core_model_includes:
-        violations = core_boundary_violations(report)
-        if violations:
-            print("[check-extension-isolation] CORE BOUNDARY VIOLATED "
-                  "(src/core must not include model or family headers):")
-            for violation in violations:
+    if args.fail_on_layer_rules:
+        failed = False
+        stale = layer_map_violations(args.root.resolve())
+        if stale:
+            failed = True
+            print("[check-extension-isolation] LAYER MAP OUT OF DATE "
+                  "(tools/ci/layers.json must match the directory tree):")
+            for violation in stale:
                 print(f"  {violation}")
+        else:
+            print("[check-extension-isolation] PASS: layer map matches the directory tree")
+        for rule in load_layer_rules():
+            violations = layer_rule_violations(report, rule)
+            if violations:
+                failed = True
+                print(f"[check-extension-isolation] LAYER RULE {rule['name']} VIOLATED "
+                      f"({', '.join(rule['sources'])} must not include "
+                      f"{', '.join(rule['forbidden'])}). {rule['fix']}")
+                for violation in violations:
+                    print(f"  {violation}")
+            else:
+                print(f"[check-extension-isolation] PASS: layer rule {rule['name']}")
+        if failed:
             return 1
-        print("[check-extension-isolation] PASS: core boundary "
-              "(no src/core -> src/models|src/families includes)")
-    if args.fail_on_serving_boundary:
-        violations = serving_boundary_violations(report)
-        if violations:
-            print("[check-extension-isolation] SERVING BOUNDARY VIOLATED "
-                  "(models, families, cache, src/ext and the public API must "
-                  "not include a src/cli header):")
-            for violation in violations:
-                print(f"  {violation}")
-            return 1
-        print("[check-extension-isolation] PASS: serving boundary "
-              "(no src/cli include from models, families, cache, src/ext or "
-              "the public extension API)")
-    if args.fail_on_model_core_includes:
-        violations = model_core_boundary_violations(report)
-        if violations:
-            print("[check-extension-isolation] MODEL CORE BOUNDARY VIOLATED "
-                  "(production models must not include src/core, src/cache or src/sched headers):")
-            for violation in violations:
-                print(f"  {violation}")
-            return 1
-        print("[check-extension-isolation] PASS: model core boundary "
-              "(no production src/models -> src/core|src/cache|src/sched includes)")
-    if args.fail_on_extension_boundary:
-        violations = extension_boundary_violations(report)
-        if violations:
-            print("[check-extension-isolation] EXTENSION BOUNDARY VIOLATED "
-                  "(src/cli must not include migrated extension headers):")
-            for violation in violations:
-                print(f"  {violation}")
-            return 1
-        print("[check-extension-isolation] PASS: extension boundary "
-              "(no src/cli -> migrated extension includes)")
     if args.fail_on_target_ownership or args.target_ownership_report:
         libraries, edges, violations = target_ownership(args.root.resolve())
         if args.target_ownership_report:

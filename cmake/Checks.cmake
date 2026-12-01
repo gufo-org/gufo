@@ -79,7 +79,7 @@ list(APPEND gufo_pr_tests
   cache_growth_test prune_caches_test
   generate_infrastructure_test extension_distribution_test
   check_extension_isolation_test extension_isolation_report
-  extension_core_model_includes_gate extension_serving_boundary_gate
+  extension_layer_rules_gate
   extension_family_graph_gate extension_metadata_test
   check_target_graph_test extension_link_graph_gate
   extension_discovery_test extension_api_policy_test extension_api_surface

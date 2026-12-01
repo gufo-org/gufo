@@ -441,14 +441,22 @@ nix develop -c ctest --preset cpu-test -R '^npu_device_test$' --output-on-failur
 
 ## Boundary and link-graph gates
 
-Three repository gates describe who may reach the serving tier; all three are
+Two repository gates describe which layer may reach which; both are
 `cpu;repository` CTest tests and run in the hosted selection.
 
+`tools/ci/layers.json` maps each layer (`cli`, `core`, `cache`, `sched`, `ext`,
+`public-api`, `models`, `families`) to its directories and lists the include
+rules between them. Each rule has a name and a `fix` text printed on failure.
+When a directory moves, update its layer's paths in the map; the rules and the
+checker stay as they are. The gate also fails when the map is out of date: a
+listed path that no longer exists, a path listed twice, or a top-level
+directory under `src/` that is in no layer and not in `"unlayered"`.
+
 ```sh
-# No src/cli include from a model, family, cache, src/ext or public API source
-python3 tools/ci/check-extension-isolation.py --fail-on-serving-boundary
-# The same scan with every location listed
-python3 tools/ci/check-extension-isolation.py --fail-on-serving-boundary --details
+# Every include rule in tools/ci/layers.json (CTest extension_layer_rules_gate)
+python3 tools/ci/check-extension-isolation.py --fail-on-layer-rules
+# The same scan with the full inventory printed
+python3 tools/ci/check-extension-isolation.py --fail-on-layer-rules --details
 # No link edge from below gufo_ext_runtime to gufo_serving or gufo_http
 python3 tools/ci/check-target-graph.py --report build/<dir>/gufo-link-graph.json
 ```
