@@ -95,16 +95,17 @@ new baseline.
 | `tests/oracle/compare_ref.py DUMP REF PAIRS` | A dump against the fp32 reference: error statistics, top-1, top-5, Kendall tau |
 | `reference/run_official.py` | `render`: the template goldens; `goldens`: the golden sets from the HF tokenizer and fp32 transformers runs |
 
-The GPU tests need the model and run by hand; hosted CI builds the model
-(Linux and Windows) and runs the two CPU tests.
+The GPU tests need the model and run by hand. PR CI builds the host code with
+HIP off and runs the two CPU tests; Windows builds run in `devlab-windows` and
+releases.
 
 ## Possible improvements
 
 Exact, not done yet:
 
 - **GEMM epilogue latency.** About 20 µs per block of latency-bound epilogue
-  work that one block per CU cannot hide (qkv 311 ms against a 250 ms main
-  loop on the 40 × 1,070 request); see [EXPERIMENTS.md](EXPERIMENTS.md#open).
+  work that one block per CU cannot hide (qkv takes 288 ms on the
+  40 × 1,070 request); see [EXPERIMENTS.md](EXPERIMENTS.md#open).
 - **Attention.** 54% of its ceiling, bound by the register file (4 waves per
   SIMD), LDS reads, the diagonal VALU step (16 ms) and one barrier per 32-key
   chunk.
