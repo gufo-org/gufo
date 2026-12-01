@@ -26,7 +26,7 @@
 #include "src/core/json.hpp"
 #include "src/core/platform/fs.hpp"
 #include "src/core/platform/os_info.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::cli::model_download {
 namespace {

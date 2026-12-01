@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::eval {
 namespace {

@@ -24,7 +24,7 @@
 #include <vector>
 
 #include "src/core/platform/fs.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::cache {
 namespace detail {

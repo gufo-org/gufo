@@ -13,7 +13,7 @@
 
 #include "gufo/extension_manager.h"
 #include "src/cli/extension/host.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::cli {
 namespace {

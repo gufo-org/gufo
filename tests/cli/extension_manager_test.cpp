@@ -39,7 +39,7 @@
 #include "src/core/platform/os_info.hpp"
 #include "src/core/platform/process.hpp"
 #include "src/core/platform/publish.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "tests/cli/extension_manager_reference.hpp"
 
 namespace {

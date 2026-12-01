@@ -568,6 +568,26 @@ qwen::Real real;
             "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/serving/api/api_routes.hpp",
         ])
 
+    def test_platform_is_lowest_blocks_includes_from_higher_layers(self):
+        files = {
+            "src/platform/ffi/cpp/rust_callback.hpp": "struct Failure {};\n",
+            "src/core/json.hpp": "struct Json {};\n",
+            "src/platform/os/files.cpp":
+                '#include "src/platform/ffi/cpp/rust_callback.hpp"\n#include <vector>\n',
+            "src/platform/ffi/cpp/bad.cpp": '#include "src/core/json.hpp"\n',
+            # Every layer may include platform.
+            "src/core/json.cpp": '#include "src/platform/ffi/cpp/rust_callback.hpp"\n',
+            "src/models/m/engine.hpp": "struct Engine {};\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            violations = rule_violations("platform-is-lowest", ISOLATION.inventory(root))
+        self.assertEqual(violations, ["src/platform/ffi/cpp/bad.cpp:1: src/core/json.hpp"])
+
     def test_model_core_boundary_blocks_core_and_cache_includes_from_production_models(self):
         files = {
             "src/core/json.hpp": "struct Json {};\n",

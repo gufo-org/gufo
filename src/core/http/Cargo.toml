@@ -7,6 +7,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-gufo-ffi = { path = "../ffi" }
+gufo-ffi = { path = "../../platform/ffi" }
 # Request lines and header fields as RFC 9112 defines them.
 httparse = "=1.10.1"

@@ -7,5 +7,5 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-gufo-ffi = { path = "../ffi" }
+gufo-ffi = { path = "../../platform/ffi" }
 sha2 = { version = "=0.11.1", default-features = false }

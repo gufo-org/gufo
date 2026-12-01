@@ -37,7 +37,7 @@
 #include "src/core/platform/module.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/core/platform/publish.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "tests/cli/model_manager_reference.hpp"
 
 namespace {
