@@ -1415,6 +1415,54 @@ void InFlightPublicationKeepsItsTokens() {
          ManifestFile(reference_dir.path, 7));
   assert(SameTokens(store.Tokens({7}), m.tokens));
 }
+void DoubleBufferedStreamWriteAndEmptySourceInheritance() {
+  Directory directory;
+  DiskStore store(ledger, directory.path, 4 << 20);
+  constexpr std::size_t kChunkBytes = 192 << 10;
+  std::vector<std::uint8_t> payload(kChunkBytes);
+  for (std::size_t i = 0; i < payload.size(); ++i)
+    payload[i] = static_cast<std::uint8_t>((i * 31 + 7) & 0xff);
+  const auto expected_crc = DiskChecksum(payload);
+  DiskManifest parent;
+  parent.checkpoint = {10};
+  parent.lineage = {1};
+  parent.compatibility[0] = 1;
+  parent.tokens = {1, 2, 3, 4};
+  parent.components.push_back(DiskComponent{
+      .descriptor = ComponentDescriptor{.id = {1},
+                                        .layout_version = 4,
+                                        .kind = ComponentKind::kAppendRows,
+                                        .row_bytes = kChunkBytes / 4,
+                                        .rows_per_chunk = 4},
+      .position = ComponentPosition{.id = {1}, .valid_rows = 4},
+      .chunks = {DiskPayload{Id(100), kChunkBytes, 0}},
+      .tail = std::nullopt,
+      .private_state = std::nullopt});
+  std::vector<std::uint8_t> staging(128 << 10);
+  std::vector<DiskWriteSource> sources{DiskWriteSource{
+      false, Id(100), kChunkBytes,
+      [&](std::uint64_t offset, std::span<std::uint8_t> dst) {
+        std::copy_n(payload.data() + offset, dst.size(), dst.data());
+      },
+      16}};
+  DiskPublicationStats stats;
+  (void)store.PublishStream(Id(10), parent, sources, staging, &stats);
+  const auto parent_desc = store.Describe({10});
+  assert(parent_desc &&
+         parent_desc->Manifest().components[0].chunks[0].checksum ==
+             expected_crc);
+  assert(stats.fsync_calls > 0);
+  // A streamed continuation that inherits all chunks with checksum 0 and adds
+  // no new sources must still resolve inherited checksums and publish cleanly.
+  DiskManifest child = parent;
+  child.checkpoint = {11};
+  std::vector<DiskWriteSource> empty_sources;
+  (void)store.PublishStream(Id(11), child, empty_sources, staging);
+  const auto child_desc = store.Describe({11});
+  assert(child_desc &&
+         child_desc->Manifest().components[0].chunks[0].checksum ==
+             expected_crc);
+}
 int main() {
   Format();
   ChecksumReference();
@@ -1439,6 +1487,7 @@ int main() {
   SeparateTokenStorageRoundTrip();
   ReleasedTokensAreEmptyNotDangling();
   InFlightPublicationKeepsItsTokens();
+  DoubleBufferedStreamWriteAndEmptySourceInheritance();
   assert(ledger.Snapshot().total_bytes == 0);
   std::cout << "disk format, ownership and metadata index passed\n";
 }

@@ -188,13 +188,9 @@ void IoOrderingAndShortWrites() {
   short_writes = false;
   // Independently observe the actual fsync descriptors. Process abort tests
   // alone cannot model loss of the kernel page cache on a power failure.
-  // Payloads synchronize concurrently, in any order, before the directories.
+  // Payloads synchronize in one filesystem barrier before the directories.
   std::vector<std::string> expected;
-  for (auto id : {Id(1), Id(11), Id(21)})
-    expected.push_back("sync:" +
-                       (dir.path / "v2/tmp" / DiskFileName(id)).string());
-  std::sort(events.begin(), events.begin() + 3);
-  std::sort(expected.begin(), expected.end());
+  expected.push_back("sync:" + (dir.path / "v2/tmp").string());
   for (auto name : {"tmp", "chunks", "private"})
     expected.push_back("sync:" + (dir.path / "v2" / name).string());
   expected.push_back("sync:" +
@@ -269,9 +265,10 @@ void UncertainManifestBarrier() {
     DiskStore store(ledger, dir.path, 100000);
     store.Publish(Id(100), a.manifest, a.buffers);
     b.buffers.erase(b.buffers.begin());
-    // Two new private payloads: fail the final temporary-directory sync, after
-    // B's manifest rename has already become durable.
-    fail_sync = 7;
+    // Two new private payloads (one filesystem sync barrier): fail the final
+    // temporary-directory sync, after B's manifest rename has already become
+    // durable.
+    fail_sync = 6;
     Reject([&] { store.Publish(Id(101), b.manifest, b.buffers); });
     fail_sync = -1;
     assert(fs::exists(dir.path / "v2/manifests" / DiskFileName(Id(101))));
@@ -554,12 +551,14 @@ void ManyPayloads() {
     assert(store.Entries().size() == 1);
     assert(store.Stats().managed_bytes == Managed(dir.path));
     assert(fs::is_empty(dir.path / "v2/tmp"));
-    // One sync per payload, all before the dependency directories.
+    // Batched filesystem syncs (128 payloads per batch), all before the
+    // dependency directories.
     const auto payloads = ManyFixture::kChunks + 2;
-    assert(events.size() == payloads + 6);
-    for (std::size_t i = 0; i < payloads; ++i)
-      assert(events[i].starts_with("sync:" + (dir.path / "v2/tmp/").string()));
-    assert(events[payloads] == "sync:" + (dir.path / "v2/tmp").string());
+    const auto batches = (payloads + 127) / 128;
+    assert(events.size() == batches + 6);
+    for (std::size_t i = 0; i < batches; ++i)
+      assert(events[i] == "sync:" + (dir.path / "v2/tmp").string());
+    assert(events[batches] == "sync:" + (dir.path / "v2/tmp").string());
   }
   // Crashes and sync failures in a later batch leave only reclaimable orphans,
   // including payloads an earlier batch already renamed into place.
@@ -594,7 +593,7 @@ void ManyPayloads() {
   {
     DiskStore store(ledger, dir.path, 100000);
     ManyFixture f;
-    fail_sync = 200;
+    fail_sync = 1;
     Reject([&] { store.Publish(Id(2000), f.manifest, f.buffers); });
     fail_sync = -1;
     assert(store.Entries().empty());
@@ -618,7 +617,7 @@ void Failures() {
     Reject([&] { store.Publish(Id(100), f.manifest, f.buffers); });
     assert(Managed(dir.path) == 0);
   }
-  for (int sync = 0; sync < 9; ++sync) {
+  for (int sync = 0; sync < 7; ++sync) {
     Directory dir;
     {
       DiskStore store(ledger, dir.path, total);
@@ -666,6 +665,23 @@ extern "C" int __wrap_fsync(int fd) {
     events.push_back("sync:" + FdPath(fd));
   }
   return __real_fsync(fd);
+}
+extern "C" int __real_syncfs(int);
+extern "C" int __wrap_syncfs(int fd) {
+  auto count = fail_sync.load();
+  if (count >= 0 && fail_sync.fetch_sub(1) == 0) {
+    errno = EIO;
+    return -1;
+  }
+  if (interrupt_sync.exchange(false)) {
+    errno = EINTR;
+    return -1;
+  }
+  if (record_io) {
+    std::lock_guard guard(events_mutex);
+    events.push_back("sync:" + FdPath(fd));
+  }
+  return __real_syncfs(fd);
 }
 extern "C" ssize_t __real_write(int, const void*, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t bytes) {

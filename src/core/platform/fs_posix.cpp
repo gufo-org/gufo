@@ -256,6 +256,24 @@ bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept {
   return true;
 }
 
+bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept {
+  ec.clear();
+#ifdef __linux__
+  for (;;) {
+    if (::syncfs(dir.fd_) == 0)
+      return true;
+    if (errno == EINTR)
+      continue;
+    ec = Errno();
+    return false;
+  }
+#else
+  (void)dir;
+  ec = std::make_error_code(std::errc::function_not_supported);
+  return false;
+#endif
+}
+
 bool SyncAncestors(const Directory& dir, std::error_code& ec) noexcept {
   ec.clear();
   int ancestor = ::openat(dir.fd_, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);

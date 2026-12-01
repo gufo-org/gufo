@@ -695,11 +695,14 @@ void StreamedStore::Write(DiskFileId file, const DiskManifest& manifest,
     timing.metadata_lock_ns += costs.metadata_lock_ns;
     timing.io_lock_ns += costs.io_lock_ns;
   }};
-  // Writes take one piece at a time, as before restores had several.
+  // Writes use two staging lanes (2 * piece_bytes) so PublishStream overlaps
+  // source reads with checksum and file writes while still releasing the
+  // staging lock and re-checking model_idle every 2 pieces for foreground
+  // restores.
   (void)impl_->disk->PublishStream(
       file, manifest, writes,
       impl_->staging.bytes.first(
-          std::min(impl_->staging.bytes.size(), impl_->piece_bytes)),
+          std::min(impl_->staging.bytes.size(), 2 * impl_->piece_bytes)),
       &costs, &access, stop);
 }
 bool StreamedStore::Restore(
@@ -1002,19 +1005,58 @@ struct PersistenceQueue::Impl {
         chosen(depth) {
     if (!depth || !bytes || !idle)
       throw std::invalid_argument("invalid persistence queue limits");
-    worker = std::jthread([this](std::stop_token stop) {
+    const auto ready_to_write = [](const PersistenceJob& job) {
+      for (const auto& source : job.sources_) {
+        if (!source.rows_ || !source.rows_->HasBacking() || source.live_reads_)
+          continue;
+        if (!source.rows_->IsValid() || source.rows_->PreservationFailed())
+          return true;
+        if (source.rows_->Location())
+          return false;
+      }
+      return true;
+    };
+    worker = std::jthread([this, ready_to_write](std::stop_token stop) {
       for (;;) {
         {
           std::unique_lock guard(mutex);
-          wake.wait(guard, [&] { return stopped || stats.pending != 0; });
-          if (stopped)
-            return;
-          auto it = std::min_element(
-              pending.begin(), pending.end(), [](const auto& a, const auto& b) {
-                if (!a)
-                  return false;
-                return !b || a->submitted_ < b->submitted_;
-              });
+          auto depends_on_earlier = [&](const PersistenceJob& job) {
+            for (const auto& earlier : pending) {
+              if (!earlier || earlier->submitted_ >= job.submitted_)
+                continue;
+              for (const auto& component : job.manifest_.components)
+                for (const auto& chunk : component.chunks)
+                  for (const auto& src : earlier->sources_)
+                    if (!src.private_file_ && src.file_ == chunk.file)
+                      return true;
+            }
+            return false;
+          };
+          auto pick_ready = [&] {
+            auto best = pending.end();
+            for (auto it = pending.begin(); it != pending.end(); ++it) {
+              if (!*it || !ready_to_write(**it) || depends_on_earlier(**it))
+                continue;
+              if (best == pending.end() ||
+                  (*it)->submitted_ < (*best)->submitted_)
+                best = it;
+            }
+            return best;
+          };
+          auto it = pending.end();
+          for (;;) {
+            wake.wait(guard, [&] { return stopped || stats.pending != 0; });
+            if (stopped)
+              return;
+            it = pick_ready();
+            if (it != pending.end())
+              break;
+            // All queued jobs are waiting on idle-spill preservation; wait
+            // briefly so a newly submitted ready job or completed preservation
+            // can proceed without head-of-line blocking.
+            wake.wait_for(guard, std::chrono::milliseconds(5),
+                          [&] { return stopped; });
+          }
           active = std::move(*it);
         }
         bool succeeded{};
@@ -1116,6 +1158,29 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
   const auto present = [&](const auto& item) {
     return item && !chosen[&item - impl_->pending.data()];
   };
+  const auto references_chunk = [](const PersistenceJob& child,
+                                   DiskFileId file) {
+    for (const auto& component : child.manifest_.components)
+      for (const auto& chunk : component.chunks)
+        if (chunk.file == file)
+          return true;
+    return false;
+  };
+  const auto transferred_bytes = [&](const PersistenceJob& ancestor) {
+    std::size_t kept = 0;
+    for (const auto& src : ancestor.sources_) {
+      if (src.private_file_)
+        continue;
+      bool needed = references_chunk(job, src.file_);
+      for (const auto& peer : impl_->pending)
+        if (!needed && present(peer) && &(*peer) != &ancestor &&
+            references_chunk(*peer, src.file_))
+          needed = true;
+      if (needed)
+        kept += src.Capacity();
+    }
+    return std::min(kept, ancestor.pinned_bytes_);
+  };
   const auto covered = [&](const auto& other) {
     if (!present(other) ||
         other->manifest_.purpose == CheckpointPurpose::kLearned)
@@ -1177,7 +1242,7 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     if (replacement == impl_->pending.end())
       replacement = it;
     chosen[it - impl_->pending.begin()] = true;
-    released += (*it)->pinned_bytes_;
+    released += (*it)->pinned_bytes_ - transferred_bytes(**it);
     ++displaced;
     if (!generated || !full || fits())
       break;
@@ -1206,25 +1271,99 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     }
     if (replacement != impl_->pending.end()) {
       chosen[replacement - impl_->pending.begin()] = true;
-      released = (*replacement)->pinned_bytes_;
+      released =
+          (*replacement)->pinned_bytes_ - transferred_bytes(**replacement);
       displaced = 1;
     }
   }
-  if (!fits()) {
-    ++impl_->stats.skipped;
-    return false;
+  // Compute exact final transfer totals against the surviving set of pending
+  // jobs + `job` so budget checks and pre-allocations are order-independent.
+  std::size_t final_released = 0;
+  std::size_t next_extra_bytes = 0;
+  std::size_t next_extra_sources = 0;
+  std::vector<std::size_t> peer_extra_sources(impl_->pending.size(), 0);
+  for (std::size_t i = 0; i < chosen.size(); ++i) {
+    const auto& item = impl_->pending[i];
+    if (!chosen[i] || !item)
+      continue;
+    std::size_t kept_for_peers = 0;
+    for (const auto& src : item->sources_) {
+      if (src.private_file_)
+        continue;
+      std::size_t target_idx = impl_->pending.size();
+      for (std::size_t j = 0; j < impl_->pending.size(); ++j) {
+        const auto& peer = impl_->pending[j];
+        if (!peer || chosen[j] || !references_chunk(*peer, src.file_))
+          continue;
+        if (target_idx == impl_->pending.size() ||
+            peer->submitted_ < impl_->pending[target_idx]->submitted_)
+          target_idx = j;
+      }
+      if (target_idx < impl_->pending.size()) {
+        ++peer_extra_sources[target_idx];
+        kept_for_peers += src.Capacity();
+      } else if (references_chunk(job, src.file_)) {
+        ++next_extra_sources;
+        next_extra_bytes += src.Capacity();
+      }
+    }
+    final_released +=
+        item->pinned_bytes_ - std::min(kept_for_peers, item->pinned_bytes_);
+  }
+  {
+    const auto pinned = impl_->stats.pinned_bytes - final_released;
+    const auto incoming_pinned = job.pinned_bytes_ + next_extra_bytes;
+    const bool final_fits =
+        impl_->stats.pending - displaced < impl_->pending.size() &&
+        incoming_pinned <= impl_->max_bytes - pinned &&
+        (!generated || incoming_pinned <=
+                           frontier_budget - std::min(frontier_budget, pinned));
+    if (!final_fits) {
+      ++impl_->stats.skipped;
+      return false;
+    }
   }
   std::vector<CheckpointId> superseded;
   bool accepted = false;
   try {
-    // Allocate job metadata before discarding anything. Release the old pins
-    // before admitting new pins, including on a subsequent admission failure.
+    // Allocate job metadata and reserve transferred source capacity before
+    // discarding anything. Release the old pins before admitting new pins,
+    // including on a subsequent admission failure.
     auto next = std::make_unique<PersistenceJob>(std::move(job));
+    if (next_extra_sources)
+      next->sources_.reserve(next->sources_.size() + next_extra_sources);
+    for (std::size_t j = 0; j < impl_->pending.size(); ++j)
+      if (peer_extra_sources[j] && impl_->pending[j])
+        impl_->pending[j]->sources_.reserve(impl_->pending[j]->sources_.size() +
+                                            peer_extra_sources[j]);
     superseded.reserve(displaced);
     for (std::size_t i = 0; i < chosen.size(); ++i) {
       auto& item = impl_->pending[i];
       if (!chosen[i] || !item)
         continue;
+      // Transfer any chunk sources still referenced by a remaining pending job
+      // or the incoming job so coalescing/displacement never strands a chain.
+      for (auto& src : item->sources_) {
+        if (src.private_file_)
+          continue;
+        PersistenceJob* target = nullptr;
+        for (std::size_t j = 0; j < impl_->pending.size(); ++j) {
+          auto& peer = impl_->pending[j];
+          if (!peer || chosen[j] || !references_chunk(*peer, src.file_))
+            continue;
+          if (!target || peer->submitted_ < target->submitted_)
+            target = peer.get();
+        }
+        if (!target && references_chunk(*next, src.file_))
+          target = next.get();
+        if (target) {
+          const auto cap = src.Capacity();
+          target->pinned_bytes_ += cap;
+          if (target != next.get())
+            impl_->stats.pinned_bytes += cap;
+          target->sources_.push_back(std::move(src));
+        }
+      }
       superseded.push_back(item->manifest_.checkpoint);
       impl_->stats.pinned_bytes -= item->pinned_bytes_;
       --impl_->stats.pending;

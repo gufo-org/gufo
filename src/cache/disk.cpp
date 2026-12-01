@@ -462,6 +462,7 @@ struct DiskStore::Impl {
   std::uint64_t budget_bytes;
   DiskPublicationStats publication_stats;
   bool recovery_required{};
+  bool use_syncfs{true};
   std::uint64_t next_epoch{1};
   DiskTokenStorage token_storage;
   DiskRetireResult Retire(CheckpointId, std::uint64_t);
@@ -529,6 +530,7 @@ struct DiskStore::Impl {
   } while (false)
 #endif
   // Declared last: future joins before state/FDs/lock are destroyed.
+  std::mutex reclamation_mutex;
   std::future<void> reclamation;
 
   Impl(ResourceLedger& l, const std::filesystem::path& path,
@@ -1282,6 +1284,7 @@ struct DiskStore::Impl {
           required > budget_bytes - stats.managed_bytes)
         throw DiskCapacityExhausted();
     }
+    const bool streamed = !staging.empty();
     std::uint64_t additional = bytes.size();
     for (auto& [key, dependency] : dependencies) {
       auto& p = dependency.payload;
@@ -1291,7 +1294,7 @@ struct DiskStore::Impl {
         // A queued continuation may reuse a chunk published by an earlier
         // job. Resolve its unspecified checksum from the store's attestation,
         // then verify the file against that attestation before reusing it.
-        if (!p.checksum && dependency.source) {
+        if (!p.checksum && streamed) {
           p.checksum = dependency.attested->checksum;
           dependency.inherited_checksum = true;
         }
@@ -1315,7 +1318,7 @@ struct DiskStore::Impl {
     if (stats.managed_bytes > budget_bytes ||
         additional > budget_bytes - stats.managed_bytes)
       throw DiskCapacityExhausted();
-    if (!sources.empty())
+    if (streamed)
       apply_checksums(*candidate.manifest_, true);
     std::unique_lock index_guard(index_mutex, std::defer_lock);
     {
@@ -1373,12 +1376,13 @@ struct DiskStore::Impl {
       syncing_files.reserve(kPayloadSyncBatch);
       // Declared after its files: destruction joins its threads first.
       std::optional<ConcurrentSync> sync;
-      const auto finish_sync = [&] {
-        if (!sync)
-          return;
-        Wait(*sync);
-        sync.reset();
-        for (auto& w : syncing) {
+      std::error_code syncfs_error;
+      std::uint64_t syncfs_ns{};
+      // Declared after syncfs_error and syncfs_ns so it joins before they
+      // unwind on an exception.
+      std::optional<std::jthread> syncfs_worker;
+      const auto finish_written = [&](std::vector<Written>& batch) {
+        for (auto& w : batch) {
           {
             // The payload is durable; drop its clean pages so multi-GB
             // snapshots don't accumulate in the page cache.
@@ -1389,17 +1393,120 @@ struct DiskStore::Impl {
           Rename(*w.directory, w.name);
           DISK_STEP(kPayloadRenamed);
         }
-        syncing.clear();
+        batch.clear();
+      };
+      const auto finish_sync = [&] {
+        if (syncfs_worker) {
+          syncfs_worker->join();
+          syncfs_worker.reset();
+          publication_stats.fsync_ns += syncfs_ns;
+          syncfs_ns = 0;
+          if (!syncfs_error) {
+            ++publication_stats.fsync_calls;
+            finish_written(syncing);
+            return;
+          }
+          const auto ec = syncfs_error;
+          syncfs_error.clear();
+          if (ec != std::errc::function_not_supported)
+            IoError("sync cache filesystem", ec);
+          use_syncfs = false;
+          syncing_files.clear();
+          for (const auto& w : syncing)
+            syncing_files.push_back(w.fd.Get());
+          if (!syncing_files.empty())
+            sync.emplace(syncing_files, kPayloadSyncThreads);
+        }
+        if (!sync)
+          return;
+        Wait(*sync);
+        sync.reset();
+        finish_written(syncing);
       };
       const auto start_sync = [&] {
         finish_sync();
+        if (written.empty())
+          return;
         syncing.swap(written);
+        if (use_syncfs) {
+          syncfs_error.clear();
+          syncfs_ns = 0;
+          syncfs_worker.emplace([&] {
+            CostTimer timer(syncfs_ns);
+            std::error_code ec;
+            if (!platform::SyncFilesystem(temporary, ec))
+              syncfs_error = ec;
+          });
+          return;
+        }
         syncing_files.clear();
         for (const auto& w : syncing)
           syncing_files.push_back(w.fd.Get());
         if (!syncing.empty())
           sync.emplace(syncing_files, kPayloadSyncThreads);
       };
+      // One reusable helper thread for double-buffered checksum + WriteFile
+      // across the entire publication, avoiding per-payload thread churn.
+      std::mutex handoff_mutex;
+      std::condition_variable handoff_cv;
+      platform::PlatformFile handoff_fd{};
+      std::span<std::uint8_t> handoff_piece;
+      std::uint64_t* handoff_crc{};
+      bool handoff_has_work = false;
+      bool handoff_stop = false;
+      std::exception_ptr handoff_error;
+      std::jthread double_buf_writer;
+      const auto ensure_writer = [&] {
+        if (double_buf_writer.joinable())
+          return;
+        double_buf_writer = std::jthread([&] {
+          std::unique_lock lk(handoff_mutex);
+          for (;;) {
+            handoff_cv.wait(lk,
+                            [&] { return handoff_has_work || handoff_stop; });
+            if (handoff_stop && !handoff_has_work)
+              return;
+            const auto fd_val = handoff_fd;
+            const auto piece = handoff_piece;
+            auto* crc_ptr = handoff_crc;
+            lk.unlock();
+            std::exception_ptr err;
+            try {
+              {
+                CostTimer timer(publication_stats.checksum_ns);
+                *crc_ptr = DiskChecksum(piece, *crc_ptr);
+              }
+              WriteFile(fd_val, piece);
+            } catch (...) {
+              err = std::current_exception();
+            }
+            lk.lock();
+            if (err && !handoff_error)
+              handoff_error = err;
+            handoff_has_work = false;
+            handoff_cv.notify_one();
+          }
+        });
+      };
+      const auto wait_writer = [&] {
+        std::unique_lock lk(handoff_mutex);
+        handoff_cv.wait(lk, [&] { return !handoff_has_work; });
+        if (handoff_error) {
+          auto err = handoff_error;
+          handoff_error = nullptr;
+          std::rethrow_exception(err);
+        }
+      };
+      Finally stop_helper{[&] {
+        if (!double_buf_writer.joinable())
+          return;
+        {
+          std::lock_guard lk(handoff_mutex);
+          handoff_stop = true;
+        }
+        handoff_cv.notify_one();
+        double_buf_writer.join();
+      }};
       for (auto& [key, dependency] : dependencies) {
         auto& p = dependency.payload;
         const platform::Directory& dir = key.first ? private_files : chunks;
@@ -1412,24 +1519,65 @@ struct DiskStore::Impl {
         } else {
           auto* source = dependency.source;
           std::uint64_t offset{}, crc{};
-          const auto piece_bytes =
-              staging.size() / source->alignment * source->alignment;
-          while (offset < p.bytes) {
-            Finally release{[&] {
+          const auto half =
+              (staging.size() / 2) / source->alignment * source->alignment;
+          if (half >= (std::size_t{64} << 10) && half >= source->alignment &&
+              p.bytes > half) {
+            ensure_writer();
+            std::array<std::span<std::uint8_t>, 2> lanes{
+                staging.subspan(0, half), staging.subspan(half, half)};
+            std::size_t current = 0;
+            while (offset < p.bytes) {
               if (access)
-                access->release();
-            }};
-            if (access)
-              access->acquire();
-            auto piece = staging.first(
-                std::min<std::uint64_t>(piece_bytes, p.bytes - offset));
-            source->read(offset, piece);
-            {
-              CostTimer timer(publication_stats.checksum_ns);
-              crc = DiskChecksum(piece, crc);
+                access->acquire();
+              Finally release{[&] {
+                {
+                  std::unique_lock lk(handoff_mutex);
+                  handoff_cv.wait(lk, [&] { return !handoff_has_work; });
+                }
+                if (access)
+                  access->release();
+              }};
+              while (offset < p.bytes) {
+                auto piece = lanes[current].first(
+                    std::min<std::uint64_t>(half, p.bytes - offset));
+                source->read(offset, piece);
+                offset += piece.size();
+                wait_writer();
+                {
+                  std::lock_guard lk(handoff_mutex);
+                  handoff_fd = fd.Get();
+                  handoff_piece = piece;
+                  handoff_crc = &crc;
+                  handoff_has_work = true;
+                }
+                handoff_cv.notify_one();
+                current ^= 1;
+                if (current == 0)
+                  break;
+              }
+              wait_writer();
             }
-            WriteFile(fd.Get(), piece);
-            offset += piece.size();
+          } else {
+            const auto piece_bytes =
+                staging.size() / source->alignment * source->alignment;
+            while (offset < p.bytes) {
+              if (access)
+                access->acquire();
+              Finally release{[&] {
+                if (access)
+                  access->release();
+              }};
+              auto piece = staging.first(
+                  std::min<std::uint64_t>(piece_bytes, p.bytes - offset));
+              source->read(offset, piece);
+              {
+                CostTimer timer(publication_stats.checksum_ns);
+                crc = DiskChecksum(piece, crc);
+              }
+              WriteFile(fd.Get(), piece);
+              offset += piece.size();
+            }
           }
           if (p.checksum && p.checksum != crc)
             Invalid();
@@ -1451,10 +1599,10 @@ struct DiskStore::Impl {
       index_guard.lock();
       if (!entries.back().available_)
         throw std::runtime_error("checkpoint dependency quarantined");
-      if (!sources.empty())
+      if (streamed)
         apply_checksums(*entries.back().manifest_, false);
       index_guard.unlock();
-      if (!sources.empty()) {
+      if (streamed) {
         // Free the provisional encoding before allocating the final one.
         std::vector<std::uint8_t>().swap(bytes);
         // ReleaseTokens skips the candidate until it is durable.
@@ -2083,15 +2231,22 @@ DiskReadPin DiskDescription::Pin() const {
 
 void DiskStore::ReclaimOrphans() {
   // Scheduling/joining are caller-ordered, independent of worker store locking.
-  WaitForReclamation();
+  std::lock_guard guard(impl_->reclamation_mutex);
+  if (impl_->reclamation.valid()) {
+    auto future = std::move(impl_->reclamation);
+    future.get();
+  }
   impl_->reclamation = std::async(std::launch::async, [state = impl_.get()] {
-    std::lock_guard guard(state->mutex);
+    std::lock_guard lock(state->mutex);
     state->Reclaim();
   });
 }
 void DiskStore::WaitForReclamation() {
-  if (impl_->reclamation.valid())
-    impl_->reclamation.get();
+  std::lock_guard guard(impl_->reclamation_mutex);
+  if (impl_->reclamation.valid()) {
+    auto future = std::move(impl_->reclamation);
+    future.get();
+  }
 }
 #ifdef GUFO_CACHE_TESTING
 void DiskStore::SetReferenceValidationHook(void (*hook)(bool) noexcept) {
