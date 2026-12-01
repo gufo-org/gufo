@@ -20,12 +20,15 @@ using namespace gufo::cache;
 namespace fs = std::filesystem;
 namespace {
 std::atomic<int> fail_sync{-1}, fail_write{-1};
+// Whether a thread other than the test's wrote a file.
+const auto main_thread = std::this_thread::get_id();
+std::atomic<bool> helper_wrote{};
 // The next syncfs call to fail, counted down like fail_sync, and its errno.
 std::atomic<int> fail_syncfs{-1}, syncfs_errno{EIO};
 // The filesystem type the store sees, so syncfs runs wherever the test does.
 std::atomic<std::uint32_t> filesystem_type{0xEF53u};  // ext4
-std::atomic<bool> interrupt_sync{}, short_writes{}, record_io{}, fail_unlink{},
-    unlink_effect_error{};
+std::atomic<bool> interrupt_sync{}, interrupt_syncfs{}, short_writes{},
+    record_io{}, fail_unlink{}, unlink_effect_error{};
 // Payloads are synchronized concurrently, so their events are recorded under a
 // lock.
 std::mutex events_mutex;
@@ -186,6 +189,7 @@ void IoOrderingAndShortWrites() {
   DiskStore store(ledger, dir.path, 100000);
   short_writes = true;
   interrupt_sync = true;
+  interrupt_syncfs = true;
   events.clear();
   record_io = true;
   store.Publish(Id(100), f.manifest, f.buffers);
@@ -195,7 +199,7 @@ void IoOrderingAndShortWrites() {
   // alone cannot model loss of the kernel page cache on a power failure.
   // Payloads synchronize in one filesystem barrier before the directories.
   std::vector<std::string> expected;
-  expected.push_back("sync:" + (dir.path / "v2/tmp").string());
+  expected.push_back("syncfs:" + (dir.path / "v2/tmp").string());
   for (auto name : {"tmp", "chunks", "private"})
     expected.push_back("sync:" + (dir.path / "v2" / name).string());
   expected.push_back("sync:" +
@@ -305,6 +309,26 @@ void UncertainManifestBarrier() {
   assert(reopened.Entries()[0].Manifest().checkpoint.value == 2);
   CheckPublished(reopened, dir.path);
 }
+// A failure no wait reported is reported by the next ReclaimOrphans, which
+// then schedules nothing; the one after schedules again.
+void UnobservedReclamationFailure() {
+  Directory dir;
+  Fixture f;
+  DiskStore store(ledger, dir.path, 100000);
+  store.Publish(Id(100), f.manifest, f.buffers);
+  fail_sync = 0;
+  Reject([&] { (void)store.Retire({1}); });
+  assert(Managed(dir.path) == 28);
+  fail_sync = 0;
+  store.ReclaimOrphans();
+  Reject([&] { store.ReclaimOrphans(); });
+  fail_sync = -1;
+  store.WaitForReclamation();
+  assert(Managed(dir.path) == 28);
+  store.ReclaimOrphans();
+  store.WaitForReclamation();
+  assert(Managed(dir.path) == 0);
+}
 void RetirementFailure() {
   for (int sync : {0, 1, 2}) {
     Directory dir;
@@ -327,6 +351,8 @@ void RetirementFailure() {
     Reject([&] { store.Publish(Id(101), retry.manifest, retry.buffers); });
     fail_sync = 0;
     store.ReclaimOrphans();
+    // Every waiter sees the failure.
+    Reject([&] { store.WaitForReclamation(); });
     Reject([&] { store.WaitForReclamation(); });
     fail_sync = -1;
     Reject([&] { store.Publish(Id(101), retry.manifest, retry.buffers); });
@@ -562,7 +588,7 @@ void ManyPayloads() {
     const auto batches = (payloads + 127) / 128;
     assert(events.size() == batches + 6);
     for (std::size_t i = 0; i < batches; ++i)
-      assert(events[i] == "sync:" + (dir.path / "v2/tmp").string());
+      assert(events[i] == "syncfs:" + (dir.path / "v2/tmp").string());
     assert(events[batches] == "sync:" + (dir.path / "v2/tmp").string());
   }
   // Crashes and sync failures in a later batch leave only reclaimable orphans,
@@ -744,6 +770,12 @@ void Failures() {
       });
       fail_write = -1;
       assert(store.Entries().empty());
+      // Written by the helper, which publishes once nothing fails.
+      Directory clean;
+      DiskStore published(ledger, clean.path, 1 << 20);
+      helper_wrote = false;
+      (void)published.PublishStream(Id(301), manifest, sources, staging);
+      assert(helper_wrote && published.Entries().size() == 1);
     }
     Directory failing;
     DiskStore store(ledger, failing.path, total);
@@ -794,25 +826,28 @@ extern "C" int __wrap_fstatfs(int fd, struct statfs* info) {
     info->f_type = filesystem_type;
   return result;
 }
-extern "C" int __real_syncfs(int);
+// Never calls the host's syncfs, which a sandbox may refuse: these tests
+// check ordering and error handling, not that data reached the disk.
 extern "C" int __wrap_syncfs(int fd) {
   auto count = fail_syncfs.load();
   if (count >= 0 && fail_syncfs.fetch_sub(1) == 0) {
     errno = syncfs_errno;
     return -1;
   }
-  if (interrupt_sync.exchange(false)) {
+  if (interrupt_syncfs.exchange(false)) {
     errno = EINTR;
     return -1;
   }
   if (record_io) {
     std::lock_guard guard(events_mutex);
-    events.push_back("sync:" + FdPath(fd));
+    events.push_back("syncfs:" + FdPath(fd));
   }
-  return __real_syncfs(fd);
+  return 0;
 }
 extern "C" ssize_t __real_write(int, const void*, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void* buffer, size_t bytes) {
+  if (std::this_thread::get_id() != main_thread)
+    helper_wrote = true;
   if (fail_write >= 0 && fail_write.fetch_sub(1) == 0) {
     errno = ENOSPC;
     return -1;
@@ -847,6 +882,7 @@ int main() {
   Failures();
   ManyPayloads();
   RetirementFailure();
+  UnobservedReclamationFailure();
   RetirementUnlinkFailure();
   ReclamationSyncFailures();
   RestartDeletionCredits();

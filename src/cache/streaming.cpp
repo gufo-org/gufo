@@ -1031,9 +1031,10 @@ PersistenceJob::PersistenceJob(ResourceLedger& ledger, DiskFileId file,
   }
 }
 struct PersistenceQueue::Impl {
-  // How often an idle worker rechecks jobs waiting on slot preservation, as
-  // StreamedStore::Write does once a job runs.
-  static constexpr std::chrono::milliseconds kPreservationPoll{1};
+  // How often an idle worker rechecks jobs waiting on slot preservation: as
+  // StreamedStore::Write does once a job runs, backing off while it stalls.
+  static constexpr std::chrono::milliseconds kPreservationPoll{1},
+      kPreservationPollMax{16};
   ResourceCharge metadata;
   ResourceLedger* ledger;
   StreamedStore* store;
@@ -1078,6 +1079,7 @@ struct PersistenceQueue::Impl {
     if (!depth || !bytes || !idle)
       throw std::invalid_argument("invalid persistence queue limits");
     worker = std::jthread([this](std::stop_token stop) {
+      auto poll = kPreservationPoll;
       for (;;) {
         std::unique_ptr<PersistenceJob> doomed;
         {
@@ -1096,6 +1098,7 @@ struct PersistenceQueue::Impl {
                 });
             if (lost != pending.end()) {
               doomed = std::move(*lost);
+              HandOver(*doomed);
               stats.pinned_bytes -= doomed->pinned_bytes_;
               --stats.pending;
               ++stats.failed;
@@ -1118,6 +1121,7 @@ struct PersistenceQueue::Impl {
             }
             if (it != pending.end()) {
               active = std::move(*it);
+              poll = kPreservationPoll;
               break;
             }
             // Dependencies change only through queue events, which notify.
@@ -1125,9 +1129,10 @@ struct PersistenceQueue::Impl {
             // writer polled it before jobs could run out of order.
             const auto seen = generation;
             const auto changed = [&] { return stopped || generation != seen; };
-            if (preserving)
-              wake.wait_for(guard, kPreservationPoll, changed);
-            else
+            if (preserving) {
+              wake.wait_for(guard, poll, changed);
+              poll = std::min(2 * poll, kPreservationPollMax);
+            } else
               wake.wait(guard, changed);
           }
         }
@@ -1189,6 +1194,8 @@ struct PersistenceQueue::Impl {
           std::lock_guard guard(mutex);
           succeeded ? ++stats.completed : ++stats.failed;
           Accumulate(stats.timing, timing);
+          if (!succeeded)
+            HandOver(*active);
           stats.pinned_bytes -= active->pinned_bytes_;
           --stats.pending;
           // Free the job before its admission/pin accounting can be reused.
@@ -1199,23 +1206,45 @@ struct PersistenceQueue::Impl {
       }
     });
   }
-  // Releasing jobs (`chosen`) hand each shared source to the earliest
-  // remaining pending job that requires it, else to `incoming` when it does,
-  // so a capture that inherited the source still has its rows written. Jobs
-  // only require states that earlier jobs hold, so an heir never waits on its
-  // own dependents. Under the mutex. Mark, then Reserve, then Move; Unmark
-  // on any exit that does not Move.
+  // Releasing jobs (`chosen`, and `failed` once out of `pending`) hand each
+  // shared source to the earliest remaining pending job that requires it,
+  // else to `incoming` when it does, so a capture that inherited the source
+  // still has its rows written. Jobs only require states that earlier jobs
+  // hold, so an heir never waits on its own dependents. Under the mutex.
+  // Mark, then Reserve, then Move; Unmark on any exit that does not Move.
+  // TrySubmit renames the incoming heir to the job it allocates in between.
   struct Release {
     // Pinned bytes the released jobs free, and those `incoming` takes.
     std::size_t freed{}, incoming_bytes{}, incoming_sources{};
   };
+  PersistenceJob* failed{};
   template<class Visit>
   void ForReleased(Visit&& visit) {
+    const auto sources = [&](PersistenceJob& job) {
+      for (auto& source : job.sources_)
+        if (source.dependency_)
+          visit(source);
+    };
     for (std::size_t i = 0; i < chosen.size(); ++i)
       if (chosen[i] && pending[i])
-        for (auto& source : pending[i]->sources_)
-          if (source.dependency_)
-            visit(source);
+        sources(*pending[i]);
+    if (failed)
+      sources(*failed);
+  }
+  // A job that leaves the queue unwritten for its own reasons (a failed
+  // write, a lost dependency) still hands its shared sources to dependents
+  // that do not need what it lacked. Under the mutex; `job` is not pending.
+  void HandOver(PersistenceJob& job) {
+    std::fill(chosen.begin(), chosen.end(), false);
+    failed = &job;
+    const auto release = Mark(nullptr);
+    try {
+      Reserve(nullptr, release);
+      Move(job, nullptr);
+    } catch (const std::bad_alloc&) {
+      Unmark();
+    }
+    failed = nullptr;
   }
   void Unmark() {
     ForReleased([](PersistenceSource& source) {
@@ -1339,8 +1368,10 @@ PersistenceQueue::PersistenceQueue(
     std::chrono::milliseconds yield_limit)
     : impl_(std::make_unique<Impl>(
           ledger,
-          ledger.Reserve(ResourceCategory::kMetadata,
-                         Add(sizeof(Impl), Multiply(depth, sizeof(void*) + 1))),
+          ledger.Reserve(
+              ResourceCategory::kMetadata,
+              Add(sizeof(Impl),
+                  Multiply(depth, sizeof(void*) + 1 + sizeof(std::size_t)))),
           store, depth, bytes, std::move(model_idle), std::move(completed),
           std::move(reclaim), yield_limit)) {}
 PersistenceQueue::~PersistenceQueue() {
@@ -1478,8 +1509,12 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     if (replacement == impl_->pending.end())
       replacement = it;
     chosen[it - impl_->pending.begin()] = true;
-    released += frees(**it);
     require(**it, false);
+    // A choice can free what earlier ones kept for it.
+    released = 0;
+    for (std::size_t i = 0; i < chosen.size(); ++i)
+      if (chosen[i])
+        released += frees(*impl_->pending[i]);
     ++displaced;
     if (!generated || !full || fits())
       break;

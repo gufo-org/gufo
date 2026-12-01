@@ -14,8 +14,9 @@
 
 namespace gufo::cache {
 class BorrowedRows;
-// Disk writes move one piece at a time. A restore reads and checks files
-// into kDiskRestoreReaders pieces in parallel while it copies others out.
+// Disk writes move two pieces at a time, reading one while writing the other.
+// A restore reads and checks files into kDiskRestoreReaders pieces in parallel
+// while it copies others out.
 inline constexpr std::size_t kDiskStagingPieceBytes = 1ULL << 20;
 inline constexpr std::size_t kDiskRestoreReaders = 8;
 inline constexpr std::size_t kDefaultDiskStagingBytes =

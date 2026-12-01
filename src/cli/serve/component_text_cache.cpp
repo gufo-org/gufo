@@ -160,9 +160,15 @@ std::size_t FixedCheckpointBytes(
 // Keeps published chunks on disk for the captures that inherit them: pins on
 // published checkpoints, and the coverage of a still-queued capture they
 // inherit from. Under the serving mutex.
+//
+// `provides` lists every shared chunk the capture owning a coverage hands to
+// its descendants (its sources' and dependencies'), sorted by file; it is
+// set before the capture is queued and fixed after. When the queue moves
+// those sources to another write, that write's publication pins itself here.
 struct ChunkCoverage {
   std::vector<cache::DiskReadPin> pins;
   std::shared_ptr<ChunkCoverage> pending;
+  std::vector<cache::PersistenceDependency> provides;
 };
 struct DurableCapture {
   cache::ResourceCharge metadata;
@@ -174,11 +180,11 @@ struct DurableCapture {
   // completion lets go of both, so a capture held on for RAM pins nothing it
   // does not inherit. Under the serving mutex.
   std::shared_ptr<ChunkCoverage> inherits, coverage;
-  // Shared chunks inherited from a still-queued capture's write, and every
-  // shared chunk this capture can hand to its own descendants (its sources'
-  // and `dependencies`), sorted by file.
+  // Shared chunks inherited from a still-queued capture's write.
   std::vector<cache::PersistenceDependency> dependencies;
-  std::vector<cache::PersistenceDependency> provides;
+  // DiscardUnusedFrontierWrites chose this write: no capture inherits from
+  // it any more. Under the serving mutex.
+  bool discarding{};
   cache::DiskManifest manifest;
   std::vector<cache::PersistenceSource> sources;
   // When the queue took the write, in submission order (Impl::queued_sequence);
@@ -856,6 +862,10 @@ struct ComponentTextCache::Impl {
       pending_durable;
   // Numbers DurableCapture::queued as TrySubmit accepts each capture.
   std::uint64_t queued_sequence{};
+  // Coverage of superseded captures whose shared sources the queue moved to
+  // another write, while descendants hold it: that write pins itself there
+  // when it publishes. Under mutex.
+  std::vector<std::weak_ptr<ChunkCoverage>> handed_over;
   // Held from TrySubmit through numbering its write, so the cache numbers
   // writes in the queue's order. Taken before mutex, never under it:
   // TrySubmit runs superseded writes' completions, which take mutex.
@@ -1310,6 +1320,18 @@ struct ComponentTextCache::Impl {
               ~ReleaseTokens() { store.ReleaseTokens(id); }
             } const release{*disk, id};
             if (!success) {
+              if (completed && completed->coverage &&
+                  completed->coverage.use_count() > 1 &&
+                  !std::ranges::all_of(completed->coverage->provides,
+                                       &cache::PersistenceDependency::Lost)) {
+                try {
+                  std::erase_if(handed_over,
+                                [](const auto& c) { return c.expired(); });
+                  handed_over.push_back(completed->coverage);
+                } catch (const std::bad_alloc&) {
+                  // Optional: an unpinned descendant write may fail.
+                }
+              }
               Logger::Info(
                   "cache",
                   "schema=component-cache-v1 event=persistence_incomplete "
@@ -1347,13 +1369,22 @@ struct ComponentTextCache::Impl {
                     completed->coverage->pins.swap(pins);
                     completed->coverage->pending.reset();
                   }
+                  const auto wrote = [&](const auto& dependencies) {
+                    return std::ranges::any_of(
+                        dependencies, [&](const auto& dependency) {
+                          return dependency.Writer() == id;
+                        });
+                  };
                   for (auto& capture : pending_durable)
                     if (capture && capture->inherits &&
-                        std::ranges::any_of(capture->dependencies,
-                                            [&](const auto& dependency) {
-                                              return dependency.Writer() == id;
-                                            }))
+                        wrote(capture->dependencies))
                       capture->inherits->pins.push_back(pin);
+                  std::erase_if(handed_over, [&](const auto& weak) {
+                    const auto coverage = weak.lock();
+                    if (coverage && wrote(coverage->provides))
+                      coverage->pins.push_back(pin);
+                    return !coverage;
+                  });
                 }
               } catch (const std::bad_alloc&) {
               }
@@ -1813,13 +1844,24 @@ struct ComponentTextCache::Impl {
                  : cache::CheckpointId{};
     });
     // A write a later capture inherits chunks from is not unused: that
-    // capture, whose prompt extends it, would fail with it.
-    discard(pending_durable, [](const auto& capture) {
-      return capture.manifest.purpose == cache::CheckpointPurpose::kGenerated &&
-                     !(capture.coverage && capture.coverage.use_count() > 1)
-                 ? capture.manifest.checkpoint
-                 : cache::CheckpointId{};
-    });
+    // capture, whose prompt extends it, would fail with it. A chosen write
+    // is flagged until discarded, so no capture starts inheriting from it.
+    for (std::size_t i = 0; i < pending_durable.size(); ++i) {
+      std::shared_ptr<DurableCapture> capture;
+      {
+        const std::lock_guard lock(mutex);
+        capture = pending_durable[i];
+        if (!capture ||
+            capture->manifest.purpose != cache::CheckpointPurpose::kGenerated ||
+            (capture->coverage && capture->coverage.use_count() > 1))
+          continue;
+        capture->discarding = true;
+      }
+      if (!queue->DiscardPending(capture->manifest.checkpoint)) {
+        const std::lock_guard lock(mutex);
+        capture->discarding = false;
+      }
+    }
   }
 
   void DrainDemotion() noexcept {
@@ -1869,7 +1911,15 @@ struct ComponentTextCache::Impl {
   std::size_t Persist(std::shared_ptr<DurableCapture> capture) {
     if (capture->sources.empty())
       return 0;
+    // A refused capture pins nothing and keeps no ancestor write from
+    // discard. Requires that mutex is not held.
+    const auto let_go = [&] {
+      const std::lock_guard lock(mutex);
+      capture->inherits.reset();
+      capture->coverage.reset();
+    };
     const auto skipped = [&](const char* reason) {
+      let_go();
       try {
         Logger::Info("cache",
                      std::string("schema=component-cache-v1 "
@@ -1898,6 +1948,7 @@ struct ComponentTextCache::Impl {
                   capture->dependencies);
     } catch (const std::bad_alloc&) {
       capture->sources.clear();
+      let_go();
       Logger::Info("cache",
                    "schema=component-cache-v1 event=persistence_refused "
                    "reason=allocation tokens=" +
@@ -2142,6 +2193,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   durable->metadata = admission.Convert();
   std::shared_ptr<const cache::DiskDescription> ancestor;
   std::shared_ptr<DurableCapture> pending_ancestor;
+  std::shared_ptr<ChunkCoverage> pending_ancestor_coverage;
   {
     const std::lock_guard lock(cache->mutex);
     durable->branch = entry->branch;
@@ -2162,8 +2214,8 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     std::size_t best_tokens = ancestor ? ancestor->TokenCount() : 0;
     for (const auto& queued : cache->pending_durable) {
       if (!queued || !queued->queued || !queued->coverage ||
-          queued->branch != entry->branch ||
-          std::ranges::any_of(queued->provides,
+          queued->branch != entry->branch || queued->discarding ||
+          std::ranges::any_of(queued->coverage->provides,
                               &cache::PersistenceDependency::Lost))
         continue;
       const auto queued_tokens = queued->manifest.tokens.size();
@@ -2180,8 +2232,9 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
     }
     if (pending_ancestor) {
       ancestor.reset();
+      pending_ancestor_coverage = pending_ancestor->coverage;
       durable->inherits = std::make_shared<ChunkCoverage>();
-      durable->inherits->pending = pending_ancestor->coverage;
+      durable->inherits->pending = pending_ancestor_coverage;
     }
   }
   if (ancestor) {
@@ -2247,7 +2300,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
         inherited = start + chunks * d.rows_per_chunk;
         if (pending_ancestor)
           for (const auto& chunk : component.chunks) {
-            const auto& provides = pending_ancestor->provides;
+            const auto& provides = pending_ancestor_coverage->provides;
             const auto found = std::ranges::lower_bound(
                 provides, chunk.file, {}, &cache::PersistenceDependency::File);
             if (found != provides.end() && found->File() == chunk.file)
@@ -2418,15 +2471,14 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
           return cache::Completion(std::make_unique<SettledSignal>());
         });
   }
-  durable->provides.reserve(durable->sources.size() +
-                            durable->dependencies.size());
+  auto& provides = durable->coverage->provides;
+  provides.reserve(durable->sources.size() + durable->dependencies.size());
   for (auto& source : durable->sources)
     if (auto dependency = source.Dependency())
-      durable->provides.push_back(std::move(dependency));
-  durable->provides.insert(durable->provides.end(),
-                           durable->dependencies.begin(),
-                           durable->dependencies.end());
-  std::ranges::sort(durable->provides, {}, &cache::PersistenceDependency::File);
+      provides.push_back(std::move(dependency));
+  provides.insert(provides.end(), durable->dependencies.begin(),
+                  durable->dependencies.end());
+  std::ranges::sort(provides, {}, &cache::PersistenceDependency::File);
   ++metrics.captures;
   metrics.captured_checkpoint_ids.push_back(durable->manifest.checkpoint.value);
   if (!observed.empty()) {

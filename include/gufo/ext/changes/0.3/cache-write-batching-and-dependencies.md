@@ -11,7 +11,8 @@ Platform (`src/core/platform/fs.hpp`, forwarded via
 Disk store (`src/cache/disk.hpp`):
 - `DiskStore::PublishStream` may fill two staging pieces at once, reading one
   while it checksums and writes the other, and holds the staging access across
-  both, so a foreground restore can wait up to two pieces for it.
+  both, so a foreground restore can wait up to two pieces for it. Verifying
+  an inherited chunk likewise reads up to two pieces per staging lease.
 - `DiskStore::ReclaimOrphans` and `WaitForReclamation` are safe to call
   concurrently. A failed reclamation is reported to every
   `WaitForReclamation` call until the next `ReclaimOrphans`, which clears it,

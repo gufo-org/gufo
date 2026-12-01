@@ -1450,16 +1450,21 @@ void DoubleBufferedStreamWriteAndEmptySourceInheritance() {
   // has written them, as often as it is taken.
   int acquired = 0, released = 0;
   bool held = false;
-  const DiskStagingAccess access{[&] {
-                                   assert(!held);
-                                   held = true;
-                                   ++acquired;
-                                 },
-                                 [&] {
-                                   assert(held);
-                                   held = false;
-                                   ++released;
-                                 }};
+  const DiskStagingAccess access{
+      [&] {
+        assert(!held);
+        held = true;
+        ++acquired;
+      },
+      [&] {
+        assert(held);
+        held = false;
+        ++released;
+        // Both lanes are on file by then.
+        assert(std::filesystem::file_size(directory.path / "v2/tmp" /
+                                          DiskFileName(Id(100))) ==
+               (released == 1 ? 128u << 10 : kChunkBytes));
+      }};
   DiskPublicationStats stats;
   (void)store.PublishStream(Id(10), parent, sources, staging, &stats, &access);
   assert(!held && acquired == 2 && released == 2);
