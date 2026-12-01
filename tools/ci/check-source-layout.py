@@ -102,7 +102,7 @@ def size_violations(root, sources, baseline):
     rules = baseline["file_size"]
     limit, caps = rules["limit"], rules["caps"]
     violations, notes = [], []
-    for path in sources:
+    for path in sorted(sources):
         if excluded(path, rules["exclude"]):
             continue
         lines = line_count(root, path)
