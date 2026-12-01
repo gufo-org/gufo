@@ -60,9 +60,9 @@
       "src/models/"
     ],
     "caps": {
-      "src/cli/serve/component_text_cache.cpp": 4541,
-      "src/cli/serve/text_generation_scheduler.cpp": 3403,
-      "src/core/json_constraint.cpp": 3497
+      "src/core/json_constraint.cpp": 3497,
+      "src/serving/text/component_text_cache.cpp": 4541,
+      "src/serving/text/text_generation_scheduler.cpp": 3403
     }
   }
 }
