@@ -25,7 +25,9 @@ change.
 
 Transformers in fp32 (`Qwen3ForCausalLM`, `dtype=float32`, sdpa attention, on
 CPU), one pair per forward, no padding, on the official BF16 weights at
-`e61197ed`; torch 2.15.0, transformers 5.24.1. Compared on the margin
+`e61197ed`; torch 2.15.0, transformers 5.24.1 (the ten pairs rerun for text
+tokenization: torch 2.14.1, transformers 5.17.0, listed in each set's
+`PROVENANCE.json`). Compared on the margin
 `l_yes - l_no`, not on the saturating probability.
 
 Three golden sets in `src/models/qwen3_reranker/tests/goldens/`, all built
@@ -36,7 +38,7 @@ from sections of Gufo's own documentation at `c14cef2d` with original queries
 | --- | ---: | --- |
 | `g120` | 120 | 12 queries × 10 documents; 3 pairs cut at the 8,192-token cap |
 | `g40` | 320 | 8 queries × 40 documents, 200 to 900 tokens each |
-| `long` | 7 | One query; ladder prefixes of 1,072 to 6,198 tokens and three different documents that cut to the same 8,192 tokens |
+| `long` | 7 | One query; ladder prefixes of 1,072 to 6,198 tokens, and one long document under three ids, each cut to the same 8,192 tokens |
 
 `hf_ids.json` holds the reference IDs of every pair (the HF tokenizer for the
 template, and the same tokenizer without its added tokens for the body) and
@@ -84,8 +86,10 @@ reference's 705.
 
 `qwen3_reranker_prompt_test --model DIR` checks the IDs of all 447 golden
 pairs against `hf_ids.json`, including the six truncated pairs and the NFD
-pair (705 tokens), that control-token strings in the query, instruction and
-document are text, that the separately tokenized head
+pair (705 tokens), each pair's truncation against the reference, a body of
+exactly 8,144 tokens uncut and one token more cut, that control-token strings
+in the query, instruction and document are text, that the separately
+tokenized head
 through `<Document>:` equals the in-pair tokens (the shared-prefix condition),
 and that truncation keeps the suffix and caps the pair at 8,192 tokens.
 Without a model it checks the rendered prefix, suffix and body against

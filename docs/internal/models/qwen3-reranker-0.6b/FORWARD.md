@@ -55,7 +55,7 @@ embedding matrix (0.6B and 4B; the 8B has its own `lm_head`).
 | GEMM accumulate and output | fp32 (WMMA accumulator, sequential K, one tile configuration, no split-K) |
 | RoPE (NeoX `rotate_half`, theta 1e6) | fp32; cos/sin from the frequency table `theta^(-2i/128)` rounded to fp32 |
 | Q | fp32 out of qk-norm + RoPE; multiplied by 1/sqrt(128) and rounded to f16 once, in the qkv GEMM epilogue |
-| K, V | f16 after qk-norm + RoPE (K) and after the projection (V) |
+| K, V | f16 after qk-norm + RoPE (K) and after the projection (V); unclamped: K is normed, and V must stay within f16 range (±65,504), which these weights keep. An infinite V would turn a masked key's 0 × inf into NaN and break causality |
 | Attention P | f16; the denominator sums the rounded values |
 | Attention accumulate, softmax | fp32 |
 | SiLU, product | fp32 |

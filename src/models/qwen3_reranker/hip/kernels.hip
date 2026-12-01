@@ -82,7 +82,9 @@ __global__ __launch_bounds__(256) void AddNormK(
     s = fmaf(a, a, s);
   }
   s = BlockSum256(s, sh);
-  const float inv = 1.0F / sqrtf(s * (1.0F / kHidden) + eps);
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes, whatever
+  // the compiler would contract (the bit-exactness guarantees depend on it).
+  const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
     const int idx = threadIdx.x + i * 256;
@@ -121,7 +123,9 @@ __global__ __launch_bounds__(256) void HeadK(
     s = fmaf(a, a, s);
   }
   s = BlockSum256(s, sh);
-  const float inv = 1.0F / sqrtf(s * (1.0F / kHidden) + eps);
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes, whatever
+  // the compiler would contract (the bit-exactness guarantees depend on it).
+  const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
   float dy = 0.0F;
   float dn = 0.0F;
 #pragma unroll

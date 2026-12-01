@@ -185,6 +185,10 @@ public:
       if (ok)
         shared = pre.size();
     }
+    // Tokenizing a large request takes a while; a request cancelled meanwhile
+    // stops before it waits for the device.
+    if (is_cancelled && is_cancelled())
+      return RerankStatus::kCancelled;
     std::vector<PairScore> res;
     std::string err;
     Status st;

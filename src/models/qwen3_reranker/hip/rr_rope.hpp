@@ -22,7 +22,10 @@ __device__ __forceinline__ void NormRope(float (&x)[4], const uint16_t* nw,
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1)
     ss += __shfl_xor(ss, o);
-  const float inv = 1.0F / sqrtf(ss * (1.0F / 128) + eps);
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes,
+  // whatever the compiler would contract (the bit-exactness guarantees depend
+  // on it).
+  const float inv = 1.0F / sqrtf(fmaf(ss, 1.0F / 128, eps));
   float y[4];
 #pragma unroll
   for (int i = 0; i < 4; ++i)

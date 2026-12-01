@@ -576,8 +576,10 @@ Status Engine::Impl::Forward(
       Mark("gemm_down");
       delta = obuf.p;  // indexed by pair
     }
-    QRR_HIP(hipPeekAtLastError());  // a failed kernel launch of this layer (the
-                                    // kernels are launched asynchronously)
+    QRR_HIP(hipGetLastError());  // a failed kernel launch of this layer (the
+                                 // kernels are launched asynchronously);
+                                 // read and cleared, so the next request on
+                                 // this thread does not inherit it
   }
   // Only the trimmed last layer leaves a pending per-pair residual delta for
   // the head; every other layer has already added its projections to resid.

@@ -25,7 +25,9 @@ let a document close its turn.
                        the fp32 transformers run (one pair per forward, sdpa)
         PROVENANCE.json
       DIR is the official BF16 directory; --golden-src holds golden_set*.json
-      and the *_fp32_reference.json files of the fp32 runs.
+      and the *_fp32_reference.json files of the fp32 runs. Those runs parsed
+      control tokens in the body, so follow with `refresh`, which reruns the
+      pairs whose ids differ.
 
   run_official.py refresh --model DIR [--all] [--out tests/goldens]
       Rebuilds hf_ids.json from the committed pairs.json and reruns the fp32
@@ -133,8 +135,15 @@ def goldens(model_dir, src, out):
         refs = {r["id"]: {k: r[k] for k in ("margin", "l_yes", "l_no",
                                             "n_tokens", "truncated")}
                 for r in ref["results"]}
+        # The external fp32 runs tokenized the body the snippet's way, with
+        # control tokens parsed: a pair whose ids differ keeps its old
+        # reference here, and `refresh` reruns it.
         for pid in ids:
-            assert pid in refs and refs[pid]["n_tokens"] == len(ids[pid]), pid
+            assert pid in refs, pid
+        stale = [pid for pid in ids if refs[pid]["n_tokens"] != len(ids[pid])]
+        if stale:
+            print(name, len(stale), "pairs changed by text tokenization; run "
+                  "refresh next:", ", ".join(sorted(stale)))
         json.dump(pairs, open(d_out / "pairs.json", "w"), ensure_ascii=False,
                   indent=0)
         json.dump(ids, open(d_out / "hf_ids.json", "w"))

@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 #include "src/models/qwen3_reranker/hip/rr_rope.hpp"
 namespace gufo::models::qwen3_reranker::rr {
@@ -208,7 +209,9 @@ struct EpiResidNorm : EpiResid {
       t += __shfl(sw[1], 8);
       t += __shfl(sw[1], 16);
       t += __shfl(sw[1], 24);
-      const float inv = 1.0F / sqrtf(t * (1.0F / 1024) + eps);
+      // fmaf, not a*b+c: AddNormK rounds this exactly the same way whatever
+      // the compiler would contract (trimmed == untrimmed depends on it).
+      const float inv = 1.0F / sqrtf(fmaf(t, 1.0F / 1024, eps));
       uint16_t* o = nout + (size_t)(t_base + r) * ldn;
 #pragma unroll
       for (int h = 0; h < 2; ++h)
@@ -601,6 +604,11 @@ inline void GemmEpi(const uint16_t* w, const uint16_t* x, int tokens, int n,
   } else if constexpr (!Epi::kPost) {
     LaunchCfg<2, 4, 4, 2, 2, 1, true>(w, x, tokens, n, k, ldw, ldx, epi, st,
                                       rmap);
+  } else {
+    // A post epilogue (residual add and norm) has no kernel for this k:
+    // skipping it would silently drop the residual. SupportedShape pins k
+    // today.
+    throw std::logic_error("GemmEpi: no post-epilogue kernel for this k");
   }
 }
 inline void GemmResid(const uint16_t* w, const uint16_t* x, float* resid,

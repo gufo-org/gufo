@@ -3,7 +3,7 @@
 Guards the Qwen3-Reranker runner as the server reaches it: the five rerank
 routes answer the same scores, a document's score does not depend on the
 other documents or their order, and text-only, over-length and model-name
-refusals keep their error codes.
+refusals keep their error codes (#1548, the in-tree Qwen3-Reranker-0.6B).
 """
 
 import math

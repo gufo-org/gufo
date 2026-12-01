@@ -24,6 +24,8 @@
 #include <set>
 #include <sstream>
 
+#include "tests/support/source_path.hpp"
+
 using namespace gufo::models::qwen3_reranker;
 
 namespace {
@@ -266,6 +268,7 @@ bool PrefixReuse(Engine& eng, const Set& s, std::size_t* sets_checked,
 int main(int argc, char** argv) {
   std::string model;
   bool full = false;
+  bool bad_argument = false;
   std::size_t max_tokens = 4200;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -276,27 +279,31 @@ int main(int argc, char** argv) {
     } else if (a == "--max-tokens" && i + 1 < argc) {
       max_tokens = static_cast<std::size_t>(std::atol(argv[++i]));
     } else {
-      model.clear();
+      bad_argument = true;
       break;
     }
+  }
+  if (bad_argument) {
+    std::fprintf(stderr, "usage: %s [--model DIR] [--full] [--max-tokens N]\n",
+                 argv[0]);
+    return 2;
   }
   if (model.empty()) {
     // CTest (and Devlab's bundle) pass the model in the environment.
     if (const char* env = std::getenv("GUFO_QWEN3_RERANKER_MODEL");
-        env != nullptr && env[0] != '\0' && argc == 1) {
+        env != nullptr && env[0] != '\0') {
       model = env;
-    } else if (argc == 1) {
+    } else {
       std::printf(
           "SKIP: pass --model DIR or set GUFO_QWEN3_RERANKER_MODEL to the "
           "Qwen3-Reranker-0.6B directory\n");
       return 77;
-    } else {
-      std::fprintf(stderr, "usage: %s --model DIR [--full] [--max-tokens N]\n",
-                   argv[0]);
-      return 2;
     }
   }
-  const std::string gold = QWEN3_RERANKER_GOLDENS_DIR;
+  // A test bundle copied off the build host maps the compiled path to its
+  // copy of the goldens (tools/ci/ctest_bundle.py).
+  const std::string gold =
+      gufo::testing::SourcePath(QWEN3_RERANKER_GOLDENS_DIR);
   std::string err;
   EngineOptions opts;
   auto eng = Engine::Create(model, opts, &err);
@@ -307,8 +314,11 @@ int main(int argc, char** argv) {
   std::vector<Set> sets;
   for (const char* name : {"g120", "g40", "long"}) {
     Set s;
-    if (!LoadSet(gold, name, full, max_tokens, &s))
+    if (!LoadSet(gold, name, full, max_tokens, &s)) {
+      NotApplicable(std::string(name) + ": every check of the set",
+                    "no pair within --max-tokens");
       continue;
+    }
     if (eng->Score(s.seqs, nullptr, &s.res, &err) != Status::kOk) {
       std::printf("FAIL  score %s: %s\n", name, err.c_str());
       return 1;
@@ -412,9 +422,10 @@ int main(int argc, char** argv) {
     Check(st == Status::kCancelled, "cancelled request reports kCancelled");
     Check(Run(*eng, sub) == base, "request after a cancelled one is unchanged");
   }
-  // Packing / determinism at full length (long set, full mode only): the "-cut"
-  // pairs are different documents that end up as the same 8,192 tokens, so they
-  // must return identical margins wherever they sit in the pack.
+  // Packing / determinism at full length (long set, full mode only): the three
+  // "-cut" pairs are the same document under three ids, cut to the same 8,192
+  // tokens, so they must return identical margins wherever they sit in the
+  // pack.
   for (const auto& s : sets) {
     if (s.name != "long")
       continue;

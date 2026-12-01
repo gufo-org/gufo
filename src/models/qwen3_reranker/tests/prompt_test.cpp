@@ -7,17 +7,23 @@
 //                                            pairs against the HF tokenizer
 //                                            (tests/goldens/*/hf_ids.json)
 //
+// Without --model it takes the model directory from GUFO_QWEN3_RERANKER_MODEL
+// when set, as Devlab's qwen3-reranker-gpu run does.
+//
 // The goldens come from reference/run_official.py, independently of the C++
 // template.
 #include "src/models/qwen3_reranker/prompt.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <gufo/ext/json.hpp>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "tests/support/source_path.hpp"
 
 using namespace gufo::models::qwen3_reranker;
 
@@ -71,7 +77,13 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  const std::string gold = QWEN3_RERANKER_GOLDENS_DIR;
+  if (const char* env = std::getenv("GUFO_QWEN3_RERANKER_MODEL");
+      model.empty() && env != nullptr && env[0] != '\0')
+    model = env;
+  // A test bundle copied off the build host maps the compiled path to its
+  // copy of the goldens (tools/ci/ctest_bundle.py).
+  const std::string gold =
+      gufo::testing::SourcePath(QWEN3_RERANKER_GOLDENS_DIR);
   CheckRender(gold);
   if (model.empty()) {
     std::printf(
@@ -118,6 +130,8 @@ int main(int argc, char** argv) {
       Expect(static_cast<double>(built.ids.size()) ==
                  ref.find(id)->find("n_tokens")->as_double(),
              "token count equals the fp32 run for " + id);
+      Expect(built.truncated == ref.find(id)->find("truncated")->as_bool(),
+             "truncation equals the reference for " + id);
       truncated += built.truncated;
       if (w.size() == 705)
         ++nfd_checked;
@@ -154,6 +168,30 @@ int main(int argc, char** argv) {
   Expect(!has_control,
          "control-token strings in the query, instruction and document are "
          "text");
+  // The cap's boundary: a body of exactly 8,144 tokens fills the pair without
+  // a cut, and one more token is cut. " word" is one token after a word.
+  {
+    const auto words = [](std::size_t n) {
+      std::string doc = "word";
+      for (std::size_t i = 0; i < n; ++i)
+        doc += " word";
+      return doc;
+    };
+    const std::size_t one = pb->Build("q", "", words(1)).body_tokens;
+    Expect(pb->Build("q", "", words(2)).body_tokens == one + 1,
+           "\" word\" adds one token");
+    const std::size_t cap = static_cast<std::size_t>(kMaxPairTokens) -
+                            pb->prefix_ids().size() - pb->suffix_ids().size();
+    const std::size_t fit = cap - one + 1;
+    const auto at = pb->Build("q", "", words(fit));
+    Expect(at.body_tokens == cap && !at.truncated &&
+               at.ids.size() == static_cast<std::size_t>(kMaxPairTokens),
+           "a body of exactly 8,144 tokens fills the pair uncut");
+    const auto over = pb->Build("q", "", words(fit + 1));
+    Expect(over.body_tokens == cap + 1 && over.truncated &&
+               over.ids.size() == static_cast<std::size_t>(kMaxPairTokens),
+           "one token more is cut to the cap");
+  }
   // Truncation keeps the suffix and caps the total at 8192.
   const std::string long_doc(200000, 'a');
   const auto lg = pb->Build("q", "", std::string("word ") + long_doc);
