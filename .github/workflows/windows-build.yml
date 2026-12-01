@@ -595,8 +595,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'install failed' }
           Copy-Item "$install/bin/*" $dist -Recurse -Force
           if (Test-Path "$install/share") { Copy-Item "$install/share" $dist -Recurse }
-          # OpenSSL is for tests only; check_bundle.py proves nothing here needs it.
-          $testOnly = 'libcrypto*', 'libssl*'
+          # OpenSSL, with its legacy provider module, is for tests only;
+          # check_bundle.py proves nothing here needs it.
+          $testOnly = 'libcrypto*', 'libssl*', 'legacy.dll'
           Copy-Item "$build\gufo.exe", "$build\*.dll", "$env:SDK_ROOT\bin\hipInfo.exe" $dist -Exclude $testOnly
           foreach ($dir in 'rocblas', 'hipblaslt') {
             if (Test-Path "$build\$dir") { Copy-Item "$build\$dir" $dist -Recurse }
