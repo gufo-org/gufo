@@ -177,7 +177,8 @@ bool SyncFile(PlatformFile file, std::error_code& ec) noexcept;
 bool SyncDirectory(const Directory& dir, std::error_code& ec) noexcept;
 
 /// Flushes the filesystem containing `dir` in one barrier (Linux `syncfs`).
-/// Returns false with `errc::function_not_supported` when unavailable,
+/// Returns false with the `fstatfs` error if that fails, and with
+/// `errc::function_not_supported` when unavailable,
 /// and on all but ext2/3/4, XFS, Btrfs, F2FS and tmpfs: elsewhere syncfs may
 /// return without flushing what fsync would.
 bool SyncFilesystem(const Directory& dir, std::error_code& ec) noexcept;

@@ -1208,9 +1208,9 @@ void DependentWriteWaitsForItsAncestor() {
   assert(disk.Open({2}) && disk.Open({3}));
   AssertRestores(streams, child, {3});
 }
-// An ancestor whose write fails hands its shared sources to its queued
-// dependent, which fails on the same bad source; later jobs that depend on
-// the lost file are refused.
+// An ancestor whose write fails takes its queued dependent with it (whether
+// handed the bad source or failed on the loss); later jobs that depend on the
+// lost file are refused.
 void FailedAncestorFailsItsDependents() {
   Directory dir;
   ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};

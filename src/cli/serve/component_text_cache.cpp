@@ -1911,8 +1911,15 @@ struct ComponentTextCache::Impl {
     return prior && tokens.size() - prior < disk_step;
   }
   std::size_t Persist(std::shared_ptr<DurableCapture> capture) {
-    if (capture->sources.empty())
+    if (capture->sources.empty()) {
+      // Never queued: nothing it inherits needs keeping for it.
+      const std::lock_guard lock(mutex);
+      if (!capture->queued) {
+        capture->inherits.reset();
+        capture->coverage.reset();
+      }
       return 0;
+    }
     // A refused capture pins nothing and keeps no ancestor write from
     // discard. Requires that mutex is not held.
     const auto let_go = [&] {
@@ -1973,12 +1980,13 @@ struct ComponentTextCache::Impl {
         // unless a completion has not tracked one yet and pins it then.
         if (catalog && capture->inherits) {
           try {
-            cache::CheckpointId pinned{};
+            std::vector<cache::CheckpointId> pinned;
             for (const auto& dependency : capture->dependencies) {
               const auto writer = dependency.Writer();
-              if (!writer.value || writer == pinned)
+              if (!writer.value ||
+                  std::ranges::find(pinned, writer) != pinned.end())
                 continue;
-              pinned = writer;
+              pinned.push_back(writer);
               if (const auto description = catalog->Find(writer))
                 if (auto pin = description->Pin())
                   capture->inherits->pins.push_back(std::move(pin));

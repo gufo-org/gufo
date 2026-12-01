@@ -5,14 +5,15 @@ Platform (`src/core/platform/fs.hpp`, forwarded via
 - `gufo::platform::SyncFilesystem(const Directory&, std::error_code&) noexcept`
   flushes the filesystem that holds the directory with one `syncfs(2)` barrier
   on Linux ext2/3/4, XFS, Btrfs, F2FS and tmpfs, retrying on `EINTR`.
-  Elsewhere it returns `false` with `std::errc::function_not_supported`, so
-  callers fall back to per-file synchronization.
+  Elsewhere it returns `false` with `std::errc::function_not_supported` (or
+  the `fstatfs` error), so callers fall back to per-file synchronization.
 
 Disk store (`src/cache/disk.hpp`):
 - `DiskStore::PublishStream` may fill two staging pieces at once, reading one
   while it checksums and writes the other, and holds the staging access across
   both, so a foreground restore can wait up to two pieces for it. Verifying
-  an inherited chunk likewise reads up to two pieces per staging lease.
+  an inherited chunk reads the whole staging span per lease, which
+  `StreamedStore` now sizes at two pieces.
 - A streamed publication may leave the checksum of a chunk another
   checkpoint already published at 0, with or without new sources: the store
   takes the published checksum and verifies the file against it.

@@ -1089,8 +1089,9 @@ struct PersistenceQueue::Impl {
             if (stopped)
               return;
             // A lost dependency fails its job unwritten. Its own sources go
-            // to dependents that do not need what it lacked (HandOver); the
-            // rest are lost, so dependents needing them follow.
+            // to the earliest queued job requiring each (HandOver), which
+            // follows in turn if it needs the lost file too; the rest are
+            // lost.
             const auto lost =
                 std::ranges::find_if(pending, [](const auto& job) {
                   return job &&
@@ -1263,8 +1264,8 @@ struct PersistenceQueue::Impl {
       }
   }
   // A job that leaves the queue unwritten for its own reasons (a failed
-  // write, a lost dependency) still hands its shared sources to dependents
-  // that do not need what it lacked. Under the mutex; `job` is not pending.
+  // write, a lost dependency) still hands its shared sources to the earliest
+  // queued job requiring each. Under the mutex; `job` is not pending.
   void HandOver(PersistenceJob& job) {
     std::fill(chosen.begin(), chosen.end(), false);
     failed = &job;
