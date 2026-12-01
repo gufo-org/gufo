@@ -74,9 +74,20 @@ that touches GPU-visible pages evicts all of the process's GPU queues. So
 while serving, the pool makes pages only from free 2 MiB blocks
 (`/proc/buddyinfo`) above the **free floor** (see the RAM cache section).
 Below it, it borrows pages from the RAM cache first. It makes pages by reclaim
-only when there is nothing to borrow and writers would otherwise make them on
-their own threads, and never while `MemAvailable` is below the **background
-floor** (one sixteenth of RAM, 4-8 GiB).
+only for the warm-up at load or when there is nothing to borrow and writers
+would otherwise make them on their own threads, and never while
+`MemAvailable` is below the **background floor** (one sixteenth of RAM,
+4-8 GiB). Warm-up pages beyond the 512 free pages need twice the free floor
+from free blocks; past that they come from reclaim.
+
+`MemAvailable` counts the page cache, which may hold files still in use. For
+ten minutes after it first makes a page by reclaim, the pool checks every
+250 ms how much evicted file cache the host has read back
+(`workingset_refault_file` in `/proc/vmstat`). Once that reaches a quarter of
+what it reclaimed (at least 32 MiB, at most 512 MiB), it stops reclaiming for
+60 s and gives the pages it reclaimed beyond the 512 free pages back to the
+host. Cache no one reads again, such as a file read once before load, stays
+evicted and its pages stay in the pool.
 
 A page recycled from a released region is zeroed before reuse, as new pages
 are: tile reads masked past a frontier must never meet NaN patterns.
