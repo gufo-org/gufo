@@ -34,8 +34,14 @@ head.
 
 The existing length controller and AR backoff apply to every request. The
 target always verifies with its full vocabulary, including
-exact sampled acceptance and residual correction. Sampled text can differ
-across builds when proposals change. All-greedy C>1 batches retain their shared
+exact sampled acceptance and residual correction. Sampled requests verify
+each block jointly (block verification, Sun et al., ICLR 2025,
+`VerifyMtpBlock`): the kept prefix is the longest one whose acceptance draw
+succeeds, not the prefix before the first token-wise rejection, and the
+correction is drawn from the matching weighted residual. The output keeps
+the target distribution, and the expected kept length is never shorter
+(DFlash2, 8 prompts x 4 seeds: 60.2% -> 61.8% of drafts kept, +3% decode).
+Sampled text can differ across builds when proposals change. All-greedy C>1 batches retain their shared
 planner and may use measured cycle costs. Each request keeps private caches,
 rollback and RNG; snapshots preserve the learned acceptance history.
 See [MTP qualification](QUALITY.md).
@@ -167,7 +173,7 @@ in one launch, radix top-k, the candidate-path selector).
   before its products. Greedy takes the selector's argmax path. Sampled requests draw
   each draft from the selector's softmax over its 16 candidates at the
   request's temperature, top-p and min-p, as exact 2^24-unit masses, and the
-  target verifies them with the MTP path's rejection sampling and residual
+  target verifies them with the MTP path's block verification and residual
   correction: the output distribution is the target's.
 - **Width.** `dflash2_policy.hpp`: the drafter's probability of each draft,
   through a per-session acceptance calibration (priors measured on this

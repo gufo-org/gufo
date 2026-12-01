@@ -487,6 +487,84 @@ void CheckPointMassFrequencies() {
   }
 }
 
+// Block verification over whole decodes: a prefix-dependent target and
+// proposal (with point-mass copies) must still give the target's joint
+// frequencies, and keep at least as many drafts as token-wise verification.
+void CheckBlockFrequencies() {
+  constexpr unsigned vocab = 5, length = 3, gamma = 3, trials = 200000;
+  const auto target_logits = [](sampling::TokenId prev) {
+    std::array<float, vocab> row{0.3F, -0.2F, 1.1F, 0.7F, -1.0F};
+    std::rotate(row.begin(), row.begin() + prev, row.end());
+    return row;
+  };
+  const auto propose = [&](sampling::TokenId prev,
+                           const sampling::SamplerState& sampler,
+                           std::uint64_t* rng) {
+    if (prev == 2) {  // a copied token
+      qfn::MtpProposal copy;
+      copy.size = 1;
+      copy.ids[0] = copy.token = 4;
+      copy.probabilities[0] = copy.probability = 1;
+      return copy;
+    }
+    qfn::MtpCandidateLogits candidates;
+    candidates.size = 3;
+    candidates.ids = {(prev + 3) % vocab, (prev + 1) % vocab, prev};
+    candidates.logits = {1.2F, 0.1F, -0.7F};
+    return qfn::SampleMtpProposal(candidates, sampler, rng);
+  };
+  sampling::SamplerState sampler({.temperature = 0.8F, .seed = 41});
+  std::array<double, 125> counts{};
+  double block_kept = 0, token_kept = 0;
+  for (unsigned trial = 0; trial < trials; ++trial) {
+    std::vector<sampling::TokenId> out;
+    sampling::TokenId last = 0;  // the anchor
+    while (out.size() < length) {
+      auto draft_rng = sampling::NextRandom(sampler.mutable_rng_state());
+      std::array<qfn::MtpProposal, gamma> proposals;
+      std::array<sampling::TokenId, gamma + 1> prev{last};
+      for (unsigned i = 0; i < gamma; ++i) {
+        proposals[i] = propose(prev[i], sampler, &draft_rng);
+        prev[i + 1] = proposals[i].token;
+      }
+      auto token_wise = sampler;
+      unsigned kept = 0;
+      while (kept < gamma && qfn::VerifyMtpProposal(target_logits(prev[kept]),
+                                                    proposals[kept], token_wise)
+                                 .accepted)
+        ++kept;
+      token_kept += kept;
+      const auto verified = qfn::VerifyMtpBlock(
+          vocab, std::span(proposals), sampler, [&](std::size_t i) {
+            return std::optional(sampler.Distribution(target_logits(prev[i])));
+          });
+      Require(verified.has_value(), "block verification failed");
+      block_kept += static_cast<double>(verified->accepted);
+      for (std::size_t i = 0; i < verified->accepted; ++i)
+        out.push_back(proposals[i].token);
+      out.push_back(verified->residual
+                        ? *verified->residual
+                        : sampler.Distribution(target_logits(prev[gamma]))
+                              .Sample(sampler.mutable_rng_state()));
+      last = out.back();
+    }
+    ++counts[(out[0] * vocab + out[1]) * vocab + out[2]];
+  }
+  for (unsigned a = 0; a < vocab; ++a)
+    for (unsigned b = 0; b < vocab; ++b)
+      for (unsigned c = 0; c < vocab; ++c) {
+        const double expected =
+            sampler.Distribution(target_logits(0)).probability(a) *
+            sampler.Distribution(target_logits(a)).probability(b) *
+            sampler.Distribution(target_logits(b)).probability(c);
+        Require(std::abs(counts[(a * vocab + b) * vocab + c] / trials -
+                         expected) < 0.004,
+                "block verification distorts joint target frequencies");
+      }
+  Require(block_kept >= token_kept,
+          "block verification kept fewer drafts than token-wise");
+}
+
 void CheckVerificationBoundaries() {
   const std::array<float, 3> logits{0, -1, -2};
   const std::array<sampling::TokenId, 3> history{1, 1, 2};
@@ -549,6 +627,7 @@ int main() {
     CheckCompactProposals();
     CheckSampledOutputFrequencies();
     CheckPointMassFrequencies();
+    CheckBlockFrequencies();
     const std::array<float, 5> logits{0.3F, -0.2F, 1.1F, 0.7F, -1.0F};
     const std::array<sampling::TokenId, 4> history{2, 3, 2, 0};
     for (const auto& test : gufo::test::QwenSamplingCases()) {

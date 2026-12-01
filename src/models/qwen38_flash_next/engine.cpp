@@ -1755,7 +1755,53 @@ bool Session::FinishDecode(const DecodeRequest& request,
       return false;
     }
   }
-  while (keep < k) {
+  if (sampled) {
+    // Target rows are evaluated with the draft prefix accepted on a copy.
+    auto walk = sampler;
+    const auto target =
+        [&](std::size_t i) -> std::optional<sampling::SamplingDistribution> {
+      if (i > 0)
+        walk.Accept(static_cast<sampling::TokenId>(chain[i]));
+      if (gpu_verification && !cpu_rows) {
+        auto compact =
+            walk.TryDistributionFromCandidates(candidates[i], kMtpCandidates);
+        if (compact)
+          return compact;
+        verify_logits_.resize(std::max<std::size_t>(exec.max_speculative(), k) *
+                              vocab);
+        auto row = std::span(verify_logits_).subspan(i * vocab, vocab);
+        if (!exec.ReadVerificationRows(static_cast<std::uint32_t>(i), row,
+                                       error_msg))
+          return std::nullopt;
+        return walk.Distribution(std::span<const float>(row));
+      }
+      return walk.Distribution(
+          std::span<const float>(verify_logits_).subspan(i * vocab, vocab));
+    };
+    const auto verified = VerifyMtpBlock(
+        vocab, std::span(proposals).first(k - 1), sampler, target);
+    if (!verified)
+      return false;
+    for (std::size_t j = 1; j <= verified->accepted; ++j) {
+      if (is_stop(chain[j])) {
+        stop_token = chain[j];
+        result->stop = true;
+        break;
+      }
+      sampler.Accept(static_cast<sampling::TokenId>(chain[j]));
+      ++keep;
+    }
+    if (!result->stop && verified->residual) {
+      const auto token = static_cast<std::int32_t>(*verified->residual);
+      if (is_stop(token)) {
+        stop_token = token;
+        result->stop = true;
+      } else {
+        correction = token;
+      }
+    }
+  }
+  while (!sampled && keep < k) {
     if (gpu_greedy && !cpu_rows) {
       const auto& prediction = greedy[keep - 1];
       if (!std::isfinite(prediction.value)) {
@@ -1781,41 +1827,6 @@ bool Session::FinishDecode(const DecodeRequest& request,
         break;
       }
       sampler.Accept(static_cast<sampling::TokenId>(prediction.index));
-      ++keep;
-      continue;
-    }
-    if (sampled) {
-      std::optional<MtpVerification> compact;
-      if (gpu_verification && !cpu_rows) {
-        compact = TryVerifyMtpProposal(candidates[keep - 1], kMtpCandidates,
-                                       vocab, proposals[keep - 1], sampler);
-        if (!compact) {
-          verify_logits_.resize(
-              std::max<std::size_t>(exec.max_speculative(), k) * vocab);
-          auto row =
-              std::span(verify_logits_).subspan((keep - 1) * vocab, vocab);
-          if (!exec.ReadVerificationRows(keep - 1, row, error_msg))
-            return false;
-          compact = VerifyMtpProposal(row, proposals[keep - 1], sampler);
-        }
-      }
-      const auto verified =
-          compact ? *compact
-                  : VerifyMtpProposal(std::span<const float>(verify_logits_)
-                                          .subspan((keep - 1) * vocab, vocab),
-                                      proposals[keep - 1], sampler);
-      const auto token = static_cast<std::int32_t>(verified.token);
-      const bool accepted = verified.accepted;
-      if (is_stop(token)) {
-        stop_token = token;
-        result->stop = true;
-        break;
-      }
-      if (!accepted) {
-        correction = token;
-        break;
-      }
-      sampler.Accept(static_cast<sampling::TokenId>(token));
       ++keep;
       continue;
     }
