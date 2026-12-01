@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/allocation_benchmark.h"
+#include "src/core/diagnostics/allocation_benchmark.hpp"
 
 #include <algorithm>
 #include <charconv>

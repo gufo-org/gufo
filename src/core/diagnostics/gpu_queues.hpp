@@ -1,5 +1,5 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_GPU_QUEUES_H_
-#define GUFO_CORE_DIAGNOSTICS_GPU_QUEUES_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_GPU_QUEUES_HPP_
+#define GUFO_CORE_DIAGNOSTICS_GPU_QUEUES_HPP_
 
 #include <cstdint>
 #include <filesystem>
@@ -100,4 +100,4 @@ void ApplyQueuePlan(const QueuePlan& plan);
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_GPU_QUEUES_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_GPU_QUEUES_HPP_

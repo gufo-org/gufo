@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/compatibility.h"
+#include "src/core/diagnostics/compatibility.hpp"
 
 #include <sstream>
 #include <string>

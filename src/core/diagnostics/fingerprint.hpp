@@ -1,11 +1,11 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_FINGERPRINT_H_
-#define GUFO_CORE_DIAGNOSTICS_FINGERPRINT_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_FINGERPRINT_HPP_
+#define GUFO_CORE_DIAGNOSTICS_FINGERPRINT_HPP_
 
 #include <cstdint>
 #include <string>
 #include <string_view>
 
-#include "src/core/diagnostics/system_inventory.h"
+#include "src/core/diagnostics/system_inventory.hpp"
 
 namespace gufo::diagnostics {
 
@@ -49,4 +49,4 @@ struct MachineFingerprint {
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_FINGERPRINT_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_FINGERPRINT_HPP_

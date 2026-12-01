@@ -1,5 +1,5 @@
-#ifndef GUFO_CORE_DIAGNOSTICS_ALLOCATION_BENCHMARK_H_
-#define GUFO_CORE_DIAGNOSTICS_ALLOCATION_BENCHMARK_H_
+#ifndef GUFO_CORE_DIAGNOSTICS_ALLOCATION_BENCHMARK_HPP_
+#define GUFO_CORE_DIAGNOSTICS_ALLOCATION_BENCHMARK_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -7,8 +7,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/diagnostics/fingerprint.h"
-#include "src/core/diagnostics/system_inventory.h"
+#include "src/core/diagnostics/fingerprint.hpp"
+#include "src/core/diagnostics/system_inventory.hpp"
 
 namespace gufo::diagnostics {
 
@@ -91,4 +91,4 @@ void ComputeAllocationPhaseStatistics(AllocationPhaseResult* phase);
 
 }  // namespace gufo::diagnostics
 
-#endif  // GUFO_CORE_DIAGNOSTICS_ALLOCATION_BENCHMARK_H_
+#endif  // GUFO_CORE_DIAGNOSTICS_ALLOCATION_BENCHMARK_HPP_

@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/allocation_benchmark.h"
+#include "src/core/diagnostics/allocation_benchmark.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 
