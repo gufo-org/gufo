@@ -102,7 +102,7 @@ struct Dflash2Costs {
     return ms;
   }
   [[nodiscard]] static double Draft(int sessions) {
-    return 3.0 + 0.9 * (std::max(sessions, 1) - 1);
+    return 2.2 + 0.6 * (std::max(sessions, 1) - 1);
   }
 };
 
