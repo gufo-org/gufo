@@ -18,10 +18,7 @@ void inkling2_provider_register(gufo::ext::Registry& registry) {
       .accepts_unsized_tensors = true,
       // The verification width is the runner's own (adaptive) choice, up to
       // the drafter's block of seven proposals.
-      .speculative_defaults = {{.backend = "dspark",
-                                .max_draft_tokens = 7,
-                                .min_draft_tokens = 1},
-                               {.backend = "dflash2",
+      .speculative_defaults = {{.backend = "dflash2",
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
   });

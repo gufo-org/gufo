@@ -15,11 +15,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace gufo::tokenization {
 

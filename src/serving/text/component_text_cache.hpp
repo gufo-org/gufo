@@ -10,11 +10,11 @@
 #include <stdexcept>
 
 #include "gufo/ext/text.hpp"
-#include "src/cache/checkpoint.hpp"
-#include "src/cache/component_resources.hpp"
-#include "src/cache/streaming.hpp"
 #include "src/ext/host_budget.hpp"
-#include "src/mem/account.hpp"
+#include "src/runtime/cache/checkpoint.hpp"
+#include "src/runtime/cache/component_resources.hpp"
+#include "src/runtime/cache/streaming.hpp"
+#include "src/runtime/mem/account.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/continuation_types.hpp"
 #include "src/serving/text/text_publication_wait.hpp"

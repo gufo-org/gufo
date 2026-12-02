@@ -1,5 +1,5 @@
 // Qwen-Image-2.1 transformer modules for the shared adapter parser
-// (src/core/lora/adapter.cpp). A fused `img_mlp.gate_up` patches every row
+// (src/runtime/lora/adapter.cpp). A fused `img_mlp.gate_up` patches every row
 // of gate_layer, then of proj, with a shared down matrix (ComfyUI order).
 #include "src/models/qwen_image_21/lora.hpp"
 

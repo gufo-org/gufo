@@ -29,7 +29,7 @@ class StateAccount;
 }  // namespace gufo::mem
 
 #include "src/models/inkling2/config.hpp"
-#include "src/models/inkling2/dspark.hpp"
+#include "src/models/inkling2/drafter.hpp"
 #include "src/models/inkling2/weights.hpp"
 
 namespace gufo::models::inkling2 {
@@ -136,7 +136,7 @@ private:
   std::size_t pos_ = 0;
   std::size_t verify_rows_ = 0;  // rows of an uncommitted verification
   std::size_t verify_row0_ = 0;  // its first row in the verification step
-  Drafter::State draft_;         // DSpark context (Engine::AttachDrafter)
+  Drafter::State draft_;         // drafter context (Engine::AttachDrafter)
   std::size_t bytes_ = 0;
   mutable std::vector<float> logits_;
   // The logits of the last token on the device (Engine::Step and
@@ -327,7 +327,7 @@ public:
                          std::span<const std::size_t> keeps,
                          std::span<const std::span<const float>> logits);
 
-  /// DSpark drafting. AttachDrafter loads the draft GGUF; call it before the
+  /// DFlash2 drafting. AttachDrafter loads the draft GGUF; call it before the
   /// first NewSession (sessions then also hold the draft context, which every
   /// Forward, DecodeBatch and CommitVerify extends). DraftReady: whether
   /// Propose can run at the session position; Propose writes up to `n`

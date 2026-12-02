@@ -15,11 +15,11 @@
 #include <unordered_map>
 #include <utility>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
-#include "src/core/hip/host_allocations.hpp"
-#include "src/core/hip/managed_alloc.hpp"
-#include "src/core/logging/logging.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/hip/host_allocations.hpp"
+#include "src/runtime/hip/managed_alloc.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
 

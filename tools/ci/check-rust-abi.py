@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check each component's C header against the Rust items that mirror it.
 
-For every header src/core/<component>/include/gufo/*.h, this compares:
+For every Rust component header src/**/<component>/include/gufo/*.h, this compares:
   - struct typedefs with their #[repr(C)] Rust struct: field names, order and
     types;
   - enum typedefs with their #[repr] Rust enum, if any: ordered (name, value)
@@ -505,7 +505,9 @@ def compare(root, workspace, inferred):
     errors, used = [], set()
     c_exports = {}
 
-    for path in sorted(root.glob('src/core/*/include/gufo/*.h')):
+    headers = (p for p in root.glob('src/**/include/gufo/*.h')
+               if not p.relative_to(root).as_posix().startswith(('src/models/', 'src/families/')))
+    for path in sorted(headers):
         crate = next((c for c in workspace.crates.values() if c.directory == path.parents[2]), None)
         if crate is None:
             errors.append(f'{path}: no Rust crate in {path.parents[2]}')

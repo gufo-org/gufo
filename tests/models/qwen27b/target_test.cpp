@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/hip/executor.hpp"
-#include "src/testing/compare/logit_comparator.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace {
 using Token = gufo::tokenization::TokenId;

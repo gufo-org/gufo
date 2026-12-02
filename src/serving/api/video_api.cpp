@@ -16,10 +16,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/image.hpp"
-#include "src/core/json.hpp"
-#include "src/core/rust/callback.hpp"
 #include "src/ext/video.hpp"
+#include "src/formats/image/image.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {
 namespace {

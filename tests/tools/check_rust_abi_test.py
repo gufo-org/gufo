@@ -12,7 +12,7 @@ spec = importlib.util.spec_from_file_location('rust_abi', ROOT / 'tools/ci/check
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
-HEADER = 'src/core/chat_response/include/gufo/chat_response.h'
+HEADER = 'src/protocol/chat_response/include/gufo/chat_response.h'
 
 
 class AbiTest(unittest.TestCase):
@@ -59,22 +59,22 @@ class AbiTest(unittest.TestCase):
 
     def test_raw_enum_constant(self):
         # GufoChatRole crosses as i32; host.rs keeps its values as ROLE_* consts.
-        self.edit('src/core/chat_request/include/gufo/chat_request.h',
+        self.edit('src/protocol/chat_request/include/gufo/chat_request.h',
                   'GUFO_CHAT_ROLE_USER = 2,', 'GUFO_CHAT_ROLE_USER = 7,')
         self.assertFails('GUFO_CHAT_ROLE_USER is 7 in C but ROLE_USER is 2')
 
     def test_narrow_enum_repr(self):
-        self.edit('src/core/chat_response/src/lib.rs', '#[repr(C)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n'
+        self.edit('src/protocol/chat_response/src/lib.rs', '#[repr(C)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n'
                   'pub enum GufoChatResponseStatus', '#[repr(u8)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n'
                   'pub enum GufoChatResponseStatus')
         self.assertFails('GufoChatResponseStatus is a C int but #[repr(u8)]')
 
     def test_define_value(self):
-        self.edit('src/core/json/include/gufo/json.h', 'GUFO_JSON_DUMP_SPACED 2u', 'GUFO_JSON_DUMP_SPACED 4u')
+        self.edit('src/formats/json/include/gufo/json.h', 'GUFO_JSON_DUMP_SPACED 2u', 'GUFO_JSON_DUMP_SPACED 4u')
         self.assertFails('GUFO_JSON_DUMP_SPACED is 4 in C but 2')
 
     def test_missing_mirror(self):
-        self.edit('src/core/chat_response/src/lib.rs', 'pub struct GufoChatToolDelta {', 'pub struct Renamed {')
+        self.edit('src/protocol/chat_response/src/lib.rs', 'pub struct GufoChatToolDelta {', 'pub struct Renamed {')
         self.assertFails('no #[repr(C)] Rust struct mirrors GufoChatToolDelta')
 
     def test_function_pointer_parameters(self):
@@ -93,7 +93,7 @@ class AbiTest(unittest.TestCase):
     def test_text_alias(self):
         # chat_request mirrors GufoChatBytes with `pub use gufo_ffi::Text as ...`:
         # it passes as is and fails once Text's layout changes.
-        self.edit('src/core/ffi/src/lib.rs', '    pub data: *const u8,\n    pub len: usize,\n',
+        self.edit('src/platform/ffi/src/lib.rs', '    pub data: *const u8,\n    pub len: usize,\n',
                   '    pub len: usize,\n    pub data: *const u8,\n')
         errors = checker.check(self.root)
         self.assertTrue(any('chat_request.h' in e and 'GufoChatBytes fields' in e for e in errors), errors)

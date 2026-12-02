@@ -19,8 +19,8 @@
 #include <vector>
 
 #include "gufo/realtime_voice.h"
-#include "src/core/logging/logging.hpp"
-#include "src/serving/api/websocket.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 #include "src/serving/audio/audio_stream.hpp"

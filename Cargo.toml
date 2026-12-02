@@ -1,9 +1,9 @@
 # The Rust components. Each one is a crate with a small C ABI; the gufo-rust
-# crate in src/core/rust links them into the single static library that C++
+# crate in src/platform/ffi/rust_bundle links them into the single static library that C++
 # links, so the standard library and shared crates are built once.
 [workspace]
 resolver = "3"
-members = ["src/core/ffi", "src/core/rust", "src/core/audio_decode", "src/core/base64", "src/core/cache_manifest", "src/core/chat_request", "src/core/chat_response", "src/core/crypto", "src/core/embedding_request", "src/core/extension_manager", "src/core/generation_parse", "src/core/gguf", "src/core/http", "src/core/http_client", "src/core/http_server", "src/core/image_request", "src/core/jpeg_decode", "src/core/json", "src/core/json_schema", "src/core/metrics", "src/core/png", "src/core/realtime_voice", "src/core/resample", "src/core/safetensors", "src/core/sha1", "src/core/speech_request", "src/core/speech_stream", "src/core/tokenizer_json", "src/core/video_request", "src/core/wav_decode", "src/core/websocket"]
+members = ["src/platform/ffi", "src/platform/ffi/rust_bundle", "src/formats/audio_decode", "src/formats/base64", "src/runtime/cache/cache_manifest", "src/protocol/chat_request", "src/protocol/chat_response", "src/platform/crypto", "src/protocol/embedding_request", "src/ext/extension_manager", "src/serving/text/generation_parse", "src/formats/gguf", "src/protocol/http", "src/protocol/http_client", "src/protocol/http_server", "src/protocol/image_request", "src/formats/jpeg_decode", "src/formats/json", "src/runtime/constraint/json_schema", "src/serving/metrics", "src/formats/png", "src/protocol/realtime_voice", "src/formats/resample", "src/formats/safetensors", "src/platform/sha1", "src/protocol/speech_request", "src/protocol/speech_stream", "src/formats/tokenizer_json", "src/protocol/video_request", "src/formats/wav_decode", "src/protocol/websocket"]
 
 [workspace.package]
 version = "0.0.0"

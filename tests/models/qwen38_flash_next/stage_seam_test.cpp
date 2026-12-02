@@ -34,18 +34,18 @@
 #include <string>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_identity.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
-#include "src/core/sampling.hpp"
 #include "src/ext/continuation.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "src/formats/gguf/cpp/gguf_identity.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
 #include "src/models/qwen38_flash_next/ngram.hpp"
 #include "src/models/qwen38_flash_next/runner.hpp"
 #include "src/models/qwen38_flash_next/stages.hpp"
 #include "src/models/qwen38_flash_next/weight_source.hpp"
 #include "src/models/qwen38_flash_next/weights.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 namespace fn = gufo::ext::qwen::flash_next;
 namespace qfn = gufo::models::qwen38_flash_next;

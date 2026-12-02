@@ -6,10 +6,10 @@
 #include <string>
 #include <string_view>
 
-#include "src/core/logging/logging.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
-#include "src/serving/api/websocket.hpp"
+#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/audio_websocket.hpp"
 
 namespace gufo::server {

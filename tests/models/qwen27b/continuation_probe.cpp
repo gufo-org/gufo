@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/hip/committed_backing.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/continuation_adapter.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
 
 namespace cache = gufo::cache;
 namespace qwen = gufo::models::qwen;

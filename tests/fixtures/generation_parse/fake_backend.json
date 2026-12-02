@@ -1,4 +1,4 @@
-{"source": "tests/cli/openai_chat_test.cpp FakeBackend cases",
+{"source": "tests/serving/api/openai_chat_test.cpp FakeBackend cases",
  "tool_sets": [
   [{"name": "weather", "parameters_json": "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"},\"options\":{\"type\":\"object\",\"properties\":{\"metric\":{\"type\":\"boolean\"}},\"additionalProperties\":false}},\"required\":[\"city\"],\"additionalProperties\":false}"}, {"name": "clock", "parameters_json": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}"}],
   [{"name": "f", "parameters_json": "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\",\"const\":\"42\"}},\"required\":[\"text\"],\"additionalProperties\":false}"}],

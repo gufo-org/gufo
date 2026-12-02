@@ -4,7 +4,7 @@
 #include <optional>
 #include <string>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 
 namespace gufo::models::qwen {
 

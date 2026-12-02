@@ -18,11 +18,11 @@
 #include <vector>
 
 #include "src/cli/arg_parser.hpp"
-#include "src/core/json.hpp"
-#include "src/core/platform/os_info.hpp"
-#include "src/eval/dataset.hpp"
-#include "src/eval/extract.hpp"
-#include "src/eval/http_client.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/tooling/eval/dataset.hpp"
+#include "src/tooling/eval/extract.hpp"
+#include "src/tooling/eval/http_client.hpp"
 
 #ifndef GUFO_REVISION
 #define GUFO_REVISION "unknown"

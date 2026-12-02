@@ -1,6 +1,6 @@
 #pragma once
 
-// What the Rust `gufo extension` command (src/core/extension_manager) asks
+// What the Rust `gufo extension` command (src/ext/extension_manager) asks
 // of C++: the callbacks of include/gufo/extension_manager.h over the
 // platform layer, SHA-256, the HTTPS transport, modules.cpp and the
 // extension registry.

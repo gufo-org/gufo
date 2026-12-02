@@ -95,8 +95,8 @@
         "tests/models/qwen3_tts/**",
         "src/serving/*/tts*",
         "src/serving/*/audio_tts*",
-        "src/core/speech_request/**",
-        "src/core/speech_stream/**",
+        "src/protocol/speech_request/**",
+        "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py"
       ],
       "owners": [

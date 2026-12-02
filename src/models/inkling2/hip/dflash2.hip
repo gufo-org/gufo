@@ -94,7 +94,7 @@ __global__ void __launch_bounds__(256)
 }
 
 // x += DynConv(y, side 1); h = rms_norm(x) * w: block of 768 threads per row
-// (three channels each), the arithmetic of k_dynconv and dsp::k_add_norm.
+// (three channels each), the arithmetic of k_dynconv and a residual RMS norm.
 constexpr int kCanThreads = kEmbd / 3;
 __global__ void __launch_bounds__(kCanThreads)
     k_conv_add_norm(const float* y, const float* coef, const float* base,
@@ -151,7 +151,7 @@ __global__ void __launch_bounds__(256)
     act_q32(q, y, i / kFf, (i % kFf) / 32, kFf / 32);
 }
 
-// Embed: block per row (8 per session), dsp::k_embed's arithmetic
+// Embed: block per row (8 per session), q8::Embed's arithmetic
 __global__ void __launch_bounds__(256)
     k_embed(const uint8_t* __restrict__ emb, const float* __restrict__ tnorm,
             const int* __restrict__ anchor, const float* __restrict__ mask,
@@ -241,7 +241,8 @@ __global__ void __launch_bounds__(64)
   x[d + 64] = x1;
 }
 
-// dsp::k_kv_store for layer blockIdx.z of five
+// Context K/V store (per-head K norm, NeoX RoPE, F16 rows at pos % cap) for
+// layer blockIdx.z of five
 __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
   __shared__ float red[2];
   const int r = blockIdx.x, h = blockIdx.y, l = blockIdx.z, d = threadIdx.x;
@@ -266,8 +267,7 @@ __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
 
 // ---- block attention ------------------------------------------------------
 // Every block row attends to the context rows [lo, pos) and to all 8 block
-// rows, per KV head (the DSpark drafter's k_attn_kv with four query heads per
-// KV head). Grid (KV head, split), 256 threads. Each 32-key tile of K and V
+// rows, per KV head (four query heads per KV head). Grid (KV head, split), 256 threads. Each 32-key tile of K and V
 // is read once into LDS (F16; the block's own keys rounded from F32) for the
 // head's 32 query rows (4 query heads x 8 block rows). Waves 0-3 take the
 // scores with F16 WMMA (keys as A rows, query rows as B columns, queries in
@@ -810,7 +810,7 @@ typedef int v4i __attribute__((ext_vector_type(4)));
 typedef int v8i __attribute__((ext_vector_type(8)));
 
 // Per-32-element int8 quantization of F16 activations [nrows][K] into the
-// WMMA tiles of the DSpark Q8_0 GEMV ([ntiles][K/32][2][16] v4i). The per-row
+// WMMA tiles of the Q8_0 GEMV (q8_ops.hip) ([ntiles][K/32][2][16] v4i). The per-row
 // values the K-quant GEMVs scale each product by sit where a lane reads its
 // rows (2i + half) with one or two 16-byte loads: row r of tile-block tb at
 // tb * 16 + (r & 1) * 8 + (r >> 1). qs: the int8 scale; xs: the block's F32

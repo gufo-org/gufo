@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "src/families/qwen/hip_common/quant_ops.hpp"
 

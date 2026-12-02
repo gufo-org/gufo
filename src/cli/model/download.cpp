@@ -22,11 +22,11 @@
 #include <system_error>
 #include <thread>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
-#include "src/core/platform/fs.hpp"
-#include "src/core/platform/os_info.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/os_info.hpp"
 
 namespace gufo::cli::model_download {
 namespace {

@@ -77,7 +77,7 @@ function(gufo_extension_sdk target)
   # in `depends`, and the usage requirements of their exports.
   _gufo_host_extensions_record(host_extensions)
   _gufo_write_if_different("${sdk}/host-extensions.cmake" "${host_extensions}")
-  _gufo_sdk_copy("${root}/src/core/hip/libstdcxx_noinline.hpp"
+  _gufo_sdk_copy("${root}/src/runtime/hip/libstdcxx_noinline.hpp"
     "${sdk}/support/libstdcxx_noinline.hpp")
   # Extensions include only <gufo/ext/...>. The private headers the public ones
   # reach (the non-include/ SURFACE entries) ship under gufo/ext/internal/,

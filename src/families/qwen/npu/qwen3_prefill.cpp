@@ -11,7 +11,7 @@
 #include <tuple>
 #include <vector>
 
-#include "src/core/npu/host_ops.hpp"
+#include "src/platform/npu/host_ops.hpp"
 
 // qwen3pre.py's layouts (kernels/qwen3pre/plan.py; offsets from
 // qwen3pre_<M>_plan.txt). B holds each GEMM's [K][N] weight in phase order,

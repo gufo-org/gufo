@@ -1,0 +1,38 @@
+[package]
+name = "gufo-rust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+gufo-audio-decode = { path = "../../../formats/audio_decode" }
+gufo-base64 = { path = "../../../formats/base64" }
+gufo-cache-manifest = { path = "../../../runtime/cache/cache_manifest" }
+gufo-chat-request = { path = "../../../protocol/chat_request" }
+gufo-chat-response = { path = "../../../protocol/chat_response" }
+gufo-crypto = { path = "../../crypto" }
+gufo-embedding-request = { path = "../../../protocol/embedding_request" }
+gufo-extension-manager = { path = "../../../ext/extension_manager" }
+gufo-generation-parse = { path = "../../../serving/text/generation_parse" }
+gufo-gguf = { path = "../../../formats/gguf" }
+gufo-http = { path = "../../../protocol/http" }
+gufo-http-client = { path = "../../../protocol/http_client" }
+gufo-http-server = { path = "../../../protocol/http_server" }
+gufo-image-request = { path = "../../../protocol/image_request" }
+gufo-jpeg-decode = { path = "../../../formats/jpeg_decode" }
+gufo-json = { path = "../../../formats/json" }
+gufo-json-schema = { path = "../../../runtime/constraint/json_schema" }
+gufo-metrics = { path = "../../../serving/metrics" }
+gufo-png = { path = "../../../formats/png" }
+gufo-realtime-voice = { path = "../../../protocol/realtime_voice" }
+gufo-safetensors = { path = "../../../formats/safetensors" }
+gufo-speech-request = { path = "../../../protocol/speech_request" }
+gufo-speech-stream = { path = "../../../protocol/speech_stream" }
+gufo-tokenizer-json = { path = "../../../formats/tokenizer_json" }
+gufo-video-request = { path = "../../../protocol/video_request" }
+gufo-websocket = { path = "../../../protocol/websocket" }

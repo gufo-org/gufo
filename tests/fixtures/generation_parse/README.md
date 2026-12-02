@@ -5,7 +5,7 @@ against the expected results in `expected/`. Each case is the parser's setup
 and the generated pieces, never a prompt:
 
 - `fake_backend.json`: `FakeBackend` cases of
-  `tests/cli/openai_chat_test.cpp`, recorded through a temporary hook in
+  `tests/serving/api/openai_chat_test.cpp`, recorded through a temporary hook in
   `GenerationStream` and `ParseGeneratedText` and reduced with
   `tools/generation_parse/corpus.py capture`.
 - `mutations.json`: hand-written duplicate and conflicting parameters, Python

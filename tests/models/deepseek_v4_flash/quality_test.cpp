@@ -17,8 +17,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
 #include "src/models/deepseek_v4_flash/engine.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "tests/support/source_path.hpp"
 
 namespace gufo::testing::ds4 {

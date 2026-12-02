@@ -12,15 +12,19 @@ contributors are in [AGENTS.md](../../AGENTS.md).
 | Path | Ownership |
 | --- | --- |
 | `src/cli` | Executable commands, terminal interfaces and HTTP adapters |
-| `src/core` | Shared runtime: GGUF loading, sampling, quantization, HIP helpers, diagnostics |
-| `src/cache` | Continuation cache: tiers, ledger and the neutral capture/backing contract |
-| `src/sched` | Text scheduling policy: work-unit decisions and prefill rate, without serving or model code |
-| `src/mem` | State memory: the ledger of promised, mapped and pooled state, and the host floor, without HIP; its page pool and regions are `src/core/hip/state_*` (see [state memory](state-memory.md)) |
+| `src/serving` | Application layer: HTTP handlers, per-capability services, the text generation pipeline |
+| `src/protocol` | Rust wire-format crates: HTTP server and client, WebSocket, request and response parsers |
+| `src/formats` | Byte formats: JSON, Base64, UTF-8, GGUF and safetensors headers, images, audio |
+| `src/runtime` | Engine core: model config and GGUF reader, sampling, constraints, speculation, LoRA, quantization, HIP resources, diagnostics, logging |
+| `src/runtime/cache` | Continuation cache: tiers, ledger and the neutral capture/backing contract |
+| `src/runtime/sched` | Text scheduling policy: work-unit decisions and prefill rate, without serving or model code |
+| `src/runtime/mem` | State memory: the ledger of promised, mapped and pooled state, and the host floor, without HIP; its page pool and regions are `src/runtime/hip/state_*` (see [state memory](state-memory.md)) |
 | `src/ext` | Extension runtime: registry, options, neutral continuation and host-service contracts |
 | `src/models/<model>` | One model extension: manifest, config, weights, engine, kernels, CPU reference |
 | `src/families/<family>` | Libraries shared by several models of one family, such as Qwen |
-| `src/eval` | HTTP capability evaluation |
-| `src/testing` | Test-only comparison helpers |
+| `src/platform` | OS leaves, the NPU runtime, hashing and the Rust FFI layer |
+| `src/tooling/eval` | HTTP capability evaluation |
+| `src/tooling/logit_compare` | Test-only logit comparison helpers |
 | `tests` | Maintained fixtures and focused checks, mirroring `src` |
 | `tools` | CI entrypoints, profiling, microbenchmarks, offline evaluation and reference runners |
 | `cmake` | Shared CMake modules, including the hosted `check-pr` selection |

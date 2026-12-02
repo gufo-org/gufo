@@ -276,7 +276,7 @@ int ds4_gpu_tensor_write(ds4_gpu_tensor *tensor, uint64_t offset, const void *da
 
 #include <memory>
 
-#include "src/mem/state_declaration.hpp"
+#include "src/runtime/mem/state_declaration.hpp"
 
 namespace gufo::mem {
 class SessionState;

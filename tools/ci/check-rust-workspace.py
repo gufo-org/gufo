@@ -5,12 +5,16 @@ import re
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+# Rust components live beside the C++ code of their layer, anywhere under src/
+# except the model and family trees.
+EXCLUDED = ('src/models/', 'src/families/')
 
 
 def check(root):
     workspace = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['members']
-    discovered = {p.parent.relative_to(root).as_posix()
-                  for p in (root / 'src/core').glob('*/Cargo.toml')}
+    discovered = {path for p in (root / 'src').rglob('Cargo.toml')
+                  if not (path := p.parent.relative_to(root).as_posix()).startswith(EXCLUDED)
+                  and 'target' not in p.parts}
     errors = []
     if set(workspace) != discovered:
         errors.append(f'workspace members differ from component manifests: {set(workspace) ^ discovered}')
@@ -32,12 +36,12 @@ def check(root):
     if linked != set(crates):
         errors.append(f'crates not linked through gufo-rust: {set(crates) - linked}')
     direct = {name.replace('-', '_') for name in manifests['gufo-rust']['dependencies'] if name in crates}
-    externs = set(re.findall(r'^extern crate (\w+);', (root / 'src/core/rust/src/lib.rs').read_text(), re.M))
+    externs = set(re.findall(r'^extern crate (\w+);', (root / 'src/platform/ffi/rust_bundle/src/lib.rs').read_text(), re.M))
     if direct != externs:
         errors.append(f'gufo-rust dependencies and extern crates differ: {direct ^ externs}')
     expected = {p + '/include' for p in workspace if (root / p / 'include').is_dir()}
-    cmake = (root / 'src/core/rust/CMakeLists.txt').read_text()
-    includes = set(re.findall(r'\$\{PROJECT_SOURCE_DIR\}/(src/core/[^;" ]+/include)', cmake))
+    cmake = (root / 'src/platform/ffi/rust_bundle/CMakeLists.txt').read_text()
+    includes = set(re.findall(r'\$\{PROJECT_SOURCE_DIR\}/(src/[^;" ]+/include)', cmake))
     if includes != expected:
         errors.append(f'CMake include directories differ from component headers: {includes ^ expected}')
     return errors

@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 namespace {

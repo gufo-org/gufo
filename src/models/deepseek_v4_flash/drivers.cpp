@@ -27,7 +27,7 @@
 #include "src/models/deepseek_v4_flash/chat_template.hpp"
 #include "src/models/deepseek_v4_flash/dspark_sampler.hpp"
 #include "src/models/deepseek_v4_flash/engine.hpp"
-#include "src/testing/compare/logit_comparator.hpp"
+#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::deepseek_v4_flash {
 namespace {

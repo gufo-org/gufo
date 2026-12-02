@@ -11,8 +11,8 @@
 #include "gufo/extension_manager.h"
 #include "src/cli/extension/host.hpp"
 #include "src/cli/extension/modules.hpp"
-#include "src/core/platform/module.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/platform/os/module.hpp"
 
 namespace gufo::cli::extension_store {
 namespace {

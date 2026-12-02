@@ -54,7 +54,7 @@ gufo_discover_extensions()
 set(discovery_root "${{PROJECT_SOURCE_DIR}}")
 set(PROJECT_SOURCE_DIR "{ROOT.as_posix()}")
 find_package(Threads REQUIRED)
-add_subdirectory("{ROOT.as_posix()}/src/core/platform" platform)
+add_subdirectory("{ROOT.as_posix()}/src/platform/os" platform)
 add_subdirectory("{ROOT.as_posix()}/src/ext" runtime)
 set(PROJECT_SOURCE_DIR "${{discovery_root}}")
 add_executable(fixture main.cpp "{ROOT.as_posix()}/src/cli/extension_diagnostics.cpp")
@@ -739,7 +739,7 @@ target_link_libraries(gufo_bad_ext PRIVATE gufo_core)
   SOURCES bad.cpp
   LINK_LIBRARIES gufo_ext_runtime
 )
-target_compile_options(gufo_bad_ext PRIVATE "-I${PROJECT_SOURCE_DIR}/src/core")
+target_compile_options(gufo_bad_ext PRIVATE "-I${PROJECT_SOURCE_DIR}/src/runtime")
 """)
         self.configure(f"-DGUFO_EXTENSION_DIRS={external_dir.as_posix()}", error="violates include allowlist")
 
@@ -829,11 +829,11 @@ gufo_build_discovered_extensions()"""))
         self.assertNotIn(f'-I{ROOT} ', command)
         self.assertNotIn(f'-I{self.source} ', command)
         # A private header outside the API SURFACE must fail to compile.
-        source.write_text('#include "src/core/logging/trace.hpp"\n' + source.read_text())
+        source.write_text('#include "src/runtime/logging/trace.hpp"\n' + source.read_text())
         result = subprocess.run(["cmake", "--build", str(self.build), "--target", "gufo_template_model"],
                                 env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("src/core/logging/trace.hpp", result.stdout)
+        self.assertIn("src/runtime/logging/trace.hpp", result.stdout)
 
     def test_external_settings_validation(self):
         external = self.template()

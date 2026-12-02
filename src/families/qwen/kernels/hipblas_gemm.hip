@@ -1,7 +1,7 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <cstddef>
 
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 
 namespace gufo::hip {

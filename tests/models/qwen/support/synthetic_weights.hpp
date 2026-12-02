@@ -11,7 +11,7 @@
 // on no GgufReader / model file.
 //
 // Header-only and independent of GGUF files. It depends only on model state and
-// the deterministic RNG helpers in tests/testing/test_common.hpp, so CPU and
+// the deterministic RNG helpers in tests/support/test_common.hpp, so CPU and
 // HIP test binaries can share exactly the same fixtures.
 
 #include <cstddef>
@@ -19,9 +19,9 @@
 #include <random>
 #include <vector>
 
-#include "src/core/model_config.hpp"
 #include "src/models/qwen/state.hpp"
-#include "tests/testing/test_common.hpp"
+#include "src/runtime/model/model_config.hpp"
+#include "tests/support/test_common.hpp"
 
 namespace gufo::models::qwen {
 

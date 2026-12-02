@@ -19,7 +19,7 @@
 
 #include "gufo/ext/text.hpp"
 #include "src/ext/host_budget.hpp"
-#include "src/mem/account.hpp"
+#include "src/runtime/mem/account.hpp"
 #include "src/serving/text/continuation_types.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/text/text_publication_wait.hpp"

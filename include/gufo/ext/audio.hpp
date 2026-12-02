@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/audio.hpp"
+#include "src/formats/audio_decode/cpp/audio.hpp"

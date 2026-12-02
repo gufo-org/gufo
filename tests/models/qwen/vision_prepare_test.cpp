@@ -8,9 +8,9 @@
 #include <stdexcept>
 #include <string>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/image.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/formats/image/image.hpp"
 
 namespace {
 bool observe_upload{};

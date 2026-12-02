@@ -1,4 +1,4 @@
-Rust code statically linked into gufo's Rust library (src/core/rust).
+Rust code statically linked into gufo's Rust library (src/platform/ffi/rust_bundle).
 Each crate is used under the MIT license where its SPDX expression offers it;
 the symphonia crates are offered under MPL-2.0 only. Where no MIT is offered,
 rustls-webpki and untrusted are used under ISC, ring under Apache-2.0 AND ISC,

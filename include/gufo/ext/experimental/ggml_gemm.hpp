@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/quant/ggml_gemm.hpp"
+#include "src/runtime/quant/ggml_gemm.hpp"

@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
   std::size_t n = 2 * i2::Engine::kUbatch + 600, tail = 48;
   std::size_t chunk_prompt = 1853;  // over 1K keys, under one ubatch
   bool chunks_only = false;
-  std::string dspark;  // drafter GGUF: its context is checkpointed too
+  std::string draft;  // drafter GGUF: its context is checkpointed too
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&] {
@@ -252,13 +252,13 @@ int main(int argc, char** argv) {
       chunk_prompt = std::strtoull(next().c_str(), nullptr, 10);
     else if (k == "--chunks-only")
       chunks_only = true;
-    else if (k == "--dspark")
-      dspark = next();
+    else if (k == "--draft")
+      draft = next();
   }
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,
                  "usage: inkling2_cache_test --model GGUF --ids ids.bin [--n "
-                 "N] [--tail T] [--chunk-prompt P] [--chunks-only] [--dspark "
+                 "N] [--tail T] [--chunk-prompt P] [--chunks-only] [--draft "
                  "DRAFT]\n");
     return 2;
   }
@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   const auto V = engine->config().n_vocab_text;
-  if (!dspark.empty() && !engine->AttachDrafter(dspark, &err)) {
+  if (!draft.empty() && !engine->AttachDrafter(draft, &err)) {
     std::fprintf(stderr, "drafter: %s\n", err.c_str());
     return 1;
   }
@@ -578,7 +578,7 @@ int main(int argc, char** argv) {
   // writes more rows than the SWA ring holds, so it wraps)
   // capturing interior and ubatch-end boundaries in place, the last one after
   // the wrap. Restoring each checkpoint must yield bit-identical logits,
-  // continuations, and (with --dspark) draft proposals to stopping prefill at
+  // continuations, and (with --draft) draft proposals to stopping prefill at
   // that boundary.
   const std::size_t kInPassLen = 2 * U + 600;
   if (n < kInPassLen) {
@@ -660,7 +660,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr,
                  "PASS in-pass checkpoints: %zu boundaries (interior + "
                  "ubatch-end, SWA wrap%s) identical\n",
-                 bounds.size(), eng.has_drafter() ? " + DSpark" : "");
+                 bounds.size(), eng.has_drafter() ? " + drafter" : "");
   }
   (void)V;
   std::fprintf(stderr, "worst compared max |dlogit| %.3e (noise %.3e)\n",

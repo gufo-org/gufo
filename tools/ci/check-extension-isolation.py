@@ -99,6 +99,8 @@ def owner(path):
         return f"{parts[1]}/{parts[2]}"
     if len(parts) >= 3 and parts[:2] == ("tests", "models"):
         return f"tests/models/{parts[2]}"
+    if len(parts) >= 3 and parts[:2] == ("src", "runtime"):
+        return f"src/runtime/{parts[2]}"
     if parts[0] in {"src", "tests", "tools"}:
         return "/".join(parts[:2])
     return "configuration"
@@ -737,6 +739,14 @@ def model_name_from_path(owner):
     return None
 
 
+ENGINE_OWNERS = ("src/runtime/", "src/protocol", "src/formats", "src/platform")
+
+
+def is_engine(owner):
+    """True for the runtime, protocol, format and platform layers (not src/runtime/mem)."""
+    return owner.startswith(ENGINE_OWNERS) and owner != "src/runtime/mem"
+
+
 def classify_edge(owner, dep, root=None):
     """Classify an include edge between owners.
 
@@ -761,12 +771,12 @@ def classify_edge(owner, dep, root=None):
     m_dep = model_name_from_path(dep)
 
     # 1. STRICT BOUNDARY VIOLATIONS
-    if owner == "src/core" and (dep.startswith("models/") or dep.startswith("families/")):
-        return ("FAIL", "❌", "core boundary violation (core includes model/family)")
-    if (owner.startswith(("models/", "families/", "src/cache", "src/sched", "src/ext")) or owner.startswith("include/gufo/ext")) and dep == "src/cli":
+    if is_engine(owner) and (dep.startswith("models/") or dep.startswith("families/")):
+        return ("FAIL", "❌", "engine boundary violation (runtime includes model/family)")
+    if (owner.startswith(("models/", "families/", "src/ext")) or is_engine(owner) or owner.startswith("include/gufo/ext")) and dep == "src/cli":
         return ("FAIL", "❌", "serving boundary violation (engine/extension includes CLI)")
-    if owner.startswith("models/") and dep in {"src/core", "src/cache", "src/sched"}:
-        return ("FAIL", "❌", "model core boundary violation (production model includes core/cache)")
+    if owner.startswith("models/") and is_engine(dep):
+        return ("FAIL", "❌", "model engine boundary violation (production model includes runtime/platform)")
     if owner == "src/cli" and m_dep in migrated:
         return ("FAIL", "❌", f"extension boundary violation (CLI includes migrated extension {m_dep})")
 
@@ -781,34 +791,32 @@ def classify_edge(owner, dep, root=None):
         return ("WARN", "⚠️ ", f"cross-model test coupling ({m_owner} tests include {m_dep})")
     if owner.startswith("tests/models/") and dep.startswith("tests/models/") and m_owner != m_dep:
         return ("WARN", "⚠️ ", f"cross-model test coupling ({owner} includes {dep})")
-    if owner == "tests/cli" and dep.startswith("models/"):
-        return ("WARN", "⚠️ ", "CLI test depends directly on unmigrated model")
+    if owner.startswith("tests/") and not owner.startswith(("tests/models/", "tests/families")) and dep.startswith("models/"):
+        return ("WARN", "⚠️ ", "component test depends directly on unmigrated model")
     if owner == "tests/support" and dep == "src/cli":
         return ("WARN", "⚠️ ", "test support includes CLI headers")
-    if owner == "src/core" and dep == "src/cache":
-        return ("WARN", "⚠️ ", "core depends on cache")
 
     # 3. EXPECTED / COMPLIANT
     if m_owner and m_dep and m_owner == m_dep:
         return ("OK", "✅", "test -> own model")
     if owner.startswith("models/") and dep.startswith("families/"):
         return ("OK", "✅", "model -> shared family library")
-    if owner.startswith("tests/") and dep in {"tests/support", "tests/fixtures", "tests/testing"}:
+    if owner.startswith("tests/") and dep in {"tests/support", "tests/fixtures"}:
         return ("OK", "✅", "test -> test support")
     if owner.startswith("tests/") and "golden_helpers" in dep:
         return ("OK", "✅", "test -> shared golden helper")
-    if owner == "src/cli" and dep in {"src/core", "src/cache", "src/sched", "src/ext", "src/eval", "src/testing", "configuration", "families/qwen"}:
+    if owner == "src/cli" and (is_engine(dep) or dep in {"src/runtime/mem", "src/ext", "src/tooling", "configuration", "families/qwen"}):
         return ("OK", "✅", "serving -> engine/infra")
-    if owner in {"src/cache", "src/ext", "src/eval"} and dep in {"src/core", "configuration"}:
+    if (is_engine(owner) or owner in {"src/ext", "src/tooling"}) and (is_engine(dep) or dep == "configuration"):
         return ("OK", "✅", "engine layer -> core")
-    if owner.startswith("tests/") and dep in {"src/core", "src/cache", "src/sched", "src/cli", "src/ext", "src/eval", "src/testing", "families/qwen"}:
+    if owner.startswith("tests/") and (is_engine(dep) or dep in {"src/runtime/mem", "src/cli", "src/ext", "src/tooling", "families/qwen"}):
         return ("OK", "✅", "test -> engine component")
     if owner == "configuration" or dep == "configuration":
         return ("OK", "✅", "build/manifest reference")
     if owner.startswith("tools/"):
         return ("OK", "✅", "tooling dependency")
-    if owner.startswith("families/") and dep == "src/core":
-        return ("OK", "✅", "family library -> core")
+    if owner.startswith("families/") and is_engine(dep):
+        return ("OK", "✅", "family library -> engine")
 
     return ("OK", "✅", "internal layer dependency")
 

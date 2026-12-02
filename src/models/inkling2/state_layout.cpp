@@ -17,10 +17,8 @@ DraftShape DraftShape::Of(const Drafter* drafter) {
   DraftShape d;
   if (drafter == nullptr)
     return d;
-  d.layers = static_cast<std::uint32_t>(drafter->layers());
-  d.window = drafter->window_rows();
-  for (std::uint32_t l = 0; l < d.layers; ++l)
-    d.global[l] = !drafter->window_layer(static_cast<int>(l));
+  d.layers = static_cast<std::uint32_t>(Drafter::kLayers);
+  d.window = Drafter::kWindow;  // every layer keeps a window
   return d;
 }
 
@@ -281,7 +279,7 @@ void SessionStateAccess::ConvVisitIn(Session& s, std::uint32_t visit,
 void SessionStateAccess::SetFrontier(Session& s, std::size_t position,
                                      const float* logits, std::size_t n) {
   s.pos_ = position;
-  // The DSpark context of a shorter prefix stays valid; a restore (RowsIn /
+  // The drafter context of a shorter prefix stays valid; a restore (RowsIn /
   // ConvVisitIn) already dropped it.
   s.draft_.valid = std::min(s.draft_.valid, position);
   if (s.draft_.first > s.draft_.valid)
@@ -325,8 +323,8 @@ void SessionStateAccess::DraftFIn(Session& s, std::size_t inner, std::size_t n,
          "draft in");
 }
 void SessionStateAccess::DraftIn(Session& s, const StateMeta& m) {
-  // Only a context that reaches the frontier: rows a window still holds and
-  // the Markov vector of the last token. Anything else restarts at the
+  // Only a context that reaches the frontier: rows a window still holds up
+  // to the last token. Anything else restarts at the
   // frontier, as before.
   s.draft_.first = s.draft_.valid = 0;
   s.draft_.f_pos = static_cast<std::size_t>(-1);

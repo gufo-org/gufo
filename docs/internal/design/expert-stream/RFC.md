@@ -5,7 +5,7 @@ Status: experimental extension API, discussed in #1286. November 2026.
 This document describes the expert store, an experimental extension API that
 runs mixture-of-experts models whose routed experts do not fit in memory, and
 explains the decisions behind its shape. Each call is documented in the
-header, [`store.hpp`](../../../../src/core/hip/expert_stream/store.hpp)
+header, [`store.hpp`](../../../../src/runtime/hip/expert_stream/store.hpp)
 (included as `<gufo/ext/experimental/expert_stream.hpp>`); the trace format
 is in [`tools/expert_stream/`](../../../../tools/expert_stream/README.md).
 

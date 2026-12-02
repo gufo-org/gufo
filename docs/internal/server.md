@@ -709,7 +709,7 @@ presets and numerical qualification are documented in the
 Create requests accept both `application/json` and OpenAI-client-compatible
 `multipart/form-data`; duplicate form fields, malformed boundaries, unsupported
 media types, and reference-image parts fail explicitly.
-`src/core/video_request` decodes the body; C++ keeps the preset,
+`src/protocol/video_request` decodes the body; C++ keeps the preset,
 output-format and keyframe checks, which need the provider.
 Optional `first_frame` and `last_frame` anchors condition generation on a
 keyframe, alone or together: a base64 PNG, JPEG or WebP data URL in JSON, or a
@@ -748,7 +748,7 @@ atomic publication.
 llama-swap setups written for sd.cpp work unchanged. It is a separate API
 layer (`src/serving/api/sdapi.cpp`) with its own schema, responses and errors;
 it shares only the `ImageService` (`image_service.cpp`), its generation loop
-and the Rust request decoder (`src/core/image_request`, with separate
+and the Rust request decoder (`src/protocol/image_request`, with separate
 `openai.rs` and `sdapi.rs` modules) with the OpenAI routes (`image_api.cpp`).
 Neither API reads the other's
 fields: `cfg_scale` or `lora` on `/v1/images/*`, and `guidance_scale`,
@@ -1695,14 +1695,14 @@ returns a document's text parts. Runner statuses map to 499 `cancelled`, 400
 `context_length_exceeded` (naming `failed_index`), 400 `invalid_input`, 400
 `unsupported_input` (a part kind the model cannot score, such as an image for a
 text-only model), 500 `rerank_failed` and 503 `device_lost`; a runner that returns the wrong number of scores, or a
-non-finite one, is a 500. `tests/cli/rerank_api_test.cpp` covers the handler
+non-finite one, is a 500. `tests/serving/api/rerank_api_test.cpp` covers the handler
 and service without a socket, and `TestRerankService` in
-`tests/cli/http_server_test.cpp` covers the server.
+`tests/serving/api/http_server_test.cpp` covers the server.
 
 ## Metrics
 
-`/metrics` renders a registry that lives in Rust (`src/core/metrics`, wrapped
-for C++ by `src/core/metrics.hpp`) in the Prometheus text format. A process
+`/metrics` renders a registry that lives in Rust (`src/serving/metrics`, wrapped
+for C++ by `src/serving/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
 serves one model class, and `HttpServer` answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
 `src/serving/api/api_routes.cpp` picks the registry once, from the text backend, then the

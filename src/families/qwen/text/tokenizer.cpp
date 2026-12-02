@@ -21,9 +21,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/json.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::tokenization {
 

@@ -31,8 +31,8 @@
 #include "gufo/ext/sampling.hpp"
 #include "gufo/ext/scheduling.hpp"
 #include "gufo/ext/text_contracts.hpp"
-#include "src/cache/component_resources.hpp"
-#include "src/core/text_sampling_defaults.hpp"
+#include "src/runtime/cache/component_resources.hpp"
+#include "src/runtime/sampling/text_sampling_defaults.hpp"
 
 namespace gufo::mem {
 class StateAccount;

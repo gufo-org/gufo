@@ -2,8 +2,8 @@
 // tools/models/inkling2/convert_dflash2.py): the implementation behind
 // Drafter's d2_.
 //
-// Context: each committed token's four features [f5; f23; f41; f48] (the same
-// rows the DSpark drafter reads) become c = rms_norm(fc . f), and every layer
+// Context: each committed token's four features [f5; f23; f41; f48] (the target
+// rows the engine captures) become c = rms_norm(fc . f), and every layer
 // keeps K = rope(k_norm(W_k c)), V = W_v c in a ring of the last 2048
 // positions. A block [anchor, mask x 7] at positions pos..pos+7 runs five
 // layers (non-causal attention over the context window and the block, each
@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "src/models/inkling2/dspark.hpp"
+#include "src/models/inkling2/drafter.hpp"
 
 namespace gufo::core {
 class GgufReader;
@@ -47,7 +47,7 @@ struct Drafter::D2 {
   float *cand_v = nullptr, *cand_x = nullptr;
   int* cand_i = nullptr;
 
-  /// A weight matrix: Q8_0 (the DSpark drafter's int8 WMMA GEMV) or a K-quant
+  /// A weight matrix: Q8_0 (q8::Gemv8's int8 WMMA GEMV) or a K-quant
   /// of the Q4_K_M recipe (Q4_K, Q6_K: d2::GemvK). Activations are F16,
   /// quantized to int8 per 32 values by the GEMVs.
   struct Mat {

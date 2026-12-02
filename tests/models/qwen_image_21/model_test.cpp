@@ -7,8 +7,8 @@
 #include <iostream>
 #include <memory>
 
-#include "src/core/base64.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/models/qwen_image_21/tokenizer.hpp"
 #include "src/models/qwen_image_21/weights.hpp"
 #include "tests/support/model_api_test_support.hpp"

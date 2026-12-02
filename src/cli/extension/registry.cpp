@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "src/core/platform/process.hpp"
+#include "src/platform/os/process.hpp"
 
 namespace gufo::cli::extension_registry {
 namespace {

@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/npu/host_ops.hpp"
+#include "src/platform/npu/host_ops.hpp"
 
 // qwen3dec.py's layouts (kernels/qwen3dec/layout.py; offsets from
 // qwen3dec_layout.txt). Weight records are REC bytes per stream s, record r

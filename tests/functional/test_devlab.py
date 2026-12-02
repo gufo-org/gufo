@@ -44,7 +44,7 @@ class PlanTest(unittest.TestCase):
 
     def test_disabled_models_are_named_and_not_planned(self):
         data = {**self.registry, 'disabled': {'deepseek4': 'reason'}}
-        plan = devlab_plan.select(['src/models/deepseek_v4_flash/model.cpp', 'src/core/sampling.cpp'], data)
+        plan = devlab_plan.select(['src/models/deepseek_v4_flash/model.cpp', 'src/runtime/sampling/sampling.cpp'], data)
         self.assertEqual({item['id'] for item in plan['models']},
                          {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini'})
         self.assertNotIn('deepseek4', {group['profile'].split('/')[0] for group in plan['groups']})
@@ -93,7 +93,7 @@ class PlanTest(unittest.TestCase):
     def test_model_settings_override_its_configurations(self):
         # DeepSeek checkpoints are too small for the shared 2 GiB bridge budget.
         groups = {(group['profile'], group['configuration']): group['settings']
-                  for group in self.plan('src/core/sampling.cpp')['groups']}
+                  for group in self.plan('src/runtime/sampling/sampling.cpp')['groups']}
         self.assertEqual(groups[('deepseek4/dspark', 'cache-pressure')]['cache_ram_bytes'], 1 << 30)
         self.assertEqual(groups[('flash-next-q4/mtp', 'cache-pressure')]['cache_ram_bytes'], 2 << 30)
         self.assertNotIn('cache_ram_bytes', groups[('deepseek4/dspark', 'standard')])
@@ -114,7 +114,7 @@ class PlanTest(unittest.TestCase):
                          ['loom-qwen35-2b', 'loom-qwen35-2b-gguf'])
 
     def test_shared_llm_covers_every_llm(self):
-        for path in ('src/core/sampling.cpp', 'src/cache/cache.cpp',
+        for path in ('src/runtime/sampling/sampling.cpp', 'src/runtime/cache/cache.cpp',
                      'src/serving/text/text_model_runner.cpp'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
@@ -151,7 +151,7 @@ class PlanTest(unittest.TestCase):
     def test_private_model_and_mixed_paths_preserve_both(self):
         private = 'src/models/deepseek_v4_flash/model.cpp'
         self.assertEqual(self.models(private), {'deepseek4'})
-        self.assertEqual(self.models(private, 'src/core/sampling.cpp'), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
+        self.assertEqual(self.models(private, 'src/runtime/sampling/sampling.cpp'), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
         self.assertEqual(self.models('src/models/qwen/hip/attention.hip'), {'qwen27-q4'})
         self.assertEqual(self.models('src/models/qwen38_flash_next/engine.cpp'), {'flash-next-q4'})
 
@@ -169,10 +169,10 @@ class PlanTest(unittest.TestCase):
                          {'embedding-gemma2', 'embedding-gemma2-npu'})
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Its CPU test sources need no model either; the code they test still selects.
-        self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'tests/cli/http_server_test.cpp'), set())
-        self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
+        self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
+        self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
-        self.assertEqual(self.models('tests/cli/audio_websocket_test.cpp'),
+        self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), self.models('CMakeLists.txt'))
 
@@ -181,14 +181,14 @@ class PlanTest(unittest.TestCase):
             ('src/models/embedding_gemma2/hip/ops.hip', {'embedding-gemma2', 'embedding-gemma2-npu'}),
             ('src/serving/api/audio_asr_api.cpp', {'qwen3-asr', 'qwen3-asr-npu'}),
             # The WebSocket protocols' Rust homes and the shared turn detector (#1507).
-            ('src/core/realtime_voice/src/session.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
+            ('src/protocol/realtime_voice/src/session.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
             ('src/serving/audio/voice_activity.hpp', {'qwen3-asr', 'qwen3-asr-npu'}),
-            ('src/core/speech_stream/src/lib.rs',
+            ('src/protocol/speech_stream/src/lib.rs',
              {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('src/models/qwen3_tts/hip/synthesis_runtime.cpp', {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('tests/functional/fixtures/audio/clear-english-voice.wav',
              {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
-            ('src/core/npu/bfp_gemm.cpp', NPU_MODELS),
+            ('src/platform/npu/bfp_gemm.cpp', NPU_MODELS),
             ('src/models/qwen_image_21/hip/denoise.hip', {'qwen-image-turbo'}),
             ('src/serving/api/image_api.cpp', {'qwen-image-turbo'})]:
             self.assertEqual(self.models(path), expected)
@@ -196,7 +196,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('src/models/minimax_h3/runtime.cpp'), set())
 
     def test_npu_variants_run_beside_their_models(self):
-        plan = self.plan('src/core/npu/host_ops.cpp')
+        plan = self.plan('src/platform/npu/host_ops.cpp')
         self.assertEqual({group['profile'] for group in plan['groups']},
                          {'embedding-gemma2-npu/npu', 'qwen3-asr-npu/npu', 'qwen3-tts-custom-npu/npu'})
         embedding = [g for g in plan['groups'] if g['profile'].startswith('embedding')][0]
@@ -216,7 +216,7 @@ class PlanTest(unittest.TestCase):
 
     def test_prs_run_the_release_suite_set(self):
         for tier in ('pr', 'full'):
-            plan = self.plan('src/models/embedding_gemma2/video_processor.cpp', 'src/core/sampling.cpp', tier=tier)
+            plan = self.plan('src/models/embedding_gemma2/video_processor.cpp', 'src/runtime/sampling/sampling.cpp', tier=tier)
             embedding = next(group for group in plan['groups'] if group['profile'].startswith('embedding'))
             self.assertEqual(embedding['suites'],
                              ['embedding-text', 'embedding-images', 'embedding-audio', 'embedding-video'])
@@ -241,7 +241,7 @@ class PlanTest(unittest.TestCase):
     def test_timing_gates_follow_production_changes(self):
         metadata = self.plan('tests/functional/devlab_run.py')
         self.assertTrue(all(not model['timing_checks'] for model in metadata['models']))
-        production = self.plan('src/core/sampling.cpp')
+        production = self.plan('src/runtime/sampling/sampling.cpp')
         self.assertIn('*.predicted_ms', production['models'][0]['timing_checks'])
         self.assertNotIn('startup.*', production['models'][0]['timing_checks'])
 
@@ -461,7 +461,7 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(len({row['id'] for row in shards}), len(shards))
 
     def test_cache_fill_pool_shares_one_server_and_deepseek_stays_on_one_device(self):
-        plan = devlab_plan.select(['src/core/sampling.cpp', 'src/models/deepseek_v4_flash/engine.cpp'],
+        plan = devlab_plan.select(['src/runtime/sampling/sampling.cpp', 'src/models/deepseek_v4_flash/engine.cpp'],
                                   without_npu(devlab_models.registry()), 'pr')
         shards = devlab_plan.shard(plan)
         servers = [server['suites'] for row in shards for part in row['parts']
@@ -880,7 +880,7 @@ class TimingTest(unittest.TestCase):
                              ('missing', False, reason))
         short = next(phase for phase in found if phase['key'] == 'short.server_ms')
         self.assertEqual(short['head'], [120, 120])
-        plan = devlab_plan.select(['src/core/npu/host_ops.cpp'], devlab_models.registry())
+        plan = devlab_plan.select(['src/platform/npu/host_ops.cpp'], devlab_models.registry())
         plan.update(base='a'*40, head='b'*40, models=[m for m in plan['models'] if m['id'] == 'qwen3-asr-npu'],
                     groups=[g for g in plan['groups'] if g['profile'].startswith('qwen3-asr-npu')])
         row = {**plan['groups'][0], 'status': 'passed'}

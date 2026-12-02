@@ -16,7 +16,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 
 namespace gufo::cli {

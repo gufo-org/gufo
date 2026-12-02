@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <optional>
 
-#include "src/sched/prefill_rate.hpp"
+#include "src/runtime/sched/prefill_rate.hpp"
 
 namespace gufo::server {
 

@@ -8,8 +8,8 @@
 #include <iterator>
 #include <stdexcept>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace model = gufo::models::embedding_gemma2;
 namespace {

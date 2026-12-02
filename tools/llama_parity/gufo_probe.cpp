@@ -3,7 +3,7 @@
 #include <fstream>
 #include <iostream>
 
-#include "src/core/json_constraint.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 using namespace gufo::sampling;
 bool Accepts(const JsonConstraint& g, std::string_view t) {
   auto s = g.Start();

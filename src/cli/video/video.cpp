@@ -17,9 +17,9 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/platform/shutdown_signal.hpp"
 #include "src/ext/video.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/shutdown_signal.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
 #define GUFO_H3_SOURCE_MANIFEST \

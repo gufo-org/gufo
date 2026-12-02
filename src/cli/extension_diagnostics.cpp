@@ -8,7 +8,7 @@
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
 #include "gufo/ext/version.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::cli {
 namespace {

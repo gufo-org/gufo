@@ -12,8 +12,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "tests/models/chat_template_golden_helpers.hpp"
 #include "tests/support/source_path.hpp"
 

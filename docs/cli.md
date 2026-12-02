@@ -109,8 +109,7 @@ the same distribution.
   ([Qwen3.8 27B](models/qwen3.8-27b.md),
   [Inkling 2 Mini](models/inkling-2-mini.md)), `mtp`
   ([Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md)), `dspark`
-  ([DeepSeek V4 Flash](models/deepseek-v4-flash.md),
-  [Inkling 2 Mini](models/inkling-2-mini.md)).
+  ([DeepSeek V4 Flash](models/deepseek-v4-flash.md)).
 - `--dflash-model`, `--mtp-model`, `--dspark-model`: the draft file. Without
   `--speculative`, `--dspark-model` selects `dspark`, else `--dflash-model`
   selects `dflash2`.

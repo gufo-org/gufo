@@ -1,0 +1,71 @@
+name: Review guide comment
+
+# Posts the review guide artifact as one PR comment, updated in place on each
+# push. This workflow runs from the base repository with a write token. It
+# never checks out or executes PR code: the artifact is treated as text, and
+# the PR is resolved from the triggering run's head, not from the artifact.
+on:
+  workflow_run:
+    workflows: [ Review guide ]
+    types: [ completed ]
+
+permissions: {}
+
+concurrency:
+  group: review-guide-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Update PR comment
+    if: >-
+      github.repository == 'gufo-org/gufo' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Download review guide
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: review-guide
+          path: guide
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Publish PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker='<!-- review-guide -->'
+          [[ "$(head -c ${#marker} guide/comment.md)" == "$marker" ]] || {
+            echo "::error::Review guide lacks its marker"; exit 1
+          }
+          # Fork runs carry no pull_requests; match the open PR by head. A run
+          # for an older head is superseded and must not touch the comment.
+          pr=$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" -f state=open \
+            -f head="$HEAD_OWNER:$HEAD_BRANCH" -f per_page=100 |
+            jq -r --arg sha "$HEAD_SHA" '[.[] | select(.head.sha == $sha)] |
+              if length == 1 then .[0].number | tostring else "" end')
+          if [[ -z "$pr" ]]; then
+            echo "::notice::No single open PR has head $HEAD_SHA; a newer run reports instead."
+            exit 0
+          fi
+          comment_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$pr/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and
+                               (.body | startswith("<!-- review-guide -->"))) | .id' |
+            head -1) || true
+          if [[ -n "$comment_id" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" \
+              -F body=@guide/comment.md --silent
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@guide/comment.md --silent
+          fi

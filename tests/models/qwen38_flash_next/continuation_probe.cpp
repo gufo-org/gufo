@@ -7,8 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "src/core/hip/committed_backing.hpp"
 #include "src/models/qwen38_flash_next/continuation_adapter.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
 
 namespace cache = gufo::cache;
 namespace qfn = gufo::models::qwen38_flash_next;

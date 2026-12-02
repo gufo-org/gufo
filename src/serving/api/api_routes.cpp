@@ -30,14 +30,14 @@
 #include <thread>
 #include <utility>
 
-#include "src/core/json.hpp"
-#include "src/core/logging/logging.hpp"
-#include "src/core/logging/trace.hpp"
-#include "src/core/platform/shutdown_signal.hpp"
-#include "src/core/prompt_too_long.hpp"
-#include "src/core/rust/callback.hpp"
-#include "src/core/utf8.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/formats/utf8/utf8.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/platform/os/shutdown_signal.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/logging/trace.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/embeddings_api.hpp"
@@ -47,7 +47,7 @@
 #include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/api/sdapi.hpp"
 #include "src/serving/api/video_api.hpp"
-#include "src/serving/api/websocket.hpp"
+#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/audio_websocket.hpp"
 #include "src/serving/audio/tts_service.hpp"
@@ -814,7 +814,7 @@ HttpResponse OpenAiCompletions(const HttpRequest& req,
              "invalid_prompt");
 }
 
-// Responses and Messages bodies decode in Rust (src/core/chat_request) from
+// Responses and Messages bodies decode in Rust (src/protocol/chat_request) from
 // the server's reasoning defaults, with this file's compatibility validator
 // at the point each API checks it.
 std::optional<HttpResponse> DecodeCompatibilityChat(

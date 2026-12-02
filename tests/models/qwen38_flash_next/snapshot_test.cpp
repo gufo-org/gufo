@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "src/core/sampling.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
 
 void LimitReportedDeviceFree(std::size_t bytes);

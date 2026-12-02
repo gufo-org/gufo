@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <string>
 
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::cli::extension_registry {
 struct Release {

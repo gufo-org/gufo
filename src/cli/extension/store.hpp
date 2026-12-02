@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::cli::extension_store {
 struct Source {
@@ -37,7 +37,7 @@ struct Installed {
 // read, so it survives a failed read. Throws when the directory cannot be
 // determined or installed.json cannot be read.
 std::vector<Installed> ReadStore(std::filesystem::path& directory);
-// The layout src/core/extension_manager/src/store.rs writes.
+// The layout src/ext/extension_manager/src/store.rs writes.
 std::filesystem::path SourceDirectory(const std::filesystem::path& store,
                                       std::string_view name);
 // The pinned manifest; throws when the source is missing or malformed.

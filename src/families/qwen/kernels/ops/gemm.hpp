@@ -6,8 +6,8 @@
 #include <memory>
 #include <string>
 
-#include "src/core/gguf_reader.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_bfloat16.h>

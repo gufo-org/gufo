@@ -2,8 +2,10 @@
 """Registration errors must fail before Cargo silently omits a component."""
 import importlib.util
 from pathlib import Path
+import re
 import shutil
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,37 +19,39 @@ class RegistrationTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        paths = ['Cargo.toml', 'src/core/rust/src/lib.rs', 'src/core/rust/CMakeLists.txt']
-        paths += [p.relative_to(ROOT).as_posix() for p in (ROOT / 'src/core').glob('*/Cargo.toml')]
+        paths = ['Cargo.toml', 'src/platform/ffi/rust_bundle/src/lib.rs', 'src/platform/ffi/rust_bundle/CMakeLists.txt']
+        members = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['members']
+        paths += [f'{member}/Cargo.toml' for member in members]
         for name in paths:
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
-        for path in (ROOT / 'src/core').glob('*/include'):
-            (self.root / path.relative_to(ROOT)).mkdir(parents=True)
+        for member in members:
+            if (ROOT / member / 'include').is_dir():
+                (self.root / member / 'include').mkdir(parents=True)
 
     def test_complete_registration(self):
         self.assertEqual(checker.check(self.root), [])
 
     def test_unlisted_manifest(self):
-        target = self.root / 'src/core/unlisted/Cargo.toml'
+        target = self.root / 'src/protocol/unlisted/Cargo.toml'
         target.parent.mkdir()
         target.write_text('[package]\nname = "unlisted"\n')
         self.assertTrue(any('workspace members differ' in error for error in checker.check(self.root)))
 
     def test_unlinked_crate(self):
-        path = self.root / 'src/core/rust/Cargo.toml'
-        path.write_text(path.read_text().replace('gufo-realtime-voice = { path = "../realtime_voice" }', ''))
+        path = self.root / 'src/platform/ffi/rust_bundle/Cargo.toml'
+        path.write_text(re.sub(r'^gufo-realtime-voice = .*$', '', path.read_text(), flags=re.M))
         self.assertTrue(any('not linked' in error for error in checker.check(self.root)))
 
     def test_missing_extern(self):
-        path = self.root / 'src/core/rust/src/lib.rs'
+        path = self.root / 'src/platform/ffi/rust_bundle/src/lib.rs'
         path.write_text(path.read_text().replace('extern crate gufo_http;', ''))
         self.assertTrue(any('extern crates differ' in error for error in checker.check(self.root)))
 
     def test_missing_header_directory(self):
-        path = self.root / 'src/core/rust/CMakeLists.txt'
-        path.write_text(path.read_text().replace('${PROJECT_SOURCE_DIR}/src/core/http/include;', ''))
+        path = self.root / 'src/platform/ffi/rust_bundle/CMakeLists.txt'
+        path.write_text(path.read_text().replace('${PROJECT_SOURCE_DIR}/src/protocol/http/include;', ''))
         self.assertTrue(any('include directories differ' in error for error in checker.check(self.root)))
 
 

@@ -11,7 +11,7 @@ Two sources, neither of which keeps a prompt:
 
   corpus.py capture CAPTURE.jsonl OUT.json --source NAME
       Reads parser setups and pieces recorded from openai_chat_test with a
-      temporary hook in src/serving/text/generation_parse.cpp (see
+      temporary hook in src/serving/text/generation_parse/cpp/generation_parse.cpp (see
       tests/fixtures/generation_parse/README.md).
 
   corpus.py normalize IN.json OUT.json

@@ -7,10 +7,10 @@
 #include <string>
 #include <vector>
 
-#include "src/cache/ledger.hpp"
-#include "src/cache/slot.hpp"
-#include "src/cache/streaming.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/cache/slot.hpp"
+#include "src/runtime/cache/streaming.hpp"
 
 namespace gufo::server {
 struct ComponentCacheMetrics {

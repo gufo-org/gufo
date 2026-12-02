@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/utf8.hpp"
+#include "src/formats/utf8/utf8.hpp"
 #include "src/serving/text/sampling_request.hpp"
 
 namespace gufo::server {

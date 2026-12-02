@@ -11,8 +11,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace gufo::test_fixture {
 
@@ -137,7 +137,7 @@ public:
       payload_bytes =
           std::max(payload_bytes,
                    static_cast<std::size_t>(tensor.offset) +
-                       gufo::quant::EncodedSizeBytes(tensor.type, elements));
+                       gufo::core::EncodedSizeBytes(tensor.type, elements));
     }
     // Append payload dummy data
     buffer_.resize(buffer_.size() + payload_bytes, 0xAB);

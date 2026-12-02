@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/detail/gemv_dispatcher.hpp"
+#include "src/runtime/hip/detail/gemv_dispatcher.hpp"

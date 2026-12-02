@@ -32,7 +32,7 @@
 #include "src/models/qwen38_flash_next/bench_yarn.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
 #include "src/models/qwen38_flash_next/rope_scaling.hpp"
-#include "src/testing/compare/logit_comparator.hpp"
+#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen38_flash_next {
 namespace {

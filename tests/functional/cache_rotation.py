@@ -18,7 +18,7 @@ def host_available_memory():
     """Available host RAM in bytes, from the figure Gufo sizes its cache with."""
     if os.name != "nt":
         return host_available_bytes(Path("/proc/meminfo").read_text())
-    # Windows: GlobalMemoryStatusEx's ullAvailPhys, as src/core/platform/os_info.cpp reads it.
+    # Windows: GlobalMemoryStatusEx's ullAvailPhys, as src/platform/os/os_info.cpp reads it.
     import ctypes
 
     class MemoryStatus(ctypes.Structure):

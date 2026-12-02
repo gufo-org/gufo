@@ -14,9 +14,9 @@
 #include <string>
 #include <vector>
 
-#include "src/core/sampling.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 #include "src/models/qwen38_flash_next/mtp_sampling.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 namespace q = gufo::models::qwen38_flash_next;
 namespace sampling = gufo::sampling;

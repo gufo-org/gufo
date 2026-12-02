@@ -7,6 +7,9 @@
   source in another directory; quoted includes and searches then name one file.
   Names that existed already are listed in the baseline with their paths.
   Rust modules are exempt: the crate disambiguates `error.rs` or `ffi.rs`.
+- Test mirror: tests/<layer>/<component>/ names an existing src/<layer>/<component>/,
+  so a source path predicts its test path. tests/models/ and tests/families/
+  follow their own trees; the shared test directories in NOT_MIRRORED are exempt.
 - File size: a source over the line limit must not grow. Files that were over
   it are listed in the baseline with their current length as their cap.
 
@@ -30,18 +33,41 @@ RUST = {".rs"}
 CPP = {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hip", ".hpp", ".inc"}
 
 
-def tracked_sources(root):
-    """Return the tracked Rust and C++ sources under src/, as POSIX paths."""
+# Test directories that hold shared harnesses rather than one component's tests.
+NOT_MIRRORED = {"extensions", "families", "fixtures", "functional", "models", "support", "tools"}
+
+
+def tracked_files(root, directory):
+    """Return the tracked files under `directory`, as POSIX paths."""
     try:
-        output = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "src"],
+        output = subprocess.run(["git", "-C", str(root), "ls-files", "-z", directory],
                                 check=True, capture_output=True).stdout.decode()
         paths = [path for path in output.split("\0") if path]
     except (OSError, subprocess.CalledProcessError):
         # Source trees without Git metadata (the Nix build) scan the files.
         paths = [path.relative_to(root).as_posix()
-                 for path in (root / "src").rglob("*") if path.is_file()]
-    return sorted(path for path in paths
-                  if Path(path).suffix in RUST | CPP and (root / path).is_file())
+                 for path in (root / directory).rglob("*") if path.is_file()]
+    return sorted(path for path in paths if (root / path).is_file())
+
+
+def tracked_sources(root):
+    """Return the tracked Rust and C++ sources under src/, as POSIX paths."""
+    return [path for path in tracked_files(root, "src") if Path(path).suffix in RUST | CPP]
+
+
+def mirror_violations(root, tests):
+    """Test directories that name no source directory."""
+    missing = set()
+    for path in tests:
+        parts = Path(path).parts
+        if len(parts) < 3 or parts[1] in NOT_MIRRORED:
+            continue
+        mirrored = parts[1:3] if len(parts) > 3 else parts[1:2]
+        if not (root / "src").joinpath(*mirrored).is_dir():
+            missing.add("/".join(mirrored))
+    return [f"tests/{directory}/ has no src/{directory}/. Put a component's tests in "
+            f"tests/<layer>/<component>/, matching its source directory."
+            for directory in sorted(missing)]
 
 
 def excluded(path, prefixes):
@@ -158,6 +184,7 @@ def main():
     failed = False
     for title, (violations, notes) in (
             ("language mixing", (language_mixing(sources), [])),
+            ("test mirror", (mirror_violations(root, tracked_files(root, "tests")), [])),
             ("duplicate file names", duplicate_violations(set(sources), baseline)),
             ("file size", size_violations(root, set(sources), baseline))):
         for note in notes:

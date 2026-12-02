@@ -16,9 +16,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/base64.hpp"
-#include "src/core/json.hpp"
-#include "src/core/rust/callback.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {
 namespace {
@@ -133,7 +133,7 @@ const std::uint8_t* Bytes(std::string_view text) {
   return reinterpret_cast<const std::uint8_t*>(text.data());
 }
 
-/// What the Rust decoder (src/core/embedding_request) asks and reports.
+/// What the Rust decoder (src/protocol/embedding_request) asks and reports.
 struct Decoder {
   EmbeddingService& service;
   std::vector<EmbeddingInput> inputs;
