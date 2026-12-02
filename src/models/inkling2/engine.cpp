@@ -956,8 +956,28 @@ struct Engine::Impl {
   /// Attention-residual mix of the ubatch's states with `nq` queries into out
   /// [T][nq][2304].
   void FMix(const kk::MixStates& st, const float* query, int nq, float* out,
-            float* inv_out = nullptr) {
-    kk::Mix(s, st, query, nq, kEmbd, T, out, cfg->rms_eps, inv_out);
+            float* inv_out = nullptr, bool f16 = false) {
+    kk::Mix(s, st, query, nq, kEmbd, T, out, cfg->rms_eps, inv_out,
+            f16 ? out : nullptr);
+  }
+
+  /// The loop controllers' inputs (the mixes of their visit and the messages)
+  /// are F16 rows: every core visit takes the fused F16 controllers (BF16
+  /// controller weights, the F16 projection and expert paths), the only
+  /// readers of those rows.
+  bool Msg16() const {
+    if (!ctl_half)
+      return false;
+    for (int ip = static_cast<int>(cfg->core_start);
+         ip < static_cast<int>(cfg->core_end); ++ip)
+      if (!lf[ip].proj || lf[ip].moe < 0)
+        return false;
+    return true;
+  }
+  /// Element `i` of F16 rows stored in a float buffer.
+  static const float* H16At(const float* p, std::size_t i) {
+    return reinterpret_cast<const float*>(reinterpret_cast<const _Float16*>(p) +
+                                          i);
   }
 
   kk::MixStates States(const float* last, int extra_blocks_from = 0) {
@@ -970,10 +990,19 @@ struct Engine::Impl {
 
   /// Sink and (global layers) dynamic conv-tap projections from the padded
   /// F32 copies.
+  /// `a16`: the inputs' F16 copies (q, k, v), read instead when given.
   void SkinnyProj(hipStream_t st, const LayerWeights& L, const LayerFast& F,
                   bool is_swa, const float* iq, const float* ik,
-                  const float* iv) {
+                  const float* iv, const void* const* a16 = nullptr) {
     (void)L;
+    if (a16) {
+      fs::Skinny16Prefill(st, a16[0], F.sink_f, 0, 24, Sb, 24, T);
+      if (!is_swa) {
+        fs::Skinny16Prefill(st, a16[1], F.kconv_f, 0, 32, dynK, 32, T);
+        fs::Skinny16Prefill(st, a16[2], F.vconv_f, 0, 32, dynV, 32, T);
+      }
+      return;
+    }
     fs::SkinnyPrefill(st, iq, kEmbd, F.sink_f, 24, Sb, 24, T);
     if (!is_swa) {
       fs::SkinnyPrefill(st, ik, kEmbd, F.kconv_f, 32, dynK, 32, T);
@@ -989,6 +1018,10 @@ struct Engine::Impl {
     const LayerWeights& L = w->layers[ip];
     const LayerFast& F = lf[ip];
     const bool is_swa = !L.is_global;
+    const bool m16 = msg && Msg16();  // F16 controller inputs
+    // Every reader of the normalised attention inputs takes their F16 copies
+    // (the projections and the padded skinny products): no F32 rows.
+    const bool f16_only = F.proj && F.tiny_pad;
     Session::Slot& slot = ss.slots_[slot_idx];
     if (dsp && draft_from < T && FeatureIndex(slot_idx) >= 0)
       CaptureFeatureP(s, cur + static_cast<std::size_t>(draft_from) * kEmbd,
@@ -1012,7 +1045,7 @@ struct Engine::Impl {
         mj.nq = nq;
         mj.ntok = T;
         for (int j = 0; j < nq; ++j) {
-          mj.outq[j] = in[j];
+          mj.outq[j] = f16_only ? nullptr : in[j];
           mj.outh[j] = F.proj ? in16[j] : nullptr;
           mj.nw[j] = is_swa ? DF(L.attn_norm)
                             : DF(j == 0   ? L.attn_q_inp_norm
@@ -1025,10 +1058,12 @@ struct Engine::Impl {
       } else {
         // The controllers that follow read the mixes' inverse RMS (summed as
         // their gate prologue would) instead of re-reading the rows.
-        FMix(States(cur), DF(L.attn_res_query), nq, mixed,
-             msg ? xinv : nullptr);
-        for (int j = 0; j < 3; ++j)
-          inp[j] = {mixed + (is_swa ? 0 : j) * kEmbd, nq * kEmbd};
+        FMix(States(cur), DF(L.attn_res_query), nq, mixed, msg ? xinv : nullptr,
+             m16);
+        for (int j = 0; j < 3; ++j) {
+          const std::size_t off = (is_swa ? 0 : j) * kEmbd;
+          inp[j] = {m16 ? H16At(mixed, off) : mixed + off, nq * kEmbd};
+        }
       }
     }
     if (msg) {
@@ -1039,7 +1074,7 @@ struct Engine::Impl {
         cj.j[j] = {
             inp[j].p,
             inp[j].ld,
-            msg + j * kEmbd,
+            m16 ? H16At(msg, j * kEmbd) : msg + j * kEmbd,
             4 * kEmbd,
             HW(c.down),
             HW(c.gain),
@@ -1049,6 +1084,7 @@ struct Engine::Impl {
             msg_inv ? msg_inv + static_cast<std::size_t>(j) * T : nullptr,
             xinv + static_cast<std::size_t>(is_swa ? 0 : j) * T,
             ctl_half ? 1 : 0};
+        cj.j[j].in16 = m16 ? 1 : 0;
       }
       // The input norms run inside the controllers' apply (same values).
       if (ctl_half && F.proj) {
@@ -1058,7 +1094,7 @@ struct Engine::Impl {
                           : j == 1 ? L.attn_k_inp_norm
                                    : L.attn_v_inp_norm);
           // Only the sink projection reads an F32 window-layer input (q's).
-          cj.j[j].nout = is_swa && j ? nullptr : in[j];
+          cj.j[j].nout = f16_only || (is_swa && j) ? nullptr : in[j];
           cj.j[j].nout16 = in16[j];
           const LoopController& c = L.loop[kStreamQ + j];
           cj.j[j].gain4 = HW4(c.gain);
@@ -1139,8 +1175,10 @@ struct Engine::Impl {
       mm(ps, L.attn_k, a_k, Kb);
       mm(ps, L.attn_v, a_v, Vb);
       mm(ps, L.attn_rel, a_q, Rb);
-      if (F.tiny_pad)
-        SkinnyProj(ps, L, F, is_swa, iq, ik, iv);
+      if (F.tiny_pad) {
+        const void* const a16[3] = {a_q, a_k, a_v};
+        SkinnyProj(ps, L, F, is_swa, iq, ik, iv, a16);
+      }
       Check(hipEventRecord(ev_join, ps), "join");
       mm(s, L.attn_q, a_q, Qb);
       mm(s, L.attn_gate, a_q, Gb);
@@ -1272,7 +1310,8 @@ struct Engine::Impl {
       fs::Mix(s, mj, cfg->rms_eps);
       h_done = true;
     } else {
-      FMix(States(cur), DF(L.ffn_res_query), 1, mixf, msg ? xinv : nullptr);
+      FMix(States(cur), DF(L.ffn_res_query), 1, mixf, msg ? xinv : nullptr,
+           m16);
     }
     if (msg) {
       const LoopController& c = L.loop[kStreamFfn];
@@ -1280,7 +1319,7 @@ struct Engine::Impl {
       cj.n = 1;
       cj.j[0] = {mixf,
                  kEmbd,
-                 msg + 3 * kEmbd,
+                 m16 ? H16At(msg, 3 * kEmbd) : msg + 3 * kEmbd,
                  4 * kEmbd,
                  HW(c.down),
                  HW(c.gain),
@@ -1290,6 +1329,7 @@ struct Engine::Impl {
                  msg_inv ? msg_inv + 3 * static_cast<std::size_t>(T) : nullptr,
                  xinv,
                  ctl_half ? 1 : 0};
+      cj.j[0].in16 = m16 ? 1 : 0;
       if (ctl_half && F.moe >= 0) {
         cj.j[0].nw = DF(L.ffn_norm);
         cj.j[0].nout = h;
@@ -1381,6 +1421,8 @@ struct Engine::Impl {
     const int E = static_cast<int>(cfg->n_expert),
               K = static_cast<int>(cfg->n_expert_used);
     const int nff = static_cast<int>(cfg->n_ff_expert);
+    // F32 rows: the router from h's F16 copy raised the mean KL against the
+    // CPU reference from 1.573e-3 to 1.625e-3 (expert choices at near ties).
     fs::RouterPrefill(s, HW(L.ffn_gate_inp), h, rlog, T, ctl_half);
     if (K == 8 && E == 128)
       fs::TopkPrefill(s, rlog, DF(L.exp_probs_b), ids_d, wts, T,
@@ -2399,7 +2441,8 @@ struct Engine::Impl {
         // (the controllers' gates then skip that half of their prologue); on
         // short ones the longer side-stream chain would delay the next layer.
         kk::Mix(ps, st, msgq[il], 4, kEmbd, T, mbuf[b], cfg->rms_eps,
-                T >= kMsgInvTokens ? minv[b] : nullptr);
+                T >= kMsgInvTokens ? minv[b] : nullptr,
+                Msg16() ? mbuf[b] : nullptr);
         Check(hipEventRecord(ev_msg[b], ps), "msgs");
       };
       if (pass > 0)

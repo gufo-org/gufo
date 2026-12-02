@@ -435,6 +435,9 @@ struct CtlPJob {
   const void* forget4 = nullptr;
   float* nout = nullptr;
   void* nout16 = nullptr;
+  // x and msg hold F16 rows (ldx / ldm in elements); with `nw` and `half`
+  // only.
+  int in16 = 0;
 };
 struct CtlPJobs {
   CtlPJob j[3];
@@ -453,5 +456,10 @@ void TopkPrefill(hipStream_t s, const float* logits, const float* bias,
 /// F32).
 void SkinnyPrefill(hipStream_t s, const float* x, int ldx, const float* w,
                    int rows, float* out, int ldo, int t);
+/// out[t][r] = W[r] . h[t] from the F16 rows h [t][2304] (r < rows <= 128;
+/// W [>= 128 or 64 rows][2304] BF16-valued: BF16 when `half`, else F32; rows
+/// past `rows` are read, not written). Not bit-identical to the F32 kernels.
+void Skinny16Prefill(hipStream_t s, const void* h16, const void* w, int half,
+                     int rows, float* out, int ldo, int t);
 
 }  // namespace gufo::models::inkling2::fast

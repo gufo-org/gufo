@@ -1775,12 +1775,15 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
     o.z *= scale * w.z;
     o.w *= scale * w.w;
   }
+  // No F32 rows when neither outq[q] nor out is set (F16 copy only).
   float* ob = q < 4 && j.outq[q] ? j.outq[q] + toff
-                                 : j.out +
-                                       (j.ostride ? (size_t)tok * j.ostride
-                                                  : (size_t)tok * j.nq * 2304) +
-                                       (size_t)q * 2304;
-  ((float4*)ob)[i] = o;
+              : j.out ? j.out +
+                            (j.ostride ? (size_t)tok * j.ostride
+                                       : (size_t)tok * j.nq * 2304) +
+                            (size_t)q * 2304
+                      : nullptr;
+  if (ob)
+    ((float4*)ob)[i] = o;
   if (q < 4 && j.outh[q]) {
     _Float16* hb = static_cast<_Float16*>(j.outh[q]) + toff + 4 * i;
     hb[0] = (_Float16)o.x;
@@ -2539,6 +2542,16 @@ __device__ __forceinline__ ctl_v8f ctl_wmma(ctl_v16s a, ctl_v16s b,
   return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
 }
 
+// Element `i` of the controller input rows: F32, or F16 when H16.
+template<bool H16>
+__device__ __forceinline__ float ctl_in(const float* p, size_t i) {
+  if constexpr (H16)
+    return static_cast<float>(reinterpret_cast<const _Float16*>(p)[i]);
+  else
+    return p[i];
+}
+
+template<bool H16>
 __global__ void __launch_bounds__(512)
     k_ctl_fused(CtlPJobs jobs, int T, float eps) {
   const CtlPJob& p = jobs.j[blockIdx.y];
@@ -2559,12 +2572,12 @@ __global__ void __launch_bounds__(512)
     float a = 0.f, b = 0.f;
     if (!p.xinv)
       for (int i = lane; i < 2304; i += 32) {
-        float v = p.x[(size_t)t * p.ldx + i];
+        float v = ctl_in<H16>(p.x, (size_t)t * p.ldx + i);
         a += v * v;
       }
     if (!p.minv)
       for (int i = lane; i < 2304; i += 32) {
-        float v = p.msg[(size_t)t * p.ldm + i];
+        float v = ctl_in<H16>(p.msg, (size_t)t * p.ldm + i);
         b += v * v;
       }
     a = wsum(a);
@@ -2578,8 +2591,9 @@ __global__ void __launch_bounds__(512)
   {
     const int tl = min(t0 + ln, T - 1);
     const bool seg2 = wave >= 8;
-    const float* src = seg2 ? p.msg + (size_t)tl * p.ldm + (wave - 8) * 288
-                            : p.x + (size_t)tl * p.ldx + wave * 288;
+    const size_t soff = seg2 ? (size_t)tl * p.ldm + (wave - 8) * 288
+                             : (size_t)tl * p.ldx + wave * 288;
+    const float* sbase = seg2 ? p.msg : p.x;
     const float sc = rinv[seg2 ? 1 : 0][ln];
     const int kb = wave * 288;
     ctl_v8f acc[4];
@@ -2589,13 +2603,27 @@ __global__ void __launch_bounds__(512)
 #pragma unroll 2
     for (int ks = 0; ks < 18; ++ks) {
       float v[16];
+      if constexpr (H16) {
+        typedef _Float16 h8 __attribute__((ext_vector_type(8)));
+        const _Float16* src =
+            reinterpret_cast<const _Float16*>(sbase) + soff + ks * 16;
 #pragma unroll
-      for (int q = 0; q < 4; ++q) {
-        const float4 f = *(const float4*)(src + ks * 16 + 4 * q);
-        v[4 * q] = f.x * sc;
-        v[4 * q + 1] = f.y * sc;
-        v[4 * q + 2] = f.z * sc;
-        v[4 * q + 3] = f.w * sc;
+        for (int q = 0; q < 2; ++q) {
+          const h8 f = *(const h8*)(src + 8 * q);
+#pragma unroll
+          for (int e = 0; e < 8; ++e)
+            v[8 * q + e] = static_cast<float>(f[e]) * sc;
+        }
+      } else {
+        const float* src = sbase + soff + ks * 16;
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+          const float4 f = *(const float4*)(src + 4 * q);
+          v[4 * q] = f.x * sc;
+          v[4 * q + 1] = f.y * sc;
+          v[4 * q + 2] = f.z * sc;
+          v[4 * q + 3] = f.w * sc;
+        }
       }
       ctl_v16s ah, al;
       ctl_split(v, ah, al);
@@ -2651,8 +2679,8 @@ __global__ void __launch_bounds__(512)
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
       const int t = min(t0 + 2 * i + hi, T - 1);
-      const float cv = p.x[(size_t)t * p.ldx + c];
-      const float mv = p.msg[(size_t)t * p.ldm + c];
+      const float cv = ctl_in<H16>(p.x, (size_t)t * p.ldx + c);
+      const float mv = ctl_in<H16>(p.msg, (size_t)t * p.ldm + c);
       o[i] = cv - tanhf(fo[i]) * cv + tanhf(ga[i]) * mv;
     }
   };
@@ -6426,7 +6454,11 @@ void CtlPrefill(hipStream_t s, const CtlPJobs& jobs, int t, float eps) {
   // results either way.
   const CtlPJob& c0 = jobs.j[0];
   if (jobs.n > 0 && c0.nw && c0.half) {
-    k_ctl_fused<<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
+    if (c0.in16)
+      k_ctl_fused<true><<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
+    else
+      k_ctl_fused<false>
+          <<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
     Chk("ctl_prefill");
     return;
   }
@@ -6464,6 +6496,132 @@ void TopkPrefill(hipStream_t s, const float* logits, const float* bias,
                  int* ids, float* wts, int t, float rscale) {
   k_topk_p<<<(t + 7) / 8, 256, 0, s>>>(logits, bias, ids, wts, t, rscale);
   Chk("topk_prefill");
+}
+
+// Skinny product from the F16 activation copy (the input of the dense
+// projections and the experts): out[t][r] = W[r] . h[t] (K 2304), W
+// BF16-valued (F32 or BF16 storage) scaled by 2^12 into F16 (exact for
+// 1.5e-8 <= |w| < 16), F32 accumulation, scaled back. Reading the F16 rows
+// halves the bytes of the F32 kernels (router 0.41 -> 0.13 ms, sink / conv
+// taps 0.23 -> 0.04 ms at 4,096 tokens); the outputs move by the F16
+// rounding of the input (2e-4 relative). TT tokens x
+// R rows per block; 8 waves: wave w owns token tile w % TG and R/16/WG row
+// tiles, the 16-k steps split over KS waves when there are fewer than 8 tiles.
+template<int TT, int R, int KC>
+__global__ void __launch_bounds__(256)
+    k_skinny16(const _Float16* __restrict__ h, const void* __restrict__ W,
+               int half, int rows, float* __restrict__ out, int ldo, int T) {
+  constexpr int K = 2304, STR = KC + 8, TG = TT / 16, RT = R / 16,
+                NT = TG * RT, NTW = NT >= 8 ? NT / 8 : 1,
+                KS = NT >= 8 ? 1 : 8 / NT, C8 = KC / 8, C4 = KC / 4;
+  static_assert((KC / 16) % KS == 0, "k split");
+  constexpr int XL = TT * KC / 8 / 256, WL = R * KC / 4 / 256;
+  static_assert(XL >= 1 && WL >= 1, "tile too small");
+  typedef _Float16 h8 __attribute__((ext_vector_type(8)));
+  typedef _Float16 h4 __attribute__((ext_vector_type(4)));
+  __shared__ __attribute__((aligned(16))) _Float16 Xs[TT * STR], Wsh[R * STR];
+  const int tid = threadIdx.x, t0 = blockIdx.x * TT;
+  const int wave = tid >> 5, lane = tid & 31, ln = lane & 15, hi = lane >> 4;
+  h8 xv[XL];
+  float4 wr[WL];
+  auto gload = [&](int kc) {
+#pragma unroll
+    for (int m = 0; m < XL; ++m) {
+      const int i = tid + 256 * m, tk = i / C8, c8 = i % C8;
+      const int t = min(t0 + tk, T - 1);
+      xv[m] = *(const h8*)(h + (size_t)t * K + kc + c8 * 8);
+    }
+#pragma unroll
+    for (int m = 0; m < WL; ++m) {
+      const int i = tid + 256 * m, row = i / C4, c4 = i % C4;
+      wr[m] = load_w4(W, (size_t)row * K + kc + c4 * 4, half);
+    }
+  };
+  auto sstore = [&]() {
+#pragma unroll
+    for (int m = 0; m < XL; ++m) {
+      const int i = tid + 256 * m, tk = i / C8, c8 = i % C8;
+      *(h8*)&Xs[tk * STR + c8 * 8] = xv[m];
+    }
+#pragma unroll
+    for (int m = 0; m < WL; ++m) {
+      const int i = tid + 256 * m, row = i / C4, c4 = i % C4;
+      const h4 w = {(_Float16)(wr[m].x * 4096.f), (_Float16)(wr[m].y * 4096.f),
+                    (_Float16)(wr[m].z * 4096.f),
+                    (_Float16)(wr[m].w * 4096.f)};
+      *(h4*)&Wsh[row * STR + c4 * 4] = w;
+    }
+  };
+  const int ksi = wave % KS, tw = wave / KS;
+  v8f acc[NTW];
+#pragma unroll
+  for (int r = 0; r < NTW; ++r)
+    acc[r] = (v8f){0, 0, 0, 0, 0, 0, 0, 0};
+  gload(0);
+  sstore();
+  __syncthreads();
+  for (int kc = 0; kc < K; kc += KC) {
+    if (kc + KC < K)
+      gload(kc + KC);
+#pragma unroll
+    for (int kq = 0; kq < KC / 16 / KS; ++kq) {
+      const int ks = ksi * (KC / 16 / KS) + kq;
+#pragma unroll
+      for (int r = 0; r < NTW; ++r) {
+        const int id = tw * NTW + r, tg = id % TG, rt = id / TG;
+        const v16h a = *(const v16h_a16*)&Xs[(tg * 16 + ln) * STR + ks * 16];
+        const v16h b = *(const v16h_a16*)&Wsh[(rt * 16 + ln) * STR + ks * 16];
+        acc[r] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, acc[r]);
+      }
+    }
+    __syncthreads();
+    if (kc + KC < K) {
+      sstore();
+      __syncthreads();
+    }
+  }
+  if constexpr (KS > 1) {
+    float* red = reinterpret_cast<float*>(Wsh);
+    static_assert((KS - 1) * NT * 256 * 4 <= R * STR * 2 + TT * STR * 2,
+                  "reduction space");
+    if (ksi > 0)
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        red[((ksi - 1) * NT + tw) * 256 + i * 32 + lane] = acc[0][i];
+    __syncthreads();
+    if (ksi > 0)
+      return;
+#pragma unroll
+    for (int q = 1; q < KS; ++q)
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        acc[0][i] += red[((q - 1) * NT + tw) * 256 + i * 32 + lane];
+  }
+#pragma unroll
+  for (int r = 0; r < NTW; ++r) {
+    const int id = tw * NTW + r, tg = id % TG, rt = id / TG;
+    const int row = rt * 16 + ln;
+    if (row >= rows)
+      continue;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const int t = t0 + tg * 16 + 2 * i + hi;
+      if (t < T)
+        out[(size_t)t * ldo + row] = acc[r][i] * (1.f / 4096.f);
+    }
+  }
+}
+
+void Skinny16Prefill(hipStream_t s, const void* h16, const void* w, int half,
+                     int rows, float* out, int ldo, int t) {
+  const _Float16* h = static_cast<const _Float16*>(h16);
+  if (rows > 32)
+    k_skinny16<64, 128, 64>
+        <<<(t + 63) / 64, 256, 0, s>>>(h, w, half, rows, out, ldo, t);
+  else
+    k_skinny16<64, 32, 64>
+        <<<(t + 63) / 64, 256, 0, s>>>(h, w, half, rows, out, ldo, t);
+  Chk("skinny16_prefill");
 }
 
 void SkinnyPrefill(hipStream_t s, const float* x, int ldx, const float* w,
