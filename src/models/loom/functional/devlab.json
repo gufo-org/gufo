@@ -2,7 +2,7 @@
   "assets": {
     "loom-qwen35-2b": {
       "repo": "loom-fun/unsloth-Qwen3.5-2B-loom",
-      "revision": "0841f9d4e1058fa2efdd8dcc663504c255aae1a6",
+      "revision": "0cda97057e7ddadb7e472c665a9b6de5c828b411",
       "patterns": [
         "*.json",
         "*.lock",
