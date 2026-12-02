@@ -327,6 +327,115 @@ fn a_quoted_marker_stays_prose() {
     assert_eq!(out[1], r#"content "Write `<tool_call>` to call a tool.""#);
 }
 
+// A piece can end inside the backtick run or fence line that closes a span
+// around a call marker or framing tag. The span is closed only for now: more
+// backticks or text on the closing line reopen it, and the tag is markup
+// after all. Every split must stream what the whole response does (#1382).
+#[test]
+fn a_span_the_last_bytes_close_decides_with_the_next_piece() {
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let rome = r#"final call 0 weather {"city":"Rome"}"#.to_string();
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    for (config, after) in
+        [(config(Initial::Content, ToolChoice::Auto, false), false), (tool_only, true)]
+    {
+        // The tool grammar keeps the prose after a call too.
+        for (text, before, rest) in [
+            (format!("`looks like ``{call}```"), "`looks like ``", "```"),
+            (format!("```\n{call}\n```python\n"), "```\n", "\n```python\n"),
+            (format!("```\n{call}\n``` x\n"), "```\n", "\n``` x\n"),
+        ] {
+            let content = if after { format!("{before}{rest}") } else { before.to_string() };
+            let (out, error) = check(&config, &text);
+            assert_eq!(error, None, "{text}");
+            assert_eq!(out[1], format!("content {content:?}"), "{text}");
+            assert!(out.contains(&rome), "{text}");
+        }
+        // Closed after all: the tag is prose and streams once decided.
+        for text in [format!("`{call}` is the format."), format!("```\n{call}\n```\nDone.")] {
+            let (out, error) = check(&config, &text);
+            assert_eq!(error, None, "{text}");
+            assert_eq!(out[1], format!("content {text:?}"), "{text}");
+            assert!(!out.contains(&rome), "{text}");
+        }
+    }
+
+    let (out, error) = check(
+        &config(Initial::Reasoning, ToolChoice::Auto, false),
+        &format!("`looks like ``{call}``` done</think>after"),
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "`looks like ``""#);
+    assert_eq!(out[1], r#"content """#);
+    assert!(out.contains(&rome));
+
+    // A client envelope naming a declared tool is framing, not content.
+    let (out, error) = check(
+        &config(Initial::Content, ToolChoice::Auto, false),
+        r#"`x ``<invoke name="weather"><parameter name="city">Rome</parameter></invoke>```"#,
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[1], r#"content "`x ``""#);
+
+    // At the end nothing can reopen the span: its content streams before the
+    // final parse decides, also when that parse fails. (Splits of a failing
+    // stream may differ: an earlier piece sees the span unfinished.)
+    let text = "`<tool_call>{}</tool_call>`";
+    let config = config(Initial::Content, ToolChoice::Required, false);
+    let (out, error) = run(&config, &[text.as_bytes()], false);
+    assert_eq!(error, Some(Error::ToolChoiceUnsatisfied(Unsatisfied::NotProduced)));
+    assert_eq!(out[1], format!("content {text:?}"));
+}
+
+// An explicit end of reasoning, or a later thought's opener, can lie inside
+// such a span after a call marker. Reopened, the span makes the call markup,
+// and a call before the boundary comes first, so the boundary waits for the
+// next piece too.
+#[test]
+fn a_phase_boundary_inside_such_a_span_waits_for_the_next_piece() {
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let rome = r#"final call 0 weather {"city":"Rome"}"#.to_string();
+    let reasoning = config(Initial::Reasoning, ToolChoice::Auto, false);
+    let mut tool_only = repeating(Initial::Content);
+    tool_only.mode = Mode::ToolOnly;
+    for (config, text, thought, content) in [
+        (reasoning.clone(), format!("`{call}</think>``"), "`", ""),
+        (
+            config(Initial::Auto, ToolChoice::Auto, false),
+            format!("<think>`{call}</think>``"),
+            "`",
+            "",
+        ),
+        (repeating(Initial::Content), format!("`{call}<think>``"), "", "`"),
+        (tool_only.clone(), format!("`{call}<think>``"), "", "`"),
+    ] {
+        let (out, error) = check(&config, &text);
+        assert_eq!(error, None, "{text}");
+        assert_eq!(out[0], format!("reasoning {thought:?}"), "{text}");
+        assert_eq!(out[1], format!("content {content:?}"), "{text}");
+        assert!(out.contains(&rome), "{text}");
+    }
+
+    // Closed after all: the call is prose before the boundary.
+    let (out, error) = check(&reasoning, &format!("`{call}</think>` after"));
+    assert_eq!(error, None);
+    assert_eq!(out[0], format!("reasoning {:?}", format!("`{call}")));
+    assert_eq!(out[1], r#"content "` after""#);
+    assert!(!out.contains(&rome));
+    // Only the split at the close: an earlier piece ends inside the
+    // unfinished span, where content takes the call until the span closes,
+    // and a call taken back streams the later thought as content.
+    for config in [repeating(Initial::Content), tool_only] {
+        let first = format!("`{call}<think>`");
+        let text = format!("{first} x");
+        let whole = run(&config, &[text.as_bytes()], false);
+        assert_eq!(run(&config, &[first.as_bytes(), b" x"], false), whole, "{text}");
+        assert_eq!(whole.0[0], r#"reasoning "` x""#, "{text}");
+        assert!(!whole.0.contains(&rome), "{text}");
+    }
+}
+
 #[test]
 fn dialect_calls_stream_partial_arguments_that_only_grow() {
     let config = config(Initial::Content, ToolChoice::Auto, true);

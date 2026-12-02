@@ -11,7 +11,7 @@ use crate::markers::{earliest, held_prefix, is_prefix, reasoning_tool};
 use crate::parse::append_spans;
 use crate::quote::QuoteTracker;
 use crate::reasoning::after_separator;
-use crate::text::{NPOS, find, is_space, offset_in, trim};
+use crate::text::{NPOS, find, find_byte, is_space, offset_in, trim};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -89,6 +89,8 @@ pub struct Filter {
     emitted: Emitted,
     trim_reasoning_separator: bool,
     reasoning_start: bool,
+    /// The last piece arrived: no later byte can reopen a span.
+    ended: bool,
 }
 
 impl Filter {
@@ -109,6 +111,7 @@ impl Filter {
             emitted: Emitted::default(),
             trim_reasoning_separator: false,
             reasoning_start: false,
+            ended: false,
         };
         match config.initial {
             Initial::Reasoning => {
@@ -140,6 +143,40 @@ impl Filter {
         self.raw.len() - self.pending.len()
     }
 
+    /// Where the unstreamed bytes of a span that only the last bytes close
+    /// begin, or NPOS: there is none, or the response ended and nothing can
+    /// reopen it.
+    fn provisional_from(&self) -> usize {
+        let open = self.quotes.provisional_begin();
+        if open == NPOS || self.ended {
+            return NPOS;
+        }
+        open.max(self.pending_offset())
+    }
+
+    /// Bytes at the end of `pending` from the opening delimiter of a span
+    /// that only the last bytes close. More text can reopen that span, which
+    /// makes a call marker or framing tag inside it markup after all, and
+    /// streamed bytes cannot be taken back. Prose without a tag reads the
+    /// same either way and is not held, nor is anything once the response
+    /// ended.
+    fn provisional_hold(&self) -> usize {
+        let from = self.provisional_from();
+        if from == NPOS || find_byte(&self.raw, b'<', from) == NPOS {
+            return 0;
+        }
+        self.raw.len() - from
+    }
+
+    /// Whether a phase boundary at `limit`, a position in `raw`, waits for
+    /// more text: a span that only the last bytes close opens before it and
+    /// holds a '<' before it. Reopened, that span makes a call marker before
+    /// the boundary markup, and the call comes first.
+    fn undecided_before(&self, limit: usize) -> bool {
+        let from = self.provisional_from();
+        from < limit && find_byte(&self.raw, b'<', from) < limit
+    }
+
     pub fn push(
         &mut self,
         bytes: &[u8],
@@ -163,6 +200,7 @@ impl Filter {
         piece: &mut Vec<u8>,
     ) -> Result<(), Error> {
         self.decoder.push(bytes, last, piece)?;
+        self.ended = last;
         append(&mut self.raw, piece)?;
         self.quotes.append(piece);
         if self.tool_mode {
@@ -219,7 +257,10 @@ impl Filter {
 
         if self.state == State::Thinking {
             let offset = self.pending_offset();
-            let think_found = find(&self.raw, close, offset);
+            let mut think_found = find(&self.raw, close, offset);
+            if think_found != NPOS && self.recognize_tools && self.undecided_before(think_found) {
+                think_found = NPOS;
+            }
             let end_pos = if think_found == NPOS { NPOS } else { think_found - offset };
             let thinking_markers =
                 if self.raw_content { &markup.reasoning_markers } else { &markup.markers };
@@ -256,6 +297,9 @@ impl Filter {
                     0
                 };
                 held = held.min(self.pending.len());
+                if self.recognize_tools {
+                    held = held.max(self.provisional_hold());
+                }
                 for len in (1..=self.pending.len().min(close.len().saturating_sub(1))).rev() {
                     if close.starts_with(&self.pending[self.pending.len() - len..]) {
                         held = held.max(len);
@@ -292,7 +336,10 @@ impl Filter {
             };
             let marker = if found == NPOS { NPOS } else { found - offset };
             let repeats = config.reasoning.repeats && !open.is_empty();
-            let thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            let mut thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            if thought != NPOS && self.recognize_tools && self.undecided_before(offset + thought) {
+                thought = NPOS;
+            }
             if thought != NPOS && (marker == NPOS || thought < marker) {
                 // A later thought: the content before it, then reasoning.
                 let prose = if self.recognize_tools {
@@ -352,6 +399,7 @@ impl Filter {
                         &config.tools,
                     ))
                     .min(self.pending.len())
+                    .max(self.provisional_hold())
             } else {
                 0
             };
@@ -385,7 +433,10 @@ impl Filter {
             let start = if found == NPOS { NPOS } else { found - offset };
             let open = &config.reasoning.open;
             let repeats = config.reasoning.repeats && !open.is_empty();
-            let thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            let mut thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            if thought != NPOS && self.undecided_before(offset + thought) {
+                thought = NPOS;
+            }
             if thought != NPOS && (start == NPOS || thought < start) {
                 let prose = content_before(
                     &self.raw,
@@ -436,7 +487,8 @@ impl Filter {
                     &self.quotes,
                     &config.tools,
                 ))
-                .min(self.pending.len());
+                .min(self.pending.len())
+                .max(self.provisional_hold());
             let mut held = held;
             if repeats {
                 for len in (1..=self.pending.len().min(open.len() - 1)).rev() {
