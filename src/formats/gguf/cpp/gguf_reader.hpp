@@ -46,6 +46,7 @@ enum class GgmlType : std::uint16_t {
   kI32 = 26,
   kIQ1_M = 29,
   kBF16 = 30,
+  kI4R128 = 64,  ///< Gufo: 4-bit codes in a rotated basis (i4r_rotation.hpp)
 };
 
 [[nodiscard]] constexpr std::string_view ToString(GgmlType type) noexcept {
@@ -100,6 +101,8 @@ enum class GgmlType : std::uint16_t {
       return "IQ1_M";
     case GgmlType::kBF16:
       return "BF16";
+    case GgmlType::kI4R128:
+      return "I4R128";
   }
   return "UNKNOWN";
 }
@@ -132,6 +135,8 @@ enum class GgmlType : std::uint16_t {
     case GgmlType::kQ6_K:
     case GgmlType::kQ8_K:
       return 256;
+    case GgmlType::kI4R128:
+      return 128;
     default:
       return 0;
   }

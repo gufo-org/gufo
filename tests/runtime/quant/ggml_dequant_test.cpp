@@ -296,6 +296,39 @@ void TestQ8_0() {
              expected_dot, "Q8_0 dot product");
 }
 
+void TestI4R128() {
+  // Two blocks: codes 0..15 repeating with scale 0.5, then all 15 with scale 2.
+  std::array<std::uint8_t, 2 * 66> row{};
+  for (std::size_t b = 0; b < 64; ++b)
+    row[b] = static_cast<std::uint8_t>((b % 16) | (((b + 64) % 16) << 4));
+  std::fill(row.begin() + 66, row.begin() + 130, 0xFF);
+  const std::uint16_t half = 0x3800, two = 0x4000;  // fp16 0.5 and 2.0
+  std::memcpy(row.data() + 64, &half, 2);
+  std::memcpy(row.data() + 130, &two, 2);
+
+  std::array<float, 256> actual{};
+  gufo::quant::DequantizeI4R128(row.data(), actual.data(), actual.size());
+  std::array<float, 256> vector{};
+  std::iota(vector.begin(), vector.end(), -100.0F);
+  double expected_dot = 0.0;
+  for (std::size_t i = 0; i < 256; ++i) {
+    // Byte b holds value b in its low nibble and value 64 + b in its high one.
+    const float expected =
+        i < 128 ? 0.5F * static_cast<float>(static_cast<int>(i % 16) - 8)
+                : 14.0F;
+    ExpectNear(actual[i], expected, "I4R128 dequant value");
+    expected_dot += static_cast<double>(expected) * vector[i];
+  }
+  ExpectNear(gufo::quant::DotProductI4R128(row.data(), vector, vector.size()),
+             static_cast<float>(expected_dot), "I4R128 dot product", 1.0e-2F);
+  constexpr auto kType = gufo::core::GgmlType::kI4R128;
+  if (gufo::core::QuantizedRowBytes(kType, 2560) != 20 * 66 ||
+      gufo::core::QuantizedRowBytes(kType, 2500) != 0) {
+    std::cerr << "Assertion failed: I4R128 row bytes\n";
+    std::exit(1);
+  }
+}
+
 void TestQ5_K() {
   constexpr std::size_t kQ5Elements = 256;
   struct Q5Block {
@@ -591,6 +624,7 @@ int main() {
   TestQ8();
   TestQ8_0();
   TestQ5_K();
+  TestI4R128();
   TestDequantizeRowMatchesGgufPy();
   if (const char* model = std::getenv("GUFO_MTP_MODEL");
       model != nullptr && std::string_view(model).size() > 0) {
