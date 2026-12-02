@@ -2,9 +2,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gufo/cli.h"
@@ -14,6 +17,7 @@
 #include "src/cli/diagnose/diagnose.h"
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/cli/prompt/prompt.hpp"
+#include "src/cli/provider_options.hpp"
 #include "src/cli/serve/serve.hpp"
 #include "src/cli/speak/speak.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
@@ -35,6 +39,12 @@
 
 // The dispatcher is Rust (src/cli/dispatch); this file hands it the C++
 // commands and the extension host. See include/gufo/cli.h.
+
+// The registry `decide`, `transcribe` and `video` open before reading their
+// command line.
+struct GufoCliRegistry {
+  gufo::ext::Registry registry;
+};
 
 namespace {
 
@@ -117,6 +127,168 @@ void DisableExtensionModules() noexcept {
   gufo::ext::extension_host::DisableModules();
 }
 
+// Values cross as UTF-8 and reach the commands in the native encoding, as
+// the arguments do.
+std::filesystem::path PathOf(GufoCliBytes bytes) {
+  return gufo::ext::extension_host::PathOf(
+      {reinterpret_cast<const char*>(bytes.data), bytes.len});
+}
+
+std::string Native(GufoCliBytes bytes) {
+  return PathOf(bytes).string();
+}
+
+GufoCliRegistry* OpenRegistry() noexcept {
+  auto* registry = new GufoCliRegistry;
+  gufo::ext::RegisterBuiltExtensions(registry->registry);
+  Flush();
+  return registry;
+}
+
+void CloseRegistry(GufoCliRegistry* registry) noexcept {
+  delete registry;
+  Flush();
+}
+
+void ListProviderOptions(GufoCliRegistry* registry, GufoCliBytes command,
+                         void* context, GufoCliProviderOptionFn add) noexcept {
+  const std::string name(reinterpret_cast<const char*>(command.data),
+                         command.len);
+  const auto capability = name == "decide"
+                              ? gufo::ext::Capability::kDecision
+                              : gufo::ext::Capability::kSpeechRecognition;
+  const gufo::cli::ProviderOptions declared(registry->registry, name,
+                                            capability);
+  for (const auto& option : declared.Describe()) {
+    const GufoCliProviderOption described{
+        .name = Bytes(option.name),
+        .boolean = option.boolean,
+        .value_hint = Bytes(option.value_hint),
+        .description = Bytes(option.description),
+    };
+    add(context, &described);
+  }
+}
+
+// `std::stof`, as ArgParser read a float.
+bool ParseFloat(GufoCliBytes text, float* value) noexcept {
+  try {
+    const std::string native = Native(text);
+    std::size_t end = 0;
+    const float parsed = std::stof(native, &end);
+    if (end != native.size())
+      return false;
+    *value = parsed;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+std::int32_t Decide(GufoCliRegistry* registry,
+                    const GufoCliDecideRequest* request) noexcept {
+  const int code = gufo::cli::RunDecide(
+      registry->registry,
+      {.model = PathOf(request->model),
+       .mmproj = PathOf(request->mmproj),
+       .request = PathOf(request->request),
+       .context = request->context,
+       .jsonl = request->jsonl,
+       .provider_options =
+           Strings(request->provider_options, request->provider_option_count)});
+  Flush();
+  return code;
+}
+
+std::int32_t Transcribe(GufoCliRegistry* registry,
+                        const GufoCliTranscribeRequest* request) noexcept {
+  const int code = gufo::cli::RunTranscribe(
+      registry->registry,
+      {.model = PathOf(request->model),
+       .mmproj = PathOf(request->mmproj),
+       .audio = PathOf(request->audio),
+       .language = Native(request->language),
+       .context = Native(request->prompt),
+       .format = Native(request->format),
+       .maximum_tokens = request->max_tokens,
+       .capacity = request->context,
+       .repeat = request->repeat,
+       .warmup = request->warmup,
+       .live = request->live,
+       .positionals = Strings(request->positionals, request->positional_count),
+       .provider_options =
+           Strings(request->provider_options, request->provider_option_count)});
+  Flush();
+  return code;
+}
+
+std::int32_t Speak(const GufoCliSpeakRequest* request) noexcept {
+  gufo::ext::SpeakOptions options;
+  options.model = Native(request->model);
+  options.projector_path = Native(request->mmproj);
+  options.text = Native(request->text);
+  options.audio_path = Native(request->audio);
+  options.mode = Native(request->mode);
+  options.system = Native(request->system);
+  options.tools_path = Native(request->tools);
+  options.reasoning = request->reasoning;
+  options.language = Native(request->language);
+  options.voice = Native(request->voice);
+  options.output_path = Native(request->output);
+  options.format = Native(request->format);
+  options.max_frames = request->max_frames;
+  options.context = request->context;
+  options.seed = request->seed;
+  options.temperature = request->temperature;
+  options.top_k = request->top_k;
+  const int code = gufo::cli::RunSpeak(
+      std::move(options),
+      Strings(request->positionals, request->positional_count));
+  Flush();
+  return code;
+}
+
+std::optional<int> Override(GufoCliVideoOverride value) {
+  return value.set ? std::optional<int>(value.value) : std::nullopt;
+}
+
+std::int32_t Video(const GufoCliVideoRequest* request,
+                   bool* print_usage) noexcept {
+  auto arguments = gufo::cli::DefaultVideoArguments();
+  auto& [options, overrides] = arguments;
+  auto& video = options.request;
+  video.model_root = PathOf(request->model);
+  video.output_path = PathOf(request->output);
+  video.first_frame_path = PathOf(request->first_frame);
+  video.last_frame_path = PathOf(request->last_frame);
+  video.seed = request->seed;
+  video.frames_directory = PathOf(request->frames_dir);
+  video.latents_directory = PathOf(request->latents_dir);
+  if (request->has_manifest)
+    video.source_manifest = PathOf(request->manifest);
+  video.prompt = Native(request->prompt);
+  options.parameters_path = PathOf(request->parameters);
+  options.telemetry_path = PathOf(request->report);
+  options.profile = request->profile;
+  overrides.preset = Native(request->preset);
+  if (request->has_selected_frames)
+    overrides.selected_frames = Native(request->selected_frames);
+  overrides.kernel = Native(request->kernel);
+  overrides.width = Override(request->width);
+  overrides.height = Override(request->height);
+  overrides.output_width = Override(request->output_width);
+  overrides.output_height = Override(request->output_height);
+  overrides.frames = Override(request->frames);
+  overrides.steps = Override(request->steps);
+  overrides.blocks = Override(request->blocks);
+  overrides.reuse = Override(request->reuse);
+  overrides.no_audio = request->no_audio;
+  overrides.no_mux = request->no_mux;
+  const int code = gufo::cli::RunVideo(std::move(arguments), print_usage);
+  Flush();
+  return code;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -141,15 +313,19 @@ int main(int argc, char* argv[]) {
       .prompt = Command<gufo::cli::RunPrompt>,
       .chat = Command<gufo::cli::RunChat>,
       .bench = Command<gufo::cli::RunBench>,
-      .video = Command<gufo::cli::RunVideo>,
-      .transcribe = Command<gufo::cli::RunTranscribe>,
-      .speak = Command<gufo::cli::RunSpeak>,
-      .decide = Command<gufo::cli::RunDecide>,
       .diagnose = Diagnose,
       .probe = Command<gufo::cli::RunProbe>,
       .extension_config = extension_config.get(),
       .extension_host = extension_host.get(),
       .disable_extension_modules = DisableExtensionModules,
+      .open_registry = OpenRegistry,
+      .close_registry = CloseRegistry,
+      .provider_options = ListProviderOptions,
+      .parse_float = ParseFloat,
+      .decide = Decide,
+      .transcribe = Transcribe,
+      .speak = Speak,
+      .video = Video,
   };
   Flush();
   return gufo_cli_main(args.data(), args.size(), &host);

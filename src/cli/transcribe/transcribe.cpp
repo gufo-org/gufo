@@ -10,12 +10,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gufo/ext/asr.hpp"
+#include "gufo/ext/options.hpp"
 #include "gufo/ext/registry.hpp"
-#include "src/cli/arg_parser.hpp"
-#include "src/cli/provider_options.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 
@@ -146,140 +146,16 @@ int RunLiveTranscription(ext::AsrRunner& runtime,
 
 }  // namespace
 
-void PrintTranscribeHelp(std::string_view program_name) {
-  std::filesystem::path model;
-  std::filesystem::path audio;
-  std::string language;
-  std::string context;
-  std::string format = "text";
-  std::size_t maximum_tokens = 256;
-  std::size_t capacity = 1024;
-  std::size_t repeat = 1;
-  std::size_t warmup = 0;
-  std::filesystem::path mmproj;
-  bool live = false;
-  std::vector<std::string> positionals;
-  ArgParser parser(
-      std::string(program_name) + " transcribe [OPTIONS] [AUDIO]",
-      "Transcribe a recording with native HIP speech recognition.");
-  parser.AddOption("-m", "--model", "PATH",
-                   "Speech recognition model (Qwen3-ASR-1.7B directory, or "
-                   "an extension model's artifact)",
-                   "Model", &model);
-  parser.AddOption("", "--mmproj", "GGUF",
-                   "Audio projector sidecar of models that take one (default: "
-                   "the model's own lookup)",
-                   "Model", &mmproj);
-  parser.AddOption("-f", "--audio", "PATH",
-                   "Input audio: WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus",
-                   "Input", &audio);
-  parser.AddOption("-l", "--language", "NAME",
-                   "Optional language name or ISO code; auto-detect by default",
-                   "Input", &language);
-  parser.AddOption("", "--prompt", "TEXT", "Optional transcription context",
-                   "Input", &context);
-  parser.AddOption("-n", "--max-tokens", "N",
-                   "Maximum generated tokens per audio chunk (default: 256)",
-                   "Generation", &maximum_tokens);
-  parser.AddOption("-c", "--context", "N",
-                   "Prompt plus generation capacity (default: 1024)",
-                   "Generation", &capacity);
-  parser.AddOption(
-      "", "--repeat", "N",
-      "Measured transcriptions with one loaded runtime (default: 1)",
-      "Benchmark", &repeat);
-  parser.AddOption("", "--warmup", "N",
-                   "Discarded warmup transcriptions (default: 0)", "Benchmark",
-                   &warmup);
-  parser.AddFlag("", "--live",
-                 "Live transcription, for models that support it: feed the "
-                 "audio in 100 ms pieces and print text as it is decoded",
-                 "Input", &live);
-  parser.AddOption("", "--format", "NAME",
-                   "Output format: text or json (default: text)", "Output",
-                   &format);
-  parser.CollectPositionals(&positionals);
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
-  ProviderOptions provider_options(registry, "transcribe",
-                                   ext::Capability::kSpeechRecognition);
-  provider_options.Register(parser);
-  parser.PrintHelp();
-}
-
-int RunTranscribe(std::span<const char* const> args) {
-  std::filesystem::path model;
-  std::filesystem::path audio;
-  std::string language;
-  std::string context;
-  std::string format = "text";
-  std::size_t maximum_tokens = 256;
-  std::size_t capacity = 1024;
-  std::size_t repeat = 1;
-  std::size_t warmup = 0;
-  std::filesystem::path mmproj;
-  bool live = false;
-  std::vector<std::string> positionals;
-
-  ArgParser parser(
-      "gufo transcribe [OPTIONS] [AUDIO]",
-      "Transcribe a recording with native HIP speech recognition.");
-  parser.AddOption("-m", "--model", "PATH",
-                   "Speech recognition model (Qwen3-ASR-1.7B directory, or "
-                   "an extension model's artifact)",
-                   "Model", &model);
-  parser.AddOption("", "--mmproj", "GGUF",
-                   "Audio projector sidecar of models that take one (default: "
-                   "the model's own lookup)",
-                   "Model", &mmproj);
-  parser.AddOption("-f", "--audio", "PATH",
-                   "Input audio: WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus",
-                   "Input", &audio);
-  parser.AddOption("-l", "--language", "NAME",
-                   "Optional language name or ISO code; auto-detect by default",
-                   "Input", &language);
-  parser.AddOption("", "--prompt", "TEXT", "Optional transcription context",
-                   "Input", &context);
-  parser.AddOption("-n", "--max-tokens", "N",
-                   "Maximum generated tokens per audio chunk (default: 256)",
-                   "Generation", &maximum_tokens);
-  parser.AddOption("-c", "--context", "N",
-                   "Prompt plus generation capacity (default: 1024)",
-                   "Generation", &capacity);
-  parser.AddOption(
-      "", "--repeat", "N",
-      "Measured transcriptions with one loaded runtime (default: 1)",
-      "Benchmark", &repeat);
-  parser.AddOption("", "--warmup", "N",
-                   "Discarded warmup transcriptions (default: 0)", "Benchmark",
-                   &warmup);
-  parser.AddFlag("", "--live",
-                 "Live transcription, for models that support it: feed the "
-                 "audio in 100 ms pieces and print text as it is decoded",
-                 "Input", &live);
-  parser.AddOption("", "--format", "NAME",
-                   "Output format: text or json (default: text)", "Output",
-                   &format);
-  parser.CollectPositionals(&positionals);
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
-  ProviderOptions declared_options(registry, "transcribe",
-                                   ext::Capability::kSpeechRecognition);
-  declared_options.Register(parser);
-
+int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
+  auto& [model, mmproj, audio, language, context, format, maximum_tokens,
+         capacity, repeat, warmup, live, positionals, provider_tokens] =
+      arguments;
   std::string error;
-  if (!parser.Parse(args, &error)) {
-    std::cerr << "Error: " << error << '\n';
-    PrintTranscribeHelp("gufo");
-    return 2;
-  }
-  if (parser.IsHelpRequested()) {
-    PrintTranscribeHelp("gufo");
-    return 0;
-  }
   ext::ParsedOptions provider_options;
   try {
-    provider_options = declared_options.Parse();
+    const std::vector<std::string_view> tokens(provider_tokens.begin(),
+                                               provider_tokens.end());
+    provider_options = ext::ParseOptions(registry, "transcribe", tokens);
   } catch (const std::invalid_argument& parse_error) {
     std::cerr << "Error: " << parse_error.what() << '\n';
     return 2;

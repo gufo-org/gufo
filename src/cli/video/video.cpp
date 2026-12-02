@@ -8,15 +8,15 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/cli/arg_parser.hpp"
 #include "src/ext/video.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
@@ -55,100 +55,6 @@ bool ParseInteger(std::string_view text, Integer* output) {
   const auto result =
       std::from_chars(text.data(), text.data() + text.size(), *output);
   return result.ec == std::errc{} && result.ptr == text.data() + text.size();
-}
-
-struct VideoOverrides {
-  std::string preset = "exact";
-  std::optional<std::string> selected_frames;
-  std::string kernel = "row-parallel";
-  std::optional<int> width, height, output_width, output_height;
-  std::optional<int> frames, steps, blocks, reuse;
-  bool no_audio = false;
-  bool no_mux = false;
-};
-
-void RegisterVideoOptions(ArgParser& parser, VideoCliOptions& options,
-                          VideoOverrides& overrides) {
-  auto& request = options.request;
-  parser.AddOption("-m", "--model", "DIR", "MiniMax H3 model directory",
-                   "Model & Output", &request.model_root);
-  parser.AddOption("-o", "--output", "MP4", "Destination MP4 path",
-                   "Model & Output", &request.output_path);
-  parser.AddOption(
-      "", "--preset", "NAME",
-      "exact, exact-1344x768, fast, aggressive, or dev (default: exact)",
-      "Model & Output", &overrides.preset);
-  parser.AddOption("", "--first-frame", "FILE",
-                   "FL2VA first-frame anchor (PNG/JPEG/WebP, display "
-                   "orientation)",
-                   "Model & Output", &request.first_frame_path);
-  parser.AddOption("", "--last-frame", "FILE",
-                   "FL2VA last-frame anchor; with --first-frame the first "
-                   "stretches to the canvas and the last is cover-cropped",
-                   "Model & Output", &request.last_frame_path);
-  parser.AddOption("", "--seed", "N", "Noise RNG seed (default: 42)",
-                   "Denoising", &request.seed);
-  const auto integer_override = [&](std::string_view name,
-                                    std::string_view description,
-                                    std::optional<int>* target) {
-    parser.AddCustomOption(
-        "", name, "N", description, "Denoising",
-        [target](std::string_view flag, std::string_view value,
-                 std::string* error) {
-          int parsed = 0;
-          if (!ParseInteger(value, &parsed)) {
-            SetError(error, "Invalid integer for " + std::string(flag));
-            return false;
-          }
-          *target = parsed;
-          return true;
-        });
-  };
-  integer_override("--width", "Override preset internal canvas width",
-                   &overrides.width);
-  integer_override("--height", "Override preset internal canvas height",
-                   &overrides.height);
-  integer_override("--output-width", "Override preset encoded width",
-                   &overrides.output_width);
-  integer_override("--output-height", "Override preset encoded height",
-                   &overrides.output_height);
-  integer_override("--frames", "Override preset frame count (22+17n)",
-                   &overrides.frames);
-  integer_override("--steps", "Override preset denoising evaluations",
-                   &overrides.steps);
-  integer_override("--blocks", "Override preset active DiT prefix blocks",
-                   &overrides.blocks);
-  integer_override("--reuse",
-                   "Override preset denoiser reuse interval (1 = off)",
-                   &overrides.reuse);
-  parser.AddOption("", "--attention-kernel", "NAME",
-                   "row-parallel or scalar (default: row-parallel)",
-                   "Diagnostics", &overrides.kernel);
-  parser.AddCustomOption(
-      "", "--selected-frames", "LIST",
-      "Frames to extract (first,middle,last or frame indices)", "Diagnostics",
-      [&overrides](std::string_view, std::string_view value, std::string*) {
-        overrides.selected_frames = value;
-        return true;
-      });
-  parser.AddOption("", "--frames-dir", "DIR", "PPM frame dump directory",
-                   "Diagnostics", &request.frames_directory);
-  parser.AddOption("", "--latents-dir", "DIR",
-                   "Final F32 latent dump directory", "Diagnostics",
-                   &request.latents_directory);
-  parser.AddFlag("", "--no-audio", "Skip AudioVAE (requires --no-mux)",
-                 "Diagnostics", &overrides.no_audio);
-  parser.AddFlag("", "--no-mux", "Skip MP4 composition (requires --frames-dir)",
-                 "Diagnostics", &overrides.no_mux);
-  parser.AddOption("", "--manifest", "PATH", "Pinned source manifest override",
-                   "Diagnostics", &request.source_manifest);
-  parser.AddOption("", "--parameters", "PATH", "Parameter report JSON path",
-                   "Diagnostics", &options.parameters_path);
-  parser.AddOption("", "--report", "PATH", "Timing and memory report JSON path",
-                   "Diagnostics", &options.telemetry_path);
-  parser.AddFlag("", "--profile", "Print phase progress and hardware metrics",
-                 "General", &options.profile);
-  parser.JoinPositionals(&request.prompt);
 }
 
 std::optional<std::vector<int>> ParseSelectedFrames(std::string_view text,
@@ -291,37 +197,16 @@ std::filesystem::path DefaultH3SourceManifest() {
   return GUFO_H3_INSTALLED_SOURCE_MANIFEST;
 }
 
-void PrintVideoHelp(std::string_view program_name) {
-  VideoCliOptions options;
-  VideoOverrides overrides;
-  ArgParser parser(
-      std::string(program_name) + " video",
-      "Generate MiniMax H3 text-to-video on a Strix Halo gfx1151 GPU.\n"
-      "Supply a model directory and a positional text prompt. Canvas, frame,\n"
-      "and denoising defaults come from the selected preset.");
-  RegisterVideoOptions(parser, options, overrides);
-  parser.PrintHelp();
+VideoArguments DefaultVideoArguments() {
+  VideoArguments arguments;
+  arguments.options.request.seed = 42;
+  arguments.options.request.source_manifest = DefaultH3SourceManifest();
+  return arguments;
 }
 
-std::optional<VideoCliOptions> ParseVideoOptions(
-    std::span<const char* const> args, std::string* error) {
-  // The video subcommand resolves presets and validation through the model
-  // provider registry; like every other entry point it must register the
-  // built-in extensions first. Registration is idempotent per provider id.
-  static std::once_flag extensions_once;
-  std::call_once(extensions_once, [] {
-    ext::Registry registry;
-    ext::RegisterBuiltExtensions(registry);
-  });
-  VideoCliOptions options;
-  options.request.seed = 42;
-  options.request.source_manifest = DefaultH3SourceManifest();
-  VideoOverrides overrides;
-  ArgParser parser("gufo video");
-  RegisterVideoOptions(parser, options, overrides);
-  if (!parser.Parse(args, error) || parser.IsHelpRequested()) {
-    return std::nullopt;
-  }
+std::optional<VideoCliOptions> ResolveVideoOptions(VideoArguments arguments,
+                                                   std::string* error) {
+  auto& [options, overrides] = arguments;
   auto parameters = ResolveGenerationPreset(overrides.preset, error);
   if (!parameters)
     return std::nullopt;
@@ -384,16 +269,15 @@ std::optional<VideoCliOptions> ParseVideoOptions(
   return options;
 }
 
-int RunVideo(std::span<const char* const> args) {
+int RunVideo(VideoArguments arguments, bool* print_usage) {
   std::string error;
-  auto options = ParseVideoOptions(args, &error);
+  auto options = ResolveVideoOptions(std::move(arguments), &error);
   if (!options.has_value()) {
+    *print_usage = true;
     if (error.empty()) {
-      PrintVideoHelp("gufo");
       return 0;
     }
     std::cerr << "Error: " << error << '\n';
-    PrintVideoHelp("gufo");
     return 2;
   }
   if (!WriteAtomic(options->parameters_path,

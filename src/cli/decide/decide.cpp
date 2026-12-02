@@ -8,57 +8,28 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
+#include "gufo/ext/options.hpp"
 #include "gufo/ext/registry.hpp"
-#include "src/cli/arg_parser.hpp"
-#include "src/cli/provider_options.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/decision/decision_service.hpp"
 
 namespace gufo::cli {
-int RunDecide(std::span<const char* const> args) {
-  std::filesystem::path model_path, mmproj, request_path;
-  std::size_t context = 8192;
-  bool jsonl = false;
-  ArgParser parser("gufo decide [OPTIONS]",
-                   "Answer typed decision questions about text, images and "
-                   "audio with a decision model.");
-  parser.AddOption("-m", "--model", "PATH", "Decision model artifact", "Model",
-                   &model_path);
-  parser.AddOption("", "--mmproj", "GGUF",
-                   "Image/audio projector sidecar of models that take one",
-                   "Model", &mmproj);
-  parser.AddOption("-c", "--context", "N",
-                   "Longest complete decision prompt (default: 8192)", "Model",
-                   &context);
-  parser.AddOption("-f", "--request", "JSON",
-                   "Request file (default: standard input)", "Input",
-                   &request_path);
-  parser.AddFlag(
-      "", "--jsonl",
-      "Read and answer one JSON request per line, keeping the model loaded",
-      "Input", &jsonl);
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
-  ProviderOptions declared_options(registry, "decide",
-                                   ext::Capability::kDecision);
-  declared_options.Register(parser);
+int RunDecide(const ext::Registry& registry, const DecideRequest& request) {
+  const auto& [model_path, mmproj, request_path, context, jsonl,
+               provider_tokens] = request;
   std::string error;
-  if (!parser.Parse(args, &error)) {
-    std::cerr << "Error: " << error << '\n';
-    return 2;
-  }
-  if (parser.IsHelpRequested()) {
-    parser.PrintHelp();
-    return 0;
-  }
   if (model_path.empty() || context == 0) {
     std::cerr << "Error: decide needs --model and a positive --context\n";
     return 2;
   }
   ext::ParsedOptions provider_options;
   try {
-    provider_options = declared_options.Parse();
+    const std::vector<std::string_view> tokens(provider_tokens.begin(),
+                                               provider_tokens.end());
+    provider_options = ext::ParseOptions(registry, "decide", tokens);
   } catch (const std::invalid_argument& e) {
     std::cerr << "Error: " << e.what() << '\n';
     return 2;
