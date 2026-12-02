@@ -53,9 +53,8 @@ DFlash2 always proposes a whole block of seven tokens, which costs about a
 fourteenth of a decode step, and then checks only the prefix that is likely to
 be kept: it learns from each request's outcomes how often its proposals at
 each confidence are accepted. Greedy requests decoding together share one
-draft pass, and the checked tokens go to the requests most likely to keep them.
-In tool calls and JSON output, DFlash2 proposes only tokens the request's
-grammar admits.
+draft pass, and the checked tokens go to the requests most likely to keep
+them. In tool calls and JSON, it drafts only tokens the grammar admits.
 
 MTP adapts how many tokens it proposes, up to seven. When
 proposals keep failing, a request falls back to AR for a while.
