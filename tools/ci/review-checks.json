@@ -3,7 +3,7 @@
   "checks": [
     {"paths": ["src/protocol/**"],
      "check": "Wire format: malformed, truncated and oversized input is rejected; parity tests against the reference shapes still pass."},
-    {"paths": ["src/protocol/*/include/**", "src/formats/*/include/**", "src/platform/*/include/**", "src/runtime/constraint/json_schema/include/**", "src/serving/text/generation_parse/include/**", "src/ext/extension_manager/include/**"],
+    {"paths": ["src/protocol/*/include/**", "src/formats/*/include/**", "src/platform/*/include/**", "src/runtime/constraint/json_schema/include/**", "src/serving/text/generation_parse/include/**", "src/ext/extension_manager/include/**", "src/cli/dispatch/include/**"],
      "check": "C ABI header: `python3 tools/ci/check-rust-abi.py` passes and every C++ caller handles new status codes."},
     {"paths": ["src/formats/**"],
      "check": "Byte format: malformed and adversarial files fail cleanly; golden files and round trips still match."},
@@ -56,6 +56,8 @@
     {"paths": ["src/ext/**", "include/gufo/ext/**"],
      "check": "Extension API: the `ext-api` label and a change record when `SURFACE` changes; rebuild an out-of-tree extension."},
     {"paths": ["src/tooling/**"]},
+    {"paths": ["src/tooling/eval/**"],
+     "check": "`gufo eval`: `cargo test -p gufo-eval` and CTest `eval_http_test` pass; report fields, their order, stdout, stderr and exit codes change only on purpose."},
     {"paths": ["src/models/**", "src/families/**"],
      "check": "Model code: the model's own tests and its devlab profiles; follow the model's `AGENTS.md` for numerical contracts."},
     {"paths": ["CMakeLists.txt", "cmake/**", "flake.nix", ".devops/**"],

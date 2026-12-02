@@ -14,6 +14,7 @@ gufo-audio-decode = { path = "../../../formats/audio_decode" }
 gufo-base64 = { path = "../../../formats/base64" }
 gufo-cache-manifest = { path = "../../../runtime/cache/cache_manifest" }
 gufo-chat-request = { path = "../../../protocol/chat_request" }
+gufo-cli = { path = "../../../cli/dispatch" }
 gufo-chat-response = { path = "../../../protocol/chat_response" }
 gufo-crypto = { path = "../../crypto" }
 gufo-embedding-request = { path = "../../../protocol/embedding_request" }

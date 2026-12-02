@@ -207,10 +207,3 @@ add_test(NAME ds4.dataset
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dataset_test.py)
 set_tests_properties(ds4.dataset PROPERTIES
   LABELS "cpu;ds4;quality;dataset;provenance;license")
-
-add_executable(ds4_eval_test eval_test.cpp)
-target_compile_definitions(ds4_eval_test PRIVATE
-  GUFO_EVAL_TEST_DATA="${PROJECT_SOURCE_DIR}/tests/fixtures/eval/antirez-ds4.json")
-target_link_libraries(ds4_eval_test PRIVATE gufo_core gufo_eval gufo_test_source_path)
-add_test(NAME ds4.eval COMMAND ds4_eval_test)
-set_tests_properties(ds4.eval PROPERTIES LABELS "cpu;ds4;quality;eval;dataset;extractor")
