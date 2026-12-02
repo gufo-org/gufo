@@ -43,7 +43,7 @@
 #include "src/models/inkling2/text/tokenizer.hpp"
 
 int main(int argc, char** argv) {
-  std::string model, text, ids_in, ctxs = "64,4096", batches, specs, dspark,
+  std::string model, text, ids_in, ctxs = "64,4096", batches, specs, draft,
                                    tails;
   int depth = 3;
   bool verify = false, same = false;
@@ -70,8 +70,8 @@ int main(int argc, char** argv) {
       verify = true;
     else if (k == "--spec")
       specs = next();
-    else if (k == "--dspark")
-      dspark = next();
+    else if (k == "--draft")
+      draft = next();
     else if (k == "--depth")
       depth = std::atoi(next().c_str());
     else if (k == "--same")
@@ -140,14 +140,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;
   }
-  if (!dspark.empty() && !engine->AttachDrafter(dspark, &err)) {
-    std::fprintf(stderr, "dspark: %s\n", err.c_str());
+  if (!draft.empty() && !engine->AttachDrafter(draft, &err)) {
+    std::fprintf(stderr, "draft: %s\n", err.c_str());
     return 1;
   }
   auto session = engine->NewSession();
   const std::size_t V = engine->config().n_vocab_text;
-  // ---- DSpark greedy speculative decoding vs plain greedy decoding ----
-  if (!dspark.empty()) {
+  // ---- greedy speculative decoding vs plain greedy decoding ----
+  if (!draft.empty()) {
     auto amax = [](std::span<const float> l) {
       return static_cast<std::int32_t>(std::max_element(l.begin(), l.end()) -
                                        l.begin());
@@ -227,7 +227,7 @@ int main(int argc, char** argv) {
              same < static_cast<int>(want.size()) && got[same] == want[same])
         ++same;
       std::printf(
-          "dspark ctx %6d depth %d  tokens %zu identical-prefix %d  accepted "
+          "draft ctx %6d depth %d  tokens %zu identical-prefix %d  accepted "
           "%ld/%ld (%.1f%%), %.2f tokens/cycle  %.2f tok/s (AR %.2f)\n",
           C, depth, got.size(), same, accepted, drafted,
           drafted ? 100.0 * accepted / drafted : 0.0,

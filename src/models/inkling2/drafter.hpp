@@ -1,19 +1,14 @@
-// DSpark drafter of Inkling 2 Mini (Unsloth's dspark-Inkling-2-Mini GGUF,
-// architecture `dflash`): the checkpoint's own 3-layer block drafter.
+// incoai's DFlash2 drafter of Inkling 2 Mini (dflash2.hpp; GGUF made by
+// tools/models/inkling2/convert_dflash2.py).
 //
 // The target's hidden states at four layer visits (the inputs of visits 5, 23
-// and 41 and the final normed output) are mixed per drafter layer into
-// context K/V rows ("injection", one row per committed token). A draft block
-// [anchor, mask x 7] at the next positions attends to that context (two
-// sliding-window layers, one global) and to itself (non-causal), and a gated
-// RNN Markov head chains the proposals: row i's logits are the target's LM
-// head applied to h_i + W_o(latent_i) + b_o, latent_i depending on the previous
-// proposal. The drafter only proposes: Engine::Verify checks every proposal
-// exactly, so its arithmetic is not part of the model's numerical contract.
-//
-// The same class also runs incoai's DFlash2 drafter (dflash2.cpp): five
-// sliding-window layers over the same four features, fused by one projection,
-// and a candidate selector instead of the Markov head.
+// and 41 and the final normed output) are fused per committed token into
+// context K/V rows of five sliding-window layers ("injection"). A draft block
+// [anchor, mask x 7] at the next positions attends to that context and to
+// itself (non-causal), and a candidate selector chains the proposals through
+// the target head's best candidates per position. The drafter only proposes:
+// Engine::Verify checks every proposal exactly, so its arithmetic is not part
+// of the model's numerical contract.
 #pragma once
 
 #include <cstddef>
@@ -44,7 +39,9 @@ public:
   /// Per-session state (buffers declared with the session). Context rows of
   /// positions [first, valid) are injected (after a restore the context
   /// starts again at the restored position, and drafts attend to what there
-  /// is); `f` is the Markov context of position f_pos.
+  /// is). f_pos is the last injected position (a restore checks it); `f`, the
+  /// removed DSpark drafter's Markov vector, is unused but keeps its place in
+  /// the cache layout.
   static constexpr int kMaxLayers = 5;
   struct State {
     void* k[kMaxLayers] = {};
@@ -56,7 +53,6 @@ public:
     std::size_t f_pos = static_cast<std::size_t>(-1);
   };
   static constexpr int kMaxDraft = 7;
-  static constexpr std::size_t kWindow = 1024;
   /// Feature row of one token: [4][2304] floats.
   static constexpr std::size_t kFeatureFloats = 4 * 2304;
 
@@ -68,32 +64,15 @@ public:
   Drafter& operator=(const Drafter&) = delete;
 
   [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
-  /// Whether layer l of the DSpark drafter keeps only a window (a ring of
-  /// `ring` rows).
-  [[nodiscard]] static bool WindowLayer(int l) { return l != 1; }
-  /// Whether this is the DFlash2 drafter.
-  [[nodiscard]] bool dflash2() const { return d2_ != nullptr; }
-  /// The drafter's context layers, and whether layer l keeps a window.
-  [[nodiscard]] int layers() const { return d2_ ? 5 : 3; }
-  [[nodiscard]] bool window_layer(int l) const {
-    return d2_ ? true : WindowLayer(l);
-  }
+  /// The drafter's context layers; each keeps a window (a ring).
+  static constexpr int kLayers = 5;
   /// Context rows a window layer reads (the cache keeps them).
-  [[nodiscard]] std::size_t window_rows() const {
-    return d2_ ? kD2Window : kWindow;
-  }
-  static constexpr std::size_t kD2Window = 2048;
+  static constexpr std::size_t kWindow = 2048;
 
-  /// Optional in-pass capture of a row's Markov context vector (`dst`: device
-  /// [2304] floats) during Inject.
-  struct InjectCapture {
-    int row = 0;
-    float* dst = nullptr;
-  };
   /// Injects the features [n][4][2304] of positions [pos0, pos0 + n). After a
   /// gap (pos0 > valid) the context restarts at pos0.
   void Inject(hipStream_t s, State& st, const float* feats, std::size_t pos0,
-              int n, std::span<const InjectCapture> captures = {});
+              int n);
   /// Inject for several sessions' rows (kMaxRows in all) at once: every
   /// context weight is read once for all of them.
   static constexpr int kMaxRows = 16;
@@ -104,17 +83,17 @@ public:
     int n = 0;
   };
   void InjectRows(hipStream_t s, std::span<const Rows> rows);
-  /// DFlash2 prefill injection: the features as F16 ([n][4][2304]) through
-  /// dense F16 GEMMs (every row the same whatever the chunking; decode
-  /// steps' rows take the int8 GEMVs). The engine provides the scratch
-  /// (PrefillScratchFloats of its ubatch) before the first call.
+  /// Prefill injection: the features as F16 ([n][4][2304]) through dense F16
+  /// GEMMs (every row the same whatever the chunking; decode steps' rows take
+  /// the int8 GEMVs). The engine provides the scratch (PrefillScratchFloats
+  /// of its ubatch) before the first call.
   [[nodiscard]] static std::size_t PrefillScratchFloats(int rows);
   void SetPrefillScratch(float* scratch, int rows);
   void InjectPrefill16(hipStream_t s, State& st, const _Float16* feats,
                        std::size_t pos0, int n);
-  /// Whether Propose can run at `pos` (context and Markov state present).
+  /// Whether Propose can run at `pos` (context present).
   [[nodiscard]] bool Ready(const State& st, std::size_t pos) const {
-    return pos > 0 && st.valid == pos && (d2_ || st.f_pos == pos - 1);
+    return pos > 0 && st.valid == pos;
   }
   /// After proposal i (1-based) with the probabilities so far: whether to
   /// draft the next one.
@@ -150,13 +129,11 @@ public:
   };
   void ProposeBatch(hipStream_t s, std::span<Request> requests);
 
-  /// The DFlash2 implementation (dflash2.hpp).
+  /// The implementation (dflash2.hpp).
   struct D2;
 
 private:
   Drafter() = default;
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
   std::unique_ptr<D2> d2_;
   [[nodiscard]] bool OpenDflash2(const std::string& path, const Target& target,
                                  std::string* error);

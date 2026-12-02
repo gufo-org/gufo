@@ -24,7 +24,7 @@ these projects. They are cited, not copied.
 | --- | --- | --- | --- |
 | llama.cpp (`ggml/src/ggml-common.h`, `ggml/src/ggml.c`) | `e412c6f` | MIT | NVFP4 block layout: 64 values per block, `block_nvfp4` is 36 bytes (4 E4M3 scales + 32 bytes of e2m1 pairs); ggml type id 40 |
 | llama.cpp (`src/models/inkling2-loop.cpp`, `src/llama-arch.cpp`, `conversion/inkling2.py`) | `29b52d3` | MIT | `inkling2_loop` metadata keys, tensor names, message-query packing |
-| llama.cpp PR #32218 | `94f3af3d0` | MIT | the DSpark drafter's layout and arithmetic (`dspark.cpp`, `hip/dspark.hip`) |
+| llama.cpp PR #32218 | `94f3af3d0` | MIT | the former DSpark drafter's layout and arithmetic; the drafters' target features and `hip/q8_ops.hip`'s block embedding come from it |
 
 ## llama.cpp license (reproduced verbatim from llama.cpp's LICENSE)
 

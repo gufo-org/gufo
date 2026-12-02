@@ -197,32 +197,26 @@ struct Engine::Impl {
     pf_open = false;
   }
   hipEvent_t ev_msg[2] = {};
-  // DSpark drafter (Engine::AttachDrafter) and the target features it reads:
+  // DFlash2 drafter (Engine::AttachDrafter) and the target features it reads:
   // the inputs of visit slots 5, 29 and 47 and the final normed output, [row]
-  // [4][2304] (decode steps: d_feat; prefill ubatches: p_feat).
+  // [4][2304] (decode steps: d_feat, F32; prefill ubatches: p_feat16, F16, the
+  // dense injection GEMMs' input).
   std::unique_ptr<Drafter> dsp;
   float* d_feat = nullptr;
-  float* p_feat = nullptr;
   // First row of the prefill ubatch the drafter reads (Engine::Forward): its
-  // features are captured and injected from there (T: none). p_feat row 0 is
-  // that row.
+  // features are captured and injected from there (T: none). p_feat16 row 0
+  // is that row.
   int draft_from = 0;
   // The ubatch rows the drafter takes, [a, b) ascending (Engine::Forward;
   // within [draft_from, T)).
   std::vector<std::pair<int, int>> draft_ranges;
-  // The DFlash2 drafter's prefill features are F16 (its dense GEMMs' input):
-  // p_feat16 [ubatch][4][2304] instead of p_feat.
-  _Float16* p_feat16 = nullptr;
+  _Float16* p_feat16 = nullptr;  // [ubatch][4][2304]
   void* p_feat_spill = nullptr;  // the features around a yield (allocated then)
   /// Captures feature f of rows [0, rows) of `src` into the prefill features.
-  bool F16Features() const { return dsp && dsp->dflash2(); }
   void CaptureFeatureP(hipStream_t st, const float* src, int rows, int f) {
-    if (F16Features())
-      fs::CvtF16Rows(st, src, rows, kEmbd,
-                     p_feat16 + static_cast<std::size_t>(f) * kEmbd,
-                     static_cast<int>(Drafter::kFeatureFloats));
-    else
-      CaptureFeature(st, src, rows, f, p_feat);
+    fs::CvtF16Rows(st, src, rows, kEmbd,
+                   p_feat16 + static_cast<std::size_t>(f) * kEmbd,
+                   static_cast<int>(Drafter::kFeatureFloats));
   }
   static int FeatureIndex(int slot_idx) {
     return slot_idx == 5 ? 0 : slot_idx == 29 ? 1 : slot_idx == 47 ? 2 : -1;
@@ -496,13 +490,10 @@ struct Engine::Impl {
   std::size_t FeatureBytes() const {
     return dsp && draft_from < T
                ? static_cast<std::size_t>(T - draft_from) *
-                     Drafter::kFeatureFloats * (F16Features() ? 2 : 4)
+                     Drafter::kFeatureFloats * sizeof(_Float16)
                : 0;
   }
-  void* PrefillFeatures() const {
-    return F16Features() ? static_cast<void*>(p_feat16)
-                         : static_cast<void*>(p_feat);
-  }
+  void* PrefillFeatures() const { return p_feat16; }
   void Spill() {
     EnsureSpill();
     float* live[13];
@@ -2479,23 +2470,12 @@ struct Engine::Impl {
       CaptureFeatureP(
           s, hn + static_cast<std::size_t>(draft_from - out_from) * kEmbd,
           T - draft_from, 3);
-      std::vector<Drafter::InjectCapture> dcaps;
-      if (has_interior) {
-        for (const auto& cp : *ubatch_cps)
-          if (cp.draft_f != nullptr && cp.local_t - 1 >= draft_from)
-            dcaps.push_back({cp.local_t - 1 - draft_from, cp.draft_f});
-      }
-      if (F16Features()) {
-        for (const auto& [a, b] : draft_ranges)
-          dsp->InjectPrefill16(
-              s, ss.draft_,
-              p_feat16 + static_cast<std::size_t>(a - draft_from) *
-                             Drafter::kFeatureFloats,
-              static_cast<std::size_t>(pos0 + a), b - a);
-      } else
-        dsp->Inject(s, ss.draft_, p_feat,
-                    static_cast<std::size_t>(pos0 + draft_from), T - draft_from,
-                    dcaps);
+      for (const auto& [a, b] : draft_ranges)
+        dsp->InjectPrefill16(
+            s, ss.draft_,
+            p_feat16 + static_cast<std::size_t>(a - draft_from) *
+                           Drafter::kFeatureFloats,
+            static_cast<std::size_t>(pos0 + a), b - a);
       if (!last_ubatch && !sink && !has_cps)
         return;
     }
@@ -2723,18 +2703,11 @@ Engine::StateLayout Engine::DeclareState() const {
   layout.logits =
       state.Fixed(static_cast<std::size_t>(weights_.config.n_vocab_text) * 4);
   if (impl_ != nullptr && impl_->dsp) {
-    for (int l = 0; l < impl_->dsp->layers(); ++l) {
-      if (impl_->dsp->window_layer(l)) {
-        layout.dk[l] = state.Fixed(kv_row * ring);
-        layout.dv[l] = state.Fixed(kv_row * ring);
-      } else {
-        layout.dk[l] =
-            state.Context({.row_bytes = kv_row, .rows = max_context_});
-        layout.dv[l] =
-            state.Context({.row_bytes = kv_row, .rows = max_context_});
-      }
+    for (int l = 0; l < Drafter::kLayers; ++l) {
+      layout.dk[l] = state.Fixed(kv_row * ring);
+      layout.dv[l] = state.Fixed(kv_row * ring);
     }
-    layout.df = state.Fixed(2304 * 4);
+    layout.df = state.Fixed(2304 * 4);  // unused (DSpark's Markov vector)
   }
   return layout;
 }
@@ -2781,15 +2754,11 @@ std::unique_ptr<Session> Engine::NewSession() {
   s->dlogits_ = state.data<float>(layout.logits);
   s->vocab_ = weights_.config.n_vocab_text;
   if (impl_->dsp) {
-    for (int l = 0; l < impl_->dsp->layers(); ++l) {
+    for (int l = 0; l < Drafter::kLayers; ++l) {
       s->draft_.k[l] = state.data(layout.dk[l]);
       s->draft_.v[l] = state.data(layout.dv[l]);
-      s->draft_.cap[l] = impl_->dsp->window_layer(l) ? ring : max_context_;
-      s->draft_.window[l] = impl_->dsp->window_layer(l);
-      if (!impl_->dsp->window_layer(l)) {
-        s->regions_.push_back(state.region(layout.dk[l]));
-        s->regions_.push_back(state.region(layout.dv[l]));
-      }
+      s->draft_.cap[l] = ring;
+      s->draft_.window[l] = true;
     }
     s->draft_.f = state.data<float>(layout.df);
   }
@@ -3037,7 +3006,7 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
   const auto& w = weights_;
   if (static_cast<int>(w.token_embd.type) != kk::kTQ8_0 || !I.head_fast) {
     if (error)
-      *error = "DSpark needs the Q8_0 token embedding and LM head";
+      *error = "DFlash2 needs the Q8_0 token embedding and LM head";
     return false;
   }
   Drafter::Target t{};
@@ -3052,18 +3021,13 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
     return false;
   {
     const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-    if (d->dflash2()) {
-      // F16 features and the dense injection's scratch
-      if (I.p_feat16 == nullptr)
-        I.p_feat16 = reinterpret_cast<_Float16*>(I.NewBuf(
-            static_cast<std::size_t>(ubatch_) * Drafter::kFeatureFloats / 2));
-      d->SetPrefillScratch(
-          I.NewBuf(Drafter::PrefillScratchFloats(static_cast<int>(ubatch_))),
-          static_cast<int>(ubatch_));
-    } else if (I.p_feat == nullptr) {
-      I.p_feat =
-          I.NewBuf(static_cast<std::size_t>(ubatch_) * Drafter::kFeatureFloats);
-    }
+    // F16 features and the dense injection's scratch
+    if (I.p_feat16 == nullptr)
+      I.p_feat16 = reinterpret_cast<_Float16*>(I.NewBuf(
+          static_cast<std::size_t>(ubatch_) * Drafter::kFeatureFloats / 2));
+    d->SetPrefillScratch(
+        I.NewBuf(Drafter::PrefillScratchFloats(static_cast<int>(ubatch_))),
+        static_cast<int>(ubatch_));
     if (I.cp_draft_f == nullptr)
       I.cp_draft_f = I.NewBuf(kMaxPassCheckpoints * kEmbd);
   }
@@ -3073,7 +3037,7 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
   weight_bytes_ += I.dsp->weight_bytes();
   // window rings hold the drafter's windows too
   ring_window_ = std::max<std::uint32_t>(
-      1024, static_cast<std::uint32_t>(I.dsp->window_rows()));
+      1024, static_cast<std::uint32_t>(Drafter::kWindow));
   return true;
 }
 
@@ -3312,13 +3276,13 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
     if (s.hooks_ != nullptr)
       s.hooks_->BeforeWrite(s.pos_, s.pos_ + n);
     s.BackRows(s.pos_, s.pos_ + n);
-    // The windowed DFlash2 drafter reads only the rows within its window
-    // before a checkpoint or the end of the pass: the ubatch injects those
-    // ranges (after a skipped row the context restarts, and every window it
-    // is read through is whole: the same drafts). Other drafters: all rows.
+    // The windowed drafter reads only the rows within its window before a
+    // checkpoint or the end of the pass: the ubatch injects those ranges
+    // (after a skipped row the context restarts, and every window it is read
+    // through is whole: the same drafts).
     std::vector<std::pair<int, int>> ranges;  // ubatch rows, ascending
-    if (impl_->dsp && impl_->dsp->dflash2()) {
-      const std::size_t win = impl_->dsp->window_rows();
+    if (impl_->dsp) {
+      const std::size_t win = Drafter::kWindow;
       auto need = [&](std::size_t e) {
         if (e <= u_start)
           return;
@@ -3340,8 +3304,6 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
           ranges[m++] = r;
       }
       ranges.resize(m);
-    } else if (impl_->dsp) {
-      ranges.emplace_back(0, static_cast<int>(n));
     }
     // The drafter context's first position at the end of the range holding
     // local row r (each range after a skipped row restarts it).

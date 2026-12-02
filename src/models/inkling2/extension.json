@@ -24,12 +24,10 @@
       "target": "gufo_inkling2_hip",
       "entry": "inkling2_provider_register",
       "speculative": [
-        "dspark",
         "dflash2"
       ],
       "serving": {
         "draft_options": {
-          "dspark": "--dspark-model",
           "dflash2": "--dflash-model"
         }
       }
@@ -67,18 +65,6 @@
           ]
         },
         {
-          "role": "dspark",
-          "option": "--dspark-model",
-          "install": "optional",
-          "source": {
-            "hf": "unsloth/Inkling-2-Mini-GGUF",
-            "revision": "8078d149286eec7193795413b9e0643da6d11fa1"
-          },
-          "include": [
-            "dspark-Inkling-2-Mini-Q8_0.gguf"
-          ]
-        },
-        {
           "role": "dflash2",
           "option": "--dflash-model",
           "install": "default",
@@ -106,19 +92,6 @@
         "inkling2"
       ],
       "help": "DFlash2 draft model path for speculative decoding"
-    },
-    {
-      "name": "--dspark-model",
-      "type": "path",
-      "commands": [
-        "serve",
-        "bench",
-        "prompt"
-      ],
-      "providers": [
-        "inkling2"
-      ],
-      "help": "DSpark draft model path for speculative decoding"
     }
   ],
   "targets": {
@@ -170,13 +143,6 @@
       "role": "test"
     },
     "inkling2_spec_test": {
-      "requires": [
-        "hip",
-        "testing"
-      ],
-      "role": "test"
-    },
-    "inkling2_dspark_head_test": {
       "requires": [
         "hip",
         "testing"

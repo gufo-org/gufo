@@ -1,6 +1,6 @@
-// Speculative verification and DSpark against one-token decoding (GPU).
+// Speculative verification and drafting against one-token decoding (GPU).
 //
-//   inkling2_spec_test --model GGUF [--dspark DRAFT.gguf] [--ids IDS]
+//   inkling2_spec_test --model GGUF [--draft DRAFT.gguf] [--ids IDS]
 //                      [--prompt 600] [--tokens 48]
 //
 // 1. A reference session decodes --tokens greedy tokens one at a time. Another
@@ -9,7 +9,7 @@
 //    the rows up to it (CommitVerify). Every kept row's logits, and those of a
 //    one-token decode after the last commit, must equal the reference's byte
 //    for byte.
-// 2. With --dspark: greedy speculative decoding of a real chat prompt with the
+// 2. With --draft: greedy speculative decoding of a real chat prompt with the
 //    drafter's proposals must produce plain decoding's tokens and keep at
 //    least --min-acceptance of the proposals.
 // 3. Several sessions at different positions (different attention buckets)
@@ -51,16 +51,16 @@ std::int32_t Argmax(std::span<const float> l) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string model, dspark, ids_in;
+  std::string model, draft, ids_in;
   int prompt = 600, tokens = 48;
-  double min_acceptance = 0.2;  // 26% on the built-in prompt (UD-Q4_K_XL)
+  double min_acceptance = 0.2;  // 63.5% on the built-in prompt (UD-Q4_K_XL)
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (k == "--model")
       model = next();
-    else if (k == "--dspark")
-      dspark = next();
+    else if (k == "--draft")
+      draft = next();
     else if (k == "--ids")
       ids_in = next();
     else if (k == "--prompt")
@@ -104,8 +104,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;
   }
-  if (!dspark.empty() && !engine->AttachDrafter(dspark, &err)) {
-    std::fprintf(stderr, "dspark: %s\n", err.c_str());
+  if (!draft.empty() && !engine->AttachDrafter(draft, &err)) {
+    std::fprintf(stderr, "draft: %s\n", err.c_str());
     return 1;
   }
   const std::size_t V = engine->config().n_vocab_text;
@@ -219,8 +219,8 @@ int main(int argc, char** argv) {
     want.push_back(Argmax(ref->logits()));
   }
 
-  // 2 to 8 rows (DSpark), and the wide copy steps (int8 WMMA projections,
-  // grouped MoE, chunked attention)
+  // 2 to 8 rows (a draft cycle), and the wide copy steps (int8 WMMA
+  // projections, grouped MoE, chunked attention)
   for (int R : {2, 3, 4, 5, 6, 7, 8, 9, 16, 33, 64}) {
     auto sp = engine->NewSession();
     engine->Forward(*sp, p);
@@ -369,7 +369,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  if (!dspark.empty()) {
+  if (!draft.empty()) {
     // a real chat prompt: filler tokens would give the drafter nothing to
     // predict
     auto tok = inkling2::text::Tokenizer::CreateFromGguf(*reader, &err);
@@ -429,12 +429,12 @@ int main(int argc, char** argv) {
         drafted ? static_cast<double>(accepted) / static_cast<double>(drafted)
                 : 0.0;
     std::printf(
-        "dspark: %d tokens, %d equal to plain decoding, %ld of %ld "
+        "draft: %d tokens, %d equal to plain decoding, %ld of %ld "
         "proposals accepted (%.1f%%, at least %.1f%% required)\n",
         n, same, accepted, drafted, 100.0 * rate, 100.0 * min_acceptance);
     failures += same != n || rate < min_acceptance;
   }
-  if (!dspark.empty()) {
+  if (!draft.empty()) {
     // proposals of several sessions in one drafter pass equal lone ones
     std::vector<std::unique_ptr<gufo::models::inkling2::Session>> ss;
     std::vector<std::int32_t> anchors;

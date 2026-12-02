@@ -51,8 +51,8 @@ Each holds bit for bit and is checked by a test:
 | A restore continues as the uninterrupted session, also into a used slot | `inkling2_cache_test`, 48 tokens after 8,792 |
 | Layered prefill, with decodes or prefills in its yields, equals an unsplit run | `inkling2_cache_test`, `inkling2_spec_test` (7 sessions decoding in an 8th's yields) |
 | Batched decode of 2–8 sessions equals each session alone | `inkling2_spec_test`, `inkling2_bench --verify` |
-| DSpark verification rows (2–64) equal one-token decodes; greedy and seeded sampled DSpark output equals AR | `inkling2_spec_test --dspark`, `inkling2_bench --spec`; HTTP hashes |
-| The drafter's proposals after a restore equal those of a session that prefilled | `inkling2_cache_test --dspark` |
+| Verification rows (2–64) equal one-token decodes; greedy and seeded sampled drafted output equals AR | `inkling2_spec_test --draft`, `inkling2_bench --spec`; HTTP hashes |
+| The drafter's proposals after a restore equal those of a session that prefilled | `inkling2_cache_test --draft` |
 
 Chunk invariance needs two kernel rules on gfx1151. First, prefill attention's
 16-key softmax steps start at absolute multiples of 16. Second,
