@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 
+#include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/state_page_pool.hpp"
 #include "src/runtime/hip/state_shared_page.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -34,12 +35,6 @@ void SetError(std::string* error, const char* message) {
   *bytes = (shape.segments - 1) * *stride + run;
   return *bytes <= kMax - kPageBytes;
 }
-
-// RemapBarrier::Stamp() of the last region that gave its address range
-// back. The driver may hand the same range to the next region, whose pages
-// would then be mapped where others were unmapped: a region created before
-// a barrier has run since runs the barrier first.
-std::atomic<std::uint64_t> freed_at{0};
 
 // Demand-mapped regions by base address, for Region::Find().
 std::mutex registry_mutex;
@@ -86,9 +81,8 @@ std::shared_ptr<Region> Region::Create(
   }
   if (auto pool = PagePool::ForDevice(device)) {
     const std::size_t reserved = RoundUpToPage(region->bytes_);
-    void* base = nullptr;
-    if (hipMemAddressReserve(&base, reserved, kPageBytes, nullptr, 0) ==
-        hipSuccess) {
+    std::uint64_t freed_at = 0;
+    if (void* const base = ReserveAddresses(reserved, &freed_at)) {
       region->pool_ = std::move(pool);
       region->base_ = static_cast<std::uint8_t*>(base);
       region->reserved_bytes_ = RegionPageBytes(shape, shape.rows);
@@ -98,12 +92,13 @@ std::shared_ptr<Region> Region::Create(
       region->shared_until_.resize(reserved / kPageBytes);
       region->written_here_.resize(reserved / kPageBytes);
       region->unmapped_at_.resize(reserved / kPageBytes);
-      // Sessions are created at load and between requests, never mid-pass.
-      if (!RemapBarrier::Clean(freed_at.load(std::memory_order_acquire)) &&
-          !RemapBarrier::Settle()) {
+      // The addresses may have had another owner's pages, which the device
+      // reaches until a barrier. Sessions are created at load and between
+      // requests, never mid-pass.
+      if (!RemapBarrier::Clean(freed_at) && !RemapBarrier::Settle()) {
         // Nothing of the region exists yet, the ledger included: give the
         // range back so the destructor has nothing to undo.
-        (void)hipMemAddressFree(base, reserved);
+        FreeAddresses(base, reserved, 0);
         region->base_ = nullptr;
         SetError(error,
                  "state region address not settled: the remap "
@@ -131,7 +126,6 @@ std::shared_ptr<Region> Region::Create(
       }
       return region;
     }
-    (void)hipGetLastError();
   }
   // No virtual memory management, or no address range: the whole buffer,
   // zeroed like the demand-mapped pages and the buffers regions replace.
@@ -171,9 +165,14 @@ Region::~Region() {
   // with their sessions, at shutdown or between requests, never mid-pass.
   UnmapMarked(mapped_, false);
   (void)hipGetLastError();
-  freed_at.store(RemapBarrier::Stamp(), std::memory_order_release);
   StateLedger::Process().RemoveReserved(reserved_bytes_);
-  (void)hipMemAddressFree(base_, pages_.size() * kPageBytes);
+  // Each address that had a page took its stamp after the unmap returned (a
+  // barrier that began before it may have flushed before the page tables
+  // changed); 0 when none had one.
+  std::uint64_t unmapped_at = 0;
+  for (const auto stamp : unmapped_at_)
+    unmapped_at = std::max(unmapped_at, stamp);
+  FreeAddresses(base_, pages_.size() * kPageBytes, unmapped_at);
 }
 
 std::size_t Region::CoveredRows(std::size_t pages_end_bytes,

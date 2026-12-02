@@ -39,7 +39,8 @@ public:
   [[nodiscard]] void* Take(std::size_t bytes, std::size_t resident,
                            std::string* error);
   /// Backs [pointer, pointer + bytes) for the arena's life, for buffers
-  /// carved together (sub-buffers of one Take).
+  /// carved together (sub-buffers of one Take). Runs the remap barrier first
+  /// where other pages left these addresses; false when it fails.
   [[nodiscard]] bool MapResident(const void* pointer, std::size_t bytes,
                                  std::string* error);
 
@@ -83,7 +84,8 @@ private:
   std::vector<Run> transient_runs_;
   bool transient_mapped_{false};
   /// RemapBarrier::Stamp() of the last ReleaseTransient() that unmapped
-  /// rows; 0 before the first.
+  /// rows; before the first, the stamp the addresses were reserved with
+  /// (ReserveAddresses()). Pages mapped while it is not clean settle first.
   std::uint64_t released_at_{0};
 };
 

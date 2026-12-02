@@ -100,10 +100,11 @@ struct PageParkStats {
 /// rewinds (it then copies the page it writes) or is given to another
 /// conversation, so a checkpoint's rows cost no copy and no second page.
 ///
-/// An address is used for another page only after a barrier has run since
-/// its unmap (mem::RemapBarrier): until then the device would still
-/// reach the page that left. Mapping never waits for the device; unmapping
-/// does. A parked page that
+/// The device reaches a page parked at an address only after a barrier has
+/// run since that address lost its last page (mem::RemapBarrier): until
+/// then it would still reach the page that left. Park() takes addresses
+/// whose barrier ran where it has them, and runs one itself otherwise.
+/// Mapping never waits for the device; unmapping does. A parked page that
 /// is released keeps its mapping until Sweep(), which the owner calls only
 /// where no GPU work is in flight (measured on gfx1151: one unmap call
 /// beside running kernels waits for them to end, 0.02 s to several seconds;
@@ -120,9 +121,13 @@ public:
   PagePark(const PagePark&) = delete;
   PagePark& operator=(const PagePark&) = delete;
 
-  /// `page` at its park address, mapped there now if it was not. One page
+  /// `page` at its park address, mapped there now if it was not, and
+  /// readable by the device: a remap barrier still pending, for this
+  /// address or another, runs first (PagePool::SettleBarrier()). One page
   /// has one address however often it is parked. Null when the driver
-  /// refuses the mapping or the address space is used up.
+  /// refuses the mapping, the address space is used up or that barrier
+  /// fails. Call it as SettleRemaps(): on the thread that runs the model,
+  /// between its launches.
   [[nodiscard]] std::shared_ptr<ParkedPage> Park(
       const std::shared_ptr<SharedPage>& page);
   /// The parked page whose range holds `address`, or null.
@@ -144,6 +149,9 @@ public:
 private:
   friend class ParkedPage;
   enum class Slot : std::uint8_t { kClean, kLive, kStale };
+  /// Park() under the park's lock, without the barrier.
+  [[nodiscard]] std::shared_ptr<ParkedPage> ParkLocked(
+      const std::shared_ptr<SharedPage>& page);
   void Release(std::size_t slot, SharedPage* page) noexcept;
   [[nodiscard]] std::byte* Address(std::size_t slot) const noexcept {
     return chunks_[slot / kChunkPages] + slot % kChunkPages * kPageBytes;
@@ -152,11 +160,15 @@ private:
   std::shared_ptr<PagePool> pool_;
   mutable std::mutex mutex_;
   std::vector<std::byte*> chunks_;
+  /// Per chunk, the stamp of the ranges given back before it was reserved
+  /// (ReserveAddresses()): its addresses are new to the park, but not to
+  /// the device until a barrier after it.
+  std::vector<std::uint64_t> chunk_freed_at_;
   std::vector<Slot> slots_;
   std::vector<std::weak_ptr<ParkedPage>> parked_;
   /// Unmapped addresses, oldest first, with RemapBarrier::Stamp() of their
-  /// unmap: one is used again only once it is clean (RemapBarrier::Clean),
-  /// so a parked page is readable by the device as soon as it is parked.
+  /// unmap: one is used again once it is clean (RemapBarrier::Clean), or
+  /// before when the park has no other, with Park()'s barrier.
   std::deque<std::pair<std::size_t, std::uint64_t>> clean_;
   std::vector<std::size_t> stale_;
   std::unordered_map<SharedPage*, std::size_t> by_page_;
