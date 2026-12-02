@@ -1,5 +1,6 @@
 //! The C ABI: the host table and `gufo_cli_main`; see include/gufo/cli.h.
 
+use std::ffi::c_void;
 use std::io::{self, Write};
 
 use gufo_extension_manager::{
@@ -7,7 +8,9 @@ use gufo_extension_manager::{
     model_resolve_arguments, model_run,
 };
 
-use crate::dispatch::{Command, Host, dispatch};
+use crate::dispatch::{Command, Host, Registry, dispatch};
+use crate::provider::Declared;
+use crate::{decide, speak, transcribe, video};
 
 /// `GufoCliBytes`: a byte range borrowed for the call.
 pub use gufo_ffi::Text as GufoCliBytes;
@@ -16,6 +19,133 @@ pub type GufoCliCommandFn =
     Option<unsafe extern "C" fn(args: *const GufoCliBytes, count: usize) -> i32>;
 pub type GufoCliBannerFn = Option<unsafe extern "C" fn(options: *const GufoCliBytes, count: usize)>;
 pub type GufoCliPrintFn = Option<unsafe extern "C" fn()>;
+pub type GufoCliOpenRegistryFn = Option<unsafe extern "C" fn() -> *mut c_void>;
+pub type GufoCliCloseRegistryFn = Option<unsafe extern "C" fn(registry: *mut c_void)>;
+
+/// An option a provider declares for a command.
+#[repr(C)]
+pub struct GufoCliProviderOption {
+    pub name: GufoCliBytes,
+    pub boolean: bool,
+    pub value_hint: GufoCliBytes,
+    pub description: GufoCliBytes,
+}
+
+pub type GufoCliProviderOptionFn =
+    Option<unsafe extern "C" fn(context: *mut c_void, option: *const GufoCliProviderOption)>;
+pub type GufoCliProviderOptionsFn = Option<
+    unsafe extern "C" fn(
+        registry: *mut c_void,
+        command: GufoCliBytes,
+        context: *mut c_void,
+        add: GufoCliProviderOptionFn,
+    ),
+>;
+pub type GufoCliParseFloatFn =
+    Option<unsafe extern "C" fn(text: GufoCliBytes, value: *mut f32) -> bool>;
+
+#[repr(C)]
+pub struct GufoCliDecideRequest {
+    pub model: GufoCliBytes,
+    pub mmproj: GufoCliBytes,
+    pub request: GufoCliBytes,
+    pub context: u64,
+    pub jsonl: bool,
+    pub provider_options: *const GufoCliBytes,
+    pub provider_option_count: usize,
+}
+
+#[repr(C)]
+pub struct GufoCliTranscribeRequest {
+    pub model: GufoCliBytes,
+    pub mmproj: GufoCliBytes,
+    pub audio: GufoCliBytes,
+    pub language: GufoCliBytes,
+    pub prompt: GufoCliBytes,
+    pub format: GufoCliBytes,
+    pub max_tokens: u64,
+    pub context: u64,
+    pub repeat: u64,
+    pub warmup: u64,
+    pub live: bool,
+    pub positionals: *const GufoCliBytes,
+    pub positional_count: usize,
+    pub provider_options: *const GufoCliBytes,
+    pub provider_option_count: usize,
+}
+
+#[repr(C)]
+pub struct GufoCliSpeakRequest {
+    pub model: GufoCliBytes,
+    pub mmproj: GufoCliBytes,
+    pub text: GufoCliBytes,
+    pub audio: GufoCliBytes,
+    pub mode: GufoCliBytes,
+    pub system: GufoCliBytes,
+    pub tools: GufoCliBytes,
+    pub reasoning: bool,
+    pub language: GufoCliBytes,
+    pub voice: GufoCliBytes,
+    pub output: GufoCliBytes,
+    pub format: GufoCliBytes,
+    pub max_frames: u64,
+    pub context: u64,
+    pub temperature: f32,
+    pub top_k: i32,
+    pub seed: u64,
+    pub positionals: *const GufoCliBytes,
+    pub positional_count: usize,
+}
+
+/// An `int` override; `set` false keeps the preset's value.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoCliVideoOverride {
+    pub set: bool,
+    pub value: i32,
+}
+
+#[repr(C)]
+pub struct GufoCliVideoRequest {
+    pub model: GufoCliBytes,
+    pub output: GufoCliBytes,
+    pub preset: GufoCliBytes,
+    pub first_frame: GufoCliBytes,
+    pub last_frame: GufoCliBytes,
+    pub seed: u64,
+    pub width: GufoCliVideoOverride,
+    pub height: GufoCliVideoOverride,
+    pub output_width: GufoCliVideoOverride,
+    pub output_height: GufoCliVideoOverride,
+    pub frames: GufoCliVideoOverride,
+    pub steps: GufoCliVideoOverride,
+    pub blocks: GufoCliVideoOverride,
+    pub reuse: GufoCliVideoOverride,
+    pub kernel: GufoCliBytes,
+    pub has_selected_frames: bool,
+    pub selected_frames: GufoCliBytes,
+    pub frames_dir: GufoCliBytes,
+    pub latents_dir: GufoCliBytes,
+    pub no_audio: bool,
+    pub no_mux: bool,
+    pub has_manifest: bool,
+    pub manifest: GufoCliBytes,
+    pub parameters: GufoCliBytes,
+    pub report: GufoCliBytes,
+    pub profile: bool,
+    pub prompt: GufoCliBytes,
+}
+
+pub type GufoCliDecideFn = Option<
+    unsafe extern "C" fn(registry: *mut c_void, request: *const GufoCliDecideRequest) -> i32,
+>;
+pub type GufoCliTranscribeFn = Option<
+    unsafe extern "C" fn(registry: *mut c_void, request: *const GufoCliTranscribeRequest) -> i32,
+>;
+pub type GufoCliSpeakFn = Option<unsafe extern "C" fn(request: *const GufoCliSpeakRequest) -> i32>;
+pub type GufoCliVideoFn = Option<
+    unsafe extern "C" fn(request: *const GufoCliVideoRequest, print_usage: *mut bool) -> i32,
+>;
 
 #[repr(C)]
 pub struct GufoCliHost {
@@ -29,15 +159,19 @@ pub struct GufoCliHost {
     pub prompt: GufoCliCommandFn,
     pub chat: GufoCliCommandFn,
     pub bench: GufoCliCommandFn,
-    pub video: GufoCliCommandFn,
-    pub transcribe: GufoCliCommandFn,
-    pub speak: GufoCliCommandFn,
-    pub decide: GufoCliCommandFn,
     pub diagnose: GufoCliCommandFn,
     pub probe: GufoCliCommandFn,
     pub extension_config: *const GufoExtensionConfig,
     pub extension_host: *const GufoExtensionHost,
     pub disable_extension_modules: GufoCliPrintFn,
+    pub open_registry: GufoCliOpenRegistryFn,
+    pub close_registry: GufoCliCloseRegistryFn,
+    pub provider_options: GufoCliProviderOptionsFn,
+    pub parse_float: GufoCliParseFloatFn,
+    pub decide: GufoCliDecideFn,
+    pub transcribe: GufoCliTranscribeFn,
+    pub speak: GufoCliSpeakFn,
+    pub video: GufoCliVideoFn,
 }
 
 /// The host after its byte ranges and callbacks were checked.
@@ -58,10 +192,6 @@ impl CheckedHost<'_> {
             Command::Prompt => host.prompt,
             Command::Chat => host.chat,
             Command::Bench => host.bench,
-            Command::Video => host.video,
-            Command::Transcribe => host.transcribe,
-            Command::Speak => host.speak,
-            Command::Decide => host.decide,
             Command::Diagnose => host.diagnose,
             Command::Probe => host.probe,
         }
@@ -94,6 +224,37 @@ impl CheckedHost<'_> {
 
 fn texts(args: &[&[u8]]) -> Vec<GufoCliBytes> {
     args.iter().map(|arg| GufoCliBytes::new(arg)).collect()
+}
+
+fn owned_texts(args: &[Vec<u8>]) -> Vec<GufoCliBytes> {
+    args.iter().map(|arg| GufoCliBytes::new(arg)).collect()
+}
+
+fn video_override(value: Option<i32>) -> GufoCliVideoOverride {
+    GufoCliVideoOverride { set: value.is_some(), value: value.unwrap_or(0) }
+}
+
+/// Collects the options `provider_options` reports.
+///
+/// # Safety
+/// `context` is the `Vec<Declared>` the call lends; `option` points to a
+/// valid value whose byte ranges are readable for the call.
+#[allow(unsafe_code)]
+unsafe extern "C" fn add_provider_option(
+    context: *mut c_void,
+    option: *const GufoCliProviderOption,
+) {
+    // SAFETY: as the caller guarantees; nothing here unwinds but allocation
+    // failure, which aborts.
+    let (declared, option) = unsafe { (&mut *context.cast::<Vec<Declared>>(), &*option) };
+    // SAFETY: as the caller guarantees.
+    let bytes = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default().to_vec();
+    declared.push(Declared {
+        name: bytes(option.name),
+        boolean: option.boolean,
+        hint: bytes(option.value_hint),
+        description: bytes(option.description),
+    });
 }
 
 /// Rust's buffered output goes out before C++ writes to the same streams.
@@ -162,6 +323,154 @@ impl Host for CheckedHost<'_> {
         let result = unsafe { model_run(args, host.extension_config, host.extension_host) };
         self.finish(result, b"model")
     }
+    fn open_registry(&self) -> Registry {
+        flush();
+        let open = self.host.open_registry.expect("checked by gufo_cli_main");
+        // SAFETY: the host's callback.
+        Registry(unsafe { open() })
+    }
+    fn close_registry(&self, registry: Registry) {
+        flush();
+        let close = self.host.close_registry.expect("checked by gufo_cli_main");
+        // SAFETY: the host's callback with the registry it opened.
+        unsafe { close(registry.0) }
+    }
+    fn provider_options(&self, registry: &Registry, command: &[u8]) -> Vec<Declared> {
+        let mut declared: Vec<Declared> = Vec::new();
+        let list = self.host.provider_options.expect("checked by gufo_cli_main");
+        // SAFETY: the host's callback with its registry; `declared` and
+        // `command` outlive the call.
+        unsafe {
+            list(
+                registry.0,
+                GufoCliBytes::new(command),
+                (&raw mut declared).cast(),
+                Some(add_provider_option),
+            );
+        }
+        declared
+    }
+    fn parse_float(&self, text: &[u8]) -> Option<f32> {
+        let parse = self.host.parse_float.expect("checked by gufo_cli_main");
+        let mut value = 0.0f32;
+        // SAFETY: the host's callback; `text` and `value` outlive the call.
+        unsafe { parse(GufoCliBytes::new(text), &mut value) }.then_some(value)
+    }
+    fn decide(&self, registry: &Registry, request: &decide::Request) -> i32 {
+        let options = owned_texts(&request.provider_options);
+        let request = GufoCliDecideRequest {
+            model: GufoCliBytes::new(&request.model),
+            mmproj: GufoCliBytes::new(&request.mmproj),
+            request: GufoCliBytes::new(&request.request),
+            context: request.context,
+            jsonl: request.jsonl,
+            provider_options: options.as_ptr(),
+            provider_option_count: options.len(),
+        };
+        flush();
+        let run = self.host.decide.expect("checked by gufo_cli_main");
+        // SAFETY: the host's callback; the request and its ranges outlive
+        // the call.
+        unsafe { run(registry.0, &request) }
+    }
+    fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32 {
+        let positionals = owned_texts(&request.positionals);
+        let options = owned_texts(&request.provider_options);
+        let request = GufoCliTranscribeRequest {
+            model: GufoCliBytes::new(&request.model),
+            mmproj: GufoCliBytes::new(&request.mmproj),
+            audio: GufoCliBytes::new(&request.audio),
+            language: GufoCliBytes::new(&request.language),
+            prompt: GufoCliBytes::new(&request.prompt),
+            format: GufoCliBytes::new(&request.format),
+            max_tokens: request.max_tokens,
+            context: request.context,
+            repeat: request.repeat,
+            warmup: request.warmup,
+            live: request.live,
+            positionals: positionals.as_ptr(),
+            positional_count: positionals.len(),
+            provider_options: options.as_ptr(),
+            provider_option_count: options.len(),
+        };
+        flush();
+        let run = self.host.transcribe.expect("checked by gufo_cli_main");
+        // SAFETY: as in `decide`.
+        unsafe { run(registry.0, &request) }
+    }
+    fn speak(&self, request: &speak::Request) -> i32 {
+        let positionals = owned_texts(&request.positionals);
+        let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
+        let request = GufoCliSpeakRequest {
+            model: text(&request.model),
+            mmproj: text(&request.mmproj),
+            text: text(&request.text),
+            audio: text(&request.audio),
+            mode: text(&request.mode),
+            system: text(&request.system),
+            tools: text(&request.tools),
+            reasoning: request.reasoning,
+            language: text(&request.language),
+            voice: text(&request.voice),
+            output: text(&request.output),
+            format: text(&request.format),
+            max_frames: request.max_frames,
+            context: request.context,
+            temperature: request.temperature,
+            top_k: request.top_k,
+            seed: request.seed,
+            positionals: positionals.as_ptr(),
+            positional_count: positionals.len(),
+        };
+        flush();
+        let run = self.host.speak.expect("checked by gufo_cli_main");
+        // SAFETY: as in `decide`.
+        unsafe { run(&request) }
+    }
+    fn video(&self, request: &video::Request) -> (i32, bool) {
+        let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
+        let optional = |bytes: &Option<Vec<u8>>| match bytes {
+            Some(bytes) => (true, GufoCliBytes::new(bytes)),
+            None => (false, GufoCliBytes::EMPTY),
+        };
+        let (has_selected_frames, selected_frames) = optional(&request.selected_frames);
+        let (has_manifest, manifest) = optional(&request.manifest);
+        let request = GufoCliVideoRequest {
+            model: text(&request.model),
+            output: text(&request.output),
+            preset: text(&request.preset),
+            first_frame: text(&request.first_frame),
+            last_frame: text(&request.last_frame),
+            seed: request.seed,
+            width: video_override(request.width),
+            height: video_override(request.height),
+            output_width: video_override(request.output_width),
+            output_height: video_override(request.output_height),
+            frames: video_override(request.frames),
+            steps: video_override(request.steps),
+            blocks: video_override(request.blocks),
+            reuse: video_override(request.reuse),
+            kernel: text(&request.kernel),
+            has_selected_frames,
+            selected_frames,
+            frames_dir: text(&request.frames_dir),
+            latents_dir: text(&request.latents_dir),
+            no_audio: request.no_audio,
+            no_mux: request.no_mux,
+            has_manifest,
+            manifest,
+            parameters: text(&request.parameters),
+            report: text(&request.report),
+            profile: request.profile,
+            prompt: text(&request.prompt),
+        };
+        flush();
+        let run = self.host.video.expect("checked by gufo_cli_main");
+        let mut print_usage = false;
+        // SAFETY: as in `decide`; `print_usage` outlives the call.
+        let code = unsafe { run(&request, &mut print_usage) };
+        (code, print_usage)
+    }
     fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32> {
         let mut resolved: Vec<Vec<u8>> = args.iter().map(|arg| arg.to_vec()).collect();
         let host = self.host;
@@ -192,20 +501,17 @@ fn complete(host: &GufoCliHost) -> bool {
         && host.disable_extension_modules.is_some()
         && !host.extension_config.is_null()
         && !host.extension_host.is_null()
-        && [
-            host.serve,
-            host.prompt,
-            host.chat,
-            host.bench,
-            host.video,
-            host.transcribe,
-            host.speak,
-            host.decide,
-            host.diagnose,
-            host.probe,
-        ]
-        .iter()
-        .all(Option::is_some)
+        && host.open_registry.is_some()
+        && host.close_registry.is_some()
+        && host.provider_options.is_some()
+        && host.parse_float.is_some()
+        && host.decide.is_some()
+        && host.transcribe.is_some()
+        && host.speak.is_some()
+        && host.video.is_some()
+        && [host.serve, host.prompt, host.chat, host.bench, host.diagnose, host.probe]
+            .iter()
+            .all(Option::is_some)
 }
 
 /// # Safety
@@ -276,6 +582,66 @@ mod tests {
     }
     unsafe extern "C" fn banner(_: *const GufoCliBytes, _: usize) {}
     unsafe extern "C" fn print() {}
+    unsafe extern "C" fn open() -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    unsafe extern "C" fn close(_: *mut c_void) {}
+    unsafe extern "C" fn options(
+        _: *mut c_void,
+        command: GufoCliBytes,
+        context: *mut c_void,
+        add: GufoCliProviderOptionFn,
+    ) {
+        // SAFETY: the command bytes are lent for the call.
+        if unsafe { command.get() } != Some(&b"decide"[..]) {
+            return;
+        }
+        let option = GufoCliProviderOption {
+            name: GufoCliBytes::new(b"--level"),
+            boolean: false,
+            value_hint: GufoCliBytes::new(b"N"),
+            description: GufoCliBytes::new(b"(p)"),
+        };
+        // SAFETY: the sink and context the call lends.
+        unsafe { add.unwrap()(context, &option) };
+    }
+    unsafe extern "C" fn float(text: GufoCliBytes, value: *mut f32) -> bool {
+        // SAFETY: lent for the call.
+        let text = unsafe { text.get() }.unwrap();
+        match std::str::from_utf8(text).ok().and_then(|text| text.parse().ok()) {
+            Some(parsed) => {
+                // SAFETY: the out parameter of the call.
+                unsafe { *value = parsed };
+                true
+            }
+            None => false,
+        }
+    }
+    unsafe extern "C" fn decide(_: *mut c_void, request: *const GufoCliDecideRequest) -> i32 {
+        // SAFETY: lent for the call.
+        let request = unsafe { &*request };
+        // SAFETY: as above.
+        let options =
+            unsafe { gufo_ffi::input(request.provider_options, request.provider_option_count) };
+        // SAFETY: as above.
+        let first = unsafe { options.unwrap()[0].get() }.unwrap();
+        assert_eq!(first, b"--level=4");
+        i32::try_from(request.context).unwrap()
+    }
+    unsafe extern "C" fn transcribe(_: *mut c_void, _: *const GufoCliTranscribeRequest) -> i32 {
+        21
+    }
+    unsafe extern "C" fn speak(request: *const GufoCliSpeakRequest) -> i32 {
+        // SAFETY: lent for the call.
+        let request = unsafe { &*request };
+        assert_eq!(request.temperature, 0.25);
+        request.top_k
+    }
+    unsafe extern "C" fn video(_: *const GufoCliVideoRequest, print_usage: *mut bool) -> i32 {
+        // SAFETY: the out parameter of the call.
+        unsafe { *print_usage = true };
+        2
+    }
 
     fn config() -> &'static GufoExtensionConfig {
         let empty = GufoExtensionBytes::EMPTY;
@@ -327,15 +693,19 @@ mod tests {
             prompt: Some(command),
             chat: Some(command),
             bench: Some(command),
-            video: Some(command),
-            transcribe: Some(command),
-            speak: Some(command),
-            decide: Some(command),
             diagnose: Some(command),
             probe: Some(command),
             extension_config: config(),
             extension_host: extension_host(),
             disable_extension_modules: Some(print),
+            open_registry: Some(open),
+            close_registry: Some(close),
+            provider_options: Some(options),
+            parse_float: Some(float),
+            decide: Some(decide),
+            transcribe: Some(transcribe),
+            speak: Some(speak),
+            video: Some(video),
         }
     }
 
@@ -353,6 +723,17 @@ mod tests {
     }
 
     #[test]
+    fn rust_commands_reach_their_typed_callbacks() {
+        assert_eq!(call(&[b"gufo", b"decide", b"-c", b"9", b"--level=4"], &host()), 9);
+        assert_eq!(call(&[b"gufo", b"transcribe", b"x.wav"], &host()), 21);
+        assert_eq!(
+            call(&[b"gufo", b"speak", b"--temperature=0.25", b"--top-k", b"-3"], &host()),
+            -3
+        );
+        assert_eq!(call(&[b"gufo", b"video", b"p"], &host()), 2);
+    }
+
+    #[test]
     fn extension_failures_print_through_the_extension_host() {
         // `list` needs the model sources, which this host leaves out.
         assert_eq!(call(&[b"gufo", b"model", b"list"], &host()), 1);
@@ -363,6 +744,9 @@ mod tests {
     fn rejects_invalid_input() {
         let mut missing = host();
         missing.disable_extension_modules = None;
+        assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
+        let mut missing = host();
+        missing.video = None;
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
         let mut unset = host();
         unset.extension_host = std::ptr::null();

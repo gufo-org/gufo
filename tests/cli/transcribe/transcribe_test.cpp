@@ -1,6 +1,5 @@
 #include "src/cli/transcribe/transcribe.hpp"
 
-#include <array>
 #include <gufo/ext/asr.hpp>
 #include <gufo/ext/registry.hpp>
 #include <iostream>
@@ -27,7 +26,7 @@ public:
 
 }  // namespace
 
-// Stand in for generated extension registration. The CLI must invoke it before
+// Stand in for generated extension registration, which must happen before
 // probing: this provider deliberately has no built-in Qwen provider ID.
 void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
   registry.AddAsrProvider({
@@ -45,11 +44,14 @@ int main(int argc, char** argv) {
   if (argc != 2) {
     return 2;
   }
-  const std::array<const char*, 4> args = {"--model", "test-model", "--audio",
-                                           argv[1]};
+  // src/cli/main.cpp opens the registry this way before the command line is
+  // read; the run probes the providers it registered.
+  gufo::ext::Registry registry;
+  gufo::ext::RegisterBuiltExtensions(registry);
   std::ostringstream output;
   auto* previous = std::cout.rdbuf(output.rdbuf());
-  const int status = gufo::cli::RunTranscribe(args);
+  const int status = gufo::cli::RunTranscribe(
+      registry, {.model = "test-model", .audio = argv[1]});
   std::cout.rdbuf(previous);
   if (status != 0 || !created || !transcribed ||
       output.str() != "registered ASR transcript\n") {

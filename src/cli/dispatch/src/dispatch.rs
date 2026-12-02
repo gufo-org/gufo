@@ -1,10 +1,13 @@
 //! Routes a command line to its command, as the C++ `main` did.
 
+use std::ffi::c_void;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use crate::args::os_string;
 use crate::help::print_help;
+use crate::provider::Declared;
+use crate::{decide, speak, transcribe, video};
 
 /// A command that still runs in C++ through the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,13 +16,22 @@ pub(crate) enum Command {
     Prompt,
     Chat,
     Bench,
+    Diagnose,
+    Probe,
+}
+
+/// A command written in Rust over a typed host call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RustCommand {
     Video,
     Transcribe,
     Speak,
     Decide,
-    Diagnose,
-    Probe,
 }
+
+/// The host's extension registry (`GufoCliRegistry`), open until
+/// `Host::close_registry`.
+pub(crate) struct Registry(pub(crate) *mut c_void);
 
 /// What the dispatcher needs from the C++ side.
 pub(crate) trait Host {
@@ -38,6 +50,18 @@ pub(crate) trait Host {
     /// The command line with each `--model <id>` of an installed model
     /// replaced by its path, or the exit code after the error was printed.
     fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32>;
+    /// Builds a registry of the built-in extensions, as each command did.
+    fn open_registry(&self) -> Registry;
+    fn close_registry(&self, registry: Registry);
+    /// The options providers in `registry` declare for `command`.
+    fn provider_options(&self, registry: &Registry, command: &[u8]) -> Vec<Declared>;
+    /// A `float` as `std::stof` reads the whole text, or `None`.
+    fn parse_float(&self, text: &[u8]) -> Option<f32>;
+    fn decide(&self, registry: &Registry, request: &decide::Request) -> i32;
+    fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32;
+    fn speak(&self, request: &speak::Request) -> i32;
+    /// The exit code, and whether the usage follows the error printed.
+    fn video(&self, request: &video::Request) -> (i32, bool);
     /// Runs `gufo eval` with the arguments after its name.
     fn eval(&self, args: &[&[u8]]) -> i32 {
         let paths = gufo_eval::EvalPaths {
@@ -58,10 +82,6 @@ fn path(bytes: &[u8]) -> Option<PathBuf> {
 const HELP_TOPICS: &[(&[u8], Command)] = &[
     (b"prompt", Command::Prompt),
     (b"bench", Command::Bench),
-    (b"video", Command::Video),
-    (b"transcribe", Command::Transcribe),
-    (b"speak", Command::Speak),
-    (b"decide", Command::Decide),
     (b"chat", Command::Chat),
     (b"probe", Command::Probe),
     (b"diagnose", Command::Diagnose),
@@ -73,24 +93,45 @@ const COMMANDS: &[(&[u8], Command)] = &[
     (b"diagnose", Command::Diagnose),
     (b"bench", Command::Bench),
     (b"prompt", Command::Prompt),
-    (b"video", Command::Video),
-    (b"transcribe", Command::Transcribe),
-    (b"speak", Command::Speak),
-    (b"decide", Command::Decide),
     (b"chat", Command::Chat),
     (b"serve", Command::Serve),
 ];
 
-fn find(table: &[(&[u8], Command)], name: &[u8]) -> Option<Command> {
+/// Commands written in Rust, by name.
+const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
+    (b"video", RustCommand::Video),
+    (b"transcribe", RustCommand::Transcribe),
+    (b"speak", RustCommand::Speak),
+    (b"decide", RustCommand::Decide),
+];
+
+fn run_rust(command: RustCommand, args: &[&[u8]], host: &impl Host) -> i32 {
+    match command {
+        RustCommand::Video => video::run(host, args),
+        RustCommand::Transcribe => transcribe::run(host, args),
+        RustCommand::Speak => speak::run(host, args),
+        RustCommand::Decide => decide::run(host, args),
+    }
+}
+
+fn find<T: Copy>(table: &[(&[u8], T)], name: &[u8]) -> Option<T> {
     table.iter().find(|(key, _)| *key == name).map(|&(_, command)| command)
 }
 
-fn error(parts: &[&[u8]]) {
+/// Writes `parts` to standard error, as `std::cerr` did.
+pub(crate) fn error(parts: &[&[u8]]) {
     let mut err = io::stderr().lock();
     for part in parts {
         let _ = err.write_all(part);
     }
     let _ = err.flush();
+}
+
+/// Writes `text` to standard output and flushes it.
+pub(crate) fn print(text: &[u8]) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text);
+    let _ = out.flush();
 }
 
 fn print_version(host: &impl Host) {
@@ -147,6 +188,9 @@ fn route(args: &[&[u8]], host: &impl Host) -> i32 {
         b"model" => return host.model(rest),
         _ => {}
     }
+    if let Some(command) = find(RUST_COMMANDS, first) {
+        return run_rust(command, rest, host);
+    }
     if let Some(command) = find(COMMANDS, first) {
         return host.run(command, rest);
     }
@@ -174,6 +218,9 @@ fn help(program: &[u8], topics: &[&[u8]], host: &impl Host) -> i32 {
     }
     if topic == b"eval" {
         return host.eval(&[HELP]);
+    }
+    if let Some(command) = find(RUST_COMMANDS, topic) {
+        return run_rust(command, &[HELP], host);
     }
     if let Some(command) = find(HELP_TOPICS, topic) {
         return host.run(command, &[HELP]);
@@ -242,6 +289,40 @@ mod tests {
             };
             Ok(args.iter().map(replace).collect())
         }
+        fn open_registry(&self) -> Registry {
+            self.calls.borrow_mut().push("open".into());
+            Registry(std::ptr::null_mut())
+        }
+        fn close_registry(&self, _: Registry) {
+            self.calls.borrow_mut().push("close".into());
+        }
+        fn provider_options(&self, _: &Registry, command: &[u8]) -> Vec<Declared> {
+            vec![Declared {
+                name: [&b"--"[..], command, b"-level"].concat(),
+                boolean: false,
+                hint: b"N".to_vec(),
+                description: b"(p)".to_vec(),
+            }]
+        }
+        fn parse_float(&self, text: &[u8]) -> Option<f32> {
+            std::str::from_utf8(text).ok()?.parse().ok()
+        }
+        fn decide(&self, _: &Registry, request: &decide::Request) -> i32 {
+            self.calls.borrow_mut().push(format!("{request:?}"));
+            11
+        }
+        fn transcribe(&self, _: &Registry, request: &transcribe::Request) -> i32 {
+            self.calls.borrow_mut().push(format!("{request:?}"));
+            12
+        }
+        fn speak(&self, request: &speak::Request) -> i32 {
+            self.calls.borrow_mut().push(format!("{request:?}"));
+            13
+        }
+        fn video(&self, request: &video::Request) -> (i32, bool) {
+            self.calls.borrow_mut().push(format!("{request:?}"));
+            (14, false)
+        }
     }
 
     fn run(args: &[&str]) -> (i32, Vec<String>) {
@@ -272,6 +353,49 @@ mod tests {
             assert_eq!(code, 7);
             assert_eq!(calls, vec![format!("banner {name} x"), format!("{command:?} x")]);
         }
+    }
+
+    #[test]
+    fn rust_commands_parse_into_typed_requests() {
+        let (code, calls) = run(&["gufo", "decide", "-m", "d", "--decide-level=2", "--jsonl"]);
+        assert_eq!(code, 11);
+        assert_eq!(calls[1], "open");
+        assert_eq!(
+            calls[2],
+            format!(
+                "{:?}",
+                decide::Request {
+                    model: b"d".to_vec(),
+                    mmproj: vec![],
+                    request: vec![],
+                    context: 8192,
+                    jsonl: true,
+                    provider_options: vec![b"--decide-level=2".to_vec()],
+                }
+            )
+        );
+        assert_eq!(calls[3], "close");
+        let (code, calls) = run(&["gufo", "transcribe", "a.wav", "-c", "64"]);
+        assert_eq!((code, calls.len()), (12, 4));
+        assert!(calls[2].contains("positionals: [[97, 46, 119, 97, 118]]"), "{}", calls[2]);
+        let (code, calls) = run(&["gufo", "speak", "--temperature", "0.5", "hi"]);
+        assert_eq!(code, 13);
+        assert!(calls[1].contains("temperature: 0.5") && calls[1].contains("top_k: 128"));
+        let (code, calls) = run(&["gufo", "video", "-m", "m", "a", "cat", "--frames", "39"]);
+        assert_eq!(code, 14);
+        assert_eq!(&calls[1..3], ["open", "close"]);
+        assert!(
+            calls[3].contains("frames: Some(39)")
+                && calls[3].contains("prompt: [97, 32, 99, 97, 116]")
+        );
+        // Parse errors and help stop before the host call.
+        assert_eq!(run(&["gufo", "decide", "--nope"]).0, 2);
+        assert_eq!(run(&["gufo", "speak", "--top-k", "x"]).0, 2);
+        assert_eq!(run(&["gufo", "help", "video"]), (0, vec!["open".into(), "close".into()]));
+        assert_eq!(
+            run(&["gufo", "help", "transcribe"]),
+            (0, vec!["open".into(), "open".into(), "close".into(), "close".into()])
+        );
     }
 
     #[test]

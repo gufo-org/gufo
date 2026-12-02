@@ -22,6 +22,15 @@ namespace gufo::cli {
 /// not delivered.
 class ProviderOptions {
 public:
+  /// One declared option as the help lists it.
+  struct Described {
+    std::string name;
+    bool boolean = false;
+    std::string value_hint;
+    /// The help text and the declaring providers.
+    std::string description;
+  };
+
   ProviderOptions(
       const ext::Registry& registry, std::string command,
       ext::Capability capability = ext::Capability::kTextGeneration);
@@ -30,6 +39,9 @@ public:
 
   /// Registers the declared options on `parser`; call after the core options.
   void Register(ArgParser& parser);
+  /// Every declared option in name order, for a parser outside C++ that
+  /// skips the spellings it owns and hands back the captured tokens.
+  [[nodiscard]] std::vector<Described> Describe() const;
   /// Parses the captured values after `parser.Parse`. Throws
   /// std::invalid_argument for type errors and repeated options. Returns only
   /// explicit provider values, for commands that select a provider separately.

@@ -24,6 +24,25 @@ std::string_view ValueHint(ext::OptionType type) {
 
 }  // namespace
 
+std::vector<ProviderOptions::Described> ProviderOptions::Describe() const {
+  std::vector<Described> described;
+  for (const auto& [name, declared] : declared_) {
+    std::string providers;
+    for (const auto& id : declared.providers) {
+      providers += (providers.empty() ? "" : ", ") + id;
+    }
+    const bool boolean = declared.type == ext::OptionType::kBoolean;
+    described.push_back(
+        {.name = name,
+         .boolean = boolean,
+         .value_hint = boolean ? "" : std::string(ValueHint(declared.type)),
+         .description = declared.help.empty()
+                            ? "(" + providers + ")"
+                            : declared.help + " (" + providers + ")"});
+  }
+  return described;
+}
+
 ProviderOptions::ProviderOptions(const ext::Registry& registry,
                                  std::string command,
                                  ext::Capability capability)
@@ -48,31 +67,24 @@ ProviderOptions::ProviderOptions(const ext::Registry& registry,
 }
 
 void ProviderOptions::Register(ArgParser& parser) {
-  for (const auto& [name, declared] : declared_) {
-    if (parser.FindOption(name) != nullptr) {
+  for (auto& option : Describe()) {
+    if (parser.FindOption(option.name) != nullptr) {
       continue;  // core-owned spelling: core parses and applies it
     }
-    std::string providers;
-    for (const auto& id : declared.providers) {
-      providers += (providers.empty() ? "" : ", ") + id;
-    }
-    const std::string description =
-        declared.help.empty() ? "(" + providers + ")"
-                              : declared.help + " (" + providers + ")";
-    const bool boolean = declared.type == ext::OptionType::kBoolean;
     // A bare boolean flag is `--name`; every other value is passed inline so
     // ext::ParseOptions never reads a following token as its value.
-    auto capture = [this, &name, boolean](
+    auto capture = [this, name = option.name, boolean = option.boolean](
                        std::string_view, std::string_view value, std::string*) {
       tokens_.push_back(
           value.empty() && boolean ? name : name + "=" + std::string(value));
       return true;
     };
-    if (boolean) {
-      parser.AddValueFlag(name, description, "Provider options", capture);
+    if (option.boolean) {
+      parser.AddValueFlag(option.name, option.description, "Provider options",
+                          capture);
     } else {
-      parser.AddCustomOption("", name, ValueHint(declared.type), description,
-                             "Provider options", capture);
+      parser.AddCustomOption("", option.name, option.value_hint,
+                             option.description, "Provider options", capture);
     }
   }
 }
