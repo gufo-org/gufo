@@ -918,10 +918,33 @@ __global__ void __launch_bounds__(256)
 // host launchers check them). As constants, g / 4 compiles to the multiply by
 // 0.25 that equals it, which makes the MoE gate/up epilogues cheaper.
 constexpr float kSituBeta = 4.f, kSituLinearBeta = 25.f;
+// 1 - e for e = exp(-x), x >= -80, with full relative accuracy near 0.
+__device__ __forceinline__ float one_minus_exp(float x, float e) {
+  const float p = x * (1.f + x * (-0.5f + x * (1.f / 6.f - x * (1.f / 24.f))));
+  return fabsf(x) < 0.0625f ? p : 1.f - e;
+}
+// tanh with one hardware exp: relative error below 4e-6 (libm tanhf 3e-7).
+__device__ __forceinline__ float tanh_fast(float x) {
+  const float t = 2.f * fabsf(x), e = __expf(-t);
+  return copysignf(one_minus_exp(t, e) * __frcp_rn(1.f + e), x);
+}
+// beta * tanh(g / beta) * sigmoid(g) * lb * tanh(u / lb) with one hardware
+// exp per factor: for beta = 4 and b = exp(-g / 2), tanh(g / 4) =
+// (1 - b) / (1 + b) and sigmoid(g) = 1 / (1 + b^2). Relative error below
+// 4e-6 against double precision wherever the result exceeds 1e-20 (libm
+// tanhf/expf: 3e-7), well under the F16 rounding of the activation rows.
 __device__ __forceinline__ float situ(float g, float u) {
-  constexpr float beta = kSituBeta, lb = kSituLinearBeta;
-  return beta * tanhf(g / beta) * (1.f / (1.f + expf(-g))) *
-         (lb * tanhf(u / lb));
+  static_assert(kSituBeta == 4.f, "the gate factor assumes beta = 4");
+  constexpr float lb = kSituLinearBeta;
+  const float gh = fmaxf(0.5f * g, -80.f);
+  const float b = __expf(-gh);
+  const float gate =
+      4.f * one_minus_exp(gh, b) * __frcp_rn((1.f + b) * (1.f + b * b));
+  const float ut = fabsf(u) * (2.f / lb);
+  const float c = __expf(-ut);
+  const float up =
+      copysignf(lb * one_minus_exp(ut, c) * __frcp_rn(1.f + c), u);
+  return gate * up;
 }
 template<int FMT, int K, int LPR, int NIT, int BW>
 __global__ void __launch_bounds__(BW* WS)
@@ -1891,7 +1914,7 @@ __device__ __forceinline__ void ctl_apply_elem(const CtlJobs& j, int i, int s,
   }
   const float cv = j.x[s][(size_t)tk * j.xs[s] + i];
   j.out[s][(size_t)tk * j.os[s] + i] =
-      cv - tanhf(fo) * cv + tanhf(ga) * j.msg[s][(size_t)tk * j.ms[s] + i];
+      cv - tanh_fast(fo) * cv + tanh_fast(ga) * j.msg[s][(size_t)tk * j.ms[s] + i];
 }
 // ctl_apply_elem, then (last block of a stream and token) k_rms of norm job s.
 template<bool H>
@@ -2407,7 +2430,7 @@ __global__ void __launch_bounds__(256) k_ctl_apply_v4(CtlPJobs jobs, int T) {
       const float cv = p.x[(size_t)t * p.ldx + c];
       const float mv = p.msg[(size_t)t * p.ldm + c];
       p.out[(size_t)t * 2304 + c] =
-          cv - tanhf(fo[i][j]) * cv + tanhf(ga[i][j]) * mv;
+          cv - tanh_fast(fo[i][j]) * cv + tanh_fast(ga[i][j]) * mv;
     }
   }
 }
@@ -2476,7 +2499,7 @@ __global__ void __launch_bounds__(256)
       const int c = tid + 256 * m;
       const float cv = p.x[(size_t)tr[r] * p.ldx + c];
       const float mv = p.msg[(size_t)tr[r] * p.ldm + c];
-      const float o = cv - tanhf(fo[r][m]) * cv + tanhf(ga[r][m]) * mv;
+      const float o = cv - tanh_fast(fo[r][m]) * cv + tanh_fast(ga[r][m]) * mv;
       ga[r][m] = o;
       ss = __fmaf_rn(o, o, ss);
     }
@@ -2681,7 +2704,7 @@ __global__ void __launch_bounds__(512)
       const int t = min(t0 + 2 * i + hi, T - 1);
       const float cv = ctl_in<H16>(p.x, (size_t)t * p.ldx + c);
       const float mv = ctl_in<H16>(p.msg, (size_t)t * p.ldm + c);
-      o[i] = cv - tanhf(fo[i]) * cv + tanhf(ga[i]) * mv;
+      o[i] = cv - tanh_fast(fo[i]) * cv + tanh_fast(ga[i]) * mv;
     }
   };
   float ss[8];
