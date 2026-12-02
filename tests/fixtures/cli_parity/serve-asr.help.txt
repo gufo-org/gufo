@@ -1,22 +1,22 @@
-Usage: gufo serve asr [OPTIONS]
-
 Serve Qwen3-ASR transcription.
 
+Usage: gufo serve asr [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
 Model:
-  -m, --model <PATH>         Speech recognition model (Qwen3-ASR 1.7B directory, or an extension model's artifact)
-      --mmproj <GGUF>        Audio projector sidecar of models that take one (default: the model's own lookup)
-  -c, --context <N>          Context capacity per audio chunk (default: 1024)
-      --served-model-name <NAME> Public API model ID (repeatable; the first is primary)
+  -m, --model <PATH>              Speech recognition model (Qwen3-ASR 1.7B directory, or an extension model's artifact)
+      --mmproj <GGUF>             Audio projector sidecar of models that take one (default: the model's own lookup)
+  -c, --context <N>               Context capacity per audio chunk (default: 1024)
+      --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
 
 Server:
-  -i, --host <IP>            Bind address
-  -p, --port <N>             Port to listen on
-      --max-connections <N>  Maximum simultaneous HTTP connections
-      --max-request-bytes <N> Maximum HTTP request body bytes
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
 
 Logging:
-      --log-level <LEVEL>    Log verbosity: error, warn, info or debug (default: info)
-  -v, --verbose              Shorthand for --log-level=debug
-
-General:
-  -h, --help                 Print help
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug

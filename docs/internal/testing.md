@@ -393,9 +393,9 @@ for cancellation, thinking controls and disk restart.
 
 ## CLI parity goldens
 
-`cli_parity_test` replays about 790 recorded invocations of every `ArgParser`
-subcommand (`prompt`, `chat`, `bench`, `eval`, `video`, `transcribe`, `speak`,
-`decide`, `probe`, `serve` and each `serve` modality). It compares exit codes,
+`cli_parity_test` replays recorded invocations of every clap command line
+(`prompt`, `chat`, `bench`, `eval`, `video`, `transcribe`, `speak`, `decide`,
+`probe`, `diagnose`, `serve` and each `serve` modality). It compares exit codes,
 stdout and stderr byte for byte. The probes cover help routing, help after
 other arguments, every option spelling, missing values, unknown options,
 integer and float widths and a value conversion corpus. Each probe runs in

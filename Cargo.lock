@@ -302,6 +302,7 @@ dependencies = [
 name = "gufo-cli"
 version = "0.0.0"
 dependencies = [
+ "clap",
  "gufo-eval",
  "gufo-extension-manager",
  "gufo-ffi",
@@ -336,6 +337,7 @@ dependencies = [
 name = "gufo-extension-manager"
 version = "0.0.0"
 dependencies = [
+ "clap",
  "gufo-crypto",
  "gufo-ffi",
  "gufo-http-client",

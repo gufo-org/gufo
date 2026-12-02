@@ -146,7 +146,7 @@ fn run_refuses_null_hosts() {
     // SAFETY: valid pointers.
     let result = unsafe { extension_run(&[], &config, &host) };
     assert_eq!(result, (GufoExtensionStatus::Ok, 2));
-    assert!(state.out.starts_with(b"Usage: gufo extension <COMMAND>"));
+    assert!(state.err.starts_with(b"error: 'gufo extension' requires a subcommand"));
     // SAFETY: null pointers are refused before any use.
     let result = unsafe { extension_run(&[], ptr::null(), &host) };
     assert_eq!(result.0, GufoExtensionStatus::Internal);
@@ -244,7 +244,7 @@ fn model_run_checks_like_extension_run() {
     // SAFETY: valid pointers.
     let result = unsafe { model_run(&[], &config, &host) };
     assert_eq!(result, (GufoExtensionStatus::Ok, 2));
-    assert!(state.out.starts_with(b"Usage: gufo model <COMMAND>"));
+    assert!(state.err.starts_with(b"error: 'gufo model' requires a subcommand"));
     // SAFETY: a null host is refused before any use.
     let result = unsafe { model_run(&[], &config, ptr::null()) };
     assert_eq!(result.0, GufoExtensionStatus::Internal);

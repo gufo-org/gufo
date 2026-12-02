@@ -26,7 +26,7 @@ class ReviewRiskTest(unittest.TestCase):
     def test_component_of_a_path(self):
         self.assertEqual(RISK.component("src/runtime/cache/store.cpp"), "src/runtime/cache")
         self.assertEqual(RISK.component("src/cli/serve/serve.cpp"), "src/cli/serve")
-        self.assertEqual(RISK.component("src/cli/arg_parser.hpp"), "src/cli")
+        self.assertEqual(RISK.component("src/cli/main.cpp"), "src/cli")
         self.assertEqual(RISK.component("src/models/qwen/hip/x.hip"), "src/models/qwen")
         self.assertEqual(RISK.component("include/gufo/ext/registry.hpp"), "include/gufo/ext")
         self.assertIsNone(RISK.component("tests/runtime/cache/store_test.cpp"))

@@ -201,15 +201,19 @@ with tempfile.TemporaryDirectory() as temporary:
     # Then the module loader's warnings about the fixture extensions.
     assert table.stderr.startswith("Warning: " + listing["problems"][0] + "\n"), table.stderr
     usage = gufo("model", check=False)
-    assert usage.returncode == 2 and usage.stdout.startswith("Usage: gufo model <COMMAND>"), usage
-    exactly(gufo("model", "--help"), 0, usage.stdout, "")
-    exactly(gufo("model", "list", "x", check=False), 1, "",
-            "Error: usage: gufo model list [--json] [--registry]\n")
-    exactly(gufo("model", "install", "--json", check=False), 1, "",
-            "Error: unexpected argument --json; see gufo model --help\n")
-    exactly(gufo("model", "update", "--connections", "65", check=False), 1, "",
-            "Error: --connections takes a number from 1 to 64\n")
-    exactly(gufo("model", "bogus", check=False), 1, "", "Error: unknown model command bogus\n")
+    assert usage.returncode == 2 and usage.stderr.startswith(
+        "error: 'gufo model' requires a subcommand"), usage
+    help_text = gufo("model", "--help")
+    assert help_text.returncode == 0 and "Usage: gufo model <COMMAND>" in help_text.stdout, help_text
+    for args, message in [
+            (["list", "x"], "error: unexpected argument 'x' found"),
+            (["install", "--json"], "error: unexpected argument '--json' found"),
+            (["update", "--connections", "65"],
+             "error: invalid value '65' for '--connections <N>': takes a number from 1 to 64"),
+            (["bogus"], "error: unrecognized subcommand 'bogus'")]:
+        failed = gufo("model", *args, check=False)
+        assert failed.returncode == 2 and failed.stdout == "", failed
+        assert failed.stderr.startswith(message), failed
     exactly(gufo("model", "verify", "fixture-model", check=False), 1, "",
             "Error: model fixture-model is not installed\n")
 

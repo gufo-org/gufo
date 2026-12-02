@@ -2,10 +2,11 @@
 #define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_HPP_
 
 // `gufo serve` after its command line is parsed: one plain configuration in,
-// one exit status out. The CLI (src/cli/serve) parses options and prints
-// help; everything from validating the parsed values to the HTTP server's
-// last request runs here. The configuration holds only strings, numbers,
-// enums and lists, so a front end in another language can fill it.
+// one exit status out. The CLI (src/cli/dispatch/src/serve, through
+// src/cli/serve/serve_request.cpp) parses options and prints help;
+// everything from validating the parsed values to the HTTP server's last
+// request runs here. The configuration holds only strings, numbers, enums
+// and lists, so a front end in another language can fill it.
 #include <variant>
 
 #include "gufo/ext/registry.hpp"

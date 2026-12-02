@@ -1,3 +1,4 @@
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -7,22 +8,24 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
 #include "gufo/cli.h"
 #include "src/cli/banner.hpp"
 #include "src/cli/bench/bench.hpp"
+#include "src/cli/cli_host.hpp"
 #include "src/cli/decide/decide.hpp"
 #include "src/cli/diagnose/diagnose.h"
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/cli/prompt/prompt.hpp"
-#include "src/cli/provider_options.hpp"
-#include "src/cli/serve/serve.hpp"
+#include "src/cli/serve/serve_request.hpp"
 #include "src/cli/speak/speak.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
+#include "src/serving/launch/serve_launch.hpp"
 
 #ifndef GUFO_RELEASE_VERSION
 #define GUFO_RELEASE_VERSION "development"
@@ -39,12 +42,6 @@
 
 // The dispatcher is Rust (src/cli/dispatch); this file hands it the C++
 // commands and the extension host. See include/gufo/cli.h.
-
-// The registry `decide`, `transcribe` and `video` open before reading their
-// command line.
-struct GufoCliRegistry {
-  gufo::ext::Registry registry;
-};
 
 namespace {
 
@@ -64,16 +61,6 @@ std::string Utf8(const char* arg) {
   return gufo::ext::extension_host::PathBytes(std::filesystem::path(arg));
 }
 
-std::vector<std::string> Strings(const GufoCliBytes* args, std::size_t count) {
-  std::vector<std::string> strings;
-  strings.reserve(count);
-  for (const auto& arg : std::span(args, count))
-    strings.push_back(gufo::ext::extension_host::PathOf(
-                          {reinterpret_cast<const char*>(arg.data), arg.len})
-                          .string());
-  return strings;
-}
-
 std::vector<const char*> Pointers(const std::vector<std::string>& strings) {
   std::vector<const char*> pointers;
   pointers.reserve(strings.size());
@@ -82,31 +69,32 @@ std::vector<const char*> Pointers(const std::vector<std::string>& strings) {
   return pointers;
 }
 
+using gufo::cli::Native;
+using gufo::cli::PathOf;
+using gufo::cli::Strings;
+
 // Rust writes to the same streams after the callback returns.
 void Flush() {
-  std::cout.flush();
-  std::cerr.flush();
-  std::fflush(stdout);
-  std::fflush(stderr);
+  gufo::cli::FlushOutput();
 }
 
-// A command exception escapes the callback as it escaped `main` before:
+// A command exception escapes a callback as it escaped `main` before:
 // noexcept turns it into std::terminate instead of unwinding through Rust.
-template<int (*Run)(std::span<const char* const>)>
-std::int32_t Command(const GufoCliBytes* args, std::size_t count) noexcept {
-  const auto strings = Strings(args, count);
-  const auto pointers = Pointers(strings);
-  const int code = Run(pointers);
-  Flush();
-  return code;
-}
 
-// `gufo diagnose` sees its own name first, as before the dispatcher.
-std::int32_t Diagnose(const GufoCliBytes* args, std::size_t count) noexcept {
-  auto strings = Strings(args, count);
-  strings.insert(strings.begin(), "diagnose");
-  const auto pointers = Pointers(strings);
-  const int code = gufo::cli::RunDiagnose(pointers);
+std::int32_t Diagnose(const GufoCliDiagnoseRequest* request) noexcept {
+  const int code = gufo::cli::RunDiagnose({
+      .json = request->json,
+      .fingerprint = request->fingerprint,
+      .validate_artifact = gufo::cli::Native(request->validate_artifact),
+      .benchmark = gufo::cli::Native(request->benchmark),
+      .backends = gufo::cli::Native(request->backends),
+      .warmup = request->warmup,
+      .repetitions = request->repetitions,
+      .duration_ms = request->duration_ms,
+      .working_set_mib = gufo::cli::Native(request->working_set_mib),
+      .output = gufo::cli::Native(request->output),
+      .section = gufo::cli::Native(request->section),
+  });
   Flush();
   return code;
 }
@@ -127,62 +115,53 @@ void DisableExtensionModules() noexcept {
   gufo::ext::extension_host::DisableModules();
 }
 
-// Values cross as UTF-8 and reach the commands in the native encoding, as
-// the arguments do.
-std::filesystem::path PathOf(GufoCliBytes bytes) {
-  return gufo::ext::extension_host::PathOf(
-      {reinterpret_cast<const char*>(bytes.data), bytes.len});
-}
-
-std::string Native(GufoCliBytes bytes) {
-  return PathOf(bytes).string();
-}
-
-GufoCliRegistry* OpenRegistry() noexcept {
-  auto* registry = new GufoCliRegistry;
-  gufo::ext::RegisterBuiltExtensions(registry->registry);
-  Flush();
-  return registry;
-}
-
-void CloseRegistry(GufoCliRegistry* registry) noexcept {
-  delete registry;
+void PrepareServe() noexcept {
+  gufo::server::PrepareServeProcess();
   Flush();
 }
 
-void ListProviderOptions(GufoCliRegistry* registry, GufoCliBytes command,
-                         void* context, GufoCliProviderOptionFn add) noexcept {
-  const std::string name(reinterpret_cast<const char*>(command.data),
-                         command.len);
-  const auto capability = name == "decide"
-                              ? gufo::ext::Capability::kDecision
-                              : gufo::ext::Capability::kSpeechRecognition;
-  const gufo::cli::ProviderOptions declared(registry->registry, name,
-                                            capability);
-  for (const auto& option : declared.Describe()) {
-    const GufoCliProviderOption described{
-        .name = Bytes(option.name),
-        .boolean = option.boolean,
-        .value_hint = Bytes(option.value_hint),
-        .description = Bytes(option.description),
-    };
-    add(context, &described);
-  }
+// A serving exception escapes as it escaped `gufo serve` before: noexcept
+// turns it into std::terminate, which the serve process handlers report.
+std::int32_t Serve(GufoCliRegistry* registry,
+                   const GufoCliServeRequest* request,
+                   bool* print_usage) noexcept {
+  const auto result = gufo::server::RunServer(
+      registry->registry, gufo::cli::ServeConfigOf(*request));
+  *print_usage = result.print_usage;
+  Flush();
+  return result.exit_code;
 }
 
-// `std::stof`, as ArgParser read a float.
-bool ParseFloat(GufoCliBytes text, float* value) noexcept {
-  try {
-    const std::string native = Native(text);
-    std::size_t end = 0;
-    const float parsed = std::stof(native, &end);
-    if (end != native.size())
-      return false;
-    *value = parsed;
-    return true;
-  } catch (...) {
-    return false;
-  }
+std::int32_t Prompt(GufoCliRegistry* registry,
+                    const GufoCliTextRequest* request,
+                    bool* print_usage) noexcept {
+  const int code = gufo::cli::RunPrompt(
+      registry->registry, gufo::cli::TextCommandLineOf(*request), print_usage);
+  Flush();
+  return code;
+}
+
+std::int32_t Chat(GufoCliRegistry* registry, const GufoCliTextRequest* request,
+                  bool* print_usage) noexcept {
+  const int code = gufo::cli::RunChat(
+      registry->registry, gufo::cli::TextCommandLineOf(*request), print_usage);
+  Flush();
+  return code;
+}
+
+std::int32_t Bench(GufoCliRegistry* registry,
+                   const GufoCliBenchRequest* request,
+                   bool* print_usage) noexcept {
+  const int code = gufo::cli::RunBench(
+      registry->registry, gufo::cli::BenchCommandLineOf(*request), print_usage);
+  Flush();
+  return code;
+}
+
+std::int32_t Probe() noexcept {
+  const int code = gufo::cli::RunProbe();
+  Flush();
+  return code;
 }
 
 std::int32_t Decide(GufoCliRegistry* registry,
@@ -309,23 +288,25 @@ int main(int argc, char* argv[]) {
       .eval_installed_data = Bytes(kEvalInstalledData),
       .print_banner = PrintBanner,
       .print_extension_diagnostics = PrintExtensionDiagnostics,
-      .serve = Command<gufo::cli::RunServe>,
-      .prompt = Command<gufo::cli::RunPrompt>,
-      .chat = Command<gufo::cli::RunChat>,
-      .bench = Command<gufo::cli::RunBench>,
+      .prompt = Prompt,
+      .chat = Chat,
+      .bench = Bench,
       .diagnose = Diagnose,
-      .probe = Command<gufo::cli::RunProbe>,
+      .probe = Probe,
       .extension_config = extension_config.get(),
       .extension_host = extension_host.get(),
       .disable_extension_modules = DisableExtensionModules,
-      .open_registry = OpenRegistry,
-      .close_registry = CloseRegistry,
-      .provider_options = ListProviderOptions,
-      .parse_float = ParseFloat,
+      .open_registry = gufo::cli::OpenRegistry,
+      .close_registry = gufo::cli::CloseRegistry,
+      .provider_options = gufo::cli::ListProviderOptions,
+      .parse_float = gufo::cli::ParseFloat,
       .decide = Decide,
       .transcribe = Transcribe,
       .speak = Speak,
       .video = Video,
+      .parse_float_chars = gufo::cli::ParseFloatChars,
+      .prepare_serve_process = PrepareServe,
+      .serve = Serve,
   };
   Flush();
   return gufo_cli_main(args.data(), args.size(), &host);

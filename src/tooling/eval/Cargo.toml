@@ -7,6 +7,6 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-clap = { version = "=4.5.61", default-features = false, features = ["std", "error-context"] }
+clap = { version = "=4.5.61", default-features = false, features = ["std", "error-context", "help", "usage", "string"] }
 gufo-http-client = { path = "../../protocol/http_client" }
 gufo-json = { path = "../../formats/json" }

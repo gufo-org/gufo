@@ -145,7 +145,7 @@
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
         "src/serving/text/generation_parse/**",
-        "src/cli/sampling_options.hpp",
+        "src/cli/dispatch/src/sampling.rs",
         "src/serving/text/sampling_request.hpp",
         "src/serving/*/chat*",
         "src/serving/*/token*",
@@ -171,7 +171,6 @@
       "priority": 20,
       "paths": [
         "cmake/Checks.cmake",
-        "tests/cli/arg_parser_test.cpp",
         "tests/cli/bench/bench_test.cpp",
         "tests/serving/text/component_text_cache_test.cpp",
         "tests/protocol/http_server/http_server_signals_test.cpp",

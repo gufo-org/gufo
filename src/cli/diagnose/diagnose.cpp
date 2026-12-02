@@ -10,7 +10,6 @@
 #include <string_view>
 #include <vector>
 
-#include "src/cli/arg_parser.hpp"
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/platform/npu/npu.hpp"
 #include "src/runtime/diagnostics/allocation_benchmark.hpp"
@@ -28,40 +27,6 @@
 namespace gufo::cli {
 
 namespace {
-
-void PrintDiagnoseHelp(std::string_view program_name) {
-  std::cout
-      << "Usage: " << program_name << " diagnose [OPTIONS]\n\n"
-      << "Run non-interactive system, hardware, and benchmark diagnostics for "
-         "Strix Halo.\n\n"
-      << "Options:\n"
-      << "  --json                       Emit structured JSON output "
-         "conforming "
-         "to diagnostics schema v1.0.0\n"
-      << "  --fingerprint                Generate canonical machine "
-         "fingerprint "
-         "and SHA-256 ID\n"
-      << "  --validate-artifact <path>   Validate a diagnostic/benchmark "
-         "artifact against schema & fingerprint\n"
-      << "  --benchmark <name>           Run benchmark suite: bandwidth, "
-         "allocation\n"
-      << "  --backends <csv>             Backends to benchmark (default: "
-         "cpu,hip)\n"
-      << "  --warmup <n>                 Number of warmup iterations (default: "
-         "3)\n"
-      << "  --repetitions <n>            Minimum benchmark repetitions "
-         "(default: 10)\n"
-      << "  --duration-ms <ms>           Minimum duration per bandwidth path "
-         "in ms "
-         "(default: 2000)\n"
-      << "  --working-set-mib <csv>      Allocation diagnostic sizes in MiB "
-         "(default: 64)\n"
-      << "  --output <path>              Write command output to specified "
-         "file\n"
-      << "  --section <name>             Diagnostic section to run: all, "
-         "inventory, platform, gpu, npu, extensions\n"
-      << "  -h, --help                   Print help information\n";
-}
 
 void OutputContent(std::string_view content, std::string_view output_file) {
   std::cout << content;
@@ -266,133 +231,18 @@ diagnostics::DiagnosticReport CollectDiagnostics(
   return report;
 }
 
-int RunDiagnose(std::span<const char* const> args) {
-  bool json_mode = false;
-  bool fingerprint_mode = false;
-  std::string validate_artifact_path;
-  std::string benchmark_name;
-  std::string backends_csv = "cpu,hip";
-  std::uint32_t warmup = 3;
-  std::uint32_t repetitions = 10;
-  std::uint32_t duration_ms = 2000;
-  std::string working_set_mib = "64";
-  std::string output_file;
-  std::string section = "all";
-  std::size_t start_idx = 0;
-
-  if (!args.empty()) {
-    const std::string_view first = args[0];
-    if (first == "gufo" || first.ends_with("/gufo")) {
-      start_idx = 1;
-    }
-  }
-  if (start_idx < args.size()) {
-    const std::string_view cmd = args[start_idx];
-    if (cmd == "diagnose" || cmd == "probe") {
-      start_idx++;
-    }
-  }
-
-  for (std::size_t i = start_idx; i < args.size(); ++i) {
-    const std::string_view arg = args[i];
-    if (arg == "--json") {
-      json_mode = true;
-    } else if (arg == "--fingerprint") {
-      fingerprint_mode = true;
-    } else if (arg == "--validate-artifact") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --validate-artifact requires a path argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      validate_artifact_path = args[++i];
-    } else if (arg.starts_with("--validate-artifact=")) {
-      validate_artifact_path = std::string(arg.substr(20));
-    } else if (arg == "--benchmark") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --benchmark requires an argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      benchmark_name = args[++i];
-    } else if (arg.starts_with("--benchmark=")) {
-      benchmark_name = std::string(arg.substr(12));
-    } else if (arg == "--backends") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --backends requires an argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      backends_csv = args[++i];
-    } else if (arg.starts_with("--backends=")) {
-      backends_csv = std::string(arg.substr(11));
-    } else if (arg == "--warmup") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --warmup requires an integer argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      warmup = static_cast<std::uint32_t>(std::stoul(args[++i]));
-    } else if (arg.starts_with("--warmup=")) {
-      warmup =
-          static_cast<std::uint32_t>(std::stoul(std::string(arg.substr(9))));
-    } else if (arg == "--repetitions") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --repetitions requires an integer argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      repetitions = static_cast<std::uint32_t>(std::stoul(args[++i]));
-    } else if (arg.starts_with("--repetitions=")) {
-      repetitions =
-          static_cast<std::uint32_t>(std::stoul(std::string(arg.substr(14))));
-    } else if (arg == "--duration-ms") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --duration-ms requires an integer argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      duration_ms = static_cast<std::uint32_t>(std::stoul(args[++i]));
-    } else if (arg.starts_with("--duration-ms=")) {
-      duration_ms =
-          static_cast<std::uint32_t>(std::stoul(std::string(arg.substr(14))));
-    } else if (arg == "--working-set-mib") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --working-set-mib requires a comma-separated "
-                     "size list\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      working_set_mib = args[++i];
-    } else if (arg.starts_with("--working-set-mib=")) {
-      working_set_mib = std::string(arg.substr(18));
-    } else if (arg == "--output") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --output requires a file path argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      output_file = args[++i];
-    } else if (arg.starts_with("--output=")) {
-      output_file = std::string(arg.substr(9));
-    } else if (arg == "--help" || arg == "-h") {
-      PrintDiagnoseHelp("gufo");
-      return 0;
-    } else if (arg == "--section") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --section requires an argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      section = args[++i];
-    } else if (arg.starts_with("--section=")) {
-      section = std::string(arg.substr(10));
-    } else {
-      std::cerr << "Error: unknown diagnose option '" << arg << "'\n";
-      PrintDiagnoseHelp("gufo");
-      return 2;
-    }
-  }
+int RunDiagnose(const DiagnoseOptions& options) {
+  const bool json_mode = options.json;
+  const bool fingerprint_mode = options.fingerprint;
+  const std::string& validate_artifact_path = options.validate_artifact;
+  const std::string& benchmark_name = options.benchmark;
+  const std::string& backends_csv = options.backends;
+  const std::uint32_t warmup = options.warmup;
+  const std::uint32_t repetitions = options.repetitions;
+  const std::uint32_t duration_ms = options.duration_ms;
+  const std::string& working_set_mib = options.working_set_mib;
+  const std::string& output_file = options.output;
+  const std::string& section = options.section;
 
   if (section != "all" && section != "inventory" && section != "platform" &&
       section != "gpu" && section != "npu" && section != "extensions") {
@@ -552,17 +402,7 @@ static void CheckGpu() {
 }
 #endif
 
-int RunProbe(std::span<const char* const> args) {
-  ArgParser parser("gufo probe", "Probe GPU availability.");
-  std::string error;
-  if (!parser.Parse(args, &error)) {
-    std::cerr << "Error: " << error << '\n';
-    return 2;
-  }
-  if (parser.IsHelpRequested()) {
-    parser.PrintHelp();
-    return 0;
-  }
+int RunProbe() {
   std::printf("Hello, Strix Halo!\n");
 
 #if defined(ENGINE_ENABLE_HIP)

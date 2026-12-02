@@ -1,0 +1,17 @@
+Run non-interactive system, hardware, and benchmark diagnostics for Strix Halo.
+
+Usage: gufo diagnose [OPTIONS]
+
+Options:
+      --json                      Emit structured JSON output conforming to diagnostics schema v1.0.0
+      --fingerprint               Generate canonical machine fingerprint and SHA-256 ID
+      --validate-artifact <PATH>  Validate a diagnostic/benchmark artifact against schema & fingerprint
+      --benchmark <NAME>          Run benchmark suite: bandwidth, allocation
+      --backends <CSV>            Backends to benchmark (default: cpu,hip)
+      --warmup <N>                Number of warmup iterations (default: 3)
+      --repetitions <N>           Minimum benchmark repetitions (default: 10)
+      --duration-ms <MS>          Minimum duration per bandwidth path in ms (default: 2000)
+      --working-set-mib <CSV>     Allocation diagnostic sizes in MiB (default: 64)
+      --output <PATH>             Write command output to specified file
+      --section <NAME>            Diagnostic section to run: all, inventory, platform, gpu, npu, extensions
+  -h, --help                      Print help

@@ -1,7 +1,6 @@
 //! Command flows over the scripted host: messages, call order, cleanup on
 //! failure and the store files.
 
-use super::USAGE;
 use crate::config::Config;
 use crate::digest;
 use crate::error::Error;
@@ -103,26 +102,41 @@ fn usage_and_argument_errors() {
     let _fixture = fixture("usage");
     let mut host = self::host();
     assert_eq!(run(&mut host, &[]), Ok(2));
-    assert_eq!(host.out_text(), USAGE);
+    assert!(host.err_text().starts_with("error: 'gufo extension' requires a subcommand"));
     for help in ["--help", "-h"] {
         let mut host = Script::default();
         assert_eq!(run(&mut host, &[help, "ignored"]), Ok(0));
-        assert_eq!(host.out_text(), USAGE);
+        assert!(host.out_text().contains("Usage: gufo extension <COMMAND>"), "{}", host.out_text());
+        assert!(host.out_text().contains("install"));
     }
     for (args, message) in [
-        (&["install"][..], "install needs a SOURCE"),
-        (&["install", "--yes"], "install needs a SOURCE"),
-        (&["install", "a", "b"], "unexpected argument b"),
-        (&["install", "--force", "a"], "unexpected argument --force"),
-        (&["install", "", "B"], "no such directory, git source or registry name: B"),
-        (&["list", "x"], "usage: gufo extension list [--json]"),
-        (&["list", "--json", "--json"], "usage: gufo extension list [--json]"),
-        (&["remove"], "usage: gufo extension remove <NAME>"),
-        (&["remove", "a", "b"], "usage: gufo extension remove <NAME>"),
-        (&["bogus"], "unknown extension command bogus"),
-        (&["install", "update"], "'update' is a command: did you mean 'gufo extension update'?"),
+        (&["install"][..], "error: the following required arguments were not provided"),
+        (&["install", "--yes"], "error: the following required arguments were not provided"),
+        (&["install", "a", "b"], "error: unexpected argument 'b' found"),
+        (&["install", "--force", "a"], "error: unexpected argument '--force' found"),
+        (&["install", "", "B"], "error: unexpected argument 'B' found"),
+        (&["list", "x"], "error: unexpected argument 'x' found"),
+        (&["remove"], "error: the following required arguments were not provided"),
+        (&["remove", "a", "b"], "error: unexpected argument 'b' found"),
+        (&["bogus"], "error: unrecognized subcommand 'bogus'"),
+    ] {
+        let mut host = self::host();
+        assert_eq!(run(&mut host, args), Ok(2), "{args:?}");
+        assert!(host.err_text().starts_with(message), "{args:?}: {}", host.err_text());
+        assert!(host.out.is_empty());
+    }
+    for (args, message) in [
+        (
+            &["install", "update"][..],
+            "'update' is a command: did you mean 'gufo extension update'?",
+        ),
         (&["update", "missing"], "extension missing is not installed"),
         (&["remove", "missing"], "extension missing is not installed"),
+        // A repeated flag is accepted, as before the clap parser.
+        (
+            &["install", "update", "--yes", "--yes"],
+            "'update' is a command: did you mean 'gufo extension update'?",
+        ),
     ] {
         let mut host = self::host();
         assert_eq!(run(&mut host, args), Ok(1), "{args:?}");

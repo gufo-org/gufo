@@ -22,6 +22,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
+#include "tests/support/cli_command_line.hpp"
 
 namespace {
 
@@ -258,11 +259,7 @@ namespace {
 int Run(std::string_view command, std::span<const char* const> args) {
   dispatched.clear();
   dispatched_options.clear();
-  if (command == "bench") {
-    return gufo::cli::RunBench(args);
-  }
-  return command == "prompt" ? gufo::cli::RunPrompt(args)
-                             : gufo::cli::RunChat(args);
+  return gufo::test::RunTextCommand(command, args);
 }
 
 int Run(std::string_view command, const std::string& model,
@@ -481,11 +478,11 @@ bool PrepareRunner(std::string_view command, std::string_view provider_id,
   const auto* provider = gufo::ext::FindTextProvider(provider_id);
   std::string error;
   if (command == "bench") {
-    const auto parsed = gufo::cli::ParseBenchOptions(flags, &error);
+    const auto parsed = gufo::test::ParseBenchOptions(flags, &error);
     return parsed &&
            gufo::cli::PrepareRunnerOptions(*parsed, *provider, options, &error);
   }
-  const auto parsed = gufo::cli::ParsePromptOptions(flags, &error);
+  const auto parsed = gufo::test::ParsePromptOptions(flags, &error);
   return parsed &&
          gufo::cli::PrepareRunnerOptions(*parsed, *provider, options, &error);
 }
@@ -848,12 +845,8 @@ int main(int argc, char** argv) {
   const auto model = path.string();
   const std::array<const char*, 2> args = {"--model", model.c_str()};
   int status = 1;
-  if (command == "prompt") {
-    status = gufo::cli::RunPrompt(args);
-  } else if (command == "chat") {
-    status = gufo::cli::RunChat(args);
-  } else if (command == "bench") {
-    status = gufo::cli::RunBench(args);
+  if (command == "prompt" || command == "chat" || command == "bench") {
+    status = gufo::test::RunTextCommand(command, args);
   }
   const bool dispatched_command =
       status == 42 && dispatched == std::string(command) + ":test-text";
