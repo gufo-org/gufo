@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/bandwidth.hpp"
+#include "src/runtime/diagnostics/bandwidth.hpp"
 
 #include <array>
 #include <cstdlib>
@@ -8,10 +8,10 @@
 #include <string>
 #include <string_view>
 
-#include "src/core/diagnostics/artifact_validator.hpp"
-#include "src/core/diagnostics/fingerprint.hpp"
-#include "src/core/diagnostics/system_inventory.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/diagnostics/artifact_validator.hpp"
+#include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/system_inventory.hpp"
 
 namespace {
 

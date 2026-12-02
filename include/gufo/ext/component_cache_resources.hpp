@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/component_cache_resources.hpp"
+#include "src/runtime/hip/component_cache_resources.hpp"

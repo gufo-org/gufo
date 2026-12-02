@@ -9,8 +9,8 @@
 #include <cstdint>
 #include <stdexcept>
 
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"

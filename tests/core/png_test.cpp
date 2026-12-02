@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/image.hpp"
+#include "src/formats/image/image.hpp"
 namespace {
 using gufo::core::DecodeImage;
 using gufo::core::DecodeImageRgba;

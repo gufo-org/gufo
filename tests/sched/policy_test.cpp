@@ -1,4 +1,4 @@
-#include "src/sched/policy.hpp"
+#include "src/runtime/sched/policy.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -6,7 +6,7 @@
 #include <variant>
 #include <vector>
 
-#include "src/sched/prefill_rate.hpp"
+#include "src/runtime/sched/prefill_rate.hpp"
 
 using namespace gufo::sched;
 

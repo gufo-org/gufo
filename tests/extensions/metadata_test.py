@@ -203,7 +203,7 @@ class ConfigureTests(unittest.TestCase):
                      f'include("{ROOT.as_posix()}/cmake/CompilerCache.cmake")',
                      "set(CMAKE_CXX_STANDARD 20)", "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
                      f'set(PROJECT_SOURCE_DIR "{ROOT.as_posix()}")', "find_package(Threads REQUIRED)",
-                     f'add_subdirectory("{ROOT.as_posix()}/src/core/platform" platform)',
+                     f'add_subdirectory("{ROOT.as_posix()}/src/platform/os" platform)',
                      f'add_subdirectory("{ROOT.as_posix()}/src/ext" runtime)', f'include("{MODULE.as_posix()}")']
             names = ("off", "no", "false", "ignore", "notfound", "namespace")
             for name in names:

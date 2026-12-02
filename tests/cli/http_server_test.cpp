@@ -21,11 +21,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/logging/logging.hpp"
-#include "src/core/logging/trace.hpp"
-#include "src/core/platform/env.hpp"
-#include "src/core/platform/net.hpp"
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/env.hpp"
+#include "src/platform/os/net.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/logging/trace.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/decision/decision_service.hpp"
 #include "src/serving/embed/embedding_service.hpp"

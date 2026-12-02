@@ -23,7 +23,7 @@
 #include <tuple>
 #include <vector>
 
-#include "src/core/audio_decode/cpp/audio.hpp"
+#include "src/formats/audio_decode/cpp/audio.hpp"
 
 namespace {
 

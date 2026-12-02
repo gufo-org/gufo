@@ -12,10 +12,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json_constraint.hpp"
-#include "src/core/sampling.hpp"
-#include "src/core/speculative/draft_backend.hpp"
-#include "src/core/speculative/speculative_verifier.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
+#include "src/runtime/sampling/sampling.hpp"
+#include "src/runtime/speculative/draft_backend.hpp"
+#include "src/runtime/speculative/speculative_verifier.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 

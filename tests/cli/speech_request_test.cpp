@@ -1,5 +1,5 @@
 // Compares the speech handler, whose body the Rust decoder
-// (src/core/speech_request) reads, with a frozen copy of the C++ handler it
+// (src/protocol/speech_request) reads, with a frozen copy of the C++ handler it
 // replaced (tests/cli/audio_tts_api_reference.cpp). Each body runs on both,
 // through POST /v1/audio/speech and ValidateAudioTtsRequest, each with its own
 // service and recording runner under the same settings; the responses
@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "gufo/ext/tts.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/audio_stream.hpp"
 #include "tests/cli/audio_tts_api_reference.hpp"

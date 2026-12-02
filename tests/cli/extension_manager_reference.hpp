@@ -1,6 +1,6 @@
 #pragma once
 
-// A frozen copy of the C++ `gufo extension` that src/core/extension_manager
+// A frozen copy of the C++ `gufo extension` that src/ext/extension_manager
 // replaced: src/cli/extension/{registry,store,extension}.{hpp,cpp} at
 // 1e91c0de (gufo-org/gufo#1513), with HostExtensions, HostBuildId and
 // ModuleBuildId from modules.cpp. tests/cli/extension_manager_test.cpp
@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::cli::extension_reference {
 void SetBuiltins(std::vector<std::pair<std::string, std::string>> builtins);

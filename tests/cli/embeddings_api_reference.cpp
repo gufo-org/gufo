@@ -16,8 +16,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/base64/cpp/base64.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::server::embeddings_api_reference {
 namespace {

@@ -1,4 +1,4 @@
-#include "src/core/sampling.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -13,9 +13,9 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/json_constraint.hpp"
-#include "src/core/sampling_logit_row.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
+#include "src/runtime/sampling/sampling_logit_row.hpp"
 
 namespace {
 

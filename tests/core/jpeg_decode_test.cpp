@@ -31,7 +31,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/image.hpp"
+#include "src/formats/image/image.hpp"
 
 namespace {
 

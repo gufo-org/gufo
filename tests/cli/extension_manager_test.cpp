@@ -1,4 +1,4 @@
-// The Rust `gufo extension` (src/core/extension_manager) against the frozen
+// The Rust `gufo extension` (src/ext/extension_manager) against the frozen
 // C++ it replaced (extension_manager_reference.*), in process, through the
 // two production exports. Each case prepares the same temporary store,
 // index and SDK for both, then compares stdout, stderr, the exit code and the
@@ -31,15 +31,15 @@
 #include <vector>
 
 #include "gufo/ext/version.hpp"
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/platform/env.hpp"
-#include "src/core/platform/fs.hpp"
-#include "src/core/platform/module.hpp"
-#include "src/core/platform/os_info.hpp"
-#include "src/core/platform/process.hpp"
-#include "src/core/platform/publish.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/platform/os/env.hpp"
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/module.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/platform/os/process.hpp"
+#include "src/platform/os/publish.hpp"
 #include "tests/cli/extension_manager_reference.hpp"
 
 namespace {

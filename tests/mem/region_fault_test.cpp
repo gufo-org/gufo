@@ -1,4 +1,4 @@
-// GPU checks of the state pages' failure paths (src/core/hip/state_*): HIP
+// GPU checks of the state pages' failure paths (src/runtime/hip/state_*): HIP
 // calls made to fail here (-Wl,--wrap) leave no page mapped that the device
 // could reach unsettled, uncleared or without access, a thread learns of the
 // work it queued that another call gave up, and a scratch address the driver
@@ -17,12 +17,12 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/hip/remap_barrier_device.hpp"
-#include "src/core/hip/state_page_pool.hpp"
-#include "src/core/hip/state_region.hpp"
-#include "src/core/hip/state_shared_page.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/mem/remap_barrier.hpp"
+#include "src/runtime/hip/remap_barrier_device.hpp"
+#include "src/runtime/hip/state_page_pool.hpp"
+#include "src/runtime/hip/state_region.hpp"
+#include "src/runtime/hip/state_shared_page.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/remap_barrier.hpp"
 
 namespace {
 

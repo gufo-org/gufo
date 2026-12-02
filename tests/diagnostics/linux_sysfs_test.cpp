@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/linux_sysfs.hpp"
+#include "src/runtime/diagnostics/linux_sysfs.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
 
 namespace {
 

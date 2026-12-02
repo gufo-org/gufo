@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "src/sched/policy.hpp"
+#include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 

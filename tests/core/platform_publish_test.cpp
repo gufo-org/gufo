@@ -14,7 +14,7 @@
 #include <unistd.h>
 #endif
 
-#include "src/core/platform/publish.hpp"
+#include "src/platform/os/publish.hpp"
 
 namespace {
 #if defined(__linux__)

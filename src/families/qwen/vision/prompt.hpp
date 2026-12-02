@@ -8,8 +8,8 @@
 #include <string>
 #include <vector>
 
-#include "src/core/image.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/formats/image/image.hpp"
 
 namespace gufo::models::qwen::vision {
 

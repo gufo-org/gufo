@@ -1,9 +1,10 @@
-// CPU checks of the remap barrier's bookkeeping (src/mem/remap_barrier.hpp):
-// which addresses are clean, which remaps wait for a barrier, when it drains
-// the device and flushes its translations, and how other threads' device
-// work is held back while one runs. Whether the device then reaches the new
-// memory is the part of mem_region_test and mem_remap_barrier_device_test.
-#include "src/mem/remap_barrier.hpp"
+// CPU checks of the remap barrier's bookkeeping
+// (src/runtime/mem/remap_barrier.hpp): which addresses are clean, which remaps
+// wait for a barrier, when it drains the device and flushes its translations,
+// and how other threads' device work is held back while one runs. Whether the
+// device then reaches the new memory is the part of mem_region_test and
+// mem_remap_barrier_device_test.
+#include "src/runtime/mem/remap_barrier.hpp"
 
 #include <algorithm>
 #include <atomic>

@@ -1,5 +1,5 @@
 // Compares the embeddings handler, whose body the Rust decoder
-// (src/core/embedding_request) reads, with a frozen copy of the C++ handler
+// (src/protocol/embedding_request) reads, with a frozen copy of the C++ handler
 // it replaced (tests/cli/embeddings_api_reference.cpp). Each body runs on
 // both, each with its own service and recording runner under the same
 // settings; the responses (status, reason, body, headers, log details) and
@@ -19,7 +19,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/embeddings_api.hpp"
 #include "tests/cli/embeddings_api_reference.hpp"
 

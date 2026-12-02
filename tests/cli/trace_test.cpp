@@ -1,4 +1,4 @@
-#include "src/core/logging/trace.hpp"
+#include "src/runtime/logging/trace.hpp"
 
 #include <sys/resource.h>
 #include <unistd.h>
@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/platform/env.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/env.hpp"
 
 namespace {
 

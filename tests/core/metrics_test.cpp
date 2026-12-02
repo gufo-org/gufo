@@ -1,4 +1,4 @@
-#include "src/core/metrics/cpp/metrics.hpp"
+#include "src/serving/metrics/cpp/metrics.hpp"
 
 #include <bit>
 #include <cmath>

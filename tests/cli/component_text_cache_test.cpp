@@ -23,12 +23,12 @@
 #include <tuple>
 #include <utility>
 
-#include "src/cache/disk.hpp"
-#include "src/cache/retention.hpp"
-#include "src/core/hip/component_cache_resources.hpp"
-#include "src/core/logging/logging.hpp"
-#include "src/mem/account.hpp"
-#include "src/mem/ledger.hpp"
+#include "src/runtime/cache/disk.hpp"
+#include "src/runtime/cache/retention.hpp"
+#include "src/runtime/hip/component_cache_resources.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/account.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "tests/cache/fake_adapter.hpp"

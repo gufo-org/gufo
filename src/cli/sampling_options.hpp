@@ -5,8 +5,8 @@
 #include <string_view>
 
 #include "src/cli/arg_parser.hpp"
-#include "src/core/sampling.hpp"
-#include "src/core/text_sampling_defaults.hpp"
+#include "src/runtime/sampling/sampling.hpp"
+#include "src/runtime/sampling/text_sampling_defaults.hpp"
 
 namespace gufo::cli {
 

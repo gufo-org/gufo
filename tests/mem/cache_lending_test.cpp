@@ -1,4 +1,4 @@
-// GPU checks of the RAM cache on state pages (src/core/hip/committed_backing
+// GPU checks of the RAM cache on state pages (src/runtime/hip/committed_backing
 // with a mem::LendableRange): segments take state pages or pinned host pages,
 // only state pages are lent to sessions, a lent page's blocks stay reserved
 // until it comes back, and the cache's checkpoints are evicted (shed) to free
@@ -13,12 +13,12 @@
 #include <string>
 #include <vector>
 
-#include "src/cache/ledger.hpp"
-#include "src/core/hip/committed_backing.hpp"
-#include "src/core/hip/state_page_pool.hpp"
-#include "src/core/hip/state_region.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/mem/lendable.hpp"
+#include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
+#include "src/runtime/hip/state_page_pool.hpp"
+#include "src/runtime/hip/state_region.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/lendable.hpp"
 
 namespace {
 

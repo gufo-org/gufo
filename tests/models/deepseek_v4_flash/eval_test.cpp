@@ -3,8 +3,8 @@
 #include <iostream>
 #include <string>
 
-#include "src/eval/dataset.hpp"
-#include "src/eval/extract.hpp"
+#include "src/tooling/eval/dataset.hpp"
+#include "src/tooling/eval/extract.hpp"
 #include "tests/support/source_path.hpp"
 
 #ifndef GUFO_EVAL_TEST_DATA

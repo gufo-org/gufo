@@ -10,7 +10,7 @@
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/version.hpp"
-#include "src/core/logging/logging.hpp"
+#include "src/runtime/logging/logging.hpp"
 
 namespace {
 using namespace gufo::ext;

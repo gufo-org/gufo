@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/host_allocations.hpp"
+#include "src/runtime/hip/host_allocations.hpp"

@@ -23,12 +23,12 @@
 #include <thread>
 #include <utility>
 
-#include "src/cache/streaming.hpp"
-#include "src/core/logging/logging.hpp"
-#include "src/core/logging/trace.hpp"
-#include "src/core/prompt_too_long.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/sched/policy.hpp"
+#include "src/runtime/cache/streaming.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/logging/trace.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
+#include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/stop_sequences.hpp"
 

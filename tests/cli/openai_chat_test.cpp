@@ -16,10 +16,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/json_constraint.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/models/deepseek_v4_flash/chat_template.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 
 namespace gufo::models::deepseek_v4_flash {
 void RegisterToolDialect();

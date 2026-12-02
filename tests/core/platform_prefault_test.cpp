@@ -6,7 +6,7 @@
 #include <string>
 #include <system_error>
 
-#include "src/core/platform/prefault.hpp"
+#include "src/platform/os/prefault.hpp"
 
 #if !defined(_WIN32)
 // mincore reports page-cache residency, which MADV_DONTNEED deliberately

@@ -25,10 +25,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/platform/fs.hpp"
-#include "src/core/platform/publish.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/publish.hpp"
 #include "tests/cli/extension_manager_reference.hpp"
 
 // ---- seams

@@ -28,7 +28,7 @@ constexpr std::size_t kPackChunkRows = 32;
 [[nodiscard]] const void* QuantizedRow(const models::QwenTensorRef& tensor,
                                        std::size_t row,
                                        std::size_t columns) noexcept {
-  const std::size_t row_bytes = quant::QuantizedRowBytes(tensor.type, columns);
+  const std::size_t row_bytes = core::QuantizedRowBytes(tensor.type, columns);
   if (row_bytes == 0) {
     return nullptr;
   }

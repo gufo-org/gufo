@@ -60,7 +60,7 @@
         "tools/models/qwen_image_21/**",
         "src/serving/*/image*",
         "src/serving/*/sdapi*",
-        "src/core/image_request/**",
+        "src/protocol/image_request/**",
         "tests/functional/image_service.py"
       ],
       "owners": [

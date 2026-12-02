@@ -12,7 +12,7 @@
 #include "src/cli/extension/modules.hpp"
 
 namespace gufo::cli {
-// The command runs in Rust (src/core/extension_manager); it prints its own
+// The command runs in Rust (src/ext/extension_manager); it prints its own
 // usage, results and `Error: ...` lines through the host.
 int RunExtension(std::span<const char* const> args) {
   extension_modules::Disable();

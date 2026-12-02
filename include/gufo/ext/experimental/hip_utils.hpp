@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/hip_utils.hpp"

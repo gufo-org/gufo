@@ -8,7 +8,7 @@
 #include <span>
 
 #include "gufo/ext/embeddings.hpp"
-#include "src/core/metrics/cpp/metrics.hpp"
+#include "src/serving/metrics/cpp/metrics.hpp"
 
 namespace gufo::server {
 

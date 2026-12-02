@@ -18,9 +18,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/image.hpp"
-#include "src/core/json/cpp/json.hpp"
 #include "src/ext/video.hpp"
+#include "src/formats/image/image.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/multipart.hpp"
 
 namespace gufo::server::video_api_reference {

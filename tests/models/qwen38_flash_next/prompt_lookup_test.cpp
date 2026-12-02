@@ -1,4 +1,4 @@
-#include "src/core/speculative/prompt_lookup.hpp"
+#include "src/runtime/speculative/prompt_lookup.hpp"
 
 #include <cstdint>
 #include <iostream>

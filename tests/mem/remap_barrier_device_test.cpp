@@ -1,5 +1,5 @@
 // GPU check of the remap barrier with the HIP backend
-// (src/core/hip/remap_barrier_device.*): remapped addresses reach their new
+// (src/runtime/hip/remap_barrier_device.*): remapped addresses reach their new
 // pages once RemapBarrier::Settle() returns, on an otherwise idle GPU and
 // while another process keeps it busy. Before Linux 7.4 the driver flushes
 // no translations after an unmap, and beside a busy process the idle time
@@ -7,7 +7,7 @@
 // which the barrier runs without idle time, must settle every one, for
 // kernels, runtime copies and the copy engine. The busy process is this
 // binary run with --busy.
-#include "src/core/hip/remap_barrier_device.hpp"
+#include "src/runtime/hip/remap_barrier_device.hpp"
 
 #include <hip/hip_runtime.h>
 #include <signal.h>
@@ -25,8 +25,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "src/core/hip/copy_engine.hpp"
-#include "src/mem/remap_barrier.hpp"
+#include "src/runtime/hip/copy_engine.hpp"
+#include "src/runtime/mem/remap_barrier.hpp"
 
 extern char** environ;
 

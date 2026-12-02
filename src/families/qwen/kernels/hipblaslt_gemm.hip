@@ -20,9 +20,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
-#include "src/core/hip/detail/hipblaslt_plan_database.hpp"
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"
+#include "src/runtime/hip/detail/hipblaslt_plan_database.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 
 namespace gufo::hip {

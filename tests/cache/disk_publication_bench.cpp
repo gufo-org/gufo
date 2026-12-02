@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <iostream>
 
-#include "src/cache/disk.hpp"
+#include "src/runtime/cache/disk.hpp"
 using namespace gufo::cache;
 DiskFileId Id(unsigned n) {
   DiskFileId id{};

@@ -9,13 +9,13 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/image.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/image/image.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
 
-/// The request bodies the Rust decoder (src/core/chat_request) reads.
+/// The request bodies the Rust decoder (src/protocol/chat_request) reads.
 enum class ChatApi : std::uint8_t { kChat, kResponses, kMessages };
 
 /// What decoding needs from the server. ChatEnvironment fills it from a

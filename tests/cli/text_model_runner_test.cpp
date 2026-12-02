@@ -22,11 +22,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/platform/env.hpp"
-#include "src/core/platform/os_info.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/env.hpp"
+#include "src/platform/os/os_info.hpp"
 #include "tests/cache/fake_adapter.hpp"
 #include "tests/cli/fake_cache_resources.hpp"
 #include "tests/support/temporary_directory.hpp"

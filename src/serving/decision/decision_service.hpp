@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "gufo/ext/decision.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 namespace gufo::server {
 struct DecisionService {
   std::string model_id;

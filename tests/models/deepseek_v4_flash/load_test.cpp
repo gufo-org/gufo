@@ -9,8 +9,8 @@
 #include <fstream>
 #include <string_view>
 
-#include "src/core/platform/env.hpp"
 #include "src/models/deepseek_v4_flash/runtime/model.h"
+#include "src/platform/os/env.hpp"
 
 namespace {
 void Integer(std::ostream& out, std::uint64_t value, unsigned bytes) {

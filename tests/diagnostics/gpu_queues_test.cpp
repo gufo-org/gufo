@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/gpu_queues.hpp"
+#include "src/runtime/diagnostics/gpu_queues.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
 
 namespace {
 

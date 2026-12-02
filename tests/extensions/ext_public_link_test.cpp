@@ -30,7 +30,7 @@
 #endif
 
 // Linking the implementation must not publish the private headers behind it.
-#if __has_include("src/core/sampling_logit_row.hpp")
+#if __has_include("src/runtime/sampling/sampling_logit_row.hpp")
 #error "a private header is reachable through the public link targets"
 #endif
 #if __has_include(<gufo/json.h>)

@@ -20,7 +20,7 @@
 #include "src/cli/prompt/prompt.hpp"
 #include "src/cli/runner_cli.hpp"
 #include "src/cli/speculative_settings.hpp"
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 
 namespace {

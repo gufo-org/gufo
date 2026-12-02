@@ -14,12 +14,12 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/hip/expert_stream/store.hpp"
-#include "src/core/hip/remap_barrier_device.hpp"
-#include "src/core/platform/mapped_file.hpp"
-#include "src/core/platform/os_info.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/mem/remap_barrier.hpp"
+#include "src/platform/os/mapped_file.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/runtime/hip/expert_stream/store.hpp"
+#include "src/runtime/hip/remap_barrier_device.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/remap_barrier.hpp"
 
 namespace {
 

@@ -9,7 +9,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/base64/cpp/base64.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
 
 namespace gufo::server {
 

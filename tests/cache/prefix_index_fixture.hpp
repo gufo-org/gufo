@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-#include "src/cache/prefix_index.hpp"
+#include "src/runtime/cache/prefix_index.hpp"
 
 namespace gufo::cache::testing {
 inline constexpr ResourceLimits kIndexLimits{1ULL << 32, 1ULL << 32, 1ULL << 32,

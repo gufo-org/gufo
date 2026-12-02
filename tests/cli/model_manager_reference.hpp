@@ -1,6 +1,6 @@
 #pragma once
 
-// A frozen copy of the C++ `gufo model` that src/core/extension_manager
+// A frozen copy of the C++ `gufo model` that src/ext/extension_manager
 // replaced: src/cli/model/{catalog,source,store,model}.{hpp,cpp} at cdd2b298
 // (gufo-org/gufo#1516). tests/cli/model_manager_test.cpp compares the crate
 // with it. The only edits (model_manager_reference.cpp defines the seams
@@ -29,7 +29,7 @@
 #include <vector>
 
 #include "gufo/ext/model_source.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "tests/cli/extension_manager_reference.hpp"
 
 namespace gufo::cli::model_reference {

@@ -1,4 +1,4 @@
-#include "src/cache/slot.hpp"
+#include "src/runtime/cache/slot.hpp"
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -13,8 +13,8 @@
 #include <thread>
 #include <vector>
 
-#include "src/cache/checkpoint.hpp"
-#include "src/cache/prefix_index.hpp"
+#include "src/runtime/cache/checkpoint.hpp"
+#include "src/runtime/cache/prefix_index.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 using namespace gufo::cache;

@@ -6,10 +6,10 @@
 #include <stdexcept>
 #include <string_view>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/prompt_too_long.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/vision/image_cache.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
 
 namespace gufo::models::qwen::vision {
 namespace {

@@ -16,13 +16,13 @@ spec.loader.exec_module(api)
 
 class ApiPolicyTests(unittest.TestCase):
     def fixture(self):
-        return {api.SURFACE: "include/gufo/ext/version.hpp\nsrc/cache/forward.hpp\n",
+        return {api.SURFACE: "include/gufo/ext/version.hpp\nsrc/runtime/cache/forward.hpp\n",
                 api.SERIES: json.dumps({"major": 0, "minor": 1, "revision_base": 0}),
-                "src/cache/forward.hpp": "struct State { int bytes; };"}
+                "src/runtime/cache/forward.hpp": "struct State { int bytes; };"}
 
     def test_forwarded_declaration_requires_all_policy_parts(self):
         old = self.fixture(); new = old.copy()
-        new["src/cache/forward.hpp"] = "struct State { long bytes; };"
+        new["src/runtime/cache/forward.hpp"] = "struct State { long bytes; };"
         self.assertEqual(len(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])), 4)
         records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
         self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), ["ext-api"], {}, records), [])
@@ -34,11 +34,11 @@ class ApiPolicyTests(unittest.TestCase):
                          api.tokens('set(X "#value") #[=[ new ]=]', 'x.cmake'))
         self.assertNotEqual(api.tokens('auto s = R"x(//old)x";'),
                             api.tokens('auto s = R"x(//new)x";'))
-        old = self.fixture(); new = old.copy(); new["src/cache/forward.hpp"] += "\n// comment"
+        old = self.fixture(); new = old.copy(); new["src/runtime/cache/forward.hpp"] += "\n// comment"
         self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), []), [])
 
     def test_deleted_and_cmake_contracts(self):
-        old = self.fixture(); new = old.copy(); del new["src/cache/forward.hpp"]
+        old = self.fixture(); new = old.copy(); del new["src/runtime/cache/forward.hpp"]
         new[api.SURFACE] = "include/gufo/ext/version.hpp\n"
         errors = api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])
         self.assertEqual(len(errors), 4)
@@ -50,9 +50,9 @@ class ApiPolicyTests(unittest.TestCase):
 
     def test_transitive_addition_requires_policy(self):
         old = self.fixture(); new = old.copy()
-        new[api.SURFACE] += "include/gufo/ext/platform/fs.hpp\nsrc/core/platform/fs.hpp\n"
-        new["include/gufo/ext/platform/fs.hpp"] = '#pragma once\n#include "src/core/platform/fs.hpp"\n'
-        new["src/core/platform/fs.hpp"] = 'namespace gufo::platform { bool Exists(const char*); }\n'
+        new[api.SURFACE] += "include/gufo/ext/platform/fs.hpp\nsrc/platform/os/fs.hpp\n"
+        new["include/gufo/ext/platform/fs.hpp"] = '#pragma once\n#include "src/platform/os/fs.hpp"\n'
+        new["src/platform/os/fs.hpp"] = 'namespace gufo::platform { bool Exists(const char*); }\n'
         errors = api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])
         self.assertEqual(len(errors), 4)
         records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
@@ -60,11 +60,11 @@ class ApiPolicyTests(unittest.TestCase):
 
     def test_subdirectories_declaration_modification_requires_policy(self):
         old = self.fixture()
-        old[api.SURFACE] += "include/gufo/ext/experimental/hip_utils.hpp\nsrc/core/hip/hip_utils.hpp\n"
-        old["include/gufo/ext/experimental/hip_utils.hpp"] = '#pragma once\n#include "src/core/hip/hip_utils.hpp"\n'
-        old["src/core/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(); }\n'
+        old[api.SURFACE] += "include/gufo/ext/experimental/hip_utils.hpp\nsrc/runtime/hip/hip_utils.hpp\n"
+        old["include/gufo/ext/experimental/hip_utils.hpp"] = '#pragma once\n#include "src/runtime/hip/hip_utils.hpp"\n'
+        old["src/runtime/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(); }\n'
         new = old.copy()
-        new["src/core/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(int stream); }\n'
+        new["src/runtime/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(int stream); }\n'
         errors = api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])
         self.assertEqual(len(errors), 4)
         records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
@@ -78,7 +78,7 @@ class ApiPolicyTests(unittest.TestCase):
         self.assertEqual(api.computed_version(series, b), "0.1.1")
         self.assertEqual(api.computed_version(series, a | b), "0.1.2")
         old = self.fixture(); new = old.copy()
-        new["src/cache/forward.hpp"] += " void Added();"
+        new["src/runtime/cache/forward.hpp"] += " void Added();"
         self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""),
                                         ["ext-api"], a, a | b), [])
 
@@ -262,30 +262,30 @@ target_include_directories(identity PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
     def test_transitive_forward_closure(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp); (root / "include/gufo/ext").mkdir(parents=True); (root / "src/cache").mkdir(parents=True)
-            (root / "include/gufo/ext/api.hpp").write_text('#include "src/cache/forward.hpp"\n')
-            (root / "src/cache/forward.hpp").write_text('#include "detail.hpp"\n')
-            (root / "src/cache/detail.hpp").write_text('struct State {};')
-            self.assertEqual(api.closure(root), ["include/gufo/ext/api.hpp", "src/cache/detail.hpp", "src/cache/forward.hpp"])
+            root = Path(temp); (root / "include/gufo/ext").mkdir(parents=True); (root / "src/runtime/cache").mkdir(parents=True)
+            (root / "include/gufo/ext/api.hpp").write_text('#include "src/runtime/cache/forward.hpp"\n')
+            (root / "src/runtime/cache/forward.hpp").write_text('#include "detail.hpp"\n')
+            (root / "src/runtime/cache/detail.hpp").write_text('struct State {};')
+            self.assertEqual(api.closure(root), ["include/gufo/ext/api.hpp", "src/runtime/cache/detail.hpp", "src/runtime/cache/forward.hpp"])
 
     def test_transitive_forward_closure_with_subdirectories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "include/gufo/ext/platform").mkdir(parents=True)
             (root / "include/gufo/ext/experimental").mkdir(parents=True)
-            (root / "src/core/platform").mkdir(parents=True)
-            (root / "src/core/hip/detail").mkdir(parents=True)
-            (root / "include/gufo/ext/platform/fs.hpp").write_text('#include "src/core/platform/fs.hpp"\n')
-            (root / "src/core/platform/fs.hpp").write_text('namespace gufo::platform {}\n')
-            (root / "include/gufo/ext/experimental/hip_utils.hpp").write_text('#include "src/core/hip/hip_utils.hpp"\n')
-            (root / "src/core/hip/hip_utils.hpp").write_text('#include "detail/dispatch.hpp"\n')
-            (root / "src/core/hip/detail/dispatch.hpp").write_text('namespace gufo::hip {}\n')
+            (root / "src/platform/os").mkdir(parents=True)
+            (root / "src/runtime/hip/detail").mkdir(parents=True)
+            (root / "include/gufo/ext/platform/fs.hpp").write_text('#include "src/platform/os/fs.hpp"\n')
+            (root / "src/platform/os/fs.hpp").write_text('namespace gufo::platform {}\n')
+            (root / "include/gufo/ext/experimental/hip_utils.hpp").write_text('#include "src/runtime/hip/hip_utils.hpp"\n')
+            (root / "src/runtime/hip/hip_utils.hpp").write_text('#include "detail/dispatch.hpp"\n')
+            (root / "src/runtime/hip/detail/dispatch.hpp").write_text('namespace gufo::hip {}\n')
             self.assertEqual(api.closure(root), [
                 "include/gufo/ext/experimental/hip_utils.hpp",
                 "include/gufo/ext/platform/fs.hpp",
-                "src/core/hip/detail/dispatch.hpp",
-                "src/core/hip/hip_utils.hpp",
-                "src/core/platform/fs.hpp",
+                "src/platform/os/fs.hpp",
+                "src/runtime/hip/detail/dispatch.hpp",
+                "src/runtime/hip/hip_utils.hpp",
             ])
 
     def no_promise_fixture(self):

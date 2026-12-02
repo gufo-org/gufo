@@ -1,5 +1,5 @@
 // Expected results through the C ABI and the production callers.
-#include "src/core/base64/cpp/base64.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
 
 #include <array>
 #include <iostream>
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/image.hpp"
+#include "src/formats/image/image.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 #include "src/serving/audio/audio_stream.hpp"
 

@@ -1,6 +1,6 @@
 // The NPU API without an NPU: the sysfs probe, instruction patching, dispatch
 // libraries, and a clean refusal when no device can open.
-#include "src/core/npu/npu.hpp"
+#include "src/platform/npu/npu.hpp"
 
 #include <algorithm>
 #include <array>

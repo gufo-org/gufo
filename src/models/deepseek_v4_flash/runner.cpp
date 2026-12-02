@@ -24,13 +24,13 @@
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host_budget.hpp"
 #include "gufo/ext/text.hpp"
-#include "src/mem/account.hpp"
 #include "src/models/deepseek_v4_flash/chat_template.hpp"
 #include "src/models/deepseek_v4_flash/continuation_adapter.hpp"
 #include "src/models/deepseek_v4_flash/continuation_identity.hpp"
 #include "src/models/deepseek_v4_flash/dspark_sampler.hpp"
 #include "src/models/deepseek_v4_flash/engine.hpp"
 #include "src/models/deepseek_v4_flash/probe.hpp"
+#include "src/runtime/mem/account.hpp"
 
 namespace gufo::models::deepseek_v4_flash {
 namespace {

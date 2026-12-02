@@ -14,7 +14,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/sampling.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 #include "src/families/qwen/kernels/dflash_kernels.hpp"
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"

@@ -40,10 +40,10 @@ struct MultipartResult {
   std::string detail;
 };
 
-// Reads a multipart/form-data body (src/core/http/src/multipart.rs), calling
-// on_field for each field in order until it returns false; its views live
-// during the call only. An exception from on_field propagates; a failure of
-// the parser itself throws std::runtime_error.
+// Reads a multipart/form-data body (src/protocol/http/src/multipart.rs),
+// calling on_field for each field in order until it returns false; its views
+// live during the call only. An exception from on_field propagates; a failure
+// of the parser itself throws std::runtime_error.
 MultipartResult ParseMultipart(
     std::string_view content_type, std::string_view body,
     MultipartLimits limits,

@@ -17,8 +17,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/cache/slot.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/runtime/cache/slot.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
 

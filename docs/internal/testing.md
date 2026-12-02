@@ -43,7 +43,7 @@ not a quality pass.
 ## Rust components
 
 Each Rust component is a crate in the Cargo workspace of the root
-`Cargo.toml`, with a small C ABI. The `gufo-rust` crate in `src/core/rust`
+`Cargo.toml`, with a small C ABI. The `gufo-rust` crate in `src/platform/ffi/rust_bundle`
 links them into the one static library C++ links, so the standard library is
 linked once. The workspace uses the toolchain pinned in `rust-toolchain.toml`.
 `nix build .#checks.x86_64-linux.rust` checks rustfmt, clippy and all workspace
@@ -202,7 +202,7 @@ runs in `check-pr`; the crate's Rust tests cover the decimal arithmetic, the
 keywords, a few languages and rejections, and the C ABI.
 
 `chat_request_test` checks the Rust chat request decoder
-(`src/core/chat_request`) through its C++ caller,
+(`src/protocol/chat_request`) through its C++ caller,
 `src/serving/text/chat_request.cpp`, and the three fragment shims
 `openai_chat_test` calls. A fake environment serves fixed model names, fails
 chosen image URLs, rejects chosen schemas and logs every call. Chat
@@ -218,7 +218,7 @@ the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
 
 `extension_manager_test` checks the Rust `gufo extension` command
-(`src/core/extension_manager`) against a frozen copy of the C++ it replaced
+(`src/ext/extension_manager`) against a frozen copy of the C++ it replaced
 (`tests/cli/extension_manager_reference.*`), in process and through the three
 exports `src/cli/extension` calls. Both run `list`, `list --json`, `remove`,
 `update` and `install` up to the SDK, preflight or confirmation stop over the
@@ -232,7 +232,7 @@ are asserted on the crate alone. It runs in `check-pr`; the crate's Rust tests
 cover the flows that build, cleanup on failure, the call order and the C ABI.
 
 `embedding_request_test` checks the Rust embeddings request decoder
-(`src/core/embedding_request`) through its C++ caller in
+(`src/protocol/embedding_request`) through its C++ caller in
 `src/serving/api/embeddings_api.cpp`, against a frozen copy of the C++ handler
 it replaced (`tests/cli/embeddings_api_reference.cpp`). Each body runs on both
 handlers, each with its own service and recording runner, with and without
@@ -246,7 +246,7 @@ edges, the C ABI and, under a failing allocator, the parse rejection and
 `NO_MEMORY` instead of an abort.
 
 `speech_request_test` checks the Rust speech request decoder
-(`src/core/speech_request`) through its C++ caller in
+(`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
 replaced (`tests/cli/audio_tts_api_reference.cpp`). Each body runs on both
 handlers, through `POST /v1/audio/speech` and `ValidateAudioTtsRequest`, each
@@ -263,7 +263,7 @@ size edges, the voice fallback, callback order, the C ABI and, under a failing
 allocator, the parse rejection instead of an abort.
 
 `image_request_test` checks the Rust image request decoder
-(`src/core/image_request`) through its C++ callers in
+(`src/protocol/image_request`) through its C++ callers in
 `src/serving/api/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
 C++ handlers it replaced (`tests/cli/image_api_reference.cpp` and
 `tests/cli/sdapi_reference.cpp`). Each request runs on both handlers, for
@@ -285,7 +285,7 @@ size and number edges, adapter sums, the combined 32-megapixel upload limit,
 the C ABI and, under a failing allocator, rejections instead of an abort.
 
 `video_request_test` checks the Rust video request decoder
-(`src/core/video_request`) through `DecodeVideoRequest` in
+(`src/protocol/video_request`) through `DecodeVideoRequest` in
 `src/serving/api/video_api.cpp`, against a frozen copy of the C++ handler it
 replaced (`tests/cli/video_api_reference.cpp`). Both run against one real
 `VideoJobService` with the MiniMax H3 provider and two aliases; the service is
@@ -307,7 +307,7 @@ callbacks, the C ABI and, under a failing allocator, rejections instead of an
 abort.
 
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
-(`src/core/cache_manifest`), through `src/cache/disk.hpp`, with expected
+(`src/runtime/cache/cache_manifest`), through `src/runtime/cache/disk.hpp`, with expected
 results. Manifests with row, window and private-state components encode to the
 0.35.0 bytes under format version 2 or 3, pinned by length, header and
 checksum trailer, and decode to the same fields with capacities that match the
@@ -376,7 +376,7 @@ The default `.clang-tidy` runs the static analyzer and selected correctness
 checks. Run it explicitly against an affected source file:
 
 ```sh
-nix develop -c clang-tidy -p build/cpu-test src/core/sampling.cpp
+nix develop -c clang-tidy -p build/cpu-test src/runtime/sampling/sampling.cpp
 ```
 
 The compilation database must already be configured (the `cpu-test` preset
@@ -428,7 +428,7 @@ python3 tests/cli/cli_parity.py --record build/cpu-test/gufo tests/fixtures/cli_
 
 The dev shell carries the IRON toolchain (`.#iron`: mlir-aie and Peano) and
 sets `GUFO_IRON_PYTHON`. CMake then compiles the in-tree NPU designs
-(`src/core/npu/kernels`, `src/families/qwen/npu/kernels`,
+(`src/platform/npu/kernels`, `src/families/qwen/npu/kernels`,
 `cmake/GufoNpuDesigns.cmake`) and adds
 `npu_device_test`, which runs `npu::Q8Gemm` against a double reference. It
 exits as skipped without an NPU. `gufo diagnose --section npu` reports the

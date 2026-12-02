@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 
 namespace {

@@ -14,12 +14,12 @@
 #include <optional>
 #include <vector>
 
-#include "src/cache/ledger.hpp"
-#include "src/core/hip/committed_backing.hpp"
-#include "src/core/hip/state_memory.hpp"
-#include "src/core/hip/state_page_pool.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/mem/lendable.hpp"
+#include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
+#include "src/runtime/hip/state_memory.hpp"
+#include "src/runtime/hip/state_page_pool.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/lendable.hpp"
 
 namespace {
 

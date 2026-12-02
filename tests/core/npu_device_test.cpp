@@ -8,8 +8,8 @@
 #include <random>
 #include <vector>
 
-#include "src/core/npu/npu.hpp"
-#include "src/core/npu/q8_gemm.hpp"
+#include "src/platform/npu/npu.hpp"
+#include "src/platform/npu/q8_gemm.hpp"
 
 namespace {
 

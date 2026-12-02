@@ -24,9 +24,9 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/hip/committed_backing.hpp"
-#include "src/core/hip/component_cache_resources.hpp"
-#include "src/core/hip/transfer_pool.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
+#include "src/runtime/hip/component_cache_resources.hpp"
+#include "src/runtime/hip/transfer_pool.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 using namespace gufo;

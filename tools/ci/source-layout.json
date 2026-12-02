@@ -5,32 +5,32 @@
     ],
     "allowed": {
       "adapter.hpp": [
-        "src/cache/adapter.hpp",
-        "src/core/lora/adapter.hpp"
+        "src/runtime/cache/adapter.hpp",
+        "src/runtime/lora/adapter.hpp"
       ],
       "aie_arch.h": [
-        "src/core/npu/kernels/bfpgemm/vendor/aie_arch.h",
+        "src/platform/npu/kernels/bfpgemm/vendor/aie_arch.h",
         "src/families/qwen/npu/kernels/qwen3pre/vendor/aie_arch.h"
       ],
       "aie_kernel_utils.h": [
-        "src/core/npu/kernels/bfpgemm/vendor/aie_kernel_utils.h",
+        "src/platform/npu/kernels/bfpgemm/vendor/aie_kernel_utils.h",
         "src/families/qwen/npu/kernels/qwen3pre/vendor/aie_kernel_utils.h"
       ],
       "bandwidth.cpp": [
-        "src/core/diagnostics/bandwidth.cpp",
-        "src/core/hip/bandwidth.cpp"
+        "src/runtime/diagnostics/bandwidth.cpp",
+        "src/runtime/hip/bandwidth.cpp"
       ],
       "image.hpp": [
-        "src/core/image.hpp",
+        "src/formats/image/image.hpp",
         "src/ext/image.hpp"
       ],
       "ledger.cpp": [
-        "src/cache/ledger.cpp",
-        "src/mem/ledger.cpp"
+        "src/runtime/cache/ledger.cpp",
+        "src/runtime/mem/ledger.cpp"
       ],
       "ledger.hpp": [
-        "src/cache/ledger.hpp",
-        "src/mem/ledger.hpp"
+        "src/runtime/cache/ledger.hpp",
+        "src/runtime/mem/ledger.hpp"
       ],
       "prompt.cpp": [
         "src/cli/prompt/prompt.cpp",
@@ -42,11 +42,11 @@
       ],
       "store.cpp": [
         "src/cli/extension/store.cpp",
-        "src/core/hip/expert_stream/store.cpp"
+        "src/runtime/hip/expert_stream/store.cpp"
       ],
       "store.hpp": [
         "src/cli/extension/store.hpp",
-        "src/core/hip/expert_stream/store.hpp"
+        "src/runtime/hip/expert_stream/store.hpp"
       ],
       "video.hpp": [
         "src/cli/video/video.hpp",
@@ -60,7 +60,7 @@
       "src/models/"
     ],
     "caps": {
-      "src/core/json_constraint.cpp": 3497,
+      "src/runtime/constraint/json_constraint.cpp": 3497,
       "src/serving/text/component_text_cache.cpp": 4541,
       "src/serving/text/text_generation_scheduler.cpp": 3403
     }

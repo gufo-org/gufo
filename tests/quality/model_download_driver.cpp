@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "src/cli/model/download.hpp"
-#include "src/core/crypto/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace {
 

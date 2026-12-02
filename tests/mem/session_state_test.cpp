@@ -1,8 +1,8 @@
-// GPU checks of a session's declared state (src/core/hip/session_state.*):
+// GPU checks of a session's declared state (src/runtime/hip/session_state.*):
 // every kind lands where its declaration says, fixed buffers start zeroed,
 // whole buffers are backed, growing buffers map pages only as rows are
 // claimed and written, and the state gives every byte back when it ends.
-#include "src/core/hip/session_state.hpp"
+#include "src/runtime/hip/session_state.hpp"
 
 #include <hip/hip_runtime.h>
 
@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-#include "src/core/hip/state_region.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/mem/state_declaration.hpp"
+#include "src/runtime/hip/state_region.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/state_declaration.hpp"
 
 namespace {
 

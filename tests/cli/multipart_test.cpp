@@ -1,8 +1,8 @@
 // Checks ParseMultipart, the C++ caller of the Rust multipart/form-data parser
-// (src/core/http/src/multipart.rs), with each API's limits: the forms captured
-// from curl, Python requests, Node.js and Go, stopping after a chosen field,
-// every rejection with its status and detail, and exceptions from the field
-// consumer. The parser's Rust unit tests check the RFC 7578, RFC 2046 and
+// (src/protocol/http/src/multipart.rs), with each API's limits: the forms
+// captured from curl, Python requests, Node.js and Go, stopping after a chosen
+// field, every rejection with its status and detail, and exceptions from the
+// field consumer. The parser's Rust unit tests check the RFC 7578, RFC 2046 and
 // RFC 9110 rules themselves, including where 0.33.0 read forms differently
 // (see TestDifferences).
 #include "src/serving/api/multipart.hpp"

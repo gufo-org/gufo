@@ -29,10 +29,10 @@
 #include <tuple>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/platform/net.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/net.hpp"
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/api/websocket.hpp"
+#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/audio_stream.hpp"
 #include "src/serving/audio/realtime_audio.hpp"

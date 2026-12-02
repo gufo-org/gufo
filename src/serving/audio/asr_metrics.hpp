@@ -8,7 +8,7 @@
 #include <utility>
 
 #include "gufo/ext/asr.hpp"
-#include "src/core/metrics/cpp/metrics.hpp"
+#include "src/serving/metrics/cpp/metrics.hpp"
 
 namespace gufo::server {
 

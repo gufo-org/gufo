@@ -1,5 +1,6 @@
-// Expected results of the generation parser (src/core/generation_parse,
-// through the C ABI and src/serving/text/generation_parse.hpp) over the corpus
+// Expected results of the generation parser (src/serving/text/generation_parse,
+// through the C ABI and
+// src/serving/text/generation_parse/cpp/generation_parse.hpp) over the corpus
 // in tests/fixtures/generation_parse, with the real Qwen and DeepSeek
 // scanners and tool grammar and a registered extension dialect.
 //
@@ -16,7 +17,7 @@
 // only at a stride, and does not check the split-dependence counts. --write
 // rewrites the expected files from the current parser; review the diff.
 
-#include "src/serving/text/generation_parse.hpp"
+#include "src/serving/text/generation_parse/cpp/generation_parse.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,8 +37,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/json_constraint.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 
 namespace gufo::models::deepseek_v4_flash {
 void RegisterToolDialect();

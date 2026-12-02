@@ -4,8 +4,8 @@
 #include <span>
 #include <string_view>
 
-#include "src/core/diagnostics/linux_sysfs.hpp"
-#include "src/core/diagnostics/report.hpp"
+#include "src/runtime/diagnostics/linux_sysfs.hpp"
+#include "src/runtime/diagnostics/report.hpp"
 
 namespace gufo::cli {
 

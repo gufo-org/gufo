@@ -10,7 +10,7 @@
 #include <span>
 #include <vector>
 
-#include "src/cache/adapter.hpp"
+#include "src/runtime/cache/adapter.hpp"
 
 namespace gufo::cache::testing {
 

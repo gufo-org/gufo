@@ -16,9 +16,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/json_schema_lexeme.hpp"
-#include "src/core/json_schema_regex.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/constraint/json_schema_lexeme.hpp"
+#include "src/runtime/constraint/json_schema_regex.hpp"
 
 namespace {
 

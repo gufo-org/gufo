@@ -8,10 +8,10 @@
 #include <stdexcept>
 #include <string>
 
-#include "src/core/json_constraint.hpp"
 #include "src/models/deepseek_v4_flash/dspark_sampler.hpp"
 #include "src/models/deepseek_v4_flash/runtime/dspark_policy.h"
 #include "src/models/deepseek_v4_flash/runtime/native_internal.h"
+#include "src/runtime/constraint/json_constraint.hpp"
 
 using gufo::models::deepseek_v4_flash::DsparkSamplerBridge;
 using gufo::sampling::SamplerState;

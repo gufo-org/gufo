@@ -9,8 +9,8 @@
 #include <sstream>
 #include <string>
 
-#include "src/core/platform/os_info.hpp"
-#include "src/mem/ledger.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/runtime/mem/ledger.hpp"
 
 namespace gufo::ext {
 

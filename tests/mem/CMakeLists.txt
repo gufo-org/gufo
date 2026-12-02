@@ -67,11 +67,11 @@ if (NOT WIN32)
   file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mem-links-$<CONFIG>.txt CONTENT
     "$<TARGET_GENEX_EVAL:gufo_mem,$<TARGET_PROPERTY:gufo_mem,LINK_LIBRARIES>>\n$<TARGET_GENEX_EVAL:gufo_mem,$<TARGET_PROPERTY:gufo_mem,INTERFACE_LINK_LIBRARIES>>\n")
   # The ledger links only the platform leaves; the HIP backend lives in
-  # src/core/hip/state_* and is checked by mem_region_test.
+  # src/runtime/hip/state_* and is checked by mem_region_test.
   add_test(NAME mem_boundary_test
     COMMAND ${Python3_EXECUTABLE}
       ${PROJECT_SOURCE_DIR}/tests/support/package_boundary_test.py
-      ${PROJECT_SOURCE_DIR}/src/mem
+      ${PROJECT_SOURCE_DIR}/src/runtime/mem
       ${CMAKE_CURRENT_BINARY_DIR}/mem-links-$<CONFIG>.txt gufo_platform)
   set_tests_properties(mem_boundary_test PROPERTIES LABELS "cpu;mem" TIMEOUT 30)
 endif()

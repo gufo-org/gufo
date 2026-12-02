@@ -2,12 +2,12 @@
 #include <chrono>
 #include <iostream>
 
-#include "src/core/model_config.hpp"
+#include "src/runtime/model/model_config.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #endif
 
 void TestHardwareAcceptanceAccounting() {

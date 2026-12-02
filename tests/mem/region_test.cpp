@@ -1,4 +1,4 @@
-// GPU checks of demand-mapped state regions (src/core/hip/state_*) on the
+// GPU checks of demand-mapped state regions (src/runtime/hip/state_*) on the
 // current device: segment growth, map-ahead, accounting, recycled-page zeroing
 // and graph replay across growth.
 #include <hip/hip_runtime.h>
@@ -14,14 +14,14 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/hip/remap_barrier_device.hpp"
-#include "src/core/hip/state_memory.hpp"
-#include "src/core/hip/state_page_pool.hpp"
-#include "src/core/hip/state_region.hpp"
-#include "src/core/hip/state_shared_page.hpp"
-#include "src/mem/ledger.hpp"
-#include "src/mem/lendable.hpp"
-#include "src/mem/remap_barrier.hpp"
+#include "src/runtime/hip/remap_barrier_device.hpp"
+#include "src/runtime/hip/state_memory.hpp"
+#include "src/runtime/hip/state_page_pool.hpp"
+#include "src/runtime/hip/state_region.hpp"
+#include "src/runtime/hip/state_shared_page.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/mem/lendable.hpp"
+#include "src/runtime/mem/remap_barrier.hpp"
 
 namespace {
 

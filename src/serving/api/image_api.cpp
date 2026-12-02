@@ -4,9 +4,9 @@
 #include <stdexcept>
 #include <variant>
 
-#include "src/core/base64/cpp/base64.hpp"
-#include "src/core/json/cpp/json.hpp"
 #include "src/ext/image.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
@@ -45,8 +45,8 @@ HttpResponse HandleImageApiRequest(const HttpRequest& request,
     if (!edit &&
         !request.header("content-type").starts_with("application/json"))
       throw std::invalid_argument("image generations require application/json");
-    // The Rust decoder (src/core/image_request) checks the body and loads its
-    // images; exceptions from image decoding keep this handler's mapping.
+    // The Rust decoder (src/protocol/image_request) checks the body and loads
+    // its images; exceptions from image decoding keep this handler's mapping.
     auto decoded = DecodeImageRequest(
         edit ? GUFO_IMAGE_API_EDIT : GUFO_IMAGE_API_GENERATION, request,
         service);

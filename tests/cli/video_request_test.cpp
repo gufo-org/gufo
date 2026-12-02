@@ -1,5 +1,5 @@
 // Compares DecodeVideoRequest, whose body the Rust decoder
-// (src/core/video_request) reads, with a frozen copy of the C++ handler it
+// (src/protocol/video_request) reads, with a frozen copy of the C++ handler it
 // replaced (tests/cli/video_api_reference.cpp). Both run against one real
 // VideoJobService, configured with aliases but never ready, so neither
 // creates a job: the reference's recording service keeps the request its
@@ -21,10 +21,10 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/core/base64/cpp/base64.hpp"
-#include "src/core/image.hpp"
-#include "src/core/logging/logging.hpp"
 #include "src/ext/video.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/image/image.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/vision/video_jobs.hpp"

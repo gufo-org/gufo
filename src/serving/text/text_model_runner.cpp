@@ -12,14 +12,14 @@
 #include <stdexcept>
 #include <utility>
 
-#include "src/cache/ledger.hpp"
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/logging/logging.hpp"
-#include "src/mem/account.hpp"
-#include "src/mem/ledger.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/account.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
 #if defined(ENGINE_ENABLE_HIP)
-#include "src/core/hip/expert_stream/store.hpp"
+#include "src/runtime/hip/expert_stream/store.hpp"
 #endif
 
 namespace gufo::server {
@@ -366,8 +366,8 @@ struct TextRunnerPool::Impl {
     {
       const auto resources = validated.runner->ResourceClaim();
       // State sessions were promised but have not written can hold cache
-      // payloads until a session needs the pages back (src/mem/lendable.hpp);
-      // zero unless the backend can lend them.
+      // payloads until a session needs the pages back
+      // (src/runtime/mem/lendable.hpp); zero unless the backend can lend them.
       const auto borrowable = mem::StateLedger::Process().BorrowableBytes();
       const auto automatic =
           AutomaticRetainedBytes(resources, state_count) + borrowable;

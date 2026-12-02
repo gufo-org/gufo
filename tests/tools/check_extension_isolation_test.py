@@ -35,7 +35,7 @@ def repository_inventory():
 class ExtensionIsolationTest(unittest.TestCase):
     def test_inventory_snapshot_keeps_boundary_enforcement(self):
         files = {"src/models/demo/model.hpp": "struct Model {};\n",
-                 "src/core/use.cpp": '#include "src/models/demo/model.hpp"\n'}
+                 "src/runtime/sampling/use.cpp": '#include "src/models/demo/model.hpp"\n'}
         report = self.inventory(files)
         with tempfile.TemporaryDirectory() as directory:
             snapshot = Path(directory) / "inventory.json"
@@ -137,7 +137,7 @@ qwen::Real real;
             "src/core/types.hpp": "struct Type {};\n",
             "src/families/shared/tokens.hpp": "struct Tokens {};\n",
             "src/models/other/run.cpp": '#include "src/families/shared/tokens.hpp"\nqwen::Run();\n',
-            "src/cache/use.cpp": '#include "src/models/qwen/a.hpp"\n',
+            "src/runtime/cache/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "src/cli/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tests/core/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tests/fixtures/use.cpp": '#include "src/models/qwen/a.hpp"\n',
@@ -161,7 +161,7 @@ qwen::Real real;
         self.assertEqual(header["unresolved"], ["vector"])
         self.assertIn("tools/tune.cpp", header["consumers"])
         edges = report["cross_owner_counts"]
-        for owner in ("src/cache", "src/cli", "tests/core", "tests/fixtures", "tools/tune.cpp"):
+        for owner in ("src/runtime/cache", "src/cli", "tests/core", "tests/fixtures", "tools/tune.cpp"):
             self.assertIn(f"{owner} -> models/qwen", edges)
         self.assertIn("models/other -> families/shared", edges)
         self.assertEqual(report["namespace_references"], [{
@@ -174,16 +174,16 @@ qwen::Real real;
         self.assertTrue(any(item["path"] == "tests/functional/devlab.json" for item in mentions))
         self.assertFalse(any("ignored" in item["text"] for item in mentions))
 
-    def test_core_boundary_blocks_model_and_family_includes(self):
+    def test_runtime_boundary_blocks_model_and_family_includes(self):
         files = {
             "src/models/qwen/verifier.hpp": "struct Verifier {};\n",
             "src/families/qwen/speculation.hpp": "struct Spec {};\n",
-            "src/core/speculative/verifier.cpp":
+            "src/runtime/speculative/verifier.cpp":
                 '#include "src/models/qwen/verifier.hpp"\n',
-            "src/core/speculative/near.cpp":
+            "src/runtime/speculative/near.cpp":
                 '#include "../../families/qwen/speculation.hpp"\n',
-            "src/core/sampling.hpp": '#include "src/core/json/cpp/json.hpp"\n',
-            "src/core/json/cpp/json.hpp": "struct Json {};\n",
+            "src/runtime/sampling/sampling.hpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            "src/formats/json/cpp/json.hpp": "struct Json {};\n",
             "src/cli/serve/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
             "tests/core/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
         }
@@ -193,11 +193,11 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = rule_violations("core-excludes-models",
+            violations = rule_violations("runtime-excludes-models",
                                          ISOLATION.inventory(root))
         self.assertEqual(violations, [
-            "src/core/speculative/near.cpp:1: ../../families/qwen/speculation.hpp",
-            "src/core/speculative/verifier.cpp:1: src/models/qwen/verifier.hpp",
+            "src/runtime/speculative/near.cpp:1: ../../families/qwen/speculation.hpp",
+            "src/runtime/speculative/verifier.cpp:1: src/models/qwen/verifier.hpp",
         ])
 
     @staticmethod
@@ -535,7 +535,7 @@ qwen::Real real;
             "src/families/qwen/text/template.cpp":
                 '#include "../http.hpp"\n',
             "src/families/qwen/http.hpp": '#include "src/serving/api/api_routes.hpp"\n',
-            "src/cache/pool.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
+            "src/runtime/cache/pool.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
             "src/ext/runtime.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
             "include/gufo/ext/serving.hpp":
                 '#include "src/cli/serve/scheduler.hpp"\n',
@@ -561,22 +561,22 @@ qwen::Real real;
         # the parent-relative edge to it is not a serving edge.
         self.assertEqual(violations, [
             "include/gufo/ext/serving.hpp:1: src/cli/serve/scheduler.hpp",
-            "src/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
             "src/ext/runtime.cpp:1: src/cli/serve/scheduler.hpp",
             "src/families/qwen/http.hpp:1: src/serving/api/api_routes.hpp",
             "src/models/deepseek/engine.cpp:1: src/cli/serve/serve.hpp",
             "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/serving/api/api_routes.hpp",
+            "src/runtime/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
         ])
 
     def test_platform_is_lowest_blocks_includes_from_higher_layers(self):
         files = {
             "src/platform/ffi/cpp/rust_callback.hpp": "struct Failure {};\n",
-            "src/core/json.hpp": "struct Json {};\n",
+            "src/formats/json/cpp/json.hpp": "struct Json {};\n",
             "src/platform/os/files.cpp":
                 '#include "src/platform/ffi/cpp/rust_callback.hpp"\n#include <vector>\n',
-            "src/platform/ffi/cpp/bad.cpp": '#include "src/core/json.hpp"\n',
+            "src/platform/ffi/cpp/bad.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
             # Every layer may include platform.
-            "src/core/json.cpp": '#include "src/platform/ffi/cpp/rust_callback.hpp"\n',
+            "src/formats/json/cpp/json.cpp": '#include "src/platform/ffi/cpp/rust_callback.hpp"\n',
             "src/models/m/engine.hpp": "struct Engine {};\n",
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -586,16 +586,16 @@ qwen::Real real;
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
             violations = rule_violations("platform-is-lowest", ISOLATION.inventory(root))
-        self.assertEqual(violations, ["src/platform/ffi/cpp/bad.cpp:1: src/core/json.hpp"])
+        self.assertEqual(violations, ["src/platform/ffi/cpp/bad.cpp:1: src/formats/json/cpp/json.hpp"])
 
-    def test_model_core_boundary_blocks_core_and_cache_includes_from_production_models(self):
+    def test_model_boundary_blocks_runtime_and_format_includes_from_production_models(self):
         files = {
-            "src/core/json/cpp/json.hpp": "struct Json {};\n",
-            "src/cache/types.hpp": "struct Types {};\n",
-            "src/core/hip/hip_utils.hpp": "struct HipUtils {};\n",
-            "src/models/demo/demo.hpp": '#include "src/cache/types.hpp"\n',
-            "src/models/demo/demo.cpp": '#include "src/core/json/cpp/json.hpp"\n',
-            "src/models/demo/hip/ops.hip": '#include "src/core/hip/hip_utils.hpp"\n',
+            "src/formats/json/cpp/json.hpp": "struct Json {};\n",
+            "src/runtime/cache/types.hpp": "struct Types {};\n",
+            "src/runtime/hip/hip_utils.hpp": "struct HipUtils {};\n",
+            "src/models/demo/demo.hpp": '#include "src/runtime/cache/types.hpp"\n',
+            "src/models/demo/demo.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            "src/models/demo/hip/ops.hip": '#include "src/runtime/hip/hip_utils.hpp"\n',
             "src/models/demo/valid.cpp": (
                 '#include <gufo/ext/json.hpp>\n'
                 '#include "src/models/demo/demo.hpp"\n'
@@ -603,8 +603,8 @@ qwen::Real real;
             "src/families/qwen/foo.hpp": "struct Foo {};\n",
             "include/gufo/ext/json.hpp": "struct ExtJson {};\n",
             # Test files are exempt from this rule; they use gufo_test_support.
-            "src/models/demo/tests/demo_test.cpp": '#include "src/core/json/cpp/json.hpp"\n',
-            "tests/models/demo/other_test.cpp": '#include "src/core/json/cpp/json.hpp"\n',
+            "src/models/demo/tests/demo_test.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            "tests/models/demo/other_test.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -612,12 +612,12 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = rule_violations("models-exclude-core",
+            violations = rule_violations("models-exclude-runtime",
                                          ISOLATION.inventory(root))
         self.assertEqual(violations, [
-            "src/models/demo/demo.cpp:1: src/core/json/cpp/json.hpp",
-            "src/models/demo/demo.hpp:1: src/cache/types.hpp",
-            "src/models/demo/hip/ops.hip:1: src/core/hip/hip_utils.hpp",
+            "src/models/demo/demo.cpp:1: src/formats/json/cpp/json.hpp",
+            "src/models/demo/demo.hpp:1: src/runtime/cache/types.hpp",
+            "src/models/demo/hip/ops.hip:1: src/runtime/hip/hip_utils.hpp",
         ])
 
     def test_cli_excludes_every_model(self):
@@ -687,14 +687,14 @@ qwen::Real real;
 
     def test_layer_map_reports_moved_unclassified_and_duplicate_directories(self):
         layer_map = {
-            "layers": {"cli": ["src/cli/"], "core": ["src/core/", "src/core/hip/"],
+            "layers": {"cli": ["src/cli/"], "runtime": ["src/runtime/hip/"],
                        "serving": ["src/cli/"]},
-            "unlayered": ["src/eval/"],
+            "unlayered": ["src/tooling/eval/"],
             "rules": [],
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("src/serving", "src/core/hip", "src/eval", "src/__pycache__"):
+            for name in ("src/serving", "src/runtime/hip", "src/tooling/eval", "src/__pycache__"):
                 (root / name).mkdir(parents=True)
             (root / "src/notes.md").write_text("not a directory\n")
             path = root / "layers.json"
@@ -718,11 +718,13 @@ qwen::Real real;
 
     def test_edge_classification(self):
         # Strict boundary violations
-        status, icon, _ = ISOLATION.classify_edge("src/core", "models/qwen")
+        status, icon, _ = ISOLATION.classify_edge("src/runtime/sampling", "models/qwen")
         self.assertEqual((status, icon), ("FAIL", "❌"))
         status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/cli")
         self.assertEqual((status, icon), ("FAIL", "❌"))
-        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/core")
+        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/formats")
+        self.assertEqual((status, icon), ("FAIL", "❌"))
+        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/runtime/cache")
         self.assertEqual((status, icon), ("FAIL", "❌"))
         status, icon, _ = ISOLATION.classify_edge("src/cli", "models/embedding_gemma2")
         self.assertEqual((status, icon), ("FAIL", "❌"))
@@ -740,7 +742,9 @@ qwen::Real real;
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("models/qwen", "families/qwen")
         self.assertEqual((status, icon), ("OK", "✅"))
-        status, icon, _ = ISOLATION.classify_edge("src/cli", "src/core")
+        status, icon, _ = ISOLATION.classify_edge("src/cli", "src/runtime/cache")
+        self.assertEqual((status, icon), ("OK", "✅"))
+        status, icon, _ = ISOLATION.classify_edge("models/deepseek_v4_flash", "src/runtime/mem")
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/support")
         self.assertEqual((status, icon), ("OK", "✅"))
