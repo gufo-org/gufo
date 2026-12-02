@@ -8,8 +8,9 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust HTTP/1.1 client (hyper and rustls); see
-   src/cli/model/download.cpp. data may be NULL only when len is 0. */
+/* The C interface of the Rust HTTP/1.1 client (hyper and rustls); Rust
+   callers such as src/ext/extension_manager use the crate directly. data may
+   be NULL only when len is 0. */
 typedef struct {
   const uint8_t* data;
   size_t len;

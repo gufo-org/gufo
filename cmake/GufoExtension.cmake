@@ -1454,7 +1454,7 @@ endfunction()
 # for each host extension it depends on that exports anything, that
 # extension's identity. A standalone module has the host's identity, so a
 # change to a host extension invalidates only the modules that depend on it.
-# src/cli/extension/modules.cpp computes the same value.
+# src/ext/extension_host/extension_modules.cpp computes the same value.
 function(_gufo_module_build_id out name)
   gufo_extension_build_id(id)
   get_property(depends GLOBAL PROPERTY "GUFO_EXT_${name}_DEPENDS")

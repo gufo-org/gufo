@@ -15,8 +15,8 @@ Each top-level command has its own dedicated subdirectory:
 
 ```
 src/cli/
-├── main.cpp              # `--model` resolution and the C++ command table for the dispatcher
-├── dispatch/             # Rust root dispatcher & global flags (-h, -v, help); runs `gufo eval`
+├── main.cpp              # The C++ command table and extension host for the dispatcher
+├── dispatch/             # Rust root dispatcher & global flags (-h, -v, help, `--model`); runs `gufo eval`, `gufo extension` and `gufo model`
 ├── arg_parser.hpp        # Declarative type-safe argument parser for the C++ commands
 ├── bench/                # `gufo bench` (model throughput benchmarks)
 ├── diagnose/             # `gufo diagnose` & `gufo probe` (hardware inventory & toolchain probe)

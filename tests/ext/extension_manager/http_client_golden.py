@@ -2,9 +2,10 @@
 """Checks `gufo model` downloads and the extension registry download against
 results recorded from the curl implementation #1510 replaced.
 
-model_download_driver runs src/cli/model/download.cpp: Get (the Hugging Face
-API), Fetch (the ranged, resumable downloader) and EscapePath; the registry
-case runs `gufo extension list`. Fixtures answer like Hugging Face: /resolve
+model_download_driver runs the Hugging Face exports of the Rust extension
+manager (src/ext/extension_manager/src/transfer): the Hub GET, the ranged,
+resumable download and the path escape; the registry case runs
+`gufo extension list`. Fixtures answer like Hugging Face: /resolve
 redirects through a relative hop to a CDN on another host with a signed-like
 query. Each case records its result and every request head, ports replaced
 by names. --record writes the expected file from a build of the curl

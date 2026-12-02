@@ -1,12 +1,8 @@
-#include "src/cli/extension/host.hpp"
+#include "src/ext/extension_host/extension_host.hpp"
 
-#include <gufo/http_client.h>
-
-#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <future>
 #include <iostream>
 #include <new>
 #include <span>
@@ -18,12 +14,8 @@
 #include "gufo/ext/model_source.hpp"
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/version.hpp"
-#include "src/cli/extension/modules.hpp"
-#include "src/cli/extension/registry.hpp"
-#include "src/cli/model/download.hpp"
+#include "src/ext/extension_host/extension_modules.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/platform/crypto/sha256.hpp"
-#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/fs.hpp"
 #include "src/platform/os/module.hpp"
@@ -36,57 +28,9 @@ std::string_view
 BuiltinModelCatalog();  // generated with the extension registry
 }
 
-namespace gufo::cli::extension_host {
+namespace gufo::ext::extension_host {
 namespace {
 namespace fs = std::filesystem;
-namespace download = model_download;
-
-constexpr std::size_t kMaximumIndexBytes = 16U << 20U;
-
-std::string Download(const std::string& url) {
-  if (!url.starts_with("https://"))
-    throw std::runtime_error(
-        "the extension registry must be served over "
-        "HTTPS: " +
-        url);
-  struct State {
-    std::string body;
-    std::uint16_t status = 0;
-  } state;
-  GufoHttpRequest request{};
-  request.method = GUFO_HTTP_GET;
-  request.url = {reinterpret_cast<const std::uint8_t*>(url.data()), url.size()};
-  request.connect_timeout_ms = 15000;
-  request.total_timeout_ms = 60000;
-  request.max_body_bytes = kMaximumIndexBytes;
-  request.flags = GUFO_HTTP_HTTPS_ONLY;
-  request.max_redirects = 30;
-  // Statuses from 400 fail before any body is delivered.
-  request.head = [](void* context, const GufoHttpResponse* response) noexcept {
-    static_cast<State*>(context)->status = response->status;
-    return response->status >= 400 ? 1 : 0;
-  };
-  const GufoHttpBodySink append = [](void* context, const std::uint8_t* data,
-                                     std::size_t len) noexcept {
-    try {
-      static_cast<State*>(context)->body.append(
-          reinterpret_cast<const char*>(data), len);
-      return 0;
-    } catch (...) {
-      return 1;
-    }
-  };
-  std::uint16_t status = 0;
-  const char* error = nullptr;
-  const auto code = gufo_http_fetch(&request, append, &state, &status, &error);
-  if (code != GUFO_HTTP_OK)
-    throw std::runtime_error(
-        "cannot fetch the extension registry " + url + ": " +
-        (code == GUFO_HTTP_FAILED ? std::string(error)
-         : state.status >= 400    ? "HTTP " + std::to_string(state.status)
-                                  : std::string("out of memory")));
-  return std::move(state.body);
-}
 
 void CopySource(const fs::path& from, const fs::path& to) {
   fs::create_directories(to);
@@ -111,19 +55,65 @@ void Send(GufoExtensionSink sink, void* context, std::string_view text) {
        text.size());
 }
 
-// The URL of one repository file at a revision, for hub_file and the
-// ModelSourceHub file lambda.
-std::string HubFileUrl(std::string_view repo, std::string_view revision,
-                       std::string_view path) {
-  return download::Endpoint() + "/" + std::string(repo) + "/resolve/" +
-         std::string(revision) + "/" + download::EscapePath(path);
-}
-
 json::Value StringArray(const std::vector<std::string>& items) {
   auto array = json::Value::array();
   for (const auto& item : items)
     array.push_back(item);
   return array;
+}
+
+// What a crate export sends to its sinks.
+struct Answer {
+  std::string text;
+  std::string message;
+  bool failed = false;
+};
+
+void Collect(std::string& out, bool& failed, const std::uint8_t* data,
+             std::size_t len) noexcept {
+  try {
+    out.append(reinterpret_cast<const char*>(data), len);
+  } catch (...) {
+    failed = true;
+  }
+}
+
+const GufoExtensionSink kText = [](void* context, const std::uint8_t* data,
+                                   std::size_t len) noexcept {
+  auto& answer = *static_cast<Answer*>(context);
+  Collect(answer.text, answer.failed, data, len);
+};
+
+const GufoExtensionSink kMessage = [](void* context, const std::uint8_t* data,
+                                      std::size_t len) noexcept {
+  auto& answer = *static_cast<Answer*>(context);
+  Collect(answer.message, answer.failed, data, len);
+};
+
+// The text of an answered export, or its error thrown.
+std::string Answered(GufoExtensionStatus status, Answer& answer) {
+  if (answer.failed)
+    throw std::bad_alloc();
+  Check(status, answer.message);
+  return std::move(answer.text);
+}
+
+// download::Get of the Hub: the body of `url`, at most 64 MiB.
+std::string HubGet(const GufoExtensionConfig* config, const std::string& url) {
+  Answer answer;
+  const auto status = gufo_model_hub_get(config, Bytes(url), 64ULL << 20U,
+                                         kText, kMessage, &answer);
+  return Answered(status, answer);
+}
+
+std::string HubEndpoint() {
+  Answer answer;
+  return Answered(gufo_model_hub_endpoint(kText, &answer), answer);
+}
+
+std::string HubEscape(std::string_view path) {
+  Answer answer;
+  return Answered(gufo_model_hub_escape(Bytes(path), kText, &answer), answer);
 }
 }  // namespace
 
@@ -164,36 +154,39 @@ void Check(GufoExtensionStatus status, const std::string& message) {
 }
 
 Config::Config()
-    : user_data_directory_(PathBytes(platform::UserDataDirectory())) {
+    : user_data_directory_(PathBytes(platform::UserDataDirectory())),
+      user_cache_directory_(PathBytes(platform::UserCacheDirectory())) {
   config_.build_id = Bytes(extension_modules::HostBuildId());
   config_.api_version = Bytes(ext::RuntimeApiVersion());
   config_.os_name = Bytes(platform::HostOsName());
   config_.module_suffix = Bytes(platform::ModuleFileSuffix());
   config_.user_data_directory = Bytes(user_data_directory_);
-  config_.builtin_models = Bytes(BuiltinModelCatalog());
+  config_.builtin_models = Bytes(cli::BuiltinModelCatalog());
+  config_.user_cache_directory = Bytes(user_cache_directory_);
+}
+
+void DisableModules() {
+  extension_modules::Disable();
 }
 
 struct Host::State {
-  core::ffi::CallbackFailure failure;
+  const GufoExtensionConfig* config = nullptr;
   std::string message;
   std::vector<platform::FileLock> locks;
-  std::vector<std::unique_ptr<crypto::Sha256Hasher>> hashers;
   std::unique_ptr<ext::Registry> builtins;
   GufoExtensionHost table{};
 
-  // A std::exception becomes HOST_FAILED with its text; any other is kept
-  // for Rethrow().
+  // A std::exception becomes HOST_FAILED with its text; any other escapes
+  // the noexcept callback and ends the process.
   template<class F>
-  int Call(F&& call) noexcept {
-    return failure.Guard(GUFO_EXTENSION_HOST_STOPPED, [&] {
-      try {
-        call();
-        return GUFO_EXTENSION_HOST_OK;
-      } catch (const std::exception& error) {
-        message = error.what();
-        return GUFO_EXTENSION_HOST_FAILED;
-      }
-    });
+  int Call(F&& call) {
+    try {
+      call();
+      return GUFO_EXTENSION_HOST_OK;
+    } catch (const std::exception& error) {
+      message = error.what();
+      return GUFO_EXTENSION_HOST_FAILED;
+    }
   }
 
   const ext::Registry& Builtins() {
@@ -301,35 +294,6 @@ constexpr GufoExtensionHost kTable{
           Send(sink, sink_context, error);
       });
     },
-    .http_get = [](void* context, GufoExtensionBytes url,
-                   GufoExtensionSink sink, void* sink_context) noexcept -> int {
-      return Of(context).Call(
-          [&] { Send(sink, sink_context, Download(std::string(Text(url)))); });
-    },
-    .sha256_begin = [](void* context, std::uint64_t* hasher) noexcept -> int {
-      auto& state = Of(context);
-      return state.Call([&] {
-        state.hashers.push_back(std::make_unique<crypto::Sha256Hasher>());
-        *hasher = state.hashers.size() - 1;
-      });
-    },
-    .sha256_update = [](void* context, std::uint64_t hasher,
-                        GufoExtensionBytes data) noexcept -> int {
-      auto& state = Of(context);
-      return state.Call([&] {
-        state.hashers.at(hasher)->Update(std::span(data.data, data.len));
-      });
-    },
-    .sha256_finish = [](void* context, std::uint64_t hasher,
-                        GufoExtensionSink sink,
-                        void* sink_context) noexcept -> int {
-      auto& state = Of(context);
-      return state.Call([&] {
-        auto& slot = state.hashers.at(hasher);
-        Send(sink, sink_context, slot->FinishHex());
-        slot.reset();
-      });
-    },
     .module_build_id = [](void* context, GufoExtensionBytes manifest,
                           GufoExtensionSink sink,
                           void* sink_context) noexcept -> int {
@@ -380,41 +344,6 @@ constexpr GufoExtensionHost kTable{
       return Of(context).Call(
           [&] { extension_modules::Verify(PathOf(Text(path))); });
     },
-    .hub_api = [](void* context, GufoExtensionBytes path, std::uint64_t limit,
-                  GufoExtensionSink sink, void* sink_context) noexcept -> int {
-      return Of(context).Call([&] {
-        Send(sink, sink_context,
-             download::Get(
-                 download::Endpoint() + "/api/" + std::string(Text(path)),
-                 limit));
-      });
-    },
-    .hub_file = [](void* context, GufoExtensionBytes repo,
-                   GufoExtensionBytes revision, GufoExtensionBytes path,
-                   std::uint64_t limit, GufoExtensionSink sink,
-                   void* sink_context) noexcept -> int {
-      return Of(context).Call([&] {
-        Send(sink, sink_context,
-             download::Get(HubFileUrl(Text(repo), Text(revision), Text(path)),
-                           limit));
-      });
-    },
-    .fetch_models = [](void* context, const GufoModelItem* items,
-                       std::size_t count, GufoExtensionBytes store,
-                       std::uint32_t connections) noexcept -> int {
-      return Of(context).Call([&] {
-        std::cout << std::flush;
-        std::vector<download::Item> list;
-        for (const auto& item : std::span(items, count))
-          list.push_back({std::string(Text(item.repo)),
-                          std::string(Text(item.revision)),
-                          std::string(Text(item.path)), item.size,
-                          std::string(Text(item.sha256))});
-        download::Options options;
-        options.connections = connections;
-        download::Fetch(list, PathOf(Text(store)), options);
-      });
-    },
     .clone_file = [](void* context, GufoExtensionBytes from,
                      GufoExtensionBytes to,
                      std::uint8_t* cloned) noexcept -> int {
@@ -455,16 +384,20 @@ constexpr GufoExtensionHost kTable{
             ext::FindModelSource(name.substr(0, name.find('/')));
         if (source == nullptr || !source->resolve)
           throw std::runtime_error("no extension resolves " + name);
-        const auto endpoint = download::Endpoint();
+        const auto endpoint = HubEndpoint();
+        const auto* config = state.config;
         const ext::ModelSourceHub hub{
             .api =
                 [&](std::string_view path) {
-                  return download::Get(endpoint + "/api/" + std::string(path));
+                  return HubGet(config, endpoint + "/api/" + std::string(path));
                 },
             .file =
                 [&](std::string_view repo, std::string_view revision,
                     std::string_view path) {
-                  return download::Get(HubFileUrl(repo, revision, path));
+                  return HubGet(config, endpoint + "/" + std::string(repo) +
+                                            "/resolve/" +
+                                            std::string(revision) + "/" +
+                                            HubEscape(path));
                 },
         };
         const auto resolved = source->resolve(name, hub);
@@ -501,45 +434,16 @@ constexpr GufoExtensionHost kTable{
         Send(sink, sink_context, model.dump());
       });
     },
-    .registry_metadata = [](void* context, const GufoExtensionRelease* releases,
-                            std::size_t count, GufoExtensionBytes cache,
-                            int (*each)(void*, std::size_t, int,
-                                        GufoExtensionBytes, GufoExtensionBytes),
-                            void* each_context) noexcept -> int {
-      return Of(context).Call([&] {
-        namespace registry = extension_registry;
-        std::vector<registry::Release> list;
-        for (const auto& release : std::span(releases, count))
-          list.push_back({std::string(Text(release.name)),
-                          std::string(Text(release.version)),
-                          std::string(Text(release.source)),
-                          std::string(Text(release.revision)),
-                          std::string(Text(release.digest))});
-        const auto directory = PathOf(Text(cache));
-        std::vector<std::future<registry::Metadata>> fetched;
-        for (const auto& release : list)
-          fetched.push_back(
-              std::async(std::launch::async, [&directory, &release] {
-                return registry::FetchMetadata(release, directory);
-              }));
-        for (std::size_t i = 0; i < list.size(); ++i) {
-          int stop = 0;
-          try {
-            const auto metadata = fetched[i].get();
-            stop = each(each_context, i, 0, Bytes(metadata.manifest.dump()),
-                        Bytes(metadata.lock.dump()));
-          } catch (const std::exception& error) {
-            stop = each(each_context, i, 1, {}, Bytes(error.what()));
-          }
-          if (stop != 0)
-            break;
-        }
-      });
+    .available_space = [](void* context, GufoExtensionBytes path,
+                          std::uint64_t* bytes) noexcept -> int {
+      return Of(context).Call(
+          [&] { *bytes = fs::space(PathOf(Text(path))).available; });
     },
 };
 }  // namespace
 
-Host::Host() : state_(std::make_unique<State>()) {
+Host::Host(const Config& config) : state_(std::make_unique<State>()) {
+  state_->config = config.get();
   state_->table = kTable;
   state_->table.context = state_.get();
 }
@@ -549,8 +453,4 @@ Host::~Host() = default;
 const GufoExtensionHost* Host::get() const {
   return &state_->table;
 }
-
-void Host::Rethrow() const {
-  state_->failure.Rethrow();
-}
-}  // namespace gufo::cli::extension_host
+}  // namespace gufo::ext::extension_host

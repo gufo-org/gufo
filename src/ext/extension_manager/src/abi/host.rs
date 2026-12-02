@@ -1,5 +1,6 @@
-//! `Host` over the C callbacks of `GufoExtensionHost`. A missing callback is
-//! a caller bug and ends the call with `INTERNAL`.
+//! `Host` over the C callbacks of `GufoExtensionHost`, with the transfers,
+//! the registry metadata and SHA-256 run in Rust (`crate::transfer`). A
+//! missing callback is a caller bug and ends the call with `INTERNAL`.
 #![allow(unsafe_code)]
 
 use super::types::*;
@@ -7,8 +8,10 @@ use crate::error::{Error, Result};
 use crate::fs;
 use crate::host::{Host, Item, Metadata, Stream};
 use crate::index::Release;
+use crate::transfer::download::{self, Disk, Options};
+use crate::transfer::{Hashers, hub, metadata, registry};
 use std::ffi::{c_int, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What a sink collected: the bytes, or why they could not be kept.
 type Collect = Result<Vec<u8>>;
@@ -48,11 +51,14 @@ fn context(collect: &mut Collect) -> *mut c_void {
 
 pub struct Callbacks<'a> {
     table: &'a GufoExtensionHost,
+    hashers: Hashers,
+    /// `platform::UserCacheDirectory()`, for the Hugging Face settings.
+    user_cache: Option<PathBuf>,
 }
 
 impl<'a> Callbacks<'a> {
-    pub fn new(table: &'a GufoExtensionHost) -> Self {
-        Self { table }
+    pub fn new(table: &'a GufoExtensionHost, user_cache: Option<PathBuf>) -> Self {
+        Self { table, hashers: Hashers::default(), user_cache }
     }
 
     /// The text of the last `HOST_FAILED`.
@@ -74,16 +80,6 @@ impl<'a> Callbacks<'a> {
             HOST_STOPPED => Err(Error::Stopped),
             _ => Err(Error::Internal),
         }
-    }
-
-    /// Calls `call` with a sink and its context: the answer, after the status.
-    fn answer(
-        &self,
-        call: impl FnOnce(*mut c_void, GufoExtensionSink, *mut c_void) -> c_int,
-    ) -> Collect {
-        let mut out: Collect = Ok(Vec::new());
-        self.status(call(self.table.context, Some(collect), context(&mut out)))?;
-        out
     }
 
     /// Calls a callback that answers through a sink: its code and answer.
@@ -136,39 +132,6 @@ impl<'a> Callbacks<'a> {
         let code = unsafe { call(self.table.context, GufoExtensionBytes::new(argument)) };
         self.status(code)
     }
-}
-
-/// Collects the metadata `registry_metadata` reports, in index order.
-unsafe extern "C" fn each_metadata(
-    context: *mut c_void,
-    index: usize,
-    failed: c_int,
-    manifest: GufoExtensionBytes,
-    lock: GufoExtensionBytes,
-) -> c_int {
-    gufo_ffi::guard(1, || {
-        // SAFETY: `context` is the list `registry_metadata` passed with this
-        // function, alive for the call.
-        let out = unsafe { &mut *context.cast::<Result<Vec<Metadata>>>() };
-        // SAFETY: the caller passes readable byte ranges for the call.
-        let read = |bytes: GufoExtensionBytes| unsafe { gufo_ffi::input(bytes.data, bytes.len) };
-        match (out.as_mut(), read(manifest), read(lock)) {
-            (Ok(list), Some(manifest), Some(lock)) if index == list.len() => {
-                list.push(if failed == 0 {
-                    Ok((manifest.to_vec(), lock.to_vec()))
-                } else {
-                    Err(lock.to_vec())
-                });
-                0
-            }
-            _ => {
-                if out.is_ok() {
-                    *out = Err(Error::Internal);
-                }
-                1
-            }
-        }
-    })
 }
 
 /// Collects the pairs `builtin_extensions` and `model_sources` report.
@@ -265,32 +228,19 @@ impl Host for Callbacks<'_> {
     }
 
     fn http_get(&mut self, url: &[u8]) -> Result<Vec<u8>> {
-        self.bytes(self.table.http_get, url)
+        registry::get(url)
     }
 
     fn sha256_begin(&mut self) -> Result<u64> {
-        let call = self.table.sha256_begin.ok_or(Error::Internal)?;
-        let mut hasher = 0u64;
-        // SAFETY: as in `message`; `hasher` outlives the call.
-        let code = unsafe { call(self.table.context, &mut hasher) };
-        self.status(code)?;
-        Ok(hasher)
+        self.hashers.begin()
     }
 
     fn sha256_update(&mut self, hasher: u64, data: &[u8]) -> Result<()> {
-        let call = self.table.sha256_update.ok_or(Error::Internal)?;
-        // SAFETY: as in `message`; `data` outlives the call.
-        let code = unsafe { call(self.table.context, hasher, GufoExtensionBytes::new(data)) };
-        self.status(code)
+        self.hashers.update(hasher, data)
     }
 
     fn sha256_finish(&mut self, hasher: u64) -> Result<Vec<u8>> {
-        let call = self.table.sha256_finish.ok_or(Error::Internal)?;
-        let mut out: Collect = Ok(Vec::new());
-        // SAFETY: as in `bytes`.
-        let code = unsafe { call(self.table.context, hasher, Some(collect), context(&mut out)) };
-        self.status(code)?;
-        out
+        self.hashers.finish(hasher)
     }
 
     fn module_build_id(&mut self, manifest: &[u8]) -> Result<Vec<u8>> {
@@ -335,34 +285,20 @@ impl Host for Callbacks<'_> {
     }
 
     fn hub_api(&mut self, path: &[u8], limit: u64) -> Result<Vec<u8>> {
-        let call = self.table.hub_api.ok_or(Error::Internal)?;
-        let path = GufoExtensionBytes::new(path);
-        // SAFETY: as in `message`; `path` outlives the call.
-        self.answer(|host, sink, out| unsafe { call(host, path, limit, sink, out) })
+        let url = [&hub::endpoint()[..], b"/api/", path].concat();
+        hub::get(&url, limit, self.user_cache.as_deref())
     }
 
     fn hub_file(&mut self, repo: &str, revision: &str, path: &str, limit: u64) -> Result<Vec<u8>> {
-        let call = self.table.hub_file.ok_or(Error::Internal)?;
-        let [repo, revision, path] =
-            [repo, revision, path].map(|t| GufoExtensionBytes::new(t.as_bytes()));
-        // SAFETY: as in `message`; the arguments outlive the call.
-        self.answer(|host, sink, out| unsafe { call(host, repo, revision, path, limit, sink, out) })
+        let (repo, revision, path) = (repo.as_bytes(), revision.as_bytes(), path.as_bytes());
+        let url = hub::file_url(&hub::endpoint(), repo, revision, path);
+        hub::get(&url, limit, self.user_cache.as_deref())
     }
 
     fn fetch_models(&mut self, items: &[Item], store: &Path, connections: u32) -> Result<()> {
-        let call = self.table.fetch_models.ok_or(Error::Internal)?;
-        let view = |item: &Item| GufoModelItem {
-            repo: GufoExtensionBytes::new(item.repo.as_bytes()),
-            revision: GufoExtensionBytes::new(item.revision.as_bytes()),
-            path: GufoExtensionBytes::new(item.path.as_bytes()),
-            sha256: GufoExtensionBytes::new(item.sha256.as_bytes()),
-            size: item.size,
-        };
-        let views: Vec<GufoModelItem> = items.iter().map(view).collect();
-        let store = GufoExtensionBytes::new(fs::bytes(store));
-        let context = self.table.context;
-        // SAFETY: as in `message`; `views` and what they borrow outlive it.
-        self.status(unsafe { call(context, views.as_ptr(), views.len(), store, connections) })
+        let options = Options { connections: connections as usize, ..Options::default() };
+        let user_cache = self.user_cache.clone();
+        download::fetch(self, items, store, options, user_cache.as_deref())
     }
 
     fn clone_file(&mut self, from: &Path, to: &Path) -> Result<bool> {
@@ -383,27 +319,27 @@ impl Host for Callbacks<'_> {
     }
 
     fn registry_metadata(&mut self, releases: &[Release], cache: &Path) -> Result<Vec<Metadata>> {
-        let call = self.table.registry_metadata.ok_or(Error::Internal)?;
-        let view = |release: &Release| GufoExtensionRelease {
-            name: GufoExtensionBytes::new(release.name.as_bytes()),
-            version: GufoExtensionBytes::new(release.version.as_bytes()),
-            source: GufoExtensionBytes::new(release.source.as_bytes()),
-            revision: GufoExtensionBytes::new(release.revision.as_bytes()),
-            digest: GufoExtensionBytes::new(release.digest.as_bytes()),
-        };
-        let views: Vec<GufoExtensionRelease> = releases.iter().map(view).collect();
-        let cache = GufoExtensionBytes::new(fs::bytes(cache));
-        let (context, each) = (self.table.context, Some(each_metadata as EachMetadata));
-        let mut out: Result<Vec<Metadata>> = Ok(Vec::new());
-        // SAFETY: as in `message`; `views`, what they borrow and `out` outlive
-        // the call.
+        metadata::fetch_all(releases, cache)
+    }
+}
+
+impl Disk for Callbacks<'_> {
+    fn write_err(&mut self, text: &[u8]) -> Result<()> {
+        self.write(Stream::Err, text)
+    }
+
+    fn available_space(&mut self, path: &Path) -> Result<u64> {
+        let call = self.table.available_space.ok_or(Error::Internal)?;
+        let mut bytes = 0u64;
+        // SAFETY: as in `message`; the path and `bytes` outlive the call.
         let code = unsafe {
-            call(context, views.as_ptr(), views.len(), cache, each, (&raw mut out).cast())
+            call(self.table.context, GufoExtensionBytes::new(fs::bytes(path)), &mut bytes)
         };
         self.status(code)?;
-        match out? {
-            out if out.len() == releases.len() => Ok(out),
-            _ => Err(Error::Internal),
-        }
+        Ok(bytes)
+    }
+
+    fn clone_file(&mut self, from: &Path, to: &Path) -> Result<bool> {
+        Host::clone_file(self, from, to)
     }
 }

@@ -1,5 +1,5 @@
 """Loopback HTTP, HTTPS, HTTP proxy and SOCKS5 proxy fixtures that record
-every request head, for tests/tooling/eval/http_client_parity.py and tests/cli/model/http_client_golden.py."""
+every request head, for tests/tooling/eval/http_client_parity.py and tests/ext/extension_manager/http_client_golden.py."""
 
 import socket
 import ssl

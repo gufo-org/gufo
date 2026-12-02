@@ -1,6 +1,5 @@
 #include <cstdint>
 #include <cstdio>
-#include <exception>
 #include <iostream>
 #include <span>
 #include <string>
@@ -12,14 +11,13 @@
 #include "src/cli/bench/bench.hpp"
 #include "src/cli/decide/decide.hpp"
 #include "src/cli/diagnose/diagnose.h"
-#include "src/cli/extension/extension.hpp"
 #include "src/cli/extension_diagnostics.hpp"
-#include "src/cli/model/model.hpp"
 #include "src/cli/prompt/prompt.hpp"
 #include "src/cli/serve/serve.hpp"
 #include "src/cli/speak/speak.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
+#include "src/ext/extension_host/extension_host.hpp"
 
 #ifndef GUFO_RELEASE_VERSION
 #define GUFO_RELEASE_VERSION "development"
@@ -34,8 +32,8 @@
 #define GUFO_EVAL_INSTALLED_DATA ""
 #endif
 
-// The dispatcher is Rust (src/cli/dispatch); this file resolves `--model`
-// values and hands it the C++ commands. See include/gufo/cli.h.
+// The dispatcher is Rust (src/cli/dispatch); this file hands it the C++
+// commands and the extension host. See include/gufo/cli.h.
 
 namespace {
 
@@ -105,22 +103,19 @@ void PrintExtensionDiagnostics() noexcept {
   Flush();
 }
 
+void DisableExtensionModules() noexcept {
+  gufo::ext::extension_host::DisableModules();
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  const std::span<const char* const> raw(argv, static_cast<std::size_t>(argc));
-  // `--model <id>` names an installed model; commands receive its path.
-  std::vector<std::string> resolved;
-  try {
-    resolved = gufo::cli::ResolveModelArguments(raw);
-  } catch (const std::exception& error) {
-    std::cerr << "Error: " << error.what() << "\n";
-    return 1;
-  }
   std::vector<GufoCliBytes> args;
-  args.reserve(resolved.size());
-  for (const auto& arg : resolved)
+  args.reserve(static_cast<std::size_t>(argc));
+  for (const char* arg : std::span(argv, static_cast<std::size_t>(argc)))
     args.push_back(Bytes(arg));
+  const gufo::ext::extension_host::Config extension_config;
+  const gufo::ext::extension_host::Host extension_host(extension_config);
   const GufoCliHost host{
       .release_version = Bytes(kGufoReleaseVersion),
       .revision = Bytes(kGufoRevision),
@@ -138,8 +133,9 @@ int main(int argc, char* argv[]) {
       .decide = Command<gufo::cli::RunDecide>,
       .diagnose = Diagnose,
       .probe = Command<gufo::cli::RunProbe>,
-      .extension = Command<gufo::cli::RunExtension>,
-      .model = Command<gufo::cli::RunModel>,
+      .extension_config = extension_config.get(),
+      .extension_host = extension_host.get(),
+      .disable_extension_modules = DisableExtensionModules,
   };
   Flush();
   return gufo_cli_main(args.data(), args.size(), &host);

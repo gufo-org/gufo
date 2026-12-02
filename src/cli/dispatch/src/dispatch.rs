@@ -19,8 +19,6 @@ pub(crate) enum Command {
     Decide,
     Diagnose,
     Probe,
-    Extension,
-    Model,
 }
 
 /// What the dispatcher needs from the C++ side.
@@ -33,6 +31,13 @@ pub(crate) trait Host {
     fn print_extension_diagnostics(&self);
     /// Runs `command` with the arguments after its name.
     fn run(&self, command: Command, args: &[&[u8]]) -> i32;
+    /// Runs `gufo extension` with the arguments after its name.
+    fn extension(&self, args: &[&[u8]]) -> i32;
+    /// Runs `gufo model` with the arguments after its name.
+    fn model(&self, args: &[&[u8]]) -> i32;
+    /// The command line with each `--model <id>` of an installed model
+    /// replaced by its path, or the exit code after the error was printed.
+    fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32>;
     /// Runs `gufo eval` with the arguments after its name.
     fn eval(&self, args: &[&[u8]]) -> i32 {
         let paths = gufo_eval::EvalPaths {
@@ -65,8 +70,6 @@ const HELP_TOPICS: &[(&[u8], Command)] = &[
 /// Commands that run in C++ with the arguments after their name.
 const COMMANDS: &[(&[u8], Command)] = &[
     (b"probe", Command::Probe),
-    (b"extension", Command::Extension),
-    (b"model", Command::Model),
     (b"diagnose", Command::Diagnose),
     (b"bench", Command::Bench),
     (b"prompt", Command::Prompt),
@@ -103,8 +106,17 @@ fn print_version(host: &impl Host) {
 }
 
 /// Runs the command line `args` (program name first) and returns the exit
-/// code.
+/// code. `--model` values are resolved first, as the C++ `main` did.
 pub(crate) fn dispatch(args: &[&[u8]], host: &impl Host) -> i32 {
+    let resolved = match host.resolve_models(args) {
+        Ok(resolved) => resolved,
+        Err(code) => return code,
+    };
+    let args: Vec<&[u8]> = resolved.iter().map(Vec::as_slice).collect();
+    route(&args, host)
+}
+
+fn route(args: &[&[u8]], host: &impl Host) -> i32 {
     let Some((&program, options)) = args.split_first() else {
         error(&[b"Error: missing command or option\n"]);
         print_help(b"gufo");
@@ -129,8 +141,11 @@ pub(crate) fn dispatch(args: &[&[u8]], host: &impl Host) -> i32 {
 
     host.print_banner(options);
 
-    if first == b"eval" {
-        return host.eval(rest);
+    match first {
+        b"eval" => return host.eval(rest),
+        b"extension" => return host.extension(rest),
+        b"model" => return host.model(rest),
+        _ => {}
     }
     if let Some(command) = find(COMMANDS, first) {
         return host.run(command, rest);
@@ -209,6 +224,24 @@ mod tests {
             self.calls.borrow_mut().push(format!("eval {}", text(args)));
             5
         }
+        fn extension(&self, args: &[&[u8]]) -> i32 {
+            self.calls.borrow_mut().push(format!("extension {}", text(args)));
+            3
+        }
+        fn model(&self, args: &[&[u8]]) -> i32 {
+            self.calls.borrow_mut().push(format!("model {}", text(args)));
+            4
+        }
+        fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32> {
+            if args.contains(&&b"--model=missing"[..]) {
+                return Err(1);
+            }
+            let replace = |arg: &&[u8]| match *arg {
+                b"--model=m" => b"--model=/store/m".to_vec(),
+                arg => arg.to_vec(),
+            };
+            Ok(args.iter().map(replace).collect())
+        }
     }
 
     fn run(args: &[&str]) -> (i32, Vec<String>) {
@@ -228,6 +261,11 @@ mod tests {
             run(&["gufo", "eval", "--base-url", "u"]),
             (5, vec!["banner eval --base-url u".into(), "eval --base-url u".into()])
         );
+        assert_eq!(
+            run(&["gufo", "extension", "list"]),
+            (3, vec!["banner extension list".into(), "extension list".into()])
+        );
+        assert_eq!(run(&["gufo", "model"]), (4, vec!["banner model".into(), "model ".into()]));
         for (name, command) in COMMANDS {
             let name = std::str::from_utf8(name).unwrap();
             let (code, calls) = run(&["gufo", name, "x"]);
@@ -261,6 +299,15 @@ mod tests {
         assert_eq!(run(&["gufo", "help", "nope"]), (2, vec![]));
         assert_eq!(run(&["gufo", "nope"]), (2, vec!["banner nope".into()]));
         assert_eq!(run(&["gufo", "--port"]), (2, vec!["banner --port".into()]));
+    }
+
+    #[test]
+    fn model_values_are_resolved_before_anything_else() {
+        assert_eq!(
+            run(&["gufo", "serve", "--model=m"]),
+            (7, vec!["banner serve --model=/store/m".into(), "Serve --model=/store/m".into()])
+        );
+        assert_eq!(run(&["gufo", "--version", "--model=missing"]), (1, vec![]));
     }
 
     #[test]

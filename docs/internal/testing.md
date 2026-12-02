@@ -217,19 +217,13 @@ crate's Rust tests cover the check order, the body view the C++ helpers get,
 the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
 
-`extension_manager_test` checks the Rust `gufo extension` command
-(`src/ext/extension_manager`) against a frozen copy of the C++ it replaced
-(`tests/ext/extension_manager/extension_manager_reference.*`), in process and through the three
-exports `src/cli/extension` calls. Both run `list`, `list --json`, `remove`,
-`update` and `install` up to the SDK, preflight or confirmation stop over the
-same temporary store, index and SDK files: every truncation and byte mutation
-of an index and an installed.json, schema spellings, release and installed
-entry variants, argument strings and SDK descriptions. Their stdout, stderr,
-exit code and store files, and the store and registry readers, must match. A
-test host stands in for Git, CMake and module loading; the module flows stay
-with `extension_module_cli_test`. Overflowing versions and non-UTF-8 paths
-are asserted on the crate alone. It runs in `check-pr`; the crate's Rust tests
-cover the flows that build, cleanup on failure, the call order and the C ABI.
+The Rust `gufo extension` and `gufo model` commands
+(`src/ext/extension_manager`) were proven against frozen copies of the C++
+they replaced when they shipped; the crate's Rust tests now cover the check
+order, the store and index variants, the flows that build, cleanup on
+failure, the call order and the entry points, and `http_client_golden_test`
+covers their downloads. The module flows stay with
+`extension_module_cli_test`.
 
 `embedding_request_test` checks the Rust embeddings request decoder
 (`src/protocol/embedding_request`) through its C++ caller in
