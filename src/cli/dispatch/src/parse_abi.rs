@@ -180,9 +180,9 @@ mod tests {
     #[test]
     fn reports_requests_help_and_errors() {
         assert_eq!(call("prompt", &[b"-t", b"x", b"a", b"b"]), ["0 a b 0.5"]);
-        assert_eq!(call("chat", &[b"--help"]), ["1 Usage: gufo chat [OPTIONS]"]);
+        assert_eq!(call("chat", &[b"--help"]), ["1 Interactive conversation."]);
         assert_eq!(call("bench", &[b"-n", b"1,2", b"--level=3"]), ["0 gen 2"]);
-        assert_eq!(call("bench", &[b"-p", b"x"]), ["2 Invalid token counts for -p"]);
+        assert_eq!(call("bench", &[b"-p", b"x"]), ["2 error: Invalid token counts for -p"]);
         assert_eq!(call("serve", &[]), ["invalid"]);
     }
 }

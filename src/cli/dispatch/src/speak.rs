@@ -1,6 +1,6 @@
 //! `gufo speak`: the command line; src/cli/speak runs it.
 
-use crate::dispatch::{Host, error, print};
+use crate::dispatch::{Host, error, print, usage_error};
 use crate::parser::{Kind, Parser};
 
 /// The parsed command line (`GufoCliSpeakRequest`, `ext::SpeakOptions`).
@@ -165,8 +165,12 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
         b"Generation",
         Kind::Unsigned,
     );
-    parser.positionals();
+    parser.positionals(b"TEXT", b"The text to speak, when --text is not given");
     match parser.parse(args, &|text| host.parse_float(text)) {
+        Err(message) if usage_error(&message) => {
+            error(&[&message]);
+            2
+        }
         Err(message) => {
             error(&[b"Error: ", &message, b"\n"]);
             2

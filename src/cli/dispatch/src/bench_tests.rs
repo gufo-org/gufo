@@ -16,9 +16,13 @@ fn request(args: &[&str]) -> Request {
     }
 }
 
+/// The first line of clap's message, after `error: `.
 fn rejection(args: &[&str]) -> String {
     match parse_args(args) {
-        CommandLine::Error(message) => String::from_utf8(message).unwrap(),
+        CommandLine::Error(message) => {
+            let text = String::from_utf8(message).unwrap();
+            text.lines().next().unwrap().strip_prefix("error: ").unwrap().to_owned()
+        }
         other => panic!("{args:?}: {other:?}"),
     }
 }
@@ -54,9 +58,12 @@ fn rejects_malformed_workloads() {
         );
     }
     assert_eq!(rejection(&["--speculative", "eagle"]), "Unknown speculative backend: eagle");
-    assert_eq!(rejection(&["-r", "-1"]), "Invalid integer for -r: -1");
+    assert_eq!(
+        rejection(&["-r", "-1"]),
+        "invalid value '-1' for '--repetitions <N>': not an unsigned integer"
+    );
     // `bench` has no `-t` or `-s` aliases.
-    assert_eq!(rejection(&["-t", "1"]), "Unknown option: -t");
+    assert_eq!(rejection(&["-t", "1"]), "unexpected argument '-t' found");
 }
 
 #[test]
@@ -89,9 +96,10 @@ fn reads_sampling_and_draft_values() {
 fn help_uses_the_plain_sampling_wording() {
     let help = String::from_utf8(help(&[])).unwrap();
     assert!(help.starts_with(
-        "Usage: gufo bench [OPTIONS]\n\nBenchmark prompt processing (pp) and token generation \
-         (tg) throughput.\n\nModel:\n"
+        "Benchmark prompt processing (pp) and token generation (tg) throughput.\n\n\
+         Usage: gufo bench [OPTIONS]\n"
     ));
+    assert!(help.contains("\nModel:\n"));
     assert!(help.contains("Randomness scale; 0.0 selects greedy argmax"));
     assert!(help.contains("--verbose") && help.contains("Print detailed timing"));
 }

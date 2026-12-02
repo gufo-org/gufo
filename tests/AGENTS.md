@@ -6,7 +6,7 @@ enforces the mirror.
 - A component's tests live in `tests/<layer>/<component>/`, matching
   `src/<layer>/<component>/`: `src/formats/gguf/` is tested in
   `tests/formats/gguf/`, `src/serving/api/` in `tests/serving/api/`.
-- Tests of files directly in a layer (`src/cli/arg_parser.hpp`) live directly
+- Tests of files directly in a layer (`src/cli/main.cpp`) live directly
   in `tests/<layer>/`.
 - Put a test with the component it exercises, not with the code that drives it.
   An HTTP route test belongs to `serving/api`, even when the server runs it.

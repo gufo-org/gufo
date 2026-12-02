@@ -13,7 +13,7 @@ mod text;
 mod video;
 
 use crate::abi::GufoCliBytes;
-use crate::dispatch::{Host, Registry, error, print};
+use crate::dispatch::{Host, Registry, error, print, usage_error};
 use crate::parser::{Kind, Parsed, Parser};
 use crate::provider::ProviderOptions;
 pub(crate) use crate::values::{
@@ -362,37 +362,26 @@ fn modality_help<C: Command>(host: &impl Host, topic: &[u8], sessions: bool) -> 
     text
 }
 
-/// `gufo serve --help`.
+/// The modalities, for the overview: name and description.
+const MODALITY_HELP: &[(&str, &str)] = &[
+    ("llm", "Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]"),
+    ("video", "Serve MiniMax H3 video generation endpoint (/v1/video/generations)"),
+    ("image", "Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)"),
+    ("tts", "Serve Qwen3-TTS speech synthesis (/v1/audio/speech)"),
+    ("asr", "Serve Qwen3-ASR transcription (/v1/audio/transcriptions)"),
+    ("embedding", "Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)"),
+    ("decision", "Serve decision models (/v1/systemone)"),
+    ("rerank", "Serve reranking models (/v1/rerank, /v1/reranking, /rerank)"),
+];
+
+/// `gufo serve --help`: the server options and the modalities.
 fn overview() -> Vec<u8> {
-    [
-        &b"Usage: gufo serve [SERVER_OPTIONS] [COMMAND] [OPTIONS]\n\n\
-Start the OpenAI-compatible HTTP server for a specific model modality.\n\n\
-Commands:\n\
-\x20 llm       Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]\n\
-\x20 video     Serve MiniMax H3 video generation endpoint (/v1/video/generations)\n\
-\x20 image     Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)\n\
-\x20 tts       Serve Qwen3-TTS speech synthesis (/v1/audio/speech)\n\
-\x20 asr       Serve Qwen3-ASR transcription (/v1/audio/transcriptions)\n\
-\x20 embedding Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)\n\
-\x20 decision  Serve decision models (/v1/systemone)\n\
-\x20 rerank    Serve reranking models (/v1/rerank, /v1/reranking, /rerank)\n\n\
-Server:\n\
-\x20 -i, --host <IP>        Bind address (default: 127.0.0.1)\n\
-\x20 -p, --port <N>         Port to listen on (default: 8080)\n\
-\x20 -j, --sessions <N>     Preallocated GPU request sessions (default: 1)\n\
-\x20     --max-connections <N>\n\
-\x20                        Maximum simultaneous HTTP connections (default: 16)\n\
-\x20     --max-request-bytes <N>\n\
-\x20                        Maximum HTTP request body bytes (default: 8388608)\n\
-\nLogging:\n\
-\x20     --log-level <LEVEL>\n\
-\x20                        "[..],
-        LOG_LEVEL_HELP,
-        b"\n  -v, --verbose          ",
-        VERBOSE_HELP,
-        b"\n\nGeneral:\n  -h, --help             Print help\n",
-    ]
-    .concat()
+    let mut parser = Parser::new(
+        b"gufo serve",
+        b"Start the OpenAI-compatible HTTP server for a specific model modality.",
+    );
+    add_server_options(&mut parser, true);
+    parser.help_with(MODALITY_HELP)
 }
 
 /// Runs `gufo serve` with the arguments after its name.
@@ -454,6 +443,10 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
     let chars = |text: &[u8]| host.parse_float_chars(text);
     match subcommand {
         b"video" => match video::parse(&sub_args, &float) {
+            Err(message) if usage_error(&message) => {
+                error(&[&message]);
+                2
+            }
             Err(message) => {
                 error(&[b"Error: ", &message, b"\n"]);
                 print_help(host, b"video");
@@ -471,6 +464,10 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
             }),
         },
         b"llm" => match text::parse(&sub_args, &declared(subcommand), &float) {
+            Err(message) if usage_error(&message) => {
+                error(&[&message]);
+                2
+            }
             Err(message) => {
                 error(&[b"Error: ", &message, b"\n"]);
                 print_help(host, b"llm");
@@ -503,6 +500,10 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
                     .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Rerank(c)))),
             };
             match parsed {
+                Err(message) if usage_error(&message) => {
+                    error(&[&message]);
+                    2
+                }
                 Err(message) => {
                     error(&[b"Error: ", &message, b"\n"]);
                     2

@@ -1,6 +1,6 @@
 //! `gufo decide`: the command line; src/cli/decide runs the request.
 
-use crate::dispatch::{Host, error, print};
+use crate::dispatch::{Host, error, print, usage_error};
 use crate::parser::{Kind, Parser};
 use crate::provider::ProviderOptions;
 
@@ -59,6 +59,10 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let declared = host.provider_options(&registry, b"decide");
     let provider = ProviderOptions::register(&mut parser, &declared);
     let code = match parser.parse(args, &|text| host.parse_float(text)) {
+        Err(message) if usage_error(&message) => {
+            error(&[&message]);
+            2
+        }
         Err(message) => {
             error(&[b"Error: ", &message, b"\n"]);
             2

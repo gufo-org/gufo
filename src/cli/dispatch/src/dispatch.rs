@@ -5,16 +5,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use crate::args::os_string;
-use crate::help::print_help;
+use crate::help::{print_help, unknown_command, usage_error as top_level_error};
 use crate::prompt::TextCommand;
 use crate::provider::Declared;
-use crate::{bench, decide, probe, prompt, serve, speak, transcribe, video};
-
-/// A command that still reads its command line in C++, through the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Command {
-    Diagnose,
-}
+use crate::{bench, decide, diagnose, probe, prompt, serve, speak, transcribe, video};
 
 /// A command written in Rust over a typed host call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +22,7 @@ enum RustCommand {
     Chat,
     Bench,
     Probe,
+    Diagnose,
 }
 
 /// The host's extension registry (`GufoCliRegistry`), open until
@@ -42,8 +37,8 @@ pub(crate) trait Host {
     fn eval_installed_data(&self) -> &[u8];
     fn print_banner(&self, options: &[&[u8]]);
     fn print_extension_diagnostics(&self);
-    /// Runs `command` with the arguments after its name.
-    fn run(&self, command: Command, args: &[&[u8]]) -> i32;
+    /// Runs `gufo diagnose`.
+    fn diagnose(&self, request: &diagnose::Request) -> i32;
     /// Runs `gufo extension` with the arguments after its name.
     fn extension(&self, args: &[&[u8]]) -> i32;
     /// Runs `gufo model` with the arguments after its name.
@@ -99,12 +94,6 @@ fn path(bytes: &[u8]) -> Option<PathBuf> {
     (!bytes.is_empty()).then(|| PathBuf::from(os_string(bytes)))
 }
 
-/// Topics of `gufo help <TOPIC>` that run a C++ command's `--help`.
-const HELP_TOPICS: &[(&[u8], Command)] = &[(b"diagnose", Command::Diagnose)];
-
-/// Commands that run in C++ with the arguments after their name.
-const COMMANDS: &[(&[u8], Command)] = &[(b"diagnose", Command::Diagnose)];
-
 /// Commands written in Rust, by name.
 const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
     (b"serve", RustCommand::Serve),
@@ -116,6 +105,7 @@ const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
     (b"chat", RustCommand::Chat),
     (b"bench", RustCommand::Bench),
     (b"probe", RustCommand::Probe),
+    (b"diagnose", RustCommand::Diagnose),
 ];
 
 fn run_rust(command: RustCommand, args: &[&[u8]], host: &impl Host) -> i32 {
@@ -129,6 +119,7 @@ fn run_rust(command: RustCommand, args: &[&[u8]], host: &impl Host) -> i32 {
         RustCommand::Chat => prompt::run(host, TextCommand::Chat, args),
         RustCommand::Bench => bench::run(host, args),
         RustCommand::Probe => probe::run(host, args),
+        RustCommand::Diagnose => diagnose::run(host, args),
     }
 }
 
@@ -143,6 +134,11 @@ pub(crate) fn error(parts: &[&[u8]]) {
         let _ = err.write_all(part);
     }
     let _ = err.flush();
+}
+
+/// Whether `message` is a clap usage error, printed as it is.
+pub(crate) fn usage_error(message: &[u8]) -> bool {
+    message.starts_with(b"error: ")
 }
 
 /// Writes `text` to standard output and flushes it.
@@ -177,8 +173,8 @@ pub(crate) fn dispatch(args: &[&[u8]], host: &impl Host) -> i32 {
 
 fn route(args: &[&[u8]], host: &impl Host) -> i32 {
     let Some((&program, options)) = args.split_first() else {
-        error(&[b"Error: missing command or option\n"]);
-        print_help(b"gufo");
+        let message = "a command is required".to_owned();
+        error(&[&top_level_error(b"gufo", clap::error::ErrorKind::MissingSubcommand, message)]);
         return 2;
     };
     let Some((&first, rest)) = options.split_first() else {
@@ -209,15 +205,11 @@ fn route(args: &[&[u8]], host: &impl Host) -> i32 {
     if let Some(command) = find(RUST_COMMANDS, first) {
         return run_rust(command, rest, host);
     }
-    if let Some(command) = find(COMMANDS, first) {
-        return host.run(command, rest);
-    }
     // Invoked as the legacy binary name: every argument goes to serve.
     if program.ends_with(b"gufo-server") {
         return serve::run(host, options);
     }
-    error(&[b"Error: unknown command '", first, b"'\n"]);
-    print_help(program);
+    error(&[&unknown_command(program, first)]);
     2
 }
 
@@ -240,11 +232,7 @@ fn help(program: &[u8], topics: &[&[u8]], host: &impl Host) -> i32 {
     if let Some(command) = find(RUST_COMMANDS, topic) {
         return run_rust(command, &[HELP], host);
     }
-    if let Some(command) = find(HELP_TOPICS, topic) {
-        return host.run(command, &[HELP]);
-    }
-    error(&[b"Error: unknown help topic '", topic, b"'\n"]);
-    print_help(program);
+    error(&[&unknown_command(program, topic)]);
     2
 }
 
@@ -281,8 +269,10 @@ mod tests {
         fn print_extension_diagnostics(&self) {
             self.calls.borrow_mut().push("extensions".into());
         }
-        fn run(&self, command: Command, args: &[&[u8]]) -> i32 {
-            self.calls.borrow_mut().push(format!("{command:?} {}", text(args)));
+        fn diagnose(&self, request: &diagnose::Request) -> i32 {
+            self.calls
+                .borrow_mut()
+                .push(format!("Diagnose {}", String::from_utf8_lossy(&request.section)));
             7
         }
         fn eval(&self, args: &[&[u8]]) -> i32 {
@@ -407,12 +397,11 @@ mod tests {
             (3, vec!["banner extension list".into(), "extension list".into()])
         );
         assert_eq!(run(&["gufo", "model"]), (4, vec!["banner model".into(), "model ".into()]));
-        for (name, command) in COMMANDS {
-            let name = std::str::from_utf8(name).unwrap();
-            let (code, calls) = run(&["gufo", name, "x"]);
-            assert_eq!(code, 7);
-            assert_eq!(calls, vec![format!("banner {name} x"), format!("{command:?} x")]);
-        }
+        assert_eq!(
+            run(&["gufo", "diagnose", "--section", "gpu"]),
+            (7, vec!["banner diagnose --section gpu".into(), "Diagnose gpu".into()])
+        );
+        assert_eq!(run(&["gufo", "diagnose", "x"]), (2, vec!["banner diagnose x".into()]));
     }
 
     #[test]
@@ -489,7 +478,7 @@ mod tests {
         // `cache` is no section: the llm parser rejects it, then its help.
         assert_eq!(run(&["gufo", "help", "serve", "cache", "x"]).0, 2);
         assert_eq!(run(&["gufo", "help", "eval"]), (5, vec!["eval --help".into()]));
-        assert_eq!(run(&["gufo", "help", "diagnose"]), (7, vec!["Diagnose --help".into()]));
+        assert_eq!(run(&["gufo", "help", "diagnose"]), (0, vec![]));
         assert_eq!(
             run(&["gufo", "help", "chat"]),
             (0, vec!["open".into(), "open".into(), "close".into(), "close".into()])

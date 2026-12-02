@@ -979,13 +979,6 @@ endfunction()
   add_test(NAME strix_prompt_smoke COMMAND gufo prompt "Hello world")
   set_tests_properties(strix_prompt_smoke PROPERTIES LABELS "cpu;server;cli")
 
-  add_executable(arg_parser_test
-    tests/cli/arg_parser_test.cpp
-  )
-  target_link_libraries(arg_parser_test PRIVATE gufo_core)
-  add_test(NAME arg_parser_test COMMAND arg_parser_test)
-  set_tests_properties(arg_parser_test PROPERTIES LABELS "cpu;cli")
-
   add_executable(transcribe_cli_test
     tests/cli/transcribe/transcribe_test.cpp
     src/cli/transcribe/transcribe.cpp
@@ -1254,7 +1247,7 @@ endfunction()
       $<TARGET_FILE:gufo>)
   set_tests_properties(serve_cli_test PROPERTIES LABELS "cpu;server;cli" TIMEOUT 30)
 
-  # Help, parse-error and exit-code goldens for every ArgParser subcommand.
+  # Help, parse-error and exit-code goldens for every command line.
   # Re-record with `--record` when the CLI changes on purpose.
   add_test(NAME cli_parity_test
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/cli_parity.py

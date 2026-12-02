@@ -37,8 +37,10 @@ fn text_options_keep_defaults_unless_given() {
     assert_eq!(config.max_pending_requests_per_client, None);
 }
 
+/// The first line of clap's message, after `error: `.
 fn error<T>(result: Result<T, Vec<u8>>) -> String {
-    String::from_utf8(result.err().unwrap()).unwrap()
+    let text = String::from_utf8(result.err().unwrap()).unwrap();
+    text.lines().next().unwrap().strip_prefix("error: ").unwrap().to_owned()
 }
 
 #[test]
@@ -76,10 +78,13 @@ fn custom_options_report_their_errors() {
         error(image::parse(&args(&["--lora-default", "a:"]), &[], &float, &float)),
         "--lora-default expects NAME:SCALE"
     );
-    assert_eq!(error(rerank::parse(&args(&["-j", "1"]), &[], &float)), "Unknown option: -j");
+    assert_eq!(
+        error(rerank::parse(&args(&["-j", "1"]), &[], &float)),
+        "unexpected argument '-j' found"
+    );
     assert_eq!(
         error(text::parse(&args(&["-c", "4294967296"]), &[], &float)),
-        "Invalid integer for -c: 4294967296"
+        "invalid value '4294967296' for '--context <N>': not an unsigned 32-bit integer"
     );
 }
 
@@ -98,7 +103,8 @@ fn modality_defaults_set_by_the_command_line() {
 #[test]
 fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
-    assert!(text.starts_with("Usage: gufo serve [SERVER_OPTIONS] [COMMAND] [OPTIONS]\n\n"));
-    assert!(text.contains("\n      --log-level <LEVEL>\n                         Log verbosity"));
-    assert!(text.ends_with("\nGeneral:\n  -h, --help             Print help\n"));
+    assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");
+    assert!(text.contains("--log-level <LEVEL>"), "{text}");
+    assert!(text.contains("\n  embedding  Serve EmbeddingGemma 2"), "{text}");
+    assert!(text.contains("-h, --help"), "{text}");
 }

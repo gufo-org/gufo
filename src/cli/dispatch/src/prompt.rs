@@ -3,7 +3,7 @@
 //! src/cli/prompt checks and runs the parsed values.
 
 use crate::abi::GufoCliBytes;
-use crate::dispatch::{Host, error, print};
+use crate::dispatch::{Host, error, print, usage_error};
 use crate::draft::{Draft, DraftOptions, GufoCliDraft, Wording};
 use crate::parser::{Kind, Parsed, Parser, Value};
 use crate::provider::{Declared, ProviderOptions};
@@ -260,7 +260,7 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
         Kind::Flag,
     );
     if prompt {
-        parser.positionals();
+        parser.positionals(b"PROMPT", b"Prompt words, joined to --prompt with spaces");
     }
     let provider = ProviderOptions::register(&mut parser, declared);
     Options {
@@ -371,6 +371,10 @@ pub(crate) fn run(host: &impl Host, command: TextCommand, args: &[&[u8]]) -> i32
     let registry = host.open_registry();
     let declared = host.provider_options(&registry, command.name());
     let code = match parse(command, args, &declared, &|text| host.parse_float(text)) {
+        CommandLine::Error(message) if usage_error(&message) => {
+            error(&[&message]);
+            2
+        }
         CommandLine::Error(message) => {
             error(&[b"Error: ", &message, b"\n"]);
             print_help(host, command);

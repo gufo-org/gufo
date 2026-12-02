@@ -9,7 +9,8 @@ use gufo_extension_manager::{
 };
 
 use crate::bench::GufoCliBenchRequest;
-use crate::dispatch::{Command, Host, Registry, dispatch};
+use crate::diagnose::GufoCliDiagnoseRequest;
+use crate::dispatch::{Host, Registry, dispatch};
 use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
 use crate::serve::GufoCliServeRequest;
@@ -18,8 +19,6 @@ use crate::{bench, decide, prompt, serve, speak, transcribe, video};
 /// `GufoCliBytes`: a byte range borrowed for the call.
 pub use gufo_ffi::Text as GufoCliBytes;
 
-pub type GufoCliCommandFn =
-    Option<unsafe extern "C" fn(args: *const GufoCliBytes, count: usize) -> i32>;
 pub type GufoCliBannerFn = Option<unsafe extern "C" fn(options: *const GufoCliBytes, count: usize)>;
 pub type GufoCliPrintFn = Option<unsafe extern "C" fn()>;
 pub type GufoCliOpenRegistryFn = Option<unsafe extern "C" fn() -> *mut c_void>;
@@ -171,6 +170,8 @@ pub type GufoCliBenchFn = Option<
     ) -> i32,
 >;
 pub type GufoCliProbeFn = Option<unsafe extern "C" fn() -> i32>;
+pub type GufoCliDiagnoseFn =
+    Option<unsafe extern "C" fn(request: *const GufoCliDiagnoseRequest) -> i32>;
 
 #[repr(C)]
 pub struct GufoCliHost {
@@ -183,7 +184,7 @@ pub struct GufoCliHost {
     pub prompt: GufoCliTextFn,
     pub chat: GufoCliTextFn,
     pub bench: GufoCliBenchFn,
-    pub diagnose: GufoCliCommandFn,
+    pub diagnose: GufoCliDiagnoseFn,
     pub probe: GufoCliProbeFn,
     pub extension_config: *const GufoExtensionConfig,
     pub extension_host: *const GufoExtensionHost,
@@ -212,13 +213,6 @@ struct CheckedHost<'a> {
 
 #[allow(unsafe_code)]
 impl CheckedHost<'_> {
-    fn command(&self, command: Command) -> GufoCliCommandFn {
-        let host = self.host;
-        match command {
-            Command::Diagnose => host.diagnose,
-        }
-    }
-
     /// Writes `text` to standard error through the extension host, as
     /// `std::cerr`, which flushes the commands' `std::cout` output first.
     fn error(&self, text: &[u8]) {
@@ -353,16 +347,16 @@ impl Host for CheckedHost<'_> {
             unsafe { print() }
         }
     }
-    fn run(&self, command: Command, args: &[&[u8]]) -> i32 {
-        let Some(run) = self.command(command) else {
+    fn diagnose(&self, request: &crate::diagnose::Request) -> i32 {
+        let Some(run) = self.host.diagnose else {
             // gufo_cli_main checked every callback.
-            unreachable!("missing command callback");
+            unreachable!("missing diagnose callback");
         };
-        let args = texts(args);
+        let request = request.ffi();
         flush();
-        // SAFETY: the host provides a valid callback; the ranges are borrowed
-        // for the call.
-        unsafe { run(args.as_ptr(), args.len()) }
+        // SAFETY: the host provides a valid callback; the request's ranges
+        // borrow `request`, which outlives the call.
+        unsafe { run(&request) }
     }
     fn extension(&self, args: &[&[u8]]) -> i32 {
         flush();
@@ -686,13 +680,13 @@ mod tests {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "C" fn command(args: *const GufoCliBytes, count: usize) -> i32 {
-        // SAFETY: gufo_cli_main lends `count` readable ranges.
-        let args = unsafe { gufo_ffi::input(args, count) }.unwrap();
+    unsafe extern "C" fn diagnose(request: *const GufoCliDiagnoseRequest) -> i32 {
+        // SAFETY: gufo_cli_main lends a valid request for the call.
+        let request = unsafe { &*request };
         CALLS.fetch_add(1, Ordering::SeqCst);
-        // SAFETY: as above.
-        i32::try_from(args.iter().map(|arg| unsafe { arg.get() }.unwrap().len()).sum::<usize>())
-            .unwrap()
+        // SAFETY: as above; the ranges are readable for the call.
+        let section = unsafe { request.section.get() }.unwrap();
+        i32::try_from(section.len() + request.warmup as usize).unwrap()
     }
     unsafe extern "C" fn text(
         _: *mut c_void,
@@ -844,7 +838,7 @@ mod tests {
             prompt: Some(text),
             chat: Some(text),
             bench: Some(bench),
-            diagnose: Some(command),
+            diagnose: Some(diagnose),
             probe: Some(probe),
             extension_config: config(),
             extension_host: extension_host(),
@@ -870,9 +864,9 @@ mod tests {
     }
 
     #[test]
-    fn passes_arguments_after_the_command_name() {
+    fn diagnose_gets_its_typed_request() {
         let before = CALLS.load(Ordering::SeqCst);
-        assert_eq!(call(&[b"gufo", b"diagnose", b"abc", b"de"], &host()), 5);
+        assert_eq!(call(&[b"gufo", b"diagnose", b"--section", b"gpu", b"--warmup=2"], &host()), 5);
         assert_eq!(CALLS.load(Ordering::SeqCst), before + 1);
     }
 

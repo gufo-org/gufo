@@ -30,7 +30,7 @@ void CloseRegistry(GufoCliRegistry* registry) noexcept;
 // them.
 void ListProviderOptions(GufoCliRegistry* registry, GufoCliBytes command,
                          void* context, GufoCliProviderOptionFn add) noexcept;
-// `std::stof`, as ArgParser read a float.
+// `std::stof`, as the command lines read a float.
 bool ParseFloat(GufoCliBytes text, float* value) noexcept;
 // `std::from_chars`, as `--lora-default` read its scale.
 bool ParseFloatChars(GufoCliBytes text, float* value) noexcept;

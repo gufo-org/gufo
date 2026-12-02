@@ -1,6 +1,6 @@
 //! `gufo transcribe`: the command line; src/cli/transcribe runs it.
 
-use crate::dispatch::{Host, Registry, error, print};
+use crate::dispatch::{Host, Registry, error, print, usage_error};
 use crate::parser::{Kind, Parser};
 use crate::provider::ProviderOptions;
 
@@ -117,7 +117,7 @@ fn options(host: &impl Host, registry: &Registry) -> Options {
             Kind::Bytes,
         ),
     ];
-    parser.positionals();
+    parser.positionals(b"AUDIO", b"The WAV file to transcribe, when --audio is not given");
     let declared = host.provider_options(registry, b"transcribe");
     let provider = ProviderOptions::register(&mut parser, &declared);
     Options { parser, provider, indices }
@@ -137,6 +137,10 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let [model, mmproj, audio, language, prompt, max_tokens, context, repeat, warmup, live, format] =
         indices;
     let code = match parser.parse(args, &|text| host.parse_float(text)) {
+        Err(message) if usage_error(&message) => {
+            error(&[&message]);
+            2
+        }
         Err(message) => {
             error(&[b"Error: ", &message, b"\n"]);
             print_help(host);

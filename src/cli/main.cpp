@@ -81,12 +81,20 @@ void Flush() {
 // A command exception escapes a callback as it escaped `main` before:
 // noexcept turns it into std::terminate instead of unwinding through Rust.
 
-// `gufo diagnose` sees its own name first, as before the dispatcher.
-std::int32_t Diagnose(const GufoCliBytes* args, std::size_t count) noexcept {
-  auto strings = Strings(args, count);
-  strings.insert(strings.begin(), "diagnose");
-  const auto pointers = Pointers(strings);
-  const int code = gufo::cli::RunDiagnose(pointers);
+std::int32_t Diagnose(const GufoCliDiagnoseRequest* request) noexcept {
+  const int code = gufo::cli::RunDiagnose({
+      .json = request->json,
+      .fingerprint = request->fingerprint,
+      .validate_artifact = gufo::cli::Native(request->validate_artifact),
+      .benchmark = gufo::cli::Native(request->benchmark),
+      .backends = gufo::cli::Native(request->backends),
+      .warmup = request->warmup,
+      .repetitions = request->repetitions,
+      .duration_ms = request->duration_ms,
+      .working_set_mib = gufo::cli::Native(request->working_set_mib),
+      .output = gufo::cli::Native(request->output),
+      .section = gufo::cli::Native(request->section),
+  });
   Flush();
   return code;
 }

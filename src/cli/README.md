@@ -6,7 +6,7 @@ This directory contains the unified `gufo` CLI.
 
 1. **One Binary**: All user-facing capabilities (`serve`, `prompt`, `chat`, `bench`, `video`, `diagnose`, `probe`) live under the single `gufo` executable.
 2. **Subcommands Over Flag Soup**: Model-specific or modality-specific options belong under explicit subcommands (e.g. `gufo serve ... llm ...`, `gufo serve ... video ...`), keeping global options clean and self-documenting.
-3. **Declarative Parsing**: Flags and arguments are declared and bound to typed struct fields: with the Rust port of `ArgParser` (`dispatch/src/parser.rs`) for the command lines the dispatcher reads for C++ runners, with `clap` in Rust commands (`gufo eval`), and with `ArgParser` (`src/cli/arg_parser.hpp`) only in `gufo diagnose`. Never parse raw `argv` manually.
+3. **Declarative Parsing**: Every command line is parsed with `clap`: commands register their flags with `Parser::add` (`dispatch/src/parser.rs`, a thin layer over a clap `Command` that also takes the options providers declare at run time), `gufo eval`, `gufo extension` and `gufo model` build their clap commands directly. Help and usage errors are clap's; a usage error exits 2. Values are bound to typed request fields.
 4. **CLI Layer vs Engine Core**: Code in `src/cli/` handles argument parsing, terminal output, and daemon lifecycle. Heavy computational work and kernel dispatches belong in `src/models/` and `src/runtime/`.
 
 ## Directory Organization
@@ -17,8 +17,7 @@ Each top-level command has its own dedicated subdirectory:
 src/cli/
 ├── main.cpp              # The C++ command table and extension host for the dispatcher
 ├── cli_host.cpp          # Registry, provider option and float callbacks, and the typed request conversions (also used by the text command tests)
-├── dispatch/             # Rust root dispatcher & global flags (-h, -v, help, `--model`); runs `gufo eval`, `gufo extension` and `gufo model`; reads every command line but `diagnose`'s (`dispatch/src/serve/`, one module per modality; `sampling.rs` and `draft.rs` are shared by `serve llm`, `prompt`, `chat` and `bench`)
-├── arg_parser.hpp        # Declarative type-safe argument parser of `gufo diagnose`
+├── dispatch/             # Rust root dispatcher & global flags (-h, -v, help, `--model`); runs `gufo eval`, `gufo extension` and `gufo model`; reads every command line (`dispatch/src/serve/`, one module per modality; `sampling.rs` and `draft.rs` are shared by `serve llm`, `prompt`, `chat` and `bench`)
 ├── bench/                # `gufo bench` after parsing (typed `BenchCommandLine`)
 ├── decide/               # `gufo decide` after parsing (typed `DecideRequest`)
 ├── diagnose/             # `gufo diagnose` & `gufo probe` (hardware inventory & toolchain probe; probe takes no options)

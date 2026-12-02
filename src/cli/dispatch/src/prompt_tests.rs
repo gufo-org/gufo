@@ -22,9 +22,13 @@ fn request(args: &[&str]) -> Request {
     }
 }
 
+/// The first line of clap's message, after `error: `.
 fn rejection(command: TextCommand, args: &[&str]) -> String {
     match parse_args(command, args) {
-        CommandLine::Error(message) => String::from_utf8(message).unwrap(),
+        CommandLine::Error(message) => {
+            let text = String::from_utf8(message).unwrap();
+            text.lines().next().unwrap().strip_prefix("error: ").unwrap().to_owned()
+        }
         other => panic!("{args:?}: {other:?}"),
     }
 }
@@ -89,33 +93,30 @@ fn reads_values() {
 }
 
 #[test]
-fn rejects_as_arg_parser_did() {
+fn rejects_bad_command_lines() {
     let prompt = TextCommand::Prompt;
-    assert_eq!(rejection(prompt, &["--model"]), "Missing argument for --model");
-    assert_eq!(rejection(prompt, &["-n", "x"]), "Invalid integer for -n: x");
-    assert_eq!(rejection(prompt, &["-t", "x"]), "Invalid float for -t: x");
-    assert_eq!(rejection(prompt, &["--image", ""]), "--image requires a file path");
-    assert_eq!(rejection(prompt, &["--raw=1"]), "Option --raw does not take a value");
-    assert_eq!(
-        rejection(prompt, &["--draft-tokens", "4294967296"]),
-        "Invalid integer for --draft-tokens: 4294967296"
-    );
-    assert_eq!(
-        rejection(prompt, &["--speculative=eagle"]),
+    let starts = |args: &[&str], text: &str| {
+        let rejection = rejection(prompt, args);
+        assert!(rejection.starts_with(text), "{args:?}: {rejection}");
+    };
+    starts(&["--model"], "a value is required for '--model <PATH>'");
+    starts(&["-n", "x"], "invalid value 'x' for '");
+    starts(&["-t", "x"], "invalid value 'x' for '--temperature <T>': not a number");
+    starts(&["--image", ""], "--image requires a file path");
+    starts(&["--raw=1"], "unexpected value '1' for '--raw'");
+    starts(&["--draft-tokens", "4294967296"], "invalid value '4294967296' for '--draft-tokens");
+    starts(
+        &["--speculative=eagle"],
         "Unknown speculative backend 'eagle' for --speculative (must be 'none', 'off', 'mtp', \
-         'dflash2', or 'dspark')"
+         'dflash2', or 'dspark')",
     );
-    assert_eq!(rejection(prompt, &["--chat-template", "qwen"]), "Unknown option: --chat-template");
-    assert_eq!(
-        rejection(prompt, &["--reasoning-budget", "1"]),
-        "Unknown option: --reasoning-budget"
-    );
+    starts(&["--chat-template", "qwen"], "unexpected argument '--chat-template' found");
+    starts(&["--reasoning-budget", "1"], "unexpected argument '--reasoning-budget' found");
     // `chat` has no prompt options and takes no positionals.
-    assert_eq!(rejection(TextCommand::Chat, &["hi"]), "Unexpected argument: hi");
-    assert_eq!(rejection(TextCommand::Chat, &["--raw"]), "Unknown option: --raw");
-    assert_eq!(
-        parse_args(TextCommand::Chat, &["-x", "--help"]),
-        CommandLine::Error(b"Unknown option: -x".to_vec())
+    assert!(rejection(TextCommand::Chat, &["hi"]).starts_with("unexpected argument 'hi' found"));
+    assert!(rejection(TextCommand::Chat, &["--raw"]).starts_with("unexpected argument '--raw'"));
+    assert!(
+        rejection(TextCommand::Chat, &["-x", "--help"]).starts_with("unexpected argument '-x'")
     );
     assert_eq!(parse_args(TextCommand::Chat, &["--help", "-x"]), CommandLine::Help);
 }
@@ -123,10 +124,14 @@ fn rejects_as_arg_parser_did() {
 #[test]
 fn help_lists_groups_in_registration_order() {
     let text = String::from_utf8(help(TextCommand::Prompt, &[])).unwrap();
-    assert!(text.starts_with(
-        "Usage: gufo prompt [OPTIONS] [ARGS...]\n\nExecute one prompt request and exit.\n\nModel:\n  \
-         -m, --model <PATH>"
-    ));
+    assert!(
+        text.starts_with(
+            "Execute one prompt request and exit.\n\nUsage: gufo prompt [OPTIONS] [PROMPT]...\n\n\
+             Arguments:\n  [PROMPT]...  Prompt words, joined to --prompt with spaces\n\nModel:\n  \
+             -m, --model <PATH>"
+        ),
+        "{text}"
+    );
     let order =
         ["Model:", "Prompt:", "Sampling:", "Reasoning:", "Speculative:", "Execution:", "General:"];
     let positions: Vec<_> = order.iter().map(|group| text.find(group).unwrap()).collect();
@@ -136,6 +141,9 @@ fn help_lists_groups_in_registration_order() {
             && text.contains("Randomness scale; 0 selects greedy")
     );
     let chat = String::from_utf8(help(TextCommand::Chat, &[])).unwrap();
-    assert!(chat.starts_with("Usage: gufo chat [OPTIONS]\n\nInteractive conversation.\n\n"));
+    assert!(
+        chat.starts_with("Interactive conversation.\n\nUsage: gufo chat [OPTIONS]\n\n"),
+        "{chat}"
+    );
     assert!(!chat.contains("--raw") && !chat.contains("--prompt"));
 }

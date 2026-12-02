@@ -3,7 +3,7 @@
 //! and runs the parsed values.
 
 use crate::abi::GufoCliBytes;
-use crate::dispatch::{Host, Registry, error, print};
+use crate::dispatch::{Host, Registry, error, print, usage_error};
 use crate::draft::{Draft, DraftOptions, GufoCliDraft, Wording};
 use crate::parser::{self, Kind, Parsed, Parser};
 use crate::prompt::CommandLine;
@@ -303,6 +303,10 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     let registry: Registry = host.open_registry();
     let declared = host.provider_options(&registry, b"bench");
     let code = match parse(args, &declared, &|text| host.parse_float(text)) {
+        CommandLine::Error(message) if usage_error(&message) => {
+            error(&[&message]);
+            2
+        }
         CommandLine::Error(message) => {
             error(&[b"Error: ", &message, b"\n"]);
             print_help(host);

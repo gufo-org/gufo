@@ -12,6 +12,7 @@
 
 mod abi;
 mod build;
+mod cli;
 mod command;
 mod config;
 mod digest;

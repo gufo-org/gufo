@@ -14,8 +14,8 @@ extern "C" {
 /* The C interface of the Rust `gufo` command dispatcher (src/cli/dispatch).
    src/cli/main.cpp hands the command line to gufo_cli_main, which replaces
    `--model` values, prints the top-level help and version, runs the commands
-   written in Rust, reads the command lines of every other command but
-   `diagnose` and calls the host to run them. Host callbacks are
+   written in Rust, reads the command lines of every other command with
+   clap and calls the host to run them. Host callbacks are
    noexcept and flush their output before returning, so Rust and C++ output
    keeps its order. Bytes are borrowed for the call. */
 
@@ -24,10 +24,6 @@ typedef struct GufoCliBytes {
   const uint8_t* data;
   size_t len;
 } GufoCliBytes;
-
-/* Runs a C++ command with the arguments after its name and returns its exit
-   code. */
-typedef int32_t (*GufoCliCommandFn)(const GufoCliBytes* args, size_t count);
 
 /* Writes the startup banner for the arguments after the program name. */
 typedef void (*GufoCliBannerFn)(const GufoCliBytes* options, size_t count);
@@ -422,6 +418,23 @@ typedef int32_t (*GufoCliBenchFn)(GufoCliRegistry* registry,
 /* `gufo probe`, which takes no options: prints the report. */
 typedef int32_t (*GufoCliProbeFn)(void);
 
+/* `gufo diagnose` (`DiagnoseOptions`): every value is set, the defaults
+   filled in. */
+typedef struct GufoCliDiagnoseRequest {
+  bool json;
+  bool fingerprint;
+  GufoCliBytes validate_artifact;
+  GufoCliBytes benchmark;
+  GufoCliBytes backends;
+  uint32_t warmup;
+  uint32_t repetitions;
+  uint32_t duration_ms;
+  GufoCliBytes working_set_mib;
+  GufoCliBytes output;
+  GufoCliBytes section;
+} GufoCliDiagnoseRequest;
+typedef int32_t (*GufoCliDiagnoseFn)(const GufoCliDiagnoseRequest* request);
+
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
   GufoCliBytes revision;
@@ -434,7 +447,7 @@ typedef struct GufoCliHost {
   GufoCliTextFn prompt;
   GufoCliTextFn chat;
   GufoCliBenchFn bench;
-  GufoCliCommandFn diagnose;
+  GufoCliDiagnoseFn diagnose;
   GufoCliProbeFn probe;
   /* `gufo extension`, `gufo model` and `--model` run in Rust over this
      configuration and host (include/gufo/extension_manager.h). */

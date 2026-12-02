@@ -171,7 +171,6 @@
       "priority": 20,
       "paths": [
         "cmake/Checks.cmake",
-        "tests/cli/arg_parser_test.cpp",
         "tests/cli/bench/bench_test.cpp",
         "tests/serving/text/component_text_cache_test.cpp",
         "tests/protocol/http_server/http_server_signals_test.cpp",

@@ -1,22 +1,22 @@
-Usage: gufo serve image [OPTIONS]
-
 Serve image generation and editing (Qwen-Image-2.1 or an image extension provider).
 
+Usage: gufo serve image [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
 Model:
-  -m, --model <DIR>          Image model directory (Diffusers layout)
-      --served-model-name <NAME> Public API model ID (repeatable; the first is primary)
-      --lora <NAME=PATH>     Register a LoRA adapter for the Qwen-Image-2.1 transformer; requests select it by name (repeatable)
-      --lora-default <NAME:SCALE> Apply a registered --lora to requests that omit 'loras' (repeatable)
+  -m, --model <DIR>                Image model directory (Diffusers layout)
+      --served-model-name <NAME>   Public API model ID (repeatable; the first is primary)
+      --lora <NAME=PATH>           Register a LoRA adapter for the Qwen-Image-2.1 transformer; requests select it by name (repeatable)
+      --lora-default <NAME:SCALE>  Apply a registered --lora to requests that omit 'loras' (repeatable)
 
 Server:
-  -i, --host <IP>            Bind address
-  -p, --port <N>             Port to listen on
-      --max-connections <N>  Maximum simultaneous HTTP connections
-      --max-request-bytes <N> Maximum HTTP request body bytes
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
 
 Logging:
-      --log-level <LEVEL>    Log verbosity: error, warn, info or debug (default: info)
-  -v, --verbose              Shorthand for --log-level=debug
-
-General:
-  -h, --help                 Print help
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug
