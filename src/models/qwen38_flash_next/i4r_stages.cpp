@@ -2,6 +2,8 @@
 
 #include <hip/hip_runtime.h>
 
+#include <vector>
+
 #include "src/models/qwen38_flash_next/kernels/rocm/i4r_experts.hpp"
 
 namespace gufo::ext::qwen::flash_next {
@@ -22,10 +24,24 @@ public:
         continue;
       const std::size_t slots =
           std::size_t{limits.max_batch} * State(gate)->used;
+      const std::size_t experts = gate.experts();
       up_counters_ = slots * (gate.rows() / 128);
-      return (up_counters_ +
-              std::size_t{limits.max_batch} * (gate.cols() / 128)) *
-             sizeof(unsigned);
+      // Counters, then the prompt-pass grouping (all 4-byte words) and the
+      // rotated input (f16).
+      std::size_t words =
+          up_counters_ + std::size_t{limits.max_batch} * (gate.cols() / 128);
+      offsets_.clear();
+      for (const std::size_t n :
+           {experts + 1, experts, slots,
+            2 * std::size_t{rocm::I4rPromptItems(slots, experts)},
+            std::size_t{1}}) {
+        words = (words + 3) / 4 * 4;  // 16-byte aligned regions
+        offsets_.push_back(words);
+        words += n;
+      }
+      words = (words + 3) / 4 * 4;
+      offsets_.push_back(words);
+      return words * 4 + std::size_t{limits.max_batch} * gate.cols() * 2;
     }
     return 0;
   }
@@ -83,7 +99,13 @@ public:
         .hidden = gate.cols(),
         .ff = gate.rows(),
         .used = routing.used,
-        .n_tokens = ctx.n_tokens};
+        .n_tokens = ctx.n_tokens,
+        .group_offsets = Words<std::int32_t>(0),
+        .group_cursor = Words<std::int32_t>(1),
+        .group_slots = Words<std::int32_t>(2),
+        .group_items = Words<int2>(3),
+        .group_n_items = Words<std::int32_t>(4),
+        .xr = Words<__half>(5)};
     if (rocm::I4rGateUp(a, ctx.stream) && ctx.defaults.JoinSide(ctx) &&
         rocm::I4rDown(a, ctx.stream))
       return true;
@@ -93,7 +115,13 @@ public:
   }
 
 private:
+  template<typename T>
+  T* Words(std::size_t i) const {
+    return reinterpret_cast<T*>(counters_ + offsets_[i]);
+  }
+
   mutable std::size_t up_counters_{0};
+  mutable std::vector<std::size_t> offsets_;
   unsigned* counters_{nullptr};
 };
 

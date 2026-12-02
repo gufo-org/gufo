@@ -39,7 +39,26 @@ struct I4rExpertArgs {
   std::uint32_t ff;
   std::uint32_t used;
   std::uint32_t n_tokens;
+  /// Prompt-pass scratch (I4rPromptBatch); null: every batch takes the
+  /// decode kernels.
+  std::int32_t* group_offsets;  ///< [n_experts + 1]
+  std::int32_t* group_cursor;   ///< [n_experts]
+  std::int32_t* group_slots;    ///< [n_tokens * used]
+  int2* group_items;            ///< [I4rPromptItems(slots, n_experts)]
+  std::int32_t* group_n_items;  ///< [1]
+  __half* xr;                   ///< [n_tokens][hidden]
 };
+
+/// Batches wider than verify take the prompt-pass kernels.
+[[nodiscard]] constexpr bool I4rPromptBatch(std::uint32_t n_tokens,
+                                            std::uint32_t used) {
+  return n_tokens > 32 || n_tokens * used > 256;
+}
+/// Most prompt-pass work items a batch of `slots` can list.
+[[nodiscard]] constexpr std::uint32_t I4rPromptItems(std::uint32_t slots,
+                                                     std::uint32_t n_experts) {
+  return n_experts + (slots + 63) / 64;
+}
 
 /// Whether the kernels are built for this hidden size and expert width.
 [[nodiscard]] bool I4rExpertsSupported(std::uint32_t hidden, std::uint32_t ff);
