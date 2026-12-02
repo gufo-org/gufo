@@ -665,14 +665,15 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
   float* out_conf = reinterpret_cast<float*>(out_tok + hr);
   int* out_ids = reinterpret_cast<int*>(out_conf + hr);
   unsigned* out_mass = reinterpret_cast<unsigned*>(out_ids + hr * d2::kTopK);
-  bool any_sampled = false;
+  bool any_candidates = false;
   for (int g = 0; g < ns; ++g)
-    any_sampled = any_sampled || (req[g].sampled && req[g].n > 0);
+    any_candidates = any_candidates ||
+                     ((req[g].sampled || req[g].constrained) && req[g].n > 0);
   Check(hipMemcpyAsync(out_tok, D.d_tok, hr * 4, hipMemcpyDeviceToHost, s),
         "drafts");
   Check(hipMemcpyAsync(out_conf, D.d_conf, hr * 4, hipMemcpyDeviceToHost, s),
         "confidence");
-  if (any_sampled) {
+  if (any_candidates) {
     Check(hipMemcpyAsync(out_ids, D.tk_ids, hr * d2::kTopK * 4,
                          hipMemcpyDeviceToHost, s),
           "candidates");
@@ -688,11 +689,13 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
       rq.tokens[j] = out_tok[o + j];
       rq.confidence[j] = out_conf[o + j];
       rq.top[j] = rq.confidence[j];  // greedy draws the top candidate
-      if (rq.sampled) {
+      if (rq.sampled || rq.constrained) {
         std::memcpy(rq.ids[j].data(), out_ids + (o + j) * d2::kTopK,
                     d2::kTopK * 4);
         std::memcpy(rq.mass[j].data(), out_mass + (o + j) * d2::kTopK,
                     d2::kTopK * 4);
+      }
+      if (rq.sampled) {
         const std::uint32_t top =
             *std::max_element(rq.mass[j].begin(), rq.mass[j].end());
         rq.top[j] = static_cast<float>(top) / static_cast<float>(1U << 24);

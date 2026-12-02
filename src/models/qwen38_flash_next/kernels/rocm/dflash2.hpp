@@ -165,7 +165,7 @@ struct SelectSeq {
   const float* pa;    // [256] P[anchor]
   int* tokens;        // [7]
   float* conf;        // [7]
-  unsigned* mass;     // [7][16] (sampled)
+  unsigned* mass;     // [7][16] (greedy: the softmax masses)
   int n;
   float temperature;  // 0: greedy
   float top_p;

@@ -792,6 +792,11 @@ __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
         tok = q.ids[j * kTopK + best];
         conf = 1.f / zs;
         chosen = best;
+        // every candidate's mass: a grammar may draft another one
+        // (Session::D2Constrain)
+        if (l < kTopK)
+          q.mass[j * kTopK + c] =
+              (unsigned)fminf(e / zs * (float)(1u << 24), (float)(1u << 24));
       } else {
         // rank in score order (stable: candidate index among ties)
         int rank = 0;

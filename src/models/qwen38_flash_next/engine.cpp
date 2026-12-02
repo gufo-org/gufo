@@ -81,6 +81,29 @@ std::uint64_t SessionSnapshotHostBytes(std::uint32_t token_count,
          std::uint64_t{vocab_size} * sizeof(float);
 }
 
+/// The request's grammar for FitDflash2Block.
+struct SamplerGrammar {
+  sampling::SamplerState state;
+  [[nodiscard]] bool Allows(std::int32_t token) const {
+    return token >= 0 &&
+           state.AllowsToken(static_cast<sampling::TokenId>(token));
+  }
+  void Accept(std::int32_t token) {
+    state.Accept(static_cast<sampling::TokenId>(token));
+  }
+};
+
+/// FitDflash2Block for a request with a grammar (tool calls, JSON);
+/// `sampler` has not yet accepted the anchor.
+void ConstrainDflash2Drafts(Dflash2::Request& rq,
+                            const sampling::SamplerState& sampler) {
+  if (!rq.constrained || rq.n == 0)
+    return;
+  SamplerGrammar grammar{sampler};
+  grammar.Accept(rq.anchor);
+  FitDflash2Block(rq, grammar);
+}
+
 }  // namespace
 
 Model::~Model() = default;
@@ -1378,6 +1401,7 @@ Dflash2::Request Session::D2Request(const PendingDecode& pending,
   rq.st = &d2_;
   rq.anchor = anchor;
   rq.subset = D2DraftSubset(anchor);
+  rq.constrained = sampler.HasConstraint() || sampler.ForcedToken();
   rq.pos = pending.base;
   rq.n = static_cast<int>(pending.width) - 1;
   rq.sampled = pending.sampled;
@@ -1389,6 +1413,8 @@ Dflash2::Request Session::D2Request(const PendingDecode& pending,
     // the proposal stream's own uniforms (PrepareDecode's draft_rng)
     std::uint64_t rng = pending.draft_rng;
     for (auto& u : rq.u)
+      u = static_cast<float>(sampling::Uniform(&rng));
+    for (auto& u : rq.redraw)
       u = static_cast<float>(sampling::Uniform(&rng));
   }
   return rq;
@@ -1477,6 +1503,8 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
                            std::span(rq).first(shared));
   for (int g = shared; g < n; ++g)
     model.dflash_->Propose(model.executor_->stream(), std::span(&rq[g], 1));
+  for (int g = 0; g < n; ++g)
+    ConstrainDflash2Drafts(rq[g], *requests[who[g]].sampler);
   // A sampled session's width depends on its own drafts alone, as when it
   // decodes alone: a seeded request then replays the same text in any batch.
   // Its rows are fixed rows of the greedy sessions' joint widths.
@@ -1679,6 +1707,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
       return true;
     Dflash2::Request rq = D2Request(*pending, sampler, anchor);
     model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
+    ConstrainDflash2Drafts(rq, sampler);
     const auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
     const int w = ChooseDflash2Width(rq.top.data(), rq.n, cal, base,
                                      Dflash2Costs::Draft(1), !sampled);

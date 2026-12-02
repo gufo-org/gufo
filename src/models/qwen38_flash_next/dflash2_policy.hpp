@@ -23,6 +23,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "src/models/qwen38_flash_next/dflash2.hpp"
+
 namespace gufo::models::qwen38_flash_next {
 
 /// P(accepted | the drafter's probability), as running counts that start
@@ -200,6 +202,113 @@ inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
   }
   for (int r = sessions + fixed_rows; r < best_rows; ++r)
     ++w[order[r]];
+}
+
+/// Fits a DFlash2 block to a grammar (tool calls, JSON): the target only
+/// emits tokens the grammar admits, so a refused draft is a certain
+/// rejection. `grammar` (Allows(token), Accept(token)) is in its state after
+/// the anchor. Each position's proposal becomes the drafter's candidates the
+/// grammar admits, renormalized; the block ends before a position that admits
+/// none.
+///
+/// Greedy: a refused draft becomes the most likely admitted candidate, and
+/// each draft's confidence is its share of the admitted mass (what the width
+/// policy prices). The later drafts keep their picks; the target verifies
+/// every one.
+/// Sampled: a draft the grammar admits stays (its proposal is the admitted
+/// mass, renormalized). A refused draft is redrawn from that proposal with an
+/// independent uniform, and the block ends after it: the drafter chose the
+/// later positions after the refused candidate. The draft then follows the
+/// renormalized proposal exactly, and the block ends with probability equal
+/// to the refused mass, whichever draft is drawn: widths stay a stopping
+/// rule. A draft's top probability, which the width uses, is the
+/// renormalized proposal's, known before the draw.
+template<typename Grammar>
+void FitDflash2Block(Dflash2::Request& rq, Grammar& grammar) {
+  constexpr std::uint32_t kUnits = 1U << 24;
+  for (int j = 0; j < rq.n; ++j) {
+    const auto& ids = rq.ids[j];
+    auto& mass = rq.mass[j];
+    std::array<bool, Dflash2::kTopK> admitted{};
+    std::uint64_t kept = 0;
+    bool refused = false;
+    int drawn = -1;
+    for (int c = 0; c < Dflash2::kTopK; ++c) {
+      if (ids[c] == rq.tokens[j] && drawn < 0)
+        drawn = c;
+      if (mass[c] == 0)
+        continue;
+      admitted[c] = grammar.Allows(ids[c]);
+      if (admitted[c])
+        kept += mass[c];
+      else
+        refused = true;
+    }
+    const bool drawn_admitted =
+        drawn >= 0 ? admitted[drawn] ||
+                         (mass[drawn] == 0 && grammar.Allows(rq.tokens[j]))
+                   : grammar.Allows(rq.tokens[j]);
+    if (!refused && drawn_admitted) {
+      grammar.Accept(rq.tokens[j]);
+      continue;
+    }
+    if (kept == 0) {
+      rq.n = j;
+      return;
+    }
+    // the admitted mass as a proposal: the kernel's rule (floored shares,
+    // the remainder to the best candidate)
+    std::array<std::uint32_t, Dflash2::kTopK> share{};
+    std::uint32_t total = 0;
+    int best = -1;
+    for (int c = 0; c < Dflash2::kTopK; ++c) {
+      if (!admitted[c])
+        continue;
+      share[c] =
+          static_cast<std::uint32_t>(std::uint64_t{mass[c]} * kUnits / kept);
+      total += share[c];
+      if (best < 0 || mass[c] > mass[best])
+        best = c;
+    }
+    share[best] += kUnits - total;
+    const float top =
+        static_cast<float>(*std::max_element(share.begin(), share.end())) /
+        static_cast<float>(kUnits);
+    if (!rq.sampled) {
+      const int pick = drawn_admitted && drawn >= 0 ? drawn : best;
+      if (!drawn_admitted)
+        rq.tokens[j] = ids[pick];
+      rq.confidence[j] = rq.top[j] =
+          static_cast<float>(share[pick]) / static_cast<float>(kUnits);
+      grammar.Accept(rq.tokens[j]);
+      continue;
+    }
+    mass = share;
+    rq.top[j] = top;
+    if (drawn_admitted && drawn >= 0) {
+      rq.confidence[j] =
+          static_cast<float>(share[drawn]) / static_cast<float>(kUnits);
+      grammar.Accept(rq.tokens[j]);
+      continue;
+    }
+    const std::uint32_t draw = std::min(
+        static_cast<std::uint32_t>(rq.redraw[j] * static_cast<float>(kUnits)),
+        kUnits - 1);
+    std::uint32_t run = 0;
+    int pick = best;
+    for (int c = 0; c < Dflash2::kTopK; ++c) {
+      run += share[c];
+      if (draw < run) {
+        pick = c;
+        break;
+      }
+    }
+    rq.tokens[j] = ids[pick];
+    rq.confidence[j] =
+        static_cast<float>(share[pick]) / static_cast<float>(kUnits);
+    rq.n = j + 1;
+    return;
+  }
 }
 
 }  // namespace gufo::models::qwen38_flash_next

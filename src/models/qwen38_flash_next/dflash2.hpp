@@ -124,8 +124,14 @@ public:
     int n = 0;
     bool sampled = false;
     bool subset = false;
+    /// A grammar constrains the request: `ids` and `mass` are read back for
+    /// greedy drafts too (Session::D2Constrain).
+    bool constrained = false;
     float temperature = 1.f, top_p = 1.f, min_p = 0.f;
     std::array<float, kMaxDraft> u{};
+    /// Independent uniforms for a draft the grammar refuses
+    /// (FitDflash2Block).
+    std::array<float, kMaxDraft> redraw{};
     // out
     std::array<std::int32_t, kMaxDraft> tokens{};
     std::array<float, kMaxDraft> confidence{};
