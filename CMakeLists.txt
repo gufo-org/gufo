@@ -556,8 +556,19 @@ add_library(gufo_http STATIC
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
 
 # `gufo serve` after parsing: validates a ServeConfig, loads the modality's
-# services and runs the HTTP server (src/serving/launch).
-add_library(gufo_serve_launch STATIC src/serving/launch/serve_launch.cpp)
+# services and runs the HTTP server (src/serving/launch). Each modality's
+# launcher lives with its serving context and is compiled here, above
+# gufo_http and gufo_serving.
+add_library(gufo_serve_launch STATIC
+  src/serving/launch/serve_launch.cpp
+  src/serving/launch/serve_process.cpp
+  src/serving/text/text_serve_launch.cpp
+  src/serving/audio/speech_serve_launch.cpp
+  src/serving/vision/image_serve_launch.cpp
+  src/serving/vision/video_serve_launch.cpp
+  src/serving/embed/embedding_serve_launch.cpp
+  src/serving/embed/rerank_serve_launch.cpp
+  src/serving/decision/decision_serve_launch.cpp)
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 

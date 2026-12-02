@@ -1,0 +1,91 @@
+#ifndef GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
+#define GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_
+
+// What a modality launcher (src/serving/<context>/*_serve_launch.cpp)
+// receives from `RunServer`: the registry, the shared server options, the
+// provider options from the command line and the services it loads.
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "gufo/ext/options.hpp"
+#include "gufo/ext/registry.hpp"
+#include "src/serving/launch/serve_config.hpp"
+
+namespace gufo::server {
+
+class AsrService;
+class DecisionService;
+class EmbeddingService;
+class ImageService;
+class InferenceBackend;
+class RerankService;
+class TtsService;
+class VideoJobService;
+
+/// The services one modality loads; HttpServer serves whichever are set.
+struct ServeServices {
+  std::shared_ptr<InferenceBackend> backend;
+  std::shared_ptr<VideoJobService> video_jobs;
+  std::shared_ptr<TtsService> tts;
+  std::shared_ptr<AsrService> asr;
+  std::shared_ptr<ImageService> images;
+  std::shared_ptr<EmbeddingService> embeddings;
+  std::shared_ptr<DecisionService> decisions;
+  std::shared_ptr<RerankService> rerank;
+};
+
+class ServeLaunchContext {
+public:
+  ServeLaunchContext(const ext::Registry& registry, ServeServerConfig server,
+                     ServeProviderOptions provider_options)
+      : registry_(registry),
+        server_(std::move(server)),
+        provider_options_(std::move(provider_options)) {}
+
+  const ext::Registry& registry() const { return registry_; }
+  const ServeServerConfig& server() const { return server_; }
+  const ServeProviderOptions& provider_options() const {
+    return provider_options_;
+  }
+  ServeServices& services() { return services_; }
+
+  /// The provider options given on the command line, parsed against the
+  /// registry; nullopt after reporting a usage error.
+  std::optional<ext::ParsedOptions> ParseProviderOptions() const;
+
+  /// Validates the server options, arms the log level and applies the GPU
+  /// queue plan; false after reporting a usage error.
+  bool PrepareServerOptions(std::string_view subcommand,
+                            std::uint32_t provider_hardware_queues = 0);
+
+  /// Serves the loaded services until shutdown.
+  ServeResult Serve();
+
+private:
+  const ext::Registry& registry_;
+  ServeServerConfig server_;
+  ServeProviderOptions provider_options_;
+  ServeServices services_;
+};
+
+// The primary served ID, or empty when the caller supplies none and the
+// service default applies.
+inline std::string PrimaryModelName(const std::vector<std::string>& names) {
+  return names.empty() ? std::string() : names.front();
+}
+
+// The accepted aliases after the primary ID.
+inline std::vector<std::string> ModelAliases(
+    const std::vector<std::string>& names) {
+  if (names.size() <= 1)
+    return {};
+  return {names.begin() + 1, names.end()};
+}
+
+}  // namespace gufo::server
+
+#endif  // GUFO_SERVING_LAUNCH_SERVE_LAUNCH_CONTEXT_HPP_

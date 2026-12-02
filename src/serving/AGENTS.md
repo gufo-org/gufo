@@ -15,7 +15,7 @@ help and subcommands, which fill a `ServeConfig` for `launch/`.
 | `vision/` | Image generation service, video jobs |
 | `embed/` | Embedding and rerank services and their metrics |
 | `decision/` | Decision service |
-| `launch/` | `gufo serve` after parsing: `RunServer` validates a `ServeConfig`, loads the modality's services and runs `HttpServer` until shutdown; `PrepareServeProcess` installs the process handlers |
+| `launch/` | `gufo serve` after parsing: `RunServer` dispatches a `ServeConfig` to its modality's launcher and runs `HttpServer` until shutdown (`ServeLaunchContext`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/text_serve_launch`, `audio/speech_serve_launch`, `vision/{image,video}_serve_launch`, `embed/{embedding,rerank}_serve_launch`, `decision/decision_serve_launch`) and are compiled into `gufo_serve_launch` |
 | `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
 
 Name a new file after its context and concept (`embedding_service.cpp`, not
@@ -39,7 +39,8 @@ already used elsewhere under `src/`.
 ## Build and test
 
 `gufo_serving` (text pipeline), `gufo_http` (handlers and services) and
-`gufo_serve_launch` (`launch/`) are the CMake targets; `CMakeLists.txt` lists their sources.
+`gufo_serve_launch` (`launch/` plus each context's `*_serve_launch.cpp`) are the
+CMake targets; `CMakeLists.txt` lists their sources.
 
 ```sh
 cmake --preset cpu-test
