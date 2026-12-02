@@ -322,6 +322,15 @@ struct GemmItems {  // work-item list for a dense GEMM over T tokens (built on
   int max_items;
   int tile = 64;  // tokens per item: 64, 128 or 256
 };
+/// One product of GemmDenseMulti: out [T][m] = W [m][2304] (Q8_0) x ah
+/// [T][2304] (F16).
+constexpr int kMaxDenseJobs = 5;
+struct DenseJob {
+  const void* w;
+  int m;
+  const void* ah;
+  float* out;
+};
 struct MoeWs {  // device scratch of the expert grouping
   int *cnt, *goff, *fill, *nitems, *item_e, *item_start, *item_n, *postok,
       *pair;
@@ -351,6 +360,10 @@ void PadRowsToF32(hipStream_t s, const void* src, int type, int rows,
 /// [T][k].
 void GemmDense(hipStream_t s, const void* w, int m, int k, const void* ah,
                float* out, const GemmItems& it);
+/// The Q8_0 K 2304 GemmDense of every job in one launch (256-token items only;
+/// each output is computed exactly as GemmDense computes it).
+void GemmDenseMulti(hipStream_t s, const DenseJob* jobs, int n,
+                    const GemmItems& it);
 /// GemmDense for ggml `type` 8 (Q8_0), 12 (Q4_K) or 14 (Q6_K) weights; the
 /// K-quants take K 2304 or 9216 and 64-token items (m % 64 == 0) or
 /// 128-token items (m % 128 == 0), their weights dequantised to F16 (the

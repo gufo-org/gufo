@@ -1168,21 +1168,48 @@ struct Engine::Impl {
         fs::GemmDense(st, D(wt), static_cast<int>(wt.ne[1]),
                       static_cast<int>(wt.ne[0]), a, out, DenseItems());
       };
-      // q and gate fill the GPU; k, v, rel and the skinny projections have
-      // few blocks each and run beside them on the side stream.
-      Check(hipEventRecord(ev_fork, s), "fork");
-      Check(hipStreamWaitEvent(ps, ev_fork, 0), "fork");
-      mm(ps, L.attn_k, a_k, Kb);
-      mm(ps, L.attn_v, a_v, Vb);
-      mm(ps, L.attn_rel, a_q, Rb);
-      if (F.tiny_pad) {
-        const void* const a16[3] = {a_q, a_k, a_v};
-        SkinnyProj(ps, L, F, is_swa, iq, ik, iv, a16);
+      const fs::GemmItems items = DenseItems();
+      auto is_q8 = [](const TensorRef& t) {
+        return static_cast<int>(t.type) == 8 && t.ne[0] == kEmbd;
+      };
+      const bool q8 = is_q8(L.attn_q) && is_q8(L.attn_gate) &&
+                      is_q8(L.attn_rel) && is_q8(L.attn_k) && is_q8(L.attn_v);
+      if (items.tile == 256 && q8) {
+        // One launch for the five products (the small ones alone fill few
+        // blocks); the skinny products run beside it.
+        if (F.tiny_pad) {
+          Check(hipEventRecord(ev_fork, s), "fork");
+          Check(hipStreamWaitEvent(ps, ev_fork, 0), "fork");
+          const void* const a16[3] = {a_q, a_k, a_v};
+          SkinnyProj(ps, L, F, is_swa, iq, ik, iv, a16);
+          Check(hipEventRecord(ev_join, ps), "join");
+        }
+        const fs::DenseJob jobs[5] = {
+            {D(L.attn_q), static_cast<int>(L.attn_q.ne[1]), a_q, Qb},
+            {D(L.attn_gate), static_cast<int>(L.attn_gate.ne[1]), a_q, Gb},
+            {D(L.attn_k), static_cast<int>(L.attn_k.ne[1]), a_k, Kb},
+            {D(L.attn_v), static_cast<int>(L.attn_v.ne[1]), a_v, Vb},
+            {D(L.attn_rel), static_cast<int>(L.attn_rel.ne[1]), a_q, Rb}};
+        fs::GemmDenseMulti(s, jobs, 5, items);
+        if (F.tiny_pad)
+          Check(hipStreamWaitEvent(s, ev_join, 0), "join");
+      } else {
+        // q and gate fill the GPU; k, v, rel and the skinny projections have
+        // few blocks each and run beside them on the side stream.
+        Check(hipEventRecord(ev_fork, s), "fork");
+        Check(hipStreamWaitEvent(ps, ev_fork, 0), "fork");
+        mm(ps, L.attn_k, a_k, Kb);
+        mm(ps, L.attn_v, a_v, Vb);
+        mm(ps, L.attn_rel, a_q, Rb);
+        if (F.tiny_pad) {
+          const void* const a16[3] = {a_q, a_k, a_v};
+          SkinnyProj(ps, L, F, is_swa, iq, ik, iv, a16);
+        }
+        Check(hipEventRecord(ev_join, ps), "join");
+        mm(s, L.attn_q, a_q, Qb);
+        mm(s, L.attn_gate, a_q, Gb);
+        Check(hipStreamWaitEvent(s, ev_join, 0), "join");
       }
-      Check(hipEventRecord(ev_join, ps), "join");
-      mm(s, L.attn_q, a_q, Qb);
-      mm(s, L.attn_gate, a_q, Gb);
-      Check(hipStreamWaitEvent(s, ev_join, 0), "join");
     } else {
       G(L.attn_q, iq, kEmbd, Qb, kQ, T);
       G(L.attn_k, ik, kEmbd, Kb, kKV, T);

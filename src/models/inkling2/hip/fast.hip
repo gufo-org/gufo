@@ -4426,6 +4426,29 @@ __global__ void __launch_bounds__(256) k_g256(GP3 p, int rgn) {
     __syncthreads();
   }
 }
+// Several dense Q8 products over the same 256-token items in one launch
+// (the attention projections: the small ones alone fill few blocks). Unit u
+// of job j runs exactly what k_g256 runs for that job's unit.
+struct GP3M {
+  GP3 p[kMaxDenseJobs];
+  int rgn[kMaxDenseJobs];
+  int ustart[kMaxDenseJobs + 1];
+  int n;
+};
+__global__ void __launch_bounds__(256) k_g256m(GP3M m) {
+  __shared__ _Float16 Xs[256 * 72];
+  __shared__ _Float16 Ws[128 * 72];
+  __shared__ int Ps[1];
+  const int total = m.ustart[m.n];
+  for (int unit = blockIdx.x; unit < total; unit += gridDim.x) {
+    int j = 0;
+    while (j + 1 < m.n && unit >= m.ustart[j + 1])
+      ++j;
+    g256_unit<FMT_Q8, 0, 2304>(m.p[j], unit - m.ustart[j], m.rgn[j], Xs, Ws,
+                               Ps);
+    __syncthreads();
+  }
+}
 // Sum of the SL slot rows of token t at channel c. The 8 MoE slot rows are
 // F16 without the routing weight: the weights `sw` ([T][8], by pair) apply
 // here, in slot order.
@@ -6227,6 +6250,32 @@ void GemmDense(hipStream_t s, const void* w, int m, int k, const void* ah,
   else
     throw std::runtime_error("inkling2 fast: unsupported dense gemm K");
   Chk("gemm_dense");
+}
+
+void GemmDenseMulti(hipStream_t s, const DenseJob* jobs, int n,
+                    const GemmItems& it) {
+  if (it.tile != 256 || n < 1 || n > kMaxDenseJobs)
+    throw std::runtime_error("inkling2 fast: dense multi-gemm layout");
+  GP3M m{};
+  m.n = n;
+  for (int j = 0; j < n; ++j) {
+    GP3& p = m.p[j];
+    p.W = static_cast<const uint8_t*>(jobs[j].w);
+    p.ah = static_cast<const _Float16*>(jobs[j].ah);
+    p.nitems = it.nitems;
+    p.item_e = it.item_e;
+    p.item_start = it.item_start;
+    p.item_n = it.item_n;
+    p.out = jobs[j].out;
+    p.ldo = jobs[j].m;
+    if (jobs[j].m % 128)
+      throw std::runtime_error(
+          "inkling2 fast: dense gemm rows not a multiple of 128");
+    m.rgn[j] = jobs[j].m / 128;
+    m.ustart[j + 1] = m.ustart[j] + it.max_items * m.rgn[j];
+  }
+  k_g256m<<<dim3(m.ustart[n]), 256, 0, s>>>(m);
+  Chk("gemm_dense_multi");
 }
 
 void GemmDenseK(hipStream_t s, int type, const void* w, int m, int k,
