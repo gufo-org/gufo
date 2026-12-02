@@ -10,7 +10,6 @@ target_include_directories(loom_text_embed PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(loom_text_embed PRIVATE
   iree::base
   iree::base::internal::path
-  iree::base::tooling::flags
   iree::tokenizer
   iree::tokenizer::vocab
   iree::tooling::device_util

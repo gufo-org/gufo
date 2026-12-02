@@ -155,7 +155,7 @@ struct loom_text_embed_t {
   char* card_dir;
   char* card_path;
   // Export region of the epoch outputs allocation: byte offset of slot 0,
-  // bytes per slot, floats per row, slots (widest epoch's span capacity).
+  // bytes per slot, floats per row, slots (the epoch span capacity).
   uint64_t logits_offset;
   uint64_t logits_stride;
   uint32_t logits_width;
@@ -395,8 +395,8 @@ static void loom_text_embed_remove_card(loom_text_embed_t* embed) {
 // The export region of the epoch outputs allocation, as the package's storage
 // program sizes it (starter kit, LOGITS.md): slot 0 starts at byte
 // LOOM_TEXT_EMBED_LOGITS_OFFSET (after the 8192 span tokens), and each of the
-// min(widest epoch's spans, resident rows) slots is ceil(vocab / 128) * 512
-// bytes. The stride is derived from the allocation's size and checked.
+// span capacity's slots (min(prefill capacity, resident rows)) is
+// ceil(vocab / 128) * 512 bytes. The stride is derived from the allocation's size and checked.
 #define LOOM_TEXT_EMBED_LOGITS_OFFSET 32768
 
 static iree_status_t loom_text_embed_logits_layout(loom_text_embed_t* embed) {
@@ -1578,9 +1578,7 @@ static iree_status_t loom_text_embed_image_plan(
   const loom_serve_text_storage_t* storage = &state->storage;
   iree_hal_buffer_t* views[5] = {0};
   if (storage->recurrent.length) {
-    iree_hal_buffer_t* view = recurrent_slot == UINT32_MAX
-                                  ? NULL
-                                  : state->recurrent.buffers[recurrent_slot];
+    iree_hal_buffer_t* view = state->recurrent.buffers[recurrent_slot];
     if (!view) {
       return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                               "checkpoint recurrent view is unavailable");
@@ -1789,8 +1787,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
   }
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
       info->position, state->storage.block_size);
-  // Page IDs grow with demand (Loom 0.2.0): after a restart the pool is still
-  // empty. Grow it as Loom does when it resumes a suspended row.
+  // Page IDs grow with demand: after a restart the pool is still empty. Grow
+  // it as Loom does when it resumes a suspended row, placement facts included.
   loom_runtime_block_pool_t* pages = &state->cache.pool;
   if (needed > pages->available) {
     const uint32_t maximum =
@@ -1800,9 +1798,12 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
       uint64_t capacity = pages->capacity ? 2ull * pages->capacity : 16;
       capacity = iree_max(capacity, (uint64_t)live + needed);
       capacity = iree_min(capacity, (uint64_t)maximum);
+      const uint32_t previous_capacity = pages->capacity;
       iree_status_t status =
           loom_runtime_block_pool_grow(pages, (uint32_t)capacity);
       if (!iree_status_is_ok(status)) EMBED_RETURN(embed, status);
+      loom_serve_text_state_backing_extend(state, previous_capacity,
+                                           state->recurrent.pool.capacity);
     }
   }
   if (!state->checkpoints.pool.available || !state->recurrent.pool.available ||
@@ -1866,8 +1867,21 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
             buffer, plan.device[i].offset, plan.device[i].length};
       }
     }
-    status = loom_runtime_memory_pool_try_commit(state->memory.pool, count,
-                                               commitments, &admitted);
+    // As Loom commits a restored endpoint: placement facts follow the
+    // published edits.
+    loom_runtime_memory_admission_t admission;
+    loom_runtime_memory_operation_t* operation = NULL;
+    status = loom_runtime_memory_pool_commit_async(
+        state->memory.pool, count, commitments, NULL, 0, &admission, &operation);
+    if (iree_status_is_ok(status)) {
+      admitted = admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+      loom_runtime_memory_operation_await(operation);
+      status = loom_runtime_memory_operation_query_status(operation);
+      if (iree_status_is_ok(status)) {
+        loom_serve_text_state_backing_update(state, operation);
+      }
+      loom_runtime_memory_operation_free(operation);
+    }
   }
   iree_allocator_free(state->host_allocator, commitments);
   if (iree_status_is_ok(status) && admitted) {
