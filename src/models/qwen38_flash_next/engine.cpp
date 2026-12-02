@@ -8,6 +8,7 @@
 #include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 
@@ -1453,8 +1454,29 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
     return;
   // Every session proposes its whole block: the joint widths use them
   // (capping eight sessions at four drafts each cost 0.8%, at two 3.5%).
+  // Greedy sessions share one drafter pass. A batched pass rounds unlike a
+  // single one, and a sampled session's drafts decide its text, so each
+  // sampled session drafts alone: a seeded request replays in any batch.
+  std::array<int, Dflash2::kMaxSessions> order{};
+  std::iota(order.begin(), order.begin() + n, 0);
+  const int shared = static_cast<int>(
+      std::stable_partition(order.begin(), order.begin() + n,
+                            [&](int g) { return !rq[g].sampled; }) -
+      order.begin());
+  {
+    const auto unsorted = rq;
+    const auto unsorted_who = who;
+    for (int g = 0; g < n; ++g) {
+      rq[g] = unsorted[order[g]];
+      who[g] = unsorted_who[order[g]];
+    }
+  }
   auto& model = *requests.front().session->model_;
-  model.dflash_->Propose(model.executor_->stream(), std::span(rq).first(n));
+  if (shared != 0)
+    model.dflash_->Propose(model.executor_->stream(),
+                           std::span(rq).first(shared));
+  for (int g = shared; g < n; ++g)
+    model.dflash_->Propose(model.executor_->stream(), std::span(&rq[g], 1));
   // A sampled session's width depends on its own drafts alone, as when it
   // decodes alone: a seeded request then replays the same text in any batch.
   // Its rows are fixed rows of the greedy sessions' joint widths.
