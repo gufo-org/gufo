@@ -35,7 +35,7 @@
 #include <vector>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_identity.hpp"
+#include "src/core/gguf/cpp/gguf_identity.hpp"
 #include "src/core/quant/ggml_dequant.hpp"
 #include "src/core/sampling.hpp"
 #include "src/ext/continuation.hpp"

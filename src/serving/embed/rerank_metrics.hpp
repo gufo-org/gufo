@@ -8,7 +8,7 @@
 #include <numeric>
 
 #include "gufo/ext/rerank.hpp"
-#include "src/core/metrics.hpp"
+#include "src/core/metrics/cpp/metrics.hpp"
 
 namespace gufo::server {
 

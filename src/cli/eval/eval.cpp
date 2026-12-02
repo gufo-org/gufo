@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "src/cli/arg_parser.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/eval/dataset.hpp"
 #include "src/eval/extract.hpp"

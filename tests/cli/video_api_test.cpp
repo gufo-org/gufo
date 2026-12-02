@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/os_info.hpp"
 
 namespace {

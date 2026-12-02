@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "gufo/ext/text.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/reasoning.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
 

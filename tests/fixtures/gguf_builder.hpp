@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/quant/ggml_dequant.hpp"
 
 namespace gufo::test_fixture {

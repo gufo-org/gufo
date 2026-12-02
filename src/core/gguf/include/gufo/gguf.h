@@ -10,8 +10,8 @@ extern "C" {
 
 /* The C interface of the Rust GGUF header reader: the version, the typed
    metadata and the tensor index of GGUF versions 2 and 3, read without
-   copying. src/core/gguf_reader.cpp parses every file it opens with it; the
-   tensor data stays in its mapping. */
+   copying. src/core/gguf/cpp/gguf_reader.cpp parses every file it opens with
+   it; the tensor data stays in its mapping. */
 typedef enum GufoGgufParse {
   GUFO_GGUF_COMPLETE = 0,
   /* The file breaks the format or the limits; the error sink got the

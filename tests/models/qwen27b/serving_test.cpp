@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/hip/hip_utils.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/models/qwen/generator.hpp"

@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "gufo/ext/tts.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/audio_stream.hpp"
 #include "tests/cli/audio_tts_api_reference.hpp"

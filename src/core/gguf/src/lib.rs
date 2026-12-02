@@ -1,5 +1,5 @@
 //! The C interface of the GGUF header reader. `GgufReader`
-//! (src/core/gguf_reader.cpp) parses the header of every file it opens with
+//! (src/core/gguf/cpp/gguf_reader.cpp) parses the header of every file it opens with
 //! it; the tensor data stays in the caller's mapping.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]

@@ -15,7 +15,7 @@
 #include <string>
 #include <utility>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/ext/tts.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 #include "src/serving/audio/audio_stream.hpp"

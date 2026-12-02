@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/json_constraint.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/models/deepseek_v4_flash/chat_template.hpp"

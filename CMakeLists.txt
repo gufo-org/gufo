@@ -342,10 +342,10 @@ if (ENGINE_ENABLE_HIP)
     PRIVATE gufo_ext_runtime)
 endif()
 
-# json::parse (src/core/json.hpp), which builds its values from the events of
+# json::parse (src/core/json/cpp/json.hpp), which builds its values from the events of
 # the Rust parser. The extension host keeps and exports it. The Rust headers
 # stay private, since extensions reach this library through gufo_ext_runtime.
-add_library(gufo_json STATIC src/core/json.cpp)
+add_library(gufo_json STATIC src/core/json/cpp/json.cpp)
 target_link_libraries(gufo_json PRIVATE gufo_rust)
 # Test builds check the order of the parser's events.
 if (BUILD_TESTING)
@@ -356,10 +356,10 @@ if (BUILD_TESTING)
   endif()
 endif()
 
-# safetensors::Parse (src/core/safetensors.hpp), which checks headers with the
+# safetensors::Parse (src/core/safetensors/cpp/safetensors.hpp), which checks headers with the
 # Rust reader. The extension host keeps and exports it. The Rust header stays
 # private, since extensions reach this library through gufo_ext_runtime.
-add_library(gufo_safetensors STATIC src/core/safetensors.cpp)
+add_library(gufo_safetensors STATIC src/core/safetensors/cpp/safetensors.cpp)
 target_link_libraries(gufo_safetensors PRIVATE gufo_rust)
 
 add_library(gufo_diagnostics STATIC
@@ -402,13 +402,13 @@ include(cmake/GufoNpuDesignList.cmake)
 add_subdirectory(src/core/npu)
 
 add_library(gufo_core STATIC
-  src/core/base64.cpp
-  src/core/metrics.cpp
+  src/core/base64/cpp/base64.cpp
+  src/core/metrics/cpp/metrics.cpp
   src/core/image.cpp
-  src/core/png.cpp
+  src/core/png/cpp/png.cpp
   src/core/crypto/sha256.cpp
-  src/core/gguf_reader.cpp
-  src/core/gguf_identity.cpp
+  src/core/gguf/cpp/gguf_reader.cpp
+  src/core/gguf/cpp/gguf_identity.cpp
   src/core/json_constraint.cpp
   src/core/json_schema_lexeme.cpp
   src/core/json_schema_regex.cpp
@@ -418,7 +418,7 @@ add_library(gufo_core STATIC
   src/core/hip/hipblaslt_plan_database.cpp
   src/core/quant/ggml_dequant.cpp
   src/core/quant/ggml_gemm.cpp
-  src/core/audio.cpp
+  src/core/audio_decode/cpp/audio.cpp
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n

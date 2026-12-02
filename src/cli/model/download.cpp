@@ -23,7 +23,7 @@
 #include <thread>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/fs.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"

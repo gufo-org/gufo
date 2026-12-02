@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/utf8.hpp"
 #include "src/serving/api/multipart.hpp"
 #include "src/serving/audio/audio_buffer.hpp"

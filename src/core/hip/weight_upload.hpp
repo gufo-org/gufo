@@ -7,7 +7,7 @@
 #include <span>
 #include <string>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 
 namespace gufo::hip {
 

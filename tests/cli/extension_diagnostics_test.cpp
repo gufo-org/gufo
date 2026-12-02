@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 // Stand in for the generated registry: three text providers and two embedding
 // providers declare shared keys, across extensions and capabilities.

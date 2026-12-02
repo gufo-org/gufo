@@ -1,4 +1,4 @@
-//! The JSON text `gufo::json::parse` accepts, as `src/core/json.hpp` read it
+//! The JSON text `gufo::json::parse` accepts, as `src/core/json/cpp/json.hpp` read it
 //! in Gufo 0.35.0: RFC 8259 with strict UTF-8, paired surrogate escapes,
 //! unique object keys, at most 128 nested arrays and objects, and finite
 //! numbers that `std::from_chars` reads without leaving the range of a

@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 namespace gufo::cli::extension_reference {
 void SetBuiltins(std::vector<std::pair<std::string, std::string>> builtins);

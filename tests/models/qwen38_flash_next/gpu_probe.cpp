@@ -29,7 +29,7 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/device_model.hpp"

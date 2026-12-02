@@ -16,7 +16,7 @@
 #include <utility>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/hip/host_allocations.hpp"
 #include "src/core/hip/managed_alloc.hpp"
 #include "src/core/logging/logging.hpp"

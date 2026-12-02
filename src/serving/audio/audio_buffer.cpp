@@ -17,8 +17,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/audio.hpp"
-#include "src/core/base64.hpp"
+#include "src/core/audio_decode/cpp/audio.hpp"
+#include "src/core/base64/cpp/base64.hpp"
 
 namespace gufo::server {
 namespace {

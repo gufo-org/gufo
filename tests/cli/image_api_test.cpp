@@ -17,7 +17,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/os_info.hpp"
 #include "src/serving/api/api_routes.hpp"
 

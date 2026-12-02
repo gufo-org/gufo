@@ -10,8 +10,8 @@ extern "C" {
 #endif
 
 /* The C interface of the Rust base64 codec: the standard alphabet (RFC 4648,
-   section 4) with "=" padding. src/core/base64.hpp wraps it for C++; see
-   there for the meaning of each status. */
+   section 4) with "=" padding. src/core/base64/cpp/base64.hpp wraps it for C++;
+   see there for the meaning of each status. */
 typedef enum GufoBase64Status {
   GUFO_BASE64_OK = 0,
   GUFO_BASE64_LENGTH = 1,

@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 
 namespace model = gufo::models::embedding_gemma2;
 namespace {

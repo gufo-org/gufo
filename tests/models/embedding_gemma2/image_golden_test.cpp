@@ -8,7 +8,7 @@
 #include <stdexcept>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/models/embedding_gemma2/image_processor.hpp"
 #if defined(GUFO_IMAGE_TEST_GPU)
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"

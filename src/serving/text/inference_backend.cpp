@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "gufo/ext/text.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "src/core/logging/logging.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/text_model_runner.hpp"

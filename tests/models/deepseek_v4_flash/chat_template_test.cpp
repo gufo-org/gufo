@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/core/gguf/cpp/gguf_reader.hpp"
 #include "tests/models/chat_template_golden_helpers.hpp"
 #include "tests/support/source_path.hpp"
 

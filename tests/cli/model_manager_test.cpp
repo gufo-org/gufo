@@ -31,7 +31,7 @@
 #include "gufo/ext/version.hpp"
 #include "gufo/extension_manager.h"
 #include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/core/platform/env.hpp"
 #include "src/core/platform/fs.hpp"
 #include "src/core/platform/module.hpp"

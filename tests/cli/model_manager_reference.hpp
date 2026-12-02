@@ -29,7 +29,7 @@
 #include <vector>
 
 #include "gufo/ext/model_source.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "tests/cli/extension_manager_reference.hpp"
 
 namespace gufo::cli::model_reference {

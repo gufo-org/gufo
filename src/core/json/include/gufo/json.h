@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 /* The C interface of the Rust JSON parser. gufo::json::parse
-   (src/core/json.cpp) builds its values from the events it reports. */
+   (src/core/json/cpp/json.cpp) builds its values from the events it reports. */
 typedef enum GufoJsonParse {
   GUFO_JSON_COMPLETE = 0,
   /* The text is not JSON; the error sink got the reason. */

@@ -1,4 +1,4 @@
-#include "src/core/png.hpp"
+#include "src/core/png/cpp/png.hpp"
 
 #include <gufo/png.h>
 

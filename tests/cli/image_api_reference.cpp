@@ -10,9 +10,9 @@
 #include <stdexcept>
 #include <system_error>
 
-#include "src/core/base64.hpp"
+#include "src/core/base64/cpp/base64.hpp"
 #include "src/core/image.hpp"
-#include "src/core/json.hpp"
+#include "src/core/json/cpp/json.hpp"
 #include "src/ext/image.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/multipart.hpp"

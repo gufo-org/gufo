@@ -323,7 +323,7 @@ private:
 
 /// Parses `text` into a Value. Throws std::runtime_error on malformed input,
 /// std::bad_alloc when memory runs out and std::logic_error on a parser bug.
-/// src/core/json.cpp builds it from the events of the Rust parser in
+/// src/core/json/cpp/json.cpp builds it from the events of the Rust parser in
 /// src/core/json.
 [[nodiscard]] Value parse(std::string_view text);
 

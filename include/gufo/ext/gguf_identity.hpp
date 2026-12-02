@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/gguf_identity.hpp"
+#include "src/core/gguf/cpp/gguf_identity.hpp"

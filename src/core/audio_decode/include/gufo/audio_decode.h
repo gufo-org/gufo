@@ -8,8 +8,9 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust audio decoder and resampler. src/core/audio.hpp
-   wraps it for C++; see there for the meaning of each status. */
+/* The C interface of the Rust audio decoder and resampler.
+   src/core/audio_decode/cpp/audio.hpp wraps it for C++; see there for the
+   meaning of each status. */
 typedef enum GufoAudioStatus {
   GUFO_AUDIO_OK = 0,
   GUFO_AUDIO_UNRECOGNIZED = 1,

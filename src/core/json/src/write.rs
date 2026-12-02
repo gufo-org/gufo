@@ -1,4 +1,4 @@
-//! Writes a value as C++ `json::Value::dump` (src/core/json.hpp) does, byte
+//! Writes a value as C++ `json::Value::dump` (src/core/json/cpp/json.hpp) does, byte
 //! for byte: `Spacing::Compact` is `dump`, `Spacing::Spaced` is `tojson`.
 //! Strings escape `"`, `\`, `\b`, `\f`, `\n`, `\r` and `\t` by name and other
 //! bytes below 0x20 as `\u00xx`; DEL and non-ASCII pass through unchanged.

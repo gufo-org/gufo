@@ -11,8 +11,8 @@ extern "C" {
 /* The C interface of the Rust safetensors header reader. A file is an
    8-byte little-endian header length, a JSON header of tensor entries and
    an optional "__metadata__" object of strings, then the payload the tensors
-   tile. src/core/safetensors.cpp wraps it for the model loaders; the tensor
-   data stays in the caller's file or mapping. */
+   tile. src/core/safetensors/cpp/safetensors.cpp wraps it for the model
+   loaders; the tensor data stays in the caller's file or mapping. */
 typedef enum GufoSafetensorsParse {
   GUFO_SAFETENSORS_COMPLETE = 0,
   /* The file breaks the format; the reject callback got the reason. */
