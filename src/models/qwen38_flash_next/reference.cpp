@@ -6,6 +6,7 @@
 #include <numeric>
 
 #include "src/models/qwen38_flash_next/cpu_ops.hpp"
+#include "src/runtime/quant/i4r_rotation.hpp"
 
 namespace gufo::models::qwen38_flash_next {
 
@@ -43,6 +44,28 @@ std::vector<float> QuantizedInput(std::span<const float> input) {
           peak == 0 ? 0 : stored * std::round(input[base + j] / scale);
   }
   return result;
+}
+
+std::vector<float> Vector(const TensorRef& t) {
+  std::vector<float> out(t.cols);
+  cpu::DequantizeRow(t, 0, 0, out.data());
+  return out;
+}
+
+// y = Hn(x * s), blockwise.
+void RotateIn(std::span<const float> x, std::span<const float> s,
+              std::vector<float>& y) {
+  y.resize(x.size());
+  for (std::size_t i = 0; i < x.size(); ++i)
+    y[i] = x[i] * s[i];
+  gufo::quant::RotateBlocks(y.data(), y.size());
+}
+
+// y = Hn(y) * s, blockwise.
+void RotateOut(std::vector<float>& y, std::span<const float> s) {
+  gufo::quant::RotateBlocks(y.data(), y.size());
+  for (std::size_t i = 0; i < y.size(); ++i)
+    y[i] *= s[i];
 }
 }  // namespace
 
@@ -530,15 +553,39 @@ void ReferenceModel::Moe(const LayerWeights& l, std::span<const float> x,
   std::vector<float> gate(c_.expert_ff);
   std::vector<float> up(c_.expert_ff);
   std::vector<float> down(c_.hidden_size);
+
+  // I4R128 experts: W = diag(sv) Hn M Hn diag(su), applied around M.
+  const bool rotated = l.rotation.rotated;
+  std::vector<float> sv_gate, sv_up, su_down, sv_down, xr, hd;
+  if (rotated) {
+    sv_gate = Vector(l.rotation.sv_gate);
+    sv_up = Vector(l.rotation.sv_up);
+    su_down = Vector(l.rotation.su_down);
+    sv_down = Vector(l.rotation.sv_down);
+    RotateIn(x, Vector(l.rotation.su_experts), xr);
+  }
   for (std::uint32_t i = 0; i < c_.num_experts_used; ++i) {
     const std::uint32_t e = order[i];
     const float weight = logits[e] / sum;
-    MatVec(l.ffn_gate_exps, e, x, gate);
-    MatVec(l.ffn_up_exps, e, x, up);
+    if (rotated) {
+      MatVec(l.ffn_gate_exps, e, xr, gate);
+      MatVec(l.ffn_up_exps, e, xr, up);
+      RotateOut(gate, sv_gate);
+      RotateOut(up, sv_up);
+    } else {
+      MatVec(l.ffn_gate_exps, e, x, gate);
+      MatVec(l.ffn_up_exps, e, x, up);
+    }
     for (std::uint32_t j = 0; j < c_.expert_ff; ++j) {
       gate[j] = Silu(gate[j]) * up[j];
     }
-    MatVec(l.ffn_down_exps, e, gate, down);
+    if (rotated) {
+      RotateIn(gate, su_down, hd);
+      MatVec(l.ffn_down_exps, e, hd, down);
+      RotateOut(down, sv_down);
+    } else {
+      MatVec(l.ffn_down_exps, e, gate, down);
+    }
     for (std::uint32_t j = 0; j < c_.hidden_size; ++j) {
       out[j] += weight * down[j];
     }

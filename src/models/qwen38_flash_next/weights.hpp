@@ -86,6 +86,22 @@ struct HcMixer {
   TensorRef inject;  ///< [hc_dim -> hc_count], empty on the head mixer.
 };
 
+/// Sign vectors of a layer whose experts are I4R128 (i4r_rotation.hpp); gate
+/// and up share su_experts.
+struct LayerRotation {
+  bool rotated{false};
+  TensorRef su_experts;  ///< [hidden]
+  TensorRef sv_gate;     ///< [expert_ff]
+  TensorRef sv_up;       ///< [expert_ff]
+  TensorRef su_down;     ///< [expert_ff]
+  TensorRef sv_down;     ///< [hidden]
+};
+
+/// Metadata every file with I4R128 experts carries.
+inline constexpr std::string_view kRotationMarkerKey =
+    "qwen4exp.experts.rotation";
+inline constexpr std::string_view kRotationMarkerValue = "hadamard128";
+
 struct LayerWeights {
   bool linear{false};
   HcMixer hc_attn;
@@ -127,6 +143,7 @@ struct LayerWeights {
   TensorRef ffn_gate_exps;   ///< [hidden -> expert_ff] x experts
   TensorRef ffn_up_exps;     ///< [hidden -> expert_ff] x experts
   TensorRef ffn_down_exps;   ///< [expert_ff -> hidden] x experts
+  LayerRotation rotation;    ///< When the three above are I4R128.
   TensorRef shexp_gate_inp;  ///< [hidden] -> scalar sigmoid gate
   TensorRef shexp_gate;      ///< [hidden -> shared_ff]
   TensorRef shexp_up;        ///< [hidden -> shared_ff]
@@ -156,6 +173,12 @@ struct ModelWeights {
   [[nodiscard]] static std::optional<ModelWeights> Bind(
       const core::GgufReader& reader, std::string* error_msg = nullptr);
 };
+
+/// Binds the sign vectors of layer `il` when its expert tensors are I4R128.
+[[nodiscard]] bool BindExpertRotation(const core::GgufReader& reader,
+                                      std::uint32_t il, std::uint64_t hidden,
+                                      std::uint64_t expert_ff, LayerWeights& l,
+                                      std::string* error_msg = nullptr);
 
 /// The MTP draft block from the `shared-*` sidecar: one attention layer with
 /// its own hyper-connection mixers and experts; token embedding and LM head
