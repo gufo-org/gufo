@@ -41,6 +41,10 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | 256-token MoE gate/up with non-temporal weight loads, or outputs through LDS as 16-byte row stores (Dec 2) | 10% and 9% slower on the replay at 4,096 tokens |
 | 256-token MoE gate/up with expert remainders of ≤128 tokens in the 128-token kernel (Dec 2) | equal within noise |
 | 256-token tiles from 256-token ubatches (Dec 2) | pp256 −3%; kept from 512 tokens |
+| WMMA controller and router gates (F16 hi + lo activations) without fusing the apply (Dec 2) | equal: the gates read their F32 rows at 110 to 140 GB/s either way |
+| Fused controller with coalesced row loads staged through LDS for the gate (Dec 2) | 1 to 3% slower than per-lane fragment loads |
+| Router from h's F16 copy (k_skinny16; Dec 2) | router 0.41 → 0.13 ms, pp +0.7%, but mean KL against the CPU reference 1.573e-3 → 1.625e-3 and 11 fewer top-1 tokens of 9,300 |
+| Window attention: skip the accumulator rescale on steps where no row's maximum grows (exact; Dec 2) | equal; without the relative bias at all the kernel is only 10% faster |
 
 ## Decode and verification
 

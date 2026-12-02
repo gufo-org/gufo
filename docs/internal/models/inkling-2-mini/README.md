@@ -344,14 +344,24 @@ the tokenizer's own, for example " cha", "î", "nes" for "chaînes".
 Every optimisation kept the per-output arithmetic: the same dequantisation,
 WMMA operands and ascending-k accumulation, and the same rounding steps (the
 fused MoE tail turns off FMA contraction where the kernels it replaced could
-not contract). One change since December 2, 2026 is not exact:
-prefill writes each (token, slot) MoE down row as F16 without its routing
-weight, and the MoE tail weights and adds the 8 slots in F32 (Loom's layout;
-it halves the bytes the down GEMM writes and the tail reads, +2.5 to 3.2%
-prefill). Against llama.cpp's CPU reference over 9,300 tokens its mean KL
-is 1.574e-3 (1.598e-3 before) with the same 97.95% top-1 agreement; against
-the build before it, 7.6e-4 and 98.8%. Chunk invariance is unchanged: every
-prefill path writes the same F16 rows. The checks are byte comparisons of `inkling2_oracle` dumps
+not contract). Three prefill changes since December 2, 2026 are not exact:
+
+- Each (token, slot) MoE down row is written as F16 without its routing
+  weight; the MoE tail weights and adds the 8 slots in F32 (Loom's layout:
+  half the bytes the down GEMM writes and the tail reads).
+- The loop controllers (gate, gain and forget products, then the input RMS
+  norm) run in one BF16 WMMA kernel. Activations enter as BF16 hi + lo pairs
+  and the weights are the exact BF16 copies, so outputs move by about 1e-6
+  relative.
+- The controllers' inputs (their visit's mixes and the messages) are stored
+  as F16 rows, and the sink and dynamic conv-tap products read the F16 copies
+  the projections already read.
+
+Against llama.cpp's CPU reference over 9,300 tokens the mean KL is 1.595e-3
+(1.598e-3 before; per token, −3e-6 ± 3e-5) with the same 97.95% top-1
+agreement. The router reading h's F16 copy was rejected: 1.625e-3 and 11
+fewer top-1 tokens. Every prefill size takes the same paths, so chunk
+invariance holds bit for bit. The checks are byte comparisons of `inkling2_oracle` dumps
 (logsumexp and top-64 of all 9,300 positions) against the pre-optimisation
 build, for the batched prefill path and the one-token decode path, and
 `inkling2_bench --verify`, which compares batched decode of 2 to 8 sessions with
