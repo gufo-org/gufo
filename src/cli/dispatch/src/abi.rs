@@ -2,6 +2,11 @@
 
 use std::io::{self, Write};
 
+use gufo_extension_manager::{
+    GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus, extension_run,
+    model_resolve_arguments, model_run,
+};
+
 use crate::dispatch::{Command, Host, dispatch};
 
 /// `GufoCliBytes`: a byte range borrowed for the call.
@@ -30,8 +35,9 @@ pub struct GufoCliHost {
     pub decide: GufoCliCommandFn,
     pub diagnose: GufoCliCommandFn,
     pub probe: GufoCliCommandFn,
-    pub extension: GufoCliCommandFn,
-    pub model: GufoCliCommandFn,
+    pub extension_config: *const GufoExtensionConfig,
+    pub extension_host: *const GufoExtensionHost,
+    pub disable_extension_modules: GufoCliPrintFn,
 }
 
 /// The host after its byte ranges and callbacks were checked.
@@ -43,6 +49,7 @@ struct CheckedHost<'a> {
     eval_installed_data: &'a [u8],
 }
 
+#[allow(unsafe_code)]
 impl CheckedHost<'_> {
     fn command(&self, command: Command) -> GufoCliCommandFn {
         let host = self.host;
@@ -57,9 +64,31 @@ impl CheckedHost<'_> {
             Command::Decide => host.decide,
             Command::Diagnose => host.diagnose,
             Command::Probe => host.probe,
-            Command::Extension => host.extension,
-            Command::Model => host.model,
         }
+    }
+
+    /// Writes `text` to standard error through the extension host, as
+    /// `std::cerr`, which flushes the commands' `std::cout` output first.
+    fn error(&self, text: &[u8]) {
+        flush();
+        // SAFETY: gufo_cli_main checked the host; its callbacks may be called.
+        let host = unsafe { &*self.host.extension_host };
+        if let Some(write) = host.write {
+            // SAFETY: the host's callback with its context; `text` outlives
+            // the call.
+            unsafe { write(host.context, 2, GufoExtensionBytes::new(text)) };
+        }
+    }
+
+    /// The exit code of a `gufo extension` or `gufo model` run, after the
+    /// error of a failed one, as RunExtension and RunModel printed it.
+    fn finish(&self, (status, code): (GufoExtensionStatus, i32), command: &[u8]) -> i32 {
+        match status {
+            GufoExtensionStatus::Ok => return code,
+            GufoExtensionStatus::NoMemory => self.error(b"Error: std::bad_alloc\n"),
+            _ => self.error(&[&b"Error: internal error in gufo "[..], command, b"\n"].concat()),
+        }
+        1
     }
 }
 
@@ -114,11 +143,55 @@ impl Host for CheckedHost<'_> {
         // for the call.
         unsafe { run(args.as_ptr(), args.len()) }
     }
+    fn extension(&self, args: &[&[u8]]) -> i32 {
+        flush();
+        if let Some(disable) = self.host.disable_extension_modules {
+            // SAFETY: the host provides a valid callback.
+            unsafe { disable() }
+        }
+        let host = self.host;
+        // SAFETY: gufo_cli_main checked the pointers, which stay valid for
+        // the call.
+        let result = unsafe { extension_run(args, host.extension_config, host.extension_host) };
+        self.finish(result, b"extension")
+    }
+    fn model(&self, args: &[&[u8]]) -> i32 {
+        flush();
+        let host = self.host;
+        // SAFETY: as in `extension`.
+        let result = unsafe { model_run(args, host.extension_config, host.extension_host) };
+        self.finish(result, b"model")
+    }
+    fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32> {
+        let mut resolved: Vec<Vec<u8>> = args.iter().map(|arg| arg.to_vec()).collect();
+        let host = self.host;
+        let mut replace = |index: usize, value: &[u8]| {
+            if let Some(arg) = resolved.get_mut(index) {
+                *arg = value.to_vec();
+            }
+        };
+        // SAFETY: as in `extension`.
+        let (status, message) = unsafe {
+            model_resolve_arguments(args, host.extension_config, host.extension_host, &mut replace)
+        };
+        match status {
+            GufoExtensionStatus::Ok => return Ok(resolved),
+            GufoExtensionStatus::Rejected => {
+                self.error(&[&b"Error: "[..], &message, b"\n"].concat());
+            }
+            GufoExtensionStatus::NoMemory => self.error(b"Error: std::bad_alloc\n"),
+            _ => self.error(b"Error: internal error in gufo model\n"),
+        }
+        Err(1)
+    }
 }
 
 fn complete(host: &GufoCliHost) -> bool {
     host.print_banner.is_some()
         && host.print_extension_diagnostics.is_some()
+        && host.disable_extension_modules.is_some()
+        && !host.extension_config.is_null()
+        && !host.extension_host.is_null()
         && [
             host.serve,
             host.prompt,
@@ -130,8 +203,6 @@ fn complete(host: &GufoCliHost) -> bool {
             host.decide,
             host.diagnose,
             host.probe,
-            host.extension,
-            host.model,
         ]
         .iter()
         .all(Option::is_some)
@@ -206,6 +277,44 @@ mod tests {
     unsafe extern "C" fn banner(_: *const GufoCliBytes, _: usize) {}
     unsafe extern "C" fn print() {}
 
+    fn config() -> &'static GufoExtensionConfig {
+        let empty = GufoExtensionBytes::EMPTY;
+        Box::leak(Box::new(GufoExtensionConfig {
+            build_id: empty,
+            api_version: empty,
+            os_name: empty,
+            module_suffix: empty,
+            user_data_directory: empty,
+            builtin_models: empty,
+            user_cache_directory: empty,
+        }))
+    }
+
+    fn extension_host() -> &'static GufoExtensionHost {
+        Box::leak(Box::new(GufoExtensionHost {
+            context: std::ptr::null_mut(),
+            message: None,
+            write: None,
+            ask: None,
+            set_env: None,
+            canonical: None,
+            copy_source: None,
+            lock_store: None,
+            find_executable: None,
+            run: None,
+            module_build_id: None,
+            builtin_extensions: None,
+            check_conflicts_builtin: None,
+            check_conflicts_installed: None,
+            check_dependencies: None,
+            verify_module: None,
+            clone_file: None,
+            model_sources: None,
+            resolve_model_source: None,
+            available_space: None,
+        }))
+    }
+
     fn host() -> GufoCliHost {
         GufoCliHost {
             release_version: GufoCliBytes::new(b"v"),
@@ -224,8 +333,9 @@ mod tests {
             decide: Some(command),
             diagnose: Some(command),
             probe: Some(command),
-            extension: Some(command),
-            model: Some(command),
+            extension_config: config(),
+            extension_host: extension_host(),
+            disable_extension_modules: Some(print),
         }
     }
 
@@ -243,10 +353,20 @@ mod tests {
     }
 
     #[test]
+    fn extension_failures_print_through_the_extension_host() {
+        // `list` needs the model sources, which this host leaves out.
+        assert_eq!(call(&[b"gufo", b"model", b"list"], &host()), 1);
+        assert_eq!(call(&[b"gufo", b"extension"], &host()), 1);
+    }
+
+    #[test]
     fn rejects_invalid_input() {
         let mut missing = host();
-        missing.model = None;
+        missing.disable_extension_modules = None;
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
+        let mut unset = host();
+        unset.extension_host = std::ptr::null();
+        assert_eq!(call(&[b"gufo", b"serve"], &unset), 1);
         // SAFETY: null pointers are checked before use.
         assert_eq!(unsafe { gufo_cli_main(std::ptr::null(), 0, std::ptr::null()) }, 1);
         let broken = [GufoCliBytes { data: std::ptr::null(), len: 3 }];

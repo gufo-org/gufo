@@ -17,7 +17,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 
-namespace gufo::cli::extension_store {
+namespace gufo::ext::extension_store {
 struct Source {
   std::string kind;  // "path", "git" or "registry"
   std::string location;
@@ -46,4 +46,4 @@ json::Value Manifest(const std::filesystem::path& source);
 // pinned manifest; throws when the source is missing or malformed.
 std::filesystem::path InstalledModulePath(const std::filesystem::path& store,
                                           std::string_view name);
-}  // namespace gufo::cli::extension_store
+}  // namespace gufo::ext::extension_store

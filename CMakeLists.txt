@@ -581,11 +581,10 @@ gufo_extension_build_id(gufo_extension_build_id)
 gufo_extension_host_identities(gufo_extension_host_extensions)
 include(cmake/GufoExtensionSdk.cmake)
 gufo_extension_sdk(gufo)
-target_sources(gufo PRIVATE src/cli/extension/host.cpp src/cli/extension/modules.cpp
-  src/cli/extension/store.cpp src/cli/extension/extension.cpp
-  src/cli/extension/registry.cpp src/cli/model/download.cpp
-  src/cli/model/model.cpp)
-set_property(SOURCE src/cli/extension/modules.cpp APPEND PROPERTY
+target_sources(gufo PRIVATE src/ext/extension_host/extension_host.cpp
+  src/ext/extension_host/extension_modules.cpp
+  src/ext/extension_host/extension_store.cpp)
+set_property(SOURCE src/ext/extension_host/extension_modules.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS GUFO_EXTENSION_BUILD_ID="${gufo_extension_build_id}"
   GUFO_EXTENSION_HOST_EXTENSIONS="${gufo_extension_host_extensions}"
   GUFO_EXECUTABLE_FILE_NAME="$<TARGET_FILE_NAME:gufo>")
@@ -1132,18 +1131,6 @@ endfunction()
   set_tests_properties(chat_request_test PROPERTIES
     LABELS "cpu;server;api;openai;correctness")
 
-  # The Rust gufo extension against the frozen C++ it replaced; no builds.
-  add_executable(extension_manager_test
-    tests/ext/extension_manager/extension_manager_test.cpp
-    tests/ext/extension_manager/extension_manager_reference.cpp)
-  target_link_libraries(extension_manager_test PRIVATE gufo_ext_runtime gufo_core)
-  target_compile_definitions(extension_manager_test PRIVATE
-    GUFO_EXTENSION_BUILD_ID="extension-manager-test"
-    GUFO_EXTENSION_HOST_EXTENSIONS="base=0123456789abcdef,plain=")
-  add_test(NAME extension_manager_test COMMAND extension_manager_test)
-  set_tests_properties(extension_manager_test PROPERTIES
-    LABELS "cpu;extensions;correctness")
-
   # The Rust embedding request decoder against the frozen C++ handler; no
   # sockets or device.
   add_executable(embedding_request_test
@@ -1174,20 +1161,6 @@ endfunction()
   add_test(NAME speech_request_test COMMAND speech_request_test)
   set_tests_properties(speech_request_test PROPERTIES
     LABELS "cpu;server;api;audio;correctness")
-
-  # The Rust gufo model against the frozen C++ it replaced; no network.
-  add_executable(model_manager_test
-    tests/ext/extension_manager/model_manager_test.cpp
-    tests/ext/extension_manager/model_manager_reference.cpp
-    tests/ext/extension_manager/extension_manager_reference.cpp)
-  target_link_libraries(model_manager_test PRIVATE gufo_ext_runtime gufo_core
-    OpenSSL::Crypto)
-  target_compile_definitions(model_manager_test PRIVATE
-    GUFO_EXTENSION_BUILD_ID="model-manager-test"
-    GUFO_EXTENSION_HOST_EXTENSIONS="")
-  add_test(NAME model_manager_test COMMAND model_manager_test)
-  set_tests_properties(model_manager_test PROPERTIES
-    LABELS "cpu;extensions;correctness" TIMEOUT 600)
 
   add_executable(multipart_test
     tests/serving/api/multipart_test.cpp)
@@ -1817,16 +1790,16 @@ endfunction()
 
   # Model downloads and the registry download against results recorded from
   # the curl implementation they replaced.
-  add_executable(model_download_driver tests/cli/model/model_download_driver.cpp
-    src/cli/model/download.cpp)
+  add_executable(model_download_driver
+    tests/ext/extension_manager/model_download_driver.cpp)
   target_include_directories(model_download_driver PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(model_download_driver PRIVATE gufo_core Threads::Threads)
   add_test(NAME http_client_golden_test
     COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/model/http_client_golden.py
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/ext/extension_manager/http_client_golden.py
       --driver $<TARGET_FILE:model_download_driver> --gufo $<TARGET_FILE:gufo>
       --fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/tls
-      --expected ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/model/http_client_expected.json)
+      --expected ${CMAKE_CURRENT_SOURCE_DIR}/tests/ext/extension_manager/http_client_expected.json)
   set_tests_properties(http_client_golden_test PROPERTIES
     LABELS "cpu;quality;http;cli")
 

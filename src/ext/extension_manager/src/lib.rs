@@ -3,9 +3,10 @@
 //! messages of the C++ commands they replace
 //! (src/cli/extension/{extension,store,registry}.cpp at gufo-org/gufo#1513,
 //! src/cli/model/{catalog,source,store,model}.cpp at gufo-org/gufo#1516).
-//! The registry metadata, module loading, SHA-256, the HTTPS and Hugging
-//! Face transfers, the model sources and console output stay C++ and run
-//! through the host; see include/gufo/extension_manager.h.
+//! The registry metadata, SHA-256 and the HTTPS and Hugging Face transfers
+//! run here (`transfer`); console output, the platform facilities, module
+//! loading and the model sources stay C++ and run through the host; see
+//! include/gufo/extension_manager.h. `gufo-cli` runs the commands.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
@@ -24,10 +25,12 @@ mod model;
 mod sdk;
 mod source;
 mod store;
+mod transfer;
 mod version;
 
 pub use abi::{
     GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionInstalled,
-    GufoExtensionRelease, GufoExtensionStatus, GufoModelItem, gufo_extension_run,
-    gufo_extension_store_read, gufo_model_resolve_arguments, gufo_model_run,
+    GufoExtensionStatus, GufoModelItem, extension_run, gufo_extension_store_read, gufo_model_fetch,
+    gufo_model_hub_endpoint, gufo_model_hub_escape, gufo_model_hub_get, model_resolve_arguments,
+    model_run,
 };

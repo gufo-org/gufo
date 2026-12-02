@@ -1,8 +1,10 @@
-//! What the commands ask of C++ (`GufoExtensionHost`): console output, the
-//! platform facilities std lacks or spells differently, SHA-256, the HTTPS
-//! transport, module loading, the extension registry, and for `gufo model`
-//! the Hugging Face transfer and the model sources. A host `std::exception`
-//! comes back as `Error::Message` with its `what()`.
+//! What the commands ask of their host: console output, the platform
+//! facilities std lacks or spells differently, SHA-256, the HTTPS transport,
+//! module loading, the extension registry, and for `gufo model` the Hugging
+//! Face transfer and the model sources. The C host (`abi::host`) runs the
+//! transfers and SHA-256 in Rust (`crate::transfer`) and the rest through
+//! `GufoExtensionHost`; a host `std::exception` comes back as
+//! `Error::Message` with its `what()`.
 
 use crate::error::Result;
 use crate::index::Release;

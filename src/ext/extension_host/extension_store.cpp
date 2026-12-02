@@ -1,4 +1,4 @@
-#include "src/cli/extension/store.hpp"
+#include "src/ext/extension_host/extension_store.hpp"
 
 #include <cstdint>
 #include <fstream>
@@ -9,12 +9,12 @@
 #include <vector>
 
 #include "gufo/extension_manager.h"
-#include "src/cli/extension/host.hpp"
-#include "src/cli/extension/modules.hpp"
+#include "src/ext/extension_host/extension_host.hpp"
+#include "src/ext/extension_host/extension_modules.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/module.hpp"
 
-namespace gufo::cli::extension_store {
+namespace gufo::ext::extension_store {
 namespace {
 std::string ReadText(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
@@ -85,4 +85,4 @@ std::filesystem::path InstalledModulePath(const std::filesystem::path& store,
               Manifest(SourceDirectory(store, name))) +
           std::string(platform::ModuleFileSuffix()));
 }
-}  // namespace gufo::cli::extension_store
+}  // namespace gufo::ext::extension_store

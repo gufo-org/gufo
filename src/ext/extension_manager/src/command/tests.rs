@@ -60,6 +60,7 @@ fn config() -> Config {
         module_suffix: ".so".into(),
         user_data_directory: None,
         builtin_models: Vec::new(),
+        user_cache_directory: None,
     }
 }
 

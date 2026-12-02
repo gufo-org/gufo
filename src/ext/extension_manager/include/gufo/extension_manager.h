@@ -8,13 +8,14 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust `gufo extension` and `gufo model` commands.
-   src/cli/extension/host.cpp runs what stays C++ when a command asks:
-   console output, the store lock, PATH lookup and processes, the source
-   copy, SHA-256, the HTTPS transport, module checks, the registry metadata,
-   the Hugging Face transfer and the model sources. store.cpp reads the
-   extension store, and model.cpp replaces `--model` values, through the
-   other exports. Bytes are borrowed for the call; paths are
+/* The C interface of the Rust `gufo extension` and `gufo model` commands,
+   which `gufo-cli` (src/cli/dispatch) runs. The crate runs the registry
+   download and metadata, SHA-256 and the Hugging Face transfers itself;
+   src/ext/extension_host/extension_host.cpp implements the host table for
+   what stays C++: console output, the platform facilities, module checks,
+   the built-in registry and the model sources. extension_store.cpp reads
+   the extension store, and model sources reach the Hugging Face Hub,
+   through the exports below. Bytes are borrowed for the call; paths are
    path::u8string(). */
 
 typedef enum GufoExtensionStatus {
@@ -22,8 +23,7 @@ typedef enum GufoExtensionStatus {
   /* The message sink has the text. */
   GUFO_EXTENSION_REJECTED = 1,
   GUFO_EXTENSION_NO_MEMORY = 2,
-  /* A callback returned GUFO_EXTENSION_HOST_STOPPED; the caller rethrows
-     what it recorded. */
+  /* A callback returned GUFO_EXTENSION_HOST_STOPPED. */
   GUFO_EXTENSION_STOPPED = 3,
   /* A null pointer or missing callback, or a crate bug; partial results are
      discarded. */
@@ -34,7 +34,7 @@ typedef enum GufoExtensionStatus {
 #define GUFO_EXTENSION_HOST_OK 0
 /* A std::exception: `message` returns its what(). */
 #define GUFO_EXTENSION_HOST_FAILED 1
-/* Another exception, kept in the host's CallbackFailure. */
+/* The call stopped without a message. */
 #define GUFO_EXTENSION_HOST_STOPPED 2
 /* ask: standard input is not a terminal. */
 #define GUFO_EXTENSION_HOST_NO_TERMINAL 3
@@ -48,15 +48,16 @@ typedef void (*GufoExtensionSink)(void* context, const uint8_t* data,
                                   size_t len);
 
 typedef struct GufoExtensionConfig {
-  GufoExtensionBytes build_id;            /* HostBuildId() */
-  GufoExtensionBytes api_version;         /* ext::RuntimeApiVersion() */
-  GufoExtensionBytes os_name;             /* platform::HostOsName() */
-  GufoExtensionBytes module_suffix;       /* platform::ModuleFileSuffix() */
-  GufoExtensionBytes user_data_directory; /* empty when unknown */
-  GufoExtensionBytes builtin_models;      /* BuiltinModelCatalog() */
+  GufoExtensionBytes build_id;             /* HostBuildId() */
+  GufoExtensionBytes api_version;          /* ext::RuntimeApiVersion() */
+  GufoExtensionBytes os_name;              /* platform::HostOsName() */
+  GufoExtensionBytes module_suffix;        /* platform::ModuleFileSuffix() */
+  GufoExtensionBytes user_data_directory;  /* empty when unknown */
+  GufoExtensionBytes builtin_models;       /* BuiltinModelCatalog() */
+  GufoExtensionBytes user_cache_directory; /* empty when unknown */
 } GufoExtensionConfig;
 
-/* One file fetch_models brings into <store>/blobs/<sha256>. */
+/* One file gufo_model_fetch brings into <store>/blobs/<sha256>. */
 typedef struct GufoModelItem {
   GufoExtensionBytes repo;
   GufoExtensionBytes revision;
@@ -64,14 +65,6 @@ typedef struct GufoModelItem {
   GufoExtensionBytes sha256;
   uint64_t size;
 } GufoModelItem;
-
-typedef struct GufoExtensionRelease {
-  GufoExtensionBytes name;
-  GufoExtensionBytes version;
-  GufoExtensionBytes source;
-  GufoExtensionBytes revision;
-  GufoExtensionBytes digest;
-} GufoExtensionRelease;
 
 /* Every callback takes `context` first. A callback answering through a sink
    calls it, with the sink context that follows it, before returning. */
@@ -97,12 +90,6 @@ typedef struct GufoExtensionHost {
   /* RunInherited: the exit status, or -1 and the error to the sink. */
   int (*run)(void*, GufoExtensionBytes program, const GufoExtensionBytes* args,
              size_t count, int32_t* status, GufoExtensionSink error, void*);
-  /* An HTTPS GET of at most 16 MiB. */
-  int (*http_get)(void*, GufoExtensionBytes url, GufoExtensionSink body, void*);
-  int (*sha256_begin)(void*, uint64_t* hasher);
-  int (*sha256_update)(void*, uint64_t hasher, GufoExtensionBytes data);
-  /* The lower-case hex digest; the hasher ends. */
-  int (*sha256_finish)(void*, uint64_t hasher, GufoExtensionSink hex, void*);
   /* extension_modules::ModuleBuildId of the manifest text. */
   int (*module_build_id)(void*, GufoExtensionBytes manifest, GufoExtensionSink,
                          void*);
@@ -124,17 +111,6 @@ typedef struct GufoExtensionHost {
   /* extension_modules::Verify. */
   int (*verify_module)(void*, GufoExtensionBytes path);
   /* `gufo model` only; the `gufo extension` callers may leave these null. */
-  /* download::Get(download::Endpoint() + "/api/" + path, limit). */
-  int (*hub_api)(void*, GufoExtensionBytes path, uint64_t limit,
-                 GufoExtensionSink body, void*);
-  /* download::Get(Endpoint() + "/" + repo + "/resolve/" + revision + "/" +
-     EscapePath(path), limit): the URL of the ModelSourceHub file lambda. */
-  int (*hub_file)(void*, GufoExtensionBytes repo, GufoExtensionBytes revision,
-                  GufoExtensionBytes path, uint64_t limit,
-                  GufoExtensionSink body, void*);
-  /* Flushes std::cout, then download::Fetch(items, store, {connections}). */
-  int (*fetch_models)(void*, const GufoModelItem* items, size_t count,
-                      GufoExtensionBytes store, uint32_t connections);
   /* platform::CloneFile; *cloned is 0 when no reflink was made. */
   int (*clone_file)(void*, GufoExtensionBytes from, GufoExtensionBytes to,
                     uint8_t* cloned);
@@ -146,30 +122,15 @@ typedef struct GufoExtensionHost {
                                    GufoExtensionBytes extension),
                        void*);
   /* Flushes std::cout, then the reference owner's ModelSource::resolve with
-     the Hub lambdas over download::Get, as JSON: id, license, description,
-     provider, extension, extension_version and components (role, option,
-     repo, revision, entry, include, exclude). A missing source or resolver
-     fails with "no extension resolves <reference>". */
+     the Hub lambdas over gufo_model_hub_get, as JSON: id, license,
+     description, provider, extension, extension_version and components
+     (role, option, repo, revision, entry, include, exclude). A missing
+     source or resolver fails with "no extension resolves <reference>". */
   int (*resolve_model_source)(void*, GufoExtensionBytes reference,
                               GufoExtensionSink json, void*);
-  /* FetchMetadata of every release concurrently, then `each` in index
-     order: failed 0 with the manifest and lock JSON, or failed 1 and the
-     error as `lock_or_error`; stops when `each` returns nonzero. */
-  int (*registry_metadata)(void*, const GufoExtensionRelease* releases,
-                           size_t count, GufoExtensionBytes cache,
-                           int (*each)(void*, size_t index, int failed,
-                                       GufoExtensionBytes manifest,
-                                       GufoExtensionBytes lock_or_error),
-                           void*);
+  /* fs::space(path).available. */
+  int (*available_space)(void*, GufoExtensionBytes path, uint64_t* bytes);
 } GufoExtensionHost;
-
-/* Runs `gufo extension` with the arguments after `extension`. On OK,
-   `exit_code` is 0, 1 or 2; the command printed its own `Error: ...`. */
-GufoExtensionStatus gufo_extension_run(const GufoExtensionBytes* args,
-                                       size_t count,
-                                       const GufoExtensionConfig* config,
-                                       const GufoExtensionHost* host,
-                                       int32_t* exit_code);
 
 typedef struct GufoExtensionInstalled {
   GufoExtensionBytes name;
@@ -190,22 +151,36 @@ GufoExtensionStatus gufo_extension_store_read(
     int (*entry)(void*, const GufoExtensionInstalled*),
     GufoExtensionSink message, void* context);
 
-/* Runs `gufo model` with the arguments after `model`; as
-   gufo_extension_run. */
-GufoExtensionStatus gufo_model_run(const GufoExtensionBytes* args, size_t count,
-                                   const GufoExtensionConfig* config,
-                                   const GufoExtensionHost* host,
-                                   int32_t* exit_code);
+/* The body of a GET of a Hugging Face Hub `url`, at most `limit` bytes, to
+   `body`: HF_TOKEN (else the saved token) goes only to the first request's
+   scheme, host and port. REJECTED with "cannot read <url>: <reason>" to
+   `message`. */
+GufoExtensionStatus gufo_model_hub_get(const GufoExtensionConfig* config,
+                                       GufoExtensionBytes url, uint64_t limit,
+                                       GufoExtensionSink body,
+                                       GufoExtensionSink message,
+                                       void* context);
 
-/* For the whole command line `args`: each argument to replace with an
-   installed model's path, as `replace(index, value)` with the new value
-   (u8). REJECTED with the message for a known model that is not installed.
-   A `replace` returning nonzero stops the call with STOPPED. */
-GufoExtensionStatus gufo_model_resolve_arguments(
-    const GufoExtensionBytes* args, size_t count,
-    const GufoExtensionConfig* config, const GufoExtensionHost* host,
-    int (*replace)(void*, size_t index, GufoExtensionBytes value),
-    GufoExtensionSink message, void* context);
+/* HF_ENDPOINT, else https://huggingface.co, without trailing slashes. */
+GufoExtensionStatus gufo_model_hub_endpoint(GufoExtensionSink sink,
+                                            void* context);
+
+/* `path` with every byte but RFC 3986 unreserved ones and '/' as %XX. */
+GufoExtensionStatus gufo_model_hub_escape(GufoExtensionBytes path,
+                                          GufoExtensionSink sink,
+                                          void* context);
+
+/* The download `gufo model install` runs: every item into
+   <store>/blobs/<sha256> in `chunk_bytes` ranges over `connections`
+   connections, resuming from <store>/downloads. The host's write,
+   available_space and clone_file are called. REJECTED with the error text
+   to `message`. */
+GufoExtensionStatus gufo_model_fetch(const GufoModelItem* items, size_t count,
+                                     GufoExtensionBytes store,
+                                     uint32_t connections, uint64_t chunk_bytes,
+                                     const GufoExtensionConfig* config,
+                                     const GufoExtensionHost* host,
+                                     GufoExtensionSink message, void* context);
 
 #ifdef __cplusplus
 }

@@ -8,4 +8,5 @@ license.workspace = true
 
 [dependencies]
 gufo-eval = { path = "../../tooling/eval" }
+gufo-extension-manager = { path = "../../ext/extension_manager" }
 gufo-ffi = { path = "../../platform/ffi" }

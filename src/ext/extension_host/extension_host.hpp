@@ -1,9 +1,10 @@
 #pragma once
 
-// What the Rust `gufo extension` command (src/ext/extension_manager) asks
-// of C++: the callbacks of include/gufo/extension_manager.h over the
-// platform layer, SHA-256, the HTTPS transport, modules.cpp and the
-// extension registry.
+// What the Rust `gufo extension` and `gufo model` commands
+// (src/ext/extension_manager) ask of C++: the callbacks of
+// include/gufo/extension_manager.h over the platform layer, the module
+// checks of extension_modules.cpp, the built-in extension registry and the
+// model sources. gufo-cli runs the commands with them.
 
 #include <filesystem>
 #include <memory>
@@ -12,7 +13,7 @@
 
 #include "gufo/extension_manager.h"
 
-namespace gufo::cli::extension_host {
+namespace gufo::ext::extension_host {
 GufoExtensionBytes Bytes(std::string_view text);
 std::string_view Text(GufoExtensionBytes bytes);
 // Paths cross the interface as path::u8string().
@@ -33,24 +34,30 @@ public:
 
 private:
   std::string user_data_directory_;
+  std::string user_cache_directory_;
   GufoExtensionConfig config_{};
 };
 
-// The host callbacks. Holds the store lock until destroyed. Rethrow() after
-// each call: a callback records an exception other than std::exception.
+// The host callbacks. Holds the store lock until destroyed. A callback turns
+// a std::exception into HOST_FAILED with its text; any other exception ends
+// the process, as it ended the C++ commands.
 class Host {
 public:
-  Host();
+  explicit Host(const Config& config);
   ~Host();
   Host(const Host&) = delete;
   Host& operator=(const Host&) = delete;
   const GufoExtensionHost* get() const;
-  void Rethrow() const;
 
-  // Defined in host.cpp, where the callbacks reach it through the context.
+  // Defined in extension_host.cpp, where the callbacks reach it through the
+  // context.
   struct State;
 
 private:
   std::unique_ptr<State> state_;
 };
-}  // namespace gufo::cli::extension_host
+
+// `gufo extension` manages the store without loading it: the built-in
+// registries stop loading installed modules.
+void DisableModules();
+}  // namespace gufo::ext::extension_host

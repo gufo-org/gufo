@@ -20,7 +20,7 @@ bool ExtensionModuleShadows(std::string_view name);
 void RegisterExtensionModules(Registry& registry);
 }  // namespace gufo::ext
 
-namespace gufo::cli::extension_modules {
+namespace gufo::ext::extension_modules {
 // This executable's extension build identity.
 std::string_view HostBuildId();
 // The build identity of the module `manifest` describes: HostBuildId(), plus
@@ -46,4 +46,4 @@ std::vector<std::string> HostExtensionNames();
 // Loads `module` like gufo would, checks its build identity and exports, and
 // runs its registration entry in an empty registry.
 void Verify(const std::filesystem::path& module);
-}  // namespace gufo::cli::extension_modules
+}  // namespace gufo::ext::extension_modules

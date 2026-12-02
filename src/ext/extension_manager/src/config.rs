@@ -16,6 +16,8 @@ pub struct Config {
     pub user_data_directory: Option<PathBuf>,
     /// `BuiltinModelCatalog()`: the built-in extensions' models and locks.
     pub builtin_models: Vec<u8>,
+    /// `platform::UserCacheDirectory()`; `None` when unknown.
+    pub user_cache_directory: Option<PathBuf>,
 }
 
 impl Config {

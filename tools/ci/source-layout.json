@@ -40,14 +40,6 @@
         "src/cli/prompt/prompt.hpp",
         "src/families/qwen/vision/prompt.hpp"
       ],
-      "store.cpp": [
-        "src/cli/extension/store.cpp",
-        "src/runtime/hip/expert_stream/store.cpp"
-      ],
-      "store.hpp": [
-        "src/cli/extension/store.hpp",
-        "src/runtime/hip/expert_stream/store.hpp"
-      ],
       "video.hpp": [
         "src/cli/video/video.hpp",
         "src/ext/video.hpp"

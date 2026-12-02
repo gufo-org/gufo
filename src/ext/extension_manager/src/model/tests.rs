@@ -1,5 +1,4 @@
-//! `gufo model` against a scripted host over temporary stores. The C++
-//! differential grids are in tests/cli/model_manager_test.cpp.
+//! `gufo model` against a scripted host over temporary stores.
 
 use super::catalog::{self, Catalog, safe_relative_path};
 use super::store::{self, Installed};

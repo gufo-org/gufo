@@ -1,4 +1,4 @@
-#include "src/cli/extension/modules.hpp"
+#include "src/ext/extension_host/extension_modules.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -15,11 +15,11 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/cli/extension/store.hpp"
+#include "src/ext/extension_host/extension_store.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/module.hpp"
 
-namespace gufo::cli::extension_modules {
+namespace gufo::ext::extension_modules {
 namespace {
 using BuildIdFn = const char* (*)();
 using ManifestFn = const char* (*)();
@@ -293,12 +293,12 @@ void Verify(const std::filesystem::path& module_path) {
   ext::Registry registry;
   module.register_extension(&registry, module.source.c_str());
 }
-}  // namespace gufo::cli::extension_modules
+}  // namespace gufo::ext::extension_modules
 
 namespace gufo::ext {
 bool ExtensionModuleShadows(std::string_view name) {
   return std::ranges::any_of(
-      cli::extension_modules::Modules(), [&](const auto& module) {
+      extension_modules::Modules(), [&](const auto& module) {
         return module.replace_builtin && module.name == name;
       });
 }
@@ -306,15 +306,15 @@ bool ExtensionModuleShadows(std::string_view name) {
 void RegisterExtensionModules(Registry& registry) {
   // A module depends only on the in-tree extensions built into this
   // executable, whose code it links; a replaced built-in keeps that code.
-  const auto hosts = cli::extension_modules::HostExtensionNames();
-  for (const auto& module : cli::extension_modules::Modules()) {
+  const auto hosts = extension_modules::HostExtensionNames();
+  for (const auto& module : extension_modules::Modules()) {
     try {
-      cli::extension_modules::CheckDependencies(module.manifest, hosts);
-      cli::extension_modules::CheckConflicts(registry, module.manifest);
+      extension_modules::CheckDependencies(module.manifest, hosts);
+      extension_modules::CheckConflicts(registry, module.manifest);
       module.register_extension(&registry, module.source.c_str());
     } catch (const std::exception& error) {
-      cli::extension_modules::Warn("skipping extension " + module.name + ": " +
-                                   error.what());
+      extension_modules::Warn("skipping extension " + module.name + ": " +
+                              error.what());
     }
   }
 }
