@@ -21,7 +21,7 @@ src/cli/
 ├── bench/                # `gufo bench` (model throughput benchmarks)
 ├── diagnose/             # `gufo diagnose` & `gufo probe` (hardware inventory & toolchain probe)
 ├── prompt/               # `gufo prompt` & `gufo chat` (text generation CLI & REPL)
-├── serve/                # `gufo serve` (HTTP API server: `llm`, `video`, `audio`)
+├── serve/                # `gufo serve` options and help; src/serving/launch runs the server
 └── video/                # `gufo video` (MiniMax H3 text-to-video generator CLI)
 ```
 

@@ -1,5 +1,6 @@
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <span>
 #include <string>
@@ -46,11 +47,20 @@ GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
+// Windows passes argv in the ANSI code page, while the dispatcher and the
+// extension crate read UTF-8: arguments cross as UTF-8 and C++ commands get
+// them back in the native encoding. On POSIX both conversions keep the bytes.
+std::string Utf8(const char* arg) {
+  return gufo::ext::extension_host::PathBytes(std::filesystem::path(arg));
+}
+
 std::vector<std::string> Strings(const GufoCliBytes* args, std::size_t count) {
   std::vector<std::string> strings;
   strings.reserve(count);
   for (const auto& arg : std::span(args, count))
-    strings.emplace_back(reinterpret_cast<const char*>(arg.data), arg.len);
+    strings.push_back(gufo::ext::extension_host::PathOf(
+                          {reinterpret_cast<const char*>(arg.data), arg.len})
+                          .string());
   return strings;
 }
 
@@ -110,9 +120,13 @@ void DisableExtensionModules() noexcept {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-  std::vector<GufoCliBytes> args;
-  args.reserve(static_cast<std::size_t>(argc));
+  std::vector<std::string> utf8;
+  utf8.reserve(static_cast<std::size_t>(argc));
   for (const char* arg : std::span(argv, static_cast<std::size_t>(argc)))
+    utf8.push_back(Utf8(arg));
+  std::vector<GufoCliBytes> args;
+  args.reserve(utf8.size());
+  for (const auto& arg : utf8)
     args.push_back(Bytes(arg));
   const gufo::ext::extension_host::Config extension_config;
   const gufo::ext::extension_host::Host extension_host(extension_config);

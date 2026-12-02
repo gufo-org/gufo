@@ -14,7 +14,7 @@
 
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/cli/speculative_settings.hpp"
+#include "src/cli/speculative_flags.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
@@ -93,7 +93,7 @@ bool Load(const gufo::ext::Registry& registry, const std::string& model,
     return false;
   }
   provider_options.Parse();
-  const auto speculative = gufo::cli::SpeculativeFlags::Given(
+  const auto speculative = gufo::cli::GivenSpeculativeFlags(
       parser, draft_tokens, min_draft_tokens, draft_policy);
   created = 0;
   received.clear();
@@ -107,9 +107,9 @@ bool Load(const gufo::ext::Registry& registry, const std::string& model,
           std::string* message) {
         try {
           options->provider_options = provider_options.Select(provider.id);
-          gufo::cli::ApplySpeculativeSettings(
-              gufo::cli::ResolveSpeculativeSettings(provider, "dflash2",
-                                                    speculative),
+          gufo::server::ApplySpeculativeSettings(
+              gufo::server::ResolveSpeculativeSettings(provider, "dflash2",
+                                                       speculative),
               &options->speculative);
           return true;
         } catch (const std::invalid_argument& exception) {

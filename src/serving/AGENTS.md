@@ -2,18 +2,20 @@
 
 `src/serving/` is the application layer between the HTTP and CLI front ends and
 the engine: request handling, per-capability services and the text generation
-pipeline. `src/cli/serve/` keeps only the `gufo serve` command (`serve.cpp`).
+pipeline. `src/cli/serve/` keeps only the `gufo serve` command line: its options,
+help and subcommands, which fill a `ServeConfig` for `launch/`.
 
 ## Contexts
 
 | Directory | Holds |
 | --- | --- |
 | `api/` | `HttpServer` and the thin HTTP handlers: OpenAI-compatible chat and Responses, embeddings, rerank, image, video, audio, sdapi, multipart, the WebSocket upgrade |
-| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, the chat request decoder over the `chat_request` C ABI, and the `generation_parse` crate with its facade in `text/generation_parse/cpp/` |
+| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, speculative draft settings, the chat request decoder over the `chat_request` C ABI, and the `generation_parse` crate with its facade in `text/generation_parse/cpp/` |
 | `audio/` | ASR and TTS services, voice activity, voice and audio WebSockets, audio buffers |
 | `vision/` | Image generation service, video jobs |
 | `embed/` | Embedding and rerank services and their metrics |
 | `decision/` | Decision service |
+| `launch/` | `gufo serve` after parsing: `RunServer` validates a `ServeConfig`, loads the modality's services and runs `HttpServer` until shutdown; `PrepareServeProcess` installs the process handlers |
 | `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
 
 Name a new file after its context and concept (`embedding_service.cpp`, not
@@ -36,8 +38,8 @@ already used elsewhere under `src/`.
 
 ## Build and test
 
-`gufo_serving` (text pipeline) and `gufo_http` (handlers and services) are the
-CMake targets; `CMakeLists.txt` lists their sources.
+`gufo_serving` (text pipeline), `gufo_http` (handlers and services) and
+`gufo_serve_launch` (`launch/`) are the CMake targets; `CMakeLists.txt` lists their sources.
 
 ```sh
 cmake --preset cpu-test

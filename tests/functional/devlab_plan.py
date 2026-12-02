@@ -30,7 +30,7 @@ def timing_checks(model, reasons):
         checks = ['*.server_ms', '*.prompt_ms', '*.denoise_ms', '*.vae_ms']
     else:
         checks = ['*.server_ms']
-    if build or unknown or any(any(part in path for part in ('loader', 'config', 'tensor', 'serve.cpp'))
+    if build or unknown or any(any(part in path for part in ('loader', 'config', 'tensor', 'serve.cpp', 'serve_launch'))
                                for path in production):
         checks += ['startup.*']
     return checks

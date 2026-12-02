@@ -1,5 +1,5 @@
-#ifndef GUFO_CLI_SPECULATIVE_SETTINGS_HPP_
-#define GUFO_CLI_SPECULATIVE_SETTINGS_HPP_
+#ifndef GUFO_SERVING_TEXT_SPECULATIVE_SETTINGS_HPP_
+#define GUFO_SERVING_TEXT_SPECULATIVE_SETTINGS_HPP_
 
 #include <cstdint>
 #include <optional>
@@ -8,9 +8,8 @@
 
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
-#include "src/cli/arg_parser.hpp"
 
-namespace gufo::cli {
+namespace gufo::server {
 
 /// The draft settings given on the command line; unset ones take the selected
 /// provider's `TextSpeculativeDefaults`.
@@ -18,13 +17,6 @@ struct SpeculativeFlags {
   std::optional<std::uint32_t> max_draft_tokens;
   std::optional<std::uint32_t> min_draft_tokens;
   std::optional<std::string> draft_policy;
-
-  /// The values of `--draft-tokens`, `--min-draft-tokens` and
-  /// `--draft-policy` that `parser` was given.
-  static SpeculativeFlags Given(const ArgParser& parser,
-                                std::uint32_t max_draft_tokens,
-                                std::uint32_t min_draft_tokens,
-                                const std::string& draft_policy);
 };
 
 struct SpeculativeSettings {
@@ -66,6 +58,6 @@ void RequireDraftModel(std::string_view backend,
 void ApplySpeculativeSettings(const SpeculativeSettings& settings,
                               ext::TextSpeculativeConfig* config);
 
-}  // namespace gufo::cli
+}  // namespace gufo::server
 
-#endif  // GUFO_CLI_SPECULATIVE_SETTINGS_HPP_
+#endif  // GUFO_SERVING_TEXT_SPECULATIVE_SETTINGS_HPP_

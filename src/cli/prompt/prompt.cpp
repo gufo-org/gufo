@@ -17,9 +17,9 @@
 #include "src/cli/provider_options.hpp"
 #include "src/cli/runner_cli.hpp"
 #include "src/cli/sampling_options.hpp"
-#include "src/cli/speculative_settings.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/sampling/sampling.hpp"
+#include "src/serving/text/speculative_settings.hpp"
 
 namespace gufo::cli {
 
@@ -216,8 +216,8 @@ std::optional<PromptOptions> ParseTextOptions(std::span<const char* const> args,
   }
 
   if (!speculative_explicit) {
-    opt.speculative_backend =
-        ImpliedSpeculativeBackend(opt.dflash_model_path, opt.dspark_model_path);
+    opt.speculative_backend = server::ImpliedSpeculativeBackend(
+        opt.dflash_model_path, opt.dspark_model_path);
   }
 
   if (opt.force_cpu && !opt.speculative_backend.empty()) {
@@ -229,8 +229,9 @@ std::optional<PromptOptions> ParseTextOptions(std::span<const char* const> args,
   }
 
   try {
-    (void)SpeculativeConfigFor(opt.speculative_backend, opt.mtp_model_path,
-                               opt.dflash_model_path, opt.dspark_model_path);
+    (void)server::SpeculativeConfigFor(
+        opt.speculative_backend, opt.mtp_model_path, opt.dflash_model_path,
+        opt.dspark_model_path);
   } catch (const std::invalid_argument& exception) {
     if (error_msg != nullptr)
       *error_msg = exception.what();
@@ -285,10 +286,10 @@ bool PrepareForProvider(const ProviderOptions& provider,
   try {
     opt->provider_options = provider.Select(selected.id);
     if (driver)
-      RequireDraftModel(opt->speculative_backend, opt->mtp_model_path,
-                        opt->dflash_model_path, opt->dspark_model_path);
-    const auto settings =
-        ResolveSpeculativeSettings(selected, opt->speculative_backend, {});
+      server::RequireDraftModel(opt->speculative_backend, opt->mtp_model_path,
+                                opt->dflash_model_path, opt->dspark_model_path);
+    const auto settings = server::ResolveSpeculativeSettings(
+        selected, opt->speculative_backend, {});
     opt->draft_tokens = settings.max_draft_tokens;
     opt->min_draft_tokens = settings.min_draft_tokens;
     opt->draft_policy = settings.draft_policy;

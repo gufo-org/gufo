@@ -54,8 +54,9 @@ the generated extension registry, not a direct link.
 ## The link-graph guard
 
 `gufo_serving` (`src/serving/text/`: the text scheduler, runner, cache facade and
-inference backend) and `gufo_http` are the serving tier. Nothing below them may
-link them. `cmake/TargetGraph.cmake` writes `build/<dir>/gufo-link-graph.json`
+inference backend), `gufo_http` and `gufo_serve_launch` (`src/serving/launch/`,
+`gufo serve` after parsing) are the serving tier. Nothing below them may link
+them. `cmake/TargetGraph.cmake` writes `build/<dir>/gufo-link-graph.json`
 at the end of a configure with `BUILD_TESTING=ON`, listing the transitive
 `INTERFACE_LINK_LIBRARIES` of `gufo_core`, `gufo_cache`, `gufo_cache_hip`,
 `gufo_ext_runtime`, every manifest library and the fixed support targets.

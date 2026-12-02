@@ -1,7 +1,7 @@
 //! Turns command-line bytes into the `OsString` arguments Rust commands take.
-//! The C++ `main` passes `argv` unchanged: the native encoding on POSIX and
-//! the ANSI code page on Windows, which this reads as UTF-8 with invalid
-//! sequences replaced.
+//! The C++ `main` passes `argv` unchanged on POSIX and converted from the ANSI
+//! code page to UTF-8 on Windows, which this reads as UTF-8 (invalid
+//! sequences, which that conversion does not produce, are replaced).
 
 use std::ffi::OsString;
 

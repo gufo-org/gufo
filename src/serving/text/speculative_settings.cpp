@@ -1,10 +1,10 @@
-#include "src/cli/speculative_settings.hpp"
+#include "src/serving/text/speculative_settings.hpp"
 
 #include <algorithm>
 #include <stdexcept>
 #include <vector>
 
-namespace gufo::cli {
+namespace gufo::server {
 namespace {
 
 /// The host's settings for a backend no provider declares.
@@ -38,23 +38,6 @@ void CheckRange(std::uint32_t max_draft_tokens,
 }
 
 }  // namespace
-
-SpeculativeFlags SpeculativeFlags::Given(const ArgParser& parser,
-                                         std::uint32_t max_draft_tokens,
-                                         std::uint32_t min_draft_tokens,
-                                         const std::string& draft_policy) {
-  SpeculativeFlags flags;
-  if (parser.WasSupplied("--draft-tokens")) {
-    flags.max_draft_tokens = max_draft_tokens;
-  }
-  if (parser.WasSupplied("--min-draft-tokens")) {
-    flags.min_draft_tokens = min_draft_tokens;
-  }
-  if (parser.WasSupplied("--draft-policy")) {
-    flags.draft_policy = draft_policy;
-  }
-  return flags;
-}
 
 SpeculativeSettings ResolveSpeculativeSettings(
     const ext::TextProvider& provider, std::string_view backend,
@@ -138,4 +121,4 @@ void ApplySpeculativeSettings(const SpeculativeSettings& settings,
   }
 }
 
-}  // namespace gufo::cli
+}  // namespace gufo::server
