@@ -1,10 +1,10 @@
-// The Rust disk manifest codec and CRC-64 through src/cache/disk.hpp, with
-// expected results: manifests with row, window and private-state components
-// encode to the 0.35.0 bytes (pinned by length, header and checksum trailer)
-// under format version 2 or 3, and decode to the same fields with capacities
-// that match the metadata plan disk.cpp charges; each limit (2 Mi tokens,
-// 64 KiB of input, 256 components, 65,536 payload references) is reached and
-// exceeded; incoherent manifests and damaged bytes throw
+// The Rust disk manifest codec and CRC-64 through src/runtime/cache/disk.hpp,
+// with expected results: manifests with row, window and private-state
+// components encode to the 0.35.0 bytes (pinned by length, header and checksum
+// trailer) under format version 2 or 3, and decode to the same fields with
+// capacities that match the metadata plan disk.cpp charges; each limit (2 Mi
+// tokens, 64 KiB of input, 256 components, 65,536 payload references) is
+// reached and exceeded; incoherent manifests and damaged bytes throw
 // std::invalid_argument; checksums match recorded CRC-64/ECMA-182 values and
 // chain through their seed. The crate's Rust tests cover validation, every
 // truncation and bit flip, both checksum paths and the C ABI.
@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-#include "src/cache/disk.hpp"
+#include "src/runtime/cache/disk.hpp"
 
 using namespace gufo::cache;
 namespace {

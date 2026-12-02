@@ -3,8 +3,8 @@
 Session state that grows with the context (K/V rows and the like) keeps one
 device address for its full size but takes physical memory only for the rows
 it writes. This page explains how that works and the rules for code that uses
-it. The package is `src/mem` (HIP-free) with its HIP backend in
-`src/core/hip/state_*`; extensions reach both through
+it. The package is `src/runtime/mem` (HIP-free) with its HIP backend in
+`src/runtime/hip/state_*`; extensions reach both through
 `gufo/ext/experimental/state_memory.hpp`.
 
 ## Regions
@@ -101,7 +101,7 @@ ledger as `state_reserved_mib`, `state_mapped_mib`, `state_pooled_mib` and
 ## RAM cache on state pages
 
 The RAM cache keeps its payloads in pool pages, not in pinned host memory
-(`mem::LendableRange`, `src/core/hip/state_lendable_range.cpp`). Each page is
+(`mem::LendableRange`, `src/runtime/hip/state_lendable_range.cpp`). Each page is
 mapped for the GPU, exported as a dma-buf and mapped for the CPU at the same
 address, so one pointer serves memcpy, kernels and copies. As of November 2026
 on gfx1151, the CPU reads these pages at 28 GB/s and writes at 26 GB/s (as
@@ -160,7 +160,7 @@ the same host on main kept 14 GB free. Install's
 
 Rows that grow with the context are append-only: once written, a row never
 changes. A page full of written rows can therefore serve several users at
-once (`mem::SharedPage`, `src/core/hip/state_shared_page.hpp`):
+once (`mem::SharedPage`, `src/runtime/hip/state_shared_page.hpp`):
 
 - the session that wrote it, which keeps appending to the last page;
 - the RAM cache, which retains the rows for a checkpoint;
@@ -272,9 +272,9 @@ mapping can be mapped and used at once. The measurements are in
 
 So an address that loses a mapping is **dirty** until its translations are
 flushed, and memory mapped at a dirty address needs the **remap barrier**
-(`mem::RemapBarrier::Settle`, `src/mem/remap_barrier.hpp`) before the device
+(`mem::RemapBarrier::Settle`, `src/runtime/mem/remap_barrier.hpp`) before the device
 uses it: wait for the device's work, then flush the translations
-(`mem::FlushTranslations`, `src/core/hip/remap_barrier_device.hpp`: it frees
+(`mem::FlushTranslations`, `src/runtime/hip/remap_barrier_device.hpp`: it frees
 the 4 MiB block it allocated last time and allocates the next). The flush
 needs no idle time before it, so the barrier keeps none; without a flush
 installed (the CPU tests) it keeps the device idle for 400 us instead. Every

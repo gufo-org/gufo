@@ -126,10 +126,10 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual({row["suite"] for row in full["selected"]},
                          deferred | {row["suite"] for row in pr["selected"]})
         # Cache code escalates the deep cache suites; model kernels escalate depth only.
-        cache = impact.plan(self.manifest, ["src/cache/ledger.cpp"], mtp, "pr")
+        cache = impact.plan(self.manifest, ["src/runtime/cache/ledger.cpp"], mtp, "pr")
         self.assertNotIn("cache-stalls", {row["suite"] for row in cache["release_only"]})
         stalls = next(row for row in cache["selected"] if row["suite"] == "cache-stalls")
-        self.assertEqual(stalls["escalated_by"], ["src/cache/ledger.cpp"])
+        self.assertEqual(stalls["escalated_by"], ["src/runtime/cache/ledger.cpp"])
         kernel = impact.plan(self.manifest, ["src/models/qwen38_flash_next/engine.cpp"], mtp, "pr")
         names = {row["suite"] for row in kernel["selected"]}
         self.assertIn("cache-depth", names)

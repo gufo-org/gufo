@@ -38,9 +38,9 @@
 #include <string>
 #include <vector>
 
-#include "src/cache/disk.hpp"
-#include "src/cache/disk_catalog.hpp"
-#include "src/cache/prefix_index.hpp"
+#include "src/runtime/cache/disk.hpp"
+#include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/prefix_index.hpp"
 
 using namespace gufo::cache;
 namespace fs = std::filesystem;

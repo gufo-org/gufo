@@ -18,9 +18,9 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/image_fetch.hpp"
-#include "src/eval/http_client.hpp"
+#include "src/formats/image/image_fetch.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/tooling/eval/http_client.hpp"
 
 namespace {
 

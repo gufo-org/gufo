@@ -1,4 +1,4 @@
-// The Rust `gufo model` (src/core/extension_manager) against the frozen C++
+// The Rust `gufo model` (src/ext/extension_manager) against the frozen C++
 // it replaced (model_manager_reference.*), in process, through
 // gufo_model_run and gufo_model_resolve_arguments. Each case prepares the
 // same temporary model store, extension store, registry index and fakes for
@@ -30,14 +30,14 @@
 
 #include "gufo/ext/version.hpp"
 #include "gufo/extension_manager.h"
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/platform/env.hpp"
-#include "src/core/platform/fs.hpp"
-#include "src/core/platform/module.hpp"
-#include "src/core/platform/os_info.hpp"
-#include "src/core/platform/publish.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/platform/os/env.hpp"
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/module.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/platform/os/publish.hpp"
 #include "tests/cli/model_manager_reference.hpp"
 
 namespace {

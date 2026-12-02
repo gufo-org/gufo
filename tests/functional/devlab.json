@@ -513,7 +513,7 @@
         "tools/h3/**",
         "tools/gufo/h3*",
         "tests/cli/video*",
-        "src/core/video_request/**"
+        "src/protocol/video_request/**"
       ],
       "owners": []
     },
@@ -562,7 +562,7 @@
         "tests/fixtures/embedding_gemma2/**",
         "tools/models/embedding_gemma2/**",
         "src/serving/*/embedding*",
-        "src/core/embedding_request/**",
+        "src/protocol/embedding_request/**",
         "src/cli/embedding*",
         "tests/functional/embedding*"
       ],
@@ -580,7 +580,7 @@
         "src/serving/*/audio_asr*",
         "src/serving/*/voice_*",
         "src/cli/transcribe*",
-        "src/core/realtime_voice/**",
+        "src/protocol/realtime_voice/**",
         "tests/functional/asr_service.py"
       ],
       "owners": [
@@ -596,8 +596,8 @@
         "tests/models/qwen3_tts/**",
         "src/serving/*/tts*",
         "src/serving/*/audio_tts*",
-        "src/core/speech_request/**",
-        "src/core/speech_stream/**",
+        "src/protocol/speech_request/**",
+        "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py"
       ],
       "owners": [
@@ -614,7 +614,7 @@
         "tools/models/qwen_image_21/**",
         "src/serving/*/image*",
         "src/serving/*/sdapi*",
-        "src/core/image_request/**",
+        "src/protocol/image_request/**",
         "tests/functional/image_service.py"
       ],
       "owners": [
@@ -646,7 +646,7 @@
         "qwen3-tts-custom-npu"
       ],
       "paths": [
-        "src/core/npu/**",
+        "src/platform/npu/**",
         "include/gufo/ext/experimental/npu.hpp",
         "cmake/GufoNpuDesigns.cmake",
         ".devops/nix/xrt/**",
@@ -702,12 +702,10 @@
       "id": "shared-text",
       "priority": 20,
       "paths": [
-        "src/cache/**",
-        "src/core/sampling*",
-        "src/core/speculative/**",
-        "src/core/json_constraint*",
-        "src/core/json_schema*",
-        "src/core/text_sampling*",
+        "src/runtime/cache/**",
+        "src/runtime/sampling/**",
+        "src/runtime/speculative/**",
+        "src/runtime/constraint/**",
         "src/serving/*/text*",
         "src/serving/*/component_text*",
         "src/serving/*/continuation*",
@@ -716,7 +714,7 @@
         "src/serving/*/response*",
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
-        "src/core/generation_parse/**",
+        "src/serving/text/generation_parse/**",
         "src/cli/sampling_options.hpp",
         "src/serving/text/sampling_request.hpp",
         "src/serving/*/chat*",
@@ -764,7 +762,8 @@
       "id": "shared-infrastructure",
       "priority": 10,
       "paths": [
-        "src/core/**",
+        "src/protocol/**",
+        "src/formats/**",
         "src/runtime/**",
         "src/platform/**",
         "src/cli/**",

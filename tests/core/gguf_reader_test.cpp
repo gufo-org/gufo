@@ -1,4 +1,4 @@
-#include "src/core/gguf/cpp/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -14,9 +14,9 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/mapped_prefetch.hpp"
-#include "src/core/model_config.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/platform/os/mapped_prefetch.hpp"
+#include "src/runtime/model/model_config.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 
 namespace {
@@ -486,7 +486,7 @@ void TestIntegerRoutingTensor() {
   Expect(
       !gufo::core::GgufReader::OpenMemory(bytes.data(), bytes.size(), &error),
       "truncated integer routing table is rejected");
-  Expect(gufo::quant::EncodedSizeBytes(
+  Expect(gufo::core::EncodedSizeBytes(
              gufo::core::GgmlType::kI32,
              std::numeric_limits<std::size_t>::max() / 4 + 1) == 0,
          "integer routing extent overflow is rejected");

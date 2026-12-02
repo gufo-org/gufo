@@ -1,8 +1,8 @@
 // Time per mem::RemapBarrier::Settle() with the HIP backend installed
 // (mem::InstallRemapBarrierDevice: its drain and translation flush), one
 // short kernel launched before each call so the drain has work to wait for.
-// Built from the repository root: src/mem/remap_barrier.cpp and
-// src/core/hip/remap_barrier_device.cpp (with -D__HIP_PLATFORM_AMD__)
+// Built from the repository root: src/runtime/mem/remap_barrier.cpp and
+// src/runtime/hip/remap_barrier_device.cpp (with -D__HIP_PLATFORM_AMD__)
 // compiled as C++, this file with clang++ -x hip --offload-arch=gfx1151,
 // linked with -lamdhip64. settle.txt runs it against remap_barrier.cpp of
 // main 86bb63aa (base: idle time before the flush) and without the idle time
@@ -19,8 +19,8 @@
 #include <cstdlib>
 #include <vector>
 
-#include "src/core/hip/remap_barrier_device.hpp"
-#include "src/mem/remap_barrier.hpp"
+#include "src/runtime/hip/remap_barrier_device.hpp"
+#include "src/runtime/mem/remap_barrier.hpp"
 
 __global__ void Touch(unsigned* p) {
   p[threadIdx.x] += 1;

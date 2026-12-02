@@ -21,13 +21,13 @@
 #include <vector>
 
 #include "src/cli/bench/kernel_bench.hpp"
-#include "src/core/diagnostics/fingerprint.hpp"
-#include "src/core/diagnostics/system_inventory.hpp"
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/model_config.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
+#include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/model/model_config.hpp"
 
 #ifndef GUFO_REVISION
 #define GUFO_REVISION "unknown"

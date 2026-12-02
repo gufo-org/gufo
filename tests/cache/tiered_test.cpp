@@ -12,7 +12,7 @@
 #include <string_view>
 #include <tuple>
 
-#include "src/cache/retention.hpp"
+#include "src/runtime/cache/retention.hpp"
 #include "tests/cache/tiered_fixture.hpp"
 
 namespace {

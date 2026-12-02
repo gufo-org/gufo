@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "src/cache/disk_catalog.hpp"
+#include "src/runtime/cache/disk_catalog.hpp"
 
 using namespace gufo::cache;
 namespace fs = std::filesystem;

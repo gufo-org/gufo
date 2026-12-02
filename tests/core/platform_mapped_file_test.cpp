@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/platform/fs.hpp"
-#include "src/core/platform/mapped_file.hpp"
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/mapped_file.hpp"
 
 namespace {
 

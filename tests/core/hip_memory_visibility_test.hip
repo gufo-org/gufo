@@ -10,8 +10,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/hip/host_allocations.hpp"
-#include "src/core/hip/managed_alloc.hpp"
+#include "src/runtime/hip/host_allocations.hpp"
+#include "src/runtime/hip/managed_alloc.hpp"
 
 namespace {
 void Check(hipError_t status) {

@@ -12,7 +12,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/decision/decision_service.hpp"
 
 namespace gufo::cli {

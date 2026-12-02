@@ -1,0 +1,12 @@
+[package]
+name = "gufo-extension-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-ffi = { path = "../../platform/ffi" }
+gufo-json = { path = "../../formats/json" }
+gufo-sha1 = { path = "../../platform/sha1" }

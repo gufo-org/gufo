@@ -1,5 +1,5 @@
 // Compares the image handlers, whose bodies the Rust decoder
-// (src/core/image_request) reads, with frozen copies of the C++ handlers it
+// (src/protocol/image_request) reads, with frozen copies of the C++ handlers it
 // replaced (tests/cli/image_api_reference.cpp, tests/cli/sdapi_reference.cpp).
 // Each request runs on both, each with its own service and recording runner
 // under the same setting; the responses (status, reason, headers, body) and
@@ -22,8 +22,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/base64/cpp/base64.hpp"
-#include "src/core/logging/logging.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/sdapi.hpp"

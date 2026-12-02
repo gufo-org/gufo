@@ -1,7 +1,8 @@
-// CPU checks of session state declarations (src/mem/state_declaration.hpp):
-// the bytes a runner claims follow from the declared buffers, counted as
-// sizes or as the 2 MiB pages a demand-mapped region reserves.
-#include "src/mem/state_declaration.hpp"
+// CPU checks of session state declarations
+// (src/runtime/mem/state_declaration.hpp): the bytes a runner claims follow
+// from the declared buffers, counted as sizes or as the 2 MiB pages a
+// demand-mapped region reserves.
+#include "src/runtime/mem/state_declaration.hpp"
 
 #include <cassert>
 #include <cstddef>
@@ -9,8 +10,8 @@
 #include <limits>
 #include <stdexcept>
 
-#include "src/mem/account.hpp"
-#include "src/mem/ledger.hpp"
+#include "src/runtime/mem/account.hpp"
+#include "src/runtime/mem/ledger.hpp"
 
 namespace {
 

@@ -44,7 +44,7 @@
         "src/serving/*/audio_asr*",
         "src/serving/*/voice_*",
         "src/cli/transcribe*",
-        "src/core/realtime_voice/**",
+        "src/protocol/realtime_voice/**",
         "tests/functional/asr_service.py"
       ],
       "owners": [

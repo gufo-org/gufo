@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "../kernels/rocm/resident_api.h"
-#include "src/mem/account.hpp"
-#include "src/mem/state_declaration.hpp"
+#include "src/runtime/mem/account.hpp"
+#include "src/runtime/mem/state_declaration.hpp"
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/platform/fs.hpp>
 #include "dspark_internal.h"

@@ -1,4 +1,4 @@
-// Compares the safetensors header reader (src/core/safetensors) with frozen
+// Compares the safetensors header reader (src/formats/safetensors) with frozen
 // copies of the six parsers it replaced (safetensors_reference.hpp), on
 // generated headers, every truncation and deterministic mutations. A file
 // the reader accepts must give each loader the tensors its old parser gave.
@@ -25,8 +25,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/platform/mapped_file.hpp"
-#include "src/core/safetensors/cpp/safetensors.hpp"
+#include "src/formats/safetensors/cpp/safetensors.hpp"
+#include "src/platform/os/mapped_file.hpp"
 #include "tests/core/safetensors_reference.hpp"
 
 namespace {

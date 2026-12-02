@@ -1,4 +1,4 @@
-#include "src/core/hip/transfer_pool.hpp"
+#include "src/runtime/hip/transfer_pool.hpp"
 
 #include <hip/hip_runtime.h>
 
@@ -23,9 +23,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/cache/streaming.hpp"
-#include "src/core/hip/component_cache_resources.hpp"
-#include "src/core/hip/copy_engine.hpp"
+#include "src/runtime/cache/streaming.hpp"
+#include "src/runtime/hip/component_cache_resources.hpp"
+#include "src/runtime/hip/copy_engine.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 namespace {

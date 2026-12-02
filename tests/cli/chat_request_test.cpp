@@ -1,5 +1,5 @@
 // Checks DecodeChatRequest, the C++ caller of the Rust chat request decoder
-// (src/core/chat_request), and the three fragment shims openai_chat_test
+// (src/protocol/chat_request), and the three fragment shims openai_chat_test
 // calls (ParseOpenAiResponseControls, ParseAnthropicToolControls,
 // ParseOpenAiResponseMessage). A fake environment serves fixed model names,
 // fails chosen image URLs, rejects chosen schemas and logs every model check,
@@ -28,7 +28,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/openai_chat.hpp"
 
 namespace {

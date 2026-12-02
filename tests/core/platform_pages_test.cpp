@@ -8,7 +8,7 @@
 #include <mutex>
 #include <vector>
 
-#include "src/core/platform/pages.hpp"
+#include "src/platform/os/pages.hpp"
 
 #if !defined(_WIN32)
 #include <fcntl.h>

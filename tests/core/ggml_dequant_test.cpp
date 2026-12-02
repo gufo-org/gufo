@@ -1,4 +1,4 @@
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/gguf/cpp/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 
 namespace {
 
@@ -309,13 +309,13 @@ void TestQ5_K() {
 
   // QuantizedRowBytes covers every packed projection/embedding format used by
   // Qwen, including both Q8 layouts.
-  if (gufo::quant::QuantizedRowBytes(gufo::core::GgmlType::kQ5_K,
-                                     kQ5Elements) != 176 ||
-      gufo::quant::QuantizedRowBytes(gufo::core::GgmlType::kQ8_K, 256) != 292 ||
-      gufo::quant::QuantizedRowBytes(gufo::core::GgmlType::kQ8_0, 32) != 34 ||
-      gufo::quant::EncodedSizeBytes(gufo::core::GgmlType::kF32, 8) != 32 ||
-      gufo::quant::EncodedSizeBytes(gufo::core::GgmlType::kBF16, 8) != 16 ||
-      gufo::quant::EncodedSizeBytes(gufo::core::GgmlType::kQ8_K, 256) != 292) {
+  if (gufo::core::QuantizedRowBytes(gufo::core::GgmlType::kQ5_K, kQ5Elements) !=
+          176 ||
+      gufo::core::QuantizedRowBytes(gufo::core::GgmlType::kQ8_K, 256) != 292 ||
+      gufo::core::QuantizedRowBytes(gufo::core::GgmlType::kQ8_0, 32) != 34 ||
+      gufo::core::EncodedSizeBytes(gufo::core::GgmlType::kF32, 8) != 32 ||
+      gufo::core::EncodedSizeBytes(gufo::core::GgmlType::kBF16, 8) != 16 ||
+      gufo::core::EncodedSizeBytes(gufo::core::GgmlType::kQ8_K, 256) != 292) {
     std::cerr << "Assertion failed: QuantizedRowBytes contract\n";
     std::exit(1);
   }
@@ -511,8 +511,8 @@ void TestDequantizeRowMatchesGgufPy() {
   constexpr std::size_t kBlocks = 64;
   for (const auto& expected : kExpected) {
     const auto type = expected.type;
-    const std::size_t elements = gufo::quant::QuantizedBlockElements(type);
-    const std::size_t bytes = gufo::quant::QuantizedRowBytes(type, elements);
+    const std::size_t elements = gufo::core::QuantizedBlockElements(type);
+    const std::size_t bytes = gufo::core::QuantizedRowBytes(type, elements);
     if (elements == 0 || bytes == 0) {
       std::cerr << "unsized format " << gufo::core::ToString(type) << '\n';
       std::exit(1);

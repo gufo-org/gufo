@@ -290,7 +290,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/q8gemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/q8gemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/q8gemm/**') }}
 
       - name: Restore compiled qwen3dec
         id: npu-qwen3dec
@@ -314,7 +314,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/bfpgemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/bfpgemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/bfpgemm/**') }}
 
       - name: Set up Python for IRON
         id: iron-python
@@ -377,7 +377,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/q8gemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/q8gemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/q8gemm/**') }}
 
       - name: Compile qwen3dec on cache miss
         if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3dec.outputs.cache-hit != 'true'
@@ -440,7 +440,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/bfpgemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/bfpgemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/bfpgemm/**') }}
 
       - name: Check out external extension
         if: ${{ inputs.extension-repo != '' }}

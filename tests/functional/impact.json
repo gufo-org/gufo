@@ -460,8 +460,8 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/core/sampling.*",
-        "src/core/speculative/**",
+        "src/runtime/sampling/sampling.*",
+        "src/runtime/speculative/**",
         "src/serving/text/sampling_request.hpp",
         "tests/functional/reasoning_budget.py"
       ]
@@ -839,7 +839,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -991,7 +991,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1020,7 +1020,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1051,7 +1051,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1080,7 +1080,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1110,7 +1110,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1140,7 +1140,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1169,7 +1169,7 @@
       "vision_required": false,
       "tier": "release",
       "escalate": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/*/component_text_cache.*",
         "src/serving/text/component_cache_metrics.hpp",
@@ -1339,10 +1339,11 @@
     {
       "id": "shared-runtime",
       "paths": [
-        "src/core/**",
-        "src/cli/**",
-        "src/cache/**",
-        "src/runtime/**"
+        "src/protocol/**",
+        "src/formats/**",
+        "src/runtime/**",
+        "src/platform/**",
+        "src/cli/**"
       ],
       "priority": 10,
       "profiles": [
@@ -1533,7 +1534,7 @@
     {
       "id": "text-continuation",
       "paths": [
-        "src/cache/**",
+        "src/runtime/cache/**",
         "src/serving/*/continuation_*",
         "src/serving/text/component_text_cache.hpp",
         "src/serving/text/component_cache_metrics.hpp"
@@ -1560,8 +1561,7 @@
     {
       "id": "structured-output",
       "paths": [
-        "src/core/json_constraint.*",
-        "src/core/json_schema_*",
+        "src/runtime/constraint/**",
         "src/serving/text/response_format.hpp"
       ],
       "priority": 20,
@@ -1587,8 +1587,8 @@
     {
       "id": "sampling",
       "paths": [
-        "src/core/sampling.*",
-        "src/core/text_sampling_defaults.hpp",
+        "src/runtime/sampling/sampling.*",
+        "src/runtime/sampling/text_sampling_defaults.hpp",
         "src/cli/sampling_options.hpp",
         "src/serving/text/sampling_request.hpp"
       ],
@@ -1615,7 +1615,7 @@
       "id": "framing-and-stops",
       "paths": [
         "src/serving/*/generation_parse.*",
-        "src/core/generation_parse/**",
+        "src/serving/text/generation_parse/**",
         "src/serving/text/stop_sequences.hpp"
       ],
       "priority": 20,

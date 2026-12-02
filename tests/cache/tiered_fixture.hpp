@@ -5,8 +5,8 @@
 #include <filesystem>
 #include <numeric>
 
-#include "src/cache/disk_catalog.hpp"
-#include "src/cache/streaming.hpp"
+#include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/streaming.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 namespace gufo::cache::testing {

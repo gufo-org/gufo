@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/npu/bfp_gemm.hpp"
+#include "src/platform/npu/bfp_gemm.hpp"
 
 namespace npu = gufo::npu;
 

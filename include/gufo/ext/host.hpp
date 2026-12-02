@@ -2,7 +2,7 @@
 
 #include <string_view>
 
-#include "src/core/logging/logging.hpp"
+#include "src/runtime/logging/logging.hpp"
 
 namespace gufo::ext {
 using LogLevel = server::LogLevel;

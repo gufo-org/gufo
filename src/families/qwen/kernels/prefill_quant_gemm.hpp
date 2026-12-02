@@ -11,11 +11,11 @@
 #include <cstdlib>
 #include <type_traits>
 
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/kernels/small_batch_gemm.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace gufo::hip {
 

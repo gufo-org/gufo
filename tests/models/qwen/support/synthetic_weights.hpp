@@ -19,8 +19,8 @@
 #include <random>
 #include <vector>
 
-#include "src/core/model_config.hpp"
 #include "src/models/qwen/state.hpp"
+#include "src/runtime/model/model_config.hpp"
 #include "tests/testing/test_common.hpp"
 
 namespace gufo::models::qwen {

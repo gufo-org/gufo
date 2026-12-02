@@ -46,13 +46,13 @@ class SourceLayoutTest(unittest.TestCase):
 
     def test_duplicate_names_ratchet(self):
         root = self.tree({
-            "src/cache/store.hpp": "", "src/cli/store.hpp": "",    # recorded
+            "src/runtime/cache/store.hpp": "", "src/cli/store.hpp": "",    # recorded
             "src/core/store.hpp": "",                              # new third copy
-            "src/core/json/error.rs": "", "src/core/png/error.rs": "",  # Rust: exempt
+            "src/formats/json/error.rs": "", "src/formats/png/error.rs": "",  # Rust: exempt
             "src/models/a/provider.cpp": "", "src/models/b/provider.cpp": "",  # excluded
         })
         sources = set(LAYOUT.tracked_sources(root))
-        rules = baseline(allowed={"store.hpp": ["src/cache/store.hpp", "src/cli/store.hpp"],
+        rules = baseline(allowed={"store.hpp": ["src/runtime/cache/store.hpp", "src/cli/store.hpp"],
                                   "gone.hpp": ["src/x/gone.hpp", "src/y/gone.hpp"]})
         violations, notes = LAYOUT.duplicate_violations(sources, rules)
         self.assertEqual(len(violations), 1)

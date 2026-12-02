@@ -1,4 +1,4 @@
-// Compares the Rust JSON writer in src/core/json (through gufo_json_dump)
+// Compares the Rust JSON writer in src/formats/json (through gufo_json_dump)
 // with json::Value::dump and tojson in both number modes: the same bytes for
 // every text gufo::json::parse accepts, and the same rejection otherwise. The
 // texts are grids of numbers and strings, generated documents and their
@@ -24,7 +24,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace {
 

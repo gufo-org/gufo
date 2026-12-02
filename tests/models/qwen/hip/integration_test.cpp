@@ -27,8 +27,8 @@
 #include <span>
 #include <vector>
 
-#include "src/core/hip/hip_utils.hpp"  // HIP_CHECK
 #include "src/models/qwen/modules/modules.hpp"
+#include "src/runtime/hip/hip_utils.hpp"  // HIP_CHECK
 #include "tests/models/qwen/support/synthetic_weights.hpp"
 #include "tests/testing/test_common.hpp"
 

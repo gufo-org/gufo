@@ -1,4 +1,4 @@
-#include "src/core/hip/admission_memory.hpp"
+#include "src/runtime/hip/admission_memory.hpp"
 
 #include <algorithm>
 #include <cstdint>

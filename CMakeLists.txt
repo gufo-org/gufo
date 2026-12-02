@@ -45,9 +45,9 @@ if (GUFO_PLATFORM_ONLY)
   else()
     add_compile_options(-Wall -Wextra -Wpedantic -UNDEBUG)
   endif()
-  add_subdirectory(src/core/platform)
-  add_subdirectory(src/core/rust)
-  add_subdirectory(src/cache)
+  add_subdirectory(src/platform/os)
+  add_subdirectory(src/platform/ffi/rust_bundle)
+  add_subdirectory(src/runtime/cache)
   include(CTest)
   if (BUILD_TESTING)
     if (NOT WIN32)
@@ -61,7 +61,7 @@ endif()
 # Linux libstdc++ must be parsed before HIP defines its __noinline__ macro.
 if (NOT WIN32)
   add_compile_options(
-    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${CMAKE_SOURCE_DIR}/src/core/hip/libstdcxx_noinline.hpp\">")
+    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include \"${CMAKE_SOURCE_DIR}/src/runtime/hip/libstdcxx_noinline.hpp\">")
 endif()
 find_package(ICU REQUIRED COMPONENTS uc i18n)
 find_package(Threads REQUIRED)
@@ -269,23 +269,23 @@ if (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   endif()
 endif()
 
-add_subdirectory(src/cache)
-add_subdirectory(src/sched)
-add_subdirectory(src/mem)
+add_subdirectory(src/runtime/cache)
+add_subdirectory(src/runtime/sched)
+add_subdirectory(src/runtime/mem)
 
 if (ENGINE_ENABLE_HIP)
-  add_library(gufo_mem_hip STATIC src/core/hip/state_page_pool.cpp
-    src/core/hip/state_lendable_range.cpp src/core/hip/state_region.cpp
-    src/core/hip/state_shared_page.cpp src/core/hip/scratch_arena.cpp
-    src/core/hip/session_state.cpp src/core/hip/remap_barrier_device.cpp)
+  add_library(gufo_mem_hip STATIC src/runtime/hip/state_page_pool.cpp
+    src/runtime/hip/state_lendable_range.cpp src/runtime/hip/state_region.cpp
+    src/runtime/hip/state_shared_page.cpp src/runtime/hip/scratch_arena.cpp
+    src/runtime/hip/session_state.cpp src/runtime/hip/remap_barrier_device.cpp)
   target_link_libraries(gufo_mem_hip PUBLIC gufo_mem hip::host Threads::Threads)
   # SessionState places fixed buffers like other session state
-  # (src/core/hip/managed_alloc.hpp, HIP builds only).
+  # (src/runtime/hip/managed_alloc.hpp, HIP builds only).
   target_compile_definitions(gufo_mem_hip PRIVATE ENGINE_ENABLE_HIP=1)
   if (BUILD_TESTING)
     target_compile_options(gufo_mem_hip PRIVATE -UNDEBUG)
   endif()
-  add_library(gufo_hip_host STATIC src/core/hip/host_allocations.cpp)
+  add_library(gufo_hip_host STATIC src/runtime/hip/host_allocations.cpp)
   target_link_libraries(gufo_hip_host PUBLIC hip::host gufo_platform gufo_mem_hip)
   # HIP loads ROCr through libamdhip64's own RUNPATH, so a build tree runs
   # the unpatched runtime unless LD_LIBRARY_PATH names the patched one (the
@@ -307,12 +307,12 @@ if (ENGINE_ENABLE_HIP)
   endif()
   target_include_directories(gufo_hip_host PUBLIC ${PROJECT_SOURCE_DIR})
   add_library(gufo_cache_hip STATIC
-    src/core/hip/committed_backing.cpp
-    src/core/hip/component_cache_resources.cpp
-    "$<$<NOT:$<PLATFORM_ID:Windows>>:${PROJECT_SOURCE_DIR}/src/core/hip/copy_engine.cpp>"
-    "$<$<PLATFORM_ID:Windows>:${PROJECT_SOURCE_DIR}/src/core/hip/copy_engine_windows.cpp>"
-    src/core/hip/snapshot_copy.hip
-    src/core/hip/transfer_pool.cpp)
+    src/runtime/hip/committed_backing.cpp
+    src/runtime/hip/component_cache_resources.cpp
+    "$<$<NOT:$<PLATFORM_ID:Windows>>:${PROJECT_SOURCE_DIR}/src/runtime/hip/copy_engine.cpp>"
+    "$<$<PLATFORM_ID:Windows>:${PROJECT_SOURCE_DIR}/src/runtime/hip/copy_engine_windows.cpp>"
+    src/runtime/hip/snapshot_copy.hip
+    src/runtime/hip/transfer_pool.cpp)
   target_link_libraries(gufo_cache_hip PUBLIC gufo_cache gufo_hip_host hip::host)
   # The copy engine resolves ROCr's functions from the runtime HIP loaded, so
   # it needs only the headers.
@@ -334,7 +334,7 @@ if (ENGINE_ENABLE_HIP)
   # Experimental: streams mixture-of-experts weights from files into a bounded
   # device cache for extensions (include/gufo/ext/experimental/expert_stream.hpp).
   add_library(gufo_expert_stream_hip STATIC
-    src/core/hip/expert_stream/store.cpp)
+    src/runtime/hip/expert_stream/store.cpp)
   target_compile_definitions(gufo_expert_stream_hip PRIVATE _GNU_SOURCE
     ENGINE_ENABLE_HIP=1)
   target_link_libraries(gufo_expert_stream_hip PUBLIC gufo_hip_host
@@ -342,10 +342,10 @@ if (ENGINE_ENABLE_HIP)
     PRIVATE gufo_ext_runtime)
 endif()
 
-# json::parse (src/core/json/cpp/json.hpp), which builds its values from the events of
+# json::parse (src/formats/json/cpp/json.hpp), which builds its values from the events of
 # the Rust parser. The extension host keeps and exports it. The Rust headers
 # stay private, since extensions reach this library through gufo_ext_runtime.
-add_library(gufo_json STATIC src/core/json/cpp/json.cpp)
+add_library(gufo_json STATIC src/formats/json/cpp/json.cpp)
 target_link_libraries(gufo_json PRIVATE gufo_rust)
 # Test builds check the order of the parser's events.
 if (BUILD_TESTING)
@@ -356,35 +356,35 @@ if (BUILD_TESTING)
   endif()
 endif()
 
-# safetensors::Parse (src/core/safetensors/cpp/safetensors.hpp), which checks headers with the
+# safetensors::Parse (src/formats/safetensors/cpp/safetensors.hpp), which checks headers with the
 # Rust reader. The extension host keeps and exports it. The Rust header stays
 # private, since extensions reach this library through gufo_ext_runtime.
-add_library(gufo_safetensors STATIC src/core/safetensors/cpp/safetensors.cpp)
+add_library(gufo_safetensors STATIC src/formats/safetensors/cpp/safetensors.cpp)
 target_link_libraries(gufo_safetensors PRIVATE gufo_rust)
 
 add_library(gufo_diagnostics STATIC
-  src/core/diagnostics/gpu_queues.cpp
-  src/core/diagnostics/linux_sysfs.cpp
-  src/core/diagnostics/system_inventory.cpp
-  src/core/diagnostics/compatibility.cpp
-  src/core/diagnostics/fingerprint.cpp
-  src/core/diagnostics/artifact_validator.cpp
-  src/core/diagnostics/allocation_benchmark.cpp
-  src/core/diagnostics/bandwidth.cpp
-  src/core/hip/bandwidth.cpp
-  src/core/diagnostics/report.cpp
+  src/runtime/diagnostics/gpu_queues.cpp
+  src/runtime/diagnostics/linux_sysfs.cpp
+  src/runtime/diagnostics/system_inventory.cpp
+  src/runtime/diagnostics/compatibility.cpp
+  src/runtime/diagnostics/fingerprint.cpp
+  src/runtime/diagnostics/artifact_validator.cpp
+  src/runtime/diagnostics/allocation_benchmark.cpp
+  src/runtime/diagnostics/bandwidth.cpp
+  src/runtime/hip/bandwidth.cpp
+  src/runtime/diagnostics/report.cpp
   src/cli/diagnose/diagnose.cpp
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
-# For the fingerprint's SHA-256 (src/core/crypto/sha256.hpp).
+# For the fingerprint's SHA-256 (src/platform/crypto/sha256.hpp).
 target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
 target_compile_definitions(gufo_diagnostics PRIVATE
   GUFO_REVISION="${GUFO_REVISION}")
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_diagnostics PRIVATE
-    src/core/hip/allocation_benchmark.hip)
+    src/runtime/hip/allocation_benchmark.hip)
   target_compile_definitions(gufo_diagnostics PRIVATE ENGINE_ENABLE_HIP=1)
   if (rocm-core_FOUND)
     target_compile_definitions(gufo_diagnostics PRIVATE
@@ -393,32 +393,32 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(gufo_diagnostics PRIVATE hip::host roc::hipblas roc::rocblas)
 endif()
 
-add_subdirectory(src/core/platform)
-add_subdirectory(src/core/rust)
+add_subdirectory(src/platform/os)
+add_subdirectory(src/platform/ffi/rust_bundle)
 # The in-tree NPU designs, compiled with IRON when available (or prebuilt) and
 # installed to share/gufo/npu/<name>, where gufo::npu::FindDesign looks for them.
 include(cmake/GufoNpuDesigns.cmake)
 include(cmake/GufoNpuDesignList.cmake)
-add_subdirectory(src/core/npu)
+add_subdirectory(src/platform/npu)
 
 add_library(gufo_core STATIC
-  src/core/base64/cpp/base64.cpp
-  src/core/metrics/cpp/metrics.cpp
-  src/core/image.cpp
-  src/core/png/cpp/png.cpp
-  src/core/crypto/sha256.cpp
-  src/core/gguf/cpp/gguf_reader.cpp
-  src/core/gguf/cpp/gguf_identity.cpp
-  src/core/json_constraint.cpp
-  src/core/json_schema_lexeme.cpp
-  src/core/json_schema_regex.cpp
-  src/core/lora/adapter.cpp
-  src/core/sampling.cpp
-  src/core/sampling_logit_row.cpp
-  src/core/hip/hipblaslt_plan_database.cpp
-  src/core/quant/ggml_dequant.cpp
-  src/core/quant/ggml_gemm.cpp
-  src/core/audio_decode/cpp/audio.cpp
+  src/formats/base64/cpp/base64.cpp
+  src/serving/metrics/cpp/metrics.cpp
+  src/formats/image/image.cpp
+  src/formats/png/cpp/png.cpp
+  src/platform/crypto/sha256.cpp
+  src/formats/gguf/cpp/gguf_reader.cpp
+  src/formats/gguf/cpp/gguf_identity.cpp
+  src/runtime/constraint/json_constraint.cpp
+  src/runtime/constraint/json_schema_lexeme.cpp
+  src/runtime/constraint/json_schema_regex.cpp
+  src/runtime/lora/adapter.cpp
+  src/runtime/sampling/sampling.cpp
+  src/runtime/sampling/sampling_logit_row.cpp
+  src/runtime/hip/hipblaslt_plan_database.cpp
+  src/runtime/quant/ggml_dequant.cpp
+  src/runtime/quant/ggml_gemm.cpp
+  src/formats/audio_decode/cpp/audio.cpp
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
@@ -436,17 +436,17 @@ endif()
 # The softmax-bracket error bounds in sampling_logit_row.cpp were swept without
 # FMA contraction.
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
-  set_property(SOURCE src/core/sampling_logit_row.cpp
+  set_property(SOURCE src/runtime/sampling/sampling_logit_row.cpp
     APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 elseif (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-  set_property(SOURCE src/core/sampling_logit_row.cpp
+  set_property(SOURCE src/runtime/sampling/sampling_logit_row.cpp
     APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
 endif()
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
-    src/core/hip/weight_upload.cpp
-    src/core/speculative/speculative_verifier.cpp
+    src/runtime/hip/weight_upload.cpp
+    src/runtime/speculative/speculative_verifier.cpp
   )
   target_compile_definitions(gufo_core PUBLIC ENGINE_ENABLE_HIP=1)
   target_include_directories(gufo_core SYSTEM PRIVATE
@@ -479,8 +479,8 @@ endif()
 # object files of gufo_core are separate targets now. They are added here,
 # after the warning/sanitizer block, so their sources keep the compile
 # environment they had inside gufo_core.
-add_subdirectory(src/testing/compare)
-add_subdirectory(src/eval)
+add_subdirectory(src/tooling/logit_compare)
+add_subdirectory(src/tooling/eval)
 
 add_library(gufo_llm_cli STATIC
   src/cli/bench/bench.cpp
@@ -542,14 +542,15 @@ add_library(gufo_http STATIC
   src/serving/vision/video_jobs.cpp
   src/serving/api/api_routes.cpp
   src/serving/api/multipart.cpp
-  src/serving/api/websocket.cpp
+  src/serving/api/websocket_upgrade.cpp
+  src/protocol/websocket/cpp/websocket.cpp
   src/serving/audio/asr_websocket.cpp
   src/serving/audio/voice_websocket.cpp
   src/serving/audio/voice_page.cpp
   src/serving/decision/decision_service.cpp
   src/serving/audio/tts_websocket.cpp
   src/serving/text/chat_request.cpp
-  src/serving/text/generation_parse.cpp
+  src/serving/text/generation_parse/cpp/generation_parse.cpp
   src/serving/api/openai_chat.cpp
 )
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
@@ -564,7 +565,7 @@ add_executable(gufo
   src/cli/decide/decide.cpp
   src/cli/video/video.cpp
   src/cli/serve/serve.cpp
-  src/eval/http_client.cpp
+  src/tooling/eval/http_client.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core gufo_eval
   gufo_llm_cli gufo_http gufo_serving)
@@ -1805,7 +1806,7 @@ endfunction()
   # The eval client fixture drives raw POSIX sockets directly.
   if (NOT WIN32)
   add_executable(eval_http_client_test
-    tests/quality/eval_http_client_test.cpp src/eval/http_client.cpp)
+    tests/quality/eval_http_client_test.cpp src/tooling/eval/http_client.cpp)
   target_include_directories(eval_http_client_test PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(eval_http_client_test PRIVATE gufo_rust Threads::Threads)
   add_test(NAME eval_http_client_test COMMAND eval_http_client_test)
@@ -1815,7 +1816,7 @@ endfunction()
   # The Rust HTTP client against the results of the curl clients it replaced,
   # through local HTTP, HTTPS and proxy fixtures: eval requests and image URLs.
   add_executable(http_client_parity
-    tests/quality/http_client_parity.cpp src/eval/http_client.cpp)
+    tests/quality/http_client_parity.cpp src/tooling/eval/http_client.cpp)
   target_include_directories(http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(http_client_parity PRIVATE gufo_core Threads::Threads)
   add_test(NAME http_client_parity_test
@@ -1907,7 +1908,7 @@ endfunction()
   # the publish suite drives descriptors through dup2
   if (NOT WIN32)
   add_executable(platform_publish_test
-    tests/core/platform_publish_test.cpp src/core/platform/publish.cpp)
+    tests/core/platform_publish_test.cpp src/platform/os/publish.cpp)
   target_link_libraries(platform_publish_test PRIVATE Threads::Threads)
   if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(platform_publish_test PRIVATE "-Wl,--wrap=fsync")

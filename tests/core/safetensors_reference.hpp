@@ -1,5 +1,5 @@
 // Frozen copies of the six safetensors header parsers that the Rust reader
-// (src/core/safetensors) replaced, as of 0.35.0, for the differential test.
+// (src/formats/safetensors) replaced, as of 0.35.0, for the differential test.
 // Each reads a whole file held in memory instead of a mapping or file
 // descriptor and returns the tensors it accepted or its error. Only the
 // header checks are kept: what each loader does with a tensor afterwards
@@ -23,7 +23,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::safetensors::reference {
 
@@ -64,7 +64,7 @@ inline std::string_view Text(std::span<const std::byte> file,
           static_cast<std::size_t>(header_size)};
 }
 
-// src/core/lora/adapter.cpp, Adapter::Adapter.
+// src/runtime/lora/adapter.cpp, Adapter::Adapter.
 namespace lora {
 
 inline std::optional<std::size_t> Integer(const json::Value& value) {

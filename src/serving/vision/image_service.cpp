@@ -15,11 +15,11 @@
 #include <variant>
 
 #include "gufo/ext/registry.hpp"
-#include "src/core/base64/cpp/base64.hpp"
-#include "src/core/image.hpp"
-#include "src/core/logging/logging.hpp"
 #include "src/ext/image.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/image/image.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {

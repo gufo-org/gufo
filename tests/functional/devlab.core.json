@@ -32,7 +32,7 @@
         "tools/h3/**",
         "tools/gufo/h3*",
         "tests/cli/video*",
-        "src/core/video_request/**"
+        "src/protocol/video_request/**"
       ],
       "owners": []
     },
@@ -61,7 +61,7 @@
         "qwen3-tts-custom-npu"
       ],
       "paths": [
-        "src/core/npu/**",
+        "src/platform/npu/**",
         "include/gufo/ext/experimental/npu.hpp",
         "cmake/GufoNpuDesigns.cmake",
         ".devops/nix/xrt/**",
@@ -130,12 +130,10 @@
       "id": "shared-text",
       "priority": 20,
       "paths": [
-        "src/cache/**",
-        "src/core/sampling*",
-        "src/core/speculative/**",
-        "src/core/json_constraint*",
-        "src/core/json_schema*",
-        "src/core/text_sampling*",
+        "src/runtime/cache/**",
+        "src/runtime/sampling/**",
+        "src/runtime/speculative/**",
+        "src/runtime/constraint/**",
         "src/serving/*/text*",
         "src/serving/*/component_text*",
         "src/serving/*/continuation*",
@@ -144,7 +142,7 @@
         "src/serving/*/response*",
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
-        "src/core/generation_parse/**",
+        "src/serving/text/generation_parse/**",
         "src/cli/sampling_options.hpp",
         "src/serving/text/sampling_request.hpp",
         "src/serving/*/chat*",
@@ -192,7 +190,8 @@
       "id": "shared-infrastructure",
       "priority": 10,
       "paths": [
-        "src/core/**",
+        "src/protocol/**",
+        "src/formats/**",
         "src/runtime/**",
         "src/platform/**",
         "src/cli/**",

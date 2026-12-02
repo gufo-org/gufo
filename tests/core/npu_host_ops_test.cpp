@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/npu/host_ops.hpp"
+#include "src/platform/npu/host_ops.hpp"
 
 namespace host = gufo::npu::host;
 

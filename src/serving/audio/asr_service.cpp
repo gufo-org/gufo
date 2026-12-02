@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/cancellable_gate.hpp"
+#include "src/runtime/sched/cancellable_gate.hpp"
 #include "src/serving/audio/asr_metrics.hpp"
 
 namespace gufo::server {

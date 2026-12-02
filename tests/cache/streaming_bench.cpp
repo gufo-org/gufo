@@ -10,9 +10,9 @@
 #include <stdexcept>
 #include <vector>
 
-#include "src/cache/streaming.hpp"
-#include "src/core/hip/host_allocations.hpp"
-#include "src/core/hip/transfer_pool.hpp"
+#include "src/runtime/cache/streaming.hpp"
+#include "src/runtime/hip/host_allocations.hpp"
+#include "src/runtime/hip/transfer_pool.hpp"
 
 using namespace gufo;
 namespace {

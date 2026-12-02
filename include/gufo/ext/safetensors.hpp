@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/safetensors/cpp/safetensors.hpp"
+#include "src/formats/safetensors/cpp/safetensors.hpp"

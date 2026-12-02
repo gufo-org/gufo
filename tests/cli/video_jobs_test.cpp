@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
 
 namespace {
 

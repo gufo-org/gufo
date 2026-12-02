@@ -16,11 +16,11 @@
 #include <vector>
 
 #include "gufo/ext/text.hpp"
-#include "src/core/reasoning.hpp"
-#include "src/core/sampling.hpp"
-#include "src/core/text_sampling_defaults.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "src/runtime/model/reasoning.hpp"
+#include "src/runtime/sampling/sampling.hpp"
+#include "src/runtime/sampling/text_sampling_defaults.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/logprobs.hpp"
 

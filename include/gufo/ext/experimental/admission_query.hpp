@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/admission_query.hpp"
+#include "src/runtime/hip/admission_query.hpp"

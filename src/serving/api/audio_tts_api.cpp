@@ -16,8 +16,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
 #include "src/ext/tts.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 #include "src/serving/audio/audio_stream.hpp"
@@ -149,7 +149,7 @@ GufoSpeechText Borrow(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-/// What the Rust decoder (src/core/speech_request) asks and reports.
+/// What the Rust decoder (src/protocol/speech_request) asks and reports.
 struct Decoder {
   explicit Decoder(TtsService& service) : service(service) {}
 

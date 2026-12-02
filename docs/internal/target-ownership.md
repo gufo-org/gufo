@@ -38,7 +38,7 @@ As of November 2026:
 
 | Directory | Target | Claimed consumers | Tests and tools |
 | --- | --- | --- | --- |
-| `src/eval` | `gufo_eval` | `gufo` | 1 |
+| `src/tooling/eval` | `gufo_eval` | `gufo` | 1 |
 | `src/models/deepseek_v4_flash` | `gufo_deepseek_v4_flash` | none | 1 |
 | `src/models/embedding_gemma2` | `gufo_embedding_gemma2` | none | 0 |
 | `src/models/minimax_h3` | `gufo_minimax_h3` | none | 16 |
@@ -47,7 +47,7 @@ As of November 2026:
 | `src/models/qwen3_asr` | `gufo_qwen3_asr` | none | 8 |
 | `src/models/qwen3_tts` | `gufo_qwen3_tts` | none | 11 |
 | `src/models/qwen_image_21` | `gufo_qwen_image_21` | none | 5 |
-| `src/testing/compare` | `gufo_compare` | `gufo_llm_cli` | 5 |
+| `src/tooling/logit_compare` | `gufo_compare` | `gufo_llm_cli` | 5 |
 
 Models need no production consumer claim: the executable reaches them through
 the generated extension registry, not a direct link.
@@ -78,7 +78,7 @@ links no model. Some model test executables under `tests/models/` link
 `gufo_serving` to drive a real runner through the scheduler; that is the
 intended direction. The `runtime-excludes-cli-and-serving` rule in
 `tools/ci/layers.json` also keeps `src/models/**`, `src/families/**`,
-`src/cache/**`, `src/sched/**`, `src/ext/**` and `include/gufo/ext/**` free of
+`src/runtime/cache/**`, `src/runtime/sched/**`, `src/ext/**` and `include/gufo/ext/**` free of
 `src/cli` and `src/serving` includes.
 
 ## Build conditions

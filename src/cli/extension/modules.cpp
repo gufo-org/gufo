@@ -16,8 +16,8 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/cli/extension/store.hpp"
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/platform/module.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/module.hpp"
 
 namespace gufo::cli::extension_modules {
 namespace {

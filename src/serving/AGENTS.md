@@ -8,12 +8,13 @@ pipeline. `src/cli/serve/` keeps only the `gufo serve` command (`serve.cpp`).
 
 | Directory | Holds |
 | --- | --- |
-| `api/` | `HttpServer` and the thin HTTP handlers: OpenAI-compatible chat and Responses, embeddings, rerank, image, video, audio, sdapi, multipart, WebSocket framing |
-| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, the chat request and generation parse facades |
+| `api/` | `HttpServer` and the thin HTTP handlers: OpenAI-compatible chat and Responses, embeddings, rerank, image, video, audio, sdapi, multipart, the WebSocket upgrade |
+| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, the chat request decoder over the `chat_request` C ABI, and the `generation_parse` crate with its facade in `text/generation_parse/cpp/` |
 | `audio/` | ASR and TTS services, voice activity, voice and audio WebSockets, audio buffers |
 | `vision/` | Image generation service, video jobs |
 | `embed/` | Embedding and rerank services and their metrics |
 | `decision/` | Decision service |
+| `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
 
 Name a new file after its context and concept (`embedding_service.cpp`, not
 `service.cpp`); `tools/ci/check-source-layout.py` rejects a C++ file name
@@ -27,10 +28,10 @@ already used elsewhere under `src/`.
 - Serving reaches models only through `ext::Registry` and the neutral
   extension interfaces, never by including `src/models/` or `src/families/`
   model code.
-- Nothing below serving (`src/core/`, `src/cache/`, `src/sched/`, `src/ext/`,
+- Nothing below serving (`src/runtime/`, `src/protocol/`, `src/formats/`, `src/platform/`, `src/ext/`,
   models, families, the public extension API) includes `src/serving/`.
-- Wire formats stop at the Rust request and response crates (`src/core/*_request`,
-  `src/core/chat_response`, `src/core/http_server`); handlers here receive
+- Wire formats stop at the Rust request and response crates (`src/protocol/*_request`,
+  `src/protocol/chat_response`, `src/protocol/http_server`); handlers here receive
   parsed C++ values.
 
 ## Build and test

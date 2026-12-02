@@ -163,7 +163,7 @@ struct GeneratedImage {
 };
 
 /// A request body decoded by the Rust image request decoder
-/// (src/core/image_request), with the number of images it asks for.
+/// (src/protocol/image_request), with the number of images it asks for.
 struct DecodedImageRequest {
   ext::ImageRequest request;
   std::size_t count{1};

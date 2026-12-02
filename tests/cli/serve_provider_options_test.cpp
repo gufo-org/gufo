@@ -15,7 +15,7 @@
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
 #include "src/cli/speculative_settings.hpp"
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 

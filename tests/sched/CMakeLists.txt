@@ -11,7 +11,7 @@ if (NOT WIN32)
   add_test(NAME sched_boundary_test
     COMMAND ${Python3_EXECUTABLE}
       ${PROJECT_SOURCE_DIR}/tests/support/package_boundary_test.py
-      ${PROJECT_SOURCE_DIR}/src/sched
+      ${PROJECT_SOURCE_DIR}/src/runtime/sched
       ${CMAKE_CURRENT_BINARY_DIR}/sched-links-$<CONFIG>.txt)
   set_tests_properties(sched_boundary_test PROPERTIES LABELS "cpu;scheduler" TIMEOUT 30)
 endif()

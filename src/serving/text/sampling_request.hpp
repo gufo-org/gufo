@@ -12,8 +12,8 @@
 #include <tuple>
 #include <utility>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/sampling.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 namespace gufo::server {
 

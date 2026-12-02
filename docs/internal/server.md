@@ -709,7 +709,7 @@ presets and numerical qualification are documented in the
 Create requests accept both `application/json` and OpenAI-client-compatible
 `multipart/form-data`; duplicate form fields, malformed boundaries, unsupported
 media types, and reference-image parts fail explicitly.
-`src/core/video_request` decodes the body; C++ keeps the preset,
+`src/protocol/video_request` decodes the body; C++ keeps the preset,
 output-format and keyframe checks, which need the provider.
 Optional `first_frame` and `last_frame` anchors condition generation on a
 keyframe, alone or together: a base64 PNG, JPEG or WebP data URL in JSON, or a
@@ -748,7 +748,7 @@ atomic publication.
 llama-swap setups written for sd.cpp work unchanged. It is a separate API
 layer (`src/serving/api/sdapi.cpp`) with its own schema, responses and errors;
 it shares only the `ImageService` (`image_service.cpp`), its generation loop
-and the Rust request decoder (`src/core/image_request`, with separate
+and the Rust request decoder (`src/protocol/image_request`, with separate
 `openai.rs` and `sdapi.rs` modules) with the OpenAI routes (`image_api.cpp`).
 Neither API reads the other's
 fields: `cfg_scale` or `lora` on `/v1/images/*`, and `guidance_scale`,
@@ -1701,8 +1701,8 @@ and service without a socket, and `TestRerankService` in
 
 ## Metrics
 
-`/metrics` renders a registry that lives in Rust (`src/core/metrics`, wrapped
-for C++ by `src/core/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
+`/metrics` renders a registry that lives in Rust (`src/serving/metrics`, wrapped
+for C++ by `src/serving/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
 serves one model class, and `HttpServer` answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
 `src/serving/api/api_routes.cpp` picks the registry once, from the text backend, then the

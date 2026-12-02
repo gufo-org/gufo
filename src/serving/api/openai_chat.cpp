@@ -26,14 +26,14 @@
 
 #include "gufo/chat_response.h"
 #include "gufo/ext/text.hpp"
-#include "src/core/image.hpp"
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/logging/logging.hpp"
-#include "src/core/utf8.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/formats/image/image.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/formats/utf8/utf8.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/text/chat_request.hpp"
-#include "src/serving/text/generation_parse.hpp"
+#include "src/serving/text/generation_parse/cpp/generation_parse.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/stop_sequences.hpp"
@@ -330,7 +330,7 @@ const char* StatusReason(int status) noexcept {
   }
 }
 
-// Chat Completions bodies decode in Rust (src/core/chat_request); see
+// Chat Completions bodies decode in Rust (src/protocol/chat_request); see
 // src/serving/text/chat_request.cpp.
 std::optional<HttpResponse> ParseRequest(const HttpRequest& request,
                                          TextGenerationBackend& backend,

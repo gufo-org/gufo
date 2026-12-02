@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/rocblas_gemm.hpp"
+#include "src/runtime/hip/rocblas_gemm.hpp"

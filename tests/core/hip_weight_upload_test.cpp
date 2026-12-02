@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-#include "src/core/hip/weight_upload.hpp"
-#include "src/core/platform/mapped_file.hpp"
+#include "src/platform/os/mapped_file.hpp"
+#include "src/runtime/hip/weight_upload.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 using gufo::hip::WeightUpload;

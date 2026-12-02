@@ -1,12 +1,12 @@
-// CPU checks of the state ledger and host policy (src/mem).
-#include "src/mem/ledger.hpp"
+// CPU checks of the state ledger and host policy (src/runtime/mem).
+#include "src/runtime/mem/ledger.hpp"
 
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
 
-#include "src/mem/account.hpp"
+#include "src/runtime/mem/account.hpp"
 
 namespace {
 

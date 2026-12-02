@@ -5,9 +5,9 @@
 // needed a serving or HTTP object, this link would fail.
 //
 // The capture/backing contract is cache-owned
-// (`src/cache/component_resources.hpp` and `cache::Adapter::BackingPlan`); its
-// coverage lives in cache_adapter_test, because gufo_ext_runtime does not link
-// the cache tier.
+// (`src/runtime/cache/component_resources.hpp` and
+// `cache::Adapter::BackingPlan`); its coverage lives in cache_adapter_test,
+// because gufo_ext_runtime does not link the cache tier.
 
 #include <chrono>
 #include <cstdint>

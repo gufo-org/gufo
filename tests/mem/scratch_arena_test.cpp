@@ -1,8 +1,8 @@
-// GPU checks of transient pass scratch (src/core/hip/scratch_arena.*): the
+// GPU checks of transient pass scratch (src/runtime/hip/scratch_arena.*): the
 // resident rows of every buffer stay backed and keep their contents while the
 // wide rows are mapped and released again, wide rows are usable while mapped,
 // a kernel writing all rows works only then, and the reservation bounds Take.
-#include "src/core/hip/scratch_arena.hpp"
+#include "src/runtime/hip/scratch_arena.hpp"
 
 #include <hip/hip_runtime.h>
 
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/hip/state_region.hpp"
+#include "src/runtime/hip/state_region.hpp"
 
 namespace {
 

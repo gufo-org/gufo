@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/cache/identity.hpp"
+#include "src/runtime/cache/identity.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 using namespace gufo::cache;

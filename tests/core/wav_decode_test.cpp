@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/audio_decode/cpp/audio.hpp"
+#include "src/formats/audio_decode/cpp/audio.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace core = gufo::core;

@@ -10,7 +10,7 @@
 #include <system_error>
 #include <vector>
 
-#include "src/core/platform/fs.hpp"
+#include "src/platform/os/fs.hpp"
 
 namespace {
 

@@ -4,7 +4,7 @@
 #include <optional>
 #include <string>
 
-#include "src/core/model_config.hpp"
+#include "src/runtime/model/model_config.hpp"
 
 namespace gufo::core {
 class GgufReader;

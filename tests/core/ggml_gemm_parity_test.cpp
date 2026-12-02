@@ -1,5 +1,5 @@
 // Parity test for the unified quant::Dequantize / quant::Dot dispatch
-// (src/core/quant/ggml_gemm.cpp). Proves:
+// (src/runtime/quant/ggml_gemm.cpp). Proves:
 //   (1) for the types the OLD CPU GEMV switch handles (Q3_K/Q4_K/Q6_K), the new
 //       dispatch is bit-identical to the old QuantizedDot/DequantizeRow
 //       behavior;
@@ -18,9 +18,9 @@
 #include <span>
 #include <vector>
 
-#include "src/core/gguf/cpp/gguf_reader.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
-#include "src/core/quant/ggml_gemm.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
+#include "src/runtime/quant/ggml_gemm.hpp"
 
 namespace {
 
@@ -70,7 +70,7 @@ bool AllFinite(const float* p, std::size_t n) {
   return true;
 }
 std::size_t RowBytes(gufo::core::GgmlType type, std::size_t k) {
-  return gufo::quant::QuantizedRowBytes(type, k);
+  return gufo::core::QuantizedRowBytes(type, k);
 }
 
 std::vector<std::uint8_t> RandomPackedBytes(std::mt19937& rng, std::size_t n) {

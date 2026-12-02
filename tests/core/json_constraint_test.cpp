@@ -1,4 +1,4 @@
-#include "src/core/json_constraint.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,8 +18,8 @@
 #include <thread>
 #include <utility>
 
-#include "src/core/json_constraint_describe.hpp"
-#include "src/core/sampling.hpp"
+#include "src/runtime/constraint/json_constraint_describe.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 using gufo::json::parse;
 using namespace gufo::sampling;

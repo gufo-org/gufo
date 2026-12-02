@@ -28,7 +28,7 @@ std::vector<GufoExtensionBytes> Views(const std::vector<std::string>& args) {
 }
 }  // namespace
 
-// The command runs in Rust (src/core/extension_manager); it prints its own
+// The command runs in Rust (src/ext/extension_manager); it prints its own
 // usage, results and `Error: ...` lines through the host, which runs the
 // Hugging Face transfer (download.cpp) and the model sources.
 int RunModel(std::span<const char* const> args) {

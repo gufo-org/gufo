@@ -302,9 +302,10 @@
                 "tests/tools/check_rust_workspace_test.py"
                 "tools/ci/check-rust-abi.py"
                 "tests/tools/check_rust_abi_test.py"
-              ] ++ map (name: "src/core/${name}/Cargo.toml") (builtins.filter
-                (name: builtins.pathExists (./src/core + "/${name}/Cargo.toml"))
-                (builtins.attrNames (builtins.readDir ./src/core)));
+              ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
+                (name: builtins.pathExists (./. + "/${parent}/${name}/Cargo.toml"))
+                (builtins.attrNames (builtins.readDir (./. + "/${parent}")))))
+                [ "src/protocol" "src/formats" "src/platform" "src/runtime" "src/serving" "src/ext" ];
             };
           } (cargoSetup + rustCacheSetup + ''
             export HOME=$TMPDIR

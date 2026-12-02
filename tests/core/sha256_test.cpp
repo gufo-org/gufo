@@ -1,6 +1,6 @@
 // Differential test of gufo::crypto SHA-256 against OpenSSL's EVP_sha256,
 // the implementation it replaced.
-#include "src/core/crypto/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 #include <openssl/evp.h>
 

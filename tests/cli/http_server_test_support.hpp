@@ -20,10 +20,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/logging/logging.hpp"
-#include "src/core/logging/trace.hpp"
-#include "src/core/platform/net.hpp"
-#include "src/core/prompt_too_long.hpp"
+#include "src/platform/os/net.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/logging/trace.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/api/api_routes.hpp"
 
 namespace {

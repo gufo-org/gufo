@@ -1,4 +1,4 @@
-# The IRON toolchain for NPU designs (src/core/npu/kernels,
+# The IRON toolchain for NPU designs (src/platform/npu/kernels,
 # src/families/qwen/npu/kernels): mlir-aie's Python package (IRON, aiecc) and
 # Peano (llvm-aie, the AIE compiler) as their released wheels, in one Python. mlir-aie 1.4.5 ships for CPython 3.13.
 #

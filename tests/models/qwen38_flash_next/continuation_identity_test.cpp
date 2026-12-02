@@ -2,7 +2,7 @@
 
 #include <sstream>
 
-#include "src/core/speculative/speculative_verifier.hpp"
+#include "src/runtime/speculative/speculative_verifier.hpp"
 #include "tests/support/continuation_identity.hpp"
 
 namespace identity_test {

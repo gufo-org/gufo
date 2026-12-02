@@ -35,8 +35,8 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
-#include "src/core/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
 
 namespace {

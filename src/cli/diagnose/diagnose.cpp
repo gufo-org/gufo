@@ -12,14 +12,14 @@
 
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/extension_diagnostics.hpp"
-#include "src/core/diagnostics/allocation_benchmark.hpp"
-#include "src/core/diagnostics/artifact_validator.hpp"
-#include "src/core/diagnostics/bandwidth.hpp"
-#include "src/core/diagnostics/compatibility.hpp"
-#include "src/core/diagnostics/fingerprint.hpp"
-#include "src/core/diagnostics/linux_sysfs.hpp"
-#include "src/core/diagnostics/system_inventory.hpp"
-#include "src/core/npu/npu.hpp"
+#include "src/platform/npu/npu.hpp"
+#include "src/runtime/diagnostics/allocation_benchmark.hpp"
+#include "src/runtime/diagnostics/artifact_validator.hpp"
+#include "src/runtime/diagnostics/bandwidth.hpp"
+#include "src/runtime/diagnostics/compatibility.hpp"
+#include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/linux_sysfs.hpp"
+#include "src/runtime/diagnostics/system_inventory.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>

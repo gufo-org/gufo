@@ -24,7 +24,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/testing/compare/logit_comparator.hpp"
+#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::test {
 

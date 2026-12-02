@@ -1,7 +1,7 @@
 #include <chrono>
 #include <iostream>
 
-#include "src/cache/slot.hpp"
+#include "src/runtime/cache/slot.hpp"
 #include "tests/cache/fake_adapter.hpp"
 using namespace gufo::cache;
 using namespace gufo::cache::testing;

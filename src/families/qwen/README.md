@@ -1,7 +1,7 @@
 # Qwen family libraries
 
 Code several Qwen extensions share, split into small acyclic libraries so no
-family library becomes a second core (RFC step 5). `src/core` contains no Qwen
+family library becomes a second core (RFC step 5). `src/runtime` contains no Qwen
 code either: a family library may use `gufo_core`, never the other way round,
 and family code never includes a model header.
 
@@ -14,7 +14,7 @@ and family code never includes a model header.
 | `text` | `gufo_qwen_text` | static (CPU) | Tokenizer and bounded deterministic ChatML template. | Qwen 27B, Flash-Next, Qwen-Image-2.1 |
 | `kernels` | `gufo_qwen_kernels` | static (HIP) | Shared Qwen HIP operators: `ops.hpp`, `ops/` launcher interfaces and the kernel translation units. | Qwen 27B, Flash-Next, Qwen3-TTS |
 | `vision` | `gufo_qwen_vision` | static | Vision encoder, device image input, image prompt expansion and image cache. | Qwen 27B, Flash-Next |
-| `npu` | `gufo_qwen_npu` | static | Qwen3 dense-stack NPU runtimes over `src/core/npu`: `Qwen3Decoder` (one decode token per dispatch) and `Qwen3Prefill`, with their IRON designs in `npu/kernels/` (`qwen3dec`, `qwen3pre`). Uses no other family library. | Qwen3-ASR, Qwen3-TTS |
+| `npu` | `gufo_qwen_npu` | static | Qwen3 dense-stack NPU runtimes over `src/platform/npu`: `Qwen3Decoder` (one decode token per dispatch) and `Qwen3Prefill`, with their IRON designs in `npu/kernels/` (`qwen3dec`, `qwen3pre`). Uses no other family library. | Qwen3-ASR, Qwen3-TTS |
 
 Dependency order (each library may use the ones above it):
 
@@ -64,7 +64,7 @@ CTest `extension_family_graph_gate` fails when a header under `src/families/`
 is not inside a declared library, when `depends` and the real include edges
 differ in either direction, when the declared graph has a cycle, or when family
 code reaches `src/models/**`. The `core-excludes-models` rule in
-`tools/ci/layers.json` (`--fail-on-layer-rules`) keeps `src/core` free of model
+`tools/ci/layers.json` (`--fail-on-layer-rules`) keeps `src/runtime` free of model
 and family headers.
 
 ## Why these boundaries

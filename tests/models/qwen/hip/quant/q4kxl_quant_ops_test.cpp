@@ -31,10 +31,10 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/families/qwen/kernels/ops/prefill_fp16.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/device_buffer.hpp"
 
 namespace {
@@ -70,7 +70,7 @@ std::uint32_t NextRandom(std::uint32_t& state) {
 std::vector<std::uint8_t> MakeWeights(gufo::core::GgmlType type,
                                       std::size_t rows, std::size_t k,
                                       std::uint32_t seed) {
-  const std::size_t row_bytes = gufo::quant::QuantizedRowBytes(type, k);
+  const std::size_t row_bytes = gufo::core::QuantizedRowBytes(type, k);
   std::vector<std::uint8_t> bytes(rows * row_bytes);
   std::uint32_t state = seed;
   for (auto& byte : bytes) {
@@ -84,8 +84,8 @@ std::vector<std::uint8_t> MakeWeights(gufo::core::GgmlType type,
     std::memcpy(at, &bits, sizeof(bits));
   };
 
-  const std::size_t block_bytes = gufo::quant::QuantizedRowBytes(
-      type, gufo::quant::QuantizedBlockElements(type));
+  const std::size_t block_bytes = gufo::core::QuantizedRowBytes(
+      type, gufo::core::QuantizedBlockElements(type));
   for (std::size_t off = 0; off < bytes.size(); off += block_bytes) {
     std::uint8_t* block = bytes.data() + off;
     switch (type) {
@@ -211,7 +211,7 @@ void TestDecodeGemv(const FormatCase& format) {
   HIP_CHECK(
       hipMemcpy(gpu.data(), d_y, kM * sizeof(float), hipMemcpyDeviceToHost));
 
-  const std::size_t row_bytes = gufo::quant::QuantizedRowBytes(format.type, kK);
+  const std::size_t row_bytes = gufo::core::QuantizedRowBytes(format.type, kK);
   std::vector<float> row_values(kK);
   double worst = 0.0;
   for (std::size_t row = 0; row < kM; ++row) {
@@ -302,7 +302,7 @@ void TestPrefillGemm(const FormatCase& format, std::size_t batch,
   HIP_CHECK(hipMemcpy(gpu.data(), d_y, gpu.size() * sizeof(float),
                       hipMemcpyDeviceToHost));
 
-  const std::size_t row_bytes = gufo::quant::QuantizedRowBytes(format.type, kK);
+  const std::size_t row_bytes = gufo::core::QuantizedRowBytes(format.type, kK);
   std::vector<float> row_values(kK);
   double worst = 0.0;
   for (std::size_t row = 0; row < kM; ++row) {
@@ -578,7 +578,7 @@ void TestFp16Prefill(const FormatCase& format, std::size_t rows,
       actual, [](float item) { return std::isfinite(item); });
   double half_error = 0.0, a8_error = 0.0, half_max = 0.0, a8_max = 0.0;
   std::vector<float> decoded(kK);
-  const std::size_t row_bytes = gufo::quant::QuantizedRowBytes(format.type, kK);
+  const std::size_t row_bytes = gufo::core::QuantizedRowBytes(format.type, kK);
   for (std::size_t sample = 0; sample < 256; ++sample) {
     const std::size_t row = (sample * 137 + 17) % rows;
     const std::size_t token = (sample * 61 + 7) % batch;

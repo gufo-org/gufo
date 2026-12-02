@@ -29,8 +29,8 @@
 #include <variant>
 #include <vector>
 
-#include "src/core/gguf/cpp/gguf_reader.hpp"
-#include "src/core/platform/mapped_file.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/platform/os/mapped_file.hpp"
 
 namespace {
 

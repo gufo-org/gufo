@@ -12,9 +12,9 @@
 #include <variant>
 #include <vector>
 
-#include "src/core/base64/cpp/base64.hpp"
-#include "src/core/json/cpp/json.hpp"
 #include "src/ext/image.hpp"
+#include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
 
 namespace gufo::server {
@@ -143,7 +143,7 @@ std::string Info(const ext::ImageRequest& request, bool img2img,
 HttpResponse Generate(const HttpRequest& request, ImageService& service,
                       bool img2img) {
   try {
-    // The Rust decoder (src/core/image_request) checks the body as
+    // The Rust decoder (src/protocol/image_request) checks the body as
     // stable-diffusion.cpp's `build_sdapi_img_gen_request` does, with the
     // image service's defaults instead of A1111's processing defaults.
     auto decoded = DecodeImageRequest(

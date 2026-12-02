@@ -6,7 +6,7 @@
 #include <memory>
 #include <stdexcept>
 
-#include "src/core/json_constraint.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 
 namespace gufo::server {
 

@@ -1,4 +1,4 @@
-#include "src/core/hip/heap_placement.hpp"
+#include "src/runtime/hip/heap_placement.hpp"
 
 #include <cstdint>
 #include <cstdlib>

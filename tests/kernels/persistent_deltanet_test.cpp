@@ -9,10 +9,10 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/model_config.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/models/qwen/hip/executor.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/model/model_config.hpp"
 
 namespace {
 

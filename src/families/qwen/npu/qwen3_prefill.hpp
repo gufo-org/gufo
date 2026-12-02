@@ -16,7 +16,7 @@
 #include <filesystem>
 #include <memory>
 
-#include "src/core/npu/npu.hpp"
+#include "src/platform/npu/npu.hpp"
 
 namespace gufo::npu {
 

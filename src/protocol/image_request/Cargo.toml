@@ -1,0 +1,15 @@
+[package]
+name = "gufo-image-request"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-ffi = { path = "../../platform/ffi" }
+gufo-http = { path = "../http" }
+gufo-json = { path = "../../formats/json" }
+
+[dev-dependencies]
+gufo-ffi = { path = "../../platform/ffi", features = ["testing"] }

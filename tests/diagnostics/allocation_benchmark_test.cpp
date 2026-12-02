@@ -1,4 +1,4 @@
-#include "src/core/diagnostics/allocation_benchmark.hpp"
+#include "src/runtime/diagnostics/allocation_benchmark.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,9 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/diagnostics/artifact_validator.hpp"
-#include "src/core/diagnostics/fingerprint.hpp"
-#include "src/core/diagnostics/system_inventory.hpp"
+#include "src/runtime/diagnostics/artifact_validator.hpp"
+#include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/system_inventory.hpp"
 
 namespace {
 

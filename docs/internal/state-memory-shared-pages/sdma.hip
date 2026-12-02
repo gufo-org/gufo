@@ -1,5 +1,5 @@
 // The stale-translation question for the SDMA copy engine
-// (hsa_amd_memory_async_copy_on_engine, as src/core/hip/copy_engine.cpp calls
+// (hsa_amd_memory_async_copy_on_engine, as src/runtime/hip/copy_engine.cpp calls
 // it): after an address is unmapped and mapped with another handle, does a copy
 // through the engine reach the new handle?
 #include <hsa/hsa.h>

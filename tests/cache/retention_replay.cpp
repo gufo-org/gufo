@@ -4,7 +4,7 @@
 #include <fstream>
 #include <iostream>
 
-#include "src/cache/retention.hpp"
+#include "src/runtime/cache/retention.hpp"
 #include "tests/cache/fake_adapter.hpp"
 using namespace gufo::cache;
 using namespace gufo::cache::testing;

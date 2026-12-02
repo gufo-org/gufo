@@ -1,4 +1,4 @@
-#include "src/cache/streaming.hpp"
+#include "src/runtime/cache/streaming.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,7 +13,7 @@
 #include <optional>
 #include <thread>
 
-#include "src/cache/prefetch_cursor.hpp"
+#include "src/runtime/cache/prefetch_cursor.hpp"
 #include "tests/cache/fake_adapter.hpp"
 
 using namespace gufo::cache;

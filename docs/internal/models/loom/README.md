@@ -31,7 +31,7 @@ prefill capacity; there is no layered prefill.
 ## Install and load
 
 - **Install.** `gufo model install loom-fun/<name>` resolves the package
-  (`loom_source.hpp`, `src/core/extension_manager/src/model/source.rs`). It
+  (`loom_source.hpp`, `src/ext/extension_manager/src/model/source.rs`). It
   installs the package revision tagged for this runtime's SDK, `v<sdk>`,
   falling back to the default branch. It also installs every Hugging Face
   origin the card's parameter files come from, at the revision the card

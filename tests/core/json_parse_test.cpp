@@ -1,5 +1,5 @@
 // Expected results of gufo::json::parse, which builds values from the Rust
-// parser in src/core/json: values, number tokens and member order, or the
+// parser in src/formats/json: values, number tokens and member order, or the
 // message of each rejection, for edge cases of the grammar, numbers, strings,
 // nesting and large inputs. Failed allocations in the C++ builder must reach
 // the caller.
@@ -19,7 +19,7 @@
 #include <string_view>
 #include <utility>
 
-#include "src/core/json/cpp/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 
 namespace {
 // Counts down the allocations until one fails; negative never fails.

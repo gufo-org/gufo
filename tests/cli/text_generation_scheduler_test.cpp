@@ -29,14 +29,14 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/json/cpp/json.hpp"
-#include "src/core/logging/logging.hpp"
-#include "src/core/logging/trace.hpp"
-#include "src/core/platform/env.hpp"
-#include "src/core/platform/os_info.hpp"
-#include "src/core/prompt_too_long.hpp"
-#include "src/mem/account.hpp"
-#include "src/mem/ledger.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/os/env.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/logging/trace.hpp"
+#include "src/runtime/mem/account.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/inference_backend.hpp"
