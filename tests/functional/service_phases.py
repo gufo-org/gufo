@@ -24,7 +24,7 @@ IMAGE_STEPS = 8
 # The server loads image weights on the first request, not at startup.
 # A second prompt at the same size adds no phase the warm replay lacks.
 IMAGE_REQUESTS = {'short': 'First 512×512 image (loads weights)', 'repeat': 'Warm 512×512 replay'}
-# ASR and TTS also stream over WebSocket; each event is timed from the send it answers.
+# ASR and TTS also stream over WebSocket; milestones are timed from the send they answer.
 WEBSOCKET = {'websocket': 'WebSocket events'}
 TTS_VOICES = {'base': 'narrator', 'custom': 'ryan', 'design': 'voice-design'}
 TTS_INSTRUCTIONS = 'A clear English voice speaking calmly and naturally.'
@@ -61,30 +61,27 @@ def npu_fallbacks(log_path):
 
 
 def websocket_metrics(events, reference):
-    """Milliseconds from `reference` to each ASR delta and completion, or to each TTS
-    sentence start, binary audio frame and done; cumulative, so a per-event cost shows
-    in every later phase."""
-    metrics, deltas, frames, sentence = {}, 0, {}, None
+    """Milliseconds from `reference` to an ASR transcript's first delta and completion, or
+    to each TTS sentence's first audio frame and the session's end. Cumulative, so a
+    per-token or per-frame cost still shows in the last phase; websocket.jsonl keeps
+    every event."""
+    metrics, sentence = {}, None
     for event in events:
         kind = event.get('type')
         if kind == ASR_DELTA:
-            deltas += 1
-            name = f'delta_{deltas}_ms'
+            name = 'first_delta_ms'
         elif kind == ASR_COMPLETED:
             name = 'completed_ms'
         elif kind == 'audio.start':
             sentence = event['event']['sentence_index']
-            name = f'start_{sentence}_ms'
+            continue
         elif kind == 'audio':
-            frames[sentence] = frames.get(sentence, 0) + 1
-            name = f'audio_{sentence}_{frames[sentence]}_ms'
-        elif kind == 'audio.done':
-            name = f'done_{event["event"]["sentence_index"]}_ms'
+            name = f'first_audio_{sentence}_ms'
         elif kind == 'session.done':
             name = 'session_done_ms'
         else:
             continue
-        metrics[name] = (event['time'] - reference) * 1000
+        metrics.setdefault(name, (event['time'] - reference) * 1000)
     return metrics
 
 
@@ -312,7 +309,7 @@ def summarize(arms):
         if not comparable and unsupported is None:
             diverged.append(label)
         for metric in by['head'][0]['requests'][label]['metrics']:
-            # Arms whose work differs may lack a per-event metric.
+            # Arms whose work differs may lack a metric.
             values = {side: [value(arm, lambda arm: arm['requests'][label]['metrics'].get(metric))
                              for arm in by[side]] for side in by}
             phase = {'group': label, 'key': label + '.' + metric, 'label': metric, **values}

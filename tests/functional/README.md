@@ -114,10 +114,10 @@ uses server-emitted request timings and work counters: ASR `Server-Timing`
 phases, TTS synthesis time and codec/audio work, image prompt encoding, denoising
 and VAE decoding with the size and step count (a first image, which loads the
 weights, and a warm replay), and embedding request duration
-and token/input counts. ASR and TTS arms also time each event of one WebSocket
-session: each transcript delta and the completion from the commit, and each
-sentence's start, binary audio frames and done from the `input.text` send
-(`websocket.jsonl` keeps the events). Other client latency and first-output
+and token/input counts. ASR and TTS arms also time milestones of one WebSocket
+session: the first transcript delta and the completion from the commit, and
+each sentence's first audio frame and the session's end from the `input.text`
+send (`websocket.jsonl` keeps every event). Other client latency and first-output
 observations remain separate. Each request and phase retains every paired
 repeat at the existing 5% and 10-ms thresholds; mismatched work stays
 inconclusive. NPU models

@@ -820,14 +820,14 @@ class TimingTest(unittest.TestCase):
                 service_phases.number(value, 'duration_ms')
 
     def test_websocket_events_are_timed_from_their_send(self):
-        # ASR and TTS WebSocket rows (#1507): one cumulative phase per event.
+        # ASR and TTS WebSocket rows (#1507): cumulative milestones, not every event.
         delta = service_phases.ASR_DELTA
         events = [{'time': 9.0, 'sent': 'input_audio_buffer.commit'},
                   {'time': 10.0, 'type': 'input_audio_buffer.committed', 'event': {}},
                   {'time': 10.25, 'type': delta, 'event': {}}, {'time': 10.5, 'type': delta, 'event': {}},
                   {'time': 11.0, 'type': service_phases.ASR_COMPLETED, 'event': {}}]
         self.assertEqual(service_phases.websocket_metrics(events, 10.0),
-                         {'delta_1_ms': 250, 'delta_2_ms': 500, 'completed_ms': 1000})
+                         {'first_delta_ms': 250, 'completed_ms': 1000})
         events = [{'time': 1.0, 'sent': 'input.text'},
                   {'time': 1.5, 'type': 'audio.start', 'event': {'sentence_index': 0}},
                   {'time': 2.0, 'type': 'audio', 'bytes': 2}, {'time': 2.5, 'type': 'audio', 'bytes': 2},
@@ -837,27 +837,24 @@ class TimingTest(unittest.TestCase):
                   {'time': 4.5, 'type': 'audio.done', 'event': {'sentence_index': 1}},
                   {'time': 5.0, 'type': 'session.done', 'event': {'total_sentences': 2}}]
         self.assertEqual(service_phases.websocket_metrics(events, 1.0), {
-            'start_0_ms': 500, 'audio_0_1_ms': 1000, 'audio_0_2_ms': 1500, 'done_0_ms': 2000,
-            'start_1_ms': 2500, 'audio_1_1_ms': 3000, 'done_1_ms': 3500, 'session_done_ms': 4000})
+            'first_audio_0_ms': 1000, 'first_audio_1_ms': 3000, 'session_done_ms': 4000})
 
     def test_websocket_row_with_different_work_is_inconclusive(self):
         arms = self.arms()
         for arm, deltas in zip(arms, (2, 2, 2, 3)):
-            metrics = {f'delta_{k}_ms': 10.0 * k for k in range(1, deltas + 1)}
             arm['requests']['websocket'] = {'work': {'deltas': deltas},
-                                            'metrics': {**metrics, 'completed_ms': 100.0}}
+                                            'metrics': {'first_delta_ms': 10.0, 'completed_ms': 100.0}}
         phases, diverged = service_phases.summarize(arms)
         self.assertIn('websocket', diverged)
         rows = {p['key']: p for p in phases if p['group'] == 'websocket'}
-        self.assertEqual(set(rows), {'websocket.delta_1_ms', 'websocket.delta_2_ms', 'websocket.completed_ms'})
+        self.assertEqual(set(rows), {'websocket.first_delta_ms', 'websocket.completed_ms'})
         self.assertEqual({p['verdict'] for p in rows.values()}, {'noisy'})
-        # The last head arm's third delta has no base to compare.
-        arms[1]['requests']['websocket']['metrics']['delta_3_ms'] = 30.0
-        arms[3]['requests']['websocket']['metrics'].pop('delta_3_ms')
+        # A metric only the first head arm has gets no base to compare.
+        arms[1]['requests']['websocket']['metrics']['first_audio_2_ms'] = 30.0
         arms[1]['requests']['websocket']['work']['deltas'] = 3
         phases, _ = service_phases.summarize(arms)
-        third = next(p for p in phases if p['key'] == 'websocket.delta_3_ms')
-        self.assertEqual((third['base'], third['head'], third['verdict']), ([None, None], [30.0, None], 'noisy'))
+        extra = next(p for p in phases if p['key'] == 'websocket.first_audio_2_ms')
+        self.assertEqual((extra['base'], extra['head'], extra['verdict']), ([None, None], [30.0, None], 'noisy'))
 
     def test_npu_fallback_fails_the_timing_arm(self):
         with tempfile.TemporaryDirectory() as directory:
