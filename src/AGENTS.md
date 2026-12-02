@@ -31,6 +31,12 @@ its own `AGENTS.md`.
   headers or re-exports at the old path. Only `include/gufo/ext/` forwards.
 - **Unique file names.** A new C++ file name must not exist elsewhere under
   `src/`.
+- **Tests mirror the tree.** A component's tests live in
+  `tests/<layer>/<component>/`, matching `src/<layer>/<component>/`; see
+  [tests/AGENTS.md](../tests/AGENTS.md).
+- **Reviewed checks.** Every component directory has an entry in
+  `tools/ci/review-checks.json`, naming what a reviewer must verify when it
+  changes; `tools/ci/review-risk.py` writes them into the PR review guide.
 - **File size.** A source outside `src/models/` stays under 3000 lines; a
   file already over it has a cap and must not grow.
 - **Rust components.** Each crate is a workspace member linked through

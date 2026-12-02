@@ -1,5 +1,5 @@
 //! The exports through a C host table: null handling, panics, statuses and
-//! early stops. tests/cli/extension_manager_test.cpp drives them from C++.
+//! early stops. tests/ext/extension_manager/extension_manager_test.cpp drives them from C++.
 
 use super::types::*;
 use super::*;

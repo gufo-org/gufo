@@ -321,7 +321,7 @@ buffered reply returns.
 
 The literal-closer cases from #786 (a lone `</invoke>` and a closer before or
 between calls) use the deterministic HTTP fixtures in
-`tests/cli/openai_chat_test.cpp`, with buffered/streamed and whole/bytewise output.
+`tests/serving/api/openai_chat_test.cpp`, with buffered/streamed and whole/bytewise output.
 Qwen27 Q4/Q8 can omit the requested line or call a tool instead, so these parser
 checks must not depend on a model following a request to copy tool markup.
 

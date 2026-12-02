@@ -45,4 +45,5 @@ cmake --build --preset cpu-test --target gufo http_server_test text_generation_s
 ctest --preset cpu-test -R '^(http_server_test|text_generation_scheduler_test|component_text_cache_test|extension_layer_rules_gate)$' --output-on-failure
 ```
 
-Tests for serving code are under `tests/cli/`.
+Tests for serving code are under `tests/serving/<context>/`, matching the
+source directory.

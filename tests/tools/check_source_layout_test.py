@@ -44,6 +44,18 @@ class SourceLayoutTest(unittest.TestCase):
             "src/a/ holds both Rust and C++ sources. Put the C++ facade of a crate in a "
             "child directory (for example cpp/)."])
 
+    def test_mirror_requires_a_source_directory(self):
+        root = self.tree({"src/runtime/cache/store.hpp": "", "src/cli/main.cpp": "",
+                          "tests/runtime/cache/store_test.cpp": "",  # mirrors
+                          "tests/cli/main_test.cpp": "",             # layer root
+                          "tests/runtime/gone/gone_test.cpp": "",    # no source
+                          "tests/core/old_test.cpp": "",             # no layer
+                          "tests/functional/run.py": "",             # shared harness
+                          "tests/models/m/model_test.cpp": ""})      # own tree
+        tests = LAYOUT.tracked_files(root, "tests")
+        self.assertEqual([v.split()[0] for v in LAYOUT.mirror_violations(root, tests)],
+                         ["tests/core/", "tests/runtime/gone/"])
+
     def test_duplicate_names_ratchet(self):
         root = self.tree({
             "src/runtime/cache/store.hpp": "", "src/cli/store.hpp": "",    # recorded
@@ -105,6 +117,7 @@ class SourceLayoutTest(unittest.TestCase):
         rules = json.loads(LAYOUT.BASELINE.read_text(encoding="utf-8"))
         sources = LAYOUT.tracked_sources(ROOT)
         self.assertEqual(LAYOUT.language_mixing(sources), [])
+        self.assertEqual(LAYOUT.mirror_violations(ROOT, LAYOUT.tracked_files(ROOT, "tests")), [])
         self.assertEqual(LAYOUT.duplicate_violations(set(sources), rules)[0], [])
         self.assertEqual(LAYOUT.size_violations(ROOT, set(sources), rules)[0], [])
 

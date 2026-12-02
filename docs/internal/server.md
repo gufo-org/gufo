@@ -1695,9 +1695,9 @@ returns a document's text parts. Runner statuses map to 499 `cancelled`, 400
 `context_length_exceeded` (naming `failed_index`), 400 `invalid_input`, 400
 `unsupported_input` (a part kind the model cannot score, such as an image for a
 text-only model), 500 `rerank_failed` and 503 `device_lost`; a runner that returns the wrong number of scores, or a
-non-finite one, is a 500. `tests/cli/rerank_api_test.cpp` covers the handler
+non-finite one, is a 500. `tests/serving/api/rerank_api_test.cpp` covers the handler
 and service without a socket, and `TestRerankService` in
-`tests/cli/http_server_test.cpp` covers the server.
+`tests/serving/api/http_server_test.cpp` covers the server.
 
 ## Metrics
 

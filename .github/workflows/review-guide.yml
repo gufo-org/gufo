@@ -1,0 +1,54 @@
+name: Review guide
+
+# Writes the review guide of a pull request (tools/ci/review-risk.py) as an
+# artifact. This run has a read-only token, also for forks; the Review guide
+# comment workflow posts the artifact as one PR comment.
+on:
+  pull_request:
+    branches: [ main ]
+    types: [ opened, reopened, synchronize, ready_for_review ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-guide-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guide:
+    name: Write review guide
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The risk ranking and fix rates come from Git history, so fetch all of it.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The checkout is the merge of the pull request into main; diff it
+      # against that merge's main parent, as the PR title workflow does.
+      - name: Write review guide
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p guide
+          {
+            echo '<!-- review-guide -->'
+            python3 tools/ci/review-risk.py --base "$(git rev-parse HEAD^1)" --head HEAD
+            echo
+            echo "<sub>Generated for \`${HEAD_SHA:0:7}\` by \`tools/ci/review-risk.py\`; reviewed checks live in \`tools/ci/review-checks.json\`.</sub>"
+          } > guide/comment.md
+          printf 'pr=%s\nhead=%s\n' "$PR_NUMBER" "$HEAD_SHA" > guide/pr.env
+          cat guide/comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload review guide
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: review-guide
+          path: guide/
+          retention-days: 7

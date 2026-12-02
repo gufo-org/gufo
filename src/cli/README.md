@@ -36,4 +36,4 @@ src/cli/
   1. Create `src/cli/<command>/<command>.hpp` and `<command>.cpp` in `namespace gufo::cli`.
   2. Implement `Run<Command>(std::span<const char* const> args)`.
   3. Register the routing in `src/cli/main.cpp`.
-  4. Add the source files to `CMakeLists.txt` under `add_executable(gufo ...)` and write unit tests in `tests/cli/`.
+  4. Add the source files to `CMakeLists.txt` under `add_executable(gufo ...)` and write unit tests in `tests/cli/<command>/`.

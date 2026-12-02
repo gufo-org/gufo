@@ -27,7 +27,11 @@ Publish capability-neutral embedding contracts (`include/gufo/ext/embeddings.hpp
 
 Describe the contracts and any compatibility or rebuilding implications. Keep
 implementation history, test logs and unrelated changes out of the record.
-Existing merged records remain permanent and immutable. The one-time conversion
+Existing merged records remain permanent and immutable.
+Paths in a record are historical: they were correct when the record merged,
+and later moves do not update them. For example, records before the
+`src/core/` split name `src/core/...` headers. Find a file's current path by
+its name or with `git log --follow`. The one-time conversion
 of the original records to descriptive filenames/headings preserves their
 contract descriptions and does not advance the API revision.
 

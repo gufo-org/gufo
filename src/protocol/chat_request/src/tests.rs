@@ -1,4 +1,4 @@
-//! Decoder tests through a recording host. tests/cli/chat_request_test.cpp
+//! Decoder tests through a recording host. tests/serving/text/chat_request_test.cpp
 //! checks every API through the C++ caller.
 
 use super::*;

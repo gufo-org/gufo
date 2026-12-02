@@ -18,7 +18,7 @@
 #include "tests/models/qwen/hip/support/device.hpp"
 #include "tests/models/qwen/hip/support/device_buffer.hpp"
 #include "tests/models/qwen/support/synthetic_weights.hpp"
-#include "tests/testing/test_common.hpp"
+#include "tests/support/test_common.hpp"
 
 namespace {
 

@@ -139,7 +139,7 @@ qwen::Real real;
             "src/models/other/run.cpp": '#include "src/families/shared/tokens.hpp"\nqwen::Run();\n',
             "src/runtime/cache/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "src/cli/use.cpp": '#include "src/models/qwen/a.hpp"\n',
-            "tests/core/use.cpp": '#include "src/models/qwen/a.hpp"\n',
+            "tests/runtime/sched/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tests/fixtures/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tools/tune.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tools/quality.py": 'MODEL = "qwen27b" # ignored qwen::Comment\n',
@@ -161,7 +161,7 @@ qwen::Real real;
         self.assertEqual(header["unresolved"], ["vector"])
         self.assertIn("tools/tune.cpp", header["consumers"])
         edges = report["cross_owner_counts"]
-        for owner in ("src/runtime/cache", "src/cli", "tests/core", "tests/fixtures", "tools/tune.cpp"):
+        for owner in ("src/runtime/cache", "src/cli", "tests/runtime", "tests/fixtures", "tools/tune.cpp"):
             self.assertIn(f"{owner} -> models/qwen", edges)
         self.assertIn("models/other -> families/shared", edges)
         self.assertEqual(report["namespace_references"], [{
@@ -185,7 +185,7 @@ qwen::Real real;
             "src/runtime/sampling/sampling.hpp": '#include "src/formats/json/cpp/json.hpp"\n',
             "src/formats/json/cpp/json.hpp": "struct Json {};\n",
             "src/cli/serve/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
-            "tests/core/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
+            "tests/runtime/sched/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
