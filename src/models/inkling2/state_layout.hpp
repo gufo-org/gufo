@@ -6,9 +6,9 @@
 // 40 sliding-window visits are window rows (the last 1024). Everything else
 // (conv state, logits of the last token, position and block framing) is private
 // state that is valid only at its exact boundary. With a drafter its context
-// rows (DSpark: two window layers and one global layer; DFlash2: five layers
-// with windows of 2048; same row shape) and DSpark's Markov vector join them,
-// so a restored prompt keeps its proposals.
+// rows (DFlash2: five layers with windows of 2048; same row shape) join them,
+// so a restored prompt keeps its proposals, with the unused Markov vector of
+// the removed DSpark drafter (kDraftFBytes), which keeps the component ids.
 //
 // Host-side arithmetic only (no HIP): the engine access lives in
 // SessionStateAccess (state_layout.cpp), the single place that knows how a

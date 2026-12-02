@@ -1,7 +1,7 @@
 // Gufo text runner for Inkling 2 Mini: component cache (cache_adapter.*,
 // state_layout.*) with prefix reuse, RAM and disk cache, --sessions N with
 // per-session memory claims, layered prefill, batched decode across sessions.
-// Speculative decoding: DSpark (--dspark-model), verified exactly (see
+// Speculative decoding: DFlash2 (--dflash-model), verified exactly (see
 // DecodeStep).
 //
 // M5: image input. The mmproj (--mmproj) is encoded by VisionEncoder; the
@@ -43,7 +43,7 @@
 #include <vector>
 
 #include "src/models/inkling2/cache_adapter.hpp"
-#include "src/models/inkling2/dspark_policy.hpp"
+#include "src/models/inkling2/draft_policy.hpp"
 #include "src/models/inkling2/engine.hpp"
 #include "src/models/inkling2/image_cache.hpp"
 #include "src/models/inkling2/text/gguf_meta.hpp"
@@ -121,11 +121,11 @@ public:
   /// The request's images (set by SetPromptContext; null for a text-only
   /// prompt).
   std::shared_ptr<const Inkling2PromptContext> prompt;
-  /// DSpark: the token a cycle selected after its last kept row (drawing from
+  /// Drafting: the token a cycle selected after its last kept row (drawing from
   /// the request's sampler) but did not emit; the next cycle emits it first,
   /// and SelectNext returns it. Per request.
   std::optional<g::TextDecodeSelection> pending;
-  DsparkBackoff backoff;
+  DraftBackoff backoff;
   /// Copy drafts: the request's committed tokens (prompt and generated, valid
   /// when `history_ok`) and their index. They only propose: every token is
   /// still the one verification selects. Per request.
@@ -335,13 +335,10 @@ public:
       return t ? static_cast<g::TextRunnerToken>(*t)
                : g::TextRunnerToken{0xFFFFFFFFu};
     };
-    if (engine_->has_drafter() && engine_->drafter()->dflash2()) {
-      cal_ = DsparkCalibration::Dflash2(false);
-      cal_coupled_ = DsparkCalibration::Dflash2(true);
-      dflash2_ = true;
-    } else {
-      costs_ = costs_.Dspark();
-      costs_batch_ = costs_batch_.Dspark();
+    if (engine_->has_drafter()) {
+      cal_ = DraftCalibration::Dflash2(false);
+      cal_coupled_ = DraftCalibration::Dflash2(true);
+      has_drafter_ = true;
     }
     t_header_ = id(d::kHeader);
     t_text_ = id(d::kContentText);
@@ -364,8 +361,8 @@ public:
     d.capabilities.prefix_reuse = true;
     d.capabilities.in_pass_checkpoint = true;
     d.capabilities.max_in_pass_checkpoints = Engine::kMaxPassCheckpoints;
-    // A lone decoding request runs DecodeStep (with DSpark several tokens a
-    // step; greedy rows' argmax on the device); concurrent ones keep batched
+    // A lone decoding request runs DecodeStep (with the drafter several tokens
+    // a step; greedy rows' argmax on the device); concurrent ones keep batched
     // one-token steps.
     d.capabilities.multi_token_decode = engine_->batch_capable();
     d.capabilities.batched_multi_token_decode = engine_->batch_capable();
@@ -1000,7 +997,7 @@ public:
       g::TextRunnerState& state,
       sampling::SamplerState& sampler) const override {
     auto& st = Require(state);
-    if (st.pending) {  // a DSpark cycle drew it already
+    if (st.pending) {  // a draft cycle drew it already
       auto sel = std::move(*st.pending);
       st.pending.reset();
       return sel;
@@ -1181,7 +1178,7 @@ public:
   /// ms a row; a selection thread woken for one row takes about 1 ms);
   /// more are spread over the selection threads.
   static constexpr std::size_t kSerialRows = 3;
-  /// Rows of an ordinary DSpark verification (the anchor and seven drafts).
+  /// Rows of an ordinary draft verification (the anchor and seven drafts).
   static constexpr int kNarrowRows = Drafter::kMaxDraft + 1;
   template<class F>
   void ForEachLane(std::size_t n, std::size_t sampled, F&& f) const {
@@ -1284,7 +1281,7 @@ public:
     if (limit == 0 || !st.copy_backoff.Copy())
       return 0;
     const std::size_t next = st.history.size();
-    const std::size_t window = engine_->drafter()->window_rows();
+    const std::size_t window = Drafter::kWindow;
     const auto m = st.lookup.Find(
         st.history, {}, kFarMinMatch,
         [&](std::size_t source) { return next - source >= window; });
@@ -1319,7 +1316,7 @@ public:
     st.lookup.Extend(st.history, false);
     const bool backing_off = st.copy_backoff.skip > 0;  // one skip per step
     int n = CopyAfter(st, {}, limit, drafts, start);
-    if (n == 0 && dflash2_ && !backing_off)
+    if (n == 0 && has_drafter_ && !backing_off)
       n = CopyFar(st, limit, drafts, start);
     for (int j = 0; j < n; ++j)
       conf[j] = 0.95F;  // the bin of an established copy
@@ -1520,10 +1517,10 @@ public:
     return keep;
   }
 
-  /// DSpark cycle: the anchor (the pending token, or a selection from the
+  /// Draft cycle: the anchor (the pending token, or a selection from the
   /// session's logits) is emitted, the drafter proposes up to seven tokens
   /// after it, and one Engine::Verify step evaluates the anchor and the first
-  /// W proposals (W from ChooseDsparkWidth); Resolve keeps the proposals the
+  /// W proposals (W from ChooseDraftWidth); Resolve keeps the proposals the
   /// request's own selections confirm. So every emitted token and draw is the
   /// one plain decoding gives.
   [[nodiscard]] g::TextDecodeStep DecodeStep(
@@ -1586,7 +1583,7 @@ public:
         copy_only = true;
       }
     }
-    if (copy_width == 0 && lookup_ready && greedy && dflash2_) {
+    if (copy_width == 0 && lookup_ready && greedy && has_drafter_) {
       const int c = CopyFar(
           st,
           std::min<std::size_t>(
@@ -1605,15 +1602,15 @@ public:
           drafts, conf, &copy_start);
       if (c > 0) {
         const std::lock_guard lock(dsp_mutex_);
-        copy_width = ChooseDsparkWidth(conf, c, cal_copy_sampled_, costs_, 0.0);
+        copy_width = ChooseDraftWidth(conf, c, cal_copy_sampled_, costs_, 0.0);
         copy_only = copy_width > 0;
         copy_conf = copy_only;
       }
     }
     const bool copied = copy_width > 0;
-    DsparkCalibration& cal = copy_only && sampled ? cal_copy_sampled_
-                             : mode.coupled       ? cal_coupled_
-                                                  : cal_;
+    DraftCalibration& cal = copy_only && sampled ? cal_copy_sampled_
+                            : mode.coupled       ? cal_coupled_
+                                                 : cal_;
     if (!copied && budget > 0 && engine_->DraftReady(ss) &&
         st.backoff.Draft()) {
       n = static_cast<int>(std::min<std::size_t>(
@@ -1623,7 +1620,7 @@ public:
             ss, static_cast<std::int32_t>(a), n, drafts, conf,
             [&](int i, const float* p) {
               const std::lock_guard lock(dsp_mutex_);
-              return ChooseDsparkWidth(p, i, cal, costs_) == i;
+              return ChooseDraftWidth(p, i, cal, costs_) == i;
             },
             mode.coupled ? &mode.cp : nullptr);
     }
@@ -1635,7 +1632,7 @@ public:
         costs_.ObserveDraft(
             n, std::chrono::duration<double, std::milli>(t1 - t0).count());
       width = copied  ? copy_width
-              : n > 0 ? ChooseDsparkWidth(conf, n, cal, costs_)
+              : n > 0 ? ChooseDraftWidth(conf, n, cal, costs_)
                       : 0;
     }
     if (!copied && lookup_ready && greedy) {
@@ -1772,7 +1769,7 @@ public:
   /// Several requests: their anchors (the pending token, or a selection from
   /// the session's logits) are emitted, each drafts after its anchor, and one
   /// Engine::VerifyBatch step evaluates every anchor and the proposals the
-  /// joint width policy keeps (ChooseDsparkBatchWidths: rows go to the
+  /// joint width policy keeps (ChooseDraftBatchWidths: rows go to the
   /// drafts most likely to survive while they pay for their share of the
   /// step); Resolve then keeps, per request, the proposals its own
   /// selections confirm. Without proposals the step is a batched one-token
@@ -1804,7 +1801,7 @@ public:
       std::size_t copy_start = 0;
     };
     std::vector<Lane> lanes;
-    const auto cal_of = [this](const Lane& l) -> DsparkCalibration* {
+    const auto cal_of = [this](const Lane& l) -> DraftCalibration* {
       return l.copied         ? (l.sampled ? &cal_copy_sampled_ : &cal_copy_)
              : l.mode.coupled ? &cal_coupled_
                               : &cal_;
@@ -1858,7 +1855,7 @@ public:
           // row costs the DFlash2 drafter's head a row (up to 32 in all keep
           // the 2-bit head)
           const int share =
-              dflash2_ ? std::max(2, std::min(2 * room / B, 32 / B)) : room;
+              has_drafter_ ? std::max(2, std::min(2 * room / B, 32 / B)) : room;
           const int limit = static_cast<int>(std::min<std::size_t>(
               {max_draft_, l.budget, engine_->VerifyRows(*l.ss) - 1,
                static_cast<std::size_t>(std::max(std::min(room, share), 0))}));
@@ -1883,7 +1880,7 @@ public:
           if (!draft || !engine_->DraftReady(*l.ss))
             continue;
           l.n = limit;
-          const DsparkCalibration* cal = l.mode.coupled ? &cal_coupled_ : &cal_;
+          const DraftCalibration* cal = l.mode.coupled ? &cal_coupled_ : &cal_;
           reqs.push_back({.session = l.ss,
                           .anchor = l.anchor,
                           .n = l.n,
@@ -1936,13 +1933,13 @@ public:
       const std::lock_guard lock(dsp_mutex_);
       const float* p[Engine::kMaxDecodeBatch];
       int n[Engine::kMaxDecodeBatch], w[Engine::kMaxDecodeBatch];
-      const DsparkCalibration* c[Engine::kMaxDecodeBatch];
+      const DraftCalibration* c[Engine::kMaxDecodeBatch];
       for (int k = 0; k < nl; ++k) {
         p[k] = lanes[k].conf;
         n[k] = lanes[k].n;
         c[k] = cal_of(lanes[k]);
       }
-      ChooseDsparkBatchWidths(nl, p, n, c, costs_batch_, draft_ms, w);
+      ChooseDraftBatchWidths(nl, p, n, c, costs_batch_, draft_ms, w);
       for (int k = 0; k < nl; ++k)
         lanes[k].width = w[k];
     }
@@ -2199,7 +2196,7 @@ public:
               l.st->copy_backoff.Observe(l.width, static_cast<int>(keep) - 1);
             }
             const std::lock_guard lock(dsp_mutex_);
-            DsparkCalibration& cal = *cal_of(l);
+            DraftCalibration& cal = *cal_of(l);
             for (int j = 0; j < l.width && j < static_cast<int>(keep); ++j)
               cal.Observe(l.conf[j], j + 1 < static_cast<int>(keep));
           } catch (...) {
@@ -2310,18 +2307,18 @@ private:
   mutable hipStream_t vision_stream_ = nullptr;
   g::TextRunnerToken t_header_{}, t_text_{}, t_thinking_{}, t_end_message_{},
       t_invoke_{};
-  // DSpark width policy, shared by the requests
+  // Draft width policy, shared by the requests
   mutable std::mutex dsp_mutex_;
-  mutable DsparkCalibration cal_, cal_coupled_;
+  mutable DraftCalibration cal_, cal_coupled_;
   // copied proposals (prompt lookup) of greedy and of sampled requests
-  mutable DsparkCalibration cal_copy_, cal_copy_sampled_;
+  mutable DraftCalibration cal_copy_, cal_copy_sampled_;
   mutable double plain_greedy_ms_ = 20.2, plain_sampled_ms_ = 20.8;
-  mutable DsparkCosts costs_;
+  mutable DraftCosts costs_;
   // batched cycles: costs by total rows (several sessions' rows; plain batched
   // steps too) and a back-off per batch width
-  mutable DsparkCosts costs_batch_ = DsparkCosts::Batched();
-  bool dflash2_ = false;  // the drafter is DFlash2's
-  mutable std::array<DsparkBackoff, Engine::kMaxDecodeBatch + 1>
+  mutable DraftCosts costs_batch_ = DraftCosts::Batched();
+  bool has_drafter_ = false;  // a DFlash2 drafter is attached
+  mutable std::array<DraftBackoff, Engine::kMaxDecodeBatch + 1>
       batch_backoff_{};
   // measured plain batched steps by request count (0: none yet)
   mutable std::array<double, Engine::kMaxDecodeBatch + 1> plain_batch_ms_{};
@@ -2389,8 +2386,7 @@ cache::Identity BuildIdentity(const ext::TextRunnerOptions& options,
      << "adapters=none\n";
   // A drafter's context rows are part of the checkpoints.
   if (engine.has_drafter())
-    id << (engine.drafter()->dflash2() ? "speculative=dflash2:"
-                                       : "speculative=dspark:")
+    id << "speculative=dflash2:"
        << (draft_fingerprint.empty() ? "process" : draft_fingerprint) << '\n';
   else
     id << "speculative=none\n";
@@ -2426,21 +2422,24 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
       }
       reader = std::move(opened);
     }
-    const bool dflash2 =
-        options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
-    // Both drafters run behind the same speculative loop (Engine::Propose).
-    const bool dspark = dflash2 || options.speculative.backend ==
-                                       ext::TextSpeculativeBackend::kDSpark;
-    if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
-        !dspark) {
+    if (options.speculative.backend == ext::TextSpeculativeBackend::kDSpark) {
       if (error)
-        *error = "inkling2: the speculative backends are dspark and dflash2";
+        *error =
+            "inkling2: the DSpark drafter was removed; use DFlash2 "
+            "(--dflash-model Inkling-2-Mini-DFlash2-Q4_K_M.gguf)";
       return nullptr;
     }
-    if (dspark && options.speculative.draft_model_path.empty()) {
+    const bool dflash2 =
+        options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
+    if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
+        !dflash2) {
       if (error)
-        *error = dflash2 ? "inkling2: DFlash2 needs --dflash-model"
-                         : "inkling2: DSpark needs --dspark-model";
+        *error = "inkling2: the speculative backend is dflash2";
+      return nullptr;
+    }
+    if (dflash2 && options.speculative.draft_model_path.empty()) {
+      if (error)
+        *error = "inkling2: DFlash2 needs --dflash-model";
       return nullptr;
     }
     const std::uint32_t max_context =
@@ -2458,7 +2457,7 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
         *error = why;
       return nullptr;
     }
-    if (dspark &&
+    if (dflash2 &&
         !engine->AttachDrafter(options.speculative.draft_model_path, &why)) {
       if (error)
         *error = "inkling2: " + why;
@@ -2484,7 +2483,7 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
       }
     }
     std::string draft_fingerprint;
-    if (dspark && !fingerprint.empty()) {
+    if (dflash2 && !fingerprint.empty()) {
       try {
         core::GgufOpenOptions draft_open;
         draft_open.allow_unsized_tensors = true;
@@ -2525,7 +2524,7 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
     }
     // --draft-tokens (the provider's default: the drafter's whole block)
     const int max_draft =
-        dspark ? static_cast<int>(options.speculative.max_draft_tokens) : 0;
+        dflash2 ? static_cast<int>(options.speculative.max_draft_tokens) : 0;
     return std::make_shared<Inkling2Runner>(
         std::shared_ptr<Engine>(std::move(engine)), std::move(tok), max_context,
         identity, durable, std::move(vision), std::move(vision_identity),

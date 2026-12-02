@@ -36,23 +36,6 @@
           }
         ]
       },
-      "dspark": {
-        "source": {
-          "hf": "unsloth/Inkling-2-Mini-GGUF",
-          "revision": "8078d149286eec7193795413b9e0643da6d11fa1"
-        },
-        "include": [
-          "dspark-Inkling-2-Mini-Q8_0.gguf"
-        ],
-        "exclude": [],
-        "files": [
-          {
-            "path": "dspark-Inkling-2-Mini-Q8_0.gguf",
-            "size": 503889952,
-            "sha256": "3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0"
-          }
-        ]
-      },
       "dflash2": {
         "source": {
           "hf": "gufo-org/Inkling-2-Mini-DFlash2-GGUF",

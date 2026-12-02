@@ -11,9 +11,9 @@
 #include <vector>
 
 #include "src/models/inkling2/hip/dflash2.hpp"
-#include "src/models/inkling2/hip/dspark.hpp"
 #include "src/models/inkling2/hip/fast.hpp"
 #include "src/models/inkling2/hip/kernels.hpp"
+#include "src/models/inkling2/hip/q8_ops.hpp"
 
 namespace gufo::models::inkling2 {
 namespace {
@@ -112,9 +112,9 @@ void Gemv(hipStream_t s, Drafter::D2& D, int n, const Mat* w, const int* m,
         break;
       if (type == GgmlType::kQ8_0) {
         if (!q8)
-          dsp::QuantQ8(s, x16, rows, k, D.qa8, D.qs8);
+          q8::QuantQ8(s, x16, rows, k, D.qa8, D.qs8);
         q8 = true;
-        dsp::Gemv8NQ(s, c, p, mm, k, yy, rows, D.qa8, D.qs8);
+        q8::Gemv8NQ(s, c, p, mm, k, yy, rows, D.qa8, D.qs8);
       } else {
         d2::GemvK(s, static_cast<int>(type), c, p, mm, k, x16, yy, rows, D.qa,
                   D.qs, D.xs, D.xs16, kquant);
@@ -169,6 +169,11 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
     const GgufReader& r = *D.reader;
     if (r.GetMetadataString("general.architecture").value_or("") != "dflash")
       throw std::runtime_error("not a DFlash2 GGUF");
+    if (r.FindTensor("selector_hidden.weight") == nullptr &&
+        r.GetMetadataUint32("dflash.block_count") == 3u)
+      throw std::runtime_error(
+          "a DSpark drafter; Inkling 2 Mini drafts with DFlash2 "
+          "(Inkling-2-Mini-DFlash2-Q4_K_M.gguf) only");
     auto u32 = [&](const char* k) { return r.GetMetadataUint32(k); };
     if (u32("dflash.block_count") != 5u ||
         u32("dflash.embedding_length") != 2304u ||
@@ -196,8 +201,8 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
         ids.assign(v->begin(), v->end());
       else if (vi)
         ids = *vi;
-      // the inputs of visits 5, 23 and 41 and the final norm (the DSpark
-      // drafter's features)
+      // the inputs of visits 5, 23 and 41 and the final norm (the features
+      // the engine captures)
       if (ids != std::vector<std::int64_t>{5, 23, 41, 48})
         throw std::runtime_error("unsupported DFlash2 target layers");
     }
@@ -312,8 +317,8 @@ bool Drafter::OpenDflash2(const std::string& path, const Target& target,
     // The mask row: the target's normed embedding of the mask token.
     Check(hipMemcpy(D.d_anchor, &D.mask_id, sizeof(int), hipMemcpyHostToDevice),
           "mask");
-    dsp::Embed(nullptr, target.token_embd, target.token_embd_norm, D.d_anchor,
-               D.y, D.layer[0].attn_norm, D.x, D.h, D.h16, D.eps);
+    q8::Embed(nullptr, target.token_embd, target.token_embd_norm, D.d_anchor,
+              D.y, D.layer[0].attn_norm, D.x, D.h, D.h16, D.eps);
     Check(hipMemcpy(D.mask, D.x, kE * sizeof(float), hipMemcpyDeviceToDevice),
           "mask");
     Check(hipDeviceSynchronize(), "mask");
@@ -361,8 +366,8 @@ void Drafter::D2Inject(hipStream_t s, std::span<const Rows> rows) {
       if (kq_fc)
         d2::QuantF32(s, p.f, p.n, d2::kFeat, Kq(D, true), off);
       else
-        dsp::ToHalf(s, p.f, static_cast<std::size_t>(p.n) * kFeatureFloats,
-                    D.f16 + static_cast<std::size_t>(off) * kFeatureFloats);
+        q8::ToHalf(s, p.f, static_cast<std::size_t>(p.n) * kFeatureFloats,
+                   D.f16 + static_cast<std::size_t>(off) * kFeatureFloats);
       off += p.n;
     }
     Gemv(s, D, D.fc, kE, d2::kFeat, D.f16, D.c, m, kq_fc);
@@ -548,7 +553,7 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
       aa.pos = D.d_pos + g;
       // block row 0 sees keys within 2047 positions (the checkpoint's
       // q - k < 2048); later rows reach as far
-      aa.window = static_cast<int>(kD2Window) - 1;
+      aa.window = static_cast<int>(kWindow) - 1;
       aa.first = static_cast<int>(st.first);
       aa.ws = D.wsa;
       aa.out16 = kq_o ? nullptr : D.o16 + row(g) * d2::kQ;
@@ -617,8 +622,8 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
     d2::Rescore(s, D.target.output, hh, D.cand_i, hrows, D.cand_x);
     d2::Top16OfList(s, D.cand_x, D.cand_i, hrows, D.tk_vals, D.tk_ids);
   } else {
-    dsp::Gemv8(s, D.target.output, D.head_rows, kE, hh, D.logits, hrows, D.qa,
-               D.qs);
+    q8::Gemv8(s, D.target.output, D.head_rows, kE, hh, D.logits, hrows, D.qa,
+              D.qs);
     d2::TopK(s, D.logits, D.head_rows, D.target.vocab, hrows, D.tk_ws,
              D.tk_vals, D.tk_ids);
   }
@@ -683,6 +688,47 @@ void Drafter::D2ProposeBatch(hipStream_t s, std::span<Request> req) {
       std::memcpy(rq.confidence, conf, static_cast<std::size_t>(done) * 4);
     rq.done = done;
   }
+}
+
+std::unique_ptr<Drafter> Drafter::Open(const std::string& path,
+                                       const Target& target,
+                                       std::string* error) {
+  std::unique_ptr<Drafter> d(new Drafter());
+  if (!d->OpenDflash2(path, target, error))
+    return nullptr;
+  return d;
+}
+
+Drafter::~Drafter() = default;
+
+void Drafter::Inject(hipStream_t s, State& st, const float* feats,
+                     std::size_t pos0, int n) {
+  const Rows r{.st = &st, .feats = feats, .pos0 = pos0, .n = n};
+  D2Inject(s, std::span<const Rows>(&r, 1));
+}
+
+void Drafter::InjectRows(hipStream_t s, std::span<const Rows> rows) {
+  D2Inject(s, rows);
+}
+
+int Drafter::Propose(hipStream_t s, State& st, std::int32_t anchor,
+                     std::size_t pos, int n, std::int32_t* out,
+                     float* confidence, const More& more,
+                     const Coupled* coupled) {
+  Request r{.st = &st,
+            .anchor = anchor,
+            .pos = pos,
+            .n = n,
+            .out = out,
+            .confidence = confidence,
+            .more = more ? &more : nullptr,
+            .coupled = coupled};
+  ProposeBatch(s, std::span<Request>(&r, 1));
+  return r.done;
+}
+
+void Drafter::ProposeBatch(hipStream_t s, std::span<Request> req) {
+  D2ProposeBatch(s, req);
 }
 
 }  // namespace gufo::models::inkling2

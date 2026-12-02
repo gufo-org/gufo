@@ -1,6 +1,5 @@
-// Kernels of the Inkling 2 Mini DFlash2 drafter (see ../dflash2.hpp). The
-// weight GEMVs, embedding, residual norms, SwiGLU and context K/V stores are
-// the DSpark drafter's (dspark.hpp).
+// Kernels of the Inkling 2 Mini DFlash2 drafter (see ../dflash2.hpp). Its
+// Q8_0 GEMVs and the mask row's embedding are q8_ops.hpp's.
 #pragma once
 
 #include <hip/hip_runtime.h>
@@ -33,7 +32,7 @@ void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
 /// The block rows of `sessions` sessions in one launch: session g's row 0 =
 /// rms_norm(token_embd[anchor[g]]) * tok_norm (Q8_0 rows), rows 1..7 = mask,
 /// at rows 8g..8g+7 of x; h = rms_norm(x) * w (F32, F16 and/or q). The
-/// arithmetic of dsp::Embed.
+/// arithmetic of q8::Embed.
 void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            const int* anchor, const float* mask, const float* w, float* x,
            float* h, _Float16* h16, int sessions, float eps,
