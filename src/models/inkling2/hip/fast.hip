@@ -1775,12 +1775,11 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
     o.z *= scale * w.z;
     o.w *= scale * w.w;
   }
-  float* ob = q < 4 && j.outq[q]
-                  ? j.outq[q] + toff
-                  : j.out +
-                        (j.ostride ? (size_t)tok * j.ostride
-                                   : (size_t)tok * j.nq * 2304) +
-                        (size_t)q * 2304;
+  float* ob = q < 4 && j.outq[q] ? j.outq[q] + toff
+                                 : j.out +
+                                       (j.ostride ? (size_t)tok * j.ostride
+                                                  : (size_t)tok * j.nq * 2304) +
+                                       (size_t)q * 2304;
   ((float4*)ob)[i] = o;
   if (q < 4 && j.outh[q]) {
     _Float16* hb = static_cast<_Float16*>(j.outh[q]) + toff + 4 * i;
@@ -3539,14 +3538,14 @@ __global__ void __launch_bounds__(64 * RG) k_gemm4(GP3 p, int rgn) {
           p.outh[(size_t)pd * FF + j] =
               (_Float16)situ(facc[t][0][i] * esc, facc[t][1][i] * esc);
         } else {
-          float w = p.posw[pd] * esc;
-          // One row per (token, slot) pair; MoeTail adds the 8 slots in a fixed
-          // order. (An f32 atomicAdd here made two identical prefills differ in
-          // the last bits.)
+          // One F16 row per (token, slot) pair, without the routing weight:
+          // MoeTail applies the weights and adds the 8 slots in a fixed order.
+          // (An f32 atomicAdd here made two identical prefills differ in the
+          // last bits.)
           size_t o = (size_t)p.pair[pd] * p.ldo;
           int row = rgi * BM + rg * 32 + ln;
-          p.out[o + row] = w * facc[t][0][i];
-          p.out[o + row + 16] = w * facc[t][1][i];
+          p.outh[o + row] = (_Float16)(esc * facc[t][0][i]);
+          p.outh[o + row + 16] = (_Float16)(esc * facc[t][1][i]);
         }
       }
     __syncthreads();
@@ -3697,7 +3696,7 @@ __global__ void __launch_bounds__(256) k_gu128(GP3 p, int rgn) {
 // epilogue arithmetic per output as k_gemm4<FMT, EPI, ...>.
 template<int FMT, int EPI, int K>
 __device__ __forceinline__ void g128_unit(const GP3& p, int unit, int rgn,
-                                          _Float16* Ws, int* Ps, float* Pw) {
+                                          _Float16* Ws, int* Ps) {
   constexpr int STR = 72, BM = 128, NK = K / 64;
   constexpr size_t RB = FMT == FMT_Q8    ? (K / 32) * 34
                         : FMT == FMT_Q4K ? (K / 256) * 144
@@ -3776,7 +3775,6 @@ __device__ __forceinline__ void g128_unit(const GP3& p, int unit, int rgn,
     if (EPI == 2 && tid < 128) {
       const int pd = start + (tid < n ? tid : 0);
       Ps[tid] = p.pair[pd];
-      Pw[tid] = p.posw[pd];
     }
     gload(0);
     sstore();
@@ -3841,16 +3839,13 @@ __device__ __forceinline__ void g128_unit(const GP3& p, int unit, int rgn,
           continue;
         const int pd = start + pl;
         const size_t prow = EPI == 2 ? (size_t)Ps[pl] * p.ldo : 0;
-        const float pw = EPI == 2 ? Pw[pl] : 0.f;
 #pragma unroll
         for (int r = 0; r < 4; r++) {
           const int row = rgi * BM + cg * 64 + 16 * r + ln;
-          if (EPI == 0) {
+          if (EPI == 0)
             p.out[(size_t)pd * p.ldo + row] = facc[t][r][i];
-          } else {
-            const float w = pw * esc;
-            p.out[prow + row] = w * facc[t][r][i];
-          }
+          else
+            p.outh[prow + row] = (_Float16)(esc * facc[t][r][i]);
         }
       }
   }
@@ -3860,14 +3855,347 @@ template<int FMT, int EPI, int K>
 __global__ void __launch_bounds__(256) k_g128(GP3 p, int rgn) {
   __shared__ _Float16 Ws[128 * 72];
   __shared__ int Ps[EPI == 2 ? 128 : 1];
-  __shared__ float Pw[EPI == 2 ? 128 : 1];
   const int total = *p.nitems * rgn;
   for (int unit = blockIdx.x; unit < total; unit += gridDim.x) {
-    g128_unit<FMT, EPI, K>(p, unit, rgn, Ws, Ps, Pw);
+    g128_unit<FMT, EPI, K>(p, unit, rgn, Ws, Ps);
     __syncthreads();
   }
 }
 
+typedef _Float16 v8hx __attribute__((ext_vector_type(8)));
+
+// MoE gate/up + SITU for 256-token items (Loom's m256 tile): 8 waves; wave w
+// owns 16-token tiles {16*(w>>1) + 64*t, t = 0..3} x 32 channels (gate + up),
+// 16 WMMAs per 16-k step from 8 LDS loads. Activations and dequantised weights
+// both go through LDS. Per output: same operands, same ascending-k WMMA chain
+// as k_gu128, so the results are bit-identical.
+template<int FMT>
+__global__ void __launch_bounds__(256) k_gu256(GP3 p, int rgn) {
+  constexpr int FF = 1152, STR = 72, BM = 256, K = 2304, NK = K / 64;
+  constexpr size_t RB = FMT == FMT_Q8 ? (K / 32) * 34 : (K / 64) * 36;
+  __shared__ _Float16 Xs[BM * STR];
+  __shared__ _Float16 Ws[128 * STR];
+  const int total = *p.nitems * rgn;
+  const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, ln = lane & 15,
+            hi = lane >> 4, cg = wave & 1, wq = wave >> 1;
+  for (int unit = blockIdx.x; unit < total; unit += gridDim.x) {
+    const int item = unit / rgn, rgi = unit % rgn;
+    const int e = p.item_e[item], start = p.item_start[item],
+              n = p.item_n[item];
+    const uint8_t* We = p.W + (size_t)e * p.wexp;
+    const int wr = tid >> 1, wh = tid & 1;
+    const int srow =
+        (((wr >> 4) & 1) ? FF : 0) + rgi * 64 + (wr >> 5) * 16 + (wr & 15);
+    const uint8_t* wp = We + (size_t)srow * RB;
+    // X staging: thread tid stages token row tid (64 k values per step).
+    const int xr = tid;
+    const _Float16* xrow =
+        p.ah + (size_t)p.actrow[start + (xr < n ? xr : 0)] * K;
+    uint32_t raw[9];
+    v8hx xa[8];  // 64 f16 of the next step
+    auto gload = [&](int kb) {
+      if (FMT == FMT_NVFP4) {
+        const uint8_t* b = wp + (size_t)kb * 36;
+        raw[0] = *(const uint32_t*)b;
+        v4u q = *(const v4u_a4*)(b + 4 + 16 * wh);
+        raw[1] = q.x;
+        raw[2] = q.y;
+        raw[3] = q.z;
+        raw[4] = q.w;
+      } else {
+        const uint8_t* b = wp + (size_t)(2 * kb + wh) * 34;
+        raw[0] = *(const uint16_t*)b;
+        v4u a = *(const v4u_a2*)(b + 2), c = *(const v4u_a2*)(b + 18);
+        raw[1] = a.x;
+        raw[2] = a.y;
+        raw[3] = a.z;
+        raw[4] = a.w;
+        raw[5] = c.x;
+        raw[6] = c.y;
+        raw[7] = c.z;
+        raw[8] = c.w;
+      }
+#pragma unroll
+      for (int q = 0; q < 8; q++)
+        xa[q] = *(const v8hx*)(xrow + kb * 64 + 8 * q);
+    };
+    auto sstore = [&]() {
+      _Float16* dst = &Ws[wr * STR + 32 * wh];
+      if (FMT == FMT_NVFP4) {
+#pragma unroll
+        for (int s2 = 0; s2 < 2; s2++) {
+          float ds = ue4m3((raw[0] >> (16 * wh + 8 * s2)) & 0xFFu);
+          *(v16h_a16*)(dst + 16 * s2) =
+              dq_nv16(raw[1 + 2 * s2], raw[2 + 2 * s2], ds);
+        }
+      } else {
+        float d = __half2float(__ushort_as_half((unsigned short)raw[0]));
+        *(v16h_a16*)dst = dq_q8_16((v4u){raw[1], raw[2], raw[3], raw[4]}, d);
+        *(v16h_a16*)(dst + 16) =
+            dq_q8_16((v4u){raw[5], raw[6], raw[7], raw[8]}, d);
+      }
+      _Float16* xd = &Xs[xr * STR];
+#pragma unroll
+      for (int q = 0; q < 8; q++)
+        *(v8hx*)(xd + 8 * q) = xa[q];
+    };
+    v8f facc[4][2][2];  // [token tile][channel tile][gate, up]
+#pragma unroll
+    for (int t = 0; t < 4; t++)
+#pragma unroll
+      for (int c = 0; c < 2; c++)
+        facc[t][c][0] = facc[t][c][1] = (v8f){0, 0, 0, 0, 0, 0, 0, 0};
+    gload(0);
+    sstore();
+    __syncthreads();
+    // Rows are interleaved by 64, so a wave's live tiles are a prefix: one
+    // straight-line body per live-tile count.
+    int ntl = 0;
+#pragma unroll
+    for (int t = 0; t < 4; t++)
+      ntl += wq * 16 + 64 * t < n;
+    auto step = [&](auto ntc) {
+      constexpr int NTL = decltype(ntc)::value;
+#pragma unroll
+      for (int ks = 0; ks < 4; ks++) {
+        v16h a[NTL];
+#pragma unroll
+        for (int t = 0; t < NTL; t++)
+          a[t] = *(const v16h_a16*)&Xs[(wq * 16 + 64 * t + ln) * STR + ks * 16];
+#pragma unroll
+        for (int c = 0; c < 2; c++)
+#pragma unroll
+          for (int g = 0; g < 2; g++) {
+            const v16h bf = *(
+                const v16h_a16*)&Ws[(((2 * cg + c) * 32) + 16 * g + ln) * STR +
+                                    ks * 16];
+#pragma unroll
+            for (int t = 0; t < NTL; t++)
+              facc[t][c][g] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                  a[t], bf, facc[t][c][g]);
+          }
+      }
+    };
+    for (int kb = 0; kb < NK; kb++) {
+      if (kb + 1 < NK)
+        gload(kb + 1);
+      if (ntl == 4)
+        step(std::integral_constant<int, 4>{});
+      else if (ntl == 3)
+        step(std::integral_constant<int, 3>{});
+      else if (ntl == 2)
+        step(std::integral_constant<int, 2>{});
+      else if (ntl == 1)
+        step(std::integral_constant<int, 1>{});
+      __syncthreads();
+      if (kb + 1 < NK) {
+        sstore();
+        __syncthreads();
+      }
+    }
+    const float esc = p.escale ? p.escale[e] : 1.f;
+#pragma unroll
+    for (int t = 0; t < 4; t++)
+#pragma unroll
+      for (int c = 0; c < 2; c++)
+#pragma unroll
+        for (int i = 0; i < 8; i++) {
+          const int pl = wq * 16 + 64 * t + 2 * i + hi;
+          if (pl >= n)
+            continue;
+          const int j = rgi * 64 + (2 * cg + c) * 16 + ln;
+          p.outh[(size_t)(start + pl) * FF + j] =
+              (_Float16)situ(facc[t][c][0][i] * esc, facc[t][c][1][i] * esc);
+        }
+    __syncthreads();
+  }
+}
+
+// Dense (EPI 0) and MoE down (EPI 2) products for 256-token items: 8 waves
+// over 256 tokens x 128 rows; wave w owns 16-token tiles {16*(w>>1) + 64*t}
+// x 64 rows (cg = w & 1): 16 WMMAs per 16-k step from up to 8 LDS loads.
+// Activations and dequantised weights both go through LDS. Same
+// dequantisation, WMMA operand order, ascending-k accumulation and epilogue
+// arithmetic per output as g128_unit, so results are bit-identical.
+template<int FMT, int EPI, int K>
+__device__ __forceinline__ void g256_unit(const GP3& p, int unit, int rgn,
+                                          _Float16* Xs, _Float16* Ws,
+                                          int* Ps) {
+  constexpr int STR = 72, BM = 128, NK = K / 64;
+  constexpr size_t RB = FMT == FMT_Q8    ? (K / 32) * 34
+                        : FMT == FMT_Q4K ? (K / 256) * 144
+                        : FMT == FMT_Q6K ? (K / 256) * 210
+                                         : (K / 64) * 36;
+  const int tid = threadIdx.x, lane = tid & 31, wave = tid >> 5, ln = lane & 15,
+            hi = lane >> 4, cg = wave & 1, wq = wave >> 1;
+  const int item = unit / rgn, rgi = unit % rgn;
+  const int e = p.item_e[item], start = p.item_start[item], n = p.item_n[item];
+  const uint8_t* We = p.W + (size_t)e * p.wexp;
+  const int wr = tid >> 1, wh = tid & 1;
+  const uint8_t* wp = We + (size_t)(rgi * BM + wr) * RB;
+  const int xr = tid;
+  const int xpos = start + (xr < n ? xr : 0);
+  const _Float16* xrow = p.ah + (size_t)(p.actrow ? p.actrow[xpos] : xpos) * K;
+  uint32_t raw[FMT == FMT_Q6K ? 18 : FMT == FMT_Q4K ? 12 : 9];
+  v8hx xa[8];
+  int rkb = 0;
+  auto gload = [&](int kb) {
+    rkb = kb;
+    if (FMT == FMT_Q4K || FMT == FMT_Q6K) {
+      kq_gload<FMT>(wp, kb, wh, raw);
+    } else if (FMT == FMT_NVFP4) {
+      const uint8_t* b = wp + (size_t)kb * 36;
+      raw[0] = *(const uint32_t*)b;
+      v4u q = *(const v4u_a4*)(b + 4 + 16 * wh);
+      raw[1] = q.x;
+      raw[2] = q.y;
+      raw[3] = q.z;
+      raw[4] = q.w;
+    } else {
+      const uint8_t* b = wp + (size_t)(2 * kb + wh) * 34;
+      raw[0] = *(const uint16_t*)b;
+      v4u a = *(const v4u_a2*)(b + 2), c = *(const v4u_a2*)(b + 18);
+      raw[1] = a.x;
+      raw[2] = a.y;
+      raw[3] = a.z;
+      raw[4] = a.w;
+      raw[5] = c.x;
+      raw[6] = c.y;
+      raw[7] = c.z;
+      raw[8] = c.w;
+    }
+#pragma unroll
+    for (int q = 0; q < 8; q++)
+      xa[q] = *(const v8hx*)(xrow + kb * 64 + 8 * q);
+  };
+  auto sstore = [&]() {
+    _Float16* dst = &Ws[wr * STR + 32 * wh];
+    if (FMT == FMT_Q4K || FMT == FMT_Q6K) {
+      kq_sstore<FMT>(raw, rkb, wh, dst);
+    } else if (FMT == FMT_NVFP4) {
+#pragma unroll
+      for (int s2 = 0; s2 < 2; s2++) {
+        float ds = ue4m3((raw[0] >> (16 * wh + 8 * s2)) & 0xFFu);
+        *(v16h_a16*)(dst + 16 * s2) =
+            dq_nv16(raw[1 + 2 * s2], raw[2 + 2 * s2], ds);
+      }
+    } else {
+      float d = __half2float(__ushort_as_half((unsigned short)raw[0]));
+      *(v16h_a16*)dst = dq_q8_16((v4u){raw[1], raw[2], raw[3], raw[4]}, d);
+      *(v16h_a16*)(dst + 16) =
+          dq_q8_16((v4u){raw[5], raw[6], raw[7], raw[8]}, d);
+    }
+    _Float16* xd = &Xs[xr * STR];
+#pragma unroll
+    for (int q = 0; q < 8; q++)
+      *(v8hx*)(xd + 8 * q) = xa[q];
+  };
+  v8f facc[4][4];  // [token tile][16-row tile]
+#pragma unroll
+  for (int t = 0; t < 4; t++)
+#pragma unroll
+    for (int r = 0; r < 4; r++)
+      facc[t][r] = (v8f){0, 0, 0, 0, 0, 0, 0, 0};
+  if (EPI == 2) {
+    const int pd = start + (tid < n ? tid : 0);
+    Ps[tid] = p.pair[pd];
+  }
+  gload(0);
+  sstore();
+  __syncthreads();
+  int ntl = 0;
+#pragma unroll
+  for (int t = 0; t < 4; t++)
+    ntl += wq * 16 + 64 * t < n;
+  auto step = [&](auto ntc) {
+    constexpr int NTL = decltype(ntc)::value;
+#pragma unroll
+    for (int ks = 0; ks < 4; ks++) {
+      v16h a[NTL];
+#pragma unroll
+      for (int t = 0; t < NTL; t++)
+        a[t] = *(const v16h_a16*)&Xs[(wq * 16 + 64 * t + ln) * STR + ks * 16];
+#pragma unroll
+      for (int r = 0; r < 4; r++) {
+        const v16h bf =
+            *(const v16h_a16*)&Ws[(cg * 64 + 16 * r + ln) * STR + ks * 16];
+#pragma unroll
+        for (int t = 0; t < NTL; t++)
+          facc[t][r] =
+              __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[t], bf, facc[t][r]);
+      }
+    }
+  };
+  for (int kb = 0; kb < NK; kb++) {
+    if (kb + 1 < NK)
+      gload(kb + 1);
+    if (ntl == 4)
+      step(std::integral_constant<int, 4>{});
+    else if (ntl == 3)
+      step(std::integral_constant<int, 3>{});
+    else if (ntl == 2)
+      step(std::integral_constant<int, 2>{});
+    else if (ntl == 1)
+      step(std::integral_constant<int, 1>{});
+    __syncthreads();
+    if (kb + 1 < NK) {
+      sstore();
+      __syncthreads();
+    }
+  }
+  const float esc = p.escale ? p.escale[e] : 1.f;
+#pragma unroll
+  for (int t = 0; t < 4; t++)
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+      const int pl = wq * 16 + 64 * t + 2 * i + hi;
+      if (pl >= n)
+        continue;
+      const int pd = start + pl;
+      const size_t prow = EPI == 2 ? (size_t)Ps[pl] * p.ldo : 0;
+#pragma unroll
+      for (int r = 0; r < 4; r++) {
+        const int row = rgi * BM + cg * 64 + 16 * r + ln;
+        if (EPI == 0)
+          p.out[(size_t)pd * p.ldo + row] = facc[t][r][i];
+        else
+          p.outh[prow + row] = (_Float16)(esc * facc[t][r][i]);
+      }
+    }
+}
+
+template<int FMT, int EPI, int K>
+__global__ void __launch_bounds__(256) k_g256(GP3 p, int rgn) {
+  __shared__ _Float16 Xs[256 * 72];
+  __shared__ _Float16 Ws[128 * 72];
+  __shared__ int Ps[EPI == 2 ? 256 : 1];
+  const int total = *p.nitems * rgn;
+  for (int unit = blockIdx.x; unit < total; unit += gridDim.x) {
+    g256_unit<FMT, EPI, K>(p, unit, rgn, Xs, Ws, Ps);
+    __syncthreads();
+  }
+}
+// Sum of the SL slot rows of token t at channel c. The 8 MoE slot rows are
+// F16 without the routing weight: the weights `sw` ([T][8], by pair) apply
+// here, in slot order.
+template<int SL>
+__device__ __forceinline__ float moe_slot_sum(const float* __restrict__ pairs,
+                                              const float* __restrict__ sw,
+                                              size_t t, int c, int C) {
+  if constexpr (SL > 1) {
+    const _Float16* h = reinterpret_cast<const _Float16*>(pairs);
+    float a = sw[t * SL] * (float)h[(t * SL) * C + c];
+#pragma unroll
+    for (int k = 1; k < SL; k++)
+      a += sw[t * SL + k] * (float)h[(t * SL + k) * C + c];
+    return a;
+  }
+  float a = pairs[(t * SL) * C + c];
+#pragma unroll
+  for (int k = 1; k < SL; k++)
+    a += pairs[(t * SL + k) * C + c];
+  return a;
+}
 // MoE tail of a prefill ubatch in one pass: x[t] = sum of the 8 slot rows of
 // token t (slot order, as the old per-token sum), y = post conv of x with the
 // history `state` (as hip::conv_k), cur[t] += y (as hip::add_k). A block takes
@@ -3878,17 +4206,11 @@ template<int SL>
 __global__ void __launch_bounds__(256)
     k_moe_tail(const float* __restrict__ pairs, const float* __restrict__ state,
                const float* __restrict__ w, float* __restrict__ cur, int T,
-               int C, float scale) {
+               int C, float scale, const float* __restrict__ sw) {
   const int c = blockIdx.x * 256 + threadIdx.x, t0 = blockIdx.y * 16;
   if (c >= C)
     return;
-  auto slot_sum = [&](int t) {
-    float a = pairs[((size_t)t * SL) * C + c];
-#pragma unroll
-    for (int k = 1; k < SL; k++)
-      a += pairs[((size_t)t * SL + k) * C + c];
-    return a;
-  };
+  auto slot_sum = [&](int t) { return moe_slot_sum<SL>(pairs, sw, t, c, C); };
   float xin[4];
 #pragma unroll
   for (int i = 0; i < 3; ++i) {
@@ -3923,7 +4245,8 @@ __global__ void __launch_bounds__(256)
 // hip::conv_state_k), the inputs being the slot sums of k_moe_tail.
 template<int SL>
 __global__ void k_moe_tail_state(const float* __restrict__ pairs,
-                                 float* __restrict__ state, int T, int C) {
+                                 float* __restrict__ state, int T, int C,
+                                 const float* __restrict__ sw) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= C)
     return;
@@ -3936,10 +4259,7 @@ __global__ void k_moe_tail_state(const float* __restrict__ pairs,
       nw[j] = old[idx];
     } else {
       const size_t t = idx - 3;
-      float a = pairs[(t * SL) * C + c];
-#pragma unroll
-      for (int k = 1; k < SL; k++)
-        a += pairs[(t * SL + k) * C + c];
+      const float a = moe_slot_sum<SL>(pairs, sw, t, c, C);
       nw[j] = a;
     }
   }
@@ -3951,7 +4271,7 @@ template<int SL>
 __global__ void k_moe_tail_state_capture(const float* __restrict__ pairs,
                                          const float* __restrict__ old_state,
                                          float* __restrict__ dst_state, int T,
-                                         int C) {
+                                         int C, const float* __restrict__ sw) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= C)
     return;
@@ -3961,10 +4281,7 @@ __global__ void k_moe_tail_state_capture(const float* __restrict__ pairs,
       dst_state[(size_t)c * 3 + j] = old_state[(size_t)c * 3 + idx];
     } else {
       const size_t t = idx - 3;
-      float a = pairs[(t * SL) * C + c];
-#pragma unroll
-      for (int k = 1; k < SL; k++)
-        a += pairs[(t * SL + k) * C + c];
+      const float a = moe_slot_sum<SL>(pairs, sw, t, c, C);
       dst_state[(size_t)c * 3 + j] = a;
     }
   }
@@ -4165,6 +4482,9 @@ struct PfArgs {
   float* out;
   _Float16* out16;
 };
+// Pass start positions from which global-layer attention visits its query
+// blocks in reverse order.
+constexpr int kAttnReverseDepth = 12288;
 namespace ia {
 constexpr int PF_KS = HD + 8;  // K tile row stride (halves)
 __device__ __forceinline__ uint32_t as_u32(v2h v) {
@@ -4204,7 +4524,12 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
   const int kvh = blockIdx.y;
   const int hh = w % 3, tt = w / 3, h = kvh * 3 + hh;
   const int q16 = lane & 15, half = lane >> 4;
-  const int tbase = blockIdx.x * 16 * NTT;
+  // Deep global layers run the query blocks last to first (measured with
+  // 4,096-token passes: 30K deep -12%, 60K -14%, 8K equal, shallower slower).
+  const int bx = !a.swa && a.p0 >= kAttnReverseDepth
+                     ? static_cast<int>(gridDim.x - 1 - blockIdx.x)
+                     : static_cast<int>(blockIdx.x);
+  const int tbase = bx * 16 * NTT;
   const int tb = tbase + tt * 16;
   const int t = tb + q16;
   const bool rowvalid = t < a.U;
@@ -5617,7 +5942,19 @@ void GemmDense(hipStream_t s, const void* w, int m, int k, const void* ah,
         "inkling2 fast: dense gemm rows not a multiple of 64");
   const int rgn = m / BM;
   const dim3 grid(it.max_items * rgn);
-  if (it.tile == 128) {
+  if (it.tile == 256) {
+    if (m % 128)
+      throw std::runtime_error(
+          "inkling2 fast: dense gemm rows not a multiple of 128");
+    const int rgn128 = m / 128;
+    const dim3 grid256(it.max_items * rgn128);
+    if (k == 2304)
+      k_g256<FMT_Q8, 0, 2304><<<grid256, 256, 0, s>>>(p, rgn128);
+    else if (k == 3072)
+      k_g256<FMT_Q8, 0, 3072><<<grid256, 256, 0, s>>>(p, rgn128);
+    else
+      throw std::runtime_error("inkling2 fast: unsupported dense gemm K");
+  } else if (it.tile == 128) {
     if (m % 128)
       throw std::runtime_error(
           "inkling2 fast: dense gemm rows not a multiple of 128");
@@ -5724,7 +6061,12 @@ void MoeGuPrefill(hipStream_t s, int fmt, int tile, const void* w,
   p.item_n = ws.item_n;
   p.outh = static_cast<_Float16*>(act16);
   CheckSitu(beta, lb);
-  if (fmt == kFmtNvfp4) {
+  if (tile == 256) {
+    if (fmt == kFmtNvfp4)
+      k_gu256<FMT_NVFP4><<<dim3(max_items * 18), 256, 0, s>>>(p, 18);
+    else
+      k_gu256<FMT_Q8><<<dim3(max_items * 18), 256, 0, s>>>(p, 18);
+  } else if (fmt == kFmtNvfp4) {
     if (tile == 32)
       gu_launch<FMT_NVFP4, 32, 2>(s, p, max_items);
     else if (tile == 128)
@@ -5756,11 +6098,17 @@ void MoeDownPrefill(hipStream_t s, int fmt, int tile, const void* w,
   p.item_start = ws.item_start;
   p.item_n = ws.item_n;
   p.out = pairs;
+  p.outh = reinterpret_cast<_Float16*>(pairs);  // F16 slot rows
   p.ldo = d;
   p.postok = ws.postok;
   p.pair = ws.pair;
   p.posw = ws.posw;
-  if (tile == 128) {
+  if (tile == 256) {
+    if (fmt == kFmtNvfp4)
+      k_g256<FMT_NVFP4, 2, 1152><<<dim3(max_items * 18), 256, 0, s>>>(p, 18);
+    else
+      k_g256<FMT_Q8, 2, 1152><<<dim3(max_items * 18), 256, 0, s>>>(p, 18);
+  } else if (tile == 128) {
     if (fmt == kFmtNvfp4)
       k_g128<FMT_NVFP4, 2, 1152><<<dim3(max_items * 18), 256, 0, s>>>(p, 18);
     else
@@ -5780,25 +6128,25 @@ void MoeDownPrefill(hipStream_t s, int fmt, int tile, const void* w,
 }
 
 void MoeTail(hipStream_t s, const float* pairs, float* state, const float* w,
-             float* cur, int t, int c, float scale) {
+             float* cur, int t, int c, float scale, const float* sw) {
   k_moe_tail<8><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
-      pairs, state, w, cur, t, c, scale);
-  k_moe_tail_state<8><<<(c + 127) / 128, 128, 0, s>>>(pairs, state, t, c);
+      pairs, state, w, cur, t, c, scale, sw);
+  k_moe_tail_state<8><<<(c + 127) / 128, 128, 0, s>>>(pairs, state, t, c, sw);
   Chk("moe_tail");
 }
 void MoeTailStateCapture(hipStream_t s, const float* pairs,
-                         const float* old_state, float* dst_state, int t,
-                         int c) {
+                         const float* old_state, float* dst_state, int t, int c,
+                         const float* sw) {
   k_moe_tail_state_capture<8>
-      <<<(c + 127) / 128, 128, 0, s>>>(pairs, old_state, dst_state, t, c);
+      <<<(c + 127) / 128, 128, 0, s>>>(pairs, old_state, dst_state, t, c, sw);
   Chk("moe_tail_state_capture");
 }
 
 void ConvAdd(hipStream_t s, const float* x, float* state, const float* w,
              float* cur, int t, int c, float scale) {
   k_moe_tail<1><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
-      x, state, w, cur, t, c, scale);
-  k_moe_tail_state<1><<<(c + 127) / 128, 128, 0, s>>>(x, state, t, c);
+      x, state, w, cur, t, c, scale, nullptr);
+  k_moe_tail_state<1><<<(c + 127) / 128, 128, 0, s>>>(x, state, t, c, nullptr);
   Chk("conv_add");
 }
 
@@ -5868,10 +6216,12 @@ void CtlPrefill(hipStream_t s, const CtlPJobs& jobs, int t, float eps) {
     g.j[i] = {c.x, c.ldx, c.msg, c.ldm, c.down, 4608,   2304,  2304,
               1,   c.g64, 64,    0,     c.minv, c.xinv, c.half};
   }
-  // One job has too few token blocks for k_gate_p64's serial chunks; three
-  // jobs keep the GPU busy and k_gate_p64 moves fewer bytes.
+  // One job below 4,096 tokens has too few token blocks for k_gate_p64's
+  // serial chunks (measured, one job: 2,048 tokens 0.37 ms for
+  // k_gate_v2<64, 64> against 0.44; 4,096 tokens 0.81 against 0.70). Same
+  // results either way.
   if (!GateSmall(s, g, t, 64, jobs.n, eps)) {
-    if (jobs.n == 1)
+    if (jobs.n == 1 && t < 4096)
       k_gate_v2<64, 64><<<dim3((t + 63) / 64, 1, 1), 256, 0, s>>>(g, t, eps);
     else
       k_gate_p64<<<dim3((t + 63) / 64, 1, jobs.n), 256, 0, s>>>(g, t, eps);

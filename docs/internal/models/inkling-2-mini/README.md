@@ -229,21 +229,21 @@ token order. One pass gives all seven proposals.
   a 34K-token cold prefill runs at 1,972 tokens/s against 1,978 without the
   waits.
 - **Pass width.** A prompt that no other request can join prefills in passes
-  of up to 4,096 tokens (`Engine::kUbatch`). While a session is free for an
-  arrival, or another one decodes, passes stay at 2,048 tokens
-  (`kSharedPassTokens`, the scheduling profile's `pass_tokens`), so an
-  arrival still waits for at most one 0.9 s pass. Every pass costs about
-  115 ms plus 0.38 ms per token: each visit dequantises every routed expert
-  once, however few tokens it serves. As of November 26, 2026,
-  `inkling2_bench` prefills 2,090 tokens at
-  2,292 tokens/s (2,033 with 2,048-token passes, which needed a second pass
-  for 42 tokens), 4,096 at 2,404 (2,227) and 8,192 at 2,323 (2,177); 8,192-token
-  passes would add 4% at 8,192 tokens and double the scratch again. Against
-  2,048-token passes the server holds 0.5 GiB more GPU memory with one
-  session and 1.8 GiB more with four (33.7 and 36.2 GiB after two 8,192-token
-  prompts): every session's window rings grow by 336 MiB, and the area a
+  of 4,096 tokens (`Engine::kPassStride`), and a remainder of up to 6,144
+  tokens (`Engine::kUbatch`) runs as one pass instead of a full pass plus a
+  short one (`Engine::NextPass`; the runner and the cache's prefill plan use
+  the same rule). While a session is free for an arrival, or another one
+  decodes, passes stay at 2,048 tokens (`kSharedPassTokens`, the scheduling
+  profile's `pass_tokens`), so an arrival still waits for at most one 0.9 s
+  pass. Every pass costs about 115 ms plus 0.38 ms per token: each visit
+  dequantises every routed expert once, however few tokens it serves. As of
+  December 2, 2026, `inkling2_bench` prefills 4,600 tokens at 2,515
+  tokens/s (2,282 as a 4,096-token pass plus a 504-token one) and 9,113 at
+  2,466 (2,262). Every session's window rings hold the window plus 6,144
+  rows: 2,048 rows more than with 4,096-token passes (an estimated
+  0.33 GiB per session), and the pass scratch grows by half. The area a
   pass spills its live rows to while another session prefills in its yield
-  (0.5 GiB) is allocated only when the server has more than one session.
+  is allocated only when the server has more than one session.
 - **Layered prefill.** A pass yields to the decoders between up to 16 visit
   groups, and every decoding session steps in each yield
   (`max_yield_decode_width = Engine::kMaxDecodeBatch`): batched decode and
@@ -344,7 +344,14 @@ the tokenizer's own, for example " cha", "î", "nes" for "chaînes".
 Every optimisation kept the per-output arithmetic: the same dequantisation,
 WMMA operands and ascending-k accumulation, and the same rounding steps (the
 fused MoE tail turns off FMA contraction where the kernels it replaced could
-not contract). The checks are byte comparisons of `inkling2_oracle` dumps
+not contract). One change since December 2, 2026 is not exact:
+prefill writes each (token, slot) MoE down row as F16 without its routing
+weight, and the MoE tail weights and adds the 8 slots in F32 (Loom's layout;
+it halves the bytes the down GEMM writes and the tail reads, +2.5 to 3.2%
+prefill). Against llama.cpp's CPU reference over 9,300 tokens its mean KL
+is 1.574e-3 (1.598e-3 before) with the same 97.95% top-1 agreement; against
+the build before it, 7.6e-4 and 98.8%. Chunk invariance is unchanged: every
+prefill path writes the same F16 rows. The checks are byte comparisons of `inkling2_oracle` dumps
 (logsumexp and top-64 of all 9,300 positions) against the pre-optimisation
 build, for the batched prefill path and the one-token decode path, and
 `inkling2_bench --verify`, which compares batched decode of 2 to 8 sessions with

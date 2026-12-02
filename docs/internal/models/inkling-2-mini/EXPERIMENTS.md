@@ -35,6 +35,12 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Padding tiles of `k_gemm4` skipped by checks inside its product loop (Nov 27) | 16 tokens 82 → 88 ms, 64 tokens 126 → 138 ms: the checks break the straight-line body; a separate body for waves that hold only padding is kept (1 to 2% faster) |
 | Short ubatches at 32K: attention blocks of one or two query tiles, or one head per block (Nov 27) | 16 tokens 111 → 138 ms (one tile or one head), 118 ms (two tiles); 256 tokens 243 → 368 ms: fewer threads move each K/V tile |
 | Attention K/V rows touched 2 to 16 tiles ahead on short ubatches at 32K (Nov 27) | 16 tokens −2%, 256 tokens 243 → 270 ms |
+| Interior attention steps (all 16 keys inside every row's band) as a second straight-line body without masks (Dec 2) | pp2048 to pp32768 −2 to −3%: the duplicated step body costs more than the masks |
+| MoE tail with 32, 64 or 128 tokens per block, or 4 channels per thread with 16-byte loads (Dec 2) | equal: the 3-token halo comes from L2 and the tail already reads at ~210 GB/s |
+| Lazy running maximum in prefill attention (rescale only when a score exceeds it by 5.5; not exact) (Dec 2) | equal on the attention replay at 4K to 60K: the far tiles already skip idle rescales |
+| 256-token MoE gate/up with non-temporal weight loads, or outputs through LDS as 16-byte row stores (Dec 2) | 10% and 9% slower on the replay at 4,096 tokens |
+| 256-token MoE gate/up with expert remainders of ≤128 tokens in the 128-token kernel (Dec 2) | equal within noise |
+| 256-token tiles from 256-token ubatches (Dec 2) | pp256 −3%; kept from 512 tokens |
 
 ## Decode and verification
 

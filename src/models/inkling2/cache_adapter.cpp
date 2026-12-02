@@ -186,7 +186,9 @@ std::vector<Rows> Inkling2CacheAdapter::PlanPrefill(const cache::Slot& slot,
     throw std::invalid_argument("invalid Inkling 2 prefill plan");
   std::vector<Rows> plan;
   while (first < end) {
-    first += std::min<Rows>(end - first, plan_step_);
+    first +=
+        std::min<Rows>({end - first, plan_step_,
+                        static_cast<Rows>(engine_->NextPass(end - first))});
     plan.push_back(first);
   }
   return plan;

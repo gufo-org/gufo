@@ -399,6 +399,8 @@ struct Engine::Impl {
   static constexpr int kFusedCtlNormTokens = 512;
   static constexpr int kWideTileTokens =
       256;  // ubatches at least this long use 128-token GEMM tiles
+  // ... and from this length 256-token tiles (dense and routed experts)
+  static constexpr int kTile256Tokens = 512;
   // token strides (floats) of the decode buffers
   static constexpr int kSIn = 3 * kEmbd;   // d_in, d_mixed
   static constexpr int kSCtl = 4 * kEmbd;  // d_ctl, d_msgs
@@ -1316,11 +1318,12 @@ struct Engine::Impl {
           float* dst =
               cp.conv + static_cast<std::size_t>(slot_idx) * kConvChannels * 3;
           fs::MoeTailStateCapture(s, ye, cs + kConvOffFfn * 3,
-                                  dst + kConvOffFfn * 3, cp.local_t, kEmbd);
+                                  dst + kConvOffFfn * 3, cp.local_t, kEmbd,
+                                  wts);
         }
       }
       fs::MoeTail(s, ye, cs + kConvOffFfn * 3, DF(L.ffn_post_conv), cur, T,
-                  kEmbd, 1.0f / std::sqrt(5.0f));
+                  kEmbd, 1.0f / std::sqrt(5.0f), wts);
     } else {
       if (ubatch_cps != nullptr) {
         for (const auto& cp : *ubatch_cps) {
@@ -1342,7 +1345,9 @@ struct Engine::Impl {
   /// Work items of a dense GEMM over the T tokens of the running ubatch (tiles
   /// of 64 tokens). Tokens per dense GEMM item: long ubatches use the 128-token
   /// kernel.
-  int DenseTile() const { return T >= kWideTileTokens ? 128 : 64; }
+  int DenseTile() const {
+    return T >= kTile256Tokens ? 256 : T >= kWideTileTokens ? 128 : 64;
+  }
   fs::GemmItems DenseItems() {
     const int tile = DenseTile();
     return {dn_nitems, dn_ie, dn_is, dn_in, (T + tile - 1) / tile, tile};
@@ -1389,7 +1394,7 @@ struct Engine::Impl {
                      cfg->expert_weights_scale);
     const int P = T * K;
     if (F.moe >= 0) {
-      const int tile = T >= 512 ? 128 : 32;
+      const int tile = T >= kTile256Tokens ? 256 : T >= 512 ? 128 : 32;
       const int max_items = (P + tile - 1) / tile + E;
       fs::MoeRoute(s, ids_d, wts, P, tile, mws);  // h's F16 copy is in p_h16
       if (side)
@@ -3140,9 +3145,10 @@ bool Engine::CanCaptureInPass(std::size_t offset, std::size_t consumed,
                               std::size_t boundary) const {
   if (consumed == 0 || boundary <= offset || boundary >= offset + consumed)
     return false;
-  const std::size_t u_idx = (boundary - offset - 1) / ubatch_;
-  const std::size_t u_start = offset + u_idx * ubatch_;
-  const std::size_t u_end = std::min(offset + consumed, u_start + ubatch_);
+  // The pass holding `boundary`: the passes Forward runs over `consumed`.
+  std::size_t u_end = offset + NextPass(consumed);
+  while (u_end < boundary)
+    u_end += NextPass(offset + consumed - u_end);
   if (boundary == u_end)
     return true;
   // Every sliding-window ring holds `ring_rows()` rows; rows needed at
@@ -3186,7 +3192,9 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
   Impl::YieldRun* yr = nullptr;
   if (yield != nullptr &&
       ((yield->groups >= 2 && yield->yield) || yield->cancelled)) {
-    const std::size_t ubatches = (tokens.size() + ubatch_ - 1) / ubatch_;
+    std::size_t ubatches = 0;
+    for (std::size_t d = 0; d < tokens.size(); d += NextPass(tokens.size() - d))
+      ++ubatches;
     run.spec = yield;
     run.lock = &lock;
     run.total = ubatches * 48;
@@ -3210,7 +3218,7 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
   std::size_t next_cp = 0;
   const std::size_t start_pos = s.pos_;
   while (done < tokens.size()) {
-    const std::size_t n = std::min<std::size_t>(ubatch_, tokens.size() - done);
+    const std::size_t n = NextPass(tokens.size() - done);
     const std::size_t u_start = s.pos_;
     const std::size_t u_end = u_start + n;
     const std::size_t cp_from = next_cp;  // checkpoints at or after u_start

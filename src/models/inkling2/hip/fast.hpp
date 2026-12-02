@@ -320,7 +320,7 @@ struct GemmItems {  // work-item list for a dense GEMM over T tokens (built on
   const int* item_start;
   const int* item_n;
   int max_items;
-  int tile = 64;  // tokens per item: 64 or 128
+  int tile = 64;  // tokens per item: 64, 128 or 256
 };
 struct MoeWs {  // device scratch of the expert grouping
   int *cnt, *goff, *fill, *nitems, *item_e, *item_start, *item_n, *postok,
@@ -364,8 +364,9 @@ void MoeRoute(hipStream_t s, const int* ids, const float* wts, int p, int tile,
 void MoeGuPrefill(hipStream_t s, int fmt, int tile, const void* w,
                   const float* escale, const void* ah, void* act16,
                   const MoeWs& ws, int max_items, float beta, float lb, int ff);
-/// Weighted output rows of every (token, slot) pair into `pairs` [ntok * 8][d];
-/// MoeTail sums them per token in slot order (deterministic).
+/// Output rows of every (token, slot) pair into `pairs` as F16 [ntok * 8][d],
+/// without the routing weight; MoeTail weights and sums them per token in slot
+/// order (deterministic).
 void MoeDownPrefill(hipStream_t s, int fmt, int tile, const void* w,
                     const float* escale, const void* act16, float* pairs,
                     const MoeWs& ws, int max_items, int d);
@@ -393,15 +394,15 @@ struct PrefillAttn {
 /// set).
 void AttnPrefill(hipStream_t s, const PrefillAttn& a);
 /// After MoeDownPrefill: cur[t] += post conv (w, scale) of the slot sums of
-/// `pairs`, with the convolution history `state` [c][3], which is then advanced
-/// by the t inputs.
+/// `pairs` weighted by `sw` ([t][8] routing weights), with the convolution
+/// history `state` [c][3], which is then advanced by the t inputs.
 void MoeTail(hipStream_t s, const float* pairs, float* state, const float* w,
-             float* cur, int t, int c, float scale);
+             float* cur, int t, int c, float scale, const float* sw);
 /// Captures the MoE post-convolution history after the first `t` tokens of
-/// `pairs` ([T][8][c]) without modifying `old_state`.
+/// `pairs` ([T][8][c], weighted by `sw`) without modifying `old_state`.
 void MoeTailStateCapture(hipStream_t s, const float* pairs,
-                         const float* old_state, float* dst_state, int t,
-                         int c);
+                         const float* old_state, float* dst_state, int t, int c,
+                         const float* sw);
 /// cur[t] += post conv of x with the history `state`, which is then advanced
 /// (hip::Conv + ConvStateUpdate + Add in one pass).
 void ConvAdd(hipStream_t s, const float* x, float* state, const float* w,
