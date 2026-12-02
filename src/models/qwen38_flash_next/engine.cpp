@@ -498,6 +498,9 @@ void Session::ResetDraftPolicy() {
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  // Sampled widths learn within the request only: a seeded request replays
+  // the same widths, and so the same text, whatever ran before it.
+  d2_cal_sampled_ = Dflash2Calibration{true};
 }
 
 std::uint32_t Session::Position() const noexcept {
@@ -1117,6 +1120,7 @@ bool Session::SyncImpl(
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  d2_cal_sampled_ = Dflash2Calibration{true};
   if (!valid_)
     Reset();
   // Recurrent state cannot be rewound, so any divergence restarts the
@@ -1451,23 +1455,41 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
   // (capping eight sessions at four drafts each cost 0.8%, at two 3.5%).
   auto& model = *requests.front().session->model_;
   model.dflash_->Propose(model.executor_->stream(), std::span(rq).first(n));
-  std::array<const float*, Dflash2::kMaxSessions> conf{};
-  std::array<int, Dflash2::kMaxSessions> count{}, widths{};
-  std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
-  std::uint32_t context = 0;
-  bool lookahead = true;  // greedy only: see ChooseDflash2Width
+  // A sampled session's width depends on its own drafts alone, as when it
+  // decodes alone: a seeded request then replays the same text in any batch.
+  // Its rows are fixed rows of the greedy sessions' joint widths.
+  std::array<int, Dflash2::kMaxSessions> widths{}, greedy{};
+  int joint = 0;
   for (int g = 0; g < n; ++g) {
-    auto& session = *requests[who[g]].session;
-    conf[g] = rq[g].top.data();
-    lookahead = lookahead && !pending[who[g]].sampled;
-    count[g] = rq[g].n;
-    cal[g] =
-        pending[who[g]].sampled ? &session.d2_cal_sampled_ : &session.d2_cal_;
-    context = std::max<std::uint32_t>(context, pending[who[g]].base);
+    const auto& p = pending[who[g]];
+    if (!p.sampled) {
+      greedy[joint++] = g;
+      continue;
+    }
+    widths[g] = ChooseDflash2Width(rq[g].top.data(), rq[g].n,
+                                   requests[who[g]].session->d2_cal_sampled_,
+                                   p.base, Dflash2Costs::Draft(1), false);
+    fixed_rows += 1 + widths[g];
+    ++fixed_sessions;
   }
-  ChooseDflash2BatchWidths(n, conf.data(), count.data(), cal.data(), context,
-                           Dflash2Costs::Draft(n), lookahead, widths.data(),
-                           fixed_rows, fixed_sessions);
+  if (joint != 0) {
+    std::array<const float*, Dflash2::kMaxSessions> conf{};
+    std::array<int, Dflash2::kMaxSessions> count{}, joint_widths{};
+    std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
+    std::uint32_t context = 0;
+    for (int j = 0; j < joint; ++j) {
+      const int g = greedy[j];
+      conf[j] = rq[g].top.data();
+      count[j] = rq[g].n;
+      cal[j] = &requests[who[g]].session->d2_cal_;
+      context = std::max<std::uint32_t>(context, pending[who[g]].base);
+    }
+    ChooseDflash2BatchWidths(joint, conf.data(), count.data(), cal.data(),
+                             context, Dflash2Costs::Draft(n), true,
+                             joint_widths.data(), fixed_rows, fixed_sessions);
+    for (int j = 0; j < joint; ++j)
+      widths[greedy[j]] = joint_widths[j];
+  }
   for (int g = 0; g < n; ++g)
     requests[who[g]].session->D2Append(pending[who[g]], rq[g], widths[g],
                                        requests[who[g]].stop_at_eos);

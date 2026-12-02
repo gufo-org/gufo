@@ -777,6 +777,10 @@ cache::Completion ContinuationAdapter::CapturePrivatePiece(
       // a window that does not end at this frontier restores nothing
       if (window.end != native.position_)
         window.rows = 0;
+      // The last pass's drafter rows (D2Commit) are still queued on the
+      // execution stream; this capture reads them from its own stream.
+      else if (window.rows != 0)
+        Check(hipStreamSynchronize(model_->executor_->stream()));
     }
     if (window.rows == 0)
       region.pieces.clear();
