@@ -2504,6 +2504,206 @@ __global__ void __launch_bounds__(256)
   }
 }
 
+// The controllers with the input RMS norm in one kernel (k_gate_p64 or
+// k_gate_v2, then k_ctl_apply_norm): 16 tokens per block, 16 waves, BF16
+// WMMA with F32 accumulation. Activations enter as BF16 hi + lo (their sum is
+// the F32 value to about 2^-16 relative); the weights are the exact BF16
+// copies. Not bit-identical to the F32 kernels (about 1e-6 relative on the
+// normalised outputs).
+//  1. gate g[t][r] = down[r] . [x * xinv | msg * minv] (K 4608): wave w
+//     sums k in [288w, 288w + 288) for all 64 rows; the partial tiles are
+//     added in wave order through LDS.
+//  2. ga / fo = gain / forget . g (K 64) per 16-channel tile (wave w: tiles
+//     w + 16j), o = x - tanh(fo) x + tanh(ga) msg. A first sweep sums o^2 per
+//     token (tile order, lanes, then wave order); the second recomputes o
+//     (re-reading x and msg from cache instead of holding 72 values a lane)
+//     and writes o * inverse RMS * nw.
+typedef short ctl_v16s __attribute__((ext_vector_type(16)));
+typedef float ctl_v8f __attribute__((ext_vector_type(8)));
+__device__ __forceinline__ short ctl_bf16(float f) {
+  uint32_t u = __float_as_uint(f);
+  u += 0x7FFFu + ((u >> 16) & 1u);
+  return (short)(u >> 16);
+}
+__device__ __forceinline__ void ctl_split(const float* v, ctl_v16s& hi,
+                                          ctl_v16s& lo) {
+#pragma unroll
+  for (int e = 0; e < 16; ++e) {
+    const short h = ctl_bf16(v[e]);
+    hi[e] = h;
+    lo[e] = ctl_bf16(v[e] - __uint_as_float((uint32_t)(uint16_t)h << 16));
+  }
+}
+__device__ __forceinline__ ctl_v8f ctl_wmma(ctl_v16s a, ctl_v16s b,
+                                            ctl_v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
+}
+
+__global__ void __launch_bounds__(512)
+    k_ctl_fused(CtlPJobs jobs, int T, float eps) {
+  const CtlPJob& p = jobs.j[blockIdx.y];
+  const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31,
+            ln = lane & 15, hi = lane >> 4;
+  const int t0 = blockIdx.x * 16;
+  __shared__ float red[16 * 256];  // partial gate tiles [wave][i][lane]
+  __shared__ float g[16][68];      // gate [token][row]
+  __shared__ ctl_v16s gfr[2][4][16];  // its BF16 hi / lo A fragments
+  __shared__ float ssr[16][16];       // [wave][token]
+  __shared__ float inv[16];
+  __shared__ float rinv[2][16];  // input inverse RMS [x / msg][token]
+  const uint16_t* dw = static_cast<const uint16_t*>(p.down);
+  {
+    // Missing inverse RMS: summed as k_gate_p64's prologue sums them (wave
+    // per token), so every ubatch size gets the same values.
+    const int t = min(t0 + wave, T - 1);
+    float a = 0.f, b = 0.f;
+    if (!p.xinv)
+      for (int i = lane; i < 2304; i += 32) {
+        float v = p.x[(size_t)t * p.ldx + i];
+        a += v * v;
+      }
+    if (!p.minv)
+      for (int i = lane; i < 2304; i += 32) {
+        float v = p.msg[(size_t)t * p.ldm + i];
+        b += v * v;
+      }
+    a = wsum(a);
+    b = wsum(b);
+    if (lane == 0) {
+      rinv[0][wave] = p.xinv ? p.xinv[t] : rsqrtf(a / 2304 + eps);
+      rinv[1][wave] = p.minv ? p.minv[t] : rsqrtf(b / 2304 + eps);
+    }
+  }
+  __syncthreads();
+  {
+    const int tl = min(t0 + ln, T - 1);
+    const bool seg2 = wave >= 8;
+    const float* src = seg2 ? p.msg + (size_t)tl * p.ldm + (wave - 8) * 288
+                            : p.x + (size_t)tl * p.ldx + wave * 288;
+    const float sc = rinv[seg2 ? 1 : 0][ln];
+    const int kb = wave * 288;
+    ctl_v8f acc[4];
+#pragma unroll
+    for (int r = 0; r < 4; ++r)
+      acc[r] = (ctl_v8f){0, 0, 0, 0, 0, 0, 0, 0};
+#pragma unroll 2
+    for (int ks = 0; ks < 18; ++ks) {
+      float v[16];
+#pragma unroll
+      for (int q = 0; q < 4; ++q) {
+        const float4 f = *(const float4*)(src + ks * 16 + 4 * q);
+        v[4 * q] = f.x * sc;
+        v[4 * q + 1] = f.y * sc;
+        v[4 * q + 2] = f.z * sc;
+        v[4 * q + 3] = f.w * sc;
+      }
+      ctl_v16s ah, al;
+      ctl_split(v, ah, al);
+#pragma unroll
+      for (int r = 0; r < 4; ++r) {
+        const ctl_v16s b = *(const ctl_v16s*)(dw + (size_t)(r * 16 + ln) * 4608 +
+                                              kb + ks * 16);
+        acc[r] = ctl_wmma(al, b, acc[r]);
+        acc[r] = ctl_wmma(ah, b, acc[r]);
+      }
+    }
+    // the C tile: lane holds row r * 16 + ln for tokens 2i + hi
+#pragma unroll
+    for (int r = 0; r < 4; ++r) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        red[wave * 256 + i * 32 + lane] = acc[r][i];
+      __syncthreads();
+      if (tid < 256) {
+        float s = 0.f;
+        for (int w = 0; w < 16; ++w)
+          s += red[w * 256 + tid];
+        const int i = tid >> 5, l = tid & 31;
+        g[2 * i + (l >> 4)][r * 16 + (l & 15)] = s;
+      }
+      __syncthreads();
+    }
+  }
+  if (tid < 64) {
+    const int ks = tid >> 4, t = tid & 15;
+    float v[16];
+#pragma unroll
+    for (int e = 0; e < 16; ++e)
+      v[e] = g[t][ks * 16 + e];
+    ctl_split(v, gfr[0][ks][t], gfr[1][ks][t]);
+  }
+  __syncthreads();
+  const uint16_t* gw = static_cast<const uint16_t*>(p.gain);
+  const uint16_t* fw = static_cast<const uint16_t*>(p.forget);
+  auto tile = [&](int j, float (&o)[8]) {
+    const int c = (wave + 16 * j) * 16 + ln;
+    ctl_v8f ga = (ctl_v8f){0, 0, 0, 0, 0, 0, 0, 0}, fo = ga;
+#pragma unroll
+    for (int ks = 0; ks < 4; ++ks) {
+      const ctl_v16s bg = *(const ctl_v16s*)(gw + (size_t)c * 64 + ks * 16);
+      const ctl_v16s bf = *(const ctl_v16s*)(fw + (size_t)c * 64 + ks * 16);
+      const ctl_v16s ah = gfr[0][ks][ln], al = gfr[1][ks][ln];
+      ga = ctl_wmma(al, bg, ga);
+      ga = ctl_wmma(ah, bg, ga);
+      fo = ctl_wmma(al, bf, fo);
+      fo = ctl_wmma(ah, bf, fo);
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const int t = min(t0 + 2 * i + hi, T - 1);
+      const float cv = p.x[(size_t)t * p.ldx + c];
+      const float mv = p.msg[(size_t)t * p.ldm + c];
+      o[i] = cv - tanhf(fo[i]) * cv + tanhf(ga[i]) * mv;
+    }
+  };
+  float ss[8];
+#pragma unroll
+  for (int i = 0; i < 8; ++i)
+    ss[i] = 0.f;
+  for (int j = 0; j < 9; ++j) {
+    float o[8];
+    tile(j, o);
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      ss[i] = __fmaf_rn(o[i], o[i], ss[i]);
+  }
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    float s = ss[i];
+    s += __shfl_xor(s, 1);
+    s += __shfl_xor(s, 2);
+    s += __shfl_xor(s, 4);
+    s += __shfl_xor(s, 8);
+    if (ln == 0)
+      ssr[wave][2 * i + hi] = s;
+  }
+  __syncthreads();
+  if (tid < 16) {
+    float s = 0.f;
+    for (int w = 0; w < 16; ++w)
+      s += ssr[w][tid];
+    inv[tid] = rsqrtf(s / 2304.f + eps);
+  }
+  __syncthreads();
+  _Float16* h16 = static_cast<_Float16*>(p.nout16);
+  for (int j = 0; j < 9; ++j) {
+    float o[8];
+    tile(j, o);
+    const int c = (wave + 16 * j) * 16 + ln;
+    const float w = p.nw[c];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const int tt = 2 * i + hi, t = t0 + tt;
+      if (t >= T)
+        continue;
+      const float v = o[i] * inv[tt] * w;
+      if (p.nout)
+        p.nout[(size_t)t * 2304 + c] = v;
+      h16[(size_t)t * 2304 + c] = (_Float16)v;
+    }
+  }
+}
+
 // sigmoid + biased top-8 + renormalise, one wave per token (router logits
 // [T][128])
 __global__ void __launch_bounds__(256)
@@ -4509,7 +4709,7 @@ __device__ __forceinline__ float xor16f(float v) {
 // probability exchange between half-waves uses permlanex16 / v_perm. The
 // online softmax steps over 16 keys from the block's first key (0 on global
 // layers, the window's start on window layers).
-template<int NTT, int KT>
+template<int NTT, int KT, bool REV = false>
 __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
   using namespace ia;
   constexpr int PF_KT = KT, PF_VS = KT + 8;
@@ -4524,10 +4724,11 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
   const int kvh = blockIdx.y;
   const int hh = w % 3, tt = w / 3, h = kvh * 3 + hh;
   const int q16 = lane & 15, half = lane >> 4;
-  // Deep global layers run the query blocks last to first (measured with
-  // 4,096-token passes: 30K deep -12%, 60K -14%, 8K equal, shallower slower).
-  const int bx = !a.swa && a.p0 >= kAttnReverseDepth
-                     ? static_cast<int>(gridDim.x - 1 - blockIdx.x)
+  // REV (deep global layers): the query blocks run last to first (measured
+  // with 4,096-token passes: 30K deep -12%, 60K -14%, 8K equal, shallower
+  // slower). A template parameter: the run-time choice made the window
+  // kernel 26% slower at depth 0.
+  const int bx = REV ? static_cast<int>(gridDim.x - 1 - blockIdx.x)
                      : static_cast<int>(blockIdx.x);
   const int tbase = bx * 16 * NTT;
   const int tb = tbase + tt * 16;
@@ -6183,7 +6384,10 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
   // 128-query blocks (pp32K attention 33.6 -> 27.4 ms per visit). Window
   // visits keep 64-query blocks: their first key follows the block's first
   // query, so a larger block would regroup their softmax steps.
-  if (!a.swa && a.pos0 >= 1024 && a.n >= 512)
+  if (!a.swa && a.pos0 >= kAttnReverseDepth && a.n >= 512)
+    attn_prefill_db<8, 32, true>
+        <<<dim3((a.n + 127) / 128, 8), 768, 0, s>>>(pa);
+  else if (!a.swa && a.pos0 >= 1024 && a.n >= 512)
     attn_prefill_db<8, 32><<<dim3((a.n + 127) / 128, 8), 768, 0, s>>>(pa);
   else
     attn_prefill_db<4, 32><<<dim3((a.n + 63) / 64, 8), 384, 0, s>>>(pa);
@@ -6220,6 +6424,12 @@ void CtlPrefill(hipStream_t s, const CtlPJobs& jobs, int t, float eps) {
   // serial chunks (measured, one job: 2,048 tokens 0.37 ms for
   // k_gate_v2<64, 64> against 0.44; 4,096 tokens 0.81 against 0.70). Same
   // results either way.
+  const CtlPJob& c0 = jobs.j[0];
+  if (jobs.n > 0 && c0.nw && c0.half) {
+    k_ctl_fused<<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
+    Chk("ctl_prefill");
+    return;
+  }
   if (!GateSmall(s, g, t, 64, jobs.n, eps)) {
     if (jobs.n == 1 && t < 4096)
       k_gate_v2<64, 64><<<dim3((t + 63) / 64, 1, 1), 256, 0, s>>>(g, t, eps);

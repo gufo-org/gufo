@@ -393,10 +393,6 @@ struct Engine::Impl {
   // attention and expert halves: a pass then stops as soon as one of this
   // width does.
   static constexpr int kMidVisitCancelTokens = 2048;
-  // From this ubatch size the loop controllers' apply also normalises the rows
-  // (fewer bytes moved); below it the separate kernels have more blocks
-  // (measured: pp64 -1%, pp256 equal, pp512 +0.7%).
-  static constexpr int kFusedCtlNormTokens = 512;
   static constexpr int kWideTileTokens =
       256;  // ubatches at least this long use 128-token GEMM tiles
   // ... and from this length 256-token tiles (dense and routed experts)
@@ -1055,7 +1051,7 @@ struct Engine::Impl {
             ctl_half ? 1 : 0};
       }
       // The input norms run inside the controllers' apply (same values).
-      if (ctl_half && F.proj && T >= kFusedCtlNormTokens) {
+      if (ctl_half && F.proj) {
         for (int j = 0; j < 3; ++j) {
           cj.j[j].nw = DF(is_swa   ? L.attn_norm
                           : j == 0 ? L.attn_q_inp_norm
@@ -1294,7 +1290,7 @@ struct Engine::Impl {
                  msg_inv ? msg_inv + 3 * static_cast<std::size_t>(T) : nullptr,
                  xinv,
                  ctl_half ? 1 : 0};
-      if (ctl_half && F.moe >= 0 && T >= kFusedCtlNormTokens) {
+      if (ctl_half && F.moe >= 0) {
         cj.j[0].nw = DF(L.ffn_norm);
         cj.j[0].nout = h;
         cj.j[0].nout16 = p_h16;
