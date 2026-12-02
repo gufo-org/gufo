@@ -791,8 +791,8 @@ def classify_edge(owner, dep, root=None):
         return ("WARN", "⚠️ ", f"cross-model test coupling ({m_owner} tests include {m_dep})")
     if owner.startswith("tests/models/") and dep.startswith("tests/models/") and m_owner != m_dep:
         return ("WARN", "⚠️ ", f"cross-model test coupling ({owner} includes {dep})")
-    if owner == "tests/cli" and dep.startswith("models/"):
-        return ("WARN", "⚠️ ", "CLI test depends directly on unmigrated model")
+    if owner.startswith("tests/") and not owner.startswith(("tests/models/", "tests/families")) and dep.startswith("models/"):
+        return ("WARN", "⚠️ ", "component test depends directly on unmigrated model")
     if owner == "tests/support" and dep == "src/cli":
         return ("WARN", "⚠️ ", "test support includes CLI headers")
 
@@ -801,7 +801,7 @@ def classify_edge(owner, dep, root=None):
         return ("OK", "✅", "test -> own model")
     if owner.startswith("models/") and dep.startswith("families/"):
         return ("OK", "✅", "model -> shared family library")
-    if owner.startswith("tests/") and dep in {"tests/support", "tests/fixtures", "tests/testing"}:
+    if owner.startswith("tests/") and dep in {"tests/support", "tests/fixtures"}:
         return ("OK", "✅", "test -> test support")
     if owner.startswith("tests/") and "golden_helpers" in dep:
         return ("OK", "✅", "test -> shared golden helper")

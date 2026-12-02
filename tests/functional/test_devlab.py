@@ -169,10 +169,10 @@ class PlanTest(unittest.TestCase):
                          {'embedding-gemma2', 'embedding-gemma2-npu'})
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Its CPU test sources need no model either; the code they test still selects.
-        self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'tests/cli/http_server_test.cpp'), set())
-        self.assertEqual(self.models('tests/cli/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
+        self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
+        self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
-        self.assertEqual(self.models('tests/cli/audio_websocket_test.cpp'),
+        self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), self.models('CMakeLists.txt'))
 

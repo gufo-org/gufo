@@ -8,7 +8,7 @@ bit-flip cases from them in memory. No encoder is needed to run the test.
 Each file is named `<format>-<width>x<height>.jpg`. They were written once
 with libjpeg-turbo 3.2.0 (the devshell's `pkgs.libjpeg`), with the encoder
 settings and image of the libjpeg-turbo comparison the test replaced
-(`tests/core/jpeg_decode_test.cpp` at `94b363816`), which also decoded the
+(`tests/formats/jpeg_decode/jpeg_decode_test.cpp` at `94b363816`), which also decoded the
 recorded points. The image is a gradient with edges and a little noise,
 seeded by its size, written at quality 90 unless the name says otherwise:
 

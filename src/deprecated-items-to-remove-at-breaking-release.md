@@ -12,7 +12,7 @@ component-cache capacity metrics. See [issue #925](https://github.com/gufo-org/g
 
 At the breaking release, remove the compatibility key from
 `src/serving/api/openai_chat.cpp` and its assertion in
-`tests/cli/openai_chat_test.cpp`.
+`tests/serving/api/openai_chat_test.cpp`.
 
 ## `--prefill-chunk N`
 

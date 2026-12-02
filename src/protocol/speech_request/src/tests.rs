@@ -1,4 +1,4 @@
-//! What the C++ differential test (tests/cli/speech_request_test.cpp) reaches
+//! What the C++ differential test (tests/serving/api/speech_request_test.cpp) reaches
 //! poorly: number and size edges, the voice fallback, callback order and the C
 //! ABI's caller and callback failures.
 #![allow(unsafe_code)]

@@ -144,7 +144,7 @@ their ports shipped in v0.34.0 or earlier. The audio decoder has no frozen C++ o
 symphonia PCM and numerical resampler checks remain.
 
 `audio_websocket_test` also compares ASR and TTS WebSocket sessions with
-`tests/cli/audio_websocket_golden.jsonl`, generated on `main` before the Rust
+`tests/serving/audio/audio_websocket_golden.jsonl`, generated on `main` before the Rust
 ports: every frame in and out, the close code, the `asr` and `tts` log lines
 and what the scripted fakes were asked. Regenerate it with
 `GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1` only from code whose behavior is meant to
@@ -164,7 +164,7 @@ the budget and the C ABI.
 
 `safetensors_header_test` compares the Rust safetensors header reader, through
 `safetensors::Parse`, with frozen copies of the six 0.35.0 C++ parsers it
-replaced in `tests/core/safetensors_reference.hpp`: LoRA, EmbeddingGemma 2,
+replaced in `tests/formats/safetensors/safetensors_reference.hpp`: LoRA, EmbeddingGemma 2,
 Qwen3-ASR, Qwen3-TTS, Qwen-Image and MiniMax H3, whose own JSON number rules
 are rebuilt on the core parser. Headers from a grid of types, shapes and
 offsets, metadata, length fields, the layouts of three tensors and tensors
@@ -219,7 +219,7 @@ copies of large values.
 
 `extension_manager_test` checks the Rust `gufo extension` command
 (`src/ext/extension_manager`) against a frozen copy of the C++ it replaced
-(`tests/cli/extension_manager_reference.*`), in process and through the three
+(`tests/ext/extension_manager/extension_manager_reference.*`), in process and through the three
 exports `src/cli/extension` calls. Both run `list`, `list --json`, `remove`,
 `update` and `install` up to the SDK, preflight or confirmation stop over the
 same temporary store, index and SDK files: every truncation and byte mutation
@@ -234,7 +234,7 @@ cover the flows that build, cleanup on failure, the call order and the C ABI.
 `embedding_request_test` checks the Rust embeddings request decoder
 (`src/protocol/embedding_request`) through its C++ caller in
 `src/serving/api/embeddings_api.cpp`, against a frozen copy of the C++ handler
-it replaced (`tests/cli/embeddings_api_reference.cpp`). Each body runs on both
+it replaced (`tests/serving/api/embeddings_api_reference.cpp`). Each body runs on both
 handlers, each with its own service and recording runner, with and without
 checkpoint prompts. The responses (status, reason, body, headers and log
 details) and the inputs and options each runner receives must match. Bodies
@@ -248,7 +248,7 @@ edges, the C ABI and, under a failing allocator, the parse rejection and
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
-replaced (`tests/cli/audio_tts_api_reference.cpp`). Each body runs on both
+replaced (`tests/serving/api/audio_tts_api_reference.cpp`). Each body runs on both
 handlers, through `POST /v1/audio/speech` and `ValidateAudioTtsRequest`, each
 with its own service and recording runner. The settings cover CustomVoice,
 VoiceDesign, Base with presets, a hybrid conditioning, no voices and a preset
@@ -265,8 +265,8 @@ allocator, the parse rejection instead of an abort.
 `image_request_test` checks the Rust image request decoder
 (`src/protocol/image_request`) through its C++ callers in
 `src/serving/api/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
-C++ handlers it replaced (`tests/cli/image_api_reference.cpp` and
-`tests/cli/sdapi_reference.cpp`). Each request runs on both handlers, for
+C++ handlers it replaced (`tests/serving/api/image_api_reference.cpp` and
+`tests/serving/api/sdapi_reference.cpp`). Each request runs on both handlers, for
 `/v1/images/generations`, `/v1/images/edits`, `/sdapi/v1/txt2img` and
 `/sdapi/v1/img2img`, each with its own service and recording runner. The
 settings cover every capability with shared adapter file names and a default
@@ -287,7 +287,7 @@ the C ABI and, under a failing allocator, rejections instead of an abort.
 `video_request_test` checks the Rust video request decoder
 (`src/protocol/video_request`) through `DecodeVideoRequest` in
 `src/serving/api/video_api.cpp`, against a frozen copy of the C++ handler it
-replaced (`tests/cli/video_api_reference.cpp`). Both run against one real
+replaced (`tests/serving/api/video_api_reference.cpp`). Both run against one real
 `VideoJobService` with the MiniMax H3 provider and two aliases; the service is
 never ready, and the copy's recording service keeps the request its `Create`
 got, so no job or storage is touched. Rejections must match the copy's

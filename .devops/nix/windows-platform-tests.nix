@@ -19,9 +19,9 @@ stdenv.mkDerivation {
       ../../cmake
       ../../src/runtime/cache
       ../../src/platform/os
-      ../../tests/cache
-      ../../tests/core/platform_fs_test.cpp
-      ../../tests/core/platform_mapped_file_test.cpp
+      ../../tests/runtime/cache
+      ../../tests/platform/os/platform_fs_test.cpp
+      ../../tests/platform/os/platform_mapped_file_test.cpp
     ];
   };
 

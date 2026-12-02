@@ -1084,7 +1084,7 @@ Reading them:
   identical prompts, shared-system fan-out with short and long tasks, short or
   no shared prefixes, a retained conversation beside a newcomer and a
   cancelled leader at once, checking waits, prefill work and uncached answers.
-  `tests/cli/text_generation_scheduler_test.cpp` covers the same cases, plus
+  `tests/serving/text/text_generation_scheduler_test.cpp` covers the same cases, plus
   runners without snapshots, without loading a model.
-- `tests/cli/component_text_cache_test.cpp` and `tests/cache/` cover
+- `tests/serving/text/component_text_cache_test.cpp` and `tests/runtime/cache/` cover
   retention, admission, eviction and persistence without loading a model.

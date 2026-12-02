@@ -1,4 +1,4 @@
-//! What the C++ differential test (tests/cli/embedding_request_test.cpp)
+//! What the C++ differential test (tests/serving/api/embedding_request_test.cpp)
 //! reaches poorly: audio sniffing, marker splitting, number edges and the C
 //! ABI's caller and callback failures.
 #![allow(unsafe_code)]

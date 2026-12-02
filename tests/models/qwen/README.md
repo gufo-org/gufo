@@ -9,7 +9,7 @@ validation target:
   grouped by attention, FFN, quant, and basic operation ownership.
 - `tokenization/` — tokenizer and chat-template behavior.
 - `support/` — deterministic Qwen-only fixtures; repository-wide assertions
-  and random helpers remain in `tests/testing/test_common.hpp`.
+  and random helpers remain in `tests/support/test_common.hpp`.
 
 Qwen27B MTP, DFlash2, model replay and optional BF16 reference checks live in
 `tests/models/qwen27b` and run through `tools/qwen27b/check.py`.

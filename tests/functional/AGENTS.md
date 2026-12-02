@@ -10,7 +10,8 @@ deterministic, independent of each other and cheap enough to run on every PR.
   end: cache restores and checkpoints, scheduling and batching, speculative
   decoding, model output under grammars or sampling, model-specific framing.
 - Parsing, serialization, HTTP shapes and validation belong in the C++ tests
-  under `tests/cli/` with deterministic fixtures; hosted CI runs those.
+  of their component (`tests/serving/api/`, `tests/protocol/<crate>/`) with
+  deterministic fixtures; hosted CI runs those.
 - Prefer a case in an existing suite with the same setup over a new suite.
 - Name the regression a case guards (issue or PR number) in its comment or
   docstring. A case that guards nothing is a candidate for removal.

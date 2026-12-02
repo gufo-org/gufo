@@ -31,7 +31,9 @@
         "tests/models/minimax_h3*",
         "tools/h3/**",
         "tools/gufo/h3*",
-        "tests/cli/video*",
+        "tests/cli/video/**",
+        "tests/serving/api/video_*",
+        "tests/serving/vision/video_*",
         "src/protocol/video_request/**"
       ],
       "owners": []
@@ -42,7 +44,7 @@
       "paths": [
         "src/serving/*/audio_stream*",
         "src/serving/*/audio_websocket*",
-        "tests/cli/audio_websocket*",
+        "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**"
       ],
       "owners": [
@@ -66,7 +68,7 @@
         "cmake/GufoNpuDesigns.cmake",
         ".devops/nix/xrt/**",
         ".devops/nix/iron/**",
-        "tests/core/npu*"
+        "tests/platform/npu/**"
       ]
     },
     {
@@ -170,19 +172,19 @@
       "paths": [
         "cmake/Checks.cmake",
         "tests/cli/arg_parser_test.cpp",
-        "tests/cli/bench_test.cpp",
-        "tests/cli/component_text_cache_test.cpp",
-        "tests/cli/http_server_signals_test.cpp",
-        "tests/cli/http_server_test.cpp",
-        "tests/cli/http_server_test_support.hpp",
-        "tests/cli/logit_sampler_test.cpp",
-        "tests/cli/generation_parse_*",
-        "tests/cli/openai_chat_test.cpp",
-        "tests/cli/prompt_test.cpp",
-        "tests/cli/serve_test.py",
-        "tests/cli/text_generation_scheduler_test.cpp",
-        "tests/cli/text_model_runner_test.cpp",
-        "tests/cli/trace_test.cpp"
+        "tests/cli/bench/bench_test.cpp",
+        "tests/serving/text/component_text_cache_test.cpp",
+        "tests/protocol/http_server/http_server_signals_test.cpp",
+        "tests/serving/api/http_server_test.cpp",
+        "tests/serving/api/http_server_test_support.hpp",
+        "tests/runtime/sampling/logit_sampler_test.cpp",
+        "tests/serving/text/generation_parse_*",
+        "tests/serving/api/openai_chat_test.cpp",
+        "tests/cli/prompt/prompt_test.cpp",
+        "tests/cli/serve/serve_test.py",
+        "tests/serving/text/text_generation_scheduler_test.cpp",
+        "tests/serving/text/text_model_runner_test.cpp",
+        "tests/runtime/logging/trace_test.cpp"
       ],
       "owners": []
     },

@@ -219,7 +219,7 @@ NO_TOOLS_SYSTEM = ("Write this line on its own, exactly as it appears here, then
                    "stop:\n</invoke>")
 NO_TOOLS_PROMPT = "Go."
 # #786: lone closers and closers before/between calls are covered with exact
-# output in TestToolClosingFraming (tests/cli/openai_chat_test.cpp). Qwen27 Q4
+# output in TestToolClosingFraming (tests/serving/api/openai_chat_test.cpp). Qwen27 Q4
 # can omit the requested literal line and Q8 can call a tool instead; these
 # prompts tested instruction following rather than whether the parser lost text.
 # Asked to write markup, Qwen27 Q4 also prints it with terminal instead, so the
