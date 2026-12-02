@@ -43,6 +43,11 @@
       "mode": "off",
       "vision": true
     },
+    "flash-next-q4/dflash2": {
+      "model": "flash-next-q4",
+      "mode": "dflash2",
+      "vision": true
+    },
     "deepseek4/off": {
       "model": "deepseek4",
       "mode": "off",
@@ -52,11 +57,6 @@
       "model": "deepseek4",
       "mode": "dspark",
       "vision": false
-    },
-    "flash-next-q4/dflash2": {
-      "model": "flash-next-q4",
-      "mode": "dflash2",
-      "vision": true
     },
     "inkling-2-mini/dflash2": {
       "model": "inkling-2-mini",
