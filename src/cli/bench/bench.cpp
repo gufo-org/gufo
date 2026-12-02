@@ -18,9 +18,9 @@
 #include "src/cli/provider_options.hpp"
 #include "src/cli/runner_cli.hpp"
 #include "src/cli/sampling_options.hpp"
-#include "src/cli/speculative_settings.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/sampling/sampling.hpp"
+#include "src/serving/text/speculative_settings.hpp"
 
 namespace gufo::cli {
 
@@ -267,12 +267,13 @@ std::optional<BenchOptions> ParseBenchOptions(std::span<const char* const> args,
   }
 
   if (!speculative_explicit) {
-    opt.speculative_backend =
-        ImpliedSpeculativeBackend(opt.dflash_model_path, opt.dspark_model_path);
+    opt.speculative_backend = server::ImpliedSpeculativeBackend(
+        opt.dflash_model_path, opt.dspark_model_path);
   }
   try {
-    (void)SpeculativeConfigFor(opt.speculative_backend, opt.mtp_model_path,
-                               opt.dflash_model_path, opt.dspark_model_path);
+    (void)server::SpeculativeConfigFor(
+        opt.speculative_backend, opt.mtp_model_path, opt.dflash_model_path,
+        opt.dspark_model_path);
   } catch (const std::invalid_argument& exception) {
     if (error_msg)
       *error_msg = exception.what();
@@ -365,10 +366,10 @@ int RunBench(std::span<const char* const> args) {
   try {
     opt.provider_options = provider_options.Select(provider->id);
     // The driver reads the draft model from the command line.
-    RequireDraftModel(opt.speculative_backend, opt.mtp_model_path,
-                      opt.dflash_model_path, opt.dspark_model_path);
-    const auto settings =
-        ResolveSpeculativeSettings(*provider, opt.speculative_backend, {});
+    server::RequireDraftModel(opt.speculative_backend, opt.mtp_model_path,
+                              opt.dflash_model_path, opt.dspark_model_path);
+    const auto settings = server::ResolveSpeculativeSettings(
+        *provider, opt.speculative_backend, {});
     opt.draft_tokens = settings.max_draft_tokens;
     opt.min_draft_tokens = settings.min_draft_tokens;
     opt.draft_policy = settings.draft_policy;

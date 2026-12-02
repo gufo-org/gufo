@@ -485,8 +485,7 @@ add_library(gufo_llm_cli STATIC
   src/cli/bench/bench.cpp
   src/cli/prompt/prompt.cpp
   src/cli/runner_cli.cpp
-  src/cli/provider_options.cpp
-  src/cli/speculative_settings.cpp)
+  src/cli/provider_options.cpp)
 # runner_cli.cpp drives the server backend for runner-only providers.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
   gufo_serving)
@@ -505,7 +504,8 @@ add_library(gufo_serving STATIC
   src/serving/text/component_text_cache.cpp
   src/serving/text/text_model_runner.cpp
   src/serving/text/text_generation_scheduler.cpp
-  src/serving/text/inference_backend.cpp)
+  src/serving/text/inference_backend.cpp
+  src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -554,6 +554,12 @@ add_library(gufo_http STATIC
 )
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
 
+# `gufo serve` after parsing: validates a ServeConfig, loads the modality's
+# services and runs the HTTP server (src/serving/launch).
+add_library(gufo_serve_launch STATIC src/serving/launch/serve_launch.cpp)
+target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
+  gufo_diagnostics gufo_logging gufo_core)
+
 add_executable(gufo
   src/cli/main.cpp
   src/cli/extension_diagnostics.cpp
@@ -565,7 +571,7 @@ add_executable(gufo
   src/cli/serve/serve.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core
-  gufo_llm_cli gufo_http gufo_serving gufo_rust)
+  gufo_llm_cli gufo_serve_launch gufo_http gufo_serving gufo_rust)
 # Extension directories register their own tests, so CTest is enabled before
 # they are added.
 include(CTest)
@@ -1083,6 +1089,12 @@ endfunction()
   target_link_libraries(image_api_test PRIVATE gufo_http gufo_llm_cli)
   add_test(NAME image_api_test COMMAND image_api_test)
   set_tests_properties(image_api_test PROPERTIES LABELS "cpu;server;api;image")
+
+  # `gufo serve` usage errors from the serving entry; no model loads.
+  add_executable(serve_launch_test tests/serving/launch/serve_launch_test.cpp)
+  target_link_libraries(serve_launch_test PRIVATE gufo_serve_launch)
+  add_test(NAME serve_launch_test COMMAND serve_launch_test)
+  set_tests_properties(serve_launch_test PROPERTIES LABELS "cpu;server;cli")
 
   # The A1111 (sdapi) image API with a recording runner; no sockets.
   add_executable(sdapi_test tests/serving/api/sdapi_test.cpp)

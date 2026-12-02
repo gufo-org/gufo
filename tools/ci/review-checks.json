@@ -50,6 +50,8 @@
      "check": "HTTP API: response shapes match the OpenAI and Anthropic references; check error codes and streaming events."},
     {"paths": ["src/serving/text/**"],
      "check": "Text generation: continuation, streaming and cancellation; reuse an existing functional case before adding a suite."},
+    {"paths": ["src/serving/launch/**"],
+     "check": "`gufo serve` startup: CTest `serve_launch_test` and `cli_parity_test` pass; error messages, exit statuses and the startup and shutdown log lines keep their order for every modality."},
     {"paths": ["src/serving/audio/**", "src/serving/embed/**", "src/serving/vision/**", "src/serving/decision/**", "src/serving/metrics/**"]},
     {"paths": ["src/cli/**"],
      "check": "CLI: one canonical option per behavior; `tests/cli/cli_parity.py` passes."},

@@ -20,5 +20,6 @@ Deprecated and ignored: text runners split prompt passes by layers beside active
 decoders. Users should remove the option; no replacement flag is needed.
 
 At the breaking release, remove both option registrations and their unused
-storage, plus the `deprecated_option` warning, from `src/cli/serve/serve.cpp`.
+storage from `src/cli/serve/serve.cpp`, and the `deprecated_option` warning
+and its `TextServeConfig` field from `src/serving/launch/serve_launch.cpp`.
 Update any remaining CLI fixtures and documentation that mention the option.

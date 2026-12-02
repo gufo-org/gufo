@@ -19,8 +19,8 @@
 #include "src/cli/bench/bench.hpp"
 #include "src/cli/prompt/prompt.hpp"
 #include "src/cli/runner_cli.hpp"
-#include "src/cli/speculative_settings.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 
 namespace {
@@ -634,12 +634,12 @@ bool CheckSpeculativeConfig() {
   const auto is = [](std::string_view backend, const std::string& draft,
                      Backend expected, std::string_view draft_model) {
     const auto config =
-        gufo::cli::SpeculativeConfigFor(backend, draft, draft, draft);
+        gufo::server::SpeculativeConfigFor(backend, draft, draft, draft);
     return config.backend == expected && config.draft_model_path == draft_model;
   };
   const auto rejects = [](std::string_view backend, std::string_view message) {
     try {
-      gufo::cli::RequireDraftModel(backend, {}, {}, {});
+      gufo::server::RequireDraftModel(backend, {}, {}, {});
     } catch (const std::invalid_argument& exception) {
       return std::string_view(exception.what()) == message;
     }
@@ -648,11 +648,11 @@ bool CheckSpeculativeConfig() {
   const bool mapped =
       is("", "d", Backend::kDisabled, "") &&
       is("off", "d", Backend::kDisabled, "") &&
-      gufo::cli::SpeculativeConfigFor("mtp", "m", "f", "s").draft_model_path ==
-          "m" &&
-      gufo::cli::SpeculativeConfigFor("dflash2", "m", "f", "s")
+      gufo::server::SpeculativeConfigFor("mtp", "m", "f", "s")
+              .draft_model_path == "m" &&
+      gufo::server::SpeculativeConfigFor("dflash2", "m", "f", "s")
               .draft_model_path == "f" &&
-      gufo::cli::SpeculativeConfigFor("dspark", "m", "f", "s")
+      gufo::server::SpeculativeConfigFor("dspark", "m", "f", "s")
               .draft_model_path == "s" &&
       is("mtp", "d", Backend::kMtp, "d") &&
       is("dflash2", "d", Backend::kDFlash, "d") &&
@@ -660,9 +660,9 @@ bool CheckSpeculativeConfig() {
       is("mtp", "", Backend::kMtp, "");
   bool required = true;
   try {
-    gufo::cli::RequireDraftModel("", {}, {}, {});
-    gufo::cli::RequireDraftModel("off", {}, {}, {});
-    gufo::cli::RequireDraftModel("mtp", "m", {}, {});
+    gufo::server::RequireDraftModel("", {}, {}, {});
+    gufo::server::RequireDraftModel("off", {}, {}, {});
+    gufo::server::RequireDraftModel("mtp", "m", {}, {});
   } catch (const std::invalid_argument&) {
     required = false;
   }

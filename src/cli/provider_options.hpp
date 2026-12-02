@@ -37,6 +37,12 @@ public:
   /// The explicit values for `provider_id`. Throws std::invalid_argument when
   /// a given option belongs to another provider or another command.
   [[nodiscard]] ext::ParsedOptions Select(std::string_view provider_id) const;
+  /// The provider option tokens `parser.Parse` captured, as `ext::ParseOptions`
+  /// reads them, and the command they were declared for.
+  [[nodiscard]] const std::vector<std::string>& tokens() const {
+    return tokens_;
+  }
+  [[nodiscard]] const std::string& command() const { return command_; }
 
 private:
   struct Declared {

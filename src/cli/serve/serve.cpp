@@ -1,26 +1,16 @@
 #include "src/cli/serve/serve.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <charconv>
-#include <chrono>
-#include <cmath>
-#include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
-#include <limits>
-#include <map>
-#include <memory>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,196 +18,16 @@
 #include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
 #include "src/cli/sampling_options.hpp"
-#include "src/cli/speculative_settings.hpp"
-#include "src/platform/os/shutdown_signal.hpp"
-#include "src/runtime/diagnostics/gpu_queues.hpp"
-#include "src/runtime/diagnostics/linux_sysfs.hpp"
-#include "src/runtime/logging/logging.hpp"
-#include "src/runtime/mem/ledger.hpp"
-#include "src/serving/api/api_routes.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/decision/decision_service.hpp"
-#include "src/serving/embed/embedding_service.hpp"
-#include "src/serving/embed/rerank_service.hpp"
-#include "src/serving/text/inference_backend.hpp"
-#include "src/serving/text/sampling_request.hpp"
-#include "src/serving/vision/image_service.hpp"
-
-#if defined(ENGINE_ENABLE_HIP)
-#include <hip/hip_runtime_api.h>
-#endif
 #include "src/cli/video/video.hpp"
-#include "src/runtime/logging/trace.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/tts_service.hpp"
-#include "src/serving/vision/video_jobs.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/serving/launch/serve_launch.hpp"
+
+// `gufo serve`: options, help and the modality subcommands. The parsed values
+// become a server::ServeConfig; src/serving/launch validates them, loads the
+// model and runs the server.
 
 namespace gufo::cli {
 namespace {
-
-/// GPU memory at a failed load, after its partial allocations are freed.
-/// On Linux the runtime's free bytes are what the kernel still lets this
-/// process map (GTT, TTM and the system-wide GPU limit, which counts other
-/// processes); with plenty of host memory available, a small value names
-/// another GPU user. On Windows they count only this process's allocations.
-/// GTT counters come from amdgpu sysfs and are absent on Windows.
-std::string GpuMemoryStatus() {
-  std::ostringstream out;
-#if defined(ENGINE_ENABLE_HIP)
-  std::size_t free = 0, total = 0;
-  if (hipMemGetInfo(&free, &total) == hipSuccess) {
-    out << " gpu_device_free_mib=" << free / (1024 * 1024)
-        << " gpu_device_total_mib=" << total / (1024 * 1024);
-  } else {
-    (void)hipGetLastError();
-  }
-#endif
-  if (const auto gtt = diagnostics::LinuxSysfs().QueryGtt()) {
-    out << " gtt_used_mib=" << gtt->used_bytes / (1024 * 1024)
-        << " gtt_total_mib=" << gtt->total_bytes / (1024 * 1024);
-  }
-  return out.str();
-}
-
-class ModelLoadLog {
-public:
-  ModelLoadLog(std::string kind, const std::filesystem::path& artifact)
-      : kind_(std::move(kind)), start_(std::chrono::steady_clock::now()) {
-    server::Logger::Info("loader", "event=load_started kind=" + kind_ +
-                                       " artifact=" + artifact.string() + " " +
-                                       server::Logger::MemoryStatus());
-  }
-  ~ModelLoadLog() {
-    if (!completed_) {
-      try {
-        server::Logger::Error(
-            "loader", "event=load_failed kind=" + kind_ + " " +
-                          server::Logger::MemoryStatus() + GpuMemoryStatus());
-      } catch (...) {
-      }
-    }
-  }
-  void Complete(std::string_view details, bool gpu_loaded = true) {
-    completed_ = true;
-    std::ostringstream out;
-    out << "event=load_completed kind=" << kind_ << " elapsed_ms="
-        << std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now() - start_)
-               .count()
-        << " monotonic_us="
-        << std::chrono::duration_cast<std::chrono::microseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-               .count()
-        << ' ' << details << ' ' << server::Logger::MemoryStatus();
-#if defined(ENGINE_ENABLE_HIP)
-    std::size_t free = 0, total = 0;
-    if (gpu_loaded && hipMemGetInfo(&free, &total) == hipSuccess) {
-      out << " gpu_device_used_mib=" << (total - free) / (1024 * 1024)
-          << " gpu_device_total_mib=" << total / (1024 * 1024);
-    }
-    // State promised to sessions at full context but mapped only as written.
-    if (const auto state = mem::StateLedger::Process().Totals();
-        state.reserved_bytes != 0)
-      out << " state_reserved_mib=" << state.reserved_bytes / (1024 * 1024)
-          << " state_mapped_mib=" << state.mapped_bytes / (1024 * 1024)
-          << " state_pooled_mib=" << state.pooled_bytes / (1024 * 1024)
-          << " state_outstanding_mib="
-          << state.outstanding_bytes / (1024 * 1024);
-#else
-    (void)gpu_loaded;
-#endif
-    server::Logger::Info("loader", out.str());
-  }
-
-private:
-  std::string kind_;
-  std::chrono::steady_clock::time_point start_;
-  bool completed_{false};
-};
-
-void InstallFatalSignalReporter() {
-  platform::InstallFatalSignalReporter();
-}
-
-// Installs a terminate handler that names the reason before the process dies.
-// A HIP or driver failure during a load throws, and an exception that reaches
-// the top of main terminates without unwinding the stack, so ModelLoadLog's
-// destructor never runs and the log ends at event=load_started.
-void ReportTerminationReason() {
-  static std::terminate_handler previous = nullptr;
-  previous = std::set_terminate([] {
-    std::string reason = "unknown";
-    if (std::current_exception() != nullptr) {
-      try {
-        std::rethrow_exception(std::current_exception());
-      } catch (const std::exception& error) {
-        reason = error.what();
-      } catch (...) {
-        reason = "non-standard exception";
-      }
-    }
-    try {
-      server::Logger::Error("server", "event=terminated reason=" + reason);
-    } catch (...) {
-      // The handler must not throw on its way out.
-    }
-    if (previous != nullptr) {
-      previous();
-    }
-    std::abort();
-  });
-}
-
-// Exit status after the GPU context is lost (EX_TEMPFAIL). Only a new process
-// recovers, so a supervisor must restart it.
-constexpr int kDeviceLostExitStatus = 75;
-// Deep snapshot captures and post-failure device probes legitimately hold
-// progress for tens of seconds.
-constexpr std::uint64_t kMinStallTimeoutMs = 60000;
-
-// A lost GPU context cannot recover in-process. Leave through the SIGTERM
-// shutdown path so a supervisor restarts the server, and bound that teardown:
-// joining requests or freeing device memory may block on the dead device.
-void ShutdownAfterDeviceLoss() {
-  constexpr auto kShutdownTimeout = std::chrono::seconds(10);
-  // Arm the watchdog before logging or shutdown: neither a blocked log sink
-  // nor a dead-device join may prevent the forced exit.
-  try {
-    std::thread([kShutdownTimeout] {
-      std::this_thread::sleep_for(kShutdownTimeout);
-      ::_exit(kDeviceLostExitStatus);
-    }).detach();
-  } catch (...) {
-    ::_exit(kDeviceLostExitStatus);
-  }
-  server::Logger::Error(
-      "server", "event=device_lost_shutdown exit_status=" +
-                    std::to_string(kDeviceLostExitStatus) +
-                    " timeout_s=" + std::to_string(kShutdownTimeout.count()));
-  (void)std::raise(SIGTERM);
-}
-
-std::optional<ReasoningEffort> ParseReasoningEffort(std::string_view value) {
-  if (value == "minimal") {
-    return ReasoningEffort::kMinimal;
-  }
-  if (value == "low") {
-    return ReasoningEffort::kLow;
-  }
-  if (value == "medium") {
-    return ReasoningEffort::kMedium;
-  }
-  if (value == "high") {
-    return ReasoningEffort::kHigh;
-  }
-  if (value == "xhigh") {
-    return ReasoningEffort::kXHigh;
-  }
-  if (value == "max") {
-    return ReasoningEffort::kMax;
-  }
-  return std::nullopt;
-}
 
 // Server-level options are accepted on either side of the modality
 // subcommand. Registering them from one place keeps `gufo serve --help`, every
@@ -327,140 +137,6 @@ bool SplitNameValue(std::string_view spec, std::string_view flag,
   return true;
 }
 
-std::optional<std::string> ReadTextFile(const std::filesystem::path& path) {
-  std::ifstream file(path);
-  if (!file) {
-    return std::nullopt;
-  }
-  std::string text{std::istreambuf_iterator<char>(file),
-                   std::istreambuf_iterator<char>()};
-  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-    text.pop_back();
-  }
-  return text;
-}
-
-// Resolve a `--voice-text` value: an existing file is read for its contents,
-// anything else is taken as the transcript itself.
-std::string ResolveReferenceText(const std::string& value) {
-  std::error_code ec;
-  if (std::filesystem::is_regular_file(std::filesystem::path(value), ec)) {
-    if (const auto text = ReadTextFile(std::filesystem::path(value))) {
-      return *text;
-    }
-  }
-  return value;
-}
-
-// Build the registered voices from `--voice NAME=WAV` and the optional
-// `--voice-text NAME=<text|path>` overrides. Resolution happens after parsing
-// so the two flags may appear in any order.
-bool BuildVoicePresets(
-    const std::vector<std::pair<std::string, std::string>>& voice_specs,
-    const std::map<std::string, std::string>& text_specs,
-    const std::map<std::string, std::string>& language_specs,
-    std::map<std::string, server::TtsVoicePreset>* presets,
-    std::string* error) {
-  for (const auto& [name, wav] : voice_specs) {
-    if (presets->contains(name)) {
-      *error = "duplicate --voice name '" + name + "'";
-      return false;
-    }
-    const std::filesystem::path wav_path(wav);
-    std::ifstream wav_file(wav_path, std::ios::binary);
-    if (!wav_file) {
-      *error = "cannot open voice reference " + wav_path.string();
-      return false;
-    }
-    const std::vector<char> wav_bytes{std::istreambuf_iterator<char>(wav_file),
-                                      std::istreambuf_iterator<char>()};
-
-    server::TtsVoicePreset preset;
-    std::string decode_error;
-    if (!server::DecodeWav(std::as_bytes(std::span<const char>(wav_bytes)),
-                           &preset.reference_audio, &decode_error)) {
-      *error = wav_path.string() + ": " + decode_error;
-      return false;
-    }
-
-    // An explicit --voice-text wins; otherwise fall back to a `.txt` sidecar
-    // beside the WAV. With neither, the voice clones from the speaker
-    // embedding alone, which needs no transcript.
-    if (const auto override_text = text_specs.find(name);
-        override_text != text_specs.end()) {
-      preset.reference_text = ResolveReferenceText(override_text->second);
-    } else {
-      std::filesystem::path sidecar = wav_path;
-      sidecar.replace_extension(".txt");
-      if (const auto text = ReadTextFile(sidecar)) {
-        preset.reference_text = *text;
-      }
-    }
-    preset.speaker_embedding_only = preset.reference_text.empty();
-    if (const auto language = language_specs.find(name);
-        language != language_specs.end()) {
-      preset.language = language->second;
-    }
-    presets->emplace(name, std::move(preset));
-  }
-
-  for (const auto& [name, unused] : text_specs) {
-    (void)unused;
-    if (!presets->contains(name)) {
-      *error = "--voice-text names unknown voice '" + name + "'";
-      return false;
-    }
-  }
-  for (const auto& [name, unused] : language_specs) {
-    (void)unused;
-    if (!presets->contains(name)) {
-      *error = "--voice-lang names unknown voice '" + name + "'";
-      return false;
-    }
-  }
-  return true;
-}
-
-std::optional<ReasoningOptions> ResolveReasoningDefaults(
-    std::string_view mode, std::string_view effort, std::string_view preserve,
-    std::string* error) {
-  ReasoningOptions options;
-  if (mode == "on") {
-    options.enabled = true;
-  } else if (mode == "off") {
-    options.enabled = false;
-  } else if (mode != "auto") {
-    *error = "--think must be on, off, or auto";
-    return std::nullopt;
-  }
-
-  if (effort != "auto") {
-    const auto parsed = ParseReasoningEffort(effort);
-    if (!parsed.has_value()) {
-      *error =
-          "--reasoning-effort must be auto, minimal, low, medium, high, "
-          "xhigh, or max";
-      return std::nullopt;
-    }
-    if (options.enabled == false) {
-      *error = "--reasoning-effort cannot be set while --think is off";
-      return std::nullopt;
-    }
-    options.enabled = true;
-    options.effort = parsed;
-  }
-
-  if (preserve == "on") {
-    options.preserve_thinking = true;
-  } else if (preserve == "off") {
-    options.preserve_thinking = false;
-  } else if (preserve != "auto") {
-    *error = "--preserve-thinking must be on, off, or auto";
-    return std::nullopt;
-  }
-  return options;
-}
-
 // `--served-model-name` is repeatable for every modality: the first ID is
 // primary and the rest are accepted aliases, so llama-swap `aliases:` entries
 // can reach the process unchanged (#957).
@@ -480,30 +156,8 @@ void AddServedModelNamesOption(ArgParser& parser,
       });
 }
 
-// The primary served ID, or empty when the caller supplies none and the
-// service default applies.
-std::string PrimaryModelName(const std::vector<std::string>& names) {
-  return names.empty() ? std::string() : names.front();
-}
-
-// The accepted aliases after the primary ID.
-std::vector<std::string> ModelAliases(const std::vector<std::string>& names) {
-  if (names.size() <= 1)
-    return {};
-  return {names.begin() + 1, names.end()};
-}
-
-struct SpeechOptions {
-  std::filesystem::path model;
-  std::filesystem::path mmproj;
-  std::size_t context;
-  std::vector<std::string> served_model_names;
-  std::vector<std::pair<std::string, std::string>> voice_specs;
-  std::map<std::string, std::string> voice_text_specs;
-  std::map<std::string, std::string> voice_lang_specs;
-};
-
-void AddSpeechOptions(ArgParser& parser, bool tts, SpeechOptions* options) {
+void AddSpeechOptions(ArgParser& parser, bool tts,
+                      server::SpeechServeConfig* options) {
   parser.AddOption("-m", "--model", "PATH",
                    tts ? "Speech synthesis model (Qwen3-TTS 12Hz 1.7B "
                          "directory, or an extension model's artifact)"
@@ -574,17 +228,11 @@ void AddSpeechOptions(ArgParser& parser, bool tts, SpeechOptions* options) {
       });
 }
 
-struct ImageOptions {
-  std::filesystem::path model;
-  std::vector<std::string> names;
-  server::ImageLoraOptions loras;
-};
-
-void AddImageOptions(ArgParser& parser, ImageOptions* options) {
+void AddImageOptions(ArgParser& parser, server::ImageServeConfig* options) {
   parser.AddOption("-m", "--model", "DIR",
                    "Image model directory (Diffusers layout)", "Model",
                    &options->model);
-  AddServedModelNamesOption(parser, &options->names);
+  AddServedModelNamesOption(parser, &options->served_model_names);
   parser.AddCustomOption(
       "", "--lora", "NAME=PATH",
       "Register a LoRA adapter for the Qwen-Image-2.1 transformer; requests "
@@ -696,7 +344,7 @@ void PrintServeHelp(std::string_view program_name,
     return;
   }
   if (subcommand == "image") {
-    ImageOptions options;
+    server::ImageServeConfig options;
     ArgParser parser(std::string(program_name) + " serve image",
                      "Serve image generation and editing (Qwen-Image-2.1 or "
                      "an image extension provider).");
@@ -761,7 +409,9 @@ void PrintServeHelp(std::string_view program_name,
 
   if (subcommand == "tts" || subcommand == "asr") {
     const bool tts = subcommand == "tts";
-    SpeechOptions options{.context = tts ? 4096U : 1024U};
+    server::SpeechServeConfig options;
+    options.tts = tts;
+    options.context = tts ? 4096U : 1024U;
     ArgParser parser(
         std::string(program_name) + " serve " + std::string(subcommand),
         tts ? "Serve Qwen3-TTS speech synthesis."
@@ -994,27 +644,18 @@ void PrintServeHelp(std::string_view program_name,
 }
 
 int RunServe(std::span<const char* const> args) {
-  (void)std::setvbuf(stdout, nullptr, _IONBF, 0);
-  (void)std::setvbuf(stderr, nullptr, _IONBF, 0);
-  std::cout.setf(std::ios::unitbuf);
-  std::cerr.setf(std::ios::unitbuf);
-  // An exception that escapes a load path terminates without unwinding, so no
-  // destructor reports it and the process exits with an empty log. Naming the
-  // reason here is the difference between a diagnosable failure and a server
-  // that simply vanished after event=load_started.
-  ReportTerminationReason();
-  InstallFatalSignalReporter();
+  server::PrepareServeProcess();
 
   ext::Registry registry;
   ext::RegisterBuiltExtensions(registry);
 
-  std::string host = "127.0.0.1";
+  server::ServeConfig config;
+  server::ServeServerConfig& server_config = config.server;
   if (const char* env_host = std::getenv("HOST");
       env_host != nullptr && *env_host != '\0') {
-    host = env_host;
+    server_config.host = env_host;
   }
 
-  int port = 8080;
   if (const char* env_port = std::getenv("PORT");
       env_port != nullptr && *env_port != '\0') {
     const std::string_view sv(env_port);
@@ -1022,14 +663,10 @@ int RunServe(std::span<const char* const> args) {
     auto [ptr, ec] =
         std::from_chars(sv.data(), sv.data() + sv.size(), parsed_port);
     if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
-      port = parsed_port;
+      server_config.port = parsed_port;
     }
   }
 
-  std::size_t session_count = 1;
-  std::size_t max_connections = 16;
-  std::size_t max_request_body_bytes =
-      static_cast<std::size_t>(8) * 1024 * 1024;
   ServerLogOptions log_options;
 
   // Identify the modality only after leading server options. The selected
@@ -1038,9 +675,10 @@ int RunServe(std::span<const char* const> args) {
   ArgParser server_parser("gufo serve");
   const auto add_server_options = [&](ArgParser& parser,
                                       bool include_sessions = true) {
-    AddServerOptions(parser, &host, &port,
-                     include_sessions ? &session_count : nullptr,
-                     &max_connections, &max_request_body_bytes, &log_options);
+    AddServerOptions(parser, &server_config.host, &server_config.port,
+                     include_sessions ? &server_config.session_count : nullptr,
+                     &server_config.max_connections,
+                     &server_config.max_request_body_bytes, &log_options);
   };
   add_server_options(server_parser);
   std::string subcommand = "llm";
@@ -1074,94 +712,32 @@ int RunServe(std::span<const char* const> args) {
     }
     break;
   }
-  // Hardware queues are claimed on the first HIP dispatch and held for the
-  // lifetime of the process, so the budget is decided once per invocation,
-  // after the modality parser has armed the log threshold and before any
-  // model loads. It lives in `prepare_server_options` so the emitted
-  // `queue_budget` line already obeys `--log-level`. Help output loads nothing
-  // and returns before that point.
-
-  // Queue cap a speech provider declares in its metadata; zero keeps the
-  // modality default. Set by the speech branch before prepare_server_options.
-  std::uint32_t provider_hardware_queues = 0;
-  const auto prepare_server_options = [&] {
-    if (!gufo::server::IsListenAddress(host)) {
-      std::cerr << "Error: --host must be an IPv4 or IPv6 address\n";
-      return false;
-    }
-    if (port < 0 || port > 65535) {
-      std::cerr << "Error: --port must be between 0 and 65535\n";
-      return false;
-    }
-    if (session_count == 0 || max_connections == 0 ||
-        max_request_body_bytes == 0) {
-      std::cerr << "Error: server limits must be positive\n";
-      return false;
-    }
-    // Arm verbosity here: this runs after every server option is parsed and
-    // before the first loader, cache or HTTP line is written, so one call sets
-    // the level for all modalities. `-v/--verbose` is shorthand for
-    // `--log-level=debug`, so the two spellings together are a conflict to
-    // report, not a precedence to resolve silently.
-    if (log_options.verbose && log_options.level.has_value()) {
-      std::cerr << "Error: --verbose is shorthand for --log-level=debug, so "
-                   "it cannot combine with --log-level\n";
-      return false;
-    }
-    const server::LogLevel resolved =
-        log_options.verbose
-            ? server::LogLevel::kDebug
-            : log_options.level.value_or(server::LogLevel::kInfo);
-    server::Logger::SetLevel(resolved);
-    // The queue plan is applied only after a valid invocation is established,
-    // and the `queue_budget` line is emitted now so an absolute threshold
-    // (`--log-level=error`) suppresses this INFO startup diagnostic with the
-    // rest of the boot sequence instead of leaking it before SetLevel ran.
-    const auto profile = subcommand == "llm" ? diagnostics::QueueProfile::kText
-                         : (subcommand == "tts" || subcommand == "asr")
-                             ? diagnostics::QueueProfile::kAudio
-                             : diagnostics::QueueProfile::kUnmeasured;
-    const auto plan = diagnostics::PlanQueues(
-        profile, diagnostics::QueryQueueCensus(),
-        std::getenv("GPU_MAX_HW_QUEUES"), provider_hardware_queues);
-    diagnostics::ApplyQueuePlan(plan);
-    server::Logger::Info("gpu",
-                         diagnostics::DescribeQueuePlan(subcommand, plan));
-    if (plan.may_exceed_budget) {
-      server::Logger::Warn("gpu", diagnostics::DescribeQueuePressure(plan));
-    }
-    // Deliberately emitted before the model opens: a load that fails or hangs
-    // never reaches the INFO `event=listening` banner in HttpServer::run, so
-    // this is the only record of the resolved options and the armed threshold.
-    // The overlap on the listener limits is intentional: the two lines mark
-    // different points in the lifecycle at different tiers, so neither can
-    // replace the other.
-    const std::string options_line =
-        "event=options host=" + host + " port=" + std::to_string(port) +
-        " max_connections=" + std::to_string(max_connections) +
-        " max_request_bytes=" + std::to_string(max_request_body_bytes) +
-        " log_level=" + std::string(server::LogLevelName(resolved));
-    server::Logger::Debug("server", options_line);
-    return true;
-  };
   std::string parse_err;
 
-  std::shared_ptr<server::InferenceBackend> backend;
-  std::shared_ptr<server::VideoJobService> video_jobs;
-  std::shared_ptr<server::TtsService> tts;
-  std::shared_ptr<server::AsrService> asr;
-  std::shared_ptr<server::ImageService> images;
-  std::shared_ptr<server::EmbeddingService> embeddings;
-  std::shared_ptr<server::DecisionService> decisions;
-  std::shared_ptr<server::RerankService> rerank;
+  // Hands the parsed modality to src/serving/launch, which validates every
+  // value, loads the model and serves until shutdown.
+  const auto run_server = [&](server::ServeModalityConfig modality,
+                              const ProviderOptions* declared) {
+    server_config.verbose = log_options.verbose;
+    server_config.log_level = log_options.level;
+    if (declared != nullptr) {
+      config.provider_options = {.command = declared->command(),
+                                 .tokens = declared->tokens()};
+    }
+    config.modality = std::move(modality);
+    const auto result = server::RunServer(registry, std::move(config));
+    if (result.print_usage) {
+      PrintServeHelp("gufo", subcommand);
+    }
+    return result.exit_code;
+  };
 
   if (subcommand == "rerank") {
-    std::filesystem::path model;
-    std::vector<std::string> names;
+    server::RerankServeConfig rerank;
     ArgParser parser("gufo serve rerank",
                      "Serve reranking models (/v1/rerank, /v1/reranking, "
                      "/rerank).");
-    AddRerankOptions(parser, &model, &names);
+    AddRerankOptions(parser, &rerank.model, &rerank.served_model_names);
     add_server_options(parser, false);
     ProviderOptions declared_options(registry, "serve rerank",
                                      ext::Capability::kRerank);
@@ -1174,47 +750,14 @@ int RunServe(std::span<const char* const> args) {
       PrintServeHelp("gufo", "rerank");
       return 0;
     }
-    ext::ParsedOptions provider_options;
-    try {
-      provider_options = declared_options.Parse();
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    }
-    if (!prepare_server_options())
-      return 2;
-    if (model.empty()) {
-      std::cerr << "Error: --model <DIR> is required for rerank server\n";
-      return 2;
-    }
-    ModelLoadLog load_log("rerank", model);
-    try {
-      rerank =
-          std::make_shared<server::RerankService>(server::RerankServiceOptions{
-              .model_root = model,
-              .provider_options = std::move(provider_options),
-              .validate_model = true,
-              .model_id = names.empty() ? std::string() : names.front(),
-              .model_aliases = ModelAliases(names),
-              .runner = {},
-          });
-    } catch (const std::exception& error) {
-      std::cerr << "Error loading rerank model: " << error.what() << '\n';
-      return 1;
-    }
-    if (!rerank->ready()) {
-      std::cerr << "Error enabling rerank service: "
-                << rerank->initialization_error() << '\n';
-      return 1;
-    }
-    load_log.Complete("model=" + rerank->model_id());
-  } else if (subcommand == "decision") {
-    std::filesystem::path model, mmproj;
-    std::vector<std::string> names;
-    std::size_t context = 8192;
+    return run_server(std::move(rerank), &declared_options);
+  }
+  if (subcommand == "decision") {
+    server::DecisionServeConfig decision;
     ArgParser parser("gufo serve decision",
                      "Serve decision models (/v1/systemone).");
-    AddDecisionOptions(parser, &model, &mmproj, &names, &context);
+    AddDecisionOptions(parser, &decision.model, &decision.mmproj,
+                       &decision.served_model_names, &decision.context);
     add_server_options(parser, false);
     ProviderOptions declared_options(registry, "serve decision",
                                      ext::Capability::kDecision);
@@ -1227,43 +770,15 @@ int RunServe(std::span<const char* const> args) {
       PrintServeHelp("gufo", "decision");
       return 0;
     }
-    ext::ParsedOptions provider_options;
-    try {
-      provider_options = declared_options.Parse();
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    }
-    if (!prepare_server_options())
-      return 2;
-    if (model.empty() || context == 0) {
-      std::cerr << "Error: --model and a positive --context are required for "
-                   "decision server\n";
-      return 2;
-    }
-    ModelLoadLog load_log("decision", model);
-    std::string error;
-    decisions =
-        server::CreateDecisionService({.model_root = model.string(),
-                                       .projector_path = mmproj.string(),
-                                       .maximum_context_tokens = context,
-                                       .provider_options = provider_options},
-                                      PrimaryModelName(names), &error);
-    if (!decisions) {
-      std::cerr << "Error loading decision model: " << error << '\n';
-      return 1;
-    }
-    decisions->model_aliases = ModelAliases(names);
-    load_log.Complete("model=" + decisions->model_id +
-                      " context_tokens=" + std::to_string(context));
-  } else if (subcommand == "embedding") {
-    std::filesystem::path model;
-    std::vector<std::string> names;
-    std::string default_prompt_name;
+    return run_server(std::move(decision), &declared_options);
+  }
+  if (subcommand == "embedding") {
+    server::EmbeddingServeConfig embedding;
     ArgParser parser(
         "gufo serve embedding",
         "Serve EmbeddingGemma 2 text, image and audio embeddings.");
-    AddEmbeddingOptions(parser, &model, &names, &default_prompt_name);
+    AddEmbeddingOptions(parser, &embedding.model, &embedding.served_model_names,
+                        &embedding.default_prompt_name);
     add_server_options(parser, false);
     ProviderOptions declared_options(registry, "serve embedding",
                                      ext::Capability::kEmbeddings);
@@ -1276,62 +791,20 @@ int RunServe(std::span<const char* const> args) {
       PrintServeHelp("gufo", "embedding");
       return 0;
     }
-    ext::ParsedOptions provider_options;
-    try {
-      provider_options = declared_options.Parse();
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    }
-    if (!prepare_server_options())
-      return 2;
-    if (model.empty()) {
-      std::cerr << "Error: --model <DIR> is required for embedding server\n";
-      return 2;
-    }
-    ModelLoadLog load_log("embedding_gemma2", model);
-    std::map<std::string, std::string> prompts;
-    std::string prompts_error;
-    if (!server::LoadSentenceTransformerPrompts(model, &prompts,
-                                                &prompts_error)) {
-      std::cerr << "Error: " << prompts_error << '\n';
-      return 1;
-    }
-    try {
-      embeddings = std::make_shared<server::EmbeddingService>(
-          server::EmbeddingServiceOptions{
-              .model_root = model,
-              .provider_options = std::move(provider_options),
-              .validate_model = true,
-              .model_id = names.empty() ? "embeddinggemma-2" : names.front(),
-              .model_aliases = ModelAliases(names),
-              .prompts = std::move(prompts),
-              .default_prompt_name = default_prompt_name,
-              .runner = {},
-          });
-    } catch (const std::exception& error) {
-      std::cerr << "Error loading EmbeddingGemma 2: " << error.what() << '\n';
-      return 1;
-    }
-    if (!embeddings->ready()) {
-      std::cerr << "Error enabling EmbeddingGemma 2 service: "
-                << embeddings->initialization_error() << '\n';
-      return 1;
-    }
-    load_log.Complete(
-        "model=" + embeddings->model_id() + " context_tokens=" +
-        std::to_string(server::EmbeddingService::kMaxInputTokens));
-  } else if (subcommand == "image") {
-    ImageOptions options;
+    return run_server(std::move(embedding), &declared_options);
+  }
+  if (subcommand == "image") {
+    server::ImageServeConfig image;
     ArgParser parser("gufo serve image",
                      "Serve image generation and editing (Qwen-Image-2.1 or "
                      "an image extension provider).");
-    AddImageOptions(parser, &options);
+    AddImageOptions(parser, &image);
     // Edits accept up to 20 MiB of reference images; the 8 MiB default
     // rejected an 8-reference edit with 413. A leading --max-request-bytes
     // keeps its value.
-    if (max_request_body_bytes == static_cast<std::size_t>(8) * 1024 * 1024)
-      max_request_body_bytes = 32ULL << 20;
+    if (server_config.max_request_body_bytes ==
+        static_cast<std::size_t>(8) * 1024 * 1024)
+      server_config.max_request_body_bytes = 32ULL << 20;
     add_server_options(parser, false);
     ProviderOptions declared_options(registry,
                                      std::string(ext::kImageServeCommand),
@@ -1345,85 +818,27 @@ int RunServe(std::span<const char* const> args) {
       PrintServeHelp("gufo", "image");
       return 0;
     }
-    ext::ParsedOptions provider_options;
-    try {
-      provider_options = declared_options.Parse();
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    }
-    if (!prepare_server_options())
-      return 2;
-    if (options.model.empty()) {
-      std::cerr << "Error: --model <DIR> is required for image server\n";
-      return 2;
-    }
-    // Adapter names and defaults are usage errors: report them before the
-    // runner loads any weights.
-    try {
-      server::ValidateLoraOptions(options.loras);
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    }
-    // Selection reads only the probe's metadata, so option errors (another
-    // provider's option, a missing sidecar path) stop before any weights load.
-    const ext::ImageProvider* provider = nullptr;
-    try {
-      provider = &server::SelectImageProvider(registry, options.model,
-                                              provider_options);
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    } catch (const std::exception& error) {
-      std::cerr << "Error loading image model: " << error.what() << '\n';
-      return 1;
-    }
-    std::string kind = provider->id;
-    std::ranges::replace(kind, '-', '_');
-    ModelLoadLog load_log(kind, options.model);
-    try {
-      images = std::make_shared<server::ImageService>(
-          server::CreateImageRunner(*provider, options.model, provider_options),
-          options.names.empty() ? (provider->id == "qwen-image-21" ||
-                                           provider->id == "qwen-image-2.1"
-                                       ? "Qwen-Image-2.1"
-                                       : provider->id)
-                                : options.names.front(),
-          ModelAliases(options.names), options.loras);
-    } catch (const std::exception& error) {
-      std::cerr << "Error loading image model " << provider->id << ": "
-                << error.what() << '\n';
-      return 1;
-    }
-    std::string loaded = "model=" + images->model_id() +
-                         " provider=" + provider->id +
-                         " weights=mapped upload=on_demand";
-    if (!options.loras.files.empty())
-      loaded += " loras=" + std::to_string(options.loras.files.size());
-    load_log.Complete(loaded);
-  } else if (subcommand == "video") {
-    std::filesystem::path video_model;
-    std::filesystem::path video_root = "video-jobs";
-    std::filesystem::path video_manifest = DefaultH3SourceManifest();
-    std::uint64_t video_ttl_seconds = 3600;
+    return run_server(std::move(image), &declared_options);
+  }
+  if (subcommand == "video") {
+    server::VideoServeConfig video;
+    video.manifest = DefaultH3SourceManifest();
 
     gufo::cli::ArgParser video_parser(
         "gufo serve video", "Start the MiniMax H3 video generation server.");
     video_parser.AddOption("-m", "--model", "DIR",
                            "Operator-supplied MiniMax H3 directory", "Model",
-                           &video_model);
+                           &video.model);
     video_parser.AddOption("", "--root", "DIR",
                            "Storage root for persistent video jobs", "Storage",
-                           &video_root);
+                           &video.root);
     video_parser.AddOption("", "--manifest", "PATH",
                            "Pinned H3 manifest override", "Storage",
-                           &video_manifest);
+                           &video.manifest);
     video_parser.AddOption("", "--ttl", "SEC",
                            "Completed-artifact TTL in seconds", "Storage",
-                           &video_ttl_seconds);
-    std::vector<std::string> video_names;
-    AddServedModelNamesOption(video_parser, &video_names);
+                           &video.ttl_seconds);
+    AddServedModelNamesOption(video_parser, &video.served_model_names);
 
     add_server_options(video_parser);
     if (!video_parser.Parse(sub_args, &parse_err)) {
@@ -1435,54 +850,17 @@ int RunServe(std::span<const char* const> args) {
       PrintServeHelp("gufo", "video");
       return 0;
     }
-    if (!prepare_server_options()) {
-      return 2;
-    }
-
-    if (video_ttl_seconds == 0 ||
-        video_ttl_seconds >
-            static_cast<std::uint64_t>(std::chrono::seconds::max().count())) {
-      std::cerr << "Error: --ttl must be a positive duration\n";
-      return 2;
-    }
-
-    if (video_model.empty()) {
-      std::cerr << "Error: --model <DIR> is required for video server\n";
-      PrintServeHelp("gufo", "video");
-      return 2;
-    }
-
-    ModelLoadLog load_log("video_inventory", video_model);
-    video_jobs = std::make_shared<server::VideoJobService>(
-        server::VideoJobServiceOptions{
-            .model_root = video_model,
-            .source_manifest = video_manifest,
-            .storage_root = video_root,
-            .queue_capacity = 1,
-            .artifact_ttl = std::chrono::seconds(
-                static_cast<std::chrono::seconds::rep>(video_ttl_seconds)),
-            // Video's canonical names select presets, so every supplied
-            // name is an accepted alias of the root minimax-h3 (#957).
-            .model_aliases = video_names,
-            .validate_model_inventory = true,
-            .id_factory = {},
-            .now = {},
-            .runner = {},
-        });
-    if (!video_jobs->ready()) {
-      std::cerr << "Error enabling MiniMax H3 video service: "
-                << video_jobs->initialization_error() << '\n';
-      return 1;
-    }
-    load_log.Complete(
-        "model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy", false);
-  } else if (subcommand == "tts" || subcommand == "asr") {
+    return run_server(std::move(video), nullptr);
+  }
+  if (subcommand == "tts" || subcommand == "asr") {
     const bool is_tts = subcommand == "tts";
-    SpeechOptions options{.context = is_tts ? 4096U : 1024U};
+    server::SpeechServeConfig speech;
+    speech.tts = is_tts;
+    speech.context = is_tts ? 4096U : 1024U;
     ArgParser parser("gufo serve " + subcommand,
                      is_tts ? "Serve Qwen3-TTS speech synthesis."
                             : "Serve Qwen3-ASR transcription.");
-    AddSpeechOptions(parser, is_tts, &options);
+    AddSpeechOptions(parser, is_tts, &speech);
     add_server_options(parser, false);
     ProviderOptions declared_options(registry, "serve " + subcommand,
                                      is_tts
@@ -1497,565 +875,181 @@ int RunServe(std::span<const char* const> args) {
       PrintServeHelp("gufo", subcommand);
       return 0;
     }
-    ext::ParsedOptions provider_options;
-    try {
-      provider_options = declared_options.Parse();
-    } catch (const std::invalid_argument& error) {
-      std::cerr << "Error: " << error.what() << '\n';
-      return 2;
-    }
-    // The queue cap is fixed by the first HIP dispatch, so the provider is
-    // found here from the model files alone, by the probe the service runs to
-    // select it.
-    if (!options.model.empty()) {
-      const std::string model_root = options.model.string();
-      std::string provider_id;
-      if (is_tts) {
-        if (const auto* found = ext::ProbeTtsProvider(model_root))
-          provider_id = found->id;
-      } else if (const auto* found = ext::ProbeAsrProvider(model_root)) {
-        provider_id = found->id;
-      }
-      for (const auto& info : registry.Providers()) {
-        if (!provider_id.empty() && info.id == provider_id)
-          provider_hardware_queues = info.hardware_queues;
-      }
-    }
-    if (!prepare_server_options())
-      return 2;
-    if (options.model.empty()) {
-      std::cerr << "Error: --model <DIR> is required for " << subcommand
-                << " server\n";
-      return 2;
-    }
-    if (options.context < (is_tts ? 1U : 32U)) {
-      std::cerr << "Error: --context must be at least " << (is_tts ? 1 : 32)
-                << '\n';
-      return 2;
-    }
-    ModelLoadLog load_log(subcommand, options.model);
-    if (is_tts) {
-      std::map<std::string, server::TtsVoicePreset> voice_presets;
-      if (!BuildVoicePresets(options.voice_specs, options.voice_text_specs,
-                             options.voice_lang_specs, &voice_presets,
-                             &parse_err)) {
-        std::cerr << "Error: " << parse_err << '\n';
-        return 2;
-      }
-      try {
-        tts = std::make_shared<server::TtsService>(server::TtsServiceOptions{
-            .model_root = options.model,
-            .projector_path = options.mmproj,
-            .provider_options = provider_options,
-            .native_context_tokens = options.context,
-            .validate_model = true,
-            .model_id = PrimaryModelName(options.served_model_names),
-            .model_aliases = ModelAliases(options.served_model_names),
-            .voices = {},
-            .voice_presets = std::move(voice_presets),
-            .runner = {},
-        });
-      } catch (const std::exception& error) {
-        std::cerr << "Error loading Qwen3-TTS: " << error.what() << '\n';
-        return 1;
-      }
-      if (!tts->ready()) {
-        std::cerr << "Error enabling Qwen3-TTS service: "
-                  << tts->initialization_error() << '\n';
-        return 1;
-      }
-      load_log.Complete(
-          "model=" + tts->model_id() +
-          " sessions=1 context_tokens=" + std::to_string(options.context));
-    } else {
-      try {
-        asr = std::make_shared<server::AsrService>(server::AsrServiceOptions{
-            .model_root = options.model,
-            .projector_path = options.mmproj,
-            .provider_options = provider_options,
-            .native_context_tokens = options.context,
-            .validate_model = true,
-            .model_id = PrimaryModelName(options.served_model_names),
-            .model_aliases = ModelAliases(options.served_model_names),
-            .runner = {},
-        });
-      } catch (const std::exception& error) {
-        std::cerr << "Error loading Qwen3-ASR: " << error.what() << '\n';
-        return 1;
-      }
-      if (!asr->ready()) {
-        std::cerr << "Error enabling Qwen3-ASR service: "
-                  << asr->initialization_error() << '\n';
-        return 1;
-      }
-      load_log.Complete(
-          "model=" + asr->model_id() +
-          " sessions=1 context_tokens=" + std::to_string(options.context));
-    }
-  } else {
-    // Default to LLM server
-    std::string model;
-    std::vector<std::string> served_model_names;
-    std::uint32_t max_context = 0;
-    std::int64_t max_tokens = -1;
-    sampling::SamplingConfig sampling_config;
-    std::string reasoning_mode = "auto";
-    std::string reasoning_effort = "auto";
-    std::string preserve_thinking = "auto";
-    std::int64_t reasoning_budget = -1;
-    std::string speculative_backend;
-    std::string dflash_model_path;
-    std::string draft_policy;
-    std::string dspark_model_path;
-    std::string mtp_model_path;
-    std::string vision_model_path;
-    std::size_t draft_tokens = 7;
-    std::size_t min_draft_tokens = 1;
-    // Parsed for the deprecated --prefill-chunk only; never used.
-    std::size_t prefill_chunk_tokens = 0;
-    std::size_t max_pending_requests = 16;
-    // Defaults to --max-pending after parsing unless supplied.
-    std::size_t max_pending_requests_per_client = 0;
-    std::uint64_t request_timeout_ms = 0;
-    std::uint64_t stall_timeout_ms = 0;
-    std::size_t max_output_bytes = server::kDefaultMaxOutputBytes;
-    std::size_t max_buffered_output_bytes =
-        server::kDefaultMaxBufferedOutputBytes;
-    std::size_t max_buffered_output_bytes_total =
-        server::kDefaultMaxBufferedOutputBytesTotal;
-    server::TextRunnerRamCacheOptions cache_ram;
-    std::filesystem::path cache_disk_directory;
-    std::size_t cache_disk_bytes =
-        server::TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
-    std::size_t cache_disk_staging_bytes = 0;
-    bool log_progress = false;
-    bool enable_yarn = false;
-    std::string trace_path;
-
-    gufo::cli::ArgParser llm_parser(
-        "gufo serve llm",
-        "Start the OpenAI/Anthropic-compatible text LLM HTTP server.");
-    llm_parser.AddOption("-m", "--model", "PATH",
-                         "Path to GGUF model file (required)", "Model", &model);
-    llm_parser.AddOption(
-        "", "--mmproj", "PATH",
-        "Qwen BF16 vision sidecar (auto-discovered beside model)", "Model",
-        &vision_model_path);
-    llm_parser.AddCustomOption(
-        "", "--served-model-name", "ID",
-        "Model identifier exposed by the OpenAI API (repeatable; the first "
-        "is primary)",
-        "Model",
-        [&served_model_names](std::string_view, std::string_view value,
-                              std::string* err) {
-          if (std::ranges::find(served_model_names, value) !=
-              served_model_names.end()) {
-            *err = "duplicate --served-model-name";
-            return false;
-          }
-          if (!value.empty())
-            served_model_names.emplace_back(value);
-          return true;
-        });
-    llm_parser.AddOption(
-        "-c", "--context", "N",
-        "Context tokens per session (default: 0 = model native context)",
-        "Model", &max_context);
-    llm_parser.AddFlag("", "--enable-yarn",
-                       "Flash-Next: YaRN for --context above the native "
-                       "262144; each session stays native until it holds more "
-                       "than 262144 tokens",
-                       "Model", &enable_yarn);
-    llm_parser.AddOption(
-        "-n", "--max-tokens", "N",
-        "Default new-token limit (default: -1 = until EOS or context full)",
-        "Sampling Defaults", &max_tokens);
-    RegisterSamplingOptions(llm_parser, &sampling_config, "Sampling Defaults",
-                            true, true);
-    llm_parser.AddOption(
-        "", "--think", "MODE",
-        "Default reasoning mode: on, off, or auto (default: model)",
-        "Reasoning Defaults", &reasoning_mode);
-    llm_parser.AddOption(
-        "", "--reasoning-effort", "LEVEL",
-        "Default effort: auto, minimal, low, medium, high, xhigh, or max",
-        "Reasoning Defaults", &reasoning_effort);
-    llm_parser.AddOption("", "--preserve-thinking", "MODE",
-                         "Replay prior reasoning: on, off, or auto",
-                         "Reasoning Defaults", &preserve_thinking);
-    llm_parser.AddOption(
-        "", "--reasoning-budget", "N",
-        "Reasoning tokens before </think> is forced: -1 unlimited, 0 none "
-        "(default: -1)",
-        "Reasoning Defaults", &reasoning_budget);
-    llm_parser.AddOption("", "--speculative", "MODE",
-                         "HTTP draft backend: dspark, dflash2, mtp, or off",
-                         "Speculative", &speculative_backend);
-    llm_parser.AddOption("", "--dflash-model", "PATH",
-                         "Path to Qwen DFlash2 GGUF file", "Speculative",
-                         &dflash_model_path);
-    llm_parser.AddOption(
-        "", "--draft-policy", "POLICY",
-        "Deprecated and ignored: each model sets its draft length",
-        "Speculative", &draft_policy);
-    llm_parser.AddOption("", "--dspark-model", "PATH",
-                         "Path to DeepSeek V4 Flash DSpark support GGUF file",
-                         "Speculative", &dspark_model_path);
-    llm_parser.AddOption(
-        "", "--mtp-model", "PATH",
-        "Path to the Qwen MTP draft GGUF (Qwen3.8-Flash-Next: the "
-        "mtp-...-shared-*.gguf sidecar)",
-        "Speculative", &mtp_model_path);
-    llm_parser.AddOption(
-        "-d", "--draft-tokens", "N",
-        "Deprecated and ignored: each model sets its draft length",
-        "Speculative", &draft_tokens);
-
-    llm_parser.AddOption(
-        "", "--min-draft-tokens", "N",
-        "Deprecated and ignored: each model sets its draft length",
-        "Speculative", &min_draft_tokens);
-    llm_parser.AddOption(
-        "", "--prefill-chunk", "N",
-        "Deprecated and ignored: prompts beside decoders are split by layers",
-        "Scheduling", &prefill_chunk_tokens);
-    llm_parser.AddOption(
-        "", "--max-pending", "N",
-        "Maximum queued generation requests; 0 rejects when every "
-        "session is busy (default: 16)",
-        "Scheduling", &max_pending_requests);
-    llm_parser.AddOption(
-        "", "--max-pending-per-client", "N",
-        "Maximum queued requests per client IP (default: --max-pending)",
-        "Scheduling", &max_pending_requests_per_client);
-    llm_parser.AddOption(
-        "", "--request-timeout-ms", "MS",
-        "Queue plus generation timeout; 0 disables it (default: 0)",
-        "Scheduling", &request_timeout_ms);
-    llm_parser.AddOption(
-        "", "--stall-timeout-ms", "MS",
-        "Exit as device_lost when generation makes no progress for this "
-        "long; at least 60000, 0 disables it (default: 0)",
-        "Scheduling", &stall_timeout_ms);
-    llm_parser.AddOption(
-        "", "--max-output-bytes", "N",
-        "Maximum generated bytes per request (default: 1048576)", "Scheduling",
-        &max_output_bytes);
-    llm_parser.AddOption(
-        "", "--max-buffered-output-bytes", "N",
-        "Maximum queued stream bytes per request (default: 65536)",
-        "Scheduling", &max_buffered_output_bytes);
-    llm_parser.AddOption(
-        "", "--max-buffered-output-total", "N",
-        "Maximum queued stream bytes across requests (default: 262144)",
-        "Scheduling", &max_buffered_output_bytes_total);
-    AddCacheRamOption(llm_parser, &cache_ram);
-    llm_parser.AddOption("", "--cache-disk", "DIR",
-                         "Opt-in restart-safe continuation cache directory "
-                         "(Flash-Next: owned by one process)",
-                         "Cache", &cache_disk_directory);
-    llm_parser.AddOption("", "--cache-disk-bytes", "N",
-                         "Retained disk-cache byte budget (default: " +
-                             std::to_string(cache_disk_bytes) + ")",
-                         "Cache", &cache_disk_bytes);
-    llm_parser.AddOption(
-        "", "--cache-disk-staging-bytes", "N",
-        "Flash-Next: pinned disk transfer buffer allocated at startup within "
-        "the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). "
-        "Other models: RAM limit for queued snapshots and each disk read "
-        "(default: 0 = auto, at most the disk budget and 1/8 available RAM)",
-        "Cache", &cache_disk_staging_bytes);
-    llm_parser.AddFlag("", "--log-progress",
-                       "Log live prefill and decode progress (needs "
-                       "--log-level=info or debug)",
-                       "Logging", &log_progress);
-    llm_parser.AddOption("", "--trace", "PATH", kTraceHelp, "Logging",
-                         &trace_path);
-
-    add_server_options(llm_parser);
-    ProviderOptions provider_options(registry, "serve");
-    provider_options.Register(llm_parser);
-    if (!llm_parser.Parse(sub_args, &parse_err)) {
-      std::cerr << "Error: " << parse_err << "\n";
-      PrintServeHelp("gufo", "llm");
-      return 2;
-    }
-    if (llm_parser.IsHelpRequested()) {
-      PrintServeHelp("gufo", "llm");
-      return 0;
-    }
-    if (!llm_parser.WasSupplied("--max-pending-per-client")) {
-      max_pending_requests_per_client = max_pending_requests;
-    }
-    if (!prepare_server_options()) {
-      return 2;
-    }
-    // Every text runner declares a scheduling profile and the host splits
-    // prompt passes beside decoders by layers.
-    if (llm_parser.WasSupplied("--prefill-chunk")) {
-      server::Logger::Warn(
-          "scheduling",
-          "event=deprecated_option option=--prefill-chunk action=ignored "
-          "reason=layered_prefill");
-    }
-    // Each model sets its draft settings (TextSpeculativeDefaults).
-    for (const char* option :
-         {"--draft-tokens", "--min-draft-tokens", "--draft-policy"}) {
-      if (llm_parser.WasSupplied(option)) {
-        server::Logger::Warn("speculative",
-                             std::string("event=deprecated_option option=") +
-                                 option + " action=ignored reason=model_owned");
-      }
-    }
-    // Progress lines are INFO-tier. Under a quieter threshold `--log-progress`
-    // would be accepted and then silently discarded, so reject the combination
-    // instead of ignoring an option the caller asked for.
-    if (log_progress && !server::Logger::Enabled(server::LogLevel::kInfo)) {
-      std::cerr << "Error: --log-progress needs --log-level=info or "
-                   "--log-level=debug\n";
-      return 2;
-    }
-    // Opened before the model loads, so an unwritable path fails at once
-    // instead of after the weights are resident.
-    if (!trace_path.empty()) {
-      if (const auto error = server::Trace::Open(trace_path)) {
-        std::cerr << "Error: cannot open --trace file '" << trace_path
-                  << "': " << *error << "\n";
-        return 2;
-      }
-      server::Logger::Warn("trace",
-                           "event=trace_enabled path=" + trace_path +
-                               " content=prompts,generated_text,replies");
-    }
-    sampling::SamplingConfig validated_sampling;
-    const bool sampling_valid = !server::ParseSamplingConfig(
-        json::Value::object(), sampling_config, &validated_sampling);
-    if (max_tokens < -1 || max_tokens == 0 ||
-        max_tokens > std::numeric_limits<std::uint32_t>::max() ||
-        max_pending_requests_per_client > max_pending_requests ||
-        max_output_bytes == 0 || max_buffered_output_bytes == 0 ||
-        max_buffered_output_bytes_total == 0 ||
-        (!cache_disk_directory.empty() && cache_disk_bytes == 0) ||
-        request_timeout_ms > static_cast<std::uint64_t>(
-                                 std::chrono::milliseconds::max().count()) ||
-        stall_timeout_ms > static_cast<std::uint64_t>(
-                               std::chrono::milliseconds::max().count()) ||
-        (stall_timeout_ms != 0 && stall_timeout_ms < kMinStallTimeoutMs) ||
-        !sampling_valid) {
-      std::cerr << "Error: sampling and scheduling limits are invalid\n";
-      return 2;
-    }
-    auto reasoning_defaults = ResolveReasoningDefaults(
-        reasoning_mode, reasoning_effort, preserve_thinking, &parse_err);
-    if (!reasoning_defaults.has_value()) {
-      std::cerr << "Error: " << parse_err << "\n";
-      return 2;
-    }
-    if (reasoning_budget < -1) {
-      std::cerr << "Error: --reasoning-budget must be -1 or nonnegative\n";
-      return 2;
-    }
-    if (reasoning_budget >= 0)
-      reasoning_defaults->budget_tokens =
-          static_cast<std::size_t>(reasoning_budget);
-
-    server::TextSpeculativeConfig speculative_config;
-    if (speculative_backend.empty()) {
-      speculative_backend =
-          ImpliedSpeculativeBackend(dflash_model_path, dspark_model_path);
-    }
-    if (speculative_backend.empty() || speculative_backend == "off") {
-      speculative_config.backend = server::TextSpeculativeBackend::kDisabled;
-    } else if (speculative_backend == "dflash2") {
-      speculative_config.backend = server::TextSpeculativeBackend::kDFlash;
-    } else if (speculative_backend == "dspark") {
-      speculative_config.backend = server::TextSpeculativeBackend::kDSpark;
-    } else if (speculative_backend == "mtp") {
-      speculative_config.backend = server::TextSpeculativeBackend::kMtp;
-    } else {
-      std::cerr << "Error: speculative backend '" << speculative_backend
-                << "' is not supported by the HTTP server\n";
-      return 2;
-    }
-    try {
-      provider_options.Parse();
-    } catch (const std::invalid_argument& exception) {
-      std::cerr << "Error: " << exception.what() << '\n';
-      return 2;
-    }
-    // A missing draft model is the runner's to reject: a checkpoint may carry
-    // its own draft.
-    speculative_config.draft_model_path =
-        speculative_config.backend == server::TextSpeculativeBackend::kDSpark
-            ? dspark_model_path
-        : speculative_config.backend == server::TextSpeculativeBackend::kMtp
-            ? mtp_model_path
-            : dflash_model_path;
-    if (model.empty()) {
-      std::cerr << "Error: --model <PATH> is required\n";
-      return 2;
-    }
-    std::string err;
-    ModelLoadLog load_log("text", model);
-    server::TextSpeculativeConfig loaded_speculative = speculative_config;
-    // A provider that declares `serving.hip: false` drives the GPU through its
-    // own runtime, which cannot share the device with HIP in one process: the
-    // server then makes no HIP call at all.
-    bool provider_uses_hip = true;
-    backend = std::make_shared<server::InferenceBackend>();
-    // The disk snapshot tier is walked during load, which can take minutes.
-    // Answer 503 `Loading model` on the port meanwhile, as llama-server does,
-    // so supervisors see a loading server rather than a refused connection.
-    server::LoadingResponder loading(host, port);
-    const bool load_ok = backend->load(
-        model, &err, max_context, session_count,
-        server::TextSchedulerPolicy{
-            .max_pending_requests = max_pending_requests,
-            .max_pending_requests_per_client = max_pending_requests_per_client,
-            .max_output_bytes_per_request = max_output_bytes,
-            .max_buffered_output_bytes_per_request = max_buffered_output_bytes,
-            .max_buffered_output_bytes_total = max_buffered_output_bytes_total,
-            .request_timeout =
-                std::chrono::milliseconds{
-                    static_cast<std::chrono::milliseconds::rep>(
-                        request_timeout_ms)},
-            .stall_timeout =
-                std::chrono::milliseconds{
-                    static_cast<std::chrono::milliseconds::rep>(
-                        stall_timeout_ms)},
-            .log_progress = log_progress,
-        },
-        speculative_config,
-        server::TextDiskCacheConfig{
-            .directory = cache_disk_directory,
-            .capacity_bytes = cache_disk_bytes,
-            .staging_capacity_bytes = cache_disk_staging_bytes,
-            .model_artifact_fingerprint = {},
-        },
-        vision_model_path, cache_ram, enable_yarn,
-        [&](const ext::TextProvider& provider, const core::GgufReader*,
-            ext::TextRunnerOptions* options, std::string* error) {
-          try {
-            options->provider_options = provider_options.Select(provider.id);
-            for (const auto& info : registry.Providers()) {
-              if (info.id == provider.id)
-                provider_uses_hip = info.uses_hip;
-            }
-            ApplySpeculativeSettings(
-                ResolveSpeculativeSettings(provider, speculative_backend, {}),
-                &options->speculative);
-            loaded_speculative = options->speculative;
-            return true;
-          } catch (const std::invalid_argument& exception) {
-            *error = exception.what();
-            return false;
-          }
-        },
-        [&loading](double progress, std::string_view message) {
-          loading.SetProgress(progress, message);
-        });
-    loading.stop();
-    if (!load_ok) {
-      std::cerr << "Error loading model '" << model << "': " << err << "\n";
-      return 1;
-    }
-    backend->set_model_ids(std::move(served_model_names));
-    // As `gufo --version` prints it; CMake defines both for this target.
-    backend->set_served_artifact(model,
-                                 GUFO_RELEASE_VERSION " (" GUFO_REVISION ")");
-    backend->set_sampling_defaults(
-        max_tokens < 0 ? 0 : static_cast<std::size_t>(max_tokens),
-        sampling_config, SamplingOptionsSupplied(llm_parser));
-    backend->set_reasoning_defaults(*reasoning_defaults);
-    const auto effective_sampling =
-        backend->sampling_defaults().Resolve(reasoning_defaults->enabled);
-    server::ChatRequest default_request;
-    default_request.reasoning = *reasoning_defaults;
-    const auto initial_output = backend->initial_output_state(default_request);
-    std::ostringstream sampling_log;
-    sampling_log << "event=defaults thinking="
-                 << (initial_output == server::TextGenerationBackend::
-                                           InitialOutputState::kReasoning
-                         ? "on"
-                     : server::TextGenerationBackend::IsContent(initial_output)
-                         ? "off"
-                         : "auto")
-                 << " temperature=" << effective_sampling.temperature
-                 << " top_k=" << effective_sampling.top_k
-                 << " top_p=" << effective_sampling.top_p
-                 << " min_p=" << effective_sampling.min_p
-                 << " min_keep=" << effective_sampling.min_keep
-                 << " seed=" << effective_sampling.seed
-                 << " repeat_penalty=" << effective_sampling.repeat_penalty
-                 << " repeat_last_n=" << effective_sampling.repeat_last_n
-                 << " frequency_penalty="
-                 << effective_sampling.frequency_penalty
-                 << " presence_penalty=" << effective_sampling.presence_penalty;
-    server::Logger::Info("sampling", sampling_log.str());
-    const char* speculation =
-        speculative_config.backend == server::TextSpeculativeBackend::kDFlash
-            ? "dflash2"
-        : speculative_config.backend == server::TextSpeculativeBackend::kDSpark
-            ? "dspark"
-        : speculative_config.backend == server::TextSpeculativeBackend::kMtp
-            ? "mtp"
-            : "off";
-    std::string served_names;
-    if (const auto ids = backend->model_ids(); ids.size() > 1) {
-      served_names = " served_names=" + ids.front();
-      for (std::size_t i = 1; i < ids.size(); ++i)
-        served_names += "," + ids[i];
-    }
-    load_log.Complete(
-        "model=" + backend->model_id() +
-            " sessions=" + std::to_string(session_count) +
-            " context_tokens=" + std::to_string(backend->max_context()) +
-            " speculative=" + speculation + " draft_limit=" +
-            std::to_string(loaded_speculative.max_draft_tokens) +
-            (loaded_speculative.draft_policy.empty()
-                 ? std::string()
-                 : " draft_policy=" + loaded_speculative.draft_policy) +
-            " disk_cache=" +
-            (cache_disk_directory.empty() ? "off" : "enabled") + served_names,
-        provider_uses_hip);
+    return run_server(std::move(speech), &declared_options);
   }
 
-  // run() joins every request thread, so no hook call outlives it.
-  std::atomic<bool> device_lost{false};
-  server::HttpServer server(
-      host, port, backend, video_jobs, tts, asr,
-      server::HttpServerOptions{
-          .max_request_body_bytes = max_request_body_bytes,
-          .max_connections = max_connections,
-          .keep_alive = true,
-          .on_device_lost =
-              [&device_lost] {
-                device_lost.store(true);
-                ShutdownAfterDeviceLoss();
-              },
-      },
-      images, embeddings, decisions, rerank);
-  std::string err;
-  if (!server.start(&err)) {
-    std::cerr << "Error starting HTTP server: " << err << "\n";
-    return 1;
+  // Default to LLM server
+  server::TextServeConfig text;
+  std::string draft_policy;
+  // Parsed for the deprecated options only; never used.
+  std::size_t draft_tokens = 7;
+  std::size_t min_draft_tokens = 1;
+  std::size_t prefill_chunk_tokens = 0;
+  // Defaults to --max-pending after parsing unless supplied.
+  text.max_pending_requests_per_client = 0;
+
+  gufo::cli::ArgParser llm_parser(
+      "gufo serve llm",
+      "Start the OpenAI/Anthropic-compatible text LLM HTTP server.");
+  llm_parser.AddOption("-m", "--model", "PATH",
+                       "Path to GGUF model file (required)", "Model",
+                       &text.model);
+  llm_parser.AddOption(
+      "", "--mmproj", "PATH",
+      "Qwen BF16 vision sidecar (auto-discovered beside model)", "Model",
+      &text.vision_model_path);
+  llm_parser.AddCustomOption(
+      "", "--served-model-name", "ID",
+      "Model identifier exposed by the OpenAI API (repeatable; the first "
+      "is primary)",
+      "Model",
+      [&served_model_names = text.served_model_names](
+          std::string_view, std::string_view value, std::string* err) {
+        if (std::ranges::find(served_model_names, value) !=
+            served_model_names.end()) {
+          *err = "duplicate --served-model-name";
+          return false;
+        }
+        if (!value.empty())
+          served_model_names.emplace_back(value);
+        return true;
+      });
+  llm_parser.AddOption(
+      "-c", "--context", "N",
+      "Context tokens per session (default: 0 = model native context)", "Model",
+      &text.max_context);
+  llm_parser.AddFlag("", "--enable-yarn",
+                     "Flash-Next: YaRN for --context above the native "
+                     "262144; each session stays native until it holds more "
+                     "than 262144 tokens",
+                     "Model", &text.enable_yarn);
+  llm_parser.AddOption(
+      "-n", "--max-tokens", "N",
+      "Default new-token limit (default: -1 = until EOS or context full)",
+      "Sampling Defaults", &text.max_tokens);
+  RegisterSamplingOptions(llm_parser, &text.sampling, "Sampling Defaults", true,
+                          true);
+  llm_parser.AddOption(
+      "", "--think", "MODE",
+      "Default reasoning mode: on, off, or auto (default: model)",
+      "Reasoning Defaults", &text.reasoning_mode);
+  llm_parser.AddOption(
+      "", "--reasoning-effort", "LEVEL",
+      "Default effort: auto, minimal, low, medium, high, xhigh, or max",
+      "Reasoning Defaults", &text.reasoning_effort);
+  llm_parser.AddOption("", "--preserve-thinking", "MODE",
+                       "Replay prior reasoning: on, off, or auto",
+                       "Reasoning Defaults", &text.preserve_thinking);
+  llm_parser.AddOption(
+      "", "--reasoning-budget", "N",
+      "Reasoning tokens before </think> is forced: -1 unlimited, 0 none "
+      "(default: -1)",
+      "Reasoning Defaults", &text.reasoning_budget);
+  llm_parser.AddOption("", "--speculative", "MODE",
+                       "HTTP draft backend: dspark, dflash2, mtp, or off",
+                       "Speculative", &text.speculative_backend);
+  llm_parser.AddOption("", "--dflash-model", "PATH",
+                       "Path to Qwen DFlash2 GGUF file", "Speculative",
+                       &text.dflash_model_path);
+  llm_parser.AddOption(
+      "", "--draft-policy", "POLICY",
+      "Deprecated and ignored: each model sets its draft length", "Speculative",
+      &draft_policy);
+  llm_parser.AddOption("", "--dspark-model", "PATH",
+                       "Path to DeepSeek V4 Flash DSpark support GGUF file",
+                       "Speculative", &text.dspark_model_path);
+  llm_parser.AddOption(
+      "", "--mtp-model", "PATH",
+      "Path to the Qwen MTP draft GGUF (Qwen3.8-Flash-Next: the "
+      "mtp-...-shared-*.gguf sidecar)",
+      "Speculative", &text.mtp_model_path);
+  llm_parser.AddOption(
+      "-d", "--draft-tokens", "N",
+      "Deprecated and ignored: each model sets its draft length", "Speculative",
+      &draft_tokens);
+
+  llm_parser.AddOption(
+      "", "--min-draft-tokens", "N",
+      "Deprecated and ignored: each model sets its draft length", "Speculative",
+      &min_draft_tokens);
+  llm_parser.AddOption(
+      "", "--prefill-chunk", "N",
+      "Deprecated and ignored: prompts beside decoders are split by layers",
+      "Scheduling", &prefill_chunk_tokens);
+  llm_parser.AddOption("", "--max-pending", "N",
+                       "Maximum queued generation requests; 0 rejects when "
+                       "every session is busy (default: 16)",
+                       "Scheduling", &text.max_pending_requests);
+  llm_parser.AddOption(
+      "", "--max-pending-per-client", "N",
+      "Maximum queued requests per client IP (default: --max-pending)",
+      "Scheduling", &text.max_pending_requests_per_client);
+  llm_parser.AddOption(
+      "", "--request-timeout-ms", "MS",
+      "Queue plus generation timeout; 0 disables it (default: 0)", "Scheduling",
+      &text.request_timeout_ms);
+  llm_parser.AddOption(
+      "", "--stall-timeout-ms", "MS",
+      "Exit as device_lost when generation makes no progress for this "
+      "long; at least 60000, 0 disables it (default: 0)",
+      "Scheduling", &text.stall_timeout_ms);
+  llm_parser.AddOption("", "--max-output-bytes", "N",
+                       "Maximum generated bytes per request (default: 1048576)",
+                       "Scheduling", &text.max_output_bytes);
+  llm_parser.AddOption(
+      "", "--max-buffered-output-bytes", "N",
+      "Maximum queued stream bytes per request (default: 65536)", "Scheduling",
+      &text.max_buffered_output_bytes);
+  llm_parser.AddOption(
+      "", "--max-buffered-output-total", "N",
+      "Maximum queued stream bytes across requests (default: 262144)",
+      "Scheduling", &text.max_buffered_output_bytes_total);
+  AddCacheRamOption(llm_parser, &text.cache_ram);
+  llm_parser.AddOption("", "--cache-disk", "DIR",
+                       "Opt-in restart-safe continuation cache directory "
+                       "(Flash-Next: owned by one process)",
+                       "Cache", &text.cache_disk_directory);
+  llm_parser.AddOption("", "--cache-disk-bytes", "N",
+                       "Retained disk-cache byte budget (default: " +
+                           std::to_string(text.cache_disk_bytes) + ")",
+                       "Cache", &text.cache_disk_bytes);
+  llm_parser.AddOption(
+      "", "--cache-disk-staging-bytes", "N",
+      "Flash-Next: pinned disk transfer buffer allocated at startup within "
+      "the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). "
+      "Other models: RAM limit for queued snapshots and each disk read "
+      "(default: 0 = auto, at most the disk budget and 1/8 available RAM)",
+      "Cache", &text.cache_disk_staging_bytes);
+  llm_parser.AddFlag("", "--log-progress",
+                     "Log live prefill and decode progress (needs "
+                     "--log-level=info or debug)",
+                     "Logging", &text.log_progress);
+  llm_parser.AddOption("", "--trace", "PATH", kTraceHelp, "Logging",
+                       &text.trace_path);
+
+  add_server_options(llm_parser);
+  ProviderOptions provider_options(registry, "serve");
+  provider_options.Register(llm_parser);
+  if (!llm_parser.Parse(sub_args, &parse_err)) {
+    std::cerr << "Error: " << parse_err << "\n";
+    PrintServeHelp("gufo", "llm");
+    return 2;
   }
-  // Releasing model state on a lost device crashes; the kernel reclaims it.
-  // The backend is checked as well: an external SIGTERM can stop the server
-  // after the scheduler records the loss but before a request fires the hook.
-  const auto exit_if_device_lost = [&device_lost, &backend] {
-    if (device_lost.load() || (backend != nullptr && backend->device_lost())) {
-      ::_exit(kDeviceLostExitStatus);
-    }
-  };
-  try {
-    server.run(/*handle_signals=*/true);
-  } catch (...) {
-    exit_if_device_lost();
-    throw;
+  if (llm_parser.IsHelpRequested()) {
+    PrintServeHelp("gufo", "llm");
+    return 0;
   }
-  exit_if_device_lost();
-  return 0;
+  if (!llm_parser.WasSupplied("--max-pending-per-client")) {
+    text.max_pending_requests_per_client = text.max_pending_requests;
+  }
+  text.sampling_supplied = SamplingOptionsSupplied(llm_parser);
+  text.prefill_chunk_given = llm_parser.WasSupplied("--prefill-chunk");
+  text.draft_tokens_given = llm_parser.WasSupplied("--draft-tokens");
+  text.min_draft_tokens_given = llm_parser.WasSupplied("--min-draft-tokens");
+  text.draft_policy_given = llm_parser.WasSupplied("--draft-policy");
+  // As `gufo --version` prints it; CMake defines both for this target.
+  text.served_version = GUFO_RELEASE_VERSION " (" GUFO_REVISION ")";
+  return run_server(std::move(text), &provider_options);
 }
 
 }  // namespace gufo::cli

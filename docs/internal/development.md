@@ -40,7 +40,8 @@ the generated registry (see [extension build](extension-build.md)). Heavy CPU
 oracles are `EXCLUDE_FROM_ALL` so routine builds stay cheap.
 
 `gufo_serving` (`src/serving/text`: scheduler, model runner, cache facade, model
-selection) and `gufo_http` are the top of the graph. Nothing under
+selection), `gufo_http` and `gufo_serve_launch` (`src/serving/launch`) are the
+top of the graph. Nothing under
 `gufo_ext_runtime` includes `src/cli/**` or links either library, which
 `extension_layer_rules_gate` and `extension_link_graph_gate` enforce; see
 [testing](testing.md#boundary-and-link-graph-gates) and

@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/serving/launch/provider_option_selection.hpp"
+
 namespace gufo::cli {
 namespace {
 
@@ -82,19 +84,8 @@ const ext::ParsedOptions& ProviderOptions::Parse() {
 }
 
 ext::ParsedOptions ProviderOptions::Select(std::string_view provider_id) const {
-  if (values_.empty()) {
-    return {};
-  }
-  const auto providers = registry_.Providers();
-  const auto found =
-      std::ranges::find(providers, provider_id, &ext::ProviderInfo::id);
-  if (found == providers.end()) {
-    throw std::invalid_argument("provider " + std::string(provider_id) +
-                                " does not support " + values_.begin()->first +
-                                " for " + command_);
-  }
-  ext::ValidateSelectedOptions(registry_, command_, *found, values_);
-  return values_;
+  return server::SelectProviderOptions(registry_, command_, values_,
+                                       provider_id);
 }
 
 }  // namespace gufo::cli
