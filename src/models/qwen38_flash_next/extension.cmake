@@ -85,6 +85,7 @@ gufo_extension_target(
     kernels/rocm/executor.cpp
     kernels/rocm/batch.cpp
     kernels/rocm/stages.cpp
+    i4r_stages.cpp
     weight_source.cpp
     dflash2.cpp
     engine.cpp
@@ -108,6 +109,7 @@ if(TARGET gufo_qwen38_flash_next_hip)
     SOURCES
       kernels/rocm/kernels.hip.cpp
       kernels/rocm/draft_head.hip.cpp
+      kernels/rocm/i4r_experts.hip.cpp
       kernels/rocm/w8a8_wave64.hip
       kernels/rocm/dflash2.hip
   )
