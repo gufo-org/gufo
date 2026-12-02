@@ -31,7 +31,8 @@ RERECORD = ("If the change is intended, re-run cli_parity.py --record and "
             "review the fixture diff.")
 
 # Each ArgParser table reached from main.cpp. `serve` is the leading-option
-# pre-scan in serve.cpp; the others are the parsers themselves.
+# pre-scan in src/cli/dispatch/src/serve/mod.rs; the others are the parsers
+# themselves.
 COMMANDS = ["prompt", "chat", "bench", "eval", "video", "transcribe", "speak",
             "decide", "probe"]
 MODALITIES = ["llm", "video", "tts", "asr", "image", "embedding", "decision",

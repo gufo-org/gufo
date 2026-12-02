@@ -156,10 +156,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('src/models/qwen38_flash_next/engine.cpp'), {'flash-next-q4'})
 
     def test_global_changes_cover_every_model_but_one_image_representative(self):
-        self.assertEqual(self.models('src/cli/serve/serve.cpp'),
+        self.assertEqual(self.models('src/cli/serve/serve_request.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
                          {'embedding-gemma2', 'qwen3-asr', 'qwen-image-turbo'})
-        self.assertIn('qwen-image', self.models('src/cli/serve/serve.cpp', tier='full'))
+        self.assertIn('qwen-image', self.models('src/cli/serve/serve_request.cpp', tier='full'))
         self.assertEqual(self.models('new-unclassified-file'), self.models('CMakeLists.txt'))
 
     def test_hosted_check_list_selects_no_model(self):

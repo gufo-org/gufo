@@ -2,8 +2,9 @@
 
 `src/serving/` is the application layer between the HTTP and CLI front ends and
 the engine: request handling, per-capability services and the text generation
-pipeline. `src/cli/serve/` keeps only the `gufo serve` command line: its options,
-help and subcommands, which fill a `ServeConfig` for `launch/`.
+pipeline. The `gufo serve` command line (its options, help and subcommands) is
+Rust in `src/cli/dispatch/src/serve/`; `src/cli/serve/serve_request.cpp` turns
+what it parsed into the `ServeConfig` that `launch/` runs.
 
 ## Contexts
 

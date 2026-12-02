@@ -19,12 +19,23 @@ pub(crate) enum Kind {
     Unsigned,
     /// `int`, read with `std::from_chars`.
     Int,
+    /// `std::uint32_t`, read with `std::from_chars`.
+    Unsigned32,
+    /// `std::int64_t`, read with `std::from_chars`.
+    Int64,
+    /// `AddCustomOption`: any value, checked by the `custom` callback of
+    /// `Parser::parse_with`, whose message is the error.
+    Custom,
     /// `float`, read with `std::stof` (through the host).
     Float,
     /// A custom `int` option that reports `Invalid integer for <NAME>`
     /// without the value, for empty values too.
     CustomInt,
 }
+
+/// The check of `Kind::Custom` options: the option's index, its spelling and
+/// the value; the error is the message.
+pub(crate) type Custom<'a> = dyn FnMut(usize, &[u8], &[u8]) -> Result<(), Vec<u8>> + 'a;
 
 /// A value the parser read, in argument order.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +44,7 @@ pub(crate) enum Value {
     Bytes(Vec<u8>),
     Unsigned(u64),
     Int(i32),
+    Int64(i64),
     Float(f32),
 }
 
@@ -83,6 +95,13 @@ impl Parsed {
         }
     }
 
+    pub fn int64(&self, index: usize) -> Option<i64> {
+        match self.last(index) {
+            Some(&Value::Int64(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn float(&self, index: usize) -> Option<f32> {
         match self.last(index) {
             Some(&Value::Float(value)) => Some(value),
@@ -121,7 +140,7 @@ fn concat(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 /// `std::from_chars` into an unsigned 64-bit integer: digits only.
-fn unsigned(text: &[u8]) -> Option<u64> {
+pub(crate) fn unsigned(text: &[u8]) -> Option<u64> {
     if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
         return None;
     }
@@ -131,12 +150,17 @@ fn unsigned(text: &[u8]) -> Option<u64> {
 
 /// `std::from_chars` into an `int`: an optional `-`, then digits.
 fn int(text: &[u8]) -> Option<i32> {
+    i32::try_from(int64(text)?).ok()
+}
+
+/// `std::from_chars` into an `std::int64_t`: an optional `-`, then digits.
+pub(crate) fn int64(text: &[u8]) -> Option<i64> {
     let (negative, digits) = match text.split_first() {
         Some((b'-', digits)) => (true, digits),
         _ => (false, text),
     };
-    let magnitude = i64::try_from(unsigned(digits)?).ok()?;
-    i32::try_from(if negative { -magnitude } else { magnitude }).ok()
+    let magnitude = i128::from(unsigned(digits)?);
+    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
 impl Parser {
@@ -176,6 +200,11 @@ impl Parser {
         self.positionals = true;
     }
 
+    /// Whether option `index` takes no value (`AddFlag`, `AddValueFlag`).
+    pub fn is_flag(&self, index: usize) -> bool {
+        matches!(self.options[index].kind, Kind::Flag | Kind::ValueFlag)
+    }
+
     /// `FindOption`: the first option whose short or long name is `name`.
     pub fn find(&self, name: &[u8]) -> Option<usize> {
         self.options.iter().position(|option| {
@@ -191,19 +220,26 @@ impl Parser {
         name: &[u8],
         value: &[u8],
         float: &dyn Fn(&[u8]) -> Option<f32>,
+        custom: &mut Custom<'_>,
     ) -> Result<Value, Vec<u8>> {
+        let invalid = || concat(&[b"Invalid integer for ", name, b": ", value]);
         match self.options[index].kind {
             Kind::Flag => Ok(Value::Flag),
             Kind::ValueFlag | Kind::Bytes => Ok(Value::Bytes(value.to_vec())),
-            Kind::Unsigned | Kind::Int if value.is_empty() => {
+            Kind::Custom => {
+                custom(index, name, value)?;
+                Ok(Value::Bytes(value.to_vec()))
+            }
+            Kind::Unsigned | Kind::Unsigned32 | Kind::Int | Kind::Int64 if value.is_empty() => {
                 Err(concat(&[b"Empty value for ", name]))
             }
-            Kind::Unsigned => unsigned(value)
+            Kind::Unsigned => unsigned(value).map(Value::Unsigned).ok_or_else(invalid),
+            Kind::Unsigned32 => unsigned(value)
+                .filter(|&number| u32::try_from(number).is_ok())
                 .map(Value::Unsigned)
-                .ok_or_else(|| concat(&[b"Invalid integer for ", name, b": ", value])),
-            Kind::Int => int(value)
-                .map(Value::Int)
-                .ok_or_else(|| concat(&[b"Invalid integer for ", name, b": ", value])),
+                .ok_or_else(invalid),
+            Kind::Int => int(value).map(Value::Int).ok_or_else(invalid),
+            Kind::Int64 => int64(value).map(Value::Int64).ok_or_else(invalid),
             Kind::CustomInt => {
                 int(value).map(Value::Int).ok_or_else(|| concat(&[b"Invalid integer for ", name]))
             }
@@ -219,6 +255,17 @@ impl Parser {
         &self,
         args: &[&[u8]],
         float: &dyn Fn(&[u8]) -> Option<f32>,
+    ) -> Result<Parsed, Vec<u8>> {
+        self.parse_with(args, float, &mut |_, _, _| Ok(()))
+    }
+
+    /// `parse` with the callbacks of `Kind::Custom` options: `custom` gets
+    /// the option's index, its spelling and the value, in argument order.
+    pub fn parse_with(
+        &self,
+        args: &[&[u8]],
+        float: &dyn Fn(&[u8]) -> Option<f32>,
+        custom: &mut Custom<'_>,
     ) -> Result<Parsed, Vec<u8>> {
         let mut parsed = Parsed::default();
         let mut i = 0;
@@ -239,7 +286,7 @@ impl Parser {
                     if kind == Kind::Flag {
                         return Err(concat(&[b"Option ", name, b" does not take a value"]));
                     }
-                    let value = self.value(index, name, value, float)?;
+                    let value = self.value(index, name, value, float, custom)?;
                     parsed.values.push((index, value));
                     i += 1;
                     continue;
@@ -254,7 +301,7 @@ impl Parser {
                             return Err(concat(&[b"Missing argument for ", arg]));
                         };
                         i += 1;
-                        self.value(index, arg, value, float)?
+                        self.value(index, arg, value, float, custom)?
                     }
                 };
                 parsed.values.push((index, value));

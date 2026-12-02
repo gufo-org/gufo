@@ -1,3 +1,4 @@
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -7,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -18,11 +20,13 @@
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/cli/prompt/prompt.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/cli/serve/serve.hpp"
+#include "src/cli/serve/serve_request.hpp"
 #include "src/cli/speak/speak.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
+#include "src/ext/image.hpp"
+#include "src/serving/launch/serve_launch.hpp"
 
 #ifndef GUFO_RELEASE_VERSION
 #define GUFO_RELEASE_VERSION "development"
@@ -40,8 +44,8 @@
 // The dispatcher is Rust (src/cli/dispatch); this file hands it the C++
 // commands and the extension host. See include/gufo/cli.h.
 
-// The registry `decide`, `transcribe` and `video` open before reading their
-// command line.
+// The registry `decide`, `transcribe`, `video` and `serve` open before
+// reading their command line.
 struct GufoCliRegistry {
   gufo::ext::Registry registry;
 };
@@ -154,9 +158,21 @@ void ListProviderOptions(GufoCliRegistry* registry, GufoCliBytes command,
                          void* context, GufoCliProviderOptionFn add) noexcept {
   const std::string name(reinterpret_cast<const char*>(command.data),
                          command.len);
-  const auto capability = name == "decide"
-                              ? gufo::ext::Capability::kDecision
-                              : gufo::ext::Capability::kSpeechRecognition;
+  // The capability each command's ProviderOptions named.
+  using gufo::ext::Capability;
+  auto capability = Capability::kSpeechRecognition;
+  if (name == "decide" || name == "serve decision")
+    capability = Capability::kDecision;
+  else if (name == "serve")
+    capability = Capability::kTextGeneration;
+  else if (name == "serve rerank")
+    capability = Capability::kRerank;
+  else if (name == "serve embedding")
+    capability = Capability::kEmbeddings;
+  else if (name == gufo::ext::kImageServeCommand)
+    capability = Capability::kImageGeneration;
+  else if (name == "serve tts")
+    capability = Capability::kSpeechSynthesis;
   const gufo::cli::ProviderOptions declared(registry->registry, name,
                                             capability);
   for (const auto& option : declared.Describe()) {
@@ -183,6 +199,39 @@ bool ParseFloat(GufoCliBytes text, float* value) noexcept {
   } catch (...) {
     return false;
   }
+}
+
+// `std::from_chars`, as `--lora-default` read its scale.
+bool ParseFloatChars(GufoCliBytes text, float* value) noexcept {
+  try {
+    const std::string native = Native(text);
+    float parsed = 0;
+    const auto [end, error] =
+        std::from_chars(native.data(), native.data() + native.size(), parsed);
+    if (error != std::errc{} || end != native.data() + native.size())
+      return false;
+    *value = parsed;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+void PrepareServe() noexcept {
+  gufo::server::PrepareServeProcess();
+  Flush();
+}
+
+// A serving exception escapes as it escaped `gufo serve` before: noexcept
+// turns it into std::terminate, which the serve process handlers report.
+std::int32_t Serve(GufoCliRegistry* registry,
+                   const GufoCliServeRequest* request,
+                   bool* print_usage) noexcept {
+  const auto result = gufo::server::RunServer(
+      registry->registry, gufo::cli::ServeConfigOf(*request));
+  *print_usage = result.print_usage;
+  Flush();
+  return result.exit_code;
 }
 
 std::int32_t Decide(GufoCliRegistry* registry,
@@ -309,7 +358,6 @@ int main(int argc, char* argv[]) {
       .eval_installed_data = Bytes(kEvalInstalledData),
       .print_banner = PrintBanner,
       .print_extension_diagnostics = PrintExtensionDiagnostics,
-      .serve = Command<gufo::cli::RunServe>,
       .prompt = Command<gufo::cli::RunPrompt>,
       .chat = Command<gufo::cli::RunChat>,
       .bench = Command<gufo::cli::RunBench>,
@@ -326,6 +374,9 @@ int main(int argc, char* argv[]) {
       .transcribe = Transcribe,
       .speak = Speak,
       .video = Video,
+      .parse_float_chars = ParseFloatChars,
+      .prepare_serve_process = PrepareServe,
+      .serve = Serve,
   };
   Flush();
   return gufo_cli_main(args.data(), args.size(), &host);

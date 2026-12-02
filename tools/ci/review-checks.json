@@ -55,6 +55,8 @@
     {"paths": ["src/serving/audio/**", "src/serving/embed/**", "src/serving/vision/**", "src/serving/decision/**", "src/serving/metrics/**"]},
     {"paths": ["src/cli/**"],
      "check": "CLI: one canonical option per behavior; `tests/cli/cli_parity.py` passes."},
+    {"paths": ["src/cli/dispatch/src/serve/**", "src/cli/serve/**"],
+     "check": "`gufo serve` command line: `cargo test -p gufo-cli`, CTest `cli_parity_test` and `serve_launch_test` pass; an option reaches `ServeConfig` through its modality module, its `GufoCliServe*` field in `cli.h` and `serve_request.cpp`, and an unset value keeps the C++ default."},
     {"paths": ["src/ext/**", "include/gufo/ext/**"],
      "check": "Extension API: the `ext-api` label and a change record when `SURFACE` changes; rebuild an out-of-tree extension."},
     {"paths": ["src/tooling/**"]},

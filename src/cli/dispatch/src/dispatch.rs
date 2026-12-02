@@ -7,12 +7,11 @@ use std::path::PathBuf;
 use crate::args::os_string;
 use crate::help::print_help;
 use crate::provider::Declared;
-use crate::{decide, speak, transcribe, video};
+use crate::{decide, serve, speak, transcribe, video};
 
 /// A command that still runs in C++ through the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
-    Serve,
     Prompt,
     Chat,
     Bench,
@@ -23,6 +22,7 @@ pub(crate) enum Command {
 /// A command written in Rust over a typed host call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RustCommand {
+    Serve,
     Video,
     Transcribe,
     Speak,
@@ -57,11 +57,18 @@ pub(crate) trait Host {
     fn provider_options(&self, registry: &Registry, command: &[u8]) -> Vec<Declared>;
     /// A `float` as `std::stof` reads the whole text, or `None`.
     fn parse_float(&self, text: &[u8]) -> Option<f32>;
+    /// A `float` as `std::from_chars` reads the whole text, or `None`.
+    fn parse_float_chars(&self, text: &[u8]) -> Option<f32>;
     fn decide(&self, registry: &Registry, request: &decide::Request) -> i32;
     fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32;
     fn speak(&self, request: &speak::Request) -> i32;
     /// The exit code, and whether the usage follows the error printed.
     fn video(&self, request: &video::Request) -> (i32, bool);
+    /// `PrepareServeProcess`, before `gufo serve` reads its command line.
+    fn prepare_serve_process(&self);
+    /// Runs the server; the exit code, and whether the usage follows the
+    /// error printed.
+    fn run_server(&self, registry: &Registry, request: &serve::Request) -> (i32, bool);
     /// Runs `gufo eval` with the arguments after its name.
     fn eval(&self, args: &[&[u8]]) -> i32 {
         let paths = gufo_eval::EvalPaths {
@@ -94,11 +101,11 @@ const COMMANDS: &[(&[u8], Command)] = &[
     (b"bench", Command::Bench),
     (b"prompt", Command::Prompt),
     (b"chat", Command::Chat),
-    (b"serve", Command::Serve),
 ];
 
 /// Commands written in Rust, by name.
 const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
+    (b"serve", RustCommand::Serve),
     (b"video", RustCommand::Video),
     (b"transcribe", RustCommand::Transcribe),
     (b"speak", RustCommand::Speak),
@@ -107,6 +114,7 @@ const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
 
 fn run_rust(command: RustCommand, args: &[&[u8]], host: &impl Host) -> i32 {
     match command {
+        RustCommand::Serve => serve::run(host, args),
         RustCommand::Video => video::run(host, args),
         RustCommand::Transcribe => transcribe::run(host, args),
         RustCommand::Speak => speak::run(host, args),
@@ -196,7 +204,7 @@ fn route(args: &[&[u8]], host: &impl Host) -> i32 {
     }
     // Invoked as the legacy binary name: every argument goes to serve.
     if program.ends_with(b"gufo-server") {
-        return host.run(Command::Serve, options);
+        return serve::run(host, options);
     }
     error(&[b"Error: unknown command '", first, b"'\n"]);
     print_help(program);
@@ -212,8 +220,8 @@ fn help(program: &[u8], topics: &[&[u8]], host: &impl Host) -> i32 {
     if topic == b"serve" {
         return match rest.first() {
             // `gufo help serve <SECTION>` prints one section of the help.
-            Some(&section) => host.run(Command::Serve, &[section, HELP]),
-            None => host.run(Command::Serve, &[HELP]),
+            Some(&section) => serve::run(host, &[section, HELP]),
+            None => serve::run(host, &[HELP]),
         };
     }
     if topic == b"eval" {
@@ -323,6 +331,22 @@ mod tests {
             self.calls.borrow_mut().push(format!("{request:?}"));
             (14, false)
         }
+        fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
+            self.parse_float(text)
+        }
+        fn prepare_serve_process(&self) {
+            self.calls.borrow_mut().push("prepare".into());
+        }
+        fn run_server(&self, _: &Registry, request: &serve::Request) -> (i32, bool) {
+            let model = match &request.modality {
+                serve::Modality::Text(config) => {
+                    String::from_utf8_lossy(&config.model).into_owned()
+                }
+                other => format!("{other:?}"),
+            };
+            self.calls.borrow_mut().push(format!("Serve {:?} {model}", request.server.port));
+            (15, false)
+        }
     }
 
     fn run(args: &[&str]) -> (i32, Vec<String>) {
@@ -336,7 +360,16 @@ mod tests {
     fn routes_commands_after_the_banner() {
         assert_eq!(
             run(&["gufo", "serve", "--port", "1"]),
-            (7, vec!["banner serve --port 1".into(), "Serve --port 1".into()])
+            (
+                15,
+                vec![
+                    "banner serve --port 1".into(),
+                    "prepare".into(),
+                    "open".into(),
+                    "Serve Some(1) ".into(),
+                    "close".into()
+                ]
+            )
         );
         assert_eq!(
             run(&["gufo", "eval", "--base-url", "u"]),
@@ -406,11 +439,12 @@ mod tests {
         assert_eq!(run(&["gufo", "help"]), (0, vec![]));
         assert_eq!(run(&["gufo", "-v"]), (0, vec!["extensions".into()]));
         assert_eq!(run(&["gufo", "--version", "x"]), (0, vec!["extensions".into()]));
-        assert_eq!(run(&["gufo", "help", "serve"]), (7, vec!["Serve --help".into()]));
         assert_eq!(
-            run(&["gufo", "help", "serve", "cache", "x"]),
-            (7, vec!["Serve cache --help".into()])
+            run(&["gufo", "help", "serve"]),
+            (0, vec!["prepare".into(), "open".into(), "close".into()])
         );
+        // `cache` is no section: the llm parser rejects it, then its help.
+        assert_eq!(run(&["gufo", "help", "serve", "cache", "x"]).0, 2);
         assert_eq!(run(&["gufo", "help", "eval"]), (5, vec!["eval --help".into()]));
         assert_eq!(run(&["gufo", "help", "diagnose"]), (7, vec!["Diagnose --help".into()]));
         assert_eq!(run(&["gufo", "help", "chat"]), (7, vec!["Chat --help".into()]));
@@ -427,19 +461,17 @@ mod tests {
 
     #[test]
     fn model_values_are_resolved_before_anything_else() {
-        assert_eq!(
-            run(&["gufo", "serve", "--model=m"]),
-            (7, vec!["banner serve --model=/store/m".into(), "Serve --model=/store/m".into()])
-        );
+        let (code, calls) = run(&["gufo", "serve", "--model=m"]);
+        assert_eq!((code, &calls[0]), (15, &"banner serve --model=/store/m".to_string()));
+        assert_eq!(calls[3], "Serve None /store/m");
         assert_eq!(run(&["gufo", "--version", "--model=missing"]), (1, vec![]));
     }
 
     #[test]
     fn legacy_server_name_runs_serve_with_every_argument() {
-        assert_eq!(
-            run(&["/usr/bin/gufo-server", "--port", "1"]),
-            (7, vec!["banner --port 1".into(), "Serve --port 1".into()])
-        );
+        let (code, calls) = run(&["/usr/bin/gufo-server", "--port", "1"]);
+        assert_eq!((code, &calls[0]), (15, &"banner --port 1".to_string()));
+        assert_eq!(calls[3], "Serve Some(1) ");
         assert_eq!(
             run(&["gufo-server", "prompt", "x"]),
             (7, vec!["banner prompt x".into(), "Prompt x".into()])

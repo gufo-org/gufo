@@ -580,7 +580,7 @@ add_executable(gufo
   src/cli/speak/speak.cpp
   src/cli/decide/decide.cpp
   src/cli/video/video.cpp
-  src/cli/serve/serve.cpp
+  src/cli/serve/serve_request.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core
   gufo_llm_cli gufo_serve_launch gufo_http gufo_serving gufo_rust)
