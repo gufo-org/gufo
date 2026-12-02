@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/bench/kernel_bench.hpp"
+#include "src/families/qwen/bench/kernel_bench.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops.hpp"

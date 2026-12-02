@@ -480,7 +480,6 @@ endif()
 # after the warning/sanitizer block, so their sources keep the compile
 # environment they had inside gufo_core.
 add_subdirectory(src/tooling/logit_compare)
-add_subdirectory(src/tooling/eval)
 
 add_library(gufo_llm_cli STATIC
   src/cli/bench/bench.cpp
@@ -559,16 +558,14 @@ add_executable(gufo
   src/cli/main.cpp
   src/cli/extension_diagnostics.cpp
   src/cli/banner.cpp
-  src/cli/eval/eval.cpp
   src/cli/transcribe/transcribe.cpp
   src/cli/speak/speak.cpp
   src/cli/decide/decide.cpp
   src/cli/video/video.cpp
   src/cli/serve/serve.cpp
-  src/tooling/eval/http_client.cpp
 )
-target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core gufo_eval
-  gufo_llm_cli gufo_http gufo_serving)
+target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core
+  gufo_llm_cli gufo_http gufo_serving gufo_rust)
 # Extension directories register their own tests, so CTest is enabled before
 # they are added.
 include(CTest)
@@ -618,12 +615,6 @@ else()
     DEPENDS gufo
   )
 endif()
-if (BUILD_TESTING OR GUFO_BUILD_TOOLS)
-  add_library(gufo_kernel_bench_support STATIC
-    src/cli/bench/kernel_bench.cpp)
-  target_include_directories(gufo_kernel_bench_support PUBLIC ${CMAKE_SOURCE_DIR})
-endif()
-
 if (ENGINE_ENABLE_HIP AND GUFO_BUILD_TOOLS)
   # TheRock for Windows ships no roctx; skip only gufo-kernel-bench there so
   # the other tools (e.g. qwen27b_verify_sweep) still build.
@@ -636,7 +627,7 @@ if (ENGINE_ENABLE_HIP AND GUFO_BUILD_TOOLS)
   endif()
   if (ROCTX_INCLUDE_DIR AND ROCTX_LIBRARY)
     add_executable(gufo-kernel-bench
-      src/cli/bench/kernel_bench_main.cpp
+      src/families/qwen/bench/kernel_bench_main.cpp
     )
     target_compile_definitions(gufo-kernel-bench PRIVATE
       GUFO_REVISION="${GUFO_REVISION}")
@@ -1810,20 +1801,10 @@ endfunction()
   set_tests_properties(eval_http_test PROPERTIES
     LABELS "cpu;quality;eval;http;cli;server")
 
-  # The eval client fixture drives raw POSIX sockets directly.
-  if (NOT WIN32)
-  add_executable(eval_http_client_test
-    tests/tooling/eval/eval_http_client_test.cpp src/tooling/eval/http_client.cpp)
-  target_include_directories(eval_http_client_test PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(eval_http_client_test PRIVATE gufo_rust Threads::Threads)
-  add_test(NAME eval_http_client_test COMMAND eval_http_client_test)
-  set_tests_properties(eval_http_client_test PROPERTIES LABELS "cpu;quality;eval;http")
-  endif()
-
   # The Rust HTTP client against the results of the curl clients it replaced,
-  # through local HTTP, HTTPS and proxy fixtures: eval requests and image URLs.
-  add_executable(http_client_parity
-    tests/tooling/eval/http_client_parity.cpp src/tooling/eval/http_client.cpp)
+  # through local HTTP, HTTPS and proxy fixtures: requests with the settings
+  # of the `gufo eval` client and image URLs.
+  add_executable(http_client_parity tests/tooling/eval/http_client_parity.cpp)
   target_include_directories(http_client_parity PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(http_client_parity PRIVATE gufo_core Threads::Threads)
   add_test(NAME http_client_parity_test
@@ -1849,7 +1830,7 @@ endfunction()
   set_tests_properties(http_client_golden_test PROPERTIES
     LABELS "cpu;quality;http;cli")
 
-  add_executable(kernel_bench_test tests/cli/bench/kernel_bench_test.cpp)
+  add_executable(kernel_bench_test tests/families/qwen/bench/kernel_bench_test.cpp)
   target_link_libraries(kernel_bench_test PRIVATE gufo_kernel_bench_support)
   add_test(NAME kernel_bench_test COMMAND kernel_bench_test)
   set_tests_properties(kernel_bench_test PROPERTIES

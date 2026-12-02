@@ -1,4 +1,4 @@
-#include "src/cli/bench/kernel_bench.hpp"
+#include "src/families/qwen/bench/kernel_bench.hpp"
 
 #include <cmath>
 #include <cstdlib>

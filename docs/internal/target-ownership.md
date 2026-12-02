@@ -38,7 +38,6 @@ As of November 2026:
 
 | Directory | Target | Claimed consumers | Tests and tools |
 | --- | --- | --- | --- |
-| `src/tooling/eval` | `gufo_eval` | `gufo` | 1 |
 | `src/models/deepseek_v4_flash` | `gufo_deepseek_v4_flash` | none | 1 |
 | `src/models/embedding_gemma2` | `gufo_embedding_gemma2` | none | 0 |
 | `src/models/minimax_h3` | `gufo_minimax_h3` | none | 16 |
@@ -89,7 +88,7 @@ intended direction. The `runtime-excludes-cli-and-serving` rule in
 | --- | --- |
 | `gufo_deepseek_v4_flash`, `gufo_qwen_kernels`, `gufo_hip_host`, `gufo_cache_hip`, `gufo_ext_hip` | `ENGINE_ENABLE_HIP` |
 | `minimax_h3_*_hip_test`, `video_*_test`, `qwen3_tts_*_hip_test` | `BUILD_TESTING` and `ENGINE_ENABLE_HIP` |
-| `gufo_serving`, `gufo_eval`, `gufo_compare` | Always |
+| `gufo_serving`, `gufo_compare` | Always |
 
 ## Limits
 

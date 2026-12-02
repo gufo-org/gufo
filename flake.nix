@@ -302,10 +302,13 @@
                 "tests/tools/check_rust_workspace_test.py"
                 "tools/ci/check-rust-abi.py"
                 "tests/tools/check_rust_abi_test.py"
+                # Read by the gufo-eval tests.
+                "tests/fixtures/eval/antirez-ds4.json"
+                "tests/tooling/eval/extractor-fixtures.json"
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
                 (name: builtins.pathExists (./. + "/${parent}/${name}/Cargo.toml"))
                 (builtins.attrNames (builtins.readDir (./. + "/${parent}")))))
-                [ "src/protocol" "src/formats" "src/platform" "src/runtime" "src/serving" "src/ext" ];
+                [ "src/protocol" "src/formats" "src/platform" "src/runtime" "src/serving" "src/ext" "src/tooling" ];
             };
           } (cargoSetup + rustCacheSetup + ''
             export HOME=$TMPDIR

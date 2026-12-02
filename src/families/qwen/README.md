@@ -15,6 +15,7 @@ and family code never includes a model header.
 | `kernels` | `gufo_qwen_kernels` | static (HIP) | Shared Qwen HIP operators: `ops.hpp`, `ops/` launcher interfaces and the kernel translation units. | Qwen 27B, Flash-Next, Qwen3-TTS |
 | `vision` | `gufo_qwen_vision` | static | Vision encoder, device image input, image prompt expansion and image cache. | Qwen 27B, Flash-Next |
 | `npu` | `gufo_qwen_npu` | static | Qwen3 dense-stack NPU runtimes over `src/platform/npu`: `Qwen3Decoder` (one decode token per dispatch) and `Qwen3Prefill`, with their IRON designs in `npu/kernels/` (`qwen3dec`, `qwen3pre`). Uses no other family library. | Qwen3-ASR, Qwen3-TTS |
+| `bench` | `gufo_kernel_bench_support` | static | Kernel benchmark statistics and JSON report for `gufo-kernel-bench` (`kernel_bench_main.cpp`, built with the tools). Built only for tests and tools. | `gufo-kernel-bench`, `kernel_bench_test` |
 
 Dependency order (each library may use the ones above it):
 
@@ -28,7 +29,8 @@ control_tokens   hip_common
    (Qwen 27B model, src/models/qwen)
 ```
 
-`npu` stands apart: it uses only `gufo_core`'s NPU runtime.
+`npu` stands apart: it uses only `gufo_core`'s NPU runtime. `bench` sits on
+`hip_common` and `kernels` and is not part of `gufo::qwen_family`.
 
 ## Public extension library
 

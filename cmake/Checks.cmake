@@ -31,7 +31,7 @@ set(gufo_pr_targets
   audio_websocket_test
   text_generation_scheduler_test layered_prefill_conformance_test
   component_text_cache_test text_model_runner_test
-  bench_cli_test prompt_cli_test text_cli_dispatch_test eval_http_client_test
+  bench_cli_test prompt_cli_test text_cli_dispatch_test
   http_client_parity model_download_driver
   extension_diagnostics_test rerank_api_test
   # BEGIN GENERATED MODEL PR TARGETS
@@ -97,7 +97,7 @@ if (WIN32)
     gguf_reader_test gguf_identity_test platform_publish_test
     trace_test http_server_signals_test
     http_server_test audio_websocket_test
-    component_text_cache_test eval_http_client_test cache_disk_faults_test
+    component_text_cache_test cache_disk_faults_test
     cache_boundary_test sched_boundary_test cache_adapter_test cache_slot_test
     cache_disk_test
     cache_streaming_test cache_tiered_test cache_tiered_oracle_test

@@ -1,15 +1,17 @@
-#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <iostream>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "gufo/cli.h"
 #include "src/cli/banner.hpp"
 #include "src/cli/bench/bench.hpp"
 #include "src/cli/decide/decide.hpp"
 #include "src/cli/diagnose/diagnose.h"
-#include "src/cli/eval/eval.hpp"
 #include "src/cli/extension/extension.hpp"
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/cli/model/model.hpp"
@@ -25,183 +27,82 @@
 #ifndef GUFO_REVISION
 #define GUFO_REVISION "unknown"
 #endif
+#ifndef GUFO_EVAL_SOURCE_DATA
+#define GUFO_EVAL_SOURCE_DATA ""
+#endif
+#ifndef GUFO_EVAL_INSTALLED_DATA
+#define GUFO_EVAL_INSTALLED_DATA ""
+#endif
 
-constexpr std::string_view kGufoReleaseVersion = GUFO_RELEASE_VERSION;
-constexpr std::string_view kGufoRevision = GUFO_REVISION;
+// The dispatcher is Rust (src/cli/dispatch); this file resolves `--model`
+// values and hands it the C++ commands. See include/gufo/cli.h.
 
 namespace {
 
-void print_version() {
-  std::cout << "gufo version " << kGufoReleaseVersion << " (" << kGufoRevision
-            << ")\n"
-            << gufo::cli::ExtensionDiagnostics(false);
+constexpr std::string_view kGufoReleaseVersion = GUFO_RELEASE_VERSION;
+constexpr std::string_view kGufoRevision = GUFO_REVISION;
+constexpr std::string_view kEvalSourceData = GUFO_EVAL_SOURCE_DATA;
+constexpr std::string_view kEvalInstalledData = GUFO_EVAL_INSTALLED_DATA;
+
+GufoCliBytes Bytes(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-void print_help(std::string_view program_name) {
-  std::cout
-      << "Usage: " << program_name << " <COMMAND> [OPTIONS]\n\n"
-      << "Fast LLM & DiT video inference engine for AMD Strix Halo "
-         "(gfx1151).\n\n"
-      << "Commands:\n"
-      << "  serve          Start the OpenAI-compatible HTTP server\n"
-      << "  prompt         Execute one prompt request and exit\n"
-      << "  chat           Start an interactive terminal conversation\n"
-      << "  bench          Benchmark prompt processing and token generation\n"
-      << "  eval           Evaluate an OpenAI-compatible text server\n"
-      << "  video          Generate MiniMax H3 text-to-video\n"
-      << "  transcribe     Transcribe WAV audio with a speech recognition "
-         "model\n"
-      << "  speak          Synthesize speech or voice-chat with a speech "
-         "model\n"
-      << "  decide         Answer typed decision questions with a decision "
-         "model\n"
-      << "  diagnose       Inspect system hardware, memory, and drivers\n"
-      << "  extension      Install, list, rebuild and remove extension "
-         "modules\n"
-      << "  model          Download, list, update and remove model weights\n"
-      << "  help           Print help for a specific command\n\n"
-      << "Run '" << program_name << " help <COMMAND>' or '" << program_name
-      << " <COMMAND> --help' for details on a command\n\n"
-      << "Options:\n"
-      << "  -h, --help     Print help\n"
-      << "  -v, --version  Print version\n";
+std::vector<std::string> Strings(const GufoCliBytes* args, std::size_t count) {
+  std::vector<std::string> strings;
+  strings.reserve(count);
+  for (const auto& arg : std::span(args, count))
+    strings.emplace_back(reinterpret_cast<const char*>(arg.data), arg.len);
+  return strings;
 }
 
-int run(std::span<const char* const> args) {
-  if (args.empty()) {
-    std::cerr << "Error: missing command or option\n";
-    print_help("gufo");
-    return 2;
-  }
+std::vector<const char*> Pointers(const std::vector<std::string>& strings) {
+  std::vector<const char*> pointers;
+  pointers.reserve(strings.size());
+  for (const auto& arg : strings)
+    pointers.push_back(arg.c_str());
+  return pointers;
+}
 
-  const std::string_view program_name = args[0];
-  const auto options = args.subspan(1);
+// Rust writes to the same streams after the callback returns.
+void Flush() {
+  std::cout.flush();
+  std::cerr.flush();
+  std::fflush(stdout);
+  std::fflush(stderr);
+}
 
-  if (options.empty()) {
-    print_help(program_name);
-    return 0;
-  }
+// A command exception escapes the callback as it escaped `main` before:
+// noexcept turns it into std::terminate instead of unwinding through Rust.
+template<int (*Run)(std::span<const char* const>)>
+std::int32_t Command(const GufoCliBytes* args, std::size_t count) noexcept {
+  const auto strings = Strings(args, count);
+  const auto pointers = Pointers(strings);
+  const int code = Run(pointers);
+  Flush();
+  return code;
+}
 
-  const std::string_view first_arg = options[0];
-  if (first_arg == "--version" || first_arg == "-v") {
-    print_version();
-    return 0;
-  }
+// `gufo diagnose` sees its own name first, as before the dispatcher.
+std::int32_t Diagnose(const GufoCliBytes* args, std::size_t count) noexcept {
+  auto strings = Strings(args, count);
+  strings.insert(strings.begin(), "diagnose");
+  const auto pointers = Pointers(strings);
+  const int code = gufo::cli::RunDiagnose(pointers);
+  Flush();
+  return code;
+}
 
-  if (first_arg == "--help" || first_arg == "-h") {
-    print_help(program_name);
-    return 0;
-  }
+void PrintBanner(const GufoCliBytes* options, std::size_t count) noexcept {
+  const auto strings = Strings(options, count);
+  const auto pointers = Pointers(strings);
+  gufo::cli::PrintStartupBanner(kGufoReleaseVersion, pointers);
+  Flush();
+}
 
-  if (first_arg == "help") {
-    if (options.size() <= 1) {
-      print_help(program_name);
-      return 0;
-    }
-    const std::string_view sub = options[1];
-    const std::array<const char*, 1> help_flag = {"--help"};
-    if (sub == "serve") {
-      if (options.size() > 2) {
-        const std::array<const char*, 2> serve_help_flags = {options[2],
-                                                             "--help"};
-        return gufo::cli::RunServe(serve_help_flags);
-      }
-      return gufo::cli::RunServe(help_flag);
-    }
-    if (sub == "prompt") {
-      return gufo::cli::RunPrompt(help_flag);
-    }
-    if (sub == "bench") {
-      return gufo::cli::RunBench(help_flag);
-    }
-    if (sub == "eval") {
-      return gufo::cli::RunEval(help_flag);
-    }
-    if (sub == "video") {
-      return gufo::cli::RunVideo(help_flag);
-    }
-    if (sub == "transcribe") {
-      return gufo::cli::RunTranscribe(help_flag);
-    }
-    if (sub == "speak") {
-      return gufo::cli::RunSpeak(help_flag);
-    }
-    if (sub == "decide") {
-      return gufo::cli::RunDecide(help_flag);
-    }
-    if (sub == "chat") {
-      return gufo::cli::RunChat(help_flag);
-    }
-    if (sub == "probe") {
-      return gufo::cli::RunProbe(help_flag);
-    }
-    if (sub == "diagnose") {
-      return gufo::cli::RunDiagnose(help_flag);
-    }
-    std::cerr << "Error: unknown help topic '" << sub << "'\n";
-    print_help(program_name);
-    return 2;
-  }
-
-  gufo::cli::PrintStartupBanner(kGufoReleaseVersion, options);
-
-  if (first_arg == "probe") {
-    return gufo::cli::RunProbe(options.subspan(1));
-  }
-
-  if (first_arg == "extension") {
-    return gufo::cli::RunExtension(options.subspan(1));
-  }
-  if (first_arg == "model") {
-    return gufo::cli::RunModel(options.subspan(1));
-  }
-  if (first_arg == "diagnose") {
-    return gufo::cli::RunDiagnose(options);
-  }
-
-  if (first_arg == "bench") {
-    return gufo::cli::RunBench(options.subspan(1));
-  }
-
-  if (first_arg == "eval") {
-    return gufo::cli::RunEval(options.subspan(1));
-  }
-
-  if (first_arg == "prompt") {
-    return gufo::cli::RunPrompt(options.subspan(1));
-  }
-
-  if (first_arg == "video") {
-    return gufo::cli::RunVideo(options.subspan(1));
-  }
-
-  if (first_arg == "transcribe") {
-    return gufo::cli::RunTranscribe(options.subspan(1));
-  }
-  if (first_arg == "speak") {
-    return gufo::cli::RunSpeak(options.subspan(1));
-  }
-  if (first_arg == "decide") {
-    return gufo::cli::RunDecide(options.subspan(1));
-  }
-
-  if (first_arg == "chat") {
-    return gufo::cli::RunChat(options.subspan(1));
-  }
-
-  if (first_arg == "serve") {
-    return gufo::cli::RunServe(options.subspan(1));
-  }
-
-  // If invoked as legacy binary name or flag passed directly, route to serve
-  if (program_name.ends_with("gufo-server") ||
-      program_name.ends_with("/gufo-server")) {
-    return gufo::cli::RunServe(options);
-  }
-
-  std::cerr << "Error: unknown command '" << first_arg << "'\n";
-  print_help(program_name);
-  return 2;
+void PrintExtensionDiagnostics() noexcept {
+  std::cout << gufo::cli::ExtensionDiagnostics(false);
+  Flush();
 }
 
 }  // namespace
@@ -216,9 +117,30 @@ int main(int argc, char* argv[]) {
     std::cerr << "Error: " << error.what() << "\n";
     return 1;
   }
-  std::vector<const char*> pointers;
-  pointers.reserve(resolved.size());
+  std::vector<GufoCliBytes> args;
+  args.reserve(resolved.size());
   for (const auto& arg : resolved)
-    pointers.push_back(arg.c_str());
-  return run(pointers);
+    args.push_back(Bytes(arg));
+  const GufoCliHost host{
+      .release_version = Bytes(kGufoReleaseVersion),
+      .revision = Bytes(kGufoRevision),
+      .eval_source_data = Bytes(kEvalSourceData),
+      .eval_installed_data = Bytes(kEvalInstalledData),
+      .print_banner = PrintBanner,
+      .print_extension_diagnostics = PrintExtensionDiagnostics,
+      .serve = Command<gufo::cli::RunServe>,
+      .prompt = Command<gufo::cli::RunPrompt>,
+      .chat = Command<gufo::cli::RunChat>,
+      .bench = Command<gufo::cli::RunBench>,
+      .video = Command<gufo::cli::RunVideo>,
+      .transcribe = Command<gufo::cli::RunTranscribe>,
+      .speak = Command<gufo::cli::RunSpeak>,
+      .decide = Command<gufo::cli::RunDecide>,
+      .diagnose = Diagnose,
+      .probe = Command<gufo::cli::RunProbe>,
+      .extension = Command<gufo::cli::RunExtension>,
+      .model = Command<gufo::cli::RunModel>,
+  };
+  Flush();
+  return gufo_cli_main(args.data(), args.size(), &host);
 }
