@@ -14,7 +14,9 @@ namespace gufo::cli {
     std::string_view section = "all");
 
 int RunDiagnose(std::span<const char* const> args);
-int RunProbe(std::span<const char* const> args);
+// `gufo probe`, whose command line the Rust dispatcher reads: prints the
+// build and the GPUs it finds.
+int RunProbe();
 
 }  // namespace gufo::cli
 

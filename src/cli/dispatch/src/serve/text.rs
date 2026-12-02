@@ -1,12 +1,13 @@
 //! `gufo serve llm`, the default modality (`TextServeConfig`).
 
 use super::{
-    Command, GufoCliServeFloat, GufoCliServeSigned, GufoCliServeString, GufoCliServeUnsigned,
-    Outcome, ServedNames, float, parse_modality, signed, string, texts, unsigned,
+    Command, GufoCliSigned, GufoCliString, GufoCliUnsigned, Outcome, ServedNames, parse_modality,
+    signed, string, texts, unsigned,
 };
 use crate::abi::GufoCliBytes;
 use crate::parser::{self, Kind, Parsed, Parser};
 use crate::provider::Declared;
+use crate::sampling::{GufoCliSampling, Sampling, SamplingOptions};
 
 /// Options left unset keep the C++ defaults; without
 /// `max_pending_requests_per_client`, the host uses `max_pending_requests`.
@@ -18,24 +19,15 @@ pub struct GufoCliServeLlm {
     pub vision_model_path: GufoCliBytes,
     pub served_model_names: *const GufoCliBytes,
     pub served_model_name_count: usize,
-    pub max_context: GufoCliServeUnsigned,
+    pub max_context: GufoCliUnsigned,
     pub enable_yarn: bool,
-    pub max_tokens: GufoCliServeSigned,
-    pub temperature: GufoCliServeFloat,
-    pub top_k: GufoCliServeSigned,
-    pub top_p: GufoCliServeFloat,
-    pub min_p: GufoCliServeFloat,
-    pub min_keep: GufoCliServeUnsigned,
-    pub seed: GufoCliServeSigned,
-    pub repeat_penalty: GufoCliServeFloat,
-    pub repeat_last_n: GufoCliServeUnsigned,
-    pub frequency_penalty: GufoCliServeFloat,
-    pub presence_penalty: GufoCliServeFloat,
+    pub max_tokens: GufoCliSigned,
+    pub sampling: GufoCliSampling,
     /// `--think`.
-    pub reasoning_mode: GufoCliServeString,
-    pub reasoning_effort: GufoCliServeString,
-    pub preserve_thinking: GufoCliServeString,
-    pub reasoning_budget: GufoCliServeSigned,
+    pub reasoning_mode: GufoCliString,
+    pub reasoning_effort: GufoCliString,
+    pub preserve_thinking: GufoCliString,
+    pub reasoning_budget: GufoCliSigned,
     /// `--speculative`; empty when not given.
     pub speculative_backend: GufoCliBytes,
     pub dflash_model_path: GufoCliBytes,
@@ -47,18 +39,18 @@ pub struct GufoCliServeLlm {
     pub draft_tokens_given: bool,
     pub min_draft_tokens_given: bool,
     pub prefill_chunk_given: bool,
-    pub max_pending_requests: GufoCliServeUnsigned,
-    pub max_pending_requests_per_client: GufoCliServeUnsigned,
-    pub request_timeout_ms: GufoCliServeUnsigned,
-    pub stall_timeout_ms: GufoCliServeUnsigned,
-    pub max_output_bytes: GufoCliServeUnsigned,
-    pub max_buffered_output_bytes: GufoCliServeUnsigned,
-    pub max_buffered_output_bytes_total: GufoCliServeUnsigned,
+    pub max_pending_requests: GufoCliUnsigned,
+    pub max_pending_requests_per_client: GufoCliUnsigned,
+    pub request_timeout_ms: GufoCliUnsigned,
+    pub stall_timeout_ms: GufoCliUnsigned,
+    pub max_output_bytes: GufoCliUnsigned,
+    pub max_buffered_output_bytes: GufoCliUnsigned,
+    pub max_buffered_output_bytes_total: GufoCliUnsigned,
     /// `--cache-ram-bytes`, already checked: `off` or a byte count.
-    pub cache_ram: GufoCliServeString,
+    pub cache_ram: GufoCliString,
     pub cache_disk_directory: GufoCliBytes,
-    pub cache_disk_bytes: GufoCliServeUnsigned,
-    pub cache_disk_staging_bytes: GufoCliServeUnsigned,
+    pub cache_disk_bytes: GufoCliUnsigned,
+    pub cache_disk_staging_bytes: GufoCliUnsigned,
     pub log_progress: bool,
     pub trace_path: GufoCliBytes,
 }
@@ -72,16 +64,7 @@ pub(crate) struct Config {
     pub max_context: Option<u64>,
     pub enable_yarn: bool,
     pub max_tokens: Option<i64>,
-    pub temperature: Option<f32>,
-    pub top_k: Option<i64>,
-    pub top_p: Option<f32>,
-    pub min_p: Option<f32>,
-    pub min_keep: Option<u64>,
-    pub seed: Option<i64>,
-    pub repeat_penalty: Option<f32>,
-    pub repeat_last_n: Option<u64>,
-    pub frequency_penalty: Option<f32>,
-    pub presence_penalty: Option<f32>,
+    pub sampling: Sampling,
     pub reasoning_mode: Option<Vec<u8>>,
     pub reasoning_effort: Option<Vec<u8>>,
     pub preserve_thinking: Option<Vec<u8>>,
@@ -127,16 +110,7 @@ impl Config {
             max_context: unsigned(self.max_context),
             enable_yarn: self.enable_yarn,
             max_tokens: signed(self.max_tokens),
-            temperature: float(self.temperature),
-            top_k: signed(self.top_k),
-            top_p: float(self.top_p),
-            min_p: float(self.min_p),
-            min_keep: unsigned(self.min_keep),
-            seed: signed(self.seed),
-            repeat_penalty: float(self.repeat_penalty),
-            repeat_last_n: unsigned(self.repeat_last_n),
-            frequency_penalty: float(self.frequency_penalty),
-            presence_penalty: float(self.presence_penalty),
+            sampling: self.sampling.ffi(),
             reasoning_mode: string(&self.reasoning_mode),
             reasoning_effort: string(&self.reasoning_effort),
             preserve_thinking: string(&self.preserve_thinking),
@@ -180,16 +154,7 @@ pub(crate) struct Options {
     context: usize,
     enable_yarn: usize,
     max_tokens: usize,
-    temperature: usize,
-    top_k: usize,
-    top_p: usize,
-    min_p: usize,
-    min_keep: usize,
-    seed: usize,
-    repeat_penalty: usize,
-    repeat_last_n: usize,
-    frequency_penalty: usize,
-    presence_penalty: usize,
+    sampling: SamplingOptions,
     think: usize,
     reasoning_effort: usize,
     preserve_thinking: usize,
@@ -279,92 +244,7 @@ native until it holds more than 262144 tokens",
             SAMPLING,
             Kind::Int64,
         );
-        // RegisterSamplingOptions with short aliases and model defaults.
-        let temperature = add(
-            b"-t",
-            b"--temperature",
-            b"T",
-            b"Randomness scale; 0 selects greedy (default: model/thinking preset)",
-            SAMPLING,
-            Kind::Float,
-        );
-        let top_k = add(
-            b"",
-            b"--top-k",
-            b"K",
-            b"Highest-logit token limit; 0 disables (default: model preset)",
-            SAMPLING,
-            Kind::Int,
-        );
-        let top_p = add(
-            b"",
-            b"--top-p",
-            b"P",
-            b"Cumulative probability cutoff (default: model/thinking preset)",
-            SAMPLING,
-            Kind::Float,
-        );
-        let min_p = add(
-            b"",
-            b"--min-p",
-            b"P",
-            b"Keep tokens with probability at least P times the best token (default: model \
-preset, otherwise 0.0 = disabled)",
-            SAMPLING,
-            Kind::Float,
-        );
-        let min_keep = add(
-            b"",
-            b"--min-keep",
-            b"N",
-            b"Minimum candidates retained by enabled sampling filters (default: model preset, \
-otherwise 0)",
-            SAMPLING,
-            Kind::Unsigned,
-        );
-        let seed = add(
-            b"-s",
-            b"--seed",
-            b"N",
-            b"RNG seed for reproducible generation (default: -1 = random)",
-            SAMPLING,
-            Kind::Int64,
-        );
-        let repeat_penalty = add(
-            b"",
-            b"--repeat-penalty",
-            b"N",
-            b"Multiplicative penalty for recently used tokens (default: model preset, \
-otherwise 1.0 = disabled)",
-            SAMPLING,
-            Kind::Float,
-        );
-        let repeat_last_n = add(
-            b"",
-            b"--repeat-last-n",
-            b"N",
-            b"Trailing token window used by repetition penalties (default: model preset, \
-otherwise 64; 0 = disabled)",
-            SAMPLING,
-            Kind::Unsigned,
-        );
-        let frequency_penalty = add(
-            b"",
-            b"--frequency-penalty",
-            b"N",
-            b"Penalty multiplied by each token's generated occurrence count (default: model \
-preset, otherwise 0.0 = disabled)",
-            SAMPLING,
-            Kind::Float,
-        );
-        let presence_penalty = add(
-            b"",
-            b"--presence-penalty",
-            b"N",
-            b"Generated-token presence penalty (default: model/thinking preset)",
-            SAMPLING,
-            Kind::Float,
-        );
+        let sampling = SamplingOptions::register(&mut add, SAMPLING, true, true);
         let think = add(
             b"",
             b"--think",
@@ -557,16 +437,7 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             context,
             enable_yarn,
             max_tokens,
-            temperature,
-            top_k,
-            top_p,
-            min_p,
-            min_keep,
-            seed,
-            repeat_penalty,
-            repeat_last_n,
-            frequency_penalty,
-            presence_penalty,
+            sampling,
             think,
             reasoning_effort,
             preserve_thinking,
@@ -611,7 +482,6 @@ fn check_cache_ram(value: &[u8]) -> Result<(), Vec<u8>> {
 impl Options {
     fn config(&self, parsed: &Parsed, names: Vec<Vec<u8>>) -> Config {
         let bytes = |index| parsed.bytes(index).unwrap_or_default();
-        let int = |index| parsed.int(index).map(i64::from);
         Config {
             model: bytes(self.model),
             vision_model_path: bytes(self.mmproj),
@@ -619,16 +489,7 @@ impl Options {
             max_context: parsed.unsigned(self.context),
             enable_yarn: parsed.flag(self.enable_yarn),
             max_tokens: parsed.int64(self.max_tokens),
-            temperature: parsed.float(self.temperature),
-            top_k: int(self.top_k),
-            top_p: parsed.float(self.top_p),
-            min_p: parsed.float(self.min_p),
-            min_keep: parsed.unsigned(self.min_keep),
-            seed: parsed.int64(self.seed),
-            repeat_penalty: parsed.float(self.repeat_penalty),
-            repeat_last_n: parsed.unsigned(self.repeat_last_n),
-            frequency_penalty: parsed.float(self.frequency_penalty),
-            presence_penalty: parsed.float(self.presence_penalty),
+            sampling: self.sampling.values(parsed),
             reasoning_mode: parsed.bytes(self.think),
             reasoning_effort: parsed.bytes(self.reasoning_effort),
             preserve_thinking: parsed.bytes(self.preserve_thinking),

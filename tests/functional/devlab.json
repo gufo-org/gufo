@@ -717,7 +717,7 @@
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
         "src/serving/text/generation_parse/**",
-        "src/cli/sampling_options.hpp",
+        "src/cli/dispatch/src/sampling.rs",
         "src/serving/text/sampling_request.hpp",
         "src/serving/*/chat*",
         "src/serving/*/token*",

@@ -10,68 +10,18 @@
 #include <utility>
 #include <vector>
 
+#include "src/cli/cli_host.hpp"
 #include "src/cli/video/video.hpp"
-#include "src/ext/extension_host/extension_host.hpp"
 #include "src/runtime/logging/logging.hpp"
 
 namespace gufo::cli {
 namespace {
-
-std::string_view View(GufoCliBytes bytes) {
-  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
-}
-
-// Values cross as UTF-8 and reach the commands in the native encoding.
-std::filesystem::path PathOf(GufoCliBytes bytes) {
-  return ext::extension_host::PathOf(View(bytes));
-}
-
-std::string Native(GufoCliBytes bytes) {
-  return PathOf(bytes).string();
-}
-
-std::vector<std::string> Strings(const GufoCliBytes* items, std::size_t count) {
-  std::vector<std::string> strings;
-  if (count == 0)
-    return strings;
-  strings.reserve(count);
-  for (const auto& item : std::span(items, count))
-    strings.push_back(Native(item));
-  return strings;
-}
 
 std::span<const GufoCliServePair> Pairs(const GufoCliServePair* items,
                                         std::size_t count) {
   if (count == 0)
     return {};
   return {items, count};
-}
-
-template<typename T>
-void Set(const GufoCliServeUnsigned& option, T* target) {
-  if (option.set)
-    *target = static_cast<T>(option.value);
-}
-
-template<typename T>
-void Set(const GufoCliServeSigned& option, T* target) {
-  if (option.set)
-    *target = static_cast<T>(option.value);
-}
-
-void Set(const GufoCliServeFloat& option, float* target) {
-  if (option.set)
-    *target = option.value;
-}
-
-void Set(const GufoCliServeString& option, std::string* target) {
-  if (option.set)
-    *target = Native(option.value);
-}
-
-void Set(const GufoCliServeString& option, std::filesystem::path* target) {
-  if (option.set)
-    *target = PathOf(option.value);
 }
 
 server::ServeServerConfig ServerOf(const GufoCliServeServer& options) {
@@ -112,29 +62,7 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
   Set(options.max_context, &text.max_context);
   text.enable_yarn = options.enable_yarn;
   Set(options.max_tokens, &text.max_tokens);
-  auto& sampling = text.sampling;
-  Set(options.temperature, &sampling.temperature);
-  Set(options.top_k, &sampling.top_k);
-  Set(options.top_p, &sampling.top_p);
-  Set(options.min_p, &sampling.min_p);
-  Set(options.min_keep, &sampling.min_keep);
-  Set(options.seed, &sampling.seed);
-  Set(options.repeat_penalty, &sampling.repeat_penalty);
-  Set(options.repeat_last_n, &sampling.repeat_last_n);
-  Set(options.frequency_penalty, &sampling.frequency_penalty);
-  Set(options.presence_penalty, &sampling.presence_penalty);
-  text.sampling_supplied = {
-      options.temperature.set,
-      options.top_k.set,
-      options.top_p.set,
-      options.min_p.set,
-      options.min_keep.set,
-      options.seed.set,
-      options.repeat_penalty.set,
-      options.repeat_last_n.set,
-      options.frequency_penalty.set,
-      options.presence_penalty.set,
-  };
+  SetSampling(options.sampling, &text.sampling, &text.sampling_supplied);
   Set(options.reasoning_mode, &text.reasoning_mode);
   Set(options.reasoning_effort, &text.reasoning_effort);
   Set(options.preserve_thinking, &text.preserve_thinking);

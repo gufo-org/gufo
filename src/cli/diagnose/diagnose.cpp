@@ -552,17 +552,7 @@ static void CheckGpu() {
 }
 #endif
 
-int RunProbe(std::span<const char* const> args) {
-  ArgParser parser("gufo probe", "Probe GPU availability.");
-  std::string error;
-  if (!parser.Parse(args, &error)) {
-    std::cerr << "Error: " << error << '\n';
-    return 2;
-  }
-  if (parser.IsHelpRequested()) {
-    parser.PrintHelp();
-    return 0;
-  }
+int RunProbe() {
   std::printf("Hello, Strix Halo!\n");
 
 #if defined(ENGINE_ENABLE_HIP)

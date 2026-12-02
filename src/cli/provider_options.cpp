@@ -66,29 +66,6 @@ ProviderOptions::ProviderOptions(const ext::Registry& registry,
   }
 }
 
-void ProviderOptions::Register(ArgParser& parser) {
-  for (auto& option : Describe()) {
-    if (parser.FindOption(option.name) != nullptr) {
-      continue;  // core-owned spelling: core parses and applies it
-    }
-    // A bare boolean flag is `--name`; every other value is passed inline so
-    // ext::ParseOptions never reads a following token as its value.
-    auto capture = [this, name = option.name, boolean = option.boolean](
-                       std::string_view, std::string_view value, std::string*) {
-      tokens_.push_back(
-          value.empty() && boolean ? name : name + "=" + std::string(value));
-      return true;
-    };
-    if (option.boolean) {
-      parser.AddValueFlag(option.name, option.description, "Provider options",
-                          capture);
-    } else {
-      parser.AddCustomOption("", option.name, option.value_hint,
-                             option.description, "Provider options", capture);
-    }
-  }
-}
-
 const ext::ParsedOptions& ProviderOptions::Parse() {
   const std::vector<std::string_view> tokens(tokens_.begin(), tokens_.end());
   values_ = ext::ParseOptions(registry_, command_, tokens);

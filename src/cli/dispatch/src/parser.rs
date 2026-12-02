@@ -66,6 +66,8 @@ pub(crate) struct Parsed {
     pub values: Vec<(usize, Value)>,
     /// The positional arguments.
     pub positionals: Vec<Vec<u8>>,
+    /// For each positional, how many option values came before it.
+    pub positional_marks: Vec<usize>,
 }
 
 impl Parsed {
@@ -118,13 +120,39 @@ impl Parsed {
     pub fn joined_positionals(&self) -> Vec<u8> {
         let mut joined = Vec::new();
         for positional in &self.positionals {
-            if !joined.is_empty() {
-                joined.push(b' ');
-            }
-            joined.extend_from_slice(positional);
+            join(&mut joined, positional);
         }
         joined
     }
+
+    /// `JoinPositionals` into the target of option `index`, a string option:
+    /// in argument order, the option sets the text and each positional is
+    /// joined to it.
+    pub fn joined_into(&self, index: usize) -> Vec<u8> {
+        let mut text = Vec::new();
+        let mut positionals = self.positionals.iter().zip(&self.positional_marks).peekable();
+        for (position, (option, value)) in self.values.iter().enumerate() {
+            while let Some((positional, _)) = positionals.next_if(|(_, mark)| **mark <= position) {
+                join(&mut text, positional);
+            }
+            if *option == index
+                && let Value::Bytes(value) = value
+            {
+                text.clone_from(value);
+            }
+        }
+        for (positional, _) in positionals {
+            join(&mut text, positional);
+        }
+        text
+    }
+}
+
+fn join(text: &mut Vec<u8>, positional: &[u8]) {
+    if !text.is_empty() {
+        text.push(b' ');
+    }
+    text.extend_from_slice(positional);
 }
 
 /// One command's options and help.
@@ -308,6 +336,7 @@ impl Parser {
             } else if arg.len() > 1 && arg[0] == b'-' {
                 return Err(concat(&[b"Unknown option: ", arg]));
             } else if self.positionals {
+                parsed.positional_marks.push(parsed.values.len());
                 parsed.positionals.push(arg.to_vec());
             } else {
                 return Err(concat(&[b"Unexpected argument: ", arg]));

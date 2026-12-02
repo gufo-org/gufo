@@ -6,17 +6,14 @@ use std::path::PathBuf;
 
 use crate::args::os_string;
 use crate::help::print_help;
+use crate::prompt::TextCommand;
 use crate::provider::Declared;
-use crate::{decide, serve, speak, transcribe, video};
+use crate::{bench, decide, probe, prompt, serve, speak, transcribe, video};
 
-/// A command that still runs in C++ through the host.
+/// A command that still reads its command line in C++, through the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
-    Prompt,
-    Chat,
-    Bench,
     Diagnose,
-    Probe,
 }
 
 /// A command written in Rust over a typed host call.
@@ -27,6 +24,10 @@ enum RustCommand {
     Transcribe,
     Speak,
     Decide,
+    Prompt,
+    Chat,
+    Bench,
+    Probe,
 }
 
 /// The host's extension registry (`GufoCliRegistry`), open until
@@ -69,6 +70,19 @@ pub(crate) trait Host {
     /// Runs the server; the exit code, and whether the usage follows the
     /// error printed.
     fn run_server(&self, registry: &Registry, request: &serve::Request) -> (i32, bool);
+    /// Checks and runs `gufo prompt` or `gufo chat`; the exit code, and
+    /// whether the usage follows.
+    fn prompt(
+        &self,
+        registry: &Registry,
+        command: TextCommand,
+        request: &prompt::Request,
+    ) -> (i32, bool);
+    /// Checks and runs `gufo bench`; the exit code, and whether the usage
+    /// follows.
+    fn bench(&self, registry: &Registry, request: &bench::Request) -> (i32, bool);
+    /// Prints `gufo probe`'s report.
+    fn probe(&self) -> i32;
     /// Runs `gufo eval` with the arguments after its name.
     fn eval(&self, args: &[&[u8]]) -> i32 {
         let paths = gufo_eval::EvalPaths {
@@ -86,22 +100,10 @@ fn path(bytes: &[u8]) -> Option<PathBuf> {
 }
 
 /// Topics of `gufo help <TOPIC>` that run a C++ command's `--help`.
-const HELP_TOPICS: &[(&[u8], Command)] = &[
-    (b"prompt", Command::Prompt),
-    (b"bench", Command::Bench),
-    (b"chat", Command::Chat),
-    (b"probe", Command::Probe),
-    (b"diagnose", Command::Diagnose),
-];
+const HELP_TOPICS: &[(&[u8], Command)] = &[(b"diagnose", Command::Diagnose)];
 
 /// Commands that run in C++ with the arguments after their name.
-const COMMANDS: &[(&[u8], Command)] = &[
-    (b"probe", Command::Probe),
-    (b"diagnose", Command::Diagnose),
-    (b"bench", Command::Bench),
-    (b"prompt", Command::Prompt),
-    (b"chat", Command::Chat),
-];
+const COMMANDS: &[(&[u8], Command)] = &[(b"diagnose", Command::Diagnose)];
 
 /// Commands written in Rust, by name.
 const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
@@ -110,6 +112,10 @@ const RUST_COMMANDS: &[(&[u8], RustCommand)] = &[
     (b"transcribe", RustCommand::Transcribe),
     (b"speak", RustCommand::Speak),
     (b"decide", RustCommand::Decide),
+    (b"prompt", RustCommand::Prompt),
+    (b"chat", RustCommand::Chat),
+    (b"bench", RustCommand::Bench),
+    (b"probe", RustCommand::Probe),
 ];
 
 fn run_rust(command: RustCommand, args: &[&[u8]], host: &impl Host) -> i32 {
@@ -119,6 +125,10 @@ fn run_rust(command: RustCommand, args: &[&[u8]], host: &impl Host) -> i32 {
         RustCommand::Transcribe => transcribe::run(host, args),
         RustCommand::Speak => speak::run(host, args),
         RustCommand::Decide => decide::run(host, args),
+        RustCommand::Prompt => prompt::run(host, TextCommand::Prompt, args),
+        RustCommand::Chat => prompt::run(host, TextCommand::Chat, args),
+        RustCommand::Bench => bench::run(host, args),
+        RustCommand::Probe => probe::run(host, args),
     }
 }
 
@@ -347,6 +357,23 @@ mod tests {
             self.calls.borrow_mut().push(format!("Serve {:?} {model}", request.server.port));
             (15, false)
         }
+        fn prompt(
+            &self,
+            _: &Registry,
+            command: TextCommand,
+            request: &prompt::Request,
+        ) -> (i32, bool) {
+            self.calls.borrow_mut().push(format!("{command:?} {request:?}"));
+            (16, request.model.is_empty())
+        }
+        fn bench(&self, _: &Registry, request: &bench::Request) -> (i32, bool) {
+            self.calls.borrow_mut().push(format!("{request:?}"));
+            (17, false)
+        }
+        fn probe(&self) -> i32 {
+            self.calls.borrow_mut().push("probe".into());
+            18
+        }
     }
 
     fn run(args: &[&str]) -> (i32, Vec<String>) {
@@ -429,6 +456,22 @@ mod tests {
             run(&["gufo", "help", "transcribe"]),
             (0, vec!["open".into(), "open".into(), "close".into(), "close".into()])
         );
+        // The text commands keep the run's registry open while the usage
+        // the host asked for prints over a registry of its own.
+        let (code, calls) = run(&["gufo", "prompt", "--prompt-level=1", "hi"]);
+        assert_eq!(code, 16);
+        assert_eq!(&calls[1], "open");
+        assert!(calls[2].starts_with("Prompt Request {"));
+        assert!(calls[2].contains("provider_options: [[45, 45, 112, 114, 111, 109, 112, 116, 45, 108, 101, 118, 101, 108, 61, 49]]"));
+        assert_eq!(&calls[3..], ["open", "close", "close"]);
+        let (code, calls) = run(&["gufo", "chat", "-m", "m"]);
+        assert_eq!((code, &calls[3..]), (16, &["close".to_string()][..]));
+        let (code, calls) = run(&["gufo", "bench", "-m", "m", "-p", "0,8", "--bench-level", "2"]);
+        assert_eq!(code, 17);
+        assert!(calls[2].contains("n_prompt: Some([8])"), "{}", calls[2]);
+        assert_eq!(run(&["gufo", "probe"]), (18, vec!["banner probe".into(), "probe".into()]));
+        assert_eq!(run(&["gufo", "probe", "x"]), (2, vec!["banner probe x".into()]));
+        assert_eq!(run(&["gufo", "bench", "-p", "x"]).0, 2);
     }
 
     #[test]
@@ -447,7 +490,11 @@ mod tests {
         assert_eq!(run(&["gufo", "help", "serve", "cache", "x"]).0, 2);
         assert_eq!(run(&["gufo", "help", "eval"]), (5, vec!["eval --help".into()]));
         assert_eq!(run(&["gufo", "help", "diagnose"]), (7, vec!["Diagnose --help".into()]));
-        assert_eq!(run(&["gufo", "help", "chat"]), (7, vec!["Chat --help".into()]));
+        assert_eq!(
+            run(&["gufo", "help", "chat"]),
+            (0, vec!["open".into(), "open".into(), "close".into(), "close".into()])
+        );
+        assert_eq!(run(&["gufo", "help", "probe"]), (0, vec![]));
     }
 
     #[test]
@@ -472,9 +519,8 @@ mod tests {
         let (code, calls) = run(&["/usr/bin/gufo-server", "--port", "1"]);
         assert_eq!((code, &calls[0]), (15, &"banner --port 1".to_string()));
         assert_eq!(calls[3], "Serve Some(1) ");
-        assert_eq!(
-            run(&["gufo-server", "prompt", "x"]),
-            (7, vec!["banner prompt x".into(), "Prompt x".into()])
-        );
+        let (code, calls) = run(&["gufo-server", "prompt", "x"]);
+        assert_eq!((code, &calls[0]), (16, &"banner prompt x".to_string()));
+        assert!(calls[2].starts_with("Prompt Request {"), "{}", calls[2]);
     }
 }

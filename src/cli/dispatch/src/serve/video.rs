@@ -1,7 +1,7 @@
 //! `gufo serve video` (`VideoServeConfig`); it takes no provider options.
 
 use super::{
-    Command, GufoCliServeString, GufoCliServeUnsigned, ServedNames, Server, add_served_model_names,
+    Command, GufoCliString, GufoCliUnsigned, ServedNames, Server, add_served_model_names,
     parse_modality, string, texts, unsigned,
 };
 use crate::abi::GufoCliBytes;
@@ -10,10 +10,10 @@ use crate::parser::{Kind, Parser};
 #[repr(C)]
 pub struct GufoCliServeVideo {
     pub model: GufoCliBytes,
-    pub root: GufoCliServeString,
+    pub root: GufoCliString,
     /// Without it, the pinned source manifest.
-    pub manifest: GufoCliServeString,
-    pub ttl_seconds: GufoCliServeUnsigned,
+    pub manifest: GufoCliString,
+    pub ttl_seconds: GufoCliUnsigned,
     pub served_model_names: *const GufoCliBytes,
     pub served_model_name_count: usize,
 }

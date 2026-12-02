@@ -490,6 +490,12 @@ add_library(gufo_llm_cli STATIC
 # runner_cli.cpp drives the server backend for runner-only providers.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
   gufo_serving)
+# The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
+# the registry and provider option callbacks and the request conversions
+# that the gufo binary and the text command tests share.
+add_library(gufo_cli_host STATIC src/cli/cli_host.cpp)
+target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
+  gufo_rust)
 
 add_subdirectory(src/ext)
 # The extension surface includes json::parse and safetensors::Parse; programs
@@ -583,7 +589,8 @@ add_executable(gufo
   src/cli/serve/serve_request.cpp
 )
 target_link_libraries(gufo PRIVATE gufo_cache gufo_diagnostics gufo_core
-  gufo_llm_cli gufo_serve_launch gufo_http gufo_serving gufo_rust)
+  gufo_llm_cli gufo_cli_host gufo_serve_launch gufo_http gufo_serving
+  gufo_rust)
 # Extension directories register their own tests, so CTest is enabled before
 # they are added.
 include(CTest)
@@ -1436,8 +1443,9 @@ endfunction()
 
   add_executable(prompt_cli_test
     tests/cli/prompt/prompt_test.cpp
+    tests/support/cli_command_line.cpp
   )
-  target_link_libraries(prompt_cli_test PRIVATE gufo_llm_cli)
+  target_link_libraries(prompt_cli_test PRIVATE gufo_llm_cli gufo_cli_host)
   gufo_target_extensions(prompt_cli_test EXTENSIONS ${gufo_selected_extensions})
 
   add_test(NAME prompt_cli_test COMMAND prompt_cli_test)
@@ -1445,15 +1453,19 @@ endfunction()
 
   add_executable(bench_cli_test
     tests/cli/bench/bench_test.cpp
+    tests/support/cli_command_line.cpp
   )
-  target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_qwen38_flash_next)
+  target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host
+    gufo_qwen38_flash_next)
   gufo_target_extensions(bench_cli_test EXTENSIONS ${gufo_selected_extensions})
 
   add_test(NAME bench_cli_test COMMAND bench_cli_test)
   set_tests_properties(bench_cli_test PROPERTIES LABELS "cpu;server;cli")
 
-  add_executable(text_cli_dispatch_test tests/cli/text_cli_dispatch_test.cpp)
-  target_link_libraries(text_cli_dispatch_test PRIVATE gufo_llm_cli)
+  add_executable(text_cli_dispatch_test tests/cli/text_cli_dispatch_test.cpp
+    tests/support/cli_command_line.cpp)
+  target_link_libraries(text_cli_dispatch_test PRIVATE gufo_llm_cli
+    gufo_cli_host)
   foreach(command prompt chat bench)
     add_test(NAME text_cli_dispatch_${command}
       COMMAND text_cli_dispatch_test ${command})

@@ -1,8 +1,8 @@
 //! `gufo serve decision` (`DecisionServeConfig`).
 
 use super::{
-    Command, GufoCliServeUnsigned, Outcome, ServedNames, add_served_model_names, parse_modality,
-    texts, unsigned,
+    Command, GufoCliUnsigned, Outcome, ServedNames, add_served_model_names, parse_modality, texts,
+    unsigned,
 };
 use crate::abi::GufoCliBytes;
 use crate::parser::{Kind, Parser};
@@ -14,7 +14,7 @@ pub struct GufoCliServeDecision {
     pub mmproj: GufoCliBytes,
     pub served_model_names: *const GufoCliBytes,
     pub served_model_name_count: usize,
-    pub context: GufoCliServeUnsigned,
+    pub context: GufoCliUnsigned,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

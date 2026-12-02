@@ -2,6 +2,7 @@
 // Host-only: providers are fakes registered in this process, no weights load.
 #include "src/serving/api/image_api.hpp"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -15,7 +16,6 @@
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
-#include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/os_info.hpp"
@@ -173,43 +173,35 @@ void RegisterProviders(ext::Registry& registry) {
   });
 }
 
-void TestCommandParsing(const ext::Registry& registry,
+// The options providers declare for `gufo serve image`, and their values
+// from the tokens the Rust command line (src/cli/dispatch/src/serve) hands
+// back: a bare boolean is `--name`, every other value `--name=value`.
+void TestCommandOptions(const ext::Registry& registry,
                         const std::string& encoder_arg) {
-  const auto parse = [&](std::vector<const char*> args) {
-    cli::ArgParser parser("gufo serve image");
-    std::string model;
-    std::string served_name;
-    parser.AddOption("-m", "--model", "DIR", "", "Model", &model);
-    parser.AddOption("", "--served-model-name", "NAME", "", "Model",
-                     &served_name);
+  const auto parse = [&](std::vector<std::string> tokens) {
     cli::ProviderOptions options(registry, std::string(ext::kImageServeCommand),
                                  ext::Capability::kImageGeneration);
-    options.Register(parser);
-    Require(parser.FindOption("--text-encoder") != nullptr,
-            "image options registered");
-    Require(parser.FindOption("--legacy-flag") != nullptr,
-            "bare serve registered");
-    Require(parser.FindOption("--llm-draft") == nullptr,
-            "text options excluded");
-    std::string error;
-    if (!parser.Parse(args, &error))
-      throw std::invalid_argument(error);
-    auto values = options.Parse();
-    if (!served_name.empty())
-      Require(served_name == "--text-encoder", "host value preserved");
-    return values;
+    const auto declared = options.Describe();
+    const auto has = [&](std::string_view name) {
+      return std::any_of(
+          declared.begin(), declared.end(),
+          [&](const auto& option) { return option.name == name; });
+    };
+    Require(has("--text-encoder"), "image options declared");
+    Require(has("--legacy-flag"), "bare serve declared");
+    Require(!has("--llm-draft"), "text options excluded");
+    options.SetTokens(std::move(tokens));
+    return options.Parse();
   };
-  auto values = parse(
-      {"--model", "restricted", encoder_arg.c_str(), "--encoder-threads", "4"});
+  auto values = parse({encoder_arg, "--encoder-threads=4"});
   Require(values.size() == 2 &&
               std::get<std::int64_t>(values.at("--encoder-threads")) == 4,
           "shared parser forwards typed options");
-  values = parse({"--served-model-name", "--text-encoder"});
-  Require(values.empty(), "host value is not a provider option");
+  values = parse({});
+  Require(values.empty(), "no tokens, no provider options");
   values = parse({"--legacy-flag=false"});
   Require(!std::get<bool>(values.at("--legacy-flag")),
           "inline false preserved");
-  Reject([&] { parse({"--text-encoder"}); }, "Missing argument");
   Reject([&] { parse({"--encoder-threads=four"}); }, "invalid value");
   Reject([&] { parse({"--encoder-threads=1", "--encoder-threads=2"}); },
          "duplicate");
@@ -219,7 +211,7 @@ void TestStartupOptions(const std::filesystem::path& encoder) {
   ext::Registry registry;
   RegisterProviders(registry);
   const auto encoder_arg = "--text-encoder=" + encoder.string();
-  TestCommandParsing(registry, encoder_arg);
+  TestCommandOptions(registry, encoder_arg);
 
   // Forwarding: typed, explicit-only options reach the selected provider.
   auto options = Parse(registry, {encoder_arg, "--encoder-threads", "4"});

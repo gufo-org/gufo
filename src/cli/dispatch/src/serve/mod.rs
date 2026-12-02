@@ -16,6 +16,9 @@ use crate::abi::GufoCliBytes;
 use crate::dispatch::{Host, Registry, error, print};
 use crate::parser::{Kind, Parsed, Parser};
 use crate::provider::ProviderOptions;
+pub(crate) use crate::values::{
+    GufoCliSigned, GufoCliString, GufoCliUnsigned, signed, string, texts, unsigned,
+};
 
 pub(crate) use decision::GufoCliServeDecision;
 pub(crate) use embedding::GufoCliServeEmbedding;
@@ -24,38 +27,6 @@ pub(crate) use rerank::GufoCliServeRerank;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
 pub(crate) use video::GufoCliServeVideo;
-
-/// A string option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServeString {
-    pub set: bool,
-    pub value: GufoCliBytes,
-}
-
-/// An unsigned option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServeUnsigned {
-    pub set: bool,
-    pub value: u64,
-}
-
-/// A signed option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServeSigned {
-    pub set: bool,
-    pub value: i64,
-}
-
-/// A `float` option; `set` false keeps the C++ default.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliServeFloat {
-    pub set: bool,
-    pub value: f32,
-}
 
 /// `NAME=VALUE`, as `--voice` and `--lora` give it.
 #[repr(C)]
@@ -145,37 +116,14 @@ impl Request {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoCliServeServer {
-    pub host: GufoCliServeString,
-    pub port: GufoCliServeSigned,
-    pub session_count: GufoCliServeUnsigned,
-    pub max_connections: GufoCliServeUnsigned,
-    pub max_request_bytes: GufoCliServeUnsigned,
+    pub host: GufoCliString,
+    pub port: GufoCliSigned,
+    pub session_count: GufoCliUnsigned,
+    pub max_connections: GufoCliUnsigned,
+    pub max_request_bytes: GufoCliUnsigned,
     pub verbose: bool,
     /// `--log-level`, already checked.
-    pub log_level: GufoCliServeString,
-}
-
-pub(crate) fn string(value: &Option<Vec<u8>>) -> GufoCliServeString {
-    match value {
-        Some(value) => GufoCliServeString { set: true, value: GufoCliBytes::new(value) },
-        None => GufoCliServeString { set: false, value: GufoCliBytes::EMPTY },
-    }
-}
-
-pub(crate) fn unsigned(value: Option<u64>) -> GufoCliServeUnsigned {
-    GufoCliServeUnsigned { set: value.is_some(), value: value.unwrap_or(0) }
-}
-
-pub(crate) fn signed(value: Option<i64>) -> GufoCliServeSigned {
-    GufoCliServeSigned { set: value.is_some(), value: value.unwrap_or(0) }
-}
-
-pub(crate) fn float(value: Option<f32>) -> GufoCliServeFloat {
-    GufoCliServeFloat { set: value.is_some(), value: value.unwrap_or(0.0) }
-}
-
-pub(crate) fn texts(values: &[Vec<u8>]) -> Vec<GufoCliBytes> {
-    values.iter().map(|value| GufoCliBytes::new(value)).collect()
+    pub log_level: GufoCliString,
 }
 
 pub(crate) fn pairs(values: &[(Vec<u8>, Vec<u8>)]) -> Vec<GufoCliServePair> {

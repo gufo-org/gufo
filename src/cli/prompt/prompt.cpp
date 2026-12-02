@@ -13,10 +13,8 @@
 
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
-#include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
 #include "src/cli/runner_cli.hpp"
-#include "src/cli/sampling_options.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/sampling/sampling.hpp"
 #include "src/serving/text/speculative_settings.hpp"
@@ -60,151 +58,13 @@ std::optional<ReasoningEffort> ParseReasoningEffort(std::string_view value) {
   return std::nullopt;
 }
 
-void RegisterImageOptions(ArgParser& parser, PromptOptions& opt) {
-  parser.AddFlag("", "--add-vision-id",
-                 "Prefix image inputs with Picture N: in the chat template",
-                 "Prompt", &opt.add_vision_id);
-  parser.AddOption("", "--mmproj", "PATH",
-                   "Qwen BF16 vision sidecar (auto-discovered beside model)",
-                   "Model", &opt.vision_model_path);
-  parser.AddCustomOption(
-      "", "--image", "PATH",
-      "PNG/JPEG attached before text in the first user turn; repeat for "
-      "multiple images",
-      "Prompt",
-      [&opt](std::string_view, std::string_view value, std::string* error) {
-        if (value.empty()) {
-          if (error)
-            *error = "--image requires a file path";
-          return false;
-        }
-        opt.image_paths.emplace_back(value);
-        return true;
-      });
-}
+}  // namespace
 
-void RegisterTextOptions(ArgParser& parser, PromptOptions& opt,
-                         bool& speculative_explicit, std::string_view command) {
-  // Model
-  parser.AddOption("-m", "--model", "PATH", "Path to GGUF model file", "Model",
-                   &opt.model_path);
-  RegisterImageOptions(parser, opt);
-
-  // Prompt & Formatting
-  if (command == "prompt") {
-    parser.AddOption("-p", "--prompt", "TEXT", "Direct input prompt text",
-                     "Prompt", &opt.prompt_text);
-    parser.AddOption("-f", "--file", "PATH",
-                     "File path to read input prompt text from", "Prompt",
-                     &opt.prompt_file);
-  }
-  parser.AddOption("", "--system", "PROMPT",
-                   "Optional system role instructions prepended to the prompt",
-                   "Prompt", &opt.system_prompt);
-  parser.AddOption("-n", "--max-tokens", "N",
-                   "Maximum tokens to generate (default: 128)", "Sampling",
-                   &opt.max_tokens);
-
-  RegisterSamplingOptions(parser, &opt.sampling, "Sampling", true, true);
-
-  parser.AddOption("", "--think", "MODE",
-                   "Reasoning mode: on, off, or auto (default: model)",
-                   "Reasoning", &opt.reasoning_mode);
-  parser.AddOption("", "--reasoning-effort", "auto|minimal|low|medium|high",
-                   "Reasoning effort budget selector (default: auto)",
-                   "Reasoning", &opt.reasoning_effort);
-  parser.AddOption("", "--preserve-thinking", "auto|off|on",
-                   "Preserve thinking trace tokens across turns "
-                   "(default: auto)",
-                   "Reasoning", &opt.preserve_thinking);
-
-  if (command == "prompt") {
-    parser.AddInverseFlag("", "--raw",
-                          "Disable chat template framing and pass raw tokens",
-                          "Prompt", &opt.use_chat_template);
-    parser.AddInverseFlag(
-        "", "--no-display-prompt",
-        "Suppress echoing the prompt before generated response", "Prompt",
-        &opt.display_prompt);
-  }
-
-  // Speculative
-  parser.AddCustomOption(
-      "", "--speculative", "none|mtp|dflash2|dspark",
-      "Speculative decoding backend (default: none)", "Speculative",
-      [&opt, &speculative_explicit](std::string_view flag, std::string_view val,
-                                    std::string* error) -> bool {
-        speculative_explicit = true;
-        if (val == "none" || val == "off") {
-          opt.speculative_backend.clear();
-          return true;
-        }
-        if (val == "mtp" || val == "dflash2" || val == "dspark") {
-          opt.speculative_backend = std::string(val);
-          return true;
-        }
-        if (error) {
-          *error = "Unknown speculative backend '" + std::string(val) +
-                   "' for " + std::string(flag) +
-                   " (must be 'none', 'off', 'mtp', 'dflash2', or 'dspark')";
-        }
-        return false;
-      });
-
-  parser.AddOption("", "--mtp-model", "PATH",
-                   "Path to GGUF model containing MTP draft weights",
-                   "Speculative", &opt.mtp_model_path);
-
-  parser.AddOption("", "--dflash-model", "PATH",
-                   "Path to GGUF model containing DFlash draft weights",
-                   "Speculative", &opt.dflash_model_path);
-
-  parser.AddOption("", "--draft-policy", "POLICY",
-                   "Deprecated and ignored: each model sets its draft length",
-                   "Speculative", &opt.draft_policy);
-
-  parser.AddOption("", "--dspark-model", "PATH",
-                   "Path to GGUF model containing DSpark support weights",
-                   "Speculative", &opt.dspark_model_path);
-
-  parser.AddOption("", "--draft-tokens", "N",
-                   "Deprecated and ignored: each model sets its draft length",
-                   "Speculative", &opt.draft_tokens);
-
-  parser.AddOption("", "--min-draft-tokens", "N",
-                   "Deprecated and ignored: each model sets its draft length",
-                   "Speculative", &opt.min_draft_tokens);
-
-  // Execution
-  parser.AddFlag("-v", "--verbose", "Enable verbose diagnostic output",
-                 "General", &opt.verbose);
-  parser.AddFlag("", "--cpu", "Force CPU execution even when GPU is available",
-                 "Execution", &opt.force_cpu);
-
-  if (command == "prompt") {
-    parser.JoinPositionals(&opt.prompt_text);
-  }
-}
-
-std::optional<PromptOptions> ParseTextOptions(std::span<const char* const> args,
-                                              std::string* error_msg,
-                                              std::string_view command,
-                                              ProviderOptions& provider) {
-  ArgParser parser("gufo " + std::string(command),
-                   command == "chat" ? "Interactive conversation."
-                                     : "Execute one prompt request and exit.");
-  PromptOptions opt;
-  bool speculative_explicit = false;
-  RegisterTextOptions(parser, opt, speculative_explicit, command);
-  provider.Register(parser);
-
-  if (!parser.Parse(args, error_msg)) {
-    return std::nullopt;
-  }
-  if (parser.IsHelpRequested()) {
-    return std::nullopt;
-  }
-  opt.sampling_supplied = SamplingOptionsSupplied(parser);
+std::optional<PromptOptions> CheckTextCommandLine(TextCommandLine line,
+                                                  ProviderOptions& provider,
+                                                  std::string* error_msg) {
+  PromptOptions opt = std::move(line.options);
+  provider.SetTokens(std::move(line.provider_tokens));
   try {
     provider.Parse();
     opt.sampling.Validate();
@@ -215,7 +75,7 @@ std::optional<PromptOptions> ParseTextOptions(std::span<const char* const> args,
     return std::nullopt;
   }
 
-  if (!speculative_explicit) {
+  if (!line.speculative_given) {
     opt.speculative_backend = server::ImpliedSpeculativeBackend(
         opt.dflash_model_path, opt.dspark_model_path);
   }
@@ -238,9 +98,11 @@ std::optional<PromptOptions> ParseTextOptions(std::span<const char* const> args,
     return std::nullopt;
   }
   // Each model sets its draft settings (TextSpeculativeDefaults).
-  for (const char* option :
-       {"--draft-tokens", "--min-draft-tokens", "--draft-policy"}) {
-    if (parser.WasSupplied(option))
+  for (const auto& [option, given] :
+       {std::pair{"--draft-tokens", line.draft_tokens_given},
+        std::pair{"--min-draft-tokens", line.min_draft_tokens_given},
+        std::pair{"--draft-policy", line.draft_policy_given}}) {
+    if (given)
       std::cerr << "Warning: " << option << " is deprecated and ignored\n";
   }
 
@@ -276,6 +138,16 @@ std::optional<PromptOptions> ParseTextOptions(std::span<const char* const> args,
 
   return opt;
 }
+
+std::optional<PromptOptions> CheckPromptOptions(TextCommandLine line,
+                                                std::string* error_msg) {
+  ext::Registry registry;
+  ext::RegisterBuiltExtensions(registry);
+  ProviderOptions provider(registry, "prompt");
+  return CheckTextCommandLine(std::move(line), provider, error_msg);
+}
+
+namespace {
 
 // Delivers the selected provider's options and resolves its draft settings;
 // false after reporting an error. The provider's own `driver` reads the draft
@@ -322,51 +194,19 @@ bool ResolvePromptSampling(const ext::TextProvider& provider,
 
 }  // namespace
 
-static void PrintTextHelp(std::string_view program_name,
-                          std::string_view command) {
-  PromptOptions opt;
-  bool speculative_explicit = false;
-  ArgParser parser(std::string(program_name) + " " + std::string(command),
-                   command == "chat" ? "Interactive conversation."
-                                     : "Execute one prompt request and exit.");
-  RegisterTextOptions(parser, opt, speculative_explicit, command);
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
-  ProviderOptions provider(registry, std::string(command));
-  provider.Register(parser);
-  parser.PrintHelp();
-}
-
-void PrintPromptHelp(std::string_view program_name) {
-  PrintTextHelp(program_name, "prompt");
-}
-
-void PrintChatHelp(std::string_view program_name) {
-  PrintTextHelp(program_name, "chat");
-}
-
-std::optional<PromptOptions> ParsePromptOptions(
-    std::span<const char* const> args, std::string* error_msg) {
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
-  ProviderOptions provider(registry, "prompt");
-  return ParseTextOptions(args, error_msg, "prompt", provider);
-}
-
-int RunPrompt(std::span<const char* const> args) {
+int RunPrompt(const ext::Registry& registry, TextCommandLine line,
+              bool* print_usage) {
+  *print_usage = false;
   std::string parse_err;
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
   ProviderOptions provider_options(registry, "prompt");
   const auto opt_res =
-      ParseTextOptions(args, &parse_err, "prompt", provider_options);
+      CheckTextCommandLine(std::move(line), provider_options, &parse_err);
   if (!opt_res.has_value()) {
+    *print_usage = true;
     if (!parse_err.empty()) {
       std::cerr << "Error: " << parse_err << "\n";
-      PrintPromptHelp("gufo");
       return 2;
     }
-    PrintPromptHelp("gufo");
     return 0;
   }
 
@@ -389,7 +229,7 @@ int RunPrompt(std::span<const char* const> args) {
   }
 
   if (opt.prompt_text.empty() && opt.model_path.empty()) {
-    PrintPromptHelp("gufo");
+    *print_usage = true;
     return 0;
   }
 
@@ -454,20 +294,19 @@ int RunPrompt(std::span<const char* const> args) {
   return provider->prompt_driver(opt, *reader, model_load_start);
 }
 
-int RunChat(std::span<const char* const> args) {
+int RunChat(const ext::Registry& registry, TextCommandLine line,
+            bool* print_usage) {
+  *print_usage = false;
   std::string parse_err;
-  ext::Registry registry;
-  ext::RegisterBuiltExtensions(registry);
   ProviderOptions provider_options(registry, "chat");
   const auto opt_res =
-      ParseTextOptions(args, &parse_err, "chat", provider_options);
+      CheckTextCommandLine(std::move(line), provider_options, &parse_err);
   if (!opt_res.has_value()) {
+    *print_usage = true;
     if (!parse_err.empty()) {
       std::cerr << "Error: " << parse_err << "\n";
-      PrintChatHelp("gufo");
       return 2;
     }
-    PrintChatHelp("gufo");
     return 0;
   }
 

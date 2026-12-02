@@ -14,8 +14,8 @@ extern "C" {
 /* The C interface of the Rust `gufo` command dispatcher (src/cli/dispatch).
    src/cli/main.cpp hands the command line to gufo_cli_main, which replaces
    `--model` values, prints the top-level help and version, runs the commands
-   written in Rust, reads the command lines of `decide`, `transcribe`, `speak`,
-   `video` and `serve` and calls the host for the rest. Host callbacks are
+   written in Rust, reads the command lines of every other command but
+   `diagnose` and calls the host to run them. Host callbacks are
    noexcept and flush their output before returning, so Rust and C++ output
    keeps its order. Bytes are borrowed for the call. */
 
@@ -36,9 +36,9 @@ typedef void (*GufoCliBannerFn)(const GufoCliBytes* options, size_t count);
    built-in registries from loading installed extension modules. */
 typedef void (*GufoCliPrintFn)(void);
 
-/* An `ext::Registry` with the built-in extensions registered, as each of
-   `decide`, `transcribe`, `video` and `serve` built one before reading its
-   command line. */
+/* An `ext::Registry` with the built-in extensions registered, as each
+   command that reads provider options built one before reading its command
+   line. */
 typedef struct GufoCliRegistry GufoCliRegistry;
 typedef GufoCliRegistry* (*GufoCliOpenRegistryFn)(void);
 typedef void (*GufoCliCloseRegistryFn)(GufoCliRegistry* registry);
@@ -69,6 +69,42 @@ typedef bool (*GufoCliParseFloatFn)(GufoCliBytes text, float* value);
    `ext::ParseOptions` reads; `positionals` are the other arguments. The
    host validates and runs them as the C++ commands did after parsing, and
    returns the exit code. */
+/* An option value; one whose `set` is false keeps the C++ default. */
+typedef struct GufoCliString {
+  bool set;
+  GufoCliBytes value;
+} GufoCliString;
+
+typedef struct GufoCliUnsigned {
+  bool set;
+  uint64_t value;
+} GufoCliUnsigned;
+
+typedef struct GufoCliSigned {
+  bool set;
+  int64_t value;
+} GufoCliSigned;
+
+typedef struct GufoCliFloat {
+  bool set;
+  float value;
+} GufoCliFloat;
+
+/* `sampling::SamplingConfig`; the options that are set are the ones the
+   command line supplied (`sampling::SamplingOverrides`). */
+typedef struct GufoCliSampling {
+  GufoCliFloat temperature;
+  GufoCliSigned top_k;
+  GufoCliFloat top_p;
+  GufoCliFloat min_p;
+  GufoCliUnsigned min_keep;
+  GufoCliSigned seed;
+  GufoCliFloat repeat_penalty;
+  GufoCliUnsigned repeat_last_n;
+  GufoCliFloat frequency_penalty;
+  GufoCliFloat presence_penalty;
+} GufoCliSampling;
+
 typedef struct GufoCliDecideRequest {
   GufoCliBytes model;
   GufoCliBytes mmproj;
@@ -165,27 +201,6 @@ typedef struct GufoCliVideoRequest {
 typedef int32_t (*GufoCliVideoFn)(const GufoCliVideoRequest* request,
                                   bool* print_usage);
 
-/* `gufo serve`. An option whose `set` is false keeps the C++ default. */
-typedef struct GufoCliServeString {
-  bool set;
-  GufoCliBytes value;
-} GufoCliServeString;
-
-typedef struct GufoCliServeUnsigned {
-  bool set;
-  uint64_t value;
-} GufoCliServeUnsigned;
-
-typedef struct GufoCliServeSigned {
-  bool set;
-  int64_t value;
-} GufoCliServeSigned;
-
-typedef struct GufoCliServeFloat {
-  bool set;
-  float value;
-} GufoCliServeFloat;
-
 /* `NAME=VALUE`, as `--voice` and `--lora` give it. */
 typedef struct GufoCliServePair {
   GufoCliBytes name;
@@ -196,41 +211,31 @@ typedef struct GufoCliServePair {
    or `port`, the host applies `HOST` and `PORT` as before. `log_level` is
    already checked. */
 typedef struct GufoCliServeServer {
-  GufoCliServeString host;
-  GufoCliServeSigned port;
-  GufoCliServeUnsigned session_count;
-  GufoCliServeUnsigned max_connections;
-  GufoCliServeUnsigned max_request_bytes;
+  GufoCliString host;
+  GufoCliSigned port;
+  GufoCliUnsigned session_count;
+  GufoCliUnsigned max_connections;
+  GufoCliUnsigned max_request_bytes;
   bool verbose;
-  GufoCliServeString log_level;
+  GufoCliString log_level;
 } GufoCliServeServer;
 
 /* `gufo serve llm` (`TextServeConfig`). Without
    `max_pending_requests_per_client`, the host uses `max_pending_requests`;
-   the sampling options that are set are the ones the command line supplied.
    `cache_ram` is already checked: `off` or a byte count. */
 typedef struct GufoCliServeLlm {
   GufoCliBytes model;
   GufoCliBytes vision_model_path;
   const GufoCliBytes* served_model_names;
   size_t served_model_name_count;
-  GufoCliServeUnsigned max_context;
+  GufoCliUnsigned max_context;
   bool enable_yarn;
-  GufoCliServeSigned max_tokens;
-  GufoCliServeFloat temperature;
-  GufoCliServeSigned top_k;
-  GufoCliServeFloat top_p;
-  GufoCliServeFloat min_p;
-  GufoCliServeUnsigned min_keep;
-  GufoCliServeSigned seed;
-  GufoCliServeFloat repeat_penalty;
-  GufoCliServeUnsigned repeat_last_n;
-  GufoCliServeFloat frequency_penalty;
-  GufoCliServeFloat presence_penalty;
-  GufoCliServeString reasoning_mode;
-  GufoCliServeString reasoning_effort;
-  GufoCliServeString preserve_thinking;
-  GufoCliServeSigned reasoning_budget;
+  GufoCliSigned max_tokens;
+  GufoCliSampling sampling;
+  GufoCliString reasoning_mode;
+  GufoCliString reasoning_effort;
+  GufoCliString preserve_thinking;
+  GufoCliSigned reasoning_budget;
   GufoCliBytes speculative_backend;
   GufoCliBytes dflash_model_path;
   GufoCliBytes dspark_model_path;
@@ -239,17 +244,17 @@ typedef struct GufoCliServeLlm {
   bool draft_tokens_given;
   bool min_draft_tokens_given;
   bool prefill_chunk_given;
-  GufoCliServeUnsigned max_pending_requests;
-  GufoCliServeUnsigned max_pending_requests_per_client;
-  GufoCliServeUnsigned request_timeout_ms;
-  GufoCliServeUnsigned stall_timeout_ms;
-  GufoCliServeUnsigned max_output_bytes;
-  GufoCliServeUnsigned max_buffered_output_bytes;
-  GufoCliServeUnsigned max_buffered_output_bytes_total;
-  GufoCliServeString cache_ram;
+  GufoCliUnsigned max_pending_requests;
+  GufoCliUnsigned max_pending_requests_per_client;
+  GufoCliUnsigned request_timeout_ms;
+  GufoCliUnsigned stall_timeout_ms;
+  GufoCliUnsigned max_output_bytes;
+  GufoCliUnsigned max_buffered_output_bytes;
+  GufoCliUnsigned max_buffered_output_bytes_total;
+  GufoCliString cache_ram;
   GufoCliBytes cache_disk_directory;
-  GufoCliServeUnsigned cache_disk_bytes;
-  GufoCliServeUnsigned cache_disk_staging_bytes;
+  GufoCliUnsigned cache_disk_bytes;
+  GufoCliUnsigned cache_disk_staging_bytes;
   bool log_progress;
   GufoCliBytes trace_path;
 } GufoCliServeLlm;
@@ -257,9 +262,9 @@ typedef struct GufoCliServeLlm {
 /* `gufo serve video`; without `manifest`, the pinned source manifest. */
 typedef struct GufoCliServeVideo {
   GufoCliBytes model;
-  GufoCliServeString root;
-  GufoCliServeString manifest;
-  GufoCliServeUnsigned ttl_seconds;
+  GufoCliString root;
+  GufoCliString manifest;
+  GufoCliUnsigned ttl_seconds;
   const GufoCliBytes* served_model_names;
   size_t served_model_name_count;
 } GufoCliServeVideo;
@@ -310,7 +315,7 @@ typedef struct GufoCliServeDecision {
   GufoCliBytes mmproj;
   const GufoCliBytes* served_model_names;
   size_t served_model_name_count;
-  GufoCliServeUnsigned context;
+  GufoCliUnsigned context;
 } GufoCliServeDecision;
 
 typedef struct GufoCliServeRerank {
@@ -342,6 +347,81 @@ typedef int32_t (*GufoCliServeFn)(GufoCliRegistry* registry,
                                   const GufoCliServeRequest* request,
                                   bool* print_usage);
 
+/* The speculative options of `prompt`, `chat` and `bench`: `speculative` is
+   set when `--speculative` was given, with its backend (empty for `none`
+   and `off`); without it the draft models imply one. The deprecated
+   `draft_*` values are set when given; the host warns and ignores them. */
+typedef struct GufoCliDraft {
+  GufoCliString speculative;
+  GufoCliBytes mtp_model;
+  GufoCliBytes dflash_model;
+  GufoCliBytes dspark_model;
+  GufoCliString draft_policy;
+  GufoCliUnsigned draft_tokens;
+  GufoCliUnsigned min_draft_tokens;
+} GufoCliDraft;
+
+/* `gufo prompt` or `gufo chat` (`TextCommandLine`). `prompt` is `--prompt`
+   joined with the positionals in argument order; chat leaves it, `file`,
+   `raw` and `no_display_prompt` empty. */
+typedef struct GufoCliTextRequest {
+  GufoCliBytes model;
+  GufoCliBytes mmproj;
+  const GufoCliBytes* images;
+  size_t image_count;
+  bool add_vision_id;
+  GufoCliBytes prompt;
+  GufoCliBytes file;
+  GufoCliBytes system;
+  GufoCliUnsigned max_tokens;
+  GufoCliSampling sampling;
+  GufoCliString think;
+  GufoCliString reasoning_effort;
+  GufoCliString preserve_thinking;
+  bool raw;
+  bool no_display_prompt;
+  GufoCliDraft draft;
+  bool verbose;
+  bool cpu;
+  const GufoCliBytes* provider_options;
+  size_t provider_option_count;
+} GufoCliTextRequest;
+/* Checks and runs the command over the registry it opened; sets
+   `print_usage` when the usage follows. */
+typedef int32_t (*GufoCliTextFn)(GufoCliRegistry* registry,
+                                 const GufoCliTextRequest* request,
+                                 bool* print_usage);
+
+/* Token counts; `set` false keeps the default list. */
+typedef struct GufoCliSizes {
+  bool set;
+  const uint64_t* values;
+  size_t count;
+} GufoCliSizes;
+
+/* `gufo bench` (`BenchCommandLine`). */
+typedef struct GufoCliBenchRequest {
+  GufoCliBytes model;
+  GufoCliSizes n_prompt;
+  GufoCliSizes n_gen;
+  GufoCliSizes n_depth;
+  GufoCliSizes concurrency;
+  GufoCliUnsigned repetitions;
+  GufoCliUnsigned validate_prefill;
+  GufoCliDraft draft;
+  GufoCliSampling sampling;
+  bool enable_yarn;
+  bool verbose;
+  const GufoCliBytes* provider_options;
+  size_t provider_option_count;
+} GufoCliBenchRequest;
+typedef int32_t (*GufoCliBenchFn)(GufoCliRegistry* registry,
+                                  const GufoCliBenchRequest* request,
+                                  bool* print_usage);
+
+/* `gufo probe`, which takes no options: prints the report. */
+typedef int32_t (*GufoCliProbeFn)(void);
+
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
   GufoCliBytes revision;
@@ -351,11 +431,11 @@ typedef struct GufoCliHost {
   GufoCliBytes eval_installed_data;
   GufoCliBannerFn print_banner;
   GufoCliPrintFn print_extension_diagnostics;
-  GufoCliCommandFn prompt;
-  GufoCliCommandFn chat;
-  GufoCliCommandFn bench;
+  GufoCliTextFn prompt;
+  GufoCliTextFn chat;
+  GufoCliBenchFn bench;
   GufoCliCommandFn diagnose;
-  GufoCliCommandFn probe;
+  GufoCliProbeFn probe;
   /* `gufo extension`, `gufo model` and `--model` run in Rust over this
      configuration and host (include/gufo/extension_manager.h). */
   const GufoExtensionConfig* extension_config;
@@ -380,6 +460,23 @@ typedef struct GufoCliHost {
    exit code. Returns 1 after printing an error on an internal failure. */
 int32_t gufo_cli_main(const GufoCliBytes* args, size_t count,
                       const GufoCliHost* host);
+
+/* Receives what gufo_cli_parse_command read: `status` 0 with the request
+   (a GufoCliTextRequest for `prompt` and `chat`, a GufoCliBenchRequest for
+   `bench`), 1 with the help text, 2 with the parse error. */
+typedef void (*GufoCliParsedFn)(void* context, int32_t status,
+                                GufoCliBytes text, const void* request);
+
+/* Reads the arguments after `command` (`prompt`, `chat` or `bench`) as
+   gufo_cli_main does, with the options `provider_options` lists for it from
+   `registry`, and calls `parsed` once with `context`. For tests that drive
+   the C++ commands from argument lists. Returns false on invalid input or
+   an unknown command. */
+bool gufo_cli_parse_command(GufoCliBytes command, const GufoCliBytes* args,
+                            size_t count, GufoCliRegistry* registry,
+                            GufoCliProviderOptionsFn provider_options,
+                            GufoCliParseFloatFn parse_float, void* context,
+                            GufoCliParsedFn parsed);
 
 #ifdef __cplusplus
 }

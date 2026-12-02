@@ -31,8 +31,8 @@ fn text_options_keep_defaults_unless_given() {
     assert_eq!(server.session_count, Some(2));
     assert_eq!(tokens, [b"--fast".to_vec()]);
     assert_eq!(config.model, b"a.gguf");
-    assert_eq!(config.temperature, Some(0.5));
-    assert_eq!(config.top_p, None);
+    assert_eq!(config.sampling.temperature, Some(0.5));
+    assert_eq!(config.sampling.top_p, None);
     assert_eq!(config.served_model_names, [b"x".to_vec()]);
     assert_eq!(config.max_pending_requests_per_client, None);
 }
