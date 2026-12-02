@@ -51,7 +51,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([row['id'] for row in plan['disabled']], ['deepseek4'])
         self.assertTrue(plan['disabled'][0]['reason'])
         self.assertEqual(devlab_models.asset_keys(plan, data),
-                         ['dflash2', 'flash-next', 'inkling2', 'inkling2-dflash2', 'qwen27'])
+                         ['dflash2', 'flash-next', 'flash-next-dflash2', 'inkling2', 'inkling2-dflash2', 'qwen27'])
         broken = {**self.registry, 'disabled': {'deepseek-typo': 'reason'}}
         with patch('devlab_models.json.loads', return_value=broken):
             with self.assertRaises(ValueError):
@@ -95,7 +95,7 @@ class PlanTest(unittest.TestCase):
         groups = {(group['profile'], group['configuration']): group['settings']
                   for group in self.plan('src/runtime/sampling/sampling.cpp')['groups']}
         self.assertEqual(groups[('deepseek4/dspark', 'cache-pressure')]['cache_ram_bytes'], 1 << 30)
-        self.assertEqual(groups[('flash-next-q4/mtp', 'cache-pressure')]['cache_ram_bytes'], 2 << 30)
+        self.assertEqual(groups[('flash-next-q4/dflash2', 'cache-pressure')]['cache_ram_bytes'], 2 << 30)
         self.assertNotIn('cache_ram_bytes', groups[('deepseek4/dspark', 'standard')])
         unknown = {**self.data, 'models': {**self.data['models'], 'deepseek4': {
             **self.data['models']['deepseek4'], 'settings': {'no-such-configuration': {}}}}}

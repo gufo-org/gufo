@@ -1,36 +1,44 @@
 # Qwen3.8 Flash-Next
 
 Qwen3.8 Flash-Next is a mixture-of-experts model that reads text and images and
-writes text. Gufo runs its Q4 GGUF, optionally sped up with its own
-multi-token prediction (MTP) head or with incoai's DFlash2 draft model.
+writes text. Gufo runs its Q4 GGUF, sped up with incoai's DFlash2 draft model.
+The model's own multi-token prediction (MTP) head also works, but DFlash2 is
+faster, most of all for sampling and several users; see
+[Performance](#performance).
 
 ## Files
 
 | File | Needed for |
 | --- | --- |
 | `UD-Q4_K_XL/*` (four shards) | Text |
-| `MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf` | MTP |
 | `Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf` ([incoai/Qwen3.8-Flash-Next-DFlash2-GGUF](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2-GGUF)) | DFlash2 |
 | `mmproj-BF16.gguf` | Images |
+| `MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf` | MTP (optional) |
 
 ```sh
 gufo model install flash-next-q4
 ```
 
-It installs all four and prints the draft models' paths.
+It installs the weights, the DFlash2 drafter and the image projector, and
+prints the drafter's path. Add `--component mtp` for the 2.6 GB MTP head.
 
 ## Run
 
 Pass the model ID, or the path of the first shard; Gufo finds the others.
 
 ```sh
-MTP=~/.local/share/gufo/models/flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
 DFLASH=~/.local/share/gufo/models/flash-next-q4/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
-gufo chat --model flash-next-q4
-gufo serve llm --model flash-next-q4 --speculative mtp \
-  --mtp-model "$MTP" --sessions 2 --context 32768
+gufo chat --model flash-next-q4 --dflash-model "$DFLASH"
 gufo serve llm --model flash-next-q4 --speculative dflash2 \
   --dflash-model "$DFLASH" --sessions 2 --context 32768
+```
+
+With the MTP head instead:
+
+```sh
+MTP=~/.local/share/gufo/models/flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+gufo serve llm --model flash-next-q4 --speculative mtp \
+  --mtp-model "$MTP" --sessions 2 --context 32768
 ```
 
 ## Decoding modes
@@ -38,28 +46,27 @@ gufo serve llm --model flash-next-q4 --speculative dflash2 \
 | Mode | Options | What happens |
 | --- | --- | --- |
 | AR | none | The model produces one token per step. |
+| DFlash2 (recommended) | `--speculative dflash2 --dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
 | MTP | `--speculative mtp --mtp-model PATH` | The MTP head proposes up to seven tokens; the model checks them in one pass and keeps the ones it agrees with. |
-| DFlash2 | `--speculative dflash2 --dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
-
-MTP adapts how many tokens it proposes, up to seven. When
-proposals keep failing, a request falls back to AR for a while.
 
 DFlash2 always proposes a whole block of seven tokens, which costs about a
 fourteenth of a decode step, and then checks only the prefix that is likely to
 be kept: it learns from each request's outcomes how often its proposals at
 each confidence are accepted. Requests decoding together share one draft pass,
-and the checked tokens go to the requests most likely to keep them. Prefer
-DFlash2 for sampling and for several concurrent users; see
-[Performance](#performance).
+and the checked tokens go to the requests most likely to keep them.
 
-MTP also proposes copies of earlier text from the same conversation, which
+MTP adapts how many tokens it proposes, up to seven. When
+proposals keep failing, a request falls back to AR for a while.
+
+Both modes also propose copies of earlier text from the same conversation, which
 speeds up answers that repeat code, tool output or a previous reply. A request
 decoding alone can check up to 64 copied tokens in one pass. The `timings`
 object in a response reports copies as `lookup_n` and `lookup_n_accepted`.
 
 With greedy decoding, MTP and DFlash2 produce exactly the AR output. With
 sampling, all modes follow the same distribution, but the same seed gives
-different text.
+different text. A seeded request repeats its text in either mode, whether or
+not its prompt comes from the cache and whatever else decodes beside it.
 
 ## Thinking
 

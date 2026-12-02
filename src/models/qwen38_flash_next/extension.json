@@ -57,7 +57,7 @@
         {
           "role": "mtp",
           "option": "--mtp-model",
-          "install": "default",
+          "install": "optional",
           "source": {
             "hf": "unsloth/Qwen3.8-Flash-Next-GGUF",
             "revision": "d96201194f103c906994f283f504209dc8d2a10c"
