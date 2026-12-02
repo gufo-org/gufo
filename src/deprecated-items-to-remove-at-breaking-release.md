@@ -21,5 +21,5 @@ decoders. Users should remove the option; no replacement flag is needed.
 
 At the breaking release, remove both option registrations and their unused
 storage from `src/cli/serve/serve.cpp`, and the `deprecated_option` warning
-and its `TextServeConfig` field from `src/serving/launch/serve_launch.cpp`.
+and its `TextServeConfig` field from `src/serving/text/text_serve_launch.{hpp,cpp}`.
 Update any remaining CLI fixtures and documentation that mention the option.
