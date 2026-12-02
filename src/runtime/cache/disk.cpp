@@ -1035,10 +1035,20 @@ struct DiskStore::Impl {
     if (!synced)
       IoError("sync cache file/directory", ec);
   }
-  bool Remove(const platform::Directory& directory, const std::string& name) {
+  // `known` carries the observation from a directory listing in progress.
+  // No path rewrites a file in place - even a uses/ record is replaced by
+  // unlinking and renaming a new one under the store lock - so a listing's
+  // metadata stays true until the unlink; passing it drops the second stat
+  // per removal. A byte counter fed from a listing can drift
+  // when a file vanishes or changes underneath it; a full-scan recompute
+  // after the sweep restores the authority.
+  bool Remove(const platform::Directory& directory, const std::string& name,
+              const platform::FileInfo* known = nullptr) {
     platform::FileInfo st{};
     std::error_code ec;
-    if (!platform::StatAt(directory, name, false, &st, ec)) {
+    if (known)
+      st = *known;
+    else if (!platform::StatAt(directory, name, false, &st, ec)) {
       if (ec == std::errc::no_such_file_or_directory)
         return false;
       IoError("stat cache removal", ec);
@@ -1048,8 +1058,11 @@ struct DiskStore::Impl {
     if (&directory == &chunks || &directory == &private_files)
       if (auto id = ParseName(name))
         ForgetVerified({&directory == &private_files, DiskFileKey(*id)});
-    if (!platform::Unlink(directory, name, ec))
+    if (!platform::Unlink(directory, name, ec)) {
+      if (known && ec == std::errc::no_such_file_or_directory)
+        return false;
       IoError("remove cache file", ec);
+    }
     {
       std::lock_guard guard(stats_mutex);
       stats.managed_bytes -= st.size;
@@ -1097,10 +1110,10 @@ struct DiskStore::Impl {
     IndexLiveIds(live_manifests, live_chunks, live_private);
     const auto sweep = [&](const platform::Directory& directory,
                            const IdSet& live) {
-      Scan(directory, [&](const auto& name, const auto&) {
+      Scan(directory, [&](const auto& name, const auto& entry) {
         auto id = ParseName(name);
         if (id && !live.Contains(*id))
-          Remove(directory, name);
+          Remove(directory, name, &entry);
       });
       Sync(directory);
     };
@@ -1113,9 +1126,9 @@ struct DiskStore::Impl {
     sweep(uses, live_manifests);
     // No manifest references a temporary: each is a publication that never
     // renamed, so every one is an orphan and needs no lookup.
-    Scan(temporary, [&](const auto& name, const auto&) {
+    Scan(temporary, [&](const auto& name, const auto& entry) {
       if (ParseName(name))
-        Remove(temporary, name);
+        Remove(temporary, name, &entry);
     });
     Sync(temporary);
     // A failed unlink syscall can leave its outcome uncertain. Reconcile the

@@ -204,6 +204,72 @@ void GlobalLRUAndSharedFiles() {
   assert(f.catalog.EvictOne());
   assert(!fs::exists(path) && f.disk.Stats().managed_bytes == 0);
 }
+void UniqueBytesFollowSharedOwnership() {
+  TieredFixture f;
+  f.Append(8, 4);
+  auto first = f.Capture();
+  auto a = f.Publish(*first);
+  f.Append(8, 8);
+  auto second = f.Capture();
+  auto b = f.Publish(*second);
+  const auto shared = a->Manifest().components[0].chunks[0];
+  assert(shared == b->Manifest().components[0].chunks[0]);
+  // The manifest's payload bytes outside a given file set: a record's score
+  // is exactly this, its payloads that no other record also references.
+  const auto owned_outside = [](const DiskManifest& m,
+                                const std::set<DiskFileId>& others) {
+    std::uint64_t bytes = 0;
+    for (const auto& c : m.components) {
+      for (const auto& p : c.chunks)
+        if (!others.contains(p.file))
+          bytes += p.bytes;
+      if (c.tail && !others.contains(c.tail->file))
+        bytes += c.tail->bytes;
+      if (c.private_state && !others.contains(c.private_state->file))
+        bytes += c.private_state->bytes;
+    }
+    return bytes;
+  };
+  const auto files_of = [](const DiskManifest& m) {
+    std::set<DiskFileId> files;
+    for (const auto& c : m.components) {
+      for (const auto& p : c.chunks)
+        files.insert(p.file);
+      if (c.tail)
+        files.insert(c.tail->file);
+      if (c.private_state)
+        files.insert(c.private_state->file);
+    }
+    return files;
+  };
+  const auto id_a = a->Manifest().checkpoint.value;
+  const auto id_b = b->Manifest().checkpoint.value;
+  const auto files_a = files_of(a->Manifest());
+  const auto files_b = files_of(b->Manifest());
+  assert(files_b.contains(shared.file));
+  // The second reference joins the chunk: both records hold it, so neither
+  // counts it; RankForTesting asserts the cached score against the full
+  // recomputation on every call.
+  auto ranks = f.catalog.RankForTesting();
+  assert(ranks.size() == 2);
+  for (const auto& rank : ranks) {
+    assert(rank.id == id_a || rank.id == id_b);
+    const auto expected = rank.id == id_a
+                              ? owned_outside(a->Manifest(), files_b)
+                              : owned_outside(b->Manifest(), files_a);
+    assert(rank.unique_bytes == expected);
+  }
+  // The leaf retires first; the prefix becomes the chunk's sole owner and
+  // gains its bytes back.
+  assert(f.catalog.EvictOne());
+  ranks = f.catalog.RankForTesting();
+  assert(ranks.size() == 1 && ranks.front().id == id_a);
+  assert(ranks.front().unique_bytes ==
+         owned_outside(a->Manifest(), std::set<DiskFileId>{}));
+  // The last departure leaves no record to score.
+  assert(f.catalog.EvictOne());
+  assert(f.catalog.Size() == 0);
+}
 void SupersededDiskTurnsLeaveBeforeAnotherConversation() {
   TieredFixture f;
   // An unrelated conversation is older than every active-run checkpoint.
@@ -2310,6 +2376,7 @@ int main(int argc, char** argv) {
   DemotionKeepsIndependentSourcePlans();
   CorruptionInvalidatesAllDependents();
   GlobalLRUAndSharedFiles();
+  UniqueBytesFollowSharedOwnership();
   SupersededDiskTurnsLeaveBeforeAnotherConversation();
   PromptAnchorOutlivesCoveredAndLeafGeneratedFrontiers();
   LeafOutlivesItsLaterPrefix();
