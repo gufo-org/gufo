@@ -26,7 +26,9 @@ namespace {
 struct StepGrammar {
   std::vector<std::vector<std::int32_t>> admits;
   std::size_t step = 0;
+  mutable int checks = 0;
   [[nodiscard]] bool Allows(std::int32_t token) const {
+    ++checks;
     if (step >= admits.size() || admits[step].empty())
       return true;
     for (const auto t : admits[step])
@@ -34,7 +36,14 @@ struct StepGrammar {
         return true;
     return false;
   }
-  void Accept(std::int32_t) { ++step; }
+  // a grammar refuses to accept a token it does not admit
+  mutable bool violated = false;
+  void Accept(std::int32_t token) {
+    const int before = checks;
+    violated = violated || !Allows(token);
+    checks = before;
+    ++step;
+  }
 };
 
 // A block of n drafts: candidate c of position j is token 100 * j + c, with
@@ -170,10 +179,12 @@ int main() {
     auto rq = Block(4, false);
     StepGrammar open;
     qfn::FitDflash2Block(rq, open);
+    REQUIRE(!open.violated);
     REQUIRE(rq.n == 4 && rq.tokens[0] == 0 && rq.tokens[3] == 300);
     StepGrammar g{{{}, {102, 103}, {}, {999}}};
     rq = Block(4, false);
     qfn::FitDflash2Block(rq, g);
+    REQUIRE(!g.violated);
     REQUIRE(rq.n == 3);
     REQUIRE(rq.tokens[0] == 0 && rq.tokens[1] == 102 && rq.tokens[2] == 200);
     // 2/16 of the mass out of the admitted 3/16
@@ -182,8 +193,39 @@ int main() {
     StepGrammar keep{{{0, 1}}};
     rq = Block(1, false);
     qfn::FitDflash2Block(rq, keep);
+    REQUIRE(!keep.violated);
     REQUIRE(rq.n == 1 && rq.tokens[0] == 0);
     REQUIRE(std::abs(rq.top[0] - 9.f / 13.f) < 1e-6f);
+  }
+
+  // FitDflash2Block, greedy, under a grammar that admits everything: a
+  // confident draft costs one check (the rest of the mass counts as
+  // admitted); sampled requests check every candidate with mass.
+  {
+    constexpr std::uint32_t kUnits = 1U << 24;
+    for (const bool sampled : {false, true}) {
+      auto rq = Block(7, sampled);
+      for (int j = 0; j < 7; ++j) {
+        rq.mass[j].fill(0);
+        rq.mass[j][0] = kUnits - 3 * 1000;
+        rq.mass[j][1] = rq.mass[j][2] = rq.mass[j][3] = 1000;
+        rq.tokens[j] = rq.ids[j][0];
+      }
+      StepGrammar open;
+      qfn::FitDflash2Block(rq, open);
+      REQUIRE(!open.violated);
+      REQUIRE(rq.n == 7);
+      REQUIRE(open.checks == (sampled ? 7 * 4 : 7));
+      // a refused confident draft: every candidate is checked, and the
+      // replacement is one the grammar admits
+      for (int j = 0; j < 7; ++j)
+        rq.tokens[j] = rq.ids[j][0];
+      rq.n = 7;
+      StepGrammar tail{{{}, {103}}};
+      qfn::FitDflash2Block(rq, tail);
+      REQUIRE(!tail.violated);
+      REQUIRE(rq.n >= 2 && rq.tokens[1] == 103);
+    }
   }
 
   // FitDflash2Block, sampled: an admitted draft stays and the block goes on;
@@ -195,6 +237,7 @@ int main() {
     auto rq = Block(4, true);
     StepGrammar open;
     qfn::FitDflash2Block(rq, open);
+    REQUIRE(!open.violated);
     REQUIRE(rq.n == 4);
     // position 1 admits 101..103: 7/16 of its mass; 4 : 2 : 1 renormalized
     const std::vector<std::vector<std::int32_t>> admits{{}, {101, 102, 103}};
@@ -202,6 +245,7 @@ int main() {
       rq = Block(4, true, u);
       StepGrammar g{admits};
       qfn::FitDflash2Block(rq, g);
+      REQUIRE(!g.violated);
       std::uint64_t total = 0;
       for (int c = 0; c < qfn::Dflash2::kTopK; ++c) {
         total += rq.mass[1][c];
@@ -220,6 +264,7 @@ int main() {
         rq.redraw[1] = (b + 0.5f) / kGrid;
         StepGrammar g{admits};
         qfn::FitDflash2Block(rq, g);
+        REQUIRE(!g.violated);
         const int x = rq.tokens[1] - 101;
         drawn[x] += 1;
         ended[x] += rq.n == 2;
@@ -236,6 +281,7 @@ int main() {
     rq = Block(4, true);
     StepGrammar none{{{}, {}, {999}}};
     qfn::FitDflash2Block(rq, none);
+    REQUIRE(!none.violated);
     REQUIRE(rq.n == 2);
   }
 

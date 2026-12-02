@@ -233,12 +233,31 @@ void FitDflash2Block(Dflash2::Request& rq, Grammar& grammar) {
     std::uint64_t kept = 0;
     bool refused = false;
     int drawn = -1;
+    // Most likely candidates first. Greedy only prices its drafts: once its
+    // draft is admitted and the checked candidates hold 63/64 of the mass,
+    // the rest count as admitted, unchecked and never drafted (a lazy grammar
+    // that admits everything costs one check). A refused draft checks them
+    // all: its replacement must be one the grammar admits.
+    std::array<int, Dflash2::kTopK> order{};
     for (int c = 0; c < Dflash2::kTopK; ++c) {
+      order[c] = c;
       if (ids[c] == rq.tokens[j] && drawn < 0)
         drawn = c;
+    }
+    std::stable_sort(order.begin(), order.end(),
+                     [&](int a, int b) { return mass[a] > mass[b]; });
+    std::uint64_t checked = 0;
+    bool drawn_checked = false;
+    for (const int c : order) {
       if (mass[c] == 0)
-        continue;
-      admitted[c] = grammar.Allows(ids[c]);
+        break;
+      if (!rq.sampled && drawn_checked && checked >= kUnits - kUnits / 64) {
+        admitted[c] = true;
+      } else {
+        admitted[c] = grammar.Allows(ids[c]);
+        checked += mass[c];
+        drawn_checked = drawn_checked || (c == drawn && admitted[c]);
+      }
       if (admitted[c])
         kept += mass[c];
       else
