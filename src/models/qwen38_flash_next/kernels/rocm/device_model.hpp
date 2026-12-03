@@ -52,8 +52,41 @@ struct DeviceMixer {
   DeviceTensor inject;
 };
 
+/// The heads of a GDN or attention block: all of them on a whole model, or
+/// the local shard when layers partition heads.
+struct MixerHeads {
+  std::uint32_t ssm_k{0};     ///< GDN key heads
+  std::uint32_t ssm_v{0};     ///< GDN value heads
+  std::uint32_t ssm_dim{0};   ///< GDN head width
+  std::uint32_t attn{0};      ///< attention query heads
+  std::uint32_t attn_kv{0};   ///< attention KV heads
+  std::uint32_t attn_dim{0};  ///< attention head width
+
+  [[nodiscard]] static MixerHeads All(const Config& c) noexcept {
+    return {c.ssm_num_k_heads, c.ssm_num_v_heads, c.ssm_head_dim,
+            c.num_heads,       c.num_kv_heads,    c.head_dim};
+  }
+  [[nodiscard]] std::uint32_t SsmKeyDim() const noexcept {
+    return ssm_k * ssm_dim;
+  }
+  [[nodiscard]] std::uint32_t SsmValueDim() const noexcept {
+    return ssm_v * ssm_dim;
+  }
+  [[nodiscard]] std::uint32_t SsmConvChannels() const noexcept {
+    return 2 * SsmKeyDim() + SsmValueDim();
+  }
+  [[nodiscard]] std::uint32_t AttentionQDim() const noexcept {
+    return attn * attn_dim;
+  }
+  [[nodiscard]] std::uint32_t AttentionKvDim() const noexcept {
+    return attn_kv * attn_dim;
+  }
+};
+
 struct DeviceLayer {
   bool linear{false};
+  /// The heads of this layer's GDN or attention block.
+  MixerHeads heads;
   DeviceMixer hc_attn;
   DeviceMixer hc_ffn;
 
@@ -174,6 +207,9 @@ public:
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
   const DeviceLayer& mtp() const noexcept { return mtp_; }
+  /// The heads of every trunk layer; the session state of the trunk's GDN and
+  /// attention layers has this geometry.
+  const MixerHeads& trunk_heads() const noexcept { return trunk_heads_; }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
@@ -207,6 +243,7 @@ private:
   std::vector<DeviceLayer> layers_;
   DeviceLayer mtp_;
   bool has_mtp_{false};
+  MixerHeads trunk_heads_;
   std::vector<void*> allocations_;
   std::size_t bytes_{0};
   std::size_t max_half_cols_{1};
