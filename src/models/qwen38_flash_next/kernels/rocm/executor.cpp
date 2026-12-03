@@ -4388,17 +4388,28 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   }
   if (speculative && !EnsureRollback(session, n - 1, error_msg))
     return false;
-  // Failed eager/captured work can still be reading pinned inputs. Drain it
-  // before another request reuses those buffers; successful forwards already
-  // synchronize below and need no additional wait.
+  // Failed eager/captured work can still be reading pinned inputs, and the
+  // n-gram reader can still be writing pinned rows. Drain both before another
+  // request reuses those buffers, and drop the pass's deferred residual, MoE
+  // and Q8 state so the next pass does not consume it. Successful forwards
+  // already synchronize below and need no additional wait.
   struct PinnedInputGuard {
+    const Executor* executor;
     hipStream_t stream;
     bool completed{false};
     ~PinnedInputGuard() {
-      if (!completed)
+      if (!completed) {
+        if (executor->ple_pending_)
+          (void)executor->WaitPle(nullptr);
         (void)hipStreamSynchronize(stream);
+        // The next forward must not reuse this pass's deferred scratch.
+        executor->defer_residual_ = false;
+        executor->res_deferred_ = false;
+        executor->moe_pending_ = false;
+        executor->DropReadyQ8();
+      }
     }
-  } pinned_inputs{stream_};
+  } pinned_inputs{this, stream_};
   // Start the disk rows before protecting checkpoint rows, which can commit
   // device pages: layer 0 alone cannot hide the whole read.
   if (session.continuation_hooks_) {

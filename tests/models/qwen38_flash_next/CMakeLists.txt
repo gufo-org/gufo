@@ -59,6 +59,10 @@ if (ENGINE_ENABLE_HIP)
     COMMAND qwen38_flash_next_wide_verification_test --decode-graph-only)
   set_tests_properties(qwen38_flash_next.decode_graph PROPERTIES
     LABELS "qwen38_flash_next;hip;gpu;gfx1151")
+  add_test(NAME qwen38_flash_next.invalid_expert_routing
+    COMMAND qwen38_flash_next_wide_verification_test --invalid-router-only)
+  set_tests_properties(qwen38_flash_next.invalid_expert_routing PROPERTIES
+    LABELS "qwen38_flash_next;hip;gpu;gfx1151")
   # The rope phase and RMS checks compare against the scalar CPU oracle.
   target_link_libraries(qwen38_flash_next_attention_ops_test PRIVATE
     gufo_qwen38_flash_next_reference)
