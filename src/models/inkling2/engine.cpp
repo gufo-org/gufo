@@ -1012,9 +1012,14 @@ struct Engine::Impl {
 
   // ---- one layer visit ----
   /// `side`: work for the side stream, enqueued beside the MoE gate/up GEMM.
+  /// `need_from`: the first row whose output is read (0: all). From the K/V
+  /// write on, rows before `need_from` less 6 are skipped (two causal 4-tap
+  /// convolutions follow the attention); the last 3 rows, which the
+  /// convolution histories keep, always run. Every kernel is per row, so the
+  /// rows that run are bit-identical.
   void Layer(Session& ss, int ip, int slot_idx,
              const float* msg /*[T][4][2304] or null*/,
-             const std::function<void()>& side = {}) {
+             const std::function<void()>& side = {}, int need_from = 0) {
     const LayerWeights& L = w->layers[ip];
     const LayerFast& F = lf[ip];
     const bool is_swa = !L.is_global;
@@ -1234,6 +1239,9 @@ struct Engine::Impl {
     const float conv_scale =
         1.0f / std::sqrt(static_cast<float>((is_swa ? 1 : 2) * 4 + 1));
     float* cs = slot.conv;
+    const int skip = need_from > 0 && msg == nullptr && ubatch_cps == nullptr
+                         ? std::max(0, std::min(need_from, T - 3) - 6)
+                         : 0;
 
     // C/D. clips, KV write, attention
     {
@@ -1271,6 +1279,7 @@ struct Engine::Impl {
       pa.eps = cfg->rms_eps;
       pa.tau_floor = static_cast<float>(cfg->log_scale_floor);
       pa.tau_alpha = cfg->log_scale_alpha;
+      pa.qfrom = skip;
       fs::AttnPrefill(s, pa);
       if (ubatch_cps != nullptr) {
         for (const auto& cp : *ubatch_cps) {
@@ -1287,6 +1296,30 @@ struct Engine::Impl {
       kk::ConvStateUpdate(s, Kb, cs + kConvOffK * 3, T, kKV);
       kk::ConvStateUpdate(s, Vb, cs + kConvOffV * 3, T, kKV);
     }
+    // Rows [skip, T) from here: the residual states are offset, T shrinks
+    // (and the dense GEMM items with it) until the end of the layer.
+    const int full_T = T;
+    const std::size_t soff = static_cast<std::size_t>(skip) * kEmbd;
+    auto shift = [&](std::ptrdiff_t d) {
+      cur += d;
+      AO += d;
+      for (float*& b : blocks)  // the spare ones too: the swaps below
+        b += d;                 // move them into cur and AO
+    };
+    if (skip > 0) {
+      shift(static_cast<std::ptrdiff_t>(soff));
+      T = full_T - skip;
+      UploadDenseItems();
+    }
+    struct Restore {
+      std::function<void()> f;
+      ~Restore() { f(); }
+    } restore{[&] {
+      if (skip > 0) {
+        shift(-static_cast<std::ptrdiff_t>(soff));
+        T = full_T;
+      }
+    }};
     if (F.oproj) {
       fs::GemmDense(s, D(L.attn_output), kEmbd, kQ, p_ob16, AOp, DenseItems());
     } else {
@@ -2499,9 +2532,15 @@ struct Engine::Impl {
           launch_msgs(ip + 1);
       }
     }
+    // The last layer's outputs are read only by the head (rows from
+    // draft_from, or the last row) and by the convolution histories.
+    int need_last = 0;
+    if (!sink && !eng->tap_ && (ubatch_cps == nullptr || ubatch_cps->empty()))
+      need_last = dsp && draft_from < T ? draft_from : last_ubatch ? T - 1 : T;
     for (int ip = static_cast<int>(cfg->core_end);
          ip < static_cast<int>(cfg->n_phys); ++ip) {
-      Layer(ss, ip, ip, nullptr);
+      Layer(ss, ip, ip, nullptr, {},
+            ip + 1 == static_cast<int>(cfg->n_phys) ? need_last : 0);
       Tap(visit++, "l_out");
       if (visit < 48)
         MaybeYield(yr,

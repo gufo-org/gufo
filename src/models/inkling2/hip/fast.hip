@@ -6468,20 +6468,22 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
         a.k, a.v, a.n, a.pos0, a.cap, static_cast<__half*>(a.kc),
         static_cast<__half*>(a.vc), a.qk_thr, a.eps);
   }
-  k_qr_prep<<<(a.n * 24 + 3) / 4, 128, 0, s>>>(
-      a.q, a.r, a.qscale, a.rclip, a.n, a.pos0, a.swa, a.qk_thr, a.r_thr,
-      a.tau_floor, a.tau_alpha, static_cast<__half*>(a.qn), a.rn);
+  const int qf = a.qfrom, nq = a.n - qf;
+  k_qr_prep<<<(nq * 24 + 3) / 4, 128, 0, s>>>(
+      a.q + (size_t)qf * 3072, a.r + (size_t)qf * 384, a.qscale, a.rclip, nq,
+      a.pos0 + qf, a.swa, a.qk_thr, a.r_thr, a.tau_floor, a.tau_alpha,
+      static_cast<__half*>(a.qn), a.rn);
   PfArgs pa{};
   pa.kc = static_cast<const __half*>(a.kc);
   pa.vc = static_cast<const __half*>(a.vc);
   pa.cap = a.cap;
   pa.swa = a.swa;
-  pa.U = a.n;
-  pa.p0 = a.pos0;
+  pa.U = nq;
+  pa.p0 = a.pos0 + qf;
   pa.qn = static_cast<const __half*>(a.qn);
   pa.rn = a.rn;
-  pa.sink = a.sink;
-  pa.gate = a.gate;
+  pa.sink = a.sink + (size_t)qf * 24;
+  pa.gate = a.gate ? a.gate + (size_t)qf * 3072 : nullptr;
   pa.bt = static_cast<const __half*>(a.bt);
   pa.out = a.out;
   pa.out16 = static_cast<_Float16*>(a.out16);
@@ -6489,13 +6491,13 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
   // 128-query blocks (pp32K attention 33.6 -> 27.4 ms per visit). Window
   // visits keep 64-query blocks: their first key follows the block's first
   // query, so a larger block would regroup their softmax steps.
-  if (!a.swa && a.pos0 >= kAttnReverseDepth && a.n >= 512)
+  if (!a.swa && pa.p0 >= kAttnReverseDepth && nq >= 512)
     attn_prefill_db<8, 32, true>
-        <<<dim3((a.n + 127) / 128, 8), 768, 0, s>>>(pa);
-  else if (!a.swa && a.pos0 >= 1024 && a.n >= 512)
-    attn_prefill_db<8, 32><<<dim3((a.n + 127) / 128, 8), 768, 0, s>>>(pa);
+        <<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
+  else if (!a.swa && pa.p0 >= 1024 && nq >= 512)
+    attn_prefill_db<8, 32><<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
   else
-    attn_prefill_db<4, 32><<<dim3((a.n + 63) / 64, 8), 384, 0, s>>>(pa);
+    attn_prefill_db<4, 32><<<dim3((nq + 63) / 64, 8), 384, 0, s>>>(pa);
   Chk("attn_prefill");
 }
 

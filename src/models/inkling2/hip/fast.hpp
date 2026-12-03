@@ -402,6 +402,10 @@ struct PrefillAttn {
   float* out;   // [n][24][128]
   void* out16;  // when set: F16 [n][24][128] instead of `out`
   float qk_thr, r_thr, eps, tau_floor, tau_alpha;
+  // Queries from row `qfrom` only (the K/V rows are all written): q, r,
+  // sink and gate are read from that row, qn / rn / out / out16 hold rows
+  // [qfrom, n) from their start.
+  int qfrom = 0;
 };
 /// kv_write + Q/R prologue + WMMA flash attention (gate fused when `gate` is
 /// set).
