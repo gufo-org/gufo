@@ -455,7 +455,7 @@ int DsparkProbe(ds41_engine* engine, const std::vector<int>& prompt,
 }
 
 /* --dspark-dump DIR: prefills the prompt, drafts after its argmax and writes
- * the drafter inputs and outputs for tools/ds41/dspark_reference.py:
+ * the drafter inputs and outputs for tools/models/deepseek41flash/dspark_reference.py:
  * features.f32 ([rows][3 * dim] target features of the last rows),
  * logits.f32 ([block][vocab] head logits before the Markov bias) and
  * draft.txt (first feature position, rows, anchor, drafts). */

@@ -84,7 +84,7 @@ std::vector<Ranked> default_ranking(const ds41_expert_store& store,
   return ranked;
 }
 
-/* A DS41_EXPERT_HISTOGRAM_V1 text file (tools/ds41/expert_histogram.py),
+/* A DS41_EXPERT_HISTOGRAM_V1 text file (tools/models/deepseek41flash/expert_histogram.py),
  * most counted first; false when it is malformed. */
 bool histogram_ranking(const ds41_expert_store& store, const char* path,
                        std::vector<Ranked>* out) {
@@ -210,7 +210,7 @@ bool ds41_expert_store_attach_tails(ds41_expert_store* store,
     return true;
   fprintf(stderr,
           "ds41: expert tails files are built by "
-          "tools/ds41/pack_expert_tails.py\n");
+          "tools/models/deepseek41flash/pack_expert_tails.py\n");
   return false;
 }
 

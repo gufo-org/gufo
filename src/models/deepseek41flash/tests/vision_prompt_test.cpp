@@ -89,7 +89,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> SolidPng(
 }
 
 void TestGrids() {
-  // Grids of the official image_processor (tools/ds41/vision_reference.py):
+  // Grids of the official image_processor (tools/models/deepseek41flash/vision_reference.py):
   // enlargement below 544^2 pixels, padding to 14-pixel patches, a merged
   // grid rounded up, and the 1024-token cap.
   struct Case {

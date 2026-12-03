@@ -37,7 +37,7 @@ ds41_expert_store* ds41_expert_store_create(
 void ds41_expert_store_destroy(ds41_expert_store* store);
 
 /* Splits every expert read between the model's GGUF and a tails file built by
- * tools/ds41/pack_expert_tails.py, normally on a second drive, so both read
+ * tools/models/deepseek41flash/pack_expert_tails.py, normally on a second drive, so both read
  * at once. Call before the cache is filled. The file must match this model's
  * expert tensors byte for byte; false (with a message) leaves reads
  * unchanged. */
@@ -98,7 +98,7 @@ void ds41_expert_store_predict_flush(ds41_expert_store* store);
 
 /* DS41_EXPERT_TRACE=path writes a binary routing trace (the seeded cache,
  * then each prepare's routes, hits and timing) for
- * tools/ds41/prefetch_sim.py. Decoders add router predictions for later
+ * tools/expert_stream/prefetch_sim.py. Decoders add router predictions for later
  * layers with ds41_expert_store_trace_prediction once the target layer's
  * prepare returned. Tracing is a measurement mode: it disables the
  * production prediction and adds router work. */

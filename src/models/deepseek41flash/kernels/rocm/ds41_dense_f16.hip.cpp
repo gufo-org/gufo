@@ -417,7 +417,7 @@ struct DenseChunks {
 };
 
 /* gfx1151 reads its 32 MiB last-level cache about four times faster than
- * DRAM (tools/bench/ds41_dense_f16_cache.hip). A batch sweeps the weights
+ * DRAM. A batch sweeps the weights
  * once per token tile, so a matrix larger than the cache is taken in row
  * chunks that stay cached across the tiles, each with the activations it
  * rereads: all of them when they are small and a chunk holds eight row

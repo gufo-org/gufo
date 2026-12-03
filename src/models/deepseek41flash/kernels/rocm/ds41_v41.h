@@ -1,7 +1,7 @@
 /* DeepSeek V4.1 Flash decode and prefill kernels.
  *
  * Each entry mirrors one operation of the official inference/model.py (and
- * the tools/ds41 oracle) on fp32 device buffers, for `n` consecutive tokens
+ * the tools/models/deepseek41flash oracle) on fp32 device buffers, for `n` consecutive tokens
  * at positions pos0 .. pos0 + n - 1 (row-major, one row per token). All
  * launches use the legacy stream, like the rest of the backend. Functions
  * return 0 on success.
