@@ -228,6 +228,54 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   return RelErr(y, ref);
 }
 
+// GemvK of 8 rows in one pass, then in passes of 1, 3 + 5 and 2 + 6 rows:
+// every row's outputs must match bitwise (Dflash2's context passes,
+// kInjectRows, rely on it). Returns the mismatched outputs.
+int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
+                    const Scratch& sc) {
+  constexpr int kRows = 8;
+  auto w = RandomBlocks(type, m, k, rng);
+  if (type == 10)
+    w = TileQ2K(w, m, k, false);
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<_Float16> x(static_cast<std::size_t>(kRows) * k);
+  for (auto& v : x)
+    v = static_cast<_Float16>(nd(rng));
+  void* dw;
+  _Float16* dx;
+  float* dy;
+  Hip(hipMalloc(&dw, w.size()));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dx), x.size() * 2));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dy),
+                static_cast<std::size_t>(kRows) * m * 4));
+  Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
+  const void* wp = dw;
+  const auto run = [&](std::initializer_list<int> passes) {
+    int row = 0;
+    for (const int n : passes) {
+      float* y = dy + static_cast<std::size_t>(row) * m;
+      d2::GemvK(nullptr, type, 1, &wp, &m, k,
+                dx + static_cast<std::size_t>(row) * k, &y, n, sc.qa, sc.qs,
+                sc.xs, sc.xs16);
+      row += n;
+    }
+    std::vector<float> y(static_cast<std::size_t>(kRows) * m);
+    Hip(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
+    return y;
+  };
+  const auto whole = run({8});
+  int bad = 0;
+  for (const auto& passes :
+       {run({1, 1, 1, 1, 1, 1, 1, 1}), run({3, 5}), run({2, 6})})
+    for (std::size_t i = 0; i < whole.size(); ++i)
+      bad += std::memcmp(&passes[i], &whole[i], sizeof(float)) != 0;
+  (void)hipFree(dw);
+  (void)hipFree(dx);
+  (void)hipFree(dy);
+  return bad;
+}
+
 // d2::Attn against double-precision attention of every block row over the
 // context rows [max(first, pos - window), pos) of the ring and the 8 block
 // rows (their K/V rounded to F16 like the cache); returns the largest error
@@ -656,6 +704,13 @@ int main() {
         REQUIRE(e < 2e-2, "type %d %dx%d rows %d: %.3e", type, s.m, s.k, rows,
                 e);
       }
+  // Context passes of up to 8 rows round each row alike.
+  for (const int type : {12, 14, 10})
+    for (const auto& s : shapes) {
+      const int bad = CheckGemvPasses(type, s.m, s.k, rng, sc);
+      REQUIRE(bad == 0, "type %d %dx%d: %d outputs depend on the pass", type,
+              s.m, s.k, bad);
+    }
 
   // The Q2_K head copy: its own decode matches the GEMV, and it stays close
   // enough to the Q8_0 rows to rank candidates (plain rounding of 2-bit

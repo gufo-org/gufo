@@ -26,7 +26,12 @@ using core::GgufTensorInfo;
 constexpr int kE = d2::kEmbd;
 constexpr int B = d2::kBlock;
 constexpr int S = Dflash2::kMaxSessions;
-constexpr int kInjectRows = 64;  // rows per injection GEMV pass
+// Rows per context GEMV pass. The GEMVs pick kernels by row count (Q4_K
+// rounds differently above 16 rows, Q2_K above 8), and a position's row comes
+// from a prompt pass, a decode commit (1..8 rows) or a restored window: at
+// most 8 rows per pass round every row as a commit does, so the context, and
+// a seeded request's drafts, do not depend on how its rows arrived.
+constexpr int kInjectRows = 8;
 // one session's attention split workspace (floats)
 constexpr std::size_t kAttnWs = static_cast<std::size_t>(d2::kHeads) *
                                 d2::kAttnSplits * B * (d2::kHead + 2);
