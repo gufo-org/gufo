@@ -154,3 +154,23 @@ is limited.
 
 Published workload numbers live only in [benchmarks](BENCHMARKS.md); source and
 model qualification live in [quality](QUALITY.md).
+
+## K/V storage
+
+Measured on AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB
+unified LPDDR5X at 8533 MT/s (56 GB GTT), the 64 GB variant: the rows
+above this section were recorded on the 128 GB one. There is no decode gain to
+transfer: this machine's occupancy-limited staging schedule bounds the
+attention, so halving the bytes it reads changes nothing (the rows below test
+that bound). A machine whose staging can hide the missing tiles' latency would
+be bandwidth-bound and could collect the saving.
+
+| Variant | Result |
+| --- | --- |
+| Q8_0 persistent K/V rows (32 values per fp16 scale, 1088 B per row instead of 2048) | kept as an option: state 47% smaller (4.3 vs 8.6 GiB at 131,072 tokens); decode parity, not a gain, because the split-K staging tile bounds the attention (see [benchmarks](BENCHMARKS.md#q8_0-kv-cache-december-2026)) |
+| Larger LDS staging tile alone in the shared-KV split-K decode (16 keys instead of 4; wave64 verify 8) | **rejected**: f16 decode 8.04 -> 6.99 tok/s at 131,072 tokens (-13%) and 9.66 -> 8.84 at 65,536 (-8.5%), q8_0 the same, d0 unchanged. The tile is staged in one burst whose DRAM latency then sits exposed in front of the barrier; four keys hid it behind the previous tile's accumulate. All eight `qwen_attention*` operator oracles passed, so this was purely a timing loss |
+| Q8_0 staging of sixteen values per load (one 16-byte quant load and one scale) with eight keys per tile | **not kept**: 9.56 -> 9.65 tok/s at 65,536 but 7.98 -> 7.92 at 131,072 and d0 -0.5%: a wash, so the helper and the divergent staging path were removed. Halving the staging loads does not recover the byte saving, which says the cost is the exposed load latency, not the instruction count |
+| Double-buffered key-tile prefetch in the shared-KV split-K decode (load tile i+1 into registers during tile i's accumulate, one barrier per tile, 2x LDS) | **not kept**: the attention stage is flat (492.78 -> 491.95 ms fp16, 492.97 -> 489.90 ms q8_0 over 32 decode tokens at 32,768 under rocprof) and the end-to-end decode moved +1.6% fp16 / +0.8% q8_0 at 131,072, inside the run-to-run band. One tile of lookahead cannot cover the DRAM latency: four tokens of six small head dots are a few hundred cycles of work against a ~600-cycle miss, and it is the block-parallelism that hides it today. The lever is occupancy or more concurrent tiles per KV head, not the tile size or its lookahead; the code was removed, so the shared path is the four-key two-barrier loop it was |
+| Read the key rows per lane in the split-K decode instead of staging them in LDS (as Inkling 2 does) or split one KV head across more blocks | not built: this is what the three staging experiments point at, and it is a redesign of the 6-heads-per-block schedule rather than a tile tweak |
+| Interleaved 34-byte Q8_0 blocks (the ggml layout) | rejected in design: every scale and quant would sit at 2 B alignment, losing the vector loads; the row's scale array followed by its quants keeps head quants 256 B aligned for the same 1088 B (`hip_common/kv_row.hpp`) |
+| Q8_0 for the DFlash2 draft ring or the MTP cache | not built: both are separate fp32/fp16 caches, small beside the target's rows |

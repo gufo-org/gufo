@@ -296,3 +296,56 @@ Restore estimates use the [measured 96 GB/s RAM control](../../design/cache-rede
 and the [3.3 GB/s disk observation](../../cache.md). Both are approximate hardware
 controls. Other quantizations, cold files and concurrent work can differ; inspect
 the `cost_estimate` event beside actual request timings before using the estimates.
+
+## Q8_0 K/V cache (December 2026)
+
+`--kv-dtype q8_0` stores the 16 full-attention layers' K/V rows as Q8_0 blocks
+(34 KiB per token instead of 64 KiB). Measured December 5, 2026 on
+AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
+8533 MT/s (61 GiB visible, 56 GB GTT), platform power profile `performance`;
+measured DRAM ceiling 240.55 GB/s read and 220.96 GB/s write
+(`tools/bench/gfx1151_peak.hip`)
+— not the 128 GB variant the earlier rows in this file were recorded on — with
+the same release build on both sides, `gufo bench -m
+Qwen3.8-27B-UD-Q4_K_XL.gguf -p 256 -n 32 -d ...`, one sample per cell.
+
+| Depth (tokens) | pp f16 | pp q8_0 | tg f16 (tok/s) | tg q8_0 (tok/s) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 437.89 | 455.26 | 12.29 | 12.30 |
+| 65,536 | 221.20 | 217.85 | 10.02 | 10.03 |
+| 131,072 | 144.79 | 140.22 | 8.46 | 8.36 |
+
+**Decoding is not faster**: the q8_0 rows halve the K/V bytes the attention
+reads, but the staging schedule bounds that kernel, so the token time is
+within 1.2% of fp16's at every depth. Prefill is within 4% either way (q8_0
++4.0% at depth 0, -1.5% at 65,536, -3.2% at 131,072; one sample per cell),
+and the writers no longer read V twice or re-pack the rows the fused kernel
+already wrote.
+
+Rocprof on the decode phase (`-p 1 -n 32 -d 32768`, pass 2) shows why: the
+attention stage is 492.78 ms with fp16 and 492.97 ms with q8_0 over 32 tokens,
+i.e. 2 GiB of K/V read per token at about 130 GB/s, not the 240 GB/s the
+DRAM can deliver. `QwenDecodeSplitKAttentionHalfPartialsKernel<true, 32>` stages
+four keys per LDS tile in one burst and then waits at a barrier, so the tile's
+DRAM latency is exposed and halving its bytes saves nothing. Both candidate
+fixes were measured and did not pay: a sixteen-key tile regressed decode 13% at
+131,072 tokens, staging sixteen Q8_0 values per load with an eight-key tile was
+a wash (-0.7%), and a double-buffered prefetch of the next tile left the
+attention stage flat (492.78 vs 491.95 ms over 32 tokens at 32,768). Four tokens
+of work cannot cover a ~600-cycle miss; what hides it is blocks running beside
+each other, so the lever is occupancy or more concurrent tiles per KV head, not
+the tile size or its lookahead. See
+[experiments](EXPERIMENTS.md#kv-storage).
+
+What transfers to other hardware: the 130 GB/s ceiling is this machine's
+occupancy-limited staging, not its DRAM (240 GB/s measured), so on hardware with
+more concurrent blocks per CU, a faster memory system, or dedicated VRAM whose
+latency the same schedule can hide, the attention may become bandwidth-bound and
+Q8_0 would then collect its halved traffic. Check it by measuring the attention
+stage's achieved GB/s before assuming either outcome. The memory side always
+transfers: 34 KiB per token instead of 64 KiB, which on a machine with less than
+this one's 64 GB decides what fits at all.
+
+Memory the arena claims at context 40,000: 2660 MiB reserved vs 5268 MiB as
+fp16 (`state_reserved_mib` in the startup log). At 131,072 tokens the state is
+4.3 GiB instead of 8.6 GiB per session.

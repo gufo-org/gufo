@@ -5,12 +5,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 #include "src/runtime/hip/detail/dispatch_telemetry.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 
 namespace gufo::hip {
 
+// Graph-capture twin of WriteKVCacheKernel: same rows, position from memory.
+template<bool Q8>
 __global__ void WriteKVCachePtrKernel(
     const float* __restrict__ k, const float* __restrict__ v,
     float* __restrict__ k_cache, float* __restrict__ v_cache,
@@ -40,9 +44,22 @@ __global__ void WriteKVCachePtrKernel(
     v_cache[kv_offset + tid] = val;
   }
 
-  if (k_cache_f16 != nullptr || v_cache_f16 != nullptr) {
-    const std::size_t kv_width =
-        static_cast<std::size_t>(num_kv_heads) * head_dim;
+  const std::size_t kv_width =
+      static_cast<std::size_t>(num_kv_heads) * head_dim;
+  if constexpr (Q8) {
+    const std::size_t row =
+        (static_cast<std::size_t>(layer_idx) * max_context) + pos;
+    const auto block = static_cast<std::uint32_t>(tid) / 32;
+    const auto lane = static_cast<std::uint32_t>(tid) % 32;
+    if (k_cache_f16 != nullptr) {
+      Q8StoreBlock(Q8RowBase(k_cache_f16, row, kv_width), kv_width, kv_h,
+                   head_dim, block, lane, key);
+    }
+    if (v_cache_f16 != nullptr) {
+      Q8StoreBlock(Q8RowBase(v_cache_f16, row, kv_width), kv_width, kv_h,
+                   head_dim, block, lane, val);
+    }
+  } else if (k_cache_f16 != nullptr || v_cache_f16 != nullptr) {
     const std::size_t f16_offset =
         ((static_cast<std::size_t>(layer_idx) * max_context + pos) * kv_width) +
         (static_cast<std::size_t>(kv_h) * head_dim) + tid;
@@ -159,6 +176,7 @@ __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionPtrKernel(
   }
 }
 
+template<bool Q8>
 __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionHalfPtrKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const __half* __restrict__ k_cache, const __half* __restrict__ v_cache,
@@ -208,16 +226,29 @@ __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionHalfPtrKernel(
     for (std::size_t step = 0; step < positions_per_load; ++step) {
       if (position + step >= sequence_length)
         break;
-      const auto offset = cache_head_offset + ((position + step) * kv_width);
-      const __half* key = k_cache + offset;
-      const __half* value = v_cache + offset;
+      [[maybe_unused]] const auto offset =
+          cache_head_offset + ((position + step) * kv_width);
+      [[maybe_unused]] const __half* key = k_cache + offset;
+      [[maybe_unused]] const __half* value = v_cache + offset;
+      const std::size_t cache_row =
+          (static_cast<std::size_t>(layer_idx) * max_context) + position + step;
       float score = 0.0F;
 #pragma unroll
       for (std::uint32_t vector = 0; vector < vectors_per_lane; ++vector) {
         const float4 query_value = query_values[vector];
         const auto element = (lane + (vector * 32)) * 4;
-        const float4 key_value = LoadGraphHalf4(key + element);
-        values[step][vector] = LoadGraphHalf4(value + element);
+        float4 key_value;
+        if constexpr (Q8) {
+          key_value = Q8QuadFloat4(
+              Q8HeadRow::Of(k_cache, cache_row, kv_width, kv_head, head_dim)
+                  .Load4(element));
+          values[step][vector] = Q8QuadFloat4(
+              Q8HeadRow::Of(v_cache, cache_row, kv_width, kv_head, head_dim)
+                  .Load4(element));
+        } else {
+          key_value = LoadGraphHalf4(key + element);
+          values[step][vector] = LoadGraphHalf4(value + element);
+        }
         score += (query_value.x * key_value.x) + (query_value.y * key_value.y) +
                  (query_value.z * key_value.z) + (query_value.w * key_value.w);
       }
@@ -297,12 +328,27 @@ void LaunchAttention(const float* q, const float* k, const float* v,
                      std::uint32_t layer_idx, const std::uint32_t* d_pos,
                      std::uint32_t max_context, std::uint32_t num_heads,
                      std::uint32_t num_kv_heads, std::uint32_t head_dim,
-                     hipStream_t stream, bool skip_kv_write) {
+                     hipStream_t stream, bool skip_kv_write,
+                     QwenKvCacheStorage kv_storage) {
+  const bool q8 = kv_storage == QwenKvCacheStorage::kQ8_0;
+  // This route has one 256-element GQA online kernel and no scalar fp16
+  // baseline, so reject a Q8_0 cache of any other shape before writing rows.
+  if (q8 && (head_dim != 256 || num_kv_heads == 0 ||
+             (num_heads % num_kv_heads) != 0))
+    throw std::runtime_error(
+        "q8_0 K/V requires 256-element GQA heads (decode attention graph)");
   if (!skip_kv_write) {
-    WriteKVCachePtrKernel<<<num_kv_heads, 256, 0, stream>>>(
-        k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
-        static_cast<__half*>(v_cache_f16), layer_idx, d_pos, max_context,
-        num_kv_heads, head_dim);
+    if (q8) {
+      WriteKVCachePtrKernel<true><<<num_kv_heads, 256, 0, stream>>>(
+          k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), layer_idx, d_pos, max_context,
+          num_kv_heads, head_dim);
+    } else {
+      WriteKVCachePtrKernel<false><<<num_kv_heads, 256, 0, stream>>>(
+          k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), layer_idx, d_pos, max_context,
+          num_kv_heads, head_dim);
+    }
   }
 
   if (head_dim == 256 && num_kv_heads > 0 && (num_heads % num_kv_heads) == 0) {
@@ -311,12 +357,20 @@ void LaunchAttention(const float* q, const float* k, const float* v,
       QwenDecodeOnlineAttentionPtrKernel<<<num_heads, 32, 0, stream>>>(
           q, gate, k_cache, v_cache, out_context, layer_idx, d_pos, max_context,
           num_heads, num_kv_heads);
+    } else if (q8) {
+      detail::EmitAttentionDispatch("decode_online_q8_0_graph", "");
+      QwenDecodeOnlineAttentionHalfPtrKernel<true>
+          <<<num_heads, 32, 0, stream>>>(
+              q, gate, static_cast<const __half*>(k_cache_f16),
+              static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
+              d_pos, max_context, num_heads, num_kv_heads);
     } else {
       detail::EmitAttentionDispatch("decode_online_fp16_graph", "");
-      QwenDecodeOnlineAttentionHalfPtrKernel<<<num_heads, 32, 0, stream>>>(
-          q, gate, static_cast<const __half*>(k_cache_f16),
-          static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
-          d_pos, max_context, num_heads, num_kv_heads);
+      QwenDecodeOnlineAttentionHalfPtrKernel<false>
+          <<<num_heads, 32, 0, stream>>>(
+              q, gate, static_cast<const __half*>(k_cache_f16),
+              static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
+              d_pos, max_context, num_heads, num_kv_heads);
     }
   } else {
     detail::EmitAttentionDispatch(

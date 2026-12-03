@@ -17,13 +17,31 @@ int main() {
 
   auto fp32_kv = production;
   fp32_kv.kv_cache_storage = QwenKvCacheStorage::kFp32;
+  auto q8_kv = production;
+  q8_kv.kv_cache_storage = QwenKvCacheStorage::kQ8_0;
+  assert(production.UsesQ8AttentionKv() == false);
+  assert(q8_kv.UsesQ8AttentionKv() && !q8_kv.UsesFp16AttentionKv());
   auto bf16_recurrent = production;
   bf16_recurrent.recurrent_state_storage = QwenRecurrentStateStorage::kBf16;
   auto separate_qk_norm = production;
   separate_qk_norm.fuse_qk_norm_rope_kv = false;
   assert(fp32_kv.Fingerprint() != production.Fingerprint());
+  assert(q8_kv.Fingerprint() != production.Fingerprint());
+  assert(q8_kv.Fingerprint() != fp32_kv.Fingerprint());
   assert(bf16_recurrent.Fingerprint() != production.Fingerprint());
   assert(separate_qk_norm.Fingerprint() != production.Fingerprint());
+  // Bits 8/9 keep the FP16 and BF16 flags; bits 10-11 carry the Q8_0 storage
+  // value (2) without moving the FP16 and FP32 fingerprints.
+  const auto storage_bits = [](const QwenExecutionPolicy& policy) {
+    return (policy.Fingerprint() >> 10U) & 0x3U;
+  };
+  assert(storage_bits(production) == 0);
+  assert(storage_bits(fp32_kv) == 0);
+  assert(storage_bits(q8_kv) ==
+         static_cast<std::uint64_t>(QwenKvCacheStorage::kQ8_0));
+  assert(production.Fingerprint() ==
+         ((std::uint64_t{1} << 0U) | (std::uint64_t{1} << 8U)));
+  assert(fp32_kv.Fingerprint() == (std::uint64_t{1} << 0U));
 
   const auto decode = ResolveQwenLayerRouteWithReasons(
       production, QwenExecutionMode::kDecode, true);

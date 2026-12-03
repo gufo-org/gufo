@@ -39,6 +39,22 @@ void Wait(cache::Completion completion) {
   Require(completion.Wait() == cache::TransferResult::kSucceeded,
           "transfer failed");
 }
+constexpr std::array<hip::QwenKvCacheStorage, 3> kStorages{
+    hip::QwenKvCacheStorage::kFp16,
+    hip::QwenKvCacheStorage::kFp32,
+    hip::QwenKvCacheStorage::kQ8_0,
+};
+const char* StorageLabel(hip::QwenKvCacheStorage storage) {
+  switch (storage) {
+    case hip::QwenKvCacheStorage::kQ8_0:
+      return "Q8_0";
+    case hip::QwenKvCacheStorage::kFp32:
+      return "FP32";
+    case hip::QwenKvCacheStorage::kFp16:
+      break;
+  }
+  return "FP16";
+}
 struct Checkpoint {
   std::vector<cache::ComponentPosition> positions;
   std::vector<std::vector<std::byte>> bytes;
@@ -241,11 +257,11 @@ void CheckLeasedGuard(const std::shared_ptr<const hip::QwenGpuModel>& model) {
   }
   std::cout << "real_leased_guard,PASS\n";
 }
-void Check(const std::shared_ptr<const hip::QwenGpuModel>& model, bool fp16) {
-  std::cout << (fp16 ? "FP16" : "FP32") << ",boundaries" << std::endl;
+void Check(const std::shared_ptr<const hip::QwenGpuModel>& model,
+           hip::QwenKvCacheStorage storage) {
+  std::cout << StorageLabel(storage) << ",boundaries" << std::endl;
   hip::QwenExecutionPolicy policy;
-  policy.kv_cache_storage =
-      fp16 ? hip::QwenKvCacheStorage::kFp16 : hip::QwenKvCacheStorage::kFp32;
+  policy.kv_cache_storage = storage;
   qwen::ContinuationAdapter adapter(model, 12288, {'q', 'w', 'e', 'n'}, policy);
   hip::TransferPool pool(2);
   Guard ga, gb;
@@ -427,7 +443,7 @@ void Check(const std::shared_ptr<const hip::QwenGpuModel>& model, bool fp16) {
   Wait(std::move(lifetime_copy));
   Require(lifetime_bytes == earlier.bytes[2],
           "slot destruction changed pending capture");
-  std::cout << (fp16 ? "FP16" : "FP32") << ",restore_edit_guard,PASS\n";
+  std::cout << StorageLabel(storage) << ",restore_edit_guard,PASS\n";
 }
 
 void CheckBatchAdmission(
@@ -481,10 +497,9 @@ void CheckBatchAdmission(
 void CheckMutationPaths(const std::shared_ptr<const hip::QwenGpuModel>& model) {
   const std::array<Token, 4> prefix{42, 43, 44, 45};
   const std::array<Token, 2> verified{46, 47};
-  for (bool fp16 : {true, false}) {
+  for (const auto storage : kStorages) {
     auto policy = hip::QwenExecutionPolicy::Production();
-    if (!fp16)
-      policy.kv_cache_storage = hip::QwenKvCacheStorage::kFp32;
+    policy.kv_cache_storage = storage;
     qwen::ContinuationAdapter adapter(model, 64, {'m', 'u', 't'}, policy);
     hip::TransferPool pool(2);
     Guard guard, other_guard;
@@ -635,10 +650,10 @@ void CheckImageSuffix(const std::shared_ptr<const hip::QwenGpuModel>& model) {
   std::cout << "image_suffix,PASS\n";
 }
 void CheckPrefillCancellation(
-    const std::shared_ptr<const hip::QwenGpuModel>& model, bool fp16) {
+    const std::shared_ptr<const hip::QwenGpuModel>& model,
+    hip::QwenKvCacheStorage storage) {
   auto policy = hip::QwenExecutionPolicy::Production();
-  policy.kv_cache_storage =
-      fp16 ? hip::QwenKvCacheStorage::kFp16 : hip::QwenKvCacheStorage::kFp32;
+  policy.kv_cache_storage = storage;
   qwen::ContinuationAdapter adapter(model, 512, {'c', 'a', 'n', 'c', 'e', 'l'},
                                     policy);
   Guard ga, gb;
@@ -690,7 +705,7 @@ void CheckPrefillCancellation(
               "prefill rollback changed resumed state");
     }
   }
-  std::cout << (fp16 ? "FP16" : "FP32") << ",prefill_cancellation,PASS\n";
+  std::cout << StorageLabel(storage) << ",prefill_cancellation,PASS\n";
 }
 void CheckDraftComponents(std::shared_ptr<const hip::QwenGpuModel> model,
                           const char* draft_path) {
@@ -886,8 +901,8 @@ int main(int argc, const char* const* argv) {
         &error, encoder);
     Require(bool(model), error.c_str());
     if (cancel_only) {
-      CheckPrefillCancellation(model, true);
-      CheckPrefillCancellation(model, false);
+      for (const auto storage : kStorages)
+        CheckPrefillCancellation(model, storage);
       return 0;
     }
     if (draft_only) {
@@ -896,10 +911,10 @@ int main(int argc, const char* const* argv) {
       return 0;
     }
     if (!guard_only && !image_only) {
-      Check(model, true);
-      Check(model, false);
-      CheckPrefillCancellation(model, true);
-      CheckPrefillCancellation(model, false);
+      for (const auto storage : kStorages) {
+        Check(model, storage);
+        CheckPrefillCancellation(model, storage);
+      }
     }
     if (!image_only) {
       CheckLeasedGuard(model);

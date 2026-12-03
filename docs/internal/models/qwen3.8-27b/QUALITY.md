@@ -384,3 +384,36 @@ in `cache-concurrency`. Optimization is tracked in
 binaries and every observation. The earlier cold-prefill versus
 decoded-history vision difference remains unqualified; the wide prefill route
 restored by `dabc85cf` is retained.
+
+## Q8_0 K/V cache
+
+`--kv-dtype q8_0` stores the attention rows as Q8_0 blocks
+(`hip_common/kv_row.hpp`: 32 values per fp16 scale, `[scales][quants]` per row).
+December 3, 2026, on
+AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
+8533 MT/s (56 GB GTT); measured DRAM ceiling 240.55 GB/s read and 220.96
+GB/s write (`tools/bench/gfx1151_peak.hip`).
+
+The contract is the same one the fp16 route promises, checked at kernel level
+by `qwen_attention_kv_storage_ops_test`:
+
+| Check | Result |
+| --- | --- |
+| Q8_0 decode and verification attention against the fp16 kernel fed the cache those rows dequantize to | 42 shape comparisons (1/3/8 rows, 7 depths, gated and ungated, 4 KV heads) bit-identical |
+| Fused decode writer and batched prefill writer on the same token | byte-identical 1088 B Q8_0 rows |
+| Every non-zero block's peak quant | exactly +-127, i.e. `d = amax/127` |
+| Dequantized value against the fp16 row the other writer stores | inside `amax/254 + 2 ulps` (worst 0.0061 of a bound of 0.0073 on K, 0.0037 of 0.0044 on V) |
+
+The host side reuses the fp16 checkpoint path: the compact snapshot carries
+format version 3 for Q8_0 (parsers still accept 1 and 2), the K/V components
+get layout version 3, and the continuation identity gains a `q8_0` token, so a
+q8_0 checkpoint can never be restored into an fp16 session. The continuation
+adapter borrows Q8_0 rows in place like fp16 rows; `continuation_layout_test`,
+`continuation_identity_test`, `continuation_adapter_test` and
+`target_test` (mixed contexts) cover the three storages.
+
+What is **not** qualified: no full-model quality sweep, no DFlash2 draft
+(the drafter GGUF is not installed here), and no functional suite run. A
+one-request smoke test over HTTP serves coherent output and a cached repeat
+equals the uncached control exactly. Treat the option as memory, not quality,
+until that sweep exists.
