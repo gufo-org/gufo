@@ -81,6 +81,7 @@ private:
 // a successful use; startup ties and untouched publications use checkpoint ID.
 // Track lends a new publication the reuse its nearest tracked prefix had when
 // it was published: the publication continues the restore that prefix took.
+// A prefix another conversation extends lends nothing.
 // The metadata allowance bounds MetadataBytes by retiring entries in
 // EvictOne's order. Recovery tracks every entry; call FitMetadata after it.
 //

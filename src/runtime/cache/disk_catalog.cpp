@@ -462,12 +462,45 @@ struct DiskCatalog::Impl {
   // its nearest tracked prefix, which expires when that restore's does. A
   // record published before the restore takes nothing: Touch does not reach
   // descendants, so a client that resumed at a prefix keeps no leaf it did
-  // not match.
+  // not match. A prefix another conversation continues lends nothing: its
+  // restore may have resumed any branch, and a shared system prompt would
+  // otherwise lend every one-shot request the reuse of resumed
+  // conversations. Generated frontiers leaving the record's path are turns
+  // the client dropped, not other conversations.
   void LendReuse(Record& record) const {
     const auto& manifest = record.description->Manifest();
     for (const auto* node = record.node->parent; node; node = node->parent) {
       if (node->records.empty())
         continue;
+      for (const auto& [id, other] : records) {
+        (void)id;
+        if (&other == &record || other.invalid ||
+            other.description->Manifest().purpose ==
+                CheckpointPurpose::kGenerated)
+          continue;
+        if (other.node == node)
+          continue;
+        // Walk up from the other record. Reaching the record's node first
+        // means it extends the record; reaching the prefix, or a node
+        // between the two, below its own node means it left the record's
+        // path there. Never reaching the prefix means it is not below it.
+        const auto on_path = [&](const TrieNode* at) {
+          for (const auto* path = record.node->parent; path != node;
+               path = path->parent)
+            if (path == at)
+              return true;
+          return false;
+        };
+        for (const auto* up = other.node; up; up = up->parent) {
+          if (up == record.node)
+            break;
+          if (up == node || on_path(up)) {
+            if (up != other.node)
+              return;
+            break;
+          }
+        }
+      }
       for (const auto& [id, peer] : records) {
         (void)id;
         if (peer.node != node || peer.invalid || !peer.reused_at)

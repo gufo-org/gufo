@@ -528,6 +528,43 @@ void ResumedPromptOutlivesItsRestorePoint() {
   assert(Evicted(f) == first->Id());
   assert(f.disk.Open(second->Id()));
 }
+// #1599: a restored prefix that another conversation continues lends
+// nothing. Conversation X resumes at its own checkpoint, then one-shot
+// requests each restore the shared system prompt and publish a leaf. The
+// one-shot leaves stay unreused and leave before X; X's covered restore point
+// then leaves before its leaf.
+void SharedRestoreLendsNothing() {
+  TieredFixture f;
+  const auto conversation = [](Token first) {
+    std::vector<Token> tokens{7, 8, 9, 10};
+    for (Token i = 0; i < 8; ++i)
+      tokens.push_back(first + i);
+    return tokens;
+  };
+  const auto capture = [&](const std::vector<Token>& tokens,
+                           std::size_t count) {
+    auto history = ExecutionHistory::Cold(f.ledger, f.adapter.Components(),
+                                          f.adapter.CompatibilityIdentity());
+    return CaptureCold(f, history, {tokens.begin(), tokens.begin() + count});
+  };
+  const auto x = conversation(100);
+  const auto system = capture(x, 4), restore = capture(x, 8),
+             leaf = capture(x, 12);
+  (void)f.Publish(*system);
+  (void)f.Publish(*restore);
+  f.catalog.Touch(restore->Id());
+  (void)f.Publish(*leaf);
+  std::vector<std::shared_ptr<const Checkpoint>> one_shots;
+  for (Token first : {200, 220, 240}) {
+    one_shots.push_back(capture(conversation(first), 12));
+    f.catalog.Touch(system->Id());
+    (void)f.Publish(*one_shots.back());
+  }
+  for (const auto& checkpoint : one_shots)
+    assert(Evicted(f) == checkpoint->Id());
+  assert(Evicted(f) == restore->Id());
+  assert(Evicted(f) == leaf->Id());
+}
 void DiskUseHistorySurvivesCatalogRestart() {
   TieredFixture f;
   f.Append(8, 4);
@@ -2472,6 +2509,7 @@ int main(int argc, char** argv) {
   SharedPrefixLendsNothingToItsBranches();
   ResumedLeafOutlivesItsRestoredPrefix();
   ResumedPromptOutlivesItsRestorePoint();
+  SharedRestoreLendsNothing();
   DiskUseHistorySurvivesCatalogRestart();
   DiskReuseExpiresAfterAByteTurnoverAndSurvivesRestart();
   AUsedFrontierIsNotAnOptionalVictim();

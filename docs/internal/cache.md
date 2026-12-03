@@ -902,7 +902,10 @@ its nearest tracked prefix was restored continues that conversation, so it
 takes the prefix's restore as its own reuse, expiring with it (#1599).
 Otherwise a disk-only conversation's newest checkpoint, unread until the next
 turn, would leave before the covered restore point, and that turn would fall
-back to it. The lent reuse is not a read: admission still keeps an unread
+back to it. A prefix that another conversation's checkpoints extend lends
+nothing (generated frontiers off the path are dropped turns, not other
+conversations): otherwise every request restoring a shared system prompt
+would rank with resumed conversations. The lent reuse is not a read: admission still keeps an unread
 ancestor of the incoming write. Within each tier, entries use
 the newest descendant's access recency, and also the admission of any prefix
 no other branch shares, so a prefix published after its leaf (spacing and
