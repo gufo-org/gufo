@@ -21,10 +21,11 @@ struct ModelOptions {
   /// Most prompt tokens per prefill batch (16 to 4096; 0 is the default,
   /// 2048). 4096 prefills about 5% faster for 1.2 GiB more activations.
   std::uint32_t prefill_batch = 0;
-  /// Keep dense weights resident and stream routed experts from the SSD;
-  /// without it, a model that does not fit available memory fails to load.
+  /// Keep dense weights resident and stream routed experts from the SSD. A
+  /// model that does not fit available memory streams without it.
   bool stream_experts = false;
-  /// Streamed expert cache bytes (0 sizes it from available memory).
+  /// Streamed expert cache bytes (0 sizes it from available memory); nonzero
+  /// implies stream_experts.
   std::uint64_t expert_cache_bytes = 0;
 
   /// Optional DSpark support model. Empty leaves speculative decoding off.

@@ -104,7 +104,7 @@
       "providers": [
         "deepseek41"
       ],
-      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache"
+      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory"
     },
     {
       "name": "--expert-cache-bytes",
@@ -117,7 +117,7 @@
       "providers": [
         "deepseek41"
       ],
-      "help": "With --stream-experts: streamed expert cache bytes (default: what the sessions leave)"
+      "help": "Streamed expert cache bytes; implies --stream-experts (default: what the sessions leave)"
     }
   ],
   "targets": {

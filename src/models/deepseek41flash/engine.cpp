@@ -66,11 +66,6 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
     return nullptr;
   }
 
-  if (options.expert_cache_bytes != 0 && !options.stream_experts) {
-    AssignError(error_msg, "--expert-cache-bytes requires --stream-experts");
-    return nullptr;
-  }
-
   ds41_engine_options engine_options{};
   engine_options.model_path = model_path.c_str();
   engine_options.prefill_batch = options.prefill_batch;
@@ -311,7 +306,7 @@ std::uint32_t Model::PrefillBatch() const noexcept {
 }
 
 bool Model::StreamsExperts() const noexcept {
-  return options_.stream_experts;
+  return ds41_engine_expert_store(engine_) != nullptr;
 }
 
 void Model::ReleaseWideScratch() const {
@@ -319,7 +314,7 @@ void Model::ReleaseWideScratch() const {
 }
 
 gufo::expert_stream::Store* Model::ExpertStore() const noexcept {
-  return options_.stream_experts ? ds41_engine_expert_store(engine_) : nullptr;
+  return ds41_engine_expert_store(engine_);
 }
 
 bool Model::FitExpertCache() {

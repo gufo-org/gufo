@@ -43,11 +43,11 @@ struct ds41_engine_options {
    * load probe's replay check measures the replay against it. */
   bool exact_prefill;
   /* Keep only dense weights resident and stream routed experts from the
-   * SSD through a bounded cache. Without it, a model that does not fit
-   * available memory fails to load. */
+   * SSD through a bounded cache. A model that does not fit available memory
+   * streams without it. */
   bool stream_experts;
-  /* Streamed expert cache bytes; 0 sizes it from available memory. Requires
-   * stream_experts. */
+  /* Streamed expert cache bytes; 0 sizes it from available memory. Nonzero
+   * implies stream_experts. */
   uint64_t expert_cache_bytes;
 };
 

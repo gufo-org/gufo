@@ -1841,10 +1841,6 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             DS41_MAX_PREFILL_BATCH);
     return 1;
   }
-  if (opt->expert_cache_bytes && !opt->stream_experts) {
-    fprintf(stderr, "ds41: an expert cache size needs expert streaming\n");
-    return 1;
-  }
   static std::mutex load_mutex;
   const std::lock_guard lock(load_mutex);
   if (g_ds41_lock.valid()) {
@@ -1908,9 +1904,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
 
-    /* Streaming is opt-in: a silent fallback would turn a misconfigured host
-     * (a small GTT limit, free CMA) into a much slower server. */
-    const bool streaming = opt->stream_experts;
+    /* Stream when asked to, or when the whole model does not fit. */
+    bool streaming = opt->stream_experts || opt->expert_cache_bytes != 0;
     if (!narrow_f32_routers(e->weights, e->model)) {
       fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
       ds41_engine_close(e);
@@ -1918,23 +1913,22 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
     const uint64_t available = ds41_expert_available_memory();
-    const uint64_t resident =
-        model_resident_bytes(e->model, e->weights, streaming) +
-        (e->weights->router_bf16 ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t) : 0);
+    const uint64_t router_bytes =
+        e->weights->router_bf16
+            ? (uint64_t)DS41_N_LAYER * router_elements(e->weights) * sizeof(uint16_t)
+            : 0;
+    uint64_t resident =
+        model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
     const uint64_t needed = resident + dspark_resident_bytes(e->dspark) + (2ull << 30);
     if (!streaming && available != 0 && needed > available) {
-      char drafter[48] = "";
-      if (e->dspark)
-        snprintf(drafter, sizeof(drafter), ", %.2f GiB drafter", (double)dspark_resident_bytes(e->dspark) / 1073741824.0);
-      fprintf(stderr,
-              "ds41: the model needs %.2f GiB (%.2f GiB weights%s, 2 GiB for sessions) but %.2f GiB of memory "
-              "is available, excluding free CMA. Free memory, check the GTT limit and CMA (README_DEEPSEEK.md, "
-              "host setup), or pass --stream-experts to stream routed experts from the SSD, more slowly\n",
-              (double)needed / 1073741824.0, (double)resident / 1073741824.0, drafter,
-              (double)available / 1073741824.0);
-      ds41_engine_close(e);
-      *out = NULL;
-      return 1;
+      gufo::server::Logger::LogFormatted(
+          gufo::server::LogLevel::kInfo, "ds41",
+          "the model needs %.2f GiB (%.2f GiB weights, 2 GiB for sessions) and %.2f GiB "
+          "of memory is available, excluding free CMA: streaming routed experts",
+          (double)needed / 1073741824.0, (double)resident / 1073741824.0,
+          (double)available / 1073741824.0);
+      streaming = true;
+      resident = model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
     }
     if (streaming) {
       gufo::server::Logger::LogFormatted(
