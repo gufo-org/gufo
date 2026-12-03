@@ -39,7 +39,8 @@ struct ds41_engine_options {
    * activations per token. */
   uint32_t prefill_batch;
   /* Prefill runs every decoder layer over every prompt token instead of the
-   * decoder SWA bounded replay (ds41_decoder_eval_prompt). */
+   * decoder SWA bounded replay (ds41_decoder_eval_prompt). Not served: the
+   * load probe's replay check measures the replay against it. */
   bool exact_prefill;
   /* Keep only dense weights resident and stream routed experts from the
    * SSD through a bounded cache. Without it, a model that does not fit

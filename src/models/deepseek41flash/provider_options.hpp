@@ -16,9 +16,6 @@ namespace gufo::models::deepseek_v41_flash {
 inline void ApplyProviderOptions(const ext::ParsedOptions& given,
                                  ModelOptions& options) {
   using ext::FindOption;
-  if (const auto* exact = FindOption<bool>(given, "--exact-prefill")) {
-    options.exact_prefill = *exact;
-  }
   if (const auto* stream = FindOption<bool>(given, "--stream-experts")) {
     options.stream_experts = *stream;
   }

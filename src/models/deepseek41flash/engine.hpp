@@ -21,10 +21,6 @@ struct ModelOptions {
   /// Most prompt tokens per prefill batch (16 to 4096; 0 is the default,
   /// 2048). 4096 prefills about 5% faster for 1.2 GiB more activations.
   std::uint32_t prefill_batch = 0;
-  /// Run every decoder layer over every prompt token instead of the decoder
-  /// SWA bounded replay over each prompt's last 140 tokens (about half the
-  /// prefill time).
-  bool exact_prefill = false;
   /// Keep dense weights resident and stream routed experts from the SSD;
   /// without it, a model that does not fit available memory fails to load.
   bool stream_experts = false;
@@ -102,7 +98,6 @@ public:
   [[nodiscard]] std::string ModelName() const;
   [[nodiscard]] std::uint32_t MaxContext() const noexcept;
   [[nodiscard]] bool HasDspark() const;
-  [[nodiscard]] bool ExactPrefill() const;
   /// Most prompt tokens one prefill batch evaluates beside other work.
   [[nodiscard]] std::uint32_t PrefillBatch() const noexcept;
   /// Routed experts stream from the SSD through a bounded cache.

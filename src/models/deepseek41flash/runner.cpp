@@ -86,9 +86,7 @@ bool IsSha256Hex(std::string_view value) noexcept {
 // Prompt evaluation decides what a checkpoint holds. Each prefill pass replays
 // the decoder layers over the last tokens up to its own end, a cache boundary
 // or the prompt's end, so these checkpoints differ from a whole-prompt replay.
-std::string_view PrefillPolicy(bool exact) {
-  return exact ? "exact" : "decoder-swa-replay-140-per-pass";
-}
+constexpr std::string_view kPrefillPolicy = "decoder-swa-replay-140-per-pass";
 
 std::vector<std::uint8_t> CompatibilityIdentity(
     std::string_view artifact_fingerprint, std::string_view support_fingerprint,
@@ -371,7 +369,7 @@ public:
         max_draft_tokens_(std::max(max_draft_tokens, 1u)),
         ram_share_bytes_(ram_share_bytes),
         sessions_(sessions) {
-    const auto policy = PrefillPolicy(model_->ExactPrefill());
+    const auto policy = kPrefillPolicy;
     if (!artifact_fingerprint.empty()) {
       if (use_dspark_ && !IsSha256Hex(support_fingerprint)) {
         throw std::invalid_argument(

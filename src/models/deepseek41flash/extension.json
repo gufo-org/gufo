@@ -46,19 +46,6 @@
       "help": "DSpark drafter GGUF for --speculative dspark"
     },
     {
-      "name": "--exact-prefill",
-      "type": "boolean",
-      "commands": [
-        "serve",
-        "bench",
-        "prompt"
-      ],
-      "providers": [
-        "deepseek41"
-      ],
-      "help": "Run every decoder layer over every prompt token instead of each prompt's last 140"
-    },
-    {
       "name": "--stream-experts",
       "type": "boolean",
       "commands": [
