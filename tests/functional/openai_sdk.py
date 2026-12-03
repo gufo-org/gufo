@@ -1168,7 +1168,9 @@ def check_long_context(client, model, checks, context, vision=False, server_log=
             raise AssertionError("long thinking stream never reached cancellation point")
     checks["long_thinking_cancel"] = {"reasoning_deltas": count}
     # Discard the interrupted assistant, as Pi does, then continue immediately.
-    continued = {**thinking, "max_completion_tokens": 192,
+    # The model may deliberate at length over repeating a "secret" (up to ~440
+    # tokens over 40 seeded runs); this step checks the cache after a cancel.
+    continued = {**thinking, "max_completion_tokens": 768,
                  "messages": [*messages, {"role": "user", "content":
                  "Return only the secret keyword as JSON; do not explain the arithmetic."}]}
     resumed = chat("long_cancel_resume", continued, True)
