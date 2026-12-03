@@ -2574,8 +2574,11 @@ __device__ __forceinline__ float ctl_in(const float* p, size_t i) {
     return p[i];
 }
 
+// Two blocks per WGP (at most 192 VGPRs): 4,096 tokens, three jobs 2.33 ->
+// 2.05 ms. The gate fragments are re-read from LDS for every tile (an opaque
+// zero index) instead of being held across the sweep, which spilled.
 template<bool H16>
-__global__ void __launch_bounds__(512)
+__global__ void __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8)))
     k_ctl_fused(CtlPJobs jobs, int T, float eps) {
   const CtlPJob& p = jobs.j[blockIdx.y];
   const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31,
@@ -2688,12 +2691,14 @@ __global__ void __launch_bounds__(512)
   const uint16_t* fw = static_cast<const uint16_t*>(p.forget);
   auto tile = [&](int j, float (&o)[8]) {
     const int c = (wave + 16 * j) * 16 + ln;
+    int z = 0;
+    asm volatile("" : "+v"(z));
     ctl_v8f ga = (ctl_v8f){0, 0, 0, 0, 0, 0, 0, 0}, fo = ga;
 #pragma unroll
     for (int ks = 0; ks < 4; ++ks) {
       const ctl_v16s bg = *(const ctl_v16s*)(gw + (size_t)c * 64 + ks * 16);
       const ctl_v16s bf = *(const ctl_v16s*)(fw + (size_t)c * 64 + ks * 16);
-      const ctl_v16s ah = gfr[0][ks][ln], al = gfr[1][ks][ln];
+      const ctl_v16s ah = gfr[0][ks][ln + z], al = gfr[1][ks][ln + z];
       ga = ctl_wmma(al, bg, ga);
       ga = ctl_wmma(ah, bg, ga);
       fo = ctl_wmma(al, bf, fo);
