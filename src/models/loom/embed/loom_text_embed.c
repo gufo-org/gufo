@@ -715,8 +715,8 @@ static void loom_text_embed_strip_logits(char* body, size_t* size, iree_string_v
 
 // Sets bit 30 of the bound sampling record's top_k (control.loom: the per-span export flag of the package). The record the package
 // returned is replaced by a patched copy of the whole record: its length depends on the package (16 bytes: temperature, top_p,
-// top_k, seed/nonce; 32 bytes when the package also takes presence/frequency/repeat penalties and min_p), and a package binds a
-// short record with neutral values for the words it does not carry, so copying a fixed prefix would drop those settings.
+// top_k, seed/nonce; 32 bytes when the package also takes presence/frequency/repeat penalties and min_p). Copying a fixed
+// 16-byte prefix would drop the preset's penalty defaults, and some packages ignore a short record altogether.
 static iree_status_t loom_text_embed_apply_logits_flag(loom_text_embed_t* embed, loom_text_embed_request_t* request) {
   iree_vm_buffer_t* options = request->chat.options;
   if (!options) return iree_ok_status();
