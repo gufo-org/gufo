@@ -4368,7 +4368,11 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   }
   if (speculative && !EnsureRollback(session, n - 1, error_msg))
     return false;
-  // Failed passes may leave GPU work and an n-gram read outstanding.
+  // Failed eager/captured work can still be reading pinned inputs, and the
+  // n-gram reader can still be writing pinned rows. Drain both before another
+  // request reuses those buffers, and drop the pass's deferred residual, MoE
+  // and Q8 state so the next pass does not consume it. Successful forwards
+  // already synchronize below and need no additional wait.
   struct PinnedInputGuard {
     const Executor* executor;
     hipStream_t stream;
