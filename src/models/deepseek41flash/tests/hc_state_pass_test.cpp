@@ -187,10 +187,13 @@ bool ExpandCollapseCase(uint32_t n, int rows, std::mt19937& rng) {
              gx = Host(got_xn, (std::size_t)n * kDim);
   const bool same =
       ok && std::memcmp(wh.data(), gh.data(), state * sizeof(float)) == 0 &&
-      std::memcmp(wx.data(), gx.data(), (std::size_t)n * kDim * sizeof(float)) ==
-          0;
+      std::memcmp(wx.data(), gx.data(),
+                  (std::size_t)n * kDim * sizeof(float)) == 0;
   std::printf("hc expand+collapse n=%u rows=%d: %s (state %.2e xn %.2e)\n", n,
-              rows, !ok ? "launch failed" : same ? "identical" : "FAIL",
+              rows,
+              !ok    ? "launch failed"
+              : same ? "identical"
+                     : "FAIL",
               RelErr(gh, wh), RelErr(gx, wx));
   for (float* p :
        {h, y, x, post, comb, pre, norm_w, want_h, got_h, want_xn, got_xn})
@@ -229,11 +232,11 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
                               kDim, m) == 0;
   }
   ok = ok &&
-      ds41_v41_route(want_l, d_bias, want_i, want_w, kExperts, kTop, scale,
-                     n) == 0 &&
-      ds41_v41_router_bf16_route(d_w, d_x, got_l, d_bias, got_i, got_w,
-                                 kExperts, kDim, kTop, scale, n) == 0 &&
-      hipDeviceSynchronize() == hipSuccess;
+       ds41_v41_route(want_l, d_bias, want_i, want_w, kExperts, kTop, scale,
+                      n) == 0 &&
+       ds41_v41_router_bf16_route(d_w, d_x, got_l, d_bias, got_i, got_w,
+                                  kExperts, kDim, kTop, scale, n) == 0 &&
+       hipDeviceSynchronize() == hipSuccess;
   std::vector<int32_t> wi((std::size_t)n * kTop), gi((std::size_t)n * kTop);
   (void)hipMemcpy(wi.data(), want_i, wi.size() * sizeof(int32_t),
                   hipMemcpyDeviceToHost);
@@ -244,12 +247,13 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
   const auto ww = Host(want_w, (std::size_t)n * kTop),
              gw = Host(got_w, (std::size_t)n * kTop);
   const bool same =
-      ok &&
-      std::memcmp(wl.data(), gl.data(), wl.size() * sizeof(float)) == 0 &&
+      ok && std::memcmp(wl.data(), gl.data(), wl.size() * sizeof(float)) == 0 &&
       wi == gi &&
       std::memcmp(ww.data(), gw.data(), ww.size() * sizeof(float)) == 0;
   std::printf("router bf16+route n=%u: %s\n", n,
-              !ok ? "launch failed" : same ? "identical" : "FAIL");
+              !ok    ? "launch failed"
+              : same ? "identical"
+                     : "FAIL");
   (void)hipFree(d_w);
   (void)hipFree(want_i);
   (void)hipFree(got_i);

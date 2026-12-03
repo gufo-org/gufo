@@ -3,12 +3,12 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <gufo/ext/image.hpp>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-#include <gufo/ext/image.hpp>
 #include "vision/prompt.hpp"
 
 namespace vision = gufo::models::deepseek_v41_flash::vision;
@@ -89,9 +89,10 @@ std::shared_ptr<const std::vector<std::uint8_t>> SolidPng(
 }
 
 void TestGrids() {
-  // Grids of the official image_processor (tools/models/deepseek41flash/vision_reference.py):
-  // enlargement below 544^2 pixels, padding to 14-pixel patches, a merged
-  // grid rounded up, and the 1024-token cap.
+  // Grids of the official image_processor
+  // (tools/models/deepseek41flash/vision_reference.py): enlargement below 544^2
+  // pixels, padding to 14-pixel patches, a merged grid rounded up, and the
+  // 1024-token cap.
   struct Case {
     std::uint32_t width, height;
     vision::ImageGrid grid;

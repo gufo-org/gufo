@@ -34,8 +34,8 @@
 #include <string>
 #include <vector>
 
-#include "ds41_v41.h"
 #include "ds41_mmq.h"
+#include "ds41_v41.h"
 
 namespace {
 

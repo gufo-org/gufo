@@ -4,12 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/adapter.hpp>
+#include <gufo/ext/transfer_pool.hpp>
 #include <memory>
 #include <span>
 #include <vector>
 
-#include <gufo/ext/adapter.hpp>
-#include <gufo/ext/transfer_pool.hpp>
 #include "engine.hpp"
 
 namespace gufo::models::deepseek_v41_flash {

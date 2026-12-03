@@ -1,6 +1,7 @@
 // Copied from the Gufo fork's feat/ds41 src/core/speculative/prompt_lookup.hpp:
-// upstream's PromptLookup plus the agreement rule (`Find(..., agreed)`), which is
-// not part of the host API. Replace with <gufo/ext/prompt_lookup.hpp> if it joins.
+// upstream's PromptLookup plus the agreement rule (`Find(..., agreed)`), which
+// is not part of the host API. Replace with <gufo/ext/prompt_lookup.hpp> if it
+// joins.
 #ifndef DEEPSEEK41FLASH_PROMPT_LOOKUP_HPP_
 #define DEEPSEEK41FLASH_PROMPT_LOOKUP_HPP_
 

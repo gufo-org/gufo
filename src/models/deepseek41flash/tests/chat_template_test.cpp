@@ -85,9 +85,9 @@ std::unique_ptr<gufo::core::GgufReader> MetadataGguf(
     put_string(value);
   }
   bytes.resize((bytes.size() + 31) / 32 * 32, '\0');
-  const auto path =
-      std::filesystem::temp_directory_path() /
-      ("ds41_template_test_" + std::to_string(gufo::platform::ProcessId()) + ".gguf");
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("ds41_template_test_" +
+                     std::to_string(gufo::platform::ProcessId()) + ".gguf");
   std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
   std::string error;
   auto reader = gufo::core::GgufReader::OpenFile(path, &error);

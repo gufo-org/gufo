@@ -3,10 +3,9 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <gufo/ext/sha256.hpp>
 #include <stdexcept>
 #include <string>
-
-#include <gufo/ext/sha256.hpp>
 
 namespace gufo::models::deepseek_v41_flash::vision {
 namespace {

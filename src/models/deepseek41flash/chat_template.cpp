@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/sha256.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/sha256.hpp>
 #include "tool_calls.hpp"
 
 namespace gufo::models::deepseek_v41_flash {

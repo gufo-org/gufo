@@ -4,12 +4,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/image.hpp>
 #include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
-
-#include <gufo/ext/image.hpp>
 
 namespace gufo::models::deepseek_v41_flash::vision {
 

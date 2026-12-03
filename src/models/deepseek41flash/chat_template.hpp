@@ -2,13 +2,12 @@
 #define GUFO_MODELS_DEEPSEEK_V41_FLASH_CHAT_TEMPLATE_HPP_
 
 #include <cstddef>
+#include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/reasoning.hpp>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
-
-#include <gufo/ext/gguf_reader.hpp>
-#include <gufo/ext/reasoning.hpp>
 
 namespace gufo::models::deepseek_v41_flash {
 

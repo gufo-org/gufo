@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <gufo/ext/sampling.hpp>
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/sampling.hpp>
 #include "runtime/model.h"
 
 namespace gufo::models::deepseek_v41_flash {
@@ -212,8 +212,7 @@ private:
     auto& self = *static_cast<DsparkSamplerBridge*>(ctx);
     auto& working = self.working_;
     const std::span<const float> row(logits, vocabulary_size);
-    const auto token =
-        working.Sample(row);
+    const auto token = working.Sample(row);
     self.Observe(logits, vocabulary_size, static_cast<int>(token));
     working.Accept(token);
     return static_cast<int>(token);

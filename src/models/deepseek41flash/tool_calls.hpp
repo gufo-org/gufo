@@ -3,14 +3,13 @@
 
 #include <array>
 #include <cstddef>
+#include <gufo/ext/text.hpp>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
-
-#include <gufo/ext/text.hpp>
 
 #include "chat_template.hpp"
 

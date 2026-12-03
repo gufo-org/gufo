@@ -8,12 +8,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <random>
 #include <vector>
 
 #include "ds41_mmq.h"
 #include "ds41_v41.h"
-#include <gufo/ext/experimental/ggml_dequant.hpp>
 
 namespace {
 

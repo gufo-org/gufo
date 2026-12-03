@@ -1,5 +1,7 @@
 // DeepSeek V4.1 Flash GGUF loader: header counts are bounded by the file
 // before they size the metadata and tensor tables.
+#include <unistd.h>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -7,8 +9,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-#include <unistd.h>
 
 #include "runtime/native_internal.h"
 
@@ -102,9 +102,9 @@ int main() {
   // rejected before the table is allocated, not by the walk past it.
   static_assert(sizeof(ds41_tensor) == 128);
   const std::uint64_t wraps = (1ull << 57) + 1;
-  Expect(Open(Gguf(wraps, 0, 2)).find("record count exceeds") !=
-             std::string::npos,
-         "a tensor count that wraps the table size is rejected");
+  Expect(
+      Open(Gguf(wraps, 0, 2)).find("record count exceeds") != std::string::npos,
+      "a tensor count that wraps the table size is rejected");
   Expect(Open(Gguf(UINT64_MAX, 0, 1)).find("record count exceeds") !=
              std::string::npos,
          "the largest tensor count is rejected");

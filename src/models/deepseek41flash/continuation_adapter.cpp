@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <gufo/ext/snapshot_copy.hpp>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -11,7 +12,6 @@
 #include <type_traits>
 #include <utility>
 
-#include <gufo/ext/snapshot_copy.hpp>
 #include "runtime/model_data_internal.h"
 
 namespace gufo::models::deepseek_v41_flash {

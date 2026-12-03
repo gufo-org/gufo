@@ -1,6 +1,6 @@
-// Cached hipBLASLt BF16 GEMM plans for the vision encoder: the heuristic path of
-// Gufo's Qwen HipblasLtGemm (src/families/qwen/kernels/hipblaslt_gemm.hip), with
-// the same rank selection and no plan database, tuning or telemetry.
+// Cached hipBLASLt BF16 GEMM plans for the vision encoder: the heuristic path
+// of Gufo's Qwen HipblasLtGemm (src/families/qwen/kernels/hipblaslt_gemm.hip),
+// with the same rank selection and no plan database, tuning or telemetry.
 #ifndef DEEPSEEK41FLASH_VISION_LT_GEMM_HPP_
 #define DEEPSEEK41FLASH_VISION_LT_GEMM_HPP_
 

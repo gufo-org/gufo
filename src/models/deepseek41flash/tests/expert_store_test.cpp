@@ -349,11 +349,11 @@ int main() {
     for (uint32_t i = 0; i < scan.size(); ++i)
       scan[i] = static_cast<int32_t>(100 + i % 8);
     check(store && run(0, scan), "wide source layer stage bytes");
-    check(ds41_expert_store_prefetch(store, 1, heavy.data(),
-                                     static_cast<uint32_t>(heavy.size()),
-                                     true) &&
-              idle(store),
-          "wide prefetch submits and drains");
+    check(
+        ds41_expert_store_prefetch(store, 1, heavy.data(),
+                                   static_cast<uint32_t>(heavy.size()), true) &&
+            idle(store),
+        "wide prefetch submits and drains");
     stats = ds41_expert_store_get_stats(store);
     const uint64_t demand_only = stats.bytes_read;
     constexpr uint32_t kHalf = 48;  // one parity half of the compact stage

@@ -12,11 +12,11 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <gufo/ext/image.hpp>
 #include <iostream>
 #include <string>
 #include <vector>
 
-#include <gufo/ext/image.hpp>
 #include "vision/encoder.hpp"
 #include "vision/prompt.hpp"
 
