@@ -1,0 +1,248 @@
+{
+  "schema": 1,
+  "name": "deepseek41flash",
+  "version": "0.7.0",
+  "api_version": ">= 0.3.43",
+  "entry": "deepseek41flash_register",
+  "registration_target": "gufo_deepseek41flash",
+  "depends": [],
+  "platforms": [
+    "linux"
+  ],
+  "providers": [
+    {
+      "id": "deepseek41",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:deepseek41"
+      ],
+      "model_ids": [
+        "DeepSeek V4.1 Flash"
+      ],
+      "speculative": [
+        "dspark"
+      ],
+      "target": "gufo_deepseek41flash_text",
+      "entry": "deepseek41flash_provider_register",
+      "serving": {
+        "draft_options": {
+          "dspark": "--dspark-model"
+        }
+      }
+    }
+  ],
+  "options": [
+    {
+      "name": "--dspark-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "DSpark drafter GGUF for --speculative dspark"
+    },
+    {
+      "name": "--exact-prefill",
+      "type": "boolean",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "Run every decoder layer over every prompt token instead of each prompt's last 140"
+    },
+    {
+      "name": "--stream-experts",
+      "type": "boolean",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache"
+    },
+    {
+      "name": "--expert-cache-bytes",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "With --stream-experts: streamed expert cache bytes (default: what the sessions leave)"
+    },
+    {
+      "name": "--adapter",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "Direction or LoRA adapter GGUF applied to the outputs that write into the residual streams; weights unchanged"
+    },
+    {
+      "name": "--adapter-scale",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "With --adapter: factor on the adapter's own scale (default: 1)"
+    }
+  ],
+  "targets": {
+    "gufo_deepseek41flash": {
+      "requires": []
+    },
+    "gufo_deepseek41flash_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "gufo_deepseek41flash_text": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "deepseek41flash_chat_template_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_text_contract_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_direction_adapter_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_lora_adapter_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_vision_prompt_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_gguf_loader_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_tokenizer_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_checkpoint_size_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_attention_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_candidate_mask_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_draft_sampling_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_expert_store_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_hc_state_pass_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_mmq_typed_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_steer_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_load_probe": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_mmq_bench": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_gemv_bench": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_vision_probe": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "licenses": [
+    "LICENSE",
+    "LICENSES/gufo.txt",
+    "LICENSE.ds4"
+  ]
+}
