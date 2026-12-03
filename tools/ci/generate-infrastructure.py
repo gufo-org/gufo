@@ -446,7 +446,7 @@ def generate_impact_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
         "qwen27-q8/off",
         "qwen27-q8/dflash2",
         "flash-next-q4/off",
-        "flash-next-q4/mtp",
+        "flash-next-q4/dflash2",
         "deepseek4/off",
         "deepseek4/dspark",
     ]

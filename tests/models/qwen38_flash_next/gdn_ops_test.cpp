@@ -541,6 +541,95 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
         }
       }
 
+      // A chained batch request (GdnBatchItem::ring) keeps its outputs and
+      // stores no state: its ring rows rebuild the unchained state bit for
+      // bit. After a rollback to `keep` rows, the next pass reads the kept
+      // convolution history, flushes the rebuilt state and continues exactly
+      // like an unchained pass from the kept prefix. Ring slots wrap.
+      {
+        const std::size_t row_floats =
+            q::GdnRollbackRowFloats(1, kKHeads, kVHeads, kDim);
+        HipBuffer<float> ring(q::kGdnChainSlots * row_floats);
+        const auto run = [&](q::GdnBatchItem item) {
+          std::array<q::GdnBatchItem, 3> items{};
+          items[1] = item;
+          CheckHip(hipMemcpy(batch_items.get(), items.data(),
+                             batch_items.bytes(), hipMemcpyHostToDevice),
+                   "batch descriptors");
+          if (!q::GatedDeltaNetBatch(batch_items.get(), items.size(), kTokens,
+                                     2U, kChannels, kZ, d_conv_w.get(),
+                                     d_a.get(), d_dt.get(), d_norm_w.get(),
+                                     kKHeads, kVHeads, kEps, nullptr))
+            throw std::runtime_error("GDN batch launch failed");
+          CheckHip(hipDeviceSynchronize(), "chained batch");
+        };
+        const auto item = [&](std::uint32_t n, q::RollbackRows convs,
+                              float* ring_rows, const float* history,
+                              q::GdnChainWords chain) {
+          return q::GdnBatchItem{d_qkv.get(),
+                                 d_z.get(),
+                                 d_alpha_beta.get(),
+                                 current_conv.get(),
+                                 d_scratch.get(),
+                                 d_qn.get(),
+                                 d_kn.get(),
+                                 d_raw.get(),
+                                 current_state.get(),
+                                 current_out.get(),
+                                 q::RollbackRows{},
+                                 convs,
+                                 n,
+                                 ring_rows,
+                                 history,
+                                 chain};
+        };
+        const auto apply = [&](std::uint32_t start, std::uint32_t rows) {
+          q::GdnChainLayers layers;
+          layers.state[0] = current_state.get();
+          layers.ring[0] = ring.get();
+          layers.count = 1;
+          q::ApplyGdnChains(layers, start, rows, kKHeads, kVHeads, nullptr);
+          CheckHip(hipDeviceSynchronize(), "chain replay");
+        };
+        q::RollbackRows convs;
+        for (std::size_t i = 0; i < saved; ++i)
+          convs.rows[i] = conv_snaps.get() + (saved - 1 - i) * kConvState;
+        constexpr std::uint32_t kStart = q::kGdnChainSlots - 4;
+        Upload(&current_state, state);
+        Upload(&current_conv, conv_state);
+        run(item(kTokens, convs, ring.get(), nullptr, {0, kStart, 0, 0}));
+        if (!exact(Download(&current_out, kOut), final_out) ||
+            !exact(Download(&current_state, kStateCount), state))
+          throw std::runtime_error("chained GDN batch changed output or state");
+        apply(kStart, kTokens);
+        if (!exact(Download(&current_state, kStateCount), final_state))
+          throw std::runtime_error("GDN chain replay differs from the state");
+        for (std::uint32_t keep = 1; keep < kTokens; ++keep) {
+          // Reference: the kept prefix, then an unchained pass from it.
+          Upload(&current_state, state);
+          Upload(&current_conv, conv_state);
+          run(item(keep, {}, nullptr, nullptr, {}));
+          const auto kept_state = Download(&current_state, kStateCount);
+          run(item(kTokens, {}, nullptr, nullptr, {}));
+          const auto next_out = Download(&current_out, kOut);
+          const auto next_state = Download(&current_state, kStateCount);
+          const auto next_conv = Download(&current_conv, kConvState);
+          // Chained: the full pass, rolled back to `keep`, then a flush.
+          Upload(&current_state, state);
+          Upload(&current_conv, conv_state);
+          run(item(kTokens, convs, ring.get(), nullptr, {0, kStart, 0, 0}));
+          run(item(kTokens, {}, ring.get(), convs.rows[keep - 1],
+                   {keep, kStart, keep, 1}));
+          if (!exact(Download(&current_out, kOut), next_out) ||
+              !exact(Download(&current_state, kStateCount), kept_state) ||
+              !exact(Download(&current_conv, kConvState), next_conv))
+            throw std::runtime_error("chained GDN rollback changed the pass");
+          apply((kStart + keep) % q::kGdnChainSlots, kTokens);
+          if (!exact(Download(&current_state, kStateCount), next_state))
+            throw std::runtime_error("chained GDN flush lost update rows");
+        }
+      }
+
       // The PLE convolution has a dilated history and the same prefix contract.
       constexpr std::uint32_t kDilation = 2;
       constexpr std::size_t kPleHistory = (kKernel - 1) * kDilation * kChannels;

@@ -131,6 +131,8 @@ src/formats/json/cpp/json.hpp
 src/formats/safetensors/cpp/safetensors.hpp
 src/formats/utf8/utf8.hpp
 src/models/qwen38_flash_next/config.hpp
+src/models/qwen38_flash_next/dflash2.hpp
+src/models/qwen38_flash_next/dflash2_policy.hpp
 src/models/qwen38_flash_next/engine.hpp
 src/models/qwen38_flash_next/mtp_costs.hpp
 src/models/qwen38_flash_next/mtp_policy.hpp

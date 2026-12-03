@@ -56,13 +56,16 @@ extensions.
 
 ## Quickstart
 
-Download Qwen3.8 Flash-Next and its MTP head:
+Download Qwen3.8 Flash-Next and its DFlash2 draft model:
 
 ```sh
 hf download unsloth/Qwen3.8-Flash-Next-GGUF \
   --revision d96201194f103c906994f283f504209dc8d2a10c \
   --include "UD-Q4_K_XL/*" \
-  --include "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf" \
+  --local-dir models/flash-next
+hf download incoai/Qwen3.8-Flash-Next-DFlash2-GGUF \
+  --revision 4f5a39be8f0a9e9a573ac9824251830a8f4096d9 \
+  --include "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf" \
   --local-dir models/flash-next
 ```
 
@@ -85,7 +88,7 @@ Serve the model, then ask it something from another terminal:
 ```sh
 gufo serve llm --served-model-name flash-next \
   --model /models/flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf \
-  --speculative mtp --mtp-model /models/flash-next/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+  --speculative dflash2 --dflash-model /models/flash-next/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
 
 curl http://localhost:8080/v1/chat/completions -H "Content-Type: application/json" \
   -d '{"model": "flash-next", "messages": [{"role": "user", "content": "Say something"}]}'

@@ -60,6 +60,8 @@ src/families/qwen/vision/encoder.hpp
 src/families/qwen/vision/image_cache.hpp
 src/families/qwen/vision/prompt.hpp
 src/models/qwen38_flash_next/config.hpp
+src/models/qwen38_flash_next/dflash2.hpp
+src/models/qwen38_flash_next/dflash2_policy.hpp
 src/models/qwen38_flash_next/engine.hpp
 src/models/qwen38_flash_next/mtp_costs.hpp
 src/models/qwen38_flash_next/mtp_policy.hpp

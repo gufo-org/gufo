@@ -183,9 +183,10 @@ std::shared_ptr<models::qwen38_flash_next::Model> LoadFlashNextModel(
     std::chrono::steady_clock::time_point load_start) {
   std::string error;
   if (opt.force_cpu ||
-      (!opt.speculative_backend.empty() && opt.speculative_backend != "mtp") ||
-      (opt.speculative_backend == "mtp" && opt.min_draft_tokens != 1)) {
-    std::cerr << "Flash-Next requires ROCm and supports MTP with "
+      (!opt.speculative_backend.empty() && opt.speculative_backend != "mtp" &&
+       opt.speculative_backend != "dflash2") ||
+      (!opt.speculative_backend.empty() && opt.min_draft_tokens != 1)) {
+    std::cerr << "Flash-Next requires ROCm and supports MTP and DFlash2 with "
                  "--min-draft-tokens 1\n";
     return nullptr;
   }
@@ -199,6 +200,8 @@ std::shared_ptr<models::qwen38_flash_next::Model> LoadFlashNextModel(
       {.max_context = kDefaultContext,
        .mtp_model_path =
            opt.speculative_backend == "mtp" ? opt.mtp_model_path : "",
+       .dflash_model_path =
+           opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
        .max_draft_tokens = opt.draft_tokens,
        .vision_model_path = opt.vision_model_path},
       &error);
@@ -291,9 +294,14 @@ int RunQwen38FlashNextBenchmarkImpl(
   }
   const std::size_t required_context = FlashNextBenchContext(options);
   const bool mtp = options.speculative_backend == "mtp";
-  if (!options.speculative_backend.empty() && !mtp) {
-    std::cerr << "Error: Qwen3.8-Flash-Next supports only --speculative mtp "
-                 "or off\n";
+  const bool dflash = options.speculative_backend == "dflash2";
+  if (!options.speculative_backend.empty() && !mtp && !dflash) {
+    std::cerr << "Error: Qwen3.8-Flash-Next supports --speculative mtp, "
+                 "dflash2 or off\n";
+    return 1;
+  }
+  if (dflash && options.dflash_model_path.empty()) {
+    std::cerr << "Error: --speculative dflash2 requires --dflash-model\n";
     return 1;
   }
   if (mtp && options.mtp_model_path.empty()) {
@@ -305,8 +313,9 @@ int RunQwen38FlashNextBenchmarkImpl(
                  "benchmark for concurrent requests\n";
     return 1;
   }
-  if (mtp && options.min_draft_tokens != 1) {
-    std::cerr << "Error: Flash-Next MTP requires --min-draft-tokens 1\n";
+  if ((mtp || dflash) && options.min_draft_tokens != 1) {
+    std::cerr << "Error: Flash-Next MTP and DFlash2 require "
+                 "--min-draft-tokens 1\n";
     return 1;
   }
   if (required_context > std::numeric_limits<std::uint32_t>::max()) {
@@ -332,6 +341,7 @@ int RunQwen38FlashNextBenchmarkImpl(
       qfn::ModelOptions{
           .max_context = static_cast<std::uint32_t>(required_context),
           .mtp_model_path = mtp ? options.mtp_model_path : "",
+          .dflash_model_path = dflash ? options.dflash_model_path : "",
           .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
           .rope_scaling = rope_scaling,
       },
