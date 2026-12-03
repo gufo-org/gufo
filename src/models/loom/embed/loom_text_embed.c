@@ -22,7 +22,6 @@
 #include "iree/base/api.h"
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/path.h"
-#include "iree/base/tooling/flags.h"
 #include "iree/tokenizer/tokenizer.h"
 #include "iree/tokenizer/vocab/vocab.h"
 #include "iree/tooling/device_util.h"
@@ -139,8 +138,8 @@ struct loom_text_embed_t {
   // The package's image component and its projector, when it has vision.
   loom_service_finite_component_t* image;
   loom_serve_text_media_projector_t* projector;
-  iree_host_size_t shape_count;
-  loom_serve_packing_shape_t* shapes;
+  // Maximum distinct rows in one epoch (the model's submission budget).
+  iree_host_size_t span_capacity;
   iree_host_size_t prefill_capacity;
   uint32_t rows;
   uint32_t draft_depth;
@@ -156,7 +155,7 @@ struct loom_text_embed_t {
   char* card_dir;
   char* card_path;
   // Export region of the epoch outputs allocation: byte offset of slot 0,
-  // bytes per slot, floats per row, slots (widest epoch's span capacity).
+  // bytes per slot, floats per row, slots (the epoch span capacity).
   uint64_t logits_offset;
   uint64_t logits_stride;
   uint32_t logits_width;
@@ -220,54 +219,25 @@ static int loom_text_embed_fail(char* error, size_t error_size,
 #define EMBED_RETURN(embed, expr) \
   return loom_text_embed_fail((embed)->error, sizeof((embed)->error), (expr))
 
-// Loom streams weights through io_uring with pinned staging buffers, which
-// need more locked memory than a stock Linux host allows (RLIMIT_MEMLOCK of
-// 8 MiB; ROCm/hrx-system#3332). Raises the soft limit to the hard one; when
-// that is still below 64 MiB, loads parameters as loom-serve's
-// --parameter_mode=preload does (whole files read into host memory) instead.
-#define LOOM_TEXT_EMBED_MEMLOCK_BYTES (64ull << 20)
-
-static iree_status_t loom_text_embed_select_parameter_mode(void) {
-#if defined(_WIN32)
-  // Windows has no locked-memory limit to raise.
-  return iree_ok_status();
-#else
+// Loom streams weights through io_uring with pinned staging buffers. A stock
+// Linux host's RLIMIT_MEMLOCK (8 MiB) caps how much it can pin; since Loom
+// 0.3.0 loading still works under that cap (ROCm/hrx-system#3349), so the
+// soft limit is only raised to the hard one to give staging more room.
+static void loom_text_embed_raise_memlock(void) {
+#if !defined(_WIN32)
   struct rlimit limit;
-  if (getrlimit(RLIMIT_MEMLOCK, &limit) != 0) return iree_ok_status();
-  if (limit.rlim_cur != RLIM_INFINITY &&
-      limit.rlim_cur < LOOM_TEXT_EMBED_MEMLOCK_BYTES &&
-      limit.rlim_cur < limit.rlim_max) {
+  if (getrlimit(RLIMIT_MEMLOCK, &limit) == 0 &&
+      limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < limit.rlim_max) {
     limit.rlim_cur = limit.rlim_max;
-    if (setrlimit(RLIMIT_MEMLOCK, &limit) != 0) getrlimit(RLIMIT_MEMLOCK, &limit);
+    (void)setrlimit(RLIMIT_MEMLOCK, &limit);
   }
-  if (limit.rlim_cur == RLIM_INFINITY ||
-      limit.rlim_cur >= LOOM_TEXT_EMBED_MEMLOCK_BYTES) {
-    return iree_ok_status();
-  }
-  static bool reported = false;
-  if (!reported) {
-    reported = true;
-    fprintf(stderr,
-            "loom: locked-memory limit %llu KiB is below %llu MiB: weights are "
-            "read into host memory at load (raise `ulimit -l` to stream them "
-            "from disk)\n",
-            (unsigned long long)(limit.rlim_cur >> 10),
-            (unsigned long long)(LOOM_TEXT_EMBED_MEMLOCK_BYTES >> 20));
-  }
-  // String flags keep pointers into argv: static storage.
-  static char program[] = "loom_text_embed";
-  static char flag[] = "--parameter_mode=preload";
-  char* argv[] = {program, flag, NULL};
-  int argc = 2;
-  char** args = argv;
-  return iree_flags_parse(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &args);
 #endif
 }
 
 static iree_status_t loom_text_embed_open_devices(
     loom_text_embed_t* embed, const loom_text_embed_options_t* options,
     bool elastic) {
-  IREE_RETURN_IF_ERROR(loom_text_embed_select_parameter_mode());
+  loom_text_embed_raise_memlock();
   static const loomc_iree_hal_target_provider_t* providers[1];
   providers[0] = loomc_amdgpu_iree_hal_target_provider();
   static loom_runtime_compiler_options_t compiler_options;
@@ -422,22 +392,12 @@ static void loom_text_embed_remove_card(loom_text_embed_t* embed) {
   }
 }
 
-// Widest epoch shape's span capacity (the storage program sizes its per-span
-// regions by it).
-static iree_host_size_t loom_text_embed_span_capacity(
-    const loom_text_embed_t* embed) {
-  iree_host_size_t spans = 0;
-  for (iree_host_size_t i = 0; i < embed->shape_count; ++i) {
-    spans = iree_max(spans, embed->shapes[i].span_capacity);
-  }
-  return spans;
-}
-
 // The export region of the epoch outputs allocation, as the package's storage
 // program sizes it (starter kit, LOGITS.md): slot 0 starts at byte
 // LOOM_TEXT_EMBED_LOGITS_OFFSET (after the 8192 span tokens), and each of the
-// min(widest epoch's spans, resident rows) slots is ceil(vocab / 128) * 512
-// bytes. The stride is derived from the allocation's size and checked.
+// span capacity's slots (min(prefill capacity, resident rows)) is
+// ceil(vocab / 128) * 512 bytes. The stride is derived from the allocation's
+// size and checked.
 #define LOOM_TEXT_EMBED_LOGITS_OFFSET 32768
 
 static iree_status_t loom_text_embed_logits_layout(loom_text_embed_t* embed) {
@@ -452,7 +412,7 @@ static iree_status_t loom_text_embed_logits_layout(loom_text_embed_t* embed) {
                                         LOOM_TEXT_EMBED_OUTPUTS_ALLOCATION);
   const uint64_t length = outputs ? iree_hal_buffer_byte_length(outputs) : 0;
   const uint64_t slots =
-      iree_min(loom_text_embed_span_capacity(embed), embed->rows);
+      embed->span_capacity;
   const uint64_t offset = LOOM_TEXT_EMBED_LOGITS_OFFSET;
   if (!slots || length <= offset || (length - offset) % slots ||
       ((length - offset) / slots) % 512) {
@@ -548,12 +508,10 @@ static iree_status_t loom_text_embed_open_model(
       embed->allocator, sizeof(uint64_t) * embed->rows,
       (void**)&embed->extents));
   memset(embed->extents, 0, sizeof(uint64_t) * embed->rows);
-  embed->shape_count =
-      loom_serve_text_default_shapes(text->prefill_capacity, NULL);
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
-      embed->allocator, embed->shape_count, sizeof(*embed->shapes),
-      (void**)&embed->shapes));
-  loom_serve_text_default_shapes(text->prefill_capacity, embed->shapes);
+  // One span per resident row, up to the epoch's input positions. The
+  // storage program sizes its per-span regions (logits slots) by it.
+  embed->span_capacity =
+      iree_min(text->prefill_capacity, (iree_host_size_t)embed->rows);
   loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(
       loom_runtime_device_group_pool_at(embed->group, 0));
   iree_host_size_t pool_tokens = 0;
@@ -577,8 +535,7 @@ static iree_status_t loom_text_embed_open_model(
       .cache_limit_bytes = !pool_tokens && memory_pool
                                ? loom_runtime_memory_pool_limit(memory_pool)
                                : 0,
-      .epoch_count = embed->shape_count,
-      .epoch_shapes = embed->shapes,
+      .span_capacity = embed->span_capacity,
       .draft_depth = text->draft_depth,
       .kernel_sanitizer = {.type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
                            .structure_size = sizeof(loomc_sanitizer_options_t)},
@@ -690,7 +647,6 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_close(loom_text_embed_t* embed) {
   iree_allocator_free(embed->allocator, embed->logit_rows);
   iree_allocator_free(embed->allocator, embed->logit_flag);
   iree_allocator_free(embed->allocator, embed->extents);
-  iree_allocator_free(embed->allocator, embed->shapes);
   if (embed->has_resolved) {
     loom_serve_model_configuration_deinitialize(&embed->resolved);
   }
@@ -708,11 +664,7 @@ LOOM_TEXT_EMBED_EXPORT const char* loom_text_embed_error(
 
 static iree_host_size_t loom_text_embed_max_spans(
     const loom_text_embed_t* embed) {
-  iree_host_size_t spans = 0;
-  for (iree_host_size_t i = 0; i < embed->shape_count; ++i) {
-    spans = iree_max(spans, embed->shapes[i].span_capacity);
-  }
-  return iree_min(spans, (iree_host_size_t)embed->rows);
+  return loom_serve_text_model_span_capacity(embed->model);
 }
 
 LOOM_TEXT_EMBED_EXPORT void loom_text_embed_info(
@@ -1003,6 +955,9 @@ static iree_status_t loom_text_embed_collect_logits(loom_text_embed_t* embed,
                                         LOOM_TEXT_EMBED_OUTPUTS_ALLOCATION);
   iree_hal_transfer_operation_t operations[64];
   uint32_t targets[64];
+  // One contiguous slot per row (HAL reads the geometry during the call).
+  const iree_hal_transfer_region_t slot_region = {
+      .row_length = embed->logits_stride, .row_count = 1, .slice_count = 1};
   iree_host_size_t pending = 0;
   iree_status_t status = iree_ok_status();
   bool drained = false;
@@ -1037,7 +992,7 @@ static iree_status_t loom_text_embed_collect_logits(loom_text_embed_t* embed,
                      .source_offset = embed->logits_offset +
                                       (uint64_t)i * embed->logits_stride,
                      .target = (uint8_t*)embed->logit_rows[row],
-                     .length = embed->logits_stride}};
+                     .region = &slot_region}};
     targets[pending++] = row;
     if (pending == IREE_ARRAYSIZE(operations)) {
       uint64_t completion = 0;
@@ -1212,26 +1167,13 @@ loom_text_embed_row_position(loom_text_embed_t* embed, uint32_t row) {
   return loom_serve_text_row_position(loom_text_embed_row(embed, row));
 }
 
-// Smallest prepared shape admitting the spans and tokens.
-static bool loom_text_embed_shape(const loom_text_embed_t* embed,
-                                  iree_host_size_t spans,
-                                  iree_host_size_t tokens,
-                                  iree_host_size_t* out_index) {
-  bool found = false;
-  for (iree_host_size_t i = 0; i < embed->shape_count; ++i) {
-    const loom_serve_packing_shape_t* shape = &embed->shapes[i];
-    if (shape->span_capacity < spans || shape->token_capacity < tokens) {
-      continue;
-    }
-    if (!found ||
-        shape->token_capacity < embed->shapes[*out_index].token_capacity ||
-        (shape->token_capacity == embed->shapes[*out_index].token_capacity &&
-         shape->span_capacity < embed->shapes[*out_index].span_capacity)) {
-      *out_index = i;
-      found = true;
-    }
-  }
-  return found;
+// Whether one epoch of the spans and input positions fits the model's
+// submission budgets.
+static bool loom_text_embed_fits(const loom_text_embed_t* embed,
+                                 iree_host_size_t spans,
+                                 iree_host_size_t tokens) {
+  return spans <= loom_serve_text_model_span_capacity(embed->model) &&
+         tokens <= loom_serve_text_model_token_capacity(embed->model);
 }
 
 LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch(
@@ -1241,10 +1183,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch(
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                                          "decode batch too wide"));
   }
-  iree_host_size_t shape = 0;
-  if (!loom_text_embed_shape(embed, count, count, &shape)) {
+  if (!loom_text_embed_fits(embed, count, count)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "no shape for %zu decode spans",
+                                         "%zu decode spans exceed the epoch budget",
                                          count));
   }
   int32_t pending[LOOM_TEXT_EMBED_MAX_BATCH];
@@ -1259,7 +1200,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch(
     };
   }
   iree_status_t status =
-      loom_serve_text_model_epoch(embed->model, shape, count, spans);
+      loom_serve_text_model_epoch(embed->model, count, spans);
   if (iree_status_is_ok(status)) {
     status = loom_text_embed_collect_logits(embed, rows, count);
   }
@@ -1273,10 +1214,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch_tokens(
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                                          "decode batch of %zu rows", count));
   }
-  iree_host_size_t shape = 0;
-  if (!loom_text_embed_shape(embed, count, count, &shape)) {
+  if (!loom_text_embed_fits(embed, count, count)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "no shape for %zu decode spans",
+                                         "%zu decode spans exceed the epoch budget",
                                          count));
   }
   int32_t input[LOOM_TEXT_EMBED_MAX_BATCH];
@@ -1291,7 +1231,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch_tokens(
     };
   }
   iree_status_t status =
-      loom_serve_text_model_epoch(embed->model, shape, count, spans);
+      loom_serve_text_model_epoch(embed->model, count, spans);
   if (iree_status_is_ok(status)) {
     status = loom_text_embed_collect_logits(embed, rows, count);
   }
@@ -1314,12 +1254,11 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch(
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                                          "drafting is unavailable"));
   }
-  iree_host_size_t shape = 0;
   iree_host_size_t total = 0;
   for (size_t i = 0; i < count; ++i) total += limits[i] ? width : 1;
-  if (!loom_text_embed_shape(embed, count, total, &shape)) {
+  if (!loom_text_embed_fits(embed, count, total)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "no shape for %zu drafted spans",
+                                         "%zu drafted spans exceed the epoch budget",
                                          count));
   }
   int32_t pending[LOOM_TEXT_EMBED_MAX_BATCH];
@@ -1337,7 +1276,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch(
   }
   memset(results, 0, sizeof(results[0]) * count);
   iree_status_t status = loom_serve_text_model_verify(
-      embed->model, shape, count, spans, limits, NULL, results);
+      embed->model, count, spans, limits, NULL, results);
   if (iree_status_is_ok(status)) {
     for (size_t i = 0; i < count; ++i) {
       counts[i] = results[i].output_count;
@@ -1589,13 +1528,6 @@ static loom_serve_text_state_t* loom_text_embed_state(loom_text_embed_t* embed) 
   return &embed->model->state;
 }
 
-static iree_device_size_t loom_text_embed_recurrent_bytes(
-    loom_serve_text_state_t* state) {
-  return state->recurrent.buffers && state->recurrent.buffers[0]
-             ? iree_hal_buffer_byte_length(state->recurrent.buffers[0])
-             : 0;
-}
-
 LOOM_TEXT_EMBED_EXPORT void loom_text_embed_image_layout(
     loom_text_embed_t* embed, loom_text_embed_image_layout_t* out_layout) {
   loom_serve_text_state_t* state = loom_text_embed_state(embed);
@@ -1606,8 +1538,7 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_image_layout(
             storage->regions[r].blocks.block_bytes;
   }
   out_layout->block_size = (uint32_t)storage->block_size;
-  out_layout->fixed_bytes =
-      loom_text_embed_recurrent_bytes(state) + storage->carry_stride;
+  out_layout->fixed_bytes = storage->recurrent.length + storage->carry_stride;
   out_layout->page_bytes = page;
   out_layout->supported = state->memory.buffers[1] != NULL;
 }
@@ -1637,8 +1568,8 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_memory(
   }
 }
 
-// recurrent_slot UINT32_MAX plans a suspended checkpoint: only lengths and
-// the image side are meaningful then.
+// recurrent_slot is the endpoint's retained slot, whose view exists once the
+// slot is in use (Loom 0.3.0 creates recurrent views on demand).
 static iree_status_t loom_text_embed_image_plan(
     loom_serve_text_state_t* state, iree_host_size_t checkpoint_index,
     uint32_t recurrent_slot, uint32_t block_count, const uint32_t* blocks,
@@ -1646,19 +1577,25 @@ static iree_status_t loom_text_embed_image_plan(
   memset(out_plan, 0, sizeof(*out_plan));
   const loom_serve_text_storage_t* storage = &state->storage;
   iree_hal_buffer_t* views[5] = {0};
-  if (state->recurrent.buffers && state->recurrent.buffers[0]) {
-    views[TEXT_RECURRENT - TEXT_CONTROL] =
-        state->recurrent.buffers[recurrent_slot == UINT32_MAX ? 0
-                                                              : recurrent_slot];
+  if (storage->recurrent.length) {
+    iree_hal_buffer_t* view = state->recurrent.buffers[recurrent_slot];
+    if (!view) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "checkpoint recurrent view is unavailable");
+    }
+    views[TEXT_RECURRENT - TEXT_CONTROL] = view;
   }
   // Loom merges consecutive physical pages into one range (and may group
   // capture and restore differently), so its ranges are split back into one
   // range per block and plane: the image layout must not depend on page IDs.
   iree_host_size_t merged_count = 0;
   loom_runtime_snapshot_range_t* merged = NULL;
+  const loom_serve_text_storage_blocks_t block_span = {.count = block_count,
+                                                      .values = blocks};
   IREE_RETURN_IF_ERROR(loom_serve_text_storage_plan_snapshot(
-      storage, state->row_count + checkpoint_index, views, true, block_count,
-      blocks, state->host_allocator, &merged_count, &merged));
+      storage, state->row_count + checkpoint_index, views, true,
+      block_count ? 1 : 0, &block_span,
+      state->host_allocator, &merged_count, &merged));
   const iree_host_size_t fixed_count =
       (views[TEXT_RECURRENT - TEXT_CONTROL] ? 1 : 0) +
       (storage->carry_stride ? 1 : 0);
@@ -1750,6 +1687,8 @@ static iree_status_t loom_text_embed_image_transfer(
     buffers[i] = *loom_serve_text_state_allocation(state, i);
   }
   iree_hal_transfer_operation_t operations[64];
+  // Each operation's contiguous range (HAL reads the geometry during the call).
+  iree_hal_transfer_region_t regions[IREE_ARRAYSIZE(operations)];
   iree_host_size_t operation_count = 0;
   uint64_t completion = 0;
   iree_status_t status = loom_runtime_execution_drain(state->execution);
@@ -1757,19 +1696,22 @@ static iree_status_t loom_text_embed_image_transfer(
        ++i) {
     const loom_runtime_snapshot_range_t* device = &plan->device[i];
     uint8_t* bytes = image + plan->image[i].offset;
+    regions[operation_count] = (iree_hal_transfer_region_t){
+        .row_length = device->length, .row_count = 1, .slice_count = 1};
+    const iree_hal_transfer_region_t* region = &regions[operation_count];
     operations[operation_count++] =
         upload ? (iree_hal_transfer_operation_t){
                      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD,
                      .upload = {.source = bytes,
                                 .target_buffer = buffers[device->buffer_index],
                                 .target_offset = device->offset,
-                                .length = device->length}}
+                                .region = region}}
                : (iree_hal_transfer_operation_t){
                      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
                      .download = {.source_buffer = buffers[device->buffer_index],
                                   .source_offset = device->offset,
                                   .target = bytes,
-                                  .length = device->length}};
+                                  .region = region}};
     if (operation_count == IREE_ARRAYSIZE(operations)) {
       status = loom_runtime_execution_transfer(state->execution, operation_count,
                                              operations, &completion);
@@ -1845,8 +1787,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
   }
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
       info->position, state->storage.block_size);
-  // Page IDs grow with demand (Loom 0.2.0): after a restart the pool is still
-  // empty. Grow it as Loom does when it resumes a suspended row.
+  // Page IDs grow with demand: after a restart the pool is still empty. Grow
+  // it as Loom does when it resumes a suspended row, placement facts included.
   loom_runtime_block_pool_t* pages = &state->cache.pool;
   if (needed > pages->available) {
     const uint32_t maximum =
@@ -1856,9 +1798,12 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
       uint64_t capacity = pages->capacity ? 2ull * pages->capacity : 16;
       capacity = iree_max(capacity, (uint64_t)live + needed);
       capacity = iree_min(capacity, (uint64_t)maximum);
+      const uint32_t previous_capacity = pages->capacity;
       iree_status_t status =
           loom_runtime_block_pool_grow(pages, (uint32_t)capacity);
       if (!iree_status_is_ok(status)) EMBED_RETURN(embed, status);
+      loom_serve_text_state_backing_extend(state, previous_capacity,
+                                           state->recurrent.pool.capacity);
     }
   }
   if (!state->checkpoints.pool.available || !state->recurrent.pool.available ||
@@ -1867,18 +1812,38 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
   }
   // As Loom resumes a suspended endpoint: fresh IDs, committed backing, then
   // the image's contents in logical order.
+  // The endpoint owns its page list (released with it, Loom 0.3.0).
+  uint32_t* blocks = NULL;
+  iree_status_t status = iree_allocator_malloc_array_uninitialized(
+      state->host_allocator, needed, sizeof(*blocks), (void**)&blocks);
+  if (!iree_status_is_ok(status)) EMBED_RETURN(embed, status);
   uint32_t index = 0;
   loom_runtime_block_pool_acquire(&state->checkpoints.pool, 1, &index);
   loom_serve_text_state_checkpoint_t* endpoint =
       &state->checkpoints.values[index];
   endpoint->position = info->position;
   endpoint->source_position = info->source_position;
+  endpoint->blocks = blocks;
   loom_runtime_block_pool_acquire(&state->cache.pool, needed, endpoint->blocks);
   endpoint->block_count = needed;
   loom_runtime_block_pool_acquire(&state->recurrent.pool, 1,
                                 &endpoint->recurrent_slot);
+  // The slot's recurrent view, created as Loom does when a slot is first used.
+  const uint32_t slot = endpoint->recurrent_slot;
+  const loom_serve_text_storage_t* storage = &state->storage;
+  if (storage->recurrent.length && !state->recurrent.buffers[slot]) {
+    status = iree_hal_buffer_subspan(
+        state->row_arena,
+        storage->recurrent.origin + slot * storage->recurrent.stride,
+        storage->recurrent.length, state->host_allocator,
+        &state->recurrent.buffers[slot]);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_state_checkpoint_release(endpoint);
+      EMBED_RETURN(embed, status);
+    }
+  }
   loom_text_embed_image_plan_t plan;
-  iree_status_t status = loom_text_embed_image_plan(
+  status = loom_text_embed_image_plan(
       state, index, endpoint->recurrent_slot, needed, endpoint->blocks, &plan);
   bool admitted = false;
   if (iree_status_is_ok(status) && loom_text_embed_image_size(&plan) != size) {
@@ -1902,8 +1867,21 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
             buffer, plan.device[i].offset, plan.device[i].length};
       }
     }
-    status = loom_runtime_memory_pool_try_commit(state->memory.pool, count,
-                                               commitments, &admitted);
+    // As Loom commits a restored endpoint: placement facts follow the
+    // published edits.
+    loom_runtime_memory_admission_t admission;
+    loom_runtime_memory_operation_t* operation = NULL;
+    status = loom_runtime_memory_pool_commit_async(
+        state->memory.pool, count, commitments, NULL, 0, &admission, &operation);
+    if (iree_status_is_ok(status)) {
+      admitted = admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+      loom_runtime_memory_operation_await(operation);
+      status = loom_runtime_memory_operation_query_status(operation);
+      if (iree_status_is_ok(status)) {
+        loom_serve_text_state_backing_update(state, operation);
+      }
+      loom_runtime_memory_operation_free(operation);
+    }
   }
   iree_allocator_free(state->host_allocator, commitments);
   if (iree_status_is_ok(status) && admitted) {
@@ -1915,6 +1893,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_checkpoint_import(
     if (!iree_status_is_ok(status)) EMBED_RETURN(embed, status);
     return 1;
   }
+  loom_serve_text_state_backing_checkpoint_changed(endpoint);
   loom_serve_text_checkpoint_t* checkpoint = &embed->model->checkpoints[index];
   *checkpoint = (loom_serve_text_checkpoint_t){
       .model = embed->model,
@@ -2003,10 +1982,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill_request(
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                                          "request input range"));
   }
-  iree_host_size_t shape = 0;
-  if (!loom_text_embed_shape(embed, 1, count, &shape)) {
+  if (!loom_text_embed_fits(embed, 1, count)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "no shape for %zu input tokens",
+                                         "%zu input tokens exceed the epoch budget",
                                          count));
   }
   const loom_serve_text_span_t span = {
@@ -2020,7 +1998,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill_request(
                    : NULL,
   };
   iree_status_t status =
-      loom_serve_text_model_epoch(embed->model, shape, 1, &span);
+      loom_serve_text_model_epoch(embed->model, 1, &span);
   if (iree_status_is_ok(status) && request->media) {
     loom_serve_text_media_request_consume(request->media, offset + count);
   }
