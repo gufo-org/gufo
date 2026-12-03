@@ -11,13 +11,83 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <thread>
+#include <vector>
+
+namespace {
+// Allocations this thread made while it counts them.
+thread_local bool counting = false;
+thread_local int counted = 0;
+}  // namespace
+
+// Inlined, GCC pairs the replacement new with free and warns.
+#if defined(__GNUC__)
+#define BARRIER_TEST_NOINLINE [[gnu::noinline]]
+#else
+#define BARRIER_TEST_NOINLINE
+#endif
+
+BARRIER_TEST_NOINLINE void* operator new(std::size_t bytes) {
+  if (counting)
+    ++counted;
+  if (void* memory = std::malloc(bytes ? bytes : 1))
+    return memory;
+  throw std::bad_alloc();
+}
+BARRIER_TEST_NOINLINE void operator delete(void* memory) noexcept {
+  std::free(memory);
+}
+BARRIER_TEST_NOINLINE void operator delete(void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
 
 namespace {
 
 using gufo::mem::DeviceWorkScope;
 using gufo::mem::RemapBarrier;
 using Clock = std::chrono::steady_clock;
+
+// The barrier's calls allocate nothing, its first use included: they are
+// noexcept, so a failed allocation would end the process. Also with several
+// threads holding at once.
+void AllocatesNothing() {
+  const auto calls = [] {
+    counting = true;
+    RemapBarrier::Hold();
+    RemapBarrier::Hold();
+    RemapBarrier::Release();
+    {
+      const DeviceWorkScope work;
+    }
+    RemapBarrier::NoteRemap();
+    const bool settled = RemapBarrier::Settle();
+    RemapBarrier::Hold();
+    RemapBarrier::ReleaseAll();
+    (void)RemapBarrier::Stats();
+    counting = false;
+    assert(settled && counted == 0);
+  };
+  calls();
+  constexpr int kThreads = 8;
+  std::atomic<int> holding{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kThreads; ++i)
+    threads.emplace_back([&] {
+      counting = true;
+      RemapBarrier::Hold();
+      ++holding;
+      while (holding.load() < kThreads)
+        std::this_thread::yield();
+      RemapBarrier::Release();
+      counting = false;
+      assert(counted == 0);
+      calls();
+    });
+  for (auto& thread : threads)
+    thread.join();
+}
 
 std::atomic<int> drains{0};
 std::atomic<bool> in_drain{false};
@@ -128,18 +198,24 @@ void Flush() {
 }
 
 // Device work another thread brackets never starts inside a barrier, and a
-// barrier waits for the work that is open when it begins.
-void HoldsOthersBack() {
+// barrier waits for the work that is open when it begins; also when that
+// thread holds itself (`hold`), as a model's thread does between its unmaps
+// and its settle.
+void HoldsOthersBack(bool hold) {
   std::atomic<bool> stop{false};
   std::atomic<long> scopes{0};
   std::thread worker([&] {
     while (!stop.load()) {
+      if (hold)
+        RemapBarrier::Hold();
       {
         const DeviceWorkScope work;
         if (in_drain.load())
           ++entered_during_drain;
         ++scopes;
       }
+      if (hold)
+        RemapBarrier::Release();
       std::this_thread::yield();
     }
   });
@@ -201,6 +277,148 @@ void HoldAndRelease() {
   RemapBarrier::Release();
 }
 
+// Holds belong to their thread and count: another thread's Settle() or
+// Release() ends none of this thread's, a nested Release() not the outer
+// hold, ReleaseAll() all of them. A thread that holds itself is not held
+// back by another thread's hold.
+void HoldsPerThread() {
+  using std::chrono::milliseconds;
+  // Work another thread starts while this one holds, and when it started.
+  struct Worker {
+    std::atomic<bool> entered{false};
+    Clock::time_point at{};
+    std::thread thread;
+    void Start() {
+      thread = std::thread([this] {
+        const DeviceWorkScope work;
+        at = Clock::now();
+        entered.store(true);
+      });
+    }
+  };
+  // Releases this thread's last hold, begun at `held`, after a while: the
+  // worker starts only then, unless the hold ran out first.
+  const auto starts_after_release = [](Worker& worker, Clock::time_point held) {
+    std::this_thread::sleep_for(milliseconds(5));
+    const auto released = Clock::now();
+    RemapBarrier::Release();
+    worker.thread.join();
+    assert(worker.entered.load());
+    assert(released - held >= RemapBarrier::kHoldLimit ||
+           worker.at >= released);
+  };
+  {
+    Worker worker;
+    const auto held = Clock::now();
+    RemapBarrier::Hold();
+    std::thread([] {
+      RemapBarrier::Hold();
+      assert(RemapBarrier::Settle());
+      RemapBarrier::Hold();
+      RemapBarrier::Release();
+      RemapBarrier::Release();
+    }).join();
+    worker.Start();
+    starts_after_release(worker, held);
+  }
+  {
+    Worker worker;
+    const auto held = Clock::now();
+    RemapBarrier::Hold();
+    RemapBarrier::Hold();
+    RemapBarrier::Release();
+    worker.Start();
+    starts_after_release(worker, held);
+  }
+  {
+    // ReleaseAll() ends a nested hold: work another thread started enters
+    // after it, before the hold would have run out. Tried a few times, so
+    // that a preempted try does not count; a hold that only runs out never
+    // lets it in that early.
+    bool early = false;
+    for (int attempt = 0; attempt < 20 && !early; ++attempt) {
+      Worker worker;
+      const auto held = Clock::now();
+      RemapBarrier::Hold();
+      RemapBarrier::Hold();
+      worker.Start();
+      const auto released = Clock::now();
+      RemapBarrier::ReleaseAll();
+      worker.thread.join();
+      assert(worker.entered.load());
+      assert(released - held >= RemapBarrier::kHoldLimit ||
+             worker.at >= released);
+      early = worker.at - held < RemapBarrier::kHoldLimit;
+    }
+    assert(early);
+    // Nothing left to end.
+    RemapBarrier::Release();
+  }
+  // Two holding threads: the other one's work starts while this thread
+  // renews its hold, which would keep it back all along.
+  std::atomic<bool> entered{false};
+  RemapBarrier::Hold();
+  std::thread other([&] {
+    RemapBarrier::Hold();
+    {
+      const DeviceWorkScope work;
+      entered.store(true);
+    }
+    RemapBarrier::Release();
+  });
+  const auto end = Clock::now() + std::chrono::seconds(2);
+  while (!entered.load() && Clock::now() < end) {
+    RemapBarrier::Hold();
+    std::this_thread::yield();
+    RemapBarrier::Release();
+  }
+  const bool early = entered.load();
+  RemapBarrier::Release();
+  other.join();
+  assert(early);
+}
+
+// With kHolders threads holding, another thread's Hold() waits until one
+// of their holds ends, unless they ran out first.
+void HoldsWaitForAPlace() {
+  constexpr std::size_t kHolders = RemapBarrier::kHolders;
+  std::atomic<std::size_t> ready{0}, holding{0};
+  std::atomic<bool> go{false}, release{false};
+  std::vector<std::thread> holders;
+  for (std::size_t i = 0; i < kHolders; ++i)
+    holders.emplace_back([&] {
+      ++ready;
+      while (!go.load())
+        std::this_thread::yield();
+      RemapBarrier::Hold();
+      ++holding;
+      while (!release.load())
+        std::this_thread::yield();
+      RemapBarrier::Release();
+    });
+  // All started before the holds begin, so that they run out only after
+  // `start` plus kHoldLimit however slowly threads start.
+  while (ready.load() < kHolders)
+    std::this_thread::yield();
+  const auto start = Clock::now();
+  go.store(true);
+  while (holding.load() < kHolders)
+    std::this_thread::yield();
+  Clock::time_point held{};
+  std::thread another([&] {
+    RemapBarrier::Hold();
+    held = Clock::now();
+    RemapBarrier::Release();
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  const auto released = Clock::now();
+  release.store(true);
+  another.join();
+  for (auto& holder : holders)
+    holder.join();
+  assert(released - start >= RemapBarrier::kHoldLimit || held >= released);
+}
+
 // A scope that never closes cannot hang the model: the barrier gives up
 // after a bounded wait and says so.
 void BoundedWait() {
@@ -215,11 +433,15 @@ void BoundedWait() {
 }  // namespace
 
 int main() {
+  AllocatesNothing();
   Stamps();
   Drain();
   Flush();
-  HoldsOthersBack();
+  HoldsOthersBack(false);
+  HoldsOthersBack(true);
   HoldAndRelease();
+  HoldsPerThread();
+  HoldsWaitForAPlace();
   BoundedWait();
   std::puts("mem_remap_barrier_test: ok");
   return 0;
