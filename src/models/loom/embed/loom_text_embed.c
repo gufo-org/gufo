@@ -396,7 +396,8 @@ static void loom_text_embed_remove_card(loom_text_embed_t* embed) {
 // program sizes it (starter kit, LOGITS.md): slot 0 starts at byte
 // LOOM_TEXT_EMBED_LOGITS_OFFSET (after the 8192 span tokens), and each of the
 // span capacity's slots (min(prefill capacity, resident rows)) is
-// ceil(vocab / 128) * 512 bytes. The stride is derived from the allocation's size and checked.
+// ceil(vocab / 128) * 512 bytes. The stride is derived from the allocation's
+// size and checked.
 #define LOOM_TEXT_EMBED_LOGITS_OFFSET 32768
 
 static iree_status_t loom_text_embed_logits_layout(loom_text_embed_t* embed) {
@@ -663,8 +664,7 @@ LOOM_TEXT_EMBED_EXPORT const char* loom_text_embed_error(
 
 static iree_host_size_t loom_text_embed_max_spans(
     const loom_text_embed_t* embed) {
-  return iree_min(loom_serve_text_model_span_capacity(embed->model),
-                  (iree_host_size_t)embed->rows);
+  return loom_serve_text_model_span_capacity(embed->model);
 }
 
 LOOM_TEXT_EMBED_EXPORT void loom_text_embed_info(
@@ -1185,7 +1185,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch(
   }
   if (!loom_text_embed_fits(embed, count, count)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "epoch budget exceeded by %zu decode spans",
+                                         "%zu decode spans exceed the epoch budget",
                                          count));
   }
   int32_t pending[LOOM_TEXT_EMBED_MAX_BATCH];
@@ -1216,7 +1216,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch_tokens(
   }
   if (!loom_text_embed_fits(embed, count, count)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "epoch budget exceeded by %zu decode spans",
+                                         "%zu decode spans exceed the epoch budget",
                                          count));
   }
   int32_t input[LOOM_TEXT_EMBED_MAX_BATCH];
@@ -1258,7 +1258,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch(
   for (size_t i = 0; i < count; ++i) total += limits[i] ? width : 1;
   if (!loom_text_embed_fits(embed, count, total)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "epoch budget exceeded by %zu drafted spans",
+                                         "%zu drafted spans exceed the epoch budget",
                                          count));
   }
   int32_t pending[LOOM_TEXT_EMBED_MAX_BATCH];
@@ -1984,7 +1984,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill_request(
   }
   if (!loom_text_embed_fits(embed, 1, count)) {
     EMBED_RETURN(embed, iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                         "epoch budget exceeded by %zu input tokens",
+                                         "%zu input tokens exceed the epoch budget",
                                          count));
   }
   const loom_serve_text_span_t span = {

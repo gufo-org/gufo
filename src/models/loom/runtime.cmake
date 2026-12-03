@@ -72,9 +72,8 @@ else()
     -DLOOM_IMPORT_CXX=ON
     -DIREE_CMAKE_TRY_FILE=${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.cmake)
   if(WIN32)
-    # MSVC 14.52's vectorized std::find rejects the C++ importer's element types
-    # (static_assert "unexpected size" under clang-cl); use the scalar algorithms.
-    list(APPEND _gufo_loom_args "-DCMAKE_CXX_FLAGS_INIT=/D_USE_STD_VECTOR_ALGORITHMS=0")
+    list(APPEND _gufo_loom_args
+      -DCMAKE_PROJECT_INCLUDE=${CMAKE_CURRENT_LIST_DIR}/embed/loom_msvc_stl.cmake)
   endif()
   if(CMAKE_C_COMPILER_LAUNCHER)
     list(APPEND _gufo_loom_args
@@ -100,7 +99,8 @@ else()
     ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.c
     ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.h)
   ExternalProject_Add_StepDependencies(gufo_loom_runtime configure
-    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.cmake)
+    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.cmake
+    ${CMAKE_CURRENT_LIST_DIR}/embed/loom_msvc_stl.cmake)
   message(STATUS "loom: building the Loom runtime from hrx-system ${GUFO_LOOM_HRX_REVISION}")
 endif()
 
