@@ -7,7 +7,8 @@
   "registration_target": "gufo_deepseek41flash",
   "depends": [],
   "platforms": [
-    "linux"
+    "linux",
+    "windows"
   ],
   "providers": [
     {
@@ -17,7 +18,7 @@
         "gguf:deepseek41"
       ],
       "model_ids": [
-        "DeepSeek V4.1 Flash"
+        "deepseek41"
       ],
       "speculative": [
         "dspark"
@@ -29,6 +30,53 @@
           "dspark": "--dspark-model"
         }
       }
+    }
+  ],
+  "models": [
+    {
+      "id": "deepseek41",
+      "provider": "deepseek41",
+      "license": "mit",
+      "description": "DeepSeek V4.1 Flash 1017, Unsloth UD-IQ2_XXS GGUF with its Q5_K Engram",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+            "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+          },
+          "include": [
+            "UD-IQ2_XXS/*"
+          ],
+          "entry": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf"
+        },
+        {
+          "role": "dspark",
+          "option": "--dspark-model",
+          "install": "default",
+          "source": {
+            "hf": "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF",
+            "revision": "ba58445f0818edfc69e680390bc9b4873af8a621"
+          },
+          "include": [
+            "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+            "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
     }
   ],
   "options": [
@@ -184,8 +232,50 @@
     }
   },
   "licenses": [
-    "LICENSE",
-    "LICENSES/gufo.txt",
-    "LICENSE.ds4"
-  ]
+    "src/models/deepseek41flash/LICENSE.ds4"
+  ],
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "**/*.inc",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  },
+  "vendored_paths": [
+    "src/models/deepseek41flash/runtime/",
+    "src/models/deepseek41flash/kernels/rocm/"
+  ],
+  "docs": {
+    "title": "DeepSeek V4.1 Flash",
+    "inputs": "Flash 1017 UD-IQ2_XXS GGUF, streamed experts; text and images",
+    "guide": "docs/models/deepseek-v4.1-flash.md"
+  },
+  "tests": [
+    {
+      "target": "deepseek41flash_chat_template_test",
+      "ctest": "deepseek41flash\\.chat_template",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "deepseek41flash_text_contract_test",
+      "ctest": "deepseek41flash\\.text_contract",
+      "check_pr": true,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "deepseek41flash"
+  ],
+  "functional": "functional/"
 }

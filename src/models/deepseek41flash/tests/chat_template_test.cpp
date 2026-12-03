@@ -1,7 +1,5 @@
 #include "chat_template.hpp"
 
-#include <unistd.h>
-
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -9,6 +7,7 @@
 #include <fstream>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/json.hpp>
+#include <gufo/ext/platform/os_info.hpp>
 #include <iostream>
 #include <iterator>
 #include <span>
@@ -88,7 +87,7 @@ std::unique_ptr<gufo::core::GgufReader> MetadataGguf(
   bytes.resize((bytes.size() + 31) / 32 * 32, '\0');
   const auto path =
       std::filesystem::temp_directory_path() /
-      ("ds41_template_test_" + std::to_string(::getpid()) + ".gguf");
+      ("ds41_template_test_" + std::to_string(gufo::platform::ProcessId()) + ".gguf");
   std::ofstream(path, std::ios::binary).write(bytes.data(), bytes.size());
   std::string error;
   auto reader = gufo::core::GgufReader::OpenFile(path, &error);

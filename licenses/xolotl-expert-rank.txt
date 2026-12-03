@@ -1,6 +1,12 @@
+The built-in expert ranking is derived from `v4/rank-1017-v4.bin` in
+[IndrasMirror/DeepSeek-V4.1-Flash-1017-XQ-Uncensored](https://huggingface.co/IndrasMirror/DeepSeek-V4.1-Flash-1017-XQ-Uncensored/tree/19b895bbb41e2d9880ed5f10a6aa3bb19852fc39),
+published by IndrasMirror under the MIT license. The source file's SHA-256 is
+`5e49d8db7e581f13d81a0dc7737046bc893016872f3a2e85b8fa84b46d72c39f`.
+The ranking comes from a different quant and is used only as a cache hint.
+
 MIT License
 
-Copyright (c) 2026 gufo contributors
+Copyright (c) 2026 IndrasMirror
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

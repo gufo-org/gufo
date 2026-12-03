@@ -145,11 +145,8 @@ if(TARGET gufo_deepseek41flash_text)
   )
 endif()
 
-install(FILES
-  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
-  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSES/gufo.txt"
-  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE.ds4"
-  DESTINATION share/licenses/gufo/extensions/deepseek41flash)
+install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE.ds4"
+  DESTINATION share/licenses/gufo/third-party)
 
 # Tests. Host contracts and kernel checks need no model. `deepseek41flash_tests`
 # builds every test binary, so ctest never runs a stale one.
