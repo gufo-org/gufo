@@ -5,6 +5,7 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 `result/bin`). Per-model results and qualification gaps live in:
 
 - [DeepSeek V4 Flash](models/deepseek-v4-flash/BENCHMARKS.md)
+- [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/BENCHMARKS.md)
 - [EmbeddingGemma 2](models/embeddinggemma-2/BENCHMARKS.md)
 - [Inkling 2 Mini](models/inkling-2-mini/BENCHMARKS.md)
 - [MiniMax H3](models/minimax-h3/BENCHMARKS.md)
