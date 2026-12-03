@@ -110,6 +110,7 @@ src/families/qwen/hip_common/attention_policy.hpp
 src/families/qwen/hip_common/continuation_hooks.hpp
 src/families/qwen/hip_common/execution_policy.hpp
 src/families/qwen/hip_common/gemm_route.hpp
+src/families/qwen/hip_common/kv_row.hpp
 src/families/qwen/hip_common/quant_ops.hpp
 src/families/qwen/hip_common/rope.hpp
 src/families/qwen/kernels/ops/gemm.hpp

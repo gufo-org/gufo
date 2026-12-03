@@ -32,6 +32,12 @@ gufo serve llm --model "$MODEL" --speculative dflash2 \
   --dflash-model "$DRAFT" --sessions 2 --context 32768
 ```
 
+`--kv-dtype q8_0` stores the attention K/V rows as Q8_0 blocks: 34 KiB per
+token instead of 64 KiB, so a 131,072-token session needs 4.3 GiB of state
+instead of 8.6 GiB. The default is `f16`, which keeps decoding at the same
+speed on this machine; the measurements are in the
+[benchmarks](../internal/models/qwen3.8-27b/BENCHMARKS.md#q8_0-kv-cache-december-2026).
+
 ## Decoding modes
 
 | Mode | Options | What happens |

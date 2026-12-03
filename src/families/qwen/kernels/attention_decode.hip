@@ -6,15 +6,21 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 #include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 #include "src/families/qwen/kernels/attention_decode_split_k.hpp"
 #include "src/families/qwen/kernels/attention_decode_verify_wave64.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 
 namespace gufo::hip {
 
+// Writes one decode token's K/V into every selected cache. With Q8 the
+// token-major row is quantized per 32-value block: a warp is exactly one
+// block here, because a head's blocks follow the warp boundaries.
+template<bool Q8>
 __global__ void WriteKVCacheKernel(
     const float* __restrict__ k, const float* __restrict__ v,
     float* __restrict__ k_cache, float* __restrict__ v_cache,
@@ -42,9 +48,22 @@ __global__ void WriteKVCacheKernel(
     v_cache[kv_offset + tid] = val;
   }
 
-  if (k_cache_f16 != nullptr || v_cache_f16 != nullptr) {
-    const std::size_t kv_width =
-        static_cast<std::size_t>(num_kv_heads) * head_dim;
+  const std::size_t kv_width =
+      static_cast<std::size_t>(num_kv_heads) * head_dim;
+  if constexpr (Q8) {
+    const std::size_t row =
+        (static_cast<std::size_t>(layer_idx) * max_context) + pos;
+    if (k_cache_f16 != nullptr) {
+      Q8StoreBlock(Q8RowBase(k_cache_f16, row, kv_width), kv_width, kv_h,
+                   head_dim, static_cast<std::uint32_t>(tid) / 32,
+                   static_cast<std::uint32_t>(tid) % 32, key);
+    }
+    if (v_cache_f16 != nullptr) {
+      Q8StoreBlock(Q8RowBase(v_cache_f16, row, kv_width), kv_width, kv_h,
+                   head_dim, static_cast<std::uint32_t>(tid) / 32,
+                   static_cast<std::uint32_t>(tid) % 32, val);
+    }
+  } else if (k_cache_f16 != nullptr || v_cache_f16 != nullptr) {
     const std::size_t f16_offset =
         ((static_cast<std::size_t>(layer_idx) * max_context + pos) * kv_width) +
         (static_cast<std::size_t>(kv_h) * head_dim) + tid;
@@ -381,6 +400,10 @@ __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionKernel(
   }
 }
 
+// Short-context online attention. A Q8_0 cache is dequantized into the four
+// fp16 values per lane and vector the f16 load returns, and every multiply,
+// softmax step and FMA below stays the f16 path's.
+template<bool Q8>
 __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionHalfKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const __half* __restrict__ k_cache, const __half* __restrict__ v_cache,
@@ -438,16 +461,29 @@ __launch_bounds__(32) __global__ void QwenDecodeOnlineAttentionHalfKernel(
     for (std::size_t step = 0; step < positions_per_load; ++step) {
       if (position + step >= sequence_length)
         break;
-      const auto offset = cache_head_offset + ((position + step) * kv_width);
-      const __half* key = k_cache + offset;
-      const __half* value = v_cache + offset;
+      [[maybe_unused]] const auto offset =
+          cache_head_offset + ((position + step) * kv_width);
+      [[maybe_unused]] const __half* key = k_cache + offset;
+      [[maybe_unused]] const __half* value = v_cache + offset;
+      const std::size_t cache_row =
+          (static_cast<std::size_t>(layer_idx) * max_context) + position + step;
       float score = 0.0F;
 #pragma unroll
       for (std::uint32_t vector = 0; vector < vectors_per_lane; ++vector) {
         const float4 query_value = query_values[vector];
         const auto element = (lane + (vector * 32)) * 4;
-        const float4 key_value = LoadHalf4(key + element);
-        values[step][vector] = LoadHalf4(value + element);
+        float4 key_value;
+        if constexpr (Q8) {
+          key_value = Q8QuadFloat4(
+              Q8HeadRow::Of(k_cache, cache_row, kv_width, kv_head, head_dim)
+                  .Load4(element));
+          values[step][vector] = Q8QuadFloat4(
+              Q8HeadRow::Of(v_cache, cache_row, kv_width, kv_head, head_dim)
+                  .Load4(element));
+        } else {
+          key_value = LoadHalf4(key + element);
+          values[step][vector] = LoadHalf4(value + element);
+        }
         score += (query_value.x * key_value.x) + (query_value.y * key_value.y) +
                  (query_value.z * key_value.z) + (query_value.w * key_value.w);
       }
@@ -612,7 +648,10 @@ __launch_bounds__(32) __global__ void QwenDecodeSplitKAttentionPartialsKernel(
   }
 }
 
-template<bool ShareKv = false, unsigned Lanes = 32>
+// Split-K partials over the token-major cache. With Q8 the head rows are
+// dequantized on the way into the staged tile, or per lane when there is no
+// tile, into the same fp16 registers the f16 path loads.
+template<bool ShareKv = false, unsigned Lanes = 32, bool Q8 = false>
 __launch_bounds__(ShareKv ? 6 * Lanes : 32) __global__
     void QwenDecodeSplitKAttentionHalfPartialsKernel(
         const float* __restrict__ q, const __half* __restrict__ k_cache,
@@ -645,7 +684,7 @@ __launch_bounds__(ShareKv ? 6 * Lanes : 32) __global__
       q + (static_cast<std::size_t>(head) * head_dim));
   const std::size_t kv_width =
       static_cast<std::size_t>(num_kv_heads) * head_dim;
-  const std::size_t cache_head_offset =
+  [[maybe_unused]] const std::size_t cache_head_offset =
       (static_cast<std::size_t>(layer_idx) * max_context * kv_width) +
       (static_cast<std::size_t>(kv_head) * head_dim);
   const auto [partition_begin, partition_end] =
@@ -654,7 +693,7 @@ __launch_bounds__(ShareKv ? 6 * Lanes : 32) __global__
 
   Head state;
   state.LoadQuery(query, lane);
-  const auto accumulate = [&](const __half* key, const __half* value) {
+  const auto accumulate = [&](const auto& key, const auto& value) {
     // Shuffle tree over this head's lanes. With two 16-lane heads per wave,
     // Partial already summed the original offset-16 pair, so the tree
     // continues from that stage down.
@@ -671,6 +710,8 @@ __launch_bounds__(ShareKv ? 6 * Lanes : 32) __global__
     constexpr unsigned tile = 4;
     __shared__ __align__(16) __half keys[tile][head_dim];
     __shared__ __align__(16) __half values[tile][head_dim];
+    const std::size_t cache_row_base =
+        static_cast<std::size_t>(layer_idx) * max_context;
     for (std::size_t begin = partition_begin; begin < partition_end;
          begin += tile) {
       const unsigned count =
@@ -679,25 +720,49 @@ __launch_bounds__(ShareKv ? 6 * Lanes : 32) __global__
            vector += heads_per_block * Lanes) {
         const unsigned token = vector / 32;
         const unsigned dim = (vector % 32) * 8;
-        const std::size_t offset =
-            cache_head_offset + (begin + token) * kv_width + dim;
-        *reinterpret_cast<uint4*>(keys[token] + dim) =
-            *reinterpret_cast<const uint4*>(k_cache + offset);
-        *reinterpret_cast<uint4*>(values[token] + dim) =
-            *reinterpret_cast<const uint4*>(v_cache + offset);
+        if constexpr (Q8) {
+          // The staged tile is fp16 in both storages, so the per-token steps
+          // below are the f16 path's.
+          const std::size_t row = cache_row_base + begin + token;
+          *reinterpret_cast<uint4*>(keys[token] + dim) =
+              Q8HeadRow::Of(k_cache, row, kv_width, kv_head, head_dim)
+                  .Load8(dim);
+          *reinterpret_cast<uint4*>(values[token] + dim) =
+              Q8HeadRow::Of(v_cache, row, kv_width, kv_head, head_dim)
+                  .Load8(dim);
+        } else {
+          const std::size_t offset =
+              cache_head_offset + (begin + token) * kv_width + dim;
+          *reinterpret_cast<uint4*>(keys[token] + dim) =
+              *reinterpret_cast<const uint4*>(k_cache + offset);
+          *reinterpret_cast<uint4*>(values[token] + dim) =
+              *reinterpret_cast<const uint4*>(v_cache + offset);
+        }
       }
       __syncthreads();
 #pragma unroll 1
       for (unsigned token = 0; token < count; ++token) {
-        accumulate(keys[token], values[token]);
+        accumulate(KvRow<false>(keys[token]), KvRow<false>(values[token]));
       }
       __syncthreads();
+    }
+  } else if constexpr (Q8) {
+    const std::size_t cache_row_base =
+        static_cast<std::size_t>(layer_idx) * max_context;
+    for (std::size_t position = partition_begin; position < partition_end;
+         ++position) {
+      const std::size_t row = cache_row_base + position;
+      accumulate(KvRow<true>(Q8HeadRow::Of(k_cache, row, kv_width, kv_head,
+                                           head_dim)),
+                 KvRow<true>(Q8HeadRow::Of(v_cache, row, kv_width, kv_head,
+                                           head_dim)));
     }
   } else {
     for (std::size_t position = partition_begin; position < partition_end;
          ++position) {
       const std::size_t offset = cache_head_offset + position * kv_width;
-      accumulate(k_cache + offset, v_cache + offset);
+      accumulate(KvRow<false>(k_cache + offset),
+                 KvRow<false>(v_cache + offset));
     }
   }
   state.Store(scratch, num_heads, head, split, lane);
@@ -786,7 +851,8 @@ static void LaunchSplitKAttentionHalfPartials(
     const float* q, const __half* k_cache, const __half* v_cache,
     float* scratch, std::uint32_t layer_idx, std::uint32_t start_pos,
     unsigned rows, std::uint32_t max_context, std::uint32_t num_heads,
-    std::uint32_t num_kv_heads, std::uint32_t splits, hipStream_t stream) {
+    std::uint32_t num_kv_heads, std::uint32_t splits, hipStream_t stream,
+    bool q8) {
   // Share each KV tile across its six query heads in both scalar decoding
   // and verification. Rows retain independent causal endpoints and scratch.
   if (num_heads == 6 * num_kv_heads &&
@@ -795,10 +861,22 @@ static void LaunchSplitKAttentionHalfPartials(
       // Three wave64 per pair of KV heads; same arithmetic and scratch.
       detail::LaunchVerifySplitKAttentionHalfPartialsWave64(
           q, k_cache, v_cache, scratch, layer_idx, start_pos, rows, max_context,
-          num_heads, num_kv_heads, splits, stream);
+          num_heads, num_kv_heads, splits, stream, q8);
     } else if (rows > 1) {
-      QwenDecodeSplitKAttentionHalfPartialsKernel<true, 16>
-          <<<dim3(num_kv_heads, rows, splits), 96, 0, stream>>>(
+      if (q8) {
+        QwenDecodeSplitKAttentionHalfPartialsKernel<true, 16, true>
+            <<<dim3(num_kv_heads, rows, splits), 96, 0, stream>>>(
+                q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
+                num_heads, num_kv_heads, splits);
+      } else {
+        QwenDecodeSplitKAttentionHalfPartialsKernel<true, 16>
+            <<<dim3(num_kv_heads, rows, splits), 96, 0, stream>>>(
+                q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
+                num_heads, num_kv_heads, splits);
+      }
+    } else if (q8) {
+      QwenDecodeSplitKAttentionHalfPartialsKernel<true, 32, true>
+          <<<dim3(num_kv_heads, rows, splits), 192, 0, stream>>>(
               q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
               num_heads, num_kv_heads, splits);
     } else {
@@ -807,6 +885,11 @@ static void LaunchSplitKAttentionHalfPartials(
               q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
               num_heads, num_kv_heads, splits);
     }
+  } else if (q8) {
+    QwenDecodeSplitKAttentionHalfPartialsKernel<false, 32, true>
+        <<<dim3(num_heads, rows, splits), 32, 0, stream>>>(
+            q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
+            num_heads, num_kv_heads, splits);
   } else {
     QwenDecodeSplitKAttentionHalfPartialsKernel<>
         <<<dim3(num_heads, rows, splits), 32, 0, stream>>>(
@@ -822,15 +905,31 @@ void LaunchAttention(const float* q, const float* k, const float* v,
                      std::uint32_t max_context, std::uint32_t num_heads,
                      std::uint32_t num_kv_heads, std::uint32_t head_dim,
                      hipStream_t stream, float* split_k_scratch,
-                     bool skip_kv_write) {
+                     bool skip_kv_write, QwenKvCacheStorage kv_storage) {
+  const bool q8 = kv_storage == QwenKvCacheStorage::kQ8_0;
+  // Every Q8_0 route below is the 256-element GQA one (and its blocks need a
+  // 32-value multiple per head); the scalar baselines read fp16 halves, so a
+  // Q8_0 row has no layout they could decode. Reject up front, before the
+  // cache write, rather than reading quants as halves.
+  if (q8 && (head_dim != 256 || num_kv_heads == 0 ||
+             (num_heads % num_kv_heads) != 0))
+    throw std::runtime_error(
+        "q8_0 K/V requires 256-element GQA heads (decode attention)");
   // 1. Write K and V into every non-null selected KV representation across all
   // num_kv_heads. May be skipped when a fused kernel already wrote the cache
   // (opt-c010-qk-rope-kv).
   if (!skip_kv_write) {
-    WriteKVCacheKernel<<<num_kv_heads, 256, 0, stream>>>(
-        k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
-        static_cast<__half*>(v_cache_f16), layer_idx, pos, max_context,
-        num_kv_heads, head_dim);
+    if (q8) {
+      WriteKVCacheKernel<true><<<num_kv_heads, 256, 0, stream>>>(
+          k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), layer_idx, pos, max_context,
+          num_kv_heads, head_dim);
+    } else {
+      WriteKVCacheKernel<false><<<num_kv_heads, 256, 0, stream>>>(
+          k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), layer_idx, pos, max_context,
+          num_kv_heads, head_dim);
+    }
   }
 
   const std::size_t sequence_length = static_cast<std::size_t>(pos) + 1;
@@ -846,11 +945,13 @@ void LaunchAttention(const float* q, const float* k, const float* v,
           q, k_cache, v_cache, split_k_scratch, layer_idx, pos, max_context,
           num_heads, num_kv_heads, split_count);
     } else {
-      detail::EmitAttentionDispatch("decode_split_k_fp16", "");
+      detail::EmitAttentionDispatch(
+          q8 ? "decode_split_k_q8_0" : "decode_split_k_fp16", "");
       LaunchSplitKAttentionHalfPartials(
           q, static_cast<const __half*>(k_cache_f16),
           static_cast<const __half*>(v_cache_f16), split_k_scratch, layer_idx,
-          pos, 1, max_context, num_heads, num_kv_heads, split_count, stream);
+          pos, 1, max_context, num_heads, num_kv_heads, split_count, stream,
+          q8);
     }
     QwenDecodeSplitKAttentionReduceKernel<<<num_heads, 32, 0, stream>>>(
         gate, split_k_scratch, out_context, num_heads, split_count);
@@ -866,13 +967,24 @@ void LaunchAttention(const float* q, const float* k, const float* v,
           num_heads, num_kv_heads);
     } else {
       detail::EmitAttentionDispatch(
-          "decode_online_fp16", split_k_supported
-                                    ? "decode_split_k_fp16: missing_scratch"
-                                    : "decode_split_k_fp16: below_threshold");
-      QwenDecodeOnlineAttentionHalfKernel<<<num_heads, 32, 0, stream>>>(
-          q, gate, static_cast<const __half*>(k_cache_f16),
-          static_cast<const __half*>(v_cache_f16), out_context, layer_idx, pos,
-          max_context, num_heads, num_kv_heads);
+          q8 ? "decode_online_q8_0" : "decode_online_fp16",
+          split_k_supported
+              ? (q8 ? "decode_split_k_q8_0: missing_scratch"
+                    : "decode_split_k_fp16: missing_scratch")
+              : (q8 ? "decode_split_k_q8_0: below_threshold"
+                    : "decode_split_k_fp16: below_threshold"));
+      if (q8) {
+        QwenDecodeOnlineAttentionHalfKernel<true><<<num_heads, 32, 0, stream>>>(
+            q, gate, static_cast<const __half*>(k_cache_f16),
+            static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
+            pos, max_context, num_heads, num_kv_heads);
+      } else {
+        QwenDecodeOnlineAttentionHalfKernel<false>
+            <<<num_heads, 32, 0, stream>>>(
+                q, gate, static_cast<const __half*>(k_cache_f16),
+                static_cast<const __half*>(v_cache_f16), out_context,
+                layer_idx, pos, max_context, num_heads, num_kv_heads);
+      }
     }
   } else {
     const std::size_t seq_len = static_cast<std::size_t>(pos) + 1;
@@ -904,7 +1016,8 @@ void LaunchCausalDecodeAttention(
     std::uint32_t layer_idx, std::uint32_t start_pos, std::size_t batch_size,
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim, hipStream_t stream,
-    std::span<float> scratch) {
+    std::span<float> scratch, QwenKvCacheStorage kv_storage) {
+  const bool q8 = kv_storage == QwenKvCacheStorage::kQ8_0;
   const std::size_t row_scratch =
       detail::DecodeAttentionScratchElements(num_heads, head_dim);
   float* const split_k_scratch =
@@ -928,7 +1041,7 @@ void LaunchCausalDecodeAttention(
           q, static_cast<const __half*>(k_cache_f16),
           static_cast<const __half*>(v_cache_f16), split_k_scratch, layer_idx,
           start_pos, static_cast<unsigned>(batch_size), max_context, num_heads,
-          num_kv_heads, splits, stream);
+          num_kv_heads, splits, stream, q8);
     }
     QwenDecodeSplitKAttentionReduceKernel<<<
         dim3(num_heads, static_cast<unsigned>(batch_size)), 32, 0, stream>>>(
@@ -949,8 +1062,13 @@ void LaunchCausalDecodeAttention(
       QwenDecodeOnlineAttentionKernel<<<grid, 32, 0, stream>>>(
           q, gate, k_cache, v_cache, out_context, layer_idx, start_pos,
           max_context, num_heads, num_kv_heads);
+    } else if (q8) {
+      QwenDecodeOnlineAttentionHalfKernel<true><<<grid, 32, 0, stream>>>(
+          q, gate, static_cast<const __half*>(k_cache_f16),
+          static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
+          start_pos, max_context, num_heads, num_kv_heads);
     } else {
-      QwenDecodeOnlineAttentionHalfKernel<<<grid, 32, 0, stream>>>(
+      QwenDecodeOnlineAttentionHalfKernel<false><<<grid, 32, 0, stream>>>(
           q, gate, static_cast<const __half*>(k_cache_f16),
           static_cast<const __half*>(v_cache_f16), out_context, layer_idx,
           start_pos, max_context, num_heads, num_kv_heads);
@@ -964,7 +1082,7 @@ void LaunchCausalDecodeAttention(
         gate == nullptr ? nullptr : gate + row * width, k_cache, v_cache,
         k_cache_f16, v_cache_f16, out_context + row * width, layer_idx,
         start_pos + static_cast<std::uint32_t>(row), max_context, num_heads,
-        num_kv_heads, head_dim, stream, split_k_scratch, true);
+        num_kv_heads, head_dim, stream, split_k_scratch, true, kv_storage);
   }
 }
 

@@ -5,8 +5,10 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 #include "src/families/qwen/kernels/attention_decode_split_k.hpp"
 #include "src/families/qwen/kernels/attention_decode_verify_wave64.hpp"
 
@@ -18,6 +20,7 @@ namespace {
 // arithmetic and scratch layout are SplitKAttentionHead's, as in
 // QwenDecodeSplitKAttentionHalfPartialsKernel<true, 16>; the score tree
 // runs on DPP row exchanges because a 16-lane head is one DPP row.
+template<bool Q8>
 __launch_bounds__(192) __global__
     void QwenVerifySplitKAttentionHalfPartialsWave64Kernel(
         const float* __restrict__ q, const __half* __restrict__ k_cache,
@@ -27,7 +30,7 @@ __launch_bounds__(192) __global__
         std::uint32_t split_count) {
   constexpr std::uint32_t lanes = 16;
   // Mixed-precision FMAs take the fp16 cache operands directly instead of
-  // converting first (see DotHalf4); the products are unchanged.
+  // converting first (see DotPair4); the products are unchanged.
   using Head = SplitKAttentionHead<lanes, true>;
   constexpr std::uint32_t head_dim = Head::kHeadDim;
   constexpr std::uint32_t heads_per_kv = 6;
@@ -63,7 +66,7 @@ __launch_bounds__(192) __global__
 
   Head state;
   state.LoadQuery(query, lane);
-  const auto accumulate = [&](const __half* key, const __half* value) {
+  const auto accumulate = [&](const auto& key, const auto& value) {
     const float score = RowSumDpp(state.Partial(key, lane)) * scale;
     state.Accumulate(score, value, lane);
   };
@@ -72,33 +75,53 @@ __launch_bounds__(192) __global__
   __shared__ __align__(16) __half keys[kv_heads_per_block][tile][head_dim];
   __shared__ __align__(16) __half values[kv_heads_per_block][tile][head_dim];
   constexpr unsigned vectors_per_token = kv_heads_per_block * head_dim / 8;
-  const auto token_stride = static_cast<std::uint32_t>(kv_width);
+  [[maybe_unused]] const auto token_stride =
+      static_cast<std::uint32_t>(kv_width);
+  [[maybe_unused]] const std::size_t cache_row_base =
+      static_cast<std::size_t>(layer_idx) * max_context;
+  [[maybe_unused]] const std::uint32_t first_kv_head =
+      blockIdx.x * kv_heads_per_block;
   for (std::size_t begin = partition_begin; begin < partition_end;
        begin += tile) {
     const unsigned count =
         static_cast<unsigned>(min(std::size_t{tile}, partition_end - begin));
     // Tiles are consecutive tokens: one wave-uniform base per tile keeps
     // each thread's offset at 32 bits.
-    const std::size_t tile_offset = cache_block_offset + begin * kv_width;
-    const __half* key_tile = k_cache + tile_offset;
-    const __half* value_tile = v_cache + tile_offset;
+    [[maybe_unused]] const std::size_t tile_offset =
+        cache_block_offset + begin * kv_width;
+    [[maybe_unused]] const __half* key_tile = k_cache + tile_offset;
+    [[maybe_unused]] const __half* value_tile = v_cache + tile_offset;
     for (unsigned vector = threadIdx.x; vector < count * vectors_per_token;
          vector += heads_per_block * lanes) {
       const unsigned token = vector / vectors_per_token;
       const unsigned element = (vector % vectors_per_token) * 8;
-      const std::uint32_t offset = token * token_stride + element;
       __half* key_slot = keys[element / head_dim][token] + (element % head_dim);
       __half* value_slot =
           values[element / head_dim][token] + (element % head_dim);
-      *reinterpret_cast<uint4*>(key_slot) =
-          *reinterpret_cast<const uint4*>(key_tile + offset);
-      *reinterpret_cast<uint4*>(value_slot) =
-          *reinterpret_cast<const uint4*>(value_tile + offset);
+      if constexpr (Q8) {
+        // A staged tile is fp16 in both storages, so the per-token steps below
+        // are the f16 path's.
+        const std::size_t row = cache_row_base + begin + token;
+        const std::uint32_t head = first_kv_head + (element / head_dim);
+        *reinterpret_cast<uint4*>(key_slot) =
+            Q8HeadRow::Of(k_cache, row, kv_width, head, head_dim)
+                .Load8(element % head_dim);
+        *reinterpret_cast<uint4*>(value_slot) =
+            Q8HeadRow::Of(v_cache, row, kv_width, head, head_dim)
+                .Load8(element % head_dim);
+      } else {
+        const std::uint32_t offset = token * token_stride + element;
+        *reinterpret_cast<uint4*>(key_slot) =
+            *reinterpret_cast<const uint4*>(key_tile + offset);
+        *reinterpret_cast<uint4*>(value_slot) =
+            *reinterpret_cast<const uint4*>(value_tile + offset);
+      }
     }
     __syncthreads();
 #pragma unroll 1
     for (unsigned token = 0; token < count; ++token) {
-      accumulate(keys[local_kv][token], values[local_kv][token]);
+      accumulate(KvRow<false>(keys[local_kv][token]),
+                 KvRow<false>(values[local_kv][token]));
     }
     __syncthreads();
   }
@@ -112,7 +135,7 @@ __launch_bounds__(192) __global__
 // the per-row kernels bit for bit. The block walks the union of its rows'
 // partitions, loads the next tile into registers while the current one is
 // consumed, and scores two tokens before their in-order softmax steps.
-template<unsigned Rows, unsigned Lanes, unsigned Tile>
+template<unsigned Rows, unsigned Lanes, unsigned Tile, bool Q8>
 __launch_bounds__(Rows * 6 * Lanes) __global__
     void QwenVerifySharedRowsAttentionPartialsKernel(
         const float* __restrict__ q, const __half* __restrict__ k_cache,
@@ -147,7 +170,7 @@ __launch_bounds__(Rows * 6 * Lanes) __global__
 
   const std::size_t kv_width =
       static_cast<std::size_t>(num_kv_heads) * head_dim;
-  const std::size_t cache_head_offset =
+  [[maybe_unused]] const std::size_t cache_head_offset =
       (static_cast<std::size_t>(layer_idx) * max_context * kv_width) +
       (static_cast<std::size_t>(kv_head) * head_dim);
   const float scale = rsqrtf(static_cast<float>(head_dim));
@@ -156,7 +179,7 @@ __launch_bounds__(Rows * 6 * Lanes) __global__
   const std::size_t query_offset =
       ((static_cast<std::size_t>(row) * num_heads) + head) * head_dim;
   state.LoadQuery(reinterpret_cast<const float4*>(q + query_offset), lane);
-  const auto score_of = [&](const __half* key) {
+  const auto score_of = [&](const auto& key) {
     const float partial = state.Partial(key, lane);
     if constexpr (Lanes == 8) {
       return HalfRowSumDpp(partial) * scale;
@@ -173,13 +196,23 @@ __launch_bounds__(Rows * 6 * Lanes) __global__
   uint4 next_key, next_value;
   // A tail tile restages the last token in its unused slots; no row reads
   // them, and every load stays inside the union.
+  [[maybe_unused]] const std::size_t cache_row_base =
+      static_cast<std::size_t>(layer_idx) * max_context;
   const auto fetch = [&](std::size_t begin) {
     if (stages) {
       const std::size_t token = min(begin + stage_token, union_end - 1);
-      const std::size_t offset =
-          cache_head_offset + (token * kv_width) + stage_element;
-      next_key = *reinterpret_cast<const uint4*>(k_cache + offset);
-      next_value = *reinterpret_cast<const uint4*>(v_cache + offset);
+      if constexpr (Q8) {
+        const std::size_t row = cache_row_base + token;
+        next_key = Q8HeadRow::Of(k_cache, row, kv_width, kv_head, head_dim)
+                       .Load8(stage_element);
+        next_value = Q8HeadRow::Of(v_cache, row, kv_width, kv_head, head_dim)
+                         .Load8(stage_element);
+      } else {
+        const std::size_t offset =
+            cache_head_offset + (token * kv_width) + stage_element;
+        next_key = *reinterpret_cast<const uint4*>(k_cache + offset);
+        next_value = *reinterpret_cast<const uint4*>(v_cache + offset);
+      }
     }
   };
 
@@ -203,14 +236,16 @@ __launch_bounds__(Rows * 6 * Lanes) __global__
     unsigned token = first;
 #pragma unroll 1
     for (; token + 2 <= last; token += 2) {
-      const float first_score = score_of(keys[token]);
-      const float second_score = score_of(keys[token + 1]);
-      state.AccumulateOneExp(first_score, values[token], lane);
-      state.AccumulateOneExp(second_score, values[token + 1], lane);
+      const float first_score = score_of(KvRow<false>(keys[token]));
+      const float second_score = score_of(KvRow<false>(keys[token + 1]));
+      state.AccumulateOneExp(first_score, KvRow<false>(values[token]), lane);
+      state.AccumulateOneExp(second_score, KvRow<false>(values[token + 1]),
+                             lane);
     }
 #pragma unroll 1
     for (; token < last; ++token) {
-      state.AccumulateOneExp(score_of(keys[token]), values[token], lane);
+      state.AccumulateOneExp(score_of(KvRow<false>(keys[token])),
+                             KvRow<false>(values[token]), lane);
     }
     __syncthreads();
   }
@@ -219,14 +254,14 @@ __launch_bounds__(Rows * 6 * Lanes) __global__
               num_heads, head, split, lane);
 }
 
-template<unsigned Rows, unsigned Lanes, unsigned Tile>
+template<unsigned Rows, unsigned Lanes, unsigned Tile, bool Q8>
 void LaunchVerifySharedRows(const float* q, const __half* k_cache,
                             const __half* v_cache, float* scratch,
                             std::uint32_t layer_idx, std::uint32_t start_pos,
                             std::uint32_t max_context, std::uint32_t num_heads,
                             std::uint32_t num_kv_heads, std::uint32_t splits,
                             hipStream_t stream) {
-  QwenVerifySharedRowsAttentionPartialsKernel<Rows, Lanes, Tile>
+  QwenVerifySharedRowsAttentionPartialsKernel<Rows, Lanes, Tile, Q8>
       <<<dim3(num_kv_heads, splits), Rows * 6 * Lanes, 0, stream>>>(
           q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
           num_heads, num_kv_heads, splits);
@@ -238,7 +273,8 @@ void LaunchVerifySplitKAttentionHalfPartialsWave64(
     const float* q, const __half* k_cache, const __half* v_cache,
     float* scratch, std::uint32_t layer_idx, std::uint32_t start_pos,
     unsigned rows, std::uint32_t max_context, std::uint32_t num_heads,
-    std::uint32_t num_kv_heads, std::uint32_t splits, hipStream_t stream) {
+    std::uint32_t num_kv_heads, std::uint32_t splits, hipStream_t stream,
+    bool q8) {
   assert(num_kv_heads % 2 == 0 && "wave64 verification pairs KV heads");
   assert(num_heads == 6 * num_kv_heads && "twelve query heads per block");
   assert(rows > 1 && "single rows keep the 32-lane kernel");
@@ -249,28 +285,44 @@ void LaunchVerifySplitKAttentionHalfPartialsWave64(
     kernel(q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
            num_heads, num_kv_heads, splits, stream);
   };
-  switch (rows) {
-    case 2:
-      return launch(LaunchVerifySharedRows<2, 16, 4>);
-    case 3:
-      return launch(LaunchVerifySharedRows<3, 16, 8>);
-    case 4:
-      return launch(LaunchVerifySharedRows<4, 16, 8>);
-    case 5:
-      return launch(LaunchVerifySharedRows<5, 16, 8>);
-    case 6:
-      return launch(LaunchVerifySharedRows<6, 8, 8>);
-    case 7:
-      return launch(LaunchVerifySharedRows<7, 8, 8>);
-    case 8:
-      return launch(LaunchVerifySharedRows<8, 8, 8>);
-    default:
-      break;
+  const auto shared_rows = [&](auto storage) {
+    constexpr bool Q8 = decltype(storage)::value;
+    switch (rows) {
+      case 2:
+        return launch(LaunchVerifySharedRows<2, 16, 4, Q8>);
+      case 3:
+        return launch(LaunchVerifySharedRows<3, 16, 8, Q8>);
+      case 4:
+        return launch(LaunchVerifySharedRows<4, 16, 8, Q8>);
+      case 5:
+        return launch(LaunchVerifySharedRows<5, 16, 8, Q8>);
+      case 6:
+        return launch(LaunchVerifySharedRows<6, 8, 8, Q8>);
+      case 7:
+        return launch(LaunchVerifySharedRows<7, 8, 8, Q8>);
+      case 8:
+        return launch(LaunchVerifySharedRows<8, 8, 8, Q8>);
+      default:
+        return;
+    }
+  };
+  if (q8)
+    shared_rows(std::true_type{});
+  else
+    shared_rows(std::false_type{});
+  if (rows >= 2 && rows <= 8)
+    return;
+  if (q8) {
+    QwenVerifySplitKAttentionHalfPartialsWave64Kernel<true><<<
+        dim3(num_kv_heads / 2, rows, splits), 192, 0, stream>>>(
+        q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
+        num_heads, num_kv_heads, splits);
+  } else {
+    QwenVerifySplitKAttentionHalfPartialsWave64Kernel<false><<<
+        dim3(num_kv_heads / 2, rows, splits), 192, 0, stream>>>(
+        q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
+        num_heads, num_kv_heads, splits);
   }
-  QwenVerifySplitKAttentionHalfPartialsWave64Kernel<<<
-      dim3(num_kv_heads / 2, rows, splits), 192, 0, stream>>>(
-      q, k_cache, v_cache, scratch, layer_idx, start_pos, max_context,
-      num_heads, num_kv_heads, splits);
 }
 
 }  // namespace gufo::hip::detail

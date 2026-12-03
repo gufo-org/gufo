@@ -298,6 +298,10 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
       for (std::size_t row = 0; row < batch_size; ++row) {
         auto& state_arena = items[row].executor->arena_;
         const std::size_t total_k = state_arena.GetAttentionKvPlaneElements();
+        // Token-major caches address the V plane by row bytes, not elements.
+        const std::size_t kv_plane_bytes =
+            state_arena.GetAttentionKvPlaneBytes();
+        const QwenKvCacheStorage kv_storage = state_arena.GetKvStorage();
         float* query = scratch.attention.q.data() + (row * attention_size);
         float* key = scratch.attention.k.data() + (row * kv_size);
         float* value = scratch.attention.v.data() + (row * kv_size);
@@ -317,12 +321,13 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatch(
             OffsetIfPresent(state_arena.d_kv_cache, total_k),
             state_arena.d_attention_kv_f16,
             OffsetIfPresent(
-                static_cast<std::uint16_t*>(state_arena.d_attention_kv_f16),
-                total_k),
+                static_cast<std::byte*>(state_arena.d_attention_kv_f16),
+                kv_plane_bytes),
             context, attention_layer, position, state_arena.GetMaxContext(),
             config.num_attention_heads, config.num_key_value_heads,
             config.head_dim, arena.stream,
-            use_split_k ? arena.d_split_k_attention : nullptr);
+            use_split_k ? arena.d_split_k_attention : nullptr,
+            /*skip_kv_write=*/false, kv_storage);
       }
       LaunchProjection(layer.attn_output, scratch.ssm.out.data(),
                        scratch.attention.output.data(), batch_size, hidden_size,
@@ -657,6 +662,10 @@ QwenGpuExecutor::ForwardVerificationBatch(
           item_row = 0;
         }
         const std::size_t total_k = state_arena.GetAttentionKvPlaneElements();
+        // Token-major caches address the V plane by row bytes, not elements.
+        const std::size_t kv_plane_bytes =
+            state_arena.GetAttentionKvPlaneBytes();
+        const QwenKvCacheStorage kv_storage = state_arena.GetKvStorage();
         if (fused_qknorm_rope_kv) {
           LaunchBatchedFusedQKNormRoPEKvWrite(
               (scratch.attention.q.data() + offset * attention_size),
@@ -670,13 +679,13 @@ QwenGpuExecutor::ForwardVerificationBatch(
               OffsetIfPresent(state_arena.d_kv_cache, total_k),
               state_arena.d_attention_kv_f16,
               OffsetIfPresent(
-                  static_cast<std::uint16_t*>(state_arena.d_attention_kv_f16),
-                  total_k),
+                  static_cast<std::byte*>(state_arena.d_attention_kv_f16),
+                  kv_plane_bytes),
               attention_layer, start_pos, sequence_size,
               state_arena.GetMaxContext(), config.num_attention_heads,
               config.num_key_value_heads, config.head_dim, config.rotary_dim,
               config.rope_theta, 1e-6F, arena_.stream,
-              item.executor->vision_input_.rope());
+              item.executor->vision_input_.rope(), kv_storage);
           // Exact verification projections do not use weight dequantization
           // scratch. Reuse it for independent split-K rows without allocating
           // another buffer or changing the scalar decode workspace.
@@ -694,13 +703,13 @@ QwenGpuExecutor::ForwardVerificationBatch(
               OffsetIfPresent(state_arena.d_kv_cache, total_k),
               state_arena.d_attention_kv_f16,
               OffsetIfPresent(
-                  static_cast<std::uint16_t*>(state_arena.d_attention_kv_f16),
-                  total_k),
+                  static_cast<std::byte*>(state_arena.d_attention_kv_f16),
+                  kv_plane_bytes),
               (scratch.ssm.out.data() + offset * attention_size),
               attention_layer, start_pos, sequence_size,
               state_arena.GetMaxContext(), config.num_attention_heads,
               config.num_key_value_heads, config.head_dim, arena_.stream,
-              attention_scratch);
+              attention_scratch, kv_storage);
         } else {
           for (std::size_t row = 0; row < sequence_size; ++row) {
             float* const query =
@@ -722,14 +731,14 @@ QwenGpuExecutor::ForwardVerificationBatch(
                 OffsetIfPresent(state_arena.d_kv_cache, total_k),
                 state_arena.d_attention_kv_f16,
                 OffsetIfPresent(
-                    static_cast<std::uint16_t*>(state_arena.d_attention_kv_f16),
-                    total_k),
+                    static_cast<std::byte*>(state_arena.d_attention_kv_f16),
+                    kv_plane_bytes),
                 (scratch.ssm.out.data() + offset * attention_size) +
                     row * attention_size,
                 attention_layer, position, state_arena.GetMaxContext(),
                 config.num_attention_heads, config.num_key_value_heads,
-                config.head_dim, arena_.stream,
-                state_arena.d_split_k_attention);
+                config.head_dim, arena_.stream, state_arena.d_split_k_attention,
+                /*skip_kv_write=*/false, kv_storage);
           }
         }
       }

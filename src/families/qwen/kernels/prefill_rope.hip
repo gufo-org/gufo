@@ -7,7 +7,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
+#include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "src/families/qwen/hip_common/quant_ops.hpp"
@@ -18,7 +21,10 @@ namespace gufo::hip {
 // Block (h, b) handles token b; blocks [0, num_heads) process Q heads in place,
 // blocks [num_heads, num_heads + num_kv_heads) process K heads, write K/V into
 // every non-null selected KV representation, and store the normed+roped K back
-// for downstream consumers (tiled/CK packing reads the K buffer).
+// for downstream consumers (tiled/CK packing reads the K buffer). With Q8 the
+// rotated K values are restaged in the head's shared buffer and quantized per
+// 32-value block, exactly as the single-token kernel does.
+template<bool Q8>
 __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
     const float* __restrict__ q, const float* __restrict__ k,
     const float* __restrict__ v, const float* __restrict__ q_weight,
@@ -129,10 +135,12 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
             max_context +
         cur_pos) *
        head_dim);
-  const std::size_t f16_offset =
+  [[maybe_unused]] const std::size_t f16_offset =
       ((static_cast<std::size_t>(layer_idx) * max_context + cur_pos) *
        kv_total) +
       (static_cast<std::size_t>(kv_h) * head_dim);
+  [[maybe_unused]] const std::size_t q8_row =
+      (static_cast<std::size_t>(layer_idx) * max_context) + cur_pos;
 
   for (std::size_t p = tid; p < half_rot; p += blockDim.x) {
     const float k0 = s_norm[p];
@@ -152,7 +160,12 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
       k_cache[cache_offset + p] = k0_rot;
       k_cache[cache_offset + p + half_rot] = k1_rot;
     }
-    if (k_cache_f16 != nullptr) {
+    if constexpr (Q8) {
+      // The rotation reads only this thread's pair, so restaging it in the
+      // same slots is safe; the blocks are quantized after a barrier.
+      s_norm[p] = k0_rot;
+      s_norm[p + half_rot] = k1_rot;
+    } else if (k_cache_f16 != nullptr) {
       k_cache_f16[f16_offset + p] = __float2half_rn(k0_rot);
       k_cache_f16[f16_offset + p + half_rot] = __float2half_rn(k1_rot);
     }
@@ -163,18 +176,39 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
     if (k_cache != nullptr) {
       k_cache[cache_offset + i] = key;
     }
+    if constexpr (!Q8) {
+      if (k_cache_f16 != nullptr) {
+        k_cache_f16[f16_offset + i] = __float2half_rn(key);
+      }
+    }
+  }
+  if constexpr (Q8) {
+    __syncthreads();
     if (k_cache_f16 != nullptr) {
-      k_cache_f16[f16_offset + i] = __float2half_rn(key);
+      Q8StoreHead(Q8RowBase(k_cache_f16, q8_row, kv_total), s_norm, kv_total,
+                  kv_h, head_dim);
+    }
+    if (v_cache_f16 != nullptr) {
+      Q8StoreHead(Q8RowBase(v_cache_f16, q8_row, kv_total), v + head_base,
+                  kv_total, kv_h, head_dim);
     }
   }
 
-  for (std::size_t i = tid; i < head_dim; i += blockDim.x) {
-    const float val = v[head_base + i];
-    if (v_cache != nullptr) {
-      v_cache[cache_offset + i] = val;
+  // Q8_0 already quantized V from `v` above; without an fp32 plane this loop
+  // would only read the same V head again.
+  if constexpr (!Q8) {
+    for (std::size_t i = tid; i < head_dim; i += blockDim.x) {
+      const float val = v[head_base + i];
+      if (v_cache != nullptr) {
+        v_cache[cache_offset + i] = val;
+      }
+      if (v_cache_f16 != nullptr) {
+        v_cache_f16[f16_offset + i] = __float2half_rn(val);
+      }
     }
-    if (v_cache_f16 != nullptr) {
-      v_cache_f16[f16_offset + i] = __float2half_rn(val);
+  } else if (v_cache != nullptr) {
+    for (std::size_t i = tid; i < head_dim; i += blockDim.x) {
+      v_cache[cache_offset + i] = v[head_base + i];
     }
   }
 }
@@ -187,14 +221,28 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps, hipStream_t stream,
-    const models::qwen::vision::DeviceRope* rope) {
+    const models::qwen::vision::DeviceRope* rope,
+    QwenKvCacheStorage kv_storage) {
   const dim3 grid(num_heads + num_kv_heads,
                   static_cast<unsigned int>(batch_size));
-  BatchedFusedQKNormRoPEKvWriteKernel<<<grid, 256, 0, stream>>>(
-      q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
-      static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
-      layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
-      head_dim, rotary_dim, rope_theta, eps, rope);
+  if (kv_storage == QwenKvCacheStorage::kQ8_0) {
+    const auto kv_width = num_kv_heads * head_dim;
+    if (!detail::IsQ8AttentionKvSupported(head_dim, kv_width) ||
+        !detail::IsFusedQkNormSupported(head_dim))
+      throw std::runtime_error(
+          "q8_0 K/V rows require 32-value blocks inside a 256-wide head");
+    BatchedFusedQKNormRoPEKvWriteKernel<true><<<grid, 256, 0, stream>>>(
+        q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
+        static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
+        layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
+        head_dim, rotary_dim, rope_theta, eps, rope);
+  } else {
+    BatchedFusedQKNormRoPEKvWriteKernel<false><<<grid, 256, 0, stream>>>(
+        q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
+        static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
+        layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
+        head_dim, rotary_dim, rope_theta, eps, rope);
+  }
 }
 
 __global__ void BatchedRoPEKernel(

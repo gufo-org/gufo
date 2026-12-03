@@ -10,6 +10,7 @@
 #include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 
 namespace gufo::hip {
@@ -86,6 +87,9 @@ __device__ __forceinline__ void TileHalf2Dot(float& accumulator, __half2 lhs,
                : "v"(lhs), "v"(rhs));
 }
 
+// Writes this chunk's rows. With Q8 each thread holds one value of a 32-value
+// block, and a warp is exactly one block, so its amax is one warp reduction.
+template<bool Q8>
 __global__ void PackTiledAttentionKvKernel(
     const float* __restrict__ k, const float* __restrict__ v,
     __half* __restrict__ k_cache_f16, __half* __restrict__ v_cache_f16,
@@ -104,7 +108,7 @@ __global__ void PackTiledAttentionKvKernel(
   const std::size_t position = start_pos + token;
   const std::size_t kv_head = index / kTileAttentionHeadDim;
   const std::size_t dimension = index % kTileAttentionHeadDim;
-  const std::size_t f16_cache_offset =
+  [[maybe_unused]] const std::size_t f16_cache_offset =
       ((static_cast<std::size_t>(layer_idx) * max_context + position) *
        kv_width) +
       index;
@@ -117,8 +121,20 @@ __global__ void PackTiledAttentionKvKernel(
       dimension;
   const float key = k[source_offset];
   const float value = v[source_offset];
-  k_cache_f16[f16_cache_offset] = __float2half_rn(key);
-  v_cache_f16[f16_cache_offset] = __float2half_rn(value);
+  if constexpr (Q8) {
+    const std::size_t row =
+        (static_cast<std::size_t>(layer_idx) * max_context) + position;
+    const auto block = static_cast<std::uint32_t>(
+        (index % kTileAttentionHeadDim) / kKvQ8Block);
+    const auto lane = static_cast<std::uint32_t>(index) % 32;
+    Q8StoreBlock(Q8RowBase(k_cache_f16, row, kv_width), kv_width, kv_head,
+                 kTileAttentionHeadDim, block, lane, key);
+    Q8StoreBlock(Q8RowBase(v_cache_f16, row, kv_width), kv_width, kv_head,
+                 kTileAttentionHeadDim, block, lane, value);
+  } else {
+    k_cache_f16[f16_cache_offset] = __float2half_rn(key);
+    v_cache_f16[f16_cache_offset] = __float2half_rn(value);
+  }
   if (k_cache != nullptr) {
     k_cache[f32_cache_offset] = key;
   }
@@ -127,6 +143,9 @@ __global__ void PackTiledAttentionKvKernel(
   }
 }
 
+// The fallback tile for short prompts reads fp16 halves or dequantizes Q8_0
+// rows into the same LDS tile; every contraction below is unchanged.
+template<bool Q8>
 __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const __half* __restrict__ k_cache_f16,
@@ -146,8 +165,13 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
       kTileAttentionQueryHeads * kTileAttentionHeadDim;
   constexpr std::size_t kv_width =
       kTileAttentionKvHeads * kTileAttentionHeadDim;
-  constexpr std::size_t kv_half2_stride = kv_width / 2;
+  [[maybe_unused]] constexpr std::size_t kv_half2_stride = kv_width / 2;
   constexpr float attention_scale = 1.0F / 16.0F;
+
+  [[maybe_unused]] const auto* q8_keys =
+      reinterpret_cast<const std::uint8_t*>(k_cache_f16);
+  [[maybe_unused]] const auto* q8_values =
+      reinterpret_cast<const std::uint8_t*>(v_cache_f16);
 
   __shared__ __half2 q_tile[kTileAttentionColumns][kTileAttentionHalf2Dim];
   __shared__ __half2
@@ -213,12 +237,24 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
           __half2 packed =
               __halves2half2(__float2half_rn(0.0F), __float2half_rn(0.0F));
           if (key_position < context_end) {
-            const auto* layer_key =
-                reinterpret_cast<const __half2*>(k_cache_f16);
-            packed = layer_key
-                [(static_cast<std::size_t>(key_position) * kv_half2_stride) +
-                 (static_cast<std::size_t>(kv_head) * kTileAttentionHalf2Dim) +
-                 (key_dimension * kTileAttentionKeyHalf2Dim) + half2_index];
+            if constexpr (Q8) {
+              const std::uint32_t element =
+                  ((key_dimension * kTileAttentionKeyHalf2Dim) + half2_index) *
+                  2;
+              packed = __builtin_bit_cast(
+                  __half2,
+                  Q8HeadRow::Of(q8_keys, key_position, kv_width, kv_head,
+                                kTileAttentionHeadDim)
+                      .Load2(element));
+            } else {
+              const auto* layer_key =
+                  reinterpret_cast<const __half2*>(k_cache_f16);
+              packed = layer_key
+                  [(static_cast<std::size_t>(key_position) * kv_half2_stride) +
+                   (static_cast<std::size_t>(kv_head) *
+                    kTileAttentionHalf2Dim) +
+                   (key_dimension * kTileAttentionKeyHalf2Dim) + half2_index];
+            }
           }
           kv_tile[(key_row * kTileAttentionKeyRowStride) + half2_index] =
               packed;
@@ -296,12 +332,21 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
           __half2 packed =
               __halves2half2(__float2half_rn(0.0F), __float2half_rn(0.0F));
           if (key_position < context_end) {
-            const auto* layer_value =
-                reinterpret_cast<const __half2*>(v_cache_f16);
-            packed = layer_value
-                [(static_cast<std::size_t>(key_position) * kv_half2_stride) +
-                 (static_cast<std::size_t>(kv_head) * kTileAttentionHalf2Dim) +
-                 half2_index];
+            if constexpr (Q8) {
+              packed = __builtin_bit_cast(
+                  __half2,
+                  Q8HeadRow::Of(q8_values, key_position, kv_width, kv_head,
+                                kTileAttentionHeadDim)
+                      .Load2(half2_index * 2));
+            } else {
+              const auto* layer_value =
+                  reinterpret_cast<const __half2*>(v_cache_f16);
+              packed = layer_value
+                  [(static_cast<std::size_t>(key_position) * kv_half2_stride) +
+                   (static_cast<std::size_t>(kv_head) *
+                    kTileAttentionHalf2Dim) +
+                   half2_index];
+            }
           }
           kv_tile[(value_row * kTileAttentionHalf2Dim) + half2_index] = packed;
         }
@@ -405,13 +450,43 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
   }
 }
 
+// Writes this chunk's rows into the token-major cache. The WMMA route shares
+// this pack, so its storage dispatch lives here with the kernel.
+void LaunchPackTiledAttentionKv(const float* k, const float* v,
+                                void* k_cache_f16, void* v_cache_f16,
+                                float* k_cache, float* v_cache,
+                                std::uint32_t layer_idx,
+                                std::uint32_t start_pos,
+                                std::size_t batch_size,
+                                std::uint32_t max_context,
+                                std::size_t kv_width,
+                                QwenKvCacheStorage kv_storage,
+                                hipStream_t stream) {
+  const dim3 pack_grid(
+      static_cast<unsigned int>((kv_width + 255) / 256),
+      static_cast<unsigned int>(batch_size));
+  if (kv_storage == QwenKvCacheStorage::kQ8_0) {
+    PackTiledAttentionKvKernel<true><<<pack_grid, 256, 0, stream>>>(
+        k, v, static_cast<__half*>(k_cache_f16),
+        static_cast<__half*>(v_cache_f16), k_cache, v_cache, layer_idx,
+        start_pos, batch_size, max_context);
+  } else {
+    PackTiledAttentionKvKernel<false><<<pack_grid, 256, 0, stream>>>(
+        k, v, static_cast<__half*>(k_cache_f16),
+        static_cast<__half*>(v_cache_f16), k_cache, v_cache, layer_idx,
+        start_pos, batch_size, max_context);
+  }
+}
+
 bool LaunchBatchedAttentionTile(
     const float* q, const float* k, const float* v, const float* gate,
     float* k_cache, float* v_cache, void* k_cache_f16, void* v_cache_f16,
     float* out_context, std::uint32_t layer_idx, std::uint32_t start_pos,
     std::size_t batch_size, std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim, hipStream_t stream,
-    float* lse_out, std::uint32_t key_begin, bool skip_kv_write) {
+    float* lse_out, std::uint32_t key_begin, bool skip_kv_write,
+    QwenKvCacheStorage kv_storage) {
+  const bool q8 = kv_storage == QwenKvCacheStorage::kQ8_0;
   const detail::AttentionSupportParams support_params{
       .batch_size = batch_size,
       .start_pos = start_pos,
@@ -421,6 +496,7 @@ bool LaunchBatchedAttentionTile(
       .head_dim = head_dim,
       .has_k_cache_f16 = k_cache_f16 != nullptr,
       .has_v_cache_f16 = v_cache_f16 != nullptr,
+      .q8_kv = q8,
   };
   if (!detail::IsTiledAttentionSupported(support_params)) {
     return false;
@@ -433,10 +509,25 @@ bool LaunchBatchedAttentionTile(
       static_cast<std::size_t>(layer_idx) * max_context * kv_width;
   auto* layer_k = static_cast<__half*>(k_cache_f16) + layer_cache_offset;
   auto* layer_v = static_cast<__half*>(v_cache_f16) + layer_cache_offset;
+  // A Q8_0 layer stores the same rows as bytes, so its plane base is a byte
+  // offset the tile kernel's head-offset loads start from.
+  if (q8) {
+    const std::size_t layer_bytes = static_cast<std::size_t>(layer_idx) *
+                                    max_context *
+                                    KvRowBytes(QwenKvCacheStorage::kQ8_0,
+                                               kv_width);
+    layer_k = reinterpret_cast<__half*>(
+        static_cast<std::uint8_t*>(k_cache_f16) + layer_bytes);
+    layer_v = reinterpret_cast<__half*>(
+        static_cast<std::uint8_t*>(v_cache_f16) + layer_bytes);
+  }
   const dim3 pack_grid(
       static_cast<unsigned int>((kv_width + block_size - 1) / block_size),
       static_cast<unsigned int>(batch_size));
-  if (!skip_kv_write && start_pos > 0 && k_cache != nullptr &&
+  // The prefix sync converts the head-major FP32 planes into fp16 halves, so
+  // it only applies to the fp16 cache; a Q8_0 prefix was written by the fused
+  // QK-norm/RoPE kernel in its own layout.
+  if (!skip_kv_write && !q8 && start_pos > 0 && k_cache != nullptr &&
       v_cache != nullptr) {
     const dim3 sync_grid(
         static_cast<unsigned int>((kv_width + block_size - 1) / block_size),
@@ -447,10 +538,9 @@ bool LaunchBatchedAttentionTile(
         num_kv_heads, head_dim);
   }
   if (!skip_kv_write) {
-    PackTiledAttentionKvKernel<<<pack_grid, block_size, 0, stream>>>(
-        k, v, static_cast<__half*>(k_cache_f16),
-        static_cast<__half*>(v_cache_f16), k_cache, v_cache, layer_idx,
-        start_pos, batch_size, max_context);
+    LaunchPackTiledAttentionKv(k, v, k_cache_f16, v_cache_f16, k_cache,
+                               v_cache, layer_idx, start_pos, batch_size,
+                               max_context, kv_width, kv_storage, stream);
   }
 
   const dim3 attention_grid(
@@ -459,9 +549,17 @@ bool LaunchBatchedAttentionTile(
       kTileAttentionKvHeads *
           (kTileAttentionGqa / kTileAttentionHeadsPerBlock));
   const dim3 attention_block(32, 8);
-  QwenTiledAttentionKernel<<<attention_grid, attention_block, 0, stream>>>(
-      q, gate, layer_k, layer_v, out_context, start_pos, batch_size, lse_out,
-      key_begin);
+  if (q8) {
+    QwenTiledAttentionKernel<true><<<attention_grid, attention_block, 0,
+                                     stream>>>(
+        q, gate, layer_k, layer_v, out_context, start_pos, batch_size, lse_out,
+        key_begin);
+  } else {
+    QwenTiledAttentionKernel<false><<<attention_grid, attention_block, 0,
+                                      stream>>>(
+        q, gate, layer_k, layer_v, out_context, start_pos, batch_size, lse_out,
+        key_begin);
+  }
   return true;
 }
 

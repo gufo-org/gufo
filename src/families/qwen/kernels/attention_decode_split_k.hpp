@@ -10,8 +10,9 @@
 #include <cstdint>
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 
-// Per-head steps of the split-K fp16 decode attention partials, shared by the
+// Per-head steps of the split-K decode attention partials, shared by the
 // wave32 kernels in attention_decode.hip and the wave64 verification kernel.
 // Every variant reproduces the 32-lane scalar kernel bit for bit: the same
 // four-product dot per lane and vector, the same 32 -> 16 -> 8 -> 4 -> 2 -> 1
@@ -73,11 +74,8 @@ __device__ __forceinline__ SplitKPartition SplitKDecodePartition(
 // it back to a convert and a multiply. The 32-lane kernel keeps the plain
 // multiply so its instruction pairing is unchanged.
 template<bool MixedFma>
-__device__ __forceinline__ float DotHalf4(const float4& query,
-                                          const __half* key,
-                                          float negative_zero) {
-  const auto* pairs = reinterpret_cast<const __half2*>(key);
-  const __half2 lower = pairs[0], upper = pairs[1];
+__device__ __forceinline__ float DotPair4(const float4& query, __half2 lower,
+                                          __half2 upper, float negative_zero) {
   float dot;
   if constexpr (MixedFma) {
     dot = fmaf(query.y, __high2float(lower), negative_zero);
@@ -90,16 +88,24 @@ __device__ __forceinline__ float DotHalf4(const float4& query,
   return dot;
 }
 
+// The same four products of one cached quad. A reader of a f16 row passes the
+// two half2 the cache holds; a reader of a Q8_0 row the two it dequantized, so
+// both hold the same fp16 registers and run the same FMAs.
+template<bool MixedFma>
+__device__ __forceinline__ float DotQuad4(const float4& query, uint2 quad,
+                                          float negative_zero) {
+  return DotPair4<MixedFma>(query, __builtin_bit_cast(__half2, quad.x),
+                            __builtin_bit_cast(__half2, quad.y), negative_zero);
+}
+
 // One online-softmax value step for four consecutive fp16 values. The scalar
 // kernel rounds the value product for x and y and the output product for z
 // and w, then fuses the other product; keep both operand roles.
 template<bool MixedFma>
-__device__ __forceinline__ void UpdateHalf4(float4& output, const __half* value,
-                                            float previous_scale,
+__device__ __forceinline__ void UpdatePair4(float4& output, __half2 lower,
+                                            __half2 upper, float previous_scale,
                                             float value_scale,
                                             float negative_zero) {
-  const auto* pairs = reinterpret_cast<const __half2*>(value);
-  const __half2 lower = pairs[0], upper = pairs[1];
   if constexpr (MixedFma) {
     output.x = fmaf(output.x, previous_scale,
                     fmaf(value_scale, __low2float(lower), negative_zero));
@@ -115,6 +121,16 @@ __device__ __forceinline__ void UpdateHalf4(float4& output, const __half* value,
                   __fmul_rn(output.z, previous_scale));
   output.w = fmaf(__high2float(upper), value_scale,
                   __fmul_rn(output.w, previous_scale));
+}
+
+template<bool MixedFma>
+__device__ __forceinline__ void UpdateQuad4(float4& output, uint2 quad,
+                                            float previous_scale,
+                                            float value_scale,
+                                            float negative_zero) {
+  UpdatePair4<MixedFma>(output, __builtin_bit_cast(__half2, quad.x),
+                        __builtin_bit_cast(__half2, quad.y), previous_scale,
+                        value_scale, negative_zero);
 }
 
 // One query head's state across a split: its query slice, output
@@ -151,16 +167,19 @@ struct SplitKAttentionHead {
     }
   }
 
-  // This lane's partial of q . k, ready for the score tree.
-  __device__ __forceinline__ float Partial(const __half* key,
+  // This lane's partial of q . k, ready for the score tree. `key` is the
+  // head's row of one token: f16 halves, or a Q8_0 row whose quads dequantize
+  // into the same fp16 registers.
+  template<typename Row>
+  __device__ __forceinline__ float Partial(const Row& key,
                                            std::uint32_t lane) const {
     if constexpr (Lanes == 32) {
       float score = 0.0F;
 #pragma unroll
       for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
-        score +=
-            DotHalf4<MixedFma>(query_values[vector],
-                               key + Vector(lane, vector) * 4, negative_zero);
+        score += DotQuad4<MixedFma>(query_values[vector],
+                                    key.Quad(Vector(lane, vector) * 4),
+                                    negative_zero);
       }
       return score;
     } else if constexpr (Lanes == 8) {
@@ -171,9 +190,9 @@ struct SplitKAttentionHead {
       for (unsigned original = 0; original < 4; ++original) {
 #pragma unroll
         for (unsigned vector = 0; vector < 2; ++vector) {
-          partial[original] += DotHalf4<MixedFma>(
+          partial[original] += DotQuad4<MixedFma>(
               query_values[original * 2 + vector],
-              key + Vector(lane, original * 2 + vector) * 4, negative_zero);
+              key.Quad(Vector(lane, original * 2 + vector) * 4), negative_zero);
         }
       }
       return (partial[0] + partial[2]) + (partial[1] + partial[3]);
@@ -185,9 +204,9 @@ struct SplitKAttentionHead {
       for (unsigned half = 0; half < 2; ++half) {
 #pragma unroll
         for (unsigned vector = 0; vector < 2; ++vector) {
-          partial[half] += DotHalf4<MixedFma>(
+          partial[half] += DotQuad4<MixedFma>(
               query_values[half * 2 + vector],
-              key + Vector(lane, half * 2 + vector) * 4, negative_zero);
+              key.Quad(Vector(lane, half * 2 + vector) * 4), negative_zero);
         }
       }
       return partial[0] + partial[1];
@@ -195,7 +214,8 @@ struct SplitKAttentionHead {
   }
 
   // Online-softmax step for one token's scaled score and value row.
-  __device__ __forceinline__ void Accumulate(float score, const __half* value,
+  template<typename Row>
+  __device__ __forceinline__ void Accumulate(float score, const Row& value,
                                              std::uint32_t lane) {
     const float new_max = fmaxf(running_max, score);
     const float previous_scale = expf(running_max - new_max);
@@ -204,9 +224,9 @@ struct SplitKAttentionHead {
     running_max = new_max;
 #pragma unroll
     for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
-      UpdateHalf4<MixedFma>(output_values[vector],
-                            value + Vector(lane, vector) * 4, previous_scale,
-                            value_scale, negative_zero);
+      UpdateQuad4<MixedFma>(output_values[vector],
+                            value.Quad(Vector(lane, vector) * 4),
+                            previous_scale, value_scale, negative_zero);
     }
   }
 
@@ -214,8 +234,9 @@ struct SplitKAttentionHead {
   // expf(score - new_max), one is expf(0) = 1 and the other is
   // expf(-|running_max - score|). Negating a difference is exact, so both
   // scales match Accumulate bit for bit, running_max = -inf included.
+  template<typename Row>
   __device__ __forceinline__ void AccumulateOneExp(float score,
-                                                   const __half* value,
+                                                   const Row& value,
                                                    std::uint32_t lane) {
     const float difference = running_max - score;
     const float ratio = expf(-fabsf(difference));
@@ -226,9 +247,9 @@ struct SplitKAttentionHead {
     running_max = new_maximum ? score : running_max;
 #pragma unroll
     for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
-      UpdateHalf4<MixedFma>(output_values[vector],
-                            value + Vector(lane, vector) * 4, previous_scale,
-                            value_scale, negative_zero);
+      UpdateQuad4<MixedFma>(output_values[vector],
+                            value.Quad(Vector(lane, vector) * 4),
+                            previous_scale, value_scale, negative_zero);
     }
   }
 

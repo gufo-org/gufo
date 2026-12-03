@@ -24,7 +24,10 @@ namespace {
 constexpr std::size_t kMaxTargetLayerTaps = 5;
 constexpr std::array<std::uint8_t, 8> kCompactSnapshotMagic = {
     'G', 'Q', 'K', 'V', 'S', 'N', 'P', '1'};
-constexpr std::uint32_t kCompactSnapshotVersion = 1;
+// Version 1 kept the KV planes only, version 2 added the vision grids and
+// version 3 the Q8_0 rows. Every version is still read; version 3 is written
+// only for Q8_0, so the fp16 and fp32 payloads stay byte-identical.
+constexpr std::uint32_t kCompactSnapshotVersion = 3;
 constexpr std::size_t kCompactSnapshotHeaderBytes = 80;
 
 std::size_t CheckedMultiply(std::size_t left, std::size_t right) {
@@ -43,6 +46,14 @@ std::size_t CheckedSum(std::size_t left, std::size_t right) {
 
 void CheckedAdd(std::size_t value, std::size_t* total) {
   *total = CheckedSum(*total, value);
+}
+
+// Bytes of one layer of one K/V plane at `context` tokens. Every storage keeps
+// context x num_key_value_heads x head_dim values per layer, so the fp32
+// reference's head-major rows add up to the same span as a token-major row.
+std::size_t KvLayerBytes(QwenKvCacheStorage storage, std::size_t kv_width,
+                         std::size_t context) {
+  return CheckedMultiply(context, KvRowBytes(storage, kv_width));
 }
 
 void AddAllocation(std::size_t elements, std::size_t element_bytes,
@@ -140,13 +151,13 @@ CompactSnapshotLayout MakeCompactSnapshotLayout(
       .conv_elements = conv_elements,
       .deltanet_elements = deltanet_elements,
   };
-  const std::size_t kv_element_bytes = kv_storage == QwenKvCacheStorage::kFp16
-                                           ? sizeof(std::uint16_t)
-                                           : sizeof(float);
+  // The element count is storage independent; the byte count follows the row
+  // rule QwenGpuArena::GetKvRowBytes uses (QwenKvCacheStorage).
   layout.live_kv_elements_per_plane = CheckedMultiply(
       CheckedMultiply(attention_layers, valid_context), kv_width);
   layout.live_kv_bytes_per_plane =
-      CheckedMultiply(layout.live_kv_elements_per_plane, kv_element_bytes);
+      CheckedMultiply(CheckedMultiply(attention_layers, valid_context),
+                      KvRowBytes(kv_storage, kv_width));
   layout.conv_bytes = CheckedMultiply(conv_elements, sizeof(float));
   layout.deltanet_bytes =
       CheckedMultiply(deltanet_elements,
@@ -172,7 +183,7 @@ CompactSnapshotLayout ParseCompactSnapshotLayout(
   }
   const auto version = GetLittleEndian<std::uint32_t>(payload, 8);
   const auto image_count = GetLittleEndian<std::uint32_t>(payload, 72);
-  if ((version != kCompactSnapshotVersion && version != 2) ||
+  if ((version == 0 || version > kCompactSnapshotVersion) ||
       image_count > GetLittleEndian<std::uint32_t>(payload, 28) ||
       (version == 1 && image_count != 0) ||
       GetLittleEndian<std::uint32_t>(payload, 12) !=
@@ -186,7 +197,7 @@ CompactSnapshotLayout ParseCompactSnapshotLayout(
   const std::uint32_t recurrent_storage_value =
       GetLittleEndian<std::uint32_t>(payload, 36);
   if (kv_storage_value >
-          static_cast<std::uint32_t>(QwenKvCacheStorage::kFp16) ||
+          static_cast<std::uint32_t>(QwenKvCacheStorage::kQ8_0) ||
       recurrent_storage_value >
           static_cast<std::uint32_t>(QwenRecurrentStateStorage::kBf16)) {
     throw std::invalid_argument("Qwen compact snapshot precision is invalid");
@@ -278,8 +289,11 @@ std::size_t QwenGpuSnapshot::SerializeCompact(
               std::uint8_t{0});
   std::copy(kCompactSnapshotMagic.begin(), kCompactSnapshotMagic.end(),
             destination.begin());
-  PutLittleEndian<std::uint32_t>(destination, 8,
-                                 vision_layout_.images.empty() ? 1U : 2U);
+  PutLittleEndian<std::uint32_t>(
+      destination, 8,
+      kv_storage_ == QwenKvCacheStorage::kQ8_0
+          ? kCompactSnapshotVersion
+          : (vision_layout_.images.empty() ? 1U : 2U));
   PutLittleEndian<std::uint32_t>(destination, 72, vision_layout_.images.size());
   PutLittleEndian<std::uint32_t>(
       destination, 12, static_cast<std::uint32_t>(kCompactSnapshotHeaderBytes));
@@ -303,29 +317,21 @@ std::size_t QwenGpuSnapshot::SerializeCompact(
 
   SnapshotTransfer transfer;
   if (layout.live_kv_bytes_per_plane != 0) {
-    const std::size_t kv_element_bytes =
-        kv_storage_ == QwenKvCacheStorage::kFp16 ? sizeof(std::uint16_t)
-                                                 : sizeof(float);
-    const std::size_t source_pitch = CheckedMultiply(
-        CheckedMultiply(valid_context_, kv_width_), kv_element_bytes);
-    const void* source =
-        kv_storage_ == QwenKvCacheStorage::kFp16 ? d_kv_f16_ : d_kv_f32_;
+    // The snapshot buffer holds one contiguous chunk of live rows per layer,
+    // so a chunk's length doubles as its pitch.
+    const std::size_t layer_bytes =
+        layout.live_kv_bytes_per_plane / attention_layers_;
+    // d_kv_f16_ holds the Q8_0 rows too: both are token-major.
+    const void* source = KvIsTokenMajor(kv_storage_) ? d_kv_f16_ : d_kv_f32_;
     if (source == nullptr) {
       throw std::logic_error("Qwen compact snapshot has no KV storage");
     }
-    transfer.Copy2D(destination.data() + layout.k_offset,
-                    layout.live_kv_bytes_per_plane / attention_layers_, source,
-                    source_pitch,
-                    layout.live_kv_bytes_per_plane / attention_layers_,
-                    attention_layers_);
+    transfer.Copy2D(destination.data() + layout.k_offset, layer_bytes, source,
+                    layer_bytes, layer_bytes, attention_layers_);
     const auto* source_bytes = static_cast<const std::uint8_t*>(source);
-    const std::size_t full_plane_bytes =
-        CheckedMultiply(kv_elements_per_plane_, kv_element_bytes);
-    transfer.Copy2D(destination.data() + layout.v_offset,
-                    layout.live_kv_bytes_per_plane / attention_layers_,
-                    source_bytes + full_plane_bytes, source_pitch,
-                    layout.live_kv_bytes_per_plane / attention_layers_,
-                    attention_layers_);
+    transfer.Copy2D(destination.data() + layout.v_offset, layer_bytes,
+                    source_bytes + layout.live_kv_bytes_per_plane, layer_bytes,
+                    layer_bytes, attention_layers_);
   }
   if (layout.conv_bytes != 0) {
     transfer.Copy(destination.data() + layout.conv_offset, d_ssm_conv_,
@@ -429,21 +435,28 @@ QwenGpuMemoryUsage QwenGpuArena::EstimateMemoryUsage(
 gufo::mem::StateDeclaration QwenGpuArena::DeclareState(
     const core::ModelConfig& config, std::uint32_t max_context,
     QwenExecutionPolicy policy) {
-  const bool fp16 = policy.UsesFp16AttentionKv();
+  // Token-major planes (fp16 and Q8_0) hold one row per (layer, token); the
+  // fp32 reference holds one per (layer, head, token).
+  const bool token_major = KvIsTokenMajor(policy.kv_cache_storage);
+  const std::size_t kv_width =
+      CheckedMultiply(config.num_key_value_heads, config.head_dim);
+  if (policy.UsesQ8AttentionKv() &&
+      !hip::detail::IsQ8AttentionKvLoadable(config.head_dim, kv_width))
+    throw std::invalid_argument(
+        "Q8_0 K/V rows need a head that is a whole number of 32-value blocks "
+        "and the 256-wide head the decode kernels are built for");
   // Charges the region's pages to the shared state budget (#715);
   // EnsureKvRows backs a tile past the frontier, which its margin covers.
   gufo::mem::StateDeclaration state(kKvTileRows);
   const std::size_t planes =
       CheckedMultiply(2, config.FullAttentionLayerCount());
   (void)state.Context(
-      {.row_bytes =
-           fp16 ? CheckedMultiply(CheckedMultiply(config.num_key_value_heads,
-                                                  config.head_dim),
-                                  sizeof(std::uint16_t))
-                : CheckedMultiply(config.head_dim, sizeof(float)),
+      {.row_bytes = KvRowBytes(policy.kv_cache_storage,
+                               token_major ? kv_width : config.head_dim),
        .rows = std::max(max_context, 1U),
-       .segments = fp16 ? planes
-                        : CheckedMultiply(planes, config.num_key_value_heads)});
+       .segments = token_major
+                       ? planes
+                       : CheckedMultiply(planes, config.num_key_value_heads)});
   // The whole span must be addressable: overflow throws here, not later.
   const auto& shape = state.buffer(0).shape;
   (void)CheckedMultiply(CheckedMultiply(shape.segments, shape.rows),
@@ -495,13 +508,13 @@ std::size_t QwenGpuArena::SnapshotPayloadBytes(
     std::uint32_t valid_context) const {
   if (valid_context > max_context_)
     throw std::length_error("Qwen snapshot exceeds the context length");
-  const auto unused = CheckedMultiply(
-      CheckedMultiply(
-          CheckedMultiply(config_.FullAttentionLayerCount(),
-                          max_context_ - valid_context),
-          CheckedMultiply(config_.num_key_value_heads, config_.head_dim)),
-      policy_.UsesFp16AttentionKv() ? 2 * sizeof(std::uint16_t)
-                                    : 2 * sizeof(float));
+  // Two planes of the unused tail, in the storage's row bytes (GetKvRowBytes).
+  const std::size_t kv_width =
+      static_cast<std::size_t>(config_.num_key_value_heads) * config_.head_dim;
+  const auto unused =
+      CheckedMultiply(CheckedMultiply(2, config_.FullAttentionLayerCount()),
+                      KvLayerBytes(policy_.kv_cache_storage, kv_width,
+                                   max_context_ - valid_context));
   return GetMemoryUsage().request_state_bytes - unused;
 }
 
@@ -570,28 +583,33 @@ std::unique_ptr<QwenGpuSnapshot> QwenGpuArena::SaveSnapshot(
       CheckedMultiply(config_.num_layers - snapshot->attention_layers_,
                       snapshot->deltanet_elements_per_layer_);
 
-  const std::size_t kv_f32_bytes = CheckedMultiply(
-      CheckedMultiply(snapshot->kv_elements_per_plane_, 2), sizeof(float));
-  const std::size_t kv_f16_bytes =
-      CheckedMultiply(CheckedMultiply(snapshot->kv_elements_per_plane_, 2),
-                      sizeof(std::uint16_t));
+  // d_kv_f16_ holds the Q8_0 rows too: both are token-major. The fp32
+  // reference keeps its head-major plane in d_kv_f32_.
+  const bool token_major = KvIsTokenMajor(policy_.kv_cache_storage);
+  const std::size_t kv_row_bytes = GetKvRowBytes();
+  const std::size_t kv_rows =
+      CheckedMultiply(snapshot->attention_layers_,
+                      token_major ? 1U : config_.num_key_value_heads);
+  const std::size_t kv_plane_bytes =
+      CheckedMultiply(CheckedMultiply(valid_context, kv_row_bytes), kv_rows);
   const std::size_t conv_bytes =
       CheckedMultiply(snapshot->conv_elements_, sizeof(float));
   const std::size_t deltanet_bytes = CheckedMultiply(
       snapshot->deltanet_elements_,
       QwenRecurrentStateElementBytes(snapshot->recurrent_state_storage_));
-  CheckedAdd(policy_.UsesFp16AttentionKv() ? kv_f16_bytes : kv_f32_bytes,
-             &snapshot->payload_bytes_);
+  CheckedAdd(CheckedMultiply(kv_plane_bytes, 2), &snapshot->payload_bytes_);
   CheckedAdd(conv_bytes, &snapshot->payload_bytes_);
   CheckedAdd(deltanet_bytes, &snapshot->payload_bytes_);
 
-  if (kv_f32_bytes != 0) {
-    if (policy_.UsesFp16AttentionKv()) {
-      ThrowOnHipError(hipMalloc(&snapshot->d_kv_f16_, kv_f16_bytes),
-                      "failed to allocate Qwen FP16 snapshot KV");
+  if (kv_plane_bytes != 0) {
+    if (token_major) {
+      ThrowOnHipError(
+          hipMalloc(&snapshot->d_kv_f16_, CheckedMultiply(kv_plane_bytes, 2)),
+          "failed to allocate Qwen K/V snapshot rows");
     } else {
-      ThrowOnHipError(hipMalloc(&snapshot->d_kv_f32_, kv_f32_bytes),
-                      "failed to allocate Qwen FP32 snapshot KV");
+      ThrowOnHipError(
+          hipMalloc(&snapshot->d_kv_f32_, CheckedMultiply(kv_plane_bytes, 2)),
+          "failed to allocate Qwen K/V snapshot rows");
     }
   }
   ThrowOnHipError(hipMalloc(&snapshot->d_ssm_conv_, conv_bytes),
@@ -613,31 +631,19 @@ std::unique_ptr<QwenGpuSnapshot> QwenGpuArena::SaveSnapshot(
       capture_stream, +[](hipStream_t finished) {
         LogCleanupError(hipStreamDestroy(finished));
       });
-  if (kv_f32_bytes != 0) {
-    const auto element_bytes =
-        policy_.UsesFp16AttentionKv() ? sizeof(std::uint16_t) : sizeof(float);
-    // Canonical FP16 KV is token-major; the FP32 reference plane is head-major.
-    const auto width =
-        policy_.UsesFp16AttentionKv() ? snapshot->kv_width_ : config_.head_dim;
-    const auto rows =
-        snapshot->attention_layers_ *
-        (policy_.UsesFp16AttentionKv() ? 1U : config_.num_key_value_heads);
-    const auto source_pitch =
-        CheckedMultiply(CheckedMultiply(max_context_, width), element_bytes);
-    const auto target_pitch =
-        CheckedMultiply(CheckedMultiply(valid_context, width), element_bytes);
-    const auto source_plane = CheckedMultiply(source_pitch, rows);
-    const auto target_plane = CheckedMultiply(target_pitch, rows);
+  if (kv_plane_bytes != 0) {
+    const auto source_pitch = CheckedMultiply(max_context_, kv_row_bytes);
+    const auto target_pitch = CheckedMultiply(valid_context, kv_row_bytes);
+    const auto source_plane = CheckedMultiply(source_pitch, kv_rows);
+    const auto target_plane = CheckedMultiply(target_pitch, kv_rows);
     const auto* source = static_cast<const std::uint8_t*>(
-        policy_.UsesFp16AttentionKv() ? d_attention_kv_f16
-                                      : static_cast<void*>(d_kv_cache));
-    auto* destination = static_cast<std::uint8_t*>(policy_.UsesFp16AttentionKv()
-                                                       ? snapshot->d_kv_f16_
-                                                       : snapshot->d_kv_f32_);
+        token_major ? d_attention_kv_f16 : static_cast<void*>(d_kv_cache));
+    auto* destination = static_cast<std::uint8_t*>(
+        token_major ? snapshot->d_kv_f16_ : snapshot->d_kv_f32_);
     for (std::size_t plane = 0; plane < 2; ++plane) {
       CopyKvRows(destination + plane * target_plane, target_pitch,
                  source + plane * source_plane, source_pitch, target_pitch,
-                 rows, hipMemcpyDeviceToDevice, capture_stream);
+                 kv_rows, hipMemcpyDeviceToDevice, capture_stream);
       transfer.Finish();
     }
   }
@@ -673,32 +679,25 @@ void QwenGpuArena::RestoreSnapshot(const QwenGpuSnapshot& snapshot) {
   const DrainOnRestoreError drain{stream};
   Reset();
   EnsureKvRows(snapshot.valid_context_);
-  const std::size_t kv_f32_bytes = CheckedMultiply(
-      CheckedMultiply(snapshot.kv_elements_per_plane_, 2), sizeof(float));
-  if (kv_f32_bytes != 0) {
-    const auto element_bytes =
-        policy_.UsesFp16AttentionKv() ? sizeof(std::uint16_t) : sizeof(float);
-    const auto width =
-        policy_.UsesFp16AttentionKv() ? kv_width : config_.head_dim;
-    const auto rows =
-        attention_layers *
-        (policy_.UsesFp16AttentionKv() ? 1U : config_.num_key_value_heads);
-    const auto source_pitch = CheckedMultiply(
-        CheckedMultiply(snapshot.valid_context_, width), element_bytes);
-    const auto target_pitch =
-        CheckedMultiply(CheckedMultiply(max_context_, width), element_bytes);
-    const auto source_plane = CheckedMultiply(source_pitch, rows);
-    const auto target_plane = CheckedMultiply(target_pitch, rows);
+  if (snapshot.kv_elements_per_plane_ != 0) {
+    // d_kv_f16_ holds the Q8_0 rows too: both are token-major.
+    const bool token_major = KvIsTokenMajor(policy_.kv_cache_storage);
+    const std::size_t kv_row_bytes = GetKvRowBytes();
+    const std::size_t kv_rows = CheckedMultiply(
+        attention_layers, token_major ? 1U : config_.num_key_value_heads);
+    const auto source_pitch =
+        CheckedMultiply(snapshot.valid_context_, kv_row_bytes);
+    const auto target_pitch = CheckedMultiply(max_context_, kv_row_bytes);
+    const auto source_plane = CheckedMultiply(source_pitch, kv_rows);
+    const auto target_plane = CheckedMultiply(target_pitch, kv_rows);
     const auto* source = static_cast<const std::uint8_t*>(
-        policy_.UsesFp16AttentionKv() ? snapshot.d_kv_f16_
-                                      : snapshot.d_kv_f32_);
+        token_major ? snapshot.d_kv_f16_ : snapshot.d_kv_f32_);
     auto* destination = static_cast<std::uint8_t*>(
-        policy_.UsesFp16AttentionKv() ? d_attention_kv_f16
-                                      : static_cast<void*>(d_kv_cache));
+        token_major ? d_attention_kv_f16 : static_cast<void*>(d_kv_cache));
     for (std::size_t plane = 0; plane < 2; ++plane)
       CopyKvRows(destination + plane * target_plane, target_pitch,
                  source + plane * source_plane, source_pitch, source_pitch,
-                 rows, hipMemcpyDeviceToDevice, stream);
+                 kv_rows, hipMemcpyDeviceToDevice, stream);
   }
   ThrowOnHipError(hipMemcpyAsync(d_ssm_conv_state, snapshot.d_ssm_conv_,
                                  snapshot.conv_elements_ * sizeof(float),
@@ -746,23 +745,18 @@ void QwenGpuArena::RestoreCompactSnapshot(
   Reset();
   EnsureKvRows(layout.valid_context);
   if (layout.live_kv_bytes_per_plane != 0) {
-    const std::size_t kv_element_bytes =
-        policy_.UsesFp16AttentionKv() ? sizeof(std::uint16_t) : sizeof(float);
-    const auto width =
-        policy_.UsesFp16AttentionKv() ? kv_width : config_.head_dim;
-    const auto rows =
-        attention_layers *
-        (policy_.UsesFp16AttentionKv() ? 1U : config_.num_key_value_heads);
+    // d_attention_kv_f16 holds the Q8_0 rows too: both are token-major.
+    const bool token_major = KvIsTokenMajor(policy_.kv_cache_storage);
+    const std::size_t row_bytes = GetKvRowBytes();
+    const std::size_t rows = CheckedMultiply(
+        attention_layers, token_major ? 1U : config_.num_key_value_heads);
     const std::size_t destination_pitch =
-        CheckedMultiply(CheckedMultiply(max_context_, width), kv_element_bytes);
+        CheckedMultiply(max_context_, row_bytes);
     const std::size_t source_pitch = layout.live_kv_bytes_per_plane / rows;
     auto* destination = static_cast<std::uint8_t*>(
-        policy_.UsesFp16AttentionKv() ? d_attention_kv_f16
-                                      : static_cast<void*>(d_kv_cache));
-    const std::size_t full_plane_bytes = CheckedMultiply(
-        CheckedMultiply(CheckedMultiply(attention_layers, max_context_),
-                        kv_width),
-        kv_element_bytes);
+        token_major ? d_attention_kv_f16 : static_cast<void*>(d_kv_cache));
+    const std::size_t full_plane_bytes =
+        CheckedMultiply(destination_pitch, rows);
     CopyKvRows(destination, destination_pitch, payload.data() + layout.k_offset,
                source_pitch, source_pitch, rows, hipMemcpyHostToDevice, stream);
     CopyKvRows(destination + full_plane_bytes, destination_pitch,
@@ -874,9 +868,11 @@ QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
     HIP_CHECK(
         hipMalloc(&d_weights_bf16, max_weight_elems * sizeof(hip_bfloat16)));
 
-    // Rows grow from the start of every segment: FP16 planes are
-    // [layer][position][width], FP32 planes [layer][head][position][dim].
-    const bool fp16_kv = policy_.UsesFp16AttentionKv();
+    // Rows grow from the start of every segment: token-major planes (fp16 and
+    // Q8_0) are [layer][position][width], FP32 planes
+    // [layer][head][position][dim]. d_attention_kv_f16 holds both token-major
+    // storages; only the head-major fp32 reference uses d_kv_cache.
+    const bool token_major = KvIsTokenMajor(policy_.kv_cache_storage);
     std::string kv_error;
     state_ = gufo::mem::SessionState::Create(
         DeclareState(config_, max_context_, policy_), &kv_error);
@@ -884,7 +880,7 @@ QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
       throw std::runtime_error("Qwen K/V allocation failed: " + kv_error);
     account_ = state_->account();
     kv_region_ = state_->region(0);
-    if (fp16_kv)
+    if (token_major)
       d_attention_kv_f16 = kv_region_->data();
     else
       d_kv_cache = static_cast<float*>(kv_region_->data());

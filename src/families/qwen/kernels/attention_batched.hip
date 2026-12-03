@@ -12,11 +12,16 @@
 #include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/hip_common/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 
 namespace gufo::hip {
 
+// Writes B tokens' rows. A warp holds exactly one 32-value block, because a
+// block is 32 consecutive values of the row and its thread index is the
+// value's index.
+template<bool Q8>
 __global__ void WriteBatchedKVCacheKernel(
     const float* __restrict__ k, const float* __restrict__ v,
     float* __restrict__ k_cache, float* __restrict__ v_cache,
@@ -43,10 +48,12 @@ __global__ void WriteBatchedKVCacheKernel(
 
   const std::size_t kv_width =
       static_cast<std::size_t>(num_kv_heads) * head_dim;
-  const std::size_t f16_cache_offset =
+  [[maybe_unused]] const std::size_t f16_cache_offset =
       ((static_cast<std::size_t>(layer_idx) * max_context + pos) * kv_width) +
       (static_cast<std::size_t>(kv_head) * head_dim);
 
+  [[maybe_unused]] const std::size_t q8_row =
+      (static_cast<std::size_t>(layer_idx) * max_context) + pos;
   for (std::size_t i = tid; i < head_dim; i += blockDim.x) {
     const float key = k[k_src_offset + i];
     const float val = v[k_src_offset + i];
@@ -56,11 +63,24 @@ __global__ void WriteBatchedKVCacheKernel(
     if (v_cache != nullptr) {
       v_cache[cache_offset + i] = val;
     }
-    if (k_cache_f16 != nullptr) {
-      k_cache_f16[f16_cache_offset + i] = __float2half_rn(key);
-    }
-    if (v_cache_f16 != nullptr) {
-      v_cache_f16[f16_cache_offset + i] = __float2half_rn(val);
+    if constexpr (Q8) {
+      const auto block = static_cast<std::uint32_t>(i) / kKvQ8Block;
+      const auto lane = static_cast<std::uint32_t>(i) % 32;
+      if (k_cache_f16 != nullptr) {
+        Q8StoreBlock(Q8RowBase(k_cache_f16, q8_row, kv_width), kv_width,
+                     kv_head, head_dim, block, lane, key);
+      }
+      if (v_cache_f16 != nullptr) {
+        Q8StoreBlock(Q8RowBase(v_cache_f16, q8_row, kv_width), kv_width,
+                     kv_head, head_dim, block, lane, val);
+      }
+    } else {
+      if (k_cache_f16 != nullptr) {
+        k_cache_f16[f16_cache_offset + i] = __float2half_rn(key);
+      }
+      if (v_cache_f16 != nullptr) {
+        v_cache_f16[f16_cache_offset + i] = __float2half_rn(val);
+      }
     }
   }
 }
@@ -72,6 +92,7 @@ __device__ __forceinline__ float4 LoadBatchedHalf4(const __half* source) {
   return make_float4(lower.x, lower.y, upper.x, upper.y);
 }
 
+template<bool Q8>
 __global__ void BatchedAttentionKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const float* __restrict__ k_cache, const float* __restrict__ v_cache,
@@ -118,18 +139,30 @@ __global__ void BatchedAttentionKernel(
       const std::size_t p_offset_f16 =
           ((static_cast<std::size_t>(layer_idx) * max_context + p) * kv_width) +
           (static_cast<std::size_t>(kv_h) * head_dim);
-      const auto* k_p_vec =
+      [[maybe_unused]] const auto* k_p_vec =
           use_f16_cache ? nullptr
                         : reinterpret_cast<const float4*>(k_cache + p_offset);
-      const __half* k_p_f16 =
+      [[maybe_unused]] const __half* k_p_f16 =
           use_f16_cache ? k_cache_f16 + p_offset_f16 : nullptr;
 
       float dot = 0.0F;
-      for (std::size_t d = lane_id; d < num_vec; d += 32) {
-        const float4 qv = q_h_vec[d];
-        const float4 kv =
-            use_f16_cache ? LoadBatchedHalf4(k_p_f16 + (d * 4)) : k_p_vec[d];
-        dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
+      if constexpr (Q8) {
+        const Q8HeadRow key_row = Q8HeadRow::Of(
+            k_cache_f16,
+            (static_cast<std::size_t>(layer_idx) * max_context) + p, kv_width,
+            kv_h, head_dim);
+        for (std::size_t d = lane_id; d < num_vec; d += 32) {
+          const float4 qv = q_h_vec[d];
+          const float4 kv = Q8QuadFloat4(key_row.Load4(d * 4));
+          dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
+        }
+      } else {
+        for (std::size_t d = lane_id; d < num_vec; d += 32) {
+          const float4 qv = q_h_vec[d];
+          const float4 kv =
+              use_f16_cache ? LoadBatchedHalf4(k_p_f16 + (d * 4)) : k_p_vec[d];
+          dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
+        }
       }
       for (int offset = 16; offset > 0; offset >>= 1) {
         dot += __shfl_xor(dot, offset);
@@ -148,18 +181,30 @@ __global__ void BatchedAttentionKernel(
       const std::size_t p_offset_f16 =
           ((static_cast<std::size_t>(layer_idx) * max_context + p) * kv_width) +
           (static_cast<std::size_t>(kv_h) * head_dim);
-      const auto* k_p_vec =
+      [[maybe_unused]] const auto* k_p_vec =
           use_f16_cache ? nullptr
                         : reinterpret_cast<const float4*>(k_cache + p_offset);
-      const __half* k_p_f16 =
+      [[maybe_unused]] const __half* k_p_f16 =
           use_f16_cache ? k_cache_f16 + p_offset_f16 : nullptr;
 
       float dot = 0.0F;
-      for (std::size_t d = 0; d < num_vec; ++d) {
-        const float4 qv = q_h_vec[d];
-        const float4 kv =
-            use_f16_cache ? LoadBatchedHalf4(k_p_f16 + (d * 4)) : k_p_vec[d];
-        dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
+      if constexpr (Q8) {
+        const Q8HeadRow key_row = Q8HeadRow::Of(
+            k_cache_f16,
+            (static_cast<std::size_t>(layer_idx) * max_context) + p, kv_width,
+            kv_h, head_dim);
+        for (std::size_t d = 0; d < num_vec; ++d) {
+          const float4 qv = q_h_vec[d];
+          const float4 kv = Q8QuadFloat4(key_row.Load4(d * 4));
+          dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
+        }
+      } else {
+        for (std::size_t d = 0; d < num_vec; ++d) {
+          const float4 qv = q_h_vec[d];
+          const float4 kv =
+              use_f16_cache ? LoadBatchedHalf4(k_p_f16 + (d * 4)) : k_p_vec[d];
+          dot += (qv.x * kv.x) + (qv.y * kv.y) + (qv.z * kv.z) + (qv.w * kv.w);
+        }
       }
       s_scores[p] = dot * scale;
     }
@@ -213,7 +258,15 @@ __global__ void BatchedAttentionKernel(
                 max_context +
             p) *
            head_dim);
-      if (use_f16_cache) {
+      if constexpr (Q8) {
+        ctx += s_scores[p] *
+               Q8HeadRow::Of(v_cache_f16,
+                             (static_cast<std::size_t>(layer_idx) *
+                              max_context) +
+                                 p,
+                             kv_width, kv_h, head_dim)
+                   .Value(tid);
+      } else if (use_f16_cache) {
         const std::size_t p_offset_f16 =
             ((static_cast<std::size_t>(layer_idx) * max_context + p) *
              kv_width) +
@@ -249,7 +302,9 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             std::uint32_t max_context, std::uint32_t num_heads,
                             std::uint32_t num_kv_heads, std::uint32_t head_dim,
                             hipStream_t stream, bool skip_kv_write,
-                            void* out_context_bf16) {
+                            void* out_context_bf16,
+                            QwenKvCacheStorage kv_storage) {
+  const bool q8 = kv_storage == QwenKvCacheStorage::kQ8_0;
   const std::size_t max_seq_len =
       static_cast<std::size_t>(start_pos) + batch_size;
   const bool online = !detail::BatchedAttentionScoresFitLds(max_seq_len);
@@ -259,10 +314,17 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
         "long batched attention requires 256-element GQA heads");
   const dim3 kv_grid(num_kv_heads, static_cast<unsigned int>(batch_size));
   if (!skip_kv_write) {
-    WriteBatchedKVCacheKernel<<<kv_grid, 256, 0, stream>>>(
-        k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
-        static_cast<__half*>(v_cache_f16), layer_idx, start_pos, batch_size,
-        max_context, num_kv_heads, head_dim);
+    if (q8) {
+      WriteBatchedKVCacheKernel<true><<<kv_grid, 256, 0, stream>>>(
+          k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), layer_idx, start_pos, batch_size,
+          max_context, num_kv_heads, head_dim);
+    } else {
+      WriteBatchedKVCacheKernel<false><<<kv_grid, 256, 0, stream>>>(
+          k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
+          static_cast<__half*>(v_cache_f16), layer_idx, start_pos, batch_size,
+          max_context, num_kv_heads, head_dim);
+    }
   }
 
   if (online) {
@@ -271,7 +333,7 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
     LaunchCausalDecodeAttention(q, gate, k_cache, v_cache, k_cache_f16,
                                 v_cache_f16, out_context, layer_idx, start_pos,
                                 batch_size, max_context, num_heads,
-                                num_kv_heads, head_dim, stream);
+                                num_kv_heads, head_dim, stream, {}, kv_storage);
     if (out_context_bf16 != nullptr)
       LaunchFloatToBfloat16(out_context, out_context_bf16,
                             batch_size * num_heads * head_dim, stream);
@@ -279,11 +341,23 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
   }
   const dim3 attn_grid(num_heads, static_cast<unsigned int>(batch_size));
   const std::size_t shared_scores_bytes = max_seq_len * sizeof(float);
-  BatchedAttentionKernel<<<attn_grid, 256, shared_scores_bytes, stream>>>(
-      q, gate, k_cache, v_cache, static_cast<const __half*>(k_cache_f16),
-      static_cast<const __half*>(v_cache_f16), out_context,
-      static_cast<hip_bfloat16*>(out_context_bf16), layer_idx, start_pos,
-      batch_size, max_context, num_heads, num_kv_heads, head_dim);
+  if (q8) {
+    BatchedAttentionKernel<true>
+        <<<attn_grid, 256, shared_scores_bytes, stream>>>(
+            q, gate, k_cache, v_cache,
+            static_cast<const __half*>(k_cache_f16),
+            static_cast<const __half*>(v_cache_f16), out_context,
+            static_cast<hip_bfloat16*>(out_context_bf16), layer_idx, start_pos,
+            batch_size, max_context, num_heads, num_kv_heads, head_dim);
+  } else {
+    BatchedAttentionKernel<false>
+        <<<attn_grid, 256, shared_scores_bytes, stream>>>(
+            q, gate, k_cache, v_cache,
+            static_cast<const __half*>(k_cache_f16),
+            static_cast<const __half*>(v_cache_f16), out_context,
+            static_cast<hip_bfloat16*>(out_context_bf16), layer_idx, start_pos,
+            batch_size, max_context, num_heads, num_kv_heads, head_dim);
+  }
 }
 
 __global__ void CausalSoftmaxKernel(float* __restrict__ scores,
@@ -358,7 +432,11 @@ void LaunchBatchedAttentionGemm(
     void* v_cache_f16, float* scores, float* out_context,
     std::uint32_t layer_idx, std::uint32_t start_pos, std::size_t batch_size,
     std::uint32_t max_context, std::uint32_t num_heads,
-    std::uint32_t num_kv_heads, std::uint32_t head_dim, hipStream_t stream) {
+    std::uint32_t num_kv_heads, std::uint32_t head_dim, hipStream_t stream,
+    QwenKvCacheStorage kv_storage) {
+  if (kv_storage == QwenKvCacheStorage::kQ8_0)
+    throw std::runtime_error(
+        "the fp32 GEMM validation attention reads fp32 K/V planes, not q8_0");
   if (batch_size == 0) {
     return;
   }
@@ -372,7 +450,7 @@ void LaunchBatchedAttentionGemm(
   }
 
   const dim3 kv_grid(num_kv_heads, static_cast<unsigned int>(batch_size));
-  WriteBatchedKVCacheKernel<<<kv_grid, 256, 0, stream>>>(
+  WriteBatchedKVCacheKernel<false><<<kv_grid, 256, 0, stream>>>(
       k, v, k_cache, v_cache, static_cast<__half*>(k_cache_f16),
       static_cast<__half*>(v_cache_f16), layer_idx, start_pos, batch_size,
       max_context, num_kv_heads, head_dim);
