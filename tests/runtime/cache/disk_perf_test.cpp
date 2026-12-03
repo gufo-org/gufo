@@ -63,11 +63,12 @@ constexpr std::uint64_t kBudget = 512ULL << 30;
 constexpr unsigned kRepeats = 7;
 constexpr unsigned kEvictions = 4;
 
-// Budgets for one operation, well above what the paths cost today and well
-// below what a scan of the manifest set per file costs at this size: retiring
-// one checkpoint owns kRefs files, so that scan costs kRefs x entries x
-// references, and reclaiming kOrphans files costs kOrphans x entries x
-// references.
+// Budgets for one operation, well above what the paths cost today. Before
+// the claim index, retiring one checkpoint cost a pass over every live
+// reference and reclaiming cost a store-wide rescan; the budgets sat an
+// order under those walks. Retirement now costs the retired references and
+// reclamation still sweeps the live ids once per pass, so the budgets stay
+// as regression bounds.
 constexpr double kRetireBudgetMs = 250;
 constexpr double kReclaimBudgetMs = 600;
 constexpr double kPublishBudgetMs = 1000;
@@ -380,9 +381,9 @@ void PublishingDoublesWithTheTier(Tier& tier) {
 }
 
 // Retiring a checkpoint unlinks the files only it owns and keeps the shared
-// ones. Marking those costs one pass over the manifest set, not one pass per
-// file: the retired checkpoint owns kRefs files. Half the victim's files are
-// shared, and the surviving half must still be there afterwards.
+// ones: the owner counts say which, so the cost is the retired manifest's
+// references, not the tier's. The retired checkpoint owns kRefs files; half
+// are shared, and the surviving half must still be there afterwards.
 void RetiringStaysCheap(Tier& tier) {
   auto ledger = NewLedger();
   DiskStore store(ledger, tier.root, kBudget);
