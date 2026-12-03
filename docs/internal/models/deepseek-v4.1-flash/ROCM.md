@@ -125,8 +125,9 @@ batched logits don't depend on the batch size.
 
 ## Kernels
 
-`kernels/rocm/ds41_v41.h` lists every kernel. The quantized matrix kernels in
-`kernels/rocm/mmq/` are vendored from llama.cpp
+`kernels/rocm/ds41_v41.h` lists every kernel. Batches run on the model's FP16
+matrix-core kernels; the quantized matrix-vector kernels in `kernels/rocm/mmq/`,
+used for single tokens and small batches, are vendored from llama.cpp
 ([VENDOR.md](../../../../src/models/deepseek41flash/kernels/rocm/mmq/VENDOR.md)).
 Kernel changes that keep their arithmetic are checked bit for bit by
 `deepseek41flash.hc_state_pass`, `deepseek41flash.mmq_typed` and
@@ -143,7 +144,7 @@ oracle ([QUALITY.md](QUALITY.md)).
 | `engram_split.py` | Sets the shard position an Engram table records |
 | `pack_expert_tails.py`, `expert_histogram.py` | The two expert-store sidecars above |
 | `ds41_load_probe` | Memory plan; teacher-forced logits (`--decode IDS [--batch] --out DIR`); `--spec-check`, `--joint-check`, `--replay-check`, `--dspark-dump` |
-| `ds41_mmq_bench`, `ds41_gemv_bench`, `ds41_vision_probe` | Batched and single-token kernel benchmarks; vision encoder dumps |
+| `ds41_f16_bench`, `ds41_gemv_bench`, `ds41_vision_probe` | Batched (FP16) and single-token kernel benchmarks; vision encoder dumps |
 
 The oracle needs PyTorch; Gufo's development shell has it, built for an older
 ROCm, so clear the shell's ROCm variables first:

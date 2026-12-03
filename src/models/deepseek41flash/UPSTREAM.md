@@ -26,7 +26,7 @@ from it. The V4 engine itself stays unchanged.
   expert streaming (the DeepSeek layout and policy, in `expert_store.cpp`,
   for Gufo's experimental expert store), GGUF loading and the tokenizer.
 - `kernels/rocm/` holds every V4.1 kernel (`ds41_v41.h` lists them) and the
-  vendored llama.cpp quantized matrix kernels in `mmq/`
+  vendored llama.cpp quantized matrix-vector kernels in `mmq/`
   ([VENDOR.md](kernels/rocm/mmq/VENDOR.md)).
 - `vision/` holds the ViT encoder and image prompt construction; its BF16
   projections use the heuristic path of Qwen's hipBLASLt GEMM wrapper

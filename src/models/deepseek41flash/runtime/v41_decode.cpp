@@ -236,7 +236,7 @@ struct LayerState {
  * activations (about 0.6 MiB per token) would leave less than kDeviceReserve
  * of device memory free. On gfx1151 the
  * reported free memory runs about 1 GiB below MemAvailable, so this keeps
- * about 2 GiB of RAM for the MMQ scratch and the rest of the system. */
+ * about 2 GiB of RAM for kernel scratch and the rest of the system. */
 constexpr uint32_t kMaxBatch = DS41_MAX_PREFILL_BATCH;
 /* A prompt with at least this many uncached tokens runs kMaxBatch-row passes
  * when its engine has wide rows (ds41_decoder_map_wide): two or more wide
@@ -272,7 +272,6 @@ struct Activations {
   float* rope = nullptr;  // [cap, kRot / 2] (cos, sin) for the batched attention
   float *router = nullptr, *route_w = nullptr;
   int32_t* route_ids = nullptr;
-  uint8_t* expert_class = nullptr;  // routed tile-width class per expert
   int32_t* routed_plan = nullptr;   // ds41_v41_routed_plan rows, bounds and tiles
   int32_t* expert_plan = nullptr;   // ds41_v41_expert_plan groups of a small batch
   /* The streamed store's split gate+up passes: the resident-expert plan that
@@ -766,7 +765,7 @@ const void* dev(const ds41_decoder* d, const ds41_tensor* t) {
 
 const uint8_t* host(const ds41_decoder* d, const ds41_tensor* t) { return ds41_model_bytes(model(d), t->abs_offset); }
 
-bool mmq_batched(uint32_t type) {
+bool grouped_vec_type(uint32_t type) {
   switch (type) {
   case DS41_TENSOR_Q8_0:
   case DS41_TENSOR_Q5_K:
@@ -844,8 +843,6 @@ bool linear_raw(uint32_t type, const void* p, uint32_t rows, uint32_t k, const f
     if (n <= decode_rows && gemv_type(type))
       return ds41_v41_gemv((int)type, p, x, out, rows, k, 0, gemv_slices(type, rows, k), n, k, rows) == 0;
     if (dense_f16(type, rows, k, n)) return ds41_v41_dense_f16((int)type, p, x, out, rows, n, k, 1, 0) == 0;
-    if (n > decode_rows && mmq_batched(type))
-      return ds41_mmq_dense_typed((int)type, p, x, out, (int)rows, (int)n, (int)k, 0) == 0;
     for (uint32_t t = 0; t < n; t += 8) {
       const uint32_t cols = std::min(8u, n - t);
       if (ds41_mmq_dense_vec_typed((int)type, p, x + (uint64_t)t * k, out + (uint64_t)t * rows, (int)rows, (int)cols,
@@ -861,19 +858,10 @@ bool linear(const ds41_decoder* d, const ds41_tensor* w, const float* x, float* 
   return linear_raw(w->type, dev(d, w), (uint32_t)(w->elements / k), k, x, out, n, d->decode_rows);
 }
 
-/* out1 = W1 x and out2 = W2 x; batches of one MMQ type quantize x once. */
+/* out1 = W1 x and out2 = W2 x; FP16 batches of one type take one launch. */
 bool linear_pair(const ds41_decoder* d, const ds41_tensor* w1, float* out1, const ds41_tensor* w2, float* out2,
                  const float* x, uint32_t n) {
-  const uint32_t k = (uint32_t)w1->dim[0];
   if (n > d->decode_rows && dense_f16_pair(w1, w2, n)) return run_dense_f16_pair(d, w1, out1, w2, out2, x, n, 0);
-  if (n > d->decode_rows && w1->type == w2->type && w2->dim[0] == k && mmq_batched(w1->type) &&
-      !dense_f16(w1->type, (uint32_t)(w1->elements / k), k, n)) {
-    const void* p1 = dev(d, w1);
-    const void* p2 = dev(d, w2);
-    return p1 && p2 &&
-           ds41_mmq_dense_pair_typed((int)w1->type, p1, out1, (int)(w1->elements / k), p2, out2,
-                                     (int)(w2->elements / k), x, (int)n, (int)k, 0) == 0;
-  }
   return linear(d, w1, x, out1, n) && linear(d, w2, x, out2, n);
 }
 
@@ -1256,14 +1244,13 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       return false;
     return linear(d, l->attn_output_b, d->oa, d->attn_out, n);
   }
-  if (n <= 8 && mmq_batched(wo_a->type)) {
+  if (n <= 8 && grouped_vec_type(wo_a->type)) {
     if (ds41_mmq_grouped_vec_typed((int)wo_a->type, wo_a_dev, d->o, d->oa, DS41_N_LORA_O, (int)n, kGroupDim,
                                    DS41_N_OUT_GROUP, 0))
       return false;
     return linear(d, l->attn_output_b, d->oa, d->attn_out, n);
   }
-  /* Batches take all groups in one launch: the FP16 kernel's grid groups,
-   * or MMQ channels with one input quantization. */
+  /* Batches take all groups in one launch of the FP16 kernel's grid groups. */
   if (dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n)) {
     if (ds41_v41_dense_f16((int)wo_a->type, wo_a_dev, d->o, d->oa, DS41_N_LORA_O, n, kGroupDim, DS41_N_OUT_GROUP,
                            (o_half ? DS41_V41_DENSE_X_HALF : 0) | (oa_half ? DS41_V41_DENSE_OUT_HALF : 0)))
@@ -1273,12 +1260,6 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     return wo_b_dev && ds41_v41_dense_f16((int)wo_b->type, wo_b_dev, d->oa, d->attn_out,
                                           (uint32_t)(wo_b->elements / wo_b->dim[0]), n, (uint32_t)wo_b->dim[0], 1,
                                           DS41_V41_DENSE_X_HALF) == 0;
-  }
-  if (n > 8 && mmq_batched(wo_a->type)) {
-    if (ds41_mmq_dense_grouped_typed((int)wo_a->type, wo_a_dev, d->o, d->oa, DS41_N_LORA_O, (int)n, kGroupDim,
-                                     DS41_N_OUT_GROUP, 0))
-      return false;
-    return linear(d, l->attn_output_b, d->oa, d->attn_out, n);
   }
   for (uint32_t g = 0; g < DS41_N_OUT_GROUP; g++) {
     const float* in = d->o + (uint64_t)g * kGroupDim;
@@ -1523,7 +1504,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const bool f16_gate = !small && gate_type == up_type && routed_f16_type(gate_type);
   const bool f16_down = !small && routed_f16_down_type(down_type);
   /* FP16 copies of the input and of the SwiGLU rows, in the buffers the
-   * MMQ path would use for the gate and up rows. The routed FP16 gate/up
+   * unfused path uses for the gate and up rows. The routed FP16 gate/up
    * and the shared expert's dense projections share the input copy. */
   auto* x16 = reinterpret_cast<uint16_t*>(d->g6);
   auto* mid16 = reinterpret_cast<uint16_t*>(d->u6);
@@ -1661,15 +1642,6 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       d->engine->expert_store ? static_cast<const void* const*>(up) : nullptr;
   const void* const* down_table =
       d->engine->expert_store ? static_cast<const void* const*>(down) : nullptr;
-  /* Batched passes size their tiles from the real expert buckets: at 512
-   * tokens over 384 experts the mean bucket is 8 rows. */
-  struct RoutedBounds {
-    ~RoutedBounds() {
-      ds41_mmq_set_routed_max_expert_rows(0);
-      ds41_mmq_set_routed_tile_cols(0);
-      ds41_mmq_set_routed_classes(nullptr, 0, nullptr, nullptr);
-    }
-  } routed_bounds;
   const int32_t* small_plan = d->expert_plan;
   if (grouped) {
     const int32_t* plan_ids =
@@ -1703,44 +1675,16 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   int32_t* plan_bounds = d->routed_plan + rows;
   int32_t* plan_tiles = plan_bounds + n_expert(d) + 1;
   uint32_t n_tiles = 0;
-  if (f16_gate && f16_down) {
-    // Both projections consume the device plan; MMQ's host bucket classes
-    // and maximum-row bounds are unused on this path.  When the store's read
-    // overlap already ran the resident experts' gate+up and down, both
-    // passes here cover only the rows the reads filled.
+  if (!small) {
+    // The loader admits only routed types the FP16 kernels take. Both
+    // projections consume the device plan. When the store's read overlap
+    // already ran the resident experts' gate+up and down, both passes here
+    // cover only the rows the reads filled.
+    if (!f16_gate || !f16_down) return false;
     n_tiles = (uint32_t)rows / 64 + n_expert(d);
     if (ds41_v41_routed_plan_device(work.gate_up_done ? work.info.miss_ids : d->route_ids, (uint32_t)rows,
                                     n_expert(d), d->routed_plan, plan_bounds, plan_tiles))
       return false;
-  } else if (!small) {
-    std::vector<int32_t> ids((size_t)rows);
-    std::vector<unsigned int> counts(n_expert(d), 0u);
-    if (hipMemcpy(ids.data(), d->route_ids, ids.size() * sizeof(int32_t), hipMemcpyDeviceToHost) != hipSuccess)
-      return false;
-    unsigned int most = 0;
-    for (const int32_t e : ids)
-      if (e >= 0 && e < (int32_t)n_expert(d)) most = std::max(most, ++counts[(size_t)e]);
-    ds41_mmq_set_routed_max_expert_rows((int)most);
-    ds41_mmq_set_routed_tile_cols(ds41_mmq_routed_tile_cols_for_counts(counts.data(), n_expert(d)));
-    /* Each expert's tiles take the width that suits its bucket (16 to 64 columns). */
-    uint8_t classes[DS41_MAX_EXPERT];
-    int widths[3], class_rows[3];
-    const int n_classes =
-        ds41_mmq_routed_classes_for_counts(counts.data(), n_expert(d), classes, widths, class_rows);
-    if (n_classes > 0) {
-      if (hipMemcpy(d->expert_class, classes, sizeof(classes), hipMemcpyHostToDevice) != hipSuccess) return false;
-      ds41_mmq_set_routed_classes(d->expert_class, n_classes, widths, class_rows);
-    }
-    if (f16_gate || f16_down) {
-      std::vector<int32_t> plan(routed_plan_ints(n));
-      int32_t* bounds = plan.data() + rows;
-      n_tiles = ds41_v41_routed_plan(ids.data(), (uint32_t)rows, n_expert(d), plan.data(), bounds,
-                                     bounds + n_expert(d) + 1);
-      const size_t used_ints = (size_t)rows + n_expert(d) + 1 + n_tiles;
-      if (n_tiles == 0 || hipMemcpy(d->routed_plan, plan.data(), used_ints * sizeof(int32_t),
-                                    hipMemcpyHostToDevice) != hipSuccess)
-        return false;
-    }
   }
   /* The streamed store already ran the resident experts' gate+up during the
    * reads; finish with the rows the reads filled, in place of the zeros the
@@ -1794,25 +1738,13 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                             plan_tiles, n_tiles, d->route_w, kSwigluLimit, f16_down ? (void*)mid16 : (void*)d->mid6,
                             f16_down, DS41_N_FF_EXP, kDim, gate_table, up_table))
       return false;
-  } else if (!streamed && gate_type == up_type) {
-    /* Batches quantize the input once and store SwiGLU from the up pass. */
-    if (ds41_mmq_moe_swiglu_typed(gate_type, gate, up, d->xn, d->route_ids, d->route_w, d->g6, d->mid6,
-                                  DS41_N_FF_EXP, kDim, (int)n, n_expert(d), used, kSwigluLimit, 0))
-      return false;
-  } else if (streamed) {
-    return false;  // no table-indexed kernel for this shape
-  } else if (ds41_mmq_moe_typed(gate_type, gate, d->xn, d->route_ids, d->g6, DS41_N_FF_EXP, kDim, (int)n,
-                                n_expert(d), used, 0) ||
-             ds41_mmq_moe_typed(up_type, up, d->xn, d->route_ids, d->u6, DS41_N_FF_EXP, kDim, (int)n, n_expert(d),
-                                used, 0)) {
-    return false;
+  } else {
+    return false;  // the loader admits only gate/up types the FP16 kernel takes
   }
   const bool mid_done =
       (n == 1 && fused_pair) || (grouped && gate_type == up_type) || (!small && gate_type == up_type);
   if (!mid_done && ds41_v41_swiglu(d->g6, d->u6, d->route_w, d->mid6, rows, DS41_N_FF_EXP, kSwigluLimit))
     return false;
-  /* An FP16 down pass after an MMQ gate/up pass takes its rows in FP16. */
-  if (f16_down && !f16_gate && ds41_v41_to_half(d->mid6, mid16, (uint64_t)rows * DS41_N_FF_EXP)) return false;
   /* Each (token, slot) row multiplies its own expert's down projection. */
   if (grouped) {
     if (!grouped_gemv(down_type, down, nullptr, d->mid6, DS41_N_FF_EXP, 1,
@@ -1837,17 +1769,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                             n_tiles, nullptr, 0.0f, d->down6, 0, kDim, DS41_N_FF_EXP, down_table,
                             nullptr))
       return false;
-  } else if (!streamed && ds41_mmq_moe_typed(down_type, down, d->mid6, d->route_ids, d->down6, kDim, DS41_N_FF_EXP,
-                                             rows, n_expert(d), 1, 0)) {
-    return false;
-  } else if (streamed) {
-    /* No FP16 tile kernel for this type: each row through the
-     * table-indexed expert GEMV. */
-    int status = 0;
-    if (!expert_gemv(down_type, down, d->route_ids, rows, d->mid6, true, d->down6, kDim, DS41_N_FF_EXP, &status,
-                     down_table) ||
-        status)
-      return false;
+  } else {
+    return false;  // the loader admits only down types the FP16 kernel takes
   }
   /* The routed rows (down6) and the shared output (sd) are summed by block()'s hc expand. */
   return d->engine->expert_store || shared_moe(d, l, n, shared_x16);
@@ -2137,11 +2060,10 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine, uint32_
   if (ok) {
     a.block_select = alloc<uint32_t>(
         sh->device, (uint64_t)a.score_rows * DS41_CANDIDATE_TOPK_BLOCKS);
-    a.expert_class = alloc<uint8_t>(sh->device, DS41_MAX_EXPERT);
     a.expert_plan = alloc<int32_t>(sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
     a.expert_plan_split[0] = alloc<int32_t>(sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
     a.expert_plan_split[1] = alloc<int32_t>(sh->device, DS41_V41_EXPERT_PLAN_INTS(DS41_V41_EXPERT_PLAN_SLOTS));
-    ok = a.block_select && a.expert_class && a.expert_plan &&
+    ok = a.block_select && a.expert_plan &&
          a.expert_plan_split[0] && a.expert_plan_split[1];
   }
   for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER && ok; slot++)

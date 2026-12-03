@@ -1,9 +1,11 @@
-# HIP quantized matrix kernels
+# HIP quantized matrix-vector kernels
 
 These model-private kernels derive from llama.cpp commit
 `5c0e9468378eba6bf3cc1989ff5d62fbbe4d9e3a` (MIT, The ggml authors),
-originally under `ggml/src/ggml-cuda/`. The DS4 adapter also carries changes
-from `xangel82/DS4-GB10-GX10-DSpark-CUDA`, commit `910501e`. `vendors/hip.h`
+originally under `ggml/src/ggml-cuda/`: the matrix-vector products (`mmvq`),
+their dot products (`vecdotq`) and the Q8_1 activation quantization. The
+batched tile kernels (`mmq`) are not imported; batched projections run on the
+model's FP16 kernels in `kernels/rocm/`. `vendors/hip.h`
 takes the SWAR `__vcmpne4` and wrapping `__vsub4` of llama.cpp #27962 as Gufo
 #1295 ported them; `ds41_mmq_check_sign_helpers` (run by `ds41.mmq_typed`)
 checks them against CUDA's definitions and against the saturating subtraction

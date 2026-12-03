@@ -1,5 +1,6 @@
-// Batched mmq GEMMs against the mmvq matvec path, which the decoder parity
-// runs validate against the oracle, for every V4.1 Flash weight type.
+// The quantized matvec (mmvq), expert GEMV and FP16 matrix-core kernels
+// against host dequantized products and each other, for every V4.1 Flash
+// weight type.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -31,8 +32,7 @@ constexpr TypeCase kTypes[] = {
 };
 // The DSpark drafter's dense projections: GEMV cases only.
 constexpr TypeCase kQ4K = {"Q4_K", 12, 144, 256};
-// Routed down projections of the Unsloth Dynamic builds, which stream their
-// experts: expert GEMV and FP16 matrix-core cases only (no batched MMQ).
+// Routed down projections of the Unsloth Dynamic builds: expert cases only.
 constexpr TypeCase kExpertOnlyTypes[] = {
     {"IQ3_XXS", 18, 98, 256},
     {"Q2_K", 10, 84, 256},
@@ -194,33 +194,147 @@ double RelativeError(const std::vector<float>& got,
   return std::sqrt(err / std::max(ref, 1e-30));
 }
 
-bool DenseCase(const TypeCase& t, int M, int N, int K, std::mt19937& rng) {
+// Host dequantization of one row of any type the vec kernels take.
+bool DequantizeRow(int type, const uint8_t* src, float* dst, int k) {
+  namespace q = gufo::quant;
+  switch (type) {
+    case 8:
+      q::DequantizeQ8_0(src, dst, k);
+      return true;
+    case 10:
+      q::DequantizeQ2_K(src, dst, k);
+      return true;
+    case 12:
+      q::DequantizeQ4_K(src, dst, k);
+      return true;
+    case 13:
+      q::DequantizeQ5_K(src, dst, k);
+      return true;
+    case 14:
+      q::DequantizeQ6_K(src, dst, k);
+      return true;
+    case 16:
+      q::DequantizeIQ2_XXS(src, dst, k);
+      return true;
+    case 17:
+      q::DequantizeIQ2_XS(src, dst, k);
+      return true;
+    case 18:
+      q::DequantizeIQ3_XXS(src, dst, k);
+      return true;
+    case 19:
+      q::DequantizeIQ1_S(src, dst, k);
+      return true;
+    case 22:
+      q::DequantizeIQ2_S(src, dst, k);
+      return true;
+    case 29:
+      q::DequantizeIQ1_M(src, dst, k);
+      return true;
+    default:
+      return false;
+  }
+}
+
+// want[c * M + r] = W[expert(c)] row r . x[c], in double precision.
+std::vector<float> HostProducts(const TypeCase& t,
+                                const std::vector<uint8_t>& w,
+                                const std::vector<int32_t>& expert_of_col,
+                                const std::vector<float>& x, int M, int K) {
+  const std::size_t row_bytes =
+      static_cast<std::size_t>(K) / t.block_values * t.block_bytes;
+  const int cols = static_cast<int>(expert_of_col.size());
+  std::vector<float> want(static_cast<std::size_t>(cols) * M, 0.0f);
+  std::vector<float> row(K);
+  for (int c = 0; c < cols; ++c) {
+    const int e = expert_of_col[c];
+    if (e < 0)
+      continue;
+    for (int r = 0; r < M; ++r) {
+      if (!DequantizeRow(
+              t.type,
+              w.data() + (static_cast<std::size_t>(e) * M + r) * row_bytes,
+              row.data(), K))
+        return {};
+      double dot = 0.0;
+      for (int i = 0; i < K; ++i)
+        dot += static_cast<double>(row[i]) *
+               x[static_cast<std::size_t>(c) * K + i];
+      want[static_cast<std::size_t>(c) * M + r] = static_cast<float>(dot);
+    }
+  }
+  return want;
+}
+
+// The vec kernels quantize the activations to Q8_1, so they differ from the
+// FP32-activation reference by that rounding only.
+constexpr double kQ8ActivationTolerance = 2e-2;
+
+/* N-column matvecs (N <= 8) against the host dequantized product. */
+bool VecCase(const TypeCase& t, int M, int N, int K, std::mt19937& rng) {
   const auto w =
       RandomBlocks(t, static_cast<std::size_t>(M) * K / t.block_values, rng);
   std::normal_distribution<float> normal;
   std::vector<float> x(static_cast<std::size_t>(N) * K);
   for (auto& v : x)
     v = normal(rng);
+  const auto want = HostProducts(t, w, std::vector<int32_t>(N, 0), x, M, K);
   auto* dw = Device(w);
   auto* dx = Device(x);
-  float *batched = nullptr, *vec = nullptr;
-  (void)Alloc(&batched, sizeof(float) * M * N);
-  (void)Alloc(&vec, sizeof(float) * M * N);
-  bool ok = ds41_mmq_dense_typed(t.type, dw, dx, batched, M, N, K, 0) == 0;
-  for (int col = 0; col < N && ok; ++col)
-    ok = ds41_mmq_dense_vec_typed(
-             t.type, dw, dx + static_cast<std::size_t>(col) * K,
-             vec + static_cast<std::size_t>(col) * M, M, 1, K, 0) == 0;
+  float* dy = nullptr;
+  (void)Alloc(&dy, sizeof(float) * M * N);
+  const bool ok = !want.empty() &&
+                  ds41_mmq_dense_vec_typed(t.type, dw, dx, dy, M, N, K, 0) == 0;
   const double e =
-      ok ? RelativeError(Host(batched, static_cast<std::size_t>(M) * N),
-                         Host(vec, static_cast<std::size_t>(M) * N))
+      ok ? RelativeError(Host(dy, static_cast<std::size_t>(M) * N), want)
          : INFINITY;
-  std::printf("dense %-8s M=%d N=%d K=%d rel_err=%.2e\n", t.name, M, N, K, e);
+  std::printf("vec   %-8s M=%d N=%d K=%d rel_err=%.2e\n", t.name, M, N, K, e);
   (void)hipFree(dw);
   (void)hipFree(dx);
-  (void)hipFree(batched);
-  (void)hipFree(vec);
-  return e < 2e-3;
+  (void)hipFree(dy);
+  return e < kQ8ActivationTolerance;
+}
+
+/* Routed matvecs: n_tokens tokens of `used` slots each (one token's input
+ * per slot when used == 1) against the host product of each slot's expert;
+ * a dropped slot (-1) writes zeros. */
+bool MoeVecCase(const TypeCase& t, int M, int K, int n_tokens, int used,
+                std::mt19937& rng) {
+  constexpr int kExperts = 24;
+  const auto w = RandomBlocks(
+      t, static_cast<std::size_t>(kExperts) * M * K / t.block_values, rng);
+  std::normal_distribution<float> normal;
+  std::uniform_int_distribution<int32_t> pick(0, kExperts - 1);
+  std::vector<float> x(static_cast<std::size_t>(n_tokens) * K);
+  for (auto& v : x)
+    v = normal(rng);
+  const int slots = n_tokens * used;
+  std::vector<int32_t> ids(slots);
+  for (auto& id : ids)
+    id = pick(rng);
+  std::vector<float> slot_x(static_cast<std::size_t>(slots) * K);
+  for (int s = 0; s < slots; ++s)
+    std::copy_n(x.begin() + static_cast<std::size_t>(s / used) * K, K,
+                slot_x.begin() + static_cast<std::size_t>(s) * K);
+  const auto want = HostProducts(t, w, ids, slot_x, M, K);
+  auto* dw = Device(w);
+  auto* dx = Device(x);
+  auto* dids = Device(ids);
+  float* dy = nullptr;
+  (void)Alloc(&dy, sizeof(float) * M * slots);
+  const bool ok =
+      !want.empty() && ds41_mmq_moe_vec_typed(t.type, dw, dx, dids, dy, M, K,
+                                              n_tokens, kExperts, used, 0) == 0;
+  const double e =
+      ok ? RelativeError(Host(dy, static_cast<std::size_t>(M) * slots), want)
+         : INFINITY;
+  std::printf("moe   %-8s M=%d K=%d tokens=%d used=%d rel_err=%.2e\n", t.name,
+              M, K, n_tokens, used, e);
+  (void)hipFree(dw);
+  (void)hipFree(dx);
+  (void)hipFree(dids);
+  (void)hipFree(dy);
+  return e < kQ8ActivationTolerance;
 }
 
 /* The single-token FP32-activation GEMV against a double-precision dot of
@@ -354,47 +468,7 @@ bool GemvTokensCase(const TypeCase& t, int M, int K, int rows_per_x, int n,
   return ok;
 }
 
-/* One grouped launch against a matvec per group. */
-/* Two weights over one input (quantized once) against two separate batched
- * launches: must match exactly. */
-bool PairCase(const TypeCase& t, int M1, int M2, int N, int K,
-              std::mt19937& rng) {
-  const auto w1 =
-      RandomBlocks(t, static_cast<std::size_t>(M1) * K / t.block_values, rng);
-  const auto w2 =
-      RandomBlocks(t, static_cast<std::size_t>(M2) * K / t.block_values, rng);
-  std::normal_distribution<float> normal;
-  std::vector<float> x(static_cast<std::size_t>(N) * K);
-  for (auto& v : x)
-    v = normal(rng);
-  auto* dw1 = Device(w1);
-  auto* dw2 = Device(w2);
-  auto* dx = Device(x);
-  float *a1 = nullptr, *a2 = nullptr, *b1 = nullptr, *b2 = nullptr;
-  (void)Alloc(&a1, sizeof(float) * N * M1);
-  (void)Alloc(&b1, sizeof(float) * N * M1);
-  (void)Alloc(&a2, sizeof(float) * N * M2);
-  (void)Alloc(&b2, sizeof(float) * N * M2);
-  const bool ok = ds41_mmq_dense_pair_typed(t.type, dw1, a1, M1, dw2, a2, M2,
-                                            dx, N, K, 0) == 0 &&
-                  ds41_mmq_dense_typed(t.type, dw1, dx, b1, M1, N, K, 0) == 0 &&
-                  ds41_mmq_dense_typed(t.type, dw2, dx, b2, M2, N, K, 0) == 0;
-  const double e =
-      ok ? std::max(RelativeError(Host(a1, static_cast<std::size_t>(N) * M1),
-                                  Host(b1, static_cast<std::size_t>(N) * M1)),
-                    RelativeError(Host(a2, static_cast<std::size_t>(N) * M2),
-                                  Host(b2, static_cast<std::size_t>(N) * M2)))
-         : INFINITY;
-  std::printf("pair  %-8s M=%d+%d N=%d K=%d rel_err=%.2e\n", t.name, M1, M2, N,
-              K, e);
-  for (void* p :
-       {static_cast<void*>(dw1), static_cast<void*>(dw2),
-        static_cast<void*>(dx), static_cast<void*>(a1), static_cast<void*>(a2),
-        static_cast<void*>(b1), static_cast<void*>(b2)})
-    (void)hipFree(p);
-  return e == 0.0;
-}
-
+/* `groups` matvecs in one launch against one matvec per group. */
 bool GroupedCase(const TypeCase& t, int M, int N, int K, int groups,
                  std::mt19937& rng) {
   const auto w = RandomBlocks(
@@ -409,235 +483,28 @@ bool GroupedCase(const TypeCase& t, int M, int N, int K, int groups,
   float *grouped = nullptr, *single = nullptr;
   (void)Alloc(&grouped, sizeof(float) * n_out);
   (void)Alloc(&single, sizeof(float) * n_out);
-  // Batches run every group as an MMQ channel and must match one batched
-  // launch per group exactly; small N runs the grouped matvec.
-  const bool batched = N > 8;
-  bool ok = (batched ? ds41_mmq_dense_grouped_typed(t.type, dw, dx, grouped, M,
-                                                    N, K, groups, 0)
-                     : ds41_mmq_grouped_vec_typed(t.type, dw, dx, grouped, M, N,
-                                                  K, groups, 0)) == 0;
+  bool ok = ds41_mmq_grouped_vec_typed(t.type, dw, dx, grouped, M, N, K, groups,
+                                       0) == 0;
   const std::size_t group_bytes =
       static_cast<std::size_t>(M) * K / t.block_values * t.block_bytes;
-  for (int g = 0; g < groups && ok && batched; ++g) {
-    std::vector<float> xg(static_cast<std::size_t>(N) * K);
-    for (int col = 0; col < N; ++col)
-      std::copy_n(x.begin() + (static_cast<std::size_t>(col) * groups + g) * K,
-                  K, xg.begin() + static_cast<std::size_t>(col) * K);
-    auto* dxg = Device(xg);
-    float* yg = nullptr;
-    (void)Alloc(&yg, sizeof(float) * N * M);
-    ok = ds41_mmq_dense_typed(
-             t.type, reinterpret_cast<const uint8_t*>(dw) + g * group_bytes,
-             dxg, yg, M, N, K, 0) == 0;
-    const auto hy = Host(yg, static_cast<std::size_t>(N) * M);
-    for (int col = 0; col < N && ok; ++col)
-      (void)hipMemcpy(single + (static_cast<std::size_t>(col) * groups + g) * M,
-                      hy.data() + static_cast<std::size_t>(col) * M,
-                      sizeof(float) * M, hipMemcpyHostToDevice);
-    (void)hipFree(dxg);
-    (void)hipFree(yg);
-  }
-  for (int col = 0; col < N && ok && !batched; ++col)
+  for (int col = 0; col < N && ok; ++col)
     for (int g = 0; g < groups && ok; ++g)
       ok = ds41_mmq_dense_vec_typed(
                t.type, reinterpret_cast<const uint8_t*>(dw) + g * group_bytes,
                dx + (static_cast<std::size_t>(col) * groups + g) * K,
                single + (static_cast<std::size_t>(col) * groups + g) * M, M, 1,
                K, 0) == 0;
-  const auto a = Host(grouped, n_out);
-  const auto b = Host(single, n_out);
   // Multi-column launches may pick a different row tiling than N = 1, so
   // only rounding may differ.
-  const double e = ok ? RelativeError(a, b) : INFINITY;
+  const double e =
+      ok ? RelativeError(Host(grouped, n_out), Host(single, n_out)) : INFINITY;
   std::printf("group %-8s M=%d N=%d K=%d groups=%d rel_err=%.2e\n", t.name, M,
               N, K, groups, e);
   (void)hipFree(dw);
   (void)hipFree(dx);
   (void)hipFree(grouped);
   (void)hipFree(single);
-  return batched ? e == 0.0 : e < 1e-5;
-}
-
-bool MoeCase(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
-             int used, bool bounded, std::mt19937& rng) {
-  const auto w = RandomBlocks(
-      t, static_cast<std::size_t>(n_experts) * M * K / t.block_values, rng);
-  std::normal_distribution<float> normal;
-  std::vector<float> x(static_cast<std::size_t>(n_tokens) * K);
-  for (auto& v : x)
-    v = normal(rng);
-  std::vector<int32_t> ids(static_cast<std::size_t>(n_tokens) * used);
-  for (int token = 0; token < n_tokens; ++token)
-    for (int s = 0; s < used;
-         ++s)  // distinct experts per token, skewed to share some
-      ids[token * used + s] = static_cast<int32_t>(
-          (token % 3 + s * 7 + (rng() % 2) * 31) % n_experts);
-  auto* dw = Device(w);
-  auto* dx = Device(x);
-  auto* dids = Device(ids);
-  const std::size_t n_out = static_cast<std::size_t>(M) * n_tokens * used;
-  float *batched = nullptr, *vec = nullptr;
-  (void)Alloc(&batched, sizeof(float) * n_out);
-  (void)Alloc(&vec, sizeof(float) * n_out);
-  bool ok = true;
-  if (bounded) {
-    // The decoder's launch bounds: the largest bucket and the tile width
-    // modeled from the bucket distribution.
-    std::vector<unsigned int> counts(n_experts, 0u);
-    unsigned int most = 0;
-    for (const int32_t e : ids)
-      most = std::max(most, ++counts[e]);
-    ds41_mmq_set_routed_max_expert_rows(static_cast<int>(most));
-    ds41_mmq_set_routed_tile_cols(
-        ds41_mmq_routed_tile_cols_for_counts(counts.data(), n_experts));
-  }
-  ok = ds41_mmq_moe_typed(t.type, dw, dx, dids, batched, M, K, n_tokens,
-                          n_experts, used, 0) == 0;
-  ds41_mmq_set_routed_max_expert_rows(0);
-  ds41_mmq_set_routed_tile_cols(0);
-  for (int token = 0; token < n_tokens && ok; ++token)
-    ok = ds41_mmq_moe_vec_typed(
-             t.type, dw, dx + static_cast<std::size_t>(token) * K,
-             dids + token * used,
-             vec + static_cast<std::size_t>(token) * used * M, M, K, 1,
-             n_experts, used, 0) == 0;
-  const double e =
-      ok ? RelativeError(Host(batched, n_out), Host(vec, n_out)) : INFINITY;
-  std::printf(
-      "moe   %-8s M=%d K=%d tokens=%d used=%d bounded=%d rel_err=%.2e\n",
-      t.name, M, K, n_tokens, used, bounded, e);
-  (void)hipFree(dw);
-  (void)hipFree(dx);
-  (void)hipFree(dids);
-  (void)hipFree(batched);
-  (void)hipFree(vec);
-  return e < 2e-3;
-}
-
-/* The routed gate/up pair with the SwiGLU store against two routed launches
- * and the separate SwiGLU pass, under the decoder's launch bounds. */
-bool MoeSwigluCase(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
-                   int used, std::mt19937& rng) {
-  constexpr float kLimit = 7.0f;
-  const std::size_t blocks =
-      static_cast<std::size_t>(n_experts) * M * K / t.block_values;
-  const auto gate = RandomBlocks(t, blocks, rng);
-  const auto up = RandomBlocks(t, blocks, rng);
-  std::normal_distribution<float> normal;
-  std::vector<float> x(static_cast<std::size_t>(n_tokens) * K);
-  for (auto& v : x)
-    v = normal(rng);
-  const int rows = n_tokens * used;
-  std::vector<float> route(rows);
-  for (auto& v : route)
-    v = 1.0f + 0.1f * normal(rng);
-  std::vector<int32_t> ids(rows);
-  std::vector<unsigned int> counts(n_experts, 0u);
-  unsigned int most = 0;
-  for (int token = 0; token < n_tokens; ++token)
-    for (int s = 0; s < used; ++s) {
-      const int e = (token % 3 + s * 7 + (rng() % 2) * 31) % n_experts;
-      ids[token * used + s] = e;
-      most = std::max(most, ++counts[e]);
-    }
-  auto* dg = Device(gate);
-  auto* du = Device(up);
-  auto* dx = Device(x);
-  auto* dids = Device(ids);
-  auto* droute = Device(route);
-  const std::size_t n_out = static_cast<std::size_t>(M) * rows;
-  float *g = nullptr, *u = nullptr, *want = nullptr, *g2 = nullptr,
-        *got = nullptr;
-  for (float** p : {&g, &u, &want, &g2, &got})
-    (void)Alloc(p, sizeof(float) * n_out);
-  ds41_mmq_set_routed_max_expert_rows(static_cast<int>(most));
-  ds41_mmq_set_routed_tile_cols(
-      ds41_mmq_routed_tile_cols_for_counts(counts.data(), n_experts));
-  bool ok =
-      ds41_mmq_moe_typed(t.type, dg, dx, dids, g, M, K, n_tokens, n_experts,
-                         used, 0) == 0 &&
-      ds41_mmq_moe_typed(t.type, du, dx, dids, u, M, K, n_tokens, n_experts,
-                         used, 0) == 0 &&
-      ds41_v41_swiglu(g, u, droute, want, rows, M, kLimit) == 0 &&
-      ds41_mmq_moe_swiglu_typed(t.type, dg, du, dx, dids, droute, g2, got, M, K,
-                                n_tokens, n_experts, used, kLimit, 0) == 0;
-  ds41_mmq_set_routed_max_expert_rows(0);
-  ds41_mmq_set_routed_tile_cols(0);
-  double eg = INFINITY, e = INFINITY;
-  if (ok) {
-    eg = RelativeError(Host(g2, n_out), Host(g, n_out));
-    e = RelativeError(Host(got, n_out), Host(want, n_out));
-  }
-  std::printf(
-      "moe swiglu %-8s M=%d K=%d tokens=%d used=%d gate_err=%.2e "
-      "rel_err=%.2e\n",
-      t.name, M, K, n_tokens, used, eg, e);
-  for (void* p :
-       {static_cast<void*>(dg), static_cast<void*>(du), static_cast<void*>(dx),
-        static_cast<void*>(dids), static_cast<void*>(droute),
-        static_cast<void*>(g), static_cast<void*>(u), static_cast<void*>(want),
-        static_cast<void*>(g2), static_cast<void*>(got)})
-    (void)hipFree(p);
-  return eg == 0.0 && e < 1e-6;
-}
-
-/* Routed launches split into per-expert tile-width classes against one
- * launch: same rows, rounding-level differences at most. Buckets from 1 to
- * ~150 rows so every class runs. */
-bool MoeClassCase(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
-                  int used, std::mt19937& rng) {
-  const auto w = RandomBlocks(
-      t, static_cast<std::size_t>(n_experts) * M * K / t.block_values, rng);
-  std::normal_distribution<float> normal;
-  std::vector<float> x(static_cast<std::size_t>(n_tokens) * K);
-  for (auto& v : x)
-    v = normal(rng);
-  std::vector<int32_t> ids(static_cast<std::size_t>(n_tokens) * used);
-  std::vector<unsigned int> counts(n_experts, 0u);
-  unsigned int most = 0;
-  for (int token = 0; token < n_tokens; ++token)
-    for (int s = 0; s < used; ++s) {
-      // Six experts take ~150 rows (64-column tiles), thirty ~30 rows
-      // (32 columns) and the rest a few rows each (16 columns).
-      const int e = token % 4 == 0   ? s * 5
-                    : token % 4 == 1 ? 40 + (token / 4) % 5 * 6 + s
-                                     : 80 + (token * 7 + s * 13) % 300;
-      ids[token * used + s] = e;
-      most = std::max(most, ++counts[e]);
-    }
-  auto* dw = Device(w);
-  auto* dx = Device(x);
-  auto* dids = Device(ids);
-  const std::size_t n_out = static_cast<std::size_t>(M) * n_tokens * used;
-  float *one = nullptr, *split = nullptr;
-  (void)Alloc(&one, sizeof(float) * n_out);
-  (void)Alloc(&split, sizeof(float) * n_out);
-  (void)hipMemset(split, 0xff, sizeof(float) * n_out);
-  std::vector<uint8_t> classes(n_experts);
-  int widths[3], rows[3];
-  const int n_classes = ds41_mmq_routed_classes_for_counts(
-      counts.data(), n_experts, classes.data(), widths, rows);
-  auto* dclasses = Device(classes);
-  ds41_mmq_set_routed_max_expert_rows(static_cast<int>(most));
-  bool ok = ds41_mmq_moe_typed(t.type, dw, dx, dids, one, M, K, n_tokens,
-                               n_experts, used, 0) == 0;
-  ds41_mmq_set_routed_classes(dclasses, n_classes, widths, rows);
-  ok = ok && ds41_mmq_moe_typed(t.type, dw, dx, dids, split, M, K, n_tokens,
-                                n_experts, used, 0) == 0;
-  ds41_mmq_set_routed_classes(nullptr, 0, nullptr, nullptr);
-  ds41_mmq_set_routed_max_expert_rows(0);
-  const double e =
-      ok ? RelativeError(Host(split, n_out), Host(one, n_out)) : INFINITY;
-  std::printf(
-      "moe classes %-8s M=%d K=%d tokens=%d rows/class %d/%d/%d "
-      "rel_err=%.2e\n",
-      t.name, M, K, n_tokens, rows[0], rows[1], rows[2], e);
-  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
-                  static_cast<void*>(dids), static_cast<void*>(dclasses),
-                  static_cast<void*>(one), static_cast<void*>(split)})
-    (void)hipFree(p);
-  return n_classes == 3 && rows[0] > 0 && rows[1] > 0 && rows[2] > 0 &&
-         e < 1e-6;
+  return e < 1e-5;
 }
 
 /* Several tokens' slots in one expert launch (slot s reads token s / 6)
@@ -1306,8 +1173,8 @@ int main(int argc, char** argv) {
     ok = GemvTokensCase(kQ4K, 300, 1280, 0, n, rng) && ok;
   ok = SwigluCase(kQ4K, 2304, 5120, rng) && ok;
   for (const auto& t : kTypes) {
-    ok = DenseCase(t, 256, 37, 1024, rng) && ok;
-    ok = DenseCase(t, 384, 130, 2304, rng) && ok;
+    for (const int n : {1, 5, 8})
+      ok = VecCase(t, 256, n, 1024, rng) && ok;
     if (t.type == 8 || t.type == 13 || t.type == 14) {
       ok = DenseF16Case(t, 256, 37, 1280, 1, rng) && ok;
       ok = DenseF16Case(t, 512, 300, 2304, 1, rng) && ok;
@@ -1336,14 +1203,11 @@ int main(int argc, char** argv) {
     }
     ok = GroupedCase(t, 128, 1, 1024, 8, rng) && ok;
     ok = GroupedCase(t, 256, 3, 512, 8, rng) && ok;
-    ok = GroupedCase(t, 256, 37, 512, 8, rng) && ok;
-    ok = PairCase(t, 320, 128, 37, 1024, rng) && ok;
-    for (const bool bounded : {false, true}) {
-      ok = MoeCase(t, 256, 1024, 19, 16, 6, bounded, rng) && ok;
-      ok = MoeCase(t, 128, 2304, 23, 16, 1, bounded, rng) && ok;
-      ok = MoeCase(t, 256, 1024, 200, 384, 6, bounded, rng) && ok;
+    ok = GroupedCase(t, 256, 8, 512, 8, rng) && ok;
+    if (t.type != 8 && t.type != 13 && t.type != 14) {
+      ok = MoeVecCase(t, 256, 1024, 1, 6, rng) && ok;
+      ok = MoeVecCase(t, 128, 2304, 6, 1, rng) && ok;
     }
-    ok = MoeSwigluCase(t, 256, 1024, 200, 384, 6, rng) && ok;
     if (t.type == 19 || t.type == 29 || t.type == 16 || t.type == 17 ||
         t.type == 22) {
       for (const int n_experts : {16, 384}) {
@@ -1355,9 +1219,10 @@ int main(int argc, char** argv) {
         ok = RoutedF16Case(t, 33, 256, 33, 16, 6, false, rng) && ok;
       }
     }
-    ok = MoeClassCase(t, 256, 1024, 600, 384, 6, rng) && ok;
   }
   for (const auto& t : kExpertOnlyTypes) {
+    ok = MoeVecCase(t, 256, 1024, 1, 6, rng) && ok;
+    ok = MoeVecCase(t, 128, 2304, 6, 1, rng) && ok;
     ok = ExpertGemvCase(t, 2304, 5120, false, rng) && ok;
     ok = ExpertGemvCase(t, 512, 2304, true, rng) && ok;
     ok = ExpertGemvCase(t, 5120, 2304, true, rng) && ok;

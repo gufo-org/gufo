@@ -1013,21 +1013,24 @@ static void tensor_expect_optional(const ds41_tensor* t, uint32_t type,
     tensor_expect_layout(t, type, ndim, d0, d1, d2);
 }
 
-static bool tensor_is_routed_expert_type(uint32_t type) {
+/* Routed gate and up types the batched FP16 expert kernels take. */
+static bool tensor_is_routed_gate_up_type(uint32_t type) {
   switch (type) {
     case DS41_TENSOR_IQ1_S:
     case DS41_TENSOR_IQ1_M:
     case DS41_TENSOR_IQ2_XXS:
     case DS41_TENSOR_IQ2_XS:
     case DS41_TENSOR_IQ2_S:
-    case DS41_TENSOR_IQ3_XXS:
-    case DS41_TENSOR_IQ3_S:
-    case DS41_TENSOR_Q2_K:
-    case DS41_TENSOR_Q4_K:
       return true;
     default:
       return false;
   }
+}
+
+/* Down projections also take IQ3_XXS and Q2_K (the Unsloth Dynamic builds). */
+static bool tensor_is_routed_down_type(uint32_t type) {
+  return tensor_is_routed_gate_up_type(type) || type == DS41_TENSOR_IQ3_XXS ||
+         type == DS41_TENSOR_Q2_K;
 }
 
 /* Weight types the dense projections may use; the graph dispatches on them. */
@@ -1088,9 +1091,11 @@ static void tensor_expect_dense(const ds41_tensor* t, uint32_t ndim,
 }
 
 static void tensor_expect_routed_expert(const ds41_tensor* t, uint64_t d0,
-                                        uint64_t d1, uint64_t experts) {
+                                        uint64_t d1, uint64_t experts,
+                                        bool down) {
   tensor_expect_dims(t, 3, d0, d1, experts);
-  if (!tensor_is_routed_expert_type(t->type))
+  if (!(down ? tensor_is_routed_down_type(t->type)
+             : tensor_is_routed_gate_up_type(t->type)))
     tensor_reject(t, "has an unsupported routed expert type");
 }
 
@@ -1169,9 +1174,9 @@ static void weights_validate_layout(const ds41_weights* w) {
       tensor_reject(l->ffn_gate_inp, "has an unsupported router type");
     tensor_expect(l->ffn_exp_probs_b, DS41_TENSOR_F32, 1, w->n_expert);
     tensor_expect(l->ffn_exp_probs_b_vl, DS41_TENSOR_F32, 1, w->n_expert);
-    tensor_expect_routed_expert(l->ffn_gate_exps, DS41_N_EMBD, DS41_N_FF_EXP, w->n_expert);
-    tensor_expect_routed_expert(l->ffn_up_exps, DS41_N_EMBD, DS41_N_FF_EXP, w->n_expert);
-    tensor_expect_routed_expert(l->ffn_down_exps, DS41_N_FF_EXP, DS41_N_EMBD, w->n_expert);
+    tensor_expect_routed_expert(l->ffn_gate_exps, DS41_N_EMBD, DS41_N_FF_EXP, w->n_expert, false);
+    tensor_expect_routed_expert(l->ffn_up_exps, DS41_N_EMBD, DS41_N_FF_EXP, w->n_expert, false);
+    tensor_expect_routed_expert(l->ffn_down_exps, DS41_N_FF_EXP, DS41_N_EMBD, w->n_expert, true);
     if (l->ffn_gate_exps->type != l->ffn_up_exps->type) {
       fprintf(stderr,
               "ds41: routed gate/up experts use different quant types in layer "

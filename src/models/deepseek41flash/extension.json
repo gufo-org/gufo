@@ -212,7 +212,7 @@
       ],
       "role": "test"
     },
-    "deepseek41flash_mmq_bench": {
+    "deepseek41flash_f16_bench": {
       "requires": [
         "testing"
       ],

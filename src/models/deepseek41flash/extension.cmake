@@ -30,26 +30,15 @@ if(ENGINE_ENABLE_HIP)
   set(DEEPSEEK41FLASH_ROCM_DIR "${GUFO_EXTENSION_BUILD_ROOT}/kernels/rocm")
   set(DEEPSEEK41FLASH_MMQ_DIR "${DEEPSEEK41FLASH_ROCM_DIR}/mmq")
 
-  # Vendored llama.cpp quantized-matmul tier: its own C++17 dialect, GGML
-  # feature macros and tile size, so it stays a separate target. See
+  # Vendored llama.cpp quantized matrix-vector tier: its own C++17 dialect and
+  # GGML feature macros, so it stays a separate target. See
   # kernels/rocm/mmq/VENDOR.md.
   set(DEEPSEEK41FLASH_MMQ_SOURCES
     ${DEEPSEEK41FLASH_MMQ_DIR}/ds41_ggml_stubs.hip.cpp
     ${DEEPSEEK41FLASH_MMQ_DIR}/ds41_mmq.hip.cpp
-    ${DEEPSEEK41FLASH_MMQ_DIR}/ds41_mmq_d2r.hip.cpp
-    ${DEEPSEEK41FLASH_MMQ_DIR}/mmid.hip.cpp
     ${DEEPSEEK41FLASH_MMQ_DIR}/mmvq.hip.cpp
     ${DEEPSEEK41FLASH_MMQ_DIR}/quantize.hip.cpp)
   add_library(gufo_deepseek41flash_mmq STATIC ${DEEPSEEK41FLASH_MMQ_SOURCES})
-  # One object per V4.1 weight type outside the V4 set, from one source.
-  foreach(ds41_mmq_type Q5_K Q6_K IQ1_S IQ1_M IQ2_XS IQ2_S)
-    set(ds41_mmq_type_source
-      "${CMAKE_CURRENT_BINARY_DIR}/ds41_mmq_v41_${ds41_mmq_type}.hip.cpp")
-    file(GENERATE OUTPUT ${ds41_mmq_type_source} CONTENT
-      "#define DS41_MMQ_TYPE GGML_TYPE_${ds41_mmq_type}\n#include \"ds41_mmq_v41_types.hip.cpp\"\n")
-    target_sources(gufo_deepseek41flash_mmq PRIVATE ${ds41_mmq_type_source})
-    list(APPEND DEEPSEEK41FLASH_MMQ_SOURCES ${ds41_mmq_type_source})
-  endforeach()
   set_source_files_properties(${DEEPSEEK41FLASH_MMQ_SOURCES}
     PROPERTIES LANGUAGE HIP)
   set_target_properties(gufo_deepseek41flash_mmq PROPERTIES
@@ -203,7 +192,7 @@ if(ENGINE_ENABLE_HIP)
   if(BUILD_TESTING AND NOT TARGET deepseek41flash_probes)
     add_custom_target(deepseek41flash_probes)
   endif()
-  foreach(name IN ITEMS load_probe mmq_bench gemv_bench vision_probe)
+  foreach(name IN ITEMS load_probe f16_bench gemv_bench vision_probe)
     gufo_extension_target(
       NAME deepseek41flash_${name}
       SOURCES tools/probe/${name}.cpp
