@@ -489,6 +489,45 @@ void ResumedLeafOutlivesItsRestoredPrefix() {
   for (const auto& checkpoint : {a_leaf, a_root, b_prefix, b_leaf, b_root})
     assert(Evicted(f) == checkpoint->Id());
 }
+// #1599: each turn also publishes its generated frontier, a dead branch when
+// the client does not send reasoning back. The next turn restores the prompt
+// checkpoint into a new execution. The unread frontier leaves first; the
+// restore point then no longer forks, and it leaves before the prompt
+// checkpoint that continues it.
+void ResumedPromptOutlivesItsRestorePoint() {
+  TieredFixture f;
+  std::vector<Token> prompt(12);
+  std::iota(prompt.begin(), prompt.end(), 7);
+  const auto turn = [&](std::size_t count, Token dead) {
+    auto history = ExecutionHistory::Cold(f.ledger, f.adapter.Components(),
+                                          f.adapter.CompatibilityIdentity());
+    std::vector<Token> tokens(prompt.begin(), prompt.begin() + count);
+    f.adapter.Append(*f.slot, tokens, tokens);
+    auto checkpoint = f.Capture(history, *f.slot, tokens);
+    const std::vector<Token> reasoning(4, dead);
+    f.adapter.Append(*f.slot, reasoning, reasoning);
+    tokens.insert(tokens.end(), reasoning.begin(), reasoning.end());
+    auto frontier =
+        f.Capture(history, *f.slot, tokens, CheckpointPurpose::kGenerated);
+    assert(f.adapter.Invalidate(*f.slot));
+    return std::pair{checkpoint, frontier};
+  };
+  auto anchor_history = ExecutionHistory::Cold(
+      f.ledger, f.adapter.Components(), f.adapter.CompatibilityIdentity());
+  const auto anchor =
+      CaptureCold(f, anchor_history, {prompt.begin(), prompt.begin() + 4});
+  (void)f.Publish(*anchor);
+  const auto [first, first_frontier] = turn(8, 900);
+  (void)f.Publish(*first);
+  (void)f.Publish(*first_frontier);
+  f.catalog.Touch(first->Id());
+  const auto [second, second_frontier] = turn(12, 901);
+  (void)f.Publish(*second);
+  (void)f.Publish(*second_frontier);
+  assert(Evicted(f) == first_frontier->Id());
+  assert(Evicted(f) == first->Id());
+  assert(f.disk.Open(second->Id()));
+}
 void DiskUseHistorySurvivesCatalogRestart() {
   TieredFixture f;
   f.Append(8, 4);
@@ -2432,6 +2471,7 @@ int main(int argc, char** argv) {
   LeafOutlivesItsLaterPrefix();
   SharedPrefixLendsNothingToItsBranches();
   ResumedLeafOutlivesItsRestoredPrefix();
+  ResumedPromptOutlivesItsRestorePoint();
   DiskUseHistorySurvivesCatalogRestart();
   DiskReuseExpiresAfterAByteTurnoverAndSurvivesRestart();
   AUsedFrontierIsNotAnOptionalVictim();
