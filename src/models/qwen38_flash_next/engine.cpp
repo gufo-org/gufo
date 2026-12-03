@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "src/models/qwen38_flash_next/continuation_hooks.hpp"
+#include "src/models/qwen38_flash_next/i4r_stages.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/device_model.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
@@ -141,8 +142,7 @@ std::shared_ptr<Model> Model::Load(
   m->options_ = options;
   m->source_ = weights ? std::move(weights)
                        : ext::qwen::flash_next::CreateGgufWeightSource();
-  m->stages_ = stages ? std::move(stages)
-                      : std::make_unique<ext::qwen::flash_next::Stages>();
+  m->stages_ = std::move(stages);
   m->prefill_chunk_ = m->source_->PreferredPrefillChunk();
   if (m->prefill_chunk_ == 0) {
     AssignError(error_msg, "weight source prefill chunk must be positive");
@@ -154,6 +154,15 @@ std::shared_ptr<Model> Model::Load(
   m->weights_ = std::make_unique<ModelWeights>();
   if (!m->source_->BindTrunk(m->weights_.get(), error_msg)) {
     return nullptr;
+  }
+  // Main's own stages unless a layer has I4R128 experts: the executor keeps
+  // its deferred rollback only for those.
+  if (!m->stages_) {
+    const auto& layers = m->weights_->layers;
+    m->stages_ = std::any_of(layers.begin(), layers.end(),
+                             [](const auto& l) { return l.rotation.rotated; })
+                     ? ext::qwen::flash_next::CreateI4rStages()
+                     : std::make_unique<ext::qwen::flash_next::Stages>();
   }
   if (options.rope_scaling.has_value()) {
     if (!ValidateRopeScaling(*options.rope_scaling,
