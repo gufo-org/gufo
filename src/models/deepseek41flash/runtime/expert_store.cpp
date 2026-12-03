@@ -1,7 +1,7 @@
 /* DeepSeek V4.1 Flash's use of Gufo's experimental expert store
  * (gufo/ext/experimental/expert_stream.hpp): where the routed experts are in
  * the GGUF shards, the memory the engine keeps for itself, the built-in
- * ranking that warms the cache, expert-pruned builds and histogram files. */
+ * ranking that warms the cache and histogram files. */
 #include "expert_store.h"
 
 #include <algorithm>
@@ -53,38 +53,12 @@ constexpr bool valid_default_rank() {
 }
 static_assert(valid_default_rank());
 
-/* An expert-pruned build: its routed experts are original experts kept[l *
- * experts + j] of the full model, recognized by a fingerprint of its routing
- * biases since the GGUF does not carry the mapping. */
-struct PrunedBuild {
-  uint64_t fingerprint;
-  uint32_t experts;
-  std::array<uint16_t, DS41_N_LAYER * DS41_MAX_EXPERT> kept;
-};
-#include "pruned_gsq_rco_coder.inc"
-constexpr const PrunedBuild* kPrunedBuilds[] = {&kGsqRcoCoder};
-constexpr bool valid_pruned(const PrunedBuild& b) {
-  if (!b.experts || b.experts >= DS41_MAX_EXPERT)
-    return false;
-  for (uint32_t l = 0; l < DS41_N_LAYER; ++l)
-    for (uint32_t j = 0; j < b.experts; ++j) {
-      const uint32_t e = b.kept[l * b.experts + j];
-      if (e >= DS41_MAX_EXPERT || (j && e <= b.kept[l * b.experts + j - 1]))
-        return false;
-    }
-  return true;
-}
-static_assert(valid_pruned(kGsqRcoCoder));
 
 }  // namespace
 
 struct ds41_expert_store {
   std::unique_ptr<gufo::expert_stream::Store> store;
   uint32_t n_expert = DS41_MAX_EXPERT;  // routed experts per layer in the GGUF
-  /* For a known expert-pruned build, its kept original experts (the built-in
-   * ranking maps through them); null for the full model or an unknown pruned
-   * build. */
-  const PrunedBuild* pruned = nullptr;
   /* Free memory ds41_expert_store_fit_available leaves for the sessions. */
   uint64_t headroom = 0;
 };
@@ -93,35 +67,20 @@ namespace {
 
 using gufo::expert_stream::Ranked;
 
-/* The built-in V4.1 ranking; a pruned build takes its kept experts in the
- * same order, renumbered, and an unknown pruned build has none. */
+/* The built-in V4.1 ranking; an expert-pruned build has none. */
 std::vector<Ranked> default_ranking(const ds41_expert_store& store,
                                     const char** source) {
   std::vector<Ranked> ranked;
-  if (store.n_expert == DS41_MAX_EXPERT || store.pruned) {
-    constexpr uint16_t kDropped = 0xffff;
-    std::array<std::array<uint16_t, DS41_MAX_EXPERT>, DS41_N_LAYER> own;
-    for (uint32_t l = 0; l < DS41_N_LAYER; ++l) {
-      own[l].fill(kDropped);
-      for (uint32_t j = 0; j < store.n_expert; ++j)
-        own[l][store.pruned ? store.pruned->kept[l * store.n_expert + j] : j] =
-            static_cast<uint16_t>(j);
-    }
+  if (store.n_expert == DS41_MAX_EXPERT) {
     ranked.reserve(kDefaultExpertRank.size());
-    for (size_t i = 0; i < kDefaultExpertRank.size(); ++i) {
-      const uint32_t layer = kDefaultExpertRank[i] / DS41_MAX_EXPERT;
-      const uint16_t expert =
-          own[layer][kDefaultExpertRank[i] % DS41_MAX_EXPERT];
-      if (expert != kDropped)
-        ranked.push_back(
-            {layer, expert,
-             static_cast<uint64_t>(kDefaultExpertRank.size() - i)});
-    }
+    for (size_t i = 0; i < kDefaultExpertRank.size(); ++i)
+      ranked.push_back(
+          {kDefaultExpertRank[i] / DS41_MAX_EXPERT,
+           kDefaultExpertRank[i] % DS41_MAX_EXPERT,
+           static_cast<uint64_t>(kDefaultExpertRank.size() - i)});
   }
-  *source = !store.pruned
-                ? (ranked.empty() ? "no ranking for this expert-pruned build"
-                                  : "built-in V4.1 ranking")
-                : "built-in V4.1 ranking of the kept experts";
+  *source = ranked.empty() ? "no ranking for this expert-pruned build"
+                           : "built-in V4.1 ranking";
   return ranked;
 }
 
@@ -177,18 +136,6 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
     return nullptr;
   auto owner = std::make_unique<ds41_expert_store>();
   owner->n_expert = weights->n_expert;
-  if (owner->n_expert < DS41_MAX_EXPERT) {
-    uint64_t h = 0xcbf29ce484222325ull;  // FNV-1a 64 over the routing biases
-    for (uint32_t l = 0; l < DS41_N_LAYER; ++l) {
-      const ds41_tensor* t = weights->layer[l].ffn_exp_probs_b;
-      const uint8_t* bytes = ds41_model_bytes(model, t->abs_offset);
-      for (uint64_t i = 0; i < t->bytes; ++i)
-        h = (h ^ bytes[i]) * 0x100000001b3ull;
-    }
-    for (const PrunedBuild* b : kPrunedBuilds)
-      if (b->fingerprint == h && b->experts == owner->n_expert)
-        owner->pruned = b;
-  }
   /* Each layer's gate, up and down expert tensors, found in the shard that
    * holds them. */
   gufo::expert_stream::Layout layout;
