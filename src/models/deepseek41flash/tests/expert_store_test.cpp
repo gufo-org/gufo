@@ -41,7 +41,7 @@ struct Fixture {
   explicit Fixture(bool mixed = false, uint32_t experts = DS41_MAX_EXPERT) {
     weights.n_expert = experts;
     bias_bytes.assign(uint64_t{DS41_N_LAYER} * experts * sizeof(float), 1);
-    model.map = bias_bytes.data();
+    model.shard_data[0] = bias_bytes.data();
     for (int& fd : fds) {
       char path[] = "/tmp/gufo-ds41-experts-XXXXXX";
       fd = mkstemp(path);

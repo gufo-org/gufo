@@ -3,7 +3,6 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdarg.h>
@@ -12,17 +11,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/file.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
+#if defined(__linux__)
+#include <fcntl.h>  // posix_fadvise
+#endif
 
 #include <hip/hip_runtime_api.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -37,10 +35,11 @@
 #include "v41_dspark.h"
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
+#include <gufo/ext/platform/publish.hpp>
 
 static uint32_t g_ds41_compress_ratios[DS41_N_LAYER] = {0};
 
-static int g_ds41_lock_fd = -1;
+static gufo::platform::FileLock g_ds41_lock;
 
 /* =========================================================================
  * GGUF Quant Block Formats.
@@ -143,11 +142,6 @@ int ds41_layer_engram_slot(uint32_t il) {
   return -1;
 }
 
-static void ds41_die_errno(const char* what, const char* path) {
-  fprintf(stderr, "ds41: %s '%s': %s\n", what, path, strerror(errno));
-  throw std::runtime_error("incompatible or invalid DeepSeek artifact");
-}
-
 static bool ds41_streq(ds41_str s, const char* z) {
   size_t n = strlen(z);
   return s.len == n && memcmp(s.ptr, z, n) == 0;
@@ -182,9 +176,9 @@ void* ds41_xmalloc(size_t size) {
 }
 
 double ds41_now_seconds(void) {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (double)ts.tv_sec + (double)ts.tv_nsec * 1.0e-9;
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 static void cursor_error(ds41_cursor* c, const char* msg) {
@@ -409,8 +403,9 @@ static bool tensor_nbytes(uint32_t type, uint64_t elements, uint64_t* bytes) {
   return true;
 }
 
+/* Metadata values are kept from the first shard, which starts at offset 0. */
 static ds41_cursor cursor_at(const ds41_model* m, uint64_t pos) {
-  ds41_cursor c{m->map, m->size, pos, {0}};
+  ds41_cursor c{m->shard_data[0], m->shard_size[0], pos, {0}};
   return c;
 }
 
@@ -560,14 +555,12 @@ static void model_close(ds41_model* m) {
     return;
   free(m->kv);
   free(m->tensors);
-  if (m->map)
-    munmap((void*)m->map, (size_t)m->size);
   for (uint32_t i = 0; i < m->n_shards; i++) {
-    if (m->shard_fd[i] >= 0)
-      close(m->shard_fd[i]);
+    m->shard_map[i].Close();
+    if (gufo::platform::FileValid(m->shard_fd[i]))
+      gufo::platform::CloseFile(m->shard_fd[i]);
   }
   memset(m, 0, sizeof(*m));
-  m->fd = -1;
 }
 
 /* Read one shard's GGUF metadata table. Values stay in the mapping; only the
@@ -664,7 +657,7 @@ static void parse_tensors(ds41_model* m, ds41_cursor* c, uint32_t shard,
 
   const uint64_t base = m->shard_offset[shard];
   const uint64_t limit = base + m->shard_size[shard];
-  const uint64_t data_pos = base + ds41_align_up(c->pos - base, m->alignment);
+  const uint64_t data_pos = base + ds41_align_up(c->pos, m->alignment);
   if (shard == 0)
     m->tensor_data_pos = data_pos;
   for (uint64_t i = first; i < m->n_tensors; i++) {
@@ -704,55 +697,38 @@ static std::vector<std::string> model_shard_paths(const char* path) {
   return paths;
 }
 
-/* Open every shard and map them back to back into one reserved range. A
- * 2 MiB gap separates shards so merged upload spans never cross a file. */
+/* Open and map every shard on its own; shard i takes offsets from
+ * shard_offset[i] in the combined layout. A 2 MiB gap separates shards so
+ * merged upload spans never cross a file. */
 static void model_open(ds41_model* m, const std::vector<std::string>& paths) {
   memset(m, 0, sizeof(*m));
-  m->fd = -1;
   static constexpr uint64_t kShardGap = 2ull << 20;
 
   uint64_t total = 0;
   for (size_t i = 0; i < paths.size(); i++) {
-    m->shard_fd[i] = -1;
+    m->shard_fd[i] = gufo::platform::kInvalidFile;
   }
   m->n_shards = (uint32_t)paths.size();
   for (size_t i = 0; i < paths.size(); i++) {
-    const int fd = open(paths[i].c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd == -1) {
-      ds41_die_errno("cannot open model", paths[i].c_str());
-      ds41_die("cannot open model shard");
+    std::string error;
+    m->shard_fd[i] = gufo::platform::OpenReadFile(paths[i], &error);
+    if (!gufo::platform::FileValid(m->shard_fd[i]) ||
+        !m->shard_map[i].Open(paths[i], gufo::platform::MapHint::kNone, &error)) {
+      fprintf(stderr, "ds41: cannot open or map model shard %s: %s\n",
+              paths[i].c_str(), error.c_str());
+      ds41_die("cannot open or map model shard");
     }
-    m->shard_fd[i] = fd;
-    struct stat st;
-    if (fstat(fd, &st) == -1)
-      ds41_die("cannot stat model shard");
-    if (st.st_size < 32)
+    if (m->shard_map[i].size < 32)
       ds41_die("model shard is too small to be GGUF");
+    m->shard_data[i] = static_cast<const uint8_t*>(m->shard_map[i].data);
     m->shard_offset[i] = total;
-    m->shard_size[i] = (uint64_t)st.st_size;
-    total = ds41_align_up(total + (uint64_t)st.st_size, kShardGap) + kShardGap;
+    m->shard_size[i] = (uint64_t)m->shard_map[i].size;
+    total = ds41_align_up(total + m->shard_size[i], kShardGap) + kShardGap;
   }
-  m->fd = m->shard_fd[0];
-
-  void* region = mmap(NULL, (size_t)total, PROT_NONE,
-                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (region == MAP_FAILED)
-    ds41_die("cannot reserve the model address range");
-  m->map = static_cast<const uint8_t*>(region);
   m->size = total;
-  for (uint32_t i = 0; i < m->n_shards; i++) {
-    void* at = (uint8_t*)region + m->shard_offset[i];
-    void* mapped = mmap(at, (size_t)m->shard_size[i], PROT_READ,
-                        MAP_SHARED | MAP_FIXED, m->shard_fd[i], 0);
-    if (mapped == MAP_FAILED) {
-      ds41_die_errno("cannot mmap model", paths[i].c_str());
-      ds41_die("cannot mmap model shard");
-    }
-  }
 
   for (uint32_t i = 0; i < m->n_shards; i++) {
-    ds41_cursor c{
-        m->map, m->shard_offset[i] + m->shard_size[i], m->shard_offset[i], {0}};
+    ds41_cursor c{m->shard_data[i], m->shard_size[i], 0, {0}};
     uint32_t magic, version;
     uint64_t n_tensors, n_kv;
     if (!cursor_u32(&c, &magic))
@@ -838,7 +814,7 @@ static bool narrow_f32_routers(ds41_weights* w, const ds41_model* m) {
   const uint64_t elements = router_elements(w);
   std::vector<uint16_t> narrow((uint64_t)DS41_N_LAYER * elements);
   for (uint32_t il = 0; il < DS41_N_LAYER; il++) {
-    const uint8_t* src = m->map + w->layer[il].ffn_gate_inp->abs_offset;
+    const uint8_t* src = ds41_model_bytes(m, w->layer[il].ffn_gate_inp->abs_offset);
     uint16_t* dst = narrow.data() + (uint64_t)il * elements;
     for (uint64_t i = 0; i < elements; i++) {
       uint32_t bits;
@@ -899,7 +875,7 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
         chunk_end = off + max_span;
       char label[96];
       snprintf(label, sizeof(label), "tensor-span:%" PRIu64, merged);
-      if (ds41_gpu_cache_model_range(m->map, m->size, off, chunk_end - off,
+      if (ds41_gpu_cache_model_range(m, m->size, off, chunk_end - off,
                                      label) == 0) {
         fprintf(stderr,
                 "ds41: accelerator failed to cache model tensor span %" PRIu64
@@ -918,7 +894,7 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
 }
 
 static bool accelerator_cache_model_tensors(const ds41_model* m, const ds41_weights* weights, bool streaming) {
-  if (!m || !m->map || m->size == 0)
+  if (!m || m->n_shards == 0 || m->size == 0)
     return false;
 
   const double t0 = ds41_now_seconds();
@@ -1755,11 +1731,12 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
     tensor_reject(t, "has an unsupported Engram row type");
   e->table = t;
   e->row_bytes = t->bytes / (uint64_t)rows;
-  for (uint32_t i = 0; i < m->n_shards; i++) {
+#if defined(__linux__)
+  /* Rows are read with positioned reads; without the hint each read would
+   * pull in read-ahead the next row does not use. */
+  for (uint32_t i = 0; i < m->n_shards; i++)
     (void)posix_fadvise(m->shard_fd[i], 0, 0, POSIX_FADV_RANDOM);
-    (void)madvise((void*)(m->map + m->shard_offset[i]),
-                  (size_t)m->shard_size[i], MADV_RANDOM);
-  }
+#endif
 }
 
 /* Builds published before the llama.cpp layout name the Engram file in
@@ -1818,63 +1795,37 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
 }
 
 static void ds41_release_instance_lock(void) {
-  if (g_ds41_lock_fd >= 0) {
-    close(g_ds41_lock_fd);
-    g_ds41_lock_fd = -1;
-  }
+  g_ds41_lock.Release();
 }
 
-/* Refuse to start a second ds4 process.  The model can map tens of GiB, so a
- * stale accidental second run is more dangerous than a normal CLI error. */
+/* Refuse to start a second DeepSeek process (this engine or DeepSeek V4 Flash,
+ * which takes the same lock). The model can map tens of GiB, so a stale
+ * accidental second run is more dangerous than a normal CLI error. */
 static void ds41_acquire_instance_lock(void) {
-  const char* path = getenv("DS41_LOCK_FILE");
-  if (!path || !path[0])
-    path = "/tmp/ds4.lock";
-
-  const int fd = open(path, O_RDWR | O_CREAT, 0600);
-  if (fd < 0) {
-    fprintf(stderr, "ds41: failed to open lock file %s: %s\n", path,
-            strerror(errno));
+  const char* env_path = getenv("DS41_LOCK_FILE");
+  const std::filesystem::path lock_path =
+      (env_path && env_path[0])
+          ? std::filesystem::path(env_path)
+          : gufo::platform::DefaultProcessLockPath("ds4.lock");
+  bool contended = false;
+  std::string holder_pid;
+  g_ds41_lock = gufo::platform::FileLock::TryAcquireProcessLock(
+      lock_path, &contended, &holder_pid);
+  if (!g_ds41_lock.valid()) {
+    if (!contended)
+      fprintf(stderr, "ds41: failed to open or lock %s\n",
+              lock_path.string().c_str());
+    else if (!holder_pid.empty() && holder_pid != "?")
+      fprintf(stderr,
+              "ds41: another DeepSeek process is already running (pid %s); "
+              "refusing to start\n",
+              holder_pid.c_str());
+    else
+      fprintf(stderr,
+              "ds41: another DeepSeek process is already running; refusing "
+              "to start\n");
     throw std::runtime_error("DeepSeek instance lock unavailable");
   }
-  (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
-
-  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-    if (errno == EWOULDBLOCK) {
-      char buf[64];
-      const ssize_t n = pread(fd, buf, sizeof(buf) - 1, 0);
-      long owner = -1;
-      if (n > 0) {
-        buf[n] = '\0';
-        char* end = NULL;
-        owner = strtol(buf, &end, 10);
-      }
-      if (owner > 0) {
-        fprintf(stderr,
-                "ds41: another ds4 process is already running (pid %ld); "
-                "refusing to start\n",
-                owner);
-      } else {
-        fprintf(stderr,
-                "ds41: another ds4 process is already running; refusing to "
-                "start\n");
-      }
-      close(fd);
-      throw std::runtime_error("DeepSeek instance lock unavailable");
-    }
-    fprintf(stderr, "ds41: failed to lock %s: %s\n", path, strerror(errno));
-    close(fd);
-    throw std::runtime_error("DeepSeek instance lock unavailable");
-  }
-
-  if (ftruncate(fd, 0) != 0) {
-    fprintf(stderr, "ds41: failed to truncate lock file %s: %s\n", path,
-            strerror(errno));
-    close(fd);
-    throw std::runtime_error("DeepSeek instance lock unavailable");
-  }
-  dprintf(fd, "%ld\n", (long)getpid());
-  g_ds41_lock_fd = fd;
 }
 
 int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
@@ -1896,7 +1847,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
   }
   static std::mutex load_mutex;
   const std::lock_guard lock(load_mutex);
-  if (g_ds41_lock_fd >= 0) {
+  if (g_ds41_lock.valid()) {
     fprintf(stderr, "ds41: a DeepSeek engine is already open\n");
     return 1;
   }
@@ -1906,7 +1857,6 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
 
     e = static_cast<ds41_engine*>(ds41_xcalloc(1, sizeof(ds41_engine)));
     e->model = static_cast<ds41_model*>(ds41_xcalloc(1, sizeof(ds41_model)));
-    e->model->fd = -1;
     e->prefill_batch = opt->prefill_batch ? opt->prefill_batch
                                           : DS41_DEFAULT_PREFILL_BATCH;
     e->exact_prefill = opt->exact_prefill;
@@ -1993,10 +1943,11 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
           (double)resident / 1073741824.0, (double)available / 1073741824.0);
     }
     ds41_gpu_set_resident_weight_bytes(resident);
-    (void)ds41_gpu_set_model_shards(e->model->shard_fd, e->model->shard_offset,
-                                    e->model->shard_size, e->model->n_shards);
+    (void)ds41_gpu_set_model_shards(e->model->shard_fd, e->model->shard_data,
+                                    e->model->shard_offset, e->model->shard_size,
+                                    e->model->n_shards);
     if (!ds41_gpu_set_model_map_range(
-            e->model->map, e->model->size, e->model->tensor_data_pos,
+            e->model, e->model->size, e->model->tensor_data_pos,
             e->model->size - e->model->tensor_data_pos,
             e->model->max_tensor_bytes)) {
       fprintf(stderr,
@@ -2039,7 +1990,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
         return 1;
       }
       const std::string tails = std::string(opt->model_path) + ".expert-tails";
-      if (access(tails.c_str(), F_OK) == 0)
+      std::error_code exists_error;
+      if (std::filesystem::exists(tails, exists_error))
         (void)ds41_expert_store_attach_tails(e->expert_store, tails.c_str());
     }
 
@@ -2067,7 +2019,7 @@ int ds41_engine_enable_image_routing(ds41_engine* e) {
     std::vector<float> bias((uint64_t)DS41_N_LAYER * experts);
     for (uint32_t il = 0; il < DS41_N_LAYER; il++)
         memcpy(bias.data() + (uint64_t)il * experts,
-               e->model->map + e->weights->layer[il].ffn_exp_probs_b_vl->abs_offset,
+               ds41_model_bytes(e->model, e->weights->layer[il].ffn_exp_probs_b_vl->abs_offset),
                experts * sizeof(float));
     for (float value : bias)
         if (!std::isfinite(value))

@@ -7,7 +7,6 @@
  * vendored mmvq (up to 8 tokens) and mmq kernels; everything else runs on
  * the kernels in kernels/rocm/ds41_v41.hip.cpp. */
 #include <hip/hip_runtime_api.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -317,7 +316,7 @@ struct HostRows {
   }
 };
 
-/* Persistent worker pool for parallel Engram pread + dequant jobs. Jobs run
+/* Persistent worker pool for parallel Engram row reads + dequant jobs. Jobs run
  * strictly in FIFO submission order (layer 1 before layer 14, current batch
  * before lookahead), eliminating per-step thread spawns and std::async. */
 class EngramPool {
@@ -435,7 +434,7 @@ private:
       const ds41_engram_tables* e = job->engine->engram;
       const ds41_tensor* table = e->table;
       const uint64_t base = table->abs_offset - e->file.shard_offset[0];
-      const int fd = e->file.shard_fd[0];
+      const gufo::platform::PlatformFile fd = e->file.shard_fd[0];
       const uint64_t row_bytes = e->row_bytes;
       const uint32_t type = table->type;
       const int64_t* rows = job->rows;
@@ -457,8 +456,8 @@ private:
           std::fill_n(dst, DS41_ENGRAM_HEAD_DIM, 0.0f);
           continue;
         }
-        const off_t at = (off_t)(base + (uint64_t)rows[i] * row_bytes);
-        if (pread(fd, raw.data(), row_bytes, at) != (ssize_t)row_bytes ||
+        const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
+        if (gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) != row_bytes ||
             !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
           job->ok.store(false, std::memory_order_relaxed);
       }
@@ -762,10 +761,10 @@ T* alloc(std::vector<void*>& owned, uint64_t count) {
 const ds41_model* model(const ds41_decoder* d) { return d->engine->model; }
 
 const void* dev(const ds41_decoder* d, const ds41_tensor* t) {
-  return ds41_gpu_model_ptr(model(d)->map, t->abs_offset, t->bytes);
+  return ds41_gpu_model_ptr(model(d), t->abs_offset, t->bytes);
 }
 
-const uint8_t* host(const ds41_decoder* d, const ds41_tensor* t) { return model(d)->map + t->abs_offset; }
+const uint8_t* host(const ds41_decoder* d, const ds41_tensor* t) { return ds41_model_bytes(model(d), t->abs_offset); }
 
 bool mmq_batched(uint32_t type) {
   switch (type) {
@@ -3112,7 +3111,7 @@ bool ds41_engine_output_weight(const ds41_engine* engine, uint32_t* type,
     return false;
   const ds41_tensor* w = engine->weights->output;
   const void* p =
-      ds41_gpu_model_ptr(engine->model->map, w->abs_offset, w->bytes);
+      ds41_gpu_model_ptr(engine->model, w->abs_offset, w->bytes);
   if (!p || w->dim[0] == 0)
     return false;
   *type = w->type;

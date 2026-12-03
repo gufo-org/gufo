@@ -4,10 +4,9 @@
 
 #include <hip/hip_runtime.h>
 #include <inttypes.h>
-#include <unistd.h>
 
+#include <chrono>
 #include <cstdint>
-#include <ctime>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -18,6 +17,7 @@
 #include "resident_api.h"
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
+#include <gufo/ext/platform/os_info.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 
 #define DS41_GPU_LOG_PREFIX "ds41: ROCm "
@@ -25,7 +25,8 @@
 namespace {
 
 struct ModelShard {
-  int fd;
+  gufo::platform::PlatformFile file;
+  const uint8_t* data;
   uint64_t offset;
   uint64_t size;
 };
@@ -45,7 +46,7 @@ uint64_t g_model_resident_weight_bytes;
 /* Placement for this model load, decided once from the registered weight size
  * against the device heap. */
 std::unique_ptr<gufo::hip::WeightAllocator> g_model_weight_alloc;
-int g_model_fd = -1;
+bool g_model_has_shards;
 const void* g_model_fd_host_base;
 std::vector<ModelShard> g_model_shards;
 int g_model_cache_full;
@@ -69,9 +70,9 @@ int hip_ok(hipError_t err, const char* what) {
 }
 
 double hip_wall_sec() {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (double)ts.tv_sec + (double)ts.tv_nsec * 1.0e-9;
+  return std::chrono::duration<double>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
 }
 
 void hip_model_load_progress_reset() {
@@ -85,7 +86,7 @@ void hip_model_load_progress_note(uint64_t cached_bytes) {
   const double now = hip_wall_sec();
   if (!g_model_load_progress_started) {
     g_model_load_progress_started = 1;
-    g_model_load_progress_tty = isatty(STDERR_FILENO) != 0;
+    g_model_load_progress_tty = gufo::platform::StderrIsTerminal();
     g_model_load_progress_next = (g_model_load_progress_tty ? 2ull : 16ull) *
                                  1024ull * 1024ull * 1024ull;
     g_model_load_progress_last = now;
@@ -189,7 +190,7 @@ char* hip_model_range_alloc(uint64_t bytes, const char* what) {
 const char* hip_model_range_ptr_from_fd(const void* model_map, uint64_t offset,
                                         uint64_t bytes, const char* what,
                                         bool wait) {
-  if (g_model_fd < 0 || bytes == 0)
+  if (!g_model_has_shards || bytes == 0)
     return NULL;
   if (g_model_fd_host_base != NULL && model_map != g_model_fd_host_base)
     return NULL;
@@ -202,9 +203,9 @@ const char* hip_model_range_ptr_from_fd(const void* model_map, uint64_t offset,
     std::vector<gufo::core::GgufMappedRegion> regions;
     for (const ModelShard& shard : g_model_shards) {
       regions.push_back(gufo::core::GgufMappedRegion{
-          .data = (const uint8_t*)model_map + shard.offset,
+          .data = shard.data,
           .size = static_cast<size_t>(shard.size),
-          .file_descriptor = shard.fd,
+          .file_descriptor = shard.file,
       });
     }
     g_model_uploader = gufo::hip::WeightUpload::Create(regions, &error);
@@ -307,7 +308,7 @@ int set_model_map(const void* model_map, uint64_t model_size) {
   g_model_host_base = model_map;
   g_model_registered_size = model_size;
   g_model_cache_full = 0;
-  if (g_model_fd >= 0 && g_model_fd_host_base == NULL) {
+  if (g_model_has_shards && g_model_fd_host_base == NULL) {
     g_model_fd_host_base = model_map;
   }
   return 1;
@@ -347,7 +348,7 @@ extern "C" void ds41_gpu_cleanup(void) {
   g_model_registered_size = 0;
   g_model_resident_weight_bytes = 0;
   g_model_weight_alloc.reset();
-  g_model_fd = -1;
+  g_model_has_shards = false;
   g_model_shards.clear();
   g_model_cache_full = 0;
 }
@@ -372,18 +373,17 @@ extern "C" const void* ds41_gpu_model_ptr(const void* model_map,
   return hip_model_range_ptr(model_map, offset, bytes, "tensor");
 }
 
-extern "C" int ds41_gpu_set_model_shards(const int* fds,
-                                         const uint64_t* offsets,
-                                         const uint64_t* sizes,
-                                         uint32_t count) {
-  if (!fds || !offsets || !sizes || count == 0)
+extern "C" int ds41_gpu_set_model_shards(
+    const gufo::platform::PlatformFile* files, const uint8_t* const* data,
+    const uint64_t* offsets, const uint64_t* sizes, uint32_t count) {
+  if (!files || !data || !offsets || !sizes || count == 0)
     return 0;
   g_model_shards.clear();
   for (uint32_t i = 0; i < count; i++) {
-    g_model_shards.push_back({fds[i], offsets[i], sizes[i]});
+    g_model_shards.push_back({files[i], data[i], offsets[i], sizes[i]});
   }
   g_model_uploader.reset();
-  g_model_fd = fds[0];
+  g_model_has_shards = true;
   g_model_fd_host_base = g_model_host_base;
   return 1;
 }

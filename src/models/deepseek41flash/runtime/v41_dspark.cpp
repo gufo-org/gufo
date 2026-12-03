@@ -1,9 +1,8 @@
 /* DeepSeek V4.1 Flash DSpark drafter; see v41_dspark.h. */
 #include "v41_dspark.h"
 
-#include <fcntl.h>
+#include <gufo/ext/platform/fs.hpp>
 #include <hip/hip_runtime_api.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cmath>
@@ -466,7 +465,7 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
   m->device_bytes = total;
   void* staging = nullptr;
   if (hipHostMalloc(&staging, kChunk) != hipSuccess) return false;
-  const int fd = m->file.shard_fd[0];
+  const gufo::platform::PlatformFile fd = m->file.shard_fd[0];
   bool ok = true;
   std::vector<uint16_t> half;
   std::vector<float> full;
@@ -474,7 +473,7 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
     const ds41_tensor* t = m->sources[i].src;
     ds41_dspark_tensor* dst = m->sources[i].dst;
     uint8_t* out = static_cast<uint8_t*>(m->device) + offsets[i];
-    const off_t at = (off_t)(t->abs_offset - m->file.shard_offset[0]);
+    const uint64_t at = t->abs_offset - m->file.shard_offset[0];
     if (q4_w2(m->sources[i])) {
       constexpr uint32_t kRowChunk = 32768;
       constexpr uint64_t kRowBytes = DS41_DSPARK_MARKOV_RANK * sizeof(uint16_t);
@@ -485,8 +484,8 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
       for (uint32_t r0 = 0; ok && r0 < DS41_N_VOCAB; r0 += kRowChunk) {
         const uint32_t rows = std::min(kRowChunk, DS41_N_VOCAB - r0);
         const uint64_t bytes = (uint64_t)rows * kRowBytes;
-        ok = pread(fd, staging, bytes,
-                   at + (off_t)((uint64_t)r0 * kRowBytes)) == (ssize_t)bytes &&
+        ok = gufo::platform::ReadFileAt(fd, staging, bytes,
+                                        at + (uint64_t)r0 * kRowBytes) == bytes &&
              hipMemcpy(tmp_dev, staging, bytes, hipMemcpyHostToDevice) ==
                  hipSuccess &&
              ds41_v41_quantize_markov_q4(
@@ -503,18 +502,18 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
     } else if (widen(m->sources[i])) {
       half.resize(t->elements);
       full.resize(t->elements);
-      ok = pread(fd, half.data(), t->bytes, at) == (ssize_t)t->bytes;
+      ok = gufo::platform::ReadFileAt(fd, half.data(), t->bytes, at) == t->bytes;
       for (uint64_t j = 0; ok && j < t->elements; j++) full[j] = half_to_float(half[j]);
       ok = ok && hipMemcpy(out, full.data(), t->elements * sizeof(float), hipMemcpyHostToDevice) == hipSuccess;
       dst->type = DS41_TENSOR_F32;
     } else {
       for (uint64_t done = 0; ok && done < t->bytes; done += kChunk) {
         const uint64_t bytes = std::min(kChunk, t->bytes - done);
-        ok = pread(fd, staging, bytes, at + (off_t)done) == (ssize_t)bytes &&
+        ok = gufo::platform::ReadFileAt(fd, staging, bytes, at + done) == bytes &&
              hipMemcpy(out + done, staging, bytes, hipMemcpyHostToDevice) == hipSuccess;
       }
     }
-    (void)posix_fadvise(fd, at, (off_t)t->bytes, POSIX_FADV_DONTNEED);
+    gufo::platform::Advise(fd, gufo::platform::AdviseHint::kDontNeed, at, t->bytes);
     dst->p = out;
   }
   (void)hipHostFree(staging);

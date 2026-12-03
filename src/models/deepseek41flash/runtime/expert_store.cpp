@@ -4,13 +4,12 @@
  * ranking that warms the cache, expert-pruned builds and histogram files. */
 #include "expert_store.h"
 
-#include <unistd.h>
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <gufo/ext/host_budget.hpp>
 #include <memory>
@@ -182,8 +181,9 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
     uint64_t h = 0xcbf29ce484222325ull;  // FNV-1a 64 over the routing biases
     for (uint32_t l = 0; l < DS41_N_LAYER; ++l) {
       const ds41_tensor* t = weights->layer[l].ffn_exp_probs_b;
+      const uint8_t* bytes = ds41_model_bytes(model, t->abs_offset);
       for (uint64_t i = 0; i < t->bytes; ++i)
-        h = (h ^ model->map[t->abs_offset + i]) * 0x100000001b3ull;
+        h = (h ^ bytes[i]) * 0x100000001b3ull;
     }
     for (const PrunedBuild* b : kPrunedBuilds)
       if (b->fingerprint == h && b->experts == owner->n_expert)
@@ -229,7 +229,8 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
     owner->headroom += (prefill_batch - kReserveBatch) * kReservePerToken;
   /* The histogram when it parses, otherwise the built-in ranking. */
   const char* source = nullptr;
-  if (histogram_path && access(histogram_path, F_OK) == 0) {
+  std::error_code exists_error;
+  if (histogram_path && std::filesystem::exists(histogram_path, exists_error)) {
     if (histogram_ranking(*owner, histogram_path, &policy.ranking))
       source = histogram_path;
     else

@@ -2,6 +2,7 @@
 #define GUFO_MODELS_DEEPSEEK_V41_FLASH_ROCM_RESIDENT_API_H_
 
 #include <cstdint>
+#include <gufo/ext/platform/mapped_file.hpp>
 
 /* Device setup and resident weight upload for the V4.1 runtime. Kernels are
  * declared in ds41_v41.h. */
@@ -18,14 +19,18 @@ void ds41_gpu_cleanup(void);
  * placement; 0 takes the whole registered mapping. Streamed experts and
  * disk-read tensors are not uploaded. */
 void ds41_gpu_set_resident_weight_bytes(uint64_t bytes);
-/* Registers the combined model mapping; weight ranges are uploaded later by
- * ds41_gpu_cache_model_range. */
+/* Registers the model; `model_map` identifies it in later calls and
+ * model_size is the extent of its combined shard layout. Weight ranges are
+ * uploaded later by ds41_gpu_cache_model_range. */
 int ds41_gpu_set_model_map_range(const void* model_map, uint64_t model_size,
                                  uint64_t map_offset, uint64_t map_size,
                                  uint64_t max_tensor_bytes);
-/* The GGUF shards inside the combined mapping, read through their files. */
-int ds41_gpu_set_model_shards(const int* fds, const uint64_t* offsets,
-                              const uint64_t* sizes, uint32_t count);
+/* The GGUF shards: each one's file, mapped bytes, and place in the combined
+ * layout. Weight ranges are read through the files. */
+int ds41_gpu_set_model_shards(const gufo::platform::PlatformFile* files,
+                              const uint8_t* const* data,
+                              const uint64_t* offsets, const uint64_t* sizes,
+                              uint32_t count);
 /* Uploads a weight range unless it is already resident. */
 int ds41_gpu_cache_model_range(const void* model_map, uint64_t model_size,
                                uint64_t offset, uint64_t bytes,

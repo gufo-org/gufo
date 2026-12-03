@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/platform/mapped_file.hpp>
 
 #include "model.h"
 #include "tensor_types.h"
@@ -100,15 +101,16 @@ struct ds41_tensor {
   uint64_t bytes;
 };
 
-/* A split GGUF is mapped as one contiguous read-only range: shard i starts at
- * shard_offset[i], so tensor abs_offset addresses the whole model and the
- * resident upload path sees a single map. */
+/* A split GGUF maps each shard on its own. Tensor abs_offset addresses one
+ * combined layout where shard i starts at shard_offset[i], with a gap between
+ * shards, so an offset names its shard and merged upload spans never cross a
+ * file; ds41_model_bytes() turns it into a host pointer. */
 struct ds41_model {
-  int fd;
-  const uint8_t* map;
-  uint64_t size;
+  uint64_t size;  // the combined layout's extent
   uint32_t n_shards;
-  int shard_fd[DS41_MAX_SHARDS];
+  gufo::platform::PlatformFile shard_fd[DS41_MAX_SHARDS];
+  gufo::platform::RawMappedFile shard_map[DS41_MAX_SHARDS];
+  const uint8_t* shard_data[DS41_MAX_SHARDS];
   uint64_t shard_offset[DS41_MAX_SHARDS];
   uint64_t shard_size[DS41_MAX_SHARDS];
   uint32_t version;
@@ -120,6 +122,13 @@ struct ds41_model {
   ds41_kv* kv;
   ds41_tensor* tensors;
 };
+
+/* The host bytes at abs_offset, which lies inside one shard. */
+inline const uint8_t* ds41_model_bytes(const ds41_model* m, uint64_t abs_offset) {
+  uint32_t s = 0;
+  while (s + 1 < m->n_shards && abs_offset >= m->shard_offset[s + 1]) s++;
+  return m->shard_data[s] + (abs_offset - m->shard_offset[s]);
+}
 
 struct ds41_layer_weights {
   ds41_tensor* hc_attn_fn;
