@@ -4245,8 +4245,10 @@ __global__ void __launch_bounds__(256) k_gu256(GP3 p, int rgn) {
         step(std::integral_constant<int, 1>{});
       __syncthreads();
       if (kb + 1 < NK) {
+        __builtin_amdgcn_s_setprio(3);  // as in g256_unit
         sstore();
         __syncthreads();
+        __builtin_amdgcn_s_setprio(0);
       }
     }
     const float esc = p.escale ? p.escale[e] : 1.f;
@@ -4395,8 +4397,13 @@ __device__ __forceinline__ void g256_unit(const GP3& p, int unit, int rgn,
       step(std::integral_constant<int, 1>{});
     __syncthreads();
     if (kb + 1 < NK) {
+      // The staging at high priority: it then slips in between the other
+      // block's WMMAs on the WGP instead of waiting behind them (gate/up
+      // replay 9.36 -> 9.10 ms NVFP4, 9.51 -> 9.01 ms Q8).
+      __builtin_amdgcn_s_setprio(3);
       sstore();
       __syncthreads();
+      __builtin_amdgcn_s_setprio(0);
     }
   }
   const float esc = p.escale ? p.escale[e] : 1.f;
