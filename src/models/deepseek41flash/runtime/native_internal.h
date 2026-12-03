@@ -38,21 +38,6 @@ struct ds41_engine {
   uint32_t prefill_batch;  // most tokens per prefill batch
   bool exact_prefill;      // no decoder SWA bounded replay
   float* image_bias;       // device [layer][expert], or NULL without vision
-  /* Direction adapter edits per layer: [0] the attention output, [1] the
-   * FFN output (shared expert, then the whole sum). k = 0 when none. */
-  ds41_v41_steer steer[DS41_N_LAYER][2];
-  float* steer_vectors;  // device, owns every steer[][] vector
-  /* LoRA terms per layer and DS41_LORA_* target (rank 0 when none). */
-  struct ds41_lora_site {
-    const float* a;
-    const float* b;
-    uint32_t rank, in, out;
-    float scale;
-  } lora[DS41_N_LAYER][DS41_N_LORA_TARGETS];
-  float* lora_buf;      // device, owns every lora[][] half
-  float* lora_t;        // device scratch, lora_t_rows rows of lora_max_rank
-  uint32_t lora_t_rows;
-  uint32_t lora_max_rank;
   /* Sessions whose latest frontier logits stay only on the device until read
    * or displaced by another session's evaluation. */
   ds41_session* dirty_logits[DS41_DECODER_MAX_JOINT];

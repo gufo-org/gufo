@@ -737,13 +737,6 @@ struct ds41_decoder : Activations {
    * arithmetic of a single-token evaluation; up to
    * DS41_V41_GEMV_MAX_TOKENS for joint evaluations of independent rows. */
   uint32_t decode_rows = kDecodeRows;
-  /* While block() runs a decode-sized batch, lora() leaves the up terms to
-   * the expand that consumes the sublayer output: [0] attention, [1] FFN
-   * (the shared expert's term, then the routed one). lora_t_used counts the
-   * rows of engine->lora_t they hold. */
-  bool lora_defer = false;
-  ds41_v41_lora_terms lora_up[2] = {};
-  uint64_t lora_t_used = 0;
   std::vector<int64_t> engram_history;
   /* Tokens of the prompt batch after the next evaluation (ds41_decoder_set_lookahead). */
   std::vector<int> lookahead;
@@ -1086,42 +1079,7 @@ struct Joint {
 
 /* Projections run over all n rows of d; the phases that depend on a
  * session's positions and state run per session of `joint`. */
-/* Adds layer il's LoRA term of `target` to the n rows of y: scale B (A x)
- * over `group` x rows per y row (routed slots with their expert ids). */
-bool lora(ds41_decoder* d, uint32_t il, uint32_t target, const void* x,
-          bool x_half, const int32_t* ids, uint32_t group, uint32_t n,
-          float* y) {
-  const auto& s = d->engine->lora[il][target];
-  if (!s.rank)
-    return true;
-  const uint64_t x_bytes = x_half ? sizeof(uint16_t) : sizeof(float);
-  if (d->lora_defer) {
-    /* block() checked that every term of the layer fits in lora_t. */
-    float* t = d->engine->lora_t + d->lora_t_used * d->engine->lora_max_rank;
-    d->lora_t_used += (uint64_t)n * group;
-    ds41_v41_lora_up_term& u =
-        target == DS41_LORA_ATTN_OUTPUT_B    ? d->lora_up[0].term[0]
-        : target == DS41_LORA_FFN_DOWN_SHEXP ? d->lora_up[1].term[0]
-                                             : d->lora_up[1].term[1];
-    u = {t, ids, s.b, group, s.rank, s.scale};
-    return ds41_v41_lora_down(x, x_half ? 1 : 0, ids, s.a, s.rank, s.in,
-                              n * group, t) == 0;
-  }
-  const uint32_t step = d->engine->lora_t_rows / group;
-  for (uint32_t r0 = 0; r0 < n; r0 += step) {
-    const uint32_t m = std::min(step, n - r0);
-    const uint64_t c0 = (uint64_t)r0 * group;
-    const int32_t* row_ids = ids ? ids + c0 : nullptr;
-    if (ds41_v41_lora_down(static_cast<const uint8_t*>(x) + c0 * s.in * x_bytes, x_half ? 1 : 0, row_ids, s.a,
-                           s.rank, s.in, m * group, d->engine->lora_t) ||
-        ds41_v41_lora_up(d->engine->lora_t, row_ids, group, s.b, s.rank, s.out, s.scale, m,
-                         y + (uint64_t)r0 * s.out))
-      return false;
-  }
-  return true;
-}
-
-/* Whether attention_body leaves the output projection's input oa as FP16
+/* Whether attention leaves the output projection's input oa as FP16
  * rows (a single batch on the matrix cores). */
 bool attention_oa_half(const ds41_decoder* d, const ds41_layer_weights* l, uint32_t n, const Joint* joint) {
   const ds41_tensor* wo_a = l->attn_output_a;
@@ -1131,7 +1089,7 @@ bool attention_oa_half(const ds41_decoder* d, const ds41_layer_weights* l, uint3
          dense_f16(wo_b->type, (uint32_t)(wo_b->elements / wo_b->dim[0]), (uint32_t)wo_b->dim[0], n);
 }
 
-bool attention_body(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
+bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const uint32_t ratio = ds41_layer_compress_ratio(il);
   const float* freq = layer_freq(d, il);
@@ -1339,14 +1297,6 @@ bool attention_body(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint
   return linear(d, l->attn_output_b, d->oa, d->attn_out, n);
 }
 
-/* The attention sublayer's output in attn_out, with the LoRA term of its
- * output projection. */
-bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
-  if (!attention_body(d, il, n, joint)) return false;
-  if (!d->engine->lora[il][DS41_LORA_ATTN_OUTPUT_B].rank) return true;
-  const bool oa_half = attention_oa_half(d, &d->engine->weights->layer[il], n, joint);
-  return lora(d, il, DS41_LORA_ATTN_OUTPUT_B, d->oa, oa_half, nullptr, 1, n, d->attn_out);
-}
 
 /* Batched routed projections on the FP16 matrix cores (ds41_v41_routed_f16). */
 bool routed_f16_type(int type) {
@@ -1428,9 +1378,7 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n, const 
              ds41_v41_swiglu(d->sg, d->su, nullptr, d->sm, n, DS41_N_FF_EXP, kSwigluLimit)) {
     return false;
   }
-  return linear(d, l->ffn_down_shexp, d->sm, d->sd, n) &&
-         lora(d, (uint32_t)(l - d->engine->weights->layer), DS41_LORA_FFN_DOWN_SHEXP, d->sm, false, nullptr, 1, n,
-              d->sd);
+  return linear(d, l->ffn_down_shexp, d->sm, d->sd, n);
 }
 
 /* Enqueues the next layer's router on this layer's FFN input (one layer
@@ -1903,17 +1851,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       return false;
   }
   /* The routed rows (down6) and the shared output (sd) are summed by block()'s hc expand. */
-  if (!d->engine->expert_store && !shared_moe(d, l, n, shared_x16)) return false;
-  /* The routed experts' LoRA terms go into sd, one row per token. */
-  return lora(d, il, DS41_LORA_FFN_DOWN_EXPS, f16_down ? static_cast<const void*>(mid16) : d->mid6, f16_down,
-              d->route_ids, DS41_N_EXPERT_USED, n, d->sd);
-}
-
-/* Layer il's direction adapter edits, [0] the attention output and [1] the
- * FFN output, or NULL when the layer has none. */
-const ds41_v41_steer* steer(const ds41_decoder* d, uint32_t il, int site) {
-  const ds41_v41_steer* s = &d->engine->steer[il][site];
-  return s->extra_k || s->total_k ? s : nullptr;
+  return d->engine->expert_store || shared_moe(d, l, n, shared_x16);
 }
 
 /* Tokens from which block() fuses the batched state passes. */
@@ -1929,8 +1867,6 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n, const J
   const float eps = DS41_RMS_EPS;
   const bool entered = mixed && *mixed;
   if (mixed) *mixed = false;
-  const ds41_v41_steer* steer_attn = steer(d, il, 0);
-  const ds41_v41_steer* steer_ffn = steer(d, il, 1);
   /* Batches read each state once for its mixes and collapse (the FFN's
    * after the attention expand); the collapse uses the pre-mix that was
    * known before the mix. */
@@ -1945,68 +1881,35 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n, const J
                                             kDim, eps, n) == 0) ||
         !sinkhorn(l->hc_attn_scale, l->hc_attn_base, d->pre[next], d->post, d->comb) ||
         !attention(d, il, n, joint) ||
-        ds41_v41_hc_state_pass_steer(d->attn_out, nullptr, 0, d->post, d->comb, d->h, d->h2, d->pre[next],
-                                     f32(d, l->ffn_norm), d->xn, f32(d, l->hc_ffn_fn), d->mixes, kHc, kDim, eps, n,
-                                     steer_attn) ||
+        ds41_v41_hc_state_pass(d->attn_out, nullptr, 0, d->post, d->comb, d->h, d->h2, d->pre[next],
+                               f32(d, l->ffn_norm), d->xn, f32(d, l->hc_ffn_fn), d->mixes, kHc, kDim, eps, n) ||
         !sinkhorn(l->hc_ffn_scale, l->hc_ffn_base, d->pre[prev], d->ffn_post, d->ffn_comb) || !moe(d, il, n))
       return false;
     if (!then)
-      return (!steer_ffn || ds41_v41_steer_rows(d->sd, d->down6, DS41_N_EXPERT_USED, kDim, n, steer_ffn) == 0) &&
-             ds41_v41_hc_expand_sum(d->down6, d->sd, DS41_N_EXPERT_USED, d->h2, d->ffn_post, d->ffn_comb, d->h, kHc,
+      return ds41_v41_hc_expand_sum(d->down6, d->sd, DS41_N_EXPERT_USED, d->h2, d->ffn_post, d->ffn_comb, d->h, kHc,
                                     kDim, n) == 0;
     /* The next layer's attention collapse uses this FFN's pre-mix. */
-    if (ds41_v41_hc_state_pass_steer(d->sd, d->down6, DS41_N_EXPERT_USED, d->ffn_post, d->ffn_comb, d->h2, d->h,
-                                     d->pre[prev], f32(d, then->attn_norm), d->xn, f32(d, then->hc_attn_fn), d->mixes,
-                                     kHc, kDim, eps, n, steer_ffn))
+    if (ds41_v41_hc_state_pass(d->sd, d->down6, DS41_N_EXPERT_USED, d->ffn_post, d->ffn_comb, d->h2, d->h,
+                               d->pre[prev], f32(d, then->attn_norm), d->xn, f32(d, then->hc_attn_fn), d->mixes,
+                               kHc, kDim, eps, n))
       return false;
     *mixed = true;
     return true;
   }
-  /* LoRA up terms join the expands (lora()); each layer's terms take at
-   * most 1 + 1 + DS41_N_EXPERT_USED rows of lora_t per token. */
-  const bool defer =
-      d->engine->lora_t && !steer_attn && !steer_ffn &&
-      (uint64_t)n * (2 + DS41_N_EXPERT_USED) <= d->engine->lora_t_rows;
-  d->lora_defer = defer;
-  d->lora_up[0] = d->lora_up[1] = {};
-  d->lora_t_used = 0;
-  struct Undefer {
-    ds41_decoder* d;
-    ~Undefer() { d->lora_defer = false; }
-  } undefer{d};
   /* Attention uses the pre-mix of the previous FFN (shifted mHC). When
    * `entered` is set, the previous layer's fused close already wrote d->xn. */
   if (!hc_mix(d, l->hc_attn_fn, l->hc_attn_scale, l->hc_attn_base, d->h,
               d->pre[next], d->post, d->comb, n) ||
       (!entered && ds41_v41_hc_collapse_norm(d->h, d->pre[prev], f32(d, l->attn_norm), d->xn,
                                              kHc, kDim, eps, n)) ||
-      !attention(d, il, n, joint) || !join_mix(d, n))
+      !attention(d, il, n, joint) || !join_mix(d, n) ||
+      ds41_v41_hc_expand_collapse_norm(d->attn_out, d->h, d->post, d->comb, d->h2, d->pre[next],
+                                       f32(d, l->ffn_norm), d->xn, kHc, kDim, eps, n))
     return false;
-  const bool fused_attn_close = !steer_attn && !d->lora_up[0].term[0].rank;
-  if (fused_attn_close) {
-    if (ds41_v41_hc_expand_collapse_norm(d->attn_out, d->h, d->post, d->comb, d->h2, d->pre[next],
-                                         f32(d, l->ffn_norm), d->xn, kHc, kDim, eps, n))
-      return false;
-  } else if (steer_attn
-                 ? ds41_v41_hc_expand_steer(nullptr, d->attn_out, 0, d->h, d->post,
-                                            d->comb, d->h2, kHc, kDim, n, steer_attn)
-                 : ds41_v41_hc_expand_lora(d->attn_out, d->h, d->post, d->comb, d->h2,
-                                           kHc, kDim, n, &d->lora_up[0])) {
-    return false;
-  }
   /* The FFN uses this layer's attention pre-mix; its own pre-mix feeds the next attention. */
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2, d->pre[prev], d->ffn_post, d->ffn_comb, n) ||
-      (!fused_attn_close &&
-       ds41_v41_hc_collapse_norm(d->h2, d->pre[next], f32(d, l->ffn_norm), d->xn, kHc, kDim, eps, n)) ||
       !moe(d, il, n) || !join_mix(d, n))
     return false;
-  if (steer_ffn)
-    return ds41_v41_hc_expand_steer(d->down6, d->sd, DS41_N_EXPERT_USED, d->h2, d->ffn_post, d->ffn_comb, d->h, kHc,
-                                    kDim, n, steer_ffn) == 0;
-  if (d->lora_up[1].term[0].rank || d->lora_up[1].term[1].rank)
-    return ds41_v41_hc_expand_sum_lora(d->down6, d->sd, DS41_N_EXPERT_USED,
-                                       d->h2, d->ffn_post, d->ffn_comb, d->h,
-                                       kHc, kDim, n, &d->lora_up[1]) == 0;
   if (then && mixed) {
     if (ds41_v41_hc_expand_sum_collapse_norm(d->down6, d->sd, DS41_N_EXPERT_USED, d->h2, d->ffn_post, d->ffn_comb,
                                              d->h, d->pre[prev], f32(d, then->attn_norm), d->xn, kHc, kDim, eps, n))
