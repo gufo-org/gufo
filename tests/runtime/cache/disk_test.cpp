@@ -1132,7 +1132,113 @@ void RetireKeepsInheritedPayload() {
   assert(!fs::exists(private_path(7)));
   assert(store.TryRetire({8}, 0) == DiskRetireResult::kRetired);
   assert(!fs::exists(chunk_path) && !fs::exists(private_path(8)));
+  store.CheckClaimsForTesting();
   assert(store.Stats().managed_bytes == 0);
+}
+// The claim index must agree with the tier across publication, retirement
+// and recovery: a shared chunk counts both owners, retiring one gives back
+// the private file and keeps the chunk, and a reopened store rebuilds the
+// same counts. Whether the claims gave their ledger bytes back is the
+// ledger snapshot asserted at the end of the suite.
+void ClaimIndexTracksOwners() {
+  Directory directory;
+  std::vector<std::uint8_t> chunk(8, 42);
+  std::array<std::uint8_t, 16> state{};
+  const auto publish = [&](DiskStore& store, unsigned checkpoint) {
+    auto m = Manifest();
+    m.checkpoint = {checkpoint};
+    m.tokens.resize(2);
+    m.components[0].chunks[0] = {Id(20), chunk.size(), DiskChecksum(chunk)};
+    m.components[0].tail.reset();
+    m.components[0].position.valid_rows = 2;
+    m.components[1].position.valid_rows = 2;
+    state[0] = checkpoint;
+    m.components[1].private_state =
+        DiskPayload{Id(checkpoint + 100), state.size(), DiskChecksum(state)};
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(20), chunk}, {true, Id(checkpoint + 100), state}}};
+    store.Publish(Id(checkpoint), m,
+                  std::span(buffers).subspan(checkpoint == 8 ? 1 : 0));
+  };
+  {
+    DiskStore store(ledger, directory.path, 1ULL << 30);
+    publish(store, 7);
+    store.CheckClaimsForTesting();
+    publish(store, 8);
+    store.CheckClaimsForTesting();
+    assert(store.TryRetire({7}, 0) == DiskRetireResult::kRetired);
+    store.CheckClaimsForTesting();
+  }
+  DiskStore reopened(ledger, directory.path, 1ULL << 30);
+  reopened.CheckClaimsForTesting();
+  assert(reopened.TryRetire({8}, 0) == DiskRetireResult::kRetired);
+  reopened.CheckClaimsForTesting();
+  assert(reopened.Stats().managed_bytes == 0);
+}
+// The rules keep their exact edges: a manifest that references one file
+// twice is refused - each reference claims its own row range, so the two
+// cannot agree on a geometry - and a private payload hit is an alias even
+// when its bytes match a chunk the manifest shares.
+void ClaimRulesRejectRepeatedAndAliasedRefs() {
+  Directory directory;
+  std::vector<std::uint8_t> chunk(8, 42);
+  std::array<std::uint8_t, 16> state{};
+  const auto base = [&](unsigned checkpoint) {
+    auto m = Manifest();
+    m.checkpoint = {checkpoint};
+    m.tokens.resize(2);
+    m.components[0].chunks[0] = {Id(20), chunk.size(), DiskChecksum(chunk)};
+    m.components[0].tail.reset();
+    m.components[0].position.valid_rows = 2;
+    m.components[1].position.valid_rows = 2;
+    state[0] = checkpoint;
+    m.components[1].private_state =
+        DiskPayload{Id(checkpoint + 100), state.size(), DiskChecksum(state)};
+    return m;
+  };
+  const std::array<std::uint8_t, 16> empty_state{};
+  DiskStore store(ledger, directory.path, 1ULL << 30);
+  {
+    const auto m = base(7);
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(20), chunk}, {true, Id(107), state}}};
+    store.Publish(Id(700), m, buffers);
+  }
+  store.CheckClaimsForTesting();
+  {
+    auto aliased = base(8);
+    aliased.components[1].private_state = aliased.components[0].chunks[0];
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(20), chunk}, {true, Id(108), empty_state}}};
+    bool rejected = false;
+    try {
+      store.Publish(Id(800), aliased, buffers);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+    store.CheckClaimsForTesting();
+  }
+  {
+    auto doubled = base(8);
+    doubled.components[0].chunks.push_back(doubled.components[0].chunks[0]);
+    state[0] = 8;
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(20), chunk}, {true, Id(108), state}}};
+    bool rejected = false;
+    try {
+      store.Publish(Id(800), doubled, buffers);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+    store.CheckClaimsForTesting();
+  }
+  store.CheckClaimsForTesting();
+  const auto chunk_path = directory.path / "v2/chunks" / DiskFileName(Id(20));
+  assert(store.TryRetire({7}, 0) == DiskRetireResult::kRetired);
+  store.CheckClaimsForTesting();
+  assert(!fs::exists(chunk_path));
 }
 }  // namespace
 // A window manifest lists the chunks from its window's first row, uses the
@@ -1544,6 +1650,8 @@ int main() {
   CapacityBeforePayloadReads();
   VerifiedDependencies();
   RetireKeepsInheritedPayload();
+  ClaimIndexTracksOwners();
+  ClaimRulesRejectRepeatedAndAliasedRefs();
   RootSymlinks();
   ParentPathResolution();
   MetadataAdmission();

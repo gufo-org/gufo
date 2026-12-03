@@ -494,8 +494,9 @@ other GPU servers share the machine, such as an image or speech server, set an
 explicit `--cache-ram-bytes` that leaves room for their peak use; starting
 them first only accounts for what they hold at that moment.
 The RAM cache budget includes the cache's own metadata, including disk-tier
-metadata: the in-RAM manifests, catalog records, dependency maps and token
-tries of every disk checkpoint, including checkpoints recovered at startup.
+metadata: the in-RAM manifests, catalog records, dependency maps, token
+tries and the store's per-file claim rows of every disk checkpoint,
+including checkpoints recovered at startup.
 The **disk metadata allowance** bounds that disk share at
 `max(budget / 32, 16 MiB)`, so a 1 GiB budget allows 32 MiB and a 16 GiB
 budget 512 MiB.

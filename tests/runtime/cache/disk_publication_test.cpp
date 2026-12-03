@@ -469,6 +469,7 @@ void RecoveryAndUnknowns() {
   assert(pin);
   store.ReclaimOrphans();
   store.WaitForReclamation();
+  store.CheckClaimsForTesting();
   CheckPublished(store, dir.path);
   assert(fs::exists(chunks / "notes") &&
          fs::is_directory(chunks / DiskFileName(Id(200))));
@@ -495,6 +496,10 @@ void LedgerFailures() {
           assert(Managed(dir.path) == 0);
         }
         local.ClearFaults();
+        // A publication that failed partway through claim registration must
+        // leave no row behind: the cross-check reads the table against the
+        // entries the store kept.
+        store.CheckClaimsForTesting();
       }
       assert(local.Snapshot().ram_bytes == 0);
       if (completed)

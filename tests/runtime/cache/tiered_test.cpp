@@ -950,14 +950,21 @@ void CatalogMetadataTracksAdmissionAndRetirement() {
   assert(catalog.MetadataBytes() < unique + 4 * 2048 + 1024);
   // Retirement releases what the catalog counted for the entry, apart from
   // the store's entry slot, which stays as vector capacity, within the bound
-  // the catalog assumes for the store's private availability record.
+  // the catalog assumes for the store's private availability record. The
+  // ledger releases one more thing the catalog does not count: the claim row
+  // of the entry's payload file, which this retirement was the last owner
+  // of. kClaimRowBound bounds that row (kClaimBytes in disk.cpp, ~224 B
+  // today) the way this test bounds every other store-side residue.
+  const std::size_t kClaimRowBound = 1024;
   while (catalog.Size()) {
     const auto counted = catalog.MetadataBytes();
     const auto charged = s.Metadata();
     assert(catalog.EvictOne());
     const auto released = charged - s.Metadata();
     const auto uncounted = counted - catalog.MetadataBytes();
-    assert(released <= uncounted && uncounted - released <= 128);
+    const std::size_t over = released > uncounted ? released - uncounted : 0;
+    const std::size_t under = uncounted > released ? uncounted - released : 0;
+    assert(over <= kClaimRowBound && under <= 128);
   }
   assert(catalog.MetadataBytes() == 0);
 }

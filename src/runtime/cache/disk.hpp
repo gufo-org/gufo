@@ -427,6 +427,8 @@ public:
   void WaitForReclamation();
 #ifdef GUFO_CACHE_TESTING
   void SetCrashHook(std::function<void(DiskPublicationStep)>);
+  // Throws if the claim index drifted from a full walk of the tier.
+  void CheckClaimsForTesting() const;
   // Current-thread scope around reference validation, after filesystem
   // discovery. Both notifications are nonthrowing, including during unwind.
   static void SetReferenceValidationHook(void (*)(bool entering) noexcept);
