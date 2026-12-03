@@ -1,5 +1,6 @@
-#include "src/serving/vision/video_jobs.hpp"
+#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -594,6 +595,137 @@ void TestRunnerOutputBoundary(const std::filesystem::path& root) {
         "runner output rejection preserves the external target");
 }
 
+// The MiniMax H3 provider, with hooks that throw while their switch is set.
+gufo::ext::VideoProvider real_provider;
+std::atomic<bool> duration_throws{false};
+std::atomic<bool> report_throws{false};
+std::atomic<bool> telemetry_throws{false};
+
+std::optional<int> FaultyDuration(std::string_view seconds,
+                                  std::string* error) {
+  if (duration_throws) {
+    throw std::runtime_error("duration failed");
+  }
+  return real_provider.resolve_duration_frames(seconds, error);
+}
+
+std::string FaultyReport(const gufo::ext::VideoParameters& parameters,
+                         std::uint64_t seed, std::string_view prompt_sha256) {
+  if (report_throws) {
+    throw std::runtime_error("report failed");
+  }
+  return real_provider.parameters_json(parameters, seed, prompt_sha256);
+}
+
+std::string FaultyTelemetry(const VideoTelemetry& telemetry) {
+  if (telemetry_throws) {
+    throw std::runtime_error("telemetry failed");
+  }
+  return real_provider.telemetry_json(telemetry);
+}
+
+std::size_t Entries(const std::filesystem::path& root) {
+  return static_cast<std::size_t>(
+      std::distance(std::filesystem::directory_iterator(root),
+                    std::filesystem::directory_iterator()));
+}
+
+// Provider hooks that throw: a report or telemetry fails its job, a
+// duration fails the Create that needs it, and at a restart it stops
+// recovery with every job directory kept.
+void TestProviderFailures(const std::filesystem::path& root) {
+  real_provider = *gufo::ext::FindVideoProvider("minimax-h3");
+  auto faulty = real_provider;
+  faulty.resolve_duration_frames = FaultyDuration;
+  faulty.parameters_json = FaultyReport;
+  faulty.telemetry_json = FaultyTelemetry;
+  gufo::ext::RegisterVideoProvider(faulty);
+  FakeRunner runner;
+  const auto options = [&] {
+    return VideoJobServiceOptions{
+        .model_root = "/models/h3",
+        .source_manifest = "/manifest.json",
+        .storage_root = root,
+        .queue_capacity = 1,
+        .artifact_ttl = std::chrono::hours(1),
+        .validate_model_inventory = false,
+        .id_factory = NextId,
+        .now = [] { return 7000; },
+        .runner =
+            [&](const VideoRequest& request, const CancellationCheck& check,
+                VideoProgress progress, void* opaque, VideoTelemetry* telemetry,
+                std::string* error) {
+              return runner.Run(request, check, progress, opaque, telemetry,
+                                error);
+            },
+    };
+  };
+  const auto finished = [](VideoJobService& service, const std::string& id) {
+    WaitUntil(
+        [&] {
+          const auto job = service.Get(id).job;
+          return job && job->status != VideoJobStatus::kQueued &&
+                 job->status != VideoJobStatus::kInProgress;
+        },
+        "job did not finish");
+    return *service.Get(id).job;
+  };
+  std::string kept;
+  {
+    VideoJobService service(options());
+    Check(service.ready(), service.initialization_error());
+    report_throws = true;
+    auto created = service.Create(Mp4Request("report"));
+    Check(created.job.has_value(), "job with a failing report admitted");
+    auto job = finished(service, created.job->id);
+    report_throws = false;
+    Check(job.status == VideoJobStatus::kFailed &&
+              job.error_message == "cannot persist video job parameters",
+          "a report the provider cannot make fails the job");
+    Check(runner.calls == 0, "a job without a report does not run");
+    telemetry_throws = true;
+    created = service.Create(Mp4Request("telemetry"));
+    runner.WaitForCalls(1);
+    runner.Release();
+    job = finished(service, created.job->id);
+    telemetry_throws = false;
+    Check(job.status == VideoJobStatus::kFailed &&
+              job.error_message == "cannot persist video job telemetry",
+          "telemetry the provider cannot make fails the job");
+    duration_throws = true;
+    bool threw = false;
+    try {
+      (void)service.Create(Mp4Request("duration"));
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    duration_throws = false;
+    Check(threw, "Create rethrows the provider's failure");
+    created = service.Create(Mp4Request("kept"));
+    Check(created.job.has_value(), "job after the failures admitted");
+    kept = created.job->id;
+    Check(finished(service, kept).status == VideoJobStatus::kCompleted,
+          "job after the failures completes");
+  }
+  const std::size_t stored = Entries(root);
+  duration_throws = true;
+  bool threw = false;
+  try {
+    const VideoJobService restarted(options());
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  duration_throws = false;
+  Check(threw, "a restart rethrows the provider's failure");
+  Check(Entries(root) == stored, "a failing provider removes no job directory");
+  VideoJobService restarted(options());
+  Check(restarted.ready(), restarted.initialization_error());
+  const auto lookup = restarted.Get(kept);
+  Check(lookup.job && lookup.job->status == VideoJobStatus::kCompleted,
+        "the completed job is recovered once the provider works");
+  gufo::ext::RegisterVideoProvider(real_provider);
+}
+
 }  // namespace
 
 void minimax_h3_register(gufo::ext::Registry&);
@@ -613,6 +745,7 @@ int main() {
   TestRecoveryHardening(base / "recovery-hardening");
   TestRunnerExceptionRecovery(base / "runner-exception");
   TestRunnerOutputBoundary(base / "runner-output-boundary");
+  TestProviderFailures(base / "provider-failures");
   std::filesystem::remove_all(base, ignored);
   std::cout << "Video job lifecycle tests passed.\n";
   return 0;

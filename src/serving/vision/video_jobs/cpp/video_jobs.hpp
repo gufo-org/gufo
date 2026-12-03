@@ -1,3 +1,6 @@
+// The MiniMax H3 video job service for C++ callers. The queue, the job
+// directories and recovery run in Rust (include/gufo/video_jobs.h); this
+// side keeps the provider, the runner and each job's prompt.
 #ifndef GUFO_SERVER_VIDEO_JOBS_HPP_
 #define GUFO_SERVER_VIDEO_JOBS_HPP_
 
