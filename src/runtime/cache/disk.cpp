@@ -5,10 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <chrono>
 #include <condition_variable>
-#include <cstring>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -598,35 +596,21 @@ struct DiskStore::Impl {
   std::map<std::pair<bool, DiskFileIdKey>, VerifiedFile> verified;
   using Key = std::pair<bool, DiskFileIdKey>;
   struct KeyHash {
-    // Hashes the way the catalog's reverse index does, through the id whose
-    // big-endian words the key holds, so a file lands in the same bucket
-    // here as there; the private flag keeps a private payload and a chunk
-    // of the same id apart.
+    // Mixes the key's two words directly, with the finaliser DiskFileHash
+    // applies to the id's bytes; the private flag keeps a private payload
+    // and a chunk of the same id apart.
     std::size_t operator()(const Key& key) const noexcept {
-      return static_cast<std::size_t>(DiskFileHash(IdOf(key.second)) ^
-                                      (key.first ? 0x9e3779b97f4a7c15ULL : 0));
-    }
-
-  private:
-    // Inverts DiskFileKey: the two words return to the id's bytes, written
-    // big-endian like the read that produced them.
-    static DiskFileId IdOf(const DiskFileIdKey& key) noexcept {
-      DiskFileId id{};
-      const std::uint64_t words[2] = {key.high, key.low};
-      for (std::size_t half = 0; half < 2; ++half) {
-        std::uint64_t word = words[half];
-        if constexpr (std::endian::native == std::endian::little) {
-#if defined(__GNUC__) || defined(__clang__)
-          word = __builtin_bswap64(word);
-#else
-          std::uint64_t swapped{};
-          for (std::uint64_t byte{}; byte < 8; ++byte)
-            swapped |= ((word >> (8 * byte)) & 0xffU) << (8 * (7 - byte));
-#endif
-        }
-        std::memcpy(id.data() + 8 * half, &word, sizeof word);
-      }
-      return id;
+      const auto finalise = [](std::uint64_t x) noexcept {
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        return x ^ (x >> 31);
+      };
+      return static_cast<std::size_t>(
+          finalise(key.second.high) ^
+          finalise(key.second.low + 0x9e3779b97f4a7c15ULL) ^
+          (key.first ? 0x9e3779b97f4a7c15ULL : 0));
     }
   };
   // What a later publication must agree with about one payload file, held
@@ -710,8 +694,13 @@ struct DiskStore::Impl {
       if (it == claims.end())
         continue;
       if (--it->second.owners == 0)
-        claims.erase(it);  // the charge returns with the node
+        EraseClaim(it);
     }
+  }
+  // Frees the row before its charge, as the catalog releases its records.
+  void EraseClaim(decltype(claims)::iterator it) noexcept {
+    auto charge = std::move(it->second.charge);
+    auto node = claims.extract(it);
   }
   // Retires one manifest's references; called with the index lock held
   // together with the entry's removal, and reports which payload files lost
@@ -731,7 +720,7 @@ struct DiskStore::Impl {
       }
       if (--it->second.owners == 0) {
         gone.emplace_back(is_private, file);
-        claims.erase(it);  // the charge returns with the node
+        EraseClaim(it);
       }
     });
     return gone;
@@ -904,6 +893,8 @@ struct DiskStore::Impl {
       auto charge = std::move(node.mapped().charge);
       node = {};
     }
+    while (!claims.empty())
+      EraseClaim(claims.begin());
   }
   // The charge a decoded manifest of `plan` keeps beside its tokens, and the
   // tokens' own, which kSeparate holds apart: retained = manifest + tokens.
@@ -1093,11 +1084,14 @@ struct DiskStore::Impl {
         ++stats.rejected_manifests;
       return remove;
     });
-    // Rebuild the claim index from the surviving entries only: the local map
-    // above saw every entry, rejected ones included, and a rejected first
-    // claim must not become the row later publications agree with. This is
-    // the member, not the local map it shadows.
-    this->claims.clear();
+    // Rebuild the claim index from the surviving entries only: the working
+    // map above saw every entry, rejected ones included, and a rejected first
+    // claim must not become the row later publications agree with. The
+    // working map and its charge go first, map before charge, so the rows do
+    // not stack on its peak.
+    recovered_claims.clear();
+    working = {};
+    claims.clear();
     for (const auto& entry : entries)
       IndexClaimRefs(*entry.manifest_, nullptr);
   }
@@ -2474,7 +2468,14 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
   // dependencies untouched until the manifest-directory barrier succeeds.
   auto retired = std::move(*it);
   entries.erase(it);
-  const auto gone_claims = UnlinkClaimRefs(*retired.manifest_);
+  std::vector<std::pair<bool, DiskFileId>> gone_claims;
+  try {
+    gone_claims = UnlinkClaimRefs(*retired.manifest_);
+  } catch (...) {
+    // The entry left the index but its counts did not all follow.
+    recovery_required = true;
+    throw;
+  }
   index_guard.unlock();
   try {
     Remove(manifests, DiskFileName(retired.file_));
