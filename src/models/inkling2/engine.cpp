@@ -262,6 +262,12 @@ struct Engine::Impl {
   float *cur, *prelude, *bankout;
   float* blocks[6];
   float* bank[4];
+  // F16 copies of the finished blocks, the bank and the bank's end state: the
+  // mixes read them instead (half the bytes; the mixes' outputs are rounded
+  // to F16 for the GEMMs anyway). Swapped together with their F32 buffers.
+  void* blocks16[6];
+  void* bank16[4];
+  void* bankout16;
   float *mixed, *ctl[3], *in[3], *msgs, *msgs_next, *minv[2], *xinv, *gate64;
   float *Qb, *Kb, *Vb, *Rb, *Gb, *Sb, *Ob, *AOp, *AO, *h, *hn, *mixf, *rlog,
       *wts;
@@ -525,6 +531,13 @@ struct Engine::Impl {
       Check(hipMemcpyAsync(PrefillFeatures(), p_feat_spill, fb,
                            hipMemcpyDeviceToDevice, s),
             "unspill");
+    // The F16 copies the mixes read (other sessions used those buffers).
+    const std::size_t n = static_cast<std::size_t>(T) * kEmbd;
+    for (int i = 0; i < nblocks; ++i)
+      fs::CvtF16(s, blocks[i], blocks16[i], n);
+    for (int i = 0; i < 4; ++i)
+      fs::CvtF16(s, bank[i], bank16[i], n);
+    fs::CvtF16(s, bankout, bankout16, n);
   }
   /// Called after every visit unit; yields at the group boundaries. `mid`:
   /// transient activations are live (inside a ubatch), so they are spilled
@@ -664,6 +677,11 @@ struct Engine::Impl {
       b = NewBuf(u * kEmbd);
     for (auto& b : bank)
       b = NewBuf(u * kEmbd);
+    for (auto& b : blocks16)
+      b = NewBuf(u * kEmbd / 2);
+    for (auto& b : bank16)
+      b = NewBuf(u * kEmbd / 2);
+    bankout16 = NewBuf(u * kEmbd / 2);
     mixed = NewBuf(u * 3 * kEmbd);
     for (auto& b : ctl)
       b = NewBuf(u * kEmbd);
@@ -982,8 +1000,10 @@ struct Engine::Impl {
 
   kk::MixStates States(const float* last, int extra_blocks_from = 0) {
     kk::MixStates st{};
-    for (int i = extra_blocks_from; i < nblocks; ++i)
+    for (int i = extra_blocks_from; i < nblocks; ++i) {
+      st.h16[st.n] = blocks16[i];
       st.ptr[st.n++] = blocks[i];
+    }
     st.ptr[st.n++] = last;
     return st;
   }
@@ -1044,8 +1064,10 @@ struct Engine::Impl {
       if (!msg) {
         fs::MixJob mj{};
         kk::MixStates st = States(cur);
-        for (int i = 0; i < st.n; ++i)
+        for (int i = 0; i < st.n; ++i) {
+          mj.sh[mj.n] = st.h16[i];
           mj.st[mj.n++] = st.ptr[i];
+        }
         mj.query = DF(L.attn_res_query);
         mj.nq = nq;
         mj.ntok = T;
@@ -1305,6 +1327,8 @@ struct Engine::Impl {
       AO += d;
       for (float*& b : blocks)  // the spare ones too: the swaps below
         b += d;                 // move them into cur and AO
+      for (void*& b : blocks16)
+        b = static_cast<std::uint16_t*>(b) + d;
     };
     if (skip > 0) {
       shift(static_cast<std::ptrdiff_t>(soff));
@@ -1347,6 +1371,8 @@ struct Engine::Impl {
       // the attention output. Nothing before this point writes `cur`, so
       // swapping buffers replaces two copies.
       std::swap(cur, blocks[nblocks++]);
+      fs::CvtF16(s, blocks[nblocks - 1], blocks16[nblocks - 1],
+                 static_cast<std::size_t>(T) * kEmbd);
       std::swap(cur, AO);
     }
     // ffn_inp = cur
@@ -1359,8 +1385,10 @@ struct Engine::Impl {
     if (!msg) {
       fs::MixJob mj{};
       kk::MixStates st = States(cur);
-      for (int i = 0; i < st.n; ++i)
+      for (int i = 0; i < st.n; ++i) {
+        mj.sh[mj.n] = st.h16[i];
         mj.st[mj.n++] = st.ptr[i];
+      }
       mj.query = DF(L.ffn_res_query);
       mj.nq = 1;
       mj.ntok = T;
@@ -2480,9 +2508,12 @@ struct Engine::Impl {
       if (pass > 0) {
         // The previous pass's core blocks and end state become the message bank
         // (buffer swaps).
-        for (int i = prelude_n + 1; i < nblocks; ++i)
+        for (int i = prelude_n + 1; i < nblocks; ++i) {
+          std::swap(blocks16[i], bank16[bank_n]);
           std::swap(blocks[i], bank[bank_n++]);
+        }
         std::swap(cur, bankout);
+        fs::CvtF16(s, bankout, bankout16, static_cast<std::size_t>(T) * kEmbd);
         kk::Copy(s, prelude, cur, T * kEmbd);
         nblocks = prelude_n;
       }
@@ -2494,8 +2525,11 @@ struct Engine::Impl {
         Check(hipEventRecord(ev_bank, s), "msgs");
         Check(hipStreamWaitEvent(ps, ev_bank, 0), "msgs");
         kk::MixStates st{};
-        for (int i = 0; i < bank_n; ++i)
+        for (int i = 0; i < bank_n; ++i) {
+          st.h16[st.n] = bank16[i];
           st.ptr[st.n++] = bank[i];
+        }
+        st.h16[st.n] = bankout16;
         st.ptr[st.n++] = bankout;
         // Long ubatches also take the messages' inverse RMS from the mix
         // (the controllers' gates then skip that half of their prologue); on
@@ -2569,8 +2603,11 @@ struct Engine::Impl {
     const std::size_t out_off = static_cast<std::size_t>(out_from) * kEmbd;
     {
       kk::MixStates st = States(cur);
-      for (int i = 0; i < st.n; ++i)
+      for (int i = 0; i < st.n; ++i) {
         st.ptr[i] += out_off;
+        if (st.h16[i])
+          st.h16[i] = static_cast<const std::uint16_t*>(st.h16[i]) + out_off;
+      }
       kk::Mix(s, st, DF(w->output_res_query), 1, kEmbd, out_n, mixf,
               cfg->rms_eps, nullptr);
     }

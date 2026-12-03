@@ -61,6 +61,9 @@ void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
 struct MixStates {
   const float* ptr[8];
   int n;
+  /// Optional F16 copies of the states ([T][dim] _Float16), read instead of
+  /// `ptr` (dim 2304).
+  const void* h16[8] = {};
 };
 /// `out16`: write the rows as F16 there instead of `out` (dim 2304; the
 /// inverse RMS is then summed from the F16 values).

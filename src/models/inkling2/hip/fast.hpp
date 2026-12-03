@@ -175,6 +175,7 @@ void RowsLinearSample(hipStream_t s, const LinearSampleArgs& a);
 /// block per query row.
 struct MixJob {
   const float* st[8];
+  const void* sh[8] = {};  // optional F16 copies of the states, read instead
   int n;
   const float* query;  // [nq][2304]
   float* out;          // [nq][2304]

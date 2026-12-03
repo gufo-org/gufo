@@ -519,10 +519,20 @@ __global__ void __launch_bounds__(256)
   const float fdim = static_cast<float>(dim);
   if (wid < st.n) {
     const float* xr = st.ptr[wid] + static_cast<size_t>(t) * D;
+    const _Float16* xh =
+        st.h16[wid] ? static_cast<const _Float16*>(st.h16[wid]) +
+                          static_cast<size_t>(t) * D
+                    : nullptr;
     float x[M];
+    if (xh) {
 #pragma unroll
-    for (int m = 0; m < M; ++m)
-      x[m] = xr[lane + kWave * m];
+      for (int m = 0; m < M; ++m)
+        x[m] = static_cast<float>(xh[lane + kWave * m]);
+    } else {
+#pragma unroll
+      for (int m = 0; m < M; ++m)
+        x[m] = xr[lane + kWave * m];
+    }
     float ss = 0.f;
 #pragma unroll
     for (int m = 0; m < M; ++m)
@@ -559,11 +569,20 @@ __global__ void __launch_bounds__(256)
   __syncthreads();
   float x[R][8];
 #pragma unroll
-  for (int r = 0; r < R; ++r)
+  for (int j = 0; j < 8; ++j)
+    if (j < st.n) {
+      const size_t e0 = static_cast<size_t>(t) * D + threadIdx.x;
+      if (st.h16[j]) {
+        const _Float16* hp = static_cast<const _Float16*>(st.h16[j]) + e0;
 #pragma unroll
-    for (int j = 0; j < 8; ++j)
-      if (j < st.n)
-        x[r][j] = st.ptr[j][static_cast<size_t>(t) * D + threadIdx.x + 256 * r];
+        for (int r = 0; r < R; ++r)
+          x[r][j] = static_cast<float>(hp[256 * r]);
+      } else {
+#pragma unroll
+        for (int r = 0; r < R; ++r)
+          x[r][j] = st.ptr[j][e0 + 256 * r];
+      }
+    }
   for (int q = 0; q < nq; ++q) {
     float c[8];
 #pragma unroll

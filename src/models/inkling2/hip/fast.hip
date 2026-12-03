@@ -1724,6 +1724,10 @@ __global__ void __launch_bounds__(256) k_conv_resid(ConvResidArgs a) {
     conv_resid_elem(a, c, blockIdx.z);
 }
 
+typedef _Float16 v4h __attribute__((ext_vector_type(4)));
+__device__ __forceinline__ float4 h4f(v4h v) {
+  return make_float4((float)v[0], (float)v[1], (float)v[2], (float)v[3]);
+}
 // Attention-residual mix, one block (18 waves = 576 threads = 2304/4) per query
 // row. Optional prologue: the previous op's post-conv + residual (single-row
 // jobs); optional epilogue: RMS norm with weights.
@@ -1739,11 +1743,24 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
   const float* qv = j.query + (size_t)q * 2304;
   if (wave < j.n) {
     const float4* xp = (const float4*)(j.st[wave] + toff);
+    const v4h* xh =
+        j.sh[wave] ? (const v4h*)((const _Float16*)j.sh[wave] + toff) : nullptr;
     const float4* qp = (const float4*)qv;
     float ss = 0.f, d = 0.f;
+    float4 xv[18];
+    if (xh) {
+#pragma unroll
+      for (int i = 0; i < 18; ++i)
+        xv[i] = h4f(xh[lane + 32 * i]);
+    } else {
+#pragma unroll
+      for (int i = 0; i < 18; ++i)
+        xv[i] = xp[lane + 32 * i];
+    }
 #pragma unroll
     for (int i = 0; i < 18; ++i) {
-      const float4 x = xp[lane + 32 * i], y = qp[lane + 32 * i];
+      const float4 x = xv[i];
+      const float4 y = qp[lane + 32 * i];
       ss += x.x * x.x + x.y * x.y + x.z * x.z + x.w * x.w;
       d += x.x * y.x + x.y * y.y + x.z * y.z + x.w * y.w;
     }
@@ -1772,7 +1789,11 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
   const int i = threadIdx.x;
   float4 a = make_float4(0.f, 0.f, 0.f, 0.f);
   for (int k = 0; k < j.n; ++k) {
-    const float4 x = ((const float4*)(j.st[k] + toff))[i];
+    float4 x;
+    if (j.sh[k])
+      x = h4f(((const v4h*)((const _Float16*)j.sh[k] + toff))[i]);
+    else
+      x = ((const float4*)(j.st[k] + toff))[i];
     a.x += sc[k] * x.x;
     a.y += sc[k] * x.y;
     a.z += sc[k] * x.z;
