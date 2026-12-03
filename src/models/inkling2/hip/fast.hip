@@ -4192,9 +4192,10 @@ __global__ void __launch_bounds__(256) k_gu256(GP3 p, int rgn) {
         raw[7] = c.z;
         raw[8] = c.w;
       }
+      if (xr < n)  // as in g256_unit
 #pragma unroll
-      for (int q = 0; q < 8; q++)
-        xa[q] = *(const v8hx*)(xrow + kb * 64 + 8 * q);
+        for (int q = 0; q < 8; q++)
+          xa[q] = *(const v8hx*)(xrow + kb * 64 + 8 * q);
     };
     auto sstore = [&]() {
       _Float16* dst = &Ws[wr * STR + 32 * wh];
@@ -4212,9 +4213,10 @@ __global__ void __launch_bounds__(256) k_gu256(GP3 p, int rgn) {
             dq_q8_16((v4u){raw[5], raw[6], raw[7], raw[8]}, d);
       }
       _Float16* xd = &Xs[xr * STR];
+      if (xr < n)
 #pragma unroll
-      for (int q = 0; q < 8; q++)
-        *(v8hx*)(xd + 8 * q) = xa[q];
+        for (int q = 0; q < 8; q++)
+          *(v8hx*)(xd + 8 * q) = xa[q];
     };
     v8f facc[4][2][2];  // [token tile][channel tile][gate, up]
 #pragma unroll
@@ -4343,9 +4345,12 @@ __device__ __forceinline__ void g256_unit(const GP3& p, int unit, int rgn,
       raw[7] = c.z;
       raw[8] = c.w;
     }
+    // Rows past the item are not staged: a WMMA output row reads only its
+    // own A row, and the epilogue drops those rows.
+    if (xr < n)
 #pragma unroll
-    for (int q = 0; q < 8; q++)
-      xa[q] = *(const v8hx*)(xrow + kb * 64 + 8 * q);
+      for (int q = 0; q < 8; q++)
+        xa[q] = *(const v8hx*)(xrow + kb * 64 + 8 * q);
   };
   auto sstore = [&]() {
     _Float16* dst = &Ws[wr * STR + 32 * wh];
@@ -4365,9 +4370,10 @@ __device__ __forceinline__ void g256_unit(const GP3& p, int unit, int rgn,
           dq_q8_16((v4u){raw[5], raw[6], raw[7], raw[8]}, d);
     }
     _Float16* xd = &Xs[xr * STR];
+    if (xr < n)
 #pragma unroll
-    for (int q = 0; q < 8; q++)
-      *(v8hx*)(xd + 8 * q) = xa[q];
+      for (int q = 0; q < 8; q++)
+        *(v8hx*)(xd + 8 * q) = xa[q];
   };
   v8f facc[4][4];  // [token tile][16-row tile]
 #pragma unroll
