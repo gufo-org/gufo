@@ -24,6 +24,10 @@
 
 #include "src/models/inkling2/config.hpp"
 
+namespace gufo::hip {
+class TransferStream;
+}
+
 namespace gufo::models::inkling2 {
 
 class Session;
@@ -131,24 +135,32 @@ private:
 
 /// The only code that touches a Session's buffers for the cache: row ranges in
 /// and out (with the ring arithmetic of the window visits), conv history,
-/// logits and the frontier. Synchronous (copies on the engine's default
-/// stream); the engine mutex is NOT taken, so these are safe from the guard
-/// callbacks inside Forward and from capture threads of an idle slot.
+/// logits and the frontier. The engine mutex is NOT taken, so these are safe
+/// from the guard callbacks inside Forward and from capture threads of an
+/// idle slot.
 class SessionStateAccess {
 public:
   [[nodiscard]] static std::size_t Position(const Session&);
   [[nodiscard]] static bool Global(const Session&, std::uint32_t visit);
   [[nodiscard]] static bool HasLogits(const Session&);
   static void LogitsOut(const Session&, std::byte* dst, std::size_t bytes);
+  // The copies below take the cache's transfer lease: with one they are only
+  // queued on it (its copy engine for restores where it reaches both
+  // addresses, else its stream) and settle with its completion; without one
+  // they run on the default stream and are waited for.
   static void RowsOut(const Session&, std::uint32_t visit, bool value,
-                      cache::Rows first, cache::Rows end, std::byte* dst);
+                      cache::Rows first, cache::Rows end, std::byte* dst,
+                      hip::TransferStream* transfer = nullptr);
   static void RowsIn(Session&, std::uint32_t visit, bool value,
-                     cache::Rows first, cache::Rows end, const std::byte* src);
+                     cache::Rows first, cache::Rows end, const std::byte* src,
+                     hip::TransferStream* transfer = nullptr);
   /// `n` bytes at byte `inner` of the conv history of one visit.
   static void ConvVisitOut(const Session&, std::uint32_t visit,
-                           std::size_t inner, std::size_t n, std::byte* dst);
+                           std::size_t inner, std::size_t n, std::byte* dst,
+                           hip::TransferStream* transfer = nullptr);
   static void ConvVisitIn(Session&, std::uint32_t visit, std::size_t inner,
-                          std::size_t n, const std::byte* src);
+                          std::size_t n, const std::byte* src,
+                          hip::TransferStream* transfer = nullptr);
   /// Sets the frontier after a restore: position and (when `logits` is
   /// non-null) the logits.
   static void SetFrontier(Session&, std::size_t position, const float* logits,
@@ -157,9 +169,11 @@ public:
   /// The drafter's context bounds and Markov vector (kDraftFBytes).
   static void DraftOut(const Session&, StateMeta& meta);
   static void DraftFOut(const Session&, std::size_t inner, std::size_t n,
-                        std::byte* dst);
+                        std::byte* dst,
+                        hip::TransferStream* transfer = nullptr);
   static void DraftFIn(Session&, std::size_t inner, std::size_t n,
-                       const std::byte* src);
+                       const std::byte* src,
+                       hip::TransferStream* transfer = nullptr);
   /// After SetFrontier: the restored drafter context, when `meta` holds one
   /// that ends at the frontier.
   static void DraftIn(Session&, const StateMeta& meta);
@@ -172,7 +186,8 @@ public:
   static void PrepareRestore(Session&, std::size_t rows);
   /// Copies `n` bytes from an arbitrary device pointer (e.g. an in-pass
   /// checkpoint buffer) to a cache host buffer via the snapshot copy path.
-  static void DeviceBytesOut(const void* src, std::size_t n, std::byte* dst);
+  static void DeviceBytesOut(const void* src, std::size_t n, std::byte* dst,
+                             hip::TransferStream* transfer = nullptr);
 
 private:
   /// One K or V row stream: a target visit's slot, or (visit >= kVisits) a

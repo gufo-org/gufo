@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <gufo/ext/snapshot_copy.hpp>
+#include <gufo/ext/transfer_pool.hpp>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
@@ -144,6 +145,27 @@ void Settle(hipError_t submitted, const char* what) {
   const hipError_t settled = hipStreamSynchronize(nullptr);
   Check(submitted != hipSuccess ? submitted : settled, what);
 }
+// With a transfer lease the copies settle with its completion, which the
+// cache waits for before it reuses the buffers. The default stream shares a
+// hardware queue with other sessions' decode, so each wait there lasted a
+// whole decode step of theirs (0.7 s for a prompt capture beside 3 decoders).
+void Settle(hipError_t submitted, hip::TransferStream* transfer,
+            const char* what) {
+  if (transfer != nullptr)
+    Check(submitted, what);
+  else
+    Settle(submitted, what);
+}
+hipError_t CopyOut(std::byte* dst, const void* src, std::size_t n,
+                   hip::TransferStream* transfer) {
+  return hip::CopySnapshotToHost(
+      dst, src, n, transfer != nullptr ? transfer->Native() : nullptr);
+}
+hipError_t CopyIn(void* dst, const std::byte* src, std::size_t n,
+                  hip::TransferStream* transfer) {
+  return transfer != nullptr ? hip::CopySnapshotToDevice(dst, src, n, *transfer)
+                             : hip::CopySnapshotToDevice(dst, src, n, nullptr);
+}
 }  // namespace
 
 SessionStateAccess::Stream SessionStateAccess::RowStream(const Session& s,
@@ -181,7 +203,8 @@ void SessionStateAccess::LogitsOut(const Session& s, std::byte* dst,
 
 void SessionStateAccess::RowsOut(const Session& s, std::uint32_t visit,
                                  bool value, cache::Rows first, cache::Rows end,
-                                 std::byte* dst) {
+                                 std::byte* dst,
+                                 hip::TransferStream* transfer) {
   const auto sl = RowStream(s, visit, value);
   const auto* base = static_cast<const std::byte*>(sl.base);
   const bool ring = !sl.global;
@@ -194,17 +217,18 @@ void SessionStateAccess::RowsOut(const Session& s, std::uint32_t visit,
     const std::size_t n =
         ring ? std::min<std::size_t>(end - first, sl.rows - slot_row)
              : end - first;
-    copied = hip::CopySnapshotToHost(dst, base + slot_row * kKvRowBytes,
-                                     n * kKvRowBytes, nullptr);
+    copied =
+        CopyOut(dst, base + slot_row * kKvRowBytes, n * kKvRowBytes, transfer);
     dst += n * kKvRowBytes;
     first += n;
   }
-  Settle(copied, "rows out");
+  Settle(copied, transfer, "rows out");
 }
 
 void SessionStateAccess::RowsIn(Session& s, std::uint32_t visit, bool value,
                                 cache::Rows first, cache::Rows end,
-                                const std::byte* src) {
+                                const std::byte* src,
+                                hip::TransferStream* transfer) {
   // The drafter context is dropped until the restore validates (DraftIn).
   s.draft_.valid = 0;
   s.draft_.first = 0;
@@ -223,12 +247,12 @@ void SessionStateAccess::RowsIn(Session& s, std::uint32_t visit, bool value,
     const std::size_t n =
         ring ? std::min<std::size_t>(end - first, sl.rows - slot_row)
              : end - first;
-    copied = hip::CopySnapshotToDevice(base + slot_row * kKvRowBytes, src,
-                                       n * kKvRowBytes, nullptr);
+    copied =
+        CopyIn(base + slot_row * kKvRowBytes, src, n * kKvRowBytes, transfer);
     src += n * kKvRowBytes;
     first += n;
   }
-  Settle(copied, "rows in");
+  Settle(copied, transfer, "rows in");
 }
 
 std::span<const std::byte> SessionStateAccess::RowsView(const Session& s,
@@ -248,33 +272,34 @@ void SessionStateAccess::PrepareRestore(Session& s, std::size_t rows) {
 }
 
 void SessionStateAccess::DeviceBytesOut(const void* src, std::size_t n,
-                                        std::byte* dst) {
+                                        std::byte* dst,
+                                        hip::TransferStream* transfer) {
   const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-  Settle(hip::CopySnapshotToHost(dst, src, n, nullptr), "checkpoint out");
+  Settle(CopyOut(dst, src, n, transfer), transfer, "checkpoint out");
 }
 
 void SessionStateAccess::ConvVisitOut(const Session& s, std::uint32_t visit,
                                       std::size_t inner, std::size_t n,
-                                      std::byte* dst) {
+                                      std::byte* dst,
+                                      hip::TransferStream* transfer) {
   const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-  Settle(
-      hip::CopySnapshotToHost(
-          dst,
-          reinterpret_cast<const std::byte*>(s.slots_.at(visit).conv) + inner,
-          n, nullptr),
-      "conv out");
+  Settle(CopyOut(dst,
+                 reinterpret_cast<const std::byte*>(s.slots_.at(visit).conv) +
+                     inner,
+                 n, transfer),
+         transfer, "conv out");
 }
 void SessionStateAccess::ConvVisitIn(Session& s, std::uint32_t visit,
                                      std::size_t inner, std::size_t n,
-                                     const std::byte* src) {
+                                     const std::byte* src,
+                                     hip::TransferStream* transfer) {
   // The drafter context is dropped until the restore validates (DraftIn).
   s.draft_.valid = 0;
   s.draft_.first = 0;
   const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-  Settle(hip::CopySnapshotToDevice(
-             reinterpret_cast<std::byte*>(s.slots_.at(visit).conv) + inner, src,
-             n, nullptr),
-         "conv in");
+  Settle(CopyIn(reinterpret_cast<std::byte*>(s.slots_.at(visit).conv) + inner,
+                src, n, transfer),
+         transfer, "conv in");
 }
 void SessionStateAccess::SetFrontier(Session& s, std::size_t position,
                                      const float* logits, std::size_t n) {
@@ -302,25 +327,26 @@ void SessionStateAccess::DraftOut(const Session& s, StateMeta& m) {
   m.draft_f_pos = s.draft_.f_pos;
 }
 void SessionStateAccess::DraftFOut(const Session& s, std::size_t inner,
-                                   std::size_t n, std::byte* dst) {
+                                   std::size_t n, std::byte* dst,
+                                   hip::TransferStream* transfer) {
   if (s.draft_.f == nullptr || inner + n > kDraftFBytes)
     throw std::invalid_argument("inkling2: no drafter state to capture");
   const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-  Settle(hip::CopySnapshotToHost(
-             dst, reinterpret_cast<const std::byte*>(s.draft_.f) + inner, n,
-             nullptr),
-         "draft out");
+  Settle(CopyOut(dst, reinterpret_cast<const std::byte*>(s.draft_.f) + inner, n,
+                 transfer),
+         transfer, "draft out");
 }
 void SessionStateAccess::DraftFIn(Session& s, std::size_t inner, std::size_t n,
-                                  const std::byte* src) {
+                                  const std::byte* src,
+                                  hip::TransferStream* transfer) {
   if (s.draft_.f == nullptr || inner + n > kDraftFBytes)
     throw std::invalid_argument("inkling2: no drafter state to restore");
   s.draft_.valid = 0;
   s.draft_.first = 0;
   const std::shared_lock<std::shared_mutex> gate(CaptureGate());
-  Settle(hip::CopySnapshotToDevice(
-             reinterpret_cast<std::byte*>(s.draft_.f) + inner, src, n, nullptr),
-         "draft in");
+  Settle(CopyIn(reinterpret_cast<std::byte*>(s.draft_.f) + inner, src, n,
+                transfer),
+         transfer, "draft in");
 }
 void SessionStateAccess::DraftIn(Session& s, const StateMeta& m) {
   // Only a context that reaches the frontier: rows a window still holds up
