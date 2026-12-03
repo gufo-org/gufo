@@ -29,15 +29,18 @@ from it. The V4 engine itself stays unchanged.
   vendored llama.cpp quantized matrix kernels in `mmq/`
   ([VENDOR.md](kernels/rocm/mmq/VENDOR.md)).
 - `vision/` holds the ViT encoder and image prompt construction; its BF16
-  projections use Qwen's hipBLASLt GEMM wrapper
-  (`src/models/qwen/hip/ops/gemm.hpp`).
+  projections use the heuristic path of Qwen's hipBLASLt GEMM wrapper
+  (`src/families/qwen/kernels/hipblaslt_gemm.hip`).
 - `continuation_adapter.cpp` connects the decoder state to the component
   continuation cache.
-- `tools/` holds the model-file tools, streaming simulators, CPU references and
-  kernel benchmarks ([tools/README.md](tools/README.md)). `tools/gufo/gguf.py` and
-  `tools/bench/build.sh` are copied unchanged from Gufo `0fb50ce4`.
-- `docs/models/deepseek-v4.1-flash/` holds the model documentation and its
-  measurement artifacts.
+- `runtime/expert_rank.inc` is the built-in ranking that warms the expert
+  cache, derived from IndrasMirror's `rank-1017-v4.bin`
+  ([license](../../../licenses/xolotl-expert-rank.txt)).
+- `tools/probe/` holds the model-file probes used for the quality checks;
+  `tools/models/deepseek41flash/` holds the Engram split tool and the
+  generator of `runtime/expert_rank.inc`.
+- `docs/internal/models/deepseek-v4.1-flash/` holds the model documentation and
+  its measurement artifacts.
 
 DeepSeek kernels are private to this package: a change here must not alter
 another model's output or performance.
