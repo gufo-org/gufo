@@ -9,6 +9,8 @@
 #include <cstring>
 #include <limits>
 
+#include "src/runtime/quant/i4r_rotation.hpp"
+
 namespace gufo::quant {
 
 // Standard half-precision float to single-precision float conversion
@@ -935,6 +937,31 @@ void DequantizeIQ1_M(const void* src, float* dst, std::size_t k) {
   }
 }
 
+void DequantizeI4R128(const void* src, float* dst, std::size_t k) {
+  const auto* bytes = static_cast<const std::uint8_t*>(src);
+  for (std::size_t b = 0; b < k / kI4rBlock;
+       ++b, bytes += sizeof(block_i4r128)) {
+    const float d = Fp16ToFloat(LoadU16(bytes + 64));
+    for (std::size_t i = 0; i < 64; ++i) {
+      dst[b * kI4rBlock + i] = static_cast<float>((bytes[i] & 0x0F) - 8) * d;
+      dst[b * kI4rBlock + 64 + i] = static_cast<float>((bytes[i] >> 4) - 8) * d;
+    }
+  }
+}
+
+float DotProductI4R128(const void* row_data, std::span<const float> vec,
+                       std::size_t k) {
+  const auto* bytes = static_cast<const std::uint8_t*>(row_data);
+  std::array<float, kI4rBlock> w;
+  double total = 0.0;
+  for (std::size_t b = 0; b < k / kI4rBlock; ++b) {
+    DequantizeI4R128(bytes + b * sizeof(block_i4r128), w.data(), kI4rBlock);
+    for (std::size_t i = 0; i < kI4rBlock; ++i)
+      total += static_cast<double>(w[i]) * vec[b * kI4rBlock + i];
+  }
+  return static_cast<float>(total);
+}
+
 bool DequantizeRow(core::GgmlType type, const void* src, float* dst,
                    std::size_t k) {
   const auto* bytes = static_cast<const std::uint8_t*>(src);
@@ -1020,6 +1047,9 @@ bool DequantizeRow(core::GgmlType type, const void* src, float* dst,
       return true;
     case core::GgmlType::kIQ4_XS:
       DequantizeIQ4_XS(src, dst, k);
+      return true;
+    case core::GgmlType::kI4R128:
+      DequantizeI4R128(src, dst, k);
       return true;
     default:
       return false;
