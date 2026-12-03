@@ -1,0 +1,99 @@
+# DeepSeek V4.1 Flash quality
+
+**The GPU engine matches an independent port of the official forward on the
+same weights: teacher-forced perplexity within 0.01 nats per token and 93-95%
+argmax agreement on 3K and 18.5K tokens of real text.** Greedy DSpark and
+prompt-lookup output is token-identical to plain decoding.
+
+## Oracle
+
+`tools/models/deepseek41flash/reference.py` ports the official
+`inference/model.py` and `inference/engram.py` of DeepSeek-V4.1-Flash-1017 to
+plain PyTorch. It dequantizes the same GGUF (`quants.py`, bit-exact with
+llama.cpp's dequantizers) and keeps the official FP8 window KV and FP4
+compressed and indexer KV quantization, so the comparison measures the engine,
+not the quantization. It runs one sequence in FP32 activations: prefill at
+position 0, then single-token steps.
+
+The texts are 2,999 and 18,499 tokens of repository documentation and source
+([token ids](artifacts/oracle/)). Past 16,384 tokens layer 20's candidate
+blocks start masking the rescoring layers, so the 18.5K text covers both
+regimes. `compare_logits.py --oracle` reports, against the oracle's per-token
+NLL and argmax: perplexity, the mean NLL difference with its standard error
+over 100-token blocks, the mean absolute difference, and argmax agreement.
+
+## Teacher-forced scores
+
+Streamed `UD-IQ2_XXS` with the `MXFP8` Engram, December 3, 2026, on the
+in-tree build. `batched` prefills the text in 2,048-token batches;
+`decode` evaluates it one token at a time
+(`ds41_load_probe MODEL --decode IDS [--batch] --out DIR`):
+
+| Positions | Path | Perplexity | Top-1 | Mean ΔNLL ± s.e. | Mean \|ΔNLL\| | Argmax agreement |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2,999 | oracle | 6.194 | 58.6% | | | |
+| 2,999 | batched | 6.201 | 58.9% | +0.0011 ± 0.0042 | 0.124 | 93.4% |
+| 2,999 | decode | 6.151 | 59.0% | −0.0069 ± 0.0048 | 0.121 | 93.4% |
+| 18,499 | oracle | 5.708 | 60.9% | | | |
+| 18,499 | batched | 5.721 | 61.0% | +0.0023 ± 0.0015 | 0.103 | 94.9% |
+
+Each row equals the extension's last measurement on the same text and path to
+the reported digits. Neither path is biased: the mean differences are within
+1.6 standard errors of zero.
+
+Batched logits are bit-identical between 2,048- and 4,096-token batches: the
+FP16 prefill kernels sum in weight-row order regardless of the batch.
+
+## Bounded replay
+
+Prompts run the decoder layers over their last 140 positions only, as
+DeepInfer does with its V4.1 defaults ([ROCm design](ROCM.md#prefill)).
+`ds41_load_probe --replay-check 256` prefills all but the last 256 tokens once
+over every position and once with the bounded replay, then scores the last
+256 teacher-forced after each:
+
+| Prompt | NLL, every position | NLL, replay | Top-1 agreement | Mean KL (max) |
+| --- | ---: | ---: | ---: | ---: |
+| Documentation, 8,863 tokens | 1.9495 | 1.9488 | 255 / 256 | 0.00097 (0.0135) |
+| Source, 8,192 tokens | 0.4029 | 0.4106 | 254 / 256 | 0.0023 (0.10) |
+| Source, 23,848 tokens | 0.2147 | 0.2159 | 254 / 256 | 0.00021 (0.0073) |
+
+Measured on ISTA-DASLab's `IQ1_M` build during development.
+
+## Exactness
+
+- **DSpark and prompt lookup.** The target evaluates the anchor and the drafts
+  in one batch with single-token arithmetic per row, and the request's sampler
+  draws every row, so drafts never change the output. `--spec-check` keeps
+  verification rows bit-identical to serial decode at widths 8, 12 and 16,
+  also on 3K and 18.5K histories, and two joint sessions keep 168 of 168 rows
+  bit-identical to their isolated evaluations.
+- **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
+  inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
+  exactly, and the head logits agree to cosine 0.9995-0.9998.
+- **Kernels.** `deepseek41flash.attention` checks the attention kernels
+  against FP64 (≤ 7e-7 relative); `hc_state_pass` and `mmq_typed` check the
+  fused HC, router and `Q8_0` kernels bit for bit against their unfused forms.
+
+## Chat template
+
+`src/models/deepseek41flash/tests/fixtures/encoding-1017.json` holds 12
+conversations rendered by the official `encoding/encoding.py`: chat and
+thinking modes, every reasoning effort, history with and without tools,
+parallel calls whose results arrive out of order, a mid-conversation system
+message, Unicode and escapes. `deepseek41flash.chat_template` renders all 12
+byte for byte.
+
+## Vision
+
+`vision_reference.py` runs the official preprocessing, ViT and aligner on the
+CPU in the official BF16 dtype; `ds41_vision_probe` writes the GPU span. Every
+grid matches, and the padded pixels are byte-identical to PIL's. Over six
+images (the official examples and synthetic extremes, 189-1,001 tokens) the
+GPU span is 1.5-4.3% RMS from the BF16 reference, with median row cosine
+0.9999. That is BF16 rounding sensitivity: on the official carrots example the
+official BF16 forward itself is 5.66% from its FP32 forward, and the GPU span
+5.55%.
+
+Image positions route with the gates' image bias (`exp_probs_b_vl`), which
+the Unsloth GGUF carries, and take no Engram term.

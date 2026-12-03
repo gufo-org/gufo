@@ -1,0 +1,100 @@
+# DeepSeek V4.1 Flash
+
+DeepSeek V4.1 Flash is a large mixture-of-experts model with text and image
+input. Gufo runs Unsloth's `UD-IQ2_XXS` GGUF, streaming its routed experts from
+the SSD, optionally sped up with a DSpark drafter.
+
+## Files
+
+| File | Size | Needed for |
+| --- | --- | --- |
+| `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-0000{1..5}-of-00006.gguf` | 154.0 GiB | Text |
+| `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf` | 125.9 GiB | Text: the `Q5_K` Engram table |
+| `DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf` | 4.6 GiB | DSpark |
+| `mmproj-BF16.gguf` | 0.9 GiB | Images |
+
+```sh
+gufo model install deepseek41
+```
+
+It installs the weights, the DSpark drafter and the image projector, and
+prints their paths.
+
+The backbone is larger than a 128 GiB system's memory, so Gufo keeps its dense
+weights resident and reads routed experts from the SSD into a cache that fills
+the free memory. Put the files on a fast NVMe drive. `--expert-cache-bytes N`
+caps the cache to leave memory for other work.
+
+### Engram tables
+
+The last shard is an Engram table, an n-gram memory the model reads a few rows
+of for every token. Gufo reads those rows from the SSD, so the table takes no
+model memory. Unsloth's `engram/` folder also publishes the checkpoint's own
+`MXFP8` table (189 GiB). To use it, link it in place of the last shard:
+
+```sh
+ln -sf ../engram/DeepSeek-V4.1-Flash-1017-engram-MXFP8.gguf_file \
+  UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf
+```
+
+A table records its shard position, and a build with a different shard count
+refuses it. `tools/models/deepseek41flash/engram_split.py` rewrites the
+position for such a build.
+
+## Run
+
+Pass the model ID, or the path of the first shard; Gufo finds the others.
+
+```sh
+DIR=~/.local/share/gufo/models/deepseek41
+gufo serve llm --model deepseek41 --context 32768 --sessions 1 \
+  --speculative dspark \
+  --dspark-model "$DIR/DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf" \
+  --mmproj "$DIR/mmproj-BF16.gguf" --cache-disk ./cache
+```
+
+`--cache-disk` keeps prompt-cache checkpoints across restarts.
+`gufo chat --model deepseek41` takes the same `--speculative`, `--dspark-model`
+and `--mmproj` options.
+
+## Decoding modes
+
+| Mode | Options | What happens |
+| --- | --- | --- |
+| AR | none | The model produces one token per step. |
+| DSpark | `--speculative dspark --dspark-model PATH` | The drafter proposes tokens; the target checks them and keeps only the ones it agrees with. |
+
+How much DSpark helps depends on how many proposals the target accepts, which
+varies with the text.
+
+## Thinking
+
+Thinking is on by default with `high` effort, as in the
+[DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode). Use
+`--think off` to turn it off, or `--reasoning-effort low` for shorter
+reasoning. The [reasoning controls](../server.md#reasoning-controls) set both
+per request.
+
+## Limits
+
+- Linux is tested; Windows builds but hasn't been run with this model.
+- With 128 GiB of memory the experts are always streamed, so a new server's
+  first requests are slower while the expert cache warms up.
+- Prompts run the decoder layers only over their last 140 tokens, as
+  DeepSeek's own inference engine does; the
+  [quality report](../internal/models/deepseek-v4.1-flash/QUALITY.md) measures
+  the difference.
+
+## Performance
+
+As of November 10, 2026, on Strix Halo with 128 GiB, streamed:
+
+| Workload | Speed |
+| --- | --- |
+| Prefill, AR | 1,019.95 tokens/s |
+| Decode, one user, AR | 17.29 tokens/s |
+| Decode, one user, DSpark | 24.53 tokens/s |
+| Decode, 8 concurrent users, AR | 77.87 tokens/s in total |
+
+The [full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md)
+cover context depth, repetitive text and loading.
