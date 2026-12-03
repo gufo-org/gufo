@@ -58,6 +58,16 @@
       "mode": "dspark",
       "vision": false
     },
+    "deepseek41/dspark": {
+      "model": "deepseek41",
+      "mode": "dspark",
+      "vision": true
+    },
+    "deepseek41/off": {
+      "model": "deepseek41",
+      "mode": "off",
+      "vision": true
+    },
     "inkling-2-mini/dflash2": {
       "model": "inkling-2-mini",
       "mode": "dflash2",
@@ -1684,6 +1694,22 @@
       "obligations": [
         "Run the changed model family's numerical, functional and speed checks; text suites do not qualify it."
       ],
+      "ignored": false
+    },
+    {
+      "id": "deepseek41-runtime",
+      "paths": [
+        "src/models/deepseek41flash/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "deepseek41/off",
+        "deepseek41/dspark"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
       "ignored": false
     },
     {

@@ -14,6 +14,8 @@ def main() -> int:
     # BEGIN GENERATED VENDORED PATHS
     excluded = (
         "src/families/qwen/qwen4exp_mmq/",
+        "src/models/deepseek41flash/kernels/rocm/",
+        "src/models/deepseek41flash/runtime/",
         "src/models/deepseek_v4_flash/kernels/rocm/",
         "src/models/deepseek_v4_flash/runtime/",
     )
