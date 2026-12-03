@@ -500,10 +500,10 @@ void StuckAliasIsNotHandedOut(hipError_t query) {
   const std::byte* const stuck = alias.data();
   alias.Return();
   fail_unmaps = true;
-  access_query_answer = query;
+  access_query_answer.store(query);
   assert(pool->SettleRemaps());
   fail_unmaps = false;
-  access_query_answer = hipSuccess;
+  access_query_answer.store(hipSuccess);
   assert(pool->Stats().aliases == 1);
   auto next = pool->AliasForCopy(second);
   assert(next && next.data() != stuck);

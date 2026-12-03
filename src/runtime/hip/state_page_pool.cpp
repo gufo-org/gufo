@@ -623,6 +623,7 @@ std::vector<PagePool::CopySource> PagePool::AliasesForCopy(
       aliases_[slot].handle = handles[i];
       AliasDone(aliases_[slot], nullptr);
       CountFixups();
+      alias_change_.notify_all();
       continue;
     }
     // This one and those after it map nothing: free again.
