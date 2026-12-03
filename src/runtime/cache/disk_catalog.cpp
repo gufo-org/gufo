@@ -266,6 +266,9 @@ struct DiskCatalog::Impl {
     // Where the checkpoint's tokens end in its digest's trie, and how many.
     TrieNode* node{};
     std::uint64_t tokens{};
+    // reused_at came from the restore this publication continued (LendReuse),
+    // not from reading this checkpoint.
+    bool lent{};
   };
   struct Bucket {
     ResourceCharge metadata;
@@ -450,6 +453,36 @@ struct DiskCatalog::Impl {
     }
     return bytes;
   }
+  // A publication extending a restored checkpoint continues the conversation
+  // that restore resumed (#1599): a disk restore starts a new execution, so
+  // its frontier is never read before the conversation's next turn, while
+  // the restore point is. Without this, the conversation's newest checkpoint
+  // ranks as an unreused conversation and leaves before the covered restore
+  // point, and the next turn falls back to it. The record takes the reuse of
+  // its nearest tracked prefix, which expires when that restore's does. A
+  // record published before the restore takes nothing: Touch does not reach
+  // descendants, so a client that resumed at a prefix keeps no leaf it did
+  // not match.
+  void LendReuse(Record& record) const {
+    const auto& manifest = record.description->Manifest();
+    for (const auto* node = record.node->parent; node; node = node->parent) {
+      if (node->records.empty())
+        continue;
+      for (const auto& [id, peer] : records) {
+        (void)id;
+        if (peer.node != node || peer.invalid || !peer.reused_at)
+          continue;
+        const auto& prefix = peer.description->Manifest();
+        if ((prefix.input == manifest.input ||
+             prefix.lineage == manifest.lineage) &&
+            (!record.reused_at || *record.reused_at < *peer.reused_at)) {
+          record.reused_at = peer.reused_at;
+          record.lent = true;
+        }
+      }
+      return;
+    }
+  }
   std::array<std::uint64_t, 5> Order(const Record& record) const {
     const auto& manifest = record.description->Manifest();
     auto recency = record.used;
@@ -597,8 +630,8 @@ struct DiskCatalog::Impl {
       record->second.eviction_order.fill(UINT64_MAX);
       auto description = record->second.description;
       if (incoming && !record->second.invalid &&
-          !record->second.reused_at.has_value() && tier != 0 &&
-          clock - record->second.published <= 1 &&
+          (!record->second.reused_at.has_value() || record->second.lent) &&
+          tier != 0 && clock - record->second.published <= 1 &&
           description->Manifest().compatibility == incoming->compatibility &&
           record->second.tokens <= incoming->tokens.size() &&
           record->second.node &&
@@ -798,6 +831,7 @@ void DiskCatalog::Track(CheckpointId id, const DiskEvictionVisitor& retired) {
       if (bytes > UINT64_MAX - impl_->admitted_bytes)
         throw std::overflow_error("disk admission clock exhausted");
       impl_->admitted_bytes += bytes;
+      impl_->LendReuse(record->second);
       // Every surviving record must carry the newest byte clock at flush;
       // otherwise retiring the newest admission could revive old reuse on
       // a clean restart.
@@ -855,6 +889,7 @@ void DiskCatalog::Touch(CheckpointId id) {
   node.key() = {used, id.value};
   it->second.used = used;
   it->second.reused_at = impl_->admitted_bytes;
+  it->second.lent = false;
   impl_->lru.insert(std::move(node));
   it->second.use_dirty = true;
 }
