@@ -7,7 +7,7 @@
 
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
-#include "src/serving/vision/video_jobs.hpp"
+#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
