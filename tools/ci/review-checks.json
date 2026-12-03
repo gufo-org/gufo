@@ -3,7 +3,7 @@
   "checks": [
     {"paths": ["src/protocol/**"],
      "check": "Wire format: malformed, truncated and oversized input is rejected; parity tests against the reference shapes still pass."},
-    {"paths": ["src/protocol/*/include/**", "src/formats/*/include/**", "src/platform/*/include/**", "src/runtime/constraint/json_schema/include/**", "src/serving/text/generation_parse/include/**", "src/ext/extension_manager/include/**", "src/cli/dispatch/include/**"],
+    {"paths": ["src/protocol/*/include/**", "src/formats/*/include/**", "src/platform/*/include/**", "src/runtime/constraint/json_schema/include/**", "src/runtime/sampling/logit_sampler/include/**", "src/serving/text/generation_parse/include/**", "src/ext/extension_manager/include/**", "src/cli/dispatch/include/**"],
      "check": "C ABI header: `python3 tools/ci/check-rust-abi.py` passes and every C++ caller handles new status codes."},
     {"paths": ["src/formats/**"],
      "check": "Byte format: malformed and adversarial files fail cleanly; golden files and round trips still match."},
@@ -26,7 +26,7 @@
     {"paths": ["src/runtime/hip/**", "**/*.hip", "src/families/*/kernels/**"],
      "check": "GPU code: follow `.agents/skills/optimize-kernel/SKILL.md`; check numerical quality against a reference and matched timings on gfx1151."},
     {"paths": ["src/runtime/sampling/**", "src/runtime/constraint/**"],
-     "check": "Sampling and grammars: structured-output and tool-call suites pass; compare JSON schema results with `tests/runtime/constraint/json_schema_oracle.py`."},
+     "check": "Sampling and grammars: structured-output and tool-call suites pass; compare JSON schema results with `tests/runtime/constraint/json_schema_oracle.py`. Sampling is bit-exact against the frozen C++ in `tests/runtime/sampling/sampling_reference*`: `sampling_parity_test` must pass, and an intentional numeric change re-freezes that reference with evidence in the PR, until it is retired for expected-result tests as `src/platform/ffi/rust_bundle/AGENTS.md` describes."},
     {"paths": ["src/runtime/speculative/**"],
      "check": "Speculative decoding: run the affected draft modes (`dflash2`, `mtp`, `dspark`); output matches the target alone and the acceptance rate does not drop."},
     {"paths": ["src/runtime/lora/**"],

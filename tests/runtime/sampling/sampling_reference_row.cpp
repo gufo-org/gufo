@@ -1,4 +1,7 @@
-#include "src/runtime/sampling/sampling_logit_row.hpp"
+// Frozen copy of src/runtime/sampling/sampling_logit_row.cpp as of 0.39.0;
+// see sampling_reference_row.hpp. CMake compiles it with -ffp-contract=off,
+// as it did the original.
+#include "tests/runtime/sampling/sampling_reference_row.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -6,7 +9,7 @@
 #include <functional>
 #include <stdexcept>
 
-namespace gufo::sampling {
+namespace gufo::sampling::reference {
 namespace {
 
 constexpr float kApproxFloor = -40.0F;
@@ -314,4 +317,4 @@ void LogitRow::Scan() {
     throw std::runtime_error("logit distribution contains no finite values");
 }
 
-}  // namespace gufo::sampling
+}  // namespace gufo::sampling::reference

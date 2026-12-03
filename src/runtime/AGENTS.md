@@ -8,7 +8,7 @@ diagnostics and logging.
 | Directory | Holds |
 | --- | --- |
 | `model/` | `ModelConfig`, session modes, reasoning and prompt-length types |
-| `sampling/`, `constraint/` | Token sampling; JSON constraints and schemas (`constraint/json_schema/` crate) |
+| `sampling/`, `constraint/` | Token sampling (`sampling/logit_sampler/` crate for the numeric core); JSON constraints and schemas (`constraint/json_schema/` crate) |
 | `speculative/`, `lora/`, `quant/` | Draft verification, adapters, GGML quantization and GEMM |
 | `cache/` | Component cache (`gufo_cache`) and the `cache_manifest` crate |
 | `mem/` | Memory accounting and lending (`gufo_mem`) |

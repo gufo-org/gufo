@@ -1,8 +1,7 @@
-#ifndef GUFO_CORE_SAMPLING_LOGIT_ROW_HPP_
-#define GUFO_CORE_SAMPLING_LOGIT_ROW_HPP_
-
-// Internal to the sampler: the full-vocabulary row queries behind top-k and
-// top-p. Include only from sampling.cpp and its harnesses.
+// Frozen copy of src/runtime/sampling/sampling_logit_row.hpp as of 0.39.0,
+// the C++ that the Rust token sampler (src/runtime/sampling/logit_sampler)
+// replaced, for sampling_parity_test. Only the namespace changed.
+#pragma once
 
 #if defined(__GNUC__) && defined(__x86_64__)
 #include <immintrin.h>
@@ -18,7 +17,18 @@
 
 #include "src/runtime/sampling/sampling.hpp"
 
-namespace gufo::sampling {
+namespace gufo::sampling::reference {
+
+using sampling::Probability;
+using sampling::SamplingConfig;
+using sampling::TokenId;
+using sampling::TokenPenalty;
+
+/// Buffers the full-row sampler reuses across tokens.
+struct LogitRowScratch {
+  std::vector<std::uint32_t> histogram;
+  std::vector<double> block_maxima;
+};
 
 constexpr std::size_t kSkipBlock = 64;
 
@@ -143,6 +153,4 @@ private:
   double maximum_{-std::numeric_limits<double>::infinity()};
 };
 
-}  // namespace gufo::sampling
-
-#endif  // GUFO_CORE_SAMPLING_LOGIT_ROW_HPP_
+}  // namespace gufo::sampling::reference
