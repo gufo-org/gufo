@@ -887,7 +887,7 @@ def check_tool_reasoning(client, model, checks, chat_result, sampling_preset=Non
         assert result["reasoning"].strip() == thought[:cut].strip(), result
         assert not result["text"] and not result["tools"] and result["finish"] == "stop", result
     check_disabled_tool_markers(client, model, checks, chat_result)
-    deepseek = sampling_preset == "deepseek4"
+    deepseek = sampling_preset in ("deepseek4", "deepseek41")
     check_no_calls_after_history(client, model, checks, chat_result)
     check_envelope_closer_framing(client, model, checks, chat_result, deepseek)
     check_tail_lookalike_content(client, model, checks, chat_result)

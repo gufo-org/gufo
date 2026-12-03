@@ -487,7 +487,7 @@
       "draft": "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
       "draft_option": "--dspark-model",
       "mode": "dspark",
-      "sampling": "deepseek4",
+      "sampling": "deepseek41",
       "ctest": {
         "labels": [
           "deepseek41flash"
