@@ -88,7 +88,7 @@ const __half* HalfSigns(const std::vector<float>& s) {
   return reinterpret_cast<const __half*>(Device(h));
 }
 
-void TestBatch(std::uint32_t n_tokens) {
+void TestBatch(std::uint32_t n_tokens, bool prompt = false) {
   const auto gate = Make(kFf, kHidden, 1), up = Make(kFf, kHidden, 2),
              down = Make(kHidden, kFf, 3);
   const auto su = Signs(kHidden, 4), sv_gate = Signs(kFf, 5),
@@ -138,31 +138,44 @@ void TestBatch(std::uint32_t n_tokens) {
       slots * (kFf / 128) + n_tokens * (kHidden / 128), 0U);
   auto* counter = Device(counters);
   auto* out = Device(std::vector<float>(x.size(), 0.0F));
-  const rocm::I4rExpertArgs a{.gate = gate.device,
-                              .up = up.device,
-                              .down = down.device,
-                              .n_experts = kExperts,
-                              .su_experts = HalfSigns(su),
-                              .sv_gate = HalfSigns(sv_gate),
-                              .sv_up = HalfSigns(sv_up),
-                              .su_down = HalfSigns(su_down),
-                              .sv_down = HalfSigns(sv_down),
-                              .x = Device(x),
-                              .ids = Device(ids),
-                              .weights = Device(weights),
-                              .shared_out = Device(shared),
-                              .shared_gate = Device(shared_gate),
-                              .shared_gate_stride = 1,
-                              .gate_part = Device(parts),
-                              .up_part = Device(parts),
-                              .down_part = Device(parts),
-                              .up_counters = counter,
-                              .down_counters = counter + slots * (kFf / 128),
-                              .out = out,
-                              .hidden = kHidden,
-                              .ff = kFf,
-                              .used = kUsed,
-                              .n_tokens = n_tokens};
+  rocm::I4rExpertArgs a{.gate = gate.device,
+                        .up = up.device,
+                        .down = down.device,
+                        .n_experts = kExperts,
+                        .su_experts = HalfSigns(su),
+                        .sv_gate = HalfSigns(sv_gate),
+                        .sv_up = HalfSigns(sv_up),
+                        .su_down = HalfSigns(su_down),
+                        .sv_down = HalfSigns(sv_down),
+                        .x = Device(x),
+                        .ids = Device(ids),
+                        .weights = Device(weights),
+                        .shared_out = Device(shared),
+                        .shared_gate = Device(shared_gate),
+                        .shared_gate_stride = 1,
+                        .gate_part = Device(parts),
+                        .up_part = Device(parts),
+                        .down_part = Device(parts),
+                        .up_counters = counter,
+                        .down_counters = counter + slots * (kFf / 128),
+                        .out = out,
+                        .hidden = kHidden,
+                        .ff = kFf,
+                        .used = kUsed,
+                        .n_tokens = n_tokens};
+  if (prompt) {
+    const auto words = [](std::size_t n) {
+      return Device(std::vector<std::int32_t>(n, 0));
+    };
+    a.group_offsets = words(kExperts + 1);
+    a.group_cursor = words(kExperts);
+    a.group_slots = words(slots);
+    a.group_items = reinterpret_cast<int2*>(
+        words(2 * rocm::I4rPromptItems(slots, kExperts)));
+    a.group_n_items = words(1);
+    a.xr = reinterpret_cast<__half*>(
+        Device(std::vector<std::uint16_t>(x.size(), 0)));
+  }
   std::vector<float> got(x.size());
   // Twice: the counters must come back to zero.
   for (int run = 0; run < 2; ++run) {
@@ -191,8 +204,10 @@ int main() {
   Expect(rocm::I4rExpertsSupported(2560, 640) &&
              !rocm::I4rExpertsSupported(2560, 700),
          "supported geometries");
-  TestBatch(1);   // decode
-  TestBatch(3);   // verify: tokens share experts
-  TestBatch(40);  // wider than the sharing scan
+  TestBatch(1);          // decode
+  TestBatch(3);          // verify: tokens share experts
+  TestBatch(40);         // wider than the sharing scan, decode kernels
+  TestBatch(40, true);   // the same batch on the prompt-pass kernels
+  TestBatch(300, true);  // several 64-token tiles per expert
   return 0;
 }
