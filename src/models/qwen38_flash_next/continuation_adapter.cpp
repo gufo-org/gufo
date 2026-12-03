@@ -206,9 +206,11 @@ public:
   rocm::Session& CaptureState() const {
     if (checkpoint)
       return *checkpoint->state;
-    // The recurrent state a rollback left for the next decode pass.
+    // The recurrent state a rollback left for the next decode pass. Captures
+    // run beside other sessions' passes: never on their stream.
     std::string error;
-    if (!adapter.model_->executor_->MaterializeGdn(*session->session_, &error))
+    if (!adapter.model_->executor_->MaterializeGdnBeside(*session->session_,
+                                                         &error))
       throw std::runtime_error("Flash-Next rollback failed: " + error);
     return *session->session_;
   }
@@ -778,9 +780,11 @@ cache::Completion ContinuationAdapter::CapturePrivatePiece(
       if (window.end != native.position_)
         window.rows = 0;
       // The last pass's drafter rows (D2Commit) are still queued on the
-      // execution stream; this capture reads them from its own stream.
+      // execution stream; this capture reads them from its own stream. It
+      // runs beside other sessions' passes, which may be recording a decode
+      // graph on that stream: wait for the rows' event, never the stream.
       else if (window.rows != 0)
-        Check(hipStreamSynchronize(model_->executor_->stream()));
+        Dflash2::AwaitStored(state.session->d2_);
     }
     if (window.rows == 0)
       region.pieces.clear();

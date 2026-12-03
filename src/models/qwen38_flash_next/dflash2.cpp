@@ -380,6 +380,15 @@ bool Dflash2::NewState(State* st, std::string* error) const {
       *error = "DFlash2 session table allocation failed";
     return false;
   }
+  if (hipEventCreateWithFlags(&st->stored, hipEventDisableTiming) !=
+      hipSuccess) {
+    (void)hipHostFree(st->host_table);
+    (void)hipFree(p);
+    *st = {};
+    if (error)
+      *error = "DFlash2 session event creation failed";
+    return false;
+  }
   st->table_count = 0;
   st->memory = p;
   st->first = st->valid = st->pending = st->pending_end = 0;
@@ -391,6 +400,8 @@ void Dflash2::FreeState(State& st) noexcept {
     (void)hipFree(st.memory);
   if (st.host_table)
     (void)hipHostFree(st.host_table);
+  if (st.stored)
+    (void)hipEventDestroy(st.stored);
   st = {};
 }
 
@@ -415,6 +426,11 @@ Dflash2::Window Dflash2::LiveWindow(const State& st) noexcept {
   w.data[1] = st.ctx;
   w.bytes[1] = (rows - head) * kWindowRowBytes;
   return w;
+}
+
+void Dflash2::AwaitStored(const State& st) {
+  if (st.stored != nullptr)
+    Check(hipEventSynchronize(st.stored), "context wait");
 }
 
 void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
@@ -454,6 +470,9 @@ void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
     d2::KvStore5(s, ka);
     d2::StoreRing(s, c, st.ctx, static_cast<int>(kRingRows), p, m);
   }
+  // Context rows are queued between passes, never inside a graph capture.
+  if (n > 0)
+    Check(hipEventRecord(st.stored, s), "context stored");
 }
 
 void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,

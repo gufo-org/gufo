@@ -24,9 +24,10 @@
 #include <string>
 #include <vector>
 
-// The HIP stream type, declared as hip_runtime.h does (this header is also
-// read by host-only code).
+// The HIP stream and event types, declared as hip_runtime.h does (this header
+// is also read by host-only code).
 typedef struct ihipStream_t* hipStream_t;
+typedef struct ihipEvent_t* hipEvent_t;
 
 namespace gufo::core {
 class GgufReader;
@@ -69,7 +70,8 @@ public:
   /// `pending` of its rows, ending at position `pending_end`, replace the
   /// context before the next use (Rebuild). `table`: the first
   /// `table_count` head rows of the session's draft vocabulary table
-  /// (device; `host_table` stages them).
+  /// (device; `host_table` stages them). `stored` completes after the
+  /// context rows queued last (AwaitStored).
   struct State {
     std::array<_Float16*, kLayers> k{};
     std::array<_Float16*, kLayers> v{};
@@ -81,6 +83,7 @@ public:
     std::int32_t* host_table = nullptr;
     std::size_t table_count = 0;
     void* memory = nullptr;
+    hipEvent_t stored = nullptr;
   };
 
   /// A cached context window (a continuation component): this header, then
@@ -104,6 +107,13 @@ public:
     std::array<std::size_t, 2> bytes{};
   };
   [[nodiscard]] static Window LiveWindow(const State& st) noexcept;
+  /// Waits on the host until the context rows queued so far are written.
+  /// Readers on other threads (cache captures) use it instead of
+  /// synchronizing the stream the rows were queued on: another session may
+  /// be recording a decode graph there, and a peer's operation on a
+  /// capturing stream breaks that capture and can leave its streams
+  /// capturing for good.
+  static void AwaitStored(const State& st);
 
   /// A proposal request: up to `n` (<= kMaxDraft) drafts after `anchor`,
   /// the token at position `pos` (== st->valid). Greedy: the selector's

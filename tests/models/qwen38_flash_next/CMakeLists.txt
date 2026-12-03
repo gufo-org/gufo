@@ -94,6 +94,15 @@ if (ENGINE_ENABLE_HIP)
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 1800)
+  # A DFlash2 snapshot beside a peer's decode graph capture on the shared
+  # execution stream. QWEN38_FLASH_NEXT_DFLASH_MODEL names the drafter.
+  add_test(NAME qwen38_flash_next.dflash2_peer_graph_capture
+    COMMAND qwen38_flash_next_continuation_adapter_test --peer-capture-only)
+  set_tests_properties(qwen38_flash_next.dflash2_peer_graph_capture PROPERTIES
+    LABELS "qwen38_flash_next;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE
+    TIMEOUT 600)
   # Layered prefill (SetPrefillYield) against lone runs, in AR and MTP modes.
   # Built with qwen38_flash_next_model_tests; needs the same model variables
   # and is skipped without them.

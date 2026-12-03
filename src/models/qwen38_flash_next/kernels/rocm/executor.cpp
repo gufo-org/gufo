@@ -1041,6 +1041,8 @@ Executor::~Executor() {
     (void)hipStreamDestroy(side_stream_);
   if (prefetch_stream_ != nullptr)
     (void)hipStreamDestroy(prefetch_stream_);
+  if (beside_stream_ != nullptr)
+    (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
     qfn_mmq_release_stream(stream_);
     (void)hipStreamDestroy(stream_);
@@ -1107,7 +1109,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       !Check(hipEventCreateWithFlags(&e->prefetch_fork_, hipEventDisableTiming),
              "prefetch fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_done_, hipEventDisableTiming),
-             "prefetch join event", error_msg)) {
+             "prefetch join event", error_msg) ||
+      !Check(hipStreamCreateWithFlags(&e->beside_stream_, hipStreamNonBlocking),
+             "parked session stream", error_msg)) {
     return nullptr;
   }
   if (hipblasCreate(&e->blas_) != HIPBLAS_STATUS_SUCCESS ||
@@ -4242,6 +4246,9 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
       hipGraph_t captured = nullptr;
       // Frozen peer sessions can copy snapshots on independent nonblocking
       // streams while the scheduler records this session's decode graph.
+      // They must not touch these streams: an operation on a stream joined
+      // to the capture fails the capture as "unjoined work" and leaves both
+      // streams capturing, failing every later pass.
       if (!Check(
               hipStreamBeginCapture(stream_, hipStreamCaptureModeThreadLocal),
               "graph capture", error_msg)) {
@@ -5008,6 +5015,16 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
 
 bool Executor::MaterializeGdn(const Session& session, std::string* error_msg,
                               bool chain) const {
+  return MaterializeGdnOn(session, error_msg, chain, stream_);
+}
+
+bool Executor::MaterializeGdnBeside(const Session& session,
+                                    std::string* error_msg) const {
+  return MaterializeGdnOn(session, error_msg, true, beside_stream_);
+}
+
+bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
+                                bool chain, hipStream_t stream) const {
   const Config& c = config();
   if (chain && (session.chain_rows_ != 0 || session.gdn_conv_pending_ != 0)) {
     GdnChainLayers layers;
@@ -5022,7 +5039,7 @@ bool Executor::MaterializeGdn(const Session& session, std::string* error_msg,
       layers.ring[layers.count++] = l.ring;
     }
     ApplyGdnChains(layers, session.chain_start_, session.chain_rows_,
-                   c.ssm_num_k_heads, c.ssm_num_v_heads, stream_);
+                   c.ssm_num_k_heads, c.ssm_num_v_heads, stream);
     session.chain_start_ =
         (session.chain_start_ + session.chain_rows_) % kGdnChainSlots;
     session.chain_rows_ = 0;
@@ -5033,13 +5050,13 @@ bool Executor::MaterializeGdn(const Session& session, std::string* error_msg,
         if (l.state != nullptr &&
             !Check(hipMemcpyAsync(l.conv_state, l.conv_snapshots.rows[conv - 1],
                                   conv_elems * sizeof(float),
-                                  hipMemcpyDeviceToDevice, stream_),
+                                  hipMemcpyDeviceToDevice, stream),
                    "conv rollback", error_msg))
           return false;
       }
     }
     if (!Check(hipGetLastError(), "recurrent chain", error_msg) ||
-        !Check(hipStreamSynchronize(stream_), "recurrent chain", error_msg))
+        !Check(hipStreamSynchronize(stream), "recurrent chain", error_msg))
       return false;
   }
   const std::uint32_t keep = session.gdn_pending_.exchange(0);
@@ -5064,22 +5081,22 @@ bool Executor::MaterializeGdn(const Session& session, std::string* error_msg,
   const bool batched =
       fits &&
       RestoreGdnLayers(batch, keep, c.ssm_num_k_heads, c.ssm_num_v_heads,
-                       static_cast<std::uint32_t>(conv_elems), stream_);
+                       static_cast<std::uint32_t>(conv_elems), stream);
   for (std::size_t il = 0; il < session.linear_.size() && !batched; ++il) {
     const auto& l = session.linear_[il];
     if (l.state == nullptr)
       continue;
     RestoreGdnState(l.state, l.state_snapshots, keep, c.ssm_num_k_heads,
-                    c.ssm_num_v_heads, stream_);
+                    c.ssm_num_v_heads, stream);
     if (!Check(hipGetLastError(), "state rollback", error_msg) ||
         !Check(hipMemcpyAsync(l.conv_state, l.conv_snapshots.rows[keep - 1],
                               conv_elems * sizeof(float),
-                              hipMemcpyDeviceToDevice, stream_),
+                              hipMemcpyDeviceToDevice, stream),
                "conv rollback", error_msg))
       return false;
   }
   return Check(hipGetLastError(), "state rollback", error_msg) &&
-         Check(hipStreamSynchronize(stream_), "state rollback", error_msg);
+         Check(hipStreamSynchronize(stream), "state rollback", error_msg);
 }
 
 bool Executor::Rollback(Session& session, std::uint32_t keep,

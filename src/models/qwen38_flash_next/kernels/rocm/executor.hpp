@@ -398,6 +398,9 @@ public:
   }
 
   ~Executor();
+  /// For the thread that runs passes. Cache captures and restores beside
+  /// them must not operate on it, nor read it: a pass may be recording a
+  /// decode graph on it, or on the side stream it swaps in.
   [[nodiscard]] hipStream_t stream() const noexcept { return stream_; }
   Executor(const Executor&) = delete;
   Executor& operator=(const Executor&) = delete;
@@ -562,6 +565,12 @@ public:
   [[nodiscard]] bool MaterializeGdn(const Session& session,
                                     std::string* error_msg = nullptr,
                                     bool chain = true) const;
+  /// MaterializeGdn() for a parked session, from any thread (cache
+  /// captures beside other sessions' passes): it queues on a stream of its
+  /// own, never stream(). The session's passes have completed, as each
+  /// synchronizes before it returns.
+  [[nodiscard]] bool MaterializeGdnBeside(const Session& session,
+                                          std::string* error_msg) const;
 
   /// Runs the draft block over `tokens` (at most max_batch) at the session's
   /// MTP position. The hidden input of token i is the trunk residual of row
@@ -1051,6 +1060,13 @@ private:
   hipEvent_t prefetch_fork_{nullptr};
   hipEvent_t prefetch_done_{nullptr};
   mutable bool prefetch_pending_{false};
+  /// MaterializeGdnBeside's stream: work for parked sessions from other
+  /// threads, which must never join a decode graph being recorded.
+  hipStream_t beside_stream_{nullptr};
+  /// MaterializeGdn's work on `stream`.
+  [[nodiscard]] bool MaterializeGdnOn(const Session& session,
+                                      std::string* error_msg, bool chain,
+                                      hipStream_t stream) const;
   /// Set with decode_overlap_ (Create): both depend on cheap cross-stream
   /// dependencies inside decode graphs.
   bool decode_prefetch_{false};
