@@ -309,27 +309,11 @@ public:
   [[nodiscard]] bool Contains(const DiskFileId& id) const {
     return state_[Probe(id)] & kUsed;
   }
-  // Marks distinguish the ids a retirement asks about, so the same table
-  // serves a sweep (Contains) and a retirement (Mark, then ForEachUnmarked).
-  // A slot starts unmarked and keeps its mark across a rehash: marking after
-  // an insert would otherwise be a question about a different table.
-  void Mark(const DiskFileId& id) {
-    const auto slot = Probe(id);
-    if (state_[slot] & kUsed)
-      state_[slot] |= kMarked;
-  }
-  template<class F>
-  void ForEachUnmarked(F&& visit) const {
-    for (std::size_t slot = 0; slot < slots_.size(); ++slot)
-      if (state_[slot] == kUsed)
-        visit(slots_[slot]);
-  }
 
 private:
   // An all-zero id is a legal file id, so the state byte, not the key, tells
   // a free slot from an occupied one.
   static constexpr std::uint8_t kUsed = 1;
-  static constexpr std::uint8_t kMarked = 2;
   static constexpr std::size_t kMaxLoadPercent = 70;
   // Ids the table holds at the load factor. Both the growth test and the
   // reserve arithmetic read the percent through a helper, so the two cannot
@@ -738,12 +722,16 @@ struct DiskStore::Impl {
     ForEachReference(m, [&](bool is_private, const DiskFileId& file,
                             const Geometry&, const DiskPayload&) {
       auto it = claims.find(Key{is_private, DiskFileKey(file)});
-      if (it == claims.end())
-        return;  // recovery_required: the index skipped a rejected owner
+      if (it == claims.end()) {
+        // A live entry's reference missing from the index means table and
+        // entries disagree: hand the store to recovery rather than unlink
+        // payload on a count that cannot be trusted.
+        recovery_required = true;
+        return;
+      }
       if (--it->second.owners == 0) {
         gone.emplace_back(is_private, file);
-        it->second.charge = {};  // return the charge before the node dies
-        claims.erase(it);
+        claims.erase(it);  // the charge returns with the node
       }
     });
     return gone;
@@ -2491,57 +2479,23 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
   try {
     Remove(manifests, DiskFileName(retired.file_));
     Sync(manifests);
-    // The retired manifest's payload ids, and which of them a manifest that
-    // remains still references (a descendant inherits its ancestor's chunks).
-    // One pass marks all of them: asking every manifest per file is
-    // O(retired files x references), seconds per eviction on a full cache.
-    IdSet retired_chunks, retired_private;
-    std::size_t owned_chunks{};
-    for (const auto& c : retired.manifest_->components)
-      owned_chunks = Add(owned_chunks, c.chunks.size());
-    retired_chunks.Reserve(owned_chunks);
-    for (const auto& c : retired.manifest_->components) {
-      for (const auto& p : c.chunks)
-        retired_chunks.Insert(p.file);
-      for (auto p : {c.tail, c.private_state})
-        if (p)
-          retired_private.Insert(p->file);
-    }
-    for (const auto& entry : entries)
-      for (const auto& c : entry.manifest_->components) {
-        for (const auto& p : c.chunks)
-          retired_chunks.Mark(p.file);
-        for (auto p : {c.tail, c.private_state})
-          if (p)
-            retired_private.Mark(p->file);
-      }
-    // Unlinked in id order, as before: the order is what the filesystem sees,
-    // and sorting the distinct ids costs a thousand comparisons, not a million.
-    const auto unlink_unmarked = [&](const IdSet& retired,
-                                     const platform::Directory& directory) {
-      std::vector<DiskFileId> gone;
-      retired.ForEachUnmarked(
-          [&](const DiskFileId& id) { gone.push_back(id); });
+    // A payload file is free when its last owner leaves: the claim index
+    // counted the remaining owners as the entry came out of the index, so a
+    // retirement answers from its own reference list instead of consulting
+    // the rest of the tier. A descendant inherits its ancestors' chunks, and
+    // their claims have been holding the files.
+    std::vector<DiskFileId> gone_chunks, gone_private;
+    for (const auto& [is_private, file] : gone_claims)
+      (is_private ? gone_private : gone_chunks).push_back(file);
+    // Unlinked in id order, as before: the order is what the filesystem sees.
+    const auto unlink_gone = [this](std::vector<DiskFileId>& gone,
+                                    const platform::Directory& directory) {
       std::sort(gone.begin(), gone.end(), DiskFileLess{});
-#ifdef GUFO_CACHE_TESTING
-      {
-        // The refcount index must answer exactly what the marking walk answers.
-        const bool want_private = &directory == &private_files;
-        std::vector<DiskFileId> indexed;
-        for (const auto& [is_private, id] : gone_claims)
-          if (is_private == want_private)
-            indexed.push_back(id);
-        std::sort(indexed.begin(), indexed.end(), DiskFileLess{});
-        if (indexed != gone)
-          throw std::logic_error(
-              "claim refcounts disagree with the marking walk");
-      }
-#endif
-      for (const auto& id : gone)
-        Remove(directory, DiskFileName(id));
+      for (const auto& file : gone)
+        Remove(directory, DiskFileName(file));
     };
-    unlink_unmarked(retired_chunks, chunks);
-    unlink_unmarked(retired_private, private_files);
+    unlink_gone(gone_chunks, chunks);
+    unlink_gone(gone_private, private_files);
     if (Remove(uses, DiskFileName(retired.file_)))
       Sync(uses);
     Sync(chunks);
