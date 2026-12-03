@@ -28,6 +28,7 @@ gufo-image-request = { path = "../../../protocol/image_request" }
 gufo-jpeg-decode = { path = "../../../formats/jpeg_decode" }
 gufo-json = { path = "../../../formats/json" }
 gufo-json-schema = { path = "../../../runtime/constraint/json_schema" }
+gufo-logit-sampler = { path = "../../../runtime/sampling/logit_sampler" }
 gufo-metrics = { path = "../../../serving/metrics" }
 gufo-png = { path = "../../../formats/png" }
 gufo-realtime-voice = { path = "../../../protocol/realtime_voice" }

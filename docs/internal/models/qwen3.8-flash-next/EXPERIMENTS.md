@@ -175,8 +175,10 @@ adds about 4 ms of routed experts at 165–220 GB/s of unique weights.
 
 Retained the ideas from [Youry Metlitsky's issue #716 patches](https://github.com/gufo-org/gufo/issues/716):
 runtime AVX-512 block maxima, IQ4_NL codebook lookups and BF16 widening,
-plus division-free n-gram hashing. The current sampler shares its block scan
-through `sampling_logit_row.hpp`; the existing Q8_0 table path is preserved.
+plus division-free n-gram hashing. The sampler shared its block scan through
+`sampling_logit_row.hpp`; since December 2026 that scan lives in the Rust
+crate `src/runtime/sampling/logit_sampler` (`block.rs`, AVX). The existing
+Q8_0 table path is preserved.
 
 The adaptation caches reciprocals by divisor value, avoiding stale results
 when a Config changes or its address is reused. A rounded-up 64-bit

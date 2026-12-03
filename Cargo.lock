@@ -438,6 +438,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-logit-sampler"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-metrics"
 version = "0.0.0"
 dependencies = [
@@ -487,6 +494,7 @@ dependencies = [
  "gufo-jpeg-decode",
  "gufo-json",
  "gufo-json-schema",
+ "gufo-logit-sampler",
  "gufo-metrics",
  "gufo-png",
  "gufo-realtime-voice",

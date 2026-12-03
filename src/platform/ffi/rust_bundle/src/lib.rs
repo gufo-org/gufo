@@ -24,6 +24,7 @@ extern crate gufo_image_request;
 extern crate gufo_jpeg_decode;
 extern crate gufo_json;
 extern crate gufo_json_schema;
+extern crate gufo_logit_sampler;
 extern crate gufo_metrics;
 extern crate gufo_png;
 extern crate gufo_realtime_voice;

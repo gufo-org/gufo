@@ -415,7 +415,6 @@ add_library(gufo_core STATIC
   src/runtime/constraint/json_schema_regex.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
-  src/runtime/sampling/sampling_logit_row.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
   src/runtime/quant/ggml_dequant.cpp
   src/runtime/quant/ggml_gemm.cpp
@@ -434,14 +433,12 @@ if (OpenMP_CXX_FOUND)
   target_link_libraries(gufo_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
-# The softmax-bracket error bounds in sampling_logit_row.cpp were swept without
-# FMA contraction.
-if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
-  set_property(SOURCE src/runtime/sampling/sampling_logit_row.cpp
-    APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
-elseif (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-  set_property(SOURCE src/runtime/sampling/sampling_logit_row.cpp
-    APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+# Timing tool for any configuration, so shipped builds (BUILD_TESTING=OFF,
+# unchecked Rust) can be measured with -DGUFO_BUILD_TOOLS=ON:
+# sampling_bench [--tokens N] [--reps R] [--vocab V] [--case NAME].
+if (GUFO_BUILD_TOOLS)
+  add_executable(sampling_bench tests/runtime/sampling/sampling_bench.cpp)
+  target_link_libraries(sampling_bench PRIVATE gufo_core)
 endif()
 
 if (ENGINE_ENABLE_HIP)
@@ -1059,6 +1056,22 @@ endfunction()
   target_link_libraries(sampling_test PRIVATE gufo_core)
   add_test(NAME sampling_test COMMAND sampling_test)
   set_tests_properties(sampling_test PROPERTIES LABELS "cpu;sampling")
+  # The Rust token sampler against a frozen copy of the C++ it replaced.
+  add_executable(sampling_parity_test
+    tests/runtime/sampling/sampling_parity_test.cpp
+    tests/runtime/sampling/sampling_reference.cpp
+    tests/runtime/sampling/sampling_reference_row.cpp)
+  target_link_libraries(sampling_parity_test PRIVATE gufo_core)
+  # The frozen softmax-bracket error bounds were swept without FMA contraction.
+  if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    set_property(SOURCE tests/runtime/sampling/sampling_reference_row.cpp
+      APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+  elseif (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set_property(SOURCE tests/runtime/sampling/sampling_reference_row.cpp
+      APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+  endif()
+  add_test(NAME sampling_parity_test COMMAND sampling_parity_test)
+  set_tests_properties(sampling_parity_test PROPERTIES LABELS "cpu;sampling" TIMEOUT 120)
 
   add_executable(logprobs_test tests/serving/text/logprobs_test.cpp)
   target_link_libraries(logprobs_test PRIVATE gufo_core)
