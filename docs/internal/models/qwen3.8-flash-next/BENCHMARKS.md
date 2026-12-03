@@ -164,6 +164,30 @@ did not raise it. Restoring the cached drafter window gained
 deep prompts. Capturing the drafter's proposal as a HIP graph did not change
 C1 speed (65.57 against 65.55): the GPU is not launch bound there.
 
+## Short repeated cycles (December 3, 2026)
+
+Raw `/v1/completions`, greedy, `ignore_eos`, 256 tokens: `buffer = [` +
+`"0, "` × 300 continues with `0, 0, ...` and `seq = [` + `"1, 2, "` × 200
+with `1, 2, ...`. The newest, longest match of a short cycle is one period
+back, and copies stopped at the end of the committed history: one period a
+cycle, too short for the copy-first gate (3 tokens) or a wide copy. A greedy
+copy now continues past the history from the chain and its own proposals
+(the repetition's period); sampled copies stay within the prompt. Decode
+tok/s (second run, cached prompt), main → change:
+
+| Prompt | MTP cycles | MTP | DFlash2 cycles | DFlash2 |
+| --- | --- | --- | --- | --- |
+| `0, ` cycle | 83 → 10 | 66.8 → 208.2 | 32 → 10 | 122.3 → 208.9 |
+| `1, 2, ` cycle | 43 → 10 | 103.8 → 205.6 | 42 → 10 | 105.0 → 206.2 |
+
+With MTP and 8 sessions (`--context 16384`), 512 tokens per user of the two
+cycles and `'abab...`, aggregate tok/s went from 66.2 / 91.7 / 136.3 to
+220.8 / 211.2 / 247.9 at C1 / C4 / C8. Outputs are identical in every cell.
+Code continuation, a 584-space prompt, a dash line, a counted colour list
+and three chat prompts (code, verbatim copy, table) keep the same cycles,
+outputs and timings in both modes; `tests/functional/prompt_lookup.py`
+passes with MTP and DFlash2.
+
 ## Loading time
 
 C1, context capacity 262144, MTP. Cold target/sidecar files to HTTP readiness.

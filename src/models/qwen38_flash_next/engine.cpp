@@ -1264,13 +1264,26 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   if (match.length == 0) {
     return false;
   }
-  const std::size_t available = std::min(cap - pending.chain.size(),
-                                         lookup_.IndexedTokens() - match.start);
+  // A source that ends where the context does repeats it with period
+  // context - match.start: past the committed history, the copy continues
+  // from the chain and its own proposals. Within a repeated token or short
+  // cycle (padding, separators) the newest, longest match is one period
+  // back; capped at the history, it copied one period a cycle and never
+  // reached the copy-first or wide-copy widths. A sampled request indexes
+  // only its prompt, and its copies stay within that source.
+  const std::size_t history = tokens_.size();
+  const std::size_t indexed = lookup_.IndexedTokens();
+  const std::size_t room = cap - pending.chain.size();
+  const std::size_t available = pending.sampled || indexed < history
+                                    ? std::min(room, indexed - match.start)
+                                    : room;
   if (available < minimum)
     return false;
   std::size_t count = 0;
   for (; count < available; ++count) {
-    const std::int32_t token = tokens_[match.start + count];
+    const std::size_t at = match.start + count;
+    const std::int32_t token =
+        at < history ? tokens_[at] : pending.chain[at - history];
     pending.chain.push_back(token);
     if (pending.sampled) {
       // A point-mass proposal: accepted with the target's p(token), and a
