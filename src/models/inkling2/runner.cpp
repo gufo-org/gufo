@@ -25,6 +25,7 @@
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/image.hpp>
+#include <gufo/ext/options.hpp>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/sha256.hpp>
@@ -2372,7 +2373,8 @@ cache::Identity BuildIdentity(const ext::TextRunnerOptions& options,
   id << "tokenizer_template_sha256=" << hasher.FinishHex() << '\n'
      << "template_impl=inkling2-cpp-renderer-v1\n"
      << "state_abi=" << kStateAbi << '\n'
-     << "kv_dtype=f16\nconv_dtype=f32\nlogits_dtype=f32\nlogits_vocab="
+     << "kv_dtype=" << KvDtypeName(engine.kv_dtype())
+     << "\nconv_dtype=f32\nlogits_dtype=f32\nlogits_vocab="
      << c.n_vocab_text << '\n'
      << "loop=phys:" << c.n_phys << " visits:" << c.n_visits
      << " core:" << c.core_start << '-' << c.core_end
@@ -2444,18 +2446,32 @@ std::shared_ptr<ext::TextModelRunner> CreateInkling2TextRunner(
     const std::uint32_t max_context =
         options.max_context ? options.max_context : NativeContext(*reader);
     std::string why;
+    // Q8_0 is the shipping default: it halves the session state and, past
+    // roughly 100,000 tokens, speeds decoding up by a quarter to a third
+    // (docs/internal/models/inkling-2-mini/BENCHMARKS.md). `--kv-dtype f16`
+    // keeps the fp16 cache this engine shipped before, which is bit-identical
+    // across the exactness guarantees and remains the numerical reference.
+    KvDtype kv_dtype = KvDtype::kQ8_0;
+    if (const auto* value =
+            ext::FindOption<std::string>(options.provider_options,
+                                         "--kv-dtype")) {
+      kv_dtype = ParseKvDtype(*value);
+    }
     auto tok = ::inkling2::text::Tokenizer::CreateFromGguf(*reader, &why);
     if (!tok) {
       if (error)
         *error = "inkling2: tokenizer: " + why;
       return nullptr;
     }
-    auto engine = Engine::Create(reader, max_context, &why);
+    auto engine = Engine::Create(reader, max_context, &why, kv_dtype);
     if (!engine) {
       if (error)
         *error = why;
       return nullptr;
     }
+    std::fprintf(stderr, "inkling2: KV cache %.*s (%zu B per row)\n",
+                 int(KvDtypeName(kv_dtype).size()),
+                 KvDtypeName(kv_dtype).data(), engine->kv_row_bytes());
     if (dflash2 &&
         !engine->AttachDrafter(options.speculative.draft_model_path, &why)) {
       if (error)

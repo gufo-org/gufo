@@ -25,7 +25,10 @@ gufo serve llm --model inkling-2-mini
 Pass `--mmproj PATH` to accept images. Requests name the model
 `inkling-2-mini`. Without `--context`, a session gets the model's native
 context of 1,048,576 tokens; state for the eight full-attention layer visits
-takes 32 KiB per token and is mapped only as a conversation grows.
+takes 17 KiB per token (32 KiB with `--kv-dtype f16`, the fp16 option) and is
+mapped only as a conversation grows. The two storages hold different state and
+cannot share checkpoints
+([quality](../internal/models/inkling-2-mini/QUALITY.md#q8_0-kv-cache)).
 
 ## Decoding modes
 

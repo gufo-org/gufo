@@ -62,6 +62,139 @@ while a whole zero column leaves C exact. So each row's own causal step and
 its window's first step are summed on the VALU with masked V zeroed. A
 one-token prompt chunk takes the prompt path; decoding uses `Engine::Decode`.
 
+## Q8_0 K/V cache
+
+Q8_0 is the model's default storage since December 2026; `--kv-dtype f16`
+selects the fp16 cache it shipped with until then. It stores the persistent K/V
+rows as Q8_0 blocks: 32 values per fp16 scale, 1,088 B per row instead of
+2,048 B (`kv_layout.hpp`). December 5, 2026, `1f7792ba` plus the change,
+UD-Q4_K_XL, on
+AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
+8533 MT/s (56 GB GTT); measured DRAM ceiling 240.55 GB/s read and 220.96
+GB/s write (`tools/bench/gfx1151_peak.hip`)
+(the earlier rows in this file were recorded on the 128 GB variant).
+
+Every guarantee in the table above holds **bit for bit in either storage**:
+`inkling2_cache_test --kv-dtype q8_0` passes the 22 chunkings, both restores,
+the layered prefills and the six in-pass checkpoints with `max |dlogit|
+0.000e+00`, and `inkling2_bench --spec 2,3,4,5 --kv-dtype q8_0` reports
+`mismatched 0` (verification rows equal one-token decodes, greedy and sampled).
+Quantization happens on write and every reader dequantizes into the fp16
+registers the fp16 path loads, so no attention, softmax or reduction order
+changes; only the stored values are rounded. `inkling2_kv_contract_test` proves
+that on the kernels: both decode paths (the 4-value V load, and the half-wave K
+load the prefill staging calls with the same arguments) produce bit-identical
+outputs and split bookkeeping to the fp16 kernel run on the cache the Q8_0 rows
+dequantize to, over ring wraps, split boundaries and 1-4 row batches. A
+one-byte mutation of either scale index (`lane >> 3`, `chunk >> 2`) fails it.
+
+The storage itself is checked by `inkling2_kv_dtype_test`: it reads the rows
+back and requires every 32-value block whose values are not all zero to
+quantize its largest value to +-127 (`d = amax/127`), which no wrong scale,
+group or stride offset satisfies. 8,192 blocks checked, 8,192 saturated, 0
+all-zero, over the first 16 rows of all 8 global visits (both planes); the
+first three rows a decode writes pass the same check, so the decode writer's
+packing is covered too. (A scale stored at a neighbouring block of the same head stays within the
+invariant *and* within a few percent of the right value — a head's block scales
+are close — so only the reader contract above can catch that class.)
+
+What the rounding costs, same prompt (512-token WikiText-2 test text), fp16
+run against Q8_0 run:
+
+| Measure | Value |
+| --- | --- |
+| Prompt positions (256) with the same top-1 token | 253 (98.83%) |
+| KL over the fp16 run's top-64 plus a tail bucket, 8 positions | mean 3.065e-3, max 1.248e-2 |
+| Largest logit difference within the top 64 | 0.963 |
+| Greedy decode steps (32) with the same token | 32 |
+
+For scale: Gufo's fp16 path is 1.593e-3 mean KL from the llama.cpp teacher
+(below), so the K/V rounding adds a distance of the same order as the engine
+difference itself.
+
+The same comparison over a 2,048-token prefix of the same text, 64 greedy
+steps:
+
+| Measure | 256 positions | 2,048 positions |
+| --- | --- | --- |
+| Positions with the same top-1 token | 98.83% | 97.51% |
+| KL over the fp16 run's top-64 plus a tail bucket | 3.065e-3 | 3.207e-3 |
+| Greedy steps with the same token | 32/32 | 40/64 (equal up to step 39, then one divergence) |
+
+So the rounding is a real, measurable change, not a free win: near two
+thousand tokens greedy output splits once, and there is no reason to expect
+bit-equal text from the two storages.
+
+### DFlash2 and the functional suites
+
+`inkling2_spec_test --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf` passes with
+`--kv-dtype q8_0` exactly as with fp16: 57 and 71 verification rows
+(2 and 64 rows per step) with 0 mismatches, a 48-row batched decode and a
+31-step/198-row batched verify with 0 mismatches, 50 of 50 drafted tokens equal
+to plain decoding, 40 of 63 proposals accepted in both (63.5%), and 3
+sessions' proposals equal to their lone proposals.
+
+`inkling2_cache_test --draft ... --kv-dtype q8_0` passes every guarantee,
+including "drafter context restored: 7 proposals identical"; the drafter's own
+context rows stay fp16, about 120 MiB a session.
+
+Functional suites (`tests/functional/run.py`, server
+`serve llm --context 40000 --sessions 2 --cache-ram-bytes 2000000000
+--speculative dflash2 --dflash-model ...`, suites `discovery`, `conversation`,
+`cache`, `cache-edits`, `cache-depth`, `cache-bridge`, `state-edges`,
+`prefill-scheduling`, `long-context` plus the `cache` suite's own disk,
+cancellation and persistence cases): run at `f81a286a` with the fp16 baseline
+recorded first, replayed with fp16 to prove it replays, then with
+`--kv-dtype q8_0`. 17 of 18 suites have the same status in both; all cache,
+disk, cancellation, `cache-bridge` (RAM-cache pressure and eviction) and
+`cache-depth` cases pass with q8_0, so the checkpoints and restores behave as
+they do with fp16. A 256-row cache chunk is 278,528 B as Q8_0 against a 2 MiB
+page, so 16 of 128 chunk offsets straddle a page and are copied instead of
+shared (fp16's 524,288 B tiles the page exactly); the sharing itself stays
+correct, it just applies to 87.5% of the chunks instead of all of them. The one difference there was
+`long-context`: its resumed case asserts a JSON reply inside a 32-token
+budget, and with q8_0 the model's reasoning ran to the budget
+(`finish=length`, empty text) where fp16 stopped at 187 tokens; the nearby
+cached case needed 333 tokens against 155.
+
+`#1589` then rewrote the prefill path this change shares, so the two suites it
+touches were re-run at `1f7792ba` with
+`--thinking-off-reasons --sampling-preset provider`:
+`prefill-scheduling` and `long-context` pass with q8_0, and the fp16 replay
+qualifies against its recorded baseline (both suites, timing comparison
+included). `long-context` no longer differs: its resumed case answers inside
+the 32-token budget with q8_0 too.
+
+### Pi agent replay
+
+`tests/functional/pi_agent.py` (Pi 0.87.0 from npm, Node v22.23.2) against
+`serve llm --context 40000 --sessions 2 --cache-ram-bytes 2000000000
+--speculative dflash2` at `f81a286a`, cases `simple`, `tools` and `edit`, five
+passes each, thinking off:
+
+| Storage | Cases passed | Wall | Tool calls | HTTP requests | Prompt tokens reused |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| q8_0 | 15/15 | 81.1 s | 38 | 52 | 94,980 of 99,992 (95.0%) |
+| f16 | 14/15 | 85.2 s | 46 | 61 | — |
+
+With q8_0 every task passed and no tool result was an error; the harness also
+requires every follow-up request to hit the cache (`cached_tokens > 0`,
+`prefill_tokens < prompt`), which holds for all 52. 37 of the 52 requests
+continued the live frontier and 13 restored a RAM checkpoint. The DFlash2
+drafter stayed useful in the real loop (76% of its proposals accepted on the
+`simple` case, 48/63 and 55/78 on others), unlike the documentation-text
+benchmark above. The f16 failure was `14-edit`, a Pi loop that made 16 tool
+calls and ended on a request whose SSE carried no `usage` event; it is a
+harness/model-loop artifact, not a cache result, and it did not reproduce with
+q8_0.
+
+Bottom line: the storage is qualified mechanically (bit-exact where the engine
+promises exactness, self-consistent restores, all cache suites), and its
+quality cost is a few 1e-3 nats of KL that surfaces as longer reasoning and a
+greedy split around 2,000 tokens of history. That is the trade against 47%
+less state and 26-33% faster decode at depth, which is why `q8_0` is the
+default and `--kv-dtype f16` the opt-out.
+
 ## Functional suites
 
 `tests/functional/run.py --sampling-preset provider --thinking-off-reasons`,

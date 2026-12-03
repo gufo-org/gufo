@@ -459,6 +459,15 @@
   "_ZN4gufo3hip41Wave32FusedSSMInputProjectionsKernel_1RowILj4EEEvPKvNS_4core8GgmlTypeES3_S5_S3_S5_S3_S5_PKfPfS8_S8_S8_mmmm": {
    "max_scratch": 8
   },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi4ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+   "max_scratch": 36
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb0ELb1EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
+  "_ZN4gufo6models8inkling24fast12_GLOBAL__N_115attn_prefill_dbILi8ELi32ELb1ELb1EEEvNS3_6PfArgsE": {
+   "max_scratch": 12
+  },
   "_ZN4gufo6models9qwen3_asr3hip12_GLOBAL__N_120TextQkNormRoPEKernelILj128EEEvPfS5_S5_PKfS7_mjjjjffS5_S5_jj": {
    "max_scratch": 8
   },

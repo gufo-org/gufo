@@ -178,6 +178,24 @@ prompts of 400 tokens, single user unless noted.
 | Router and controller decode copies in F16 (the extension's choice) | KL 1.416e-3 vs 1.451e-3 with exact BF16, within noise; BF16 kept |
 | Compiler contraction in the fused MoE tail, or unrolled `ss += v * v` | not byte-identical; written with explicit FMAs |
 
+## K/V storage
+
+Measured on AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB
+unified LPDDR5X at 8533 MT/s (56 GB GTT), the 64 GB variant: the rows
+above this section were recorded on the 128 GB one. The decode gain is
+bytes moved, so it follows wherever decode is bandwidth-bound; the
+negative rows below are specific to this machine's occupancy-limited
+staging schedule.
+
+| Variant | Result |
+| --- | --- |
+| Q8_0 persistent K/V rows (32 values per fp16 scale, 1,088 B a row instead of 2,048) | kept: decode +6.9% at 32K, +25.9% at 131K, +32.9% at 200K; prefill 3-6% slower (the tile load's dequantize); state 47% less (7.22 to 3.87 GiB at 200,704 tokens); [benchmarks](BENCHMARKS.md#q8_0-kv-cache-december-2026) |
+| Q8_0 rows as interleaved 34-byte blocks (the ggml block layout) | not built: every scale and payload sits at 2 B alignment inside a row, so the decode's 8- and 4-value loads and the prefill staging would lose their vector loads; the row's scale array followed by its quants keeps head quants 128 B aligned for the same 1,088 B |
+| Q8_0 for the DFlash2 drafter's own context rows | not built: they are fp16 (a 2,048-row ring per layer, its own fixed cost a session); the target's rows are nearly all of the state's bytes |
+| Integer (iu8 WMMA) QK^T against a quantized query | measured, deferred: the dots themselves are **1.91-1.98x** faster (`tools/bench/inkling_qk_i8.hip`, the model\'s 16-key x 16-query x 128-dim head tile: fp16 3.8-4.0 ms vs int8 1.9-2.0 ms per launch), reaching 45 of the GPU\'s 53.87 int8 TOPS (84%) against 22.6 of its 51.91 fp16 TOPS (43%: the fp16 side pays the dequantize). It pays only where the score dot is the bottleneck, and here it is not: decode is DRAM-bound (halving the K/V bytes moved a 200K token from 50.9 to 38.3 ms, exactly the byte saving), and halving those bytes did not speed prefill either (1,524 vs 1,434 tok/s at 200K), so the attention is latency/occupancy-bound. Revisit after the Qwen 27B staging-tile change and with `tools/prof/isa_mix.py` on the prefill score loop; a model kernel also needs its own oracle because the iu8 operand layout is arranged per lane, not one row per lane |
+| F16 staging of the prefill K/V tile (keeping an fp16 copy beside the quantized cache) | not built: it would add the full-precision bytes back to every prefill attention tile; the current staging already reads half the bytes and only pays the dequantize (`pp` 3-6% slower) |
+| Dequantize the prefill tile into LDS in the load instead of prefetching it in registers | not built: `attn_prefill_db<4, 32, false, true>` uses 36 B of scratch (the fp16 twin 0), because the dequantize runs beside the tile's accumulators; folding it into the LDS store would trade the prefetch for registers (both instantiations' allowances are recorded in `tools/ci/kernel-resources.json`). The long-context path (`<8, 32, false, true>`) spills 12 B against the fp16 twin's 20 B, and the shipped Q8_0 prefill is 3-6% slower than fp16, so this is a note, not a regression |
+
 ## Not exact, not taken
 
 Each would need its own quality qualification.
