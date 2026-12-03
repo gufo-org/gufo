@@ -60,6 +60,10 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Query head prologue (`k_qr_prep`'s arithmetic, bit-identical) in the merged projection launch's epilogue, 64 tokens at a time through LDS (Dec 3) | `k_g256m` 3.96 → 4.41 ms against the 0.37 ms prologue it replaces (at the 256-VGPR cap the epilogue spills); pp −0.6% |
 | High wave priority around the staging of the 128-token GEMMs, the attention tile stores, or the activation and weight loads instead of the LDS stores (Dec 3; kept for the 256-token GEMMs' LDS stores) | 128-token tiles and attention within noise; loads at high priority 1% slower |
 | 256-token gate/up double-buffered at 32-k steps with the staging at high priority (Dec 3) | 11.2 / 10.5 ms against 9.0 (NVFP4 / Q8) |
+| 128-token MoE tiles up to 2,048 or 4,096 tokens (Dec 3) | pp1024 −4.5%, pp2048 equal at the 2,048 threshold, −6% at 4,096: the 256-token tiles win even on ~64-token items |
+| 256-token gate/up with the weights loaded two steps ahead (two raw register sets, loop unrolled by 2; Dec 3) | 4,096-token replay 8.86 → 9.10 ms, 1,024 3.14 → 3.23: at 256 VGPRs |
+| Items of ≤64 tokens in a 64-token-tile copy of the gate/up (28 KiB LDS, 169 VGPRs, four blocks per WGP), the rest in the 256-token kernel (Dec 3) | 1,024-token replay NVFP4 3.14 → 3.04 ms but Q8 3.50 → 3.81, 2,048 −2% / +7%: about even |
+| Window attention in 32- or 128-query blocks with the vector epilogue (both exact; Dec 3) | 3.17 → 3.82 ms and 3.27 → 3.58 ms at depth 4K |
 
 ## Decode and verification
 
