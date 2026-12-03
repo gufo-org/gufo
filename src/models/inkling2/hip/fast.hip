@@ -942,8 +942,7 @@ __device__ __forceinline__ float situ(float g, float u) {
       4.f * one_minus_exp(gh, b) * __frcp_rn((1.f + b) * (1.f + b * b));
   const float ut = fabsf(u) * (2.f / lb);
   const float c = __expf(-ut);
-  const float up =
-      copysignf(lb * one_minus_exp(ut, c) * __frcp_rn(1.f + c), u);
+  const float up = copysignf(lb * one_minus_exp(ut, c) * __frcp_rn(1.f + c), u);
   return gate * up;
 }
 template<int FMT, int K, int LPR, int NIT, int BW>
@@ -1821,7 +1820,7 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
   }
   // No F32 rows when neither outq[q] nor out is set (F16 copy only).
   float* ob = q < 4 && j.outq[q] ? j.outq[q] + toff
-              : j.out ? j.out +
+              : j.out            ? j.out +
                             (j.ostride ? (size_t)tok * j.ostride
                                        : (size_t)tok * j.nq * 2304) +
                             (size_t)q * 2304
@@ -1935,7 +1934,8 @@ __device__ __forceinline__ void ctl_apply_elem(const CtlJobs& j, int i, int s,
   }
   const float cv = j.x[s][(size_t)tk * j.xs[s] + i];
   j.out[s][(size_t)tk * j.os[s] + i] =
-      cv - tanh_fast(fo) * cv + tanh_fast(ga) * j.msg[s][(size_t)tk * j.ms[s] + i];
+      cv - tanh_fast(fo) * cv +
+      tanh_fast(ga) * j.msg[s][(size_t)tk * j.ms[s] + i];
 }
 // ctl_apply_elem, then (last block of a stream and token) k_rms of norm job s.
 template<bool H>
@@ -2581,8 +2581,7 @@ __device__ __forceinline__ void ctl_split(const float* v, ctl_v16s& hi,
     lo[e] = ctl_bf16(v[e] - __uint_as_float((uint32_t)(uint16_t)h << 16));
   }
 }
-__device__ __forceinline__ ctl_v8f ctl_wmma(ctl_v16s a, ctl_v16s b,
-                                            ctl_v8f c) {
+__device__ __forceinline__ ctl_v8f ctl_wmma(ctl_v16s a, ctl_v16s b, ctl_v8f c) {
   return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
 }
 
@@ -2600,13 +2599,13 @@ __device__ __forceinline__ float ctl_in(const float* p, size_t i) {
 // zero index) instead of being held across the sweep, which spilled.
 template<bool H16>
 __global__ void __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8)))
-    k_ctl_fused(CtlPJobs jobs, int T, float eps) {
+k_ctl_fused(CtlPJobs jobs, int T, float eps) {
   const CtlPJob& p = jobs.j[blockIdx.y];
-  const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31,
-            ln = lane & 15, hi = lane >> 4;
+  const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31, ln = lane & 15,
+            hi = lane >> 4;
   const int t0 = blockIdx.x * 16;
-  __shared__ float red[16 * 256];  // partial gate tiles [wave][i][lane]
-  __shared__ float g[16][68];      // gate [token][row]
+  __shared__ float red[16 * 256];     // partial gate tiles [wave][i][lane]
+  __shared__ float g[16][68];         // gate [token][row]
   __shared__ ctl_v16s gfr[2][4][16];  // its BF16 hi / lo A fragments
   __shared__ float ssr[16][16];       // [wave][token]
   __shared__ float inv[16];
@@ -2676,8 +2675,8 @@ __global__ void __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8)))
       ctl_split(v, ah, al);
 #pragma unroll
       for (int r = 0; r < 4; ++r) {
-        const ctl_v16s b = *(const ctl_v16s*)(dw + (size_t)(r * 16 + ln) * 4608 +
-                                              kb + ks * 16);
+        const ctl_v16s b = *(
+            const ctl_v16s*)(dw + (size_t)(r * 16 + ln) * 4608 + kb + ks * 16);
         acc[r] = ctl_wmma(al, b, acc[r]);
         acc[r] = ctl_wmma(ah, b, acc[r]);
       }
@@ -2870,6 +2869,16 @@ __device__ __forceinline__ v16h cat16(uint4 a, uint4 b) {
   x.u[1] = b;
   return x.v;
 }
+// The WMMA A fragment of a key's 32-byte slice from its half-wave halves:
+// lane l holds bytes 16 * (l >> 4) .. of it, the other half-wave the rest.
+__device__ __forceinline__ v16h k_frag(uint4 mine, int half) {
+  auto x = [](uint32_t v) {
+    return __builtin_amdgcn_permlanex16(v, v, 0x76543210u, 0xfedcba98u, false,
+                                        false);
+  };
+  const uint4 other = make_uint4(x(mine.x), x(mine.y), x(mine.z), x(mine.w));
+  return half ? cat16(other, mine) : cat16(mine, other);
+}
 __device__ __forceinline__ v2h as_v2h(uint32_t u) {
   return __builtin_bit_cast(v2h, u);
 }
@@ -2991,24 +3000,34 @@ __device__ __forceinline__ void attn_decode_body(const AttnArgs& a) {
     acc[r][0] = acc[r][1] = acc[r][2] = acc[r][3] = 0.f;
 
   for (int jt = lo + w * 16; jt < hi; jt += NW * 16) {
+    // the tile's ring row (one modulo per tile; positions jt .. jt + 15 wrap
+    // at most once)
+    const int r0 = jt % cap;
+    auto row = [&](int p) {
+      const int r = r0 + (p - jt);
+      return r >= cap ? r - cap : r;
+    };
     const int pk = min(jt + q16, hi - 1);
-    const uint4* kp = (const uint4*)(kc + (size_t)(pk % cap) * CELL + kvh * HD);
-    uint4 kr[16];
+    const uint4* kp = (const uint4*)(kc + (size_t)row(pk) * CELL + kvh * HD);
+    // Each half-wave reads one 16-byte half of the key's 32-byte slices
+    // (one load covers 32 contiguous bytes of each row) and the halves swap
+    // theirs: the same fragments in half the loads (+1.5-5% at 128K).
+    uint4 kh[8];
 #pragma unroll
-    for (int u = 0; u < 16; u++)
-      kr[u] = kp[u];
+    for (int s = 0; s < 8; s++)
+      kh[s] = kp[2 * s + half];
     uint2 vr[16];
 #pragma unroll
     for (int k = 0; k < 16; k++) {
       const int pv = min(jt + k, hi - 1);
       vr[k] =
-          *(const uint2*)(vc + (size_t)(pv % cap) * CELL + kvh * HD + lane * 4);
+          *(const uint2*)(vc + (size_t)row(pv) * CELL + kvh * HD + lane * 4);
     }
     v8f c = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll
     for (int s = 0; s < 8; s++)
-      c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-          cat16(kr[2 * s], kr[2 * s + 1]), bq[s], c);
+      c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(k_frag(kh[s], half), bq[s],
+                                                     c);
 
     float sv[8], mx = -INFINITY;
     const bool needb = (posq >= 0) && (posq - (jt + 15) < WIN);
@@ -3150,9 +3169,10 @@ __device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
   const int split = blockIdx.y;
   const int plast = a.pos[nrow - 1];
   const SlotEntry* slot = a.slot;  // every row of the group is one session
+  // Global visits keep every position in its own row (no ring): no modulo
+  // in the addresses (+2-3% at 128K).
   const __half* kc = (const __half*)slot->k;
   const __half* vc = (const __half*)slot->v;
-  const int cap = slot->cap;
   const int chunk = row_chunk(a.chunk, 0, a.pos[0]);  // one bucket per step
   const int lo = split * chunk;
   const int hi = min(lo + chunk, plast + 1);
@@ -3214,23 +3234,25 @@ __device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
 
   for (int jt = lo + w * 16; jt < hi; jt += NW * 16) {
     const int pk = min(jt + q16, hi - 1);
-    const uint4* kp = (const uint4*)(kc + (size_t)(pk % cap) * CELL + kvh * HD);
-    uint4 kr[16];
+    const uint4* kp = (const uint4*)(kc + (size_t)pk * CELL + kvh * HD);
+    // Each half-wave reads one 16-byte half of the key's 32-byte slices
+    // (one load covers 32 contiguous bytes of each row) and the halves swap
+    // theirs: the same fragments in half the loads (+1.5-5% at 128K).
+    uint4 kh[8];
 #pragma unroll
-    for (int u = 0; u < 16; u++)
-      kr[u] = kp[u];
+    for (int s = 0; s < 8; s++)
+      kh[s] = kp[2 * s + half];
     uint2 vr[16];
 #pragma unroll
     for (int k = 0; k < 16; k++) {
       const int pv = min(jt + k, hi - 1);
-      vr[k] =
-          *(const uint2*)(vc + (size_t)(pv % cap) * CELL + kvh * HD + lane * 4);
+      vr[k] = *(const uint2*)(vc + (size_t)pv * CELL + kvh * HD + lane * 4);
     }
     v8f c = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll
     for (int s = 0; s < 8; s++)
-      c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-          cat16(kr[2 * s], kr[2 * s + 1]), bq[s], c);
+      c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(k_frag(kh[s], half), bq[s],
+                                                     c);
 
     float sv[8], mx = -INFINITY;
     const bool needb = (posq >= 0) && (posq - (jt + 15) < WIN);
@@ -4300,8 +4322,7 @@ __global__ void __launch_bounds__(256) k_gu256(GP3 p, int rgn) {
 // arithmetic per output as g128_unit, so results are bit-identical.
 template<int FMT, int EPI, int K>
 __device__ __forceinline__ void g256_unit(const GP3& p, int unit, int rgn,
-                                          _Float16* Xs, _Float16* Ws,
-                                          int* Ps) {
+                                          _Float16* Xs, _Float16* Ws, int* Ps) {
   constexpr int STR = 72, BM = 128, NK = K / 64;
   constexpr size_t RB = FMT == FMT_Q8    ? (K / 32) * 34
                         : FMT == FMT_Q4K ? (K / 256) * 144
@@ -6549,8 +6570,7 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
   // visits keep 64-query blocks: their first key follows the block's first
   // query, so a larger block would regroup their softmax steps.
   if (!a.swa && pa.p0 >= kAttnReverseDepth && nq >= 512)
-    attn_prefill_db<8, 32, true>
-        <<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
+    attn_prefill_db<8, 32, true><<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
   else if (!a.swa && pa.p0 >= 1024 && nq >= 512)
     attn_prefill_db<8, 32><<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
   else
@@ -6591,7 +6611,8 @@ void CtlPrefill(hipStream_t s, const CtlPJobs& jobs, int t, float eps) {
   const CtlPJob& c0 = jobs.j[0];
   if (jobs.n > 0 && c0.nw && c0.half) {
     if (c0.in16)
-      k_ctl_fused<true><<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
+      k_ctl_fused<true>
+          <<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
     else
       k_ctl_fused<false>
           <<<dim3((t + 15) / 16, jobs.n), 512, 0, s>>>(jobs, t, eps);
@@ -6647,9 +6668,9 @@ template<int TT, int R, int KC>
 __global__ void __launch_bounds__(256)
     k_skinny16(const _Float16* __restrict__ h, const void* __restrict__ W,
                int half, int rows, float* __restrict__ out, int ldo, int T) {
-  constexpr int K = 2304, STR = KC + 8, TG = TT / 16, RT = R / 16,
-                NT = TG * RT, NTW = NT >= 8 ? NT / 8 : 1,
-                KS = NT >= 8 ? 1 : 8 / NT, C8 = KC / 8, C4 = KC / 4;
+  constexpr int K = 2304, STR = KC + 8, TG = TT / 16, RT = R / 16, NT = TG * RT,
+                NTW = NT >= 8 ? NT / 8 : 1, KS = NT >= 8 ? 1 : 8 / NT,
+                C8 = KC / 8, C4 = KC / 4;
   static_assert((KC / 16) % KS == 0, "k split");
   constexpr int XL = TT * KC / 8 / 256, WL = R * KC / 4 / 256;
   static_assert(XL >= 1 && WL >= 1, "tile too small");
@@ -6683,8 +6704,7 @@ __global__ void __launch_bounds__(256)
     for (int m = 0; m < WL; ++m) {
       const int i = tid + 256 * m, row = i / C4, c4 = i % C4;
       const h4 w = {(_Float16)(wr[m].x * 4096.f), (_Float16)(wr[m].y * 4096.f),
-                    (_Float16)(wr[m].z * 4096.f),
-                    (_Float16)(wr[m].w * 4096.f)};
+                    (_Float16)(wr[m].z * 4096.f), (_Float16)(wr[m].w * 4096.f)};
       *(h4*)&Wsh[row * STR + c4 * 4] = w;
     }
   };
