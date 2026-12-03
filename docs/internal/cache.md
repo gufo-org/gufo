@@ -897,11 +897,20 @@ newer generated frontiers of the same lineage, leaving two recent turn ends
 for edits. Forks and learned boundaries are exempt. Other conversations whose
 checkpoint or descendant was restored within one disk budget of newly admitted
 unique payload bytes outlive unreused conversations. This protection expires
-at a byte turnover and survives a clean restart. Within each tier, entries use
+at a byte turnover and survives a clean restart. A checkpoint published after
+its nearest tracked prefix was restored continues that conversation, so it
+takes the prefix's restore as its own reuse, expiring with it (#1599).
+Otherwise a disk-only conversation's newest checkpoint, unread until the next
+turn, would leave before the covered restore point, and that turn would fall
+back to it. A prefix that another conversation's checkpoints extend lends
+nothing (generated frontiers off the path are dropped turns, not other
+conversations): otherwise every request restoring a shared system prompt
+would rank with resumed conversations. The lent reuse is not a read: admission still keeps an unread
+ancestor of the incoming write. Within each tier, entries use
 the newest descendant's access recency, and also the admission of any prefix
 no other branch shares, so a prefix published after its leaf (spacing and
 write order decide that) ranks with the leaf instead of outliving it. A
-restored prefix lends nothing: the client that resumed there did not match
+restored prefix lends no recency: the client that resumed there did not match
 the leaf. Within one recency, covered entries leave first, then leaves and
 forks; ties prefer the retirement that frees more unique payload bytes. Shared
 chunks are excluded from that estimate. A busy store refuses eviction

@@ -446,6 +446,125 @@ void SharedPrefixLendsNothingToItsBranches() {
   assert(Evicted(f) == sibling->Id());
   assert(Evicted(f) == root->Id());
 }
+// #1599: two disk-only conversations take turns. Each turn restores the
+// conversation's previous checkpoint and publishes a longer one from a new
+// execution, as a disk restore does. The new checkpoint continues the
+// restored conversation, so it is as reused as its restore point: the
+// covered restore point leaves first, then the leaf, then the conversation's
+// root anchor, and the older conversation before the newer one. A checkpoint
+// published before the restore gets nothing from it
+// (LeafOutlivesItsLaterPrefix).
+void ResumedLeafOutlivesItsRestoredPrefix() {
+  TieredFixture f;
+  const auto conversation = [](Token first) {
+    std::vector<Token> tokens(12);
+    std::iota(tokens.begin(), tokens.end(), first);
+    return tokens;
+  };
+  const auto a = conversation(7), b = conversation(500);
+  const auto capture = [&](const std::vector<Token>& tokens,
+                           std::size_t count) {
+    auto history = ExecutionHistory::Cold(f.ledger, f.adapter.Components(),
+                                          f.adapter.CompatibilityIdentity());
+    return CaptureCold(f, history, {tokens.begin(), tokens.begin() + count});
+  };
+  const auto a_root = capture(a, 4), b_root = capture(b, 4);
+  const auto a_prefix = capture(a, 8), b_prefix = capture(b, 8);
+  const auto a_leaf = capture(a, 12), b_leaf = capture(b, 12);
+  for (const auto& checkpoint : {a_root, b_root, a_prefix, b_prefix})
+    (void)f.Publish(*checkpoint);
+  f.catalog.Touch(a_prefix->Id());
+  (void)f.Publish(*a_leaf);
+  f.catalog.Touch(b_prefix->Id());
+  (void)f.Publish(*b_leaf);
+  // The lent reuse is not a read: admission still keeps the newest unread
+  // checkpoint for the write that extends it (#1549).
+  auto incoming = f.catalog.Find(b_leaf->Id())->Manifest();
+  incoming.checkpoint = {b_leaf->Id().value + 100};
+  incoming.tokens.push_back(999);
+  const auto first = f.catalog.EvictOne(&incoming);
+  assert(first && first.reused && !first.superseded);
+  assert(first.description->Manifest().checkpoint == a_prefix->Id());
+  assert(f.catalog.Find(a_leaf->Id()) && f.catalog.Find(b_leaf->Id()));
+  for (const auto& checkpoint : {a_leaf, a_root, b_prefix, b_leaf, b_root})
+    assert(Evicted(f) == checkpoint->Id());
+}
+// #1599: each turn also publishes its generated frontier, a dead branch when
+// the client does not send reasoning back. The next turn restores the prompt
+// checkpoint into a new execution. The unread frontier leaves first; the
+// restore point then no longer forks, and it leaves before the prompt
+// checkpoint that continues it.
+void ResumedPromptOutlivesItsRestorePoint() {
+  TieredFixture f;
+  std::vector<Token> prompt(12);
+  std::iota(prompt.begin(), prompt.end(), 7);
+  const auto turn = [&](std::size_t count, Token dead) {
+    auto history = ExecutionHistory::Cold(f.ledger, f.adapter.Components(),
+                                          f.adapter.CompatibilityIdentity());
+    std::vector<Token> tokens(prompt.begin(), prompt.begin() + count);
+    f.adapter.Append(*f.slot, tokens, tokens);
+    auto checkpoint = f.Capture(history, *f.slot, tokens);
+    const std::vector<Token> reasoning(4, dead);
+    f.adapter.Append(*f.slot, reasoning, reasoning);
+    tokens.insert(tokens.end(), reasoning.begin(), reasoning.end());
+    auto frontier =
+        f.Capture(history, *f.slot, tokens, CheckpointPurpose::kGenerated);
+    assert(f.adapter.Invalidate(*f.slot));
+    return std::pair{checkpoint, frontier};
+  };
+  auto anchor_history = ExecutionHistory::Cold(
+      f.ledger, f.adapter.Components(), f.adapter.CompatibilityIdentity());
+  const auto anchor =
+      CaptureCold(f, anchor_history, {prompt.begin(), prompt.begin() + 4});
+  (void)f.Publish(*anchor);
+  const auto [first, first_frontier] = turn(8, 900);
+  (void)f.Publish(*first);
+  (void)f.Publish(*first_frontier);
+  f.catalog.Touch(first->Id());
+  const auto [second, second_frontier] = turn(12, 901);
+  (void)f.Publish(*second);
+  (void)f.Publish(*second_frontier);
+  assert(Evicted(f) == first_frontier->Id());
+  assert(Evicted(f) == first->Id());
+  assert(f.disk.Open(second->Id()));
+}
+// #1599: a restored prefix that another conversation continues lends
+// nothing. Conversation X resumes at its own checkpoint, then one-shot
+// requests each restore the shared system prompt and publish a leaf. The
+// one-shot leaves stay unreused and leave before X; X's covered restore point
+// then leaves before its leaf.
+void SharedRestoreLendsNothing() {
+  TieredFixture f;
+  const auto conversation = [](Token first) {
+    std::vector<Token> tokens{7, 8, 9, 10};
+    for (Token i = 0; i < 8; ++i)
+      tokens.push_back(first + i);
+    return tokens;
+  };
+  const auto capture = [&](const std::vector<Token>& tokens,
+                           std::size_t count) {
+    auto history = ExecutionHistory::Cold(f.ledger, f.adapter.Components(),
+                                          f.adapter.CompatibilityIdentity());
+    return CaptureCold(f, history, {tokens.begin(), tokens.begin() + count});
+  };
+  const auto x = conversation(100);
+  const auto system = capture(x, 4), restore = capture(x, 8),
+             leaf = capture(x, 12);
+  (void)f.Publish(*system);
+  (void)f.Publish(*restore);
+  f.catalog.Touch(restore->Id());
+  (void)f.Publish(*leaf);
+  std::vector<std::shared_ptr<const Checkpoint>> one_shots;
+  for (Token first : {200, 220, 240}) {
+    one_shots.push_back(capture(conversation(first), 12));
+    f.catalog.Touch(system->Id());
+    (void)f.Publish(*one_shots.back());
+  }
+  for (const auto& checkpoint : one_shots)
+    assert(Evicted(f) == checkpoint->Id());
+  assert(Evicted(f) == restore->Id());
+  assert(Evicted(f) == leaf->Id());
+}
 void DiskUseHistorySurvivesCatalogRestart() {
   TieredFixture f;
   f.Append(8, 4);
@@ -2388,6 +2507,9 @@ int main(int argc, char** argv) {
   PromptAnchorOutlivesCoveredAndLeafGeneratedFrontiers();
   LeafOutlivesItsLaterPrefix();
   SharedPrefixLendsNothingToItsBranches();
+  ResumedLeafOutlivesItsRestoredPrefix();
+  ResumedPromptOutlivesItsRestorePoint();
+  SharedRestoreLendsNothing();
   DiskUseHistorySurvivesCatalogRestart();
   DiskReuseExpiresAfterAByteTurnoverAndSurvivesRestart();
   AUsedFrontierIsNotAnOptionalVictim();
