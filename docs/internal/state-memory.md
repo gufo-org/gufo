@@ -21,8 +21,16 @@ Rules for a model using regions:
 
 - Call `Ensure` before every write, at one choke point per model, cache
   restores included. A restore that skips it faults the GPU.
-- Back a tile of rows past the frontier (the models use 2,048): attention reads
-  are tile-rounded.
+- Back a tile of rows past the frontier (the models use 2,048; Inkling 2 backs
+  64): attention reads are tile-rounded.
+- A row need not divide the 2 MiB page. Inkling 2's Q8_0 K/V rows are 1,088 B,
+  so one page holds the tail of one row and the head of the next. Sharing and
+  copy-on-write stay correct because they are byte-scoped: `Share` records the
+  bytes below the frontier (`shared_until_`), and `PrepareWrite` copies a
+  shared page whenever the page starts below the kept frontier and clears it
+  otherwise, which always preserves a kept row whose tail lies past the write.
+  The fp16 rows tile pages exactly (2,048 B x 1,024), so only Q8_0 exercises
+  the straddling case.
 - Map a prompt pass and more ahead with `MapAhead` (the models use 8,192 rows),
   so the scheduler normally finds its rows mapped and makes no HIP call.
 - Never destroy a region beside running GPU work: unmapping waits for every

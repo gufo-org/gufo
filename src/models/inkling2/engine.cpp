@@ -158,6 +158,10 @@ struct Engine::Impl {
   Engine* eng = nullptr;
   const Inkling2Config* cfg = nullptr;
   const Inkling2Weights* w = nullptr;
+  /// 1 when the session slots hold Q8_0 K/V rows (Engine::kv_dtype).
+  [[nodiscard]] int kv8() const {
+    return eng->kv_dtype() == KvDtype::kQ8_0 ? 1 : 0;
+  }
   hipStream_t s = nullptr;
   // Prefill side stream for projections that run beside larger ones.
   hipStream_t ps = nullptr;
@@ -1290,6 +1294,7 @@ struct Engine::Impl {
       pa.kc = slot.k;
       pa.vc = slot.v;
       pa.qn = p_qn16;
+      pa.kv8 = kv8();
       pa.rn = p_rn;
       pa.bt = F.bt;
       pa.sink = Sb;
@@ -1824,6 +1829,7 @@ struct Engine::Impl {
       ka.ldd = 64;
       ka.cap = VCap(slot_idx);
       ka.ri = VRows();
+      ka.kv8 = kv8();
       if (verify_mode)
         fs::KvPrep(ds, ka, nb);
     }
@@ -1856,6 +1862,7 @@ struct Engine::Impl {
       }
       aa.qk_thr = cfg->qk_clip;
       aa.r_thr = cfg->rel_clip;
+      aa.kv8 = kv8();
       aa.tau_floor = static_cast<float>(cfg->log_scale_floor);
       aa.tau_alpha = cfg->log_scale_alpha;
       aa.ldp = kSProj;
@@ -2752,7 +2759,7 @@ Engine::~Engine() = default;
 
 std::unique_ptr<Engine> Engine::Create(
     std::shared_ptr<const core::GgufReader> reader, std::uint32_t max_context,
-    std::string* error) {
+    std::string* error, KvDtype kv_dtype) {
   try {
     auto e = std::unique_ptr<Engine>(new Engine());
     std::string why;
@@ -2765,6 +2772,7 @@ std::unique_ptr<Engine> Engine::Create(
     e->weights_ = std::move(*bound);
     e->reader_ = std::move(reader);
     e->max_context_ = max_context;
+    e->kv_dtype_ = kv_dtype;
     int dev = 0;
     Check(hipGetDevice(&dev), "device");
     hipDeviceProp_t prop{};
@@ -2830,7 +2838,8 @@ void Engine::CalibrateDecodePrefetch() {
 Engine::StateLayout Engine::DeclareState() const {
   StateLayout layout;
   auto& state = layout.state;
-  const std::size_t kv_row = static_cast<std::size_t>(kKV) * 2;  // f16
+  const std::size_t kv_row = kv_row_bytes();
+  const std::size_t draft_row = kDraftKvRowBytes;  // the drafter stays f16
   const std::size_t ring = ring_rows();
   for (int i = 0; i < 48; ++i) {
     const int phys = i < 24 ? i : 6 + (i - 24) % 12;
@@ -2851,8 +2860,8 @@ Engine::StateLayout Engine::DeclareState() const {
       state.Fixed(static_cast<std::size_t>(weights_.config.n_vocab_text) * 4);
   if (impl_ != nullptr && impl_->dsp) {
     for (int l = 0; l < Drafter::kLayers; ++l) {
-      layout.dk[l] = state.Fixed(kv_row * ring);
-      layout.dv[l] = state.Fixed(kv_row * ring);
+      layout.dk[l] = state.Fixed(draft_row * ring);
+      layout.dv[l] = state.Fixed(draft_row * ring);
     }
     layout.df = state.Fixed(2304 * 4);  // unused (DSpark's Markov vector)
   }
@@ -2890,6 +2899,7 @@ std::unique_ptr<Session> Engine::NewSession() {
     auto& sl = s->slots_[i];
     sl.global = weights_.config.global_layer[phys];
     sl.rows = sl.global ? max_context_ : ring;
+    sl.row_bytes = kv_row_bytes();
     sl.k = state.data(layout.k[i]);
     sl.v = state.data(layout.v[i]);
     sl.conv = state.data<float>(layout.conv[i]);

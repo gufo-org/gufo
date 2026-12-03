@@ -22,6 +22,15 @@ and `THIRD_PARTY.md` carry its license and attributions. Changes made here:
   account, the 80 window rings, convolution histories and slot table fixed
   buffers. The core allocates them (`mem::SessionState`). Every writer backs
   rows first (`Session::BackRows`, restores `EnsureRows`).
+- A K/V row holds the 8 KV heads of one visit and token: 1,088 B as Q8_0
+  (`--kv-dtype q8_0`, the default since December 2026: 32 fp16 scales then
+  1,024 int8) or 2 KiB as fp16 (`--kv-dtype f16`, the numerical reference). The
+  layout is `kv_layout.hpp`; the engine sizes the declared state from it, so
+  the runner's admission arithmetic
+  follows. The DFlash2 drafter's own context rows stay fp16. The Q8_0 kernels
+  dequantize into the same fp16 registers the fp16 path loads, so every
+  attention, softmax and reduction order is unchanged; the exactness
+  guarantees below hold bit for bit in either storage.
 - Checkpoints keep the global K/V pages instead of copying them
   (`BorrowRowsView`; writes call `PrepareWrite`/`SettleRemaps`, restores
   `Region::Restore`).
@@ -384,15 +393,19 @@ single-session decode.
 | --- | --- |
 | `inkling2_probe_test` | Probe on synthetic GGUFs (CPU, CTest `inkling2.probe`) |
 | `inkling2_text_test [--model GGUF]` | Chat-template text and error goldens from `transformers`, JSON, tool dialect and reasoning controls (CPU, CTest `inkling2.text`); with a model also the tokenizer goldens from the HF tokenizer and the template's tokens |
-| `inkling2_cache_test --model GGUF --ids IDS [--chunk-prompt P] [--chunks-only] [--draft DRAFT]` | GPU (`DRAFT`: the DFlash2 GGUF): chunk invariance (a prompt split into calls, or a restored prefix plus a tail, equals one prefill), checkpoint capture and restore, restore into a used slot (with a drafter, its proposals after a restore), layered prefill; all bit-exact |
-| `inkling2_oracle` | Teacher-forced dumps; `tests/oracle/compare_dumps.py` scores KL and top-1 against a reference dump |
+| `inkling2_cache_test --model GGUF --ids IDS [--chunk-prompt P] [--chunks-only] [--draft DRAFT] [--kv-dtype f16\|q8_0]` | GPU (`DRAFT`: the DFlash2 GGUF): chunk invariance (a prompt split into calls, or a restored prefix plus a tail, equals one prefill), checkpoint capture and restore, restore into a used slot (with a drafter, its proposals after a restore), layered prefill; all bit-exact. Defaults to `q8_0`, the model's storage; `--kv-dtype f16` runs the fp16 reference |
+| `inkling2_kv_dtype_test --model GGUF --ids IDS [--n N] [--decode K] [--bytes-only]` | GPU: the stored Q8_0 rows' block saturation and layout (prompt, and the rows the decode writer stores), fp16-vs-Q8_0 top-1, KL and greedy agreement, and the per-session state bytes of both storages |
+| `inkling2_kv_contract_test [--rows N] [--verbose]` | GPU, no model: both decode kernels read Q8_0 rows exactly as the fp16 kernel reads the cache they dequantize to (`out` and the split bookkeeping bit-identical), over ring wraps, split boundaries and 1-4 row batches |
+| `inkling2_oracle [--kv-dtype f16\|q8_0]` | Teacher-forced dumps; `tests/oracle/compare_dumps.py` scores KL and top-1 against a reference dump. Defaults to `f16`, the reference the QUALITY numbers use, so a reproducibility gate compares like with like; run a storage comparison at `--kv-dtype q8_0` instead |
 | `tests/oracle/llama_dump.cpp` | The llama.cpp side of the same dump (CPU backend, or `NGL` layers on the GPU) |
 | `inkling2_dflash2_kernels_test` | GPU, no model: the DFlash2 drafter's Q4_K, Q6_K and Q2_K int8 GEMVs against a CPU decode of each format, and its Q2_K head copy against the Q8_0 rows |
-| `inkling2_spec_test --model GGUF [--draft DRAFT]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy drafting on a real chat prompt equal to plain decoding with at least 20% of proposals kept |
-| `inkling2_bench` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--draft` speculative speed, acceptance and calibration |
+| `inkling2_spec_test --model GGUF [--draft DRAFT] [--kv-dtype f16\|q8_0]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy drafting on a real chat prompt equal to plain decoding with at least 20% of proposals kept. Defaults to `q8_0` |
+| `inkling2_bench [--kv-dtype f16\|q8_0]` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--draft` speculative speed, acceptance and calibration. Defaults to `q8_0`; `--kv-dtype f16` is the reference its BENCHMARKS rows were recorded on before December 2026 |
 
-The GPU tests need the model and run by hand; hosted CI builds the model
-(Linux and Windows) and runs the two CPU tests.
+The GPU tests run by hand; hosted CI builds the model (Linux and Windows) and
+runs the two CPU tests. `inkling2_kv_contract_test` needs no model but a HIP
+device, so it is a target rather than a CTest entry: hosted checks do not build
+the HIP extension.
 
 ## Possible improvements
 

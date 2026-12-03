@@ -88,7 +88,10 @@ struct CountingGuard final : gc::MutationGuard {
       const auto have = pos[id.value - 1].valid_rows;
       if (first < have && id.value > 3) {
         const auto stop = std::min<gc::Rows>(end, have);
-        std::vector<std::byte> buf((stop - first) * i2::kKvRowBytes);
+        // The drafter's visits keep fp16 rows whatever the target's storage.
+        const auto row_bytes =
+            adapter->layout().Component(id).descriptor.row_bytes;
+        std::vector<std::byte> buf((stop - first) * row_bytes);
         NullStream st;
         auto done = adapter->CopyRowsOut(*slot, id, first, stop, buf, st);
         if (done.Wait() == gc::TransferResult::kSucceeded)
@@ -251,6 +254,8 @@ int main(int argc, char** argv) {
   std::size_t chunk_prompt = 1853;  // over 1K keys, under one ubatch
   bool chunks_only = false;
   std::string draft;  // drafter GGUF: its context is checkpointed too
+  // The model default; --kv-dtype f16 is the reference.
+  i2::KvDtype kv_dtype = i2::KvDtype::kQ8_0;
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&] {
@@ -270,12 +275,14 @@ int main(int argc, char** argv) {
       chunks_only = true;
     else if (k == "--draft")
       draft = next();
+    else if (k == "--kv-dtype")
+      kv_dtype = i2::ParseKvDtype(next());
   }
   if (model.empty() || idsf.empty()) {
     std::fprintf(stderr,
                  "usage: inkling2_cache_test --model GGUF --ids ids.bin [--n "
                  "N] [--tail T] [--chunk-prompt P] [--chunks-only] [--draft "
-                 "DRAFT]\n");
+                 "DRAFT] [--kv-dtype f16|q8_0]\n");
     return 2;
   }
   std::ifstream f(idsf, std::ios::binary);
@@ -299,7 +306,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto engine = i2::Engine::Create(
-      reader, static_cast<std::uint32_t>(n + tail + 512), &err);
+      reader, static_cast<std::uint32_t>(n + tail + 512), &err, kv_dtype);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;

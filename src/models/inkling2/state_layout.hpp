@@ -1,9 +1,10 @@
 // Component layout of an Inkling 2 Mini session for Gufo's component cache.
 //
-// One session holds, per layer visit (48 of them), a K and a V row stream (f16,
-// 8 heads x 128 = 1024 values = 2 KiB per row), and a short-convolution
-// history. The 8 full-attention visits are append rows (the whole history); the
-// 40 sliding-window visits are window rows (the last 1024). Everything else
+// One session holds, per layer visit (48 of them), a K and a V row stream (8
+// heads x 128 = 1024 values; 2 KiB per row as fp16, 1088 B as Q8_0 -- see
+// kv_layout.hpp), and a short-convolution history. The 8 full-attention visits
+// are append rows (the whole history); the 40 sliding-window visits are window
+// rows (the last 1024). Everything else
 // (conv state, logits of the last token, position and block framing) is private
 // state that is valid only at its exact boundary. With a drafter its context
 // rows (DFlash2: five layers with windows of 2048; same row shape) join them,
@@ -23,6 +24,7 @@
 #include <vector>
 
 #include "src/models/inkling2/config.hpp"
+#include "src/models/inkling2/kv_layout.hpp"
 
 namespace gufo::hip {
 class TransferStream;
@@ -35,7 +37,6 @@ class Engine;
 class SessionHooks;
 
 inline constexpr std::size_t kVisits = 48;
-inline constexpr std::size_t kKvRowBytes = 1024 * 2;  // one K or V row, f16
 inline constexpr std::size_t kConvBytesPerVisit =
     6656 * 3 * 4;  // F32 [6656][3]
 inline constexpr std::size_t kConvBytes = kVisits * kConvBytesPerVisit;
@@ -95,9 +96,11 @@ class StateLayout {
 public:
   /// `ring_rows`: rows of one sliding-window ring (at least window + chunk -
   /// 1, also for the drafter's windows). `drafter`: the drafter context the
-  /// session also holds.
+  /// session also holds. `kv_dtype`: storage of the target visits' rows (the
+  /// drafter's stay f16); it selects the K/V components' `row_bytes` and
+  /// `layout_version`.
   StateLayout(const Inkling2Config& config, std::uint32_t ring_rows,
-              DraftShape drafter = {});
+              DraftShape drafter = {}, KvDtype kv_dtype = KvDtype::kF16);
 
   [[nodiscard]] std::span<const StateComponent> components() const {
     return components_;
@@ -196,6 +199,7 @@ private:
     void* base;
     std::size_t rows;
     bool global;
+    std::size_t row_bytes;
   };
   static Stream RowStream(const Session&, std::uint32_t visit, bool value);
 };

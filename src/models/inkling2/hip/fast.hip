@@ -1592,6 +1592,106 @@ __device__ __forceinline__ float block_sum(float v, float* red /*[32]*/) {
   return t;
 }
 
+// ---------------- Q8_0 K/V row storage (kv_layout.hpp) ----------------
+// A row is [32 fp16 block scales][1024 int8 quants]: block i holds the values
+// 32 i .. 32 i + 31, a KV head's four scales are at byte 8 h and its 128
+// quants at byte 64 + 128 h. A stored value is (float)q * (float)d with q the
+// half-away-from-zero quotient by the *stored* fp16 scale d, so the writers
+// and the readers of different kernels and launches agree bit-for-bit.
+constexpr float kQ8Inv127 = 1.0f / 127.0f;
+
+// Row `row` of a Q8_0 cache.
+__device__ __forceinline__ uint8_t* q8_row(void* base, int row) {
+  return static_cast<uint8_t*>(base) + (size_t)row * kKvQ8RowBytes;
+}
+__device__ __forceinline__ const uint8_t* q8_row(const void* base, int row) {
+  return static_cast<const uint8_t*>(base) + (size_t)row * kKvQ8RowBytes;
+}
+// A block's fp16 scale of its amax, and one value's quant of a scale. A block
+// whose amax is not finite stores scale 0 and zero quants: the row dequantizes
+// to 0 instead of turning every value of the block into +-0 * inf = NaN.
+__device__ __forceinline__ __half q8_scale(float amax) {
+  if (__builtin_isnan(amax) || __builtin_isinf(amax))
+    return __float2half(0.0f);
+  // amax * (1/127) overflows f16 above amax ~8.3e6; the clamp keeps the scale
+  // finite so the reader's product cannot become NaN. It also keeps the
+  // product an f32 value: without a consumer the compiler contracts the
+  // multiply into the half conversion (two roundings), which moves a block's
+  // stored scale by up to one ulp.
+  return __float2half(fminf(65504.0f, amax * kQ8Inv127));
+}
+__device__ __forceinline__ uint32_t q8_quant(float x, float d) {
+  if (!(d > 0.f) || __builtin_isinf(d))  // an all-zero or non-finite block
+    return 0u;
+  const float r = x / d;
+  if (__builtin_isnan(r) || __builtin_isinf(r))  // a non-finite value
+    return 0u;
+  // Clamp before the cast: the conversion of an out-of-range float is UB, and
+  // gfx1151's v_cvt_i32_f32 would map it to the negative end.
+  return (uint32_t)(uint8_t)(int8_t)roundf(min(127.f, max(-127.f, r)));
+}
+// Four values as the four int8 of one word.
+__device__ __forceinline__ uint32_t q8_quad(float4 x, float d) {
+  return q8_quant(x.x, d) | (q8_quant(x.y, d) << 8) |
+         (q8_quant(x.z, d) << 16) | (q8_quant(x.w, d) << 24);
+}
+// Two int8 of `q` as halves, times their block's stored scale: 1024 + (q + 128)
+// is the f16 bit pattern of q + 1152, so a packed subtract and multiply are
+// the rounding of (float)q * (float)d (q and d are exact in f16).
+__device__ __forceinline__ uint32_t q8_pair(uint32_t q, __half d) {
+  const uint32_t u = q ^ 0x80808080u;
+  const uint32_t w = 0x64006400u + (u & 0xFFu) + ((u & 0xFF00u) << 8);
+  const __half2 h = __builtin_bit_cast(__half2, w);
+  const __half2 z = __float2half2_rn(1152.0f);
+  const __half2 r = __hmul2(__hsub2(h, z), __half2half2(d));
+  return __builtin_bit_cast(uint32_t, r);
+}
+__device__ __forceinline__ uint2 q8_h4(uint32_t q, __half d) {
+  return make_uint2(q8_pair(q, d), q8_pair(q >> 16, d));
+}
+__device__ __forceinline__ uint4 q8_h8(uint2 q, __half d) {
+  const uint2 a = q8_h4(q.x, d), b = q8_h4(q.y, d);
+  return make_uint4(a.x, a.y, b.x, b.y);
+}
+// A lane's four values of head `head` of a cached row (the decodes' lane * 4).
+__device__ __forceinline__ uint2 q8_load_quad(const uint8_t* row, int head,
+                                              int lane) {
+  const uint8_t* q = row + KvQ8HeadQuantOffset(head) + lane * 4;
+  const int so = KvQ8HeadScaleOffset(head) + 2 * (lane >> 3);
+  return q8_h4(*(const uint32_t*)q, *(__half*)(row + so));
+}
+// The values 8 i .. 8 i + 7 of head `head` of a cached row (the prefill
+// staging's c * 8: inside one 32-value block, one scale).
+__device__ __forceinline__ uint4 q8_load8(const uint8_t* row, int head,
+                                          int i) {
+  const uint8_t* q = row + KvQ8HeadQuantOffset(head) + 8 * i;
+  const int so = KvQ8HeadScaleOffset(head) + 2 * (i >> 2);
+  return q8_h8(*(const uint2*)q, *(__half*)(row + so));
+}
+// The half-wave's 8 fragments of head `head` of a cached row: fragment s is
+// the key's bytes 16 * (2 s + half) .., the other half-wave's for k_frag.
+__device__ __forceinline__ void q8_load_half(const uint8_t* row, int head,
+                                             int half, uint4 kh[8]) {
+#pragma unroll
+  for (int s = 0; s < 8; s++)
+    kh[s] = q8_load8(row, head, 2 * s + half);
+}
+// One lane's four values of head `head` of a written row: its 32-value block
+// spans eight lanes, its scale is stored by the block's first lane.
+__device__ __forceinline__ void q8_store_quad(uint8_t* row, int head, int lane,
+                                              float4 x) {
+  float a =
+      fmaxf(fmaxf(fabsf(x.x), fabsf(x.y)), fmaxf(fabsf(x.z), fabsf(x.w)));
+#pragma unroll
+  for (int m = 1; m < 8; m <<= 1)
+    a = fmaxf(a, __shfl_xor(a, m, 32));
+  const __half d = q8_scale(a);
+  if ((lane & 7) == 0)
+    *(__half*)(row + KvQ8HeadScaleOffset(head) + 2 * (lane >> 3)) = d;
+  uint8_t* q = row + KvQ8HeadQuantOffset(head) + lane * 4;
+  *(uint32_t*)q = q8_quad(x, __half2float(d));
+}
+
 // post-conv + residual: out = (x + w . history) * scale; block: blk = cur, cur
 // = out; else cur += out.
 __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
@@ -1989,8 +2089,9 @@ __global__ void __launch_bounds__(256) k_tiny(TinyJobs j) {
     j.y[m][(size_t)blockIdx.y * j.ys[m] + row] = s;
 }
 
-// K/V conv (+ conv-state update), K clip / V rms, f16 KV write of kv head
-// `kvh`, token `tk`, by a block of 128 threads.
+// K/V conv (+ conv-state update), K clip / V rms, f16 (or Q8_0) KV write of
+// kv head `kvh`, token `tk`, by a block of 128 threads.
+template<bool Q8>
 __device__ __forceinline__ void kvprep_block(const KvPrepArgs& a, int kvh,
                                              int tk, float* red /*[32]*/) {
   const int d = threadIdx.x, c = kvh * 128 + d;
@@ -2045,13 +2146,36 @@ __device__ __forceinline__ void kvprep_block(const KvPrepArgs& a, int kvh,
   const float kf = fminf(1.0f, a.qk_thr / (sqrtf(kss) + 1e-6f));
   const float vf = rsqrtf(vss * (1.0f / 128.0f) + a.eps);
   const int cell = pos % slot->cap;
-  ((__half*)slot->k)[(size_t)cell * 1024 + c] = __float2half(kc * kf);
-  ((__half*)slot->v)[(size_t)cell * 1024 + c] = __float2half(vc * vf);
+  if constexpr (Q8) {
+    // The block's four warps are the head's four Q8_0 blocks: the block amax
+    // is a warp reduction, its scale stored by the block's first thread.
+    const float kx8 = kc * kf, vx8 = vc * vf;
+    float ka = fabsf(kx8), va = fabsf(vx8);
+#pragma unroll
+    for (int m = 1; m < 32; m <<= 1) {
+      ka = fmaxf(ka, __shfl_xor(ka, m, 32));
+      va = fmaxf(va, __shfl_xor(va, m, 32));
+    }
+    const __half kd = q8_scale(ka), vd = q8_scale(va);
+    const float kdf = __half2float(kd), vdf = __half2float(vd);
+    uint8_t* k8 = q8_row(slot->k, cell);
+    uint8_t* v8 = q8_row(slot->v, cell);
+    if ((d & 31) == 0) {
+      *(__half*)(k8 + KvQ8HeadScaleOffset(kvh) + 2 * (d >> 5)) = kd;
+      *(__half*)(v8 + KvQ8HeadScaleOffset(kvh) + 2 * (d >> 5)) = vd;
+    }
+    k8[KvQ8HeadQuantOffset(kvh) + d] = (uint8_t)q8_quant(kx8, kdf);
+    v8[KvQ8HeadQuantOffset(kvh) + d] = (uint8_t)q8_quant(vx8, vdf);
+  } else {
+    ((__half*)slot->k)[(size_t)cell * 1024 + c] = __float2half(kc * kf);
+    ((__half*)slot->v)[(size_t)cell * 1024 + c] = __float2half(vc * vf);
+  }
 }
 // One block per kv head.
+template<bool Q8>
 __global__ void __launch_bounds__(128) k_kvprep(KvPrepArgs a) {
   __shared__ float red[32];
-  kvprep_block(a, blockIdx.x, blockIdx.z, red);
+  kvprep_block<Q8>(a, blockIdx.x, blockIdx.z, red);
 }
 
 // single-block counting sort of (token, slot) pairs by expert
@@ -2920,7 +3044,7 @@ __device__ __forceinline__ int row_chunk(int chunk, int swa, int p) {
 }
 
 // NQ = 1 (3 rows: the 3 q heads of one kv head)
-template<int NW>
+template<int NW, bool Q8>
 __device__ __forceinline__ void attn_decode_body(const AttnArgs& a) {
   constexpr int NR = 3;
   __shared__ __attribute__((aligned(16))) __half sQ[16][HD + 8];
@@ -3008,20 +3132,30 @@ __device__ __forceinline__ void attn_decode_body(const AttnArgs& a) {
       return r >= cap ? r - cap : r;
     };
     const int pk = min(jt + q16, hi - 1);
-    const uint4* kp = (const uint4*)(kc + (size_t)row(pk) * CELL + kvh * HD);
     // Each half-wave reads one 16-byte half of the key's 32-byte slices
     // (one load covers 32 contiguous bytes of each row) and the halves swap
-    // theirs: the same fragments in half the loads (+1.5-5% at 128K).
+    // theirs: the same fragments in half the loads (+1.5-5% at 128K). A Q8_0
+    // row is dequantized into the fragments each half reads.
     uint4 kh[8];
+    if constexpr (Q8) {
+      q8_load_half(q8_row(kc, row(pk)), kvh, half, kh);
+    } else {
+      const uint4* kp =
+          (const uint4*)(kc + (size_t)row(pk) * CELL + kvh * HD);
 #pragma unroll
-    for (int s = 0; s < 8; s++)
-      kh[s] = kp[2 * s + half];
+      for (int s = 0; s < 8; s++)
+        kh[s] = kp[2 * s + half];
+    }
     uint2 vr[16];
 #pragma unroll
     for (int k = 0; k < 16; k++) {
       const int pv = min(jt + k, hi - 1);
-      vr[k] =
-          *(const uint2*)(vc + (size_t)row(pv) * CELL + kvh * HD + lane * 4);
+      if constexpr (Q8) {
+        vr[k] = q8_load_quad(q8_row(vc, row(pv)), kvh, lane);
+      } else {
+        vr[k] =
+            *(const uint2*)(vc + (size_t)row(pv) * CELL + kvh * HD + lane * 4);
+      }
     }
     v8f c = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll
@@ -3134,9 +3268,9 @@ __device__ __forceinline__ void attn_decode_body(const AttnArgs& a) {
   }
 }
 
-template<int NW>
+template<int NW, bool Q8>
 __global__ __launch_bounds__(NW * 32) void attn_decode(AttnArgs a) {
-  attn_decode_body<NW>(a);
+  attn_decode_body<NW, Q8>(a);
 }
 
 // The rows of one verification step (consecutive positions of one session) in
@@ -3147,7 +3281,7 @@ __global__ __launch_bounds__(NW * 32) void attn_decode(AttnArgs a) {
 // sums exactly as attn_decode computes them, so each row's result is
 // attn_decode's.
 // The rows g0 .. g0 + nrow - 1 (nrow <= NB) of kv head kvh.
-template<int NW, int NB>
+template<int NW, int NB, bool Q8>
 __device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
                                                int kvh) {
   constexpr int NR = 3 * NB;
@@ -3234,19 +3368,28 @@ __device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
 
   for (int jt = lo + w * 16; jt < hi; jt += NW * 16) {
     const int pk = min(jt + q16, hi - 1);
-    const uint4* kp = (const uint4*)(kc + (size_t)pk * CELL + kvh * HD);
     // Each half-wave reads one 16-byte half of the key's 32-byte slices
     // (one load covers 32 contiguous bytes of each row) and the halves swap
-    // theirs: the same fragments in half the loads (+1.5-5% at 128K).
+    // theirs: the same fragments in half the loads (+1.5-5% at 128K). A Q8_0
+    // row is dequantized into the fragments each half reads.
     uint4 kh[8];
+    if constexpr (Q8) {
+      q8_load_half(q8_row(kc, pk), kvh, half, kh);
+    } else {
+      const uint4* kp = (const uint4*)(kc + (size_t)pk * CELL + kvh * HD);
 #pragma unroll
-    for (int s = 0; s < 8; s++)
-      kh[s] = kp[2 * s + half];
+      for (int s = 0; s < 8; s++)
+        kh[s] = kp[2 * s + half];
+    }
     uint2 vr[16];
 #pragma unroll
     for (int k = 0; k < 16; k++) {
       const int pv = min(jt + k, hi - 1);
-      vr[k] = *(const uint2*)(vc + (size_t)pv * CELL + kvh * HD + lane * 4);
+      if constexpr (Q8) {
+        vr[k] = q8_load_quad(q8_row(vc, pv), kvh, lane);
+      } else {
+        vr[k] = *(const uint2*)(vc + (size_t)pv * CELL + kvh * HD + lane * 4);
+      }
     }
     v8f c = {0, 0, 0, 0, 0, 0, 0, 0};
 #pragma unroll
@@ -3364,14 +3507,14 @@ __device__ __forceinline__ void attn_rows_body(AttnArgs a, int g0, int nrow,
   }
 }
 
-template<int NW, int NB>
+template<int NW, int NB, bool Q8>
 __global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
   // blockIdx.x = kv head * groups + group: a step's groups of up to NB rows
   // are adjacent blocks, which run at the same time and share the K/V tiles
   // through L2 (read once from memory)
   const int groups = (a.nrows + NB - 1) / NB;
   const int g0 = (blockIdx.x % groups) * NB;
-  attn_rows_body<NW, NB>(a, g0, min(NB, a.nrows - g0), blockIdx.x / groups);
+  attn_rows_body<NW, NB, Q8>(a, g0, min(NB, a.nrows - g0), blockIdx.x / groups);
 }
 
 // The rows of several sessions' verification (each session's rows consecutive
@@ -3380,7 +3523,7 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_rows(AttnArgs a) {
 // attn_decode_rows's arithmetic, so every row's result is attn_decode's and
 // every session's K/V tiles are read once per step. blockIdx.x = kv head *
 // rows + row; only the blocks of a group's first row run.
-template<int NW, int NB>
+template<int NW, int NB, bool Q8>
 __global__ __launch_bounds__(NW * 32) void attn_decode_segs(AttnArgs a,
                                                             const int* rowj) {
   const int n = a.nrows, r = blockIdx.x % n, kvh = blockIdx.x / n;
@@ -3392,7 +3535,7 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_segs(AttnArgs a,
   const int per = (len + groups - 1) / groups, off = r - start;
   if (off % per != 0)
     return;
-  attn_rows_body<NW, NB>(a, r, min(per, len - off), kvh);
+  attn_rows_body<NW, NB, Q8>(a, r, min(per, len - off), kvh);
 }
 
 // Combines the splits of head h, token tk (128 threads): the sink, the gate.
@@ -3453,7 +3596,7 @@ __global__ __launch_bounds__(128) void decode_reduce(AttnArgs a) {
 // decode_reduce combines the splits in its own launch (24 heads x rows blocks
 // in parallel; folded into the last split block it serialises the three heads
 // of a kv head, 0.5% slower per token). Same arithmetic as the three launches.
-template<int NW>
+template<int NW, bool Q8>
 __global__ __launch_bounds__(NW * 32) void attn_decode_fused(AttnArgs a,
                                                              KvPrepArgs kv) {
   __shared__ float red[32];
@@ -3462,11 +3605,11 @@ __global__ __launch_bounds__(NW * 32) void attn_decode_fused(AttnArgs a,
     const int p0 = a.pos[tk];
     const int kb = a.swa ? max(0, p0 - (WIN - 1)) : 0;
     if ((p0 - kb) / row_chunk(a.chunk, a.swa, p0) == split) {
-      kvprep_block(kv, kvh, tk, red);
+      kvprep_block<Q8>(kv, kvh, tk, red);
       __syncthreads();
     }
   }
-  attn_decode_body<NW>(a);
+  attn_decode_body<NW, Q8>(a);
 }
 }  // namespace ia
 
@@ -4686,6 +4829,30 @@ __global__ void k_scatter(const int* __restrict__ ids,
 
 // ---------------- prefill attention prologue / KV write / flash attention
 // ----------------
+// The KV row `cell` of head kvh: the lane's four values of kx * kf and
+// vx * vf, as f16 or as a Q8_0 row (kv_layout.hpp).
+template<bool Q8>
+__device__ __forceinline__ void kv_row_write(__half* kc, __half* vc, int cell,
+                                             int kvh, int lane, float4 kx,
+                                             float kf, float4 vx, float vf) {
+  if constexpr (Q8) {
+    q8_store_quad(q8_row(kc, cell), kvh, lane,
+                  make_float4(kx.x * kf, kx.y * kf, kx.z * kf, kx.w * kf));
+    q8_store_quad(q8_row(vc, cell), kvh, lane,
+                  make_float4(vx.x * vf, vx.y * vf, vx.z * vf, vx.w * vf));
+  } else {
+    __half2* kp =
+        (__half2*)(kc + (size_t)cell * ia::CELL + kvh * ia::HD + lane * 4);
+    __half2* vp =
+        (__half2*)(vc + (size_t)cell * ia::CELL + kvh * ia::HD + lane * 4);
+    kp[0] = __floats2half2_rn(kx.x * kf, kx.y * kf);
+    kp[1] = __floats2half2_rn(kx.z * kf, kx.w * kf);
+    vp[0] = __floats2half2_rn(vx.x * vf, vx.y * vf);
+    vp[1] = __floats2half2_rn(vx.z * vf, vx.w * vf);
+  }
+}
+
+template<bool Q8>
 __global__ __launch_bounds__(128) void k_kv_write(const float* __restrict__ k,
                                                   const float* __restrict__ v,
                                                   int n, int pos0, int cap,
@@ -4704,12 +4871,7 @@ __global__ __launch_bounds__(128) void k_kv_write(const float* __restrict__ k,
   float kf = fminf(1.0f, qk_thr / (sqrtf(ks) + 1e-6f));
   float vf = rsqrtf(vs * (1.0f / HD) + eps);
   int cell = (pos0 + t) % cap;
-  __half2* kp = (__half2*)(kc + (size_t)cell * CELL + kvh * HD + lane * 4);
-  __half2* vp = (__half2*)(vc + (size_t)cell * CELL + kvh * HD + lane * 4);
-  kp[0] = __floats2half2_rn(kx.x * kf, kx.y * kf);
-  kp[1] = __floats2half2_rn(kx.z * kf, kx.w * kf);
-  vp[0] = __floats2half2_rn(vx.x * vf, vx.y * vf);
-  vp[1] = __floats2half2_rn(vx.z * vf, vx.w * vf);
+  kv_row_write<Q8>(kc, vc, cell, kvh, lane, kx, kf, vx, vf);
 }
 
 // k_kv_write of the short-convolved K and V: the convolution (hip::conv_k with
@@ -4740,6 +4902,7 @@ __device__ __forceinline__ float conv_elem(const float* x, const float* st,
   }
   return (xin[3] + y) * scale;
 }
+template<bool Q8>
 __global__ __launch_bounds__(128) void k_kv_conv_write(KvConv cv, int n,
                                                        int pos0, int cap,
                                                        __half* kc, __half* vc,
@@ -4764,12 +4927,7 @@ __global__ __launch_bounds__(128) void k_kv_conv_write(KvConv cv, int n,
   float kf = fminf(1.0f, qk_thr / (sqrtf(ks) + 1e-6f));
   float vf = rsqrtf(vs * (1.0f / HD) + eps);
   int cell = (pos0 + t) % cap;
-  __half2* kp = (__half2*)(kc + (size_t)cell * CELL + kvh * HD + lane * 4);
-  __half2* vp = (__half2*)(vc + (size_t)cell * CELL + kvh * HD + lane * 4);
-  kp[0] = __floats2half2_rn(kx.x * kf, kx.y * kf);
-  kp[1] = __floats2half2_rn(kx.z * kf, kx.w * kf);
-  vp[0] = __floats2half2_rn(vx.x * vf, vx.y * vf);
-  vp[1] = __floats2half2_rn(vx.z * vf, vx.w * vf);
+  kv_row_write<Q8>(kc, vc, cell, kvh, lane, kx, kf, vx, vf);
 }
 
 __global__ __launch_bounds__(128) void k_qr_prep(
@@ -4805,7 +4963,7 @@ __global__ __launch_bounds__(128) void k_qr_prep(
 }
 
 struct PfArgs {
-  const __half* kc;
+  const __half* kc;  // f16 rows, or Q8_0 rows when the kernel's Q8 is set
   const __half* vc;
   int cap, swa, U, p0;
   const __half* qn;
@@ -4843,7 +5001,7 @@ __device__ __forceinline__ float xor16f(float v) {
 // probability exchange between half-waves uses permlanex16 / v_perm. The
 // online softmax steps over 16 keys from the block's first key (0 on global
 // layers, the window's start on window layers).
-template<int NTT, int KT, bool REV = false>
+template<int NTT, int KT, bool REV = false, bool Q8 = false>
 __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
   using namespace ia;
   constexpr int PF_KT = KT, PF_VS = KT + 8;
@@ -4919,8 +5077,14 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
       if (idx < PF_KT * 16) {
         const int key = idx >> 4, c = idx & 15;
         const int pos = min(kbase + key, plast);
-        rk[j] = *(const uint4*)(a.kc + (size_t)(pos % a.cap) * CELL + kvh * HD +
-                                c * 8);
+        if constexpr (Q8) {
+          // the 8 quants of one 32-value block and its stored scale: the LDS
+          // tile and everything after it are the f16 ones
+          rk[j] = q8_load8(q8_row(a.kc, pos % a.cap), kvh, c);
+        } else {
+          rk[j] = *(const uint4*)(a.kc + (size_t)(pos % a.cap) * CELL +
+                                  kvh * HD + c * 8);
+        }
       }
     }
 #pragma unroll
@@ -4930,10 +5094,15 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
         const int kp = idx >> 4, c = idx & 15;
         const int p0_ = min(kbase + 2 * kp, plast),
                   p1_ = min(kbase + 2 * kp + 1, plast);
-        rv[j][0] = *(const uint4*)(a.vc + (size_t)(p0_ % a.cap) * CELL +
-                                   kvh * HD + c * 8);
-        rv[j][1] = *(const uint4*)(a.vc + (size_t)(p1_ % a.cap) * CELL +
-                                   kvh * HD + c * 8);
+        if constexpr (Q8) {
+          rv[j][0] = q8_load8(q8_row(a.vc, p0_ % a.cap), kvh, c);
+          rv[j][1] = q8_load8(q8_row(a.vc, p1_ % a.cap), kvh, c);
+        } else {
+          rv[j][0] = *(const uint4*)(a.vc + (size_t)(p0_ % a.cap) * CELL +
+                                     kvh * HD + c * 8);
+          rv[j][1] = *(const uint4*)(a.vc + (size_t)(p1_ % a.cap) * CELL +
+                                     kvh * HD + c * 8);
+        }
       }
     }
     if (tid < BTR * 2) {
@@ -5252,6 +5421,14 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
 
 template<int N>
 using I = std::integral_constant<int, N>;
+// A call site that forgets the storage would write 2,048-byte fp16 rows into a
+// 1,088-byte Q8_0 buffer (or read Q8_0 bytes as fp16): reject it here instead
+// of corrupting the neighbouring component or decoding noise.
+void CheckKv8(int kv8, const char* what) {
+  if (kv8 != 0 && kv8 != 1)
+    throw std::invalid_argument(std::string("inkling2 fast ") + what +
+                                ": kv8 must be 0 (f16) or 1 (Q8_0)");
+}
 void Chk(const char* what) {
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess)
@@ -5813,49 +5990,80 @@ void Tiny(hipStream_t s, const TinyJobs& j, int nb) {
   Chk("tiny");
 }
 void KvPrep(hipStream_t s, const KvPrepArgs& a, int nb) {
-  k_kvprep<<<dim3(8, 1, nb), 128, 0, s>>>(a);
+  CheckKv8(a.kv8, "kvprep");
+  if (a.kv8)
+    k_kvprep<true><<<dim3(8, 1, nb), 128, 0, s>>>(a);
+  else
+    k_kvprep<false><<<dim3(8, 1, nb), 128, 0, s>>>(a);
   Chk("kvprep");
 }
 void AttnDecode(hipStream_t s, const AttnArgs& a, int nb) {
-  ia::attn_decode<4><<<dim3(8, a.nsplit, nb), 128, 0, s>>>(a);
+  CheckKv8(a.kv8, "attn_decode");
+  if (a.kv8)
+    ia::attn_decode<4, true><<<dim3(8, a.nsplit, nb), 128, 0, s>>>(a);
+  else
+    ia::attn_decode<4, false><<<dim3(8, a.nsplit, nb), 128, 0, s>>>(a);
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode");
 }
 void KvAttnDecode(hipStream_t s, const KvPrepArgs& kv, const AttnArgs& a,
                   int nb) {
-  ia::attn_decode_fused<4><<<dim3(8, a.nsplit, nb), 128, 0, s>>>(a, kv);
+  CheckKv8(a.kv8, "attn_decode_fused");
+  if (kv.kv8 != a.kv8)
+    throw std::invalid_argument(
+        "inkling2 fast attn_decode_fused: the K/V writer and reader disagree "
+        "on the storage");
+  // both argument sets carry the visit's KV storage (AttnArgs::kv8)
+  const dim3 grid(8, a.nsplit, nb);
+  if (a.kv8)
+    ia::attn_decode_fused<4, true><<<grid, 128, 0, s>>>(a, kv);
+  else
+    ia::attn_decode_fused<4, false><<<grid, 128, 0, s>>>(a, kv);
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode_fused");
 }
 void AttnDecodeRows(hipStream_t s, const AttnArgs& a0, int nb) {
+  CheckKv8(a0.kv8, "attn_decode_rows");
   AttnArgs a = a0;
   a.nrows = nb;
   // up to 5 rows (15 of the 16 query slots) per block; 6 to 8 rows as two
   // groups in the same launch
   const int groups = nb <= 5 ? 1 : 2, per = (nb + groups - 1) / groups;
   const dim3 grid(8 * groups, a.nsplit, 1);
-  switch (per) {
-    case 2:
-      ia::attn_decode_rows<4, 2><<<grid, 128, 0, s>>>(a);
-      break;
-    case 3:
-      ia::attn_decode_rows<4, 3><<<grid, 128, 0, s>>>(a);
-      break;
-    case 4:
-      ia::attn_decode_rows<4, 4><<<grid, 128, 0, s>>>(a);
-      break;
-    default:
-      ia::attn_decode_rows<4, 5><<<grid, 128, 0, s>>>(a);
-      break;
-  }
+  auto run = [&](auto q8) {
+    constexpr bool Q8 = decltype(q8)::value != 0;
+    switch (per) {
+      case 2:
+        ia::attn_decode_rows<4, 2, Q8><<<grid, 128, 0, s>>>(a);
+        break;
+      case 3:
+        ia::attn_decode_rows<4, 3, Q8><<<grid, 128, 0, s>>>(a);
+        break;
+      case 4:
+        ia::attn_decode_rows<4, 4, Q8><<<grid, 128, 0, s>>>(a);
+        break;
+      default:
+        ia::attn_decode_rows<4, 5, Q8><<<grid, 128, 0, s>>>(a);
+        break;
+    }
+  };
+  if (a.kv8)
+    run(I<1>{});
+  else
+    run(I<0>{});
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode_rows");
 }
 void AttnDecodeSegs(hipStream_t s, const AttnArgs& a0, int nb,
                     const int* rowj) {
+  CheckKv8(a0.kv8, "attn_decode_segs");
   AttnArgs a = a0;
   a.nrows = nb;
-  ia::attn_decode_segs<4, 5><<<dim3(8 * nb, a.nsplit, 1), 128, 0, s>>>(a, rowj);
+  const dim3 grid(8 * nb, a.nsplit, 1);
+  if (a.kv8)
+    ia::attn_decode_segs<4, 5, true><<<grid, 128, 0, s>>>(a, rowj);
+  else
+    ia::attn_decode_segs<4, 5, false><<<grid, 128, 0, s>>>(a, rowj);
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode_segs");
 }
@@ -6535,17 +6743,25 @@ void ConvAdd(hipStream_t s, const float* x, float* state, const float* w,
 }
 
 void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
-  if (a.kraw) {
-    const KvConv cv{a.kraw, a.vraw, a.kst,  a.vst,       a.kw,
-                    a.vw,   a.kdyn, a.vdyn, a.conv_scale};
-    k_kv_conv_write<<<(a.n * 8 + 3) / 4, 128, 0, s>>>(
-        cv, a.n, a.pos0, a.cap, static_cast<__half*>(a.kc),
-        static_cast<__half*>(a.vc), a.qk_thr, a.eps);
-  } else {
-    k_kv_write<<<(a.n * 8 + 3) / 4, 128, 0, s>>>(
-        a.k, a.v, a.n, a.pos0, a.cap, static_cast<__half*>(a.kc),
-        static_cast<__half*>(a.vc), a.qk_thr, a.eps);
-  }
+  CheckKv8(a.kv8, "attn_prefill");
+  auto kvwrite = [&](auto q8) {
+    constexpr bool Q8 = decltype(q8)::value != 0;
+    if (a.kraw) {
+      const KvConv cv{a.kraw, a.vraw, a.kst,  a.vst,       a.kw,
+                      a.vw,   a.kdyn, a.vdyn, a.conv_scale};
+      k_kv_conv_write<Q8><<<(a.n * 8 + 3) / 4, 128, 0, s>>>(
+          cv, a.n, a.pos0, a.cap, static_cast<__half*>(a.kc),
+          static_cast<__half*>(a.vc), a.qk_thr, a.eps);
+    } else {
+      k_kv_write<Q8><<<(a.n * 8 + 3) / 4, 128, 0, s>>>(
+          a.k, a.v, a.n, a.pos0, a.cap, static_cast<__half*>(a.kc),
+          static_cast<__half*>(a.vc), a.qk_thr, a.eps);
+    }
+  };
+  if (a.kv8)
+    kvwrite(I<1>{});
+  else
+    kvwrite(I<0>{});
   const int qf = a.qfrom, nq = a.n - qf;
   k_qr_prep<<<(nq * 24 + 3) / 4, 128, 0, s>>>(
       a.q + (size_t)qf * 3072, a.r + (size_t)qf * 384, a.qscale, a.rclip, nq,
@@ -6569,12 +6785,22 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a) {
   // 128-query blocks (pp32K attention 33.6 -> 27.4 ms per visit). Window
   // visits keep 64-query blocks: their first key follows the block's first
   // query, so a larger block would regroup their softmax steps.
-  if (!a.swa && pa.p0 >= kAttnReverseDepth && nq >= 512)
-    attn_prefill_db<8, 32, true><<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
-  else if (!a.swa && pa.p0 >= 1024 && nq >= 512)
-    attn_prefill_db<8, 32><<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
+  auto flash = [&](auto q8) {
+    constexpr bool Q8 = decltype(q8)::value != 0;
+    if (!a.swa && pa.p0 >= kAttnReverseDepth && nq >= 512)
+      attn_prefill_db<8, 32, true, Q8>
+          <<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
+    else if (!a.swa && pa.p0 >= 1024 && nq >= 512)
+      attn_prefill_db<8, 32, false, Q8>
+          <<<dim3((nq + 127) / 128, 8), 768, 0, s>>>(pa);
+    else
+      attn_prefill_db<4, 32, false, Q8>
+          <<<dim3((nq + 63) / 64, 8), 384, 0, s>>>(pa);
+  };
+  if (a.kv8)
+    flash(I<1>{});
   else
-    attn_prefill_db<4, 32><<<dim3((nq + 63) / 64, 8), 384, 0, s>>>(pa);
+    flash(I<0>{});
   Chk("attn_prefill");
 }
 

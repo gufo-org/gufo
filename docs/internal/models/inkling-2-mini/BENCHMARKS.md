@@ -263,3 +263,113 @@ hold the drafter's context) against `94ef8903` (a restore dropped it).
 | 3,875 | 76.0 | 52.7 / 53.5 | 78.1 / 76.8 |
 | 15,694 | 75.8 | 50.7 / 50.8 | 76.0 / 76.3 |
 | 30,177 | 57.7 | 44.2 / 44.8 | 59.4 / 60.1 |
+
+## Q8_0 K/V cache (December 2026)
+
+Q8_0 K/V storage is the model's default since December 2026 and `--kv-dtype
+f16` selects the fp16 rows measured here as the control
+([quality](../inkling-2-mini/QUALITY.md#q8_0-kv-cache)). It stores the
+persistent K/V rows in Q8_0 blocks. Measured December 5, 2026 on
+AMD Ryzen AI MAX+ 392 w/ Radeon 8060S (`gfx1151`), 64 GB unified LPDDR5X at
+8533 MT/s (61 GiB visible to the system, 56 GB GTT), platform power profile
+`performance` (the same runs on `balanced` are about 10% slower); measured DRAM
+ceiling 240.55 GB/s read and 220.96 GB/s write
+(`tools/bench/gfx1151_peak.hip`)
+— not the 128 GB variant the earlier rows in this file were recorded on. Main
+`1f7792ba` and the change, both the `gpu-test` CMake preset (RelWithDebInfo,
+`-DNDEBUG` engine libraries), `inkling2_bench`, UD-Q4_K_XL, one process per
+run, greedy, 32 decode tokens after the prefill.
+The fp16 rows of the change run main's code path unchanged (every Q8_0
+addition is a compile-time `if constexpr (Q8)`/`template<bool Q8>` branch,
+`false` here), and its logits hashes at this base are
+`c65e3543c90fead9` at 2,048, `1cf2c6de77287883` at 32,768,
+`b41e68d50b84e361` at 131,072 and `427fea1003e7084a` at 200,000 — identical
+across runs; the Q8_0 rows hash differently, as different state must.
+
+| Depth (tokens) | pp f16 | pp q8_0 | tg f16 (tok/s) | tg q8_0 (tok/s) | tg gain |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 2,582 | 2,509 | 47.6 | 48.2 | +1.1% |
+| 32,768 | 2,423 | 2,343 | 37.7 | 40.3 | +6.9% |
+| 131,072 | 1,801 | 1,711 | 24.4 | 30.7 | +25.9% |
+| 200,000 | 1,524 | 1,434 | 19.7 | 26.1 | +32.9% |
+
+Medians of two runs per cell, alternating the dtype order between passes. This
+machine's own spread was 2 to 5% on prefill and 1 to 4% on decode between the
+passes (its clocks drift over the 40 minutes a sweep takes), so differences
+under a few percent are not resolved.
+
+A second gfx1151 machine (Ryzen AI Max+ 395, 128 GB, `balanced`, reported in
+#1603) reproduced the memory side: 2.3 GiB less GPU memory at load, cached
+prompts 46 to 47% smaller (125K prose 2.59 against 4.84 GB), prefill 2.2 to
+3.7% lower (125K prose 1,846 against 1,917 tok/s), and plain decode 17.6%
+faster at 63,000 tokens against 6.9% here at 65,536. That gap is the argument
+below in miniature: the same bytes are a larger fraction of a machine with
+more bandwidth headroom.
+
+What transfers to other hardware: the decode gain is **bytes moved**, not
+instructions. Halving the K/V rows cuts the attention's DRAM traffic in half,
+so the speedup follows wherever decode is bandwidth-bound (here from about
+100,000 tokens: 6.55 GB of K/V per token). A GPU with faster memory lowers the
+absolute milliseconds but keeps the ratio while the same bytes per token rule,
+and a machine with less RAM than this 64 GB one gains more than the speed
+(17 KiB per token instead of 32 KiB decides what fits at all; below, fp16 fits
+only four of six full-context sessions). A discrete GPU with fast dedicated
+VRAM flips the trade: its bandwidth makes the decode gain smaller in proportion
+while the state still has to fit beside the weights, so there the capacity claim
+matters more than the bandwidth one.
+
+Decode is what the storage buys: at 200,000 tokens the eight global-attention
+visits read 6.55 GB of fp16 K/V per token and 3.49 GB quantized, and the
+measured token time falls from 50.9 to 38.3 ms. Prefill pays for it: 3 to 6%
+slower with Q8_0 (medians -2.8% at 2,048, -3.3% at 32,768, -5.0% at 131,072,
+-5.9% at 200,000), the dequantize in the tile load.
+
+Memory the engine claims (`Engine::session_bytes`, what the runner multiplies
+by `--sessions`), one session:
+
+| Context | f16 per session | q8_0 per session | Saved |
+| ---: | ---: | ---: | ---: |
+| 200,704 | 7.223 GiB | 3.867 GiB | 3.36 GiB |
+| 1,048,576 (native) | 33.098 GiB | 17.585 GiB | 15.51 GiB |
+
+(`inkling2_kv_dtype_test --model GGUF --ids IDS --bytes-only --n <context - 100>
+--decode 40` prints these; the ring grew with #1589's 6,144-token ubatch, so
+rows recorded before that base are 0.3 GiB smaller.)
+
+Server startup, `--context 200704 --sessions 6 --cache-ram-bytes off` on this
+64 GB machine (56 GB GTT): fp16 logs `event=sessions_share_state sessions=6
+context=200704 full_context_sessions=4
+shared_state_bytes=23948593200` (only four sessions fit at full context, so
+long prompts contend); q8_0 needs no sharing
+(`state_outstanding_mib=18482`, 18.0 GiB). A RAM-cache checkpoint at
+`inkling2_cache_test`'s 12,888-token restore point is 580.9 MiB as fp16 and
+310.7 MiB as q8_0: the checkpoint holds most of the K/V.
+
+At the model's native 1,048,576-token context one session declares 33.1 GiB of
+fp16 rows (17.6 GiB as q8_0), and the runner refuses the fp16 load: its
+admission cannot fit that beside the 16.4 GiB of weights on a 64 GB machine
+with a 56 GB GTT and a 4 GiB host reserve. Q8_0 leaves 15.5 GiB of the
+per-session state out of the ledger.
+
+### With the DFlash2 drafter
+
+`inkling2_bench --draft Inkling-2-Mini-DFlash2-Q4_K_M.gguf`, same build,
+`--kv-dtype` on both sides, depth 3 proposals, docs text. "identical" means the
+drafted output equals plain decoding's tokens on the shared prefix.
+
+| Depth | dtype | AR (tok/s) | DFlash2 (tok/s) | accepted | tokens/cycle | identical |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2,048 | f16 | 47.72 | 52.15 | 33/90 (36.7%) | 2.10 | 64/64 |
+| 2,048 | q8_0 | 48.56 | 55.22 | 35/87 (40.2%) | 2.21 | 65/65 |
+| 32,768 | f16 | 38.28 | 34.19 | 28/105 (26.7%) | 1.80 | 64/64 |
+| 32,768 | q8_0 | 39.59 | 35.97 | 28/105 (26.7%) | 1.80 | 64/64 |
+
+The target's storage does not change acceptance on this text (the drafter's
+own context rows stay fp16), and the two storages draft different text, so a
+drafted cell's rate partly measures what got drafted: read these rows as parity
+within a couple of percent. The second machine's 13-prompt geometric mean was
+88.65 against 89.88 tok/s with DFlash2 (-1.4%) and 51.63 against 51.75 plain
+(-0.2%), with the same text from both runs in 29 of 29 requests when the
+drafter was toggled. DFlash2 is slower than AR here because the acceptance is
+low on documentation prose; the previous DSpark rows were measured on chat
+prompts.

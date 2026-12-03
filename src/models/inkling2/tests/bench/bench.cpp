@@ -49,11 +49,16 @@ int main(int argc, char** argv) {
   bool verify = false, same = false;
   int decode = 64;
   unsigned ctx = 32768;
+  // The model default; --kv-dtype f16 is the reference.
+  gufo::models::inkling2::KvDtype kv_dtype =
+      gufo::models::inkling2::KvDtype::kQ8_0;
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
     if (k == "--model")
       model = next();
+    else if (k == "--kv-dtype")
+      kv_dtype = gufo::models::inkling2::ParseKvDtype(next());
     else if (k == "--text")
       text = next();
     else if (k == "--ids")
@@ -135,7 +140,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "open: %s\n", err.c_str());
     return 1;
   }
-  auto engine = gufo::models::inkling2::Engine::Create(reader, ctx, &err);
+  auto engine =
+      gufo::models::inkling2::Engine::Create(reader, ctx, &err, kv_dtype);
   if (!engine) {
     std::fprintf(stderr, "engine: %s\n", err.c_str());
     return 1;
