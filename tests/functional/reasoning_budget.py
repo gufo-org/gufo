@@ -22,7 +22,7 @@ PROMPT = ("Is 1001 a prime number? Think it through step by step, then reply wit
           "only yes or no.")
 # Uncapped reasoning ran 86 (Flash-Next) to 148 (DeepSeek) tokens.
 MAX_TOKENS = 256
-BUDGETS = (0, 1, 4, 16, 64)
+BUDGETS = (0, 1, 4, 16, 32)
 
 
 def same(result, expected):
