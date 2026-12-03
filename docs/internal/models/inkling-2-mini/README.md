@@ -241,7 +241,8 @@ token order. One pass gives all seven proposals.
   tokens/s (2,282 as a 4,096-token pass plus a 504-token one) and 9,113 at
   2,466 (2,262). Every session's window rings hold the window plus 6,144
   rows: 2,048 rows more than with 4,096-token passes (an estimated
-  0.33 GiB per session), and the pass scratch grows by half. The area a
+  0.33 GiB per session), and the pass scratch grows by half, plus 0.3 GiB
+  for the blocks' F16 copies. The area a
   pass spills its live rows to while another session prefills in its yield
   is allocated only when the server has more than one session.
 - **Layered prefill.** A pass yields to the decoders between up to 16 visit
@@ -344,7 +345,7 @@ the tokenizer's own, for example " cha", "î", "nes" for "chaînes".
 Every optimisation kept the per-output arithmetic: the same dequantisation,
 WMMA operands and ascending-k accumulation, and the same rounding steps (the
 fused MoE tail turns off FMA contraction where the kernels it replaced could
-not contract). Four prefill changes since December 2, 2026 are not exact:
+not contract). Five prefill changes since December 2, 2026 are not exact:
 
 - Each (token, slot) MoE down row is written as F16 without its routing
   weight; the MoE tail weights and adds the 8 slots in F32 (Loom's layout:
@@ -359,10 +360,15 @@ not contract). Four prefill changes since December 2, 2026 are not exact:
 - The SITU activation and the controllers' tanh take one hardware exp each
   (tanh(x) = (1 − e^−2|x|) / (1 + e^−2|x|), with a 4-term series for
   1 − e^−x near 0) instead of the library's tanhf, sigmoid and exp.
+- The attention-residual mixes read F16 copies of the finished blocks and
+  of the message bank (written once when a block is finished); the
+  partial block they end with stays F32. The mixes then move half the
+  bytes.
 
-Against llama.cpp's CPU reference over 9,300 tokens the mean KL is 1.598e-3
-(1.598e-3 before; per token, −3e-7 ± 3.5e-5) with 98.00% top-1 agreement
-(97.95% before). The router reading h's F16 copy was rejected: 1.625e-3 and 11
+Against llama.cpp's CPU reference over 9,300 tokens the mean KL is 1.601e-3
+(1.598e-3 before; per token, +2e-6 ± 3.4e-5) with 98.10% top-1 agreement
+(97.95% before). The one-token decode path scores 1.618e-3 (1.639e-3
+before) with 97.92% top-1 (98.05%). The router reading h's F16 copy was rejected: 1.625e-3 and 11
 fewer top-1 tokens. Every prefill size takes the same paths, so chunk
 invariance holds bit for bit. The last physical layer runs past its K/V
 write only for the rows the head and the convolution histories read (every

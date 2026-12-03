@@ -45,7 +45,7 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Fused controller with coalesced row loads staged through LDS for the gate (Dec 2) | 1 to 3% slower than per-lane fragment loads |
 | Router from h's F16 copy (k_skinny16; Dec 2) | router 0.41 → 0.13 ms, pp +0.7%, but mean KL against the CPU reference 1.573e-3 → 1.625e-3 and 11 fewer top-1 tokens of 9,300 |
 | Window attention: skip the accumulator rescale on steps where no row's maximum grows (exact; Dec 2) | equal; without the relative bias at all the kernel is only 10% faster |
-| F16 copies of the finished attention-residual blocks for the mixes (not exact; Dec 3) | pp1024 to pp8192 4.5 to 6% slower: the conversion passes cost more than the halved mix reads |
+| F16 copies of the finished attention-residual blocks for the mixes (not exact; Dec 3) | first build 4.5 to 6% slower: the mixes chose F16 or F32 per element, so both loads were issued (mix 0.89 → 1.81 ms). With the choice per state it is kept: +1.1 to 2% |
 | Fused controller holding its 72 outputs per lane in registers instead of a second sweep (Dec 3) | spills; pp −4% |
 | Fused controller with 32 or 64 tokens per block (exact; Dec 3) | 32 tokens 2.35 ms against 2.28 for three jobs at 4,096 tokens once spill-free: the weight re-reads from L2 are not its bound |
 | Attention: the QK chains of a tile's two 16-key steps interleaved (exact; Dec 3) | deep global replay +2 to 5% in one build and equal in another, window −3%: code layout noise |
@@ -57,6 +57,9 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Sigmoid attention gate written as F16 by its projection (not exact; Dec 3) | window visit 3.54 against 3.70 ms (both with the start touch, scalar epilogue); not built: the gate has four producer paths |
 | Global attention: V staging on the threads without K rows, half the K or V fragment loads, half the WMMAs, or no exps (ablations; Dec 3) | within ±3%, fewer WMMAs slower: global visits are bound by neither LDS bandwidth nor issue. Far-tile QK interleave again: ±2% |
 | Router on BF16 WMMA, each activation as three BF16 parts (exact products, F32 accumulation in another order; Dec 3) | 0.38 → 0.27 ms at 4,096 tokens, error against F64 6.4e-6 (F32 kernel 6.3e-6), but routing flips: KL +4.4e-5 ± 3.8e-5, top-1 −10 tokens |
+| Query head prologue (`k_qr_prep`'s arithmetic, bit-identical) in the merged projection launch's epilogue, 64 tokens at a time through LDS (Dec 3) | `k_g256m` 3.96 → 4.41 ms against the 0.37 ms prologue it replaces (at the 256-VGPR cap the epilogue spills); pp −0.6% |
+| High wave priority around the staging of the 128-token GEMMs, the attention tile stores, or the activation and weight loads instead of the LDS stores (Dec 3; kept for the 256-token GEMMs' LDS stores) | 128-token tiles and attention within noise; loads at high priority 1% slower |
+| 256-token gate/up double-buffered at 32-k steps with the staging at high priority (Dec 3) | 11.2 / 10.5 ms against 9.0 (NVFP4 / Q8) |
 
 ## Decode and verification
 
