@@ -74,7 +74,12 @@
         "cache-bridge",
         "system-injection",
         "cache"
-      ]
+      ],
+      "settings": {
+        "cache-pressure": {
+          "cache_ram_bytes": 251658240
+        }
+      }
     }
   },
   "rules": [
