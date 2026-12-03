@@ -50,6 +50,13 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Fused controller with 32 or 64 tokens per block (exact; Dec 3) | 32 tokens 2.35 ms against 2.28 for three jobs at 4,096 tokens once spill-free: the weight re-reads from L2 are not its bound |
 | Attention: the QK chains of a tile's two 16-key steps interleaved (exact; Dec 3) | deep global replay +2 to 5% in one build and equal in another, window −3%: code layout noise |
 | 256-token MoE gate/up with double-buffered 32-k LDS steps (one barrier each, 1- or 2-step prefetch), or activations from L2 into the fragments beside double-buffered weights (three blocks per WGP; Dec 3) | 5 to 10% slower. On the replay the WMMAs alone take 7.9 ms, the staging alone 4.5 ms, both 9.3 ms |
+| 256-token MoE gate/up with 32-k single-buffered LDS steps (30 KiB, four blocks per WGP; Dec 3) | 10.4 / 10.6 ms against 9.3 at 4 / 6 waves per EU; 8 waves per EU spills |
+| MoE gate/up outputs written to a 4 KiB region (ablation; Dec 3) | 9.36 against 9.32 ms: the epilogue stores cost nothing |
+| Prefill attention output staged per wave through LDS (16 dims at a time) and stored as row segments (Dec 3) | window visit 4.2 → 4.0 ms but depth 0 2.8 → 3.2 ms; the half-wave exchange (8 consecutive dims per lane, no LDS) is kept: window 4.2 → 3.1 ms |
+| Attention gate rows touched at kernel start so the epilogue finds them in cache, or the touches spread over the tile loads (Dec 3) | at start: window −9% with the scalar epilogue, −1 to 3% and depth 0 +2% with the vector one; spread: slower |
+| Sigmoid attention gate written as F16 by its projection (not exact; Dec 3) | window visit 3.54 against 3.70 ms (both with the start touch, scalar epilogue); not built: the gate has four producer paths |
+| Global attention: V staging on the threads without K rows, half the K or V fragment loads, half the WMMAs, or no exps (ablations; Dec 3) | within ±3%, fewer WMMAs slower: global visits are bound by neither LDS bandwidth nor issue. Far-tile QK interleave again: ±2% |
+| Router on BF16 WMMA, each activation as three BF16 parts (exact products, F32 accumulation in another order; Dec 3) | 0.38 → 0.27 ms at 4,096 tokens, error against F64 6.4e-6 (F32 kernel 6.3e-6), but routing flips: KL +4.4e-5 ± 3.8e-5, top-1 −10 tokens |
 
 ## Decode and verification
 
