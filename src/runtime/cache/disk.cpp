@@ -1115,58 +1115,44 @@ struct DiskStore::Impl {
   }
   // Applies ValidateReferences' rules to the publication candidate, the last
   // entry. Indexed entries were already validated against each other, so only
-  // pairs involving the candidate can conflict. Its catalog is sized by the
-  // candidate rather than by every reference on disk: a full catalog grows
-  // with the tier and, charged while the RAM cache fills its share of the
-  // ledger, would refuse every later publication (#1030).
+  // pairs involving the candidate can conflict, and the claim index carries
+  // the other side of every pair. Its catalog is sized by the candidate
+  // rather than by every reference on disk: a full catalog grows with the
+  // tier and, charged while the RAM cache fills its share of the ledger,
+  // would refuse every later publication (#1030).
   void ValidateCandidate() {
     const auto& candidate = *entries.back().manifest_;
-    const auto each_reference = [](const DiskManifest& m, auto&& visit) {
-      for (const auto& c : m.components) {
-        const auto& d = c.descriptor;
-        Rows first = FirstChunkRow(d, c.position.valid_rows);
-        const auto geometry = [&](const DiskPayload& p) {
-          return GeometryOf(m, d, p, first);
-        };
-        for (const auto& p : c.chunks) {
-          visit(false, p.file, geometry(p));
-          first = Add(first, d.rows_per_chunk);
-        }
-        for (auto p : {c.tail, c.private_state})
-          if (p)
-            visit(true, p->file, geometry(*p));
-      }
-    };
     std::size_t references{};
     for (const auto& c : candidate.components)
       references = Add(references,
                        c.chunks.size() + bool(c.tail) + bool(c.private_state));
-    using Claims = std::map<std::pair<bool, DiskFileIdKey>, Geometry>;
+    using CandidateClaims = std::map<Key, Geometry>;
     // Map records plus tree links and allocator overhead per reference.
-    auto working =
-        ledger->Reserve(ResourceCategory::kMetadata,
-                        Multiply(references, sizeof(Claims::value_type) + 64));
-    Claims claims;
-    each_reference(candidate, [&](bool is_private, const DiskFileId& file,
-                                  const Geometry& geometry) {
-      auto [it, inserted] =
-          claims.try_emplace({is_private, DiskFileKey(file)}, geometry);
-      if (!inserted && (is_private || it->second != geometry))
+    auto working = ledger->Reserve(
+        ResourceCategory::kMetadata,
+        Multiply(references, sizeof(CandidateClaims::value_type) + 64));
+    CandidateClaims candidate_claims;
+    ForEachReference(candidate,
+                     [&](bool is_private, const DiskFileId& file,
+                         const Geometry& geometry, const DiskPayload&) {
+                       auto [it, inserted] = candidate_claims.try_emplace(
+                           {is_private, DiskFileKey(file)}, geometry);
+                       if (!inserted && (is_private || it->second != geometry))
+                         Invalid();
+                     });
+    // Shared payload files require equal digest and equal geometry; a private
+    // file hit is an alias because the candidate is not indexed yet.
+    for (const auto& [key, geometry] : candidate_claims) {
+      auto owner = claims.find(key);
+      if (owner == claims.end())
+        continue;
+      if (key.first || owner->second.compatibility != candidate.compatibility ||
+          owner->second.geometry != geometry)
         Invalid();
-    });
-    for (std::size_t i = 0; i + 1 < entries.size(); ++i) {
-      const auto& m = *entries[i].manifest_;
-      if (m.checkpoint == candidate.checkpoint)
-        Invalid();
-      const bool compatible = m.compatibility == candidate.compatibility;
-      each_reference(m, [&](bool is_private, const DiskFileId& file,
-                            const Geometry& geometry) {
-        auto it = claims.find({is_private, DiskFileKey(file)});
-        if (it != claims.end() &&
-            (is_private || !compatible || it->second != geometry))
-          Invalid();
-      });
     }
+    for (std::size_t i = 0; i + 1 < entries.size(); ++i)
+      if (entries[i].manifest_->checkpoint == candidate.checkpoint)
+        Invalid();
   }
   void Sync(platform::PlatformFile file) {
     auto begin = std::chrono::steady_clock::now();
