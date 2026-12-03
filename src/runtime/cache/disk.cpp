@@ -1507,7 +1507,6 @@ struct DiskStore::Impl {
       const DiskWriteBuffer* buffer{};
       const DiskWriteSource* source{};
       std::optional<DiskPayload> attested{};
-      bool conflicting{};
       bool inherited_checksum{};
     };
     std::map<std::pair<bool, DiskFileIdKey>, Dependency> dependencies;
@@ -1539,28 +1538,23 @@ struct DiskStore::Impl {
         Invalid();
       it->second.source = &source;
     }
-    // Collect only this publication's claims in one pass over retained
-    // manifests. The I/O lock keeps ownership stable until publication ends.
+    // Look this publication's claims up in the index: the row of a claimed
+    // file holds the payload every owner shares, so reuse and new bytes are
+    // known per candidate reference without walking the tier. The I/O lock
+    // keeps ownership stable until publication ends; the index lock here
+    // guards the table.
     if (!dependencies.empty()) {
       std::lock_guard guard(index_mutex);
-      const auto attest = [&](bool is_private, const DiskPayload& payload) {
-        auto it = dependencies.find({is_private, DiskFileKey(payload.file)});
-        if (it == dependencies.end())
-          return;
-        auto& dependency = it->second;
-        if (!dependency.attested)
-          dependency.attested = payload;
-        else if (*dependency.attested != payload)
-          dependency.conflicting = true;
-      };
-      for (const auto& entry : entries)
-        for (const auto& component : entry.manifest_->components) {
-          for (const auto& payload : component.chunks)
-            attest(false, payload);
-          for (const auto& payload : {component.tail, component.private_state})
-            if (payload)
-              attest(true, *payload);
-        }
+      for (auto& [key, dependency] : dependencies) {
+        auto claimed = claims.find(key);
+        if (claimed == claims.end())
+          continue;
+        // Key equality carries the file id: owners agree on it as on every
+        // value of the row.
+        dependency.attested =
+            DiskPayload{dependency.payload.file, claimed->second.geometry.bytes,
+                        claimed->second.geometry.checksum};
+      }
     }
     const auto apply_checksums = [&](DiskManifest& manifest,
                                      bool inherited_only) {
@@ -1619,8 +1613,9 @@ struct DiskStore::Impl {
           p.checksum = dependency.attested->checksum;
           dependency.inherited_checksum = true;
         }
-        // Reject conflicting claims before I/O can quarantine valid owners.
-        if (dependency.conflicting || p != *dependency.attested)
+        // Reject a claim the index disagrees with before I/O can quarantine
+        // a valid owner.
+        if (p != *dependency.attested)
           Invalid();
         Verify(dir, p, staging, access);
         continue;
