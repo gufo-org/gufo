@@ -1379,7 +1379,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     if (!e->stages_->Attach({e->stage_scratch_, bytes, e->stream_, limits},
                             error_msg))
       return nullptr;
-    e->prompt_layer_hook_ = (e->stages_->Hooks() & fn::kPromptLayers) != 0;
+    const std::uint32_t hooks = e->stages_->Hooks();
+    e->prompt_layer_hook_ = (hooks & fn::kPromptLayers) != 0;
+    e->allow_decode_graphs_ = (hooks & fn::kNoDecodeGraphs) == 0;
+    e->allow_decode_overlap_ = (hooks & fn::kNoDecodeOverlap) == 0;
+    e->reduce_output_hook_ = (hooks & fn::kReduceOutputs) != 0;
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
   }
@@ -1603,6 +1607,8 @@ void Executor::ReleaseWidePasses() const {
 
 bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
   decode_overlap_ = false;
+  if (!allow_decode_overlap_)
+    return true;
   const auto& layers = model_->layers();
   // Only Q8_0 shared experts overlap (see Moe).
   if (std::none_of(layers.begin(), layers.end(), [](const DeviceLayer& l) {
@@ -3252,8 +3258,15 @@ bool Executor::LinearAttention(const DeviceLayer& l, Session::LinearState& s,
                                GdnCheckpoint checkpoint) const {
   const ext::qwen::flash_next::LinearAttentionArgs args{
       s, n_tokens, speculative, projections_ready, project_output, checkpoint};
-  return stages_->LinearAttention(StageCtx(&l, n_tokens, error_msg), args, x,
-                                  out);
+  if (!stages_->LinearAttention(StageCtx(&l, n_tokens, error_msg), args, x,
+                                out))
+    return false;
+  if (reduce_output_hook_ && project_output && &l != &model_->mtp()) {
+    return stages_->ReduceOutput(
+        StageCtx(&l, n_tokens, error_msg), out, n_tokens, config().hidden_size,
+        ext::qwen::flash_next::StageOutputKind::kMixer);
+  }
+  return true;
 }
 
 bool Executor::DefaultLinearAttention(const DeviceLayer& l,
@@ -3440,7 +3453,14 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
                                                   projections_ready,
                                                   project_output,
                                                   checkpoints};
-  return stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out);
+  if (!stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out))
+    return false;
+  if (reduce_output_hook_ && project_output && &l != &model_->mtp()) {
+    return stages_->ReduceOutput(
+        StageCtx(&l, n_tokens, error_msg), out, n_tokens, config().hidden_size,
+        ext::qwen::flash_next::StageOutputKind::kMixer);
+  }
+  return true;
 }
 
 bool Executor::DefaultAttention(
@@ -3769,11 +3789,20 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
        s_.rows_slot, s_.routed_tiles}};
   // An override that forked the shared expert and failed still leaves the
   // main stream joined (the default joins before it returns).
-  struct JoinGuard {
-    const Executor* executor;
-    ~JoinGuard() { (void)executor->JoinSide(nullptr); }
-  } join_guard{this};
-  return stages_->MoeFfn(StageCtx(&l, n_tokens, error_msg), routing, x, out);
+  {
+    struct JoinGuard {
+      const Executor* executor;
+      ~JoinGuard() { (void)executor->JoinSide(nullptr); }
+    } join_guard{this};
+    if (!stages_->MoeFfn(StageCtx(&l, n_tokens, error_msg), routing, x, out))
+      return false;
+  }
+  if (reduce_output_hook_ && &l != &model_->mtp()) {
+    return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
+                                 n_tokens, c.hidden_size,
+                                 ext::qwen::flash_next::StageOutputKind::kMoe);
+  }
+  return true;
 }
 
 bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
@@ -4084,7 +4113,7 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
   if (half_down) {
     // The combine that follows folds this epilogue into its own pass when
     // it takes the F16 route (Combine); otherwise it runs here.
-    moe_pending_ = out == s_.block_out;
+    moe_pending_ = !reduce_output_hook_ && out == s_.block_out;
     if (!moe_pending_) {
       MoeEpilogueVec4F16(reinterpret_cast<const __half*>(s_.down_e), s_.weights,
                          s_.shexp_out, s_.router + c.num_experts,
@@ -4095,7 +4124,7 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
                     s_.router + c.num_experts, c.num_experts + 1, out, n_tokens,
                     used, c.hidden_size, stream_);
-  } else if (moe_defer_ok_ && out == s_.block_out &&
+  } else if (!reduce_output_hook_ && moe_defer_ok_ && out == s_.block_out &&
              used <= kFusedMoeEpilogueSlots) {
     // The combine that follows computes it inside the next fused mixer
     // (Combine), or launches it there.
@@ -4208,6 +4237,8 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
 bool Executor::Run(Session& session, std::uint64_t key, bool graph,
                    const std::function<bool()>& pass, std::string* error_msg,
                    bool synchronize) const {
+  if (!allow_decode_graphs_)
+    graph = false;
   // Every pass (and so every capture) ends with its weight prefetches joined.
   const auto body = [&] {
     struct Join {

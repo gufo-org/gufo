@@ -903,6 +903,11 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
+    if (reduce_output_hook_ && &l != &model_->mtp()) {
+      return stages_->ReduceOutput(
+          StageCtx(&l, rows, error), out, rows, c.hidden_size,
+          ext::qwen::flash_next::StageOutputKind::kMoe);
+    }
     return true;
   }
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
@@ -913,6 +918,11 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     UseScratch(base);
     if (!ok)
       return false;
+  }
+  if (reduce_output_hook_ && &l != &model_->mtp()) {
+    return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
+                                 c.hidden_size,
+                                 ext::qwen::flash_next::StageOutputKind::kMoe);
   }
   return true;
 }
@@ -1384,6 +1394,12 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       if (!DenseBatch(l.linear ? l.ssm_out : l.attn_out,
                       l.linear ? base.gdn_out : base.ctx, base.block_out, rows,
                       error)) {
+        return false;
+      }
+      if (reduce_output_hook_ && &l != &model_->mtp() &&
+          !stages_->ReduceOutput(
+              StageCtx(&l, rows, error), base.block_out, rows, c.hidden_size,
+              ext::qwen::flash_next::StageOutputKind::kMixer)) {
         return false;
       }
       // This immediate combine/mix pair has no intervening residual reader.
