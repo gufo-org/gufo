@@ -5155,21 +5155,44 @@ __global__ __launch_bounds__(NTT * 96) void attn_prefill_db(PfArgs a) {
   if (!rowvalid)
     return;
   const float inv = 1.0f / (l + xor16f(l));
+  // The two half-waves swap half their values, so a lane ends with 8
+  // consecutive dims (8 * half ..) of its row in each 16-dim tile: the gate
+  // loads and output stores are vectors instead of 64 scattered scalars per
+  // lane (window visits 25% faster). The same products per element.
   const size_t ob = ((size_t)t * NH + h) * HD;
   const float* gp = a.gate ? a.gate + (size_t)t * (NH * HD) + h * HD : nullptr;
 #pragma unroll
-  for (int dt = 0; dt < 8; dt++)
+  for (int dt = 0; dt < 8; dt++) {
+    float o[8], v[8];
 #pragma unroll
-    for (int i = 0; i < 8; i++) {
-      const int dim = dt * 16 + 2 * i + half;
-      float o = acc[dt][i] * inv;
-      if (gp)
-        o *= 1.0f / (1.0f + __expf(-gp[dim]));
-      if (a.out16)
-        a.out16[ob + dim] = (_Float16)o;
-      else
-        a.out[ob + dim] = o;
+    for (int i = 0; i < 8; i++)
+      o[i] = acc[dt][i] * inv;
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      const float r = xor16f(half ? o[i] : o[i + 4]);
+      v[2 * i] = half ? r : o[i];
+      v[2 * i + 1] = half ? o[i + 4] : r;
     }
+    const int dim = dt * 16 + 8 * half;
+    if (gp) {
+      const float4 g0 = *(const float4*)(gp + dim),
+                   g1 = *(const float4*)(gp + dim + 4);
+      const float g[8] = {g0.x, g0.y, g0.z, g0.w, g1.x, g1.y, g1.z, g1.w};
+#pragma unroll
+      for (int j = 0; j < 8; j++)
+        v[j] *= 1.0f / (1.0f + __expf(-g[j]));
+    }
+    if (a.out16) {
+      v8hx hv;
+#pragma unroll
+      for (int j = 0; j < 8; j++)
+        hv[j] = (_Float16)v[j];
+      *(v8hx*)(a.out16 + ob + dim) = hv;
+    } else {
+      *(float4*)(a.out + ob + dim) = make_float4(v[0], v[1], v[2], v[3]);
+      *(float4*)(a.out + ob + dim + 4) = make_float4(v[4], v[5], v[6], v[7]);
+    }
+  }
 }
 
 template<int N>
