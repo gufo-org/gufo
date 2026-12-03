@@ -11,7 +11,7 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | 128-token tiles in the 4-wave dense GEMM, or from 64-token ubatches | slower (occupancy; pp64/pp128 −7%); 128-token tiles kept from 256 tokens |
 | MoE gate/up: double-buffered or prefetched weight tiles, register rings, 8 waves per SIMD, 256-token items, padding tiles computed | 2 to 30% slower or unchanged: the WMMA + LDS loop is the bound (5.4 ms of 6.0 with loads removed) |
 | VGPR caps, straight-line WMMA bodies, 16×128 tiles per wave | equal or slower except where kept (down and K = 2304 dense) |
-| Five attention projections, or q and gate, in one launch | pp2048 equal or −0.8% |
+| Five attention projections, or q and gate, in one launch | pp2048 equal or −0.8% with 128-token tiles; with the 256-token tiles (Dec 3) +0.3 to 0.6%, kept |
 | Controller gate kernels with other tiles, float4 LDS or register prefetch | slower: `k_gate_p64` already moves its bytes at the DRAM ceiling |
 | Attention-residual mix from one row read, or later query tiles first | slower (fewer active waves) |
 | Prefill attention with register-prefetched K/V tiles | spills; pp32768 −5% |
@@ -45,6 +45,11 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Fused controller with coalesced row loads staged through LDS for the gate (Dec 2) | 1 to 3% slower than per-lane fragment loads |
 | Router from h's F16 copy (k_skinny16; Dec 2) | router 0.41 → 0.13 ms, pp +0.7%, but mean KL against the CPU reference 1.573e-3 → 1.625e-3 and 11 fewer top-1 tokens of 9,300 |
 | Window attention: skip the accumulator rescale on steps where no row's maximum grows (exact; Dec 2) | equal; without the relative bias at all the kernel is only 10% faster |
+| F16 copies of the finished attention-residual blocks for the mixes (not exact; Dec 3) | pp1024 to pp8192 4.5 to 6% slower: the conversion passes cost more than the halved mix reads |
+| Fused controller holding its 72 outputs per lane in registers instead of a second sweep (Dec 3) | spills; pp −4% |
+| Fused controller with 32 or 64 tokens per block (exact; Dec 3) | 32 tokens 2.35 ms against 2.28 for three jobs at 4,096 tokens once spill-free: the weight re-reads from L2 are not its bound |
+| Attention: the QK chains of a tile's two 16-key steps interleaved (exact; Dec 3) | deep global replay +2 to 5% in one build and equal in another, window −3%: code layout noise |
+| 256-token MoE gate/up with double-buffered 32-k LDS steps (one barrier each, 1- or 2-step prefetch), or activations from L2 into the fragments beside double-buffered weights (three blocks per WGP; Dec 3) | 5 to 10% slower. On the replay the WMMAs alone take 7.9 ms, the staging alone 4.5 ms, both 9.3 ms |
 
 ## Decode and verification
 
@@ -53,6 +58,7 @@ changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 | Quantising each activation once (`k_quant`) instead of per GEMV block | tg −3%: about 240 more launches per token |
 | A block's first weight rows loaded before it quantises its input, in the expert gate/up and down GEMVs (Nov 26) | tg −1.6% (22.03 against 21.68 ms per token): the decode GEMVs already read their weights at 197 to 238 GB/s, so the prologue is not their bound |
 | Two row iterations per wave, or 16 waves per block, in the expert GEMVs | equal or −2% |
+| Decode attention-residual mix over 9 blocks of 256 channels with barriers between them for the row sums (not exact; Dec 3) | 4.3 → 5.7 µs (3.8 → 4.3 without the norm): the barriers cost more than one block's latency |
 | Expert weights held in registers, or MoE inputs read from L2 | 2% slower per token |
 | Predictive expert prefetch (60% top-1 reuse between tokens) | 0.5% slower: the reads compete with latency-bound kernels |
 | Mix variants (prologue in LDS, all loads first) | slower |
