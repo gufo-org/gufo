@@ -487,9 +487,26 @@ impl Filter {
                     &self.quotes,
                     &config.tools,
                 ))
-                .min(self.pending.len())
-                .max(self.provisional_hold());
-            let mut held = held;
+                .min(self.pending.len());
+            // The text before a span that only the last bytes close streams
+            // through `content_before`, which would remove a client envelope
+            // ending at the span as framing: that envelope waits with it.
+            let provisional = self.provisional_hold();
+            let mut held = held.max(provisional);
+            if provisional > 0 {
+                held = held.max(
+                    provisional
+                        + hold(
+                            &self.raw,
+                            self.raw.len() - provisional,
+                            offset,
+                            &markup.closers,
+                            &markup.envelope,
+                            &self.quotes,
+                            &config.tools,
+                        ),
+                );
+            }
             if repeats {
                 for len in (1..=self.pending.len().min(open.len() - 1)).rev() {
                     if open.starts_with(&self.pending[self.pending.len() - len..]) {

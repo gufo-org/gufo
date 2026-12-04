@@ -338,7 +338,7 @@ fn a_span_the_last_bytes_close_decides_with_the_next_piece() {
     let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
     tool_only.mode = Mode::ToolOnly;
     for (config, after) in
-        [(config(Initial::Content, ToolChoice::Auto, false), false), (tool_only, true)]
+        [(config(Initial::Content, ToolChoice::Auto, false), false), (tool_only.clone(), true)]
     {
         // The tool grammar keeps the prose after a call too.
         for (text, before, rest) in [
@@ -360,6 +360,15 @@ fn a_span_the_last_bytes_close_decides_with_the_next_piece() {
             assert!(!out.contains(&rome), "{text}");
         }
     }
+
+    // Under the tool grammar a client envelope before such a span waits with
+    // it, and streams as the final parse decides. (A piece that ends in the
+    // span's tag streams less, as before such spans were held.)
+    let text = r#"See <invoke name="weather"><parameter name="city">Rome</parameter></invoke> and `<invoke name="x">`"#;
+    let (out, error) = run(&tool_only, &[text.as_bytes()], false);
+    assert_eq!(error, None);
+    assert_eq!(out[1], format!("content {text:?}"));
+    assert!(out.contains(&format!("final content {text:?}")), "{out:?}");
 
     let (out, error) = check(
         &config(Initial::Reasoning, ToolChoice::Auto, false),
