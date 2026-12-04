@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/prefault.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
@@ -572,6 +573,15 @@ struct Encoder::Impl {
     Check(hipStreamSynchronize(stream));
     resident_bytes.store(bytes_uploaded + patch.size() * sizeof(std::uint16_t));
     uploaded = true;
+    ReleaseMapping();
+  }
+
+  /// Drops the projector's pages from the process once they were read (the
+  /// upload or the identity hash); Windows would otherwise keep the whole
+  /// file in the working set (#1654). A later read refaults them.
+  void ReleaseMapping() const noexcept {
+    for (const auto& region : reader->GetMappedRegions())
+      platform::ReleaseMappedPages(region.data, region.size);
   }
 
   const float* FloatWeight(const std::string& name) const {
@@ -617,6 +627,7 @@ const std::string& Encoder::identity() const {
                             region.size));
     }
     impl_->identity = hash.FinishHex();
+    impl_->ReleaseMapping();
   });
   return impl_->identity;
 }

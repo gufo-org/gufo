@@ -9,6 +9,7 @@
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
+#include <gufo/ext/platform/prefault.hpp>
 #include <initializer_list>
 #include <iomanip>
 #include <sstream>
@@ -938,6 +939,12 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     (void)hipFree(c.source);
     m->bytes_ -= c.source_bytes + kTailMargin;
   }
+  // The stager reads the files, but the host re-encodes (CopyAsQ8_0,
+  // UploadWidened, the BF16 stacks) read their tensors through the mapping.
+  // Every upload has landed: drop those pages, which Windows would otherwise
+  // keep in the working set (#1654).
+  for (const auto& region : shards)
+    ::gufo::platform::ReleaseMappedPages(region.data, region.size);
   return m;
 }
 
