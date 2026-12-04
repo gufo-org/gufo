@@ -741,27 +741,32 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests, uint32_t count
        ds41_v41_init_hc(sc.xn, sc.h, sc.pre[0], kHc, kDim, n) == 0;
 
   /* Shifted mHC as in the decoder: attention takes pre[0] and leaves its mix
-   * in pre[1] for the FFN, whose own mix returns to pre[0]. */
+   * in pre[1] for the FFN, whose own mix returns to pre[0]. Each expand fuses
+   * the next collapse-norm into one launch (bit-identical, E141). */
   for (uint32_t st = 0; st < DS41_DSPARK_STAGES && ok; st++) {
     const ds41_dspark_stage& l = m->stage[st];
+    const float* next_norm = st + 1 < DS41_DSPARK_STAGES
+                                 ? f32(m->stage[st + 1].attn_norm)
+                                 : f32(m->out_norm);
     ok = hc_mix(l.hc_attn_fn, l.hc_attn_scale, l.hc_attn_base, sc, sc.h,
                 sc.pre[1], sc.post, sc.comb, n) &&
-         ds41_v41_hc_collapse_norm(sc.h, sc.pre[0], f32(l.attn_norm), sc.xn,
-                                   kHc, kDim, DS41_RMS_EPS, n) == 0 &&
+         (st > 0 || ds41_v41_hc_collapse_norm(sc.h, sc.pre[0], f32(l.attn_norm),
+                                              sc.xn, kHc, kDim, DS41_RMS_EPS,
+                                              n) == 0) &&
          attention(l, sc, st, jobs) && wait_mix(sc, n) &&
-         ds41_v41_hc_expand(sc.attn_out, sc.h, sc.post, sc.comb, sc.h2, kHc,
-                            kDim, n) == 0 &&
+         ds41_v41_hc_expand_collapse_norm(sc.attn_out, sc.h, sc.post, sc.comb,
+                                          sc.h2, sc.pre[1], f32(l.ffn_norm),
+                                          sc.xn, kHc, kDim, DS41_RMS_EPS,
+                                          n) == 0 &&
          hc_mix(l.hc_ffn_fn, l.hc_ffn_scale, l.hc_ffn_base, sc, sc.h2,
                 sc.pre[0], sc.ffn_post, sc.ffn_comb, n) &&
-         ds41_v41_hc_collapse_norm(sc.h2, sc.pre[1], f32(l.ffn_norm), sc.xn,
-                                   kHc, kDim, DS41_RMS_EPS, n) == 0 &&
          moe(l, sc, n) && wait_mix(sc, n) &&
-         ds41_v41_hc_expand_sum(sc.down, sc.sd, kRouted, sc.h2, sc.ffn_post,
-                                sc.ffn_comb, sc.h, kHc, kDim, n) == 0;
+         ds41_v41_hc_expand_sum_collapse_norm(
+             sc.down, sc.sd, kRouted, sc.h2, sc.ffn_post, sc.ffn_comb, sc.h,
+             sc.pre[0], next_norm, sc.xn, kHc, kDim, DS41_RMS_EPS, n) == 0;
   }
   /* Target head over each job's drafted rows (compacted for several jobs),
    * in launches of at most 8 rows: the decode GEMV's per-token arithmetic. */
-  ok = ok && ds41_v41_hc_collapse_norm(sc.h, sc.pre[0], f32(m->out_norm), sc.xn, kHc, kDim, DS41_RMS_EPS, n) == 0;
   std::vector<uint32_t> logits_row0(jobs.size());
   uint32_t head_rows = 0;
   for (uint32_t i = 0; i < jobs.size() && ok; i++) {
