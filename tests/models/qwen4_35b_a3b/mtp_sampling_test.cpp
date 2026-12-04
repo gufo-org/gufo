@@ -1,4 +1,3 @@
-#include "src/models/qwen4_35b_a3b/traits.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 
 #include <algorithm>
@@ -11,12 +10,14 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
+#include "src/models/qwen4_35b_a3b/traits.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
 
 namespace qfn = gufo::models::qwen4exp;
 
 // The policy is priced with this model's measured costs.
-const qfn::MtpCostTable& kCosts = gufo::models::qwen4_35b_a3b::Traits().mtp_costs();
+const qfn::MtpCostTable& kCosts =
+    gufo::models::qwen4_35b_a3b::Traits().mtp_costs();
 namespace sampling = gufo::sampling;
 
 void Require(bool condition, const char* message) {
@@ -161,7 +162,8 @@ void CheckLengthController() {
 void CheckOccupancyOverride() {
   // About half of the first drafts are accepted: one draft pays for itself at
   // the C1 cost row but not at C8, where a lone request would fall back to AR.
-  qfn::MtpLengthController configured_8(kCosts, 7, 8), configured_1(kCosts, 7, 1), lone(kCosts, 7, 8);
+  qfn::MtpLengthController configured_8(kCosts, 7, 8),
+      configured_1(kCosts, 7, 1), lone(kCosts, 7, 8);
   for (unsigned i = 0; i < 12; ++i) {
     const unsigned accepted = i % 2;
     configured_8.Observe(accepted, 1);

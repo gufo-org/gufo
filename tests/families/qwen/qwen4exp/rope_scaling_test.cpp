@@ -5,6 +5,8 @@
 // (shared with the CPU-oracle check in rope_scaling_oracle_test.cpp, which
 // links the model oracle and stays out of the hosted set; see
 // docs/internal/development.md).
+#include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -15,7 +17,6 @@
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
-#include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "tests/families/qwen/qwen4exp/rope_scaling_golden.hpp"
 

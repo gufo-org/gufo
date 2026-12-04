@@ -1,6 +1,5 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 
-#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -20,6 +19,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -122,8 +122,7 @@ struct Uploader {
                        error);
   }
 
-  DeviceTensor CopyFormat(const TensorRef& t,
-                          const qx::UploadHint& hint) {
+  DeviceTensor CopyFormat(const TensorRef& t, const qx::UploadHint& hint) {
     if (source == nullptr) {
       Fail("no weight source uploads " + std::string(t.name));
       return {};
@@ -191,8 +190,7 @@ struct Uploader {
 
   /// A projection the executor runs through Dense / Experts, which hand
   /// encoded tensors to the stages (Linear, LinearGroup).
-  DeviceTensor Projection(const TensorRef& t,
-                          const qx::UploadHint& hint = {}) {
+  DeviceTensor Projection(const TensorRef& t, const qx::UploadHint& hint = {}) {
     if (t.empty() || !ok)
       return {};
     if (t.format_state != nullptr)
@@ -821,9 +819,10 @@ void WidenBF16(const std::uint16_t* src, float* dst,
   }
 }
 
-std::unique_ptr<DeviceModel> DeviceModel::Upload(
-    const ModelWeights& w, const MtpWeights* mtp,
-    qx::WeightSource& source, std::string* error_msg) {
+std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
+                                                 const MtpWeights* mtp,
+                                                 qx::WeightSource& source,
+                                                 std::string* error_msg) {
   const auto trunk = source.Regions(false);
   std::vector<core::GgufMappedRegion> shards(trunk.begin(), trunk.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());

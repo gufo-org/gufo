@@ -633,7 +633,7 @@ registry generator need without compiling or configuring:
   "tests": [
     {"target": "qwen38_flash_next_config_test", "ctest": "qwen38_flash_next\\.config",
      "check_pr": true, "exclude_os": []},
-    {"target": "qwen38_flash_next_ngram_test", "ctest": "qwen38_flash_next\\.ngram",
+    {"target": "qwen4exp_ngram_test", "ctest": "qwen38_flash_next\\.ngram",
      "check_pr": false, "windows_build": true}
   ],
   "test_labels": ["qwen38_flash_next"],

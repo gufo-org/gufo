@@ -1,13 +1,13 @@
 #include "src/models/qwen4_35b_a3b/probe.hpp"
 
-#include "src/models/qwen4_35b_a3b/traits.hpp"
-
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <filesystem>
 #include <optional>
 #include <string>
+
+#include "src/models/qwen4_35b_a3b/traits.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
 

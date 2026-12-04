@@ -13,13 +13,13 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/vision/device_input.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/vision/device_input.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace {
@@ -234,8 +234,7 @@ void CheckSsmProjection(const void* w, const __half* x, float* projected,
 
 void CheckAttentionProjection(
     const void* weights, const __half* input, const float* projected,
-    std::uint32_t batch,
-    const gufo::models::qwen4exp::YarnRope& yarn = {}) {
+    std::uint32_t batch, const gufo::models::qwen4exp::YarnRope& yarn = {}) {
   constexpr std::uint32_t start = 131069;
   const std::size_t query_bytes = (std::size_t(batch) * 6144 + 16) * 4;
   const std::size_t cache_bytes =

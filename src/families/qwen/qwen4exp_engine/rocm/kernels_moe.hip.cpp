@@ -1,9 +1,9 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
-// qwen4exp kernels: expert routing and counts, the MoE epilogue, MTP hidden rows and the sampling and draft-candidate kernels.
-// They follow the layouts and operator formulas in reference.cpp.
+// qwen4exp kernels: expert routing and counts, the MoE epilogue, MTP hidden
+// rows and the sampling and draft-candidate kernels. They follow the layouts
+// and operator formulas in reference.cpp.
 
 namespace gufo::models::qwen4exp::rocm {
 

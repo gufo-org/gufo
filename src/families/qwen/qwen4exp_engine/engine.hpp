@@ -4,10 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
-#include "src/families/qwen/vision/encoder.hpp"
-#include "src/families/qwen/vision/prompt.hpp"
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/session_mode.hpp>
@@ -18,14 +14,18 @@
 #include <string_view>
 #include <vector>
 
+#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
+#include "src/families/qwen/vision/encoder.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
 
 namespace gufo::core {
 class GgufReader;

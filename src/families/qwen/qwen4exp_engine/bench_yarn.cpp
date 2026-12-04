@@ -18,9 +18,9 @@ std::size_t Qwen4expBenchContext(const ext::TextBenchOptions& options) {
 }
 
 bool ResolveQwen4expBenchYarn(const ext::TextBenchOptions& options,
-                           std::uint32_t native,
-                           std::optional<RopeScaling>* scaling,
-                           std::string* error) {
+                              std::uint32_t native,
+                              std::optional<RopeScaling>* scaling,
+                              std::string* error) {
   const std::size_t context = Qwen4expBenchContext(options);
   if (context > std::numeric_limits<std::uint32_t>::max()) {
     *scaling = std::nullopt;

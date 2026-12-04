@@ -17,10 +17,9 @@ namespace gufo::models::qwen4exp {
 [[nodiscard]] std::size_t Qwen4expBenchContext(
     const ext::TextBenchOptions& options);
 
-[[nodiscard]] bool ResolveQwen4expBenchYarn(const ext::TextBenchOptions& options,
-                                         std::uint32_t native,
-                                         std::optional<RopeScaling>* scaling,
-                                         std::string* error);
+[[nodiscard]] bool ResolveQwen4expBenchYarn(
+    const ext::TextBenchOptions& options, std::uint32_t native,
+    std::optional<RopeScaling>* scaling, std::string* error);
 
 }  // namespace gufo::models::qwen4exp
 

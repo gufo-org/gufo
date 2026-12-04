@@ -1,12 +1,12 @@
 #include "src/models/qwen38_flash_next/probe.hpp"
 
-#include "src/models/qwen38_flash_next/traits.hpp"
-
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <filesystem>
 #include <string>
+
+#include "src/models/qwen38_flash_next/traits.hpp"
 
 namespace gufo::models::qwen38_flash_next {
 

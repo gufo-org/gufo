@@ -303,7 +303,7 @@ paths. Inspect a plan locally without running Gufo:
 
 ```sh
 python3 tests/functional/impact.py --model flash-next-q4 \
-  src/models/qwen38_flash_next/continuation_adapter.cpp
+  src/families/qwen/qwen4exp_engine/continuation_adapter.cpp
 ```
 
 `--repo PATH --base SHA --head SHA` reads a Git diff instead. Renames retain both

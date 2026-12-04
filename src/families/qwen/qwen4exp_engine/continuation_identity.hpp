@@ -14,9 +14,10 @@ bool IsSha256Hex(std::string_view value) noexcept;
 /// The disk-cache identity of `traits`' model: its continuation tags, state
 /// ABI and official chat template, then the artifacts and settings.
 std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
-    const ModelTraits& traits, std::string_view artifact_fingerprint, std::string_view mtp_fingerprint,
-    bool has_mtp, std::uint32_t max_context, std::uint32_t max_draft_tokens,
-    std::uint32_t decode_concurrency, std::string_view position_policy,
+    const ModelTraits& traits, std::string_view artifact_fingerprint,
+    std::string_view mtp_fingerprint, bool has_mtp, std::uint32_t max_context,
+    std::uint32_t max_draft_tokens, std::uint32_t decode_concurrency,
+    std::string_view position_policy,
     std::string_view artifact_scheme = ext::kGgufIdentityScheme,
     std::string_view draft_scheme = ext::kGgufIdentityScheme);
 

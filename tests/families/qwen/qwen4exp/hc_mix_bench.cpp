@@ -154,7 +154,8 @@ int main(int argc, char** argv) {
     void* mixed_q8 = Device(qwen4exp_mmq_q8_1_bytes(kMaxTokens, kHidden));
     // The mixers chain through one inject buffer, as a decode step does;
     // block_out stays tiny so the residual stays bounded across replays.
-    void* state = Device(q::testing::OpsForHidden(2560).hc_mix_q8_fused_state_bytes());
+    void* state =
+        Device(q::testing::OpsForHidden(2560).hc_mix_q8_fused_state_bytes());
     std::printf("tokens  five-launch_us  fused_us  speedup\n");
     for (const std::uint32_t n : {1U, 2U, 4U, 8U}) {
       const auto old_exec = Capture(stream, [&] {
@@ -181,7 +182,8 @@ int main(int argc, char** argv) {
                                   inject_w,       mixed,    mixed_q8, inject,
                                   kHidden,        kStreams, kRank,    1e-6F,
                                   1.0F / kStreams};
-          if (!q::testing::OpsForHidden(2560).hc_mix_q8_fused(state, mix, n, stream))
+          if (!q::testing::OpsForHidden(2560).hc_mix_q8_fused(state, mix, n,
+                                                              stream))
             throw std::runtime_error("fused mixer rejected");
         }
       });

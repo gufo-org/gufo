@@ -82,11 +82,11 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
 
 /// The `gufo bench`, `gufo prompt` and `gufo chat` drivers of the model
 /// `traits` describes; each model's TextProvider wraps them with its own.
-int RunQwen4expBenchmark(const ModelTraits& traits,
-                         const rocm::Qwen4expOps& ops,
-                         const ext::TextBenchOptions& opt,
-                         const std::shared_ptr<const core::GgufReader>& reader,
-                         std::chrono::steady_clock::time_point model_load_start);
+int RunQwen4expBenchmark(
+    const ModelTraits& traits, const rocm::Qwen4expOps& ops,
+    const ext::TextBenchOptions& opt,
+    const std::shared_ptr<const core::GgufReader>& reader,
+    std::chrono::steady_clock::time_point model_load_start);
 int RunQwen4expPrompt(const ModelTraits& traits, const rocm::Qwen4expOps& ops,
                       const ext::TextPromptOptions& opt,
                       const core::GgufReader& reader,

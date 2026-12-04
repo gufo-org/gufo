@@ -1,3 +1,5 @@
+#include "src/families/qwen/qwen4exp_model/config.hpp"
+
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -7,7 +9,6 @@
 #include <type_traits>
 #include <variant>
 
-#include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
@@ -303,11 +304,14 @@ void CheckValidated() {
   const auto other = qfn::Config::Validated(wrong, true, &error);
   Require(other && other->MatchGeometry() == qfn::kQwen4_35B_A3BGeometry,
           "Validated must keep another known kernel geometry");
-  Require(!gufo::models::qwen38_flash_next::Traits().AcceptsConfig(*other, &error) &&
+  Require(!gufo::models::qwen38_flash_next::Traits().AcceptsConfig(*other,
+                                                                   &error) &&
               error == "unsupported Qwen3.8-Flash-Next kernel geometry",
           "Flash-Next must refuse another model's kernel geometry");
   error.clear();
-  Require(gufo::models::qwen38_flash_next::Traits().AcceptsConfig(*parsed, &error) && error.empty(),
+  Require(gufo::models::qwen38_flash_next::Traits().AcceptsConfig(*parsed,
+                                                                  &error) &&
+              error.empty(),
           "Flash-Next must accept its own kernel geometry");
   // The PLE tables the n-gram reader divides and indexes by, on the
   // fixture with the production PLE geometry added.

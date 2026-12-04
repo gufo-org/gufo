@@ -5,25 +5,25 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <type_traits>
 
+#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/stages.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-#include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
-#include "src/families/qwen/qwen4exp_engine/stages.hpp"
-#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -150,11 +150,11 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
-  m->source_ =
-      weights ? std::move(weights) : ext::qwen::qwen4exp::CreateGgufWeightSource(
-                std::string(options.traits->display_name()));
-  m->stages_ =
-      stages ? std::move(stages) : std::make_unique<ext::qwen::qwen4exp::Stages>();
+  m->source_ = weights ? std::move(weights)
+                       : ext::qwen::qwen4exp::CreateGgufWeightSource(
+                             std::string(options.traits->display_name()));
+  m->stages_ = stages ? std::move(stages)
+                      : std::make_unique<ext::qwen::qwen4exp::Stages>();
   m->prefill_chunk_ = m->source_->PreferredPrefillChunk();
   if (m->prefill_chunk_ == 0) {
     AssignError(error_msg, "weight source prefill chunk must be positive");
@@ -209,7 +209,7 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
     }
     if (!options.traits->AcceptsWeights(*m->weights_, m->mtp_weights_.get(),
-                                 error_msg)) {
+                                        error_msg)) {
       return nullptr;
     }
   }

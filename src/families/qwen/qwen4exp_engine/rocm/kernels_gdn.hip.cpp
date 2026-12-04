@@ -1,9 +1,9 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
-// qwen4exp kernels: PLE, gated DeltaNet decode and prefill, recurrent-state rollback and the fused GDN decode step.
-// They follow the layouts and operator formulas in reference.cpp.
+// qwen4exp kernels: PLE, gated DeltaNet decode and prefill, recurrent-state
+// rollback and the fused GDN decode step. They follow the layouts and operator
+// formulas in reference.cpp.
 
 namespace gufo::models::qwen4exp::rocm {
 

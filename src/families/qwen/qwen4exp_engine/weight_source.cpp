@@ -4,12 +4,12 @@
 #include <optional>
 #include <utility>
 
-#include "src/families/qwen/text/tokenizer.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
 
 namespace gufo::ext::qwen::qwen4exp {
 namespace {

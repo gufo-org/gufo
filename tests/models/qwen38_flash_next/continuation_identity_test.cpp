@@ -3,7 +3,6 @@
 #include <sstream>
 
 #include "src/models/qwen38_flash_next/traits.hpp"
-
 #include "src/runtime/speculative/speculative_verifier.hpp"
 #include "tests/support/continuation_identity.hpp"
 
@@ -14,30 +13,30 @@ void FlashCases() {
   for (bool mtp : {false, true}) {
     Golden("draft-" + std::to_string(mtp),
            Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp, 4096, 4, 1,
-                                              "absolute-v1"));
+               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp,
+               4096, 4, 1, "absolute-v1"));
     Golden("context-" + std::to_string(mtp),
            Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp, 131072, 4,
-                                              1, "absolute-v1"));
+               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp,
+               131072, 4, 1, "absolute-v1"));
     Golden("position-" + std::to_string(mtp),
            Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), 
-               artifact, draft, mtp, 4096, 4, 1,
+               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp,
+               4096, 4, 1,
                "absolute-yarn-v1;factor=0x1p+1;original=262144;beta_fast=0x1p+"
                "5;beta_slow=0x1p+0"));
     Golden("concurrency-" + std::to_string(mtp),
            Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp, 4096, 4, 8,
-                                              "absolute-v1"));
+               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp,
+               4096, 4, 8, "absolute-v1"));
     Golden("tokens-" + std::to_string(mtp),
            Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp, 4096, 7, 1,
-                                              "absolute-v1"));
+               gufo::models::qwen38_flash_next::Traits(), artifact, draft, mtp,
+               4096, 7, 1, "absolute-v1"));
   }
   Golden("artifact", Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), 
-                         draft, artifact, true, 4096, 4, 1, "absolute-v1"));
+                         gufo::models::qwen38_flash_next::Traits(), draft,
+                         artifact, true, 4096, 4, 1, "absolute-v1"));
 }
 
 void Validation() {
@@ -47,22 +46,22 @@ void Validation() {
     Reject(
         [&] {
           Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), bad, draft, false, 4096, 4, 1,
-                                             "absolute-v1");
+              gufo::models::qwen38_flash_next::Traits(), bad, draft, false,
+              4096, 4, 1, "absolute-v1");
         },
         "Qwen3.8-Flash-Next disk cache requires an artifact fingerprint");
     Reject(
         [&] {
           Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), artifact, bad, true, 4096, 4, 1,
-                                             "absolute-v1");
+              gufo::models::qwen38_flash_next::Traits(), artifact, bad, true,
+              4096, 4, 1, "absolute-v1");
         },
         "Qwen3.8-Flash-Next MTP disk cache requires a draft artifact "
         "fingerprint");
   }
   Golden("draft-0", Qwen4expCompatibilityIdentity(
-               gufo::models::qwen38_flash_next::Traits(), 
-                        artifact, "ignored", false, 4096, 4, 1, "absolute-v1"));
+                        gufo::models::qwen38_flash_next::Traits(), artifact,
+                        "ignored", false, 4096, 4, 1, "absolute-v1"));
   int model{}, other{};
   std::ostringstream pointer;
   pointer << &model;

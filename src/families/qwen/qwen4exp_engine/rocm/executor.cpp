@@ -4,7 +4,6 @@
 
 namespace gufo::models::qwen4exp::rocm {
 
-
 std::shared_ptr<SnapshotAllocator> Executor::GetSnapshotAllocator() const {
   std::call_once(snapshot_allocator_once_, [&] {
     // Admission reserved the lazy scratch; snapshots must not consume it.
@@ -13,7 +12,6 @@ std::shared_ptr<SnapshotAllocator> Executor::GetSnapshotAllocator() const {
   });
   return snapshot_allocator_;
 }
-
 
 void SnapshotState::Preserve(std::uint32_t position, std::uint32_t mtp_position,
                              std::uint32_t blocks, std::uint32_t mtp_blocks,
@@ -764,9 +762,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   s.mixed_q8_1 = q8_1(hidden);
   s.gdn_q8_1 = q8_1(c.SsmValueDim());
   s.ctx_q8_1 = q8_1(c.AttentionQDim());
-  e->hc_fused_state_ =
-      Alloc<std::uint8_t>(a, e->options_.ops->hc_mix_q8_fused_state_bytes(),
-                          error_msg);
+  e->hc_fused_state_ = Alloc<std::uint8_t>(
+      a, e->options_.ops->hc_mix_q8_fused_state_bytes(), error_msg);
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
@@ -1005,8 +1002,8 @@ ext::qwen::qwen4exp::StageContext Executor::StageCtx(
 }
 
 bool Executor::StageLinear(const DeviceTensor& w,
-                           const ext::qwen::qwen4exp::LinearInput& in, float* out,
-                           std::uint32_t n_tokens,
+                           const ext::qwen::qwen4exp::LinearInput& in,
+                           float* out, std::uint32_t n_tokens,
                            std::string* error_msg) const {
   return stages_->Linear(StageCtx(nullptr, n_tokens, error_msg), ToTensor(w),
                          in, out);

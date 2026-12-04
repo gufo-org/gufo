@@ -6,8 +6,6 @@
 // anonymous namespace, so each unit compiles its own copy, as when they were
 // one file.
 
-#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
 
@@ -18,6 +16,7 @@
 #include <type_traits>
 
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 namespace {
@@ -51,9 +50,8 @@ constexpr bool IsHcUpShape(std::size_t m, std::size_t k) noexcept {
 /// [hidden, value_dim]: the GDN output projection (and, at the same shape,
 /// the attention output projection).
 constexpr bool IsSsmOutShape(std::size_t m, std::size_t k) noexcept {
-  return AnyKnownGeometry([&](const Geometry& g) {
-    return m == g.hidden && k == SsmValueRows(g);
-  });
+  return AnyKnownGeometry(
+      [&](const Geometry& g) { return m == g.hidden && k == SsmValueRows(g); });
 }
 
 /// [q|k|v|z or q|gate|k|v, hidden]: the GDN and attention input projections.

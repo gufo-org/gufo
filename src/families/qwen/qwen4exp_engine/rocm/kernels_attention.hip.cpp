@@ -1,9 +1,9 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
-// qwen4exp kernels: q/gate unpacking, RoPE, KV stores, the QSA indexer and block selection, and full attention (WMMA).
-// They follow the layouts and operator formulas in reference.cpp.
+// qwen4exp kernels: q/gate unpacking, RoPE, KV stores, the QSA indexer and
+// block selection, and full attention (WMMA). They follow the layouts and
+// operator formulas in reference.cpp.
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -2166,8 +2166,7 @@ std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,
                                               std::uint32_t ratio) {
   // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads.
   if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
-      kv_heads != kWmmaKvHeads ||
-      d != kWmmaHeadDim || ratio != kWmmaRatio)
+      kv_heads != kWmmaKvHeads || d != kWmmaHeadDim || ratio != kWmmaRatio)
     return 0;
   return (std::uint32_t{1} << kWmmaMemberShift) * kWmmaRatio;
 }

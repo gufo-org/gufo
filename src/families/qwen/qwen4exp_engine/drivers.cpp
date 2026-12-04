@@ -23,12 +23,8 @@
 #include <vector>
 
 #include "gufo/ext/crypto.hpp"
-#include "src/families/qwen/control_tokens/control_tokens.hpp"
-#include "src/families/qwen/text/chat_template.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
-#include "src/families/qwen/vision/encoder.hpp"
-#include "src/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/text.hpp"
+#include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -36,6 +32,10 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
+#include "src/families/qwen/vision/encoder.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
 #include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen4exp {
@@ -194,7 +194,8 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
       (!opt.speculative_backend.empty() && opt.speculative_backend != "mtp" &&
        opt.speculative_backend != "dflash2") ||
       (!opt.speculative_backend.empty() && opt.min_draft_tokens != 1)) {
-    std::cerr << name << " requires ROCm and supports MTP and DFlash2 with "
+    std::cerr << name
+              << " requires ROCm and supports MTP and DFlash2 with "
                  "--min-draft-tokens 1\n";
     return nullptr;
   }
@@ -206,10 +207,10 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
   auto model = models::qwen4exp::Model::Load(
       opt.model_path,
       {.max_context = kDefaultContext,
-       .mtp_model_path =
-           opt.speculative_backend == "mtp"
-               ? traits.ResolveMtpPath(reader, opt.model_path, opt.mtp_model_path)
-               : "",
+       .mtp_model_path = opt.speculative_backend == "mtp"
+                             ? traits.ResolveMtpPath(reader, opt.model_path,
+                                                     opt.mtp_model_path)
+                             : "",
        .dflash_model_path =
            opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
        .max_draft_tokens = opt.draft_tokens,
@@ -224,10 +225,10 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
 }
 
 int GenerateQwen4expResponse(const ext::TextPromptOptions& opt,
-                          const models::qwen4exp::Model& model,
-                          models::qwen4exp::Session& session,
-                          std::span<const tokenization::TokenId> prompt,
-                          std::string* reply = nullptr) {
+                             const models::qwen4exp::Model& model,
+                             models::qwen4exp::Session& session,
+                             std::span<const tokenization::TokenId> prompt,
+                             std::string* reply = nullptr) {
   if (prompt.empty() || prompt.size() >= session.ContextSize() ||
       opt.max_tokens > session.ContextSize() - prompt.size()) {
     std::cerr << model.traits().display_name()
@@ -323,7 +324,7 @@ int RunQwen4expBenchmarkImpl(
   }
   const std::string mtp_path =
       mtp ? traits.ResolveMtpPath(*reader, options.model_path,
-                                   options.mtp_model_path)
+                                  options.mtp_model_path)
           : std::string{};
   if (mtp && mtp_path.empty()) {
     std::cerr << "Error: --speculative mtp requires --mtp-model or a GGUF "
@@ -331,12 +332,14 @@ int RunQwen4expBenchmarkImpl(
     return 1;
   }
   if (options.concurrency != std::vector<std::size_t>{1}) {
-    std::cerr << "Error: " << name << " bench supports C1; use the serving "
+    std::cerr << "Error: " << name
+              << " bench supports C1; use the serving "
                  "benchmark for concurrent requests\n";
     return 1;
   }
   if ((mtp || dflash) && options.min_draft_tokens != 1) {
-    std::cerr << "Error: " << name << " MTP and DFlash2 require "
+    std::cerr << "Error: " << name
+              << " MTP and DFlash2 require "
                  "--min-draft-tokens 1\n";
     return 1;
   }
@@ -352,7 +355,7 @@ int RunQwen4expBenchmarkImpl(
   std::optional<qfn::RopeScaling> rope_scaling;
   std::string yarn_error;
   if (!ResolveQwen4expBenchYarn(options, qwen4exp_native_context, &rope_scaling,
-                             &yarn_error)) {
+                                &yarn_error)) {
     std::cerr << "Error: " << name << " benchmark: " << yarn_error << '\n';
     return 1;
   }
@@ -421,8 +424,7 @@ int RunQwen4expBenchmarkImpl(
     }
     for (const std::int32_t token : prefix.subspan(1)) {
       if (!sequential->Evaluate(token, &error)) {
-        std::cerr << name << " sequential reference failed: " << error
-                  << '\n';
+        std::cerr << name << " sequential reference failed: " << error << '\n';
         return 1;
       }
     }
@@ -546,7 +548,8 @@ int RunQwen4expBenchmarkImpl(
           if (!session->DecodeStep(generation_length - generated.size(),
                                    sampler, &decoded, &error, false) ||
               decoded.tokens.empty()) {
-            std::cerr << "Error running " << name << " decode: " << error << '\n';
+            std::cerr << "Error running " << name << " decode: " << error
+                      << '\n';
             return 1;
           }
           generated.insert(generated.end(), decoded.tokens.begin(),
@@ -558,21 +561,19 @@ int RunQwen4expBenchmarkImpl(
         runs.push_back(static_cast<double>(generation_length) / seconds);
         if (options.verbose) {
           const auto stats = session->Statistics();
-          std::cerr << name << " tg depth=" << depth
-                    << " cycles=" << stats.cycles
-                    << " drafted=" << stats.drafted
-                    << " accepted=" << stats.accepted
-                    << " lookup_proposed=" << stats.lookup
-                    << " lookup_accepted=" << stats.lookup_accepted
-                    << " output_sha256="
-                    << crypto::Sha256Hex(
-                           std::span(reinterpret_cast<const std::uint8_t*>(
-                                         generated.data()),
-                                     generated.size() * sizeof(std::int32_t)))
-                    << " text="
-                    << model->Decode(std::span(generated).first(
-                           std::min<std::size_t>(generated.size(), 48)))
-                    << '\n';
+          std::cerr
+              << name << " tg depth=" << depth << " cycles=" << stats.cycles
+              << " drafted=" << stats.drafted << " accepted=" << stats.accepted
+              << " lookup_proposed=" << stats.lookup
+              << " lookup_accepted=" << stats.lookup_accepted
+              << " output_sha256="
+              << crypto::Sha256Hex(std::span(
+                     reinterpret_cast<const std::uint8_t*>(generated.data()),
+                     generated.size() * sizeof(std::int32_t)))
+              << " text="
+              << model->Decode(std::span(generated).first(
+                     std::min<std::size_t>(generated.size(), 48)))
+              << '\n';
         }
       }
       print_result(MakeTestName("tg", generation_length, depth),
@@ -583,11 +584,11 @@ int RunQwen4expBenchmarkImpl(
   return 0;
 }
 
-int RunQwen4expPromptImpl(const models::qwen4exp::ModelTraits& traits,
-                          const models::qwen4exp::rocm::Qwen4expOps& ops,
-                          const ext::TextPromptOptions& opt,
-                          const core::GgufReader& reader,
-                       std::chrono::steady_clock::time_point model_load_start) {
+int RunQwen4expPromptImpl(
+    const models::qwen4exp::ModelTraits& traits,
+    const models::qwen4exp::rocm::Qwen4expOps& ops,
+    const ext::TextPromptOptions& opt, const core::GgufReader& reader,
+    std::chrono::steady_clock::time_point model_load_start) {
   std::string err;
   const auto dialect = tokenization::QwenChatTemplate::DialectOf(reader);
   std::string rendered_prompt = opt.prompt_text;
@@ -650,11 +651,11 @@ int RunQwen4expPromptImpl(const models::qwen4exp::ModelTraits& traits,
 
 }  // namespace
 
-int RunQwen4expBenchmark(const ModelTraits& traits,
-                         const rocm::Qwen4expOps& ops,
-                         const ext::TextBenchOptions& opt,
-                         const std::shared_ptr<const core::GgufReader>& reader,
-                         std::chrono::steady_clock::time_point model_load_start) {
+int RunQwen4expBenchmark(
+    const ModelTraits& traits, const rocm::Qwen4expOps& ops,
+    const ext::TextBenchOptions& opt,
+    const std::shared_ptr<const core::GgufReader>& reader,
+    std::chrono::steady_clock::time_point model_load_start) {
   return RunQwen4expBenchmarkImpl(traits, ops, opt, reader, model_load_start);
 }
 
@@ -740,7 +741,7 @@ int RunQwen4expChat(const ModelTraits& traits, const rocm::Qwen4expOps& ops,
         session->ConfigureVision(vision);
       }
       if (GenerateQwen4expResponse(opt, *model, *session, prompt_tokens,
-                                &assistant_reply) != 0)
+                                   &assistant_reply) != 0)
         return 1;
     } catch (const std::exception& exception) {
       std::cerr << "Generation failed: " << exception.what() << '\n';

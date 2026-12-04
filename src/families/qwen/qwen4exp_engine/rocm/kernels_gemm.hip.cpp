@@ -1,9 +1,9 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
-
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
-// qwen4exp kernels: the dense, routed and small projections (W8A8, F16, BF16) and their tile plans.
-// They follow the layouts and operator formulas in reference.cpp.
+// qwen4exp kernels: the dense, routed and small projections (W8A8, F16, BF16)
+// and their tile plans. They follow the layouts and operator formulas in
+// reference.cpp.
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -2605,10 +2605,10 @@ bool AttentionF16Gemm(const void* weights, const __half* input,
                       const qwen::vision::DeviceRope* rope,
                       const YarnRope& yarn) {
   if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
-      hidden % 32 != 0 || n_tokens == 0 ||
-      weights == nullptr || input == nullptr || q_gamma == nullptr ||
-      k_gamma == nullptr || query == nullptr || gate == nullptr ||
-      keys == nullptr || values == nullptr || position == nullptr)
+      hidden % 32 != 0 || n_tokens == 0 || weights == nullptr ||
+      input == nullptr || q_gamma == nullptr || k_gamma == nullptr ||
+      query == nullptr || gate == nullptr || keys == nullptr ||
+      values == nullptr || position == nullptr)
     return false;
   const AttentionProjectionOutput output{q_gamma, k_gamma, query,    gate,
                                          keys,    values,  position, theta,
@@ -2817,8 +2817,7 @@ bool DenseF16SsmGemm(const void* w, const __half* x, const float* conv_w,
   // [12288 = 8192 + 4096, 2048].
   const bool geometry = AnyKnownGeometry([&](const Geometry& g) {
     const std::uint32_t conv = 2 * 2048 + g.ssm_v_heads * 128;
-    return k == g.hidden && channels == conv &&
-           m == conv + g.ssm_v_heads * 128;
+    return k == g.hidden && channels == conv && m == conv + g.ssm_v_heads * 128;
   });
   if (n_tokens == 0 || !geometry || kernel != kSsmConvTaps) {
     return false;

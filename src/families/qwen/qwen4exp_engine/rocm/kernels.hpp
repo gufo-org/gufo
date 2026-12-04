@@ -6,9 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include "src/families/qwen/hip_common/rope.hpp"
 #include <gufo/ext/sampling.hpp>
 
+#include "src/families/qwen/hip_common/rope.hpp"
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"

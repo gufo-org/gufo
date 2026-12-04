@@ -34,23 +34,23 @@
 #include <string>
 #include <vector>
 
-#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
-#include "src/models/qwen38_flash_next/runner.hpp"
 #include "src/ext/continuation.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
-#include "src/formats/gguf/cpp/gguf_identity.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/runner.hpp"
+#include "src/families/qwen/qwen4exp_engine/stages.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/runner.hpp"
-#include "src/families/qwen/qwen4exp_engine/stages.hpp"
-#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
+#include "src/formats/gguf/cpp/gguf_identity.hpp"
+#include "src/models/qwen38_flash_next/runner.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/runtime/sampling/sampling.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 
 namespace fn = gufo::ext::qwen::qwen4exp;
 namespace qfn = gufo::models::qwen4exp;
@@ -114,7 +114,9 @@ qfn::NgramRowDecoder GgufRows(gufo::core::GgmlType type, std::uint32_t dim,
 class TaggingSource final : public fn::WeightSource {
 public:
   TaggingSource(Mode mode, Counters& counters)
-      : inner_(fn::CreateGgufWeightSource("Qwen3.8-Flash-Next")), mode_(mode), c_(counters) {}
+      : inner_(fn::CreateGgufWeightSource("Qwen3.8-Flash-Next")),
+        mode_(mode),
+        c_(counters) {}
 
   [[nodiscard]] bool Probe(const std::string& path) const override {
     return inner_->Probe(path);
@@ -362,8 +364,9 @@ Result Run(const std::string& path, const std::string& mtp,
   qfn::ModelOptions options;
   options.max_context = kContext;
   options.mtp_model_path = mtp;
-  auto model = qfn::Model::Load(path, qwen38_flash_next_test::FlashNext(options), std::move(stages),
-                                std::move(source), &error);
+  auto model =
+      qfn::Model::Load(path, qwen38_flash_next_test::FlashNext(options),
+                       std::move(stages), std::move(source), &error);
   Require(model != nullptr, "load: " + error);
   if (inspect)
     inspect(*model);
@@ -535,8 +538,9 @@ int main() {
       options.model_path = model;
       options.max_context = kContext;
       std::string error;
-      const auto runner = gufo::models::qwen38_flash_next::CreateQwenFlashNextTextRunner(
-          options, nullptr, std::move(source), &error);
+      const auto runner =
+          gufo::models::qwen38_flash_next::CreateQwenFlashNextTextRunner(
+              options, nullptr, std::move(source), &error);
       check(runner == nullptr && c.native_context_reads == 1 &&
                 error.find("native context") != std::string::npos,
             "runner,native_context_checked");
@@ -555,8 +559,9 @@ int main() {
       options.speculative.backend = gufo::ext::TextSpeculativeBackend::kMtp;
       options.disk_cache.directory = "/nonexistent/stage-seam-cache";
       std::string error;
-      const auto runner = gufo::models::qwen38_flash_next::CreateQwenFlashNextTextRunner(
-          options, nullptr, std::move(source), &error);
+      const auto runner =
+          gufo::models::qwen38_flash_next::CreateQwenFlashNextTextRunner(
+              options, nullptr, std::move(source), &error);
       check(runner != nullptr && c.uploads == 1 && c.draft_heads == 1 &&
                 c.native_context_reads == 1,
             "runner,weight_source_entry");

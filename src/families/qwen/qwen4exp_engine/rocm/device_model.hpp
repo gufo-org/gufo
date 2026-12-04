@@ -9,12 +9,12 @@
 #include <string>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/primitives.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/primitives.hpp"
 
 namespace gufo::ext::qwen::qwen4exp {
 class WeightSource;
@@ -125,7 +125,8 @@ public:
   /// through WeightSource::Upload.
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const MtpWeights* mtp,
-      ext::qwen::qwen4exp::WeightSource& source, std::string* error_msg = nullptr);
+      ext::qwen::qwen4exp::WeightSource& source,
+      std::string* error_msg = nullptr);
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }

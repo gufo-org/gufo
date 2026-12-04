@@ -177,10 +177,9 @@ private:
                                          std::uint32_t context,
                                          std::uint32_t concurrency,
                                          bool sampled_subset) const noexcept {
-    const auto costs =
-        MtpCycleCosts(*costs_, context,
-                      concurrency == 0 ? concurrency_ : concurrency,
-                      sampled_subset);
+    const auto costs = MtpCycleCosts(
+        *costs_, context, concurrency == 0 ? concurrency_ : concurrency,
+        sampled_subset);
     float survival = 1.0F;
     float expected_tokens = 1.0F;  // The sampled target anchor.
     float best_score = 1.0F;       // Ordinary target decoding.

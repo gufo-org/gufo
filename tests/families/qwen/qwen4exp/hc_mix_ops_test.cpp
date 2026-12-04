@@ -353,7 +353,8 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   Upload(&d_inject, inject);
   Upload(&d_gamma, gamma);
   Upload(&d_inject_w, inject_w);
-  HipBuffer<std::uint8_t> d_state(q::testing::OpsForHidden(kHidden).hc_mix_q8_fused_state_bytes());
+  HipBuffer<std::uint8_t> d_state(
+      q::testing::OpsForHidden(kHidden).hc_mix_q8_fused_state_bytes());
   CheckHip(hipMemset(d_state.get(), 0, d_state.bytes()), "clear state");
   HipBuffer<float> d_gate(rows);
 
@@ -509,7 +510,8 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   // Eager launches, then a captured graph replayed from poisoned outputs.
   for (int launch = 0; launch < 3; ++launch) {
     reset(&out, static_cast<unsigned char>(0xA5 + launch));
-    if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(d_state.get(), launched, tokens, nullptr)) {
+    if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
+            d_state.get(), launched, tokens, nullptr)) {
       throw std::runtime_error("fused decode mixer rejected");
     }
     CheckHip(hipDeviceSynchronize(), "fused decode mixer");
@@ -521,7 +523,8 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     Upload(&out.inject, inject);
     q::HcFusedMix aliased = launched;
     aliased.inject = out.inject.get();
-    if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(d_state.get(), aliased, tokens, nullptr)) {
+    if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
+            d_state.get(), aliased, tokens, nullptr)) {
       throw std::runtime_error("fused decode mixer rejected");
     }
     CheckHip(hipDeviceSynchronize(), "aliased fused decode mixer");
@@ -533,8 +536,8 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   hipGraphExec_t exec = nullptr;
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal),
            "capture");
-  const bool captured =
-      q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(d_state.get(), launched, tokens, stream);
+  const bool captured = q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(
+      d_state.get(), launched, tokens, stream);
   CheckHip(hipStreamEndCapture(stream, &graph), "capture end");
   if (!captured) {
     throw std::runtime_error("fused decode mixer capture rejected");

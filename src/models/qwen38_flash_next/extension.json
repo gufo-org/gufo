@@ -161,12 +161,6 @@
       "windows_build": true
     },
     {
-      "target": "qwen38_flash_next_runner_options_test",
-      "ctest": "qwen38_flash_next\\.runner_options",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
       "target": "qwen38_flash_next_continuation_identity_test",
       "ctest": "qwen38_flash_next_continuation_identity_test",
       "check_pr": true,
@@ -181,24 +175,6 @@
     {
       "target": "qwen38_flash_next_mtp_sampling_test",
       "ctest": "qwen38_flash_next\\.mtp_sampling",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
-      "target": "qwen38_flash_next_rope_scaling_test",
-      "ctest": "qwen38_flash_next\\.rope_scaling",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
-      "target": "qwen38_flash_next_continuation_layout_test",
-      "ctest": "qwen38_flash_next\\.continuation_layout",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
-      "target": "qwen38_flash_next_dflash2_policy_test",
-      "ctest": "qwen38_flash_next\\.dflash2_policy",
       "check_pr": true,
       "windows_build": true
     }

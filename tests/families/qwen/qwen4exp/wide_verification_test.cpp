@@ -24,15 +24,15 @@
 #include <utility>
 #include <vector>
 
-#include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/platform/os/fs.hpp"
+#include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
@@ -757,13 +757,14 @@ int main(int argc, char** argv) {
       Throw("n-gram table", error);
     // A whole 2,030-token prompt in one pass needs the wide scratch. The
     // focused graph regression needs only short prompts around a small budget.
-    auto exec = Executor::Create(*model, ngram.get(),
-                                 {.ops = &gufo::models::qwen4exp::rocm::testing::
-                                      OpsForHidden(config.hidden_size),
-                                  .max_batch = focused ? 128U : 2048U,
-                                  .max_logit_rows = 8,
-                                  .max_speculative = 8},
-                                 &error);
+    auto exec = Executor::Create(
+        *model, ngram.get(),
+        {.ops = &gufo::models::qwen4exp::rocm::testing::OpsForHidden(
+             config.hidden_size),
+         .max_batch = focused ? 128U : 2048U,
+         .max_logit_rows = 8,
+         .max_speculative = 8},
+        &error);
     if (!exec)
       Throw("executor", error);
     if (router_only) {

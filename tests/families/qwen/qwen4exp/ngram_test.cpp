@@ -1,4 +1,6 @@
 // PLE n-gram hashing and disk row reads, checked without the model.
+#include "src/families/qwen/qwen4exp_model/ngram.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -13,10 +15,9 @@
 #include <system_error>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_model/ngram_remainder.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
-#include "src/families/qwen/qwen4exp_model/ngram.hpp"
+#include "src/families/qwen/qwen4exp_model/ngram_remainder.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/platform/os/fs.hpp"

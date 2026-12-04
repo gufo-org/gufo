@@ -1,5 +1,4 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
-
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
@@ -396,7 +395,7 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                             std::string* error_msg) const {
   if (a.format_state != nullptr || b.format_state != nullptr) [[unlikely]] {
     const ext::qwen::qwen4exp::LinearJob jobs[] = {{ToTensor(a), out},
-                                                {ToTensor(b), s_.up_e}};
+                                                   {ToTensor(b), s_.up_e}};
     if (!StageGroup(jobs, {x, n_tokens, n_used, ids}, n_tokens, error_msg))
       return false;
     Swiglu(out, s_.up_e, static_cast<std::size_t>(n_tokens) * n_used * a.rows,
@@ -462,10 +461,10 @@ bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
   const Config& c = config();
   return hc_fused_state_ != nullptr && !MatrixRows(n_tokens) &&
          n_tokens <= kVecBatch && c.hc_count == 4 &&
-         c.MatchGeometry().has_value() &&
-         m.down.type == GgmlType::kQ8_0 && m.down.rows == c.hc_low_rank &&
-         m.down.cols == c.HcDim() && m.up.type == GgmlType::kQ8_0 &&
-         m.up.rows == c.HcDim() && m.up.cols == c.hc_low_rank;
+         c.MatchGeometry().has_value() && m.down.type == GgmlType::kQ8_0 &&
+         m.down.rows == c.hc_low_rank && m.down.cols == c.HcDim() &&
+         m.up.type == GgmlType::kQ8_0 && m.up.rows == c.HcDim() &&
+         m.up.cols == c.hc_low_rank;
 }
 
 void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
@@ -607,7 +606,8 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         mix.moe_k = c.num_experts_used;
         mix.moe_block_out = s_.block_out;
       }
-      if (!options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens, stream_)) {
+      if (!options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
+                                         stream_)) {
         AssignError(error_msg, "fused HC mixer failed");
         return false;
       }
@@ -1029,8 +1029,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   } else if (!projections_ready) {
     if (l.ssm_qkv.format_state != nullptr || l.ssm_gate.format_state != nullptr)
         [[unlikely]] {
-      const ext::qwen::qwen4exp::LinearJob jobs[] = {{ToTensor(l.ssm_qkv), s_.qkv},
-                                                  {ToTensor(l.ssm_gate), s_.z}};
+      const ext::qwen::qwen4exp::LinearJob jobs[] = {
+          {ToTensor(l.ssm_qkv), s_.qkv}, {ToTensor(l.ssm_gate), s_.z}};
       if (!StageGroup(jobs, {x, n_tokens, 1, nullptr}, n_tokens, error_msg))
         return false;
     } else {
@@ -1065,9 +1065,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   const bool tiled = MatrixRows(n_tokens) &&
                      l.ssm_out.type == GgmlType::kQ8_0 &&
                      n_tokens <= options_.max_batch;
-  const bool half_output =
-      tiled && c.MatchGeometry().has_value() &&
-      l.ssm_out.rows == c.hidden_size && l.ssm_out.cols == c.SsmValueDim();
+  const bool half_output = tiled && c.MatchGeometry().has_value() &&
+                           l.ssm_out.rows == c.hidden_size &&
+                           l.ssm_out.cols == c.SsmValueDim();
   auto* out_half =
       half_output ? reinterpret_cast<__half*>(s_.gdn_out) : nullptr;
   // Shift successive rows off the 12 KiB pitch while retaining every half.
@@ -1135,17 +1135,17 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
                          bool projections_ready, bool project_output,
                          PassCheckpoints checkpoints) const {
   const ext::qwen::qwen4exp::AttentionArgs args{s,
-                                             n_tokens,
-                                             pos,
-                                             first_block,
-                                             start_pos,
-                                             pool_grid,
-                                             max_context,
-                                             sparse,
-                                             last_only,
-                                             projections_ready,
-                                             project_output,
-                                             checkpoints};
+                                                n_tokens,
+                                                pos,
+                                                first_block,
+                                                start_pos,
+                                                pool_grid,
+                                                max_context,
+                                                sparse,
+                                                last_only,
+                                                projections_ready,
+                                                project_output,
+                                                checkpoints};
   return stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out);
 }
 
@@ -1166,9 +1166,8 @@ bool Executor::DefaultAttention(
         !projections_ready && WidePrefill(n_tokens) &&
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * c.num_heads + 4) * 256 &&
-        l.attn_qkv.cols == c.hidden_size &&
-        c.MatchGeometry().has_value() && c.num_kv_heads == 2 &&
-        c.head_dim == 256 && c.rotary_dim == 64;
+        l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
+        c.num_kv_heads == 2 && c.head_dim == 256 && c.rotary_dim == 64;
     if (fused_projection) {
       PrepareHalfInput(x, n_tokens, l.attn_qkv.cols);
       prepared = AttentionF16Gemm(
@@ -1200,8 +1199,8 @@ bool Executor::DefaultAttention(
                                     l.attn_v.format_state != nullptr))
       [[unlikely]] {
     const ext::qwen::qwen4exp::LinearJob jobs[] = {{ToTensor(l.attn_q), s_.qg},
-                                                {ToTensor(l.attn_k), s_.k},
-                                                {ToTensor(l.attn_v), s_.v}};
+                                                   {ToTensor(l.attn_k), s_.k},
+                                                   {ToTensor(l.attn_v), s_.v}};
     if (!StageGroup(jobs, {x, n_tokens, 1, nullptr}, n_tokens, error_msg))
       return false;
     UnpackQGate(s_.qg, 2 * c.AttentionQDim(), s_.q, s_.attn_gate, nullptr,
@@ -1858,7 +1857,8 @@ bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
 bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,
                        bool candidates, const Session* draft,
                        std::string* error_msg) const {
-  const ext::qwen::qwen4exp::MtpHeadArgs args{head, res, token, candidates, draft};
+  const ext::qwen::qwen4exp::MtpHeadArgs args{head, res, token, candidates,
+                                              draft};
   return stages_->MtpHead(StageCtx(nullptr, 1, error_msg), args);
 }
 

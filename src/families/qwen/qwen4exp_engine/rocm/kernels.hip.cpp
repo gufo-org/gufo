@@ -2,8 +2,9 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
-// qwen4exp kernels: the hyper-connection mixers, embeddings, norms, elementwise activations and Q8 activation layouts.
-// They follow the layouts and operator formulas in reference.cpp.
+// qwen4exp kernels: the hyper-connection mixers, embeddings, norms, elementwise
+// activations and Q8 activation layouts. They follow the layouts and operator
+// formulas in reference.cpp.
 
 namespace gufo::models::qwen4exp::rocm {
 

@@ -5,10 +5,6 @@
 // executor's private helpers, tuning constants and snapshot storage types.
 // Private to the executor; include it only from those units.
 
-#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
-
-#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -23,7 +19,6 @@
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/snapshot_transfer.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
-#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include <gufo/ext/platform/pages.hpp>
 #include <limits>
 #include <memory>
@@ -35,12 +30,14 @@
 #include <typeinfo>
 #include <vector>
 
+#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
 namespace gufo::models::qwen4exp::rocm {
 namespace executor_detail {
-
 
 using core::GgmlType;
 
@@ -200,17 +197,16 @@ std::size_t WeightBytes(const DeviceTensor& w);
 inline constexpr std::size_t kWidePassSpare = std::size_t{1} << 30;
 
 inline std::uint32_t IndexerCapacity(const Config& c, std::uint32_t batch,
-                              std::uint32_t context) {
+                                     std::uint32_t context) {
   return static_cast<std::uint32_t>(std::bit_ceil(std::min<std::uint64_t>(
       context, std::uint64_t{c.indexer_top_k} + batch)));
 }
 
 inline void PopulateSnapshotPrefix(std::uint8_t* data, std::uint64_t bytes,
-                            std::uint64_t worker_limit = 4) {
+                                   std::uint64_t worker_limit = 4) {
   platform::PopulateWritablePages(data, static_cast<std::size_t>(bytes),
                                   static_cast<std::size_t>(worker_limit));
 }
-
 
 inline constexpr std::uint64_t kSnapshotReuseBytes = 8ULL << 20;
 // Device memory kept free beyond the executor's own lazy scratch, for the
@@ -394,7 +390,6 @@ private:
   std::vector<hipStream_t> free_streams_;
   hipMemPool_t pool_{nullptr};
 };
-
 
 // Provenance describes rows actually copied by a restore, rather than token
 // equality: different prefill shapes can produce different KV for the same

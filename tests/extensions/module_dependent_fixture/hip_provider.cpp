@@ -12,7 +12,7 @@
 #include "gufo/ext/generated/module_dependent_fixture_constants.hpp"
 
 namespace {
-namespace flash_next = gufo::ext::qwen::flash_next;
+namespace flash_next = gufo::ext::qwen::qwen4exp;
 namespace qfn = gufo::models::qwen38_flash_next;
 
 constexpr const char* kRefused = "module weight source refused";

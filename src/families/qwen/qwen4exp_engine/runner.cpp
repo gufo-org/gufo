@@ -18,27 +18,27 @@
 
 #include "gufo/ext/component_cache_resources.hpp"
 #include "gufo/ext/experimental/admission_query.hpp"
-#include "src/families/qwen/control_tokens/control_tokens.hpp"
-#include "src/families/qwen/text/chat_template.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
-#include "src/families/qwen/vision/encoder.hpp"
-#include "src/families/qwen/vision/image_cache.hpp"
-#include "src/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
 #include "gufo/ext/sha256.hpp"
+#include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/stages.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
-#include "src/families/qwen/qwen4exp_engine/stages.hpp"
-#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
+#include "src/families/qwen/vision/encoder.hpp"
+#include "src/families/qwen/vision/image_cache.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -179,7 +179,7 @@ std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
 class Qwen4expTextRunnerState final : public TextRunnerState {
 public:
   Qwen4expTextRunnerState(Qwen4expSession& session, cache::Adapter& adapter,
-                       cache::Slot& slot)
+                          cache::Slot& slot)
       : session_(&session), adapter_(&adapter), slot_(&slot) {}
 
   void Invalidate() noexcept override {
@@ -231,7 +231,8 @@ Qwen4expTextRunnerState& RequireQwen4expState(TextRunnerState& state) {
   return *qfn;
 }
 
-const Qwen4expTextRunnerState& RequireQwen4expState(const TextRunnerState& state) {
+const Qwen4expTextRunnerState& RequireQwen4expState(
+    const TextRunnerState& state) {
   const auto* qfn = dynamic_cast<const Qwen4expTextRunnerState*>(&state);
   if (qfn == nullptr) {
     throw std::logic_error("text runner state is not a qwen4exp state");
@@ -268,12 +269,12 @@ public:
   sampling::JsonConstraint::ToolFormat ToolFormat() const override {
     return sampling::JsonConstraint::ToolFormat::kQwen;
   }
-  Qwen4expTextRunner(std::shared_ptr<Qwen4expModel> model, std::uint32_t max_context,
-                  bool use_mtp, std::uint32_t max_draft_tokens,
-                  std::string artifact_fingerprint = {},
-                  std::string mtp_fingerprint = {},
-                  std::string_view artifact_scheme = ext::kGgufIdentityScheme,
-                  std::string_view draft_scheme = ext::kGgufIdentityScheme)
+  Qwen4expTextRunner(
+      std::shared_ptr<Qwen4expModel> model, std::uint32_t max_context,
+      bool use_mtp, std::uint32_t max_draft_tokens,
+      std::string artifact_fingerprint = {}, std::string mtp_fingerprint = {},
+      std::string_view artifact_scheme = ext::kGgufIdentityScheme,
+      std::string_view draft_scheme = ext::kGgufIdentityScheme)
       : model_(std::move(model)),
         max_context_(max_context),
         dialect_(model_->traits().chat_dialect()),
@@ -286,17 +287,15 @@ public:
     // require the validated full artifact fingerprints below.
     if (!artifact_fingerprint.empty()) {
       component_identity_ = Qwen4expCompatibilityIdentity(
-          model_->traits(),
-          artifact_fingerprint, use_mtp_ ? mtp_fingerprint : std::string{},
-          use_mtp_, max_context_, max_draft_tokens_,
-          model_->DecodeConcurrency(),
-          models::qwen4exp::RopePositionPolicy(
-              model_->config().rope_scaling),
+          model_->traits(), artifact_fingerprint,
+          use_mtp_ ? mtp_fingerprint : std::string{}, use_mtp_, max_context_,
+          max_draft_tokens_, model_->DecodeConcurrency(),
+          models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
           artifact_scheme, draft_scheme);
     } else {
-      component_identity_ =
-          Qwen4expProcessIdentity(model_.get(), max_context_, use_mtp_,
-                               max_draft_tokens_, model_->DecodeConcurrency());
+      component_identity_ = Qwen4expProcessIdentity(
+          model_.get(), max_context_, use_mtp_, max_draft_tokens_,
+          model_->DecodeConcurrency());
     }
   }
 
@@ -331,10 +330,9 @@ public:
   }
   [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
       cache::Adapter& adapter, cache::Slot& slot) const override {
-    auto& flash =
-        dynamic_cast<models::qwen4exp::ContinuationAdapter&>(adapter);
+    auto& flash = dynamic_cast<models::qwen4exp::ContinuationAdapter&>(adapter);
     return std::make_unique<Qwen4expTextRunnerState>(flash.GetSession(slot),
-                                                  adapter, slot);
+                                                     adapter, slot);
   }
   void ReconcileComponentState(TextRunnerState& state,
                                std::size_t position) const override {
@@ -709,7 +707,8 @@ public:
     for (const auto& advance : advances) {
       if (advance.token > static_cast<TextRunnerToken>(
                               std::numeric_limits<std::int32_t>::max())) {
-        throw std::invalid_argument(Named(*model_, "token exceeds engine range"));
+        throw std::invalid_argument(
+            Named(*model_, "token exceeds engine range"));
       }
       requests.push_back({&RequireQwen4expState(advance.state.get()).session(),
                           static_cast<std::int32_t>(advance.token),
@@ -762,8 +761,8 @@ public:
     std::vector<TextDecodeStep> steps(count);
     for (std::size_t i = 0; i < count; ++i) {
       if (!outcomes[i].completed) {
-        steps[i].failure = std::make_exception_ptr(
-            std::runtime_error(Named(*model_, "MTP failed: ") + outcomes[i].error));
+        steps[i].failure = std::make_exception_ptr(std::runtime_error(
+            Named(*model_, "MTP failed: ") + outcomes[i].error));
         continue;
       }
       auto& state = RequireQwen4expState(decodes[i].state.get());
@@ -890,8 +889,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
       !use_mtp && !use_dflash) {
     if (error)
-      *error = name +
-               " HTTP models support MTP and DFlash2 speculative decoding";
+      *error =
+          name + " HTTP models support MTP and DFlash2 speculative decoding";
     return nullptr;
   }
   if (use_dflash && options.speculative.draft_model_path.empty()) {
@@ -901,8 +900,9 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   }
   if (use_mtp && mtp_path.empty()) {
     if (error)
-      *error = name +
-               " MTP decoding requires --mtp-model or a GGUF with its MTP block";
+      *error =
+          name +
+          " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
   std::string load_error;
@@ -978,8 +978,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       !fingerprints(*model, use_mtp, &ids, error))
     return nullptr;
   return CreateQwen4expTextRunner(std::move(model), max_context,
-                               options.speculative, ids.model, ids.draft,
-                               ids.model_scheme, ids.draft_scheme);
+                                  options.speculative, ids.model, ids.draft,
+                                  ids.model_scheme, ids.draft_scheme);
 }
 
 }  // namespace
@@ -1003,7 +1003,8 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
       reader->GetMetadataString("general.architecture").value_or("");
   if (architecture != "qwen4exp") {
     if (error)
-      *error = std::string(traits.display_name()) + " requires architecture qwen4exp";
+      *error = std::string(traits.display_name()) +
+               " requires architecture qwen4exp";
     return nullptr;
   }
   const std::uint32_t qwen4exp_native_context =
@@ -1020,10 +1021,8 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
         *model_fingerprint = core::GgufIdentityHex(*reader);
       } catch (const std::exception& e) {
         if (fingerprint_error)
-          *fingerprint_error =
-              std::string(traits.display_name()) +
-              " disk cache fingerprinting failed: " +
-              e.what();
+          *fingerprint_error = std::string(traits.display_name()) +
+                               " disk cache fingerprinting failed: " + e.what();
         return false;
       }
     }
@@ -1112,7 +1111,8 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
     std::string* error) {
   if (!weights) {
     if (error)
-      *error = std::string(traits.display_name()) + " runner needs a weight source";
+      *error =
+          std::string(traits.display_name()) + " runner needs a weight source";
     return nullptr;
   }
   const std::uint32_t native_context =

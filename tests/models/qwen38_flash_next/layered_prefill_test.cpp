@@ -9,9 +9,9 @@
 #include <string_view>
 #include <vector>
 
-#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/runner.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/support/layered_prefill_conformance.hpp"
 
 namespace qfn = gufo::models::qwen4exp;
@@ -74,7 +74,9 @@ int main(int argc, char** argv) {
     std::string error;
     auto model = qfn::Model::Load(
         first,
-        qwen38_flash_next_test::FlashNext({.max_context = kContext, .mtp_model_path = mtp, .max_draft_tokens = 7}),
+        qwen38_flash_next_test::FlashNext({.max_context = kContext,
+                                           .mtp_model_path = mtp,
+                                           .max_draft_tokens = 7}),
         &error);
     if (!model)
       throw std::runtime_error(error);

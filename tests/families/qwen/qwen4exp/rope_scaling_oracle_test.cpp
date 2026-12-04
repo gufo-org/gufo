@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
@@ -67,8 +67,8 @@ void CheckCpuOracle() {
   for (const std::uint32_t pos : {0U, 1000U, 131069U, 262143U}) {
     auto a = Values(kHeads * kDim, pos + 7);
     auto b = a;
-    gufo::models::qwen4exp::cpu::Rope(a.data(), kHeads, kDim, kRotary,
-                                               pos, 1e7F);
+    gufo::models::qwen4exp::cpu::Rope(a.data(), kHeads, kDim, kRotary, pos,
+                                      1e7F);
     LegacyRope(b.data(), kHeads, kDim, kRotary, pos, 1e7F);
     Require(a == b, "disabled YaRN changed cpu::Rope bits");
   }
@@ -79,8 +79,8 @@ void CheckCpuOracle() {
     const auto yarn = qfn::MakeYarnRope(Yarn(g.factor), kRotary, 1e7F);
     const auto input = Values(kHeads * kDim, 99);
     auto out = input;
-    gufo::models::qwen4exp::cpu::Rope(out.data(), kHeads, kDim,
-                                               kRotary, kPos, 1e7F, yarn);
+    gufo::models::qwen4exp::cpu::Rope(out.data(), kHeads, kDim, kRotary, kPos,
+                                      1e7F, yarn);
     for (std::uint32_t h = 0; h < kHeads; ++h) {
       const float* x = input.data() + h * kDim;
       const float* y = out.data() + h * kDim;
