@@ -1750,6 +1750,12 @@ endfunction()
   set_tests_properties(qwen3_tts_reference_artifacts_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;reference;quality;exact"
     SKIP_RETURN_CODE 77)
+
+  add_test(NAME qwen3_tts_finetune_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/models/qwen3_tts/tests/finetune_test.py)
+  set_tests_properties(qwen3_tts_finetune_test PROPERTIES
+    LABELS "cpu;models;qwen3-tts;tools")
   endif()
 
   if (TARGET gufo_minimax_h3)
