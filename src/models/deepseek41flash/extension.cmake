@@ -168,53 +168,43 @@ _deepseek41flash_test(chat_template "cpu;tokenization"
 _deepseek41flash_test(text_contract "cpu;tools"
   LINK_LIBRARIES gufo_deepseek41flash)
 
-if(ENGINE_ENABLE_HIP)
-  _deepseek41flash_test(vision_prompt "cpu;vision"
-    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
-  # These tests and load_probe write fixtures through POSIX file calls.
-  if(NOT WIN32)
-    _deepseek41flash_test(gguf_loader "cpu;gguf"
-      LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-    _deepseek41flash_test(tokenizer "cpu;tokenization"
-      LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-  endif()
-  _deepseek41flash_test(checkpoint_size "cpu;cache"
+# The GPU tests and probes need HIP, and the ones whose fixtures use POSIX file
+# calls need Linux: extension.json declares both, so these calls build nothing
+# where a condition fails.
+_deepseek41flash_test(vision_prompt "cpu;vision"
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
+_deepseek41flash_test(gguf_loader "cpu;gguf"
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+_deepseek41flash_test(tokenizer "cpu;tokenization"
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+_deepseek41flash_test(checkpoint_size "cpu;cache"
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
+                      hc_state_pass mmq_typed)
+  _deepseek41flash_test(${name} "hip;gpu;gfx1151;quality"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-  set(_deepseek41flash_hip_tests attention candidate_mask draft_sampling
-                                 hc_state_pass mmq_typed)
-  if(NOT WIN32)
-    list(APPEND _deepseek41flash_hip_tests expert_store)
-  endif()
-  foreach(name IN LISTS _deepseek41flash_hip_tests)
-    _deepseek41flash_test(${name} "hip;gpu;gfx1151;quality"
-      LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-  endforeach()
-  if(TARGET deepseek41flash_mmq_typed_test)
-    target_link_libraries(deepseek41flash_mmq_typed_test PRIVATE
-      gufo_deepseek41flash_mmq)
-  endif()
-
-  # Probes and kernel benchmarks: quality gates and measurements against a
-  # model (docs/internal/models/deepseek-v4.1-flash/QUALITY.md). Built by
-  # `deepseek41flash_probes`, not by the default or test targets.
-  if(BUILD_TESTING AND NOT TARGET deepseek41flash_probes)
-    add_custom_target(deepseek41flash_probes)
-  endif()
-  set(_deepseek41flash_probes f16_bench gemv_bench vision_probe)
-  if(NOT WIN32)
-    list(APPEND _deepseek41flash_probes load_probe)
-  endif()
-  foreach(name IN LISTS _deepseek41flash_probes)
-    gufo_extension_target(
-      NAME deepseek41flash_${name}
-      SOURCES tools/probe/${name}.cpp
-      LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash
-                     gufo_deepseek41flash_mmq gufo_ext_hip gufo_ext_runtime
-    )
-    if(TARGET deepseek41flash_${name})
-      set_target_properties(deepseek41flash_${name} PROPERTIES
-        EXCLUDE_FROM_ALL TRUE OUTPUT_NAME ds41_${name})
-      add_dependencies(deepseek41flash_probes deepseek41flash_${name})
-    endif()
-  endforeach()
+endforeach()
+if(TARGET deepseek41flash_mmq_typed_test)
+  target_link_libraries(deepseek41flash_mmq_typed_test PRIVATE
+    gufo_deepseek41flash_mmq)
 endif()
+
+# Probes and kernel benchmarks: quality gates and measurements against a
+# model (docs/internal/models/deepseek-v4.1-flash/QUALITY.md). Built by
+# `deepseek41flash_probes`, not by the default or test targets.
+if(BUILD_TESTING AND ENGINE_ENABLE_HIP AND NOT TARGET deepseek41flash_probes)
+  add_custom_target(deepseek41flash_probes)
+endif()
+foreach(name IN ITEMS load_probe f16_bench gemv_bench vision_probe)
+  gufo_extension_target(
+    NAME deepseek41flash_${name}
+    SOURCES tools/probe/${name}.cpp
+    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash
+                   gufo_deepseek41flash_mmq gufo_ext_hip gufo_ext_runtime
+  )
+  if(TARGET deepseek41flash_${name})
+    set_target_properties(deepseek41flash_${name} PROPERTIES
+      EXCLUDE_FROM_ALL TRUE OUTPUT_NAME ds41_${name})
+    add_dependencies(deepseek41flash_probes deepseek41flash_${name})
+  endif()
+endforeach()

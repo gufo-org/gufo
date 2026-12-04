@@ -148,85 +148,103 @@
     },
     "deepseek41flash_vision_prompt_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_gguf_loader_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip",
+        "linux"
       ],
       "role": "test"
     },
     "deepseek41flash_tokenizer_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip",
+        "linux"
       ],
       "role": "test"
     },
     "deepseek41flash_checkpoint_size_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_attention_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_candidate_mask_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_draft_sampling_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_expert_store_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip",
+        "linux"
       ],
       "role": "test"
     },
     "deepseek41flash_hc_state_pass_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_mmq_typed_test": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_load_probe": {
       "requires": [
-        "testing"
+        "testing",
+        "hip",
+        "linux"
       ],
       "role": "test"
     },
     "deepseek41flash_f16_bench": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_gemv_bench": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     },
     "deepseek41flash_vision_probe": {
       "requires": [
-        "testing"
+        "testing",
+        "hip"
       ],
       "role": "test"
     }
