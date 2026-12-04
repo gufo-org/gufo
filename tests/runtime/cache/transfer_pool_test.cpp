@@ -2,11 +2,13 @@
 
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
 #include <cassert>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -506,6 +508,66 @@ void ComponentTransferFactoryCounts() {
   }
 }
 
+bool ComponentDiagnosticCallbacks() {
+  using namespace gufo;
+  try {
+    for (const bool with_info : {false, true})
+      for (const bool with_warn : {false, true})
+        for (const bool grow : {false, true}) {
+          cache::ResourceLedger ledger(
+              {kBudgetBytes, kBudgetBytes, kBudgetBytes, kBudgetBytes});
+          std::size_t ceiling = 0;
+          std::vector<std::string> information, warnings;
+          hip::ComponentCacheHooks hooks;
+          hooks.transfer_streams = 1;
+          hooks.host_ceiling = [&] { return ceiling; };
+          if (with_info)
+            hooks.info = [&](std::string_view message) {
+              information.emplace_back(message);
+            };
+          if (with_warn)
+            hooks.warn = [&](std::string_view message) {
+              warnings.emplace_back(message);
+            };
+          auto resources = hip::CreateHipComponentCacheResources(
+              std::make_unique<Adapter>(), ledger, std::move(hooks));
+          resources->commit_backing(kBudgetBytes);
+          assert(resources->committed_backing_bytes() == 0);
+          const cache::PayloadRequest request{
+              cache::testing::kRecurrent,
+              cache::ResourceCategory::kPrivateState, 0, 0, 32};
+          if (grow) {
+            ceiling = kBudgetBytes;
+            auto capture = resources->allocate(request);
+            assert(capture.bytes.size() >= request.bytes);
+            assert(resources->committed_backing_bytes() != 0);
+          } else {
+            bool refused = false;
+            try {
+              (void)resources->allocate(request);
+            } catch (const cache::ResourceExhausted&) {
+              refused = true;
+            }
+            assert(refused);
+          }
+          const auto logged = [&](std::string_view event) {
+            return std::any_of(information.begin(), information.end(),
+                               [&](const auto& line) {
+                                 return line.find(event) != std::string::npos;
+                               });
+          };
+          assert(logged("event=backing_prepared ") == with_info);
+          assert(logged("event=backing_grown ") == (with_info && grow));
+          assert(warnings.empty() == !with_warn);
+        }
+  } catch (const std::bad_function_call&) {
+    // Report the pre-fix failure without an abort/core from the test process.
+    return false;
+  }
+  assert(registered.empty() && registered_bytes == 0);
+  return true;
+}
+
 void SharedTransferFences() {
   using namespace gufo;
   hip::TransferPool pool(3, 1);
@@ -958,6 +1020,10 @@ int main() {
   TransferCompletionOwnership();
   SharedTransferConstructionAndCounts();
   ComponentTransferFactoryCounts();
+  if (!ComponentDiagnosticCallbacks()) {
+    std::fputs("omitted cache diagnostic callback was invoked\n", stderr);
+    return 1;
+  }
   SharedTransferFences();
   SharedCachedNativeCleanup();
   SharedTransferServingBound();
