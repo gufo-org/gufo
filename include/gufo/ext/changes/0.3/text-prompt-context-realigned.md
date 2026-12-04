@@ -14,6 +14,7 @@ inside `[common, seam)` move in order to their placeholder runs in the
 rewritten tokens, and cache identities are recomputed for the moved
 positions. The host keeps the rewrite only when the identity up to the
 frontier's end equals the frontier's own. Return null when an input straddles
-`common` or `seam`. Inkling 2, Qwen 3.8 27B and Flash-Next implement it.
+`common` or `seam`. Inkling 2, Qwen 3.8 27B, Flash-Next and Qwen4 35B-A3B
+implement it.
 
 Migration: none. Contexts that keep the default behave as before.
