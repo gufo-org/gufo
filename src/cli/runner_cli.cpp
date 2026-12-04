@@ -1,12 +1,16 @@
 #include "src/cli/runner_cli.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "src/platform/os/mapped_file.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
@@ -61,6 +65,22 @@ void SplitReasoning(const std::string& text, const ext::ReasoningMarkup& markup,
   *content =
       first == std::string::npos ? std::string() : content->substr(first);
 }
+
+void AttachImages(const ext::TextPromptOptions& options,
+                  ext::ChatMessage& message) {
+  for (const auto& path : options.image_paths) {
+    std::string error;
+    const auto image = platform::ReadOnlyMappedFile::Open(
+        std::filesystem::path(std::u8string(path.begin(), path.end())), &error);
+    if (!image.valid())
+      throw std::runtime_error("Failed to read image '" + path + "': " + error);
+    auto bytes = std::make_shared<const std::vector<std::uint8_t>>(
+        image.data(), image.data() + image.size());
+    message.images.push_back(
+        {0, std::move(bytes), ext::ChatMessage::ImageDetail::kAuto});
+  }
+}
+
 #if defined(ENGINE_ENABLE_HIP)
 // The server's backend with one session, for the provider's runner.
 template<typename Options>
@@ -119,17 +139,42 @@ bool PrepareRunnerOptions(const ext::TextBenchOptions& command,
   return PrepareFor(command, provider, options, error);
 }
 
+server::TextGenerationBackend::Result RunPromptSession(
+    server::TextGenerationBackend& backend, const ext::TextPromptOptions& opt,
+    std::ostream& out) {
+  const auto print = [&out](const server::TokenPiece& piece) {
+    out << piece.text << std::flush;
+    return true;
+  };
+  if (!opt.use_chat_template) {
+    if (!opt.image_paths.empty())
+      throw std::invalid_argument("--raw cannot be used with --image");
+    return backend.complete(opt.prompt_text, opt.max_tokens, opt.sampling, {},
+                            print);
+  }
+  server::ChatRequest request;
+  if (!opt.system_prompt.empty())
+    request.messages.emplace_back(ext::ChatRole::kSystem, opt.system_prompt);
+  request.messages.emplace_back(ext::ChatRole::kUser, opt.prompt_text);
+  AttachImages(opt, request.messages.back());
+  request.add_vision_id = opt.add_vision_id;
+  request.reasoning.enabled = opt.thinking_mode();
+  return backend.chat(request, opt.max_tokens, opt.sampling, {}, print);
+}
+
 int RunChatSession(server::TextGenerationBackend& backend,
                    const ext::TextPromptOptions& opt, std::istream& in,
                    std::ostream& out, const ChatResultCallback& on_result) {
   server::ChatRequest request;
   request.reasoning.enabled = opt.thinking_mode();
+  request.add_vision_id = opt.add_vision_id;
   if (!opt.system_prompt.empty())
     request.messages.emplace_back(ext::ChatRole::kSystem, opt.system_prompt);
   const auto print = [&out](const server::TokenPiece& piece) {
     out << piece.text << std::flush;
     return true;
   };
+  bool first_turn = true;
   for (std::string line;;) {
     out << "\n> " << std::flush;
     if (!std::getline(in, line) || line == "/exit" || line == "/quit")
@@ -137,6 +182,9 @@ int RunChatSession(server::TextGenerationBackend& backend,
     if (line.empty())
       continue;
     request.messages.emplace_back(ext::ChatRole::kUser, line);
+    if (first_turn)
+      AttachImages(opt, request.messages.back());
+    first_turn = false;
     // Streamed: without it the scheduler hands Wait no pieces to print.
     const auto pending =
         backend.start_chat(request, opt.max_tokens, opt.sampling, {},
@@ -161,23 +209,7 @@ int RunRunnerPrompt(const ext::TextPromptOptions& opt,
     server::InferenceBackend backend;
     if (!LoadBackend(&backend, opt, opt.vision_model_path, start))
       return 1;
-    const auto print = [](const server::TokenPiece& piece) {
-      std::cout << piece.text << std::flush;
-      return true;
-    };
-    server::TextGenerationBackend::Result result;
-    if (opt.use_chat_template) {
-      server::ChatRequest request;
-      if (!opt.system_prompt.empty())
-        request.messages.emplace_back(ext::ChatRole::kSystem,
-                                      opt.system_prompt);
-      request.messages.emplace_back(ext::ChatRole::kUser, opt.prompt_text);
-      request.reasoning.enabled = opt.thinking_mode();
-      result = backend.chat(request, opt.max_tokens, opt.sampling, {}, print);
-    } else {
-      result = backend.complete(opt.prompt_text, opt.max_tokens, opt.sampling,
-                                {}, print);
-    }
+    const auto result = RunPromptSession(backend, opt, std::cout);
     std::cout << "\n";
     if (opt.verbose)
       PrintStats(result);

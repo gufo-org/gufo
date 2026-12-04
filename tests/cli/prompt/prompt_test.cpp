@@ -80,6 +80,10 @@ void TestImageFlags() {
   const auto parsed = gufo::test::ParsePromptOptions(many);
   assert(parsed && parsed->image_paths.size() == 17);
   assert(!gufo::test::ParsePromptOptions(std::array{"--image", ""}));
+  std::string error;
+  assert(!gufo::test::ParsePromptOptions(
+      std::array{"--raw", "--image", "a.png", "Compare"}, &error));
+  assert(error.find("--raw cannot be used with --image") != std::string::npos);
 }
 
 void TestInvalidFlags() {
