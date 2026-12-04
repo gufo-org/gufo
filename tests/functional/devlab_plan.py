@@ -80,8 +80,11 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
                 # A category owner covers every model in it, including NPU and
                 # speculative variants; runner shards keep the wall time flat.
                 # Image generation keeps one representative outside the full tier.
+                # A model with own_paths_on_pr, too heavy for every shared
+                # change, joins its category only on the full tier.
                 if owner in data['representatives'] and (owner != 'image' or tier == 'full'):
-                    models = [key for key, model in data['models'].items() if model['category'] == owner]
+                    models = [key for key, model in data['models'].items() if model['category'] == owner
+                              and (tier == 'full' or not model.get('own_paths_on_pr'))]
                 for key in models:
                     selected.setdefault(key, []).append({'path': path, 'rule': rule['id'],
                         'representative': owner in data['representatives']})
