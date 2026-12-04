@@ -1,0 +1,32 @@
+{
+  "profiles": {
+    "qwen4-35b-a3b-q4/off": {
+      "model": "qwen4-35b-a3b-q4",
+      "mode": "off",
+      "vision": true
+    },
+    "qwen4-35b-a3b-q4/mtp": {
+      "model": "qwen4-35b-a3b-q4",
+      "mode": "mtp",
+      "vision": true
+    }
+  },
+  "rules": [
+    {
+      "id": "qwen4-35b-a3b-runtime",
+      "paths": [
+        "src/models/qwen4_35b_a3b/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "qwen4-35b-a3b-q4/off",
+        "qwen4-35b-a3b-q4/mtp"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    }
+  ]
+}

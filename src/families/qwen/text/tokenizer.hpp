@@ -108,6 +108,7 @@ private:
     kNone,
     kQwen35,
     kQwen3,
+    kQwen4,  ///< The Qwen3.5 split without NFC (Qwen4's tiktoken encoder).
   };
 
   struct PairHash {

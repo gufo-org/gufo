@@ -30,12 +30,31 @@ std::size_t RenderedPromptBoundBytes(std::uint32_t context_tokens) noexcept {
 }
 
 ChatTemplateOptions ResolveQwenChatOptions(const ReasoningOptions& reasoning,
-                                           bool add_vision_id) {
+                                           bool add_vision_id,
+                                           QwenChatDialect dialect) {
   ChatTemplateOptions options;
+  options.dialect = dialect;
   options.add_vision_id = add_vision_id;
   options.enable_thinking = reasoning.enabled.value_or(options.enable_thinking);
   options.preserve_thinking =
       reasoning.preserve_thinking.value_or(options.preserve_thinking);
+  if (dialect == QwenChatDialect::kQwen4) {
+    switch (reasoning.effort.value_or(ReasoningEffort::kHigh)) {
+      case ReasoningEffort::kMinimal:
+      case ReasoningEffort::kLow:
+        options.reasoning_effort = QwenReasoningEffort::kLow;
+        break;
+      case ReasoningEffort::kMedium:
+      case ReasoningEffort::kHigh:
+        options.reasoning_effort = QwenReasoningEffort::kHigh;
+        break;
+      case ReasoningEffort::kXHigh:
+      case ReasoningEffort::kMax:
+        options.reasoning_effort = QwenReasoningEffort::kXHigh;
+        break;
+    }
+    return options;
+  }
   switch (reasoning.effort.value_or(ReasoningEffort::kXHigh)) {
     case ReasoningEffort::kMinimal:
     case ReasoningEffort::kLow:
@@ -78,6 +97,17 @@ bool IsQwen38ReasoningTemplate(std::string_view value) {
   const std::string hash = TemplateSha256(value);
   return hash == QwenChatTemplate::OfficialTemplateSha256() ||
          hash == QwenChatTemplate::UnslothArtifactTemplateSha256();
+}
+
+bool IsQwen4EncodingTemplate(std::string_view value) {
+  const std::string hash = TemplateSha256(value);
+  return hash == QwenChatTemplate::OfficialQwen4TemplateSha256() ||
+         hash == QwenChatTemplate::UnslothQwen4TemplateSha256();
+}
+
+bool IsQwen4Artifact(const core::GgufReader& reader) {
+  const auto name = reader.GetMetadataString("general.name");
+  return name.has_value() && name->starts_with("Qwen4");
 }
 
 bool IsQwen38Artifact(const core::GgufReader& reader) {
@@ -152,6 +182,7 @@ void AppendReasoningInstruction(std::string& output,
       output.append(kLowReasoningInstruction);
       return;
     case QwenReasoningEffort::kMedium:
+    case QwenReasoningEffort::kHigh:
       return;
     case QwenReasoningEffort::kXHigh:
       output.append(kXHighReasoningInstruction);
@@ -255,6 +286,23 @@ void AppendJsonString(std::string& output, std::string_view value) {
   output.push_back('"');
 }
 
+// One tool schema as Python's json.dumps writes it.
+void AppendToolJson(std::string& output, const ChatTool& tool) {
+  if (!tool.definition_json.empty()) {
+    output.append(PythonJsonSpacing(tool.definition_json));
+    return;
+  }
+  output.append("{\"type\": \"function\", \"function\": {\"name\": ");
+  AppendJsonString(output, tool.name);
+  output.append(", \"description\": ");
+  AppendJsonString(output, tool.description);
+  output.append(", \"parameters\": ");
+  output.append(tool.parameters_json.empty()
+                    ? "{}"
+                    : PythonJsonSpacing(tool.parameters_json));
+  output.append("}}");
+}
+
 void AppendToolsPrompt(std::string& output, std::span<const ChatTool> tools) {
   if (tools.empty()) {
     return;
@@ -266,20 +314,8 @@ void AppendToolsPrompt(std::string& output, std::span<const ChatTool> tools) {
   output.append(
       "# Tools\n\nYou have access to the following functions:\n\n<tools>");
   for (const auto& tool : tools) {
-    if (!tool.definition_json.empty()) {
-      output.push_back('\n');
-      output.append(PythonJsonSpacing(tool.definition_json));
-      continue;
-    }
-    output.append("\n{\"type\": \"function\", \"function\": {\"name\": ");
-    AppendJsonString(output, tool.name);
-    output.append(", \"description\": ");
-    AppendJsonString(output, tool.description);
-    output.append(", \"parameters\": ");
-    output.append(tool.parameters_json.empty()
-                      ? "{}"
-                      : PythonJsonSpacing(tool.parameters_json));
-    output.append("}}");
+    output.push_back('\n');
+    AppendToolJson(output, tool);
   }
   output.append(
       "\n</tools>\n\nIf you choose to call a function ONLY reply in the "
@@ -340,6 +376,219 @@ void AppendToolCalls(std::string& output,
     output.push_back('\n');
     output.append(QwenToolSyntax::kCallClose);
   }
+}
+
+// ---- Qwen4 (encoding_qwen4.py) ------------------------------------------
+
+std::string_view Qwen4Effort(const ChatTemplateOptions& options) {
+  if (!options.enable_thinking)
+    return "off";
+  switch (options.reasoning_effort) {
+    case QwenReasoningEffort::kLow:
+      return "low";
+    case QwenReasoningEffort::kXHigh:
+      return "xhigh";
+    case QwenReasoningEffort::kMedium:
+    case QwenReasoningEffort::kHigh:
+      break;
+  }
+  return "high";
+}
+
+// Message text and inline images. Text is data, the vision markers framing;
+// nothing is trimmed (system, user and tool turns keep their bytes).
+void AppendQwen4Content(std::string& output, const ChatMessage& message,
+                        std::vector<std::size_t>* image_offsets,
+                        std::vector<ContentSpan>* content_spans) {
+  std::size_t cursor = 0;
+  for (const auto& image : message.images) {
+    AppendContent(output, content_spans,
+                  std::string_view(message.content)
+                      .substr(cursor, image.offset - cursor));
+    output.append(kVisionStart);
+    if (image_offsets != nullptr)
+      image_offsets->push_back(output.size());
+    output.append(kImagePad).append(kVisionEnd);
+    cursor = image.offset;
+  }
+  AppendContent(output, content_spans,
+                std::string_view(message.content).substr(cursor));
+}
+
+void AppendQwen4Tools(std::string& output, std::span<const ChatTool> tools,
+                      std::vector<ContentSpan>* content_spans) {
+  output.append(
+      "# Tools\n\nYou may call one or more functions to assist with the user "
+      "query.\n\nYou are provided with function signatures within "
+      "<tools></tools> XML tags:\n<tools>\n");
+  for (const auto& tool : tools) {
+    std::string schema;
+    AppendToolJson(schema, tool);
+    AppendContent(output, content_spans, schema);
+    output.push_back('\n');
+  }
+  output.append(
+      "</tools>\n\nIf you choose to call a function, use exactly this "
+      "format:\n");
+  output.append(QwenToolSyntax::kCallOpen).push_back('\n');
+  AppendContent(output, content_spans,
+                "<function={function-name}>\n<parameter={parameter-name}>\n"
+                "{parameter-value}\n</parameter>\n</function>\n");
+  output.append(QwenToolSyntax::kCallClose);
+}
+
+// Calls follow the content directly. Only <tool_call> and </tool_call> are
+// control tokens; the XML-ish body between them is one data segment.
+void AppendQwen4ToolCalls(std::string& output,
+                          std::span<const ChatMessage::ToolCall> calls,
+                          std::vector<ContentSpan>* content_spans) {
+  for (const auto& call : calls) {
+    output.append(QwenToolSyntax::kCallOpen).push_back('\n');
+    std::string body;
+    body.append(QwenToolSyntax::kFunctionOpen).append(call.name).append(">\n");
+    for (const auto& argument : call.arguments) {
+      body.append(QwenToolSyntax::kParameterOpen)
+          .append(argument.name)
+          .append(">\n")
+          .append(argument.value)
+          .push_back('\n');
+      body.append(QwenToolSyntax::kParameterClose).push_back('\n');
+    }
+    body.append(QwenToolSyntax::kFunctionClose).push_back('\n');
+    AppendContent(output, content_spans, body);
+    output.append(QwenToolSyntax::kCallClose);
+  }
+}
+
+// Each run of tool results, ordered as the preceding assistant's calls when
+// every result names one of them (`_reorder_tool_results`).
+std::vector<const ChatMessage*> Qwen4MessageOrder(
+    std::span<const ChatMessage> messages) {
+  std::vector<const ChatMessage*> order;
+  order.reserve(messages.size());
+  std::vector<std::string_view> call_ids;
+  for (std::size_t i = 0; i < messages.size();) {
+    const auto& message = messages[i];
+    if (message.role != ChatRole::kTool) {
+      if (message.role == ChatRole::kAssistant) {
+        call_ids.clear();
+        for (const auto& call : message.tool_calls)
+          call_ids.push_back(call.id);
+      }
+      order.push_back(&message);
+      ++i;
+      continue;
+    }
+    std::vector<std::pair<std::size_t, const ChatMessage*>> run;
+    bool resolved = true;
+    for (; i < messages.size() && messages[i].role == ChatRole::kTool; ++i) {
+      const auto& id = messages[i].tool_call_id;
+      const auto found = std::find(call_ids.begin(), call_ids.end(), id);
+      resolved = resolved && !id.empty() && found != call_ids.end();
+      run.emplace_back(found - call_ids.begin(), &messages[i]);
+    }
+    if (resolved)
+      std::stable_sort(
+          run.begin(), run.end(),
+          [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [position, tool] : run)
+      order.push_back(tool);
+  }
+  return order;
+}
+
+std::optional<std::string> RenderQwen4(
+    std::span<const ChatMessage> messages, std::span<const ChatTool> tools,
+    const ChatTemplateOptions& options, std::string* error_msg,
+    std::vector<std::size_t>* image_offsets, std::size_t* stable_prefix_bytes,
+    std::vector<ContentSpan>* content_spans) {
+  const auto fail = [&](std::string message) {
+    if (error_msg != nullptr)
+      *error_msg = std::move(message);
+    return std::nullopt;
+  };
+  const auto order = Qwen4MessageOrder(messages);
+
+  std::string output;
+  output.append(kImStart).append("system\nReasoning effort is set to ");
+  output.append(Qwen4Effort(options)).push_back('.');
+  if (!tools.empty()) {
+    output.append("\n\n");
+    AppendQwen4Tools(output, tools, content_spans);
+  }
+  output.append(kImEnd).push_back('\n');
+
+  std::size_t last_user = order.size();
+  for (std::size_t index = order.size(); index > 0; --index) {
+    if (order[index - 1]->role == ChatRole::kUser) {
+      last_user = index - 1;
+      break;
+    }
+  }
+  const bool has_user = last_user != order.size();
+  // As in the Qwen3.8 path: the next user turn clears the reasoning of the
+  // assistants after this one, and agent clients may replace a final user turn.
+  std::optional<std::size_t> mutable_reasoning;
+  const bool final_user_turn =
+      has_user && last_user + 1 == order.size() &&
+      order.back()->images.empty() && order.size() >= 2 &&
+      (order[order.size() - 2]->role == ChatRole::kTool ||
+       order[order.size() - 2]->role == ChatRole::kUser);
+  bool seen_assistant = false;
+  std::optional<std::size_t> final_user_start;
+  for (std::size_t index = 0; index < order.size(); ++index) {
+    const auto& message = *order[index];
+    switch (message.role) {
+      case ChatRole::kSystem:
+      case ChatRole::kDeveloper:
+        output.append(kImStart).append("system\n");
+        AppendContent(output, content_spans, message.content);
+        output.append(message.framing_suffix);
+        output.append(kImEnd).push_back('\n');
+        break;
+      case ChatRole::kUser:
+        if (final_user_turn && seen_assistant && index == last_user)
+          final_user_start = output.size();
+        output.append(kImStart).append("user\n");
+        AppendQwen4Content(output, message, image_offsets, content_spans);
+        output.append(message.framing_suffix);
+        output.append(kImEnd).push_back('\n');
+        break;
+      case ChatRole::kTool:
+        output.append(kImStart).append("tool\n");
+        AppendQwen4Content(output, message, image_offsets, content_spans);
+        output.push_back('\n');
+        output.append(kImEnd).push_back('\n');
+        break;
+      case ChatRole::kAssistant: {
+        seen_assistant = true;
+        if (!options.preserve_thinking && has_user && index > last_user &&
+            !mutable_reasoning)
+          mutable_reasoning = output.size();
+        output.append(kImStart).append("assistant\n<think>");
+        if (options.preserve_thinking || !has_user || index >= last_user)
+          AppendContent(output, content_spans, Trim(message.thought));
+        output.append("</think>");
+        AppendContent(output, content_spans, Trim(message.content));
+        AppendQwen4ToolCalls(output, message.tool_calls, content_spans);
+        output.append(kImEnd).push_back('\n');
+        break;
+      }
+      default:
+        return fail("unsupported Qwen4 message role");
+    }
+    if (output.size() > options.max_output_bytes)
+      return fail("Prompt exceeded max output bytes during message rendering");
+  }
+
+  if (stable_prefix_bytes != nullptr)
+    *stable_prefix_bytes = std::min(mutable_reasoning.value_or(output.size()),
+                                    final_user_start.value_or(output.size()));
+  if (options.add_generation_prompt)
+    output.append(GenerationPrompt(options.enable_thinking, options.dialect));
+  if (output.size() > options.max_output_bytes)
+    return fail("Prompt exceeded max output bytes after generation prompt");
+  return output;
 }
 
 }  // namespace
@@ -554,9 +803,19 @@ std::unique_ptr<QwenChatTemplate> QwenChatTemplate::CreateFromGguf(
     }
     return CreateDefault();
   }
-  const Profile profile = IsQwen38ReasoningTemplate(*template_str)
-                              ? Profile::kQwen38Reasoning
-                              : Profile::kLegacyChatMl;
+  const Profile profile =
+      IsQwen38ReasoningTemplate(*template_str) ? Profile::kQwen38Reasoning
+      : IsQwen4EncodingTemplate(*template_str) ? Profile::kQwen4Encoding
+                                               : Profile::kLegacyChatMl;
+  if (IsQwen4Artifact(reader) && profile != Profile::kQwen4Encoding) {
+    if (error_msg != nullptr) {
+      *error_msg =
+          "Qwen4 GGUF chat template SHA-256 is not a recognized pinned "
+          "version: " +
+          TemplateSha256(*template_str);
+    }
+    return nullptr;
+  }
   if (IsQwen38Artifact(reader) && profile != Profile::kQwen38Reasoning) {
     if (error_msg != nullptr) {
       *error_msg =
@@ -572,10 +831,18 @@ std::unique_ptr<QwenChatTemplate> QwenChatTemplate::CreateFromGguf(
 
 bool QwenChatTemplate::ValidateGgufTemplate(const core::GgufReader& reader,
                                             std::string* error_msg) {
-  if (!IsQwen38Artifact(reader)) {
+  if (!IsQwen38Artifact(reader) && !IsQwen4Artifact(reader)) {
     return true;
   }
   return CreateFromGguf(reader, error_msg) != nullptr;
+}
+
+QwenChatDialect QwenChatTemplate::DialectOf(
+    const core::GgufReader& reader) noexcept {
+  const auto value = reader.GetMetadataString("tokenizer.chat_template");
+  return value.has_value() && IsQwen4EncodingTemplate(*value)
+             ? QwenChatDialect::kQwen4
+             : QwenChatDialect::kQwen38;
 }
 
 std::unique_ptr<QwenChatTemplate> QwenChatTemplate::CreateDefault(
@@ -588,6 +855,7 @@ std::unique_ptr<QwenChatTemplate> QwenChatTemplate::CreateDefault(
   return std::unique_ptr<QwenChatTemplate>(new QwenChatTemplate(
       std::string(raw_template), TemplateSha256(raw_template),
       IsQwen38ReasoningTemplate(raw_template) ? Profile::kQwen38Reasoning
+      : IsQwen4EncodingTemplate(raw_template) ? Profile::kQwen4Encoding
                                               : Profile::kLegacyChatMl));
 }
 
@@ -597,6 +865,8 @@ std::string_view QwenChatTemplate::GetTemplateId() const noexcept {
       return "qwen-chatml-compiled-v1";
     case Profile::kQwen38Reasoning:
       return "qwen38-reasoning-compiled-v3";
+    case Profile::kQwen4Encoding:
+      return "qwen4-encoding-compiled-v1";
   }
   return "qwen-chatml-compiled-v1";
 }
@@ -621,6 +891,23 @@ std::optional<std::string> QwenChatTemplate::Render(
       *error_msg = "No messages provided";
     }
     return std::nullopt;
+  }
+  for (const auto& msg : messages) {
+    std::size_t previous = 0;
+    for (const auto& image : msg.images) {
+      if ((msg.role != ChatRole::kUser && msg.role != ChatRole::kTool) ||
+          image.bytes == nullptr || image.offset < previous ||
+          image.offset > msg.content.size()) {
+        if (error_msg != nullptr)
+          *error_msg = "invalid user or tool image content";
+        return std::nullopt;
+      }
+      previous = image.offset;
+    }
+  }
+  if (options.dialect == QwenChatDialect::kQwen4) {
+    return RenderQwen4(messages, tools, options, error_msg, image_offsets,
+                       stable_prefix_bytes, content_spans);
   }
 
   // The reference template accepts one leading system turn, but OpenAI clients
@@ -846,7 +1133,19 @@ std::optional<std::string> QwenChatTemplate::Render(
   return output;
 }
 
-std::string_view GenerationPrompt(bool enable_thinking) {
+std::string_view GenerationPrompt(bool enable_thinking,
+                                  QwenChatDialect dialect) {
+  if (dialect == QwenChatDialect::kQwen4) {
+    // No padding newline; thinking off pre-fills the empty think block.
+    static constexpr std::string_view kOpenSuffix = "assistant\n<think>";
+    static constexpr std::string_view kClosedSuffix =
+        "assistant\n<think></think>";
+    static constexpr auto kOpen = ConcatControlText<kImStart, kOpenSuffix>();
+    static constexpr auto kClosed =
+        ConcatControlText<kImStart, kClosedSuffix>();
+    return enable_thinking ? std::string_view(kOpen.data(), kOpen.size())
+                           : std::string_view(kClosed.data(), kClosed.size());
+  }
   static constexpr std::string_view kThinkingSuffix = "assistant\n<think>\n";
   static constexpr std::string_view kAnsweredSuffix =
       "assistant\n<think>\n\n</think>\n\n";
@@ -867,9 +1166,10 @@ std::optional<std::vector<TokenId>> QwenChatTemplate::RenderAndTokenize(
 std::vector<TokenId> QwenChatTemplate::EncodeRendered(
     const QwenTokenizer& tokenizer, std::string_view rendered,
     std::size_t begin, std::size_t end,
-    std::span<const ContentSpan> content_spans,
-    const TokenizerOptions& options) {
+    std::span<const ContentSpan> content_spans, const TokenizerOptions& options,
+    QwenChatDialect dialect) {
   const auto slice = rendered.substr(begin, end - begin);
+  const bool every_span = dialect == QwenChatDialect::kQwen4;
   // Only split spans containing literal vocabulary-token spellings. Splitting
   // every content span when a later message contains one changes earlier BPE
   // merges at content/framing boundaries and invalidates unchanged history.
@@ -892,7 +1192,8 @@ std::vector<TokenId> QwenChatTemplate::EncodeRendered(
     const auto from = std::max(span.offset, begin);
     const auto to = std::min(span_end, end);
     const auto content_text = rendered.substr(from, to - from);
-    if (std::none_of(tokenizer.SpecialTokens().begin(),
+    if (!every_span &&
+        std::none_of(tokenizer.SpecialTokens().begin(),
                      tokenizer.SpecialTokens().end(), [&](const auto& token) {
                        return content_text.find(token.first) !=
                               std::string_view::npos;
@@ -940,7 +1241,7 @@ std::optional<std::vector<TokenId>> QwenChatTemplate::RenderAndTokenize(
   tok_opts.add_eos = false;
   tok_opts.parse_special_tokens = true;
   return EncodeRendered(tokenizer, *rendered, 0, rendered->size(),
-                        content_spans, tok_opts);
+                        content_spans, tok_opts, options.dialect);
 }
 
 }  // namespace gufo::tokenization
