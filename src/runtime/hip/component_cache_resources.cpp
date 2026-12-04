@@ -154,7 +154,7 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // Pressure retries ask once per capture; recheck at most once a second
     // while growth is refused. Call with the mutex held.
     const auto refuse = [limited, hooks](const std::string& reason) {
-      if (!limited->active)
+      if (!limited->active && hooks.warn)
         hooks.warn("schema=component-cache-v1 event=backing_limited reason=" +
                    reason);
       limited->active = true;
@@ -296,15 +296,17 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // pinned host pages within its own share. Filling the whole capacity
     // ahead competed with the first requests' decode (+10-15% in a
     // functional run) and took memory nothing needed yet.
-    hooks.info(
-        "schema=component-cache-v1 event=backing_prepared committed_bytes=" +
-        std::to_string(backing->pool->CommittedBytes()) +
-        " long_term_pinned_bytes=" +
-        std::to_string(backing->pool->LongTermPinnedBytes()) +
-        " capacity_bytes=" +
-        std::to_string(allocation.blocks * allocation.block_bytes) +
-        " backing=" + (backing->pool->Lends() ? "state_pages" : "host_pages") +
-        " prepare_ms=" + std::to_string(prepare_ms));
+    if (hooks.info)
+      hooks.info(
+          "schema=component-cache-v1 event=backing_prepared committed_bytes=" +
+          std::to_string(backing->pool->CommittedBytes()) +
+          " long_term_pinned_bytes=" +
+          std::to_string(backing->pool->LongTermPinnedBytes()) +
+          " capacity_bytes=" +
+          std::to_string(allocation.blocks * allocation.block_bytes) +
+          " backing=" +
+          (backing->pool->Lends() ? "state_pages" : "host_pages") +
+          " prepare_ms=" + std::to_string(prepare_ms));
   };
   backing->shared = mem::CreateSharedRows();
   backing->info = hooks.info;
@@ -453,7 +455,7 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // Without it the block cannot be used. That is no lack of room, so the
     // capture fails without evicting anything.
     const bool settled = !backing->shared || backing->shared->SettleRemaps();
-    if (backing->pool->PageCommitAllocations() != segments)
+    if (hooks.info && backing->pool->PageCommitAllocations() != segments)
       hooks.info(
           "schema=component-cache-v1 event=backing_grown committed_bytes=" +
           std::to_string(backing->pool->CommittedBytes()) + " segments=" +
