@@ -204,10 +204,11 @@ int main() {
   Expect(rocm::I4rExpertsSupported(2560, 640) &&
              !rocm::I4rExpertsSupported(2560, 700),
          "supported geometries");
-  TestBatch(1);          // decode
-  TestBatch(3);          // verify: tokens share experts
-  TestBatch(40);         // wider than the sharing scan, decode kernels
-  TestBatch(40, true);   // the same batch on the prompt-pass kernels
-  TestBatch(300, true);  // several 64-token tiles per expert
+  TestBatch(1);           // decode
+  TestBatch(3);           // verify: tokens share experts
+  TestBatch(40);          // wider than the sharing scan, decode kernels
+  TestBatch(40, true);    // the same batch on the prompt-pass kernels
+  TestBatch(300, true);   // several 64-token tiles per expert
+  TestBatch(4200, true);  // 128-token tiles, full and partial
   return 0;
 }
