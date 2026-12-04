@@ -21,7 +21,7 @@
 #include <string>
 #include <vector>
 
-#include "qfn_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 
 namespace {
@@ -137,20 +137,20 @@ int main(int argc, char** argv) {
     }
     const std::uint32_t parts = q::HcInjectParts(kHidden);
     const auto lo_cols =
-        static_cast<std::uint32_t>(qfn_mmq_q8_1_bytes(1, kRank) / 36 * 32);
+        static_cast<std::uint32_t>(qwen4exp_mmq_q8_1_bytes(1, kRank) / 36 * 32);
     float* res = Values(std::size_t{kMaxTokens} * kDim, 1, 1.0F);
     float* block_out = Values(std::size_t{kMaxTokens} * kHidden, 2, 0.01F);
     float* inject = Values(std::size_t{kMaxTokens} * kStreams * parts, 3, 0.0F);
     float* gamma = Values(kDim, 4, 0.25F, 1.0F);
     float* inject_w = Values(std::size_t{kStreams} * kDim, 5, 0.02F);
     auto* xn = static_cast<float*>(Device(sizeof(float) * kMaxTokens * kDim));
-    void* xn_q8 = Device(qfn_mmq_q8_1_bytes(kMaxTokens, kDim));
+    void* xn_q8 = Device(qwen4exp_mmq_q8_1_bytes(kMaxTokens, kDim));
     auto* lo = static_cast<float*>(Device(sizeof(float) * kMaxTokens * kRank));
-    void* lo_q8 = Device(qfn_mmq_q8_1_bytes(kMaxTokens, kRank));
+    void* lo_q8 = Device(qwen4exp_mmq_q8_1_bytes(kMaxTokens, kRank));
     auto* gate = static_cast<float*>(Device(sizeof(float) * kMaxTokens * kDim));
     auto* mixed =
         static_cast<float*>(Device(sizeof(float) * kMaxTokens * kHidden));
-    void* mixed_q8 = Device(qfn_mmq_q8_1_bytes(kMaxTokens, kHidden));
+    void* mixed_q8 = Device(qwen4exp_mmq_q8_1_bytes(kMaxTokens, kHidden));
     // The mixers chain through one inject buffer, as a decode step does;
     // block_out stays tiny so the residual stays bounded across replays.
     void* state = Device(q::HcMixQ8FusedStateBytes());
@@ -161,11 +161,11 @@ int main(int argc, char** argv) {
           const int c = m % copies;
           q::HcCombineQ8_1(res, block_out, inject, parts, gamma, xn, xn_q8, n,
                            kHidden, kStreams, 1e-6F, stream);
-          qfn_mmq_q8_0_dense_vec_preq(down[c], nullptr, xn_q8, lo, kRank,
+          qwen4exp_mmq_q8_0_dense_vec_preq(down[c], nullptr, xn_q8, lo, kRank,
                                       static_cast<int>(n), kDim, stream);
           q::SiluScaleQ8_1(lo, 1.0F / kStreams, n, kRank, lo_cols, lo_q8,
                            stream);
-          qfn_mmq_q8_0_dense_vec_preq(up[c], nullptr, lo_q8, gate, kDim,
+          qwen4exp_mmq_q8_0_dense_vec_preq(up[c], nullptr, lo_q8, gate, kDim,
                                       static_cast<int>(n), kRank, stream);
           q::HcMixEpilogue(xn, gate, inject_w, mixed, inject, n, kHidden,
                            kStreams, stream, mixed_q8);

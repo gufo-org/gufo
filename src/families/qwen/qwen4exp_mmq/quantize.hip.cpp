@@ -1,5 +1,5 @@
-#include "qfn_mmq_prelude.h"
-namespace qfn_mmq {
+#include "qwen4exp_mmq_prelude.h"
+namespace qwen4exp_mmq {
 #include "quantize.hpp"
 #include <cstdint>
 
@@ -264,4 +264,4 @@ void quantize_mmq_q8_1_hip(
     }
 }
 
-}  // namespace qfn_mmq
+}  // namespace qwen4exp_mmq

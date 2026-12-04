@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: MIT
 // HIP adapters for the llama.cpp-derived quantized kernels. See VENDOR.md.
-#include "q4n_mmq_prelude.h"
-namespace q4n_mmq {
-#include "q4n_mmq.h"
+#include "qwen4exp_mmq_prelude.h"
+namespace qwen4exp_mmq {
+#include "qwen4exp_mmq.h"
 #include "common.hpp"
 #include "mmq.hpp"
 #include "mmvq.hpp"
 #include "quantize.hpp"
 #include "mmid.hpp"
-static int g_routed_max_expert_rows = 0;
-static int g_routed_tile_cols = 0;
+// Launch hints set by the calling executor immediately before a routed
+// launch on the same thread. Thread-local, so executors of different models
+// sharing this tier in one process never see each other's hints.
+static thread_local int g_routed_max_expert_rows = 0;
+static thread_local int g_routed_tile_cols = 0;
 static int prepare_decode_kernels();
-extern "C" int q4n_mmq_init(int device) {
+extern "C" int qwen4exp_mmq_init(int device) {
     if (device < 0) {
-        fprintf(stderr, "q4n_mmq_init: invalid device %d\n", device);
+        fprintf(stderr, "qwen4exp_mmq_init: invalid device %d\n", device);
         return -1;
     }
     ggml_hip_set_device(device);
 
     const auto & info = ggml_hip_info();
     if (info.device_count == 0) {
-        fprintf(stderr, "q4n_mmq_init: no HIP devices found\n");
+        fprintf(stderr, "qwen4exp_mmq_init: no HIP devices found\n");
         return -1;
     }
     if (device >= info.device_count) {
-        fprintf(stderr, "q4n_mmq_init: device %d out of range (have %d)\n",
+        fprintf(stderr, "qwen4exp_mmq_init: device %d out of range (have %d)\n",
                 device, info.device_count);
         return -1;
     }
@@ -32,15 +35,15 @@ extern "C" int q4n_mmq_init(int device) {
     return prepare_decode_kernels();
 }
 
-extern "C" void q4n_mmq_set_routed_max_expert_rows(int rows) {
+extern "C" void qwen4exp_mmq_set_routed_max_expert_rows(int rows) {
     g_routed_max_expert_rows = rows > 0 ? rows : 0;
 }
 
-extern "C" void q4n_mmq_set_routed_tile_cols(int cols) {
+extern "C" void qwen4exp_mmq_set_routed_tile_cols(int cols) {
     g_routed_tile_cols = cols > 0 ? cols : 0;
 }
 
-extern "C" int q4n_mmq_routed_tile_cols_for_counts(
+extern "C" int qwen4exp_mmq_routed_tile_cols_for_counts(
         const unsigned int *counts, int n_experts) {
 
     if (!counts || n_experts <= 0) return 0;
@@ -63,16 +66,16 @@ extern "C" int q4n_mmq_routed_tile_cols_for_counts(
     return best_cols;
 }
 
-__global__ static void q4n_mmq_sanitize_f32_kernel(float *p, uint64_t n) {
+__global__ static void qwen4exp_mmq_sanitize_f32_kernel(float *p, uint64_t n) {
     const uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const float v = p[i];
     if (!isfinite(v)) p[i] = 0.0f;
 }
 
-static void q4n_mmq_sanitize_f32(float *p, uint64_t n, hipStream_t stream) {
+static void qwen4exp_mmq_sanitize_f32(float *p, uint64_t n, hipStream_t stream) {
     if (!p || n == 0) return;
-    q4n_mmq_sanitize_f32_kernel<<<(unsigned)((n + 255u) / 256u), 256, 0, stream>>>(p, n);
+    qwen4exp_mmq_sanitize_f32_kernel<<<(unsigned)((n + 255u) / 256u), 256, 0, stream>>>(p, n);
 }
 
 ggml_backend_hip_context * get_ctx_for_device(int device) {
@@ -85,7 +88,7 @@ ggml_backend_hip_context * get_ctx_for_device(int device) {
 }
 
 template <ggml_type type>
-int q4n_mmq_dense_impl(
+int qwen4exp_mmq_dense_impl(
         const char  * tag,
         const void  * W,
         const float * X_f32,
@@ -131,7 +134,7 @@ int q4n_mmq_dense_impl(
             y_values_per_block +
         get_mmq_x_max_host(cc) * sizeof(block_q8_1_mmq);
 
-    ggml_hip_pool_alloc<char> src1_q8_1_pool(q4n_pool_for_stream(ctx->device, stream), nbytes_src1_q8_1);
+    ggml_hip_pool_alloc<char> src1_q8_1_pool(qwen4exp_pool_for_stream(ctx->device, stream), nbytes_src1_q8_1);
     char *src1_q8_1 = src1_q8_1_pool.get();
 
         quantize_mmq_q8_1_hip(
@@ -183,19 +186,19 @@ int q4n_mmq_dense_impl(
         return -3;
     }
     if (!inline_sanitize) {
-        q4n_mmq_sanitize_f32(out_f32, (uint64_t)M * (uint64_t)N, stream);
+        qwen4exp_mmq_sanitize_f32(out_f32, (uint64_t)M * (uint64_t)N, stream);
     }
     return 0;
 }
 
-extern "C" int q4n_mmq_q8_0_dense(
+extern "C" int qwen4exp_mmq_q8_0_dense(
         const void * W, const float * X, float * out,
         int M, int N, int K, hipStream_t stream) {
-    return q4n_mmq_dense_impl<GGML_TYPE_Q8_0>("q4n_mmq_q8_0_dense", W, X, out, M, N, K, stream);
+    return qwen4exp_mmq_dense_impl<GGML_TYPE_Q8_0>("qwen4exp_mmq_q8_0_dense", W, X, out, M, N, K, stream);
 }
 
 template <ggml_type type>
-int q4n_mmq_moe_impl(
+int qwen4exp_mmq_moe_impl(
         const char    * tag,
         const void    * W,
         const float   * X_f32,
@@ -245,9 +248,9 @@ int q4n_mmq_moe_impl(
     const int64_t s01          = (int64_t)K / blck;
     const int64_t s02          = (int64_t)M * s01;
 
-    ggml_hip_pool_alloc<int32_t> ids_src1(q4n_pool_for_stream(ctx->device, stream), ne_get_rows);
-    ggml_hip_pool_alloc<int32_t> ids_dst(q4n_pool_for_stream(ctx->device, stream), ne_get_rows);
-    ggml_hip_pool_alloc<int32_t> expert_bounds(q4n_pool_for_stream(ctx->device, stream), n_experts + 1);
+    ggml_hip_pool_alloc<int32_t> ids_src1(qwen4exp_pool_for_stream(ctx->device, stream), ne_get_rows);
+    ggml_hip_pool_alloc<int32_t> ids_dst(qwen4exp_pool_for_stream(ctx->device, stream), ne_get_rows);
+    ggml_hip_pool_alloc<int32_t> expert_bounds(qwen4exp_pool_for_stream(ctx->device, stream), n_experts + 1);
 
     hipMemsetAsync(ids_src1.get(), 0, ne_get_rows * sizeof(int32_t), stream);
     hipMemsetAsync(ids_dst.get(),  0, ne_get_rows * sizeof(int32_t), stream);
@@ -270,7 +273,7 @@ int q4n_mmq_moe_impl(
     const size_t nbytes_src1_q8_1 =
         ne_get_rows * ne10_padded * y_block_size / y_values_per_block +
         get_mmq_x_max_host(cc) * sizeof(block_q8_1_mmq);
-    ggml_hip_pool_alloc<char> src1_q8_1(q4n_pool_for_stream(ctx->device, stream), nbytes_src1_q8_1);
+    ggml_hip_pool_alloc<char> src1_q8_1(qwen4exp_pool_for_stream(ctx->device, stream), nbytes_src1_q8_1);
 
     const int64_t s11_src = (int64_t)K;
     const int64_t s12_src = (int64_t)K * ne11;
@@ -356,7 +359,7 @@ static int moe_vector_projection(int weight_type, const void* W,
                                  hipStream_t stream, const void* W_b,
                                  float* out_b, bool gated,
                                  const void* X_q8 = nullptr) {
-  constexpr const char* tag = "q4n_mmq_moe_vec";
+  constexpr const char* tag = "qwen4exp_mmq_moe_vec";
   const auto type = static_cast<ggml_type>(weight_type);
   if (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K &&
       type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q8_0) {
@@ -430,7 +433,7 @@ static int moe_vector_projection(int weight_type, const void* W,
   ggml_hip_pool_alloc<char> src1_q8_1_pool;
   char* src1_q8_1_ptr = nullptr;
   if (input_bytes + group_bytes > 0) {
-    src1_q8_1_pool.alloc(q4n_pool_for_stream(ctx->device, stream), input_bytes + group_bytes);
+    src1_q8_1_pool.alloc(qwen4exp_pool_for_stream(ctx->device, stream), input_bytes + group_bytes);
     src1_q8_1_ptr = src1_q8_1_pool.get();
   }
   hipError_t err = hipSuccess;
@@ -500,7 +503,7 @@ static int moe_vector_projection(int weight_type, const void* W,
   return 0;
 }
 
-extern "C" int q4n_mmq_moe_vec(int weight_type, const void* W,
+extern "C" int qwen4exp_mmq_moe_vec(int weight_type, const void* W,
                                const float* X_f32, const int32_t* ids,
                                float* out_f32, int M, int K, int n_tokens,
                                int n_experts, int n_expert_used,
@@ -511,13 +514,13 @@ extern "C" int q4n_mmq_moe_vec(int weight_type, const void* W,
                                out_b, false);
 }
 
-extern "C" int q4n_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8,
+extern "C" int qwen4exp_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8,
                                            float* out_f32, int M, int N, int K,
                                            hipStream_t stream) {
   if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 || N > 8 || K <= 0 ||
       K % QK_K != 0) {
     fprintf(stderr,
-            "q4n_mmq_q4_K_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M,
+            "qwen4exp_mmq_q4_K_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M,
             N, K);
     return -1;
   }
@@ -527,13 +530,13 @@ extern "C" int q4n_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8,
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
-extern "C" int q4n_mmq_q6_K_dense_vec_preq(const void* W, const void* X_q8,
+extern "C" int qwen4exp_mmq_q6_K_dense_vec_preq(const void* W, const void* X_q8,
                                            float* out_f32, int M, int N, int K,
                                            hipStream_t stream) {
   if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 || N > 8 || K <= 0 ||
       K % QK_K != 0) {
     fprintf(stderr,
-            "q4n_mmq_q6_K_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M,
+            "qwen4exp_mmq_q6_K_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M,
             N, K);
     return -1;
   }
@@ -543,13 +546,13 @@ extern "C" int q4n_mmq_q6_K_dense_vec_preq(const void* W, const void* X_q8,
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
-extern "C" int q4n_mmq_q4_K_sketch_vec_preq(
+extern "C" int qwen4exp_mmq_q4_K_sketch_vec_preq(
     const void* codes, const void* scales, const float* row_scales,
     const void* W, const void* X_q8, float* out_f32, uint32_t* counters, int M,
     int K, float margin, hipStream_t stream) {
   if (!codes || !scales || !row_scales || !W || !X_q8 || !out_f32 ||
       !counters || M <= 0 || K <= 0 || K % QK_K != 0 || K > 3072) {
-    fprintf(stderr, "q4n_mmq_q4_K_sketch_vec_preq: bad arguments M=%d K=%d\n",
+    fprintf(stderr, "qwen4exp_mmq_q4_K_sketch_vec_preq: bad arguments M=%d K=%d\n",
             M, K);
     return -1;
   }
@@ -559,7 +562,7 @@ extern "C" int q4n_mmq_q4_K_sketch_vec_preq(
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
-extern "C" int q4n_mmq_moe_gated_vec(int weight_type, const void* gate,
+extern "C" int qwen4exp_mmq_moe_gated_vec(int weight_type, const void* gate,
                                      const void* up, const float* x,
                                      const int32_t* ids, float* out, int m,
                                      int k, int tokens, int experts,
@@ -569,7 +572,7 @@ extern "C" int q4n_mmq_moe_gated_vec(int weight_type, const void* gate,
                                true);
 }
 
-extern "C" int q4n_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
+extern "C" int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
                                           const void* up, const void* x_q8,
                                           const int32_t* ids, float* out,
                                           int m, int k, int tokens, int experts,
@@ -580,61 +583,61 @@ extern "C" int q4n_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
                                nullptr, true, x_q8);
 }
 
-extern "C" int q4n_mmq_q8_0_moe_raw(const void* W, const float* X,
+extern "C" int qwen4exp_mmq_q8_0_moe_raw(const void* W, const float* X,
                                     const int32_t* ids, float* out, int M,
                                     int K, int n_tokens, int n_experts,
                                     int n_expert_used, hipStream_t stream) {
-  return q4n_mmq_moe_impl<GGML_TYPE_Q8_0>(
-      "q4n_mmq_q8_0_moe_raw", W, X, ids, out, M, K, n_tokens, n_experts,
+  return qwen4exp_mmq_moe_impl<GGML_TYPE_Q8_0>(
+      "qwen4exp_mmq_q8_0_moe_raw", W, X, ids, out, M, K, n_tokens, n_experts,
       n_expert_used, stream, nullptr, nullptr);
 }
 
-extern "C" int q4n_mmq_q4_K_moe_raw(
+extern "C" int qwen4exp_mmq_q4_K_moe_raw(
         const void * W, const float * X, const int32_t * ids, float * out,
         int M, int K, int n_tokens, int n_experts, int n_expert_used,
         hipStream_t stream) {
-    return q4n_mmq_moe_impl<GGML_TYPE_Q4_K>("q4n_mmq_q4_K_moe_raw", W, X, ids, out, M, K,
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_Q4_K>("qwen4exp_mmq_q4_K_moe_raw", W, X, ids, out, M, K,
                                             n_tokens, n_experts, n_expert_used, stream,
                                             nullptr, nullptr);
 }
 
-extern "C" int q4n_mmq_q5_1_moe_raw(
+extern "C" int qwen4exp_mmq_q5_1_moe_raw(
         const void * W, const float * X, const int32_t * ids, float * out,
         int M, int K, int n_tokens, int n_experts, int n_expert_used,
         hipStream_t stream) {
-    return q4n_mmq_moe_impl<GGML_TYPE_Q5_1>("q4n_mmq_q5_1_moe_raw", W, X, ids, out, M, K,
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_Q5_1>("qwen4exp_mmq_q5_1_moe_raw", W, X, ids, out, M, K,
                                             n_tokens, n_experts, n_expert_used, stream,
                                             nullptr, nullptr);
 }
 
-extern "C" int q4n_mmq_q5_K_moe_raw(
+extern "C" int qwen4exp_mmq_q5_K_moe_raw(
         const void * W, const float * X, const int32_t * ids, float * out,
         int M, int K, int n_tokens, int n_experts, int n_expert_used,
         hipStream_t stream) {
-    return q4n_mmq_moe_impl<GGML_TYPE_Q5_K>("q4n_mmq_q5_K_moe_raw", W, X, ids, out, M, K,
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_Q5_K>("qwen4exp_mmq_q5_K_moe_raw", W, X, ids, out, M, K,
                                             n_tokens, n_experts, n_expert_used, stream,
                                             nullptr, nullptr);
 }
 
-extern "C" int q4n_mmq_q4_K_moe_pair_unique(
+extern "C" int qwen4exp_mmq_q4_K_moe_pair_unique(
     const void * W_a, const void * W_b, const float * X, const int32_t * ids,
     float * out_a, float * out_b, int M, int K, int n_tokens, int n_experts,
     int n_expert_used, hipStream_t stream) {
     if (!W_b || !out_b) return -1;
-    return q4n_mmq_moe_impl<GGML_TYPE_Q4_K>("q4n_mmq_q4_K_moe_pair_unique",
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_Q4_K>("qwen4exp_mmq_q4_K_moe_pair_unique",
         W_a, X, ids, out_a, M, K, n_tokens, n_experts, n_expert_used, stream,
         W_b, out_b);
 }
 
-extern "C" size_t q4n_mmq_q8_1_bytes(int N, int K) {
+extern "C" size_t qwen4exp_mmq_q8_1_bytes(int N, int K) {
     const int64_t ne10_padded = GGML_PAD((int64_t)K, MATRIX_ROW_PADDING);
     return (size_t)N * ne10_padded * sizeof(block_q8_1) / QK8_1;
 }
 
-extern "C" int q4n_mmq_quantize_q8_1(
+extern "C" int qwen4exp_mmq_quantize_q8_1(
         const float * X_f32, void * X_q8, int N, int K, hipStream_t stream) {
     if (!X_f32 || !X_q8 || N <= 0 || K <= 0 || K % 32 != 0) {
-        fprintf(stderr, "q4n_mmq_quantize_q8_1: bad arguments N=%d K=%d\n", N, K);
+        fprintf(stderr, "qwen4exp_mmq_quantize_q8_1: bad arguments N=%d K=%d\n", N, K);
         return -1;
     }
     const int64_t ne10_padded = GGML_PAD((int64_t)K, MATRIX_ROW_PADDING);
@@ -648,7 +651,7 @@ extern "C" int q4n_mmq_quantize_q8_1(
 // The 320-row HC down projection has too few waves to hide its long K
 // loads. Fetch two iterations together, retaining the MMVQ sum order.
 template<int tokens, bool grouped = false>
-__launch_bounds__(32) __global__ static void q4n_q8_hc_down_kernel(
+__launch_bounds__(32) __global__ static void qwen4exp_q8_hc_down_kernel(
         const block_q8_0* __restrict__ weights,
         const block_q8_1* __restrict__ input, float* __restrict__ output) {
     constexpr int blocks = 10240 / QK8_0;
@@ -714,7 +717,7 @@ static int prepare_hc_down() {
     hipFuncAttributes attributes{};
     if (hipFuncGetAttributes(
             &attributes,
-            reinterpret_cast<const void*>(q4n_q8_hc_down_kernel<tokens, false>)) != hipSuccess)
+            reinterpret_cast<const void*>(qwen4exp_q8_hc_down_kernel<tokens, false>)) != hipSuccess)
         return -2;
     if constexpr (tokens < MMVQ_MAX_BATCH_SIZE)
         return prepare_hc_down<tokens + 1>();
@@ -733,7 +736,7 @@ template<int tokens = 1>
 static void launch_q8_hc_down(const void* weights, const void* input,
                               float* output, int rows, hipStream_t stream) {
     if (rows == tokens) {
-        q4n_q8_hc_down_kernel<tokens><<<320, 32, 0, stream>>>(
+        qwen4exp_q8_hc_down_kernel<tokens><<<320, 32, 0, stream>>>(
             static_cast<const block_q8_0*>(weights),
             static_cast<const block_q8_1*>(input), output);
     } else if constexpr (tokens < MMVQ_MAX_BATCH_SIZE) {
@@ -741,7 +744,7 @@ static void launch_q8_hc_down(const void* weights, const void* input,
     }
 }
 
-extern "C" int q4n_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
+extern "C" int qwen4exp_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
                                            const void* X_q8, float* out_f32,
                                            int M, int N, int K,
                                            hipStream_t stream) {
@@ -755,7 +758,7 @@ extern "C" int q4n_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
        (M != 320 || K != 10240 || N % 8 != 0)) ||
       (N > 32 && W_gate)) {
     fprintf(stderr,
-            "q4n_mmq_q8_0_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M, N,
+            "qwen4exp_mmq_q8_0_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M, N,
             K);
     return -1;
   }
@@ -764,7 +767,7 @@ extern "C" int q4n_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
     return hipGetLastError() == hipSuccess ? 0 : -3;
   }
   if (N > 48 && N % 8 == 0 && M == 320 && K == 10240) {
-    q4n_q8_hc_down_kernel<8, true><<<dim3(320, N / 8), 32, 0, stream>>>(
+    qwen4exp_q8_hc_down_kernel<8, true><<<dim3(320, N / 8), 32, 0, stream>>>(
         static_cast<const block_q8_0*>(W),
         static_cast<const block_q8_1*>(X_q8), out_f32);
     return hipGetLastError() == hipSuccess ? 0 : -3;
@@ -782,4 +785,4 @@ template void mul_mat_q_case<GGML_TYPE_Q5_1>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 template void mul_mat_q_case<GGML_TYPE_Q5_K>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
-} // namespace q4n_mmq
+} // namespace qwen4exp_mmq

@@ -193,6 +193,11 @@ def generate_check_format(root: Path, manifests: List[Dict[str, Any]]) -> str:
     for manifest in manifests:
         for vp in manifest.get("vendored_paths", []):
             vendored_paths.add(vp)
+    # A family library (src/families/<family>/<library>/library.json) that
+    # holds only vendored code marks itself "vendored": true.
+    for library in sorted((root / "src/families").glob("*/*/library.json")):
+        if json.loads(library.read_text(encoding="utf-8")).get("vendored"):
+            vendored_paths.add(f"{library.parent.relative_to(root).as_posix()}/")
 
     sorted_paths = sorted(vendored_paths)
     lines = ["    excluded = ("]

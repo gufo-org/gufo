@@ -131,10 +131,10 @@ static constexpr __device__ int get_mmq_x_max_device() {
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
 }
 
-inline constexpr int Q4N_WMMA_MMQ_Y = 64;
-static_assert(Q4N_WMMA_MMQ_Y == 32 ||
-              Q4N_WMMA_MMQ_Y == 64 ||
-              Q4N_WMMA_MMQ_Y == 128,
+inline constexpr int QWEN4EXP_WMMA_MMQ_Y = 64;
+static_assert(QWEN4EXP_WMMA_MMQ_Y == 32 ||
+              QWEN4EXP_WMMA_MMQ_Y == 64 ||
+              QWEN4EXP_WMMA_MMQ_Y == 128,
               "RDNA WMMA MMQ Y must be 32, 64, or 128");
 
 // Four-wave RDNA WMMA tiles cut the decoded-weight LDS footprint enough to
@@ -142,7 +142,7 @@ static_assert(Q4N_WMMA_MMQ_Y == 32 ||
 // compile-time override is only for controlled geometry sweeps.
 static int get_mmq_y_host(const int cc) {
     return GGML_HIP_CC_IS_RDNA1(cc) ? 64 :
-           (amd_wmma_available(cc) ? Q4N_WMMA_MMQ_Y : 128);
+           (amd_wmma_available(cc) ? QWEN4EXP_WMMA_MMQ_Y : 128);
 }
 
 static constexpr __device__ int get_iter_k([[maybe_unused]] const ggml_type type) {
@@ -151,7 +151,7 @@ static constexpr __device__ int get_iter_k([[maybe_unused]] const ggml_type type
 
 static constexpr __device__ int get_mmq_y_device() {
 #if defined(AMD_WMMA_AVAILABLE) || defined(RDNA1)
-    return Q4N_WMMA_MMQ_Y;
+    return QWEN4EXP_WMMA_MMQ_Y;
 #else
     return 128;
 #endif // defined(AMD_WMMA_AVAILABLE) || defined(RDNA1)
@@ -301,21 +301,21 @@ static constexpr __device__ int mmq_get_granularity_device(const int /*mmq_x*/) 
  * columns per warp also halves the matrix ops each A-fragment load feeds, and
  * that costs more than the extra waves recover. Kept because it is the one
  * structural lever left and this records that it was tried. */
-inline constexpr int Q4N_WMMA_MMQ_NCW = 1;
-static_assert(Q4N_WMMA_MMQ_NCW == 1 || Q4N_WMMA_MMQ_NCW == 2 ||
-              Q4N_WMMA_MMQ_NCW == 4,
+inline constexpr int QWEN4EXP_WMMA_MMQ_NCW = 1;
+static_assert(QWEN4EXP_WMMA_MMQ_NCW == 1 || QWEN4EXP_WMMA_MMQ_NCW == 2 ||
+              QWEN4EXP_WMMA_MMQ_NCW == 4,
               "RDNA WMMA MMQ column-warp factor must be 1, 2, or 4");
 
 static int mmq_get_nwarps_host(const int cc, const int warp_size) {
     return amd_mfma_available(cc) ? 8 :
-        (amd_wmma_available(cc) ? (Q4N_WMMA_MMQ_Y/16)*Q4N_WMMA_MMQ_NCW
+        (amd_wmma_available(cc) ? (QWEN4EXP_WMMA_MMQ_Y/16)*QWEN4EXP_WMMA_MMQ_NCW
                                 : 256/warp_size);
 }
 
 /* Non-1 only where mmq_get_nwarps_device() is boosted to match. */
 static constexpr __device__ int mmq_get_ncw_device() {
 #if defined(AMD_WMMA_AVAILABLE) && !defined(AMD_MFMA_AVAILABLE)
-    return Q4N_WMMA_MMQ_NCW;
+    return QWEN4EXP_WMMA_MMQ_NCW;
 #else
     return 1;
 #endif
@@ -325,7 +325,7 @@ static constexpr __device__ int mmq_get_nwarps_device() {
 #if defined(AMD_MFMA_AVAILABLE)
     return 8;
 #elif defined(AMD_WMMA_AVAILABLE)
-    return (Q4N_WMMA_MMQ_Y/16)*Q4N_WMMA_MMQ_NCW;
+    return (QWEN4EXP_WMMA_MMQ_Y/16)*QWEN4EXP_WMMA_MMQ_NCW;
 #else
     return 256/ggml_hip_get_physical_warp_size();
 #endif // defined(AMD_MFMA_AVAILABLE)
@@ -1064,7 +1064,7 @@ static __device__ __forceinline__ void vec_dot_q8_0_q8_1_mma(
     constexpr int granularity = mmq_get_granularity_device(mmq_x);
     constexpr int rows_per_warp = granularity;
     constexpr int ntx = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
-    /* ds4: see Q4N_WMMA_MMQ_NCW. `ncw` warps share this row group and
+    /* ds4: see QWEN4EXP_WMMA_MMQ_NCW. `ncw` warps share this row group and
      * take every ncw-th column tile; `wrow` is the warp's index within the
      * row decomposition upstream assumes. */
     constexpr int ncw = mmq_get_ncw_device();
@@ -1248,7 +1248,7 @@ static __device__ __forceinline__ void vec_dot_q8_1_q8_1_mma(
     constexpr int granularity = mmq_get_granularity_device(mmq_x);
     constexpr int rows_per_warp = granularity;
     constexpr int ntx = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
-    /* ds4: see Q4N_WMMA_MMQ_NCW. `ncw` warps share this row group and
+    /* ds4: see QWEN4EXP_WMMA_MMQ_NCW. `ncw` warps share this row group and
      * take every ncw-th column tile; `wrow` is the warp's index within the
      * row decomposition upstream assumes. */
     constexpr int ncw = mmq_get_ncw_device();
@@ -1422,7 +1422,7 @@ static __device__ __forceinline__ void vec_dot_q8_0_16_q8_1_mma(
     constexpr int granularity = mmq_get_granularity_device(mmq_x);
     constexpr int rows_per_warp = granularity;
     constexpr int ntx = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
-    /* ds4: see Q4N_WMMA_MMQ_NCW. `ncw` warps share this row group and
+    /* ds4: see QWEN4EXP_WMMA_MMQ_NCW. `ncw` warps share this row group and
      * take every ncw-th column tile; `wrow` is the warp's index within the
      * row decomposition upstream assumes. */
     constexpr int ncw = mmq_get_ncw_device();
@@ -1537,7 +1537,7 @@ template <int mmq_y, bool need_check> static __device__ __forceinline__ void loa
 
 // ds4 (P4 Inc3): aligned row-pair-SoA twin of load_tiles_q2_K.  x points at
 // the weight-server artifact [uint2 dm2 | int4 sc4 | uint2 qs2] (row pairs
-// interleaved; q2_k_aligned_derepack_kernel in q4n_mmq.cu is the byte-level
+// interleaved; q2_k_aligned_derepack_kernel in qwen4exp_mmq.cu is the byte-level
 // spec this inverts) and soa_npair is the total pair count = nblk/2, from
 // which the section offsets derive.  Every tile_x element is the same value
 // the standard loader reads from the raw 84-byte block, moved through
@@ -1709,7 +1709,7 @@ static __device__ __forceinline__ void vec_dot_q2_K_q8_1_mma(
     constexpr int granularity = mmq_get_granularity_device(mmq_x);
     constexpr int rows_per_warp = granularity;
     constexpr int ntx = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
-    /* ds4: see Q4N_WMMA_MMQ_NCW. `ncw` warps share this row group and
+    /* ds4: see QWEN4EXP_WMMA_MMQ_NCW. `ncw` warps share this row group and
      * take every ncw-th column tile; `wrow` is the warp's index within the
      * row decomposition upstream assumes. */
     constexpr int ncw = mmq_get_ncw_device();
@@ -2363,7 +2363,7 @@ static __device__ __forceinline__ void vec_dot_q6_K_q8_1_mma(
     constexpr int granularity = mmq_get_granularity_device(mmq_x);
     constexpr int rows_per_warp = granularity;
     constexpr int ntx = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
-    /* ds4: see Q4N_WMMA_MMQ_NCW. `ncw` warps share this row group and
+    /* ds4: see QWEN4EXP_WMMA_MMQ_NCW. `ncw` warps share this row group and
      * take every ncw-th column tile; `wrow` is the warp's index within the
      * row decomposition upstream assumes. */
     constexpr int ncw = mmq_get_ncw_device();
@@ -2608,7 +2608,7 @@ template <int mmq_y, bool need_check, int fixed_stride = 0> static __device__ __
 
 // ds4 (P4 Inc3): aligned-SoA twin of load_tiles_iq2_xxs.  x points at the
 // weight-server artifact [__half dq | uint2 qs] (iq2_xxs_aligned_derepack_kernel
-// in q4n_mmq.cu is the byte-level spec) and soa_nblk is the total block
+// in qwen4exp_mmq.cu is the byte-level spec) and soa_nblk is the total block
 // count.  Each lane's (q2, aux32) int pair is exactly one artifact uint2, so
 // the loads are 8-byte aligned and fully coalesced; the unpack math is the
 // standard loader's, making tile_x bit-identical.
@@ -3159,7 +3159,7 @@ static __device__ __forceinline__ void mmq_write_back_mma(
     constexpr int rows_per_warp = 2 * granularity;
 #endif // defined(AMD_MFMA_AVAILABLE)
     constexpr int ntx = rows_per_warp/tile_C::I; // Number of x minitiles per warp.
-    /* ds4: see Q4N_WMMA_MMQ_NCW -- must mirror the vec_dot decomposition. */
+    /* ds4: see QWEN4EXP_WMMA_MMQ_NCW -- must mirror the vec_dot decomposition. */
     constexpr int ncw = mmq_get_ncw_device();
     /* mmq_x is a multiple of j_stride for every width the host selector offers;
      * unreachable specializations are still instantiated, so this cannot assert. */
@@ -3971,7 +3971,7 @@ struct mmq_args {
     // dense column range but wrong for a routed one: a 512-token chunk spreads
     // 3,072 (row, expert) pairs over 256 buckets, so the mean bucket is twelve
     // rows and an 80-column tile spends most of its matrix-core issue on
-    // padding. Zero keeps the default rule. See q4n_mmq_set_routed_tile_cols.
+    // padding. Zero keeps the default rule. See qwen4exp_mmq_set_routed_tile_cols.
     int mmq_x_request;
 };
 
@@ -4129,7 +4129,7 @@ static void launch_mul_mat_q(ggml_backend_hip_context & ctx, const mmq_args & ar
 
     const bool fixup_needed = ntiles_dst % block_nums_stream_k.x != 0;
 
-    ggml_hip_pool & pool = q4n_pool_for_stream(id, stream);
+    ggml_hip_pool & pool = qwen4exp_pool_for_stream(id, stream);
     ggml_hip_pool_alloc<float> tmp_fixup(pool);
     if (fixup_needed) {
         tmp_fixup.alloc(block_nums_stream_k.x * mmq_x*mmq_y);
@@ -4199,9 +4199,9 @@ void mul_mat_q_case(ggml_backend_hip_context & ctx, const mmq_args & args, hipSt
     int ntiles_x_best = INT_MAX;
 
     /* ds4: with a column split a warp owns every ncw-th column tile, so the
-     * width has to divide ncw * granularity. See Q4N_WMMA_MMQ_NCW. */
+     * width has to divide ncw * granularity. See QWEN4EXP_WMMA_MMQ_NCW. */
     const int ncw = (amd_wmma_available(cc) && !amd_mfma_available(cc))
-            ? Q4N_WMMA_MMQ_NCW : 1;
+            ? QWEN4EXP_WMMA_MMQ_NCW : 1;
     const auto mmq_x_usable = [&](const int mmq_x) {
         const int granularity = mmq_get_granularity_host(mmq_x, cc);
         return mmq_x > 0 && mmq_x <= mmq_x_max &&

@@ -126,9 +126,7 @@
       "fixtures/"
     ]
   },
-  "vendored_paths": [
-    "src/models/qwen4_35b_a3b/kernels/rocm/mmq/"
-  ],
+  "vendored_paths": [],
   "docs": {
     "title": "Qwen4 35B-A3B",
     "inputs": "Sharded Q4 GGUF; text/images",

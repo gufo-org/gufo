@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include "src/models/qwen38_flash_next/kernels/rocm/mmq/qfn_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/weight_source.hpp"
 
 namespace gufo::models::qwen38_flash_next::rocm {

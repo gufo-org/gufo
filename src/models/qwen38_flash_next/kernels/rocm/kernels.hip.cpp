@@ -6719,7 +6719,7 @@ __global__ void RoutedScatterKernel(const std::int32_t* __restrict__ ids,
 }
 
 // A decode batch's mixer in one launch (HcMixQ8Fused). Its five kernels,
-// HcCombineKernel with Q8_1 rows, qfn_q8_hc_down_kernel, SiluScaleQ8Kernel,
+// HcCombineKernel with Q8_1 rows, qwen4exp_q8_hc_down_kernel, SiluScaleQ8Kernel,
 // mul_mat_vec_q8 and HcMixEpilogueKernel<4>, each cost a replayed graph
 // ~1.9 us of idle gap. Here every phase is a list of items the running
 // blocks take from a counter, starting a phase once the previous one's
@@ -6948,7 +6948,7 @@ __launch_bounds__(kThreads) __global__
     FusedDone(&st->done[0]);
   }
 
-  // qfn_q8_hc_down_kernel<kTokens>: one row per wave, iterations of loads
+  // qwen4exp_q8_hc_down_kernel<kTokens>: one row per wave, iterations of loads
   // ahead, the MMVQ products and FMA chain.
   for (unsigned tile;
        (tile = FusedTake(&st->taken[1], &item)) < kFusedDownTiles;) {
@@ -6987,7 +6987,7 @@ __launch_bounds__(kThreads) __global__
           dot = __builtin_amdgcn_sudot4(true, v[j][1], true, u[j][t][1], dot,
                                         false);
           if constexpr (kTokens == 1) {
-            // What fast-math compiles qfn_q8_hc_down_kernel<1>'s
+            // What fast-math compiles qwen4exp_q8_hc_down_kernel<1>'s
             // sum + (dw * dx) * dot to, spelled out: one accumulator,
             // fma(dw * dot, dx, sum) in block order.
             const float product =

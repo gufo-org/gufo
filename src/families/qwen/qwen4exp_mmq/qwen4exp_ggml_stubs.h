@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-// qfn_ggml_stubs.h - minimal ggml-API stubs for Flash-Next's vendored mmq kernels.
+// qwen4exp_ggml_stubs.h - minimal ggml-API stubs for the qwen4exp vendored mmq kernels.
 //
 // The mmq.hpp / mma.hpp / vecdotq.hpp / quantize.hpp / mmid.hpp / common.hpp
 // files in this directory are vendored verbatim from llama.cpp's ggml-hip
 // backend (MIT, copyright 2023-2026 The ggml authors). They transitively
-// #include "ggml.h", "ggml-impl.h", "ggml-hip.h" - in Flash-Next those names
+// #include "ggml.h", "ggml-impl.h", "ggml-hip.h" - here those names
 // resolve to thin redirect headers in this directory which all #include this
 // stubs file.
 //
@@ -102,7 +102,7 @@
 #endif
 
 #ifndef GGML_HIP_NAME
-#define GGML_HIP_NAME "QFN_HIP"
+#define GGML_HIP_NAME "QWEN4EXP_HIP"
 #endif
 
 #ifndef GGML_HIP_MAX_DEVICES

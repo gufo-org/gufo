@@ -1,5 +1,5 @@
-#include "q4n_mmq_prelude.h"
-namespace q4n_mmq {
+#include "qwen4exp_mmq_prelude.h"
+namespace qwen4exp_mmq {
 #include "mmvq.hpp"
 #include "unary.hpp"
 #include "vecdotq.hpp"
@@ -1335,4 +1335,4 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
   }
 }
 
-}  // namespace q4n_mmq
+}  // namespace qwen4exp_mmq

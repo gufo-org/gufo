@@ -49,32 +49,6 @@ set_source_files_properties(
   ${GUFO_EXTENSION_BUILD_ROOT}/reference.cpp
   PROPERTIES COMPILE_OPTIONS "-O2")
 
-if (ENGINE_ENABLE_HIP)
-  set(QFN_ROCM_DIR "${GUFO_EXTENSION_BUILD_ROOT}/kernels/rocm")
-  set(QFN_MMQ_DIR "${QFN_ROCM_DIR}/mmq")
-
-  set(QFN_MMQ_SOURCES
-    ${QFN_MMQ_DIR}/qfn_ggml_stubs.hip.cpp
-    ${QFN_MMQ_DIR}/qfn_mmq.hip.cpp
-    ${QFN_MMQ_DIR}/mmid.hip.cpp
-    ${QFN_MMQ_DIR}/mmvq.hip.cpp
-    ${QFN_MMQ_DIR}/moe_wave32.hip.cpp
-    ${QFN_MMQ_DIR}/quantize.hip.cpp)
-
-  add_library(gufo_qwen38_flash_next_mmq STATIC ${QFN_MMQ_SOURCES})
-  set_source_files_properties(${QFN_MMQ_SOURCES} PROPERTIES LANGUAGE HIP)
-  set_target_properties(gufo_qwen38_flash_next_mmq PROPERTIES
-    HIP_STANDARD 17
-    HIP_STANDARD_REQUIRED ON
-    POSITION_INDEPENDENT_CODE ON)
-  target_compile_definitions(gufo_qwen38_flash_next_mmq PRIVATE
-    GGML_HIP_NO_VMM ENGINE_ENABLE_HIP=1)
-  target_compile_options(gufo_qwen38_flash_next_mmq PRIVATE
-    $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-value;-Wno-unused-command-line-argument>)
-  target_include_directories(gufo_qwen38_flash_next_mmq SYSTEM PUBLIC ${QFN_MMQ_DIR})
-  target_link_libraries(gufo_qwen38_flash_next_mmq PUBLIC hip::host roc::hipblas)
-endif()
-
 gufo_extension_target(
   NAME gufo_qwen38_flash_next_hip
   SOURCES
@@ -94,7 +68,7 @@ gufo_extension_target(
     gufo_qwen38_flash_next
     gufo_cache_hip
     gufo::qwen_family
-    gufo_qwen38_flash_next_mmq
+    gufo_qwen_qwen4exp_mmq
     gufo_compare
     hip::host
     roc::hipblas

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "qfn_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 
 namespace q = gufo::models::qwen38_flash_next::rocm;
@@ -295,7 +295,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   constexpr float kEps = 1e-6F;
   const std::uint32_t parts = q::HcInjectParts(kHidden);
   const std::uint32_t lo_cols =
-      static_cast<std::uint32_t>(qfn_mmq_q8_1_bytes(1, kRank) / 36 * 32);
+      static_cast<std::uint32_t>(qwen4exp_mmq_q8_1_bytes(1, kRank) / 36 * 32);
   const std::size_t rows = std::size_t{tokens} * kDim;
   const std::size_t mixed_count = std::size_t{tokens} * kHidden;
   const std::size_t inject_count = std::size_t{tokens} * kStreams * parts;
@@ -358,11 +358,11 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     explicit Outputs(std::uint32_t n, std::uint32_t lo_cols)
         : res(std::size_t{n} * kDim),
           xn(std::size_t{n} * kDim),
-          xn_q8(qfn_mmq_q8_1_bytes(static_cast<int>(n), kDim)),
+          xn_q8(qwen4exp_mmq_q8_1_bytes(static_cast<int>(n), kDim)),
           lo(std::size_t{n} * kRank),
-          lo_q8(qfn_mmq_q8_1_bytes(static_cast<int>(n), lo_cols)),
+          lo_q8(qwen4exp_mmq_q8_1_bytes(static_cast<int>(n), lo_cols)),
           mixed(std::size_t{n} * kHidden),
-          mixed_q8(qfn_mmq_q8_1_bytes(static_cast<int>(n), kHidden)),
+          mixed_q8(qwen4exp_mmq_q8_1_bytes(static_cast<int>(n), kHidden)),
           inject(std::size_t{n} * kStreams * q::HcInjectParts(kHidden)) {}
     HipBuffer<float> res, xn;
     HipBuffer<std::uint8_t> xn_q8;
@@ -395,24 +395,24 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     q::HcCombine(ref.res.get(), d_block_out.get(), d_inject.get(), parts,
                  d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
                  nullptr, true);
-    if (qfn_mmq_quantize_q8_1(ref.xn.get(), ref.xn_q8.get(), tokens, kDim,
+    if (qwen4exp_mmq_quantize_q8_1(ref.xn.get(), ref.xn_q8.get(), tokens, kDim,
                               nullptr) != 0 ||
-        qfn_mmq_q8_0_dense_vec_preq(
+        qwen4exp_mmq_q8_0_dense_vec_preq(
             d_down.get(), nullptr, ref.xn_q8.get(), ref.lo.get(), kRank,
             static_cast<int>(tokens), kDim, nullptr) != 0)
       throw std::runtime_error("batch down reference rejected");
     q::SiluScale(ref.lo.get(), 1.0F / kStreams, std::size_t{tokens} * kRank,
                  nullptr);
-    if (qfn_mmq_quantize_q8_1(ref.lo.get(), ref.lo_q8.get(), tokens, kRank,
+    if (qwen4exp_mmq_quantize_q8_1(ref.lo.get(), ref.lo_q8.get(), tokens, kRank,
                               nullptr) != 0 ||
-        qfn_mmq_q8_0_dense_vec_preq(
+        qwen4exp_mmq_q8_0_dense_vec_preq(
             d_up.get(), nullptr, ref.lo_q8.get(), d_gate.get(), kDim,
             static_cast<int>(tokens), kRank, nullptr) != 0)
       throw std::runtime_error("batch up reference rejected");
     q::HcMixEpilogue(ref.xn.get(), d_gate.get(), w_inject, ref.mixed.get(),
                      with_inject ? ref.inject.get() : nullptr, tokens, kHidden,
                      kStreams, nullptr);
-    if (qfn_mmq_quantize_q8_1(ref.mixed.get(), ref.mixed_q8.get(), tokens,
+    if (qwen4exp_mmq_quantize_q8_1(ref.mixed.get(), ref.mixed_q8.get(), tokens,
                               kHidden, nullptr) != 0)
       throw std::runtime_error(
           "batch consumer quantization reference rejected");
@@ -420,12 +420,12 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     if (!q::HcCombineQ8_1(ref.res.get(), d_block_out.get(), d_inject.get(),
                           parts, d_gamma.get(), ref.xn.get(), ref.xn_q8.get(),
                           tokens, kHidden, kStreams, kEps, nullptr) ||
-        qfn_mmq_q8_0_dense_vec_preq(
+        qwen4exp_mmq_q8_0_dense_vec_preq(
             d_down.get(), nullptr, ref.xn_q8.get(), ref.lo.get(), kRank,
             static_cast<int>(tokens), kDim, nullptr) != 0 ||
         !q::SiluScaleQ8_1(ref.lo.get(), 1.0F / kStreams, tokens, kRank, lo_cols,
                           ref.lo_q8.get(), nullptr) ||
-        qfn_mmq_q8_0_dense_vec_preq(
+        qwen4exp_mmq_q8_0_dense_vec_preq(
             d_up.get(), nullptr, ref.lo_q8.get(), d_gate.get(), kDim,
             static_cast<int>(tokens), kRank, nullptr) != 0) {
       throw std::runtime_error("decode mixer reference rejected");
@@ -586,7 +586,7 @@ void CheckBatchedReadyQ8(std::uint32_t rows, bool inject, float scale) {
   const auto mixed_bytes = std::size_t{rows} * kHidden * sizeof(float);
   const auto inject_bytes =
       std::size_t{rows} * kStreams * q::HcInjectParts(kHidden) * sizeof(float);
-  const auto q8_bytes = qfn_mmq_q8_1_bytes(rows, kHidden);
+  const auto q8_bytes = qwen4exp_mmq_q8_1_bytes(rows, kHidden);
   HipBuffer<std::uint8_t> ref_mixed(mixed_bytes + 2 * guard),
       out_mixed(mixed_bytes + 2 * guard), ref_inject(inject_bytes + 2 * guard),
       out_inject(inject_bytes + 2 * guard), ref_q8(q8_bytes + 2 * guard),
@@ -600,7 +600,7 @@ void CheckBatchedReadyQ8(std::uint32_t rows, bool inject, float scale) {
   q::HcMixEpilogue(x.get(), g.get(), inject ? w.get() : nullptr,
                    floats(ref_mixed), floats(ref_inject), rows, kHidden,
                    kStreams, nullptr);
-  if (qfn_mmq_quantize_q8_1(floats(ref_mixed), ref_q8.get() + guard, rows,
+  if (qwen4exp_mmq_quantize_q8_1(floats(ref_mixed), ref_q8.get() + guard, rows,
                             kHidden, nullptr) != 0)
     throw std::runtime_error("ready-Q8 reference quantization failed");
   q::HcMixEpilogue(x.get(), g.get(), inject ? w.get() : nullptr,

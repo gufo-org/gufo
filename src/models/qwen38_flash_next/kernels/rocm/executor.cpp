@@ -26,7 +26,7 @@
 #include <typeinfo>
 #include <vector>
 
-#include "qfn_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/kernels/rocm/dflash2.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 
@@ -123,7 +123,7 @@ bool WidePrefill(std::uint32_t rows) {
 /// contiguous element order is the layout.
 bool UnpaddedQ8(std::uint32_t k) {
   return k % 32 == 0 &&
-         qfn_mmq_q8_1_bytes(1, static_cast<int>(k)) == k / 32 * 36;
+         qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(k)) == k / 32 * 36;
 }
 
 /// Key-tile splits per row of a narrow attention batch (decode at depth).
@@ -1044,7 +1044,7 @@ Executor::~Executor() {
   if (beside_stream_ != nullptr)
     (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
-    qfn_mmq_release_stream(stream_);
+    qwen4exp_mmq_release_stream(stream_);
     (void)hipStreamDestroy(stream_);
   }
 }
@@ -1073,7 +1073,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       options.max_logit_rows, 1, e->options_.max_batch);
   e->options_.max_speculative = std::clamp<std::uint32_t>(
       options.max_speculative, 1, e->options_.max_logit_rows);
-  if (qfn_mmq_init(0) != 0) {
+  if (qwen4exp_mmq_init(0) != 0) {
     AssignError(error_msg, "quantized GEMM tier initialization failed");
     return nullptr;
   }
@@ -1168,13 +1168,13 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   for (void*& slot : s.x_q8) {
     slot = Alloc<std::uint8_t>(
         a,
-        qfn_mmq_q8_1_bytes(static_cast<int>(kVecBatch),
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kVecBatch),
                            static_cast<int>(model.max_q8_cols())),
         error_msg);
   }
   const auto q8_1 = [&](std::size_t k) {
     return Alloc<std::uint8_t>(
-        a, qfn_mmq_q8_1_bytes(static_cast<int>(kVecBatch), static_cast<int>(k)),
+        a, qwen4exp_mmq_q8_1_bytes(static_cast<int>(kVecBatch), static_cast<int>(k)),
         error_msg);
   };
   s.xn_q8_1 = q8_1(hc_dim);
@@ -1820,7 +1820,7 @@ bool Executor::DraftLogits(const Session& session, const float* x,
     Q8Input q;
     if (!Quantize(x, 1, prefix.cols, &q, error_msg))
       return false;
-    if (qfn_mmq_q4_K_sketch_vec_preq(
+    if (qwen4exp_mmq_q4_K_sketch_vec_preq(
             sketch.codes, sketch.scales, sketch.row_scales, prefix.data, q.data,
             logits, sketch.counters, static_cast<int>(prefix.rows),
             static_cast<int>(prefix.cols), kDraftSketchMargin, stream_) != 0) {
@@ -2229,7 +2229,7 @@ bool Executor::Quantize(const float* x, std::uint32_t n_tokens, std::uint32_t k,
   // quantization; captured graphs replay the same alternation.
   void* slot = s_.x_q8[q8_slot_];
   q8_slot_ ^= 1u;
-  if (qfn_mmq_quantize_q8_1(x, slot, static_cast<int>(n_tokens),
+  if (qwen4exp_mmq_quantize_q8_1(x, slot, static_cast<int>(n_tokens),
                             static_cast<int>(k), stream_) != 0) {
     AssignError(error_msg, "activation quantization failed");
     return false;
@@ -2345,7 +2345,7 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
       AssignError(error_msg, "quantized input width mismatch");
       return false;
     }
-    if (qfn_mmq_q8_0_dense_vec_preq(
+    if (qwen4exp_mmq_q8_0_dense_vec_preq(
             w.data, nullptr, q.data, out, static_cast<int>(w.rows),
             static_cast<int>(q.n), static_cast<int>(w.cols), stream_) != 0) {
       AssignError(error_msg, "Q8_0 GEMV failed");
@@ -2369,7 +2369,7 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
     if (!Quantize(x, n_tokens, up.cols, &xq, error_msg)) {
       return false;
     }
-    if (qfn_mmq_q8_0_dense_vec_preq(up.data, gate.data, xq.data, out,
+    if (qwen4exp_mmq_q8_0_dense_vec_preq(up.data, gate.data, xq.data, out,
                                     static_cast<int>(up.rows),
                                     static_cast<int>(n_tokens),
                                     static_cast<int>(up.cols), stream_) != 0) {
@@ -2443,7 +2443,7 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       Q8Input q;
       if (!Quantize(x, n_tokens, w.cols, &q, error_msg))
         return false;
-      if (qfn_mmq_q4_K_dense_vec_preq(w.data, q.data, out,
+      if (qwen4exp_mmq_q4_K_dense_vec_preq(w.data, q.data, out,
                                       static_cast<int>(w.rows),
                                       static_cast<int>(n_tokens),
                                       static_cast<int>(w.cols), stream_) != 0) {
@@ -2453,7 +2453,7 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       return true;
     }
     if (n_tokens > kDraftHeadRows || s_.draft_head_ids == nullptr ||
-        qfn_mmq_moe_vec(static_cast<int>(GgmlType::kQ4_K), w.data, x,
+        qwen4exp_mmq_moe_vec(static_cast<int>(GgmlType::kQ4_K), w.data, x,
                         s_.draft_head_ids, out, static_cast<int>(w.rows),
                         static_cast<int>(w.cols), static_cast<int>(n_tokens), 1,
                         1, stream_) != 0) {
@@ -2546,12 +2546,12 @@ void Executor::RoutedHints(const DeviceTensor& w,
   // width fitted to the whole distribution (see RouteHints); the fallback
   // bound is the token count with a tile near twice the mean bucket.
   if (routed_max_rows_ > 0) {
-    qfn_mmq_set_routed_max_expert_rows(static_cast<int>(routed_max_rows_));
-    qfn_mmq_set_routed_tile_cols(routed_tile_cols_);
+    qwen4exp_mmq_set_routed_max_expert_rows(static_cast<int>(routed_max_rows_));
+    qwen4exp_mmq_set_routed_tile_cols(routed_tile_cols_);
     return;
   }
-  qfn_mmq_set_routed_max_expert_rows(static_cast<int>(n_tokens));
-  qfn_mmq_set_routed_tile_cols(
+  qwen4exp_mmq_set_routed_max_expert_rows(static_cast<int>(n_tokens));
+  qwen4exp_mmq_set_routed_tile_cols(
       RoutedTileCols(n_tokens, config().num_experts_used, w.experts));
 }
 
@@ -2623,7 +2623,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
     append(routed_tile_rows_);
     routed_n_tiles_ = n_tiles;
   }
-  routed_tile_cols_ = qfn_mmq_routed_tile_cols_for_counts(
+  routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
       counts_host_, static_cast<int>(c.num_experts));
   return n_tiles == 0 || Check(hipMemcpyAsync(s_.routed_tiles, tiles_host_,
                                               n_tiles * sizeof(std::int32_t),
@@ -2654,21 +2654,21 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
   }
   int rc = -1;
   if (!tiled) {
-    rc = qfn_mmq_moe_vec(static_cast<int>(w.type), w.data, x, ids, out, M, K, T,
+    rc = qwen4exp_mmq_moe_vec(static_cast<int>(w.type), w.data, x, ids, out, M, K, T,
                          E, U, stream_);
   } else {
     switch (w.type) {
       case GgmlType::kQ4_K:
-        rc = qfn_mmq_q4_K_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q4_K_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
         break;
       case GgmlType::kQ5_K:
-        rc = qfn_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
         break;
       case GgmlType::kQ5_1:
-        rc = qfn_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
         break;
       case GgmlType::kQ8_0:
-        rc = qfn_mmq_q8_0_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q8_0_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
         break;
       default:
         break;
@@ -2702,12 +2702,12 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
     if ((ready != nullptr
-             ? qfn_mmq_moe_gated_vec_preq(
+             ? qwen4exp_mmq_moe_gated_vec_preq(
                    static_cast<int>(a.type), a.data, b.data, ready, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
                    static_cast<int>(n_tokens), static_cast<int>(a.experts),
                    static_cast<int>(n_used), stream_)
-             : qfn_mmq_moe_gated_vec(
+             : qwen4exp_mmq_moe_gated_vec(
                    static_cast<int>(a.type), a.data, b.data, x, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
                    static_cast<int>(n_tokens), static_cast<int>(a.experts),
@@ -2718,7 +2718,7 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
     return true;
   }
   if (!ExpertMatrixRows(n_tokens) && same_shape) {
-    if (qfn_mmq_moe_vec(static_cast<int>(a.type), a.data, x, ids, out,
+    if (qwen4exp_mmq_moe_vec(static_cast<int>(a.type), a.data, x, ids, out,
                         static_cast<int>(a.rows), static_cast<int>(a.cols),
                         static_cast<int>(n_tokens), static_cast<int>(a.experts),
                         static_cast<int>(n_used), stream_, b.data,
@@ -2729,7 +2729,7 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
   } else if (same_shape && a.type == GgmlType::kQ4_K) {
     // The wide Q4_K path shares its gather and tiled quantization as well.
     RoutedHints(a, n_tokens);
-    if (qfn_mmq_q4_K_moe_pair_unique(
+    if (qwen4exp_mmq_q4_K_moe_pair_unique(
             a.data, b.data, x, ids, out, s_.up_e, static_cast<int>(a.rows),
             static_cast<int>(a.cols), static_cast<int>(n_tokens),
             static_cast<int>(a.experts), static_cast<int>(n_used),
@@ -2883,7 +2883,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           s_.lo,
           s_.lo_q8_1,
           static_cast<std::uint32_t>(
-              qfn_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32),
+              qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32),
           fused_inject ? m.inject.f32() : nullptr,
           mixed,
           s_.mixed_q8_1,
@@ -2961,7 +2961,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
     }
     const float scale = 1.0F / static_cast<float>(c.hc_count);
     const std::uint32_t lo_q8_cols = static_cast<std::uint32_t>(
-        qfn_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32);
+        qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32);
     if (!MatrixRows(n_tokens) && m.up.type == GgmlType::kQ8_0 &&
         m.up.cols == c.hc_low_rank &&
         SiluScaleQ8_1(s_.lo, scale, n_tokens, c.hc_low_rank, lo_q8_cols,

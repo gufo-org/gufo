@@ -13,6 +13,7 @@ and family code never includes a model header.
 | `config` | `gufo_qwen_config` | static (CPU) | `ExtractQwenConfig`: Qwen GGUF configuration extraction and structural validation. Reaches no HIP. | Qwen 27B, text (chat-template shape check), `prompt` |
 | `text` | `gufo_qwen_text` | static (CPU) | Tokenizer and bounded deterministic ChatML template. | Qwen 27B, Flash-Next, Qwen-Image-2.1 |
 | `kernels` | `gufo_qwen_kernels` | static (HIP) | Shared Qwen HIP operators: `ops.hpp`, `ops/` launcher interfaces and the kernel translation units. | Qwen 27B, Flash-Next, Qwen3-TTS |
+| `qwen4exp_mmq` | `gufo_qwen_qwen4exp_mmq` | static (HIP) | Vendored llama.cpp quantized GEMM/GEMV tier of the `qwen4exp` architecture: Q8_0 dense, Q4_K/Q5_K/Q5_1/Q8_0 routed experts and the Q6_K dense head, behind the C adapter `qwen4exp_mmq.h`. Uses no other family library; linked directly, not through `gufo::qwen_family`. See [`VENDOR.md`](qwen4exp_mmq/VENDOR.md). | Flash-Next, Qwen4-35B-A3B |
 | `vision` | `gufo_qwen_vision` | static | Vision encoder, device image input, image prompt expansion and image cache. | Qwen 27B, Flash-Next |
 | `npu` | `gufo_qwen_npu` | static | Qwen3 dense-stack NPU runtimes over `src/platform/npu`: `Qwen3Decoder` (one decode token per dispatch) and `Qwen3Prefill`, with their IRON designs in `npu/kernels/` (`qwen3dec`, `qwen3pre`). Uses no other family library. | Qwen3-ASR, Qwen3-TTS |
 | `bench` | `gufo_kernel_bench_support` | static | Kernel benchmark statistics and JSON report for `gufo-kernel-bench` (`kernel_bench_main.cpp`, built with the tools). Built only for tests and tools. | `gufo-kernel-bench`, `kernel_bench_test` |
@@ -29,7 +30,8 @@ control_tokens   hip_common
    (Qwen 27B model, src/models/qwen)
 ```
 
-`npu` stands apart: it uses only `gufo_core`'s NPU runtime. `bench` sits on
+`npu` stands apart: it uses only `gufo_core`'s NPU runtime. `qwen4exp_mmq` also
+stands apart: it is vendored code with no family dependency. `bench` sits on
 `hip_common` and `kernels` and is not part of `gufo::qwen_family`.
 
 ## Public extension library

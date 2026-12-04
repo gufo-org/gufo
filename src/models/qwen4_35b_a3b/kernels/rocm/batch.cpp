@@ -6,7 +6,7 @@
 #include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
 #include <stdexcept>
 
-#include "q4n_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_sampling.hpp"
@@ -21,7 +21,7 @@ static_assert(kBatchSessions * kDecodeRows <= Executor::kHookParkedRows,
 
 bool UnpaddedQ8(std::uint32_t k) noexcept {
   return k % 32 == 0 &&
-         q4n_mmq_q8_1_bytes(1, static_cast<int>(k)) == k / 32 * 36;
+         qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(k)) == k / 32 * 36;
 }
 
 bool Fail(std::string* error, const std::string& message) {
@@ -159,7 +159,7 @@ bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
     return false;
   const float scale = 1.0F / static_cast<float>(c.hc_count);
   const std::uint32_t lo_q8_cols = static_cast<std::uint32_t>(
-      q4n_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32);
+      qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32);
   bool up_done = false;
   if (m.up.type == core::GgmlType::kQ8_0 && m.up.cols == c.hc_low_rank) {
     if (rows <= kDecodeRows && SiluScaleQ8_1(s_.lo, scale, rows, c.hc_low_rank,
@@ -170,7 +170,7 @@ bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
       up_done = true;
     } else if (rows > kDecodeRows) {
       const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
-      if (q4n_mmq_q8_1_bytes(padded, c.hc_low_rank) <=
+      if (qwen4exp_mmq_q8_1_bytes(padded, c.hc_low_rank) <=
               Q8TiledBytes(scratch_rows_, model_->max_q8_cols()) &&
           SiluScaleQ8_1(s_.lo, scale, rows, c.hc_low_rank, lo_q8_cols, s_.x_q8t,
                         stream_)) {
@@ -200,7 +200,7 @@ bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
       mixed_q8 = s_.mixed_q8_1;
     } else if (!separate_inject) {
       const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
-      if (q4n_mmq_q8_1_bytes(padded, c.hidden_size) <=
+      if (qwen4exp_mmq_q8_1_bytes(padded, c.hidden_size) <=
           Q8TiledBytes(scratch_rows_, model_->max_q8_cols())) {
         mixed_q8 = s_.x_q8t;
       }
@@ -239,7 +239,7 @@ void Executor::CombineBatch(float* res, const float* gamma,
     }
     const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
     if (rows > kDecodeRows &&
-        q4n_mmq_q8_1_bytes(padded, c.HcDim()) <=
+        qwen4exp_mmq_q8_1_bytes(padded, c.HcDim()) <=
             Q8TiledBytes(scratch_rows_, model_->max_q8_cols()) &&
         HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
                       s_.x_q8t, rows, c.hidden_size, c.hc_count, c.rms_eps,
@@ -774,7 +774,7 @@ static std::uint32_t Q8RowsThatFit(std::size_t scratch_rows,
                                    std::size_t max_cols, std::uint32_t cols) {
   const std::size_t cap = Q8TiledBytes(scratch_rows, max_cols);
   auto n = static_cast<std::uint32_t>(scratch_rows * max_cols / cols / 32 * 32);
-  while (n > 32 && q4n_mmq_q8_1_bytes(n, cols) > cap)
+  while (n > 32 && qwen4exp_mmq_q8_1_bytes(n, cols) > cap)
     n -= 32;
   return std::max<std::uint32_t>(n, 32);
 }
@@ -787,12 +787,12 @@ bool Executor::QuantizeBatch(const float* x, std::uint32_t rows,
   // Quantize once for all independent rows. The prefill staging allocation
   // is idle during batch decoding; borrow it without adding another buffer.
   const auto padded = (rows + kDecodeRows - 1) / kDecodeRows * kDecodeRows;
-  const auto bytes = q4n_mmq_q8_1_bytes(padded, cols);
+  const auto bytes = qwen4exp_mmq_q8_1_bytes(padded, cols);
   if (bytes > Q8TiledBytes(scratch_rows_, model_->max_q8_cols()))
     return Fail(error, "batched projection exceeds activation scratch");
   void* quantized = s_.x_q8t;
   q8t_src_ = nullptr;
-  if (q4n_mmq_quantize_q8_1(x, quantized, rows, cols, stream_) != 0)
+  if (qwen4exp_mmq_quantize_q8_1(x, quantized, rows, cols, stream_) != 0)
     return Fail(error, "batched activation quantization failed");
   q8t_src_ = x;
   q8t_rows_ = rows;
@@ -827,15 +827,15 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
     return false;
   const auto project = [&](std::uint32_t first, std::uint32_t count) {
     const auto* input = static_cast<const std::uint8_t*>(s_.x_q8t) +
-                        q4n_mmq_q8_1_bytes(first, w.cols);
-    return q4n_mmq_q8_0_dense_vec_preq(
+                        qwen4exp_mmq_q8_1_bytes(first, w.cols);
+    return qwen4exp_mmq_q8_0_dense_vec_preq(
                w.data, nullptr, input,
                out + static_cast<std::size_t>(first) * w.rows, w.rows, count,
                w.cols, stream_) == 0 ||
            Fail(error, "batched Q8 projection failed");
   };
   // Flash-Next's HC mixer down projection: the vector kernel takes it whole
-  // (q4n_mmq_q8_0_dense_vec_preq's [320,10240] route).
+  // (qwen4exp_mmq_q8_0_dense_vec_preq's [320,10240] route).
   if (w.rows == 320 && w.cols == 10240) {
     const auto full = rows / kDecodeRows * kDecodeRows;
     return project(0, full) && (full == rows || project(full, rows - full));
@@ -888,8 +888,8 @@ bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
     const auto n = std::min(kDecodeRows, rows - r);
     if (q8) {
       const auto* input = static_cast<const std::uint8_t*>(base.x_q8t) +
-                          q4n_mmq_q8_1_bytes(r, up.cols);
-      if (q4n_mmq_q8_0_dense_vec_preq(up.data, gate.data, input,
+                          qwen4exp_mmq_q8_1_bytes(r, up.cols);
+      if (qwen4exp_mmq_q8_0_dense_vec_preq(up.data, gate.data, input,
                                       out + std::size_t{r} * up.rows, up.rows,
                                       n, up.cols, stream_) != 0)
         return Fail(error, "batched gated Q8 projection failed");
@@ -927,17 +927,17 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     // Share expert weights across request boundaries while retaining the
     // scalar Q8 activation quantization and dot-product reduction.
     const int gu_rc =
-        reuse_q8 ? q4n_mmq_moe_gated_vec_preq(
+        reuse_q8 ? qwen4exp_mmq_moe_gated_vec_preq(
                        static_cast<int>(l.ffn_gate_exps.type),
                        l.ffn_gate_exps.data, l.ffn_up_exps.data, base.x_q8t,
                        base.ids, base.gate_e, c.expert_ff, c.hidden_size, rows,
                        c.num_experts, c.num_experts_used, stream_)
-                 : q4n_mmq_moe_gated_vec(
+                 : qwen4exp_mmq_moe_gated_vec(
                        static_cast<int>(l.ffn_gate_exps.type),
                        l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
                        base.gate_e, c.expert_ff, c.hidden_size, rows,
                        c.num_experts, c.num_experts_used, stream_);
-    if (gu_rc != 0 || q4n_mmq_moe_vec(static_cast<int>(l.ffn_down_exps.type),
+    if (gu_rc != 0 || qwen4exp_mmq_moe_vec(static_cast<int>(l.ffn_down_exps.type),
                                       l.ffn_down_exps.data, base.gate_e,
                                       base.ids, base.down_e, c.hidden_size,
                                       c.expert_ff, rows * c.num_experts_used,

@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
-#include "src/models/qwen4_35b_a3b/kernels/rocm/mmq/q4n_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen4_35b_a3b/weight_source.hpp"
 
 namespace gufo::models::qwen4_35b_a3b::rocm {

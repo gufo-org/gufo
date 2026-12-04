@@ -5,9 +5,9 @@ Adapted from `ggml-org/llama.cpp` at
 The upstream source directory is `ggml/src/ggml-cuda`; Gufo builds these
 sources with HIP for AMD Strix Halo (`gfx1151`).
 
-`qfn_mmq.h` is the public adapter. It supplies Q8_0 dense projections and
+`qwen4exp_mmq.h` is the public adapter. It supplies Q8_0 dense projections and
 Q4_K, Q5_K, Q5_1 and Q8_0 routed expert projections, including the paired
-Q4_K gate/up path. `qfn_ggml_stubs.*` supplies the minimal context and scratch
+Q4_K gate/up path. `qwen4exp_ggml_stubs.*` supplies the minimal context and scratch
 pool without the ggml graph runtime. Gufo owns scheduling and HIP graphs.
 
 The kernels use native HIP runtime, hipBLAS and HIP numeric types. The
@@ -16,8 +16,9 @@ been removed; retained matrix fragments use AMD WMMA/MFMA. Headers use the
 `.hpp` suffix. Gufo owns scheduling and HIP graphs.
 
 When importing an upstream fix, preserve the Gufo namespace, adapter and
-HIP-only dispatch, update the pin, and run the Flash-Next operator tests
-under `tests/models/qwen38_flash_next/` plus the AR/MTP session replay.
+HIP-only dispatch, update the pin, and run the operator tests of every model
+that links this tier (`tests/models/qwen38_flash_next/` and
+`tests/models/qwen4_35b_a3b/`) plus the AR/MTP session replay.
 The routed GEMM test compares supported formats against a floating-point
 reference and checks the paired adapter against two separate projections.
 Build and validate through Nix as described in `AGENTS.md`.

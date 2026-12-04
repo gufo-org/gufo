@@ -15,6 +15,8 @@
 #   config           CPU-only GGUF configuration extraction
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
+#   qwen4exp_mmq     vendored quantized GEMM tier of the qwen4exp models
+#                    (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
 #   npu              Qwen3 decoder and prefill on the NPU (IRON designs)
 #   bench            kernel benchmark support (tests and tools builds only)
@@ -28,6 +30,7 @@ add_subdirectory(config)
 add_subdirectory(text)
 if (ENGINE_ENABLE_HIP)
   add_subdirectory(kernels)
+  add_subdirectory(qwen4exp_mmq)
 endif()
 add_subdirectory(vision)
 add_subdirectory(npu)

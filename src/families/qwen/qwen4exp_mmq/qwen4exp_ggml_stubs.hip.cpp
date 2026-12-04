@@ -1,14 +1,14 @@
-#include "q4n_mmq_prelude.h"
+#include "qwen4exp_mmq_prelude.h"
 #include <gufo/ext/experimental/managed_alloc.hpp>
-namespace q4n_mmq {
+namespace qwen4exp_mmq {
 // SPDX-License-Identifier: MIT
-// Implementations of the ggml-API stubs declared in q4n_ggml_stubs.h plus
+// Implementations of the ggml-API stubs declared in qwen4exp_ggml_stubs.h plus
 // the bodies of ggml_backend_hip_context / ggml_hip_info /
 // new_pool_for_device that the vendored common.hpp declares without
 // defining.
 //
 
-#include "common.hpp"   // pulls in q4n_ggml_stubs.h via redirect headers
+#include "common.hpp"   // pulls in qwen4exp_ggml_stubs.h via redirect headers
 
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
@@ -108,7 +108,7 @@ int64_t ggml_time_us() {
 namespace {
 
 /* qwen38: every allocation the tier makes is scoped to one entry point and
- * released in reverse order, and each arena serves one stream (q4n_pool_for_stream),
+ * released in reverse order, and each arena serves one stream (qwen4exp_pool_for_stream),
  * so stream order makes a stack over device memory enough. It replaces
  * hipMallocAsync/hipFreeAsync, whose reuse of a just-freed block raced with
  * in-flight kernels on this ROCm and made prefill logits nondeterministic.
@@ -118,7 +118,7 @@ namespace {
  * last), so an arena can start small: the MTP and DFlash2 streams only quantize
  * a few rows. Blocks live as long as the pool: captured graphs bake in their
  * addresses and replay them after the arena has grown. */
-struct q4n_stack_pool : public ggml_hip_pool {
+struct qwen4exp_stack_pool : public ggml_hip_pool {
     static constexpr size_t kFirstBlockBytes = (size_t) 16 << 20;
 
     struct block {
@@ -138,9 +138,9 @@ struct q4n_stack_pool : public ggml_hip_pool {
     size_t current = 0;
     std::vector<live_alloc> live;
 
-    explicit q4n_stack_pool(int device) : device(device) {}
+    explicit qwen4exp_stack_pool(int device) : device(device) {}
 
-    ~q4n_stack_pool() override {
+    ~qwen4exp_stack_pool() override {
         for (const block &b : blocks) (void)hipFree(b.base);
     }
 
@@ -185,7 +185,7 @@ struct q4n_stack_pool : public ggml_hip_pool {
     void free(void * ptr, size_t /*size*/) override {
         if (!ptr) return;
         if (live.empty() || live.back().ptr != ptr) {
-            fprintf(stderr, "q4n_stack_pool: non-LIFO free\n");
+            fprintf(stderr, "qwen4exp_stack_pool: non-LIFO free\n");
             abort();
         }
         const live_alloc a = live.back();
@@ -198,7 +198,7 @@ struct q4n_stack_pool : public ggml_hip_pool {
 } // anonymous namespace
 
 std::unique_ptr<ggml_hip_pool> ggml_backend_hip_context::new_pool_for_device(int device, int /*stream_no*/) {
-    return std::unique_ptr<ggml_hip_pool>(new q4n_stack_pool(device));
+    return std::unique_ptr<ggml_hip_pool>(new qwen4exp_stack_pool(device));
 }
 
 // One scratch arena per (device, stream). The stack pool above relies on stream order to
@@ -210,7 +210,7 @@ std::mutex g_stream_pools_mutex;
 std::map<std::pair<int, hipStream_t>, std::unique_ptr<ggml_hip_pool>> g_stream_pools;
 } // anonymous namespace
 
-ggml_hip_pool & q4n_pool_for_stream(int device, hipStream_t stream) {
+ggml_hip_pool & qwen4exp_pool_for_stream(int device, hipStream_t stream) {
     const std::lock_guard<std::mutex> lock(g_stream_pools_mutex);
     auto & pool = g_stream_pools[{device, stream}];
     if (!pool) pool = ggml_backend_hip_context::new_pool_for_device(device, 0);
@@ -218,8 +218,8 @@ ggml_hip_pool & q4n_pool_for_stream(int device, hipStream_t stream) {
 }
 
 // The caller must have stopped every host submission and allocation on `stream` first: the
-// lock protects the map, not the pool references handed out by q4n_pool_for_stream.
-extern "C" void q4n_mmq_release_stream(hipStream_t stream) {
+// lock protects the map, not the pool references handed out by qwen4exp_pool_for_stream.
+extern "C" void qwen4exp_mmq_release_stream(hipStream_t stream) {
     const std::lock_guard<std::mutex> lock(g_stream_pools_mutex);
     for (auto it = g_stream_pools.begin(); it != g_stream_pools.end();) {
         if (it->first.second != stream) {
@@ -230,7 +230,7 @@ extern "C" void q4n_mmq_release_stream(hipStream_t stream) {
         // may still be running, so keep (leak) the arena rather than free memory in use.
         const hipError_t status = hipStreamSynchronize(stream);
         if (status != hipSuccess) {
-            fprintf(stderr, "q4n_mmq_release_stream: stream %p not synchronized (%s); keeping its scratch arena\n",
+            fprintf(stderr, "qwen4exp_mmq_release_stream: stream %p not synchronized (%s); keeping its scratch arena\n",
                     (void *) stream, hipGetErrorString(status));
             (void) it->second.release();
         }
@@ -250,4 +250,4 @@ ggml_backend_hip_context::~ggml_backend_hip_context() {
     // unique_ptr.).
 }
 
-}  // namespace q4n_mmq
+}  // namespace qwen4exp_mmq

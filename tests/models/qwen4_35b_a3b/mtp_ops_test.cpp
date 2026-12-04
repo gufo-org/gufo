@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "q4n_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_sampling.hpp"
@@ -636,11 +636,11 @@ void CheckQ4KDraftHead() {
            "draft head input");
   CheckHip(hipMemset(ids.get(), 0, kTokens * sizeof(std::int32_t)),
            "draft head ids");
-  if (q4n_mmq_moe_vec(12, device_q4.get(), device_x.get(), ids.get(),
+  if (qwen4exp_mmq_moe_vec(12, device_q4.get(), device_x.get(), ids.get(),
                       batch.get(), kRows, kCols, kTokens, 1, 1, nullptr) != 0)
     throw std::runtime_error("batched Q4_K draft head projection");
   for (int t = 0; t < kTokens; ++t)
-    if (q4n_mmq_moe_vec(12, device_q4.get(), device_x.get() + t * kCols,
+    if (qwen4exp_mmq_moe_vec(12, device_q4.get(), device_x.get() + t * kCols,
                         ids.get(), single.get() + t * kRows, kRows, kCols, 1, 1,
                         1, nullptr) != 0)
       throw std::runtime_error("single-row Q4_K draft head projection");
@@ -657,16 +657,16 @@ void CheckQ4KDraftHead() {
   // Executor::Dense projects the draft head with the dense kernel at 1..8
   // rows; every width must round each row like the routed single-row
   // projection, or a seeded sampled draft depends on concurrent sessions.
-  const std::size_t q8_row = q4n_mmq_q8_1_bytes(kTokens, kCols) / kTokens;
+  const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(kTokens, kCols) / kTokens;
   auto device_q8_1 = Allocate<std::uint8_t>(q8_row * kTokens);
   auto dense = Allocate<float>(std::size_t{kTokens} * kRows);
-  if (q4n_mmq_quantize_q8_1(device_x.get(), device_q8_1.get(), kTokens, kCols,
+  if (qwen4exp_mmq_quantize_q8_1(device_x.get(), device_q8_1.get(), kTokens, kCols,
                             nullptr) != 0)
     throw std::runtime_error("draft head input quantization");
   std::vector<float> got(std::size_t{kTokens} * kRows);
   for (int width = 1; width <= kTokens; ++width)
     for (int start = 0; start + width <= kTokens; start += width) {
-      if (q4n_mmq_q4_K_dense_vec_preq(
+      if (qwen4exp_mmq_q4_K_dense_vec_preq(
               device_q4.get(), device_q8_1.get() + start * q8_row, dense.get(),
               kRows, width, kCols, nullptr) != 0)
         throw std::runtime_error("dense Q4_K draft head projection");
@@ -721,7 +721,7 @@ void CheckQ4KSketch() {
   q::QuantizeQ8_0ToQ4K(device_q8.get(), device_q4.get(), kRows, kCols, nullptr);
   q::SketchQ4K(device_q4.get(), codes.get(), scales.get(), row_scales.get(),
                kRows, kCols, nullptr);
-  const std::size_t q8_row = q4n_mmq_q8_1_bytes(1, kCols);
+  const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(1, kCols);
   auto device_x = Allocate<float>(kCols);
   auto x_q8 = Allocate<std::uint8_t>(q8_row);
   auto exact = Allocate<float>(kRows);
@@ -751,17 +751,17 @@ void CheckQ4KSketch() {
     CheckHip(hipMemcpy(device_x.get(), x.data(), kCols * sizeof(float),
                        hipMemcpyHostToDevice),
              "sketch input");
-    if (q4n_mmq_quantize_q8_1(device_x.get(), x_q8.get(), 1, kCols, nullptr) !=
+    if (qwen4exp_mmq_quantize_q8_1(device_x.get(), x_q8.get(), 1, kCols, nullptr) !=
             0 ||
-        q4n_mmq_q4_K_dense_vec_preq(device_q4.get(), x_q8.get(), exact.get(),
+        qwen4exp_mmq_q4_K_dense_vec_preq(device_q4.get(), x_q8.get(), exact.get(),
                                     kRows, 1, kCols, nullptr) != 0 ||
-        q4n_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
+        qwen4exp_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
                                      row_scales.get(), device_q4.get(),
                                      x_q8.get(), approx.get(), counters.get(),
                                      kRows, kCols, -INFINITY, nullptr) != 0)
       throw std::runtime_error("sketch reference projections");
     for (int pass = 0; pass < 2; ++pass) {
-      if (q4n_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
+      if (qwen4exp_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
                                        row_scales.get(), device_q4.get(),
                                        x_q8.get(), mixed.get(), counters.get(),
                                        kRows, kCols, kMargin, nullptr) != 0)
@@ -798,7 +798,7 @@ void CheckQ4KSketch() {
       norm += double(e[r]) * e[r];
     }
     // An unbounded margin rescores every row, 32 per wave.
-    if (q4n_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
+    if (qwen4exp_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
                                      row_scales.get(), device_q4.get(),
                                      x_q8.get(), mixed.get(), counters.get(),
                                      kRows, kCols, INFINITY, nullptr) != 0)

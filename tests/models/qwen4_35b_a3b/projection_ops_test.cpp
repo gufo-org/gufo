@@ -14,7 +14,7 @@
 
 #include "src/families/qwen/vision/device_input.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
-#include "src/models/qwen4_35b_a3b/kernels/rocm/mmq/q4n_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
 
 namespace q = gufo::models::qwen4_35b_a3b::rocm;
@@ -531,9 +531,9 @@ void CheckRoutedQ8Placement() {
   CheckHip(hipMemcpy(di, ids.data(), ids.size() * sizeof(std::int32_t),
                      hipMemcpyHostToDevice),
            "routed Q8 upload");
-  q4n_mmq_set_routed_max_expert_rows(tokens);
-  q4n_mmq_set_routed_tile_cols(32);
-  if (q4n_mmq_q8_0_moe_raw(dw, dx, di, dy, rows, cols, tokens, experts, experts,
+  qwen4exp_mmq_set_routed_max_expert_rows(tokens);
+  qwen4exp_mmq_set_routed_tile_cols(32);
+  if (qwen4exp_mmq_q8_0_moe_raw(dw, dx, di, dy, rows, cols, tokens, experts, experts,
                            nullptr) != 0)
     throw std::runtime_error("routed Q8 placement projection failed");
   CheckHip(hipMemcpy(output.data(), dy, output.size() * sizeof(float),
@@ -571,14 +571,14 @@ void CheckRoutedQ8Placement() {
                     rows * sizeof(float)) != 0)
       throw std::runtime_error("routed Q8 output depends on row placement");
   }
-  q4n_mmq_set_routed_max_expert_rows(0);
-  q4n_mmq_set_routed_tile_cols(0);
+  qwen4exp_mmq_set_routed_max_expert_rows(0);
+  qwen4exp_mmq_set_routed_tile_cols(0);
   for (void* p : {dw, static_cast<void*>(dx), static_cast<void*>(dy),
                   static_cast<void*>(di)})
     CheckHip(hipFree(p), "routed Q8 free");
 }
 
-// Two streams quantize their activations into q4n_mmq scratch at the same
+// Two streams quantize their activations into qwen4exp_mmq scratch at the same
 // time. Each stream owns its scratch arena, so neither can overwrite the
 // other's activations while a launch is in flight.
 void CheckDenseAcrossStreams() {
@@ -600,7 +600,7 @@ void CheckDenseAcrossStreams() {
   CheckHip(hipMemcpy(d_x, x.data(), x.size() * 4, hipMemcpyHostToDevice),
            "upload");
   const auto dense = [&](int input, hipStream_t stream) {
-    if (q4n_mmq_q8_0_dense(d_w, d_x + input * batch * k,
+    if (qwen4exp_mmq_q8_0_dense(d_w, d_x + input * batch * k,
                            d_y + input * batch * m, static_cast<int>(m),
                            static_cast<int>(batch), static_cast<int>(k),
                            stream) != 0)
@@ -630,7 +630,7 @@ void CheckDenseAcrossStreams() {
       throw std::runtime_error("MMQ dense output depends on another stream");
   }
   for (auto stream : streams) {
-    q4n_mmq_release_stream(stream);
+    qwen4exp_mmq_release_stream(stream);
     CheckHip(hipStreamDestroy(stream), "stream destroy");
   }
   for (void* p : {d_w, static_cast<void*>(d_x), static_cast<void*>(d_y)})
@@ -659,7 +659,7 @@ void CheckArenaGrowth() {
   CheckHip(hipMemcpy(d_x, x.data(), x.size() * 4, hipMemcpyHostToDevice),
            "upload");
   const auto dense = [&](std::size_t batch, hipStream_t stream) {
-    if (q4n_mmq_q8_0_dense(d_w, d_x, d_y, static_cast<int>(m),
+    if (qwen4exp_mmq_q8_0_dense(d_w, d_x, d_y, static_cast<int>(m),
                            static_cast<int>(batch), static_cast<int>(k),
                            stream) != 0)
       throw std::runtime_error("MMQ dense failed");
@@ -679,7 +679,7 @@ void CheckArenaGrowth() {
     if (dense(large, stream) != want_large)
       throw std::runtime_error("MMQ dense differs after the arena grew");
   }
-  q4n_mmq_release_stream(stream);
+  qwen4exp_mmq_release_stream(stream);
   CheckHip(hipStreamDestroy(stream), "stream destroy");
   for (void* p : {d_w, static_cast<void*>(d_x), static_cast<void*>(d_y)})
     CheckHip(hipFree(p), "free");
@@ -707,7 +707,7 @@ void CheckArenaGraphReplay() {
   CheckHip(hipMemcpy(d_x, x.data(), x.size() * 4, hipMemcpyHostToDevice),
            "upload");
   const auto launch = [&](std::size_t batch, hipStream_t stream) {
-    if (q4n_mmq_q8_0_dense(d_w, d_x, d_y, static_cast<int>(m),
+    if (qwen4exp_mmq_q8_0_dense(d_w, d_x, d_y, static_cast<int>(m),
                            static_cast<int>(batch), static_cast<int>(k),
                            stream) != 0)
       throw std::runtime_error("MMQ dense failed");
@@ -766,7 +766,7 @@ void CheckArenaGraphReplay() {
     CheckHip(hipFree(d), "decoy free");
   CheckHip(hipGraphExecDestroy(replay), "graph free");
   CheckHip(hipGraphDestroy(graph), "graph definition free");
-  q4n_mmq_release_stream(stream);
+  qwen4exp_mmq_release_stream(stream);
   CheckHip(hipStreamDestroy(stream), "stream destroy");
   for (void* p : {d_w, static_cast<void*>(d_x), static_cast<void*>(d_y)})
     CheckHip(hipFree(p), "free");
@@ -805,7 +805,7 @@ double Run(std::size_t batch, std::size_t m, std::size_t k, std::uint32_t seed,
            "upload");
   CheckHip(hipMemset(d_w8, 0, batch * m * 4), "memset");
   CheckHip(hipMemset(d_f16, 0, batch * m * 4), "memset");
-  if (q4n_mmq_q8_0_dense(d_w, d_x, d_mmq, static_cast<int>(m),
+  if (qwen4exp_mmq_q8_0_dense(d_w, d_x, d_mmq, static_cast<int>(m),
                          static_cast<int>(batch), static_cast<int>(k),
                          nullptr) != 0) {
     throw std::runtime_error("MMQ dense failed");
@@ -1051,7 +1051,7 @@ void CheckDecodeGrouping(int rows, int cols, int grouped_tokens = 0) {
   if (!gate.blocks.empty())
     CheckHip(hipMalloc(&dg, gate.blocks.size() + 4096), "decode gate");
   CheckHip(hipMalloc(&dx, x.size() * sizeof(float)), "decode inputs");
-  CheckHip(hipMalloc(&dq, q4n_mmq_q8_1_bytes(tokens, cols)),
+  CheckHip(hipMalloc(&dq, qwen4exp_mmq_q8_1_bytes(tokens, cols)),
            "decode quantized inputs");
   CheckHip(hipMalloc(&out, (rows * tokens + 4) * sizeof(float)),
            "decode output");
@@ -1065,15 +1065,15 @@ void CheckDecodeGrouping(int rows, int cols, int grouped_tokens = 0) {
   CheckHip(
       hipMemcpy(dx, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice),
       "input upload");
-  if (q4n_mmq_quantize_q8_1(dx, dq, tokens, cols, nullptr))
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, tokens, cols, nullptr))
     throw std::runtime_error("decode input quantization failed");
   for (const bool gated : {false, true}) {
     if (gated && dg == nullptr)
       continue;
     for (int t = 0; t < tokens; ++t) {
       const auto* qrow = static_cast<const std::uint8_t*>(dq) +
-                         t * q4n_mmq_q8_1_bytes(1, cols);
-      if (q4n_mmq_q8_0_dense_vec_preq(dw, gated ? dg : nullptr, qrow,
+                         t * qwen4exp_mmq_q8_1_bytes(1, cols);
+      if (qwen4exp_mmq_q8_0_dense_vec_preq(dw, gated ? dg : nullptr, qrow,
                                       out + t * rows, rows, 1, cols, nullptr))
         throw std::runtime_error("scalar dense projection failed");
     }
@@ -1091,8 +1091,8 @@ void CheckDecodeGrouping(int rows, int cols, int grouped_tokens = 0) {
       // End every shape at the allocation boundary. Using a full shared
       // input buffer can hide overreads by a partially populated final wave.
       const auto* input = static_cast<const std::uint8_t*>(dq) +
-                          q4n_mmq_q8_1_bytes(tokens - n, cols);
-      if (q4n_mmq_q8_0_dense_vec_preq(dw, gated ? dg : nullptr, input, out,
+                          qwen4exp_mmq_q8_1_bytes(tokens - n, cols);
+      if (qwen4exp_mmq_q8_0_dense_vec_preq(dw, gated ? dg : nullptr, input, out,
                                       rows, n, cols, nullptr))
         throw std::runtime_error("batched dense projection failed");
       CheckHip(hipMemcpy(batch.data(), out, batch.size() * sizeof(float),
@@ -1122,7 +1122,7 @@ void CheckMtpOutputHead(float input_scale) {
   std::uint32_t seed = 31;
   for (auto& value : input)
     value = Uniform(&seed, 2.0F * input_scale);
-  std::vector<std::uint8_t> quantized(q4n_mmq_q8_1_bytes(1, cols));
+  std::vector<std::uint8_t> quantized(qwen4exp_mmq_q8_1_bytes(1, cols));
   void *dw = nullptr, *dq = nullptr;
   float *dx = nullptr, *dy = nullptr;
   CheckHip(hipMalloc(&dw, weights.blocks.size()), "MTP Q8 weights");
@@ -1137,7 +1137,7 @@ void CheckMtpOutputHead(float input_scale) {
   CheckHip(
       hipMemcpy(dy, output.data(), output.size() * 4, hipMemcpyHostToDevice),
       "guards");
-  if (q4n_mmq_quantize_q8_1(dx, dq, 1, cols, nullptr))
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, 1, cols, nullptr))
     throw std::runtime_error("MTP input quantization failed");
   hipStream_t stream;
   hipGraph_t graph;
@@ -1145,7 +1145,7 @@ void CheckMtpOutputHead(float input_scale) {
   CheckHip(hipStreamCreate(&stream), "MTP stream");
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal),
            "MTP capture");
-  if (q4n_mmq_q8_0_dense_vec_preq(dw, nullptr, dq, dy + 4, rows, 1, cols,
+  if (qwen4exp_mmq_q8_0_dense_vec_preq(dw, nullptr, dq, dy + 4, rows, 1, cols,
                                   stream))
     throw std::runtime_error("MTP Q8 head launch failed");
   CheckHip(hipStreamEndCapture(stream, &graph), "MTP capture end");
@@ -1298,7 +1298,7 @@ void CheckW8A8PassWidths(std::size_t m, std::size_t k, std::size_t wide,
 int main() {
   try {
     CheckHip(q::PrepareW8A8GemmWave64(), "prepare wide Q8 projection");
-    if (q4n_mmq_init(0) != 0)
+    if (qwen4exp_mmq_init(0) != 0)
       throw std::runtime_error("prepare quantized decode projections");
     CheckRoutedQ8Placement();
     CheckDenseAcrossStreams();

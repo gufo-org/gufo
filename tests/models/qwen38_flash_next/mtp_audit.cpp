@@ -18,7 +18,7 @@
 #include "src/models/qwen38_flash_next/cpu_ops.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include "src/models/qwen38_flash_next/kernels/rocm/mmq/qfn_mmq.h"
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/reference.hpp"
 
 namespace q = gufo::models::qwen38_flash_next;
@@ -106,7 +106,7 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   auto* head_input = arena.Make<float>(c.hidden_size);
   auto* logits = arena.Make<float>(c.vocab_size);
   auto* quantized =
-      arena.Make<std::uint8_t>(qfn_mmq_q8_1_bytes(1, c.hidden_size));
+      arena.Make<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(1, c.hidden_size));
   std::vector<float> all_logits(c.vocab_size), initial(c.HcDim());
   // Direct adversarial norm check: unequal HC magnitudes distinguish a
   // single 10240-wide denominator from four independent denominators.
@@ -208,9 +208,9 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       Hip(hipMemcpyAsync(head_input, gpu.head.data(),
                          gpu.head.size() * sizeof(float), hipMemcpyHostToDevice,
                          stream));
-      Require(qfn_mmq_quantize_q8_1(head_input, quantized, 1, c.hidden_size,
+      Require(qwen4exp_mmq_quantize_q8_1(head_input, quantized, 1, c.hidden_size,
                                     stream) == 0 &&
-                  qfn_mmq_q8_0_dense_vec_preq(device.output().data, nullptr,
+                  qwen4exp_mmq_q8_0_dense_vec_preq(device.output().data, nullptr,
                                               quantized, logits, c.vocab_size,
                                               1, c.hidden_size, stream) == 0,
               "full Q8 oracle projection failed");
