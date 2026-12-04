@@ -380,8 +380,15 @@ target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
 # For the fingerprint's SHA-256 (src/platform/crypto/sha256.hpp).
 target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
+# The compiler that built this binary, as diagnostics report it ("GCC 16.2.0").
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  set(GUFO_CXX_COMPILER "GCC ${CMAKE_CXX_COMPILER_VERSION}")
+else()
+  set(GUFO_CXX_COMPILER "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+endif()
 target_compile_definitions(gufo_diagnostics PRIVATE
-  GUFO_REVISION="${GUFO_REVISION}")
+  GUFO_REVISION="${GUFO_REVISION}"
+  GUFO_CXX_COMPILER="${GUFO_CXX_COMPILER}")
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_diagnostics PRIVATE
@@ -1655,7 +1662,9 @@ endfunction()
   set_tests_properties(linux_sysfs_test PROPERTIES LABELS "cpu;diagnostics")
 
   add_executable(bandwidth_test tests/runtime/diagnostics/bandwidth_test.cpp)
-  target_compile_definitions(bandwidth_test PRIVATE TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/diagnostics")
+  target_compile_definitions(bandwidth_test PRIVATE TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/diagnostics"
+    GUFO_TEST_EXPECTED_REVISION="${GUFO_REVISION}"
+    GUFO_TEST_EXPECTED_CXX_COMPILER="${GUFO_CXX_COMPILER}")
   target_link_libraries(bandwidth_test PRIVATE gufo_diagnostics)
 
   add_test(NAME bandwidth_test COMMAND bandwidth_test)
