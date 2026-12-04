@@ -1397,6 +1397,7 @@ bool HttpServer::start(std::string* error) {
   config.port = port_;
   config.max_request_body_bytes = options_.max_request_body_bytes;
   config.max_connections = options_.max_connections;
+  config.trust_forwarded_for = options_.trust_forwarded_for ? 1 : 0;
   config.sse_heartbeat_interval_ms =
       options_.sse_heartbeat_interval.count() > 0
           ? static_cast<std::uint64_t>(options_.sse_heartbeat_interval.count())

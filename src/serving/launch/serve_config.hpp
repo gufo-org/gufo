@@ -19,6 +19,7 @@ struct ServeServerConfig {
   int port = 8080;
   std::size_t session_count = 1;
   std::size_t max_connections = 16;
+  bool trust_forwarded_for = false;
   std::size_t max_request_body_bytes =
       static_cast<std::size_t>(8) * 1024 * 1024;
   /// `-v/--verbose`: shorthand for `--log-level=debug`.

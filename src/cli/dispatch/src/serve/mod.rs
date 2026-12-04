@@ -121,6 +121,7 @@ pub struct GufoCliServeServer {
     pub session_count: GufoCliUnsigned,
     pub max_connections: GufoCliUnsigned,
     pub max_request_bytes: GufoCliUnsigned,
+    pub trust_forwarded_for: bool,
     pub verbose: bool,
     /// `--log-level`, already checked.
     pub log_level: GufoCliString,
@@ -144,6 +145,7 @@ pub(crate) struct Server {
     pub session_count: Option<u64>,
     pub max_connections: Option<u64>,
     pub max_request_bytes: Option<u64>,
+    pub trust_forwarded_for: bool,
     pub verbose: bool,
     pub log_level: Option<Vec<u8>>,
 }
@@ -156,6 +158,7 @@ impl Server {
             session_count: unsigned(self.session_count),
             max_connections: unsigned(self.max_connections),
             max_request_bytes: unsigned(self.max_request_bytes),
+            trust_forwarded_for: self.trust_forwarded_for,
             verbose: self.verbose,
             log_level: string(&self.log_level),
         }
@@ -200,6 +203,7 @@ pub(crate) struct ServerOptions {
     session_count: Option<usize>,
     max_connections: usize,
     max_request_bytes: usize,
+    trust_forwarded_for: usize,
     log_level: usize,
     verbose: usize,
 }
@@ -234,6 +238,14 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         b"Server",
         Kind::Unsigned,
     );
+    let trust_forwarded_for = parser.add(
+        b"",
+        b"--trust-forwarded-for",
+        b"",
+        b"Use the first address in X-Forwarded-For as the client address",
+        b"Server",
+        Kind::Flag,
+    );
     let log_level =
         parser.add(b"", b"--log-level", b"LEVEL", LOG_LEVEL_HELP, b"Logging", Kind::Custom);
     let verbose = parser.add(b"-v", b"--verbose", b"", VERBOSE_HELP, b"Logging", Kind::Flag);
@@ -243,6 +255,7 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         session_count,
         max_connections,
         max_request_bytes,
+        trust_forwarded_for,
         log_level,
         verbose,
     }
@@ -273,6 +286,7 @@ impl ServerOptions {
             session_count: self.session_count.and_then(|index| parsed.unsigned(index)),
             max_connections: parsed.unsigned(self.max_connections),
             max_request_bytes: parsed.unsigned(self.max_request_bytes),
+            trust_forwarded_for: parsed.flag(self.trust_forwarded_for),
             verbose: parsed.flag(self.verbose),
             log_level: parsed.bytes(self.log_level),
         }

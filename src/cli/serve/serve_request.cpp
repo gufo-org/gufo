@@ -47,6 +47,7 @@ server::ServeServerConfig ServerOf(const GufoCliServeServer& options) {
   Set(options.session_count, &config.session_count);
   Set(options.max_connections, &config.max_connections);
   Set(options.max_request_bytes, &config.max_request_body_bytes);
+  config.trust_forwarded_for = options.trust_forwarded_for;
   config.verbose = options.verbose;
   if (options.log_level.set)
     config.log_level = server::LogLevelFromName(View(options.log_level.value));
