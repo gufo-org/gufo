@@ -2405,14 +2405,21 @@ void TestSlowConsumerOutputIsBoundedAndReclaimed() {
 void TestGeneratedOutputLimitAppliesWithoutStreaming() {
   auto control = std::make_shared<FakeControl>();
   control->device_usable = false;
+  control->accepts_prompt_context = true;
   auto scheduler = MakeScheduler(control, 1, {},
                                  {
                                      .max_output_bytes_per_request = 4,
                                  });
+  TextRequestMetadata metadata;
+  auto context = std::make_shared<ImageContext>();
+  const std::weak_ptr<const gufo::server::TextPromptContext> retained = context;
+  metadata.prompt_context = std::move(context);
+  auto request =
+      scheduler->Submit({7}, 3, 0.0F, {}, false, std::move(metadata));
 
   bool output_limit_reported = false;
   try {
-    (void)scheduler->Submit({7}, 3, 0.0F).Wait();
+    (void)request.Wait();
   } catch (const TextGenerationError& error) {
     output_limit_reported =
         error.code() == TextGenerationErrorCode::kOutputLimit;
@@ -2421,6 +2428,10 @@ void TestGeneratedOutputLimitAppliesWithoutStreaming() {
          "non-streaming generation obeys its output byte limit");
   Expect(control->device_probes == 0 && !scheduler->device_lost(),
          "a scheduler-classified failure never probes the device");
+  Expect(control->invalidations > 0,
+         "the output limit fails an admitted request");
+  Expect(retained.expired(),
+         "a retained failed handle does not retain its prompt resources");
 }
 
 void TestCompletedAbandonedStreamReleasesOutputBudget() {

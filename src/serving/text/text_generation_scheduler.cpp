@@ -937,7 +937,7 @@ struct TextGenerationScheduler::Impl {
       RecordRequestMetrics(request->result);
       PublishTerminal(request, {}, true);
     } catch (...) {
-      PublishTerminal(request, std::current_exception(), true);
+      CompleteFailure(request, std::current_exception());
     }
   }
 
@@ -959,6 +959,10 @@ struct TextGenerationScheduler::Impl {
         request->runner_request.Invalidate();
       }
     }
+    // Invalidation joins captures and releases the runner's context first.
+    // A lost-device runner must retain all of its resources until exit.
+    if (!request->runner_request)
+      request->prompt_context.reset();
     request->result.completion_tokens = request->result.tokens.size();
     LogDecodeProgress(request, true);
     PublishTerminal(request, std::move(failure), true);
