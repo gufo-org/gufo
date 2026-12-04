@@ -9491,9 +9491,8 @@ bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
     } else if (batch >= 1024 && m == 2048 && k == 4096) {
       hipLaunchKernelGGL((DenseF16GEMMKernel<kWideBM, kBN, 2, 8, 1, 4>), grid,
                          dim3(kThreads), 0, stream, w, x, out, batch, m, k);
-    } else if (batch >= 1024 &&
-               (((m == 16384 || m == 13312) && k == 2560) ||
-                ((m == 12288 || m == 9216) && k == 2048))) {
+    } else if (batch >= 1024 && (((m == 16384 || m == 13312) && k == 2560) ||
+                                 ((m == 12288 || m == 9216) && k == 2048))) {
       // Eight row groups reuse each weight fragment across all token tiles
       // and keep fewer weight fragments live. K accumulation is unchanged.
       hipLaunchKernelGGL((DenseF16GEMMKernel<kWideBM, kBN, 2, 8, 1>), grid,
