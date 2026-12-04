@@ -90,14 +90,14 @@ per request.
 
 ## Performance
 
-As of November 10, 2026, on Strix Halo with 128 GiB, streamed:
+As of December 4, 2026, on Strix Halo with 128 GiB, streamed:
 
 | Workload | Speed |
 | --- | --- |
-| Prefill, AR | 1,019.95 tokens/s |
-| Decode, one user, AR | 17.29 tokens/s |
-| Decode, one user, DSpark | 24.53 tokens/s |
-| Decode, 8 concurrent users, AR | 77.87 tokens/s in total |
+| Prefill, AR | 1,071.83 tokens/s |
+| Decode, one user, AR | 18.48 tokens/s |
+| Decode, one user, DSpark | 26.04 tokens/s |
+| Decode, 8 concurrent users, AR | 81.77 tokens/s in total |
 
 The [full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md)
 cover context depth, repetitive text and loading.

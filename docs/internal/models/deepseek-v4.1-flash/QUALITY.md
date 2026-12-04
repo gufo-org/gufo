@@ -110,3 +110,42 @@ official BF16 forward itself is 5.66% from its FP32 forward, and the GPU span
 
 Image positions route with the gates' image bias (`exp_probs_b_vl`), which
 the Unsloth GGUF carries, and take no Engram term.
+
+## Benchmark method
+
+[Benchmarks](BENCHMARKS.md) come from `tools/bench/model-bench.py` with
+[`artifacts/bench.json`](artifacts/bench.json): HTTP, greedy, seed 1,
+`--think off`. Gufo is `result/bin/gufo` from `nix build` at `94c194fb`
+(`.gufo-wrapped` SHA-256 `65289a32…`), served as `serve llm --think off
+--max-pending-per-client 8`, with `--speculative dspark --dspark-model` for
+DSpark. Experts stream because the model does not fit memory; no streaming
+option is passed.
+
+Files: Unsloth `UD-IQ2_XXS` at `dfcee0ec`, the five backbone shards and the
+`Q5_K` Engram as the sixth, on a Samsung 990 PRO; the expert-tails sidecar
+(`pack_expert_tails.py`) on a second NVMe drive; Lucebox's
+`DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf` at `ba58445f`. Tuned
+profile `accelerator-performance`, GPU DPM level `auto`, Tctl 47.5 °C before the
+first table. A fresh server per table; the expert cache starts cold, so each
+table's first rows include its warm-up.
+
+Deep-context prefill varies between runs of the same build by up to 15%
+(the extension at 32,768 tokens: 918 and 1,057 tok/s), so the single-user
+tables average three runs. Against the extension (0.7.0, same Gufo revision,
+same files), four alternated runs at 16,384-131,072 tokens differ by +0.1 to
++1.3% in prefill and −0.1 to +0.4% in decode.
+
+```sh
+FILES="--gguf DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf \
+  --dspark DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+python3 tools/bench/model-bench.py --model deepseek-v4.1-flash --gufo result/bin/gufo $FILES \
+  run --target gufo --fresh --repetitions 3 --table single-ar,single-dspark
+python3 tools/bench/model-bench.py --model deepseek-v4.1-flash --gufo result/bin/gufo $FILES \
+  run --target gufo --fresh --table multi-ar,multi-dspark,loading,memory \
+  --drop-caches "sync; echo 3 > /proc/sys/vm/drop_caches"
+python3 tools/bench/model-bench.py --model deepseek-v4.1-flash render
+```
+
+`multi-dspark` compares each completion with an isolated AR run; measure that
+reference first with a `--config` copy of `bench.json` whose `multi-dspark`
+has `"modes": ["ar"]` and `"concurrency": [1]`.
