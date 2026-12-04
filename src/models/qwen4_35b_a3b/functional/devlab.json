@@ -1,0 +1,93 @@
+{
+  "assets": {
+    "qwen4-35b-a3b": {
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "patterns": [
+        "UD-Q4_K_XL/*.gguf",
+        "mmproj-BF16.gguf"
+      ],
+      "required": [
+        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+        "mmproj-BF16.gguf"
+      ]
+    }
+  },
+  "models": {
+    "qwen4-35b-a3b-q4": {
+      "title": "Qwen4 35B-A3B Q4",
+      "category": "llm",
+      "asset": "qwen4-35b-a3b",
+      "target": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "projector": "mmproj-BF16.gguf",
+      "draft_asset": "qwen4-35b-a3b",
+      "draft": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "draft_option": "--mtp-model",
+      "mode": "mtp",
+      "sampling": "provider",
+      "cache_disk_bytes": 25769803776,
+      "settings": {
+        "cache-pressure": {
+          "cache_ram_bytes": 1073741824
+        }
+      },
+      "suites": [
+        "discovery",
+        "openai-count-tokens",
+        "messages-count-tokens",
+        "messages-image-counts",
+        "responses",
+        "stops",
+        "conversation",
+        "image-inputs",
+        "image-count",
+        "image-detail",
+        "structured",
+        "tool-streaming",
+        "reasoning-separator",
+        "tools",
+        "auto-tools",
+        "tool-agent",
+        "tool-agent-loop",
+        "tool-history",
+        "messages-tools",
+        "tool-native-types",
+        "tool-parameter-order",
+        "tool-type-unions",
+        "tool-schema-edges",
+        "sampling-ranges",
+        "logprobs",
+        "responses-logprobs",
+        "batch",
+        "long-context",
+        "state-edges",
+        "progress",
+        "stream-start",
+        "prefill-scheduling",
+        "metrics",
+        "cache-edits",
+        "cache-depth",
+        "cache-rotation",
+        "cache-concurrency",
+        "cache-shared-prefix",
+        "cache-bridge",
+        "cache-messages-loop",
+        "cache-stalls"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "id": "private-qwen4-35b-a3b",
+      "priority": 20,
+      "paths": [
+        "src/models/qwen4_35b_a3b/**",
+        "tests/models/qwen4_35b_a3b/**"
+      ],
+      "owners": [
+        "qwen4-35b-a3b-q4"
+      ]
+    }
+  ]
+}

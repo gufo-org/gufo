@@ -509,9 +509,11 @@ jobs:
           "$PWD\build\windows-release\vcpkg_installed\x64-windows-release\bin" >> $env:GITHUB_PATH
           "$PWD\build\windows-release" >> $env:GITHUB_PATH
 
+      # A cold Loom runtime build (a new hrx-system revision, before main
+      # caches it) takes about 50 minutes on its own.
       - name: Build application and test binaries
         id: build
-        timeout-minutes: 45
+        timeout-minutes: 75
         run: |
           $targets = @('gufo', 'gufo-server', 'component_text_cache_test', 'qwen38_flash_next_ngram_test', 'gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           # Release tags from before the in-tree NPU designs have no such target.

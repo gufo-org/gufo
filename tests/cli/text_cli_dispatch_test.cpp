@@ -23,6 +23,7 @@
 #include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 #include "tests/support/cli_command_line.hpp"
+#include "tests/support/temporary_directory.hpp"
 
 namespace {
 
@@ -716,21 +717,35 @@ namespace {
 class ChatBackend final : public gufo::server::TextGenerationBackend {
 public:
   std::vector<gufo::server::ChatRequest> requests;
+  std::vector<std::string> raw_prompts;
+  std::size_t max_tokens = 0;
+  gufo::sampling::SamplingConfig sampling;
 
   std::string model_id() const override { return "chat-fixture"; }
   bool ready() const override { return true; }
   std::size_t count_tokens(std::string_view) const override { return 0; }
-  Result complete(std::string_view, std::size_t,
-                  const gufo::sampling::SamplingConfig&,
-                  const CancellationCheck&, const TokenCallback&,
+  Result complete(std::string_view prompt, std::size_t limit,
+                  const gufo::sampling::SamplingConfig& config,
+                  const CancellationCheck&, const TokenCallback& on_token,
                   std::string_view, const std::vector<std::string>&, bool,
                   bool) override {
-    return {};
+    raw_prompts.emplace_back(prompt);
+    max_tokens = limit;
+    sampling = config;
+    Result result;
+    result.text = "raw answer";
+    if (on_token)
+      on_token(gufo::server::TokenPiece(result.text));
+    return result;
   }
-  Result chat(const gufo::server::ChatRequest&, std::size_t,
-              const gufo::sampling::SamplingConfig&, const CancellationCheck&,
-              const TokenCallback&) override {
-    return {};
+  Result chat(const gufo::server::ChatRequest& request, std::size_t limit,
+              const gufo::sampling::SamplingConfig& config,
+              const CancellationCheck&,
+              const TokenCallback& on_token) override {
+    requests.push_back(request);
+    max_tokens = limit;
+    sampling = config;
+    return Pending(requests.size(), true).Wait(on_token, {}, {});
   }
   std::shared_ptr<GenerationRequest> start_chat(
       const gufo::server::ChatRequest& request, std::size_t,
@@ -766,7 +781,110 @@ private:
   };
 };
 
+class ImageFiles {
+public:
+  ImageFiles() {
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+      const auto path = directory.path() / (std::to_string(i) + ".png");
+      std::ofstream(path, std::ios::binary)
+          .write(reinterpret_cast<const char*>(bytes[i].data()),
+                 static_cast<std::streamsize>(bytes[i].size()));
+      paths.push_back(path.string());
+    }
+  }
+
+  bool Matches(const gufo::ext::ChatMessage& message) const {
+    if (message.images.size() != bytes.size())
+      return false;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+      const auto& image = message.images[i];
+      if (image.offset != 0 || !image.bytes || *image.bytes != bytes[i] ||
+          image.detail != gufo::ext::ChatMessage::ImageDetail::kAuto)
+        return false;
+    }
+    return true;
+  }
+
+  TemporaryDirectory directory{"gufo-cli-images"};
+  const std::array<std::vector<std::uint8_t>, 2> bytes{
+      {{'a', 0, 'b'}, {0xff, 'c'}}};
+  std::vector<std::string> paths;
+};
+
 }  // namespace
+
+// The runner-only prompt boundary carries ordered images and request options,
+// while raw text still uses complete(). File failures must not reach a backend.
+bool CheckPromptSession() {
+  ChatBackend backend;
+  ImageFiles images;
+  gufo::ext::TextPromptOptions options;
+  options.prompt_text = "Compare";
+  options.system_prompt = "Be brief.";
+  options.image_paths = images.paths;
+  options.add_vision_id = true;
+  options.reasoning_mode = "off";
+  options.max_tokens = 23;
+  options.sampling.temperature = 0.25F;
+  options.sampling.seed = 7;
+  std::ostringstream out;
+  const auto result = gufo::cli::RunPromptSession(backend, options, out);
+  const bool images_ok =
+      backend.requests.size() == 1 && backend.raw_prompts.empty() &&
+      backend.requests[0].messages.size() == 2 &&
+      backend.requests[0].messages[0].role == gufo::ext::ChatRole::kSystem &&
+      backend.requests[0].messages[0].content == "Be brief." &&
+      backend.requests[0].messages[0].images.empty() &&
+      backend.requests[0].messages[1].role == gufo::ext::ChatRole::kUser &&
+      backend.requests[0].messages[1].content == "Compare" &&
+      images.Matches(backend.requests[0].messages[1]) &&
+      backend.requests[0].add_vision_id &&
+      backend.requests[0].reasoning.enabled == false &&
+      backend.max_tokens == 23 && backend.sampling.temperature == 0.25F &&
+      backend.sampling.seed == 7 && out.str() == result.text &&
+      result.text == "<think>why 1</think>Answer 1";
+  if (!images_ok)
+    return Fail("prompt", "images and prompt options must reach chat()");
+
+  options.image_paths = {(images.directory.path() / "missing.png").string()};
+  try {
+    gufo::cli::RunPromptSession(backend, options, out);
+    return Fail("prompt", "a missing image must fail before dispatch");
+  } catch (const std::runtime_error& error) {
+    if (std::string(error.what()).find(options.image_paths[0]) ==
+        std::string::npos)
+      return Fail("prompt", "an image read error must identify its path");
+  }
+  options.use_chat_template = false;
+  try {
+    gufo::cli::RunPromptSession(backend, options, out);
+    return Fail("prompt", "raw images must fail before dispatch");
+  } catch (const std::invalid_argument& error) {
+    if (std::string(error.what()) != "--raw cannot be used with --image")
+      return Fail("prompt", "raw images must have an explicit error");
+  }
+  if (backend.requests.size() != 1 || !backend.raw_prompts.empty())
+    return Fail("prompt", "invalid image requests must not reach a backend");
+
+  options.image_paths.clear();
+  options.add_vision_id = false;
+  out.str("");
+  gufo::cli::RunPromptSession(backend, options, out);
+  if (backend.raw_prompts != std::vector<std::string>{"Compare"} ||
+      backend.requests.size() != 1 || out.str() != "raw answer")
+    return Fail("prompt", "raw text must keep the complete() path");
+  options.use_chat_template = true;
+  options.system_prompt.clear();
+  options.reasoning_mode = "auto";
+  gufo::cli::RunPromptSession(backend, options, out);
+  const auto& text_request = backend.requests.back();
+  return text_request.messages.size() == 1 &&
+                 text_request.messages[0].content == "Compare" &&
+                 text_request.messages[0].images.empty() &&
+                 !text_request.add_vision_id && !text_request.reasoning.enabled
+             ? true
+             : Fail("prompt", "text-only chat defaults must be retained");
+}
 
 // `gufo chat` on a runner-only provider prints each streamed answer and keeps
 // the conversation, reasoning apart, for the next turn.
@@ -774,12 +892,21 @@ bool CheckChatSession() {
   ChatBackend backend;
   gufo::ext::TextPromptOptions options;
   options.system_prompt = "Be brief.";
-  std::istringstream in("first\n\nsecond\n/exit\nnever\n");
+  ImageFiles images;
+  options.image_paths = images.paths;
+  options.add_vision_id = true;
+  std::istringstream in("\nfirst\n\nsecond\n/exit\nnever\n");
   std::ostringstream out;
   std::size_t answers = 0;
   const int status = gufo::cli::RunChatSession(
       backend, options, in, out,
-      [&](const gufo::server::TextGenerationBackend::Result&) { ++answers; });
+      [&](const gufo::server::TextGenerationBackend::Result&) {
+        ++answers;
+        if (answers == 1) {
+          for (const auto& path : images.paths)
+            std::filesystem::remove(path);
+        }
+      });
   using Role = gufo::ext::ChatRole;
   const auto& requests = backend.requests;
   const auto is = [](const gufo::ext::ChatMessage& message, Role role,
@@ -790,18 +917,46 @@ bool CheckChatSession() {
   const bool ok =
       status == 0 && answers == 2 &&
       out.str() ==
-          "\n> <think>why 1</think>Answer 1\n\n> \n> <think>why "
+          "\n> \n> <think>why 1</think>Answer 1\n\n> \n> <think>why "
           "2</think>Answer 2\n\n> " &&
       requests.size() == 2 && requests[0].messages.size() == 2 &&
       is(requests[0].messages[0], Role::kSystem, "Be brief.") &&
       is(requests[0].messages[1], Role::kUser, "first") &&
-      requests[1].messages.size() == 4 &&
+      requests[0].add_vision_id && images.Matches(requests[0].messages[1]) &&
+      requests[1].messages.size() == 4 && requests[1].add_vision_id &&
+      images.Matches(requests[1].messages[1]) &&
       is(requests[1].messages[2], Role::kAssistant, "Answer 1", "why 1") &&
-      is(requests[1].messages[3], Role::kUser, "second");
+      is(requests[1].messages[3], Role::kUser, "second") &&
+      requests[1].messages[3].images.empty() &&
+      requests[0].messages[1].images[0].bytes ==
+          requests[1].messages[1].images[0].bytes;
   if (!ok)
     std::cerr << "chat output: " << out.str() << "\n";
   return ok ? true
-            : Fail("chat", "each streamed answer must be printed and kept");
+            : Fail("chat", "streamed history must retain first-turn images");
+}
+
+bool CheckChatImageErrors() {
+  ChatBackend backend;
+  ImageFiles images;
+  gufo::ext::TextPromptOptions options;
+  options.image_paths = {(images.directory.path() / "missing.png").string()};
+  std::istringstream in("first\n");
+  std::ostringstream out;
+  try {
+    gufo::cli::RunChatSession(backend, options, in, out);
+    return Fail("chat", "a missing first-turn image must fail before dispatch");
+  } catch (const std::runtime_error& error) {
+    if (std::string(error.what()).find(options.image_paths[0]) ==
+        std::string::npos)
+      return Fail("chat", "an image read error must identify its path");
+  }
+  std::istringstream exit("/exit\n");
+  return gufo::cli::RunChatSession(backend, options, exit, out) == 0 &&
+                 backend.requests.empty()
+             ? true
+             : Fail("chat",
+                    "exiting before the first turn must not read images");
 }
 
 int main(int argc, char** argv) {
@@ -863,7 +1018,9 @@ int main(int argc, char** argv) {
                               {runner_dir.string(), false},
                               {self_draft_dir.string(), true}});
   const bool unsized_ok =
-      CheckUnsizedTensors(command) && (command != "chat" || CheckChatSession());
+      CheckUnsizedTensors(command) &&
+      (command != "prompt" || CheckPromptSession()) &&
+      (command != "chat" || (CheckChatSession() && CheckChatImageErrors()));
   std::filesystem::remove(path);
   std::filesystem::remove(other_path);
   std::filesystem::remove(runner_path);

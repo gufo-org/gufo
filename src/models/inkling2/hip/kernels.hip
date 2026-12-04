@@ -1,5 +1,6 @@
 // Simple HIP kernels for Inkling 2 Mini. See kernels.hpp.
 // MIT. Dequantisation follows llama.cpp ggml-quants.c / ggml-common.h (MIT).
+#include <type_traits>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -500,10 +501,14 @@ __global__ void mix_k(MixStates st, const float* __restrict__ query, int nq,
 // every query's dot product (each sums lane-strided, in i order, then a wave
 // sum, as mix_k does), and the output loop issues all of its state loads at
 // once. Identical results.
+// H: the rows are written as F16 (and the inverse RMS summed from them).
+template<bool H = false>
 __global__ void __launch_bounds__(256)
     mix2304_k(MixStates st, const float* __restrict__ query, int nq, int dim,
-              float* __restrict__ out, float eps, float* __restrict__ inv_out,
+              void* __restrict__ outp, float eps, float* __restrict__ inv_out,
               int t_count) {
+  using OT = std::conditional_t<H, _Float16, float>;
+  OT* const out = static_cast<OT*>(outp);
   constexpr int D = 2304, M = D / kWave, R = D / 256;
   const int t = blockIdx.x;
   const int wid = threadIdx.x / kWave, lane = threadIdx.x % kWave;
@@ -514,10 +519,20 @@ __global__ void __launch_bounds__(256)
   const float fdim = static_cast<float>(dim);
   if (wid < st.n) {
     const float* xr = st.ptr[wid] + static_cast<size_t>(t) * D;
+    const _Float16* xh =
+        st.h16[wid] ? static_cast<const _Float16*>(st.h16[wid]) +
+                          static_cast<size_t>(t) * D
+                    : nullptr;
     float x[M];
+    if (xh) {
 #pragma unroll
-    for (int m = 0; m < M; ++m)
-      x[m] = xr[lane + kWave * m];
+      for (int m = 0; m < M; ++m)
+        x[m] = static_cast<float>(xh[lane + kWave * m]);
+    } else {
+#pragma unroll
+      for (int m = 0; m < M; ++m)
+        x[m] = xr[lane + kWave * m];
+    }
     float ss = 0.f;
 #pragma unroll
     for (int m = 0; m < M; ++m)
@@ -554,11 +569,20 @@ __global__ void __launch_bounds__(256)
   __syncthreads();
   float x[R][8];
 #pragma unroll
-  for (int r = 0; r < R; ++r)
+  for (int j = 0; j < 8; ++j)
+    if (j < st.n) {
+      const size_t e0 = static_cast<size_t>(t) * D + threadIdx.x;
+      if (st.h16[j]) {
+        const _Float16* hp = static_cast<const _Float16*>(st.h16[j]) + e0;
 #pragma unroll
-    for (int j = 0; j < 8; ++j)
-      if (j < st.n)
-        x[r][j] = st.ptr[j][static_cast<size_t>(t) * D + threadIdx.x + 256 * r];
+        for (int r = 0; r < R; ++r)
+          x[r][j] = static_cast<float>(hp[256 * r]);
+      } else {
+#pragma unroll
+        for (int r = 0; r < R; ++r)
+          x[r][j] = st.ptr[j][e0 + 256 * r];
+      }
+    }
   for (int q = 0; q < nq; ++q) {
     float c[8];
 #pragma unroll
@@ -571,18 +595,19 @@ __global__ void __launch_bounds__(256)
       for (int j = 0; j < 8; ++j)
         if (j < st.n)
           a = __fmaf_rn(c[j], x[r][j], a);
-      out[(static_cast<size_t>(t) * nq + q) * D + threadIdx.x + 256 * r] = a;
+      out[(static_cast<size_t>(t) * nq + q) * D + threadIdx.x + 256 * r] =
+          static_cast<OT>(a);
     }
   }
   if (inv_out) {
     __threadfence_block();
     __syncthreads();
     if (wid < nq) {
-      const float* o = out + (static_cast<size_t>(t) * nq + wid) * D;
+      const OT* o = out + (static_cast<size_t>(t) * nq + wid) * D;
       float v[M];
 #pragma unroll
       for (int m = 0; m < M; ++m)
-        v[m] = o[lane + kWave * m];
+        v[m] = static_cast<float>(o[lane + kWave * m]);
       float b = 0.f;
 #pragma unroll
       for (int m = 0; m < M; ++m)
@@ -853,10 +878,16 @@ void Conv(hipStream_t s, const float* x, const float* state, const float* w,
 }
 
 void Mix(hipStream_t s, const MixStates& states, const float* query, int nq,
-         int dim, int t_count, float* out, float eps, float* inv_out) {
+         int dim, int t_count, float* out, float eps, float* inv_out,
+         void* out16) {
   if (nq > 4 || states.n > 8)
     throw std::runtime_error("inkling2: mix too large");
-  if (dim == 2304)
+  if (out16) {
+    if (dim != 2304)
+      throw std::runtime_error("inkling2: F16 mix needs dim 2304");
+    mix2304_k<true><<<t_count, 256, 0, s>>>(states, query, nq, dim, out16, eps,
+                                            inv_out, t_count);
+  } else if (dim == 2304)
     mix2304_k<<<t_count, 256, 0, s>>>(states, query, nq, dim, out, eps, inv_out,
                                       t_count);
   else

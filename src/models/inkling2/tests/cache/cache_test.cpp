@@ -22,6 +22,7 @@
 #include <cstring>
 #include <fstream>
 #include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/transfer_pool.hpp>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -117,8 +118,20 @@ struct Checkpoint {
     }                                                                        \
   } while (0)
 
-Checkpoint Capture(i2::Inkling2CacheAdapter& a, gc::Slot& slot) {
-  NullStream st;
+// A stream for one adapter call: a lease of `pool`, like the serving
+// cache's, else a stream the adapter does not know.
+struct CallStream {
+  NullStream null;
+  std::unique_ptr<gufo::hip::TransferStream> lease;
+  explicit CallStream(gufo::hip::TransferPool* pool) {
+    if (pool != nullptr)
+      lease = pool->TryAcquire();
+  }
+  gc::Stream& get() { return lease ? static_cast<gc::Stream&>(*lease) : null; }
+};
+
+Checkpoint Capture(i2::Inkling2CacheAdapter& a, gc::Slot& slot,
+                   gufo::hip::TransferPool* pool = nullptr) {
   Checkpoint cp;
   cp.positions = a.Positions(slot);
   const auto comps = a.Components();
@@ -133,9 +146,10 @@ Checkpoint Capture(i2::Inkling2CacheAdapter& a, gc::Slot& slot) {
       // metadata
       for (std::size_t off = 0; off < d.state_bytes; off += 4096) {
         const auto n = std::min<std::size_t>(4096, d.state_bytes - off);
+        CallStream st(pool);
         auto c = a.CapturePrivatePiece(
             slot, d.id, off, std::span<std::byte>(cp.data[i]).subspan(off, n),
-            st);
+            st.get());
         REQUIRE(c.Wait() == gc::TransferResult::kSucceeded,
                 "private capture %zu", i);
       }
@@ -144,11 +158,12 @@ Checkpoint Capture(i2::Inkling2CacheAdapter& a, gc::Slot& slot) {
       // in 256-row chunks, like the cache
       for (gc::Rows r = lo; r < hi; r += 256) {
         const auto e = std::min<gc::Rows>(r + 256, hi);
+        CallStream st(pool);
         auto c = a.CopyRowsOut(
             slot, d.id, r, e,
             std::span<std::byte>(cp.data[i])
                 .subspan((r - lo) * d.row_bytes, (e - r) * d.row_bytes),
-            st);
+            st.get());
         REQUIRE(c.Wait() == gc::TransferResult::kSucceeded, "rows capture %zu",
                 i);
       }
@@ -157,9 +172,8 @@ Checkpoint Capture(i2::Inkling2CacheAdapter& a, gc::Slot& slot) {
   return cp;
 }
 
-void Restore(i2::Inkling2CacheAdapter& a, gc::Slot& slot,
-             const Checkpoint& cp) {
-  NullStream st;
+void Restore(i2::Inkling2CacheAdapter& a, gc::Slot& slot, const Checkpoint& cp,
+             gufo::hip::TransferPool* pool = nullptr) {
   a.BeginRestore(slot, cp.positions);
   const auto comps = a.Components();
   for (std::size_t i = 0; i < comps.size(); ++i) {
@@ -169,20 +183,22 @@ void Restore(i2::Inkling2CacheAdapter& a, gc::Slot& slot,
     if (d.kind == gc::ComponentKind::kPrivateState) {
       for (std::size_t off = 0; off < d.state_bytes; off += 4096) {
         const auto n = std::min<std::size_t>(4096, d.state_bytes - off);
+        CallStream st(pool);
         auto c = a.LoadPrivatePiece(
             slot, d.id, off,
-            std::span<const std::byte>(cp.data[i]).subspan(off, n), st);
+            std::span<const std::byte>(cp.data[i]).subspan(off, n), st.get());
         REQUIRE(c.Wait() == gc::TransferResult::kSucceeded, "private load %zu",
                 i);
       }
     } else {
       for (gc::Rows r = lo; r < hi; r += 256) {
         const auto e = std::min<gc::Rows>(r + 256, hi);
+        CallStream st(pool);
         auto c = a.CopyRowsIn(
             slot, d.id, r, e,
             std::span<const std::byte>(cp.data[i])
                 .subspan((r - lo) * d.row_bytes, (e - r) * d.row_bytes),
-            st);
+            st.get());
         REQUIRE(c.Wait() == gc::TransferResult::kSucceeded, "rows load %zu", i);
       }
     }
@@ -465,6 +481,25 @@ int main(int argc, char** argv) {
                "PASS restore: %zu continuation tokens identical (exact when "
                "the engine is deterministic, else within the noise floor)\n",
                tail);
+
+  {
+    // Through the serving cache's transfer leases (their streams; restores
+    // beside decode use the copy engine through the same overload): the same
+    // bytes come back and the continuation is unchanged.
+    gufo::hip::TransferPool pool(2);
+    auto slot_t = adapter.CreateSlot(guard);
+    Restore(adapter, *slot_t, cp, &pool);
+    auto& st = adapter.GetSession(*slot_t);
+    REQUIRE(st.position() == n && st.logits() == logits_at_n,
+            "a restore through transfer leases differs");
+    const auto again = Capture(adapter, *slot_t, &pool);
+    REQUIRE(again.positions == cp.positions && again.data == cp.data,
+            "a capture through transfer leases differs from the default one");
+    REQUIRE(Same(Run(eng, st, more), ref),
+            "logits after a transfer-lease restore differ");
+    std::fprintf(stderr,
+                 "PASS transfer leases: restore and capture identical\n");
+  }
 
   // restore into a slot that already holds another sequence (the cache reuses
   // slots)

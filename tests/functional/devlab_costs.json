@@ -271,6 +271,47 @@
         "tts-http": 15.0
       },
       "timing_s": 62
+    },
+    "qwen4-35b-a3b-q4": {
+      "load_s": 10,
+      "warm_load_s": 8,
+      "suites": {
+        "batch": 13.9,
+        "cache-bridge": 15.6,
+        "cache-concurrency": 32.3,
+        "cache-depth": 19.0,
+        "cache-edits": 9.8,
+        "cache-rotation": 18.2,
+        "cache-shared-prefix": 25.4,
+        "conversation": 8.6,
+        "discovery": 0.6,
+        "logprobs": 35.0,
+        "long-context": 11.8,
+        "messages-count-tokens": 3.3,
+        "messages-image-counts": 2.3,
+        "messages-tools": 2.2,
+        "metrics": 5.3,
+        "openai-count-tokens": 5.1,
+        "prefill-scheduling": 5.0,
+        "progress": 4.9,
+        "reasoning-separator": 3.7,
+        "responses": 1.5,
+        "responses-logprobs": 4.8,
+        "sampling-ranges": 3.9,
+        "state-edges": 5.8,
+        "stops": 6.9,
+        "stream-start": 13.1,
+        "structured": 14.3,
+        "tool-agent": 7.0,
+        "tool-agent-loop": 3.7,
+        "tool-history": 4.1,
+        "tool-native-types": 15.2,
+        "tool-parameter-order": 7.5,
+        "tool-schema-edges": 13.1,
+        "tool-streaming": 24.8,
+        "tool-type-unions": 3.2,
+        "tools": 23.2
+      }
     }
   }
 }

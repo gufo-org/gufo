@@ -135,6 +135,7 @@ gufo_extension_target(
     tests/cache/cache_test.cpp
   LINK_LIBRARIES
     gufo_inkling2_hip
+    hip::host
 )
 
 if(TARGET inkling2_probe_test)

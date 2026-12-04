@@ -174,12 +174,20 @@ public:
   [[nodiscard]] std::size_t session_bytes() const;
   /// The part of session_bytes() in demand-mapped regions (0 without them).
   [[nodiscard]] std::size_t demand_mapped_bytes() const;
-  /// Tokens of one prefill pass. A pass costs about 115 ms however few tokens
-  /// it carries (every routed expert is dequantised once per visit), so wider
-  /// passes are faster per token; the activations and every session's window
-  /// rings grow with it. Prefill is bit-identical for any split.
-  static constexpr std::uint32_t kUbatch = 4096;
+  /// Most tokens of one prefill pass. A pass costs about 115 ms however few
+  /// tokens it carries (every routed expert is dequantised once per visit), so
+  /// wider passes are faster per token; the activations and every session's
+  /// window rings grow with it. Prefill is bit-identical for any split.
+  static constexpr std::uint32_t kUbatch = 6144;
+  /// Tokens of a pass that is not the last: a remainder of up to kUbatch
+  /// tokens runs as one pass instead of a full pass plus a short one.
+  static constexpr std::uint32_t kPassStride = 4096;
   [[nodiscard]] std::uint32_t ubatch() const { return ubatch_; }
+  /// Tokens of the next pass when `remaining` tokens are left to prefill.
+  [[nodiscard]] std::size_t NextPass(std::size_t remaining) const {
+    return remaining <= ubatch_ ? remaining
+                                : std::min<std::size_t>(kPassStride, ubatch_);
+  }
   [[nodiscard]] std::uint32_t max_context() const { return max_context_; }
   /// Rows of one sliding-window ring (window + ubatch; the window of a
   /// DFlash2 drafter's layers, 2048, when one is attached, else 1024); the

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <gufo/ext/transfer_pool.hpp>
 #include <stdexcept>
 
 namespace gufo::models::inkling2 {
@@ -25,6 +26,23 @@ private:
 };
 cache::Completion Done(TransferResult r = TransferResult::kSucceeded) {
   return cache::Completion(std::make_unique<DoneSignal>(r));
+}
+
+// Runs `submit` with the cache's transfer lease (null for any other stream)
+// and returns its copies' completion: the lease's, which the cache waits for
+// before reusing the buffers, or Done() once default-stream copies were waited
+// for. A failed submission waits for what it queued before rethrowing.
+template<class F>
+cache::Completion Submit(cache::Stream& stream, F&& submit) {
+  auto* transfer = dynamic_cast<gufo::hip::TransferStream*>(&stream);
+  try {
+    submit(transfer);
+  } catch (...) {
+    if (transfer != nullptr)
+      (void)transfer->Synchronize();
+    throw;
+  }
+  return transfer != nullptr ? transfer->Complete() : Done();
 }
 
 // Adapted from Gufo (MIT), src/models/qwen/continuation_adapter.cpp (v0.35.0,
@@ -186,7 +204,9 @@ std::vector<Rows> Inkling2CacheAdapter::PlanPrefill(const cache::Slot& slot,
     throw std::invalid_argument("invalid Inkling 2 prefill plan");
   std::vector<Rows> plan;
   while (first < end) {
-    first += std::min<Rows>(end - first, plan_step_);
+    first +=
+        std::min<Rows>({end - first, plan_step_,
+                        static_cast<Rows>(engine_->NextPass(end - first))});
     plan.push_back(first);
   }
   return plan;
@@ -195,10 +215,9 @@ std::vector<Rows> Inkling2CacheAdapter::PlanPrefill(const cache::Slot& slot,
 // ---- capture
 // ---------------------------------------------------------------------------------
 
-void Inkling2CacheAdapter::CapturePrivateInto(const Inkling2Slot& slot,
-                                              const StateComponent& c,
-                                              std::size_t offset,
-                                              std::span<std::byte> out) const {
+void Inkling2CacheAdapter::CapturePrivateInto(
+    const Inkling2Slot& slot, const StateComponent& c, std::size_t offset,
+    std::span<std::byte> out, hip::TransferStream* transfer) const {
   const auto& session = slot.session();
   const auto total = c.descriptor.state_bytes;
   if (offset > total || out.size() > total - offset)
@@ -252,7 +271,7 @@ void Inkling2CacheAdapter::CapturePrivateInto(const Inkling2Slot& slot,
       if (bv != nullptr && bv->cp->conv != nullptr) {
         SessionStateAccess::DeviceBytesOut(
             reinterpret_cast<const std::byte*>(bv->cp->conv) + offset,
-            out.size(), out.data());
+            out.size(), out.data(), transfer);
         break;
       }
       // Copy only the visits the piece touches.
@@ -263,7 +282,7 @@ void Inkling2CacheAdapter::CapturePrivateInto(const Inkling2Slot& slot,
         const std::size_t n =
             std::min(out.size() - done, kConvBytesPerVisit - inner);
         SessionStateAccess::ConvVisitOut(session, static_cast<std::uint32_t>(v),
-                                         inner, n, out.data() + done);
+                                         inner, n, out.data() + done, transfer);
         done += n;
       }
       break;
@@ -272,9 +291,10 @@ void Inkling2CacheAdapter::CapturePrivateInto(const Inkling2Slot& slot,
       if (bv != nullptr && bv->cp->draft_f != nullptr)
         SessionStateAccess::DeviceBytesOut(
             reinterpret_cast<const std::byte*>(bv->cp->draft_f) + offset,
-            out.size(), out.data());
+            out.size(), out.data(), transfer);
       else
-        SessionStateAccess::DraftFOut(session, offset, out.size(), out.data());
+        SessionStateAccess::DraftFOut(session, offset, out.size(), out.data(),
+                                      transfer);
       break;
     default:
       throw std::invalid_argument("component is not private state");
@@ -283,7 +303,7 @@ void Inkling2CacheAdapter::CapturePrivateInto(const Inkling2Slot& slot,
 
 cache::Completion Inkling2CacheAdapter::CapturePrivate(
     const cache::Slot& slot, cache::ComponentId id, std::span<std::byte> bytes,
-    cache::Stream&) {
+    cache::Stream& stream) {
   const auto& c = layout_.Component(id);
   if (c.descriptor.kind != cache::ComponentKind::kPrivateState ||
       bytes.size() != c.descriptor.state_bytes)
@@ -292,13 +312,14 @@ cache::Completion Inkling2CacheAdapter::CapturePrivate(
   if (!s.IsValid())
     throw std::logic_error("cannot read an invalid Inkling 2 slot");
   engine_->Synchronize();
-  CapturePrivateInto(s, c, 0, bytes);
-  return Done();
+  return Submit(stream, [&](hip::TransferStream* transfer) {
+    CapturePrivateInto(s, c, 0, bytes, transfer);
+  });
 }
 
 cache::Completion Inkling2CacheAdapter::CapturePrivatePiece(
     const cache::Slot& slot, cache::ComponentId id, std::size_t offset,
-    std::span<std::byte> bytes, cache::Stream&) {
+    std::span<std::byte> bytes, cache::Stream& stream) {
   auto& s = AsSlot(const_cast<cache::Slot&>(slot));
   if (!s.IsValid())
     throw std::logic_error("cannot read an invalid Inkling 2 slot");
@@ -306,15 +327,16 @@ cache::Completion Inkling2CacheAdapter::CapturePrivatePiece(
   if (c.descriptor.kind != cache::ComponentKind::kPrivateState)
     throw std::invalid_argument("component is not private state");
   engine_->Synchronize();
-  CapturePrivateInto(s, c, offset, bytes);
-  return Done();
+  return Submit(stream, [&](hip::TransferStream* transfer) {
+    CapturePrivateInto(s, c, offset, bytes, transfer);
+  });
 }
 
 cache::Completion Inkling2CacheAdapter::CopyRowsOut(const cache::Slot& slot,
                                                     cache::ComponentId id,
                                                     Rows first, Rows end,
                                                     std::span<std::byte> bytes,
-                                                    cache::Stream&) {
+                                                    cache::Stream& stream) {
   auto& s = AsSlot(const_cast<cache::Slot&>(slot));
   if (!s.IsValid())
     throw std::logic_error("cannot read an invalid Inkling 2 slot");
@@ -334,9 +356,10 @@ cache::Completion Inkling2CacheAdapter::CopyRowsOut(const cache::Slot& slot,
   if (first == end)
     return Done();
   engine_->Synchronize();
-  SessionStateAccess::RowsOut(s.session(), c.visit, c.part == Part::kValue,
-                              first, end, bytes.data());
-  return Done();
+  return Submit(stream, [&](hip::TransferStream* transfer) {
+    SessionStateAccess::RowsOut(s.session(), c.visit, c.part == Part::kValue,
+                                first, end, bytes.data(), transfer);
+  });
 }
 
 std::span<const std::byte> Inkling2CacheAdapter::BorrowRowsView(
@@ -397,7 +420,7 @@ void Inkling2CacheAdapter::BeginRestore(
 
 cache::Completion Inkling2CacheAdapter::CopyRowsIn(
     cache::Slot& slot, cache::ComponentId id, Rows first, Rows end,
-    std::span<const std::byte> bytes, cache::Stream&) {
+    std::span<const std::byte> bytes, cache::Stream& stream) {
   auto& s = AsSlot(slot);
   if (!s.restoring || s.failed)
     throw std::logic_error("Inkling 2 load requires an unfailed restore");
@@ -410,13 +433,17 @@ cache::Completion Inkling2CacheAdapter::CopyRowsIn(
     if (first > end || end > hi || (first < end && first < lo) ||
         bytes.size() != (end - first) * kKvRowBytes)
       throw std::invalid_argument("invalid Inkling 2 row restore");
-    if (first < end) {
+    if (first == end)
+      return Done();
+    auto done = Submit(stream, [&](hip::TransferStream* transfer) {
       SessionStateAccess::RowsIn(s.session(), c.visit, c.part == Part::kValue,
-                                 first, end, bytes.data());
+                                 first, end, bytes.data(), transfer);
+    });
+    {
       const std::lock_guard lock(s.restore_mutex);
       s.coverage[id.value - 1].emplace_back(first, end);
     }
-    return Done();
+    return done;
   } catch (...) {
     s.failed = true;
     throw;
@@ -438,7 +465,7 @@ cache::Completion Inkling2CacheAdapter::LoadPrivate(
 
 cache::Completion Inkling2CacheAdapter::LoadPrivatePiece(
     cache::Slot& slot, cache::ComponentId id, std::size_t offset,
-    std::span<const std::byte> bytes, cache::Stream&) {
+    std::span<const std::byte> bytes, cache::Stream& stream) {
   auto& s = AsSlot(slot);
   if (!s.restoring || s.failed)
     throw std::logic_error("Inkling 2 load requires an unfailed restore");
@@ -448,41 +475,43 @@ cache::Completion Inkling2CacheAdapter::LoadPrivatePiece(
     if (c.descriptor.kind != cache::ComponentKind::kPrivateState ||
         offset > total || bytes.size() > total - offset)
       throw std::invalid_argument("invalid Inkling 2 private piece");
-    switch (c.part) {
-      case Part::kMeta:
-        std::memcpy(reinterpret_cast<std::byte*>(&s.meta) + offset,
-                    bytes.data(), bytes.size());
-        break;
-      case Part::kLogits:
-        std::memcpy(reinterpret_cast<std::byte*>(s.logits.data()) + offset,
-                    bytes.data(), bytes.size());
-        break;
-      case Part::kConv: {
-        std::size_t done = 0;
-        while (done < bytes.size()) {
-          const std::size_t at = offset + done, v = at / kConvBytesPerVisit,
-                            inner = at % kConvBytesPerVisit;
-          const std::size_t n =
-              std::min(bytes.size() - done, kConvBytesPerVisit - inner);
-          SessionStateAccess::ConvVisitIn(s.session(),
-                                          static_cast<std::uint32_t>(v), inner,
-                                          n, bytes.data() + done);
-          done += n;
+    auto done = Submit(stream, [&](hip::TransferStream* transfer) {
+      switch (c.part) {
+        case Part::kMeta:
+          std::memcpy(reinterpret_cast<std::byte*>(&s.meta) + offset,
+                      bytes.data(), bytes.size());
+          break;
+        case Part::kLogits:
+          std::memcpy(reinterpret_cast<std::byte*>(s.logits.data()) + offset,
+                      bytes.data(), bytes.size());
+          break;
+        case Part::kConv: {
+          std::size_t done = 0;
+          while (done < bytes.size()) {
+            const std::size_t at = offset + done, v = at / kConvBytesPerVisit,
+                              inner = at % kConvBytesPerVisit;
+            const std::size_t n =
+                std::min(bytes.size() - done, kConvBytesPerVisit - inner);
+            SessionStateAccess::ConvVisitIn(
+                s.session(), static_cast<std::uint32_t>(v), inner, n,
+                bytes.data() + done, transfer);
+            done += n;
+          }
+          break;
         }
-        break;
+        case Part::kDraftF:
+          SessionStateAccess::DraftFIn(s.session(), offset, bytes.size(),
+                                       bytes.data(), transfer);
+          break;
+        default:
+          throw std::invalid_argument("component is not private state");
       }
-      case Part::kDraftF:
-        SessionStateAccess::DraftFIn(s.session(), offset, bytes.size(),
-                                     bytes.data());
-        break;
-      default:
-        throw std::invalid_argument("component is not private state");
-    }
+    });
     if (!bytes.empty()) {
       const std::lock_guard lock(s.restore_mutex);
       s.coverage[id.value - 1].emplace_back(offset, offset + bytes.size());
     }
-    return Done();
+    return done;
   } catch (...) {
     s.failed = true;
     throw;

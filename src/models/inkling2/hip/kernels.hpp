@@ -61,9 +61,15 @@ void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
 struct MixStates {
   const float* ptr[8];
   int n;
+  /// Optional F16 copies of the states ([T][dim] _Float16), read instead of
+  /// `ptr` (dim 2304).
+  const void* h16[8] = {};
 };
+/// `out16`: write the rows as F16 there instead of `out` (dim 2304; the
+/// inverse RMS is then summed from the F16 values).
 void Mix(hipStream_t s, const MixStates& states, const float* query, int nq,
-         int dim, int t_count, float* out, float eps, float* inv_out = nullptr);
+         int dim, int t_count, float* out, float eps, float* inv_out = nullptr,
+         void* out16 = nullptr);
 
 /// tau[t] = 1 + alpha * ln(max(1, (pos0 + t + 1) / floor)).
 void LogScale(hipStream_t s, float* tau, int pos0, int t_count, float floor_,

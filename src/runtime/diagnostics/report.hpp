@@ -74,7 +74,7 @@ private:
   void RecomputeStatus();
 
   std::string schema_version_{"1.0.0"};
-  std::string engine_revision_{"0.1.0"};
+  std::string engine_revision_{BuildRevision()};
   std::string timestamp_;
   DiagnosticStatus overall_status_{DiagnosticStatus::kPass};
   std::vector<DiagnosticCheck> checks_;

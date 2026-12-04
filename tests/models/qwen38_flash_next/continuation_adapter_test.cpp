@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -15,9 +16,11 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/models/qwen38_flash_next/dflash2.hpp"
 #include "src/runtime/cache/slot.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
@@ -28,6 +31,7 @@ namespace sampling = gufo::sampling;
 void FailNextResetSubmission();
 void FailNextTransferWait();
 void LimitReportedDeviceFree(std::size_t bytes);
+hipStream_t LastCaptureStream();
 namespace {
 void Require(bool ok, const std::string& message) {
   if (!ok)
@@ -1083,8 +1087,106 @@ void CheckLearnedDraftPolicy(const std::shared_ptr<qfn::Model>& model) {
   SameLogits(live, restored);
   std::cout << "MTP,learned_draft_policy,PASS\n";
 }
+/// The scheduler captures a parked DFlash2 session's snapshot on a worker
+/// while it records another session's decode graph on the shared execution
+/// stream. The capture must not operate on that stream: it once synchronized
+/// it for the drafter window, which failed the peer's graph as unjoined work
+/// and left the stream capturing, failing every later request. Here a peer
+/// thread holds a capture open on the stream the decode recorded its graphs
+/// on, for the whole snapshot.
+void CheckPeerGraphCapture(const std::shared_ptr<qfn::Model>& model) {
+  gufo::hip::TransferPool streams(2);
+  qfn::ContinuationAdapter adapter(model, gufo::core::SessionMode::kSpeculative,
+                                   4096, {'p', 'e', 'e', 'r'});
+  Guard source_guard, destination_guard;
+  auto source = adapter.CreateSlot(source_guard);
+  auto destination = adapter.CreateSlot(destination_guard);
+  auto& live = adapter.GetSession(*source);
+  auto& restored = adapter.GetSession(*destination);
+  std::string error;
+  const auto prompt = model->Tokenize(
+      "Continue the list with ten more entries: red, blue, red, blue,");
+  Require(live.Sync(prompt, &error), error);
+  (void)Decode(live, 48);
+  const hipStream_t execution = LastCaptureStream();
+  Require(execution != nullptr, "decode recorded no graph");
+
+  std::atomic<int> phase{0};
+  hipError_t begun = hipErrorUnknown, ended = hipErrorUnknown;
+  hipGraph_t graph = nullptr;
+  std::thread peer([&] {
+    begun = hipStreamBeginCapture(execution, hipStreamCaptureModeThreadLocal);
+    phase = 1;
+    phase.notify_all();
+    phase.wait(1);
+    if (begun == hipSuccess)
+      ended = hipStreamEndCapture(execution, &graph);
+  });
+  phase.wait(0);
+  std::optional<Checkpoint> checkpoint;
+  std::string failure;
+  try {
+    checkpoint = Capture(adapter, *source, streams);
+  } catch (const std::exception& e) {
+    failure = e.what();
+  }
+  phase = 2;
+  phase.notify_all();
+  peer.join();
+  if (graph != nullptr)
+    (void)hipGraphDestroy(graph);
+  hipStreamCaptureStatus status = hipStreamCaptureStatusActive;
+  Require(hipStreamIsCapturing(execution, &status) == hipSuccess &&
+              status == hipStreamCaptureStatusNone,
+          "the execution stream was left capturing");
+  Require(failure.empty(),
+          "snapshot beside a peer's graph capture failed: " + failure);
+  Require(begun == hipSuccess && ended == hipSuccess,
+          std::string("the peer's graph capture failed: ") +
+              hipGetErrorString(begun == hipSuccess ? ended : begun));
+
+  // The drafter window was captured live, not skipped.
+  bool window = false;
+  for (std::size_t i = 0; i < adapter.Components().size(); ++i) {
+    const auto& bytes = checkpoint->bytes[i];
+    if (adapter.Components()[i].row_bytes != 0 ||
+        bytes.size() != qfn::Dflash2::kWindowBytes)
+      continue;
+    qfn::Dflash2::WindowHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    window = header.magic == qfn::Dflash2::kWindowMagic && header.rows != 0;
+  }
+  Require(window, "the snapshot held no live drafter window");
+  Load(adapter, *destination, *checkpoint, streams);
+  Require(adapter.Validate(*destination, checkpoint->positions),
+          "DFlash2 checkpoint rejected");
+  SameLogits(live, restored);
+  Require(Decode(live, 32) == Decode(restored, 32),
+          "restored DFlash2 session diverged");
+  std::cout << "DFlash2,peer_graph_capture,PASS\n";
+}
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--peer-capture-only") {
+    const char* first = std::getenv("QWEN38_FLASH_NEXT_MODEL");
+    const char* dflash = std::getenv("QWEN38_FLASH_NEXT_DFLASH_MODEL");
+    if (!first || !*first || !dflash || !*dflash) {
+      std::cerr << "QWEN38_FLASH_NEXT_MODEL and "
+                   "QWEN38_FLASH_NEXT_DFLASH_MODEL are not set; skipping\n";
+      return 77;
+    }
+    try {
+      std::string error;
+      auto model = qfn::Model::Load(
+          first, {.max_context = 16384, .dflash_model_path = dflash}, &error);
+      Require(bool(model), error);
+      CheckPeerGraphCapture(model);
+      return 0;
+    } catch (const std::exception& e) {
+      std::cerr << e.what() << '\n';
+      return 1;
+    }
+  }
   // ctest runs the in-pass checks with the model named by the environment and
   // skips them without it.
   std::array<char*, 6> from_env{};

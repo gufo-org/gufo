@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -461,6 +462,64 @@ void TestTokenizerJsonMatchesGguf() {
          "a repeated identical added token loads: " + err);
 }
 
+// Qwen4 encodes a piece that is a vocabulary entry as that entry, even where
+// no merge chain reaches it (tiktoken; tokenizer.json `ignore_merges`).
+void TestQwen4IgnoreMerges() {
+  using gufo::tokenization::QwenTokenizer;
+  using gufo::tokenization::TokenId;
+  const auto from_gguf = [](std::string_view pre) {
+    GgufTokenizerBuilder builder;
+    builder.AddMetadataString("tokenizer.ggml.model", "gpt2");
+    builder.AddMetadataString("tokenizer.ggml.pre", pre);
+    builder.AddMetadataStringArray("tokenizer.ggml.tokens",
+                                   {"a", "b", "c", "ab", "abc"});
+    builder.AddMetadataStringArray("tokenizer.ggml.merges", {"a b"});
+    auto binary = builder.Build();
+    std::string err;
+    auto reader =
+        gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+    Expect(reader != nullptr, "tokenizer GGUF opens: " + err);
+    auto tokenizer = QwenTokenizer::CreateFromGguf(*reader, &err);
+    Expect(tokenizer != nullptr, "tokenizer GGUF loads: " + err);
+    return tokenizer;
+  };
+  const auto qwen4 = from_gguf("qwen4");
+  Expect(qwen4->Encode("abc") == std::vector<TokenId>({4}),
+         "Qwen4 takes a whole vocabulary piece");
+  Expect(qwen4->Encode("abca") == std::vector<TokenId>({3, 2, 0}),
+         "Qwen4 merges a piece that is not an entry");
+  Expect(from_gguf("qwen35")->Encode("abc") == std::vector<TokenId>({3, 2}),
+         "Qwen3.5 merges every piece");
+
+  // The same pipeline from tokenizer.json: no normalizer, ignore_merges.
+  std::string json = TokenizerJsonWith(R"("aÍ ¡",)", "");
+  const auto replace = [&](std::string_view from, std::string_view to) {
+    const auto at = json.find(from);
+    Expect(at != std::string::npos, "fixture holds " + std::string(from));
+    json.replace(at, from.size(), to);
+  };
+  std::string err;
+  const auto merges_only =
+      QwenTokenizer::CreateFromTokenizerJson(json, kTokenizerJsonVocabSize);
+  replace(R"("normalizer":{"type":"NFC"})", R"("normalizer":null)");
+  replace(R"("ignore_merges":false)", R"("ignore_merges":true)");
+  const auto ignore_merges = QwenTokenizer::CreateFromTokenizerJson(
+      json, kTokenizerJsonVocabSize, &err);
+  Expect(merges_only != nullptr && ignore_merges != nullptr,
+         "the Qwen4 tokenizer.json pipeline loads: " + err);
+  Expect(merges_only->Encode("a\u0361") == std::vector<TokenId>({9, 6}) &&
+             ignore_merges->Encode("a\u0361") == std::vector<TokenId>({10}),
+         "tokenizer.json ignore_merges takes a whole vocabulary piece");
+  Expect(ignore_merges->Encode("ba\u0361") == std::vector<TokenId>({1, 9, 6}),
+         "tokenizer.json ignore_merges merges a piece that is not an entry");
+  replace(R"([\\p{L}\\p{M}]+)", R"(\\p{L}+)");
+  replace(R"([^\\s\\p{L}\\p{M}\\p{N}]+)", R"([^\\s\\p{L}\\p{N}]+)");
+  Expect(QwenTokenizer::CreateFromTokenizerJson(json, kTokenizerJsonVocabSize,
+                                                &err) == nullptr &&
+             err.find("Qwen3.5 pattern") != std::string::npos,
+         "ignore_merges with the Qwen3 split is refused: " + err);
+}
+
 // Every file this tokenizer cannot encode exactly as the reference fails.
 void TestTokenizerJsonRejectsUnsupported() {
   using gufo::tokenization::QwenTokenizer;
@@ -663,6 +722,54 @@ void TestQwen3SplitGoldens() {
   Expect(differing >= 5, "the goldens include cases the two splits tell apart");
 }
 
+// Ids from Qwen's reference encoder (tiktoken) for Qwen4-35B-A3B vocabulary
+// entries that merge-list BPE splits. Set GUFO_QWEN4_GGUF to the model's GGUF
+// (its first shard) and, optionally, GUFO_QWEN4_TOKENIZER_JSON to the
+// tokenizer.json of its compat files; without them the check is skipped.
+void TestQwen4VocabularyPieces() {
+  const char* gguf_path = std::getenv("GUFO_QWEN4_GGUF");
+  const char* json_path = std::getenv("GUFO_QWEN4_TOKENIZER_JSON");
+  if (gguf_path == nullptr && json_path == nullptr) {
+    std::cout << "SKIP Qwen4 vocabulary pieces: GUFO_QWEN4_GGUF and "
+                 "GUFO_QWEN4_TOKENIZER_JSON unset\n";
+    return;
+  }
+  using gufo::tokenization::QwenTokenizer;
+  using gufo::tokenization::TokenId;
+  std::vector<std::unique_ptr<QwenTokenizer>> tokenizers;
+  std::string err;
+  if (gguf_path != nullptr) {
+    const auto reader = gufo::core::GgufReader::OpenFile(gguf_path, &err);
+    Expect(reader != nullptr, "Qwen4 GGUF opens: " + err);
+    tokenizers.push_back(QwenTokenizer::CreateFromGguf(*reader, &err));
+    Expect(tokenizers.back() != nullptr, "Qwen4 GGUF tokenizer loads: " + err);
+  }
+  if (json_path != nullptr) {
+    std::ifstream in(json_path, std::ios::binary);
+    Expect(in.good(), std::string("opens ") + json_path);
+    tokenizers.push_back(QwenTokenizer::CreateFromTokenizerJson(
+        std::string(std::istreambuf_iterator<char>(in), {}), 248320, &err));
+    Expect(tokenizers.back() != nullptr, "Qwen4 tokenizer.json loads: " + err);
+  }
+  const std::vector<std::pair<std::string_view, std::vector<TokenId>>> cases = {
+      {"\u52a0\u62ff\u5927", {108918}},
+      {"\u65b0\u52a0\u5761", {109160}},
+      {"\u4ff1\u4e50\u90e8", {104328}},
+      {" \u0434\u043e\u043a\u0443\u043c\u0435\u043d\u0442\u0430", {159782}},
+      {" \u0628\u0633\u0628\u0628", {172760}},
+      {" terdapat", {172420}},
+      {" \u00e7e\u015fit", {164333}},
+      // A space joins the following word's piece, which then merges.
+      {"\u4ff1\u4e50\u90e8 \u65b0\u52a0\u5761 \u52a0\u62ff\u5927 "
+       "\u963f\u62c9\u4f2f",
+       {104328, 220, 95882, 95984, 98091, 220, 95984, 97048, 95779, 220, 96970,
+        96406, 98213}}};
+  for (const auto& tokenizer : tokenizers)
+    for (const auto& [text, ids] : cases)
+      Expect(tokenizer->Encode(text) == ids,
+             "Qwen4 matches the reference encoder: " + std::string(text));
+}
+
 int main() {
   std::cout << "Running QwenTokenizer unit tests...\n";
   TestDirectVocabularyTokenizer();
@@ -671,6 +778,8 @@ int main() {
   TestUnicodeContractionBoundary();
   TestTokenizerJsonMatchesGguf();
   TestQwen3SplitGoldens();
+  TestQwen4IgnoreMerges();
+  TestQwen4VocabularyPieces();
   TestTokenizerJsonRejectsUnsupported();
   TestEmptyAndSpecialEdgeCases();
   TestCorpusConformance();

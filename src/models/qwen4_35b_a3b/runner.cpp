@@ -1,0 +1,1134 @@
+#include "src/models/qwen4_35b_a3b/runner.hpp"
+
+#if defined(ENGINE_ENABLE_HIP)
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "gufo/ext/component_cache_resources.hpp"
+#include "gufo/ext/experimental/admission_query.hpp"
+#include "gufo/ext/families/qwen/control_tokens/control_tokens.hpp"
+#include "gufo/ext/families/qwen/text/chat_template.hpp"
+#include "gufo/ext/families/qwen/text/tokenizer.hpp"
+#include "gufo/ext/families/qwen/vision/encoder.hpp"
+#include "gufo/ext/families/qwen/vision/image_cache.hpp"
+#include "gufo/ext/families/qwen/vision/prompt.hpp"
+#include "gufo/ext/gguf_identity.hpp"
+#include "gufo/ext/host.hpp"
+#include "gufo/ext/host_budget.hpp"
+#include "gufo/ext/sha256.hpp"
+#include "src/models/qwen4_35b_a3b/continuation_adapter.hpp"
+#include "src/models/qwen4_35b_a3b/continuation_identity.hpp"
+#include "src/models/qwen4_35b_a3b/engine.hpp"
+#include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
+#include "src/models/qwen4_35b_a3b/probe.hpp"
+#include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
+#include "src/models/qwen4_35b_a3b/stages.hpp"
+#include "src/models/qwen4_35b_a3b/weight_source.hpp"
+
+namespace gufo::models::qwen4_35b_a3b {
+namespace {
+
+using namespace gufo::ext;
+
+using Qwen4Model = models::qwen4_35b_a3b::Model;
+using Qwen4Session = models::qwen4_35b_a3b::Session;
+
+std::vector<std::int32_t> Qwen4EngineTokens(
+    std::span<const TextRunnerToken> tokens) {
+  std::vector<std::int32_t> converted;
+  converted.reserve(tokens.size());
+  for (const auto token : tokens) {
+    converted.push_back(static_cast<std::int32_t>(token));
+  }
+  return converted;
+}
+
+constexpr std::string_view kQwen4StateAbi = "qwen38-flash-next-rocm-session-v1";
+
+template<typename State, typename Tokens>
+bool EndsTurn(const State& state, const Tokens& tokens, int token) {
+  return state.stop_at_eos() && tokens.IsStopToken(token);
+}
+
+// Cache backing diagnostics (transfer resources, backing growth and limits)
+// go to the process log under the cache component, as before the extension
+// migration.
+[[nodiscard]] inline hip::ComponentCacheHooks HipComponentCacheHooks() {
+  return {
+      [] { return ext::HostSnapshotCeilingBytes(); },
+      [](std::string_view message) { server::Logger::Warn("cache", message); },
+      [](std::string_view message) { server::Logger::Info("cache", message); }};
+}
+
+struct QwenImageContext final : TextPromptContext {
+  std::shared_ptr<const models::qwen::vision::Prompt> prompt;
+};
+
+/// Qwen4 weights speak the Qwen4 chat protocol; Flash-Next speaks Qwen3.8's.
+tokenization::QwenChatDialect ChatDialect(
+    const models::qwen4_35b_a3b::Config& config) {
+  return config.Profile() == models::qwen4_35b_a3b::ModelProfile::kQwen4_35B_A3B
+             ? tokenization::QwenChatDialect::kQwen4
+             : tokenization::QwenChatDialect::kQwen38;
+}
+
+tokenization::ChatTemplateOptions QwenChatOptions(
+    const ChatRequest& request, std::uint32_t max_context,
+    tokenization::QwenChatDialect dialect) {
+  auto options = tokenization::ResolveQwenChatOptions(
+      request.reasoning, request.add_vision_id, dialect);
+  // gufo #285: the rendered prompt may be as long as the context can hold.
+  options.max_output_bytes =
+      tokenization::RenderedPromptBoundBytes(max_context);
+  return options;
+}
+
+// The text before tokenization. An image renders as its one placeholder, not
+// the visual tokens Prepare expands it into. Template errors are request
+// errors, as in Prepare.
+std::optional<std::string> RenderQwenPrompt(
+    const ChatRequest& request, std::uint32_t max_context,
+    tokenization::QwenChatDialect dialect) {
+  std::string error;
+  auto rendered = tokenization::QwenChatTemplate::Render(
+      request.messages,
+      request.tool_choice == ChatRequest::ToolChoice::kNone
+          ? std::span<const tokenization::ChatTool>{}
+          : std::span<const tokenization::ChatTool>{request.tools},
+      QwenChatOptions(request, max_context, dialect), &error);
+  if (!rendered)
+    throw std::invalid_argument(error);
+  return rendered;
+}
+
+std::optional<std::size_t> CountQwenPromptTokens(
+    const ChatRequest& request, const tokenization::QwenTokenizer& tokenizer,
+    const std::shared_ptr<models::qwen::vision::Encoder>& encoder,
+    std::uint32_t max_context, tokenization::QwenChatDialect dialect,
+    models::qwen::vision::ImageCache& image_cache) {
+  const auto options = QwenChatOptions(request, max_context, dialect);
+  const auto tools =
+      request.tool_choice == ChatRequest::ToolChoice::kNone
+          ? std::span<const tokenization::ChatTool>{}
+          : std::span<const tokenization::ChatTool>{request.tools};
+  if (std::ranges::none_of(request.messages,
+                           [](const auto& m) { return !m.images.empty(); })) {
+    const auto tokens = tokenization::QwenChatTemplate::RenderAndTokenize(
+        tokenizer, request.messages, tools, options);
+    if (!tokens)
+      return std::nullopt;
+    return tokens->size();
+  }
+  return models::qwen::vision::Prepare(
+             tokenizer, request.messages, tools, options,
+             encoder ? encoder->identity() : std::string_view{},
+             std::numeric_limits<std::int32_t>::max(),
+             request.cache_prompt ? &image_cache : nullptr)
+      .tokens.size();
+}
+
+TextPreparedPrompt PrepareQwenPrompt(
+    const ChatRequest& request, const tokenization::QwenTokenizer& tokenizer,
+    const std::shared_ptr<models::qwen::vision::Encoder>& encoder,
+    std::uint32_t max_context, tokenization::QwenChatDialect dialect,
+    models::qwen::vision::ImageCache& image_cache) {
+  const bool has_images = std::ranges::any_of(
+      request.messages, [](const auto& m) { return !m.images.empty(); });
+  const auto options = QwenChatOptions(request, max_context, dialect);
+  auto prompt = std::make_shared<models::qwen::vision::Prompt>(
+      models::qwen::vision::Prepare(
+          tokenizer, request.messages,
+          request.tool_choice == ChatRequest::ToolChoice::kNone
+              ? std::span<const tokenization::ChatTool>{}
+              : std::span<const tokenization::ChatTool>{request.tools},
+          options,
+          encoder && has_images ? encoder->identity() : std::string_view{},
+          max_context, request.cache_prompt ? &image_cache : nullptr));
+  const auto cache_prefix = prompt->stable_prefix_tokens;
+  if (prompt->images.empty())
+    return {std::move(prompt->tokens), {}, cache_prefix};
+  if (!encoder)
+    throw std::invalid_argument(
+        "image input requires a matching --mmproj BF16 sidecar");
+  auto context = std::make_shared<QwenImageContext>();
+  context->cache_identity = prompt->cache_identity;
+  for (const auto& image : prompt->images) {
+    const auto identity = prompt->IdentityForPrefix(image.grid.offset);
+    context->cache_prefixes.push_back(
+        {image.grid.offset, {identity.begin(), identity.end()}});
+  }
+  context->prompt = prompt;
+  return {prompt->tokens, std::move(context), cache_prefix};
+}
+
+std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
+    const std::shared_ptr<const TextPromptContext>& context) {
+  if (!context)
+    return {};
+  const auto* image = dynamic_cast<const QwenImageContext*>(context.get());
+  if (!image)
+    throw std::invalid_argument("invalid Qwen prompt context");
+  return image->prompt;
+}
+
+class Qwen4TextRunnerState final : public TextRunnerState {
+public:
+  Qwen4TextRunnerState(Qwen4Session& session, cache::Adapter& adapter,
+                       cache::Slot& slot)
+      : session_(&session), adapter_(&adapter), slot_(&slot) {}
+
+  void Invalidate() noexcept override {
+    session_->SetCancellationCheck({});
+    (void)adapter_->Invalidate(*slot_);
+    position_ = 0;
+  }
+  void SetCancellationCheck(const CancellationCheck& check) override {
+    session_->SetCancellationCheck(check);
+  }
+  [[nodiscard]] TextRunnerMeasuredResources MeasuredResources()
+      const noexcept override {
+    return {.per_request_state_bytes = session_->AllocatedBytes(),
+            .temporary_scratch_bytes = 0};
+  }
+  [[nodiscard]] std::shared_ptr<mem::StateAccount> state_account()
+      const override {
+    return session_->StateAccount();
+  }
+
+  [[nodiscard]] Qwen4Session& session() const { return *session_; }
+  [[nodiscard]] models::qwen4_35b_a3b::ContinuationAdapter& adapter() const {
+    return dynamic_cast<models::qwen4_35b_a3b::ContinuationAdapter&>(*adapter_);
+  }
+  [[nodiscard]] cache::Slot& slot() const { return *slot_; }
+  [[nodiscard]] std::size_t position() const noexcept { return position_; }
+  void set_position(std::size_t position) noexcept { position_ = position; }
+
+private:
+  Qwen4Session* session_{};
+  cache::Adapter* adapter_{};
+  cache::Slot* slot_{};
+  std::size_t position_{0};
+};
+
+Qwen4TextRunnerState& RequireQwen4State(TextRunnerState& state) {
+  auto* qfn = dynamic_cast<Qwen4TextRunnerState*>(&state);
+  if (qfn == nullptr) {
+    throw std::logic_error("text runner state is not Qwen4-35B-A3B");
+  }
+  return *qfn;
+}
+
+const Qwen4TextRunnerState& RequireQwen4State(const TextRunnerState& state) {
+  const auto* qfn = dynamic_cast<const Qwen4TextRunnerState*>(&state);
+  if (qfn == nullptr) {
+    throw std::logic_error("text runner state is not Qwen4-35B-A3B");
+  }
+  return *qfn;
+}
+
+// Arms the model's layer hook from the host's yield for one prefill step.
+class PrefillYieldScope {
+public:
+  PrefillYieldScope(const Qwen4Model& model, const TextRunnerState& state)
+      : model_(model) {
+    if (state.prefill_yield_groups() > 1)
+      model_.SetPrefillYield(state.prefill_yield_groups(),
+                             [&state] { state.YieldPrefill(); });
+  }
+  ~PrefillYieldScope() { model_.SetPrefillYield(1, {}); }
+  PrefillYieldScope(const PrefillYieldScope&) = delete;
+  PrefillYieldScope& operator=(const PrefillYieldScope&) = delete;
+
+private:
+  const Qwen4Model& model_;
+};
+
+// Beside decoders, prompts keep the 4,096-row pass and split it into layer
+// groups: one pass takes about 2.1 s, a decode step about 34 ms.
+constexpr std::size_t kMaxPrefillLayerGroups = 8;
+// Every batched plan runs inside a layer hook (Executor::kHookParkedRows),
+// so each round decodes all decoders at once rather than one in turn.
+constexpr std::size_t kMaxBatchWidth = 8;
+
+class Qwen4TextRunner final : public HipTextModelRunner {
+public:
+  sampling::JsonConstraint::ToolFormat ToolFormat() const override {
+    return sampling::JsonConstraint::ToolFormat::kQwen;
+  }
+  Qwen4TextRunner(std::shared_ptr<Qwen4Model> model, std::uint32_t max_context,
+                  bool use_mtp, std::uint32_t max_draft_tokens,
+                  std::string artifact_fingerprint = {},
+                  std::string mtp_fingerprint = {},
+                  std::string_view artifact_scheme = ext::kGgufIdentityScheme,
+                  std::string_view draft_scheme = ext::kGgufIdentityScheme)
+      : model_(std::move(model)),
+        max_context_(max_context),
+        dialect_(ChatDialect(model_->config())),
+        use_mtp_(use_mtp),
+        speculative_(use_mtp || model_->HasDflash2()),
+        max_draft_tokens_(max_draft_tokens) {
+    // The typed in-process API owns an immutable loaded model but need not
+    // supply file fingerprints when disk caching is disabled. Its model
+    // lifetime is an exact process-local identity; durable caches still
+    // require the validated full artifact fingerprints below.
+    if (!artifact_fingerprint.empty()) {
+      component_identity_ = Qwen4CompatibilityIdentity(
+          artifact_fingerprint, use_mtp_ ? mtp_fingerprint : std::string{},
+          use_mtp_, max_context_, max_draft_tokens_,
+          model_->DecodeConcurrency(),
+          models::qwen4_35b_a3b::RopePositionPolicy(
+              model_->config().rope_scaling),
+          artifact_scheme, draft_scheme);
+    } else {
+      component_identity_ =
+          Qwen4ProcessIdentity(model_.get(), max_context_, use_mtp_,
+                               max_draft_tokens_, model_->DecodeConcurrency());
+    }
+  }
+
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResources(cache::ResourceLedger& ledger,
+                                std::size_t ram) const override {
+    return CreateCacheResources(ledger, ram, {});
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(
+      cache::ResourceLedger& ledger, std::size_t ram,
+      std::size_t sessions) const override {
+    return CreateCacheResources(ledger, ram,
+                                hip::PlanComponentTransfers(sessions));
+  }
+  [[nodiscard]] std::unique_ptr<ComponentCacheResources> CreateCacheResources(
+      cache::ResourceLedger& ledger, std::size_t ram,
+      std::optional<hip::ComponentTransferPlan> transfers) const {
+    auto hooks = HipComponentCacheHooks();
+    if (transfers) {
+      hooks.transfer_streams = transfers->native_streams;
+      hooks.transfer_leases = transfers->leases;
+    }
+    (void)ram;
+    return hip::CreateHipComponentCacheResources(
+        std::make_unique<models::qwen4_35b_a3b::ContinuationAdapter>(
+            model_,
+            speculative_ ? core::SessionMode::kSpeculative
+                         : core::SessionMode::kAutoregressive,
+            max_context_, component_identity_),
+        ledger, std::move(hooks));
+  }
+  [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
+      cache::Adapter& adapter, cache::Slot& slot) const override {
+    auto& flash =
+        dynamic_cast<models::qwen4_35b_a3b::ContinuationAdapter&>(adapter);
+    return std::make_unique<Qwen4TextRunnerState>(flash.GetSession(slot),
+                                                  adapter, slot);
+  }
+  void ReconcileComponentState(TextRunnerState& state,
+                               std::size_t position) const override {
+    RequireQwen4State(state).set_position(position);
+  }
+
+  [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
+    return {
+        .model_id = model_->ModelName(),
+        .state_abi = std::string(kQwen4StateAbi),
+        .max_context = max_context_,
+        .capabilities =
+            TextRunnerCapabilities{
+                .supports_vision = model_->VisionEncoder() != nullptr,
+                .incremental_prefill = true,
+                .final_token_advance_required = false,
+                .incremental_text_is_exact = true,
+                .multi_token_decode = speculative_,
+                .batched_multi_token_decode = speculative_,
+                .batched_multi_token_decode_max_width =
+                    speculative_ ? kMaxBatchWidth : 0u,
+                .prefix_reuse = true,
+                .in_pass_checkpoint = true,
+                .partial_prefill_retention = true,
+                // Sparse prefill tiles group four queries from each pass
+                // start: one selection block (compress ratio).
+                .prefill_alignment =
+                    std::max<std::size_t>(1, model_->config().compress_ratio),
+                .max_in_pass_checkpoints = rocm::kMaxPassCheckpoints,
+            },
+        .sampling_defaults = Qwen4SamplingDefaults(),
+        .scheduling =
+            TextSchedulingProfile{
+                .pass_tokens = model_->PrefillCapacity(),
+                .max_layer_groups = kMaxPrefillLayerGroups,
+                .max_yield_decode_width = kMaxBatchWidth,
+            },
+    };
+  }
+
+  [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
+    const auto mode = speculative_ ? gufo::core::SessionMode::kSpeculative
+                                   : gufo::core::SessionMode::kAutoregressive;
+    const auto session_bytes = model_->SessionBytes(mode, max_context_);
+    std::optional<std::size_t> capacity;
+    if (const auto memory = gufo::hip::QueryAdmissionMemory()) {
+      const auto deferred = model_->DeferredScratchBytes();
+      capacity =
+          memory->free_bytes > deferred ? memory->free_bytes - deferred : 0;
+      gufo::hip::LogStateCapacity(*memory, *capacity, session_bytes, deferred);
+    }
+    // Admission charges complete snapshot payloads. Flash-Next can retain
+    // mutable state and protected K/V rows in private device storage.
+    return {
+        .resident_weights_bytes = model_->ResidentBytes(),
+        .state_capacity_bytes = capacity,
+        .per_request_state_bytes = session_bytes,
+        // Runtime scratch is shared and already allocated at model load;
+        // reserve its remaining lazy buffers once from aggregate capacity.
+        .temporary_scratch_bytes = 0,
+        .retained_snapshot_capacity_bytes = HostSnapshotBudgetBytes(),
+        .retained_snapshot_ceiling_bytes = HostSnapshotCeilingBytes(),
+        .requires_device_runtime_lock = true,
+        .demand_mapped_state_bytes =
+            model_->DemandMappedBytes(mode, max_context_),
+    };
+  }
+
+  [[nodiscard]] std::vector<TextExecutionPlan> SupportedPlans() const override {
+    std::vector<TextExecutionPlan> plans{
+        {.kind = TextExecutionPlanKind::kSerial, .physical_width = 1}};
+    for (std::size_t width = 2; width <= kMaxBatchWidth; ++width) {
+      plans.push_back(
+          {.kind = TextExecutionPlanKind::kBatched, .physical_width = width});
+    }
+    return plans;
+  }
+
+  [[nodiscard]] std::shared_ptr<const sampling::ConstraintVocabulary>
+  BuildConstraintVocabulary() const override {
+    return std::make_shared<const sampling::ConstraintVocabulary>(
+        model_->tokenizer().GetVocabSize(), [this](std::uint32_t id) {
+          const auto& tokenizer = model_->tokenizer();
+          return sampling::ConstraintVocabulary::Piece{
+              tokenizer.DecodeTokenCopy(id), tokenizer.IsStopToken(id)};
+        });
+  }
+  [[nodiscard]] std::uint32_t VocabularySize() const override {
+    return static_cast<std::uint32_t>(model_->tokenizer().GetVocabSize());
+  }
+
+  // llama.cpp's Qwen3-Coder format forces "\n</think>" and also ends
+  // reasoning at a tool call. Qwen4 think blocks are tight.
+  [[nodiscard]] ReasoningTags ReasoningBudgetTags() const override {
+    if (dialect_ == tokenization::QwenChatDialect::kQwen4)
+      return {"<think>", "</think>", {"</think>", "<tool_call>"}};
+    return {"<think>", "\n</think>", {"</think>", "<tool_call>"}};
+  }
+
+  [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
+      std::string_view text) const override {
+    return model_->tokenizer().Encode(text);
+  }
+
+  [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
+      const ChatRequest& request) const override {
+    return tokenization::QwenChatTemplate::RenderAndTokenize(
+        model_->tokenizer(), request.messages,
+        request.tool_choice == ChatRequest::ToolChoice::kNone
+            ? std::span<const tokenization::ChatTool>{}
+            : std::span<const tokenization::ChatTool>{request.tools},
+        QwenChatOptions(request, max_context_, dialect_));
+  }
+
+  [[nodiscard]] std::optional<TextPreparedPrompt> PreparePrompt(
+      const ChatRequest& request) const override {
+    return PrepareQwenPrompt(request, model_->tokenizer(),
+                             model_->VisionEncoder(), max_context_, dialect_,
+                             image_cache_);
+  }
+
+  [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
+      const ChatRequest& request) const override {
+    return CountQwenPromptTokens(request, model_->tokenizer(),
+                                 model_->VisionEncoder(), max_context_,
+                                 dialect_, image_cache_);
+  }
+
+  [[nodiscard]] std::optional<std::string> RenderPrompt(
+      const ChatRequest& request) const override {
+    return RenderQwenPrompt(request, max_context_, dialect_);
+  }
+
+  void SetPromptContext(
+      TextRunnerState& state,
+      std::shared_ptr<const TextPromptContext> context) const override {
+    RequireQwen4State(state).session().ConfigureVision(QwenPrompt(context));
+  }
+
+  [[nodiscard]] ext::InitialOutputState InitialOutputState(
+      const ChatRequest& request) const override {
+    return QwenChatOptions(request, max_context_, dialect_).enable_thinking
+               ? ext::InitialOutputState::kReasoning
+               : ext::InitialOutputState::kContent;
+  }
+
+  [[nodiscard]] std::string Decode(
+      std::span<const TextRunnerToken> tokens) const override {
+    return model_->tokenizer().Decode(tokens);
+  }
+
+  void PreparePrefixReuse(
+      TextRunnerState& state,
+      std::span<const TextRunnerToken> prefix) const override {
+    const auto& qfn = RequireQwen4State(state);
+    if (qfn.position() != prefix.size()) {
+      throw std::logic_error(
+          "Qwen4-35B-A3B reused prefix does not match checkpoint");
+    }
+    qfn.session().ResetDraftPolicy();
+  }
+
+  [[nodiscard]] TextPrefillStep Prefill(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens) const override {
+    auto& qfn = RequireQwen4State(state);
+    if (offset != qfn.position()) {
+      throw std::logic_error(
+          "Qwen4-35B-A3B prefill offset does not match retained state");
+    }
+    if (offset >= prompt.size()) {
+      throw std::logic_error("Qwen4-35B-A3B prefill has no remaining input");
+    }
+    const std::size_t remaining = prompt.size() - offset;
+    const std::size_t consumed =
+        StepTokens(offset, max_input_tokens, remaining,
+                   model_->StepCapacity(remaining, max_input_tokens));
+    const std::size_t next_position = offset + consumed;
+    const auto prefix = Qwen4EngineTokens(prompt.first(next_position));
+    // The next step most likely takes the same budget; its n-gram rows are
+    // read during this one and used for the tokens it shares. A step ending
+    // at a cache frontier continues into the pool's lookahead.
+    const auto rest = next_position == prompt.size()
+                          ? state.prefill_lookahead()
+                          : prompt.subspan(next_position);
+    const std::size_t after = rest.size();
+    const auto next = Qwen4EngineTokens(
+        rest.subspan(0, std::min<std::size_t>(
+                            {max_input_tokens, after,
+                             model_->StepCapacity(after, max_input_tokens)})));
+    std::string error;
+    const PrefillYieldScope yield(*model_, state);
+    if (!qfn.session().Sync(prefix, &error, next)) {
+      qfn.set_position(0);
+      throw std::runtime_error("Qwen4-35B-A3B prefill failed: " + error);
+    }
+    qfn.set_position(next_position);
+    return {
+        .consumed_tokens = consumed,
+        .decode_ready = next_position == prompt.size(),
+    };
+  }
+
+  [[nodiscard]] std::optional<std::size_t> PrefillCheckpointBytes(
+      const TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t budget,
+      std::size_t boundary) const override {
+    const auto& qfn = RequireQwen4State(state);
+    const auto consumed =
+        StepTokens(offset, budget, prompt.size() - offset,
+                   model_->StepThrough(prompt.size() - offset, budget));
+    if (boundary <= offset + 1 || boundary >= offset + consumed)
+      return std::nullopt;
+    const auto bytes = qfn.session().PrefillCheckpointBytes(
+        static_cast<std::uint32_t>(boundary));
+    return bytes ? std::optional<std::size_t>(bytes) : std::nullopt;
+  }
+
+  [[nodiscard]] TextPrefillStep PrefillThrough(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t budget,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const override {
+    auto& qfn = RequireQwen4State(state);
+    if (!consume || boundaries.empty() || offset != qfn.position())
+      throw std::logic_error("invalid component in-pass checkpoint request");
+    const auto consumed =
+        StepTokens(offset, budget, prompt.size() - offset,
+                   model_->StepThrough(prompt.size() - offset, budget));
+    const auto next_position = offset + consumed;
+    const auto prefix = Qwen4EngineTokens(prompt.first(next_position));
+    // As in Prefill: the next step's n-gram rows are read during this one.
+    const auto rest = next_position == prompt.size()
+                          ? state.prefill_lookahead()
+                          : prompt.subspan(next_position);
+    const std::size_t after = rest.size();
+    const auto next = Qwen4EngineTokens(rest.subspan(
+        0, std::min<std::size_t>(
+               {budget, after, model_->StepCapacity(after, budget)})));
+    std::vector<std::uint32_t> points(boundaries.begin(), boundaries.end());
+    double capture_ms = 0;
+    const PrefillYieldScope yield(*model_, state);
+    try {
+      qfn.adapter().PrefillThrough(
+          qfn.slot(), prefix, points,
+          [&](std::size_t index) {
+            const auto started = std::chrono::steady_clock::now();
+            consume(index);
+            capture_ms += std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - started)
+                              .count();
+          },
+          next);
+    } catch (...) {
+      qfn.set_position(0);
+      throw;
+    }
+    qfn.set_position(next_position);
+    return {.consumed_tokens = consumed,
+            .decode_ready = next_position == prompt.size(),
+            .checkpoint_ms = capture_ms};
+  }
+
+  // The engine stops before committing EOS when the request enables it.
+  // Every returned token is committed work and is emitted exactly once.
+  void ResolveStepTokens(Qwen4TextRunnerState&, bool engine_stopped,
+                         std::span<const std::int32_t> tokens,
+                         TextDecodeStep* step,
+                         const Qwen4Session::DecodeResult& decoded) const {
+    step->stop = engine_stopped;
+    step->terminal_logprobs = decoded.terminal_logprobs;
+    step->selections.reserve(tokens.size());
+    for (const std::int32_t token : tokens) {
+      step->selections.push_back({
+          .stop = false,
+          .token = static_cast<TextRunnerToken>(token),
+          .piece = model_->TokenText(token),
+          .logprobs =
+              decoded.logprobs.empty()
+                  ? std::nullopt
+                  : std::optional(decoded.logprobs.at(step->selections.size())),
+      });
+    }
+  }
+
+  [[nodiscard]] TextDecodeSelection SelectNext(
+      TextRunnerState& state, sampling::SamplerState& sampler) const override {
+    auto& qfn = RequireQwen4State(state);
+    if (qfn.position() >= max_context_) {
+      return {.stop = true, .piece = {}};
+    }
+    const auto logits = qfn.session().Logits();
+    if (logits.empty()) {
+      throw std::runtime_error("Qwen4-35B-A3B token selection has no logits");
+    }
+    const auto token = static_cast<std::int32_t>(sampler.Sample(logits));
+    const bool stop = EndsTurn(qfn, *model_, token);
+    return {.stop = stop,
+            .token = static_cast<TextRunnerToken>(token),
+            .piece = stop ? std::string{} : model_->TokenText(token),
+            .logprobs = sampling::CollectLogprobs(logits, token,
+                                                  sampler.config().logprobs)};
+  }
+
+  void Advance(TextRunnerState& state, TextRunnerToken token) const override {
+    if (token > static_cast<TextRunnerToken>(
+                    std::numeric_limits<std::int32_t>::max())) {
+      throw std::invalid_argument(
+          "Qwen4-35B-A3B token ID exceeds engine range");
+    }
+    auto& qfn = RequireQwen4State(state);
+    std::string error;
+    if (!qfn.session().Evaluate(static_cast<std::int32_t>(token), &error)) {
+      throw std::runtime_error("Qwen4-35B-A3B decode failed: " + error);
+    }
+    qfn.set_position(qfn.position() + 1);
+  }
+
+  [[nodiscard]] std::optional<TextDecodeSelection> PreviewFirstToken(
+      TextRunnerState& state, sampling::SamplerState& sampler) const override {
+    return SelectNext(state, sampler);
+  }
+
+  [[nodiscard]] TextDecodeStep DecodeStep(
+      TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler) const override {
+    if (!speculative_ || max_tokens == 1) {
+      return TextModelRunner::DecodeStep(state, max_tokens, sampler);
+    }
+    if (max_tokens == 0) {
+      throw std::invalid_argument(
+          "Qwen4-35B-A3B MTP decode budget must be at least one token");
+    }
+    auto& qfn = RequireQwen4State(state);
+    if (qfn.position() >= max_context_) {
+      return {.selections = {}, .stop = true};
+    }
+    const auto stats_before = qfn.session().Statistics();
+    sampling::SamplerState working_sampler = sampler;
+    Qwen4Session::DecodeResult decoded;
+    std::string error;
+    // Use the same request policy as SelectNext and the batched MTP path.
+    // The engine bounds the physical block and stops at EOS. Preserve the
+    // remaining request budget so its policy can recognize a short tail.
+    if (!qfn.session().DecodeStep(max_tokens, working_sampler, &decoded, &error,
+                                  qfn.stop_at_eos())) {
+      throw std::runtime_error("Qwen4-35B-A3B MTP decode failed: " + error);
+    }
+    // The pool accepts the returned tokens once. Publish the RNG and residual
+    // draw so the next batch retains the rejection-conditioned distribution.
+    sampler.CopyDrawStateFrom(working_sampler);
+    TextDecodeStep step;
+    ResolveStepTokens(qfn, decoded.stop, decoded.tokens, &step, decoded);
+    qfn.set_position(qfn.session().Position());
+    const auto stats_after = qfn.session().Statistics();
+    step.draft_rounds = stats_after.cycles - stats_before.cycles;
+    step.draft_tokens = stats_after.drafted - stats_before.drafted;
+    step.draft_accepted_tokens = stats_after.accepted - stats_before.accepted;
+    step.lookup_tokens = stats_after.lookup - stats_before.lookup;
+    step.lookup_accepted_tokens =
+        stats_after.lookup_accepted - stats_before.lookup_accepted;
+    return step;
+  }
+
+  void AdvanceBatch(
+      std::span<const TextRunnerAdvance> advances) const override {
+    if (advances.size() < 2) {
+      return TextModelRunner::AdvanceBatch(advances);
+    }
+    std::vector<Qwen4Session::BatchOutcome> outcomes(advances.size());
+    std::vector<Qwen4Session::AdvanceRequest> requests;
+    for (const auto& advance : advances) {
+      if (advance.token > static_cast<TextRunnerToken>(
+                              std::numeric_limits<std::int32_t>::max())) {
+        throw std::invalid_argument("Flash-Next token exceeds engine range");
+      }
+      requests.push_back({&RequireQwen4State(advance.state.get()).session(),
+                          static_cast<std::int32_t>(advance.token),
+                          &outcomes[requests.size()]});
+    }
+    std::string error;
+    (void)Qwen4Session::EvaluateBatch(requests, &error);
+    for (std::size_t i = 0; i < advances.size(); ++i) {
+      const auto& advance = advances[i];
+      if (!outcomes[i].completed) {
+        auto failure = std::make_exception_ptr(std::runtime_error(
+            "Flash-Next advance failed: " + outcomes[i].error));
+        if (!advance.failure)
+          std::rethrow_exception(failure);
+        *advance.failure = failure;
+        continue;
+      }
+      auto& state = RequireQwen4State(advance.state.get());
+      state.set_position(state.session().Position());
+    }
+  }
+
+  [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
+      std::span<const TextRunnerDecode> decodes) const override {
+    if (decodes.size() < 2 || !speculative_) {
+      return TextModelRunner::DecodeBatch(decodes);
+    }
+    const auto count = decodes.size();
+    std::vector<sampling::SamplerState> samplers;
+    std::vector<Qwen4Session::DecodeResult> results(count);
+    std::vector<Qwen4Session::BatchOutcome> outcomes(count);
+    std::vector<Qwen4Session::SpeculativeStats> before;
+    std::vector<Qwen4Session::DecodeRequest> requests;
+    samplers.reserve(count);
+    before.reserve(count);
+    requests.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      auto& state = RequireQwen4State(decodes[i].state.get());
+      auto& session = state.session();
+      auto& sampler = samplers.emplace_back(decodes[i].sampler.get());
+      before.push_back(session.Statistics());
+      requests.push_back({&session, decodes[i].max_tokens, &sampler,
+                          &results[i], state.stop_at_eos(), &outcomes[i]});
+    }
+    std::string error;
+    (void)Qwen4Session::DecodeBatch(requests, &error);
+    const auto active_count = static_cast<std::size_t>(std::count_if(
+        results.begin(), results.end(),
+        [](const auto& result) { return !result.tokens.empty(); }));
+    std::vector<TextDecodeStep> steps(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      if (!outcomes[i].completed) {
+        steps[i].failure = std::make_exception_ptr(
+            std::runtime_error("Flash-Next MTP failed: " + outcomes[i].error));
+        continue;
+      }
+      auto& state = RequireQwen4State(decodes[i].state.get());
+      decodes[i].sampler.get().CopyDrawStateFrom(samplers[i]);
+      state.set_position(state.session().Position());
+      auto& step = steps[i];
+      ResolveStepTokens(state, results[i].stop, results[i].tokens, &step,
+                        results[i]);
+      if (active_count > 1 && !results[i].tokens.empty()) {
+        step.execution_plan = TextExecutionPlan{
+            .kind = TextExecutionPlanKind::kBatched,
+            .physical_width = active_count,
+        };
+      }
+      const auto stats = state.session().Statistics();
+      step.draft_rounds = stats.cycles - before[i].cycles;
+      step.draft_tokens = stats.drafted - before[i].drafted;
+      step.draft_accepted_tokens = stats.accepted - before[i].accepted;
+      // A request whose peers dropped out runs a single-session step,
+      // which can use prompt lookup.
+      step.lookup_tokens = stats.lookup - before[i].lookup;
+      step.lookup_accepted_tokens =
+          stats.lookup_accepted - before[i].lookup_accepted;
+    }
+    return steps;
+  }
+
+  [[nodiscard]] std::size_t CheckpointPosition(
+      const TextRunnerState& state) const override {
+    return RequireQwen4State(state).position();
+  }
+
+  // A prefill that ends without advancing a token (cancelled, failed, or a
+  // stop token sampled from its logits) keeps the wide pass scratch, since
+  // decode steps and Advance release it. Idle, nothing will use it soon: give
+  // it back to the host.
+  void Idle() const override { model_->ReleaseWidePasses(); }
+
+  [[nodiscard]] TextRunnerNgramRows NgramRows(
+      const TextRunnerState& state) const override {
+    const auto totals = RequireQwen4State(state).session().NgramRowTotals();
+    return {totals.rows, totals.dedup_rows, totals.cache_hits,
+            totals.disk_reads};
+  }
+
+private:
+  /// Tokens one prefill step takes from `offset`. A step the pass capacity
+  /// ends before the prompt stops on a selection block (prefill_alignment),
+  /// as the serving runner ends budget-limited ones, so the next step
+  /// continues the prompt exactly from an unaligned reused frontier too.
+  [[nodiscard]] std::size_t StepTokens(std::size_t offset, std::size_t budget,
+                                       std::size_t remaining,
+                                       std::size_t capacity) const noexcept {
+    auto count = std::min({budget, remaining, capacity});
+    const std::size_t ratio =
+        std::max<std::uint32_t>(1, model_->config().compress_ratio);
+    if (const auto over = (offset + count) % ratio;
+        count < remaining && count > over)
+      count -= over;
+    return count;
+  }
+
+  mutable models::qwen::vision::ImageCache image_cache_;
+  std::shared_ptr<Qwen4Model> model_;
+  std::uint32_t max_context_;
+  tokenization::QwenChatDialect dialect_;
+  bool use_mtp_;
+  /// MTP or DFlash2 sessions (speculative decoding).
+  bool speculative_;
+  std::uint32_t max_draft_tokens_;
+  cache::Identity component_identity_;
+};
+
+}  // namespace
+
+std::shared_ptr<ext::TextModelRunner> CreateQwen4TextRunner(
+    std::shared_ptr<Model> model, std::uint32_t max_context,
+    const ext::TextSpeculativeConfig& speculative_config,
+    std::string artifact_fingerprint, std::string draft_artifact_fingerprint,
+    std::string_view artifact_scheme, std::string_view draft_scheme) {
+  const bool use_mtp =
+      speculative_config.backend == ext::TextSpeculativeBackend::kMtp;
+  return std::make_shared<Qwen4TextRunner>(
+      std::move(model), max_context, use_mtp,
+      speculative_config.max_draft_tokens, std::move(artifact_fingerprint),
+      std::move(draft_artifact_fingerprint), artifact_scheme, draft_scheme);
+}
+
+namespace {
+
+using Fingerprints = Qwen4CacheIdentities;
+
+/// What the GGUF and non-GGUF entry points share once the artifact's native
+/// context and draft path are known. `fingerprints` fills the disk cache
+/// identities the options leave empty, after the model has loaded.
+std::shared_ptr<ext::TextModelRunner> CreateRunner(
+    const ext::TextRunnerOptions& options, std::uint32_t native_context,
+    std::string_view no_context_error, const std::string& mtp_path,
+    std::unique_ptr<ext::qwen::qwen4::Stages> stages,
+    std::unique_ptr<ext::qwen::qwen4::WeightSource> weights,
+    const std::function<bool(const Model&, bool use_mtp, Fingerprints*,
+                             std::string* error)>& fingerprints,
+    std::string* error) {
+  std::uint32_t max_context = options.max_context;
+  if (max_context == 0) {
+    max_context = native_context;
+    if (max_context < 2) {
+      if (error)
+        *error = no_context_error;
+      return nullptr;
+    }
+  }
+  std::optional<RopeScaling> rope_scaling;
+  if (!ResolveRopeScaling(max_context, native_context, options.enable_yarn,
+                          &rope_scaling, error)) {
+    return nullptr;
+  }
+  const bool use_mtp =
+      options.speculative.backend == ext::TextSpeculativeBackend::kMtp;
+  const bool use_dflash =
+      options.speculative.backend == ext::TextSpeculativeBackend::kDFlash;
+  if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled &&
+      !use_mtp && !use_dflash) {
+    if (error)
+      *error =
+          "Qwen4-35B-A3B HTTP models support MTP and DFlash2 speculative "
+          "decoding";
+    return nullptr;
+  }
+  if (use_dflash && options.speculative.draft_model_path.empty()) {
+    if (error)
+      *error = "Qwen4-35B-A3B DFlash2 decoding requires --dflash-model";
+    return nullptr;
+  }
+  if (use_mtp && mtp_path.empty()) {
+    if (error)
+      *error =
+          "Qwen4-35B-A3B MTP decoding requires --mtp-model or a GGUF with its "
+          "MTP block";
+    return nullptr;
+  }
+  std::string load_error;
+  auto model = Model::Load(
+      options.model_path,
+      ModelOptions{
+          .max_context = max_context,
+          .mtp_model_path = use_mtp ? mtp_path : std::string{},
+          .dflash_model_path =
+              use_dflash ? options.speculative.draft_model_path : std::string{},
+          .vision_model_path = options.vision_model_path,
+          .decode_concurrency =
+              DecodeConcurrencyForSessions(options.session_count),
+          .rope_scaling = rope_scaling,
+      },
+      std::move(stages), std::move(weights), &load_error);
+  if (!model) {
+    if (error)
+      *error = "Failed to load Flash-Next model: " + load_error;
+    return nullptr;
+  }
+  // The context and YaRN above were sized from native_context.
+  if (native_context != 0 && model->config().context_length != native_context) {
+    if (error)
+      *error = "Flash-Next native context " + std::to_string(native_context) +
+               " does not match the model's " +
+               std::to_string(model->config().context_length);
+    return nullptr;
+  }
+  try {
+    models::qwen::vision::PrepareForServing(model->VisionEncoder());
+  } catch (const std::exception& e) {
+    if (error)
+      *error = e.what();
+    return nullptr;
+  }
+  // Each eight rows of wide copy verification past the first reserve
+  // rollback rows beside the sessions (ResourceClaim). Narrow the width
+  // until the configured sessions fit, rather than refusing a session count
+  // the ordinary verifier width fits.
+  if (std::size_t free_bytes = 0, total_bytes = 0;
+      (use_mtp || use_dflash) &&
+      mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
+    const std::size_t sessions =
+        std::max<std::size_t>(options.session_count, 1);
+    const auto mode = gufo::core::SessionMode::kSpeculative;
+    const auto fit = [&](std::uint32_t rows) {
+      model->LimitCopyRows(rows);
+      const std::size_t deferred = model->DeferredScratchBytes();
+      if (free_bytes <= deferred)
+        return mem::SessionFit::Kind::kRefused;
+      return mem::FitSessions(sessions, model->SessionBytes(mode, max_context),
+                              model->DemandMappedBytes(mode, max_context),
+                              free_bytes - deferred)
+          .kind;
+    };
+    std::uint32_t rows = rocm::Executor::kWideRows;
+    while (rows > 8 && fit(rows) != mem::SessionFit::Kind::kFits)
+      rows -= 8;
+    // When no width fits every session at full context, the sessions share
+    // their K/V (mem::FitSessions): keep the widest width that allows it.
+    if (fit(rows) != mem::SessionFit::Kind::kFits)
+      for (rows = rocm::Executor::kWideRows;
+           rows > 8 && fit(rows) == mem::SessionFit::Kind::kRefused;)
+        rows -= 8;
+    model->LimitCopyRows(rows);
+  }
+  Fingerprints ids{options.disk_cache.model_artifact_fingerprint,
+                   options.disk_cache.draft_model_artifact_fingerprint};
+  if (!options.disk_cache.directory.empty() &&
+      !fingerprints(*model, use_mtp, &ids, error))
+    return nullptr;
+  return CreateQwen4TextRunner(std::move(model), max_context,
+                               options.speculative, ids.model, ids.draft,
+                               ids.model_scheme, ids.draft_scheme);
+}
+
+}  // namespace
+
+std::shared_ptr<ext::TextModelRunner> CreateQwen4TextRunner(
+    const ext::TextRunnerOptions& options, std::string* error) {
+  std::shared_ptr<const core::GgufReader> reader = options.reader;
+  if (!reader) {
+    std::string load_error;
+    auto reader_owner =
+        core::GgufReader::OpenFile(options.model_path, &load_error);
+    if (!reader_owner) {
+      if (error)
+        *error = "Failed to open GGUF: " + load_error;
+      return nullptr;
+    }
+    reader = std::shared_ptr<const core::GgufReader>(std::move(reader_owner));
+  }
+  const auto architecture =
+      reader->GetMetadataString("general.architecture").value_or("");
+  if (architecture != "qwen4exp") {
+    if (error)
+      *error = "Flash-Next requires architecture qwen4exp";
+    return nullptr;
+  }
+  const std::uint32_t qwen4exp_native_context =
+      reader->GetMetadataUint32("qwen4exp.context_length").value_or(0);
+  const std::string gguf_mtp_path = ResolveMtpPath(
+      *reader, options.model_path, options.speculative.draft_model_path);
+  const auto gguf_fingerprints = [&](const Model&, bool use_mtp,
+                                     Fingerprints* ids,
+                                     std::string* fingerprint_error) {
+    std::string* model_fingerprint = &ids->model;
+    std::string* draft_fingerprint = &ids->draft;
+    if (model_fingerprint->empty()) {
+      try {
+        *model_fingerprint = core::GgufIdentityHex(*reader);
+      } catch (const std::exception& e) {
+        if (fingerprint_error)
+          *fingerprint_error =
+              std::string("Flash-Next disk cache fingerprinting failed: ") +
+              e.what();
+        return false;
+      }
+    }
+    if (use_mtp && draft_fingerprint->empty() &&
+        gguf_mtp_path == options.model_path) {
+      // The model file's own MTP block.
+      const std::string seed = *model_fingerprint + ":mtp";
+      *draft_fingerprint = crypto::Sha256Hex(
+          {reinterpret_cast<const std::uint8_t*>(seed.data()), seed.size()});
+    } else if (use_mtp && draft_fingerprint->empty()) {
+      std::string mtp_error;
+      auto mtp_reader = core::GgufReader::OpenFile(gguf_mtp_path, &mtp_error);
+      if (!mtp_reader) {
+        if (fingerprint_error)
+          *fingerprint_error = "Failed to open MTP model: " + mtp_error;
+        return false;
+      }
+      try {
+        *draft_fingerprint = core::GgufIdentityHex(*mtp_reader);
+      } catch (const std::exception& e) {
+        if (fingerprint_error)
+          *fingerprint_error =
+              std::string("MTP disk cache fingerprinting failed: ") + e.what();
+        return false;
+      }
+    }
+    return true;
+  };
+  return CreateRunner(
+      options, qwen4exp_native_context,
+      "GGUF has no valid native context length; specify --context",
+      gguf_mtp_path, nullptr, nullptr, gguf_fingerprints, error);
+}
+
+bool ResolveWeightSourceIdentities(const Model& model, bool use_mtp,
+                                   bool own_draft, const std::string& mtp_path,
+                                   Qwen4CacheIdentities* ids,
+                                   std::string* error) {
+  const auto fail = [&](std::string message) {
+    if (error)
+      *error = std::move(message);
+    return false;
+  };
+  if (ids->model.empty()) {
+    ids->model = model.ArtifactIdentity();
+    ids->model_scheme = ext::qwen::qwen4::kWeightSourceIdentityScheme;
+  }
+  if (use_mtp && ids->draft.empty()) {
+    ids->draft = model.DraftIdentity();
+    ids->draft_scheme = ext::qwen::qwen4::kWeightSourceIdentityScheme;
+    if (ids->draft.empty() && own_draft && !model.ArtifactIdentity().empty()) {
+      const std::string seed = model.ArtifactIdentity() + ":mtp";
+      ids->draft = crypto::Sha256Hex(
+          {reinterpret_cast<const std::uint8_t*>(seed.data()), seed.size()});
+    } else if (ids->draft.empty() && !own_draft) {
+      // A separate draft model: its GGUF identity, when it is one.
+      std::string open_error;
+      auto reader = core::GgufReader::OpenFile(mtp_path, &open_error);
+      if (!reader)
+        return fail(
+            "the Flash-Next weight source has no draft identity and its "
+            "draft model is not a GGUF: " +
+            open_error);
+      try {
+        ids->draft = core::GgufIdentityHex(*reader);
+      } catch (const std::exception& e) {
+        return fail(std::string("MTP disk cache fingerprinting failed: ") +
+                    e.what());
+      }
+      ids->draft_scheme = ext::kGgufIdentityScheme;
+    }
+  }
+  if (ids->model.empty() || (use_mtp && ids->draft.empty()))
+    return fail("the Flash-Next weight source has no disk cache identity");
+  if (!IsSha256Hex(ids->model) || (use_mtp && !IsSha256Hex(ids->draft)))
+    return fail(
+        "Flash-Next disk cache identities must be lowercase SHA-256 hex");
+  return true;
+}
+
+std::shared_ptr<ext::TextModelRunner> CreateQwen4TextRunner(
+    const ext::TextRunnerOptions& options,
+    std::unique_ptr<ext::qwen::qwen4::Stages> stages,
+    std::unique_ptr<ext::qwen::qwen4::WeightSource> weights,
+    std::string* error) {
+  if (!weights) {
+    if (error)
+      *error = "Flash-Next runner needs a weight source";
+    return nullptr;
+  }
+  const std::uint32_t native_context =
+      weights->NativeContextLength(options.model_path);
+  const std::string mtp_path = weights->MtpPath(
+      options.model_path, options.speculative.draft_model_path);
+  // A draft block bound from the artifact itself, rather than a separate
+  // draft model.
+  const bool own_draft = mtp_path == options.model_path;
+  const auto source_fingerprints = [&](const Model& model, bool use_mtp,
+                                       Fingerprints* ids,
+                                       std::string* fingerprint_error) {
+    return ResolveWeightSourceIdentities(model, use_mtp, own_draft, mtp_path,
+                                         ids, fingerprint_error);
+  };
+  return CreateRunner(
+      options, native_context,
+      "the Flash-Next weight source reports no native context length; "
+      "specify --context",
+      mtp_path, std::move(stages), std::move(weights), source_fingerprints,
+      error);
+}
+
+}  // namespace gufo::models::qwen4_35b_a3b
+
+#endif  // ENGINE_ENABLE_HIP

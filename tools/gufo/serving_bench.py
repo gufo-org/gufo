@@ -90,6 +90,7 @@ class RequestObservation:
     whole_request_tokens_per_second: float | None
     started_at: float
     finished_at: float
+    finish_reason: str | None = None
 
     def public(self) -> dict[str, Any]:
         result = asdict(self)
@@ -401,6 +402,7 @@ def run_request(
     useful_event_times: list[float] = []
     completion_parts: list[str] = []
     reasoning_parts: list[str] = []
+    finish_reason: str | None = None
     saw_done = False
     try:
         with urllib.request.urlopen(
@@ -426,6 +428,10 @@ def run_request(
                         + json.dumps(chunk["error"], sort_keys=True)
                     )
                 choices = chunk.get("choices")
+                if isinstance(choices, list) and choices:
+                    reason = choices[0].get("finish_reason")
+                    if isinstance(reason, str) and reason:
+                        finish_reason = reason
                 if raw and isinstance(choices, list) and choices:
                     text = choices[0].get("text")
                     if isinstance(text, str) and text:
@@ -635,6 +641,7 @@ def run_request(
         whole_request_tokens_per_second=_rate(useful_tokens, wall_ms),
         started_at=started_at,
         finished_at=finished_at,
+        finish_reason=finish_reason,
     )
 
 
