@@ -51,6 +51,22 @@ set(gufo_pr_targets
   qwen_tokenizer_test video_api_test video_request_test
   # END GENERATED MODEL PR TARGETS
 )
+# Model tests, and shared tests that use a model's code, exist only for the
+# extensions GUFO_EXTENSIONS selects; check-pr builds and runs what exists.
+set(gufo_pr_missing_targets)
+foreach(target IN LISTS gufo_pr_targets)
+  if(NOT TARGET ${target})
+    list(APPEND gufo_pr_missing_targets ${target})
+  endif()
+endforeach()
+if(gufo_pr_missing_targets)
+  # With every extension selected, a missing target is a stale name.
+  get_property(gufo_pr_excluded_extensions GLOBAL PROPERTY GUFO_EXCLUDED_EXTENSIONS)
+  if(NOT gufo_pr_excluded_extensions)
+    message(FATAL_ERROR "check-pr: no target named ${gufo_pr_missing_targets}")
+  endif()
+  list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_missing_targets})
+endif()
 set(gufo_pr_tests ${gufo_pr_targets})
 list(REMOVE_ITEM gufo_pr_tests text_cli_dispatch_test http_client_parity model_download_driver)
 list(APPEND gufo_pr_tests http_client_parity_test http_client_golden_test)
