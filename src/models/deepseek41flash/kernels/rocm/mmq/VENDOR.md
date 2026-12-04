@@ -7,7 +7,7 @@ their dot products (`vecdotq`) and the Q8_1 activation quantization. The
 batched tile kernels (`mmq`) are not imported; batched projections run on the
 model's FP16 kernels in `kernels/rocm/`. `vendors/hip.h`
 takes the SWAR `__vcmpne4` and wrapping `__vsub4` of llama.cpp #27962 as Gufo
-#1295 ported them; `ds41_mmq_check_sign_helpers` (run by `ds41.mmq_typed`)
+#1295 ported them; `ds41_mmq_check_sign_helpers` (run by `deepseek41flash.mmq_typed`)
 checks them against CUDA's definitions and against the saturating subtraction
 over every value the IQ loaders pass.
 
@@ -24,6 +24,6 @@ tensor entry points are removed; the V4.1 decoder owns its HIP graph
 execution.
 
 When importing upstream changes, retain the HIP implementation and rerun
-`ds41.mmq_typed`, which checks every quantized type the V4.1 builds use
+`deepseek41flash.mmq_typed`, which checks every quantized type the V4.1 builds use
 against a matvec reference. Current measurements belong in the model's
 [BENCHMARKS.md](../../../../../../docs/internal/models/deepseek-v4.1-flash/BENCHMARKS.md).

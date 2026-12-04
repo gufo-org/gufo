@@ -1753,7 +1753,7 @@ static void require_current_layout(const ds41_model* m, const char* path) {
   fprintf(stderr,
           "ds41: %s uses the GGUF layout ISTA-DASLab published before "
           "2026-10-27. Convert it with convert_ds41_upstream.py from the model "
-          "repository (README_DEEPSEEK.md)\n",
+          "repository\n",
           path);
   throw std::runtime_error("incompatible or invalid DeepSeek V4.1 artifact");
 }

@@ -673,7 +673,7 @@ public:
                           ? state.prefill_lookahead()
                           : prompt.subspan(next_position);
     std::size_t after_size = std::min<std::size_t>(
-        rest.size(), deepseek.session().PrefillCapacity());
+        {rest.size(), max_input_tokens, deepseek.session().PrefillCapacity()});
     if (const auto* images = deepseek.images()) {
       for (const auto& image : images->images) {
         if (image.offset < next_position + after_size &&

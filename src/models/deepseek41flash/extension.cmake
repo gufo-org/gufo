@@ -50,8 +50,7 @@ if(ENGINE_ENABLE_HIP)
     GGML_HIP_NO_VMM
     DS41_ROCM_WMMA_MMQ_Y=64)
   target_compile_options(gufo_deepseek41flash_mmq PRIVATE
-    -O3 -ffast-math -fno-finite-math-only -Wno-unused-value
-    -Wno-unused-command-line-argument)
+    $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-value;-Wno-unused-command-line-argument>)
   target_include_directories(gufo_deepseek41flash_mmq
     SYSTEM PUBLIC ${DEEPSEEK41FLASH_MMQ_DIR})
   target_link_libraries(gufo_deepseek41flash_mmq PUBLIC hip::host roc::hipblas)
@@ -105,8 +104,8 @@ if(TARGET gufo_deepseek41flash_hip)
     _GNU_SOURCE
     DS41_ROCM_BUILD=1)
   target_compile_options(gufo_deepseek41flash_hip PRIVATE
-    -O3 -ffast-math -fno-finite-math-only
-    $<$<COMPILE_LANGUAGE:HIP>:-Wno-unused-command-line-argument>)
+    $<$<COMPILE_LANGUAGE:CXX>:-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only>
+    $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-command-line-argument>)
   target_include_directories(gufo_deepseek41flash_hip PUBLIC
     "$<BUILD_INTERFACE:${GUFO_EXTENSION_BUILD_ROOT}>")
   target_include_directories(gufo_deepseek41flash_hip SYSTEM PUBLIC
@@ -134,7 +133,9 @@ if(TARGET gufo_deepseek41flash_text)
   )
 endif()
 
-install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE.ds4"
+install(FILES
+  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE.ds4"
+  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE.deepseek41flash"
   DESTINATION share/licenses/gufo/third-party)
 
 # Tests. Host contracts and kernel checks need no model. `deepseek41flash_tests`
@@ -170,14 +171,21 @@ _deepseek41flash_test(text_contract "cpu;tools"
 if(ENGINE_ENABLE_HIP)
   _deepseek41flash_test(vision_prompt "cpu;vision"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
-  _deepseek41flash_test(gguf_loader "cpu;gguf"
-    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-  _deepseek41flash_test(tokenizer "cpu;tokenization"
-    LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+  # These tests and load_probe write fixtures through POSIX file calls.
+  if(NOT WIN32)
+    _deepseek41flash_test(gguf_loader "cpu;gguf"
+      LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+    _deepseek41flash_test(tokenizer "cpu;tokenization"
+      LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+  endif()
   _deepseek41flash_test(checkpoint_size "cpu;cache"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-  foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
-                        hc_state_pass mmq_typed)
+  set(_deepseek41flash_hip_tests attention candidate_mask draft_sampling
+                                 hc_state_pass mmq_typed)
+  if(NOT WIN32)
+    list(APPEND _deepseek41flash_hip_tests expert_store)
+  endif()
+  foreach(name IN LISTS _deepseek41flash_hip_tests)
     _deepseek41flash_test(${name} "hip;gpu;gfx1151;quality"
       LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
   endforeach()
@@ -187,12 +195,16 @@ if(ENGINE_ENABLE_HIP)
   endif()
 
   # Probes and kernel benchmarks: quality gates and measurements against a
-  # model (docs/models/deepseek-v4.1-flash/QUALITY.md). Built by
+  # model (docs/internal/models/deepseek-v4.1-flash/QUALITY.md). Built by
   # `deepseek41flash_probes`, not by the default or test targets.
   if(BUILD_TESTING AND NOT TARGET deepseek41flash_probes)
     add_custom_target(deepseek41flash_probes)
   endif()
-  foreach(name IN ITEMS load_probe f16_bench gemv_bench vision_probe)
+  set(_deepseek41flash_probes f16_bench gemv_bench vision_probe)
+  if(NOT WIN32)
+    list(APPEND _deepseek41flash_probes load_probe)
+  endif()
+  foreach(name IN LISTS _deepseek41flash_probes)
     gufo_extension_target(
       NAME deepseek41flash_${name}
       SOURCES tools/probe/${name}.cpp

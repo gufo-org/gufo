@@ -207,8 +207,9 @@ std::vector<float> rope_inv_freq(float base, uint64_t original_ctx) {
   std::vector<float> freqs(dim / 2);
   for (uint32_t i = 0; i < dim / 2; i++) freqs[i] = 1.0f / powf(base, (float)(2 * i) / (float)dim);
   if (original_ctx > 0) {
+    constexpr double kPi = 3.14159265358979323846;
     auto corrected = [&](double rotations) {
-      return dim * std::log((double)original_ctx / (rotations * 2 * M_PI)) / (2 * std::log((double)base));
+      return dim * std::log((double)original_ctx / (rotations * 2 * kPi)) / (2 * std::log((double)base));
     };
     const double low = std::max(std::floor(corrected(DS41_ROPE_YARN_BETA_FAST)), 0.0);
     const double high = std::min(std::ceil(corrected(DS41_ROPE_YARN_BETA_SLOW)), (double)dim - 1);
@@ -2162,6 +2163,8 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
     for (uint32_t l = 0; ok && l < DS41_N_LAYER; ++l)
       ok = hipEventCreateWithFlags(&d->pred_events[l],
                                    hipEventDisableTiming) == hipSuccess;
+    // Without its buffers the decoder runs without route prediction.
+    d->pred_ok = ok;
     if (hipEventCreateWithFlags(&d->routes_ready, hipEventDisableTiming) != hipSuccess)
       d->routes_ready = nullptr;
     if (ok && ds41_expert_store_tracing(engine->expert_store)) {

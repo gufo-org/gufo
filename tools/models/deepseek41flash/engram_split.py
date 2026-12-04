@@ -4,7 +4,8 @@
 A build's Engram table is the last shard of its split, and the file records
 which shard of how many it is. Downloaded as published, every build matches.
 To link one table into a build with a different shard count, for example
-ISTA's 6-of-6 table into a five-shard Unsloth build, the numbers must change:
+ISTA's 6-of-6 table into a five-shard Unsloth build, Gufo loads it with a
+warning; this script makes the numbers match:
 
   # A copy (free on Btrfs and XFS, a full copy elsewhere):
   python3 tools/models/deepseek41flash/engram_split.py TABLE.gguf TABLE-5of5.gguf --shard 5 --of 5

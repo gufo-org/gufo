@@ -40,9 +40,9 @@ ln -sf ../engram/DeepSeek-V4.1-Flash-1017-engram-MXFP8.gguf_file \
   UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf
 ```
 
-A table records its shard position, and a build with a different shard count
-refuses it. `tools/models/deepseek41flash/engram_split.py` rewrites the
-position for such a build.
+A table records its shard position. Linked into a build with a different
+shard count it still loads, with a warning;
+`tools/models/deepseek41flash/engram_split.py` rewrites the position to match.
 
 ## Run
 
