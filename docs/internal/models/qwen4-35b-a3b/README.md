@@ -48,7 +48,7 @@ Qwen4 is trained on `encoding_qwen4.py`, not the Qwen3.8 template.
 - a reasoning-effort system turn (`low`, `high`, `xhigh`, `off`);
 - system and `tool` turns in place, and tool results reordered by `tool_call_id`;
 - tight `<think>…</think>` blocks;
-- every data segment tokenized on its own, without NFC.
+- every data segment tokenized on its own, without NFC; a pre-token that is a vocabulary entry stays one token (tiktoken, `ignore_merges`).
 
 The goldens in `tests/fixtures/chat_template_hf_goldens.json` (`qwen4`) come
 from the official encoder and `tiktoken.model` through
