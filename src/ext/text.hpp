@@ -694,6 +694,13 @@ public:
       std::string_view text) const {
     return Tokenize(text);
   }
+  /// End of the prompt's leading instructions (a system message) that new
+  /// conversations repeat verbatim, or zero for none. The pool keeps a cache
+  /// checkpoint there when they are long.
+  [[nodiscard]] virtual std::size_t SharedInstructionTokens(
+      std::span<const TextRunnerToken> /*prompt*/) const {
+    return 0;
+  }
   [[nodiscard]] virtual std::optional<std::vector<TextRunnerToken>>
   RenderAndTokenize(const ChatRequest& request) const = 0;
   [[nodiscard]] virtual std::optional<TextPreparedPrompt> PreparePrompt(

@@ -470,6 +470,41 @@ void TestBoundedPrefillDecodeAndPrefixReuse() {
          "runner receives one decode advance per emitted token");
 }
 
+/// A long leading system message gets a checkpoint at its end, so the next
+/// conversation repeating it resumes there.
+void TestSharedInstructionsCheckpoint() {
+  class InstructionRunner final : public FakeRunner {
+  public:
+    using FakeRunner::FakeRunner;
+    [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = FakeRunner::Descriptor();
+      descriptor.max_context = 2048;
+      return descriptor;
+    }
+    [[nodiscard]] std::size_t SharedInstructionTokens(
+        std::span<const TextRunnerToken> /*prompt*/) const override {
+      return 1100;
+    }
+  };
+  auto stats = std::make_shared<FakeStats>();
+  TextRunnerPool pool(std::make_shared<InstructionRunner>(stats), 1);
+  std::vector<TextRunnerToken> prompt(1200, 7);
+  {
+    auto request = pool.Acquire(prompt);
+    while (!request.Prefill(4096).decode_ready) {
+    }
+    request.Commit();
+  }
+  Expect(stats->prefill_spans == std::vector<std::size_t>({1100, 100}),
+         "the first prefill pass ends at the instructions");
+  prompt.resize(1100);
+  prompt.resize(1250, 9);  // the same instructions, a new message
+  auto next = pool.Acquire(prompt);
+  Expect(next.cached_prompt_tokens() == 1100,
+         "a new conversation resumes at the instructions' end");
+  next.Invalidate();
+}
+
 void TestAbandonedRequestRollsBackState() {
   auto stats = std::make_shared<FakeStats>();
   auto runner = std::make_shared<FakeRunner>(stats);
@@ -1710,6 +1745,7 @@ int main() {
   TestProviderToolDialectSelection();
   TestPreparedConstraintVocabularyKeepsGrammarBehavior();
   TestBoundedPrefillDecodeAndPrefixReuse();
+  TestSharedInstructionsCheckpoint();
   TestAbandonedRequestRollsBackState();
   TestRequestBindsAndClearsCancellation();
   TestBatchedAdvancePreservesIndependentRequests();
