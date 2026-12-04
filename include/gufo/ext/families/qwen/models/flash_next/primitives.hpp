@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/models/qwen38_flash_next/primitives.hpp"
+#include "src/families/qwen/qwen4exp_engine/primitives.hpp"

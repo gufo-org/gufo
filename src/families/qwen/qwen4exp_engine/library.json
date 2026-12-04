@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "qwen4exp_engine",
+  "target": "gufo_qwen_qwen4exp_engine",
+  "kind": "static",
+  "purpose": "The shared qwen4exp inference engine (Qwen3.8-Flash-Next, Qwen4-35B-A3B): ROCm executor, device model and kernels, sessions and speculative decoding (MTP, DFlash2, n-gram copies), the serving runner with its continuation cache adapter, and the bench/prompt/chat drivers. A model binds it with its ModelTraits and Qwen4expOps; gufo_qwen_qwen4exp_engine_host holds the HIP-free continuation layout and identity.",
+  "depends": ["control_tokens", "draft_vocab", "hip_common", "kernels", "qwen4exp_kernels", "qwen4exp_mmq", "qwen4exp_model", "text", "vision"]
+}

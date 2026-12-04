@@ -1,7 +1,7 @@
 #ifndef GUFO_MODELS_QWEN38_FLASH_NEXT_TRAITS_HPP_
 #define GUFO_MODELS_QWEN38_FLASH_NEXT_TRAITS_HPP_
 
-#include "src/models/qwen38_flash_next/family.hpp"
+#include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 
 namespace gufo::models::qwen38_flash_next {
 

@@ -1,18 +1,18 @@
-# Qwen3.8-Flash-Next model extension.
+# Qwen3.8-Flash-Next model extension: the shared qwen4exp engine
+# (src/families/qwen/qwen4exp_engine) bound to this model's ModelTraits
+# (traits.cpp) and operator table (kernels/rocm/model_ops.hip.cpp).
 
 gufo_extension_target(
   NAME gufo_qwen38_flash_next
   SOURCES
-    continuation_layout.cpp
-    bench_yarn.cpp
     probe.cpp
     traits.cpp
-    continuation_identity.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_core
     gufo_qwen_qwen4exp_model
+    gufo_qwen_qwen4exp_engine_host
     Threads::Threads
 )
 
@@ -23,66 +23,37 @@ if(TARGET gufo_qwen38_flash_next)
   )
 endif()
 # Extensions that list qwen38_flash_next in `depends` link these: the host
-# library (config, weights, probes) and, in HIP builds, the runtime.
+# library (probes, traits) and, in HIP builds, the runtime.
 # Dependents should include only the experimental public headers under
-# include/gufo/ext/families/qwen/models/flash_next/ (SURFACE, from
-# gufo_ext_runtime). TODO: export a narrower include set than
-# ${PROJECT_SOURCE_DIR}. An export is an ALIAS of the implementation target,
-# whose PUBLIC root the in-tree tests and kernels rely on, so narrowing needs
-# a separate interface target; until then dependents also see private Gufo
-# headers through these exports.
+# include/gufo/ext/families/qwen/ (SURFACE, from gufo_ext_runtime).
+# TODO: export a narrower include set than ${PROJECT_SOURCE_DIR}. An export
+# is an ALIAS of the implementation target, whose PUBLIC root the in-tree tests
+# rely on, so narrowing needs a separate interface target; until then
+# dependents also see private Gufo headers through these exports.
 gufo_extension_export(TARGET gufo_qwen38_flash_next NAME qwen38_flash_next)
 
 gufo_extension_target(
   NAME gufo_qwen38_flash_next_hip
   SOURCES
-    continuation_adapter.cpp
-    kernels/rocm/blaslt.cpp
-    kernels/rocm/device_model.cpp
-    kernels/rocm/executor.cpp
-    kernels/rocm/batch.cpp
-    kernels/rocm/stages.cpp
-    weight_source.cpp
-    dflash2.cpp
-    engine.cpp
     runner.cpp
-    drivers.cpp
     provider.cpp
   LINK_LIBRARIES
     gufo_qwen38_flash_next
-    gufo_cache_hip
-    gufo::qwen_family
-    gufo_qwen_qwen4exp_mmq
+    gufo_qwen_qwen4exp_engine
     gufo_qwen_qwen4exp_kernels
-    gufo_compare
     hip::host
-    roc::hipblas
-    roc::hipblaslt
 )
 
 if(TARGET gufo_qwen38_flash_next_hip)
-  set(QFN_ROCM_DIR "${GUFO_EXTENSION_BUILD_ROOT}/kernels/rocm")
   gufo_extension_hip_sources(gufo_qwen38_flash_next_hip
     SOURCES
-      kernels/rocm/kernels.hip.cpp
       kernels/rocm/model_ops.hip.cpp
-      kernels/rocm/draft_head.hip.cpp
-      kernels/rocm/w8a8_wave64.hip
-      kernels/rocm/dflash2.hip
   )
-  set_source_files_properties(${QFN_ROCM_DIR}/w8a8_wave64.hip
-    PROPERTIES COMPILE_OPTIONS "-mwavefrontsize64")
-  # The draft head quantizer keeps ggml's IEEE single-precision rounding.
-  set_source_files_properties(${QFN_ROCM_DIR}/draft_head.hip.cpp
-    PROPERTIES COMPILE_OPTIONS "${GUFO_CLANG_OPTION}-fno-fast-math;${GUFO_CLANG_OPTION}-ffp-contract=off")
-  target_compile_definitions(gufo_qwen38_flash_next_hip PRIVATE QFN_ROCM_BUILD=1)
+  # The family kernels instantiated in model_ops.hip.cpp compile with the
+  # engine's options (src/families/qwen/qwen4exp_engine/CMakeLists.txt).
   target_compile_options(gufo_qwen38_flash_next_hip PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O2>
     $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;${GUFO_CLANG_OPTION}-ffast-math;${GUFO_CLANG_OPTION}-fno-finite-math-only;-Wno-unused-command-line-argument>)
-  target_include_directories(gufo_qwen38_flash_next_hip SYSTEM PUBLIC
-    ${HIPCUB_INCLUDE_DIR}
-    ${ROCPRIM_INCLUDE_DIR}
-    ${ROCWMMA_INCLUDE_DIR})
   target_include_directories(gufo_qwen38_flash_next_hip PUBLIC
     ${PROJECT_SOURCE_DIR}
     ${GUFO_EXTENSION_BUILD_ROOT}
