@@ -1523,6 +1523,18 @@ Admission groups text requests by the socket peer's IP address across chat and
 compatibility endpoints. Caller-provided identity headers do not affect quotas;
 clients behind the same proxy or NAT share a peer quota.
 
+**Sticky sessions.** A session is preferred for the client (the socket peer's
+IP address) that last used it, for 15 minutes. A request that matches no live
+frontier first avoids sessions preferred by another client. Among the rest it
+gives up the cheapest to lose: a session with no live frontier before one
+holding a conversation, work no checkpoint covers last. Where that costs the
+same, the client's own session goes first, oldest use first. A client
+therefore finds its conversation where it left it, its prompt that matches
+nothing does not replace its own earlier conversation while a session holding
+none is free, and its cache hits survive other clients' traffic. When every
+session is preferred, the ordinary order decides: preference never makes a
+request wait.
+
 Cancellation retains the last successfully executed conversation frontier and
 the immutable prompt snapshot. It does not execute a selected but unfinished
 token to populate the cache. A failed model operation invalidates its mutable

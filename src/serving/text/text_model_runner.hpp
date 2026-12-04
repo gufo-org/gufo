@@ -223,7 +223,8 @@ public:
   /// the thread that runs it, not only on the caller's. Admission does not
   /// wait for the disk write `waited_checkpoint`
   /// (TextPendingPublication::checkpoint_id): pass it only when the caller
-  /// already waited for that write as long as it is worth, or 0.
+  /// already waited for that write as long as it is worth, or 0. A cold
+  /// prompt prefers a session `client` used recently (ComponentTextCache).
   [[nodiscard]] Request Acquire(
       std::vector<TextRunnerToken> prompt,
       const sampling::SamplingConfig& sampling,
@@ -232,7 +233,7 @@ public:
       bool reuse_prompt = true, std::size_t cache_prefix_tokens = 0,
       bool stop_at_eos = true, bool persist = true,
       StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0);
+      std::uint64_t waited_checkpoint = 0, std::string_view client = {});
 
   /// Whether sessions share their demand-mapped state (#715): more sessions
   /// are configured at full context than fit at once. Each request then

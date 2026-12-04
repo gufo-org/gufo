@@ -33,6 +33,8 @@
 namespace gufo::server {
 namespace {
 using Clock = std::chrono::steady_clock;
+// How long a session stays preferred for the client that last used it.
+constexpr auto kClientAffinity = std::chrono::minutes(15);
 long long MillisecondsSince(Clock::time_point start) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
                                                                start)
@@ -355,6 +357,10 @@ struct ComponentTextCache::Impl {
     std::vector<std::size_t> reply_starts, reply_ends;
     // Acquisition order; cold assignment replaces the oldest live frontier.
     std::uint64_t used{};
+    // The client that last used this session, and until when it is preferred
+    // for that client's next request.
+    std::string owner;
+    Clock::time_point owner_until{};
     bool busy{};
     bool frontier_active{};
     std::thread frontier_worker;
@@ -796,6 +802,8 @@ struct ComponentTextCache::Impl {
   std::condition_variable frontier_ready;
   std::vector<std::unique_ptr<Entry>> entries;
   std::uint64_t clock{};
+  // The time client preferences are judged against; tests replace it.
+  std::function<Clock::time_point()> time = [] { return Clock::now(); };
   std::unique_ptr<cache::DiskCatalog> catalog;
   std::unique_ptr<cache::StreamedStore> streaming;
   std::unique_ptr<cache::PersistenceQueue> queue;
@@ -2546,6 +2554,11 @@ ComponentTextCache::WriteWaitTesting::~WriteWaitTesting() {
   write_wait_testing = previous_;
 }
 ComponentTextCache::~ComponentTextCache() = default;
+void ComponentTextCache::SetTimeForTesting(
+    std::function<std::chrono::steady_clock::time_point()> time) {
+  const std::lock_guard lock(impl_->mutex);
+  impl_->time = std::move(time);
+}
 std::size_t ComponentTextCache::capacity() const noexcept {
   return impl_->entries.size();
 }
@@ -2559,7 +2572,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse,
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
-    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint) {
+    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint,
+    std::string_view client) {
   if (cancelled && cancelled())
     return {};
   // Restore copies go beside decoders only on streams decode cannot hold
@@ -2609,9 +2623,28 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
         // Faster idle preservation must not make short side requests evict a
         // deep conversation merely because its backing copy finished earlier.
         constexpr std::size_t kUncoveredTokens = Impl::kUncoveredTokens;
-        using Rank = Impl::Rank;
+        // A session stays its client's for kClientAffinity after that client
+        // used it: others take sessions that are not (or no longer) preferred
+        // first. Among slots that cost the same to give up, a client takes its
+        // own: its preference never evicts a live frontier (the client's own
+        // earlier conversation) while a slot holding none is available. When
+        // every session is preferred by someone, the ordinary order decides.
+        const auto now = impl_->time();
+        const auto taken = [&](const Impl::Entry& e) {
+          return !e.owner.empty() && e.owner != client && now < e.owner_until;
+        };
+        const auto mine = [&](const Impl::Entry& e) {
+          return !client.empty() && e.owner == client && now < e.owner_until;
+        };
+        // taken, uncovered, preservation pending, live frontier, not mine,
+        // deep frontier, least recently used.
+        using Rank =
+            std::tuple<bool, bool, bool, bool, bool, bool, std::uint64_t>;
         const auto rank = [&](const Impl::Entry& e) {
-          return impl_->ColdRank(e);
+          const auto cold = impl_->ColdRank(e);
+          return Rank{taken(e),          std::get<0>(cold), std::get<1>(cold),
+                      std::get<2>(cold), !mine(e),          std::get<3>(cold),
+                      std::get<4>(cold)};
         };
         std::optional<Rank> selected_rank;
         for (auto& candidate : impl_->entries) {
@@ -2657,10 +2690,10 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                                   other->live_tokens == candidate->live_tokens;
                          });
             };
-            if (std::tie(std::get<0>(candidate_rank),
-                         std::get<1>(candidate_rank)) >
-                    std::tie(std::get<0>(*selected_rank),
-                             std::get<1>(*selected_rank)) ||
+            if (std::tie(std::get<1>(candidate_rank),
+                         std::get<2>(candidate_rank)) >
+                    std::tie(std::get<1>(*selected_rank),
+                             std::get<2>(*selected_rank)) ||
                 (candidate->live &&
                  candidate->live_tokens.size() >= kUncoveredTokens &&
                  !impl_->index.HasCheckpoint(
@@ -2707,6 +2740,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     }
     entry->busy = true;
     entry->used = ++impl_->clock;
+    entry->owner = std::string(client);
+    entry->owner_until = impl_->time() + kClientAffinity;
     if (!live) {
       entry->branch = std::make_shared<const std::uint8_t>(0);
       entry->durable.reset();

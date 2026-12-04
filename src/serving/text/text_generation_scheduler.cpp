@@ -1669,7 +1669,8 @@ struct TextGenerationScheduler::Impl {
             // estimate leaves the decision to the cache's own cost bound.
             request->publication_wait_exhausted
                 ? request->publication.checkpoint_id
-                : 0);
+                : 0,
+            request->client_id);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.

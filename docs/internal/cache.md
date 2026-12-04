@@ -110,7 +110,9 @@ no restore and no device copy. This is why continuing the previous turn of a
 conversation is nearly free, and why reuse can cover generated tokens and not
 just prompt tokens. A request that continues no live frontier takes the least
 recently used idle session (Flash-Next prefers one without a frontier), so
-it does not replace the frontier of a conversation that has just replied.
+it does not replace the frontier of a conversation that has just replied. It
+first avoids a session another client used in the last 15 minutes; see
+[sticky sessions](server.md#lifecycle-and-limits).
 
 Indexing the frontier is optional. When its index record cannot be allocated,
 for example because the cache's metadata has filled its byte budget, the
