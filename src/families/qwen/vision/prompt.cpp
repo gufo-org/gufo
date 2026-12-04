@@ -300,7 +300,8 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
   tok_options.parse_special_tokens = true;
   const auto append = [&](std::size_t begin, std::size_t end) {
     auto tokens = tokenization::QwenChatTemplate::EncodeRendered(
-        tokenizer, *rendered, begin, end, content_spans, tok_options);
+        tokenizer, *rendered, begin, end, content_spans, tok_options,
+        options.dialect);
     if (tokens.size() > max_context - prompt.tokens.size()) {
       // Tokenization stops at the first part that overflows, so the count is
       // a lower bound. The scheduler rejects a prompt that fills the context.
@@ -360,7 +361,7 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
   // Encode only the mutable suffix; never decode or resize images twice.
   const auto suffix = tokenization::QwenChatTemplate::EncodeRendered(
       tokenizer, *rendered, stable_prefix_bytes, rendered->size(),
-      content_spans, tok_options);
+      content_spans, tok_options, options.dialect);
   if (suffix.size() > prompt.tokens.size() ||
       !std::ranges::equal(suffix, std::span(prompt.tokens).last(suffix.size())))
     throw std::logic_error("Qwen stable prefix is not a token boundary");
