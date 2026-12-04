@@ -515,9 +515,13 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   return true;
 }
 
+std::size_t Executor::DflashFeatureValues() const noexcept {
+  return std::size_t{d2::kFeatures} * config().hidden_size;
+}
+
 void Executor::CaptureDflash(
-    std::uint32_t il, const float* res, std::uint32_t n, bool wide,
-    std::span<PrefillCheckpoint* const> checkpoints) const {
+    std::uint32_t il, const float* res, const float* mixed, std::uint32_t n,
+    bool wide, std::span<PrefillCheckpoint* const> checkpoints) const {
   const auto& layers = options_.dflash2_layers;
   const auto it = std::find(layers.begin(), layers.end(), il);
   if (it == layers.end() || n == 0)
@@ -555,12 +559,21 @@ void Executor::CaptureDflash(
       row += hi - lo;
     }
   }
-  for (std::uint32_t i = 0; i < f.count; ++i)
-    d2::HcMean(stream_, res, static_cast<int>(f.ranges[i].first),
-               static_cast<int>(f.ranges[i].rows),
-               (wide ? dflash_wide_ : dflash_small_) +
-                   std::size_t{f.ranges[i].row} * d2::kFeat,
-               d2::kFeat, static_cast<int>(it - layers.begin()));
+  const int hidden = static_cast<int>(config().hidden_size);
+  const std::size_t ld = DflashFeatureValues();
+  const int slot = static_cast<int>(it - layers.begin());
+  for (std::uint32_t i = 0; i < f.count; ++i) {
+    const int first = static_cast<int>(f.ranges[i].first);
+    const int rows = static_cast<int>(f.ranges[i].rows);
+    _Float16* out = (wide ? dflash_wide_ : dflash_small_) +
+                    std::size_t{f.ranges[i].row} * ld;
+    if (options_.dflash2_mixed)
+      d2::MixedFeature(stream_, hidden, mixed, first, rows, out,
+                       static_cast<int>(ld), slot);
+    else
+      d2::HcMean(stream_, hidden, res, first, rows, out, static_cast<int>(ld),
+                 slot);
+  }
   dflash_last_[wide ? 1 : 0] = f;
 }
 
@@ -608,10 +621,12 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     }
     // Both stacked SSM projections consume the same F16 input. Avoid writing
     // unused F32/Q8 copies when the wide mixer can supply that input directly.
-    const bool half_only = WidePrefill(n) && n <= options_.max_batch &&
-                           l.linear && DenseF16Route(l.ssm_in, n) &&
-                           l.ssm_alpha_beta.type == GgmlType::kF16 &&
-                           l.ssm_alpha_beta.cols == l.ssm_in.cols;
+    // A layer whose mixed read is a drafter feature keeps its F32 copy.
+    const bool half_only =
+        WidePrefill(n) && n <= options_.max_batch && l.linear &&
+        !(options_.dflash2_mixed && DflashLayer(il)) &&
+        DenseF16Route(l.ssm_in, n) && l.ssm_alpha_beta.type == GgmlType::kF16 &&
+        l.ssm_alpha_beta.cols == l.ssm_in.cols;
     mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
     const bool mixed_ok = HcMix(l.hc_attn, s_.res, normed, s_.mixed, s_.inject,
                                 n, error_msg, half_only);
@@ -619,9 +634,9 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     if (!mixed_ok)
       return false;
     // The mixer settled the residual (a decode pass's last combine runs in
-    // it): the drafter's features of this layer's input.
+    // it) and wrote this layer's mixed read: the drafter's features.
     if (dflash2())
-      CaptureDflash(il, s_.res, n, prefill_phase, checkpoints);
+      CaptureDflash(il, s_.res, s_.mixed, n, prefill_phase, checkpoints);
     // The last target layer's query outputs have no later cache consumer.
     // Preserve all K/V/indexer rows and the final query's original tile.
     const bool last_attention = WidePrefill(n) && !session.mtp_enabled_ &&

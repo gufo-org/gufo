@@ -3,7 +3,7 @@
 Qwen4 35B-A3B is a mixture-of-experts model that reads text and images and
 writes text: 40 layers, a 2048-wide stream and 256 experts, 8 of them per
 token. Gufo runs its Q4 GGUF, optionally with the model's own multi-token
-prediction (MTP) head.
+prediction (MTP) head or with RadixArk's DFlash2 drafter.
 
 ## Files
 
@@ -12,6 +12,7 @@ prediction (MTP) head.
 | `UD-Q4_K_XL/*` (two shards) | Text, and the model's MTP head |
 | `mmproj-BF16.gguf` | Images |
 | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | A separate MTP head (optional; see [Two MTP heads](#two-mtp-heads)) |
+| A DFlash2 GGUF you convert (see [DFlash2](#dflash2)) | DFlash2 (optional) |
 
 ```sh
 gufo model install qwen4-35b-a3b-q4
@@ -50,9 +51,53 @@ the same per draft, and the built-in one proposes tokens the model keeps more
 often. The separate file is only needed by tools that cannot read the head
 from the weights.
 
+## DFlash2
+
+[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
+proposes seven tokens in one pass, choosing a path through its 16 best
+candidates per position; one step checks them and keeps those the model
+agrees with, so greedy output matches AR's. Its model card states no license,
+so Gufo publishes no converted file and `gufo model install` does not fetch
+it. Convert the checkpoint yourself (BF16 safetensors, 790 MB) with
+llama.cpp's `gguf-py`, then quantize it with llama.cpp:
+
+```sh
+PYTHONPATH=<llama.cpp>/gguf-py python3 tools/models/qwen4_35b_a3b/convert_dflash2.py \
+  <RadixArk/Qwen4-35B-A3B-Dflash2 snapshot> \
+  <UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf> \
+  Qwen4-35B-A3B-DFlash2-BF16.gguf
+llama-quantize Qwen4-35B-A3B-DFlash2-BF16.gguf \
+  Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf Q4_K_M
+gufo serve llm --model qwen4-35b-a3b-q4 --speculative dflash2 \
+  --dflash-model Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
+```
+
+The drafter reads five of the model's layers: the hyper-connection mix that
+the attention of layers 20, 24, 28, 32 and 36 consumes. With these features
+it reaches the acceptance its card reports (GSM8K with thinking on, greedy:
+5.8 tokens per step); the mean of the four residual streams, which the
+Flash-Next drafter reads, reaches 3.7. Its attention within a block is
+causal. The converter records both in the GGUF (`dflash.target_feature`,
+`dflash.attention.causal`), so convert again a file made without them.
+
+As of December 5, 2026, on Strix Halo, one user, 256 generated tokens with
+thinking off (HTTP decode):
+
+| Prompt | AR (tok/s) | MTP (tok/s) | DFlash2 (tok/s) |
+| --- | ---: | ---: | ---: |
+| English chat | 57.0 | 86.3 | 90.4 |
+| Korean chat | 57.0 | 65.0 | 72.0 |
+| Summary | 56.3 | 91.1 | 95.0 |
+| JSON | 57.1 | 99.9 | 133.5 |
+| Code | 57.1 | 102.4 | 138.2 |
+| Math | 57.1 | 101.1 | 160.5 |
+| All six | 56.9 | 88.5 | 105.6 |
+
+MTP uses the model's built-in head.
+
 ## Decoding and thinking
 
-Qwen4 has no DFlash2 drafter yet; use AR or MTP. Its chat format differs from
+Qwen4 decodes with AR, MTP or DFlash2. Its chat format differs from
 Qwen3.8's: the reasoning effort is `low`, `high` (the default) or `xhigh`,
 and turning thinking off sets it to `off`. Gufo maps `--reasoning-effort
 minimal` and `low` to `low`, `medium` and `high` to `high`, and higher

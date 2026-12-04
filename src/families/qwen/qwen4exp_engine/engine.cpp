@@ -255,7 +255,7 @@ std::shared_ptr<Model> Model::Load(
     const auto& head = m->device_->output();
     if (embd.type != core::GgmlType::kQ8_0 ||
         head.type != core::GgmlType::kQ8_0 || head.format_state != nullptr ||
-        embd.cols != 2560 || head.cols != 2560) {
+        embd.cols != c.hidden_size || head.cols != c.hidden_size) {
       AssignError(error_msg,
                   "DFlash2 needs the Q8_0 token embedding and output head");
       return nullptr;
@@ -264,6 +264,8 @@ std::shared_ptr<Model> Model::Load(
         options.dflash_model_path,
         {.token_embd = embd.data,
          .output = head.data,
+         .width = static_cast<int>(c.hidden_size),
+         .layers = static_cast<int>(c.num_layers),
          .vocab = static_cast<int>(c.vocab_size),
          .prefix = m->d2_subset_ ? static_cast<int>(m->draft_prefix_) : 0},
         error_msg);
@@ -282,8 +284,10 @@ std::shared_ptr<Model> Model::Load(
   exec.max_speculative = exec.max_logit_rows;
   exec.max_context = options.max_context;
   exec.stages = m->stages_.get();
-  if (m->dflash_)
-    exec.dflash2_layers = Dflash2::TargetLayers();
+  if (m->dflash_) {
+    exec.dflash2_layers = m->dflash_->TargetLayers();
+    exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
+  }
   exec.ops = options.ops;
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);
@@ -452,7 +456,7 @@ std::size_t Model::SessionBytes(core::SessionMode mode,
                                      : 0) +
          vision +
          (mode == core::SessionMode::kSpeculative && dflash_
-              ? Dflash2::StateBytes()
+              ? dflash_->StateBytes()
               : 0);
 }
 
@@ -543,7 +547,7 @@ void Session::ResetDraftPolicy() {
   copy_trust_ = 1.0F;
   // Sampled widths learn within the request only: a seeded request replays
   // the same widths, and so the same text, whatever ran before it.
-  d2_cal_sampled_ = Dflash2Calibration{true};
+  ResetSampledDraftPolicy();
 }
 
 std::uint32_t Session::Position() const noexcept {
@@ -1163,7 +1167,7 @@ bool Session::SyncImpl(
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
-  d2_cal_sampled_ = Dflash2Calibration{true};
+  ResetSampledDraftPolicy();
   if (!valid_)
     Reset();
   // Recurrent state cannot be rewound, so any divergence restarts the
@@ -1354,7 +1358,7 @@ void Session::D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
   model_->dflash_->Inject(
       exec.stream(), d2_,
       f.data + static_cast<std::size_t>(range->row + (lo - range->first)) *
-                   Dflash2::kFeatureValues,
+                   model_->dflash_->FeatureValues(),
       pos0 + (lo - offset), static_cast<int>(end - lo));
 }
 
@@ -1384,24 +1388,25 @@ void Session::D2CheckpointWindow(rocm::PrefillCheckpoint& checkpoint,
     ring_lo = std::max(
         {lo, d2_.first, pos0 > Dflash2::kWindow ? pos0 - Dflash2::kWindow : 0});
   auto* out = static_cast<_Float16*>(checkpoint.dflash_window);
-  constexpr std::size_t kRow = Dflash2::kWindowRowBytes;
+  const std::size_t row_bytes = model_->dflash_->WindowRowBytes();
   std::size_t at = 0;
   for (std::size_t p = ring_lo; p < pass_lo;) {
     const std::size_t r = p % Dflash2::kRingRows;
     const std::size_t n = std::min(pass_lo - p, Dflash2::kRingRows - r);
-    (void)hipMemcpyAsync(reinterpret_cast<std::byte*>(out) + at * kRow,
-                         reinterpret_cast<const std::byte*>(d2_.ctx) + r * kRow,
-                         n * kRow, hipMemcpyDeviceToDevice, exec.stream());
+    (void)hipMemcpyAsync(
+        reinterpret_cast<std::byte*>(out) + at * row_bytes,
+        reinterpret_cast<const std::byte*>(d2_.ctx) + r * row_bytes,
+        n * row_bytes, hipMemcpyDeviceToDevice, exec.stream());
     at += n;
     p += n;
   }
   if (range != nullptr && pass_lo < boundary) {
     const std::size_t row = range->row + (pass_lo - pos0 - range->first);
-    model_->dflash_->Encode(exec.stream(),
-                            f.data + row * Dflash2::kFeatureValues,
-                            static_cast<int>(boundary - pass_lo),
-                            reinterpret_cast<_Float16*>(
-                                reinterpret_cast<std::byte*>(out) + at * kRow));
+    model_->dflash_->Encode(
+        exec.stream(), f.data + row * model_->dflash_->FeatureValues(),
+        static_cast<int>(boundary - pass_lo),
+        reinterpret_cast<_Float16*>(reinterpret_cast<std::byte*>(out) +
+                                    at * row_bytes));
     at += boundary - pass_lo;
   }
   checkpoint.dflash_rows = static_cast<std::uint32_t>(at);
@@ -1548,9 +1553,11 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
       greedy[joint++] = g;
       continue;
     }
-    widths[g] = ChooseDflash2Width(rq[g].top.data(), rq[g].n,
-                                   requests[who[g]].session->d2_cal_sampled_,
-                                   p.base, Dflash2Costs::Draft(1), false);
+    // The rule it takes alone, with its own calibration and rate.
+    const auto& own = *requests[who[g]].session;
+    widths[g] = ChooseDflash2SessionWidth(rq[g].top.data(), rq[g].n,
+                                          own.d2_cal_sampled_, own.d2_costs_,
+                                          own.d2_rate_sampled_, p.base, false);
     fixed_rows += 1 + widths[g];
     ++fixed_sessions;
   }
@@ -1566,8 +1573,9 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
       cal[j] = &requests[who[g]].session->d2_cal_;
       context = std::max<std::uint32_t>(context, pending[who[g]].base);
     }
+    const Dflash2Costs& costs = requests[who[greedy[0]]].session->d2_costs_;
     ChooseDflash2BatchWidths(joint, conf.data(), count.data(), cal.data(),
-                             context, Dflash2Costs::Draft(n), true,
+                             costs, context, costs.Draft(n), true,
                              joint_widths.data(), fixed_rows, fixed_sessions);
     for (int j = 0; j < joint; ++j)
       widths[greedy[j]] = joint_widths[j];
@@ -1741,8 +1749,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
     ConstrainDflash2Drafts(rq, sampler);
     const auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
-    const int w = ChooseDflash2Width(rq.top.data(), rq.n, cal, base,
-                                     Dflash2Costs::Draft(1), !sampled);
+    const auto& rate = sampled ? d2_rate_sampled_ : d2_rate_;
+    const int w = ChooseDflash2SessionWidth(rq.top.data(), rq.n, cal, d2_costs_,
+                                            rate, base, !sampled);
     D2Append(*pending, rq, w, stop_at_eos);
     return true;
   }
@@ -1979,6 +1988,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
         std::min(pending.d2_drafts, keep - 1 + (result->stop ? 0 : 1));
     for (std::uint32_t j = 0; j < seen; ++j)
       cal.Observe(pending.d2_top[j], j + 1 < keep);
+    (sampled ? d2_rate_sampled_ : d2_rate_)
+        .Observe(keep, pending.d2_drafts, base);
   }
   if (!gpu_verification || cpu_rows) {
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,

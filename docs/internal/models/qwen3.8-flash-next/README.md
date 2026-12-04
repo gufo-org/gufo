@@ -179,7 +179,8 @@ in one launch, radix top-k, the candidate-path selector).
   through a per-session acceptance calibration (priors measured on this
   drafter with every draft verified, updated by every observed draft), gives each prefix's survival; the width
   maximises expected tokens per cost with a fixed measured table of
-  verification costs by rows, sessions and context (never timings, so seeded
+  verification costs by rows, sessions and context (this model's
+  `ModelTraits::dflash2_policy`, `src/models/qwen38_flash_next/traits.cpp`) (never timings, so seeded
   sampled requests replay). Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the
   session most likely to keep them, with at most 32 / sessions drafts each.
@@ -189,9 +190,10 @@ in one launch, radix top-k, the candidate-path selector).
   captured rows (and the ring's rows before the pass); a restore rebuilds the
   K/V rings from it before the next proposal. Native session snapshots carry
   no window: the drafter restarts there.
-- **Tests.** `qwen4exp_dflash2_ops_test` (GPU: GEMVs against a CPU
-  decode, attention, top-k, stream mean, codebook rows, sampled masses, the
-  draft vocabulary table's scores and merge) and
+- **Tests.** `qwen4exp_dflash2_ops_test` (GPU, at each drafter's widths:
+  GEMVs against a CPU decode, attention, top-k, the target features,
+  codebook rows, sampled masses, the draft vocabulary table's scores and
+  merge) and
   `qwen4exp_dflash2_policy_test` (CPU). A numpy reference of the
   whole drafter from the GGUF matched the GPU block (cosine 0.999, identical
   drafts) during bring-up.

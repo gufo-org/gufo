@@ -473,10 +473,22 @@ private:
   [[nodiscard]] bool MtpEnabled() const noexcept;
 
   /// DFlash2 sessions (speculative mode with a DFlash2 drafter): the
-  /// drafter's context rings and acceptance calibrations.
+  /// drafter's context rings, the model's costs, and the acceptance
+  /// calibrations and long-run rates its own widths use (greedy across
+  /// requests; sampled per request, so a seeded request replays the same
+  /// widths).
   Dflash2::State d2_{};
-  Dflash2Calibration d2_cal_{false};
-  Dflash2Calibration d2_cal_sampled_{true};
+  Dflash2Costs d2_costs_{model_->traits().dflash2_policy()};
+  Dflash2Calibration d2_cal_{model_->traits().dflash2_policy(), false};
+  Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_policy(), true};
+  Dflash2Rate d2_rate_{d2_costs_};
+  Dflash2Rate d2_rate_sampled_{d2_costs_};
+  /// Sampled widths learn within the request only.
+  void ResetSampledDraftPolicy() {
+    d2_cal_sampled_ =
+        Dflash2Calibration{model_->traits().dflash2_policy(), true};
+    d2_rate_sampled_ = Dflash2Rate{d2_costs_};
+  }
   [[nodiscard]] bool D2Enabled() const noexcept {
     return d2_.memory != nullptr;
   }

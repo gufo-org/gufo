@@ -51,6 +51,40 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
         },
 };
 
+// RadixArk's DFlash2 drafter (Q4_K_M), gfx1151, UD-Q4_K_XL target. Costs
+// measured 2026-12-05 with HTTP decode at short context: 6 prompts x 256
+// tokens at fixed widths 0..7, each twice (0..7, then 7..0), the client's
+// decode window over the verification steps: 19.32, 22.26, 25.17, 27.90,
+// 30.54, 32.99, 35.91 and 39.79 ms for 1..8 rows, against 17.52 ms per AR
+// token: the drafter's pass takes 1.80 ms and each further row about 2.9 ms.
+// Several sessions' passes were not measured on Qwen4: Flash-Next's, scaled
+// by the one-row ratio (the drafter's by the drafter's). Priors measured with
+// every draft verified: 12 prompts (English and Korean chat, code, math,
+// translation) x 384 tokens, thinking off, greedy (3,909 drafts) and at
+// temperature 0.7, top-p 0.8, top-k 20 (3,458), smoothed to rise with the
+// bin; bins without data interpolated. At that top-p most sampled positions
+// are a single candidate (the last bin, 79% kept). The long-run rate rule
+// replayed traces of every position's acceptance (6 prompts, greedy) at
+// 95.7 -> 96.8 tokens/s; measured, 95.5 -> 96.7 greedy and 94.4 -> 95.9
+// sampled (5 seeds).
+constexpr double kFromFlashNext = 17.52 / 31.6;
+constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
+    .one = {0.0, 17.52, 20.46, 23.37, 26.10, 28.74, 31.19, 34.11, 37.99},
+    .base = {0.0, 31.6 * kFromFlashNext, 46.8 * kFromFlashNext,
+             53.4 * kFromFlashNext, 65.0 * kFromFlashNext,
+             76.7 * kFromFlashNext, 85.6 * kFromFlashNext,
+             94.5 * kFromFlashNext, 95.5 * kFromFlashNext},
+    .slope = {4.8 * kFromFlashNext, 4.5 * kFromFlashNext,
+              4.15 * kFromFlashNext},
+    .draft = 1.80,
+    .draft_per_session = 0.49,
+    .greedy_prior = {0.05, 0.08, 0.08, 0.21, 0.26, 0.35, 0.46, 0.55, 0.66, 0.80,
+                     0.84, 0.92, 0.97, 0.994},
+    .sampled_prior = {0.03, 0.03, 0.03, 0.08, 0.18, 0.27, 0.30, 0.34, 0.34,
+                      0.34, 0.45, 0.55, 0.65, 0.79},
+    .long_run_rate = true,
+};
+
 class Qwen4Traits final : public qwen4exp::ModelTraits {
 public:
   [[nodiscard]] const qwen4exp::Geometry& geometry() const noexcept override {
@@ -74,6 +108,10 @@ public:
   [[nodiscard]] const qwen4exp::MtpCostTable& mtp_costs()
       const noexcept override {
     return kMtpCosts;
+  }
+  [[nodiscard]] const qwen4exp::Dflash2PolicyTable& dflash2_policy()
+      const noexcept override {
+    return kDflash2Policy;
   }
 };
 

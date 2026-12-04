@@ -1,10 +1,12 @@
-// The Flash-Next DFlash2 drafter's kernels (kernels/rocm/dflash2.hpp): the
-// int8 WMMA GEMVs (d2::GemvK: Q4_K, Q6_K, Q2_K) against a CPU decode of each
-// format, the draft-only Q8_0 -> Q2_K head copy against the Q8_0 rows, the
-// batched block attention against a CPU softmax, the top-k selection, the
-// target-feature stream mean, the codebook row decode and the sampled
-// selector's exact proposal masses, and the draft vocabulary table's scores
-// and merge. No model: random blocks, activations and caches.
+// The DFlash2 drafters' kernels (rocm/dflash2_kernels.hpp) at each drafter
+// Shape: the int8 WMMA GEMVs (d2::GemvK: Q4_K, Q6_K, Q2_K) against a CPU
+// decode of each format, the draft-only Q8_0 -> Q2_K head copy against the
+// Q8_0 rows, the batched block attention (non-causal and block-causal; four
+// and eight query heads per KV head) against a CPU softmax, the top-k
+// selection, the target features (stream mean and mixed read), the codebook
+// row decode and the sampled selector's exact proposal masses, and the draft
+// vocabulary table's scores and merge. No model: random blocks, activations
+// and caches.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -21,6 +23,14 @@
 namespace d2 = gufo::models::qwen4exp::d2;
 
 namespace {
+
+// The widest fc input of any drafter: the GEMV scratch's row capacity.
+constexpr int kMaxFeat = [] {
+  int m = 0;
+  for (const d2::Shape& s : d2::kShapes)
+    m = std::max(m, s.feat());
+  return m;
+}();
 
 int g_fail = 0;
 #define REQUIRE(c, ...)                                                   \
@@ -179,10 +189,10 @@ struct Scratch {
   void* qa;
   float *qs, *xs, *xs16;
   Scratch() {
-    Hip(hipMalloc(&qa, 64 * d2::kFeat));
-    Hip(hipMalloc(reinterpret_cast<void**>(&qs), 64 * d2::kFeat / 32 * 4));
-    Hip(hipMalloc(reinterpret_cast<void**>(&xs), 64 * d2::kFeat / 32 * 4));
-    Hip(hipMalloc(reinterpret_cast<void**>(&xs16), 64 * d2::kFeat / 16 * 4));
+    Hip(hipMalloc(&qa, 64 * kMaxFeat));
+    Hip(hipMalloc(reinterpret_cast<void**>(&qs), 64 * kMaxFeat / 32 * 4));
+    Hip(hipMalloc(reinterpret_cast<void**>(&xs), 64 * kMaxFeat / 32 * 4));
+    Hip(hipMalloc(reinterpret_cast<void**>(&xs16), 64 * kMaxFeat / 16 * 4));
   }
 };
 
@@ -278,10 +288,12 @@ int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
 
 // d2::Attn against double-precision attention of every block row over the
 // context rows [max(first, pos - window), pos) of the ring and the 8 block
-// rows (their K/V rounded to F16 like the cache); returns the largest error
-// relative to the row's largest output.
-double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
-  constexpr int B = d2::kBlock, Q = d2::kQ, KV = d2::kKV, D = d2::kHead;
+// rows (`causal`: block rows 0..r; their K/V rounded to F16 like the cache);
+// returns the largest error relative to the row's largest output.
+double CheckAttn(const d2::Shape& sh, int pos, int first, int cap, bool causal,
+                 std::mt19937& rng) {
+  constexpr int B = d2::kBlock, D = d2::kHead;
+  const int Q = sh.q(), KV = sh.kv();
   const int window = 2047;
   std::normal_distribution<float> nd(0.f, 1.f);
   std::vector<float> q(B * Q), k(B * KV), v(B * KV);
@@ -300,10 +312,12 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
   const int lo = std::max(first, std::max(0, pos - window));
   const int nctx = pos - lo, nkeys = nctx + B;
   std::vector<double> ref(B * Q);
-  for (int h = 0; h < d2::kHeads; ++h) {
-    const int kvh = h / (d2::kHeads / d2::kKvHeads);
+  for (int h = 0; h < sh.heads; ++h) {
+    const int kvh = h / (sh.heads / sh.kv_heads);
     for (int r = 0; r < B; ++r) {
-      std::vector<double> sc(nkeys);
+      // causal: block row r sees the context and block rows 0..r
+      const int nk = causal ? nctx + r + 1 : nkeys;
+      std::vector<double> sc(nk);
       double mx = -1e300;
       auto key = [&](int j, int d, bool val) -> double {
         if (j < nctx) {
@@ -313,7 +327,7 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
         const float x = (val ? v : k)[(j - nctx) * KV + kvh * D + d];
         return static_cast<float>(static_cast<_Float16>(x));
       };
-      for (int j = 0; j < nkeys; ++j) {
+      for (int j = 0; j < nk; ++j) {
         double a = 0;
         for (int d = 0; d < D; ++d)
           a += q[r * Q + h * D + d] * key(j, d, false);
@@ -325,7 +339,7 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
         z += (x = std::exp(x - mx));
       for (int d = 0; d < D; ++d) {
         double o = 0;
-        for (int j = 0; j < nkeys; ++j)
+        for (int j = 0; j < nk; ++j)
           o += sc[j] * key(j, d, true);
         ref[r * Q + h * D + d] = o / z;
       }
@@ -340,9 +354,9 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
   Hip(hipMalloc(reinterpret_cast<void**>(&dkc), kc.size() * 2));
   Hip(hipMalloc(reinterpret_cast<void**>(&dvc), vc.size() * 2));
   Hip(hipMalloc(reinterpret_cast<void**>(&out), B * Q * 2));
-  Hip(hipMalloc(reinterpret_cast<void**>(&ws),
-                static_cast<std::size_t>(d2::kHeads) * d2::kAttnSplits * B *
-                    (D + 2) * 4));
+  Hip(hipMalloc(
+      reinterpret_cast<void**>(&ws),
+      static_cast<std::size_t>(sh.heads) * d2::kAttnSplits * B * (D + 2) * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&dpos), 4));
   Hip(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice));
   Hip(hipMemcpy(dk, k.data(), k.size() * 4, hipMemcpyHostToDevice));
@@ -365,7 +379,8 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
   a.ws = ws;
   a.out16 = out;
   a.nsplits = d2::AttnSplits(nkeys);
-  d2::Attn(nullptr, b);
+  a.causal = causal;
+  d2::Attn(nullptr, sh, b);
   std::vector<_Float16> y(B * Q);
   Hip(hipMemcpy(y.data(), out, y.size() * 2, hipMemcpyDeviceToHost));
   double err = 0;
@@ -430,37 +445,42 @@ int CheckTopK(int rows, int n, std::mt19937& rng) {
   return bad;
 }
 
-// d2::HcMean: the mean of the four streams of residual rows [row0, row0 + n)
-// into slot `slot` of F16 feature rows.
-double CheckHcMean(std::mt19937& rng) {
-  constexpr int E = d2::kEmbd, rows = 13, row0 = 3, n = 9, slot = 3;
+// The target features of rows [row0, row0 + n), `hidden` wide, into slot
+// `slot` of F16 feature rows: d2::HcMean, the mean of the four streams of
+// the residual rows, or d2::MixedFeature, the mixed-read rows themselves.
+double CheckFeature(int hidden, bool mixed, std::mt19937& rng) {
+  const int E = hidden, F = d2::kFeatures * hidden;
+  constexpr int rows = 13, row0 = 3, n = 9, slot = 3;
+  const int streams = mixed ? 1 : 4;
   std::normal_distribution<float> nd(0.f, 2.f);
-  std::vector<float> res(static_cast<std::size_t>(rows) * 4 * E);
+  std::vector<float> res(static_cast<std::size_t>(rows) * streams * E);
   for (auto& v : res)
     v = nd(rng);
   float* dr;
   _Float16* out;
   Hip(hipMalloc(reinterpret_cast<void**>(&dr), res.size() * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&out),
-                static_cast<std::size_t>(n) * d2::kFeat * 2));
-  Hip(hipMemset(out, 0, static_cast<std::size_t>(n) * d2::kFeat * 2));
+                static_cast<std::size_t>(n) * F * 2));
+  Hip(hipMemset(out, 0, static_cast<std::size_t>(n) * F * 2));
   Hip(hipMemcpy(dr, res.data(), res.size() * 4, hipMemcpyHostToDevice));
-  d2::HcMean(nullptr, dr, row0, n, out, d2::kFeat, slot);
-  std::vector<_Float16> y(static_cast<std::size_t>(n) * d2::kFeat);
+  if (mixed)
+    d2::MixedFeature(nullptr, E, dr, row0, n, out, F, slot);
+  else
+    d2::HcMean(nullptr, E, dr, row0, n, out, F, slot);
+  std::vector<_Float16> y(static_cast<std::size_t>(n) * F);
   Hip(hipMemcpy(y.data(), out, y.size() * 2, hipMemcpyDeviceToHost));
   double err = 0;
   for (int r = 0; r < n; ++r)
     for (int c = 0; c < E; ++c) {
       double m = 0;
-      for (int st = 0; st < 4; ++st)
-        m += res[(static_cast<std::size_t>(row0 + r) * 4 + st) * E + c];
-      m /= 4;
-      const float g = static_cast<float>(
-          y[static_cast<std::size_t>(r) * d2::kFeat + slot * E + c]);
+      for (int st = 0; st < streams; ++st)
+        m += res[(static_cast<std::size_t>(row0 + r) * streams + st) * E + c];
+      m /= streams;
+      const float g =
+          static_cast<float>(y[static_cast<std::size_t>(r) * F + slot * E + c]);
       err = std::max(err, std::fabs(g - m) / (1 + std::fabs(m)));
       // the other slots stay untouched
-      if (static_cast<float>(y[static_cast<std::size_t>(r) * d2::kFeat + c]) !=
-          0.f)
+      if (static_cast<float>(y[static_cast<std::size_t>(r) * F + c]) != 0.f)
         err = 1;
     }
   (void)hipFree(dr);
@@ -593,8 +613,8 @@ int CheckSelect(std::mt19937& rng) {
 
 // The draft vocabulary's table: exact Q8_0 scores of each session's table
 // rows, then the 16 best of a row's shortlist and its table.
-int CheckTable(std::mt19937& rng) {
-  const int vocab = 2048, k = d2::kEmbd, rows = 5;
+int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
+  const int vocab = 2048, k = sh.embd, rows = 5;
   std::normal_distribution<float> nd(0.f, 1.f);
   std::vector<std::uint8_t> q8(static_cast<std::size_t>(vocab) * (k / 32) * 34);
   for (std::size_t o = 0; o < q8.size(); o += 34) {
@@ -649,7 +669,7 @@ int CheckTable(std::mt19937& rng) {
   tb.seq[0] = {static_cast<const int*>(dt0), 3, 0, 3};
   tb.seq[1] = {static_cast<const int*>(dt1), 40, 3, 2};
   tb.count = 2;
-  d2::RescoreTable(nullptr, dq8, static_cast<const _Float16*>(dh), tb,
+  d2::RescoreTable(nullptr, sh, dq8, static_cast<const _Float16*>(dh), tb,
                    static_cast<float*>(dtab));
   d2::Top16OfListTable(nullptr, static_cast<const float*>(dlv),
                        static_cast<const int*>(dli),
@@ -690,11 +710,20 @@ int CheckTable(std::mt19937& rng) {
 int main() {
   std::mt19937 rng(1234);
   const Scratch sc;
-  // int8 activations bound the agreement (one scale per 32 values).
-  struct Shape {
+  // int8 activations bound the agreement (one scale per 32 values). Every
+  // drafter matrix's shape (rows x inputs), each once.
+  struct Mat {
     int m, k;
-  } shapes[] = {
-      {640, 2560}, {2560, 7680}, {1024, 2560}, {256, 2560}, {2560, 12800}};
+    bool operator==(const Mat&) const = default;
+  };
+  std::vector<Mat> shapes;
+  for (const d2::Shape& d : d2::kShapes)
+    for (const Mat t :
+         {Mat{d.conv_coef(), d.embd}, Mat{d.ff, d.embd}, Mat{d.embd, d.ff},
+          Mat{d.kv(), d.embd}, Mat{d.q(), d.embd}, Mat{d.embd, d.q()},
+          Mat{d2::kRank, d.embd}, Mat{d.embd, d.feat()}})
+      if (std::find(shapes.begin(), shapes.end(), t) == shapes.end())
+        shapes.push_back(t);
   for (const int type : {12, 14, 10})
     for (const auto& s : shapes)
       for (const int rows : {1, 8, 12, 40}) {
@@ -715,8 +744,8 @@ int main() {
   // The Q2_K head copy: its own decode matches the GEMV, and it stays close
   // enough to the Q8_0 rows to rank candidates (plain rounding of 2-bit
   // values: about a third of each row's norm).
-  {
-    const int m = 256, k = 2560;
+  for (const d2::Shape& d : d2::kShapes) {
+    const int m = 256, k = d.embd;
     std::normal_distribution<float> nd(0.f, 1.f);
     std::vector<std::uint8_t> q8(static_cast<std::size_t>(m) * (k / 32) * 34);
     for (std::size_t o = 0; o < q8.size(); o += 34) {
@@ -740,15 +769,16 @@ int main() {
       den += a[i] * a[i];
     }
     const double e = std::sqrt(num / den);
-    std::printf("q8 -> q2_k head copy: rel err %.3f\n", e);
-    REQUIRE(e < 0.45, "q2_k copy rel err %.3f", e);
+    std::printf("q8 -> q2_k head copy, %d wide: rel err %.3f\n", k, e);
+    REQUIRE(e < 0.45, "q2_k copy %d wide: rel err %.3f", k, e);
     (void)hipFree(d8);
     (void)hipFree(d2k);
   }
-  {
-    const int bad = CheckTable(rng);
-    std::printf("draft vocabulary table: %d mismatches\n", bad);
-    REQUIRE(bad == 0, "table: %d mismatches", bad);
+  for (const d2::Shape& d : d2::kShapes) {
+    const int bad = CheckTable(d, rng);
+    std::printf("draft vocabulary table, %d wide: %d mismatches\n", d.embd,
+                bad);
+    REQUIRE(bad == 0, "table %d wide: %d mismatches", d.embd, bad);
   }
   // attention: short context, a ring wrap, the full window, a late first row
   struct At {
@@ -756,21 +786,30 @@ int main() {
   } ats[] = {{0, 0, 6144},    {37, 0, 6144},   {700, 0, 6144},
              {5000, 0, 6144}, {7000, 0, 6144}, {7000, 6500, 6144},
              {9000, 0, 2112}};
-  for (const auto& t : ats) {
-    const double e = CheckAttn(t.pos, t.first, t.cap, rng);
-    std::printf("attn pos %d first %d: max rel err %.2e\n", t.pos, t.first, e);
-    REQUIRE(e < 5e-3, "attn pos %d first %d: %.3e", t.pos, t.first, e);
-  }
+  for (const d2::Shape& d : d2::kShapes)
+    for (const bool causal : {false, true})
+      for (const auto& t : ats) {
+        const double e = CheckAttn(d, t.pos, t.first, t.cap, causal, rng);
+        std::printf(
+            "attn %d/%d heads pos %d first %d causal %d: max rel err "
+            "%.2e\n",
+            d.heads, d.kv_heads, t.pos, t.first, causal, e);
+        REQUIRE(e < 5e-3, "attn %d/%d heads pos %d first %d causal %d: %.3e",
+                d.heads, d.kv_heads, t.pos, t.first, causal, e);
+      }
   for (const int rows : {1, 8, 24}) {
     const int bad = CheckTopK(rows, 248320, rng);
     std::printf("topk rows %d: %d mismatches\n", rows, bad);
     REQUIRE(bad == 0, "topk rows %d: %d mismatches", rows, bad);
   }
-  {
-    const double e = CheckHcMean(rng);
-    std::printf("hc mean: max rel err %.2e\n", e);
-    REQUIRE(e < 2e-3, "hc mean %.3e", e);
-  }
+  for (const d2::Shape& d : d2::kShapes)
+    for (const bool mixed : {false, true}) {
+      const double e = CheckFeature(d.embd, mixed, rng);
+      std::printf("%s feature, %d wide: max rel err %.2e\n",
+                  mixed ? "mixed" : "stream mean", d.embd, e);
+      REQUIRE(e < 2e-3, "%s feature %d wide: %.3e",
+              mixed ? "mixed" : "stream mean", d.embd, e);
+    }
   for (const int type : {12, 14}) {
     const double e = CheckDequantRows(type, rng);
     std::printf("dequant rows type %d: max rel err %.2e\n", type, e);

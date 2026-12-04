@@ -663,7 +663,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                  "MTP argmax preparation", error_msg))
     return nullptr;
   if (e->dflash2()) {
-    const std::size_t row = std::size_t{d2::kFeat} * sizeof(_Float16);
+    const std::size_t row = e->DflashFeatureValues() * sizeof(_Float16);
     if (!Check(hipMalloc(reinterpret_cast<void**>(&e->dflash_small_),
                          kWideRows * row),
                "DFlash2 features", error_msg) ||

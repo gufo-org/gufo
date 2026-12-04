@@ -41,6 +41,50 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 
+## DFlash2
+
+The shared engine's drafter (`src/families/qwen/qwen4exp_engine/dflash2.*`,
+`rocm/dflash2*`) runs
+[RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
+(revision `cb9d9b2`; five GQA layers, 2048 wide, 16 query and 2 KV heads of
+128, FFN 6144, blocks of 8, a 256-rank selector over the 16 best
+candidates), converted by `tools/models/qwen4_35b_a3b/convert_dflash2.py`.
+The kernels are Flash-Next's (themselves Inkling 2 Mini's), compiled for each
+drafter's widths (`d2::kShapes`: Flash-Next's and this one); the loader takes
+the GGUF's widths and refuses others. Their attention tiles hold four query
+heads, so each of this drafter's KV heads runs as two blocks of four that
+read the same K/V rows.
+
+- Features: the drafter reads each target layer's mixed read, the
+  hyper-connection mix the attention of layers 20, 24, 28, 32 and 36 consumes
+  (the GGUF's `dflash.target_feature` = `hc_mixed`, which the converter
+  writes; `Executor::CaptureDflash` copies `s_.mixed`, and those layers keep
+  their F32 mix in wide prefill). Without the key a drafter reads
+  Flash-Next's four-stream mean. The fused decode mixer writes the same bits as the
+  batch path (`hc_mix_ops_test`), so a row's feature does not depend on its
+  batch. The checkpoint's SGLang taps are not public; candidate
+  definitions, every draft verified, thinking on, greedy (ggml-org Q8_0
+  target), GSM8K tokens per step: four-stream residual mean (Flash-Next's)
+  3.67, its RMS-normalized form 3.54, stream 0 2.46, streams normalized then
+  averaged 4.98, mixed read 5.81 (the card: 5.8), the mixed read one layer
+  earlier 3.07.
+- Block attention is causal: the checkpoint's `is_causal` becomes
+  `dflash.attention.causal`, which the loader reads (Inkling's and
+  Flash-Next's drafters are non-causal). Causal against non-causal, mixed
+  read: 5.81 against 5.50.
+- Widths: a session's own widths maximise its long-run rate
+  (`ChooseDflash2WidthAtRate`, `Dflash2Rate`; this model's
+  `Dflash2PolicyTable::long_run_rate`) instead of each cycle's tokens per
+  cost, which Flash-Next keeps. Traces of every position's acceptance (all drafts
+  verified, one token kept per step) replay any width rule offline with the
+  measured costs; the replay matched measured runs within 0.5 tokens/s and
+  priced the rate rule at +1.1 %, measured +1.3 % greedy and +1.6 % sampled
+  (5 seeds; Q8_0 target). With a perfect width the same traces give 113.7 tokens/s against
+  95.7: the drafter's top probability, not the rule, limits the width. The
+  priors and costs are measured on the UD-Q4_K_XL target
+  (`ModelTraits::dflash2_policy`, `src/models/qwen4_35b_a3b/traits.cpp`);
+  several sessions' costs are Flash-Next's, scaled.
+
 ## Chat protocol
 
 Qwen4 is trained on `encoding_qwen4.py`, not the Qwen3.8 template.
