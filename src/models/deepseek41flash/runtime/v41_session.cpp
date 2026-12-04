@@ -8,6 +8,8 @@
  * the accepted prefix (ds41_decoder_commit); the drafter's rings follow every
  * evaluated position. Where the context repeats earlier tokens, a step
  * verifies the tokens that followed them (prompt lookup) instead of a draft. */
+#include <hip/hip_runtime_api.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -16,8 +18,6 @@
 #include <span>
 #include <vector>
 
-#include <hip/hip_runtime_api.h>
-
 #include "ds41_v41.h"
 #include "model.h"
 #include "native_internal.h"
@@ -25,8 +25,9 @@
 #include "v41_dspark.h"
 
 int ds41_sample_argmax(const float* logits, uint32_t vocabulary_size);
-int ds41_sample_top_p_min_p(const float* logits, uint32_t vocabulary_size, float temperature, int top_k,
-                            float top_p, float min_p, uint64_t* rng_state);
+int ds41_sample_top_p_min_p(const float* logits, uint32_t vocabulary_size,
+                            float temperature, int top_k, float top_p,
+                            float min_p, uint64_t* rng_state);
 
 struct ds41_session {
   ds41_engine* engine = nullptr;
@@ -84,19 +85,22 @@ struct ds41_session {
    * (zero when it verifies none); learned cycles draft while it exceeds
    * draft_ms. */
   struct {
-    float accept[DS41_DSPARK_BLOCK] = {kAcceptPrior, kAcceptPrior, kAcceptPrior, kAcceptPrior, kAcceptPrior};
+    float accept[DS41_DSPARK_BLOCK] = {kAcceptPrior, kAcceptPrior, kAcceptPrior,
+                                       kAcceptPrior, kAcceptPrior};
     /* Verification time alone for w drafts (verify_ms[0] is a plain step). */
     float verify_ms[DS41_DSPARK_BLOCK + 1] = {42.4f, 61.6f, 75.6f,
                                               87.5f, 98.1f, 109.2f};
     float draft_ms = 5.5f;
     float gain_ms = kGainPrior;
-    uint32_t plain = 0;   // plain steps since the last cycle
-    uint32_t probe = kProbeFirst;  // plain steps before a one-draft cycle re-measures
+    uint32_t plain = 0;  // plain steps since the last cycle
+    uint32_t probe =
+        kProbeFirst;  // plain steps before a one-draft cycle re-measures
   } policy;
   std::vector<float> spec_logits;
   bool spec_pinned = false;
   struct {
-    uint64_t drafted = 0, accepted = 0, support_drafted = 0, support_accepted = 0, positional = 0;
+    uint64_t drafted = 0, accepted = 0, support_drafted = 0,
+             support_accepted = 0, positional = 0;
     uint64_t anchors = 0, full_blocks = 0, steps = 0;
     uint64_t lookup_cycles = 0, lookup_copied = 0, lookup_accepted = 0;
   } stats;
@@ -107,16 +111,23 @@ namespace {
 constexpr uint64_t kPayloadMagic = 0x3353534531345344ull;  // "DS41ESS3"
 
 void set_error(char* error, size_t capacity, const char* message) {
-  if (error && capacity) snprintf(error, capacity, "%s", message);
+  if (error && capacity)
+    snprintf(error, capacity, "%s", message);
 }
 
-uint32_t vocab(const ds41_session* s) { return (uint32_t)ds41_engine_vocab_size(s->engine); }
+uint32_t vocab(const ds41_session* s) {
+  return (uint32_t)ds41_engine_vocab_size(s->engine);
+}
 
-bool cancelled(const ds41_session* s) { return s->cancel && s->cancel(s->cancel_data); }
+bool cancelled(const ds41_session* s) {
+  return s->cancel && s->cancel(s->cancel_data);
+}
 
 /* Positions of a prompt ending at prompt_end that the decoder layers run. */
 uint32_t replay_from(uint32_t prompt_end) {
-  return prompt_end > DS41_DECODER_REPLAY_ROWS ? prompt_end - DS41_DECODER_REPLAY_ROWS : 0;
+  return prompt_end > DS41_DECODER_REPLAY_ROWS
+             ? prompt_end - DS41_DECODER_REPLAY_ROWS
+             : 0;
 }
 
 void untrack_dirty_logits(const ds41_session* s) {
@@ -238,7 +249,8 @@ bool eval(ds41_session* s, const int* tokens, uint32_t n, char* error,
   /* The drafter keeps the newest rows' main KV, from the replayed rows; a
    * batch without them leaves its ring empty at the frontier. */
   const uint32_t rows = std::min(kept, DS41_DSPARK_FEATURE_ROWS);
-  if (s->dspark && kept == 0) ds41_dspark_state_reset(s->dspark, first + n);
+  if (s->dspark && kept == 0)
+    ds41_dspark_state_reset(s->dspark, first + n);
   if (s->dspark && !ds41_dspark_inject(s->dspark, first + n - rows, rows)) {
     set_error(error, capacity, "DSpark feature injection failed");
     s->valid = false;
@@ -249,15 +261,20 @@ bool eval(ds41_session* s, const int* tokens, uint32_t n, char* error,
 
 }  // namespace
 
-int ds41_session_create(ds41_session** out, ds41_engine* engine, int context_size, bool use_dspark) {
-  if (!out) return 1;
+int ds41_session_create(ds41_session** out, ds41_engine* engine,
+                        int context_size, bool use_dspark) {
+  if (!out)
+    return 1;
   *out = nullptr;
-  if (!engine || context_size <= 1 || (use_dspark && !ds41_engine_has_dspark(engine))) return 1;
+  if (!engine || context_size <= 1 ||
+      (use_dspark && !ds41_engine_has_dspark(engine)))
+    return 1;
   auto* s = new ds41_session();
   s->engine = engine;
   s->context = context_size;
   s->decoder = ds41_decoder_create(engine, (uint32_t)context_size);
-  if (s->decoder && use_dspark) s->dspark = ds41_dspark_state_create(engine, s->decoder);
+  if (s->decoder && use_dspark)
+    s->dspark = ds41_dspark_state_create(engine, s->decoder);
   if (!s->decoder || (use_dspark && !s->dspark)) {
     ds41_decoder_destroy(s->decoder);
     delete s;
@@ -266,51 +283,66 @@ int ds41_session_create(ds41_session** out, ds41_engine* engine, int context_siz
   s->logits.resize(vocab(s));
   s->spec_logits.resize((uint64_t)ds41_session::kVerifyRows * vocab(s));
   /* Pinned, so the evaluations' logits download by DMA, not staged copies. */
-  s->spec_pinned = hipHostRegister(s->spec_logits.data(), s->spec_logits.size() * sizeof(float),
+  s->spec_pinned = hipHostRegister(s->spec_logits.data(),
+                                   s->spec_logits.size() * sizeof(float),
                                    hipHostRegisterDefault) == hipSuccess;
-  if (!s->spec_pinned) (void)hipGetLastError();
+  if (!s->spec_pinned)
+    (void)hipGetLastError();
   *out = s;
   return 0;
 }
 
 void ds41_session_free(ds41_session* s) {
-  if (!s) return;
+  if (!s)
+    return;
   untrack_dirty_logits(s);
   ds41_dspark_state_destroy(s->dspark);
   ds41_decoder_destroy(s->decoder);
-  if (s->spec_pinned) (void)hipHostUnregister(s->spec_logits.data());
+  if (s->spec_pinned)
+    (void)hipHostUnregister(s->spec_logits.data());
   delete s;
 }
 
-bool ds41_session_dspark_enabled(const ds41_session* s) { return s && s->dspark; }
+bool ds41_session_dspark_enabled(const ds41_session* s) {
+  return s && s->dspark;
+}
 
 void* ds41_session_dspark_ring(ds41_session* s, uint64_t* bytes) {
   *bytes = 0;
   return s && s->dspark ? ds41_dspark_state_ring(s->dspark, bytes) : nullptr;
 }
 
-int ds41_session_dspark_range(const ds41_session* s, uint32_t* start, uint32_t* end) {
-  if (!s || !s->dspark) return 1;
+int ds41_session_dspark_range(const ds41_session* s, uint32_t* start,
+                              uint32_t* end) {
+  if (!s || !s->dspark)
+    return 1;
   ds41_dspark_state_range(s->dspark, start, end);
   return 0;
 }
 
-int ds41_session_dspark_set_range(ds41_session* s, uint32_t start, uint32_t end) {
-  return s && s->dspark && s->valid && end == s->tokens.size() && ds41_dspark_state_set_range(s->dspark, start, end)
+int ds41_session_dspark_set_range(ds41_session* s, uint32_t start,
+                                  uint32_t end) {
+  return s && s->dspark && s->valid && end == s->tokens.size() &&
+                 ds41_dspark_state_set_range(s->dspark, start, end)
              ? 0
              : 1;
 }
 
-int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end, char* error, size_t capacity,
-                      const ds41_image_span* images, size_t n_images, const int* after, size_t n_after) {
-  if (prompt && prompt_end == 0) prompt_end = prompt->len;
-  if (!s || !prompt || !prompt->v || prompt->len <= 0 || prompt->len >= s->context || prompt_end < prompt->len ||
+int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
+                      int prompt_end, char* error, size_t capacity,
+                      const ds41_image_span* images, size_t n_images,
+                      const int* after, size_t n_after) {
+  if (prompt && prompt_end == 0)
+    prompt_end = prompt->len;
+  if (!s || !prompt || !prompt->v || prompt->len <= 0 ||
+      prompt->len >= s->context || prompt_end < prompt->len ||
       prompt_end >= s->context) {
     set_error(error, capacity, "prompt exceeds context");
     return 1;
   }
   const int n_vocab = (int)vocab(s);
-  if (std::any_of(prompt->v, prompt->v + prompt->len, [n_vocab](int t) { return t < 0 || t >= n_vocab; })) {
+  if (std::any_of(prompt->v, prompt->v + prompt->len,
+                  [n_vocab](int t) { return t < 0 || t >= n_vocab; })) {
     set_error(error, capacity, "prompt contains an invalid token ID");
     return 1;
   }
@@ -318,12 +350,16 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end
   s->next = -1;
   const size_t n = (size_t)prompt->len;
   /* 0 evaluates every decoder row (exact prefill). */
-  const uint32_t replay_end = ds41_engine_exact_prefill(s->engine) ? 0 : (uint32_t)prompt_end;
+  const uint32_t replay_end =
+      ds41_engine_exact_prefill(s->engine) ? 0 : (uint32_t)prompt_end;
   /* The replay reads the decoder rows from replay_from(prompt_end) on. */
-  const bool extends = s->valid && s->tokens.size() <= n && s->decoder_from <= replay_from(replay_end) &&
-                       std::equal(s->tokens.begin(), s->tokens.end(), prompt->v);
+  const bool extends =
+      s->valid && s->tokens.size() <= n &&
+      s->decoder_from <= replay_from(replay_end) &&
+      std::equal(s->tokens.begin(), s->tokens.end(), prompt->v);
   if (!extends || s->tokens.size() == n) {
-    if (extends) return 0; /* already at this prompt; its logits are current */
+    if (extends)
+      return 0; /* already at this prompt; its logits are current */
     if (ds41_decoder_reset(s->decoder) != 0) {
       set_error(error, capacity, "ROCm decoder reset failed");
       return 1;
@@ -334,16 +370,20 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end
     s->decoder_from = 0;
     s->next = -1;
     s->lookup.Clear();
-    if (s->dspark) ds41_dspark_state_reset(s->dspark, 0);
+    if (s->dspark)
+      ds41_dspark_state_reset(s->dspark, 0);
   }
   /* A span may continue past this part of the prompt. */
   for (size_t i = 0; i < n_images; i++) {
     const ds41_image_span& image = images[i];
     const size_t first = std::min<size_t>(image.pos, n);
     const size_t end = std::min<size_t>((size_t)image.pos + image.rows, n);
-    if (!image.data || image.rows == 0 || !ds41_engine_has_image_bias(s->engine) ||
-        !std::all_of(prompt->v + first, prompt->v + end, [](int t) { return t == DS41_IMAGE_TOKEN; })) {
-      set_error(error, capacity, "image span does not match the prompt's image positions");
+    if (!image.data || image.rows == 0 ||
+        !ds41_engine_has_image_bias(s->engine) ||
+        !std::all_of(prompt->v + first, prompt->v + end,
+                     [](int t) { return t == DS41_IMAGE_TOKEN; })) {
+      set_error(error, capacity,
+                "image span does not match the prompt's image positions");
       return 1;
     }
   }
@@ -355,7 +395,8 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end
   } clear_images{s->decoder};
   /* Each batch reads the next batch's Engram rows once its own are in; the
    * last one reads those of the tokens after the prompt. */
-  if (!after || std::any_of(after, after + n_after, [n_vocab](int t) { return t < 0 || t >= n_vocab; }))
+  if (!after || std::any_of(after, after + n_after,
+                            [n_vocab](int t) { return t < 0 || t >= n_vocab; }))
     n_after = 0;
   struct ClearLookahead {
     ds41_decoder* decoder;
@@ -371,48 +412,60 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end
     const uint32_t count = (uint32_t)std::min(batch, n - i);
     const size_t next = i + count;
     const bool last = next == n;
-    ds41_decoder_set_lookahead(s->decoder, last ? after : prompt->v + next,
-                               (uint32_t)std::min(batch, last ? n_after : n - next));
-    if (!eval(s, prompt->v + i, count, error, capacity, replay_end)) return 1;
+    ds41_decoder_set_lookahead(
+        s->decoder, last ? after : prompt->v + next,
+        (uint32_t)std::min(batch, last ? n_after : n - next));
+    if (!eval(s, prompt->v + i, count, error, capacity, replay_end))
+      return 1;
     i += count;
   }
   return 0;
 }
 
 int ds41_session_argmax(const ds41_session* s) {
-  if (!s || !s->valid || !materialize_logits(s)) return -1;
+  if (!s || !s->valid || !materialize_logits(s))
+    return -1;
   return ds41_sample_argmax(s->logits.data(), vocab(s));
 }
 
-int ds41_session_sample(const ds41_session* s, float temperature, int top_k, float top_p, float min_p,
-                        uint64_t* rng_state) {
-  if (!s || !s->valid || !rng_state || !materialize_logits(s)) return -1;
-  return ds41_sample_top_p_min_p(s->logits.data(), vocab(s), temperature, top_k, top_p, min_p, rng_state);
+int ds41_session_sample(const ds41_session* s, float temperature, int top_k,
+                        float top_p, float min_p, uint64_t* rng_state) {
+  if (!s || !s->valid || !rng_state || !materialize_logits(s))
+    return -1;
+  return ds41_sample_top_p_min_p(s->logits.data(), vocab(s), temperature, top_k,
+                                 top_p, min_p, rng_state);
 }
 
-int ds41_session_eval(ds41_session* s, int token, char* error, size_t capacity) {
+int ds41_session_eval(ds41_session* s, int token, char* error,
+                      size_t capacity) {
   if (!s || token < 0 || token >= (int)vocab(s)) {
     set_error(error, capacity, "invalid token");
     return 1;
   }
   if (s->next >= 0) {
-    set_error(error, capacity, "a speculative step's last token is not evaluated yet");
+    set_error(error, capacity,
+              "a speculative step's last token is not evaluated yet");
     return 1;
   }
   return eval(s, &token, 1, error, capacity) ? 0 : 1;
 }
 
-int ds41_sessions_eval_batch(const ds41_session_batch_item* items, size_t count, char* error, size_t capacity) {
+int ds41_sessions_eval_batch(const ds41_session_batch_item* items, size_t count,
+                             char* error, size_t capacity) {
   for (size_t i = 0; i < count; i++) {
-    if (ds41_session_eval(items[i].session, items[i].token, error, capacity) != 0) return 1;
+    if (ds41_session_eval(items[i].session, items[i].token, error, capacity) !=
+        0)
+      return 1;
   }
   return 0;
 }
 
 /* Acceptance depends on the request (content, sampling); cycle times do not. */
 void ds41_session_begin_request(ds41_session* s) {
-  if (!s) return;
-  std::fill(std::begin(s->policy.accept), std::end(s->policy.accept), ds41_session::kAcceptPrior);
+  if (!s)
+    return;
+  std::fill(std::begin(s->policy.accept), std::end(s->policy.accept),
+            ds41_session::kAcceptPrior);
   s->policy.plain = 0;
   s->policy.probe = ds41_session::kProbeFirst;
   s->policy.gain_ms = ds41_session::kGainPrior;
@@ -433,8 +486,8 @@ constexpr float kGainRate = 0.12f;
  * before it were). A cycle that has already drafted (drafted) compares the
  * widths' remaining time, without the draft. *gain, when set, receives the
  * time the chosen width saves against plain steps emitting as many tokens. */
-uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit, bool drafted = false,
-                    float* gain = nullptr) {
+uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit,
+                    bool drafted = false, float* gain = nullptr) {
   const auto& p = s->policy;
   const float add_draft = drafted ? 0.0f : p.draft_ms;
   uint32_t best_w = 0;
@@ -461,7 +514,8 @@ uint32_t best_width(const ds41_session* s, const float* accept, uint32_t limit, 
  * time than it costs, and otherwise on probes that re-measure the saving. */
 bool learned_drafts(ds41_session* s) {
   auto& p = s->policy;
-  if (p.gain_ms > p.draft_ms || ++p.plain >= p.probe) return true;
+  if (p.gain_ms > p.draft_ms || ++p.plain >= p.probe)
+    return true;
   return false;
 }
 
@@ -474,17 +528,22 @@ uint32_t draft_width(ds41_session* s, uint32_t limit) {
     best_w = 1;
     p.probe = std::min(2 * p.probe, ds41_session::kProbeMax);
   }
-  if (best_w > 0) p.plain = 0;
+  if (best_w > 0)
+    p.plain = 0;
   return best_w;
 }
 
-void ema(float& v, float x, float rate = kPolicyRate) { v += rate * (x - v); }
+void ema(float& v, float x, float rate = kPolicyRate) {
+  v += rate * (x - v);
+}
 
 /* The request's next token from target logits: the argmax (greedy) or a
  * draw by the request's sampler. */
-int draw(const ds41_session* s, const ds41_dspark_sampler* sampler, const float* row, const int32_t* argmax = nullptr) {
+int draw(const ds41_session* s, const ds41_dspark_sampler* sampler,
+         const float* row, const int32_t* argmax = nullptr) {
   const int top = argmax ? *argmax : ds41_sample_argmax(row, vocab(s));
-  if (!sampler || (sampler->try_accept_argmax && top >= 0 && sampler->try_accept_argmax(sampler->ctx, top)))
+  if (!sampler || (sampler->try_accept_argmax && top >= 0 &&
+                   sampler->try_accept_argmax(sampler->ctx, top)))
     return top;
   return sampler->sample(sampler->ctx, row, vocab(s));
 }
@@ -493,11 +552,14 @@ int draw(const ds41_session* s, const ds41_dspark_sampler* sampler, const float*
  * request's selection sums the whole row (top-p), the device computes that
  * sum and hands it to the sampler, which then skips its two passes over the
  * row. Without it the sampler computes them itself. */
-void device_totals(ds41_session* s, const ds41_dspark_sampler* sampler, uint32_t row) {
-  if (!sampler || !sampler->totals_temperature || !sampler->totals) return;
+void device_totals(ds41_session* s, const ds41_dspark_sampler* sampler,
+                   uint32_t row) {
+  if (!sampler || !sampler->totals_temperature || !sampler->totals)
+    return;
   const float temperature = sampler->totals_temperature(sampler->ctx, vocab(s));
   double maximum = 0.0, sum = 0.0;
-  if (temperature > 0.0f && ds41_decoder_softmax_totals(s->decoder, row, temperature, &maximum, &sum))
+  if (temperature > 0.0f &&
+      ds41_decoder_softmax_totals(s->decoder, row, temperature, &maximum, &sum))
     sampler->totals(sampler->ctx, maximum, sum);
 }
 
@@ -506,11 +568,14 @@ void device_totals(ds41_session* s, const ds41_dspark_sampler* sampler, uint32_t
  * acceptance or residual draw, or a plain draw without q (or for a point
  * mass). It consumes the uniforms the host sampler would and records the
  * token. False leaves the request unchanged for the host sampler. */
-bool device_draw(ds41_session* s, const ds41_dspark_sampler* sampler, uint32_t row, const ds41_v41_proposal* q,
-                 int* token, int* argmax) {
-  if (!sampler || !sampler->device_temperature) return false;
+bool device_draw(ds41_session* s, const ds41_dspark_sampler* sampler,
+                 uint32_t row, const ds41_v41_proposal* q, int* token,
+                 int* argmax) {
+  if (!sampler || !sampler->device_temperature)
+    return false;
   const float temperature = sampler->device_temperature(sampler->ctx);
-  if (!(temperature > 0.0f)) return false;
+  if (!(temperature > 0.0f))
+    return false;
   uint32_t mask_words = 0;
   const uint32_t* mask = sampler->device_mask
                              ? sampler->device_mask(sampler->ctx, &mask_words)
@@ -526,7 +591,8 @@ bool device_draw(ds41_session* s, const ds41_dspark_sampler* sampler, uint32_t r
     sampler->set_rng(sampler->ctx, start);
     return false;
   }
-  if (r.uniforms == 1) sampler->set_rng(sampler->ctx, one);
+  if (r.uniforms == 1)
+    sampler->set_rng(sampler->ctx, one);
   sampler->accept(sampler->ctx, r.token);
   *token = r.token;
   *argmax = r.argmax;
@@ -563,7 +629,8 @@ struct Cycle {
   bool speculative = false;  // the block's rows wait on the device until commit
   bool logits_deferred = false;
   uint32_t row_downloaded = 0;  // bitmask of rows copied from device
-  int32_t argmax[ds41_session::kVerifyRows] = {};  // each row's argmax, from the evaluation
+  int32_t argmax[ds41_session::kVerifyRows] =
+      {};  // each row's argmax, from the evaluation
   /* A drafter pass this cycle waits for (draft), its learned width policy,
    * whether a learned cycle drafted and the saving its width predicts, and
    * the drafter's outputs. */
@@ -573,7 +640,8 @@ struct Cycle {
   std::chrono::steady_clock::time_point t0, t1;
 };
 
-float ms(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+float ms(std::chrono::steady_clock::time_point a,
+         std::chrono::steady_clock::time_point b) {
   return (float)std::chrono::duration<double, std::milli>(b - a).count();
 }
 
@@ -581,8 +649,10 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   const ds41_session_dspark_batch_item& item = *c.item;
   ds41_session* s = item.session;
   const ds41_dspark_sampler* sampler = item.sampler;
-  if (!s || !s->valid || !item.emitted || item.emitted_cap < 1 || !item.n_emitted ||
-      (sampler && (!sampler->sample || ((sampler->propose == nullptr) != (sampler->verify == nullptr))))) {
+  if (!s || !s->valid || !item.emitted || item.emitted_cap < 1 ||
+      !item.n_emitted ||
+      (sampler && (!sampler->sample || ((sampler->propose == nullptr) !=
+                                        (sampler->verify == nullptr))))) {
     set_error(error, capacity, "invalid DSpark step request");
     return 1;
   }
@@ -593,7 +663,8 @@ int prepare(Cycle& c, char* error, size_t capacity) {
   }
   const uint32_t n_vocab = vocab(s);
   // Device-drawn proposals retain q for exact p/q verification.
-  c.stochastic = sampler && sampler->verify && sampler->draws && sampler->retain;
+  c.stochastic =
+      sampler && sampler->verify && sampler->draws && sampler->retain;
   int* out = item.emitted;
   const auto emit = [&](int token) { out[(*item.n_emitted)++] = token; };
   c.done = true;
@@ -605,21 +676,25 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     }
     const int anchor = draw(s, sampler, s->logits.data());
     if (anchor < 0 || anchor >= (int)n_vocab) {
-      set_error(error, capacity, "DSpark target logits contain no finite values");
+      set_error(error, capacity,
+                "DSpark target logits contain no finite values");
       s->valid = false;
       return 1;
     }
     emit(anchor);
-    if (item.stop_at_eos && ds41_token_is_stop(s->engine, anchor)) return 0;
+    if (item.stop_at_eos && ds41_token_is_stop(s->engine, anchor))
+      return 0;
     s->next = anchor;
   }
   const int anchor = s->next;
   /* Room for the proposals and the token after them. */
   const uint32_t budget = (uint32_t)(item.emitted_cap - *item.n_emitted);
-  if (budget == 0) return 0;
+  if (budget == 0)
+    return 0;
   c.done = false;
   c.first = (uint32_t)s->tokens.size();
-  const uint32_t room = std::min((uint32_t)(s->context - (int)c.first - 2), budget - 1);
+  const uint32_t room =
+      std::min((uint32_t)(s->context - (int)c.first - 2), budget - 1);
   c.t0 = std::chrono::steady_clock::now();
   c.block[0] = anchor;
   /* Prompt lookup first: a copy costs no drafting. Sampled requests copy
@@ -629,15 +704,17 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     const bool sampled = sampler && !sampler->unmodified_argmax;
     s->lookup.Extend(s->tokens, sampled);
     size_t agreed = 0;
-    const auto match = s->lookup.Find(s->tokens, std::span<const int>(&anchor, 1),
-                                      sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch, false, &agreed);
+    const auto match = s->lookup.Find(
+        s->tokens, std::span<const int>(&anchor, 1),
+        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch, false, &agreed);
     const uint32_t cap = std::min(c.cap, room);
     if (match.length != 0) {
       c.copy_start = match.start;
       while (c.copied < std::min<size_t>(cap, agreed)) {
         const int token = s->tokens[match.start + c.copied];
         c.block[1 + c.copied++] = token;
-        if (ds41_token_is_stop(s->engine, token)) break;
+        if (ds41_token_is_stop(s->engine, token))
+          break;
       }
     }
   }
@@ -648,15 +725,20 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     /* Sampled proposals keep their own width: the draws a block consumes
      * depend on it, and seeded outputs must not depend on the batch. */
     const uint32_t limit =
-        std::min({(uint32_t)DS41_DSPARK_BLOCK, item.max_draft_tokens, room, c.stochastic ? UINT32_MAX : c.cap});
+        std::min({(uint32_t)DS41_DSPARK_BLOCK, item.max_draft_tokens, room,
+                  c.stochastic ? UINT32_MAX : c.cap});
     c.learned = !c.stochastic && ds41_dspark_has_confidence(s->engine->dspark);
-    c.tail = c.stochastic ? limit : c.learned ? (learned_drafts(s) ? limit : 0) : draft_width(s, limit);
+    c.tail = c.stochastic ? limit
+             : c.learned  ? (learned_drafts(s) ? limit : 0)
+                          : draft_width(s, limit);
     c.plain = c.tail == 0;
-    if (c.tail != 0 && ds41_dspark_state_end(s->dspark) != c.first) c.tail = 0;
+    if (c.tail != 0 && ds41_dspark_state_end(s->dspark) != c.first)
+      c.tail = 0;
     c.draft = c.tail != 0;
   }
   c.m = c.tail + 1;
-  if (!c.draft) c.t1 = std::chrono::steady_clock::now();
+  if (!c.draft)
+    c.t1 = std::chrono::steady_clock::now();
   return 0;
 }
 
@@ -682,7 +764,8 @@ ds41_dspark_draft_request draft_request(Cycle& c) {
  * into the stale estimate, a probe that paid lifted it only to about
  * draft_ms, and steps 1 ms slower kept drafting off. A draft that did not pay
  * starts or doubles the probe interval; one that did resets it. */
-void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted, std::chrono::steady_clock::time_point t2) {
+void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted,
+                     std::chrono::steady_clock::time_point t2) {
   auto& p = s->policy;
   float gain = 0.0f;
   if (c.tail != 0)
@@ -701,18 +784,22 @@ void learned_outcome(ds41_session* s, const Cycle& c, uint32_t emitted, std::chr
 
 void finish_draft(Cycle& c, bool drafted) {
   ds41_session* s = c.item->session;
-  if (!drafted) c.tail = 0;
+  if (!drafted)
+    c.tail = 0;
   c.t1 = std::chrono::steady_clock::now();
   if (c.learned && drafted) {
     auto& p = s->policy;
-    if (!c.shared) ema(p.draft_ms, ms(c.t0, c.t1));
+    if (!c.shared)
+      ema(p.draft_ms, ms(c.t0, c.t1));
     c.drafted = true;
     c.tail = best_width(s, c.confidence, c.tail, true, &c.gain);
   } else if (c.learned) {
     c.tail = 0;
   } else if (c.stochastic) {
     uint32_t confident = 0;
-    while (confident < c.tail && c.top[confident] >= ds41_session::kConfidentDraft) ++confident;
+    while (confident < c.tail &&
+           c.top[confident] >= ds41_session::kConfidentDraft)
+      ++confident;
     c.tail = confident;
   }
   c.m = c.tail + 1;
@@ -746,8 +833,10 @@ int evaluate(Cycle& c, char* error, size_t capacity) {
 
 /* Evaluates the blocks of cycles[0 .. count) in one joint evaluation; 2 for
  * batches it does not take, which evaluate on their own. */
-int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error, size_t capacity) {
-  if (count == 0) return 2;
+int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error,
+                   size_t capacity) {
+  if (count == 0)
+    return 2;
   ds41_decoder* decoders[DS41_DECODER_MAX_JOINT];
   ds41_session* sessions[DS41_DECODER_MAX_JOINT];
   const int* tokens[DS41_DECODER_MAX_JOINT];
@@ -773,7 +862,8 @@ int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error, size_t cap
   for (uint32_t i = 0; i < count; i++) {
     const Cycle& c = *cycles[i];
     ds41_session* s = c.item->session;
-    if (s->before_write) s->before_write(s->write_data, c.first, c.first + c.m);
+    if (s->before_write)
+      s->before_write(s->write_data, c.first, c.first + c.m);
   }
   const int rc =
       ds41_decoder_eval_joint(decoders, tokens, ns, count, nullptr, argmax);
@@ -801,13 +891,14 @@ int finish(Cycle& c, char* error, size_t capacity) {
   const bool trace = getenv("GUFO_DEEPSEEK41_DSPARK_TRACE") != nullptr;
   int* out = item.emitted;
   const auto emit = [&](int token) { out[(*item.n_emitted)++] = token; };
-  const auto ends = [&](int token) { return item.stop_at_eos && ds41_token_is_stop(s->engine, token); };
+  const auto ends = [&](int token) {
+    return item.stop_at_eos && ds41_token_is_stop(s->engine, token);
+  };
   const int* block = c.block;
   const uint32_t m = c.m;
   const auto row_host = [&](uint32_t idx) -> const float* {
-    float* dst = c.speculative
-                     ? s->spec_logits.data() + (uint64_t)idx * n_vocab
-                     : s->logits.data();
+    float* dst = c.speculative ? s->spec_logits.data() + (uint64_t)idx * n_vocab
+                               : s->logits.data();
     if (c.logits_deferred && !(c.row_downloaded & (1u << idx))) {
       if (!ds41_decoder_copy_logits(s->decoder, idx, dst))
         return nullptr;
@@ -837,9 +928,8 @@ int finish(Cycle& c, char* error, size_t capacity) {
                      &argmax)) {
       argmax = top;
       if (!(c.stochastic && c.copied == 0) &&
-          (!sampler ||
-           (sampler->try_accept_argmax && top >= 0 &&
-            sampler->try_accept_argmax(sampler->ctx, top)))) {
+          (!sampler || (sampler->try_accept_argmax && top >= 0 &&
+                        sampler->try_accept_argmax(sampler->ctx, top)))) {
         drawn = top;
       } else {
         device_totals(s, sampler, i - 1);
@@ -849,10 +939,10 @@ int finish(Cycle& c, char* error, size_t capacity) {
           s->valid = false;
           return 1;
         }
-        drawn = c.stochastic && c.copied == 0
-                    ? sampler->verify(sampler->ctx, i - 1, row, n_vocab,
-                                      block[i])
-                    : sampler->sample(sampler->ctx, row, n_vocab);
+        drawn =
+            c.stochastic && c.copied == 0
+                ? sampler->verify(sampler->ctx, i - 1, row, n_vocab, block[i])
+                : sampler->sample(sampler->ctx, row, n_vocab);
       }
     }
     positional += argmax == block[i];
@@ -910,12 +1000,14 @@ int finish(Cycle& c, char* error, size_t capacity) {
     s->valid = false;
     return 1;
   }
-  for (uint32_t i = 1; i < accepted; i++) emit(block[i]);
+  for (uint32_t i = 1; i < accepted; i++)
+    emit(block[i]);
   emit(next);
   s->next = ends(next) ? -1 : next;
   const auto t2 = std::chrono::steady_clock::now();
   auto& p = s->policy;
-  if (c.drafted) learned_outcome(s, c, accepted, t2);
+  if (c.drafted)
+    learned_outcome(s, c, accepted, t2);
   if (trace && c.learned)
     fprintf(stderr,
             "ds41: learned pos=%u drafted=%d width=%u emitted=%u "
@@ -992,40 +1084,50 @@ int finish(Cycle& c, char* error, size_t capacity) {
  * least its even share and the rows earlier ones left. A batch of more than
  * DS41_DECODER_MAX_JOINT / 2 sessions verifies anchors only. Sampled drafts
  * are not capped and may need a second group. */
-int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items, size_t count, char* error,
+int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
+                                    size_t count, char* error,
                                     size_t capacity) {
   std::vector<Cycle> cycles(count);
   constexpr uint32_t kRows = DS41_DECODER_MAX_JOINT;
-  const uint32_t share = count > 1 ? std::max<uint32_t>(1, kRows / (uint32_t)count) : 0;
+  const uint32_t share =
+      count > 1 ? std::max<uint32_t>(1, kRows / (uint32_t)count) : 0;
   uint32_t taken = 0;
   for (size_t i = 0; i < count; i++) {
     Cycle& c = cycles[i];
     c.item = &items[i];
     if (count > 1) {
       const uint32_t reserved = (uint32_t)(count - i - 1) * share;
-      c.cap = std::min(c.cap, kRows - 1 - std::min(kRows - 1, taken + reserved));
+      c.cap =
+          std::min(c.cap, kRows - 1 - std::min(kRows - 1, taken + reserved));
       c.shared = true;
     }
-    if (prepare(c, error, capacity) != 0) return 1;
-    if (!c.done) taken += c.m;
+    if (prepare(c, error, capacity) != 0)
+      return 1;
+    if (!c.done)
+      taken += c.m;
   }
   /* One drafter pass for the drafting cycles (their full widths count
    * against the later cycles' shares above). */
   std::vector<Cycle*> drafting;
   for (Cycle& c : cycles)
-    if (!c.done && c.draft) drafting.push_back(&c);
+    if (!c.done && c.draft)
+      drafting.push_back(&c);
   for (size_t i = 0; i < drafting.size(); i += DS41_DSPARK_MAX_BATCH) {
-    const uint32_t n = (uint32_t)std::min<size_t>(DS41_DSPARK_MAX_BATCH, drafting.size() - i);
+    const uint32_t n =
+        (uint32_t)std::min<size_t>(DS41_DSPARK_MAX_BATCH, drafting.size() - i);
     ds41_dspark_draft_request requests[DS41_DSPARK_MAX_BATCH];
-    for (uint32_t j = 0; j < n; j++) requests[j] = draft_request(*drafting[i + j]);
+    for (uint32_t j = 0; j < n; j++)
+      requests[j] = draft_request(*drafting[i + j]);
     /* A failed pass leaves its cycles plain, as a failed draft did. */
     const bool ok = ds41_dspark_draft_batch(requests, n);
-    for (uint32_t j = 0; j < n; j++) finish_draft(*drafting[i + j], ok && requests[j].drafted);
+    for (uint32_t j = 0; j < n; j++)
+      finish_draft(*drafting[i + j], ok && requests[j].drafted);
   }
   Cycle* group[DS41_DECODER_MAX_JOINT];
   uint32_t grouped = 0, rows = 0;
   const auto flush = [&]() {
-    if (grouped == 0) return true;
+    if (grouped == 0)
+      return true;
     int rc = grouped > 1 ? evaluate_joint(group, grouped, error, capacity) : 2;
     if (rc == 1) {
       grouped = rows = 0;
@@ -1049,12 +1151,15 @@ int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
     return true;
   };
   for (Cycle& c : cycles) {
-    if (c.done) continue;
-    if (rows + c.m > DS41_DECODER_MAX_JOINT && !flush()) return 1;
+    if (c.done)
+      continue;
+    if (rows + c.m > DS41_DECODER_MAX_JOINT && !flush())
+      return 1;
     group[grouped++] = &c;
     rows += c.m;
   }
-  if (!flush()) return 1;
+  if (!flush())
+    return 1;
   return 0;
 }
 
@@ -1063,18 +1168,22 @@ int ds41_session_flush(ds41_session* s, char* error, size_t capacity) {
     set_error(error, capacity, "no evaluated state to continue");
     return 1;
   }
-  if (s->next < 0) return 0;
+  if (s->next < 0)
+    return 0;
   const int token = s->next;
   s->next = -1;
   return eval(s, &token, 1, error, capacity) ? 0 : 1;
 }
 
-void ds41_session_dspark_stats(const ds41_session* s, uint64_t* drafted, uint64_t* accepted,
-                               uint64_t* support_drafted, uint64_t* support_accepted, uint64_t* positional_accepted,
-                               uint64_t* anchors, uint64_t* full_blocks, uint64_t* steps, uint64_t* skipped,
-                               uint32_t* context_tokens) {
+void ds41_session_dspark_stats(const ds41_session* s, uint64_t* drafted,
+                               uint64_t* accepted, uint64_t* support_drafted,
+                               uint64_t* support_accepted,
+                               uint64_t* positional_accepted, uint64_t* anchors,
+                               uint64_t* full_blocks, uint64_t* steps,
+                               uint64_t* skipped, uint32_t* context_tokens) {
   const auto set = [](uint64_t* v, uint64_t x) {
-    if (v) *v = x;
+    if (v)
+      *v = x;
   };
   set(drafted, s ? s->stats.drafted : 0);
   set(accepted, s ? s->stats.accepted : 0);
@@ -1086,7 +1195,9 @@ void ds41_session_dspark_stats(const ds41_session* s, uint64_t* drafted, uint64_
   set(steps, s ? s->stats.steps : 0);
   set(skipped, 0);
   if (context_tokens)
-    *context_tokens = !s ? 0 : s->dspark ? ds41_dspark_state_end(s->dspark) : (uint32_t)s->tokens.size();
+    *context_tokens = !s          ? 0
+                      : s->dspark ? ds41_dspark_state_end(s->dspark)
+                                  : (uint32_t)s->tokens.size();
 }
 
 int ds41_session_copy_logits(const ds41_session* s, float* out, int capacity) {
@@ -1097,7 +1208,8 @@ int ds41_session_copy_logits(const ds41_session* s, float* out, int capacity) {
   return (int)vocab(s);
 }
 
-int ds41_session_save_snapshot(const ds41_session* s, ds41_session_snapshot* snapshot, char* error,
+int ds41_session_save_snapshot(const ds41_session* s,
+                               ds41_session_snapshot* snapshot, char* error,
                                size_t capacity) {
   if (!s || !snapshot || !s->valid) {
     set_error(error, capacity, "no evaluated state to save");
@@ -1109,15 +1221,17 @@ int ds41_session_save_snapshot(const ds41_session* s, ds41_session_snapshot* sna
   }
   std::vector<uint8_t> payload;
   const auto lookup = s->lookup.Save();
-  const uint64_t header[5] = {kPayloadMagic, (uint64_t)s->tokens.size(), (uint64_t)s->logits.size(),
-                              (uint64_t)lookup.resume << 32 | lookup.request_start, s->decoder_from};
+  const uint64_t header[5] = {
+      kPayloadMagic, (uint64_t)s->tokens.size(), (uint64_t)s->logits.size(),
+      (uint64_t)lookup.resume << 32 | lookup.request_start, s->decoder_from};
   auto append = [&](const void* p, size_t bytes) {
     payload.insert(payload.end(), (const uint8_t*)p, (const uint8_t*)p + bytes);
   };
   append(header, sizeof(header));
   append(s->tokens.data(), s->tokens.size() * sizeof(int));
   append(s->logits.data(), s->logits.size() * sizeof(float));
-  if (ds41_decoder_save(s->decoder, &payload) != 0 || (s->dspark && !ds41_dspark_state_save(s->dspark, &payload))) {
+  if (ds41_decoder_save(s->decoder, &payload) != 0 ||
+      (s->dspark && !ds41_dspark_state_save(s->dspark, &payload))) {
     set_error(error, capacity, "ROCm state copy failed");
     return 1;
   }
@@ -1131,29 +1245,37 @@ int ds41_session_save_snapshot(const ds41_session* s, ds41_session_snapshot* sna
   return 0;
 }
 
-int ds41_session_load_snapshot(ds41_session* s, const ds41_session_snapshot* snapshot, char* error,
-                               size_t capacity) {
+int ds41_session_load_snapshot(ds41_session* s,
+                               const ds41_session_snapshot* snapshot,
+                               char* error, size_t capacity) {
   uint64_t header[5];
   if (!s || !snapshot || !snapshot->ptr || snapshot->len < sizeof(header)) {
     set_error(error, capacity, "invalid snapshot");
     return 1;
   }
   memcpy(header, snapshot->ptr, sizeof(header));
-  const uint64_t fixed = sizeof(header) + header[1] * sizeof(int) + header[2] * sizeof(float);
-  const gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::State lookup{.resume = (uint32_t)(header[3] >> 32),
-                                                           .request_start = (uint32_t)header[3]};
-  if (header[0] != kPayloadMagic || header[2] != vocab(s) || header[1] == 0 || header[1] >= (uint64_t)s->context ||
-      header[4] > header[1] || snapshot->len < fixed ||
-      !gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::Valid(lookup, header[1])) {
+  const uint64_t fixed =
+      sizeof(header) + header[1] * sizeof(int) + header[2] * sizeof(float);
+  const gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::State
+      lookup{.resume = (uint32_t)(header[3] >> 32),
+             .request_start = (uint32_t)header[3]};
+  if (header[0] != kPayloadMagic || header[2] != vocab(s) || header[1] == 0 ||
+      header[1] >= (uint64_t)s->context || header[4] > header[1] ||
+      snapshot->len < fixed ||
+      !gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::Valid(
+          lookup, header[1])) {
     set_error(error, capacity, "snapshot does not match this session");
     return 1;
   }
   uint64_t consumed = 0, drafter = 0;
-  const bool loaded = ds41_decoder_load(s->decoder, snapshot->ptr + fixed, snapshot->len - fixed, &consumed) == 0;
+  const bool loaded = ds41_decoder_load(s->decoder, snapshot->ptr + fixed,
+                                        snapshot->len - fixed, &consumed) == 0;
   if (loaded && s->dspark &&
-      !ds41_dspark_state_load(s->dspark, snapshot->ptr + fixed + consumed, snapshot->len - fixed - consumed, &drafter))
+      !ds41_dspark_state_load(s->dspark, snapshot->ptr + fixed + consumed,
+                              snapshot->len - fixed - consumed, &drafter))
     drafter = UINT64_MAX;
-  if (!loaded || drafter == UINT64_MAX || fixed + consumed + drafter != snapshot->len ||
+  if (!loaded || drafter == UINT64_MAX ||
+      fixed + consumed + drafter != snapshot->len ||
       ds41_decoder_pos(s->decoder) != header[1]) {
     s->valid = false;
     s->tokens.clear();
@@ -1163,7 +1285,8 @@ int ds41_session_load_snapshot(ds41_session* s, const ds41_session_snapshot* sna
   }
   const uint8_t* at = snapshot->ptr + sizeof(header);
   s->tokens.assign((const int*)at, (const int*)at + header[1]);
-  memcpy(s->logits.data(), at + header[1] * sizeof(int), header[2] * sizeof(float));
+  memcpy(s->logits.data(), at + header[1] * sizeof(int),
+         header[2] * sizeof(float));
   untrack_dirty_logits(s);
   s->decoder_from = (uint32_t)header[4];
   s->valid = true;
@@ -1173,48 +1296,64 @@ int ds41_session_load_snapshot(ds41_session* s, const ds41_session_snapshot* sna
 }
 
 void ds41_session_snapshot_free(ds41_session_snapshot* snapshot) {
-  if (!snapshot) return;
+  if (!snapshot)
+    return;
   free(snapshot->ptr);
   *snapshot = ds41_session_snapshot{};
 }
 
-void ds41_session_set_cancel(ds41_session* s, ds41_session_cancel_fn callback, void* user_data) {
-  if (!s) return;
+void ds41_session_set_cancel(ds41_session* s, ds41_session_cancel_fn callback,
+                             void* user_data) {
+  if (!s)
+    return;
   s->cancel = callback;
   s->cancel_data = user_data;
 }
 
 void ds41_session_invalidate(ds41_session* s) {
-  if (!s) return;
+  if (!s)
+    return;
   s->valid = false;
   untrack_dirty_logits(s);
   s->tokens.clear();
   s->decoder_from = 0;
   s->next = -1;
   s->lookup.Clear();
-  if (s->dspark) ds41_dspark_state_reset(s->dspark, 0);
+  if (s->dspark)
+    ds41_dspark_state_reset(s->dspark, 0);
 }
 
-void ds41_session_set_write_hook(ds41_session* s, ds41_session_write_fn callback, void* user_data) {
-  if (!s) return;
+void ds41_session_set_write_hook(ds41_session* s,
+                                 ds41_session_write_fn callback,
+                                 void* user_data) {
+  if (!s)
+    return;
   s->before_write = callback;
   s->write_data = user_data;
 }
 
-ds41_decoder* ds41_session_decoder(ds41_session* s) { return s ? s->decoder : nullptr; }
+ds41_decoder* ds41_session_decoder(ds41_session* s) {
+  return s ? s->decoder : nullptr;
+}
 
-bool ds41_session_valid(const ds41_session* s) { return s && s->valid; }
+bool ds41_session_valid(const ds41_session* s) {
+  return s && s->valid;
+}
 
-const int* ds41_session_tokens(const ds41_session* s) { return s ? s->tokens.data() : nullptr; }
+const int* ds41_session_tokens(const ds41_session* s) {
+  return s ? s->tokens.data() : nullptr;
+}
 
 float* ds41_session_logits(ds41_session* s) {
-  if (!s) return nullptr;
+  if (!s)
+    return nullptr;
   (void)materialize_logits(s);
   return s->logits.data();
 }
 
 int* ds41_session_begin_restore(ds41_session* s, uint32_t n) {
-  if (!s || n == 0 || n >= (uint32_t)s->context) return nullptr;
+  if (!s || n == 0 || n >= (uint32_t)s->context)
+    return nullptr;
   s->valid = false;
   untrack_dirty_logits(s);
   s->tokens.resize(n);
@@ -1222,13 +1361,18 @@ int* ds41_session_begin_restore(ds41_session* s, uint32_t n) {
 }
 
 int ds41_session_finish_restore(ds41_session* s, uint32_t decoder_from) {
-  if (!s || s->tokens.empty() || decoder_from > s->tokens.size()) return 1;
-  const int n_vocab = (int)vocab(s);
-  if (std::any_of(s->tokens.begin(), s->tokens.end(), [n_vocab](int t) { return t < 0 || t >= n_vocab; }) ||
-      ds41_decoder_adopt(s->decoder, s->tokens.data(), (uint32_t)s->tokens.size()) != 0)
+  if (!s || s->tokens.empty() || decoder_from > s->tokens.size())
     return 1;
-  /* Restored state carries no drafter rows; they refill as tokens are evaluated. */
-  if (s->dspark) ds41_dspark_state_reset(s->dspark, (uint32_t)s->tokens.size());
+  const int n_vocab = (int)vocab(s);
+  if (std::any_of(s->tokens.begin(), s->tokens.end(),
+                  [n_vocab](int t) { return t < 0 || t >= n_vocab; }) ||
+      ds41_decoder_adopt(s->decoder, s->tokens.data(),
+                         (uint32_t)s->tokens.size()) != 0)
+    return 1;
+  /* Restored state carries no drafter rows; they refill as tokens are
+   * evaluated. */
+  if (s->dspark)
+    ds41_dspark_state_reset(s->dspark, (uint32_t)s->tokens.size());
   s->lookup.Clear();
   s->next = -1;
   s->decoder_from = decoder_from;
@@ -1236,38 +1380,59 @@ int ds41_session_finish_restore(ds41_session* s, uint32_t decoder_from) {
   return 0;
 }
 
-uint32_t ds41_session_decoder_from(const ds41_session* s) { return s ? s->decoder_from : 0; }
+uint32_t ds41_session_decoder_from(const ds41_session* s) {
+  return s ? s->decoder_from : 0;
+}
 
 bool ds41_session_can_continue(const ds41_session* s, uint32_t prompt_end) {
   return s && s->valid && s->tokens.size() <= prompt_end &&
-         (ds41_engine_exact_prefill(s->engine) || s->decoder_from <= replay_from(prompt_end));
+         (ds41_engine_exact_prefill(s->engine) ||
+          s->decoder_from <= replay_from(prompt_end));
 }
 
-void ds41_session_lookup_state(const ds41_session* s, uint32_t* resume, uint32_t* request_start) {
-  const auto state = s ? s->lookup.Save() : gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::State{};
+void ds41_session_lookup_state(const ds41_session* s, uint32_t* resume,
+                               uint32_t* request_start) {
+  const auto state =
+      s ? s->lookup.Save()
+        : gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::State{};
   *resume = state.resume;
   *request_start = state.request_start;
 }
 
-int ds41_session_set_lookup_state(ds41_session* s, uint32_t resume, uint32_t request_start) {
-  const gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::State state{.resume = resume, .request_start = request_start};
-  if (!s || !s->valid || !gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::Valid(state, s->tokens.size())) return 1;
+int ds41_session_set_lookup_state(ds41_session* s, uint32_t resume,
+                                  uint32_t request_start) {
+  const gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::State
+      state{.resume = resume, .request_start = request_start};
+  if (!s || !s->valid ||
+      !gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::Valid(
+          state, s->tokens.size()))
+    return 1;
   s->lookup.Restore(state);
   return 0;
 }
 
-void ds41_session_lookup_stats(const ds41_session* s, uint64_t* cycles, uint64_t* copied, uint64_t* accepted) {
+void ds41_session_lookup_stats(const ds41_session* s, uint64_t* cycles,
+                               uint64_t* copied, uint64_t* accepted) {
   *cycles = s ? s->stats.lookup_cycles : 0;
   *copied = s ? s->stats.lookup_copied : 0;
   *accepted = s ? s->stats.lookup_accepted : 0;
 }
 
-int ds41_session_pos(const ds41_session* s) { return s ? (int)s->tokens.size() : 0; }
-int ds41_session_ctx(const ds41_session* s) { return s ? s->context : 0; }
-uint32_t ds41_session_prefill_capacity(const ds41_session* s) { return s ? (uint32_t)s->context : 0; }
+int ds41_session_pos(const ds41_session* s) {
+  return s ? (int)s->tokens.size() : 0;
+}
+int ds41_session_ctx(const ds41_session* s) {
+  return s ? s->context : 0;
+}
+uint32_t ds41_session_prefill_capacity(const ds41_session* s) {
+  return s ? (uint32_t)s->context : 0;
+}
 
 uint64_t ds41_session_payload_bytes(const ds41_session* s) {
-  if (!s || !s->valid) return 0;
-  return 4 * sizeof(uint64_t) + s->tokens.size() * sizeof(int) + s->logits.size() * sizeof(float) +
-         ds41_decoder_state_bytes(s->decoder) + (s->dspark ? ds41_dspark_state_bytes(s->dspark) : 0);
+  if (!s || !s->valid)
+    return 0;
+  return 4 * sizeof(uint64_t) + s->tokens.size() * sizeof(int) +
+         s->logits.size() * sizeof(float) +
+         ds41_decoder_state_bytes(s->decoder) +
+         (s->dspark ? ds41_dspark_state_bytes(s->dspark) : 0);
 }

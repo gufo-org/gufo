@@ -53,7 +53,6 @@ constexpr bool valid_default_rank() {
 }
 static_assert(valid_default_rank());
 
-
 }  // namespace
 
 struct ds41_expert_store {
@@ -74,18 +73,18 @@ std::vector<Ranked> default_ranking(const ds41_expert_store& store,
   if (store.n_expert == DS41_MAX_EXPERT) {
     ranked.reserve(kDefaultExpertRank.size());
     for (size_t i = 0; i < kDefaultExpertRank.size(); ++i)
-      ranked.push_back(
-          {kDefaultExpertRank[i] / DS41_MAX_EXPERT,
-           kDefaultExpertRank[i] % DS41_MAX_EXPERT,
-           static_cast<uint64_t>(kDefaultExpertRank.size() - i)});
+      ranked.push_back({kDefaultExpertRank[i] / DS41_MAX_EXPERT,
+                        kDefaultExpertRank[i] % DS41_MAX_EXPERT,
+                        static_cast<uint64_t>(kDefaultExpertRank.size() - i)});
   }
   *source = ranked.empty() ? "no ranking for this expert-pruned build"
                            : "built-in V4.1 ranking";
   return ranked;
 }
 
-/* A DS41_EXPERT_HISTOGRAM_V1 text file (tools/models/deepseek41flash/expert_histogram.py),
- * most counted first; false when it is malformed. */
+/* A DS41_EXPERT_HISTOGRAM_V1 text file
+ * (tools/models/deepseek41flash/expert_histogram.py), most counted first; false
+ * when it is malformed. */
 bool histogram_ranking(const ds41_expert_store& store, const char* path,
                        std::vector<Ranked>* out) {
   std::ifstream in(path);

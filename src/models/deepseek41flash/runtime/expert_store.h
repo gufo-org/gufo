@@ -1,10 +1,9 @@
 #ifndef GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_EXPERT_STORE_H_
 #define GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_EXPERT_STORE_H_
 
-#include <cstdint>
-
 #include <hip/hip_runtime_api.h>
 
+#include <cstdint>
 #include <gufo/ext/experimental/expert_stream.hpp>
 
 struct ds41_expert_store;
@@ -37,10 +36,10 @@ ds41_expert_store* ds41_expert_store_create(
 void ds41_expert_store_destroy(ds41_expert_store* store);
 
 /* Splits every expert read between the model's GGUF and a tails file built by
- * tools/models/deepseek41flash/pack_expert_tails.py, normally on a second drive, so both read
- * at once. Call before the cache is filled. The file must match this model's
- * expert tensors byte for byte; false (with a message) leaves reads
- * unchanged. */
+ * tools/models/deepseek41flash/pack_expert_tails.py, normally on a second
+ * drive, so both read at once. Call before the cache is filled. The file must
+ * match this model's expert tensors byte for byte; false (with a message)
+ * leaves reads unchanged. */
 bool ds41_expert_store_attach_tails(ds41_expert_store* store, const char* path);
 
 /* The underlying store, which serving sizes once the sessions exist
@@ -58,13 +57,11 @@ bool ds41_expert_store_fit_available(ds41_expert_store* store);
  * routes_ready, an event recorded on the null stream once the routes are
  * written, the routes are read without waiting for work queued after it;
  * that work must not touch the expert stage, slots or tables. */
-bool ds41_expert_store_prepare(ds41_expert_store* store, uint32_t layer,
-                               const int32_t* routes, uint32_t n_tokens,
-                               const void** gate, const void** up,
-                               const void** down,
-                               bool (*overlap)(void*, const ds41_expert_overlap*) = nullptr,
-                               void* overlap_context = nullptr,
-                               hipEvent_t routes_ready = nullptr);
+bool ds41_expert_store_prepare(
+    ds41_expert_store* store, uint32_t layer, const int32_t* routes,
+    uint32_t n_tokens, const void** gate, const void** up, const void** down,
+    bool (*overlap)(void*, const ds41_expert_overlap*) = nullptr,
+    void* overlap_context = nullptr, hipEvent_t routes_ready = nullptr);
 
 /* Queue a background read of the given uncached experts of `layer` into the
  * stage set the layer's next prepare consumes, without displacing anything.
@@ -82,8 +79,8 @@ bool ds41_expert_store_prefetch(ds41_expert_store* store, uint32_t layer,
  * pinned memory; a store thread submits the prefetch when the event lands.
  * Returns false when the record was refused (best effort by design). */
 bool ds41_expert_store_predict(ds41_expert_store* store, uint32_t layer,
-                               hipEvent_t done, const int32_t* ids, uint32_t count,
-                               bool wide);
+                               hipEvent_t done, const int32_t* ids,
+                               uint32_t count, bool wide);
 
 /* Reopens the prediction window at `layer`, the next prepare's target, when
  * an evaluation starts somewhere other than after the last prepared layer
@@ -98,14 +95,15 @@ void ds41_expert_store_predict_flush(ds41_expert_store* store);
 
 /* DS41_EXPERT_TRACE=path writes a binary routing trace (the seeded cache,
  * then each prepare's routes, hits and timing) for
- * tools/expert_stream/prefetch_sim.py. Decoders add router predictions for later
- * layers with ds41_expert_store_trace_prediction once the target layer's
+ * tools/expert_stream/prefetch_sim.py. Decoders add router predictions for
+ * later layers with ds41_expert_store_trace_prediction once the target layer's
  * prepare returned. Tracing is a measurement mode: it disables the
  * production prediction and adds router work. */
 bool ds41_expert_store_tracing(const ds41_expert_store* store);
-void ds41_expert_store_trace_prediction(ds41_expert_store* store, uint32_t layer,
-                                        uint32_t lead, const int32_t* ids,
-                                        uint32_t n_tokens, uint32_t k);
+void ds41_expert_store_trace_prediction(ds41_expert_store* store,
+                                        uint32_t layer, uint32_t lead,
+                                        const int32_t* ids, uint32_t n_tokens,
+                                        uint32_t k);
 
 /* True when no background prefetch work is queued or running. */
 bool ds41_expert_store_prefetch_idle(const ds41_expert_store* store);

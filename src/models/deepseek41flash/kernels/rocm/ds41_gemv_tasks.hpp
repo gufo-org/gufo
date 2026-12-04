@@ -97,8 +97,7 @@ struct RawQ45K {
 };
 
 template<bool kFiveBit>
-__device__ __forceinline__ RawQ45K LoadQ45K(const std::uint8_t* block,
-                                            int t) {
+__device__ __forceinline__ RawQ45K LoadQ45K(const std::uint8_t* block, int t) {
   const int p = t >> 1;
   const int h = t & 1;
   const int qs = kFiveBit ? 48 : 16;
@@ -170,8 +169,8 @@ __device__ __forceinline__ int OffsetQ45K(int t) {
 
 /// acc += task t's 32 decoded Q4_K/Q5_K values w . x (x: the super-block's
 /// 256 activations).
-__device__ __forceinline__ float DotQ45K(float acc, const float (&w)[32],
-                                         int t, const float* x) {
+__device__ __forceinline__ float DotQ45K(float acc, const float (&w)[32], int t,
+                                         const float* x) {
   const float* xv = x + OffsetQ45K(t);
   acc = Accumulate<16>(acc, w, xv);
   return Accumulate<16>(acc, w + 16, xv + 32);
