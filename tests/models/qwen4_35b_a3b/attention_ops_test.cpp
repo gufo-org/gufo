@@ -14,9 +14,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/cpu_ops.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
-#include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
 
 namespace q = gufo::models::qwen4_35b_a3b::rocm;
 namespace qfn = gufo::models::qwen4_35b_a3b;

@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 namespace q = gufo::models::qwen38_flash_next::rocm;
 namespace {

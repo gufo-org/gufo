@@ -15,7 +15,7 @@
 #include "src/families/qwen/vision/device_input.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 #include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 namespace q = gufo::models::qwen38_flash_next::rocm;
 namespace {

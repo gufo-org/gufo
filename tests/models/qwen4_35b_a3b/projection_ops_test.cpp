@@ -15,7 +15,7 @@
 #include "src/families/qwen/vision/device_input.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
-#include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 
 namespace q = gufo::models::qwen4_35b_a3b::rocm;
 namespace {

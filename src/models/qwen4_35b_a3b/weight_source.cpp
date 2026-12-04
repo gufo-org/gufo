@@ -5,9 +5,7 @@
 #include <utility>
 
 #include "src/families/qwen/text/tokenizer.hpp"
-#include "src/models/qwen4_35b_a3b/config.hpp"
-#include "src/models/qwen4_35b_a3b/ngram.hpp"
-#include "src/models/qwen4_35b_a3b/weights.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 
 namespace gufo::ext::qwen::qwen4 {
 namespace {

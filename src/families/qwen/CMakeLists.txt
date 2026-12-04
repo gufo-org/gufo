@@ -18,6 +18,7 @@
 #   qwen4exp_mmq     vendored quantized GEMM tier of the qwen4exp models
 #                    (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
+#   qwen4exp_model   host model layer of the qwen4exp models (CPU)
 #   npu              Qwen3 decoder and prefill on the NPU (IRON designs)
 #   bench            kernel benchmark support (tests and tools builds only)
 #
@@ -33,6 +34,7 @@ if (ENGINE_ENABLE_HIP)
   add_subdirectory(qwen4exp_mmq)
 endif()
 add_subdirectory(vision)
+add_subdirectory(qwen4exp_model)
 add_subdirectory(npu)
 if (BUILD_TESTING OR GUFO_BUILD_TOOLS)
   add_subdirectory(bench)

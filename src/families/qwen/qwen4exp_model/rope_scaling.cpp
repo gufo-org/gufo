@@ -1,4 +1,4 @@
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
+#include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,7 +11,7 @@
 #include <sstream>
 #include <utility>
 
-namespace gufo::models::qwen38_flash_next {
+namespace gufo::models::qwen4exp {
 
 bool ValidateRopeScaling(const RopeScaling& scaling,
                          std::uint32_t native_context, std::string* error) {
@@ -164,4 +164,4 @@ std::string RopePositionPolicy(const RopeScaling& scaling) {
   return out;
 }
 
-}  // namespace gufo::models::qwen38_flash_next
+}  // namespace gufo::models::qwen4exp

@@ -1,5 +1,5 @@
-#ifndef GUFO_MODELS_QWEN38_FLASH_NEXT_CONFIG_HPP_
-#define GUFO_MODELS_QWEN38_FLASH_NEXT_CONFIG_HPP_
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_CONFIG_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_CONFIG_HPP_
 
 #include <array>
 #include <cstddef>
@@ -9,13 +9,41 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
+#include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 
-namespace gufo::models::qwen38_flash_next {
+namespace gufo::models::qwen4exp {
+
+/// The shape constants that select a `qwen4exp` model's specialized kernels.
+/// Every value is a compile-time constant of some kernel; two artifacts with
+/// the same Geometry run the same kernel instantiations. Usable as a template
+/// argument (`template <Geometry G>`).
+struct Geometry {
+  std::uint32_t layers;        ///< Trunk layers.
+  std::uint32_t hidden;        ///< Residual stream width.
+  std::uint32_t hc_rank;       ///< Hyper-connection low rank.
+  std::uint32_t heads;         ///< Query heads of full attention.
+  std::uint32_t ssm_v_heads;   ///< Gated DeltaNet value heads.
+  std::uint32_t experts;       ///< Routed experts.
+  std::uint32_t experts_used;  ///< Experts per token.
+  std::uint32_t expert_ff;     ///< Routed and shared expert width.
+  std::uint32_t ple_head_dim;  ///< PLE n-gram head width.
+
+  constexpr bool operator==(const Geometry&) const = default;
+};
+
+/// Qwen3.8-Flash-Next: 48 layers, 2560 wide, 512 experts.
+inline constexpr Geometry kFlashNextGeometry{48, 2560, 320, 24, 48,
+                                             512, 10, 640, 160};
+/// Qwen4-35B-A3B: 40 layers, 2048 wide, 256 experts.
+inline constexpr Geometry kQwen4_35B_A3BGeometry{40, 2048, 256, 16, 32,
+                                                 256, 8, 512, 128};
+/// Every geometry the family kernels implement.
+inline constexpr Geometry kKnownGeometries[] = {kFlashNextGeometry,
+                                                kQwen4_35B_A3BGeometry};
 
 /// Architecture parameters of a `qwen4exp` GGUF artifact. Every value is read
 /// from the file; the fixed limits below only bound what this runtime was
-/// written and validated for (Qwen3.8-Flash-Next, 48 trunk layers).
+/// written and validated for (kKnownGeometries).
 struct Config {
   static constexpr std::uint32_t kMaxPleHeads = 16;
   static constexpr std::uint32_t kMaxPleNgram = 3;
@@ -147,6 +175,24 @@ struct Config {
            shared_expert_ff == trunk.shared_expert_ff;
   }
 
+  /// The known Geometry this Config matches, or none. Every known model
+  /// shares the attention, indexer, DeltaNet head and PLE n-gram shapes that
+  /// Validated checks; they differ in width, layer count, head counts and
+  /// experts.
+  [[nodiscard]] std::optional<Geometry> MatchGeometry() const noexcept {
+    for (const Geometry& g : kKnownGeometries) {
+      if (num_layers == g.layers && hidden_size == g.hidden &&
+          hc_low_rank == g.hc_rank && num_heads == g.heads &&
+          ssm_num_v_heads == g.ssm_v_heads && num_experts == g.experts &&
+          num_experts_used == g.experts_used && expert_ff == g.expert_ff &&
+          shared_expert_ff == g.expert_ff &&
+          (ple_layer < 0 || ple_head_dim == g.ple_head_dim)) {
+        return g;
+      }
+    }
+    return std::nullopt;
+  }
+
   /// Reads and validates the `qwen4exp.*` metadata. `require_trunk` rejects
   /// draft-only sidecars; the MTP sidecar is read with it false.
   [[nodiscard]] static std::optional<Config> FromGguf(
@@ -160,6 +206,6 @@ struct Config {
       Config c, bool require_trunk, std::string* error_msg = nullptr);
 };
 
-}  // namespace gufo::models::qwen38_flash_next
+}  // namespace gufo::models::qwen4exp
 
-#endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_CONFIG_HPP_
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_CONFIG_HPP_

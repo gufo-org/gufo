@@ -1,10 +1,10 @@
-#include "src/models/qwen4_35b_a3b/weights.hpp"
+#include "src/families/qwen/qwen4exp_model/weights.hpp"
 
 #include <initializer_list>
 #include <string>
 #include <utility>
 
-namespace gufo::models::qwen4_35b_a3b {
+namespace gufo::models::qwen4exp {
 namespace {
 
 using core::GgmlType;
@@ -377,4 +377,4 @@ std::size_t ExpandedQ8_0Tensors(const LayerWeights& layer) noexcept {
   return count;
 }
 
-}  // namespace gufo::models::qwen4_35b_a3b
+}  // namespace gufo::models::qwen4exp

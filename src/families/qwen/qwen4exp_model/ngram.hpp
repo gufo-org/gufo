@@ -1,5 +1,5 @@
-#ifndef GUFO_MODELS_QWEN38_FLASH_NEXT_NGRAM_HPP_
-#define GUFO_MODELS_QWEN38_FLASH_NEXT_NGRAM_HPP_
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_NGRAM_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_NGRAM_HPP_
 
 #include <array>
 #include <atomic>
@@ -16,9 +16,9 @@
 #include <thread>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/config.hpp"
+#include "src/families/qwen/qwen4exp_model/config.hpp"
 
-namespace gufo::models::qwen38_flash_next {
+namespace gufo::models::qwen4exp {
 
 /// Newest-first tail of the previous tokens of one sequence, the complete
 /// hash state of the PLE window. Copying it snapshots the state.
@@ -190,6 +190,6 @@ private:
   bool warm_armed_{false};
 };
 
-}  // namespace gufo::models::qwen38_flash_next
+}  // namespace gufo::models::qwen4exp
 
-#endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_NGRAM_HPP_
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_NGRAM_HPP_

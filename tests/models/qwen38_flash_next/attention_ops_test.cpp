@@ -14,9 +14,9 @@
 #include <type_traits>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/cpu_ops.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
 
 namespace q = gufo::models::qwen38_flash_next::rocm;
 namespace qfn = gufo::models::qwen38_flash_next;

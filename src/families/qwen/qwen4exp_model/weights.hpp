@@ -1,5 +1,5 @@
-#ifndef GUFO_MODELS_QWEN38_FLASH_NEXT_WEIGHTS_HPP_
-#define GUFO_MODELS_QWEN38_FLASH_NEXT_WEIGHTS_HPP_
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_WEIGHTS_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_WEIGHTS_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -10,9 +10,9 @@
 #include <string_view>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/config.hpp"
+#include "src/families/qwen/qwen4exp_model/config.hpp"
 
-namespace gufo::models::qwen4_35b_a3b {
+namespace gufo::models::qwen4exp {
 
 /// Optional host destinations for independent predictor qualification.
 /// Every populated span contains the final complete row of its stage.
@@ -175,6 +175,6 @@ struct MtpWeights {
 [[nodiscard]] std::size_t ExpandedQ8_0Tensors(
     const LayerWeights& layer) noexcept;
 
-}  // namespace gufo::models::qwen4_35b_a3b
+}  // namespace gufo::models::qwen4exp
 
-#endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_WEIGHTS_HPP_
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_WEIGHTS_HPP_

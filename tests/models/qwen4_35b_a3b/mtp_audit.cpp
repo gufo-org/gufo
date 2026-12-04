@@ -15,11 +15,12 @@
 #include <vector>
 
 #include "src/families/qwen/text/tokenizer.hpp"
-#include "src/models/qwen4_35b_a3b/cpu_ops.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
-#include "src/models/qwen4_35b_a3b/reference.hpp"
+#include "src/families/qwen/qwen4exp_model/reference.hpp"
 
 namespace q = gufo::models::qwen4_35b_a3b;
 namespace {

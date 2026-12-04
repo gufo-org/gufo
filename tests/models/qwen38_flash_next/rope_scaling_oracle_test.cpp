@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/cpu_ops.hpp"
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "tests/models/qwen38_flash_next/rope_scaling_golden.hpp"
 
 namespace qfn = gufo::models::qwen38_flash_next;

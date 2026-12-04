@@ -1,4 +1,4 @@
-#include "src/models/qwen38_flash_next/config.hpp"
+#include "src/families/qwen/qwen4exp_model/config.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <utility>
 #include <variant>
 
-namespace gufo::models::qwen38_flash_next {
+namespace gufo::models::qwen4exp {
 namespace {
 
 constexpr std::string_view kArchitecture = "qwen4exp";
@@ -295,21 +295,22 @@ std::optional<Config> Config::Validated(Config c, bool require_trunk,
   // These dimensions select specialized attention, indexer, DeltaNet and
   // expert kernels. Reject other profiles before allocating or launching;
   // satisfying divisibility alone does not make a shape executable.
-  if (c.num_layers != 48 || c.nextn_layers > 1 || c.hidden_size != 2560 ||
-      c.hc_count != 4 || c.hc_low_rank != 320 ||
-      c.full_attention_interval != 4 || c.num_heads != 24 ||
-      c.num_kv_heads != 2 || c.head_dim != 256 || c.rotary_dim != 64 ||
-      c.rope_sections != std::array<std::uint32_t, 4>{11, 11, 10, 0} ||
-      c.indexer_heads != 4 || c.indexer_head_dim != 128 ||
-      c.indexer_top_k != 2048 || c.compress_ratio != 4 ||
-      c.ssm_conv_kernel != 4 || c.ssm_head_dim != 128 ||
-      c.ssm_num_k_heads != 16 || c.ssm_num_v_heads != 48 ||
-      c.num_experts != 512 || c.num_experts_used != 10 || c.expert_ff != 640 ||
-      c.shared_expert_ff != 640 ||
-      (c.ple_layer >= 0 &&
-       (c.ple_ngram_size != 3 || c.ple_heads_per_ngram != 8 ||
-        c.ple_head_dim != 160 || c.ple_conv_kernel != 4))) {
-    r.Fail("unsupported Qwen3.8-Flash-Next kernel geometry");
+  const bool shared_geometry =
+      c.nextn_layers <= 1 && c.hc_count == 4 &&
+      c.full_attention_interval == 4 && c.num_kv_heads == 2 &&
+      c.head_dim == 256 && c.rotary_dim == 64 &&
+      c.rope_sections == std::array<std::uint32_t, 4>{11, 11, 10, 0} &&
+      c.indexer_heads == 4 && c.indexer_head_dim == 128 &&
+      c.indexer_top_k == 2048 && c.compress_ratio == 4 &&
+      c.ssm_conv_kernel == 4 && c.ssm_head_dim == 128 &&
+      c.ssm_num_k_heads == 16 &&
+      (c.ple_layer < 0 ||
+       (c.ple_ngram_size == 3 && c.ple_heads_per_ngram == 8 &&
+        c.ple_conv_kernel == 4));
+  // A model accepts only its own Geometry (ModelTraits::geometry()); this
+  // check admits every geometry the family kernels implement.
+  if (!shared_geometry || !c.MatchGeometry().has_value()) {
+    r.Fail("unsupported qwen4exp kernel geometry");
     return std::nullopt;
   }
   if (require_trunk) {
@@ -326,4 +327,4 @@ std::optional<Config> Config::Validated(Config c, bool require_trunk,
   return c;
 }
 
-}  // namespace gufo::models::qwen38_flash_next
+}  // namespace gufo::models::qwen4exp

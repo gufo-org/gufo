@@ -31,7 +31,7 @@
 #include "src/models/qwen38_flash_next/kernels/rocm/device_model.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 #include "src/models/qwen38_flash_next/mtp_sampling.hpp"
-#include "src/models/qwen38_flash_next/ngram.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/stages.hpp"
 
 namespace gufo::models::qwen38_flash_next::rocm {

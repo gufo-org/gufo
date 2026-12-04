@@ -7,7 +7,7 @@
 #include <span>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/config.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
 

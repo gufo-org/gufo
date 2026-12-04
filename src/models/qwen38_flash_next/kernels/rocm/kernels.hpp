@@ -9,7 +9,7 @@
 #include <gufo/ext/families/qwen/hip_common/rope.hpp>
 #include <gufo/ext/sampling.hpp>
 
-#include "src/models/qwen38_flash_next/rope_scaling.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 /// Model-private HIP launchers for everything outside the quantized GEMM
 /// tier. Activations are row-major float32 [tokens][dim] unless noted; every

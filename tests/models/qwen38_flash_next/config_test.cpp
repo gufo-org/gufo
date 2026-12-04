@@ -1,4 +1,5 @@
-#include "src/models/qwen38_flash_next/config.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
+#include "src/models/qwen38_flash_next/traits.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -279,8 +280,31 @@ void CheckValidated() {
   wrong.hidden_size = 2048;
   error.clear();
   Require(!qfn::Config::Validated(wrong, true, &error) &&
+              error == "unsupported qwen4exp kernel geometry",
+          "Validated must reject an unknown kernel geometry");
+  // Qwen4-35B-A3B's geometry is a known family geometry, so Validated keeps
+  // it; this model's traits refuse it.
+  wrong = *parsed;
+  wrong.num_layers = 40;
+  wrong.hidden_size = 2048;
+  wrong.hc_low_rank = 256;
+  wrong.num_heads = 16;
+  wrong.ssm_num_v_heads = 32;
+  wrong.ssm_inner_size = 32 * wrong.ssm_head_dim;
+  wrong.num_experts = 256;
+  wrong.num_experts_used = 8;
+  wrong.expert_ff = 512;
+  wrong.shared_expert_ff = 512;
+  error.clear();
+  const auto other = qfn::Config::Validated(wrong, true, &error);
+  Require(other && other->MatchGeometry() == qfn::kQwen4_35B_A3BGeometry,
+          "Validated must keep another known kernel geometry");
+  Require(!qfn::Traits().AcceptsConfig(*other, &error) &&
               error == "unsupported Qwen3.8-Flash-Next kernel geometry",
-          "Validated must reject another kernel geometry");
+          "Flash-Next must refuse another model's kernel geometry");
+  error.clear();
+  Require(qfn::Traits().AcceptsConfig(*parsed, &error) && error.empty(),
+          "Flash-Next must accept its own kernel geometry");
   // The PLE tables the n-gram reader divides and indexes by, on the
   // fixture with the production PLE geometry added.
   auto ple = *parsed;

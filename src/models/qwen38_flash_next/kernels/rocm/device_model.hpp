@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "src/models/qwen38_flash_next/primitives.hpp"
-#include "src/models/qwen38_flash_next/weights.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 namespace gufo::ext::qwen::flash_next {
 class WeightSource;

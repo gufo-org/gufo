@@ -1,5 +1,5 @@
 // PLE n-gram hashing and disk row reads, checked without the model.
-#include "src/models/qwen38_flash_next/ngram.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,7 +15,7 @@
 #include <system_error>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/ngram_remainder.hpp"
+#include "src/families/qwen/qwen4exp_model/ngram_remainder.hpp"
 #include "src/platform/os/fs.hpp"
 #include "tests/support/temporary_directory.hpp"
 

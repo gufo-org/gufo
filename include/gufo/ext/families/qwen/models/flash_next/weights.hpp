@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/models/qwen38_flash_next/weights.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"

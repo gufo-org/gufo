@@ -34,12 +34,12 @@ add_qwen38_flash_next_test(rope_scaling gufo_qwen38_flash_next "cpu")
 # The HF-oracle/off-bit-identity checks link the scalar model oracle, so
 # (like ngram) this stays out of cmake/Checks.cmake's hosted check-pr set.
 add_qwen38_flash_next_test(rope_scaling_oracle
-  gufo_qwen38_flash_next_reference "cpu")
+  "gufo_qwen_qwen4exp_reference;gufo_qwen38_flash_next" "cpu")
 add_qwen38_flash_next_test(prompt_lookup gufo_core "cpu")
 
 add_executable(qwen38_flash_next_reference_probe EXCLUDE_FROM_ALL reference_probe.cpp)
 target_link_libraries(qwen38_flash_next_reference_probe PRIVATE
-  gufo_qwen38_flash_next_reference)
+  gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next)
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
 if (ENGINE_ENABLE_HIP)
@@ -65,7 +65,7 @@ if (ENGINE_ENABLE_HIP)
     LABELS "qwen38_flash_next;hip;gpu;gfx1151")
   # The rope phase and RMS checks compare against the scalar CPU oracle.
   target_link_libraries(qwen38_flash_next_attention_ops_test PRIVATE
-    gufo_qwen38_flash_next_reference)
+    gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next)
 
   add_executable(qwen38_flash_next_host_pressure_probe EXCLUDE_FROM_ALL
     host_pressure_probe.cpp)
@@ -167,5 +167,5 @@ if (ENGINE_ENABLE_HIP)
   add_executable(qwen38_flash_next_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp
     mtp_audit.cpp)
   target_link_libraries(qwen38_flash_next_gpu_probe PRIVATE
-    gufo_qwen38_flash_next_reference qwen38_flash_next_test_hip)
+    gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next qwen38_flash_next_test_hip)
 endif()

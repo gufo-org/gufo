@@ -7,7 +7,7 @@
 #include <span>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/config.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 namespace gufo::models::qwen38_flash_next {
 

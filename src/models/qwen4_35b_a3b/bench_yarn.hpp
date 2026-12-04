@@ -6,7 +6,7 @@
 #include <string>
 
 #include "gufo/ext/text.hpp"
-#include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
 

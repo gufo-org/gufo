@@ -3,18 +3,16 @@
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b
   SOURCES
-    config.cpp
     continuation_layout.cpp
-    ngram.cpp
-    rope_scaling.cpp
-    weights.cpp
     bench_yarn.cpp
     probe.cpp
+    traits.cpp
     continuation_identity.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_core
+    gufo_qwen_qwen4exp_model
     Threads::Threads
 )
 
@@ -34,20 +32,6 @@ endif()
 # a separate interface target; until then dependents also see private Gufo
 # headers through these exports.
 gufo_extension_export(TARGET gufo_qwen4_35b_a3b NAME qwen4_35b_a3b)
-
-add_library(gufo_qwen4_35b_a3b_reference STATIC EXCLUDE_FROM_ALL
-  ${GUFO_EXTENSION_BUILD_ROOT}/cpu_ops.cpp
-  ${GUFO_EXTENSION_BUILD_ROOT}/reference.cpp)
-target_include_directories(gufo_qwen4_35b_a3b_reference PUBLIC
-  ${PROJECT_SOURCE_DIR}
-  ${GUFO_EXTENSION_BUILD_ROOT}
-)
-target_link_libraries(gufo_qwen4_35b_a3b_reference PUBLIC
-  gufo_qwen4_35b_a3b)
-set_source_files_properties(
-  ${GUFO_EXTENSION_BUILD_ROOT}/cpu_ops.cpp
-  ${GUFO_EXTENSION_BUILD_ROOT}/reference.cpp
-  PROPERTIES COMPILE_OPTIONS "-O2")
 
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b_hip

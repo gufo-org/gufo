@@ -1,6 +1,6 @@
-#include "src/models/qwen38_flash_next/ngram.hpp"
+#include "src/families/qwen/qwen4exp_model/ngram.hpp"
 
-#include "src/models/qwen38_flash_next/ngram_remainder.hpp"
+#include "src/families/qwen/qwen4exp_model/ngram_remainder.hpp"
 
 #if defined(__GNUC__) && defined(__x86_64__)
 #include <immintrin.h>
@@ -18,7 +18,7 @@
 #include <stdexcept>
 #include <system_error>
 
-namespace gufo::models::qwen38_flash_next {
+namespace gufo::models::qwen4exp {
 namespace {
 
 constexpr std::size_t kPage = 4096;
@@ -499,4 +499,4 @@ bool NgramTable::WaitRead() {
   return !failed_;
 }
 
-}  // namespace gufo::models::qwen38_flash_next
+}  // namespace gufo::models::qwen4exp

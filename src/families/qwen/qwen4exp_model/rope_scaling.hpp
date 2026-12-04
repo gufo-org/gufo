@@ -1,17 +1,17 @@
-#ifndef GUFO_MODELS_QWEN38_FLASH_NEXT_ROPE_SCALING_HPP_
-#define GUFO_MODELS_QWEN38_FLASH_NEXT_ROPE_SCALING_HPP_
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_ROPE_SCALING_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_ROPE_SCALING_HPP_
 
 #include <cstdint>
 #include <optional>
 #include <string>
 
 #if defined(__HIPCC__)
-#define Q4N_HOST_DEVICE __host__ __device__
+#define QWEN4EXP_HOST_DEVICE __host__ __device__
 #else
-#define Q4N_HOST_DEVICE
+#define QWEN4EXP_HOST_DEVICE
 #endif
 
-namespace gufo::models::qwen4_35b_a3b {
+namespace gufo::models::qwen4exp {
 
 /// Static YaRN context extension as in Hugging Face `rope_type: yarn`:
 /// truncated correction range, linear ramp between the beta bounds, and
@@ -92,7 +92,7 @@ struct YarnRope {
 
 /// Frequency multiplier of rotary pair `pair`: 1 below `low`, 1 / factor
 /// from `high`, linear between (HF `linear_ramp_factor`).
-Q4N_HOST_DEVICE inline float YarnPairMultiplier(const YarnRope& yarn,
+QWEN4EXP_HOST_DEVICE inline float YarnPairMultiplier(const YarnRope& yarn,
                                                 std::uint32_t pair) noexcept {
   const float width = yarn.high - yarn.low;
   const float span = width > 0.001F ? width : 0.001F;
@@ -101,6 +101,6 @@ Q4N_HOST_DEVICE inline float YarnPairMultiplier(const YarnRope& yarn,
   return 1.0F - ramp * (1.0F - yarn.inv_factor);
 }
 
-}  // namespace gufo::models::qwen4_35b_a3b
+}  // namespace gufo::models::qwen4exp
 
-#endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_ROPE_SCALING_HPP_
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_ROPE_SCALING_HPP_

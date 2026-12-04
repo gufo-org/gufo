@@ -5,9 +5,7 @@
 #include <utility>
 
 #include "src/families/qwen/text/tokenizer.hpp"
-#include "src/models/qwen38_flash_next/config.hpp"
-#include "src/models/qwen38_flash_next/ngram.hpp"
-#include "src/models/qwen38_flash_next/weights.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 
 namespace gufo::ext::qwen::flash_next {
 namespace {

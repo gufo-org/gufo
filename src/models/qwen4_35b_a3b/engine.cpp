@@ -17,10 +17,10 @@
 #include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_sampling.hpp"
-#include "src/models/qwen4_35b_a3b/ngram.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/stages.hpp"
+#include "src/models/qwen4_35b_a3b/traits.hpp"
 #include "src/models/qwen4_35b_a3b/weight_source.hpp"
-#include "src/models/qwen4_35b_a3b/weights.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
 namespace {
@@ -155,6 +155,10 @@ std::shared_ptr<Model> Model::Load(
   if (!m->source_->BindTrunk(m->weights_.get(), error_msg)) {
     return nullptr;
   }
+  if (!Traits().AcceptsConfig(m->weights_->config, error_msg) ||
+      !Traits().AcceptsWeights(*m->weights_, nullptr, error_msg)) {
+    return nullptr;
+  }
   if (options.rope_scaling.has_value()) {
     if (!ValidateRopeScaling(*options.rope_scaling,
                              m->weights_->config.context_length, error_msg)) {
@@ -190,6 +194,10 @@ std::shared_ptr<Model> Model::Load(
   if (!options.mtp_model_path.empty()) {
     m->mtp_weights_ = std::make_unique<MtpWeights>();
     if (!m->source_->BindMtp(c, m->mtp_weights_.get(), error_msg)) {
+      return nullptr;
+    }
+    if (!Traits().AcceptsWeights(*m->weights_, m->mtp_weights_.get(),
+                                 error_msg)) {
       return nullptr;
     }
   }

@@ -18,11 +18,10 @@
 #include <string_view>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/config.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/dflash2.hpp"
 #include "src/models/qwen4_35b_a3b/dflash2_policy.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_policy.hpp"
-#include "src/models/qwen4_35b_a3b/ngram.hpp"
 
 namespace gufo::core {
 class GgufReader;
@@ -35,8 +34,6 @@ class WeightSource;
 
 namespace gufo::models::qwen4_35b_a3b {
 
-struct ModelWeights;
-struct MtpWeights;
 struct MtpCandidateLogits;
 class ContinuationAdapter;
 class ContinuationHooks;

@@ -20,7 +20,7 @@ add_qwen4_35b_a3b_test(rope_scaling gufo_qwen4_35b_a3b "cpu")
 
 add_executable(qwen4_35b_a3b_reference_probe EXCLUDE_FROM_ALL reference_probe.cpp)
 target_link_libraries(qwen4_35b_a3b_reference_probe PRIVATE
-  gufo_qwen4_35b_a3b_reference gufo::qwen_family)
+  gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b gufo::qwen_family)
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
 if (ENGINE_ENABLE_HIP)
@@ -35,10 +35,10 @@ if (ENGINE_ENABLE_HIP)
   endforeach()
   # The rope phase and RMS checks compare against the scalar CPU oracle.
   target_link_libraries(qwen4_35b_a3b_attention_ops_test PRIVATE
-    gufo_qwen4_35b_a3b_reference)
+    gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b)
 
   add_executable(qwen4_35b_a3b_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp
     mtp_audit.cpp)
   target_link_libraries(qwen4_35b_a3b_gpu_probe PRIVATE
-    gufo_qwen4_35b_a3b_reference qwen4_35b_a3b_test_hip)
+    gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b qwen4_35b_a3b_test_hip)
 endif()

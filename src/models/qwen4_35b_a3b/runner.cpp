@@ -33,8 +33,9 @@
 #include "src/models/qwen4_35b_a3b/engine.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
 #include "src/models/qwen4_35b_a3b/probe.hpp"
-#include "src/models/qwen4_35b_a3b/rope_scaling.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/stages.hpp"
+#include "src/models/qwen4_35b_a3b/traits.hpp"
 #include "src/models/qwen4_35b_a3b/weight_source.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
@@ -55,8 +56,6 @@ std::vector<std::int32_t> Qwen4EngineTokens(
   return converted;
 }
 
-constexpr std::string_view kQwen4StateAbi = "qwen38-flash-next-rocm-session-v1";
-
 template<typename State, typename Tokens>
 bool EndsTurn(const State& state, const Tokens& tokens, int token) {
   return state.stop_at_eos() && tokens.IsStopToken(token);
@@ -75,14 +74,6 @@ bool EndsTurn(const State& state, const Tokens& tokens, int token) {
 struct QwenImageContext final : TextPromptContext {
   std::shared_ptr<const models::qwen::vision::Prompt> prompt;
 };
-
-/// Qwen4 weights speak the Qwen4 chat protocol; Flash-Next speaks Qwen3.8's.
-tokenization::QwenChatDialect ChatDialect(
-    const models::qwen4_35b_a3b::Config& config) {
-  return config.Profile() == models::qwen4_35b_a3b::ModelProfile::kQwen4_35B_A3B
-             ? tokenization::QwenChatDialect::kQwen4
-             : tokenization::QwenChatDialect::kQwen38;
-}
 
 tokenization::ChatTemplateOptions QwenChatOptions(
     const ChatRequest& request, std::uint32_t max_context,
@@ -275,7 +266,7 @@ public:
                   std::string_view draft_scheme = ext::kGgufIdentityScheme)
       : model_(std::move(model)),
         max_context_(max_context),
-        dialect_(ChatDialect(model_->config())),
+        dialect_(models::qwen4_35b_a3b::Traits().chat_dialect()),
         use_mtp_(use_mtp),
         speculative_(use_mtp || model_->HasDflash2()),
         max_draft_tokens_(max_draft_tokens) {
@@ -342,7 +333,7 @@ public:
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
     return {
         .model_id = model_->ModelName(),
-        .state_abi = std::string(kQwen4StateAbi),
+        .state_abi = std::string(models::qwen4_35b_a3b::Traits().state_abi()),
         .max_context = max_context_,
         .capabilities =
             TextRunnerCapabilities{

@@ -1,5 +1,5 @@
-#ifndef GUFO_MODELS_QWEN38_FLASH_NEXT_REFERENCE_HPP_
-#define GUFO_MODELS_QWEN38_FLASH_NEXT_REFERENCE_HPP_
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_REFERENCE_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_REFERENCE_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -7,13 +7,13 @@
 #include <string>
 #include <vector>
 
-#include "gufo/ext/families/qwen/vision/prompt.hpp"
-#include "src/models/qwen38_flash_next/ngram.hpp"
-#include "src/models/qwen38_flash_next/weights.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
+#include "src/families/qwen/qwen4exp_model/ngram.hpp"
+#include "src/families/qwen/qwen4exp_model/weights.hpp"
 
-namespace gufo::models::qwen38_flash_next {
+namespace gufo::models::qwen4exp {
 
-/// Single-token, float32, scalar reference of the Qwen3.8-Flash-Next graph.
+/// Single-token, float32, scalar reference of the qwen4exp graph.
 /// It exists to pin the semantics of every operator the GPU runtime must
 /// reproduce: hyper-connection mixing, PLE injection, Gated DeltaNet, gated
 /// GQA with QSA block selection, softmax top-k MoE with the shared expert,
@@ -98,6 +98,6 @@ private:
   std::vector<float> ple_conv_history_;  ///< [PleConvHistory()][hc_dim]
 };
 
-}  // namespace gufo::models::qwen38_flash_next
+}  // namespace gufo::models::qwen4exp
 
-#endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_REFERENCE_HPP_
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_REFERENCE_HPP_

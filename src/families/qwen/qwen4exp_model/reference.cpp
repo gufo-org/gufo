@@ -1,13 +1,13 @@
-#include "src/models/qwen4_35b_a3b/reference.hpp"
+#include "src/families/qwen/qwen4exp_model/reference.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <numeric>
 
-#include "src/models/qwen4_35b_a3b/cpu_ops.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 
-namespace gufo::models::qwen4_35b_a3b {
+namespace gufo::models::qwen4exp {
 
 using cpu::Sigmoid;
 using cpu::Silu;
@@ -712,4 +712,4 @@ bool ReferenceModel::MtpStep(const MtpWeights& mtp, std::int32_t token,
   return true;
 }
 
-}  // namespace gufo::models::qwen4_35b_a3b
+}  // namespace gufo::models::qwen4exp

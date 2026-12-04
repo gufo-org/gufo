@@ -1,11 +1,11 @@
-#include "src/models/qwen38_flash_next/cpu_ops.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 
 #include <cmath>
 #include <cstring>
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <vector>
 
-namespace gufo::models::qwen38_flash_next::cpu {
+namespace gufo::models::qwen4exp::cpu {
 namespace {
 
 using core::GgmlType;
@@ -172,4 +172,4 @@ void Rope(float* x, std::uint32_t heads, std::uint32_t head_dim,
   }
 }
 
-}  // namespace gufo::models::qwen38_flash_next::cpu
+}  // namespace gufo::models::qwen4exp::cpu

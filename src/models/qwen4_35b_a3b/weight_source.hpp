@@ -23,14 +23,7 @@
 #include <string_view>
 
 #include "primitives.hpp"
-
-namespace gufo::models::qwen4_35b_a3b {
-struct Config;
-struct ModelWeights;
-struct MtpWeights;
-struct TensorRef;
-class NgramTable;
-}  // namespace gufo::models::qwen4_35b_a3b
+#include "src/models/qwen4_35b_a3b/family.hpp"
 
 namespace gufo::tokenization {
 class QwenTokenizer;
