@@ -165,6 +165,34 @@ __global__ void __launch_bounds__(kWave* kWaves)
             if (c < (int)n) acc_up[c] = F::Dot(acc_up[c], wv, t, xr + c * x_stride + blk * 256);
         }
       }
+    } else if constexpr (kCols > 1 && kType == 8) {
+      /* Multi-row Q8_0 (plain n=2, fused SwiGLU n=2..4): software-pipeline
+       * the next block's weight loads ahead of decoding and FMAs. */
+      const uint8_t* base_up = kSwiGLU ? w_up + offset : nullptr;
+      using RawT = typename F::SplitRaw;
+      RawT next{}, next_up{};
+      if (slice < (int)blocks_per_row) {
+        next = F::LoadSplit(base + (uint64_t)slice * F::kBlockBytes, t);
+        if constexpr (kSwiGLU) next_up = F::LoadSplit(base_up + (uint64_t)slice * F::kBlockBytes, t);
+      }
+      for (uint32_t blk = slice; blk < blocks_per_row; blk += S) {
+        const RawT raw = next, raw_up = next_up;
+        if (blk + S < blocks_per_row) {
+          next = F::LoadSplit(base + (uint64_t)(blk + S) * F::kBlockBytes, t);
+          if constexpr (kSwiGLU) next_up = F::LoadSplit(base_up + (uint64_t)(blk + S) * F::kBlockBytes, t);
+        }
+        float wv[32];
+        F::DecodeSplit(raw, t, wv);
+#pragma unroll
+        for (int c = 0; c < kCols; ++c)
+          if (c < (int)n) acc[c] = F::Dot(acc[c], wv, t, xr + c * x_stride + blk * 256);
+        if constexpr (kSwiGLU) {
+          F::DecodeSplit(raw_up, t, wv);
+#pragma unroll
+          for (int c = 0; c < kCols; ++c)
+            if (c < (int)n) acc_up[c] = F::Dot(acc_up[c], wv, t, xr + c * x_stride + blk * 256);
+        }
+      }
     } else if constexpr (kCols == 1 && kType == 8) {
       /* Single-row Q8_0: keep U blocks of weight loads in flight per lane
        * before decoding and accumulating in exact block order. */
