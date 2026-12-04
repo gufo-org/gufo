@@ -3503,19 +3503,28 @@ std::optional<FrontierEnd> FrontierTextEnd(
 }  // namespace
 
 bool ComponentTextCache::AlignToLiveFrontier(
-    std::vector<ContinuationToken>& prompt, std::size_t& stable,
+    std::vector<ContinuationToken>& prompt,
+    std::shared_ptr<const TextPromptContext>& context, std::size_t& stable,
     std::size_t max_tokens, bool trimmed) const {
   const std::lock_guard lock(impl_->mutex);
-  // A copy: VisitGenerated's spans end with each callback.
+  // A context that holds no token positions follows any tokenization; others
+  // move their inputs through Realigned (#1539).
+  const bool independent =
+      context == nullptr ||
+      (context->TokenizationIndependent() && context->cache_identity.empty());
+  // The rewritten prompt and context of the deepest frontier so far.
   std::vector<ContinuationToken> selected;
-  std::size_t seam = 0, exact_depth = 0, aligned_stable = 0;
+  std::shared_ptr<const TextPromptContext> selected_context;
+  std::size_t depth = 0, seam = 0, split = 0, exact_depth = 0,
+              aligned_stable = 0;
   // The prompt's own tokens already begin a frontier, as an unchanged retry
   // does. Rewriting it to an older frontier's tokens would only change what
   // the identical request samples.
   bool covered = false;
-  // Tokens for the rest of a prompt token the frontier ends inside.
-  std::vector<ContinuationToken> rest;
+  const auto prompt_inputs =
+      Inputs(prompt.size(), independent ? nullptr : context.get());
   const auto consider = [&](std::span<const ContinuationToken> frontier,
+                            std::span<const std::uint8_t> frontier_input,
                             TrimEdges edges) {
     const auto common = static_cast<std::size_t>(
         std::ranges::mismatch(frontier, prompt).in1 - frontier.begin());
@@ -3524,26 +3533,24 @@ bool ComponentTextCache::AlignToLiveFrontier(
       return;
     }
     if (common == frontier.size()) {
-      exact_depth = std::max(exact_depth, frontier.size());
+      // Image placeholders repeat one token: other images are no continuation.
+      if (std::ranges::equal(prompt_inputs.At(frontier.size()), frontier_input))
+        exact_depth = std::max(exact_depth, frontier.size());
       return;
     }
-    if (common == 0 ||
-        (!selected.empty() && frontier.size() <= selected.size()) ||
+    if (common == 0 || (depth != 0 && frontier.size() <= depth) ||
         frontier.size() <= exact_depth)
       return;
     auto end = FrontierTextEnd(frontier, prompt, common, *impl_->runner, edges);
     if (!end)
       return;
     std::size_t mapped = 0;
-    if (end->frontier < frontier.size()) {
-      // A prompt ending inside the frontier gains only from a checkpoint
-      // exactly at that end: an unchanged retry of an aligned prompt, whose
-      // fresh tokenization would otherwise diverge from the retained one.
+    // A prompt ending inside the frontier gains only from a checkpoint
+    // exactly at that end: an unchanged retry of an aligned prompt, whose
+    // fresh tokenization would otherwise diverge from the retained one.
+    const bool inside = end->frontier < frontier.size();
+    if (inside) {
       frontier = frontier.first(end->frontier);
-      const cache::PrefixQuery query{impl_->identity, frontier,
-                                     Inputs(frontier.size(), nullptr)};
-      if (impl_->index.CachedPrefixTokens(query) != frontier.size())
-        return;
       // The whole prompt is rewritten, so its stable boundary moves to the
       // frontier token boundary ending the same text, if there is one.
       mapped = stable;
@@ -3555,7 +3562,7 @@ bool ComponentTextCache::AlignToLiveFrontier(
           return;
         mapped = at->frontier;
       }
-      if ((!selected.empty() && frontier.size() <= selected.size()) ||
+      if ((depth != 0 && frontier.size() <= depth) ||
           frontier.size() <= exact_depth)
         return;
     } else if (stable != 0 && stable < end->prompt) {
@@ -3575,45 +3582,62 @@ bool ComponentTextCache::AlignToLiveFrontier(
       if (tail.empty() || impl_->runner->Decode(tail) != end->partial)
         return;
     }
-    if (frontier.size() + tail.size() + (prompt.size() - end->prompt) >=
-        max_tokens)
+    const auto aligned_seam = frontier.size() + tail.size();
+    if (aligned_seam + (prompt.size() - end->prompt) >= max_tokens)
       return;
-    selected.assign(frontier.begin(), frontier.end());
+    std::vector<ContinuationToken> aligned;
+    aligned.reserve(aligned_seam + prompt.size() - end->prompt);
+    aligned.assign(frontier.begin(), frontier.end());
+    aligned.insert(aligned.end(), tail.begin(), tail.end());
+    aligned.insert(aligned.end(), prompt.begin() + end->prompt, prompt.end());
+    // Inputs after the seam move with the rewrite, and those before the
+    // frontier's end must be the ones the frontier ran.
+    auto moved = context;
+    if (!independent && !(moved = context->Realigned(
+                              aligned, common, end->prompt, aligned_seam)))
+      return;
+    const auto inputs =
+        Inputs(aligned.size(), independent ? nullptr : moved.get());
+    if (!std::ranges::equal(inputs.At(frontier.size()), frontier_input))
+      return;
+    if (inside) {
+      const cache::PrefixQuery query{impl_->identity, frontier,
+                                     inputs.Through(frontier.size())};
+      if (impl_->index.CachedPrefixTokens(query) != frontier.size())
+        return;
+    }
+    selected = std::move(aligned);
+    selected_context = std::move(moved);
+    depth = frontier.size();
     seam = end->prompt;
+    split = tail.size();
     aligned_stable = stable != 0 ? mapped + tail.size() : 0;
-    rest = std::move(tail);
   };
   for (const auto& entry : impl_->entries) {
     const auto& frontier = entry->live_tokens;
-    // Positions of image inputs would move with the rewrite.
-    if (!entry->live || entry->busy || frontier.empty() ||
-        !entry->live_input.empty())
+    if (!entry->live || entry->busy || frontier.empty())
       continue;
-    consider(frontier, trimmed
-                           ? TrimEdges{entry->reply_starts, entry->reply_ends}
-                           : TrimEdges{});
+    consider(frontier, entry->live_input,
+             trimmed ? TrimEdges{entry->reply_starts, entry->reply_ends}
+                     : TrimEdges{});
   }
   impl_->index.VisitGenerated(impl_->identity, [&](auto frontier) {
     // Retained checkpoints have no template whitespace-edge metadata. Only
     // byte-identical text may be rewritten after a cold assignment/restart.
-    consider(frontier, {});
+    consider(frontier, {}, {});
   });
-  if (covered || selected.empty() || exact_depth >= selected.size())
+  if (covered || depth == 0 || exact_depth >= depth)
     return false;
   if (Logger::Enabled(LogLevel::kDebug))
-    Logger::Debug("cache",
-                  "event=frontier_aligned frontier_tokens=" +
-                      std::to_string(selected.size()) +
-                      " prompt_seam=" + std::to_string(seam) +
-                      " split_tokens=" + std::to_string(rest.size()) +
-                      " prompt_tokens=" + std::to_string(prompt.size()));
+    Logger::Debug(
+        "cache",
+        "event=frontier_aligned frontier_tokens=" + std::to_string(depth) +
+            " prompt_seam=" + std::to_string(seam) +
+            " split_tokens=" + std::to_string(split) +
+            " prompt_tokens=" + std::to_string(prompt.size()));
   stable = aligned_stable;
-  std::vector<ContinuationToken> aligned;
-  aligned.reserve(selected.size() + rest.size() + prompt.size() - seam);
-  aligned.assign(selected.begin(), selected.end());
-  aligned.insert(aligned.end(), rest.begin(), rest.end());
-  aligned.insert(aligned.end(), prompt.begin() + seam, prompt.end());
-  prompt = std::move(aligned);
+  prompt = std::move(selected);
+  context = std::move(selected_context);
   return true;
 }
 ComponentTextCache::Lease::Lease(std::unique_ptr<Impl> impl)
