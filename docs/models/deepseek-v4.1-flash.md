@@ -1,8 +1,11 @@
 # DeepSeek V4.1 Flash
 
 DeepSeek V4.1 Flash is a large mixture-of-experts model with text and image
-input. Gufo runs Unsloth's `UD-IQ2_XXS` GGUF, streaming its routed experts from
-the SSD, optionally sped up with a DSpark drafter.
+input. Gufo runs [Unsloth's `UD-IQ2_XXS` GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF),
+streaming its routed experts from the SSD, optionally sped up with Lucebox's
+DSpark drafter
+([Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF),
+MIT).
 
 ## Files
 
