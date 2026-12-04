@@ -16,6 +16,7 @@
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/runner.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/runtime/mem/account.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
@@ -1664,6 +1665,24 @@ void CheckExecutionModes(const std::shared_ptr<qfn::Model>& model,
   auto mtp = model->CreateSession(SessionMode::kSpeculative, prompt_tokens + 16,
                                   &error);
   Require(ar && mtp, error);
+  const auto check_claim = [&](const qfn::Session& session, SessionMode mode) {
+    const auto account = session.StateAccount();
+    const auto demand = model->DemandMappedBytes(mode, prompt_tokens + 16);
+    Require(account && demand == account->full_bytes(),
+            "Flash-Next demand claim differs from the session's page charge");
+    if (demand == 0)
+      return;
+    // At 4100 tokens the pooled keys grow by one row within the same page.
+    // K/V pages and index capacity are constant across all three contexts.
+    // Any per-token vision storage grows equally on both steps.
+    const auto before = model->SessionBytes(mode, 4098);
+    const auto middle = model->SessionBytes(mode, 4099);
+    const auto after = model->SessionBytes(mode, 4100);
+    Require(after - middle == middle - before,
+            "a pooled-key row within an existing page changed the page budget");
+  };
+  check_claim(*ar, SessionMode::kAutoregressive);
+  check_claim(*mtp, SessionMode::kSpeculative);
   Require(ar->AllocatedBytes() < mtp->AllocatedBytes(),
           "AR allocated predictor state");
   const auto pattern = model->Tokenize(
