@@ -127,6 +127,9 @@ NgramTable::~NgramTable() {
   if (file_ != platform::kInvalidFile) {
     platform::CloseFile(file_);
   }
+  if (warm_file_ != platform::kInvalidFile) {
+    platform::CloseFile(warm_file_);
+  }
 }
 
 std::unique_ptr<NgramTable> NgramTable::Open(
@@ -180,11 +183,10 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
   t->cache_rows_.resize(t->cache_count_ * t->row_bytes_);
   t->rows_ = rows;
   t->base_offset_ = file_offset;
-  // Linux direct I/O avoids retaining every touched row in the page cache;
-  // Windows uses cached concurrent reads of the otherwise mapped model.
-  // When the platform cannot provide it, rows read buffered through a
-  // duplicate: the table always owns the handle it closes.
-  t->file_ = platform::ReopenRandomReadFile(file, t->direct_);
+  // Rows read through the OS cache, so rows earlier prompts read cost no
+  // disk read; the cached pages stay reclaimable. Failing that, rows read
+  // through a duplicate: the table always owns the handle it closes.
+  t->file_ = platform::ReopenCachedRandomReadFile(file);
   if (!platform::FileValid(t->file_)) {
     t->file_ = platform::DuplicateFile(file);
   }
@@ -197,8 +199,8 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
   for (std::size_t i = 0; i < kWorkers; ++i) {
     t->workers_.emplace_back([raw = t.get()] { raw->Worker(); });
   }
-  // Buffered rows come from the page cache, which has no wake-up to hide.
-  if (t->direct_) {
+  t->warm_file_ = platform::ReopenUnbuffered(file);
+  if (platform::FileValid(t->warm_file_)) {
     t->warmer_ = std::thread([raw = t.get()] { raw->KeepWarm(); });
   }
   return t;
@@ -259,23 +261,10 @@ bool NgramTable::ReadOne(std::uint32_t row, float* dst,
     return true;
   }
   const std::uint64_t offset = base_offset_ + row * row_bytes_;
-  const std::uint64_t begin = direct_ ? offset & ~(kPage - 1) : offset;
-  const std::uint64_t end =
-      direct_ ? (offset + row_bytes_ + kPage - 1) & ~(kPage - 1)
-              : offset + row_bytes_;
-  const std::size_t length = end - begin;
-  if (buf.size() < length + kPage) {
-    buf.resize(length + kPage);
+  if (buf.size() < row_bytes_) {
+    buf.resize(row_bytes_);
   }
-  // O_DIRECT needs a page-aligned buffer; align inside the vector.
-  auto* base =
-      reinterpret_cast<std::uintptr_t>(buf.data()) % kPage == 0
-          ? buf.data()
-          : buf.data() +
-                (kPage - reinterpret_cast<std::uintptr_t>(buf.data()) % kPage);
-  // The aligned window may run past the end of the file: only the row's own
-  // bytes have to arrive.
-  const std::size_t needed = (offset - begin) + row_bytes_;
+  auto* base = buf.data();
   const std::size_t slot =
       cache_count_ != 0 ? (row * 2654435761U) & (cache_count_ - 1) : 0;
   CacheEntry* entry = cache_count_ != 0 ? &cache_entries_[slot] : nullptr;
@@ -283,9 +272,9 @@ bool NgramTable::ReadOne(std::uint32_t row, float* dst,
       entry != nullptr ? cache_rows_.data() + slot * row_bytes_ : nullptr;
   std::size_t got = 0;
   std::error_code ec;
-  while (got < needed) {
+  while (got < row_bytes_) {
     const std::size_t n =
-        platform::ReadAt(file_, begin + got, base + got, length - got, ec);
+        platform::ReadAt(file_, offset + got, base + got, row_bytes_ - got, ec);
     if (n == 0 && ec == std::errc::interrupted) {
       continue;
     }
@@ -300,12 +289,12 @@ bool NgramTable::ReadOne(std::uint32_t row, float* dst,
   // A busy slot is skipped; readers never wait for another row's I/O.
   if (entry != nullptr &&
       !entry->busy.test_and_set(std::memory_order_acquire)) {
-    std::memcpy(cached, base + (offset - begin), row_bytes_);
+    std::memcpy(cached, base, row_bytes_);
     entry->row = row;
     entry->valid = true;
     entry->busy.clear(std::memory_order_release);
   }
-  DecodeRow(base + (offset - begin), dst, row);
+  DecodeRow(base, dst, row);
   return true;
 }
 
@@ -360,7 +349,7 @@ void NgramTable::KeepWarm() {
         continue;
       lock.unlock();
       std::error_code ec;
-      (void)platform::ReadAt(file_, offset, page, kPage, ec);
+      (void)platform::ReadAt(warm_file_, offset, page, kPage, ec);
       lock.lock();
     }
     if (stop_)
@@ -464,7 +453,7 @@ bool NgramTable::StartRead(std::span<const std::uint32_t> rows,
   pending_ = jobs_.size();
   failed_ = false;
   active_ = true;
-  if (direct_ && rows.size() < kBatchJobs) {
+  if (platform::FileValid(warm_file_) && rows.size() < kBatchJobs) {
     warm_until_ = std::chrono::steady_clock::now() + kWarmWindow;
     if (!warm_armed_) {
       warm_armed_ = true;

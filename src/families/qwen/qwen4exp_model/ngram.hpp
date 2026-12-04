@@ -81,8 +81,8 @@ struct NgramGatherOwner {
 using NgramRowDecoder =
     std::function<void(const std::uint8_t* src, std::uint32_t row, float* dst)>;
 
-/// Reads n-gram embedding rows from the GGUF shard with direct I/O and a
-/// bounded cache of compressed rows. The table stays out of the page cache.
+/// Reads n-gram embedding rows from the GGUF shard through the OS cache, with
+/// a bounded cache of compressed rows.
 /// Rows are dequantized to F32 and laid out [token][head][ple_head_dim].
 class NgramTable {
 public:
@@ -162,7 +162,8 @@ private:
   std::size_t cache_count_{0};
 
   platform::PlatformFile file_{platform::kInvalidFile};
-  bool direct_{false};
+  /// Direct I/O for KeepWarm, whose reads must reach the device.
+  platform::PlatformFile warm_file_{platform::kInvalidFile};
   std::uint64_t base_offset_{0};
   std::uint64_t rows_{0};
   std::uint32_t row_dim_{0};
