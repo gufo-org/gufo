@@ -4,6 +4,53 @@ Notable user-facing changes are recorded here. Gufo follows
 [Semantic Versioning](https://semver.org/) under the compatibility policy in
 [the release guide](docs/internal/releasing.md).
 
+## [0.40.0](https://github.com/gufo-org/gufo/compare/v0.39.0...v0.40.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** parse every gufo command line in Rust with clap ([#1590](https://github.com/gufo-org/gufo/issues/1590))
+* **cli:** run gufo extension and model in Rust ([#1582](https://github.com/gufo-org/gufo/issues/1582))
+* **cli:** dispatch gufo in Rust and port gufo eval ([#1580](https://github.com/gufo-org/gufo/issues/1580))
+* **inkling2:** remove the DSpark drafter; DFlash2 is the only drafter ([#1573](https://github.com/gufo-org/gufo/issues/1573))
+
+### Features
+
+* **loom:** run Loom SDK 0.3.0 (hrx-system v0.3.0) ([#1588](https://github.com/gufo-org/gufo/issues/1588)) ([78c3a46](https://github.com/gufo-org/gufo/commit/78c3a465c0035ab14388a1a28056fcc5842148c5))
+* **qwen38-flash-next:** add incoai's DFlash2 drafter (--speculative dflash2) ([#1550](https://github.com/gufo-org/gufo/issues/1550)) ([dbda78d](https://github.com/gufo-org/gufo/commit/dbda78d762df5fddb298aed7e8109fd2e35d5a04))
+* **qwen4-35b-a3b:** add the Qwen4 35B-A3B model ([#1614](https://github.com/gufo-org/gufo/issues/1614)) ([f71fa46](https://github.com/gufo-org/gufo/commit/f71fa469a18c21af1dec4c1bb96ad63853ee9c4d))
+
+
+### Bug Fixes
+
+* **cache:** keep a resumed conversation's newest disk checkpoint over its restore point ([#1605](https://github.com/gufo-org/gufo/issues/1605)) ([a23fa63](https://github.com/gufo-org/gufo/commit/a23fa6357d44cdeb99dbb614217fc79e06810fee))
+* **ext:** pin extension template to a compatible Gufo release ([#1616](https://github.com/gufo-org/gufo/issues/1616)) ([d9839fe](https://github.com/gufo-org/gufo/commit/d9839fe8e16c0467c23f594a7c2a9a6286078010))
+* **mem:** let threads share the state page pool without racing or stalling ([#1562](https://github.com/gufo-org/gufo/issues/1562)) ([e4b3dd8](https://github.com/gufo-org/gufo/commit/e4b3dd8fdc034a6c4b48a59005c4f8228f046130))
+* **mem:** run the remap barrier wherever a range may reuse given-back addresses ([#1544](https://github.com/gufo-org/gufo/issues/1544)) ([7afd660](https://github.com/gufo-org/gufo/commit/7afd66091e34905af6461c86ec0123078c08e7c5))
+* **qwen38-flash-next:** clean up executor state after a failed forward ([#1596](https://github.com/gufo-org/gufo/issues/1596)) ([524dc48](https://github.com/gufo-org/gufo/commit/524dc482afa168846036785c7fb01cb4d44b8325))
+* **qwen38-flash-next:** keep cache captures off the execution stream while a peer records a decode graph ([#1607](https://github.com/gufo-org/gufo/issues/1607)) ([11fcfbf](https://github.com/gufo-org/gufo/commit/11fcfbf2a54b186ac6687798f0165a6828c05d1f))
+* **qwen:** honor ignore_merges in the qwen4 pre-tokenizer ([#1624](https://github.com/gufo-org/gufo/issues/1624)) ([7a7c4fb](https://github.com/gufo-org/gufo/commit/7a7c4fbd29b73e669eca4fcc8be5ce4667cc3d8c))
+
+
+### Performance
+
+* **cache:** cut eviction rescans and sweep re-stats ([#1576](https://github.com/gufo-org/gufo/issues/1576)) ([e610a77](https://github.com/gufo-org/gufo/commit/e610a778142a749d2a0c3421622525457223a3bd))
+* **cache:** index claims and refcounts in the DiskStore ([#1593](https://github.com/gufo-org/gufo/issues/1593)) ([dccecaa](https://github.com/gufo-org/gufo/commit/dccecaa7edee75f552e0cc7791e8ecc6b4f93fbf))
+* **inkling2:** speed up prefill with 256-token tiles, fused loop controllers and F16 intermediate rows ([#1589](https://github.com/gufo-org/gufo/issues/1589)) ([223dd01](https://github.com/gufo-org/gufo/commit/223dd0199c9f51b6a0f9c87ac54b2888954d43a8))
+* **qwen38-flash-next:** continue a greedy copy past the history along the repetition it matched ([#1601](https://github.com/gufo-org/gufo/issues/1601)) ([15f8dcf](https://github.com/gufo-org/gufo/commit/15f8dcf56175581d7eb87abf074a6722b1947aad))
+
+
+### Code Refactoring
+
+* **cli:** dispatch gufo in Rust and port gufo eval ([#1580](https://github.com/gufo-org/gufo/issues/1580)) ([6c1be21](https://github.com/gufo-org/gufo/commit/6c1be212c6ac7d298eb699268652fb86444cc603))
+* **cli:** parse every gufo command line in Rust with clap ([#1590](https://github.com/gufo-org/gufo/issues/1590)) ([f81a286](https://github.com/gufo-org/gufo/commit/f81a286ae80d70e1ea15d9e8e03046e206b7d916))
+* **cli:** run gufo decide, transcribe, speak and video in Rust ([#1585](https://github.com/gufo-org/gufo/issues/1585)) ([e172a00](https://github.com/gufo-org/gufo/commit/e172a00f08e41547da9bcdaecf5134c56cbd0eaa))
+* **cli:** run gufo extension and model in Rust ([#1582](https://github.com/gufo-org/gufo/issues/1582)) ([352f84c](https://github.com/gufo-org/gufo/commit/352f84c87a721a95c621bf2957004b4442ec141e))
+* **inkling2:** remove the DSpark drafter; DFlash2 is the only drafter ([#1573](https://github.com/gufo-org/gufo/issues/1573)) ([f7bd605](https://github.com/gufo-org/gufo/commit/f7bd605efd7fd0e0193cdae33abf387dac5956f2))
+* **sampling:** move the CPU sampler numeric core to Rust ([#1592](https://github.com/gufo-org/gufo/issues/1592)) ([2ea1987](https://github.com/gufo-org/gufo/commit/2ea1987c5e2eb4289ebab7f53bb681a0ac3204c9))
+* **serving:** move gufo serve wiring into src/serving ([#1583](https://github.com/gufo-org/gufo/issues/1583)) ([4e48fd9](https://github.com/gufo-org/gufo/commit/4e48fd900922559372d9c2c49909087d155fa1a8))
+* **serving:** split gufo serve launch by modality ([#1587](https://github.com/gufo-org/gufo/issues/1587)) ([9b41ed0](https://github.com/gufo-org/gufo/commit/9b41ed0c2cdd6f8a7a72fc83e04914f274eff143))
+
 ## [0.39.0](https://github.com/gufo-org/gufo/compare/v0.38.1...v0.39.0) (2026-12-02)
 
 
