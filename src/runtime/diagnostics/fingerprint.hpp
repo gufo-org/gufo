@@ -24,7 +24,7 @@ struct CanonicalFingerprint {
   std::string gpu_pci_id{"1002:1586"};
   std::string kernel_release;
   std::string rocm_version{"7.2.3"};
-  std::string cxx_compiler{"GCC 15.3.0"};
+  std::string cxx_compiler;
   std::string cpp_standard{"C++20"};
 
   [[nodiscard]] std::string CanonicalJson() const;
