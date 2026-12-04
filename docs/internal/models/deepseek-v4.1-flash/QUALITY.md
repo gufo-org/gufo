@@ -135,6 +135,19 @@ tables average three runs. Against the extension (0.7.0, same Gufo revision,
 same files), four alternated runs at 16,384-131,072 tokens differ by +0.1 to
 +1.3% in prefill and −0.1 to +0.4% in decode.
 
+llama.cpp `59b716523` (ROCm, `gfx1151`), the only other engine that loads
+this build, cannot fill the reference columns
+([`artifacts/unavailable.json`](artifacts/unavailable.json)). It runs with
+`-ngl 999 -cmoe -lm mmap --moe-cache-mib 92160`: experts stay in the mapped
+files and a 90 GiB cache serves decode. Without `-lm mmap` it pins the experts
+and runs out of memory while loading. On the benchmark's 7,800-word tokenizer
+probe it aborts (`MUL_MAT_ID`: no kernel image is available for execution on
+the device). With an 8 GiB cache it decodes a short prompt at 3.6 tok/s from a cold
+page cache; with the 90 GiB cache a 2,048-token prompt was still prefilling
+after about 7 minutes: prefill batches
+read their experts from the mapped files, and the cache leaves about 20 GiB of
+page cache for a 154 GiB backbone.
+
 ```sh
 FILES="--gguf DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf \
   --dspark DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
