@@ -4,6 +4,7 @@
 //! its pinned source.
 
 use super::install::{Session, check_sdk_dependencies, perform};
+use super::list::warn_unlisted;
 use crate::build::{self, Target};
 use crate::config::Config;
 use crate::error::{Result, fail};
@@ -32,6 +33,7 @@ pub fn update(host: &mut impl Host, config: &Config, names: &[&[u8]]) -> Result<
         if !names.is_empty() && !names.contains(&installed.name.as_bytes()) {
             continue;
         }
+        let mut unlisted = false;
         if installed.source.kind == "registry" {
             let index = match &index {
                 Some(index) => index,
@@ -43,9 +45,18 @@ pub fn update(host: &mut impl Host, config: &Config, names: &[&[u8]]) -> Result<
                     continue;
                 }
             }
+            unlisted = !index::lists_release(index, &installed.name, &installed.source.revision);
+        }
+        if unlisted {
+            // Not "up to date": nothing listed replaces it. A missing module
+            // is still rebuilt from the pinned source.
+            warn_unlisted(host, installed.name.as_bytes(), installed.version.as_bytes())?;
         }
         let module = store::installed_module_path(host, config, &directory, &installed.name)?;
         if fs::exists(&module)? {
+            if unlisted {
+                continue;
+            }
             print(
                 host,
                 Stream::Out,
