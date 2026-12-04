@@ -1277,6 +1277,8 @@ private:
   /// Bounded score scratch, shared by sequential selector chunks.
   std::size_t select_score_floats_{0};
   std::vector<void*> allocations_;
+  void* halowire_moe_scratch_{nullptr};
+  std::size_t halowire_moe_scratch_bytes_{0};
   /// Coherent pinned storage, read directly by the GPU through s_.ple_emb.
   /// Reused only after the preceding forward has drained its stream.
   mutable hip::HostAllocations host_allocations_;
