@@ -197,9 +197,9 @@ struct Uploader {
       return {};
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
-    // The dense and routed kernels do not decode Q6_K, nor the dense ones
-    // Q5_K (the model file's MTP block); re-encode them as Q8_0.
-    if (t.type == core::GgmlType::kQ6_K ||
+    // Routed kernels accept Q8_0 for both gate/up and down projections.
+    // Dense Q5_K weights (the MTP block) also use the Q8_0 upload path.
+    if (t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kIQ4_XS ||
         (t.type == core::GgmlType::kQ5_K && t.experts == 1))
       return CopyAsQ8_0(t);
     return Copy(t);
@@ -306,7 +306,7 @@ struct Uploader {
       return {};
     }
     if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
-        t.type != core::GgmlType::kQ5_K) {
+        t.type != core::GgmlType::kQ5_K && t.type != core::GgmlType::kIQ4_XS) {
       return Copy(t);
     }
     constexpr std::size_t kBlock = 32;
@@ -350,7 +350,9 @@ struct Uploader {
           }
           continue;
         }
-        if (t.type == core::GgmlType::kQ5_K) {
+        if (t.type == core::GgmlType::kIQ4_XS) {
+          quant::DequantizeIQ4_XS(in, values.data(), t.cols);
+        } else if (t.type == core::GgmlType::kQ5_K) {
           quant::DequantizeQ5_K(in, values.data(), t.cols);
         } else {
           quant::DequantizeQ6_K(in, values.data(), t.cols);

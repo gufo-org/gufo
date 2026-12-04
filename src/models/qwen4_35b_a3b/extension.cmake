@@ -133,7 +133,7 @@ gufo_extension_export(TARGET gufo_qwen4_35b_a3b_hip NAME qwen4_35b_a3b_hip)
 gufo_extension_target(
   NAME qwen4_35b_a3b_probe_test
   SOURCES tests/probe_test.cpp
-  LINK_LIBRARIES gufo_qwen4_35b_a3b
+  LINK_LIBRARIES gufo_qwen4_35b_a3b_reference
 )
 if(TARGET qwen4_35b_a3b_probe_test)
   add_test(NAME qwen4_35b_a3b.probe COMMAND qwen4_35b_a3b_probe_test)
