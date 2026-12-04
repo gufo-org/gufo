@@ -427,6 +427,16 @@ target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
 add_subdirectory(src/families/qwen)
+# The Qwen family libraries a test or tool links without a Qwen model; they
+# build whatever GUFO_EXTENSIONS selects. GUFO_QWEN_LIBRARIES adds the 27B
+# model when the qwen extension is selected.
+set(GUFO_QWEN_FAMILY_LIBRARIES
+  gufo_qwen_config
+  gufo_qwen_control_tokens
+  gufo_qwen_draft_vocab
+  gufo_qwen_hip_common
+  gufo_qwen_text
+  gufo_qwen_vision)
 
 find_package(OpenMP)
 if (OpenMP_CXX_FOUND)
@@ -658,7 +668,7 @@ if (ENGINE_ENABLE_HIP AND GUFO_BUILD_TOOLS)
       gufo_kernel_bench_support
       gufo_diagnostics
       gufo_core
-      ${GUFO_QWEN_LIBRARIES}
+      ${GUFO_QWEN_FAMILY_LIBRARIES}
       gufo_qwen_kernels
       ${ROCTX_LIBRARY})
   else()
@@ -920,8 +930,12 @@ function(gufo_qwen_image_21_register_tests)
 endfunction()
 
   add_subdirectory(tests/families/qwen)
-  add_subdirectory(tests/models/qwen)
-  add_subdirectory(tests/models/qwen27b)
+  # Model test directories register only for selected extensions
+  # (GUFO_EXTENSIONS); excluded models define no targets to link.
+  if (TARGET gufo_qwen27b)
+    add_subdirectory(tests/models/qwen)
+    add_subdirectory(tests/models/qwen27b)
+  endif()
   gufo_loom_register_tests()
   gufo_qwen3_asr_register_tests()
   gufo_qwen_image_21_register_tests()
@@ -1078,35 +1092,39 @@ endfunction()
   add_test(NAME logprobs_test COMMAND logprobs_test)
   set_tests_properties(logprobs_test PROPERTIES LABELS "cpu;server;api;openai")
 
-  # openai_chat.cpp and the DeepSeek tool-call scanner come from gufo_http, and
-  # the chat template from the CPU-only DeepSeek text target: this test no
-  # longer compiles a second copy of any of them.
-  add_executable(openai_chat_test
-    tests/serving/api/openai_chat_test.cpp
-  )
-  target_link_libraries(openai_chat_test PRIVATE gufo_core gufo_logging gufo_http
-    gufo_deepseek_v4_flash_text ${GUFO_QWEN_LIBRARIES})
-  add_test(NAME openai_chat_test COMMAND openai_chat_test)
-  set_tests_properties(openai_chat_test PROPERTIES
-    LABELS "cpu;server;api;openai;streaming;tools")
-
-  # Expected results of the generation parser over the corpus in
-  # tests/fixtures/generation_parse, with the real Qwen and DeepSeek scanners
-  # and tool grammar.
-  add_executable(generation_parse_test tests/serving/text/generation_parse_test.cpp)
-  target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
-    gufo_deepseek_v4_flash_text ${GUFO_QWEN_LIBRARIES})
-  # One test per corpus file, so a parallel ctest spreads them.
-  file(GLOB generation_parse_corpus CONFIGURE_DEPENDS
-    ${PROJECT_SOURCE_DIR}/tests/fixtures/generation_parse/*.json)
-  foreach(corpus IN LISTS generation_parse_corpus)
-    get_filename_component(corpus_name "${corpus}" NAME_WE)
-    string(REPLACE "-" "_" corpus_name "${corpus_name}")
-    add_test(NAME generation_parse_${corpus_name}_test
-      COMMAND generation_parse_test "${corpus}")
-    set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
+  # Both suites cover the DeepSeek chat template and tool dialect, so they
+  # need the deepseek_v4_flash extension.
+  if (TARGET gufo_deepseek_v4_flash_text)
+    # openai_chat.cpp and the DeepSeek tool-call scanner come from gufo_http, and
+    # the chat template from the CPU-only DeepSeek text target: this test no
+    # longer compiles a second copy of any of them.
+    add_executable(openai_chat_test
+      tests/serving/api/openai_chat_test.cpp
+    )
+    target_link_libraries(openai_chat_test PRIVATE gufo_core gufo_logging gufo_http
+      gufo_deepseek_v4_flash_text ${GUFO_QWEN_FAMILY_LIBRARIES})
+    add_test(NAME openai_chat_test COMMAND openai_chat_test)
+    set_tests_properties(openai_chat_test PROPERTIES
       LABELS "cpu;server;api;openai;streaming;tools")
-  endforeach()
+
+    # Expected results of the generation parser over the corpus in
+    # tests/fixtures/generation_parse, with the real Qwen and DeepSeek scanners
+    # and tool grammar.
+    add_executable(generation_parse_test tests/serving/text/generation_parse_test.cpp)
+    target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
+      gufo_deepseek_v4_flash_text ${GUFO_QWEN_FAMILY_LIBRARIES})
+    # One test per corpus file, so a parallel ctest spreads them.
+    file(GLOB generation_parse_corpus CONFIGURE_DEPENDS
+      ${PROJECT_SOURCE_DIR}/tests/fixtures/generation_parse/*.json)
+    foreach(corpus IN LISTS generation_parse_corpus)
+      get_filename_component(corpus_name "${corpus}" NAME_WE)
+      string(REPLACE "-" "_" corpus_name "${corpus_name}")
+      add_test(NAME generation_parse_${corpus_name}_test
+        COMMAND generation_parse_test "${corpus}")
+      set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
+        LABELS "cpu;server;api;openai;streaming;tools")
+    endforeach()
+  endif()
 
   # Image provider startup options and request capabilities with fake
   # providers; no sockets, so it runs on every host.
@@ -1373,8 +1391,12 @@ endfunction()
       LABELS "cpu;kernels" TIMEOUT 120)
   endif()
 
-  add_subdirectory(tests/models/deepseek_v4_flash)
-  add_subdirectory(tests/models/qwen38_flash_next)
+  if(TARGET gufo_deepseek_v4_flash)
+    add_subdirectory(tests/models/deepseek_v4_flash)
+  endif()
+  if(TARGET gufo_qwen38_flash_next)
+    add_subdirectory(tests/models/qwen38_flash_next)
+  endif()
   if(TARGET gufo_qwen4_35b_a3b)
     add_subdirectory(tests/models/qwen4_35b_a3b)
   endif()
@@ -1405,7 +1427,7 @@ endfunction()
 
   add_executable(text_model_runner_test tests/serving/text/text_model_runner_test.cpp)
   target_link_libraries(text_model_runner_test PRIVATE gufo_cache_fake gufo_serving
-    ${GUFO_QWEN_LIBRARIES})
+    ${GUFO_QWEN_FAMILY_LIBRARIES})
   add_test(NAME text_model_runner_test COMMAND text_model_runner_test)
   set_tests_properties(text_model_runner_test PROPERTIES
     LABELS "cpu;server;runner;cache;state;lifecycle")
@@ -1460,16 +1482,19 @@ endfunction()
   add_test(NAME prompt_cli_test COMMAND prompt_cli_test)
   set_tests_properties(prompt_cli_test PROPERTIES LABELS "cpu;server;cli")
 
-  add_executable(bench_cli_test
-    tests/cli/bench/bench_test.cpp
-    tests/support/cli_command_line.cpp
-  )
-  target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host
-    gufo_qwen38_flash_next)
-  gufo_target_extensions(bench_cli_test EXTENSIONS ${gufo_selected_extensions})
+  # The bench options test also checks Flash-Next's YaRN rule.
+  if (TARGET gufo_qwen38_flash_next)
+    add_executable(bench_cli_test
+      tests/cli/bench/bench_test.cpp
+      tests/support/cli_command_line.cpp
+    )
+    target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host
+      gufo_qwen38_flash_next)
+    gufo_target_extensions(bench_cli_test EXTENSIONS ${gufo_selected_extensions})
 
-  add_test(NAME bench_cli_test COMMAND bench_cli_test)
-  set_tests_properties(bench_cli_test PROPERTIES LABELS "cpu;server;cli")
+    add_test(NAME bench_cli_test COMMAND bench_cli_test)
+    set_tests_properties(bench_cli_test PROPERTIES LABELS "cpu;server;cli")
+  endif()
 
   add_executable(text_cli_dispatch_test tests/cli/text_cli_dispatch_test.cpp
     tests/support/cli_command_line.cpp)
@@ -1806,10 +1831,12 @@ endfunction()
   add_test(NAME ggml_gemm_parity_test COMMAND ggml_gemm_parity_test)
   set_tests_properties(ggml_gemm_parity_test PROPERTIES LABELS "cpu;core;quant")
 
-  add_executable(exact_token_test tests/models/qwen/exact_token_test.cpp)
-  target_link_libraries(exact_token_test PRIVATE gufo_core ${GUFO_QWEN_LIBRARIES})
-  add_test(NAME exact_token_test COMMAND exact_token_test)
-  set_tests_properties(exact_token_test PROPERTIES LABELS "cpu;quality;tokens")
+  if (TARGET gufo_qwen27b)
+    add_executable(exact_token_test tests/models/qwen/exact_token_test.cpp)
+    target_link_libraries(exact_token_test PRIVATE gufo_core ${GUFO_QWEN_LIBRARIES})
+    add_test(NAME exact_token_test COMMAND exact_token_test)
+    set_tests_properties(exact_token_test PROPERTIES LABELS "cpu;quality;tokens")
+  endif()
 
   add_test(NAME eval_http_test
     COMMAND ${Python3_EXECUTABLE}
@@ -2162,19 +2189,21 @@ endfunction()
     add_executable(hipblaslt_runtime_cache_test
       tests/runtime/hip/hipblaslt_runtime_cache_test.cpp)
     target_link_libraries(hipblaslt_runtime_cache_test PRIVATE
-      gufo_core ${GUFO_QWEN_LIBRARIES} hip::host)
+      gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host)
     add_test(NAME hipblaslt_runtime_cache_test
       COMMAND hipblaslt_runtime_cache_test)
     set_tests_properties(hipblaslt_runtime_cache_test PROPERTIES
       LABELS "hip;gpu;hipblaslt;cache")
 
-    add_executable(persistent_deltanet_test
-      tests/families/qwen/persistent_deltanet_test.cpp)
-    target_link_libraries(persistent_deltanet_test PRIVATE gufo_core
-      ${GUFO_QWEN_LIBRARIES} hip::host)
-    add_test(NAME persistent_deltanet_test COMMAND persistent_deltanet_test)
-    set_tests_properties(persistent_deltanet_test PROPERTIES
-      LABELS "hip;gpu;kernels;deltanet;speculative")
+    if (TARGET gufo_qwen27b)
+      add_executable(persistent_deltanet_test
+        tests/families/qwen/persistent_deltanet_test.cpp)
+      target_link_libraries(persistent_deltanet_test PRIVATE gufo_core
+        ${GUFO_QWEN_LIBRARIES} hip::host)
+      add_test(NAME persistent_deltanet_test COMMAND persistent_deltanet_test)
+      set_tests_properties(persistent_deltanet_test PROPERTIES
+        LABELS "hip;gpu;kernels;deltanet;speculative")
+    endif()
 
     add_executable(gfx1151_acceptance_test tests/runtime/hip/gfx1151_acceptance_test.cpp)
     target_link_libraries(gfx1151_acceptance_test PRIVATE gufo_core hip::host roc::hipblas roc::rocblas)
