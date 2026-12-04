@@ -164,7 +164,7 @@ function(_deepseek41flash_test name labels)
 endfunction()
 
 _deepseek41flash_test(chat_template "cpu;tokenization"
-  LINK_LIBRARIES gufo_deepseek41flash)
+  LINK_LIBRARIES gufo_deepseek41flash gufo_test_source_path)
 _deepseek41flash_test(text_contract "cpu;tools"
   LINK_LIBRARIES gufo_deepseek41flash)
 

@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include "tests/support/source_path.hpp"
+
 namespace {
 
 using gufo::ReasoningEffort;
@@ -304,7 +306,12 @@ int CheckSpelledControls() {
 }  // namespace
 
 int main() {
-  std::ifstream file(GUFO_DS41_CHAT_GOLDENS, std::ios::binary);
+  std::ifstream file(gufo::testing::SourcePath(GUFO_DS41_CHAT_GOLDENS),
+                     std::ios::binary);
+  if (!file) {
+    std::cerr << "cannot open " << GUFO_DS41_CHAT_GOLDENS << "\n";
+    return 1;
+  }
   const std::string text{std::istreambuf_iterator<char>(file), {}};
   const auto fixture = gufo::json::parse(text);
   if (fixture.member_str("encoding_sha256") !=
