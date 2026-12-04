@@ -737,6 +737,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
       stream_output,
       TextRequestMetadata{
           .client_id = client_id,
+          .prompt_cache_key = request.prompt_cache_key,
           .deadline = std::nullopt,
           .request_start = request_start,
           .prompt_context = std::move(prompt->context),

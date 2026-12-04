@@ -357,6 +357,9 @@ struct Decoder {
       case GUFO_CHAT_OP_ADD_VISION_ID:
         chat.add_vision_id = on;
         return;
+      case GUFO_CHAT_OP_PROMPT_CACHE_KEY:
+        chat.prompt_cache_key = std::move(text);
+        return;
       case GUFO_CHAT_OP_REASONING_ENABLED:
         chat.reasoning.enabled = optional_flag();
         return;

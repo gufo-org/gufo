@@ -8,7 +8,8 @@ use crate::content::responses_parts;
 use crate::draft::{Draft, Message, Part, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
 use crate::fields::{
-    append, body_view, concat, copy, member_str_or, push, take_text, write_key, write_value,
+    append, body_view, concat, copy, member_str_or, prompt_cache_key, push, take_text, write_key,
+    write_value,
 };
 use crate::host::{Host, HostField};
 use crate::message::{Content, historical, message};
@@ -55,6 +56,9 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
     }
     if let Some(value) = flag(body, "cache_persist", "invalid_cache_persist")? {
         draft.cache_persist = Some(value);
+    }
+    if let Some(key) = prompt_cache_key(body)? {
+        draft.prompt_cache_key = Some(key);
     }
     reasoning::responses(body, &mut draft.reasoning)?;
     reasoning::budget(body, &mut draft.reasoning)?;

@@ -215,6 +215,8 @@ pub struct Draft {
     pub cache_persist: Option<bool>,
     pub return_progress: Option<bool>,
     pub add_vision_id: Option<bool>,
+    /// `prompt_cache_key`: the agent or conversation behind the request.
+    pub prompt_cache_key: Option<String>,
     pub reasoning: Reasoning,
     pub tools: Tools,
     pub messages: Vec<Message>,
@@ -231,6 +233,7 @@ impl Draft {
             cache_persist: None,
             return_progress: None,
             add_vision_id: None,
+            prompt_cache_key: None,
             reasoning,
             tools,
             messages: Vec::new(),
@@ -257,6 +260,9 @@ impl Draft {
             if let Some(value) = value {
                 host.emit(op, 0, i64::from(value), &[])?;
             }
+        }
+        if let Some(key) = &self.prompt_cache_key {
+            host.emit(Op::PromptCacheKey, 0, 0, key.as_bytes())?;
         }
         let reasoning = self.reasoning;
         let unset = -1;

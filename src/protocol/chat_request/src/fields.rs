@@ -13,6 +13,21 @@ pub fn copy(text: &str) -> Outcome<String> {
     Ok(out)
 }
 
+/// Longest `prompt_cache_key` the server keeps a session for. A longer one is
+/// ignored, not truncated, so two long keys cannot collide.
+pub const MAX_PROMPT_CACHE_KEY_BYTES: usize = 128;
+
+/// A non-empty `prompt_cache_key` string up to the bound; anything else is
+/// accepted and ignored.
+pub fn prompt_cache_key(body: &Value) -> Outcome<Option<String>> {
+    match body.get("prompt_cache_key").and_then(Value::as_str) {
+        Some(key) if !key.is_empty() && key.len() <= MAX_PROMPT_CACHE_KEY_BYTES => {
+            Ok(Some(copy(key)?))
+        }
+        _ => Ok(None),
+    }
+}
+
 pub fn append(out: &mut String, text: &str) -> Outcome<()> {
     out.try_reserve(text.len())?;
     out.push_str(text);

@@ -507,6 +507,10 @@ struct ChatRequest {
   std::vector<ChatMessage> messages;
   std::vector<ChatTool> tools;
   std::string client_id{"anonymous"};
+  /// The agent or conversation behind the request, as the client names it
+  /// (OpenAI `prompt_cache_key`); empty when unnamed. The server keeps an
+  /// idle session per name within its client.
+  std::string prompt_cache_key;
   ToolChoice tool_choice{ToolChoice::kAuto};
   std::string forced_tool_name;
   std::map<std::string, std::string> tool_namespaces;
