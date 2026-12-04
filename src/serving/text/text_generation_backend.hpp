@@ -195,8 +195,12 @@ public:
     }
   };
 
+  using ImageMetrics = ext::TextImageMetrics;
+
   struct Result {
     std::optional<ComponentCacheMetrics> component_cache;
+    /// Absent for text-only prompts.
+    std::optional<ImageMetrics> images;
     std::string text;
     std::vector<DecodedLogprobs> logprobs;
     std::vector<tokenization::TokenId> tokens;

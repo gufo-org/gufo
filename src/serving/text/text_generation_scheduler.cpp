@@ -121,6 +121,7 @@ struct ScheduledRequest {
   std::uint64_t id{0};
   std::string client_id{"anonymous"};
   std::vector<TextRunnerToken> prompt;
+  // Kept after admission until FinalizeResult reads its image metrics.
   std::shared_ptr<const TextPromptContext> prompt_context;
   bool cache_prompt{true};
   bool cache_persist{true};
@@ -903,6 +904,11 @@ struct TextGenerationScheduler::Impl {
           request->inter_token_total.count() /
           static_cast<double>(request->inter_token_samples);
     }
+    if (request->prompt_context) {
+      request->result.images =
+          request->prompt_context->Images(request->result.cached_prompt_tokens);
+      request->prompt_context.reset();
+    }
     if (!incremental_text_is_exact) {
       request->result.text =
           runner_pool->runner().Decode(request->result.tokens);
@@ -931,7 +937,7 @@ struct TextGenerationScheduler::Impl {
       RecordRequestMetrics(request->result);
       PublishTerminal(request, {}, true);
     } catch (...) {
-      PublishTerminal(request, std::current_exception(), true);
+      CompleteFailure(request, std::current_exception());
     }
   }
 
@@ -953,6 +959,10 @@ struct TextGenerationScheduler::Impl {
         request->runner_request.Invalidate();
       }
     }
+    // Invalidation joins captures and releases the runner's context first.
+    // A lost-device runner must retain all of its resources until exit.
+    if (!request->runner_request)
+      request->prompt_context.reset();
     request->result.completion_tokens = request->result.tokens.size();
     LogDecodeProgress(request, true);
     PublishTerminal(request, std::move(failure), true);
@@ -1658,7 +1668,7 @@ struct TextGenerationScheduler::Impl {
                      CancellationRequested(request) ||
                      DeadlineExceeded(request);
             },
-            std::move(request->prompt_context), request->cache_prompt,
+            request->prompt_context, request->cache_prompt,
             request->cache_prefix_tokens, request->stop_at_eos,
             request->cache_persist,
             request->state_ticket ? &*request->state_ticket : nullptr,
