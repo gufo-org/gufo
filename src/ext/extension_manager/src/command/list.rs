@@ -27,6 +27,8 @@ struct Row<'a> {
     newest: String,
     /// Why no registry release qualifies.
     reason: String,
+    /// An installed registry release the registry no longer lists.
+    unlisted: bool,
 }
 
 fn row<'r, 'a>(rows: &'r mut Vec<Row<'a>>, name: &str) -> Result<&'r mut Row<'a>> {
@@ -70,6 +72,7 @@ fn report(
                 ("revision", string(&installed.source.revision)),
                 ("digest", string(&installed.digest)),
                 ("replaceBuiltin", Value::Bool(installed.replace_builtin)),
+                ("unlisted", Value::Bool(item.unlisted)),
             ]);
         }
         let entry = object(members)?;
@@ -95,6 +98,9 @@ fn line(item: &Row) -> String {
     let mut marks = Vec::new();
     if let Some(installed) = item.installed {
         marks.push(format!("installed, {}", item.status));
+        if item.unlisted {
+            marks.push("no longer listed in the registry".into());
+        }
         if installed.replace_builtin {
             marks.push("replaces built-in".into());
         }
@@ -126,6 +132,24 @@ fn line(item: &Row) -> String {
     line
 }
 
+/// The registry's withdrawal policy promises this warning; the module stays
+/// installed and loaded.
+pub fn warn_unlisted(host: &mut impl Host, name: &[u8], version: &[u8]) -> Result<()> {
+    print(
+        host,
+        Stream::Err,
+        &[
+            b"Warning: ",
+            name,
+            b" ",
+            version,
+            b" is no longer listed in the extension registry; it stays installed until 'gufo extension remove ",
+            name,
+            b"'\n",
+        ],
+    )
+}
+
 pub fn list(host: &mut impl Host, config: &Config, json: bool) -> Result<i32> {
     let mut rows: Vec<Row> = Vec::new();
     for (name, version) in host.builtin_extensions()? {
@@ -154,9 +178,19 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool) -> Result<i32> {
         item.status = status;
     }
     let mut registry_error = Vec::new();
-    match index::list(host, config) {
-        Ok(listings) => {
-            for listing in listings {
+    match index::fetch(host) {
+        Ok(index) => {
+            for item in &mut rows {
+                item.unlisted = item.installed.is_some_and(|installed| {
+                    installed.source.kind == "registry"
+                        && !index::lists_release(
+                            &index,
+                            &installed.name,
+                            &installed.source.revision,
+                        )
+                });
+            }
+            for listing in index::listings(&index, config) {
                 let item = row(&mut rows, &listing.name)?;
                 item.description = listing.description;
                 match listing.release {
@@ -185,6 +219,9 @@ pub fn list(host: &mut impl Host, config: &Config, json: bool) -> Result<i32> {
     }
     if !registry_error.is_empty() {
         print(host, Stream::Err, &[b"Warning: ", &registry_error, b"\n"])?;
+    }
+    for item in rows.iter().filter(|item| item.unlisted) {
+        warn_unlisted(host, item.name.as_bytes(), item.version.as_bytes())?;
     }
     let mut out = [b"Extensions (installed in ", directory, b"):\n"].concat();
     for item in &rows {
