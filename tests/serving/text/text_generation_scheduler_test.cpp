@@ -216,6 +216,7 @@ struct FakeControl {
   std::optional<TextRunnerToken> block_advance_label;
   std::optional<TextRunnerToken> block_prefill_label;
   std::optional<TextRunnerToken> throw_advance_label;
+  std::optional<std::vector<TextRunnerToken>> chat_prompt;
   std::optional<TextRunnerToken> throw_held_text_label;
   std::atomic<bool> device_usable{true};
   std::atomic<std::size_t> device_probes{0};
@@ -525,7 +526,7 @@ public:
 
   [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
       const ChatRequest&) const override {
-    return std::nullopt;
+    return control_->chat_prompt;
   }
 
   void SetPromptContext(TextRunnerState& state,
@@ -4306,6 +4307,31 @@ void TestTokenLogprobs() {
 }
 
 #if defined(ENGINE_ENABLE_HIP)
+void TestSynchronousChatPreservesAgentAffinity() {
+  auto control = std::make_shared<FakeControl>();
+  control->snapshots = true;
+  gufo::server::InferenceBackend backend;
+  std::string error;
+  Expect(backend.load(std::make_shared<FakeRunner>(control), &error, 2), error);
+  ChatRequest request;
+  request.client_id = "shared-client";
+  gufo::sampling::SamplingConfig sampling;
+  sampling.temperature = 0.0F;
+  const auto chat = [&](std::string agent,
+                        std::vector<TextRunnerToken> prompt) {
+    request.prompt_cache_key = std::move(agent);
+    control->chat_prompt = std::move(prompt);
+    return backend.chat(request, 1, sampling, {});
+  };
+  (void)chat("agent-a", {1, 10});
+  (void)chat("agent-b", {2, 20});
+  (void)chat("agent-b", {3, 30});
+  const auto resumed = chat("agent-a", {1, 10, 100, 11});
+  Expect(
+      resumed.client_id == "shared-client" && resumed.cached_prompt_tokens == 3,
+      "synchronous chat keeps distinct agents' sessions for one client");
+}
+
 void TestBackendPreservesModelSamplingPreset() {
   using gufo::sampling::TextModelPreset;
   for (const auto preset :
@@ -4639,6 +4665,7 @@ void TestPromptAdmissionRollsBackFailedEnqueue() {
 
 int main() {
 #if defined(ENGINE_ENABLE_HIP)
+  TestSynchronousChatPreservesAgentAffinity();
   TestBackendPreservesModelSamplingPreset();
   TestBackendRejectsInvalidSamplingDefaults();
 #endif
