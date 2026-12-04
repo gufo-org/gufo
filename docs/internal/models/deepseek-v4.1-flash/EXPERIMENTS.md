@@ -25,6 +25,8 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | --- | --- | --- |
 | Prefill | Gufo's runner evaluates a prompt one step at a time, so E85's read-ahead now spans steps: each step reads the next step's Engram rows, from its own prompt or, at a cache frontier, from the host's prefill lookahead | Second batches wait under 1 ms instead of 50-60 ms; 16,404-token prompt 14.48 → 14.18 s (−2.1%), 11,146 tokens −0.5%; identical replies |
 | Engram | `Q5_K` table | Matches the oracle like `MXFP8` ([quality](QUALITY.md#teacher-forced-scores)); decode never waits on either table |
+| Decode | E142's read-ahead extended to multi-row `Q8_0` GEMV (DSpark verification, joint decode); DSpark drafter stages use E141's fused HC expand and collapse-norm | Bit-identical. Against the branch before them (two sessions, ABBA): code decode +1.9%, 26K-token decode +1.0%, chat flat. Against the extension (prefill, decode, repetition, 53-request agent replay): identical replies and replay draft counts, timings equal within noise; gain inconclusive |
+| Prefill | A batch served by the Engram read-ahead skips hashing its tokens; the read-ahead hashes from the history's last two entries instead of a copy of it, serves a batch shorter than it covered, and pool workers claim four rows at a time | Bit-identical; host-side only, no measurable change on 1.5K-26K prompts |
 
 ## Speculation
 
