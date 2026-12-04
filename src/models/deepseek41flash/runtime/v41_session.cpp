@@ -302,7 +302,7 @@ int ds41_session_dspark_set_range(ds41_session* s, uint32_t start, uint32_t end)
 }
 
 int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end, char* error, size_t capacity,
-                      const ds41_image_span* images, size_t n_images) {
+                      const ds41_image_span* images, size_t n_images, const int* after, size_t n_after) {
   if (prompt && prompt_end == 0) prompt_end = prompt->len;
   if (!s || !prompt || !prompt->v || prompt->len <= 0 || prompt->len >= s->context || prompt_end < prompt->len ||
       prompt_end >= s->context) {
@@ -353,7 +353,10 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end
     ds41_decoder* decoder;
     ~ClearImages() { ds41_decoder_set_images(decoder, nullptr, 0); }
   } clear_images{s->decoder};
-  /* Each batch reads the next batch's Engram rows once its own are in. */
+  /* Each batch reads the next batch's Engram rows once its own are in; the
+   * last one reads those of the tokens after the prompt. */
+  if (!after || std::any_of(after, after + n_after, [n_vocab](int t) { return t < 0 || t >= n_vocab; }))
+    n_after = 0;
   struct ClearLookahead {
     ds41_decoder* decoder;
     ~ClearLookahead() { ds41_decoder_set_lookahead(decoder, nullptr, 0); }
@@ -367,7 +370,9 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt, int prompt_end
     }
     const uint32_t count = (uint32_t)std::min(batch, n - i);
     const size_t next = i + count;
-    ds41_decoder_set_lookahead(s->decoder, prompt->v + next, (uint32_t)std::min(batch, n - next));
+    const bool last = next == n;
+    ds41_decoder_set_lookahead(s->decoder, last ? after : prompt->v + next,
+                               (uint32_t)std::min(batch, last ? n_after : n - next));
     if (!eval(s, prompt->v + i, count, error, capacity, replay_end)) return 1;
     i += count;
   }

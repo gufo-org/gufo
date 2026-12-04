@@ -666,11 +666,28 @@ public:
                          deepseek.Embedding(*vision_, i)});
       }
     }
+    // The next step's tokens, whose Engram rows this step reads ahead. A step
+    // ending at a cache frontier continues into the host's lookahead; a step
+    // with image rows reads its own.
+    const auto rest = next_position == prompt.size()
+                          ? state.prefill_lookahead()
+                          : prompt.subspan(next_position);
+    std::size_t after_size = std::min<std::size_t>(
+        rest.size(), deepseek.session().PrefillCapacity());
+    if (const auto* images = deepseek.images()) {
+      for (const auto& image : images->images) {
+        if (image.offset < next_position + after_size &&
+            std::size_t{image.offset} + image.grid.Tokens() > next_position) {
+          after_size = 0;
+        }
+      }
+    }
+    const auto after = DeepSeekEngineTokens(rest.first(after_size));
     std::string error;
     // The decoder layers run over the whole prompt's last tokens only, also
     // when this step ends at a cache boundary: a capture there continues only
     // prompts whose replay starts within the rows it holds (CanContinue).
-    if (!deepseek.session().Sync(prefix, &error, whole_end, spans)) {
+    if (!deepseek.session().Sync(prefix, &error, whole_end, spans, after)) {
       deepseek.set_position(0);
       throw std::runtime_error("DeepSeek prefill failed: " + error);
     }

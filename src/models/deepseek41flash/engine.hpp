@@ -143,10 +143,13 @@ public:
   // a shorter part continues the prompts CanContinue accepts. `images` hold
   // the input embeddings of the image spans (the positions holding
   // DS41_IMAGE_TOKEN) that this part evaluates; they need EnableImageRouting.
+  // `after` holds the tokens the next Sync evaluates, whose Engram rows the
+  // last batch reads ahead.
   [[nodiscard]] bool Sync(std::span<const int> prompt,
                           std::string* error_msg = nullptr,
                           std::size_t prompt_end = 0,
-                          std::span<const ds41_image_span> images = {});
+                          std::span<const ds41_image_span> images = {},
+                          std::span<const int> after = {});
   [[nodiscard]] int SelectNext(float temperature, std::uint64_t* rng_state,
                                int top_k = 0, float top_p = 1.0F,
                                float min_p = 0.0F) const;

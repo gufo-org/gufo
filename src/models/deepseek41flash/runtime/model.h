@@ -195,11 +195,14 @@ bool ds41_session_dspark_enabled(const ds41_session* session);
  * decoder rows from replay_from(prompt_end) on, so it continues only prompts
  * whose replay starts there or later (ds41_session_can_continue); any other
  * prompt evaluates from the start. `images` replace the input embeddings of the
- * positions they cover (ds41_decoder_set_images). */
+ * positions they cover (ds41_decoder_set_images). `after` holds the tokens the
+ * next sync evaluates after this prompt: the last batch reads their Engram
+ * rows ahead (ds41_decoder_set_lookahead). */
 int ds41_session_sync(ds41_session* session, const ds41_tokens* prompt,
                       int prompt_end, char* error, size_t error_capacity,
                       const ds41_image_span* images = nullptr,
-                      size_t n_images = 0);
+                      size_t n_images = 0, const int* after = nullptr,
+                      size_t n_after = 0);
 int ds41_session_argmax(const ds41_session* session);
 int ds41_session_sample(const ds41_session* session, float temperature,
                         int top_k, float top_p, float min_p,

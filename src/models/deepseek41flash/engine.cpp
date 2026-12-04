@@ -340,7 +340,8 @@ Session::~Session() {
 
 bool Session::Sync(std::span<const int> prompt, std::string* error_msg,
                    std::size_t prompt_end,
-                   std::span<const ds41_image_span> images) {
+                   std::span<const ds41_image_span> images,
+                   std::span<const int> after) {
   if (prompt.empty()) {
     AssignError(error_msg, "DeepSeek V4.1 Flash prompt is empty");
     return false;
@@ -372,7 +373,7 @@ bool Session::Sync(std::span<const int> prompt, std::string* error_msg,
   std::array<char, kErrorCapacity> error{};
   const int result = ds41_session_sync(
       session_, &tokens, static_cast<int>(prompt_end), error.data(),
-      error.size(), images.data(), images.size());
+      error.size(), images.data(), images.size(), after.data(), after.size());
   if (result != 0) {
     AssignError(error_msg, error[0] != '\0'
                                ? error.data()
