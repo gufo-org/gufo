@@ -872,6 +872,12 @@ function(gufo_qwen3_asr_register_tests)
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
   endif()
+
+  add_test(NAME qwen3_asr_finetune_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/finetune_test.py)
+  set_tests_properties(qwen3_asr_finetune_test PROPERTIES
+    LABELS "cpu;models;qwen3-asr;tools")
 endfunction()
 
 function(gufo_qwen_image_21_register_tests)
