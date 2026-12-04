@@ -297,7 +297,20 @@ void CheckCalibratedCosts() {
       const auto length = perfect.Choose(7);
       perfect.Observe(length, length);
     }
-    Require(perfect.Choose(7) == 7,
+    // The width this model's measured costs make fastest with every draft
+    // accepted: it is not always the widest (C6 and C8 favour 6 or 7 here).
+    const auto costs = qfn::MtpCycleCosts(kCosts, 0, c);
+    std::uint32_t fastest = 0;
+    float fastest_score = 1.0F;
+    for (std::uint32_t length = 1; length <= 7; ++length) {
+      const float score =
+          static_cast<float>(length + 1) / (costs[length] / costs[0]);
+      if (score > fastest_score) {
+        fastest_score = score;
+        fastest = length;
+      }
+    }
+    Require(perfect.Choose(7) == fastest,
             "perfect acceptance did not retain the fastest measured width");
     for (unsigned depth : {0, 4096, 32768, 131072, 262144}) {
       const auto costs = qfn::MtpCycleCosts(kCosts, depth, c);

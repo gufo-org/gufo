@@ -5,8 +5,11 @@
 namespace gufo::models::qwen4_35b_a3b {
 namespace {
 
-// PROVISIONAL: Flash-Next's table, which this engine priced drafts with when
-// it shipped (#1614). Replace with qwen4_35b_a3b_gpu_probe --cost-audit 0.
+// Flash-Next's table, which this engine has priced drafts with since it
+// shipped (#1614). Its own audit (qwen4_35b_a3b_gpu_probe --mtp-model MTP
+// --cost-audit 0, and --cost-audit 1 --sampled-head) measures about half
+// these costs, but pricing with it was 5.5% slower at depth 0 and 12% faster
+// at depth 8192 (gufo bench C1, tg256); replacing it is its own change.
 constexpr qwen4exp::MtpCostTable kMtpCosts{
     .cycle =
         {
