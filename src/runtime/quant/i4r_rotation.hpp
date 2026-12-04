@@ -13,7 +13,7 @@ namespace gufo::quant {
 inline constexpr std::size_t kI4rBlock = 128;
 inline constexpr float kI4rInvSqrtBlock = 0.08838834764831845F;  // 1/sqrt(128)
 
-/// Unnormalised Walsh-Hadamard transform of 128 floats, in place, in Sylvester
+/// Unnormalized Walsh-Hadamard transform of 128 floats, in place, in Sylvester
 /// order: out[i] = sum_j (-1)^popcount(i & j) * in[j].
 void Fwht128(float* v) noexcept;
 /// Applies Hn to one block, in place.
