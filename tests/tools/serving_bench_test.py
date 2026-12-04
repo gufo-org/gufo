@@ -149,7 +149,8 @@ LLAMA_TIMINGS = {
 class FakeResponse:
     status = 200
 
-    def __init__(self, usage=None, timings=None, content=("one", " two")):
+    def __init__(self, usage=None, timings=None, content=("one", " two"),
+                 finish_reason=None):
         usage = GUFO_USAGE if usage is None else usage
         chunks = [
             {
@@ -174,6 +175,9 @@ class FakeResponse:
                     ]
                 }
             )
+        if finish_reason is not None:
+            chunks.append({"choices": [{"index": 0, "delta": {},
+                                        "finish_reason": finish_reason}]})
         final = {"choices": [], "usage": usage}
         if timings is not None:
             final["timings"] = timings
@@ -456,6 +460,22 @@ def neutral_benchmark(request, timeout):
 
 request_with(neutral_benchmark)
 
+# The terminal choice precedes the usage-only chunk. Retain the actual
+# reason rather than inferring EOS from [DONE] or a token count below the limit.
+for profile, usage in (("gufo", GUFO_USAGE), ("openai", OPENAI_USAGE)):
+    for reason in ("stop", "length", "tool_calls"):
+        observed = request_with(
+            lambda request, timeout: FakeResponse(
+                usage=usage, finish_reason=reason),
+            endpoint_profile=profile,
+        )
+        check(observed.finish_reason == reason,
+              "terminal finish reason survives the empty-choices usage chunk")
+        check(observed.public()["finish_reason"] == reason,
+              "public per-request samples retain the finish reason")
+check(request_with(fake_urlopen).finish_reason is None,
+      "a stream without a finish reason remains unknown")
+
 
 def overridden_benchmark(request, timeout):
     body = json.loads(request.data)
@@ -472,10 +492,13 @@ request_with(overridden_benchmark,
 # Raw text completions: /v1/completions with the prompt as is, streamed text
 # chunks, and Gufo usage without the chat endpoint's `gufo` block.
 class FakeTextResponse(FakeResponse):
-    def __init__(self, usage):
+    def __init__(self, usage, finish_reason=None):
         super().__init__(usage=usage, content=())
         chunks = [{"choices": [{"index": 0, "text": part, "finish_reason": None}]}
                   for part in ("one", " two")]
+        if finish_reason is not None:
+            chunks.append({"choices": [{"index": 0, "text": "",
+                                        "finish_reason": finish_reason}]})
         chunks.append({"choices": [], "usage": usage})
         self.lines = []
         for chunk in chunks:
@@ -494,6 +517,14 @@ def fake_urlopen_raw(request, timeout):
 
 
 raw = request_with(fake_urlopen_raw, raw=True)
+for reason in ("stop", "length"):
+    observed = request_with(
+        lambda request, timeout: FakeTextResponse(
+            OPENAI_USAGE, finish_reason=reason),
+        raw=True,
+    )
+    check(observed.finish_reason == reason,
+          "raw text completions retain the terminal finish reason")
 check(raw.completion_tokens == 2 and raw.cached_prompt_tokens == 2
       and raw.prefill_tokens == 10,
       "raw usage without a gufo block takes prefill from the token counts")
