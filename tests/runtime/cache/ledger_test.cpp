@@ -362,6 +362,21 @@ void LimitsAndFaults() {
   assert(unchanged.peak_bytes[Index(Staging)] == 30);
   assert(unchanged.peak_persistence_pinned_bytes == 20);
 
+  {
+    const auto full = ledger.Reserve(Private, ledger.Limits().ram_bytes);
+    ledger.FailAfter(LedgerStep::kReserve, 1);
+    unchanged = ledger.Snapshot();
+    Throws<ResourceExhausted>([&] { (void)ledger.Reserve(Private, 1); });
+    Throws<ResourceExhausted>([&] { (void)ledger.ReserveShared(1); });
+    assert(ledger.Snapshot() == unchanged);
+    // Both declined attempts leave the armed fault untouched.
+    auto fitting = ledger.Reserve(Staging, 1);
+    unchanged = ledger.Snapshot();
+    Throws<std::bad_alloc>([&] { (void)ledger.Reserve(Staging, 1); });
+    assert(ledger.Snapshot() == unchanged);
+    assert(ledger.Reserve(Staging, 1));
+  }
+
   ledger.FailAfter(LedgerStep::kReserve, 1);
   auto first = ledger.Reserve(Metadata, 1);
   Throws<std::logic_error>([&] { auto p = first.PinPersistence(); });
