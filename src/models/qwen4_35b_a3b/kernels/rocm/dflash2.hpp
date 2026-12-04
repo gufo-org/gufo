@@ -10,8 +10,8 @@
 
 namespace gufo::models::qwen4_35b_a3b::d2 {
 
-inline constexpr int kEmbd = 2560, kQ = 4096, kKV = 1024, kHead = 128,
-                     kHeads = 32, kKvHeads = 8, kFf = 7680, kBlock = 8,
+inline constexpr int kEmbd = 2048, kQ = 2048, kKV = 256, kHead = 128,
+                     kHeads = 16, kKvHeads = 2, kFf = 6144, kBlock = 8,
                      kGroups = kEmbd / 16,   // 16 channels each
     kConvCoef = 2 * 2 * kGroups,             // [side][tap][group]
     kTopK = 16, kRank = 256, kFeatures = 5,  // target layers

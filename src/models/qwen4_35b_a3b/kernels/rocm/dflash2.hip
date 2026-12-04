@@ -296,13 +296,18 @@ __device__ __forceinline__ v16h_t cat16(uint4 x, uint4 y) {
   t.u[1] = y;
   return t.v;
 }
-constexpr int kQPerKv = kHeads / kKvHeads;  // 4
+constexpr int kQPerKv = kHeads / kKvHeads;  // 8 (two 4-head subgroups per KV head)
+constexpr int kAttnNr = 4;
+constexpr int kSubGroups = kQPerKv / kAttnNr;
+static_assert(kQPerKv % kAttnNr == 0);
 __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
   const AttnArgs& a = b.a[blockIdx.z];
-  constexpr int NQ = kBlock, NR = kQPerKv, KP = kHead + 8;  // padded K row
+  constexpr int NQ = kBlock, NR = kAttnNr, KP = kHead + 8;  // padded K row
   constexpr int SR = NR * NQ + 1;                           // padded score row
-  const int kvh = blockIdx.x, split = blockIdx.y, t = threadIdx.x, w = t / 32,
+  const int qgrp = blockIdx.x, split = blockIdx.y, t = threadIdx.x, w = t / 32,
             l = t % 32;
+  const int kvh = qgrp / kSubGroups;
+  const int qh0 = qgrp * NR;
   if (split >= a.nsplits)
     return;
   const int pos = *a.pos;
@@ -317,11 +322,11 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
   __shared__ float ss[32][SR];  // [key][row] scores
   __shared__ float4 sp[8][32];  // [wave][key] -> p of rows 4w..4w+3
   const int kb = w & 1, qg = (w >> 1) & 1, j16 = l & 15;
-  const int Rq = qg * 16 + j16;  // query row: head kvh * 4 + Rq / 8, row Rq % 8
+  const int Rq = qg * 16 + j16;  // query row: head qh0 + Rq / 8, row Rq % 8
   v16h_t bq[8];
   if (w < 4) {
     const float* qp =
-        a.q + (size_t)(Rq % NQ) * kQ + (kvh * NR + Rq / NQ) * kHead;
+        a.q + (size_t)(Rq % NQ) * kQ + (qh0 + Rq / NQ) * kHead;
 #pragma unroll
     for (int c = 0; c < 8; ++c) {
       const float4* q4 = (const float4*)(qp + 16 * c);
@@ -408,8 +413,9 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
 #pragma unroll
       for (int y = 16; y > 0; y >>= 1)
         mt = fmaxf(mt, __shfl_xor(mt, y, 32));
-      const float mn = fmaxf(m[r], mt), al = __expf(m[r] - mn);
-      pr[r] = __expf(x - mn);
+      const float mn = fmaxf(m[r], mt);
+      const float al = (m[r] == -INFINITY) ? 0.f : __expf(m[r] - mn);
+      pr[r] = (x == -INFINITY) ? 0.f : __expf(x - mn);
       s[r] = s[r] * al + pr[r];
       o[r].x *= al;
       o[r].y *= al;
@@ -441,7 +447,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
 #pragma unroll
   for (int r = 0; r < NR; ++r) {
     const float st = wsum(s[r]);
-    const int R = NR * w + r, h = kvh * NR + R / NQ, row = R % NQ;
+    const int R = NR * w + r, h = qh0 + R / NQ, row = R % NQ;
     float* e = a.ws + (((size_t)h * nsplits + split) * NQ + row) * (kHead + 2);
     e[2 + 4 * l] = o[r].x;
     e[3 + 4 * l] = o[r].y;
@@ -1602,7 +1608,7 @@ void Attn(hipStream_t s, const AttnBatch& b) {
   int splits = 1;
   for (int i = 0; i < b.count; ++i)
     splits = b.a[i].nsplits > splits ? b.a[i].nsplits : splits;
-  k_attn_kv<<<dim3(kKvHeads, splits, b.count), 256, 0, s>>>(b);
+  k_attn_kv<<<dim3(kHeads / kAttnNr, splits, b.count), 256, 0, s>>>(b);
   k_attn_combine2<<<dim3(kHeads, kBlock, b.count), 128, 0, s>>>(b);
   Chk("attn");
 }

@@ -235,7 +235,7 @@ std::shared_ptr<Model> Model::Load(
     const auto& head = m->device_->output();
     if (embd.type != core::GgmlType::kQ8_0 ||
         head.type != core::GgmlType::kQ8_0 || head.format_state != nullptr ||
-        embd.cols != 2560 || head.cols != 2560) {
+        embd.cols != 2048 || head.cols != 2048) {
       AssignError(error_msg,
                   "DFlash2 needs the Q8_0 token embedding and output head");
       return nullptr;

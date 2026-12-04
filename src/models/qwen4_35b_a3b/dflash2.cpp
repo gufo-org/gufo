@@ -158,8 +158,10 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     if (u32("dflash.block_count") != 5u ||
         u32("dflash.embedding_length") != static_cast<unsigned>(kE) ||
         u32("dflash.feed_forward_length") != static_cast<unsigned>(d2::kFf) ||
-        u32("dflash.attention.head_count") != 32u ||
-        u32("dflash.attention.head_count_kv") != 8u ||
+        u32("dflash.attention.head_count") !=
+            static_cast<unsigned>(d2::kHeads) ||
+        u32("dflash.attention.head_count_kv") !=
+            static_cast<unsigned>(d2::kKvHeads) ||
         u32("dflash.block_size") != 8u ||
         u32("dflash.conv_kernel_size") != 2u ||
         u32("dflash.conv_group_size") != 16u ||

@@ -47,7 +47,7 @@ public:
   /// rows land before the next proposal reads the window).
   static constexpr std::size_t kRingRows = kWindow + 64;
   /// Features per committed row (F16).
-  static constexpr std::size_t kFeatureValues = 5 * 2560;
+  static constexpr std::size_t kFeatureValues = 5 * 2048;
 
   /// The target tensors the drafter shares (device pointers, Q8_0 rows).
   struct Target {
@@ -93,7 +93,7 @@ public:
     std::array<std::uint8_t, 48> reserved{};
   };
   static constexpr std::uint32_t kWindowMagic = 0x32574644;  // "DFW2"
-  static constexpr std::size_t kWindowRowBytes = 2560 * sizeof(_Float16);
+  static constexpr std::size_t kWindowRowBytes = 2048 * sizeof(_Float16);
   static constexpr std::size_t kWindowBytes =
       sizeof(WindowHeader) + kWindow * kWindowRowBytes;
   /// The window of a live context: its header and the (up to two) device
@@ -151,7 +151,7 @@ public:
 
   /// The target layers whose inputs are the features (Executor option).
   [[nodiscard]] static constexpr std::array<std::uint32_t, 5> TargetLayers() {
-    return {6, 16, 26, 36, 46};
+    return {20, 24, 28, 32, 36};
   }
   [[nodiscard]] std::size_t WeightBytes() const noexcept {
     return weight_bytes_;
