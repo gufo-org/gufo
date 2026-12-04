@@ -60,6 +60,29 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
         },
 };
 
+// incoai's DFlash2 drafter, gfx1151, Q4 target. Costs measured with HTTP
+// decode at short context (2026-12-01): a verification pass over `rows` rows
+// of `sessions` sessions, and the drafter's pass over the sessions' blocks. A
+// session's one-row step is an ordinary decode; each further row adds the
+// experts it routes to (fewer new ones as the union fills). Priors measured
+// with every draft verified (8 chat prompts x 400 tokens and 4 three-turn
+// conversations, greedy; the same prompts at the default sampling, seeds
+// 100..400 and block verification, 3,363 cycles, smoothed to rise with the
+// bin). Sampled positions are binned by their top candidate's probability;
+// at the default top-p most of them are a single candidate (the last bin, 96%
+// kept).
+constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
+    .one = {0.0, 31.6, 37.0, 41.7, 45.9, 50.0, 53.5, 58.3, 63.0},
+    .base = {0.0, 31.6, 46.8, 53.4, 65.0, 76.7, 85.6, 94.5, 95.5},
+    .slope = {4.8, 4.5, 4.15},
+    .draft = 2.2,
+    .draft_per_session = 0.6,
+    .greedy_prior = {0.10, 0.34, 0.19, 0.30, 0.39, 0.50, 0.54, 0.62, 0.71, 0.85,
+                     0.89, 0.93, 0.96, 0.99},
+    .sampled_prior = {0.26, 0.26, 0.38, 0.43, 0.47, 0.49, 0.55, 0.60, 0.64,
+                      0.68, 0.69, 0.70, 0.80, 0.96},
+};
+
 class FlashNextTraits final : public qwen4exp::ModelTraits {
 public:
   [[nodiscard]] const qwen4exp::Geometry& geometry() const noexcept override {
@@ -83,6 +106,10 @@ public:
   [[nodiscard]] const qwen4exp::MtpCostTable& mtp_costs()
       const noexcept override {
     return kMtpCosts;
+  }
+  [[nodiscard]] const qwen4exp::Dflash2PolicyTable& dflash2_policy()
+      const noexcept override {
+    return kDflash2Policy;
   }
 };
 

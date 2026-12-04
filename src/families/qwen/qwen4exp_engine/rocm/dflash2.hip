@@ -1,12 +1,14 @@
-// Kernels of the Qwen3.8 Flash-Next DFlash2 drafter (ported from Inkling 2
-// Mini's, PR #1527). The drafter only proposes
+// Kernels of the qwen4exp DFlash2 drafters (ported from Inkling 2 Mini's, PR
+// #1527), compiled for each drafter Shape. The drafter only proposes
 // tokens: the target verifies every one of them exactly, so these kernels are
 // written for speed and plain F32 arithmetic, not for a fixed rounding order.
 #include <hip/hip_fp16.h>
 
 #include <cmath>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
 
@@ -16,8 +18,20 @@ namespace {
 void Chk(const char* what) {
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess)
-    throw std::runtime_error(std::string("flash-next dflash2 ") + what + ": " +
+    throw std::runtime_error(std::string("dflash2 ") + what + ": " +
                              hipGetErrorString(e));
+}
+
+// f.template operator()<S>() at the drafter's Shape S (a kShapes entry).
+template<class F, std::size_t... I>
+void AtShape(const Shape& sh, F&& f, std::index_sequence<I...>) {
+  if (!((sh == kShapes[I] && (f.template operator()<kShapes[I]>(), true)) ||
+        ...))
+    throw std::runtime_error("dflash2: no kernels for these drafter widths");
+}
+template<class F>
+void AtShape(const Shape& sh, F&& f) {
+  AtShape(sh, f, std::make_index_sequence<std::size(kShapes)>{});
 }
 
 __device__ __forceinline__ float wsum(float v) {
@@ -40,15 +54,15 @@ __device__ __forceinline__ float bsum256(float v, float* red) {
   return t;
 }
 
-constexpr int kE256 = kEmbd / 256;  // values per thread of a 256-thread row
-
 __device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
                                         int b, int nb);
 
 // ---- RMS norm: block per row ---------------------------------------------
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_rms(const float* x, const float* w, float* out, _Float16* out16,
           float eps, KqOut q) {
+  constexpr int kEmbd = S.embd, kE256 = kEmbd / 256;  // values per thread
   __shared__ float red[8];
   const int r = blockIdx.x;
   float v[kE256], ss = 0.f;
@@ -76,9 +90,11 @@ __device__ __forceinline__ float sigm(float x) {
 }
 
 // ---- dynamic convolution: thread per (row, channel) ------------------------
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_dynconv(const float* x, const float* coef, const float* base, int side,
               float* out, _Float16* out16, int n, KqOut q) {
+  constexpr int kEmbd = S.embd, kGroups = S.groups(), kConvCoef = S.conv_coef();
   const int i = blockIdx.x * 256 + threadIdx.x;
   if (i >= n * kEmbd)
     return;
@@ -96,21 +112,28 @@ __global__ void __launch_bounds__(256)
     act_q32(q, (_Float16)y, t, c / 32, kEmbd / 32);
 }
 
-// x += DynConv(y, side 1); h = rms_norm(x) * w: one block per row, kCanPer
-// channels per thread (Inkling's 2304 took 768 x 3; 2560 takes 640 x 4), the
-// arithmetic of k_dynconv and the residual norm.
-constexpr int CanPer() {
+// x += DynConv(y, side 1); h = rms_norm(x) * w: one block per row, CanPer
+// channels per thread (Inkling's 2304 took 768 x 3; 2560 takes 640 x 4, 2048
+// 512 x 4), the arithmetic of k_dynconv and the residual norm.
+constexpr int CanPer(int embd) {
   for (int p = 3; p < 16; ++p)
-    if (kEmbd % p == 0 && (kEmbd / p) % 32 == 0 && kEmbd / p <= 1024)
+    if (embd % p == 0 && (embd / p) % 32 == 0 && embd / p <= 1024)
       return p;
   return 0;
 }
-constexpr int kCanPer = CanPer(), kCanThreads = kEmbd / kCanPer;
-static_assert(kCanPer > 0);
-__global__ void __launch_bounds__(kCanThreads)
+static_assert([] {
+  for (const Shape& s : kShapes)
+    if (CanPer(s.embd) == 0)
+      return false;
+  return true;
+}());
+template<Shape S>
+__global__ void __launch_bounds__(S.embd / CanPer(S.embd))
     k_conv_add_norm(const float* y, const float* coef, const float* base,
                     float* x, const float* w, float* h, _Float16* h16,
                     float eps, KqOut q) {
+  constexpr int kEmbd = S.embd, kGroups = S.groups(), kConvCoef = S.conv_coef(),
+                kCanPer = CanPer(kEmbd), kCanThreads = kEmbd / kCanPer;
   __shared__ float red[kCanThreads / 32];
   const int r = blockIdx.x;
   const float* cf = coef + (size_t)r * kConvCoef + 2 * kGroups;
@@ -149,8 +172,10 @@ __global__ void __launch_bounds__(kCanThreads)
   }
 }
 
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_swiglu(const float* g, const float* u, _Float16* o, int n, KqOut q) {
+  constexpr int kFf = S.ff;
   const int i = blockIdx.x * 256 + threadIdx.x;
   if (i >= n)  // n % 32 == 0: whole waves leave
     return;
@@ -163,10 +188,12 @@ __global__ void __launch_bounds__(256)
 }
 
 // Embed: block per row (8 per session); row 0 the anchor's embedding (Q8_0)
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_embed(const uint8_t* __restrict__ emb, const int* __restrict__ anchor,
             const float* __restrict__ mask, const float* __restrict__ w,
             float* x, float* h, _Float16* h16, float eps, KqOut q) {
+  constexpr int kEmbd = S.embd, kE256 = kEmbd / 256;
   __shared__ float red[8];
   const int row = blockIdx.x, r = row % kBlock, g = row / kBlock;
   float v[kE256], ss = 0.f;
@@ -201,9 +228,11 @@ __global__ void __launch_bounds__(256)
       act_q32(q, (_Float16)y, row, c / 32, kEmbd / 32);
   }
 }
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_embed_row(const uint8_t* __restrict__ emb, const int* __restrict__ id,
                 float* x) {
+  constexpr int kEmbd = S.embd;
   const uint8_t* er = emb + (size_t)*id * (kEmbd / 32) * 34;
   for (int c = threadIdx.x; c < kEmbd; c += 256) {
     const uint8_t* blk = er + (size_t)(c / 32) * 34;
@@ -230,7 +259,9 @@ __device__ __forceinline__ void rope_pair(float& x0, float& x1, int d, int p,
   x1 = b * cs + a * sn;
 }
 
+template<Shape S>
 __global__ void __launch_bounds__(64) k_qk(QkBatch b) {
+  constexpr int kHeads = S.heads, kQ = S.q(), kKV = S.kv();
   __shared__ float red[2];
   const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
   const int g = blockIdx.z;
@@ -252,7 +283,9 @@ __global__ void __launch_bounds__(64) k_qk(QkBatch b) {
 }
 
 // the context K/V store of layer blockIdx.z of five
+template<Shape S>
 __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
+  constexpr int kKV = S.kv();
   __shared__ float red[2];
   const int r = blockIdx.x, h = blockIdx.y, l = blockIdx.z, d = threadIdx.x;
   const float* kr = a.k[l] + (size_t)r * a.ld + h * kHead;
@@ -276,8 +309,10 @@ __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
 
 // ---- block attention ------------------------------------------------------
 // Every block row attends to the context rows [lo, pos) and to all 8 block
-// rows, per KV head (four query heads per
-// KV head). Grid (KV head, split), 256 threads. Each 32-key tile of K and V
+// rows (a.causal: block rows 0..r), per group of four query heads that share
+// a KV head ("attention KV head": Flash-Next's drafter has four query heads
+// per KV head, Qwen4's eight, two groups reading the same K/V rows). Grid
+// (attention KV head, split), 256 threads. Each 32-key tile of K and V
 // is read once into LDS (F16; the block's own keys rounded from F32) for the
 // head's 32 query rows (4 query heads x 8 block rows). Waves 0-3 take the
 // scores with F16 WMMA (keys as A rows, query rows as B columns, queries in
@@ -296,8 +331,11 @@ __device__ __forceinline__ v16h_t cat16(uint4 x, uint4 y) {
   t.u[1] = y;
   return t.v;
 }
-constexpr int kQPerKv = kHeads / kKvHeads;  // 4
+constexpr int kQPerKv = 4;  // query heads per tile
+template<Shape S>
 __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
+  constexpr int kQ = S.q(), kKV = S.kv(),
+                kKvShare = S.heads / kQPerKv / S.kv_heads;  // tiles per KV head
   const AttnArgs& a = b.a[blockIdx.z];
   constexpr int NQ = kBlock, NR = kQPerKv, KP = kHead + 8;  // padded K row
   constexpr int SR = NR * NQ + 1;                           // padded score row
@@ -339,6 +377,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
   }
   // thread t loads 16 dims (16p..16p+15) of key t / 8 of a tile
   const int lk = t / 8, lp = t % 8;
+  const int kv_head = kvh / kKvShare;  // the KV head this tile reads
   uint4 rk[2], rv[2];
   auto fetch = [&](int t0) {
     const int j = t0 + lk;
@@ -346,13 +385,13 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
       int c = lo + j;
       if (c >= a.cap)
         c -= a.cap * (c / a.cap);
-      const size_t row = (size_t)c * kKV + kvh * kHead + 16 * lp;
+      const size_t row = (size_t)c * kKV + kv_head * kHead + 16 * lp;
       rk[0] = *(const uint4*)(a.kc + row);
       rk[1] = *(const uint4*)(a.kc + row + 8);
       rv[0] = *(const uint4*)(a.vc + row);
       rv[1] = *(const uint4*)(a.vc + row + 8);
     } else if (j < k1) {
-      const size_t row = (size_t)(j - nctx) * kKV + kvh * kHead + 16 * lp;
+      const size_t row = (size_t)(j - nctx) * kKV + kv_head * kHead + 16 * lp;
       _Float16 hk[16], hv[16];
 #pragma unroll
       for (int i = 0; i < 16; ++i) {
@@ -399,17 +438,22 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
         ss[kb * 16 + 2 * i + half][Rq] = c[i];
     }
     __syncthreads();
-    const bool valid = t0 + l < k1;
+    const int key = t0 + l;
+    const bool valid = key < k1;
     float pr[NR];
 #pragma unroll
     for (int r = 0; r < NR; ++r) {
-      const float x = valid ? ss[l][NR * w + r] : -INFINITY;
+      // causal: block key key - nctx comes after this row's block row
+      const bool seen = valid && !(a.causal && key - nctx > (NR * w + r) % NQ);
+      const float x = seen ? ss[l][NR * w + r] : -INFINITY;
       float mt = x;
 #pragma unroll
       for (int y = 16; y > 0; y >>= 1)
         mt = fmaxf(mt, __shfl_xor(mt, y, 32));
-      const float mn = fmaxf(m[r], mt), al = __expf(m[r] - mn);
-      pr[r] = __expf(x - mn);
+      // a causal tile may hold no key of this row yet: m stays -inf
+      const float mn = fmaxf(m[r], mt);
+      const float al = mn == -INFINITY ? 1.f : __expf(m[r] - mn);
+      pr[r] = mn == -INFINITY ? 0.f : __expf(x - mn);
       s[r] = s[r] * al + pr[r];
       o[r].x *= al;
       o[r].y *= al;
@@ -454,7 +498,9 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnBatch b) {
   }
 }
 static_assert(kAttnSplits <= 32, "k_attn_combine2 reduces splits in one wave");
+template<Shape S>
 __global__ void __launch_bounds__(128) k_attn_combine2(AttnBatch b) {
+  constexpr int kQ = S.q();
   const AttnArgs& a = b.a[blockIdx.z];
   constexpr int NQ = kBlock;
   const int h = blockIdx.x, r = blockIdx.y, d = threadIdx.x;
@@ -1433,10 +1479,12 @@ __global__ void __launch_bounds__(256)
 
 // Exact rescoring of shortlisted head rows: wave per (row, candidate), the
 // Q8_0 head row against the F16 hidden row.
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_rescore(const uint8_t* __restrict__ head, const _Float16* __restrict__ h,
               const int* __restrict__ ids, int per_row, int total,
               float* __restrict__ out) {
+  constexpr int kEmbd = S.embd;
   const int wid = blockIdx.x * 8 + threadIdx.x / 32, l = threadIdx.x % 32;
   if (wid >= total)
     return;
@@ -1455,10 +1503,12 @@ __global__ void __launch_bounds__(256)
 }
 
 // The table rows' exact scores: wave per (row, table entry).
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_rescore_table(const uint8_t* __restrict__ head,
                     const _Float16* __restrict__ h, TableBatch tb,
                     float* __restrict__ out) {
+  constexpr int kEmbd = S.embd;
   const int g = blockIdx.y, l = threadIdx.x % 32;
   const TableSeq& q = tb.seq[g];
   const int wid = blockIdx.x * 8 + threadIdx.x / 32;
@@ -1540,70 +1590,91 @@ __global__ void __launch_bounds__(32)
 
 }  // namespace
 
-void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
-             _Float16* out16, int n, float eps, const KqOut& q) {
-  k_rms<<<n, 256, 0, s>>>(x, w, out, out16, eps, q);
+void RmsNorm(hipStream_t s, const Shape& sh, const float* x, const float* w,
+             float* out, _Float16* out16, int n, float eps, const KqOut& q) {
+  AtShape(sh, [&]<Shape S>() {
+    k_rms<S><<<n, 256, 0, s>>>(x, w, out, out16, eps, q);
+  });
   Chk("rms");
 }
-void Embed(hipStream_t s, const void* token_embd, const int* anchor,
-           const float* mask, const float* w, float* x, float* h, _Float16* h16,
-           int sessions, float eps, const KqOut& q) {
-  k_embed<<<kBlock * sessions, 256, 0, s>>>(
-      static_cast<const uint8_t*>(token_embd), anchor, mask, w, x, h, h16, eps,
-      q);
+void Embed(hipStream_t s, const Shape& sh, const void* token_embd,
+           const int* anchor, const float* mask, const float* w, float* x,
+           float* h, _Float16* h16, int sessions, float eps, const KqOut& q) {
+  AtShape(sh, [&]<Shape S>() {
+    k_embed<S><<<kBlock * sessions, 256, 0, s>>>(
+        static_cast<const uint8_t*>(token_embd), anchor, mask, w, x, h, h16,
+        eps, q);
+  });
   Chk("embed");
 }
-void EmbedRow(hipStream_t s, const void* token_embd, const int* id, float* x) {
-  k_embed_row<<<1, 256, 0, s>>>(static_cast<const uint8_t*>(token_embd), id, x);
+void EmbedRow(hipStream_t s, const Shape& sh, const void* token_embd,
+              const int* id, float* x) {
+  AtShape(sh, [&]<Shape S>() {
+    k_embed_row<S>
+        <<<1, 256, 0, s>>>(static_cast<const uint8_t*>(token_embd), id, x);
+  });
   Chk("embed row");
 }
 void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q,
               int row0) {
   if (k % 256 != 0)
-    throw std::runtime_error("flash-next dflash2: quant shape");
+    throw std::runtime_error("dflash2: quant shape");
   k_quant_f32<<<(unsigned)((size_t)n * k / 256), 256, 0, s>>>(x, k, q, row0);
   Chk("quant f32");
 }
-void KvStore5(hipStream_t s, const KvStore5Args& a) {
+void KvStore5(hipStream_t s, const Shape& sh, const KvStore5Args& a) {
   if (a.layers < 1 || a.layers > 5)
-    throw std::runtime_error("flash-next dflash2: kv store layers");
-  k_kv_store5<<<dim3(a.n, kKvHeads, a.layers), 64, 0, s>>>(a);
+    throw std::runtime_error("dflash2: kv store layers");
+  AtShape(sh, [&]<Shape S>() {
+    k_kv_store5<S><<<dim3(a.n, S.kv_heads, a.layers), 64, 0, s>>>(a);
+  });
   Chk("kv store");
 }
-void DynConv(hipStream_t s, const float* x, const float* coef,
+void DynConv(hipStream_t s, const Shape& sh, const float* x, const float* coef,
              const float* base, int side, float* out, _Float16* out16, int n,
              const KqOut& q) {
-  k_dynconv<<<(n * kEmbd + 255) / 256, 256, 0, s>>>(x, coef, base, side, out,
-                                                    out16, n, q);
+  AtShape(sh, [&]<Shape S>() {
+    k_dynconv<S><<<(n * S.embd + 255) / 256, 256, 0, s>>>(x, coef, base, side,
+                                                          out, out16, n, q);
+  });
   Chk("dynconv");
 }
-void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
-                 const float* base, float* x, const float* w, float* h,
-                 _Float16* h16, int n, float eps, const KqOut& q) {
-  k_conv_add_norm<<<n, kCanThreads, 0, s>>>(y, coef, base, x, w, h, h16, eps,
-                                            q);
+void ConvAddNorm(hipStream_t s, const Shape& sh, const float* y,
+                 const float* coef, const float* base, float* x,
+                 const float* w, float* h, _Float16* h16, int n, float eps,
+                 const KqOut& q) {
+  AtShape(sh, [&]<Shape S>() {
+    k_conv_add_norm<S><<<n, S.embd / CanPer(S.embd), 0, s>>>(
+        y, coef, base, x, w, h, h16, eps, q);
+  });
   Chk("conv add norm");
 }
-void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
-            int n, const KqOut& q) {
-  k_swiglu<<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n, q);
+void Swiglu(hipStream_t s, const Shape& sh, const float* g, const float* u,
+            _Float16* out16, int n, const KqOut& q) {
+  AtShape(sh, [&]<Shape S>() {
+    k_swiglu<S><<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n, q);
+  });
   Chk("swiglu");
 }
-void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
-                const float* knorm, const int* pos, float theta, float eps,
-                int sessions) {
+void QkNormRope(hipStream_t s, const Shape& sh, float* q, float* k,
+                const float* qnorm, const float* knorm, const int* pos,
+                float theta, float eps, int sessions) {
   QkBatch b{q, k, qnorm, knorm, pos, theta, eps};
-  k_qk<<<dim3(kBlock, kHeads + kKvHeads, sessions), 64, 0, s>>>(b);
+  AtShape(sh, [&]<Shape S>() {
+    k_qk<S><<<dim3(kBlock, S.heads + S.kv_heads, sessions), 64, 0, s>>>(b);
+  });
   Chk("qk");
 }
-void Attn(hipStream_t s, const AttnBatch& b) {
+void Attn(hipStream_t s, const Shape& sh, const AttnBatch& b) {
   if (b.count < 1 || b.count > kMaxSelect)
-    throw std::runtime_error("flash-next dflash2: bad attention batch");
+    throw std::runtime_error("dflash2: bad attention batch");
   int splits = 1;
   for (int i = 0; i < b.count; ++i)
     splits = b.a[i].nsplits > splits ? b.a[i].nsplits : splits;
-  k_attn_kv<<<dim3(kKvHeads, splits, b.count), 256, 0, s>>>(b);
-  k_attn_combine2<<<dim3(kHeads, kBlock, b.count), 128, 0, s>>>(b);
+  AtShape(sh, [&]<Shape S>() {
+    k_attn_kv<S><<<dim3(S.heads / kQPerKv, splits, b.count), 256, 0, s>>>(b);
+    k_attn_combine2<S><<<dim3(S.heads, kBlock, b.count), 128, 0, s>>>(b);
+  });
   Chk("attn");
 }
 void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
@@ -1621,7 +1692,7 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 }
 void Select(hipStream_t s, float cap, const SelectBatch& b) {
   if (b.count < 1 || b.count > kMaxSelect)
-    throw std::runtime_error("flash-next dflash2: bad selector batch");
+    throw std::runtime_error("dflash2: bad selector batch");
   k_select<<<b.count, 256, 0, s>>>(cap, b);
   Chk("select");
 }
@@ -1678,53 +1749,80 @@ __global__ void __launch_bounds__(256)
 void DequantRows256(hipStream_t s, int type, const void* w, const int* ids,
                     int n, float* out) {
   if (type != 12 && type != 14)
-    throw std::runtime_error("flash-next dflash2: codebook type");
+    throw std::runtime_error("dflash2: codebook type");
   if (n <= 0)
     return;
   k_dequant256<<<n, 256, 0, s>>>(type, static_cast<const uint8_t*>(w), ids,
                                  out);
   Chk("dequant rows");
 }
+template<Shape S>
 __global__ void __launch_bounds__(256)
     k_store_ring(const uint4* __restrict__ src, uint4* ring, int cap,
                  int pos0) {
-  constexpr int kVec = kEmbd * 2 / 16;  // uint4 per row
+  constexpr int kVec = S.embd * 2 / 16;  // uint4 per row
   const int r = blockIdx.x;
   uint4* dst = ring + (size_t)((pos0 + r) % cap) * kVec;
   for (int i = threadIdx.x; i < kVec; i += 256)
     dst[i] = src[(size_t)r * kVec + i];
 }
-void StoreRing(hipStream_t s, const _Float16* src, _Float16* ring, int cap,
-               int pos0, int n) {
+void StoreRing(hipStream_t s, const Shape& sh, const _Float16* src,
+               _Float16* ring, int cap, int pos0, int n) {
   if (n <= 0)
     return;
-  k_store_ring<<<n, 256, 0, s>>>(reinterpret_cast<const uint4*>(src),
-                                 reinterpret_cast<uint4*>(ring), cap, pos0);
+  AtShape(sh, [&]<Shape S>() {
+    k_store_ring<S><<<n, 256, 0, s>>>(reinterpret_cast<const uint4*>(src),
+                                      reinterpret_cast<uint4*>(ring), cap,
+                                      pos0);
+  });
   Chk("store ring");
 }
 __global__ void __launch_bounds__(256)
-    k_hc_mean(const float* __restrict__ res, int row0, _Float16* out, int ld,
-              int slot) {
+    k_hc_mean(const float* __restrict__ res, int hidden, int row0,
+              _Float16* out, int ld, int slot) {
   const int r = blockIdx.y;
   const int c = (blockIdx.x * 256 + threadIdx.x) * 2;  // two channels
-  const float* x = res + (size_t)(row0 + r) * 4 * kEmbd + c;
+  const float* x = res + (size_t)(row0 + r) * 4 * hidden + c;
   float2 a = *(const float2*)x;
 #pragma unroll
   for (int st = 1; st < 4; ++st) {
-    const float2 b = *(const float2*)(x + (size_t)st * kEmbd);
+    const float2 b = *(const float2*)(x + (size_t)st * hidden);
     a.x += b.x;
     a.y += b.y;
   }
-  _Float16* o = out + (size_t)r * ld + (size_t)slot * kEmbd + c;
+  _Float16* o = out + (size_t)r * ld + (size_t)slot * hidden + c;
   o[0] = (_Float16)(a.x * 0.25f);
   o[1] = (_Float16)(a.y * 0.25f);
 }
-void HcMean(hipStream_t s, const float* res, int row0, int n, _Float16* out,
-            int ld, int slot) {
+void HcMean(hipStream_t s, int hidden, const float* res, int row0, int n,
+            _Float16* out, int ld, int slot) {
   if (n <= 0)
     return;
-  k_hc_mean<<<dim3(kEmbd / 512, n), 256, 0, s>>>(res, row0, out, ld, slot);
+  if (hidden % 512 != 0)
+    throw std::runtime_error("dflash2: feature width");
+  k_hc_mean<<<dim3(hidden / 512, n), 256, 0, s>>>(res, hidden, row0, out, ld,
+                                                  slot);
   Chk("hc mean");
+}
+__global__ void __launch_bounds__(256)
+    k_mixed_feature(const float* __restrict__ mixed, int hidden, int row0,
+                    _Float16* out, int ld, int slot) {
+  const int r = blockIdx.y;
+  const int c = (blockIdx.x * 256 + threadIdx.x) * 2;  // two channels
+  const float2 a = *(const float2*)(mixed + (size_t)(row0 + r) * hidden + c);
+  _Float16* o = out + (size_t)r * ld + (size_t)slot * hidden + c;
+  o[0] = (_Float16)a.x;
+  o[1] = (_Float16)a.y;
+}
+void MixedFeature(hipStream_t s, int hidden, const float* mixed, int row0,
+                  int n, _Float16* out, int ld, int slot) {
+  if (n <= 0)
+    return;
+  if (hidden % 512 != 0)
+    throw std::runtime_error("dflash2: feature width");
+  k_mixed_feature<<<dim3(hidden / 512, n), 256, 0, s>>>(mixed, hidden, row0,
+                                                        out, ld, slot);
+  Chk("mixed feature");
 }
 __global__ void __launch_bounds__(256)
     k_to_float(const _Float16* __restrict__ x, std::size_t n, float* y) {
@@ -1877,15 +1975,15 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
            float* qs, float* xs, float* xs16, bool quantized) {
   if (type != 10 && type != 12 && type != 14)
-    throw std::runtime_error("flash-next dflash2: k-quant gemv type");
+    throw std::runtime_error("dflash2: k-quant gemv type");
   if (nrows < 1 || nrows > 64 || k % 256 != 0 || n < 1 || n > kMaxGemvMats)
-    throw std::runtime_error("flash-next dflash2: k-quant gemv shape");
+    throw std::runtime_error("dflash2: k-quant gemv shape");
   Q4kSet set{};
   set.n = n;
   int blocks = 0;
   for (int i = 0; i < n; ++i) {
     if (m[i] % 16)
-      throw std::runtime_error("flash-next dflash2: k-quant gemv shape");
+      throw std::runtime_error("dflash2: k-quant gemv shape");
     set.w[i] = static_cast<const uint8_t*>(w[i]);
     set.y[i] = y[i];
     set.m[i] = m[i];
@@ -1962,16 +2060,18 @@ namespace gufo::models::qwen4exp::d2 {
 namespace gufo::models::qwen4exp::d2 {
 void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst) {
   if (k % 256 != 0 || rows < 1 || rows % 16 != 0)
-    throw std::runtime_error("flash-next dflash2: q2k requant shape");
+    throw std::runtime_error("dflash2: q2k requant shape");
   k_q8_to_q2k<<<rows*(k / 256), 256, 0, s>>>(static_cast<const uint8_t*>(src),
                                              k, static_cast<uint8_t*>(dst));
   Chk("q2k requant");
 }
-void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out) {
+void Rescore(hipStream_t s, const Shape& sh, const void* head,
+             const _Float16* h, const int* ids, int rows, float* out) {
   const int total = rows * kShortlist;
-  k_rescore<<<(total + 7) / 8, 256, 0, s>>>(static_cast<const uint8_t*>(head),
-                                            h, ids, kShortlist, total, out);
+  AtShape(sh, [&]<Shape S>() {
+    k_rescore<S><<<(total + 7) / 8, 256, 0, s>>>(
+        static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
+  });
   Chk("rescore");
 }
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
@@ -1980,21 +2080,23 @@ void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
                                       ids);
   Chk("top16 of list");
 }
-void RescoreTable(hipStream_t s, const void* head, const _Float16* h,
-                  const TableBatch& b, float* out) {
+void RescoreTable(hipStream_t s, const Shape& sh, const void* head,
+                  const _Float16* h, const TableBatch& b, float* out) {
   if (b.count < 1 || b.count > kMaxSelect)
-    throw std::runtime_error("flash-next dflash2: bad table batch");
+    throw std::runtime_error("dflash2: bad table batch");
   int waves = 0;
   for (int g = 0; g < b.count; ++g) {
     if (b.seq[g].count < 0 || b.seq[g].count > kTableRows)
-      throw std::runtime_error("flash-next dflash2: bad table");
+      throw std::runtime_error("dflash2: bad table");
     const int w = b.seq[g].rows * b.seq[g].count;
     waves = w > waves ? w : waves;
   }
   if (waves == 0)
     return;
-  k_rescore_table<<<dim3((waves + 7) / 8, b.count), 256, 0, s>>>(
-      static_cast<const uint8_t*>(head), h, b, out);
+  AtShape(sh, [&]<Shape S>() {
+    k_rescore_table<S><<<dim3((waves + 7) / 8, b.count), 256, 0, s>>>(
+        static_cast<const uint8_t*>(head), h, b, out);
+  });
   Chk("rescore table");
 }
 void Top16OfListTable(hipStream_t s, const float* v, const int* id,
