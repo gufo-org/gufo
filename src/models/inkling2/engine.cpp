@@ -734,9 +734,13 @@ struct Engine::Impl {
   static bool IsType(const TensorRef& t, int ty) {
     return static_cast<int>(t.type) == ty;
   }
+  // The sink and convolution projections are widened to F32 at load
+  // (PadRowsToF32): llama.cpp's converter writes them as Q8_0, Unsloth's GGUFs
+  // as BF16.
   static bool SmallType(const TensorRef& t) {
     const int ty = static_cast<int>(t.type);
-    return ty == kk::kTF32 || ty == kk::kTF16 || ty == kk::kTBF16;
+    return ty == kk::kTF32 || ty == kk::kTF16 || ty == kk::kTBF16 ||
+           ty == kk::kTQ8_0;
   }
 
   void InitDecode() {
@@ -1721,19 +1725,23 @@ struct Engine::Impl {
         ps.in[i] = in_idx[i];
       }
       if (fuse_tiny) {
-        auto add = [&](const TensorRef& t, int in, float* y, int rows, int ys) {
-          ps.tw[ps.tn] = D(t);
-          ps.ttype[ps.tn] = static_cast<int>(t.type);
+        auto add = [&](const TensorRef& t, const float* f32, int in, float* y,
+                       int rows, int ys) {
+          // Q8_0 rows are read from their F32 copy (the decode kernels take
+          // F32 / F16 / BF16 only).
+          const bool q8 = static_cast<int>(t.type) == kk::kTQ8_0;
+          ps.tw[ps.tn] = q8 ? static_cast<const void*>(f32) : D(t);
+          ps.ttype[ps.tn] = q8 ? kk::kTF32 : static_cast<int>(t.type);
           ps.trows[ps.tn] = rows;
           ps.tin[ps.tn] = in;
           ps.ty[ps.tn] = y;
           ps.tys[ps.tn] = ys;
           ++ps.tn;
         };
-        add(L.attn_sink_proj, 0, d_sink, 24, 24);
+        add(L.attn_sink_proj, F.sink_f, 0, d_sink, 24, 24);
         if (!swa) {
-          add(L.attn_k_conv_proj, three ? 1 : 0, d_dyn, 32, 64);
-          add(L.attn_v_conv_proj, three ? 2 : 0, d_dyn + 32, 32, 64);
+          add(L.attn_k_conv_proj, F.kconv_f, three ? 1 : 0, d_dyn, 32, 64);
+          add(L.attn_v_conv_proj, F.vconv_f, three ? 2 : 0, d_dyn + 32, 32, 64);
         }
       }
       const int ni = three ? 3 : 1;
@@ -1767,9 +1775,11 @@ struct Engine::Impl {
     } else if (F.tiny) {
       fs::TinyJobs tj{};
       tj.n = 0;
-      auto add = [&](const TensorRef& t, const float* x, float* y, int rows) {
-        tj.w[tj.n] = D(t);
-        tj.type[tj.n] = static_cast<int>(t.type);
+      auto add = [&](const TensorRef& t, const float* f32, const float* x,
+                     float* y, int rows) {
+        const bool q8 = static_cast<int>(t.type) == kk::kTQ8_0;
+        tj.w[tj.n] = q8 ? static_cast<const void*>(f32) : D(t);
+        tj.type[tj.n] = q8 ? kk::kTF32 : static_cast<int>(t.type);
         tj.x[tj.n] = x;
         tj.y[tj.n] = y;
         tj.rows[tj.n] = rows;
@@ -1777,10 +1787,10 @@ struct Engine::Impl {
         tj.ys[tj.n] = (y == d_sink) ? 24 : 64;
         ++tj.n;
       };
-      add(L.attn_sink_proj, iq, d_sink, 24);
+      add(L.attn_sink_proj, F.sink_f, iq, d_sink, 24);
       if (!swa) {
-        add(L.attn_k_conv_proj, ik, dynK, 32);
-        add(L.attn_v_conv_proj, iv, dynV, 32);
+        add(L.attn_k_conv_proj, F.kconv_f, ik, dynK, 32);
+        add(L.attn_v_conv_proj, F.vconv_f, iv, dynV, 32);
       }
       fs::Tiny(ds, tj, nb);
     } else {
