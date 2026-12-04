@@ -14,6 +14,12 @@ bool ProbeFlashNextGguf(const core::GgufReader& reader) {
   if (architecture != "qwen4exp") {
     return false;
   }
+  // Qwen4-35B-A3B shares the architecture at a 2048-wide stream and has its
+  // own extension (src/models/qwen4_35b_a3b); claim only this model's width.
+  const auto width = reader.GetMetadataUint32("qwen4exp.embedding_length");
+  if (width.has_value() && *width != 2560) {
+    return false;
+  }
   const auto block_count = reader.GetMetadataUint32("qwen4exp.block_count");
   const auto nextn_layers =
       reader.GetMetadataUint32("qwen4exp.nextn_predict_layers").value_or(0);

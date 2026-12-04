@@ -53,7 +53,8 @@ public:
   /// table to `vocab_size` ids (when nonzero) as GGUF conversions do. Special
   /// tokens, pre-tokenizer and BOS/EOS/padding match CreateFromGguf on the
   /// GGUF conversion of the same tokenizer. Only the Qwen3.5 pipeline (NFC,
-  /// its split, byte-level BPE with default options) is accepted; any other
+  /// its split, byte-level BPE with default options) and the Qwen4 one (no
+  /// normalizer, the same split, `ignore_merges`) are accepted; any other
   /// file, or ids at or past `vocab_size`, fails with `error_msg` set.
   [[nodiscard]] static std::unique_ptr<QwenTokenizer> CreateFromTokenizerJson(
       std::string_view text, std::size_t vocab_size,
@@ -108,6 +109,10 @@ private:
     kNone,
     kQwen35,
     kQwen3,
+    /// The Qwen3.5 split without NFC, and a piece that is a vocabulary entry
+    /// is that entry (Qwen4's tiktoken encoder; tokenizer.json
+    /// `ignore_merges`).
+    kQwen4,
   };
 
   struct PairHash {
