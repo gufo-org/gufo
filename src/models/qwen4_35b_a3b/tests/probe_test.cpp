@@ -3,6 +3,7 @@
 // model's extension, whatever the provider order.
 #include "src/models/qwen4_35b_a3b/probe.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "src/models/qwen4_35b_a3b/cpu_ops.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace {
 
@@ -72,17 +76,40 @@ Claims Probe(std::uint32_t width, GgmlType type,
   return {gufo::models::qwen4_35b_a3b::ProbeQwen4Gguf(*reader)};
 }
 
+void CheckIq4XsExpertRow() {
+  using namespace gufo::models::qwen4_35b_a3b;
+  std::array<gufo::quant::block_iq4_xs, 4> blocks{};
+  // Expert 1, row 1. Its first sub-block has a scale of (33 - 32) * 1.
+  blocks[3].d = 0x3c00;
+  blocks[3].scales_h = 2;
+  blocks[3].scales_l[0] = 1;
+  blocks[3].qs[0] = 0xf0;
+  const TensorRef experts{.data = blocks.data(),
+                          .type = GgmlType::kIQ4_XS,
+                          .cols = 256,
+                          .rows = 2,
+                          .experts = 2,
+                          .name = "experts"};
+  std::array<float, 256> values{};
+  cpu::DequantizeRow(experts, 1, 1, values.data());
+  Require(values[0] == -127 && values[16] == 113,
+          "IQ4_XS expert and row strides select both nibbles of the intended "
+          "block");
+}
+
 }  // namespace
 
 int main() {
   try {
-    for (const auto type : {GgmlType::kQ5_K, GgmlType::kQ6_K}) {
+    CheckIq4XsExpertRow();
+    for (const auto type :
+         {GgmlType::kQ5_K, GgmlType::kQ6_K, GgmlType::kIQ4_XS}) {
       const auto qwen4 = Probe(2048, type);
       Require(qwen4.qwen4, "the 2048-wide geometry is claimed");
       Require(!Probe(2560, type).qwen4,
               "Flash-Next's 2560-wide geometry is left to its extension");
     }
-    const auto unsupported = Probe(2048, GgmlType::kIQ4_XS);
+    const auto unsupported = Probe(2048, GgmlType::kQ4_0);
     Require(!unsupported.qwen4,
             "an expert format the engine cannot load is not claimed");
     if (const char* path = std::getenv("GUFO_QWEN4_GGUF")) {
@@ -91,6 +118,9 @@ int main() {
       Require(reader != nullptr, error.c_str());
       Require(gufo::models::qwen4_35b_a3b::ProbeQwen4Gguf(*reader),
               "the Qwen4-35B-A3B GGUF is claimed");
+      const auto weights =
+          gufo::models::qwen4_35b_a3b::ModelWeights::Bind(*reader, &error);
+      Require(weights.has_value(), error.c_str());
     }
     const auto other = Probe(2048, GgmlType::kQ5_K, "qwen35");
     Require(!other.qwen4, "another architecture is not claimed");
