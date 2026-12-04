@@ -1285,11 +1285,12 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                            hipStream_t stream) {
   GGML_ASSERT(tokens > 0 && tokens <= MMVQ_MAX_ROUTED_BATCH);
   if (tokens > MMVQ_MAX_BATCH_SIZE) {
-    GGML_ASSERT(type == GGML_TYPE_Q4_K && groups && experts_used <= 32);
+    GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q8_0) && groups &&
+                experts_used <= 32);
     group_moe_batch_split<<<(tokens * experts_used + 127) / 128, 128, 0,
                             stream>>>(ids, groups, tokens, experts_used);
-    mul_mat_vec_moe_batch_wave32_split(gate, up, input, groups, output, k, rows,
-                                       tokens, experts_used, input_stride,
+    mul_mat_vec_moe_batch_wave32_split(gate, up, type, input, groups, output, k,
+                                       rows, tokens, experts_used, input_stride,
                                        stream);
     return;
   }

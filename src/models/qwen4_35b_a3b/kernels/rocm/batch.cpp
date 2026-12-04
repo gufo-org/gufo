@@ -920,8 +920,9 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                        error) ||
       !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
     return false;
-  if (l.ffn_gate_exps.type == core::GgmlType::kQ4_K &&
-      l.ffn_up_exps.type == core::GgmlType::kQ4_K) {
+  if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
+       l.ffn_gate_exps.type == core::GgmlType::kQ8_0) &&
+      l.ffn_up_exps.type == l.ffn_gate_exps.type) {
     const bool reuse_q8 =
         q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the
