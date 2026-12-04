@@ -26,6 +26,7 @@ Non-Nix builds must retain the notices of the versions they actually distribute.
 | Loom / hrx-system | `libloom_text_embed`, loaded at run time by the loom extension; built from source with the third-party libraries its `MODULE.cmake.lock` pins, linked statically; [license](https://github.com/ROCm/hrx-system/blob/e2c41a720363911c04606ce0f4417e2d55630352/LICENSE), installed beside the library | `Apache-2.0 WITH LLVM-exception` | v0.3.0 (`e2c41a720363911c04606ce0f4417e2d55630352`); `src/models/loom/runtime.cmake`, `.devops/nix/hrx/loom-runtime.nix` | [ROCm/hrx-system](https://github.com/ROCm/hrx-system) |
 | loom-gufo-extension | Adapted loom extension, embedding library and tools (`src/models/loom`); [license](src/models/loom/LICENSE) | `MIT` | 0.3.6 (`683a9bf7e4190df1376d27e55c4e0a53f2fa53d1`) | [loom-fun/loom-gufo-extension](https://github.com/loom-fun/loom-gufo-extension) |
 | inkling2-gufo | Adapted Inkling 2 Mini engine, kernels, tokenizer, chat template, tool dialect and vision encoder (`src/models/inkling2`); [license](src/models/inkling2/LICENSE.inkling2), [notices](src/models/inkling2/THIRD_PARTY.md) | `MIT` | 0.1.2 (`8bb6cd5eaa76c3aa27c74ca005622735aa294a98`) | [headbouyJB/inkling2-gufo](https://github.com/headbouyJB/inkling2-gufo) |
+| ds41-gufo-extension | Adapted DeepSeek V4.1 Flash engine, kernels, expert streaming, DSpark, vision and tools (`src/models/deepseek41flash`); [license](src/models/deepseek41flash/LICENSE.deepseek41flash), [provenance](src/models/deepseek41flash/UPSTREAM.md) | `MIT` | 0.7.0 (`235c69c58511f8053d11a1f8cf68f6b5d85c7060`) | [franzmoca/ds41-gufo-extension](https://github.com/franzmoca/ds41-gufo-extension) |
 | mlir-aie (IRON) | Adapted NPU GEMM core kernel (`src/platform/npu/kernels/bfpgemm/bfpgemm.cc`) and vendored kernel headers (`src/platform/npu/kernels/bfpgemm/vendor/`); its Python toolchain compiles the NPU designs at build time | `Apache-2.0 WITH LLVM-exception AND MIT` | 1.4.5; `.devops/nix/iron` | [Xilinx/mlir-aie](https://github.com/Xilinx/mlir-aie) |
 | httparse (Rust crate) | Statically linked; HTTP request heads | `MIT OR Apache-2.0` | 1.10.1; Cargo.lock | [seanmonstar/httparse](https://github.com/seanmonstar/httparse) |
 | hyper, hyper-util, http-body-util, http (Rust crates) | Statically linked; HTTP/1.1 server transport and client | `MIT` (`http`: `MIT OR Apache-2.0`) | 1.6.0, 0.1.14, 0.1.3, 1.3.1; Cargo.lock | [hyperium/hyper](https://github.com/hyperium/hyper) |
@@ -50,15 +51,19 @@ Non-Nix builds must retain the notices of the versions they actually distribute.
 | ccv TensorOps ancestry | Attribution retained through h3.c | `BSD-3-Clause` | h3.c pin above | [liuliu/ccv](https://github.com/liuliu/ccv) |
 
 Upstream license texts are retained in `licenses/` and
-[src/models/deepseek_v4_flash/LICENSE.ds4](src/models/deepseek_v4_flash/LICENSE.ds4)
-and [src/models/inkling2/LICENSE.inkling2](src/models/inkling2/LICENSE.inkling2).
+[src/models/deepseek_v4_flash/LICENSE.ds4](src/models/deepseek_v4_flash/LICENSE.ds4),
+[src/models/inkling2/LICENSE.inkling2](src/models/inkling2/LICENSE.inkling2),
+[src/models/deepseek41flash/LICENSE.deepseek41flash](src/models/deepseek41flash/LICENSE.deepseek41flash)
+and [src/models/deepseek41flash/LICENSE.ds4](src/models/deepseek41flash/LICENSE.ds4).
 CMake installs these with `LICENSE`, `NOTICE` and this inventory under
 `share/licenses/gufo`. Preserve embedded copyright notices when modifying
 adapted code. Model-private changes and import boundaries are recorded in the
 [DS4 provenance](src/models/deepseek_v4_flash/UPSTREAM.md),
 [DS4 HIP import](src/models/deepseek_v4_flash/kernels/rocm/mmq/VENDOR.md),
 [qwen4exp HIP import](src/families/qwen/qwen4exp_mmq/VENDOR.md),
-[Inkling 2 Mini import](src/models/inkling2/THIRD_PARTY.md)
+[Inkling 2 Mini import](src/models/inkling2/THIRD_PARTY.md),
+[DeepSeek V4.1 Flash provenance](src/models/deepseek41flash/UPSTREAM.md),
+[DeepSeek V4.1 Flash HIP import](src/models/deepseek41flash/kernels/rocm/mmq/VENDOR.md)
 and [H3 quality record](docs/internal/models/minimax-h3/QUALITY.md).
 
 This software is based in part on the work of the Independent JPEG Group.

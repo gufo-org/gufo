@@ -232,6 +232,7 @@
     }
   },
   "licenses": [
+    "src/models/deepseek41flash/LICENSE.deepseek41flash",
     "src/models/deepseek41flash/LICENSE.ds4"
   ],
   "production_paths": {
