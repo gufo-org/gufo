@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <string>
 
+#include "src/models/qwen38_flash_next/traits.hpp"
+
 namespace gufo::models::qwen38_flash_next {
 
 bool ProbeFlashNextGguf(const core::GgufReader& reader) {
@@ -59,7 +61,7 @@ bool ProbeFlashNextGguf(const core::GgufReader& reader) {
 }
 
 std::optional<sampling::TextSamplingDefaults> FlashNextSamplingDefaults() {
-  return sampling::PresetDefaults(sampling::TextModelPreset::kQwen38);
+  return Traits().SamplingDefaults();
 }
 
 std::optional<sampling::TextSamplingDefaults> FlashNextSamplingDefaults(

@@ -16,10 +16,10 @@
 #include <iostream>
 #include <memory>
 
-namespace fn = gufo::ext::qwen::flash_next;
+namespace fn = gufo::ext::qwen::qwen4exp;
 
 int main() {
-  const auto source = fn::CreateGgufWeightSource();
+  const auto source = fn::CreateGgufWeightSource("Qwen3.8-Flash-Next");
   fn::Stages stages;
   if (source == nullptr || source->Probe("/nonexistent/flash-next.gguf") ||
       stages.Hooks() != fn::kNoStageHooks ||
@@ -27,7 +27,7 @@ int main() {
     std::cerr << "the public Flash-Next defaults changed\n";
     return EXIT_FAILURE;
   }
-  gufo::models::qwen38_flash_next::Config config;
+  gufo::models::qwen4exp::Config config;
   std::string error;
   if (fn::Config::Validated(config, true, &error) || error.empty()) {
     std::cerr << "Config::Validated accepted an empty configuration\n";

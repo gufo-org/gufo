@@ -74,7 +74,7 @@ Run `python3 docs/patches/batched-hc-q8-upstream-data/check.py` for archive inte
 and recorded-coverage checks; this does not rerun the GPU test.
 
 The bundle's `configure-v3.json` records the canonical CMake configuration. Build
-`qwen38_flash_next_hc_mix_ops_test`, then run CTest with
+`qwen4exp_hc_mix_ops_test`, then run CTest with
 `-R '^qwen38_flash_next.hc_mix_ops$' --output-on-failure`.
 The external `build-tp1.py`, corrected `tp1-link-fix-commands.json`, `run-tp1.py` and
 `analyze.py` retain the diagnostic replay procedure and fixed-plan limitation.

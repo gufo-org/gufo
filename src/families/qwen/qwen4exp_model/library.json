@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "qwen4exp_model",
+  "target": "gufo_qwen_qwen4exp_model",
+  "kind": "static",
+  "purpose": "Host model layer of the qwen4exp architecture (Qwen3.8-Flash-Next, Qwen4-35B-A3B): Config and kernel Geometry, YaRN RoPE scaling, GGUF weight binding, the PLE n-gram table, the ModelTraits interface models derive from, and the CPU float reference (gufo_qwen_qwen4exp_reference). Reaches no HIP.",
+  "depends": [
+    "draft_vocab",
+    "text",
+    "vision"
+  ]
+}
