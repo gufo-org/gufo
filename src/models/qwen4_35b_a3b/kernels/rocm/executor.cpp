@@ -28,6 +28,7 @@
 
 #include "q4n_mmq.h"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/dflash2.hpp"
+#include "src/models/qwen4_35b_a3b/kernels/rocm/halowire_moe_q8.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 
 namespace gufo::models::qwen4_35b_a3b::rocm {
@@ -1276,6 +1277,14 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->wide_mixer_ = c.hc_count == 4 && c.hidden_size % 32 == 0 &&
                    !model.layers().empty() &&
                    model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0;
+  e->halowire_moe_scratch_bytes_ = HalowireMoeQ8ScratchBytes(
+      static_cast<int>(kVecBatch), static_cast<int>(c.hidden_size),
+      static_cast<int>(c.expert_ff), static_cast<int>(c.num_experts_used));
+  e->halowire_moe_scratch_ =
+      Alloc<std::uint8_t>(a, e->halowire_moe_scratch_bytes_, error_msg);
+  if (e->halowire_moe_scratch_ == nullptr) {
+    return nullptr;
+  }
   if (model.has_mtp() || e->dflash2()) {
     s.mtp_argmax = Alloc<ArgmaxCandidate>(a, kArgmaxParts, error_msg);
     // The draft token and its confidence (float bits), one host transfer.
@@ -4100,6 +4109,16 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
+  } else if (n_tokens <= kVecBatch && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
+             l.ffn_up_exps.type == GgmlType::kQ8_0 &&
+             l.ffn_down_exps.type == GgmlType::kQ8_0 &&
+             HalowireMoeQ8DecodeRouted(
+                 l.ffn_gate_exps.data, l.ffn_up_exps.data, l.ffn_down_exps.data,
+                 x, s_.ids, s_.gate_e, s_.down_e, halowire_moe_scratch_,
+                 halowire_moe_scratch_bytes_, static_cast<int>(c.hidden_size),
+                 static_cast<int>(c.expert_ff), static_cast<int>(n_tokens),
+                 static_cast<int>(used), stream_)) {
+    // Completed via WGP-mode wave32 Q8_0 routed MoE decode kernel.
   } else {
     if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
                       n_tokens, used, error_msg)) {

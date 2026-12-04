@@ -109,6 +109,7 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
       kernels/rocm/draft_head.hip.cpp
       kernels/rocm/w8a8_wave64.hip
       kernels/rocm/dflash2.hip
+      kernels/rocm/halowire_moe_q8.hip.cpp
   )
   set_source_files_properties(${Q4N_ROCM_DIR}/w8a8_wave64.hip
     PROPERTIES COMPILE_OPTIONS "-mwavefrontsize64")
