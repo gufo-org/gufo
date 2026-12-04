@@ -565,7 +565,7 @@ __device__ __forceinline__ void PromptWalk(typename Tile<kTok>::Lds& s,
   }
 }
 
-// grid.x = (ff / 128) * items.
+// grid.x = (ff / 128) * items. 128-token items write the down input in f16.
 template<int NB, int kTok>
 __global__ __launch_bounds__(kThreads) void GateUpPromptKernel(
     I4rExpertArgs a) {
@@ -647,8 +647,13 @@ __global__ __launch_bounds__(kThreads) void GateUpPromptKernel(
           std::size_t(a.group_slots[it.first + 32 * half + t]) * a.ff +
           tile * 128;
 #pragma unroll
-      for (int j = 0; j < 4; ++j)
-        a.gate_part[o + lane + 32 * j] = g[j];
+      for (int j = 0; j < 4; ++j) {
+        if constexpr (kTok == 128)
+          reinterpret_cast<_Float16*>(a.gate_part)[o + lane + 32 * j] =
+              static_cast<_Float16>(g[j]);
+        else
+          a.gate_part[o + lane + 32 * j] = g[j];
+      }
     }
   }
 }
@@ -673,27 +678,43 @@ __device__ __forceinline__ void DownPromptBody(const I4rExpertArgs& a,
       st < it.n_tok ? std::size_t(a.group_slots[it.first + st]) * NB * 128 + c0
                     : ~std::size_t{0};
   v8f acc[2][T::kGroups];
-  PromptWalk<NB, kTok, kFull, std::array<float4, 8>>(
-      s, rows, acc, it.n_groups,
-      [&](int g, std::array<float4, 8>& v) {
+  if constexpr (kTok == 128) {
+    const auto* rows16 = reinterpret_cast<const _Float16*>(a.gate_part);
+    PromptWalk<NB, kTok, kFull, std::array<u32x4, 4>>(
+        s, rows, acc, it.n_groups,
+        [&](int g, std::array<u32x4, 4>& v) {
 #pragma unroll
-        for (int q = 0; q < 8; ++q)
-          v[q] = din != ~std::size_t{0}
-                     ? reinterpret_cast<const float4*>(a.gate_part + din +
-                                                       g * T::kStage)[q]
-                     : float4{};
-      },
-      [&](int buf, const std::array<float4, 8>& v) {
-        _Float16 h[32];
+          for (int q = 0; q < 4; ++q)
+            v[q] = din != ~std::size_t{0} ? reinterpret_cast<const u32x4*>(
+                                                rows16 + din + g * T::kStage)[q]
+                                          : u32x4{};
+        },
+        [&](int buf, const std::array<u32x4, 4>& v) {
+          __builtin_memcpy(&s.b[buf][st][c0], v.data(), 64);
+        });
+  } else {
+    PromptWalk<NB, kTok, kFull, std::array<float4, 8>>(
+        s, rows, acc, it.n_groups,
+        [&](int g, std::array<float4, 8>& v) {
 #pragma unroll
-        for (int q = 0; q < 8; ++q) {
-          h[4 * q] = static_cast<_Float16>(v[q].x);
-          h[4 * q + 1] = static_cast<_Float16>(v[q].y);
-          h[4 * q + 2] = static_cast<_Float16>(v[q].z);
-          h[4 * q + 3] = static_cast<_Float16>(v[q].w);
-        }
-        __builtin_memcpy(&s.b[buf][st][c0], h, 64);
-      });
+          for (int q = 0; q < 8; ++q)
+            v[q] = din != ~std::size_t{0}
+                       ? reinterpret_cast<const float4*>(a.gate_part + din +
+                                                         g * T::kStage)[q]
+                       : float4{};
+        },
+        [&](int buf, const std::array<float4, 8>& v) {
+          _Float16 h[32];
+#pragma unroll
+          for (int q = 0; q < 8; ++q) {
+            h[4 * q] = static_cast<_Float16>(v[q].x);
+            h[4 * q + 1] = static_cast<_Float16>(v[q].y);
+            h[4 * q + 2] = static_cast<_Float16>(v[q].z);
+            h[4 * q + 3] = static_cast<_Float16>(v[q].w);
+          }
+          __builtin_memcpy(&s.b[buf][st][c0], h, 64);
+        });
+  }
 #pragma unroll
   for (int i = 0; i < 2; ++i)
 #pragma unroll
