@@ -1,3 +1,4 @@
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -13,7 +14,6 @@
 #include <string>
 #include <vector>
 
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 #include "src/models/qwen38_flash_next/mtp_sampling.hpp"
@@ -637,12 +637,13 @@ void CheckQ4KDraftHead() {
   CheckHip(hipMemset(ids.get(), 0, kTokens * sizeof(std::int32_t)),
            "draft head ids");
   if (qwen4exp_mmq_moe_vec(12, device_q4.get(), device_x.get(), ids.get(),
-                      batch.get(), kRows, kCols, kTokens, 1, 1, nullptr) != 0)
+                           batch.get(), kRows, kCols, kTokens, 1, 1,
+                           nullptr) != 0)
     throw std::runtime_error("batched Q4_K draft head projection");
   for (int t = 0; t < kTokens; ++t)
     if (qwen4exp_mmq_moe_vec(12, device_q4.get(), device_x.get() + t * kCols,
-                        ids.get(), single.get() + t * kRows, kRows, kCols, 1, 1,
-                        1, nullptr) != 0)
+                             ids.get(), single.get() + t * kRows, kRows, kCols,
+                             1, 1, 1, nullptr) != 0)
       throw std::runtime_error("single-row Q4_K draft head projection");
   std::vector<float> batched(std::size_t{kTokens} * kRows);
   std::vector<float> rows(batched.size());
@@ -660,8 +661,8 @@ void CheckQ4KDraftHead() {
   const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(kTokens, kCols) / kTokens;
   auto device_q8_1 = Allocate<std::uint8_t>(q8_row * kTokens);
   auto dense = Allocate<float>(std::size_t{kTokens} * kRows);
-  if (qwen4exp_mmq_quantize_q8_1(device_x.get(), device_q8_1.get(), kTokens, kCols,
-                            nullptr) != 0)
+  if (qwen4exp_mmq_quantize_q8_1(device_x.get(), device_q8_1.get(), kTokens,
+                                 kCols, nullptr) != 0)
     throw std::runtime_error("draft head input quantization");
   std::vector<float> got(std::size_t{kTokens} * kRows);
   for (int width = 1; width <= kTokens; ++width)
@@ -751,20 +752,21 @@ void CheckQ4KSketch() {
     CheckHip(hipMemcpy(device_x.get(), x.data(), kCols * sizeof(float),
                        hipMemcpyHostToDevice),
              "sketch input");
-    if (qwen4exp_mmq_quantize_q8_1(device_x.get(), x_q8.get(), 1, kCols, nullptr) !=
-            0 ||
-        qwen4exp_mmq_q4_K_dense_vec_preq(device_q4.get(), x_q8.get(), exact.get(),
-                                    kRows, 1, kCols, nullptr) != 0 ||
-        qwen4exp_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
-                                     row_scales.get(), device_q4.get(),
-                                     x_q8.get(), approx.get(), counters.get(),
-                                     kRows, kCols, -INFINITY, nullptr) != 0)
+    if (qwen4exp_mmq_quantize_q8_1(device_x.get(), x_q8.get(), 1, kCols,
+                                   nullptr) != 0 ||
+        qwen4exp_mmq_q4_K_dense_vec_preq(device_q4.get(), x_q8.get(),
+                                         exact.get(), kRows, 1, kCols,
+                                         nullptr) != 0 ||
+        qwen4exp_mmq_q4_K_sketch_vec_preq(
+            codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+            x_q8.get(), approx.get(), counters.get(), kRows, kCols, -INFINITY,
+            nullptr) != 0)
       throw std::runtime_error("sketch reference projections");
     for (int pass = 0; pass < 2; ++pass) {
-      if (qwen4exp_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
-                                       row_scales.get(), device_q4.get(),
-                                       x_q8.get(), mixed.get(), counters.get(),
-                                       kRows, kCols, kMargin, nullptr) != 0)
+      if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+              codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+              x_q8.get(), mixed.get(), counters.get(), kRows, kCols, kMargin,
+              nullptr) != 0)
         throw std::runtime_error("sketch projection");
       CheckHip(hipMemcpy(pass == 0 ? m.data() : again.data(), mixed.get(),
                          kRows * sizeof(float), hipMemcpyDeviceToHost),
@@ -798,10 +800,10 @@ void CheckQ4KSketch() {
       norm += double(e[r]) * e[r];
     }
     // An unbounded margin rescores every row, 32 per wave.
-    if (qwen4exp_mmq_q4_K_sketch_vec_preq(codes.get(), scales.get(),
-                                     row_scales.get(), device_q4.get(),
-                                     x_q8.get(), mixed.get(), counters.get(),
-                                     kRows, kCols, INFINITY, nullptr) != 0)
+    if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+            codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+            x_q8.get(), mixed.get(), counters.get(), kRows, kCols, INFINITY,
+            nullptr) != 0)
       throw std::runtime_error("sketch projection, every row");
     CheckHip(hipMemcpy(again.data(), mixed.get(), kRows * sizeof(float),
                        hipMemcpyDeviceToHost),

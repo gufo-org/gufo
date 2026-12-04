@@ -1,5 +1,6 @@
 // Independent scalar MTP oracle and model-level cost calibration.
 // Reports aggregate errors only; no generated logit fixtures.
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -14,13 +15,12 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/text/tokenizer.hpp"
 #include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
+#include "src/families/qwen/qwen4exp_model/reference.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
 #include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
-#include "src/families/qwen/qwen4exp_model/reference.hpp"
 
 namespace q = gufo::models::qwen38_flash_next;
 namespace {
@@ -209,11 +209,11 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
       Hip(hipMemcpyAsync(head_input, gpu.head.data(),
                          gpu.head.size() * sizeof(float), hipMemcpyHostToDevice,
                          stream));
-      Require(qwen4exp_mmq_quantize_q8_1(head_input, quantized, 1, c.hidden_size,
-                                    stream) == 0 &&
-                  qwen4exp_mmq_q8_0_dense_vec_preq(device.output().data, nullptr,
-                                              quantized, logits, c.vocab_size,
-                                              1, c.hidden_size, stream) == 0,
+      Require(qwen4exp_mmq_quantize_q8_1(head_input, quantized, 1,
+                                         c.hidden_size, stream) == 0 &&
+                  qwen4exp_mmq_q8_0_dense_vec_preq(
+                      device.output().data, nullptr, quantized, logits,
+                      c.vocab_size, 1, c.hidden_size, stream) == 0,
               "full Q8 oracle projection failed");
       Hip(hipMemcpyAsync(all_logits.data(), logits,
                          all_logits.size() * sizeof(float),

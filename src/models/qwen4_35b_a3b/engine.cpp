@@ -13,11 +13,11 @@
 #include <type_traits>
 
 #include "src/models/qwen4_35b_a3b/continuation_hooks.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/device_model.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/executor.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_sampling.hpp"
-#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/stages.hpp"
 #include "src/models/qwen4_35b_a3b/traits.hpp"
 #include "src/models/qwen4_35b_a3b/weight_source.hpp"

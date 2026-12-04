@@ -19,10 +19,10 @@
 #include <string>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_model/reference.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen38_flash_next/family.hpp"
-#include "src/families/qwen/qwen4exp_model/reference.hpp"
 
 namespace q = gufo::models::qwen38_flash_next;
 

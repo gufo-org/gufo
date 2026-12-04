@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/vision/prompt.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/families/qwen/vision/prompt.hpp"
 
 namespace gufo::models::qwen4exp {
 

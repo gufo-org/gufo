@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/family.hpp"
+#include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 
 namespace q = gufo::models::qwen4_35b_a3b::rocm;
 namespace {

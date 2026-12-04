@@ -11,8 +11,8 @@ namespace {
 
 using core::GgmlType;
 
-constexpr GgmlType kDense[] = {GgmlType::kQ8_0, GgmlType::kBF16,
-                               GgmlType::kF16, GgmlType::kF32};
+constexpr GgmlType kDense[] = {GgmlType::kQ8_0, GgmlType::kBF16, GgmlType::kF16,
+                               GgmlType::kF32};
 constexpr GgmlType kInject[] = {GgmlType::kF32, GgmlType::kQ8_0,
                                 GgmlType::kBF16};
 constexpr GgmlType kF32Only[] = {GgmlType::kF32};

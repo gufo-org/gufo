@@ -92,8 +92,8 @@ struct YarnRope {
 
 /// Frequency multiplier of rotary pair `pair`: 1 below `low`, 1 / factor
 /// from `high`, linear between (HF `linear_ramp_factor`).
-QWEN4EXP_HOST_DEVICE inline float YarnPairMultiplier(const YarnRope& yarn,
-                                                std::uint32_t pair) noexcept {
+QWEN4EXP_HOST_DEVICE inline float YarnPairMultiplier(
+    const YarnRope& yarn, std::uint32_t pair) noexcept {
   const float width = yarn.high - yarn.low;
   const float span = width > 0.001F ? width : 0.001F;
   float ramp = (static_cast<float>(pair) - yarn.low) / span;

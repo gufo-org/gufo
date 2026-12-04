@@ -14,7 +14,8 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {
-using namespace ::gufo::models::qwen4exp;  // NOLINT(google-build-using-namespace)
+using namespace ::gufo::models::
+    qwen4exp;  // NOLINT(google-build-using-namespace)
 }  // namespace gufo::models::qwen4_35b_a3b
 
 #endif  // GUFO_MODELS_QWEN4_35B_A3B_FAMILY_HPP_

@@ -31,9 +31,9 @@
 #include "src/models/qwen38_flash_next/continuation_adapter.hpp"
 #include "src/models/qwen38_flash_next/continuation_identity.hpp"
 #include "src/models/qwen38_flash_next/engine.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 #include "src/models/qwen38_flash_next/probe.hpp"
-#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/stages.hpp"
 #include "src/models/qwen38_flash_next/traits.hpp"
 #include "src/models/qwen38_flash_next/weight_source.hpp"
@@ -333,7 +333,8 @@ public:
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
     return {
         .model_id = model_->ModelName(),
-        .state_abi = std::string(models::qwen38_flash_next::Traits().state_abi()),
+        .state_abi =
+            std::string(models::qwen38_flash_next::Traits().state_abi()),
         .max_context = max_context_,
         .capabilities =
             TextRunnerCapabilities{

@@ -53,6 +53,7 @@ gufo_extension_target(
     gufo_cache_hip
     gufo::qwen_family
     gufo_qwen_qwen4exp_mmq
+    gufo_qwen_qwen4exp_kernels
     gufo_compare
     hip::host
     roc::hipblas
@@ -64,6 +65,7 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
   gufo_extension_hip_sources(gufo_qwen4_35b_a3b_hip
     SOURCES
       kernels/rocm/kernels.hip.cpp
+      kernels/rocm/model_ops.hip.cpp
       kernels/rocm/draft_head.hip.cpp
       kernels/rocm/w8a8_wave64.hip
       kernels/rocm/dflash2.hip

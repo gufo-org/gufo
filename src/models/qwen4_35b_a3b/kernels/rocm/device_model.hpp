@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen4_35b_a3b/primitives.hpp"
 #include "src/models/qwen4_35b_a3b/family.hpp"
+#include "src/models/qwen4_35b_a3b/primitives.hpp"
 
 namespace gufo::ext::qwen::qwen4 {
 class WeightSource;

@@ -1,3 +1,4 @@
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -13,7 +14,6 @@
 #include <vector>
 
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 
 namespace {
 
@@ -121,8 +121,9 @@ Maps Build(const std::vector<std::int32_t>& ids, int n_tokens, int n_used,
            "upload");
   CheckHip(hipMemset(d_src1, 0, rows * 4), "memset");
   CheckHip(hipMemset(d_dst, 0, rows * 4), "memset");
-  if (qwen4exp_mmq_build_ids_maps(d_ids, d_src1, d_dst, d_bounds, kExperts, n_tokens,
-                             n_used, 1, si1, sis1, nullptr) != 0) {
+  if (qwen4exp_mmq_build_ids_maps(d_ids, d_src1, d_dst, d_bounds, kExperts,
+                                  n_tokens, n_used, 1, si1, sis1,
+                                  nullptr) != 0) {
     throw std::runtime_error("id map build failed");
   }
   CheckHip(hipDeviceSynchronize(), "id maps");

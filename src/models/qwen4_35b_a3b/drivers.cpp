@@ -31,8 +31,8 @@
 #include "gufo/ext/text.hpp"
 #include "src/models/qwen4_35b_a3b/bench_yarn.hpp"
 #include "src/models/qwen4_35b_a3b/engine.hpp"
-#include "src/models/qwen4_35b_a3b/probe.hpp"
 #include "src/models/qwen4_35b_a3b/family.hpp"
+#include "src/models/qwen4_35b_a3b/probe.hpp"
 #include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen4_35b_a3b {

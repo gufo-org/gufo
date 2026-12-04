@@ -14,7 +14,8 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 
 namespace gufo::models::qwen38_flash_next {
-using namespace ::gufo::models::qwen4exp;  // NOLINT(google-build-using-namespace)
+using namespace ::gufo::models::
+    qwen4exp;  // NOLINT(google-build-using-namespace)
 }  // namespace gufo::models::qwen38_flash_next
 
 #endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_FAMILY_HPP_

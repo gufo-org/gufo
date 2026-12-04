@@ -24,9 +24,9 @@
 #include <utility>
 #include <vector>
 
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/device_model.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
-#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/platform/os/fs.hpp"
 #include "tests/support/temporary_directory.hpp"
 

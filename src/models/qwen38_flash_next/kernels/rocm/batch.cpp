@@ -1,3 +1,5 @@
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -6,7 +8,6 @@
 #include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
 #include <stdexcept>
 
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 #include "src/models/qwen38_flash_next/mtp_sampling.hpp"
@@ -847,8 +848,8 @@ bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
       const auto* input = static_cast<const std::uint8_t*>(base.x_q8t) +
                           qwen4exp_mmq_q8_1_bytes(r, up.cols);
       if (qwen4exp_mmq_q8_0_dense_vec_preq(up.data, gate.data, input,
-                                      out + std::size_t{r} * up.rows, up.rows,
-                                      n, up.cols, stream_) != 0)
+                                           out + std::size_t{r} * up.rows,
+                                           up.rows, n, up.cols, stream_) != 0)
         return Fail(error, "batched gated Q8 projection failed");
     } else {
       UseScratch(RowScratch(base, r));
@@ -894,11 +895,11 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                        l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
                        base.gate_e, c.expert_ff, c.hidden_size, rows,
                        c.num_experts, c.num_experts_used, stream_);
-    if (gu_rc != 0 || qwen4exp_mmq_moe_vec(static_cast<int>(l.ffn_down_exps.type),
-                                      l.ffn_down_exps.data, base.gate_e,
-                                      base.ids, base.down_e, c.hidden_size,
-                                      c.expert_ff, rows * c.num_experts_used,
-                                      c.num_experts, 1, stream_) != 0)
+    if (gu_rc != 0 ||
+        qwen4exp_mmq_moe_vec(
+            static_cast<int>(l.ffn_down_exps.type), l.ffn_down_exps.data,
+            base.gate_e, base.ids, base.down_e, c.hidden_size, c.expert_ff,
+            rows * c.num_experts_used, c.num_experts, 1, stream_) != 0)
       return Fail(error, "batched routed vector projection failed");
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,

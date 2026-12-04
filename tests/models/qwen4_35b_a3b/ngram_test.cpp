@@ -1,6 +1,4 @@
 // PLE n-gram hashing and disk row reads, checked without the model.
-#include "src/models/qwen4_35b_a3b/family.hpp"
-
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -16,6 +14,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_model/ngram_remainder.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/platform/os/fs.hpp"
 #include "tests/support/temporary_directory.hpp"
 
@@ -203,7 +202,7 @@ void TestBf16Bits() {
 // platform read path must return exactly those values, duplicates included.
 void TestTable() {
   const std::filesystem::path path =
-      std::filesystem::temp_directory_path() / "qwen38_ngram_test.bin";
+      std::filesystem::temp_directory_path() / "qwen4_35b_a3b_ngram_test.bin";
   const std::uint32_t dim = 160;
   const std::uint64_t rows = 2049;
   const std::uint64_t offset = 4096 + 90;  // deliberately unaligned
@@ -347,7 +346,7 @@ void TestTable() {
 // cached gather and a mixed cached/disk gather, including duplicate slots.
 void TestQuantizedRows() {
   const auto path =
-      std::filesystem::temp_directory_path() / "qwen38_ngram_iq4.bin";
+      std::filesystem::temp_directory_path() / "qwen4_35b_a3b_ngram_iq4.bin";
   constexpr std::uint32_t dim = 160;
   constexpr std::uint32_t rows = 129;
   constexpr std::uint64_t offset = 4096 + 90;
@@ -411,7 +410,7 @@ void TestQuantizedRows() {
 // same cold, cached and mixed gathers.
 void TestQ8Rows() {
   const auto path =
-      std::filesystem::temp_directory_path() / "qwen38_ngram_q8.bin";
+      std::filesystem::temp_directory_path() / "qwen4_35b_a3b_ngram_q8.bin";
   constexpr std::uint32_t dim = 160;
   constexpr std::uint32_t rows = 129;
   constexpr std::uint64_t offset = 4096 + 90;
@@ -464,8 +463,8 @@ void TestQ8Rows() {
 // Widely spaced rows exercise cache eviction, including simultaneous readers
 // whose compressed rows map to the same bounded-cache slot.
 void TestDistantRows() {
-  const auto path =
-      std::filesystem::temp_directory_path() / "qwen38_ngram_distant.bin";
+  const auto path = std::filesystem::temp_directory_path() /
+                    "qwen4_35b_a3b_ngram_distant.bin";
   constexpr std::uint32_t dim = 160;
   constexpr std::uint32_t stride = 65536;
   constexpr std::uint64_t offset = 4096 + 90;
@@ -557,8 +556,8 @@ void TestReplacedPath() {
 // Gathers attribute every row to the sequence that requested it: copied from
 // a duplicate in the same gather, a row-cache hit or a disk read.
 void TestCounters() {
-  const std::filesystem::path path =
-      std::filesystem::temp_directory_path() / "qwen38_ngram_counters.bin";
+  const std::filesystem::path path = std::filesystem::temp_directory_path() /
+                                     "qwen4_35b_a3b_ngram_counters.bin";
   const std::uint32_t dim = 4;
   const std::uint64_t rows = 4096;
   {

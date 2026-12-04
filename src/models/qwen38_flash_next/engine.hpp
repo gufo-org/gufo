@@ -18,9 +18,9 @@
 #include <string_view>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/dflash2.hpp"
 #include "src/models/qwen38_flash_next/dflash2_policy.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/mtp_policy.hpp"
 
 namespace gufo::core {

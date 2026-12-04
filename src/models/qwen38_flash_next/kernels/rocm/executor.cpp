@@ -1,5 +1,7 @@
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -26,9 +28,9 @@
 #include <typeinfo>
 #include <vector>
 
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/kernels/rocm/dflash2.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
+#include "src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp"
 
 namespace gufo::models::qwen38_flash_next::rocm {
 namespace {
@@ -1169,12 +1171,14 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     slot = Alloc<std::uint8_t>(
         a,
         qwen4exp_mmq_q8_1_bytes(static_cast<int>(kVecBatch),
-                           static_cast<int>(model.max_q8_cols())),
+                                static_cast<int>(model.max_q8_cols())),
         error_msg);
   }
   const auto q8_1 = [&](std::size_t k) {
     return Alloc<std::uint8_t>(
-        a, qwen4exp_mmq_q8_1_bytes(static_cast<int>(kVecBatch), static_cast<int>(k)),
+        a,
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kVecBatch),
+                                static_cast<int>(k)),
         error_msg);
   };
   s.xn_q8_1 = q8_1(hc_dim);
@@ -1183,7 +1187,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   s.gdn_q8_1 = q8_1(c.SsmValueDim());
   s.ctx_q8_1 = q8_1(c.AttentionQDim());
   e->hc_fused_state_ =
-      Alloc<std::uint8_t>(a, HcMixQ8FusedStateBytes(), error_msg);
+      Alloc<std::uint8_t>(a, Ops().hc_mix_q8_fused_state_bytes(), error_msg);
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
@@ -2230,7 +2234,7 @@ bool Executor::Quantize(const float* x, std::uint32_t n_tokens, std::uint32_t k,
   void* slot = s_.x_q8[q8_slot_];
   q8_slot_ ^= 1u;
   if (qwen4exp_mmq_quantize_q8_1(x, slot, static_cast<int>(n_tokens),
-                            static_cast<int>(k), stream_) != 0) {
+                                 static_cast<int>(k), stream_) != 0) {
     AssignError(error_msg, "activation quantization failed");
     return false;
   }
@@ -2369,10 +2373,10 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
     if (!Quantize(x, n_tokens, up.cols, &xq, error_msg)) {
       return false;
     }
-    if (qwen4exp_mmq_q8_0_dense_vec_preq(up.data, gate.data, xq.data, out,
-                                    static_cast<int>(up.rows),
-                                    static_cast<int>(n_tokens),
-                                    static_cast<int>(up.cols), stream_) != 0) {
+    if (qwen4exp_mmq_q8_0_dense_vec_preq(
+            up.data, gate.data, xq.data, out, static_cast<int>(up.rows),
+            static_cast<int>(n_tokens), static_cast<int>(up.cols),
+            stream_) != 0) {
       AssignError(error_msg, "gated Q8_0 GEMV failed");
       return false;
     }
@@ -2443,10 +2447,10 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       Q8Input q;
       if (!Quantize(x, n_tokens, w.cols, &q, error_msg))
         return false;
-      if (qwen4exp_mmq_q4_K_dense_vec_preq(w.data, q.data, out,
-                                      static_cast<int>(w.rows),
-                                      static_cast<int>(n_tokens),
-                                      static_cast<int>(w.cols), stream_) != 0) {
+      if (qwen4exp_mmq_q4_K_dense_vec_preq(
+              w.data, q.data, out, static_cast<int>(w.rows),
+              static_cast<int>(n_tokens), static_cast<int>(w.cols),
+              stream_) != 0) {
         AssignError(error_msg, "Q4_K draft head projection failed");
         return false;
       }
@@ -2454,9 +2458,9 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     }
     if (n_tokens > kDraftHeadRows || s_.draft_head_ids == nullptr ||
         qwen4exp_mmq_moe_vec(static_cast<int>(GgmlType::kQ4_K), w.data, x,
-                        s_.draft_head_ids, out, static_cast<int>(w.rows),
-                        static_cast<int>(w.cols), static_cast<int>(n_tokens), 1,
-                        1, stream_) != 0) {
+                             s_.draft_head_ids, out, static_cast<int>(w.rows),
+                             static_cast<int>(w.cols),
+                             static_cast<int>(n_tokens), 1, 1, stream_) != 0) {
       AssignError(error_msg, "Q4_K draft head projection failed");
       return false;
     }
@@ -2654,21 +2658,25 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
   }
   int rc = -1;
   if (!tiled) {
-    rc = qwen4exp_mmq_moe_vec(static_cast<int>(w.type), w.data, x, ids, out, M, K, T,
-                         E, U, stream_);
+    rc = qwen4exp_mmq_moe_vec(static_cast<int>(w.type), w.data, x, ids, out, M,
+                              K, T, E, U, stream_);
   } else {
     switch (w.type) {
       case GgmlType::kQ4_K:
-        rc = qwen4exp_mmq_q4_K_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q4_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                       stream_);
         break;
       case GgmlType::kQ5_K:
-        rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                       stream_);
         break;
       case GgmlType::kQ5_1:
-        rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                       stream_);
         break;
       case GgmlType::kQ8_0:
-        rc = qwen4exp_mmq_q8_0_moe_raw(w.data, x, ids, out, M, K, T, E, U, stream_);
+        rc = qwen4exp_mmq_q8_0_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                       stream_);
         break;
       default:
         break;
@@ -2718,11 +2726,11 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
     return true;
   }
   if (!ExpertMatrixRows(n_tokens) && same_shape) {
-    if (qwen4exp_mmq_moe_vec(static_cast<int>(a.type), a.data, x, ids, out,
-                        static_cast<int>(a.rows), static_cast<int>(a.cols),
-                        static_cast<int>(n_tokens), static_cast<int>(a.experts),
-                        static_cast<int>(n_used), stream_, b.data,
-                        s_.up_e) != 0) {
+    if (qwen4exp_mmq_moe_vec(
+            static_cast<int>(a.type), a.data, x, ids, out,
+            static_cast<int>(a.rows), static_cast<int>(a.cols),
+            static_cast<int>(n_tokens), static_cast<int>(a.experts),
+            static_cast<int>(n_used), stream_, b.data, s_.up_e) != 0) {
       AssignError(error_msg, "expert vector pair GEMM failed");
       return false;
     }
@@ -2883,7 +2891,8 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           s_.lo,
           s_.lo_q8_1,
           static_cast<std::uint32_t>(
-              qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 * 32),
+              qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(c.hc_low_rank)) / 36 *
+              32),
           fused_inject ? m.inject.f32() : nullptr,
           mixed,
           s_.mixed_q8_1,
@@ -2907,7 +2916,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         mix.moe_k = c.num_experts_used;
         mix.moe_block_out = s_.block_out;
       }
-      if (!HcMixQ8Fused(hc_fused_state_, mix, n_tokens, stream_)) {
+      if (!Ops().hc_mix_q8_fused(hc_fused_state_, mix, n_tokens, stream_)) {
         AssignError(error_msg, "fused HC mixer failed");
         return false;
       }

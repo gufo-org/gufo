@@ -27,11 +27,11 @@
 #include <vector>
 
 #include "src/models/qwen4_35b_a3b/continuation_hooks.hpp"
+#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/blaslt.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/device_model.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
 #include "src/models/qwen4_35b_a3b/mtp_sampling.hpp"
-#include "src/models/qwen4_35b_a3b/family.hpp"
 #include "src/models/qwen4_35b_a3b/stages.hpp"
 
 namespace gufo::models::qwen4_35b_a3b::rocm {

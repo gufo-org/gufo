@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/primitives.hpp"
 #include "src/models/qwen38_flash_next/family.hpp"
+#include "src/models/qwen38_flash_next/primitives.hpp"
 
 namespace gufo::ext::qwen::flash_next {
 class WeightSource;

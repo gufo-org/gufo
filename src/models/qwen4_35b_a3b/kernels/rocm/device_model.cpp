@@ -1,5 +1,6 @@
 #include "src/models/qwen4_35b_a3b/kernels/rocm/device_model.hpp"
 
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -18,7 +19,6 @@
 #include <vector>
 
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen4_35b_a3b/weight_source.hpp"
 
 namespace gufo::models::qwen4_35b_a3b::rocm {

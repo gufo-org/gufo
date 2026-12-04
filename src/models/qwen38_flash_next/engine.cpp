@@ -13,11 +13,11 @@
 #include <type_traits>
 
 #include "src/models/qwen38_flash_next/continuation_hooks.hpp"
+#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/device_model.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/executor.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 #include "src/models/qwen38_flash_next/mtp_sampling.hpp"
-#include "src/models/qwen38_flash_next/family.hpp"
 #include "src/models/qwen38_flash_next/stages.hpp"
 #include "src/models/qwen38_flash_next/traits.hpp"
 #include "src/models/qwen38_flash_next/weight_source.hpp"

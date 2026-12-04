@@ -32,11 +32,11 @@ struct Geometry {
 };
 
 /// Qwen3.8-Flash-Next: 48 layers, 2560 wide, 512 experts.
-inline constexpr Geometry kFlashNextGeometry{48, 2560, 320, 24, 48,
-                                             512, 10, 640, 160};
+inline constexpr Geometry kFlashNextGeometry{48,  2560, 320, 24, 48,
+                                             512, 10,   640, 160};
 /// Qwen4-35B-A3B: 40 layers, 2048 wide, 256 experts.
-inline constexpr Geometry kQwen4_35B_A3BGeometry{40, 2048, 256, 16, 32,
-                                                 256, 8, 512, 128};
+inline constexpr Geometry kQwen4_35B_A3BGeometry{40,  2048, 256, 16, 32,
+                                                 256, 8,    512, 128};
 /// Every geometry the family kernels implement.
 inline constexpr Geometry kKnownGeometries[] = {kFlashNextGeometry,
                                                 kQwen4_35B_A3BGeometry};

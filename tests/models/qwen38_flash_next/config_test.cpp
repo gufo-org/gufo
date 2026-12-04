@@ -1,6 +1,3 @@
-#include "src/models/qwen38_flash_next/family.hpp"
-#include "src/models/qwen38_flash_next/traits.hpp"
-
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -9,6 +6,9 @@
 #include <stdexcept>
 #include <type_traits>
 #include <variant>
+
+#include "src/models/qwen38_flash_next/family.hpp"
+#include "src/models/qwen38_flash_next/traits.hpp"
 
 namespace qfn = gufo::models::qwen38_flash_next;
 

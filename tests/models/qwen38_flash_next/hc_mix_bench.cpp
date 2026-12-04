@@ -8,6 +8,7 @@
 //
 // Prints the median over alternating rounds of each graph's median
 // microseconds per mixer for 1, 2, 4 and 8 tokens.
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -21,8 +22,8 @@
 #include <string>
 #include <vector>
 
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
+#include "src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp"
 
 namespace {
 
@@ -153,7 +154,7 @@ int main(int argc, char** argv) {
     void* mixed_q8 = Device(qwen4exp_mmq_q8_1_bytes(kMaxTokens, kHidden));
     // The mixers chain through one inject buffer, as a decode step does;
     // block_out stays tiny so the residual stays bounded across replays.
-    void* state = Device(q::HcMixQ8FusedStateBytes());
+    void* state = Device(q::Ops().hc_mix_q8_fused_state_bytes());
     std::printf("tokens  five-launch_us  fused_us  speedup\n");
     for (const std::uint32_t n : {1U, 2U, 4U, 8U}) {
       const auto old_exec = Capture(stream, [&] {
@@ -162,11 +163,11 @@ int main(int argc, char** argv) {
           q::HcCombineQ8_1(res, block_out, inject, parts, gamma, xn, xn_q8, n,
                            kHidden, kStreams, 1e-6F, stream);
           qwen4exp_mmq_q8_0_dense_vec_preq(down[c], nullptr, xn_q8, lo, kRank,
-                                      static_cast<int>(n), kDim, stream);
+                                           static_cast<int>(n), kDim, stream);
           q::SiluScaleQ8_1(lo, 1.0F / kStreams, n, kRank, lo_cols, lo_q8,
                            stream);
           qwen4exp_mmq_q8_0_dense_vec_preq(up[c], nullptr, lo_q8, gate, kDim,
-                                      static_cast<int>(n), kRank, stream);
+                                           static_cast<int>(n), kRank, stream);
           q::HcMixEpilogue(xn, gate, inject_w, mixed, inject, n, kHidden,
                            kStreams, stream, mixed_q8);
         }
@@ -180,7 +181,7 @@ int main(int argc, char** argv) {
                                   inject_w,       mixed,    mixed_q8, inject,
                                   kHidden,        kStreams, kRank,    1e-6F,
                                   1.0F / kStreams};
-          if (!q::HcMixQ8Fused(state, mix, n, stream))
+          if (!q::Ops().hc_mix_q8_fused(state, mix, n, stream))
             throw std::runtime_error("fused mixer rejected");
         }
       });

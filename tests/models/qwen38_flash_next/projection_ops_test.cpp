@@ -1,3 +1,4 @@
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -13,9 +14,8 @@
 #include <vector>
 
 #include "src/families/qwen/vision/device_input.hpp"
-#include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen38_flash_next/family.hpp"
+#include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 
 namespace q = gufo::models::qwen38_flash_next::rocm;
 namespace {
@@ -533,8 +533,8 @@ void CheckRoutedQ8Placement() {
            "routed Q8 upload");
   qwen4exp_mmq_set_routed_max_expert_rows(tokens);
   qwen4exp_mmq_set_routed_tile_cols(32);
-  if (qwen4exp_mmq_q8_0_moe_raw(dw, dx, di, dy, rows, cols, tokens, experts, experts,
-                           nullptr) != 0)
+  if (qwen4exp_mmq_q8_0_moe_raw(dw, dx, di, dy, rows, cols, tokens, experts,
+                                experts, nullptr) != 0)
     throw std::runtime_error("routed Q8 placement projection failed");
   CheckHip(hipMemcpy(output.data(), dy, output.size() * sizeof(float),
                      hipMemcpyDeviceToHost),
@@ -601,9 +601,9 @@ void CheckDenseAcrossStreams() {
            "upload");
   const auto dense = [&](int input, hipStream_t stream) {
     if (qwen4exp_mmq_q8_0_dense(d_w, d_x + input * batch * k,
-                           d_y + input * batch * m, static_cast<int>(m),
-                           static_cast<int>(batch), static_cast<int>(k),
-                           stream) != 0)
+                                d_y + input * batch * m, static_cast<int>(m),
+                                static_cast<int>(batch), static_cast<int>(k),
+                                stream) != 0)
       throw std::runtime_error("MMQ dense failed");
   };
   dense(0, nullptr);
@@ -660,8 +660,8 @@ void CheckArenaGrowth() {
            "upload");
   const auto dense = [&](std::size_t batch, hipStream_t stream) {
     if (qwen4exp_mmq_q8_0_dense(d_w, d_x, d_y, static_cast<int>(m),
-                           static_cast<int>(batch), static_cast<int>(k),
-                           stream) != 0)
+                                static_cast<int>(batch), static_cast<int>(k),
+                                stream) != 0)
       throw std::runtime_error("MMQ dense failed");
     CheckHip(hipStreamSynchronize(stream), "dense");
     std::vector<float> y(batch * m);
@@ -708,8 +708,8 @@ void CheckArenaGraphReplay() {
            "upload");
   const auto launch = [&](std::size_t batch, hipStream_t stream) {
     if (qwen4exp_mmq_q8_0_dense(d_w, d_x, d_y, static_cast<int>(m),
-                           static_cast<int>(batch), static_cast<int>(k),
-                           stream) != 0)
+                                static_cast<int>(batch), static_cast<int>(k),
+                                stream) != 0)
       throw std::runtime_error("MMQ dense failed");
   };
   const auto download = [&](std::size_t batch) {
@@ -806,8 +806,8 @@ double Run(std::size_t batch, std::size_t m, std::size_t k, std::uint32_t seed,
   CheckHip(hipMemset(d_w8, 0, batch * m * 4), "memset");
   CheckHip(hipMemset(d_f16, 0, batch * m * 4), "memset");
   if (qwen4exp_mmq_q8_0_dense(d_w, d_x, d_mmq, static_cast<int>(m),
-                         static_cast<int>(batch), static_cast<int>(k),
-                         nullptr) != 0) {
+                              static_cast<int>(batch), static_cast<int>(k),
+                              nullptr) != 0) {
     throw std::runtime_error("MMQ dense failed");
   }
   q::QuantizeQ8Tiled(d_x, d_tiled, batch, k, nullptr);
@@ -1074,7 +1074,8 @@ void CheckDecodeGrouping(int rows, int cols, int grouped_tokens = 0) {
       const auto* qrow = static_cast<const std::uint8_t*>(dq) +
                          t * qwen4exp_mmq_q8_1_bytes(1, cols);
       if (qwen4exp_mmq_q8_0_dense_vec_preq(dw, gated ? dg : nullptr, qrow,
-                                      out + t * rows, rows, 1, cols, nullptr))
+                                           out + t * rows, rows, 1, cols,
+                                           nullptr))
         throw std::runtime_error("scalar dense projection failed");
     }
     std::vector<float> scalar(tokens * rows), batch(tokens * rows + 4);
@@ -1093,7 +1094,7 @@ void CheckDecodeGrouping(int rows, int cols, int grouped_tokens = 0) {
       const auto* input = static_cast<const std::uint8_t*>(dq) +
                           qwen4exp_mmq_q8_1_bytes(tokens - n, cols);
       if (qwen4exp_mmq_q8_0_dense_vec_preq(dw, gated ? dg : nullptr, input, out,
-                                      rows, n, cols, nullptr))
+                                           rows, n, cols, nullptr))
         throw std::runtime_error("batched dense projection failed");
       CheckHip(hipMemcpy(batch.data(), out, batch.size() * sizeof(float),
                          hipMemcpyDeviceToHost),
@@ -1146,7 +1147,7 @@ void CheckMtpOutputHead(float input_scale) {
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal),
            "MTP capture");
   if (qwen4exp_mmq_q8_0_dense_vec_preq(dw, nullptr, dq, dy + 4, rows, 1, cols,
-                                  stream))
+                                       stream))
     throw std::runtime_error("MTP Q8 head launch failed");
   CheckHip(hipStreamEndCapture(stream, &graph), "MTP capture end");
   CheckHip(hipGraphInstantiate(&replay, graph, nullptr, nullptr, 0),

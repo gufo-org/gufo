@@ -1,3 +1,4 @@
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -11,8 +12,8 @@
 #include <string>
 #include <vector>
 
-#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include "src/models/qwen4_35b_a3b/kernels/rocm/kernels.hpp"
+#include "src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp"
 
 namespace q = gufo::models::qwen4_35b_a3b::rocm;
 namespace {
@@ -286,8 +287,9 @@ enum class MixerReference { Scalar, Batch };
 
 // With `with_moe`, the fused launch also runs the MoE epilogue that writes
 // block_out (reference: MoeEpilogue, then the mixer reading it).
-// Flash-Next's 2560 x rank 320 by default; Qwen4-35B-A3B's is 2048 x 256.
-template<std::uint32_t kHidden = 2560, std::uint32_t kRank = 320>
+// This model's 2048 x rank 256: its Ops() launches only its own geometry
+// (Flash-Next's 2560 x 320 is covered by tests/models/qwen38_flash_next/).
+template<std::uint32_t kHidden = 2048, std::uint32_t kRank = 256>
 void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
                            float input_scale = 1.0F,
                            MixerReference reference = MixerReference::Scalar,
@@ -351,7 +353,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   Upload(&d_inject, inject);
   Upload(&d_gamma, gamma);
   Upload(&d_inject_w, inject_w);
-  HipBuffer<std::uint8_t> d_state(q::HcMixQ8FusedStateBytes());
+  HipBuffer<std::uint8_t> d_state(q::Ops().hc_mix_q8_fused_state_bytes());
   CheckHip(hipMemset(d_state.get(), 0, d_state.bytes()), "clear state");
   HipBuffer<float> d_gate(rows);
 
@@ -397,7 +399,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
                  d_gamma.get(), ref.xn.get(), tokens, kHidden, kStreams, kEps,
                  nullptr, true);
     if (qwen4exp_mmq_quantize_q8_1(ref.xn.get(), ref.xn_q8.get(), tokens, kDim,
-                              nullptr) != 0 ||
+                                   nullptr) != 0 ||
         qwen4exp_mmq_q8_0_dense_vec_preq(
             d_down.get(), nullptr, ref.xn_q8.get(), ref.lo.get(), kRank,
             static_cast<int>(tokens), kDim, nullptr) != 0)
@@ -405,7 +407,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     q::SiluScale(ref.lo.get(), 1.0F / kStreams, std::size_t{tokens} * kRank,
                  nullptr);
     if (qwen4exp_mmq_quantize_q8_1(ref.lo.get(), ref.lo_q8.get(), tokens, kRank,
-                              nullptr) != 0 ||
+                                   nullptr) != 0 ||
         qwen4exp_mmq_q8_0_dense_vec_preq(
             d_up.get(), nullptr, ref.lo_q8.get(), d_gate.get(), kDim,
             static_cast<int>(tokens), kRank, nullptr) != 0)
@@ -414,7 +416,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
                      with_inject ? ref.inject.get() : nullptr, tokens, kHidden,
                      kStreams, nullptr);
     if (qwen4exp_mmq_quantize_q8_1(ref.mixed.get(), ref.mixed_q8.get(), tokens,
-                              kHidden, nullptr) != 0)
+                                   kHidden, nullptr) != 0)
       throw std::runtime_error(
           "batch consumer quantization reference rejected");
   } else {
@@ -507,7 +509,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   // Eager launches, then a captured graph replayed from poisoned outputs.
   for (int launch = 0; launch < 3; ++launch) {
     reset(&out, static_cast<unsigned char>(0xA5 + launch));
-    if (!q::HcMixQ8Fused(d_state.get(), launched, tokens, nullptr)) {
+    if (!q::Ops().hc_mix_q8_fused(d_state.get(), launched, tokens, nullptr)) {
       throw std::runtime_error("fused decode mixer rejected");
     }
     CheckHip(hipDeviceSynchronize(), "fused decode mixer");
@@ -519,7 +521,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
     Upload(&out.inject, inject);
     q::HcFusedMix aliased = launched;
     aliased.inject = out.inject.get();
-    if (!q::HcMixQ8Fused(d_state.get(), aliased, tokens, nullptr)) {
+    if (!q::Ops().hc_mix_q8_fused(d_state.get(), aliased, tokens, nullptr)) {
       throw std::runtime_error("fused decode mixer rejected");
     }
     CheckHip(hipDeviceSynchronize(), "aliased fused decode mixer");
@@ -532,7 +534,7 @@ void CheckFusedDecodeMixer(std::uint32_t tokens, bool with_inject,
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal),
            "capture");
   const bool captured =
-      q::HcMixQ8Fused(d_state.get(), launched, tokens, stream);
+      q::Ops().hc_mix_q8_fused(d_state.get(), launched, tokens, stream);
   CheckHip(hipStreamEndCapture(stream, &graph), "capture end");
   if (!captured) {
     throw std::runtime_error("fused decode mixer capture rejected");
@@ -602,7 +604,7 @@ void CheckBatchedReadyQ8(std::uint32_t rows, bool inject, float scale) {
                    floats(ref_mixed), floats(ref_inject), rows, kHidden,
                    kStreams, nullptr);
   if (qwen4exp_mmq_quantize_q8_1(floats(ref_mixed), ref_q8.get() + guard, rows,
-                            kHidden, nullptr) != 0)
+                                 kHidden, nullptr) != 0)
     throw std::runtime_error("ready-Q8 reference quantization failed");
   q::HcMixEpilogue(x.get(), g.get(), inject ? w.get() : nullptr,
                    floats(out_mixed), floats(out_inject), rows, kHidden,
