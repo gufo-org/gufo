@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/bench_yarn.hpp"
+#include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
 #include "tests/support/cli_command_line.hpp"
 
 namespace {
@@ -158,13 +158,13 @@ void TestInvalidWorkload() {
 // reserves (depth + prompt or generation + 1) instead of enabling YaRN
 // silently.
 void TestFlashNextYarnRule() {
-  using gufo::models::qwen38_flash_next::FlashNextBenchContext;
-  using gufo::models::qwen38_flash_next::ResolveFlashNextBenchYarn;
+  using gufo::models::qwen4exp::Qwen4expBenchContext;
+  using gufo::models::qwen4exp::ResolveQwen4expBenchYarn;
 
   const std::array<const char*, 0> none{};
   auto defaults = gufo::test::ParseBenchOptions(none);
   Expect(defaults && !defaults->enable_yarn, "YaRN is off by default");
-  Expect(FlashNextBenchContext(*defaults) == 4096,
+  Expect(Qwen4expBenchContext(*defaults) == 4096,
          "default workload reserves the 4096-token floor");
 
   const std::array<const char*, 7> within = {
@@ -172,45 +172,45 @@ void TestFlashNextYarnRule() {
       "--n-gen",   "128",    "--enable-yarn"};
   auto options = gufo::test::ParseBenchOptions(within);
   Expect(options && options->enable_yarn, "--enable-yarn parses");
-  Expect(FlashNextBenchContext(*options) == 262048,
+  Expect(Qwen4expBenchContext(*options) == 262048,
          "depth + prompt + 1 sizes the benchmark context");
-  std::optional<gufo::models::qwen38_flash_next::RopeScaling> scaling;
+  std::optional<gufo::models::qwen4exp::RopeScaling> scaling;
   std::string error;
-  Expect(!ResolveFlashNextBenchYarn(*options, 262144, &scaling, &error) &&
+  Expect(!ResolveQwen4expBenchYarn(*options, 262144, &scaling, &error) &&
              error ==
                  "--enable-yarn has no effect: context 262048 is within "
                  "the native 262144 tokens",
          "--enable-yarn is rejected when the benchmark fits natively");
   options->enable_yarn = false;
   error.clear();
-  Expect(ResolveFlashNextBenchYarn(*options, 262144, &scaling, &error) &&
+  Expect(ResolveQwen4expBenchYarn(*options, 262144, &scaling, &error) &&
              !scaling.has_value(),
          "a benchmark within the native context leaves YaRN off");
 
   const std::array<const char*, 6> beyond = {
       "--n-depth", "260000", "--n-prompt", "4096", "--n-gen", "0"};
   options = gufo::test::ParseBenchOptions(beyond);
-  Expect(options && FlashNextBenchContext(*options) == 264097,
+  Expect(options && Qwen4expBenchContext(*options) == 264097,
          "a deep benchmark reserves past the native context");
-  Expect(!ResolveFlashNextBenchYarn(*options, 262144, &scaling, &error) &&
+  Expect(!ResolveQwen4expBenchYarn(*options, 262144, &scaling, &error) &&
              error ==
                  "context above the native 262144 tokens needs YaRN, which "
                  "scales each session that grows past it; pass --enable-yarn "
                  "(requested 264097)",
          "a benchmark past the native context requires --enable-yarn");
   options->enable_yarn = true;
-  Expect(ResolveFlashNextBenchYarn(*options, 262144, &scaling, &error) &&
+  Expect(ResolveQwen4expBenchYarn(*options, 262144, &scaling, &error) &&
              scaling && scaling->original_context == 262144 &&
-             gufo::models::qwen38_flash_next::ScaledContextLength(
-                 *scaling, 262144) >= 264097,
+             gufo::models::qwen4exp::ScaledContextLength(*scaling, 262144) >=
+                 264097,
          "--enable-yarn derives a factor covering the benchmark context");
 
   const std::array<const char*, 6> generation = {
       "--n-depth", "262000", "--n-prompt", "0", "--n-gen", "512"};
   options = gufo::test::ParseBenchOptions(generation);
-  Expect(options && FlashNextBenchContext(*options) == 262513,
+  Expect(options && Qwen4expBenchContext(*options) == 262513,
          "depth + generation + 1 sizes the benchmark context too");
-  Expect(!ResolveFlashNextBenchYarn(*options, 262144, &scaling, &error),
+  Expect(!ResolveQwen4expBenchYarn(*options, 262144, &scaling, &error),
          "depth + generation past the native context requires the flag");
 }
 

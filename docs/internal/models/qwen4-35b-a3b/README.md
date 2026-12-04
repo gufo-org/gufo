@@ -37,7 +37,7 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   - Q6_K `ffn_down_exps` of layers 16–39 → Q8_0;
   - F16 `ple_conv1d` → F32.
 - The Q6_K output head is kept as stored: every head row runs
-  `qfn_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
+  `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 

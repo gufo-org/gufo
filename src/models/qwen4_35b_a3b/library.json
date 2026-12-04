@@ -3,6 +3,6 @@
   "name": "qwen4_35b_a3b",
   "target": "gufo_qwen4_35b_a3b",
   "kind": "static",
-  "purpose": "Qwen4-35B-A3B CPU reference and ROCm runtime, including the continuation layout and the ngram draft model.",
+  "purpose": "Qwen4-35B-A3B's binding of the shared qwen4exp engine (src/families/qwen/qwen4exp_engine): its probes, ModelTraits and operator table.",
   "consumers": []
 }

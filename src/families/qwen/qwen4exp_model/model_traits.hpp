@@ -1,0 +1,95 @@
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_MODEL_TRAITS_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_MODEL_TRAITS_HPP_
+
+// What distinguishes one `qwen4exp` model from another at runtime. The family
+// code is the shared default; each model extension (src/models/<model>/)
+// derives once, overrides only what it must, and passes the result to the
+// shared engine (ModelOptions::traits). Called at load, per request or per
+// cache capture, never per token or per launch: per-launch differences are
+// compile-time Geometry instantiations and Qwen4expOps entries.
+
+#include <cstdint>
+#include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/sampling.hpp>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "src/families/qwen/qwen4exp_model/config.hpp"
+#include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
+
+namespace gufo::models::qwen4exp {
+
+/// Measured MTP cycle costs on gfx1151, in milliseconds per cohort (catch-up,
+/// recursive proposals and target verification). `cycle[d][c][w - 1]` is
+/// context 0 / 4096 / 32768 (d), concurrency 1, 2, 4, 6, 8 (c) and width
+/// w = 1..8; `sampled_subset[d][w - 1]` is the C1 sampled-prefix head.
+/// Reproduce a model's table with its `<model>_gpu_probe --cost-audit 0`.
+struct MtpCostTable {
+  float cycle[3][5][8];
+  float sampled_subset[3][8];
+};
+
+/// The tags a model's disk-cache identity carries; part of the stored key,
+/// so a change invalidates the model's stored states.
+struct ContinuationTags {
+  std::string_view model_kind;
+  std::string_view chat_template;
+};
+
+class ModelTraits {
+public:
+  ModelTraits() = default;
+  ModelTraits(const ModelTraits&) = delete;
+  ModelTraits& operator=(const ModelTraits&) = delete;
+  virtual ~ModelTraits() = default;
+
+  /// The kernel geometry this model runs (a kKnownGeometries entry).
+  [[nodiscard]] virtual const Geometry& geometry() const noexcept = 0;
+  /// Display name for messages and for an artifact without `general.name`.
+  [[nodiscard]] virtual std::string_view display_name() const noexcept = 0;
+  /// Version tag of the session state the continuation cache stores.
+  [[nodiscard]] virtual std::string_view state_abi() const noexcept = 0;
+  /// The model kind and chat template tags of the disk-cache identity.
+  [[nodiscard]] virtual ContinuationTags continuation_tags() const noexcept = 0;
+  /// The chat template dialect of the model's official template.
+  [[nodiscard]] virtual tokenization::QwenChatDialect chat_dialect()
+      const noexcept = 0;
+  /// This model's measured MTP cycle costs (mtp_policy.hpp prices drafts
+  /// with them).
+  [[nodiscard]] virtual const MtpCostTable& mtp_costs() const noexcept = 0;
+
+  /// Accepts a validated trunk or draft Config. Default: its geometry is
+  /// geometry(). Config::FromGguf admits every known geometry; this is
+  /// where a model refuses another model's artifact.
+  [[nodiscard]] virtual bool AcceptsConfig(const Config& config,
+                                           std::string* error) const;
+
+  /// Accepts the bound trunk and, when present, the MTP block. Default: every
+  /// format ModelWeights::Bind and MtpWeights::Bind accept, which the shared
+  /// device upload runs or re-encodes.
+  [[nodiscard]] virtual bool AcceptsWeights(const ModelWeights& trunk,
+                                            const MtpWeights* mtp,
+                                            std::string* error) const;
+
+  /// Serving sampling defaults. Default: the model card values shared by the
+  /// qwen4exp models (the Qwen3.8 preset).
+  [[nodiscard]] virtual std::optional<sampling::TextSamplingDefaults>
+  SamplingDefaults() const;
+
+  /// The MTP block to load. Default: `requested` (a sidecar) when set, else
+  /// the model file itself when it carries its `nextn` block
+  /// (blk.<trunk>.nextn.*), else empty.
+  [[nodiscard]] virtual std::string ResolveMtpPath(
+      const core::GgufReader& reader, const std::string& model_path,
+      const std::string& requested) const;
+
+  /// Leading output rows the speculative draft heads score. Default: the
+  /// Qwen draft-vocabulary prefix (draft_vocab.hpp).
+  [[nodiscard]] virtual std::uint32_t DraftVocabPrefix() const noexcept;
+};
+
+}  // namespace gufo::models::qwen4exp
+
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_MODEL_TRAITS_HPP_

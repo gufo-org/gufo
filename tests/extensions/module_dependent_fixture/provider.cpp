@@ -7,7 +7,7 @@
 // Registers only when the dependency's and the family's code resolve from the
 // loading executable: the module links neither library.
 void module_dependent_fixture_provider_register(gufo::ext::Registry& registry) {
-  namespace flash_next = gufo::models::qwen38_flash_next;
+  namespace flash_next = gufo::models::qwen4exp;
   if (flash_next::ExpandedQ8_0Tensors(flash_next::LayerWeights{}) == 0 &&
       gufo::tokenization::GenerationPrompt(false).find("assistant") !=
           std::string_view::npos) {

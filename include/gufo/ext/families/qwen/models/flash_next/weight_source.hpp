@@ -2,4 +2,4 @@
 
 #include <gufo/ext/families/qwen/text/tokenizer.hpp>
 
-#include "src/models/qwen38_flash_next/weight_source.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
