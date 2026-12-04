@@ -64,6 +64,11 @@ std::optional<PromptOptions> CheckTextCommandLine(TextCommandLine line,
                                                   ProviderOptions& provider,
                                                   std::string* error_msg) {
   PromptOptions opt = std::move(line.options);
+  if (!opt.use_chat_template && !opt.image_paths.empty()) {
+    if (error_msg != nullptr)
+      *error_msg = "--raw cannot be used with --image";
+    return std::nullopt;
+  }
   provider.SetTokens(std::move(line.provider_tokens));
   try {
     provider.Parse();
