@@ -445,21 +445,25 @@ private:
       if (raw.size() < row_bytes)
         raw.resize(row_bytes);
       for (;;) {
-        const uint64_t i = job->next.fetch_add(1, std::memory_order_relaxed);
-        if (i >= count)
+        const uint64_t i0 =
+            job->next.fetch_add(kEngramRowsPerThread, std::memory_order_relaxed);
+        if (i0 >= count)
           break;
-        if (!job->ok.load(std::memory_order_relaxed))
-          continue;
-        float* dst = out.row(i / DS41_ENGRAM_COLS) +
-                     (i % DS41_ENGRAM_COLS) * DS41_ENGRAM_HEAD_DIM;
-        if (rows[i] < 0) {
-          std::fill_n(dst, DS41_ENGRAM_HEAD_DIM, 0.0f);
-          continue;
+        const uint64_t end = std::min(i0 + kEngramRowsPerThread, count);
+        for (uint64_t i = i0; i < end; ++i) {
+          if (!job->ok.load(std::memory_order_relaxed))
+            break;
+          float* dst = out.row(i / DS41_ENGRAM_COLS) +
+                       (i % DS41_ENGRAM_COLS) * DS41_ENGRAM_HEAD_DIM;
+          if (rows[i] < 0) {
+            std::fill_n(dst, DS41_ENGRAM_HEAD_DIM, 0.0f);
+            continue;
+          }
+          const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
+          if (gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) != row_bytes ||
+              !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
+            job->ok.store(false, std::memory_order_relaxed);
         }
-        const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
-        if (gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) != row_bytes ||
-            !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
-          job->ok.store(false, std::memory_order_relaxed);
       }
 
       lock.lock();
@@ -2518,26 +2522,18 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n, uint32_t keep_from
   const uint64_t hd = (uint64_t)kHc * kDim;
   const size_t history = d->engram_history.size();
 
-  /* Engram rows, [layer][token][column]; image positions read none. */
-  std::vector<int64_t> engram_rows((uint64_t)DS41_N_ENGRAM_LAYER * n * DS41_ENGRAM_COLS);
   d->image_runs.clear();
   for (uint32_t t = 0; t < n; t++) {
-    int64_t rows[DS41_N_ENGRAM_LAYER][DS41_ENGRAM_COLS];
-    engram_hash(d, tokens[t], rows);
-    const bool image = is_image(d, tokens[t]);
-    if (image) {
-      std::fill_n(&rows[0][0], DS41_N_ENGRAM_LAYER * DS41_ENGRAM_COLS, int64_t{-1});
+    if (is_image(d, tokens[t])) {
       if (!d->image_runs.empty() && d->image_runs.back().second == pos0 + t)
         d->image_runs.back().second++;
       else
         d->image_runs.emplace_back(pos0 + t, pos0 + t + 1);
     }
-    for (uint32_t layer = 0; layer < DS41_N_ENGRAM_LAYER; layer++)
-      memcpy(&engram_rows[((uint64_t)layer * n + t) * DS41_ENGRAM_COLS], rows[layer], sizeof(rows[layer]));
   }
 
   /* A lookahead read made during the previous batch serves this one when it
-   * covered exactly these tokens after the same history; any other pending
+   * covered at least these tokens after the same history; any other pending
    * lookahead read finishes ahead of this batch in the FIFO pool. */
   SharedActivations& sh = *d->shared;
   EngramAhead& ahead = sh.ahead;
@@ -2545,9 +2541,29 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n, uint32_t keep_from
       ahead.tickets[0] != 0 && ahead.owner == d && ahead.pos == pos0 &&
       ahead.history == history &&
       engram_tail_matches(ahead.tail, d->engram_history, history) &&
-      ahead.tokens.size() == n &&
+      ahead.tokens.size() >= n &&
       std::equal(tokens, tokens + n, ahead.tokens.begin()) &&
       d->image_runs.empty();
+
+  /* Engram rows, [layer][token][column]; image positions read none. On a
+   * lookahead hit we only advance the n-gram history without re-hashing. */
+  std::vector<int64_t> engram_rows;
+  if (from_ahead) {
+    const int32_t* token_map = w->engram_token_map;
+    d->engram_history.reserve(history + n);
+    for (uint32_t t = 0; t < n; t++)
+      d->engram_history.push_back(token_map[tokens[t]]);
+  } else {
+    engram_rows.resize((uint64_t)DS41_N_ENGRAM_LAYER * n * DS41_ENGRAM_COLS);
+    for (uint32_t t = 0; t < n; t++) {
+      int64_t rows[DS41_N_ENGRAM_LAYER][DS41_ENGRAM_COLS];
+      engram_hash(d, tokens[t], rows);
+      if (is_image(d, tokens[t]))
+        std::fill_n(&rows[0][0], DS41_N_ENGRAM_LAYER * DS41_ENGRAM_COLS, int64_t{-1});
+      for (uint32_t layer = 0; layer < DS41_N_ENGRAM_LAYER; layer++)
+        memcpy(&engram_rows[((uint64_t)layer * n + t) * DS41_ENGRAM_COLS], rows[layer], sizeof(rows[layer]));
+    }
+  }
   const int set = from_ahead ? ahead.set : 0;
   uint64_t pending_tickets[DS41_N_ENGRAM_LAYER] = {};
   for (uint32_t slot = 0; slot < DS41_N_ENGRAM_LAYER; slot++) {
@@ -2584,7 +2600,10 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n, uint32_t keep_from
   if (!d->lookahead.empty() && d->images.empty() &&
       d->lookahead.size() <= ds41_decoder_batch_capacity(d)) {
     const uint32_t m = (uint32_t)d->lookahead.size();
-    std::vector<int64_t> hist = d->engram_history;
+    const size_t tail_keep = std::min<size_t>(d->engram_history.size(), DS41_ENGRAM_MAX_NGRAM - 1);
+    std::vector<int64_t> hist;
+    hist.reserve(tail_keep + m);
+    hist.insert(hist.end(), d->engram_history.end() - (std::ptrdiff_t)tail_keep, d->engram_history.end());
     ahead.rows.assign((uint64_t)DS41_N_ENGRAM_LAYER * m * DS41_ENGRAM_COLS, 0);
     for (uint32_t t = 0; t < m; t++) {
       int64_t rows[DS41_N_ENGRAM_LAYER][DS41_ENGRAM_COLS];
