@@ -45,6 +45,8 @@ impl Emitted {
         }
         if reasoning {
             self.reasoning += piece.len();
+        } else {
+            self.content += piece.len();
         }
         Ok(())
     }
@@ -400,7 +402,6 @@ impl Filter {
                 if !prose.is_empty() {
                     self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
-                self.emitted.content += prose.len();
                 self.pending.drain(..thought + open.len());
                 self.state = State::Thinking;
                 return Ok(true);
@@ -419,7 +420,6 @@ impl Filter {
                 if !prose.is_empty() {
                     self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
-                self.emitted.content += prose.len();
                 self.hidden.clear();
                 append(&mut self.hidden, &self.pending[start..])?;
                 self.pending.clear();
@@ -461,7 +461,6 @@ impl Filter {
                 if !text.is_empty() {
                     self.emitted.emit(sink, text, false, Some(offset_in(&self.raw, text)))?;
                 }
-                self.emitted.content += text.len();
             }
             self.pending.drain(..ready);
             return Ok(false);
@@ -517,7 +516,13 @@ impl Filter {
             }
             return Ok(());
         }
-        if self.tool_only && self.tool_mode && hide_tool_markup {
+        if self.tool_mode && hide_tool_markup && (self.tool_only || config.reasoning.repeats) {
+            if config.reasoning.repeats {
+                let tail = &reasoning[self.emitted.reasoning.min(reasoning.len())..];
+                if !tail.is_empty() {
+                    self.emitted.emit(sink, tail, true, None)?;
+                }
+            }
             // The prefix was streamed before the first call. Preserve prose
             // between or after complete calls without exposing their markup
             // or partial calls.
