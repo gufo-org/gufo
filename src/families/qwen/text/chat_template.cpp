@@ -102,7 +102,8 @@ bool IsQwen38ReasoningTemplate(std::string_view value) {
 bool IsQwen4EncodingTemplate(std::string_view value) {
   const std::string hash = TemplateSha256(value);
   return hash == QwenChatTemplate::OfficialQwen4TemplateSha256() ||
-         hash == QwenChatTemplate::UnslothQwen4TemplateSha256();
+         hash == QwenChatTemplate::UnslothQwen4TemplateSha256() ||
+         hash == QwenChatTemplate::GgmlOrgQwen4TemplateSha256();
 }
 
 bool IsQwen4Artifact(const core::GgufReader& reader) {
