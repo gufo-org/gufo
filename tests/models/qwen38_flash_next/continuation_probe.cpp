@@ -7,11 +7,12 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/continuation_adapter.hpp"
+#include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/runtime/hip/committed_backing.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 
 namespace cache = gufo::cache;
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 namespace {
 using Clock = std::chrono::steady_clock;
 void Require(bool ok, const std::string& error) {
@@ -90,9 +91,10 @@ int main(int argc, char** argv) {
     const auto slot_context = round_trip ? context + 128 : context;
     auto model =
         qfn::Model::Load(model_path,
-                         {.max_context = slot_context,
-                          .mtp_model_path = mode == "mtp" ? mtp_path : "",
-                          .decode_concurrency = count},
+                         qwen38_flash_next_test::FlashNext(
+                             {.max_context = slot_context,
+                              .mtp_model_path = mode == "mtp" ? mtp_path : "",
+                              .decode_concurrency = count}),
                          &error);
     Require(bool(model), error);
     const auto session_mode = mode == "mtp"

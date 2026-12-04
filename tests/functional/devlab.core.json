@@ -111,7 +111,22 @@
       ],
       "owners": [
         "flash-next-q4",
+        "qwen4-35b-a3b-q4",
         "qwen27-q4"
+      ]
+    },
+    {
+      "id": "shared-qwen4exp",
+      "priority": 30,
+      "paths": [
+        "src/families/qwen/qwen4exp_*/**",
+        "tests/families/qwen/qwen4exp/**",
+        "include/gufo/ext/families/qwen/qwen4exp_*/**",
+        "include/gufo/ext/families/qwen/models/flash_next/**"
+      ],
+      "owners": [
+        "flash-next-q4",
+        "qwen4-35b-a3b-q4"
       ]
     },
     {
@@ -123,6 +138,7 @@
       ],
       "owners": [
         "flash-next-q4",
+        "qwen4-35b-a3b-q4",
         "qwen27-q4",
         "image",
         "tts"

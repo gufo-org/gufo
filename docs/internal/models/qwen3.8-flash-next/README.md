@@ -189,10 +189,10 @@ in one launch, radix top-k, the candidate-path selector).
   captured rows (and the ring's rows before the pass); a restore rebuilds the
   K/V rings from it before the next proposal. Native session snapshots carry
   no window: the drafter restarts there.
-- **Tests.** `qwen38_flash_next_dflash2_ops_test` (GPU: GEMVs against a CPU
+- **Tests.** `qwen4exp_dflash2_ops_test` (GPU: GEMVs against a CPU
   decode, attention, top-k, stream mean, codebook rows, sampled masses, the
   draft vocabulary table's scores and merge) and
-  `qwen38_flash_next_dflash2_policy_test` (CPU). A numpy reference of the
+  `qwen4exp_dflash2_policy_test` (CPU). A numpy reference of the
   whole drafter from the GGUF matched the GPU block (cosine 0.999, identical
   drafts) during bring-up.
 

@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
 
 namespace gufo::test {
 
@@ -19,14 +19,14 @@ struct MtpReplay {
   bool operator==(const MtpReplay&) const = default;
 };
 
-inline MtpReplay DecodeMtpReplay(models::qwen38_flash_next::Session& session,
+inline MtpReplay DecodeMtpReplay(models::qwen4exp::Session& session,
                                  sampling::SamplerState& sampler,
                                  std::size_t count) {
   MtpReplay result{};
   const auto before = session.Statistics();
   std::string error;
   while (result.tokens.size() < count) {
-    models::qwen38_flash_next::Session::DecodeResult step;
+    models::qwen4exp::Session::DecodeResult step;
     if (!session.DecodeStep(count - result.tokens.size(), sampler, &step,
                             &error, false))
       throw std::runtime_error(error);
