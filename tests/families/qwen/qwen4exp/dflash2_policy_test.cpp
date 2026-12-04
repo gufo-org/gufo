@@ -1,0 +1,290 @@
+// The DFlash2 width policy (dflash2_policy.hpp): calibration, cost tables and
+// single and batched width choices.
+#include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+namespace qfn = gufo::models::qwen4exp;
+
+namespace {
+int g_fail = 0;
+#define REQUIRE(c)                                                      \
+  do {                                                                  \
+    if (!(c)) {                                                         \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
+      ++g_fail;                                                         \
+    }                                                                   \
+  } while (0)
+}  // namespace
+
+namespace {
+// A grammar that admits, at each step (tokens accepted after the anchor), the
+// listed tokens (an empty list admits every token).
+struct StepGrammar {
+  std::vector<std::vector<std::int32_t>> admits;
+  std::size_t step = 0;
+  mutable int checks = 0;
+  [[nodiscard]] bool Allows(std::int32_t token) const {
+    ++checks;
+    if (step >= admits.size() || admits[step].empty())
+      return true;
+    for (const auto t : admits[step])
+      if (t == token)
+        return true;
+    return false;
+  }
+  // a grammar refuses to accept a token it does not admit
+  mutable bool violated = false;
+  void Accept(std::int32_t token) {
+    const int before = checks;
+    violated = violated || !Allows(token);
+    checks = before;
+    ++step;
+  }
+};
+
+// A block of n drafts: candidate c of position j is token 100 * j + c, with
+// mass falling with c (sampled: summing to 2^24, the draft drawn by u).
+qfn::Dflash2::Request Block(int n, bool sampled, float u = 0.5f) {
+  constexpr std::uint32_t kUnits = 1U << 24;
+  qfn::Dflash2::Request rq;
+  rq.n = n;
+  rq.sampled = sampled;
+  rq.constrained = true;
+  for (int j = 0; j < n; ++j) {
+    std::uint32_t total = 0;
+    for (int c = 0; c < qfn::Dflash2::kTopK; ++c) {
+      rq.ids[j][c] = 100 * j + c;
+      rq.mass[j][c] = c < 4 ? kUnits / (2U << c) : 0;
+      total += rq.mass[j][c];
+    }
+    rq.mass[j][0] += kUnits - total;
+    rq.u[j] = rq.redraw[j] = u;
+    // the kernel's draw: the candidate whose mass interval holds u
+    const auto draw =
+        std::min(static_cast<std::uint32_t>(u * kUnits), kUnits - 1);
+    std::uint32_t run = 0;
+    int pick = 0;
+    for (int c = 0; c < qfn::Dflash2::kTopK; ++c) {
+      run += rq.mass[j][c];
+      if (draw < run) {
+        pick = c;
+        break;
+      }
+    }
+    rq.tokens[j] = rq.ids[j][sampled ? pick : 0];
+    rq.top[j] = static_cast<float>(rq.mass[j][0]) / static_cast<float>(kUnits);
+    rq.confidence[j] = static_cast<float>(rq.mass[j][sampled ? pick : 0]) /
+                       static_cast<float>(kUnits);
+  }
+  return rq;
+}
+}  // namespace
+
+int main() {
+  // costs grow with rows, sessions and context
+  for (int s = 1; s <= 8; ++s)
+    for (int r = s; r < qfn::Dflash2Costs::kMaxRows; ++r) {
+      REQUIRE(qfn::Dflash2Costs::Verify(r + 1, 0, s) >
+              qfn::Dflash2Costs::Verify(r, 0, s));
+      REQUIRE(qfn::Dflash2Costs::Verify(r, 32768, s) >
+              qfn::Dflash2Costs::Verify(r, 0, s));
+    }
+  REQUIRE(qfn::Dflash2Costs::Verify(1, 0, 1) <
+          qfn::Dflash2Costs::Verify(2, 0, 2));
+  REQUIRE(qfn::Dflash2Costs::Draft(8) > qfn::Dflash2Costs::Draft(1));
+
+  // calibration: the prior, then the observations take over
+  qfn::Dflash2Calibration cal;
+  const double prior = cal.Estimate(0.995f);
+  REQUIRE(prior > 0.9);
+  for (int i = 0; i < 2000; ++i)
+    cal.Observe(0.995f, i % 2 == 0);
+  REQUIRE(std::fabs(cal.Estimate(0.995f) - 0.5) < 0.05);
+  REQUIRE(std::fabs(cal.Estimate(std::nanf("")) - cal.Estimate(0.f)) < 1e-12);
+
+  // confident drafts are verified, hopeless ones are not
+  qfn::Dflash2Calibration fresh;
+  const float sure[7] = {0.999f, 0.999f, 0.999f, 0.999f,
+                         0.999f, 0.999f, 0.999f};
+  const float none[7] = {0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f};
+  const float mixed[7] = {0.999f, 0.999f, 0.05f, 0.999f,
+                          0.999f, 0.999f, 0.999f};
+  REQUIRE(qfn::ChooseDflash2Width(sure, 7, fresh, 0, 3.0, true) == 7);
+  REQUIRE(qfn::ChooseDflash2Width(none, 7, fresh, 0, 3.0, true) == 0);
+  const int w = qfn::ChooseDflash2Width(mixed, 7, fresh, 0, 3.0, true);
+  REQUIRE(w >= 2 && w < 7);
+  REQUIRE(qfn::ChooseDflash2Width(sure, 3, fresh, 0, 3.0, true) == 3);
+
+  // batched: rows go to the confident session first; nothing for hopeless
+  // ones; the total stays within the table
+  const float* p[3] = {sure, none, mixed};
+  const int n[3] = {7, 7, 7};
+  const qfn::Dflash2Calibration* c[3] = {&fresh, &fresh, &fresh};
+  int widths[3] = {};
+  qfn::ChooseDflash2BatchWidths(3, p, n, c, 0, qfn::Dflash2Costs::Draft(3),
+                                true, widths);
+  REQUIRE(widths[0] >= widths[2]);
+  REQUIRE(widths[1] == 0);
+  REQUIRE(widths[0] > 0);
+  int fixed[3] = {};
+  qfn::ChooseDflash2BatchWidths(3, p, n, c, 0, qfn::Dflash2Costs::Draft(3),
+                                true, fixed, 20, 5);
+  REQUIRE(fixed[0] <= widths[0]);
+
+  // Sampled widths are stopping rules: draft W + 1 is dropped by p[0..W]
+  // alone, so the probabilities after it never change the width (else the
+  // kept drafts would depend on later draws and bias the sampled tokens).
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  qfn::Dflash2Calibration sampled(true);
+  // often a single candidate, as at the default top-p
+  const auto draw = [&] { return unit(rng) < 0.4f ? 1.f : unit(rng); };
+  for (int trial = 0; trial < 20000; ++trial) {
+    float a[7], b[7];
+    for (int i = 0; i < 7; ++i)
+      a[i] = b[i] = draw();
+    const int wa = qfn::ChooseDflash2Width(a, 7, sampled, 0, 2.2, false);
+    for (int i = wa + 1; i < 7; ++i)
+      b[i] = draw();
+    REQUIRE(qfn::ChooseDflash2Width(b, 7, sampled, 0, 2.2, false) == wa);
+    // batched: the same for every session's rows after its last kept one
+    float a2[7], b2[7];
+    for (int i = 0; i < 7; ++i)
+      a2[i] = b2[i] = draw();
+    const float* pa[2] = {a, a2};
+    const float* pb[2] = {b, b2};
+    const int nn[2] = {7, 7};
+    const qfn::Dflash2Calibration* cc[2] = {&sampled, &sampled};
+    int w1[2] = {}, w2[2] = {};
+    qfn::ChooseDflash2BatchWidths(2, pa, nn, cc, 0, qfn::Dflash2Costs::Draft(2),
+                                  false, w1);
+    for (int i = 0; i < 7; ++i)
+      b[i] = i <= w1[0] ? a[i] : draw();
+    for (int i = 0; i < 7; ++i)
+      b2[i] = i <= w1[1] ? a2[i] : draw();
+    qfn::ChooseDflash2BatchWidths(2, pb, nn, cc, 0, qfn::Dflash2Costs::Draft(2),
+                                  false, w2);
+    REQUIRE(w2[0] == w1[0] && w2[1] == w1[1]);
+  }
+
+  // FitDflash2Block, greedy: an admitted block is unchanged; a refused draft
+  // becomes the most likely admitted candidate, its confidence its share of
+  // the admitted mass; later drafts stay; the block ends where no candidate
+  // is admitted.
+  {
+    auto rq = Block(4, false);
+    StepGrammar open;
+    qfn::FitDflash2Block(rq, open);
+    REQUIRE(!open.violated);
+    REQUIRE(rq.n == 4 && rq.tokens[0] == 0 && rq.tokens[3] == 300);
+    StepGrammar g{{{}, {102, 103}, {}, {999}}};
+    rq = Block(4, false);
+    qfn::FitDflash2Block(rq, g);
+    REQUIRE(!g.violated);
+    REQUIRE(rq.n == 3);
+    REQUIRE(rq.tokens[0] == 0 && rq.tokens[1] == 102 && rq.tokens[2] == 200);
+    // 2/16 of the mass out of the admitted 3/16
+    REQUIRE(std::abs(rq.top[1] - 2.f / 3.f) < 1e-6f);
+    // an admitted top candidate gains the refused candidates' mass
+    StepGrammar keep{{{0, 1}}};
+    rq = Block(1, false);
+    qfn::FitDflash2Block(rq, keep);
+    REQUIRE(!keep.violated);
+    REQUIRE(rq.n == 1 && rq.tokens[0] == 0);
+    REQUIRE(std::abs(rq.top[0] - 9.f / 13.f) < 1e-6f);
+  }
+
+  // FitDflash2Block, greedy, under a grammar that admits everything: a
+  // confident draft costs one check (the rest of the mass counts as
+  // admitted); sampled requests check every candidate with mass.
+  {
+    constexpr std::uint32_t kUnits = 1U << 24;
+    for (const bool sampled : {false, true}) {
+      auto rq = Block(7, sampled);
+      for (int j = 0; j < 7; ++j) {
+        rq.mass[j].fill(0);
+        rq.mass[j][0] = kUnits - 3 * 1000;
+        rq.mass[j][1] = rq.mass[j][2] = rq.mass[j][3] = 1000;
+        rq.tokens[j] = rq.ids[j][0];
+      }
+      StepGrammar open;
+      qfn::FitDflash2Block(rq, open);
+      REQUIRE(!open.violated);
+      REQUIRE(rq.n == 7);
+      REQUIRE(open.checks == (sampled ? 7 * 4 : 7));
+      // a refused confident draft: every candidate is checked, and the
+      // replacement is one the grammar admits
+      for (int j = 0; j < 7; ++j)
+        rq.tokens[j] = rq.ids[j][0];
+      rq.n = 7;
+      StepGrammar tail{{{}, {103}}};
+      qfn::FitDflash2Block(rq, tail);
+      REQUIRE(!tail.violated);
+      REQUIRE(rq.n >= 2 && rq.tokens[1] == 103);
+    }
+  }
+
+  // FitDflash2Block, sampled: an admitted draft stays and the block goes on;
+  // a refused one is redrawn from the admitted mass and ends the block. Over
+  // both draws, the draft follows the renormalized proposal, and the block
+  // ends with the refused mass's probability whichever draft is drawn.
+  {
+    constexpr std::uint32_t kUnits = 1U << 24;
+    auto rq = Block(4, true);
+    StepGrammar open;
+    qfn::FitDflash2Block(rq, open);
+    REQUIRE(!open.violated);
+    REQUIRE(rq.n == 4);
+    // position 1 admits 101..103: 7/16 of its mass; 4 : 2 : 1 renormalized
+    const std::vector<std::vector<std::int32_t>> admits{{}, {101, 102, 103}};
+    for (const float u : {0.f, 0.3f, 0.6f, 0.999f}) {
+      rq = Block(4, true, u);
+      StepGrammar g{admits};
+      qfn::FitDflash2Block(rq, g);
+      REQUIRE(!g.violated);
+      std::uint64_t total = 0;
+      for (int c = 0; c < qfn::Dflash2::kTopK; ++c) {
+        total += rq.mass[1][c];
+        if (rq.ids[1][c] < 101 || rq.ids[1][c] > 103)
+          REQUIRE(rq.mass[1][c] == 0);
+      }
+      REQUIRE(total == kUnits);
+      REQUIRE(rq.tokens[1] >= 101 && rq.tokens[1] <= 103);
+      REQUIRE(std::abs(rq.top[1] - 4.f / 7.f) < 1e-6f);
+    }
+    constexpr int kGrid = 512;
+    std::array<double, 3> drawn{}, ended{};
+    for (int a = 0; a < kGrid; ++a)
+      for (int b = 0; b < kGrid; ++b) {
+        rq = Block(4, true, (a + 0.5f) / kGrid);
+        rq.redraw[1] = (b + 0.5f) / kGrid;
+        StepGrammar g{admits};
+        qfn::FitDflash2Block(rq, g);
+        REQUIRE(!g.violated);
+        const int x = rq.tokens[1] - 101;
+        drawn[x] += 1;
+        ended[x] += rq.n == 2;
+        REQUIRE(rq.n == 2 || rq.n == 4);
+      }
+    const double all = double(kGrid) * kGrid;
+    const std::array<double, 3> want{4.0 / 7, 2.0 / 7, 1.0 / 7};
+    for (int x = 0; x < 3; ++x) {
+      REQUIRE(std::abs(drawn[x] / all - want[x]) < 2e-3);
+      // the refused mass (positions 0 and 4..15 of block row 1): 9/16
+      REQUIRE(std::abs(ended[x] / drawn[x] - 9.0 / 16) < 2e-3);
+    }
+    // no admitted mass: the block ends before it
+    rq = Block(4, true);
+    StepGrammar none{{{}, {}, {999}}};
+    qfn::FitDflash2Block(rq, none);
+    REQUIRE(!none.violated);
+    REQUIRE(rq.n == 2);
+  }
+
+  std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASS\n", g_fail);
+  return g_fail ? 1 : 0;
+}
