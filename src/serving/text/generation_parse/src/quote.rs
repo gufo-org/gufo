@@ -11,6 +11,16 @@ struct Span {
     end: usize,
 }
 
+/// `QuoteTracker::provisional_state`: comparable, nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Provisional {
+    open: usize,
+    begin: usize,
+    end: usize,
+    spans: usize,
+    unfinished: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct QuoteTracker {
     /// Bytes read so far, counting the blank origin of `reset`.
@@ -95,6 +105,19 @@ impl QuoteTracker {
     /// a backtick run, while spaces or tabs keep a closing fence line open.
     pub fn provisional_begin(&self) -> usize {
         self.provisional().map_or(NPOS, |(open, _)| open)
+    }
+
+    /// What decides the quoting of a span that only the last bytes close,
+    /// or `None`. The same state before and after more bytes means they
+    /// changed no position's quoting: they only extended the closing line.
+    pub fn provisional_state(&self) -> Option<Provisional> {
+        self.provisional().map(|(open, span)| Provisional {
+            open,
+            begin: span.begin,
+            end: span.end,
+            spans: self.spans.len(),
+            unfinished: self.unfinished_inline.len(),
+        })
     }
 
     /// A closing delimiter can be the final bytes, without a following

@@ -9,7 +9,7 @@ use crate::events::{Event, Sink, Span};
 use crate::framing::{content_before, hold};
 use crate::markers::{earliest, held_prefix, is_prefix, reasoning_tool};
 use crate::parse::append_spans;
-use crate::quote::QuoteTracker;
+use crate::quote::{Provisional, QuoteTracker};
 use crate::reasoning::after_separator;
 use crate::text::{NPOS, find, find_byte, is_space, offset_in, trim};
 
@@ -91,6 +91,18 @@ pub struct Filter {
     reasoning_start: bool,
     /// The last piece arrived: no later byte can reopen a span.
     ended: bool,
+    /// The span that only the last bytes close, when it held all of
+    /// `pending` after the last piece (see `push_decoded`).
+    held_by: Option<Provisional>,
+    /// A pattern a pass searches for ends in a space or tab.
+    blank_patterns: bool,
+    /// Passes over `pending`, for the tests.
+    #[cfg(test)]
+    passes: usize,
+}
+
+fn ends_blank(pattern: &[u8]) -> bool {
+    matches!(pattern.last(), Some(b' ' | b'\t'))
 }
 
 impl Filter {
@@ -112,6 +124,18 @@ impl Filter {
             trim_reasoning_separator: false,
             reasoning_start: false,
             ended: false,
+            held_by: None,
+            blank_patterns: ends_blank(&config.reasoning.open)
+                || ends_blank(&config.reasoning.close)
+                || [
+                    &config.markup.markers,
+                    &config.markup.reasoning_markers,
+                    &config.markup.envelope.heads,
+                ]
+                .iter()
+                .any(|patterns| patterns.iter().any(|pattern| ends_blank(pattern))),
+            #[cfg(test)]
+            passes: 0,
         };
         match config.initial {
             Initial::Reasoning => {
@@ -135,6 +159,11 @@ impl Filter {
 
     pub fn in_tools(&self) -> bool {
         self.tool_mode
+    }
+
+    #[cfg(test)]
+    pub fn passes(&self) -> usize {
+        self.passes
     }
 
     /// `pending` always holds a suffix of what the model generated, so the
@@ -207,6 +236,23 @@ impl Filter {
             return append(&mut self.hidden, piece);
         }
         append(&mut self.pending, piece)?;
+        // Spaces or tabs after a closing fence leave its span undecided and
+        // change no position's quoting, and no '<' arrives with them. A pass
+        // would find nothing the last one did not: a match that takes in
+        // these bytes would end in a blank, and no searched pattern does. So
+        // the span holds all of `pending` again; keep it without searching it
+        // once more per piece.
+        let held_by = self.held_by.take();
+        if held_by.is_some()
+            && !last
+            && !piece.is_empty()
+            && !self.blank_patterns
+            && piece.iter().all(|&byte| byte == b' ' || byte == b'\t')
+            && self.quotes.provisional_state() == held_by
+        {
+            self.held_by = held_by;
+            return Ok(());
+        }
         let open = &config.reasoning.open;
         if self.reasoning_start {
             // A prompt-opened reasoning phase may still emit its opening tag.
@@ -223,12 +269,37 @@ impl Filter {
         // Content can open a later thought (`Reasoning::repeats`), which then
         // runs through the thinking state again.
         while self.process(config, sink)? {}
+        self.held_by = self.held_span();
         Ok(())
+    }
+
+    /// The span that only the last bytes close, when it holds all of
+    /// `pending` in a phase that holds for it: reasoning or content with
+    /// tools recognized, or the tool grammar.
+    fn held_span(&self) -> Option<Provisional> {
+        let holds = match self.state {
+            State::Initial => false,
+            State::Thinking => self.recognize_tools,
+            State::Content => self.tool_only || (self.recognize_tools && !self.raw_content),
+        };
+        if !holds
+            || self.tool_mode
+            || self.reasoning_start
+            || self.pending.is_empty()
+            || self.provisional_hold() != self.pending.len()
+        {
+            return None;
+        }
+        self.quotes.provisional_state()
     }
 
     /// One pass over the states; true when content opened a later thought
     /// and the rest of `pending` is reasoning to process.
     fn process(&mut self, config: &Config, sink: &mut dyn Sink) -> Result<bool, Error> {
+        #[cfg(test)]
+        {
+            self.passes += 1;
+        }
         let markup = &config.markup;
         let open = &config.reasoning.open;
         let close = &config.reasoning.close;
