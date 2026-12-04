@@ -5,7 +5,7 @@
       "weights": {
         "source": {
           "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-          "revision": "baa46a43ed24a6d0a8f058087cab2cae7f4e84cd"
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
         },
         "include": [
           "UD-Q4_K_XL/*"
@@ -27,7 +27,7 @@
       "mtp": {
         "source": {
           "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-          "revision": "baa46a43ed24a6d0a8f058087cab2cae7f4e84cd"
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
         },
         "include": [
           "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
@@ -44,7 +44,7 @@
       "mmproj": {
         "source": {
           "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-          "revision": "baa46a43ed24a6d0a8f058087cab2cae7f4e84cd"
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
         },
         "include": [
           "mmproj-BF16.gguf"

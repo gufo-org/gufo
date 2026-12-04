@@ -497,7 +497,9 @@ struct Uploader {
   /// unquantized projections) is narrowed to F16, which the wide-batch GEMM
   /// tier runs at speed. A Q8_0 stack merges projections of one input into
   /// a single decode GEMV, unless `expand_q8` asks for the F32 stack's F16
-  /// route over its dequantized values.
+  /// route over its dequantized values. A BF16 stack (GDN alpha/beta in
+  /// llama.cpp's Q8_0 conversion) is widened exactly to F32 on the host and
+  /// then takes the F32 route.
   DeviceTensor Stack(std::initializer_list<const TensorRef*> parts,
                      bool expand_q8 = false) {
     DeviceTensor d;
@@ -507,16 +509,18 @@ struct Uploader {
     std::size_t rows = 0;
     std::size_t size = 0;
     const core::GgmlType type = (*parts.begin())->type;
+    const bool widen = type == core::GgmlType::kBF16;
     for (const TensorRef* t : parts) {
       if (RejectFormat(*t))
         return d;
       if (t->empty() || t->type != type || t->cols != (*parts.begin())->cols ||
-          (type != core::GgmlType::kF32 && type != core::GgmlType::kQ8_0)) {
-        Fail("stacked upload needs F32 or Q8_0 tensors of one shape");
+          (type != core::GgmlType::kF32 && type != core::GgmlType::kQ8_0 &&
+           !widen)) {
+        Fail("stacked upload needs F32, BF16 or Q8_0 tensors of one shape");
         return d;
       }
       rows += t->rows;
-      size += t->SizeBytes();
+      size += widen ? t->rows * t->cols * sizeof(float) : t->SizeBytes();
     }
     void* ptr = nullptr;
     if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
@@ -528,6 +532,20 @@ struct Uploader {
       bytes += size + kTailMargin;
       std::size_t offset = 0;
       for (const TensorRef* t : parts) {
+        if (widen) {
+          const std::size_t count = t->rows * t->cols;
+          std::vector<float> host(count);
+          WidenBF16(static_cast<const std::uint16_t*>(t->data), host.data(),
+                    count);
+          if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + offset, host.data(),
+                        count * sizeof(float),
+                        hipMemcpyHostToDevice) != hipSuccess) {
+            Fail("upload failed for " + std::string(t->name));
+            return d;
+          }
+          offset += count * sizeof(float);
+          continue;
+        }
         if (!Source(*t, t->SizeBytes(),
                     static_cast<std::uint8_t*>(ptr) + offset)) {
           Fail("upload failed for " + std::string(t->name));

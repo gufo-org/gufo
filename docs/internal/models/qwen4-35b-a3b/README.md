@@ -9,7 +9,7 @@ Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 this model's shapes and formats; the two extensions share no code, and each
 probe claims only its own width. Supported target:
 `unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** (two shards), revision
-`baa46a43ed24`, with its shared Q8_0 MTP block and BF16 vision projector.
+`85a51187d937`, with its shared Q8_0 MTP block and BF16 vision projector.
 The shapes against Flash-Next's (`Config::Profile()`):
 
 | | Flash-Next | Qwen4-35B-A3B |

@@ -766,6 +766,19 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   return true;
 }
 
+// Rows of `cols`-wide activations that the borrowed Q8 scratch quantizes at
+// once, in whole 32-row tiles. A pass can hold more: the MTP in-pass prefill
+// runs every HC stream of the prompt, 4 x 3,297 rows at K = 2048 against a
+// 4,224 x 4,096 scratch.
+static std::uint32_t Q8RowsThatFit(std::size_t scratch_rows,
+                                   std::size_t max_cols, std::uint32_t cols) {
+  const std::size_t cap = Q8TiledBytes(scratch_rows, max_cols);
+  auto n = static_cast<std::uint32_t>(scratch_rows * max_cols / cols / 32 * 32);
+  while (n > 32 && q4n_mmq_q8_1_bytes(n, cols) > cap)
+    n -= 32;
+  return std::max<std::uint32_t>(n, 32);
+}
+
 bool Executor::QuantizeBatch(const float* x, std::uint32_t rows,
                              std::uint32_t cols, std::string* error) const {
   if (q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == cols) {
@@ -795,6 +808,19 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
   if (w.type != core::GgmlType::kQ8_0) {
     SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
               stream_);
+    return true;
+  }
+  // More rows than the scratch quantizes at once: project them in chunks
+  // that fit. Rows are independent, so the result is unchanged.
+  if (const auto fit =
+          Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), w.cols);
+      rows > fit) {
+    for (std::uint32_t r = 0; r < rows; r += fit) {
+      if (!DenseBatch(w, x + std::size_t{r} * w.cols,
+                      out + std::size_t{r} * w.rows, std::min(fit, rows - r),
+                      error))
+        return false;
+    }
     return true;
   }
   if (!QuantizeBatch(x, rows, w.cols, error))
@@ -843,6 +869,19 @@ bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
   const bool q8 = up.type == core::GgmlType::kQ8_0 &&
                   gate.type == core::GgmlType::kQ8_0 && up.rows == gate.rows &&
                   up.cols == gate.cols;
+  if (q8) {
+    if (const auto fit =
+            Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), up.cols);
+        rows > fit) {
+      for (std::uint32_t r = 0; r < rows; r += fit) {
+        if (!GatedDenseBatch(up, gate, x + std::size_t{r} * up.cols,
+                             out + std::size_t{r} * up.rows,
+                             std::min(fit, rows - r), error))
+          return false;
+      }
+      return true;
+    }
+  }
   if (q8 && !QuantizeBatch(x, rows, up.cols, error))
     return false;
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
