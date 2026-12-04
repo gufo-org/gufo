@@ -66,7 +66,7 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
 // keep each slot's 32-lane dot reduction, so a row's result does not depend on
 // the batch it shares.
 void mul_mat_vec_moe_batch_wave32_split(const void* gate, const void* up,
-                                       const block_q8_1* input,
+                                       ggml_type type, const block_q8_1* input,
                                        const int32_t* storage, float* output,
                                        int k, int rows, int tokens,
                                        int experts_used, int input_stride,
