@@ -4,7 +4,9 @@ on:
   # Same trigger and fork approval policy as CI. The check is advisory: it is
   # not required for merging.
   pull_request:
-    types: [ opened, synchronize, reopened, ready_for_review ]
+    # The first ready revision is validated once; later pushes only when the PR carries the `devlab` label (adding it
+    # validates the current head). Dispatch is unchanged.
+    types: [ opened, synchronize, reopened, ready_for_review, labeled ]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -29,7 +31,13 @@ permissions: {}
 
 # A new push supersedes the PR's queued or running check.
 concurrency:
-  group: devlab-functional-${{ inputs.pr_number || github.event.pull_request.number }}
+  # An event this workflow skips (a push without `devlab`, another label) gets a group of its own, so it never
+  # cancels a validation that is running.
+  group: >-
+    devlab-functional-${{ inputs.pr_number || github.event.pull_request.number }}${{
+    ((github.event.action == 'synchronize' && !contains(github.event.pull_request.labels.*.name, 'devlab')) ||
+     (github.event.action == 'labeled' && github.event.label.name != 'devlab'))
+    && format('-skip-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -37,7 +45,10 @@ jobs:
     name: Authorize and select checks
     if: >-
       github.repository == 'gufo-org/gufo' &&
-      (github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft)
+      (github.event_name == 'workflow_dispatch' ||
+       (!github.event.pull_request.draft &&
+        (github.event.action != 'synchronize' || contains(github.event.pull_request.labels.*.name, 'devlab')) &&
+        (github.event.action != 'labeled' || github.event.label.name == 'devlab')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
