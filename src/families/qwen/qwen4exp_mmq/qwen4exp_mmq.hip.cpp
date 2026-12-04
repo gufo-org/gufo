@@ -648,17 +648,19 @@ extern "C" int qwen4exp_mmq_quantize_q8_1(
     return hipGetLastError() == hipSuccess ? 0 : -2;
 }
 
-// The 320-row HC down projection has too few waves to hide its long K
-// loads. Fetch two iterations together, retaining the MMVQ sum order.
-template<int tokens, bool grouped = false>
+// The HC down projections ([rank, 4 x hidden]: Flash-Next's 320 x 10240,
+// Qwen4-35B-A3B's 256 x 8192) have too few waves to hide their long K loads.
+// Fetch two iterations together, retaining the MMVQ sum order.
+template<int tokens, int rows, int cols, bool grouped = false>
 __launch_bounds__(32) __global__ static void qwen4exp_q8_hc_down_kernel(
         const block_q8_0* __restrict__ weights,
         const block_q8_1* __restrict__ input, float* __restrict__ output) {
-    constexpr int blocks = 10240 / QK8_0;
+    constexpr int blocks = cols / QK8_0;
     constexpr int prefetch = 2;
+    static_assert(blocks % (8 * prefetch) == 0, "whole prefetch groups");
     if constexpr (grouped) {
         input += size_t(blockIdx.y) * tokens * blocks;
-        output += size_t(blockIdx.y) * tokens * 320;
+        output += size_t(blockIdx.y) * tokens * rows;
     }
     const int lane = threadIdx.x;
     const int part = (lane & 3) * 2;
@@ -708,19 +710,25 @@ __launch_bounds__(32) __global__ static void qwen4exp_q8_hc_down_kernel(
 #pragma unroll
     for (int t = 0; t < tokens; ++t) {
         sum[t] = warp_reduce_sum<32>(sum[t]);
-        if (lane == 0) output[t * 320 + blockIdx.x] = sum[t];
+        if (lane == 0) output[t * rows + blockIdx.x] = sum[t];
     }
 }
 
-template<int tokens = 1>
+// The HC down shapes with the dedicated kernel: [rank, 4 x hidden].
+static bool is_hc_down(int M, int K) {
+    return (M == 320 && K == 10240) || (M == 256 && K == 8192);
+}
+
+template<int rows, int cols, int tokens = 1>
 static int prepare_hc_down() {
     hipFuncAttributes attributes{};
     if (hipFuncGetAttributes(
             &attributes,
-            reinterpret_cast<const void*>(qwen4exp_q8_hc_down_kernel<tokens, false>)) != hipSuccess)
+            reinterpret_cast<const void*>(
+                qwen4exp_q8_hc_down_kernel<tokens, rows, cols, false>)) != hipSuccess)
         return -2;
     if constexpr (tokens < MMVQ_MAX_BATCH_SIZE)
-        return prepare_hc_down<tokens + 1>();
+        return prepare_hc_down<rows, cols, tokens + 1>();
     return 0;
 }
 
@@ -728,20 +736,31 @@ static int prepare_decode_kernels() {
     // Resolving the first scalar HC function can leave a ~30 ms GPU idle
     // gap after prefill. Load the AR/MTP functions before serving, without
     // trial launches, temporary activations, or changes to session state.
-    const auto status = prepare_hc_down();
+    auto status = prepare_hc_down<320, 10240>();
+    if (status == 0)
+        status = prepare_hc_down<256, 8192>();
     return status == 0 ? prepare_q8_decode() : status;
 }
 
-template<int tokens = 1>
+template<int rows, int cols, int tokens = 1>
 static void launch_q8_hc_down(const void* weights, const void* input,
-                              float* output, int rows, hipStream_t stream) {
-    if (rows == tokens) {
-        qwen4exp_q8_hc_down_kernel<tokens><<<320, 32, 0, stream>>>(
+                              float* output, int n, hipStream_t stream) {
+    if (n == tokens) {
+        qwen4exp_q8_hc_down_kernel<tokens, rows, cols><<<rows, 32, 0, stream>>>(
             static_cast<const block_q8_0*>(weights),
             static_cast<const block_q8_1*>(input), output);
     } else if constexpr (tokens < MMVQ_MAX_BATCH_SIZE) {
-        launch_q8_hc_down<tokens + 1>(weights, input, output, rows, stream);
+        launch_q8_hc_down<rows, cols, tokens + 1>(weights, input, output, n,
+                                                  stream);
     }
+}
+
+template<int rows, int cols>
+static void launch_q8_hc_down_grouped(const void* weights, const void* input,
+                                      float* output, int n, hipStream_t stream) {
+    qwen4exp_q8_hc_down_kernel<8, rows, cols, true><<<dim3(rows, n / 8), 32, 0, stream>>>(
+        static_cast<const block_q8_0*>(weights),
+        static_cast<const block_q8_1*>(input), output);
 }
 
 extern "C" int qwen4exp_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gate,
@@ -755,21 +774,25 @@ extern "C" int qwen4exp_mmq_q8_0_dense_vec_preq(const void* W, const void* W_gat
   const bool grouped_matrix = matrix_shape && N > 48 && N % 32 == 0;
   if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 || K <= 0 || K % 32 != 0 ||
       (N > 32 && !wide_matrix && !grouped_matrix &&
-       (M != 320 || K != 10240 || N % 8 != 0)) ||
+       (!is_hc_down(M, K) || N % 8 != 0)) ||
       (N > 32 && W_gate)) {
     fprintf(stderr,
             "qwen4exp_mmq_q8_0_dense_vec_preq: bad arguments M=%d N=%d K=%d\n", M, N,
             K);
     return -1;
   }
-  if (N <= MMVQ_MAX_BATCH_SIZE && M == 320 && K == 10240 && W_gate == nullptr) {
-    launch_q8_hc_down(W, X_q8, out_f32, N, stream);
+  if (N <= MMVQ_MAX_BATCH_SIZE && is_hc_down(M, K) && W_gate == nullptr) {
+    if (M == 320)
+      launch_q8_hc_down<320, 10240>(W, X_q8, out_f32, N, stream);
+    else
+      launch_q8_hc_down<256, 8192>(W, X_q8, out_f32, N, stream);
     return hipGetLastError() == hipSuccess ? 0 : -3;
   }
-  if (N > 48 && N % 8 == 0 && M == 320 && K == 10240) {
-    qwen4exp_q8_hc_down_kernel<8, true><<<dim3(320, N / 8), 32, 0, stream>>>(
-        static_cast<const block_q8_0*>(W),
-        static_cast<const block_q8_1*>(X_q8), out_f32);
+  if (N > 48 && N % 8 == 0 && is_hc_down(M, K)) {
+    if (M == 320)
+      launch_q8_hc_down_grouped<320, 10240>(W, X_q8, out_f32, N, stream);
+    else
+      launch_q8_hc_down_grouped<256, 8192>(W, X_q8, out_f32, N, stream);
     return hipGetLastError() == hipSuccess ? 0 : -3;
   }
   const int input_stride = GGML_PAD(K, MATRIX_ROW_PADDING) / QK8_1;

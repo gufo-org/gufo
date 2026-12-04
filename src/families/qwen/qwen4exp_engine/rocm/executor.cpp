@@ -2811,8 +2811,7 @@ bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
   const Config& c = config();
   return hc_fused_state_ != nullptr && !MatrixRows(n_tokens) &&
          n_tokens <= kVecBatch && c.hc_count == 4 &&
-         ((c.hidden_size == 2560 && c.hc_low_rank == 320) ||
-          (c.hidden_size == 2048 && c.hc_low_rank == 256)) &&
+         c.MatchGeometry().has_value() &&
          m.down.type == GgmlType::kQ8_0 && m.down.rows == c.hc_low_rank &&
          m.down.cols == c.HcDim() && m.up.type == GgmlType::kQ8_0 &&
          m.up.rows == c.HcDim() && m.up.cols == c.hc_low_rank;
@@ -3416,8 +3415,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
                      l.ssm_out.type == GgmlType::kQ8_0 &&
                      n_tokens <= options_.max_batch;
   const bool half_output =
-      tiled && ((l.ssm_out.rows == 2560 && l.ssm_out.cols == 6144) ||
-                (l.ssm_out.rows == 2048 && l.ssm_out.cols == 4096));
+      tiled && c.MatchGeometry().has_value() &&
+      l.ssm_out.rows == c.hidden_size && l.ssm_out.cols == c.SsmValueDim();
   auto* out_half =
       half_output ? reinterpret_cast<__half*>(s_.gdn_out) : nullptr;
   // Shift successive rows off the 12 KiB pitch while retaining every half.
@@ -3517,7 +3516,7 @@ bool Executor::DefaultAttention(
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * c.num_heads + 4) * 256 &&
         l.attn_qkv.cols == c.hidden_size &&
-        (c.num_heads == 24 || c.num_heads == 16) && c.num_kv_heads == 2 &&
+        c.MatchGeometry().has_value() && c.num_kv_heads == 2 &&
         c.head_dim == 256 && c.rotary_dim == 64;
     if (fused_projection) {
       PrepareHalfInput(x, n_tokens, l.attn_qkv.cols);

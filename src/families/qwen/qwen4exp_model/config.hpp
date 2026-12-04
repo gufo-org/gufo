@@ -40,6 +40,20 @@ inline constexpr Geometry kQwen4_35B_A3BGeometry{40,  2048, 256, 16, 32,
 /// Every geometry the family kernels implement.
 inline constexpr Geometry kKnownGeometries[] = {kFlashNextGeometry,
                                                 kQwen4_35B_A3BGeometry};
+/// The widest stream and hyper-connection rank among kKnownGeometries: the
+/// capacity of fixed-size kernel state and scratch.
+inline constexpr std::uint32_t kMaxKnownHidden = [] {
+  std::uint32_t widest = 0;
+  for (const Geometry& g : kKnownGeometries)
+    widest = g.hidden > widest ? g.hidden : widest;
+  return widest;
+}();
+inline constexpr std::uint32_t kMaxKnownHcRank = [] {
+  std::uint32_t widest = 0;
+  for (const Geometry& g : kKnownGeometries)
+    widest = g.hc_rank > widest ? g.hc_rank : widest;
+  return widest;
+}();
 
 /// Architecture parameters of a `qwen4exp` GGUF artifact. Every value is read
 /// from the file; the fixed limits below only bound what this runtime was

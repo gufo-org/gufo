@@ -18,6 +18,54 @@ namespace {
 
 constexpr unsigned kThreads = 256;
 
+// The projection shapes of the known geometries (config.hpp), for the tuned
+// launch orders below; every other shape takes the generic tiles. All
+// known models share 4 hyper-connection streams, 16 GDN key heads of 128,
+// 2 KV heads and 256-wide attention heads.
+template<typename Pred>
+constexpr bool AnyKnownGeometry(Pred pred) noexcept {
+  for (const Geometry& g : kKnownGeometries) {
+    if (pred(g))
+      return true;
+  }
+  return false;
+}
+constexpr std::size_t SsmValueRows(const Geometry& g) noexcept {
+  return std::size_t{g.ssm_v_heads} * 128;
+}
+/// [hc_dim, rank]: the HC up projection.
+constexpr bool IsHcUpShape(std::size_t m, std::size_t k) noexcept {
+  return AnyKnownGeometry([&](const Geometry& g) {
+    return m == 4 * std::size_t{g.hidden} && k == g.hc_rank;
+  });
+}
+/// [hidden, value_dim]: the GDN output projection (and, at the same shape,
+/// the attention output projection).
+constexpr bool IsSsmOutShape(std::size_t m, std::size_t k) noexcept {
+  return AnyKnownGeometry([&](const Geometry& g) {
+    return m == g.hidden && k == SsmValueRows(g);
+  });
+}
+/// [q|k|v|z or q|gate|k|v, hidden]: the GDN and attention input projections.
+constexpr bool IsInputProjectionShape(std::size_t m, std::size_t k) noexcept {
+  return AnyKnownGeometry([&](const Geometry& g) {
+    const std::size_t qkvz = 2 * 2048 + 2 * SsmValueRows(g);
+    const std::size_t attn_qkv = (2 * std::size_t{g.heads} + 4) * 256;
+    return k == g.hidden && (m == qkvz || m == attn_qkv);
+  });
+}
+/// [hidden, *]: projections back onto the stream (the shared expert's down).
+constexpr bool IsStreamOutput(std::size_t m) noexcept {
+  return AnyKnownGeometry([&](const Geometry& g) { return m == g.hidden; });
+}
+static_assert(IsHcUpShape(10240, 320) && IsHcUpShape(8192, 256));
+static_assert(IsSsmOutShape(2560, 6144) && IsSsmOutShape(2048, 4096));
+static_assert(IsInputProjectionShape(16384, 2560) &&
+              IsInputProjectionShape(13312, 2560) &&
+              IsInputProjectionShape(12288, 2048) &&
+              IsInputProjectionShape(9216, 2048));
+
+
 __device__ __forceinline__ float SigmoidF(float x) {
   return 1.0f / (1.0f + __expf(-x));
 }
@@ -821,7 +869,8 @@ __global__ void HcCombineVec4Kernel(
     std::uint32_t hidden, float eps, float* defer_w,
     const float* inject_w = nullptr, float* inject_out = nullptr) {
   constexpr std::uint32_t kStreams = 4;
-  constexpr std::uint32_t kMaxChunks = 10;  // 4 x 2560 / 4 / kThreads
+  // 4 x the widest known stream / 4 / kThreads (10 at 2560).
+  constexpr std::uint32_t kMaxChunks = 4 * kMaxKnownHidden / 4 / kThreads;
   __shared__ float shared[kStreams][kThreads / 32];
   // The F16 norm row, regathered for the next mixer's inject partials.
   __shared__ __half2 s_xn[kInject ? kMaxChunks * kThreads * 2 : 1];
@@ -998,7 +1047,9 @@ __global__ void HcCombineMoeF16Kernel(
     float eps, const float* prior_out, const float* prior_w,
     const float* inject_w, float* inject_out) {
   constexpr std::uint32_t kStreams = 4;
-  constexpr std::uint32_t kMaxChunks = 3;  // 2560 / 4 / kThreads, rounded up
+  // The widest known stream / 4 / kThreads, rounded up (3 at 2560).
+  constexpr std::uint32_t kMaxChunks =
+      (kMaxKnownHidden / 4 + kThreads - 1) / kThreads;
   __shared__ float shared[kStreams][kThreads / 32];
   const std::uint32_t t = blockIdx.x;
   const std::size_t hc_dim = static_cast<std::size_t>(kStreams) * hidden;
@@ -6934,7 +6985,7 @@ void HcCombine(float* res, const float* block_out, const float* inject,
   // One block per token wants a batch: a decode step keeps the
   // one-block-per-stream kernel's parallelism.
   if (!decode && n_tokens >= 16 && streams == 4 && hidden % 128 == 0 &&
-      hidden <= 2560) {
+      hidden <= kMaxKnownHidden) {
     hipLaunchKernelGGL(HcCombineVec4Kernel<float>, dim3(n_tokens),
                        dim3(kThreads), 0, stream, res, block_out, inject,
                        inject_parts, gamma, xn, nullptr, hidden, eps, nullptr);
@@ -7674,7 +7725,7 @@ bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   std::uint32_t streams, float eps, hipStream_t stream,
                   float* defer_w, float* inject_out, const float* inject_w) {
   // F16 prefill keeps the same reduction even for a one-token tail.
-  if (streams == 4 && hidden % 128 == 0 && hidden <= 2560) {
+  if (streams == 4 && hidden % 128 == 0 && hidden <= kMaxKnownHidden) {
     if (inject_w != nullptr && defer_w != nullptr && gamma != nullptr) {
       // The inject partials may replace the logits this combine reads;
       // every thread reads them before its first barrier.
@@ -8780,7 +8831,8 @@ bool AttentionF16Gemm(const void* weights, const __half* input,
                       std::uint32_t hidden, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope,
                       const YarnRope& yarn) {
-  if ((heads != 24 && heads != 16) || hidden % 32 != 0 || n_tokens == 0 ||
+  if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
+      hidden % 32 != 0 || n_tokens == 0 ||
       weights == nullptr || input == nullptr || q_gamma == nullptr ||
       k_gamma == nullptr || query == nullptr || gate == nullptr ||
       keys == nullptr || values == nullptr || position == nullptr)
@@ -8879,6 +8931,45 @@ bool DenseBf16Gemm(const void* w, const void* x, float* out, std::size_t batch,
   return true;
 }
 
+/// Launches the strided or plain SSM output GEMM walking all `kRowTiles`
+/// 256-row tiles of a token tile first (hidden / 512 of them).
+template<int kRowTiles, bool kStrided>
+void LaunchSsmOutGemm(const void* w, const __half* x, float* out,
+                      std::size_t batch, std::size_t m, std::size_t k,
+                      std::size_t input_stride, hipStream_t stream) {
+  const dim3 grid((batch + 127) / 128, (m + 255) / 256);
+  if constexpr (kStrided) {
+    hipLaunchKernelGGL((DenseF16GEMMKernel<256, 128, 2, 8, 1, kRowTiles, false,
+                                           false, false, false, false, true>),
+                       grid, dim3(kThreads), 0, stream, w, x, out, batch, m, k,
+                       nullptr, nullptr, nullptr, nullptr, nullptr,
+                       AttentionProjectionOutput{}, PassCheckpoints{},
+                       input_stride);
+  } else {
+    hipLaunchKernelGGL((DenseF16GEMMKernel<256, 128, 2, 8, 1, kRowTiles>), grid,
+                       dim3(kThreads), 0, stream, w, x, out, batch, m, k);
+  }
+}
+
+/// LaunchSsmOutGemm for a known stream width (5 tiles at 2560, 4 at 2048).
+template<bool kStrided>
+bool SsmOutGemm(const void* w, const __half* x, float* out, std::size_t batch,
+                std::size_t m, std::size_t k, std::size_t input_stride,
+                hipStream_t stream) {
+  switch (m / 512) {
+    case 5:
+      LaunchSsmOutGemm<5, kStrided>(w, x, out, batch, m, k, input_stride,
+                                    stream);
+      return true;
+    case 4:
+      LaunchSsmOutGemm<4, kStrided>(w, x, out, batch, m, k, input_stride,
+                                    stream);
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
                   std::size_t m, std::size_t k, hipStream_t stream,
                   std::size_t input_stride) {
@@ -8886,30 +8977,12 @@ bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
     return false;
   }
   if (input_stride != 0 && input_stride != k) {
-    // The SSM output projections: Flash-Next [2560, 6144] (five row tiles
-    // per token tile), Qwen4-35B-A3B [2048, 4096] (four).
-    const bool flash_next = m == 2560 && k == 6144;
-    const bool qwen4 = m == 2048 && k == 4096;
-    if (batch < 1024 || !(flash_next || qwen4) || input_stride < k ||
+    // The SSM output projections of the known geometries ([hidden,
+    // value_dim]), one launch walking every row tile of a token tile.
+    if (batch < 1024 || !IsSsmOutShape(m, k) || input_stride < k ||
         input_stride % 8 != 0)
       return false;
-    const dim3 grid((batch + 127) / 128, (m + 255) / 256);
-    if (flash_next) {
-      hipLaunchKernelGGL((DenseF16GEMMKernel<256, 128, 2, 8, 1, 5, false, false,
-                                             false, false, false, true>),
-                         grid, dim3(kThreads), 0, stream, w, x, out, batch, m,
-                         k, nullptr, nullptr, nullptr, nullptr, nullptr,
-                         AttentionProjectionOutput{}, PassCheckpoints{},
-                         input_stride);
-    } else {
-      hipLaunchKernelGGL((DenseF16GEMMKernel<256, 128, 2, 8, 1, 4, false, false,
-                                             false, false, false, true>),
-                         grid, dim3(kThreads), 0, stream, w, x, out, batch, m,
-                         k, nullptr, nullptr, nullptr, nullptr, nullptr,
-                         AttentionProjectionOutput{}, PassCheckpoints{},
-                         input_stride);
-    }
-    return true;
+    return SsmOutGemm<true>(w, x, out, batch, m, k, input_stride, stream);
   }
   // The same tile plan as the W8A8 route: a 128-token macro tile for wide
   // batches, 64-row tiles for narrow projections, 64 tokens below 96.
@@ -8928,23 +9001,22 @@ bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
     constexpr int kBN = 128;
     const dim3 grid(static_cast<unsigned int>((batch + kBN - 1) / kBN),
                     static_cast<unsigned int>((m + kWideBM - 1) / kWideBM));
-    if (m == 10240 && k == 320 && batch >= 1024) {
+    if (batch >= 1024 && IsHcUpShape(m, k)) {
       hipLaunchKernelGGL((DenseF16GEMMKernel<kWideBM, kBN, 1, 4, 2, 8>), grid,
                          dim3(kThreads), 0, stream, w, x, out, batch, m, k);
-    } else if (batch >= 1024 && m == 2560 && k == 6144) {
-      // The output projection's activation is 50 MB at 4,096 tokens. In
-      // grid order the resident blocks each walk a different token tile of
-      // it; walking five row tiles of a token tile first shares each
+    } else if (batch >= 1024 && IsSsmOutShape(m, k)) {
+      // The output projection's activation is 50 MB at 4,096 Flash-Next
+      // tokens. In grid order the resident blocks each walk a different token
+      // tile of it; walking all row tiles of a token tile first shares each
       // activation tile between them (5.7 to 3.4 ms). Only the launch order
       // changes.
-      hipLaunchKernelGGL((DenseF16GEMMKernel<kWideBM, kBN, 2, 8, 1, 5>), grid,
-                         dim3(kThreads), 0, stream, w, x, out, batch, m, k);
-    } else if (batch >= 1024 && (m == 16384 || m == 13312) && k == 2560) {
+      return SsmOutGemm<false>(w, x, out, batch, m, k, 0, stream);
+    } else if (batch >= 1024 && IsInputProjectionShape(m, k)) {
       // Eight row groups reuse each weight fragment across all token tiles
       // and keep fewer weight fragments live. K accumulation is unchanged.
       hipLaunchKernelGGL((DenseF16GEMMKernel<kWideBM, kBN, 2, 8, 1>), grid,
                          dim3(kThreads), 0, stream, w, x, out, batch, m, k);
-    } else if (batch >= 1024 && m == 2560) {
+    } else if (batch >= 1024 && IsStreamOutput(m)) {
       // Shared-expert down: pairs of row tiles per token tile (-11 %).
       hipLaunchKernelGGL((DenseF16GEMMKernel<kWideBM, kBN, 1, 4, 2, 2>), grid,
                          dim3(kThreads), 0, stream, w, x, out, batch, m, k);
@@ -8970,8 +9042,11 @@ bool DenseF16SsmGemm(const void* w, const __half* x, const float* conv_w,
                      hipStream_t z_stream, hipEvent_t z_start) {
   // Flash-Next [16384 = 10240 qkv + 6144 z, 2560], Qwen4-35B-A3B
   // [12288 = 8192 + 4096, 2048].
-  const bool geometry = (m == 16384 && k == 2560 && channels == 10240) ||
-                        (m == 12288 && k == 2048 && channels == 8192);
+  const bool geometry = AnyKnownGeometry([&](const Geometry& g) {
+    const std::uint32_t conv = 2 * 2048 + g.ssm_v_heads * 128;
+    return k == g.hidden && channels == conv &&
+           m == conv + g.ssm_v_heads * 128;
+  });
   if (n_tokens == 0 || !geometry || kernel != kSsmConvTaps) {
     return false;
   }
@@ -9601,7 +9676,8 @@ std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,
                                               std::uint32_t d,
                                               std::uint32_t ratio) {
   // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads.
-  if ((heads != 24 && heads != 16) || kv_heads != kWmmaKvHeads ||
+  if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
+      kv_heads != kWmmaKvHeads ||
       d != kWmmaHeadDim || ratio != kWmmaRatio)
     return 0;
   return (std::uint32_t{1} << kWmmaMemberShift) * kWmmaRatio;

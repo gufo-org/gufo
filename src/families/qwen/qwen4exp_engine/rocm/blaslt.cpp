@@ -14,10 +14,12 @@ void AssignError(std::string* error, const char* message) {
   }
 }
 
-/// The hidden widths of the supported qwen4exp models (Flash-Next 2560,
-/// Qwen4-35B-A3B 2048).
+/// The stream widths of the known qwen4exp geometries (config.hpp).
 bool IsHiddenWidth(int k) {
-  return k == 2560 || k == 2048;
+  for (const models::qwen4exp::Geometry& g : models::qwen4exp::kKnownGeometries)
+    if (k == static_cast<int>(g.hidden))
+      return true;
+  return false;
 }
 
 bool OwnF16(hipDataType type, int k) {

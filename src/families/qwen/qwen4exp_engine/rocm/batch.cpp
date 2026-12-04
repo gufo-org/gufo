@@ -835,9 +835,9 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
                w.cols, stream_) == 0 ||
            Fail(error, "batched Q8 projection failed");
   };
-  // Flash-Next's HC mixer down projection: the vector kernel takes it whole
-  // (qwen4exp_mmq_q8_0_dense_vec_preq's [320,10240] route).
-  if (w.rows == 320 && w.cols == 10240) {
+  // The HC mixer down projection: the vector kernel takes it whole
+  // (qwen4exp_mmq_q8_0_dense_vec_preq's [rank, 4 x hidden] routes).
+  if (w.rows == config().hc_low_rank && w.cols == config().HcDim()) {
     const auto full = rows / kDecodeRows * kDecodeRows;
     return project(0, full) && (full == rows || project(full, rows - full));
   }

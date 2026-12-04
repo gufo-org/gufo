@@ -191,9 +191,9 @@ static_assert(sizeof(Q8_0Block) == 34, "block_q8_0 must be 34 bytes");
 // work, and the last block to exit zeroes every counter for the next
 // launch or graph replay. Each item repeats its kernel's lane mapping,
 // rounded products, FMA operands and reduction order.
-constexpr std::uint32_t kFusedHidden = 2560;
+constexpr std::uint32_t kFusedHidden = kMaxKnownHidden;
 constexpr std::uint32_t kFusedStreams = 4;
-constexpr std::uint32_t kFusedRank = 320;
+constexpr std::uint32_t kFusedRank = kMaxKnownHcRank;
 constexpr std::uint32_t kFusedDim = kFusedStreams * kFusedHidden;
 constexpr std::uint32_t kFusedRankBlocks = kFusedRank / 32;
 constexpr std::uint32_t kFusedDimBlocks = kFusedDim / 32;
