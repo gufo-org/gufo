@@ -25,20 +25,21 @@
       "inputs": {
         "audio-cpp": "audio-cpp",
         "nixpkgs": "nixpkgs",
-        "nixpkgs-rocm10": "nixpkgs-rocm10"
+        "nixpkgs-rocm10": "nixpkgs-rocm10",
+        "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1793601790,
-        "narHash": "sha256-3EKeMPk5z70oEh5l4EidMsZ8fc+S3G75twYzRsflXxw=",
+        "lastModified": 1796215160,
+        "narHash": "sha256-MgT/SKSRjlcK+xN5D15LzkElOf6YY8ZUirR59qq0Cxk=",
         "owner": "gufo-org",
         "repo": "gufo",
-        "rev": "ae7ef25f350650a94be2f798706895fa0c8aa80f",
+        "rev": "ca42c1761cc900cd823961e58d9c02ee9bf86133",
         "type": "github"
       },
       "original": {
         "owner": "gufo-org",
         "repo": "gufo",
-        "rev": "ae7ef25f350650a94be2f798706895fa0c8aa80f",
+        "rev": "ca42c1761cc900cd823961e58d9c02ee9bf86133",
         "type": "github"
       }
     },
@@ -77,6 +78,27 @@
     "root": {
       "inputs": {
         "gufo": "gufo"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "gufo",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1793610678,
+        "narHash": "sha256-5V08BokWHSUU962Kcr/uSTWyy+1NqB7pjuyqjqXTqQU=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "6b29b8e8d3cc8ebda9342fbbcc7ac06eff58e2fb",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     }
   },
