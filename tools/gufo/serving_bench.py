@@ -192,6 +192,8 @@ def load_prompt_suite(
     categories: set[str] | None = None,
     excluded_categories: set[str] | None = None,
 ) -> list[PromptCase]:
+    if limit is not None and limit <= 0:
+        raise ValueError("limit must be positive")
     document = json.loads(path.read_text(encoding="utf-8"))
     prompts = document.get("prompts") if isinstance(document, dict) else None
     if not isinstance(prompts, list) or not prompts:
