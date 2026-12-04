@@ -102,6 +102,42 @@ void HashU32(crypto::Sha256Hasher& hash, std::uint32_t value) {
       static_cast<std::uint8_t>(value >> 24)};
   hash.Update(bytes);
 }
+
+crypto::Sha256Hasher StartIdentity(std::string_view encoder_identity) {
+  crypto::Sha256Hasher identity;
+  constexpr auto version = kImagePreprocessingVersion;
+  identity.Update(
+      {reinterpret_cast<const std::uint8_t*>(version.data()), version.size()});
+  identity.Update(
+      {reinterpret_cast<const std::uint8_t*>(encoder_identity.data()),
+       encoder_identity.size()});
+  return identity;
+}
+
+void HashImage(crypto::Sha256Hasher& identity, const ImageGrid& grid,
+               const core::Image& pixels) {
+  HashU32(identity, grid.offset);
+  HashU32(identity, grid.height);
+  HashU32(identity, grid.width);
+  identity.Update(pixels.pixels);
+}
+
+// The first run of exactly `count` image pads in `tokens` at or after `from`.
+std::optional<std::size_t> FindPadRun(
+    std::span<const tokenization::TokenId> tokens, std::size_t from,
+    std::size_t count) {
+  for (std::size_t i = from; i + count <= tokens.size(); ++i) {
+    if (tokens[i] != kImageToken || (i != 0 && tokens[i - 1] == kImageToken))
+      continue;
+    std::size_t end = i;
+    while (end < tokens.size() && tokens[end] == kImageToken)
+      ++end;
+    if (end - i == count)
+      return i;
+    i = end;
+  }
+  return std::nullopt;
+}
 }  // namespace
 
 std::array<std::int32_t, 3> RopeLayout::Position(std::uint32_t physical) const {
@@ -314,13 +350,7 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
     }
     prompt.tokens.insert(prompt.tokens.end(), tokens.begin(), tokens.end());
   };
-  crypto::Sha256Hasher identity;
-  constexpr auto version = kImagePreprocessingVersion;
-  identity.Update(
-      {reinterpret_cast<const std::uint8_t*>(version.data()), version.size()});
-  identity.Update(
-      {reinterpret_cast<const std::uint8_t*>(encoder_identity.data()),
-       encoder_identity.size()});
+  auto identity = StartIdentity(encoder_identity);
   std::size_t cursor = 0;
   std::size_t index = 0;
   for (const auto& message : messages) {
@@ -345,10 +375,7 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
                                   max_context == 0 ? 0 : max_context - 1,
                                   "image tokens exceed model context");
       }
-      HashU32(identity, grid.offset);
-      HashU32(identity, grid.height);
-      HashU32(identity, grid.width);
-      identity.Update(pixels->pixels);
+      HashImage(identity, grid, *pixels);
       prompt.tokens.insert(prompt.tokens.end(), count, kImageToken);
       prompt.rope.images.push_back(grid);
       prompt.images.push_back({std::move(pixels), grid, identity.Digest()});
@@ -370,7 +397,47 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
   if (!prompt.images.empty()) {
     const auto digest = identity.Finish();
     prompt.cache_identity.assign(digest.begin(), digest.end());
+    prompt.encoder_identity = encoder_identity;
   }
   return prompt;
+}
+
+std::optional<Prompt> Realign(const Prompt& prompt,
+                              std::span<const tokenization::TokenId> tokens,
+                              std::size_t common, std::size_t seam,
+                              std::size_t aligned_seam) {
+  const auto move = [&](std::size_t position) {
+    return position >= seam ? position - seam + aligned_seam : position;
+  };
+  Prompt out;
+  out.tokens.assign(tokens.begin(), tokens.end());
+  out.stable_prefix_tokens = move(prompt.stable_prefix_tokens);
+  out.encoder_identity = prompt.encoder_identity;
+  auto identity = StartIdentity(prompt.encoder_identity);
+  // Where the next replaced image's pads may begin.
+  std::size_t from = common;
+  for (const auto& image : prompt.images) {
+    auto grid = image.grid;
+    const auto count = std::size_t{grid.height} * grid.width;
+    if (grid.offset + count > common && grid.offset < seam) {
+      if (grid.offset < common || grid.offset + count > seam)
+        return std::nullopt;
+      const auto at = FindPadRun(tokens.first(aligned_seam), from, count);
+      if (!at)
+        return std::nullopt;
+      grid.offset = static_cast<std::uint32_t>(*at);
+      from = *at + count;
+    } else {
+      grid.offset = static_cast<std::uint32_t>(move(grid.offset));
+    }
+    HashImage(identity, grid, *image.pixels);
+    out.rope.images.push_back(grid);
+    out.images.push_back({image.pixels, grid, identity.Digest()});
+  }
+  if (!out.images.empty()) {
+    const auto digest = identity.Finish();
+    out.cache_identity.assign(digest.begin(), digest.end());
+  }
+  return out;
 }
 }  // namespace gufo::models::qwen::vision

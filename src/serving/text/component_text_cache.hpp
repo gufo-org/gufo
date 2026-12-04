@@ -233,8 +233,12 @@ public:
   // from the edges of a reply stays as the model generated it; whitespace
   // missing anywhere else is an edit. A frontier ending inside a prompt token
   // continues with the rest of that token. `stable` follows the rewrite, and
-  // the prompt stays below `max_tokens`. Returns whether the prompt changed.
+  // the prompt stays below `max_tokens`. A `context` that is not
+  // tokenization independent is replaced by its Realigned copy, and the
+  // rewrite needs one whose inputs match the frontier's (#1539). Returns
+  // whether the prompt changed.
   bool AlignToLiveFrontier(std::vector<ContinuationToken>& prompt,
+                           std::shared_ptr<const TextPromptContext>& context,
                            std::size_t& stable, std::size_t max_tokens,
                            bool trimmed) const;
   [[nodiscard]] std::size_t capacity() const noexcept;

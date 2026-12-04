@@ -1265,9 +1265,9 @@ struct TextGenerationScheduler::Impl {
   /// regardless of when its HTTP request arrived.
   void AlignToLiveFrontier(ScheduledRequest& request) const {
     const auto chat_template = std::exchange(request.align_frontier, {});
-    if (!chat_template ||
-        !runner_pool->AlignToLiveFrontier(
-            request.prompt, request.cache_prefix_tokens, *chat_template))
+    if (!chat_template || !runner_pool->AlignToLiveFrontier(
+                              request.prompt, request.prompt_context,
+                              request.cache_prefix_tokens, *chat_template))
       return;
     // The aligned prompt stays below the context; keep its output room.
     const auto context = runner_pool->runner().Descriptor().max_context;
@@ -3146,14 +3146,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->cache_prefix_tokens = metadata.cache_prefix_tokens;
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing
-  // that text needs exact per-token decoding, and a prompt context must
-  // allow the rewrite.
-  const auto* prompt_context = request->prompt_context.get();
-  if (metadata.cache_prompt &&
-      (prompt_context == nullptr ||
-       (prompt_context->TokenizationIndependent() &&
-        prompt_context->cache_identity.empty())) &&
-      impl_->incremental_text_is_exact)
+  // that text needs exact per-token decoding. A prompt context with image
+  // positions decides at admission whether it can move them (#1539).
+  if (metadata.cache_prompt && impl_->incremental_text_is_exact)
     request->align_frontier = metadata.chat_template;
   request->stop_at_eos = metadata.stop_at_eos;
   request->requested_max_tokens = max_tokens;
