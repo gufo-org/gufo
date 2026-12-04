@@ -470,7 +470,6 @@ int RunDeepSeekBenchmarkImpl(
                   ? gufo::core::SessionMode::kAutoregressive
                   : gufo::core::SessionMode::kSpeculative,
               static_cast<std::uint32_t>(required_context), &error);
-          prepared_depth = 0;
         }
         if (prepared_session == nullptr ||
             !prepared_session->Sync(std::span(tokens.data(), depth), &error)) {

@@ -747,6 +747,7 @@ int evaluate(Cycle& c, char* error, size_t capacity) {
 /* Evaluates the blocks of cycles[0 .. count) in one joint evaluation; 2 for
  * batches it does not take, which evaluate on their own. */
 int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error, size_t capacity) {
+  if (count == 0) return 2;
   ds41_decoder* decoders[DS41_DECODER_MAX_JOINT];
   ds41_session* sessions[DS41_DECODER_MAX_JOINT];
   const int* tokens[DS41_DECODER_MAX_JOINT];

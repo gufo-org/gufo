@@ -63,6 +63,8 @@ int BlockBytes(int type) {
  * repeated over the allocation. */
 void* RandomWeights(int type, std::size_t bytes, std::mt19937& rng) {
   const int block = BlockBytes(type);
+  if (block == 0)
+    return nullptr;
   std::vector<uint8_t> pattern((64u << 20) / block * block);
   for (auto& b : pattern)
     b = static_cast<uint8_t>(rng());

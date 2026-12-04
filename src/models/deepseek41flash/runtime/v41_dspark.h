@@ -110,12 +110,12 @@ bool ds41_dspark_draft(ds41_dspark_state* s, int anchor, int32_t* drafts, uint32
  * drafted (false where ds41_dspark_draft would return false). */
 struct ds41_dspark_draft_request {
   ds41_dspark_state* state = nullptr;
-  int anchor = -1;
   int32_t* drafts = nullptr;
-  uint32_t count = 0;
   const ds41_dspark_sampler* sampler = nullptr;
   float* top = nullptr;
   float* confidence = nullptr;
+  int anchor = -1;
+  uint32_t count = 0;
   bool drafted = false;
 };
 /* ds41_dspark_draft for up to DS41_DSPARK_MAX_BATCH distinct sessions of one
