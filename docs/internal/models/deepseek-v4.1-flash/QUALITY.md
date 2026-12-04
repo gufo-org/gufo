@@ -41,6 +41,19 @@ Each row equals the extension's last measurement on the same text and path to
 the reported digits. Neither path is biased: the mean differences are within
 1.6 standard errors of zero.
 
+With the `Q5_K` Engram (December 4, 2026), against the oracle over the same
+weights and Engram:
+
+| Positions | Path | Perplexity | Top-1 | Mean ΔNLL ± s.e. | Mean \|ΔNLL\| | Argmax agreement |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2,999 | oracle | 6.167 | 58.8% | | | |
+| 2,999 | batched | 6.151 | 58.8% | −0.0025 ± 0.0050 | 0.131 | 93.9% |
+| 2,999 | decode | 6.165 | 59.2% | −0.0003 ± 0.0048 | 0.119 | 93.8% |
+| 18,499 | oracle | 5.712 | 61.1% | | | |
+| 18,499 | batched | 5.718 | 60.9% | +0.0012 ± 0.0016 | 0.103 | 94.6% |
+
+The oracle's perplexity with either Engram is within 0.5% on both texts.
+
 Batched logits are bit-identical between 2,048- and 4,096-token batches: the
 FP16 prefill kernels sum in weight-row order regardless of the batch.
 

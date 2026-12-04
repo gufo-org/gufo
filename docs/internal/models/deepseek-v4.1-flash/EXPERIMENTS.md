@@ -19,6 +19,13 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | Fused HC expand, collapse and norm; fused BF16 router and route; read-ahead 1-row `Q8_0` GEMV | Bit-identical (E141, E142) |
 | Decode | Grouped expert GEMVs with uniform offsets; shared expert during the route copy; HC mixes on a side stream | E56, E57, E136 |
 
+## In tree
+
+| Area | Change | Evidence |
+| --- | --- | --- |
+| Prefill | Gufo's runner evaluates a prompt one step at a time, so E85's read-ahead now spans steps: each step reads the next step's Engram rows, from its own prompt or, at a cache frontier, from the host's prefill lookahead | Second batches wait under 1 ms instead of 50-60 ms; 16,404-token prompt 14.48 → 14.18 s (−2.1%), 11,146 tokens −0.5%; identical replies |
+| Engram | `Q5_K` table | Matches the oracle like `MXFP8` ([quality](QUALITY.md#teacher-forced-scores)); decode never waits on either table |
+
 ## Speculation
 
 | Area | Retained | Evidence |
