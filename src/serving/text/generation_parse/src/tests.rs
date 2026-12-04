@@ -501,21 +501,30 @@ fn before_a_reopened_span_only_the_last_envelope_is_framing() {
 
 // Spaces or tabs after a closing fence keep its span undecided. They wait
 // with it without another pass over the held span, which would cost its
-// length once per piece; the next other byte decides, as in one piece.
+// length once per piece; the next other byte decides, as in one piece. That
+// holds after a paragraph too, and under the tool grammar after an envelope,
+// where the separator and the envelope wait with the span.
 #[test]
 fn blanks_after_a_closing_fence_wait_without_another_pass() {
     use crate::stream::filter::Filter;
     let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
     let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
     tool_only.mode = Mode::ToolOnly;
     let configs = [
-        config(Initial::Content, ToolChoice::Auto, false),
-        config(Initial::Reasoning, ToolChoice::Auto, false),
-        tool_only,
+        (config(Initial::Content, ToolChoice::Auto, false), false),
+        (config(Initial::Reasoning, ToolChoice::Auto, false), false),
+        (tool_only, true),
     ];
-    for config in &configs {
-        for (fence, end) in [("```", "\nDone."), ("```", " x\n"), ("~~~", "\nDone.")] {
-            let body = format!("{fence}\n{}{call}\n{fence}", "<a>".repeat(1000));
+    for (config, tool_grammar) in &configs {
+        let mut leads = vec![String::new(), "\n".to_string(), "intro\n".to_string()];
+        if *tool_grammar {
+            leads.push(format!("{envelope}\n"));
+        }
+        for (lead, (fence, end)) in leads.iter().flat_map(|lead| {
+            [("```", "\nDone."), ("```", " x\n"), ("~~~", "\nDone.")].map(|case| (lead, case))
+        }) {
+            let body = format!("{lead}{fence}\n{}{call}\n{fence}", "<a>".repeat(1000));
             let mut filter = Filter::new(config);
             let mut sink = |_: Event<'_>| true;
             filter.push(body.as_bytes(), false, config, &mut sink).unwrap();
@@ -524,9 +533,9 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
                 filter.push(b" ", false, config, &mut sink).unwrap();
                 filter.push(b"\t", false, config, &mut sink).unwrap();
             }
-            assert_eq!(filter.passes(), passes, "{fence}{end:?}");
+            assert_eq!(filter.passes(), passes, "{lead:?}{fence}{end:?}");
             filter.push(end.as_bytes(), false, config, &mut sink).unwrap();
-            assert!(filter.passes() > passes, "{fence}{end:?}");
+            assert!(filter.passes() > passes, "{lead:?}{fence}{end:?}");
 
             let blanks = " \t".repeat(100);
             let mut pieces = vec![body.as_bytes()];

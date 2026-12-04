@@ -92,7 +92,8 @@ pub struct Filter {
     /// The last piece arrived: no later byte can reopen a span.
     ended: bool,
     /// The span that only the last bytes close, when it held all of
-    /// `pending` after the last piece (see `push_decoded`).
+    /// `pending` after the last piece, with what waits with it (see
+    /// `push_decoded`).
     held_by: Option<Provisional>,
     /// A pattern a pass searches for ends in a space or tab.
     blank_patterns: bool,
@@ -197,6 +198,35 @@ impl Filter {
         self.raw.len() - from
     }
 
+    /// Under the tool grammar, the bytes at the end of `pending` that wait
+    /// for a span that only the last bytes close: from its opening delimiter
+    /// back over what waits with it. The text before streams through
+    /// `content_before`, which would remove a client envelope ending there as
+    /// framing: that envelope waits with the span, with the separator before
+    /// it, and so does each one before it in a run that ends at the span.
+    fn provisional_extent(&self, config: &Config) -> usize {
+        let mut extent = self.provisional_hold();
+        if extent == 0 {
+            return 0;
+        }
+        let markup = &config.markup;
+        loop {
+            let more = hold(
+                &self.raw,
+                self.raw.len() - extent,
+                self.pending_offset(),
+                &markup.closers,
+                &markup.envelope,
+                &self.quotes,
+                &config.tools,
+            );
+            if more == 0 || extent + more > self.pending.len() {
+                return extent;
+            }
+            extent += more;
+        }
+    }
+
     /// Whether a phase boundary at `limit`, a position in `raw`, waits for
     /// more text: a span that only the last bytes close opens before it and
     /// holds a '<' before it. Reopened, that span makes a call marker before
@@ -240,8 +270,8 @@ impl Filter {
         // change no position's quoting, and no '<' arrives with them. A pass
         // would find nothing the last one did not: a match that takes in
         // these bytes would end in a blank, and no searched pattern does. So
-        // the span holds all of `pending` again; keep it without searching it
-        // once more per piece.
+        // the span, with what waits with it, holds all of `pending` again;
+        // keep it without searching it once more per piece.
         let held_by = self.held_by.take();
         if held_by.is_some()
             && !last
@@ -269,25 +299,29 @@ impl Filter {
         // Content can open a later thought (`Reasoning::repeats`), which then
         // runs through the thinking state again.
         while self.process(config, sink)? {}
-        self.held_by = self.held_span();
+        self.held_by = self.held_span(config);
         Ok(())
     }
 
     /// The span that only the last bytes close, when it holds all of
     /// `pending` in a phase that holds for it: reasoning or content with
-    /// tools recognized, or the tool grammar.
-    fn held_span(&self) -> Option<Provisional> {
+    /// tools recognized, or the tool grammar, where what waits with the span
+    /// counts too (`provisional_extent`).
+    fn held_span(&self, config: &Config) -> Option<Provisional> {
         let holds = match self.state {
             State::Initial => false,
             State::Thinking => self.recognize_tools,
             State::Content => self.tool_only || (self.recognize_tools && !self.raw_content),
         };
-        if !holds
-            || self.tool_mode
-            || self.reasoning_start
-            || self.pending.is_empty()
-            || self.provisional_hold() != self.pending.len()
-        {
+        if !holds || self.tool_mode || self.reasoning_start || self.pending.is_empty() {
+            return None;
+        }
+        let held = if self.state == State::Content && self.tool_only {
+            self.provisional_extent(config)
+        } else {
+            self.provisional_hold()
+        };
+        if held != self.pending.len() {
             return None;
         }
         self.quotes.provisional_state()
@@ -559,31 +593,7 @@ impl Filter {
                     &config.tools,
                 ))
                 .min(self.pending.len());
-            // The text before a span that only the last bytes close streams
-            // through `content_before`, which would remove a client envelope
-            // ending at the span as framing: that envelope waits with it, and
-            // so does each one before it in a run that ends at the span.
-            let provisional = self.provisional_hold();
-            let mut held = held.max(provisional);
-            if provisional > 0 {
-                let mut extent = provisional;
-                loop {
-                    let more = hold(
-                        &self.raw,
-                        self.raw.len() - extent,
-                        offset,
-                        &markup.closers,
-                        &markup.envelope,
-                        &self.quotes,
-                        &config.tools,
-                    );
-                    if more == 0 || extent + more > self.pending.len() {
-                        break;
-                    }
-                    extent += more;
-                }
-                held = held.max(extent);
-            }
+            let mut held = held.max(self.provisional_extent(config));
             if repeats {
                 for len in (1..=self.pending.len().min(open.len() - 1)).rev() {
                     if open.starts_with(&self.pending[self.pending.len() - len..]) {
