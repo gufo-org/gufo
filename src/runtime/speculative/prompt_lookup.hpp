@@ -52,6 +52,13 @@ public:
   /// or kResumeBack tokens before it (the output repeated a few tokens).
   static constexpr std::size_t kResumeWindow = 512;
   static constexpr std::size_t kResumeBack = 8;
+  /// Structured copies (Splice): a field is at least this many tokens of an
+  /// earlier answer line matching a whole prompt line up to its line break.
+  static constexpr std::size_t kSpliceMinField = 6;
+  /// Prompt occurrences of a field's first tokens examined, and the longest
+  /// list entry spliced in.
+  static constexpr std::size_t kSpliceCandidates = 64;
+  static constexpr std::size_t kSpliceMaxField = 64;
 
   struct Match {
     std::size_t start{0};   ///< committed index of the first proposal
@@ -77,6 +84,76 @@ public:
   void BeginRequest() {
     resume_ = kNoResume;
     request_start_ = kNoResume;
+  }
+
+  /// Structured copy (greedy): an answer repeating a line template over a
+  /// list in the prompt (tool calls over listed files) copies its previous
+  /// line, which holds the previous entry. When the copy from `start` holds
+  /// a run of kSpliceMinField+ tokens ending a prompt line (entry j), and the
+  /// next prompt line starts like that line (not only blanks), `out` gets the
+  /// copy with entry j + 1 in place of the run, up to `limit` tokens.
+  /// Returns false with `out` empty otherwise.
+  template<std::predicate<TokenId> IsBreak, std::predicate<TokenId> IsBlank>
+  bool Splice(std::span<const TokenId> committed, std::size_t start,
+              std::size_t limit, IsBreak is_break, IsBlank is_blank,
+              std::vector<TokenId>& out) const {
+    out.clear();
+    if (request_start_ == kNoResume || start < request_start_ ||
+        start >= committed.size() || limit <= kKeyTokens)
+      return false;
+    const std::size_t source_end = std::min(committed.size(), start + limit);
+    for (std::size_t a = start; a + kKeyTokens <= source_end; ++a) {
+      std::uint32_t end = head_.Find(Key(committed.subspan(a, kKeyTokens)));
+      for (std::size_t n = 0; n < kSpliceCandidates && end != kNone;
+           ++n, end = prev_[end]) {
+        const std::size_t ps = end - kKeyTokens;  // prompt run start
+        if (end >= request_start_ || ps == 0)
+          continue;
+        // Extend the run forward to the prompt line's break.
+        std::size_t len = kKeyTokens;
+        while (end + (len - kKeyTokens) < request_start_ &&
+               a + len < committed.size() && !is_break(committed[ps + len]) &&
+               committed[a + len] == committed[ps + len])
+          ++len;
+        const std::size_t brk = ps + len;
+        if (len < kSpliceMinField || brk >= request_start_ ||
+            !is_break(committed[brk]))
+          continue;
+        // The run's offset in its prompt line, and the next line's same span.
+        std::size_t line = ps;
+        while (line > 0 && !is_break(committed[line - 1]))
+          --line;
+        const std::size_t offset = ps - line, next = brk + 1;
+        if (next + offset >= request_start_)
+          continue;
+        bool same = offset != 0, marked = false;
+        for (std::size_t i = 0; i < offset && same; ++i) {
+          same = committed[line + i] == committed[next + i];
+          marked = marked || !is_blank(committed[line + i]);
+        }
+        if (!same || !marked)
+          continue;
+        std::size_t next_end = next + offset;
+        while (next_end < request_start_ &&
+               next_end - next - offset < kSpliceMaxField &&
+               !is_break(committed[next_end]))
+          ++next_end;
+        if (next_end >= request_start_ || !is_break(committed[next_end]) ||
+            next_end == next + offset)
+          continue;
+        // Template before the run, entry j + 1, template after the run.
+        for (std::size_t i = start; i < a && out.size() < limit; ++i)
+          out.push_back(committed[i]);
+        for (std::size_t i = next + offset; i < next_end && out.size() < limit;
+             ++i)
+          out.push_back(committed[i]);
+        for (std::size_t i = a + len;
+             i < committed.size() && out.size() < limit; ++i)
+          out.push_back(committed[i]);
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Called once per decode step; false on a request's first step.
