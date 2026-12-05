@@ -3294,6 +3294,106 @@ void OrphansLeaveBeforeCheckpoints() {
   }
   std::filesystem::remove_all(directory);
 }
+void LoraRestoreUsesEveryImageBoundary() {
+  struct ImageTools final : TextPromptContext {
+    std::string required_tool;
+  };
+  struct Adaptable final : Runner, ext::TextLoraCapability {
+    std::optional<ext::TextPreparedPrompt> PreparePrompt(
+        const ChatRequest& request) const override {
+      assert(request.tool_choice == ChatRequest::ToolChoice::kRequired);
+      auto context = std::make_shared<ImageTools>();
+      const auto& message = request.messages.at(0);
+      const auto& image = message.images.at(0);
+      context->cache_prefixes.push_back({image.offset, {}});
+      context->cache_identity = *image.bytes;
+      context->required_tool = request.forced_tool_name;
+      std::vector<TextRunnerToken> tokens(image.offset);
+      std::iota(tokens.begin(), tokens.end(), 10);
+      tokens.insert(tokens.end(), 8, 100);
+      return ext::TextPreparedPrompt{std::move(tokens), std::move(context)};
+    }
+    ext::TextLoraCapability* TextLora() override { return this; }
+    ext::TextLoraRegistration Register(const std::string& path) override {
+      return {std::make_shared<ext::TextLoraHandle>(),
+              std::string(64, path.front()),
+              {},
+              {},
+              0,
+              {1}};
+    }
+    void Install(TextRunnerState&,
+                 std::shared_ptr<const ext::TextLoraSelection>) const override {
+    }
+    void SetPromptContext(
+        TextRunnerState&,
+        std::shared_ptr<const TextPromptContext> original) const override {
+      if (original)
+        assert(dynamic_cast<const ImageTools&>(*original).required_tool ==
+               "lookup");
+    }
+  };
+  const TemporaryDirectory temp("gufo-text-lora-restore");
+  const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                        .capacity_bytes = 1 << 20};
+  ChatRequest request;
+  request.tool_choice = ChatRequest::ToolChoice::kRequired;
+  request.forced_tool_name = "lookup";
+  request.messages.emplace_back(ext::ChatRole::kUser, std::string(32, 'x'));
+  auto& message = request.messages.back();
+  message.images.push_back({message.content.size(),
+                            std::make_shared<const std::vector<std::uint8_t>>(
+                                std::initializer_list<std::uint8_t>{7, 11})});
+  auto prepared = Adaptable{}.PreparePrompt(request).value();
+  auto& image = prepared.tokens;
+  auto context = std::dynamic_pointer_cast<const ImageTools>(prepared.context);
+  std::vector<TextRunnerToken> text(image.begin(),
+                                    image.begin() + message.content.size());
+  auto acquire = [](TextRunnerPool& pool, const auto& prompt,
+                    std::shared_ptr<const TextPromptContext> original,
+                    const LoraSnapshot& selection) {
+    return pool.Acquire(prompt, {}, {}, original, true, 0, true, true, nullptr,
+                        {}, 0, RequestLora(selection, original.get()));
+  };
+  {
+    auto runner = std::make_shared<Adaptable>();
+    const ext::TextLoraOptions files{{{"a", 1}, {"b", 0}}, false};
+    TextLoraRegistry registry(*runner, files);
+    auto active = registry.Admit({});
+    TextRunnerPool pool(runner, 1, disk);
+    auto first = acquire(pool, text, nullptr, active);
+    assert(!first.cache_hit());
+    Prefill(first);
+    assert(first.Commit().disk_queued_bytes > 0);
+    auto next = acquire(pool, image, context, active);
+    assert(next.cached_prompt_tokens() == text.size());
+    Prefill(next);
+    assert(next.Commit().disk_queued_bytes > 0);
+  }
+  auto runner = std::make_shared<Adaptable>();
+  const ext::TextLoraOptions reordered{{{"b", 0}, {"a", 1}}, false};
+  TextLoraRegistry registry(*runner, reordered);
+  TextRunnerPool pool(runner, 1, disk);
+  for (const ext::TextLoraScale override :
+       {ext::TextLoraScale{0, 1}, {1, -1}, {1, 0}}) {
+    auto miss =
+        acquire(pool, image, context, registry.Admit(std::span(&override, 1)));
+    assert(!miss.cache_hit() && miss.cached_prompt_tokens() == 0);
+    miss.Invalidate();
+  }
+  auto restored = acquire(pool, image, context, registry.Admit({}));
+  assert(restored.cache_disk_hit() &&
+         restored.cached_prompt_tokens() == image.size());
+  restored.Invalidate();
+  auto different = std::make_shared<ImageTools>(*context);
+  different->cache_identity.front()++;
+  auto prefix = acquire(pool, image, different, registry.Admit({}));
+  assert(prefix.cache_hit() && prefix.cached_prompt_tokens() == text.size());
+  prefix.Invalidate();
+  RequestLora stock;
+  assert(stock.Inputs(context.get()) == context.get() &&
+         !stock.Inputs(nullptr));
+}
 void WarmDiskReadsOnlyDiskCheckpoints() {
   const TemporaryDirectory temp("gufo-component-warm-test");
   const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
@@ -4318,7 +4418,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
       {31, "iev"}, {32, "Lie"},       {33, "v"},          {34, "iex"},
       {40, "."},   {41, ".\n\n"},     {42, "\n\n"},       {43, "\xE3\x80\x80"},
       {44, " "},   {50, "<|im_end|>"}};
-  class TextRunner final : public Runner {
+  class TextRunner final : public Runner, public ext::TextLoraCapability {
   public:
     std::vector<TextRunnerToken> Tokenize(
         std::string_view text) const override {
@@ -4326,6 +4426,18 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
         if (piece == text)
           return {token};
       return {};
+    }
+    ext::TextLoraCapability* TextLora() override { return this; }
+    ext::TextLoraRegistration Register(const std::string& path) override {
+      return {std::make_shared<ext::TextLoraHandle>(),
+              std::string(64, path.front()),
+              {},
+              {},
+              0,
+              {1}};
+    }
+    void Install(TextRunnerState&,
+                 std::shared_ptr<const ext::TextLoraSelection>) const override {
     }
     std::string Decode(std::span<const TextRunnerToken> tokens) const override {
       std::string text;
@@ -4341,9 +4453,10 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
   using Tokens = std::vector<TextRunnerToken>;
   // Commits `frontier`, whose reply the model generated from `reply` on.
   const auto commit = [&](ComponentTextCache& cache, const Tokens& frontier,
-                          std::size_t reply) {
+                          std::size_t reply, const RequestLora& lora = {}) {
     const Tokens prompt(frontier.begin(), frontier.begin() + reply);
-    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0, nullptr,
+                               {}, 0, lora);
     auto& state = dynamic_cast<State&>(lease->state());
     lease->PreparePrefill(prompt.size());
     runner->adapter->Append(state.slot, frontier, frontier);
@@ -4364,6 +4477,49 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     resumed->Invalidate();
     Tokens edited{1, 2, 22, 34, 50, 6};
     assert(!cache.AlignToLiveFrontier(edited, stable, 4096, false));
+  }
+  for (const bool retained : {false, true}) {
+    // An adapter selection keeps the rewrite for frontiers it ran, live or
+    // retained. Stock and another scale ran other states, and the selection
+    // does not continue a stock frontier.
+    TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+    const ext::TextLoraScale half{0, 0.5F};
+    const RequestLora active(registry.Admit({}), nullptr);
+    const auto identity = [](const RequestLora& lora) {
+      const auto* inputs = lora.Inputs(nullptr);
+      return inputs ? inputs->cache_identity : cache::Identity{};
+    };
+    const Tokens frontier{1, 2, 20, 21, 50};
+    const Tokens replay{1, 2, 22, 50, 6};
+    std::size_t stable = 0;
+    {
+      ComponentTextCache cache(runner, 1, 1 << 22, {});
+      commit(cache, frontier, 2);
+      Tokens prompt = replay;
+      assert(!cache.AlignToLiveFrontier(prompt, stable, 4096, false,
+                                        identity(active)));
+    }
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    commit(cache, frontier, 2, active);
+    if (retained) {
+      auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+      peer->Invalidate();
+    }
+    for (const RequestLora& other :
+         {RequestLora{},
+          RequestLora(registry.Admit(std::span(&half, 1)), nullptr)}) {
+      Tokens prompt = replay;
+      assert(!cache.AlignToLiveFrontier(prompt, stable, 4096, false,
+                                        identity(other)));
+    }
+    Tokens prompt = replay;
+    assert(cache.AlignToLiveFrontier(prompt, stable, 4096, false,
+                                     identity(active)));
+    assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
+    auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0,
+                                 nullptr, {}, 0, active);
+    assert(resumed->cached_tokens() == frontier.size());
+    resumed->Invalidate();
   }
   {
     // After a restart the frontier is durable only, and its tokens live only
@@ -6583,6 +6739,7 @@ int main() {
   UnpersistedOverRamCaptureIsRefused();
   OrphansLeaveBeforeCheckpoints();
   StagingIsInternal();
+  LoraRestoreUsesEveryImageBoundary();
   WarmDiskReadsOnlyDiskCheckpoints();
   StagingCountsAgainstRamCeiling();
   PinnedSlotBytesCountOnce();

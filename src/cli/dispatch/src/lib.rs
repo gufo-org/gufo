@@ -15,6 +15,7 @@ mod diagnose;
 mod dispatch;
 mod draft;
 mod help;
+mod lora;
 mod parse_abi;
 mod parser;
 mod probe;

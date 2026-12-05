@@ -144,6 +144,15 @@ void Set(const GufoCliString& option, std::filesystem::path* target) {
     *target = PathOf(option.value);
 }
 
+ext::TextLoraOptions TextLoraOf(const GufoCliLora& options) {
+  ext::TextLoraOptions result;
+  result.init_without_apply = options.init_without_apply;
+  for (std::size_t i = 0; i < options.count; ++i)
+    result.files.push_back(
+        {Native(options.files[i].path), options.files[i].scale});
+  return result;
+}
+
 void SetSampling(const GufoCliSampling& options,
                  sampling::SamplingConfig* config,
                  sampling::SamplingOverrides* supplied) {
@@ -196,6 +205,7 @@ TextCommandLine TextCommandLineOf(const GufoCliTextRequest& request) {
   TextCommandLine line;
   auto& options = line.options;
   options.model_path = Native(request.model);
+  options.lora = TextLoraOf(request.lora);
   options.vision_model_path = Native(request.mmproj);
   options.image_paths = Strings(request.images, request.image_count);
   options.add_vision_id = request.add_vision_id;
@@ -223,6 +233,7 @@ BenchCommandLine BenchCommandLineOf(const GufoCliBenchRequest& request) {
   BenchCommandLine line;
   auto& options = line.options;
   options.model_path = Native(request.model);
+  options.lora = TextLoraOf(request.lora);
   line.n_prompt_given = request.n_prompt.set;
   if (request.n_prompt.set)
     options.n_prompts = Sizes(request.n_prompt);

@@ -30,6 +30,7 @@ template<typename Options>
 bool PrepareFor(const Options& command, const ext::TextProvider& provider,
                 ext::TextRunnerOptions* options, std::string* error) {
   try {
+    options->lora = command.lora;
     options->provider_options = command.provider_options;
     options->speculative = server::SpeculativeConfigFor(
         command.speculative_backend, command.mtp_model_path,
@@ -250,6 +251,70 @@ int RunRunnerChat(const ext::TextPromptOptions& opt,
 #endif
 }
 
+void RunBenchSession(server::TextGenerationBackend& backend,
+                     const ext::TextBenchOptions& opt, std::ostream& out) {
+  // A prompt of exactly `tokens` tokens, from repeated text.
+  const auto prompt_of = [&](std::size_t tokens) {
+    std::string text;
+    while (backend.count_tokens(text) < tokens)
+      text += " the quick brown fox jumps over the lazy dog";
+    while (!text.empty() && backend.count_tokens(text) > tokens)
+      text.pop_back();
+    return text;
+  };
+  out << "| model | test | t/s |\n|---|---|---|\n";
+  const bool adapted = !opt.lora.files.empty();
+  const std::size_t seed_prompt = 1, no_decode = 0;
+  const auto prompts = adapted && opt.n_prompts.empty()
+                           ? std::span(&seed_prompt, 1)
+                           : std::span(opt.n_prompts);
+  const auto generations = adapted && opt.n_gens.empty()
+                               ? std::span(&no_decode, 1)
+                               : std::span(opt.n_gens);
+  for (const auto n_prompt : prompts) {
+    for (const auto n_gen : generations) {
+      const std::string prompt = prompt_of(n_prompt);
+      const auto generated = std::max<std::size_t>(n_gen, 1);
+      std::vector<double> prefill, decode;
+      for (std::size_t rep = 0; rep < std::max<std::size_t>(opt.repetitions, 1);
+           ++rep) {
+        auto request = backend.start_complete(
+            prompt, generated, opt.sampling, {}, false,
+            /*ignore_eos=*/true, "bench", {}, false, /*cache_prompt=*/false,
+            /*cache_persist=*/false);
+        const auto result = request->Wait();
+        if (adapted && (result.prompt_tokens != n_prompt ||
+                        result.completion_tokens != generated))
+          throw std::runtime_error(
+              "benchmark requested " + std::to_string(n_prompt) +
+              " prompt and " + std::to_string(generated) +
+              " generated tokens, ran " + std::to_string(result.prompt_tokens) +
+              " and " + std::to_string(result.completion_tokens));
+        if (result.prefill_ms > 0)
+          prefill.push_back(result.prompt_tokens / (result.prefill_ms / 1000));
+        if (result.completion_tokens > 1 && result.decode_ms > 0)
+          decode.push_back((result.completion_tokens - 1) /
+                           (result.decode_ms / 1000));
+      }
+      const auto report = [&](const char* axis, std::size_t tokens,
+                              std::vector<double>& samples) {
+        out << "| " << backend.model_id() << " | " << axis << tokens << " | ";
+        if (samples.empty())
+          out << (adapted ? "n/a" : "0");
+        else {
+          std::sort(samples.begin(), samples.end());
+          out << samples[samples.size() / 2];
+        }
+        out << " |\n";
+      };
+      if (!opt.n_prompts.empty())
+        report("pp", n_prompt, prefill);
+      if (n_gen > 0)
+        report("tg", n_gen, decode);
+    }
+  }
+}
+
 int RunRunnerBench(const ext::TextBenchOptions& opt,
                    std::chrono::steady_clock::time_point start) {
 #if defined(ENGINE_ENABLE_HIP)
@@ -257,45 +322,7 @@ int RunRunnerBench(const ext::TextBenchOptions& opt,
     server::InferenceBackend backend;
     if (!LoadBackend(&backend, opt, {}, start))
       return 1;
-    // A prompt of exactly `tokens` tokens, from repeated text.
-    const auto prompt_of = [&](std::size_t tokens) {
-      std::string text;
-      while (backend.count_tokens(text) < tokens)
-        text += " the quick brown fox jumps over the lazy dog";
-      while (!text.empty() && backend.count_tokens(text) > tokens)
-        text.pop_back();
-      return text;
-    };
-    std::cout << "| model | test | t/s |\n|---|---|---|\n";
-    for (const auto n_prompt : opt.n_prompts) {
-      for (const auto n_gen : opt.n_gens) {
-        const std::string prompt = prompt_of(n_prompt);
-        std::vector<double> prefill, decode;
-        for (std::size_t rep = 0;
-             rep < std::max<std::size_t>(opt.repetitions, 1); ++rep) {
-          auto request = backend.start_complete(
-              prompt, std::max<std::size_t>(n_gen, 1), opt.sampling, {}, false,
-              /*ignore_eos=*/true, "bench", {}, false, /*cache_prompt=*/false,
-              /*cache_persist=*/false);
-          const auto result = request->Wait();
-          if (result.prefill_ms > 0)
-            prefill.push_back(result.prompt_tokens /
-                              (result.prefill_ms / 1000));
-          if (result.completion_tokens > 1 && result.decode_ms > 0)
-            decode.push_back((result.completion_tokens - 1) /
-                             (result.decode_ms / 1000));
-        }
-        const auto median = [](std::vector<double> values) {
-          std::sort(values.begin(), values.end());
-          return values.empty() ? 0.0 : values[values.size() / 2];
-        };
-        std::cout << "| " << backend.model_id() << " | pp" << n_prompt << " | "
-                  << median(prefill) << " |\n";
-        if (n_gen > 0)
-          std::cout << "| " << backend.model_id() << " | tg" << n_gen << " | "
-                    << median(decode) << " |\n";
-      }
-    }
+    RunBenchSession(backend, opt, std::cout);
     return 0;
   } catch (const std::exception& exception) {
     std::cerr << "\nError: " << exception.what() << "\n";

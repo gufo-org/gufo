@@ -107,6 +107,7 @@ typedef struct GufoGgufHeader {
   uint32_t version;
   /* The tensor data alignment: general.alignment, or 32. */
   uint64_t alignment;
+  size_t descriptor_bytes;
 } GufoGgufHeader;
 
 /* Returns the encoded bytes of a tensor of this storage type and shape

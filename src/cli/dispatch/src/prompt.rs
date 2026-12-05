@@ -5,6 +5,7 @@
 use crate::abi::GufoCliBytes;
 use crate::dispatch::{Host, error, print, usage_error};
 use crate::draft::{Draft, DraftOptions, GufoCliDraft, Wording};
+use crate::lora::{GufoCliLora, Lora, LoraOptions};
 use crate::parser::{Kind, Parsed, Parser, Value};
 use crate::provider::{Declared, ProviderOptions};
 use crate::sampling::{GufoCliSampling, Sampling, SamplingOptions};
@@ -32,6 +33,7 @@ impl TextCommand {
 #[repr(C)]
 pub struct GufoCliTextRequest {
     pub model: GufoCliBytes,
+    pub lora: GufoCliLora,
     pub mmproj: GufoCliBytes,
     pub images: *const GufoCliBytes,
     pub image_count: usize,
@@ -60,6 +62,7 @@ pub struct GufoCliTextRequest {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Request {
     pub model: Vec<u8>,
+    pub lora: Lora,
     pub mmproj: Vec<u8>,
     pub images: Vec<Vec<u8>>,
     pub add_vision_id: bool,
@@ -83,9 +86,11 @@ impl Request {
     /// Calls `run` with the C mirror of the request, valid for the call.
     pub(crate) fn with_ffi<R>(&self, run: impl FnOnce(&GufoCliTextRequest) -> R) -> R {
         let images = texts(&self.images);
+        let (lora, _files) = self.lora.ffi();
         let options = texts(&self.provider_options);
         let bytes = |value: &Vec<u8>| GufoCliBytes::new(value);
         run(&GufoCliTextRequest {
+            lora,
             model: bytes(&self.model),
             mmproj: bytes(&self.mmproj),
             images: images.as_ptr(),
@@ -124,6 +129,7 @@ struct Options {
     parser: Parser,
     provider: ProviderOptions,
     model: usize,
+    lora: LoraOptions,
     add_vision_id: usize,
     mmproj: usize,
     image: usize,
@@ -259,6 +265,7 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
         b"Execution",
         Kind::Flag,
     );
+    let lora = LoraOptions::register(&mut add);
     if prompt {
         parser.positionals(b"PROMPT", b"Prompt words, joined to --prompt with spaces");
     }
@@ -267,6 +274,7 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
         parser,
         provider,
         model,
+        lora,
         add_vision_id,
         mmproj,
         image,
@@ -286,7 +294,7 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
 }
 
 impl Options {
-    fn request(&self, parsed: &Parsed) -> Request {
+    fn request(&self, parsed: &Parsed, lora: Lora) -> Request {
         let bytes = |index| parsed.bytes(index).unwrap_or_default();
         let images = parsed
             .values
@@ -305,6 +313,7 @@ impl Options {
         };
         let flag = |index: Option<usize>| index.is_some_and(|index| parsed.flag(index));
         Request {
+            lora,
             model: bytes(self.model),
             mmproj: bytes(self.mmproj),
             images,
@@ -335,9 +344,11 @@ pub(crate) fn parse(
     declared: &[Declared],
     float: &dyn Fn(&[u8]) -> Option<f32>,
 ) -> CommandLine<Request> {
+    let mut lora = Lora::default();
     let options = options(command, declared);
     let image = options.image;
     let parsed = options.parser.parse_with(args, float, &mut |index, name, value| {
+        options.lora.read(&mut lora, index, name, value)?;
         if let Some(result) = options.draft.check(index, name, value) {
             return result;
         }
@@ -348,8 +359,40 @@ pub(crate) fn parse(
     });
     match parsed {
         Err(message) => CommandLine::Error(message),
-        Ok(parsed) if parsed.help => CommandLine::Help,
-        Ok(parsed) => CommandLine::Run(options.request(&parsed)),
+        Ok(parsed) => {
+            let lora = options.lora.finish(&parsed, lora);
+            if lora.requested() && parsed.bytes(options.model).unwrap_or_default().is_empty() {
+                return CommandLine::Error(b"text adapter options require --model".to_vec());
+            }
+            if options.prompt.is_some_and(|p| parsed.flag(p[2])) {
+                if let Err(message) = lora.reject(
+                    &options.parser,
+                    &parsed,
+                    &[b"--system", b"--think"],
+                    b" requires chat framing with text LoRA",
+                ) {
+                    return CommandLine::Error(message);
+                }
+            }
+            if let Err(message) = lora.reject(
+                &options.parser,
+                &parsed,
+                &[
+                    b"--image",
+                    b"--add-vision-id",
+                    b"--cpu",
+                    b"--reasoning-effort",
+                    b"--preserve-thinking",
+                ],
+                b" is unsupported with text LoRA in the shared runner",
+            ) {
+                return CommandLine::Error(message);
+            }
+            if parsed.help {
+                return CommandLine::Help;
+            }
+            CommandLine::Run(options.request(&parsed, lora))
+        }
     }
 }
 
