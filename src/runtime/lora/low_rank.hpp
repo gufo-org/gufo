@@ -26,7 +26,8 @@ void LaunchLowRankAddFp16(const void* x, const float* a, const float* b,
                           std::uint32_t in, std::uint32_t out,
                           std::uint32_t rank, hipStream_t stream);
 
-/// Each row selects its own expert's factor stack. Expert IDs, weights and
+/// Each row selects its own expert's factor stack; a negative expert ID
+/// (an inactive slot) leaves its row unchanged. Expert IDs, weights and
 /// outputs are in original token/slot order. compact_to_pair, when non-null,
 /// maps each FP16 input row to that order. A null weight leaves weighting to
 /// the caller's combine. Both maps contain one entry per input row.

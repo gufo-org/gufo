@@ -47,6 +47,10 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
   if constexpr (Indexed) {
     if (routes.compact_to_pair)
       dest = routes.compact_to_pair[dest];
+    // An inactive slot (a router row without a finite probability selects
+    // expert -1) keeps its row; the whole block leaves before any barrier.
+    if (routes.experts[dest] < 0)
+      return;
     const auto expert = static_cast<std::size_t>(routes.experts[dest]);
     a += expert * rank * in;
     b += expert * out * rank;

@@ -263,6 +263,39 @@ void Oracle(Engine& engine, std::span<const Adapter> files) {
   std::cout << "49 sites, ranks 1/2/3, signed adapters; maximum absolute error "
             << worst << "\n";
 }
+// An inactive routed slot (expert -1) keeps its F32 or F16 row, and the
+// valid slot beside it still takes its update.
+void InactiveSlot(Engine& engine, std::span<const Adapter> files) {
+  std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
+  hip::DeviceLoraPlan::Install(plan, retired, engine.lora_model(), 49,
+                               Select(files));
+  const std::array<int, 2> experts{-1, 7};
+  std::vector<float> x(2 * 1152), y(2 * kHidden);
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = float(int(i % 23) - 11) / 23;
+  for (std::size_t i = 0; i < y.size(); ++i)
+    y[i] = float((i * 7) % 19) / 64;
+  std::vector<__half> xh(x.size()), yh(y.size());
+  std::transform(x.begin(), x.end(), xh.begin(), __float2half);
+  std::transform(y.begin(), y.end(), yh.begin(), __float2half);
+  DeviceBuffer<int> ids{std::span<const int>(experts)};
+  DeviceBuffer<float> in(x), out(y);
+  DeviceBuffer<__half> in16(xh), out16(yh);
+  plan->AddIndexed(1, in.data(), out.data(), 2, {ids.data(), nullptr, nullptr},
+                   nullptr);
+  plan->AddIndexedFp16(1, in16.data(), out16.data(), 2,
+                       {ids.data(), nullptr, nullptr}, nullptr);
+  const auto f32 = out.CopyToHost();
+  const auto f16 = out16.CopyToHost();
+  const auto bytes = kHidden * sizeof(__half);
+  Check(std::equal(y.begin(), y.begin() + kHidden, f32.begin()) &&
+            std::memcmp(f16.data(), yh.data(), bytes) == 0,
+        "an inactive routed slot changed");
+  Check(!std::equal(y.begin() + kHidden, y.end(), f32.begin() + kHidden) &&
+            std::memcmp(f16.data() + kHidden, yh.data() + kHidden, bytes) != 0,
+        "the slot beside an inactive one lost its update");
+  std::cout << "inactive routed slot kept its rows; its neighbour updated\n";
+}
 void Sessions(Engine& engine, Selection active, const Adapter& embed,
               const core::GgufReader& target) {
   using namespace models::inkling2;
@@ -778,6 +811,7 @@ int main(int argc, char** argv) try {
   std::array files{Open(*engine, a, 1.0F), Open(*engine, b, -0.5F)};
   auto embed = Open(*engine, e, 2);
   Oracle(*engine, files);
+  InactiveSlot(*engine, files);
   if (argc > 3)
     Check(engine->AttachDrafter(argv[3], &why), why);
   Sessions(*engine, Select(files), embed, *target);
