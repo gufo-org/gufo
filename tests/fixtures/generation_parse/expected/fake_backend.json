@@ -33,7 +33,7 @@
   "stream": [["content","l",[[0,1]]],["content","o",[[1,1]]],["content","o",[[2,1]]],["content","k",[[3,1]]],["content","s",[[4,1]]],["content"," l",[[5,2]]],["content","i",[[7,1]]],["content","k",[[8,1]]],["content","e",[[9,1]]],["content"," `",[[10,2]]],["content","`",[[12,1]]],["content","<tool_call>\n<function=f>\n<parameter=text>42</parameter>\n</function>\n</tool_call>``",[[13,82]]],["final_reasoning",""],["final_content","looks like ``<tool_call>\n<function=f>\n<parameter=text>42</parameter>\n</function>\n</tool_call>``"],["final_end","show"]],
   "buffered": [["content","l",[[0,1]]],["content","o",[[1,1]]],["content","o",[[2,1]]],["content","k",[[3,1]]],["content","s",[[4,1]]],["content"," l",[[5,2]]],["content","i",[[7,1]]],["content","k",[[8,1]]],["content","e",[[9,1]]],["content"," `",[[10,2]]],["content","`",[[12,1]]],["content","<tool_call>\n<function=f>\n<parameter=text>42</parameter>\n</function>\n</tool_call>``",[[13,82]]],["final_reasoning",""],["final_content","looks like ``<tool_call>\n<function=f>\n<parameter=text>42</parameter>\n</function>\n</tool_call>``"],["final_end","show"]],
   "parse": [["final_reasoning",""],["final_content","looks like ``<tool_call>\n<function=f>\n<parameter=text>42</parameter>\n</function>\n</tool_call>``"],["final_end","show"]],
-  "split_dependence": {"a provisional inline quote streamed call markup":1}},
+  "split_dependence": {}},
  {"name": "0046",
   "stream": [["final_reasoning",""],["final_content",""],["final_end","show"]],
   "buffered": [["final_reasoning",""],["final_content",""],["final_end","show"]],

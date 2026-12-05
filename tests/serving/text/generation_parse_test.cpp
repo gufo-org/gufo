@@ -553,18 +553,8 @@ Run Parse(const Setup& setup, std::string_view text, bool enforce_required) {
 // What Assembled leaves out, for the explanations below.
 struct Leave {
   bool reasoning_whitespace{false};
-  bool content{false};
   std::set<std::size_t> tools;
 };
-
-// The content deltas joined.
-std::string StreamedContent(const Run& run) {
-  std::string content;
-  for (const auto& event : run.events)
-    if (event.kind == EventKind::kContentDelta)
-      content += event.text;
-  return content;
-}
 
 // What a client assembles from a stream: the joined deltas and the final
 // events. Equal across splits of one response.
@@ -605,8 +595,7 @@ std::string Assembled(const Run& run, const Leave& leave = {}) {
   if (leave.reasoning_whitespace)
     reasoning.erase(reasoning.find_last_not_of(" \t\r\n") + 1);
   out << "reasoning " << Text(reasoning).dump() << "\n";
-  if (!leave.content)
-    out << "content " << Text(content).dump() << "\n";
+  out << "content " << Text(content).dump() << "\n";
   for (const auto& [index, tool] : tools)
     if (!leave.tools.contains(index))
       out << "tool #" << index << " " << Text(tool.name).dump() << " "
@@ -641,8 +630,8 @@ struct Totals {
 
 // Why a stream assembles differently from the whole response, when that is
 // by design; nothing when it is unexplained.
-std::optional<std::string> Explained(const Case& item, std::string_view variant,
-                                     const Run& whole, const Run& run) {
+std::optional<std::string> Explained(const Case& item, const Run& whole,
+                                     const Run& run) {
   // Partial calls stream only from multi-piece input; one the final parse
   // rejects ends the stream with an error.
   if (run.outcome == Outcome::kUnsafeStream &&
@@ -681,33 +670,6 @@ std::optional<std::string> Explained(const Case& item, std::string_view variant,
   if (Assembled(run, {.reasoning_whitespace = true}) ==
       Assembled(whole, {.reasoning_whitespace = true}))
     return "streamed reasoning lost trailing whitespace";
-  // A provisional inline quote (the defect in issue-backtick.md): a backtick
-  // run that ends a piece closes the span around the call markup before it,
-  // which then streams as content; later backticks reopen the span and the
-  // final parse accepts the call. Everything else agrees, the streamed
-  // content is P + X + T with X running from the first call marker to the
-  // last '>', and the whole stream's content is P + T': T and T' only
-  // backticks.
-  if (variant.starts_with("inline") &&
-      Assembled(run, {.content = true}) ==
-          Assembled(whole, {.content = true})) {
-    const auto streamed = StreamedContent(run);
-    const auto expected = StreamedContent(whole);
-    const auto markup =
-        gufo::server::SelectGenerationMarkup(item.setup.dialect);
-    auto first = std::string::npos;
-    for (const auto marker : markup.markers)
-      first = std::min(first, streamed.find(marker));
-    const auto last = streamed.rfind('>');
-    const auto ticks = [](std::string_view text) {
-      return text.find_first_not_of('`') == std::string_view::npos;
-    };
-    if (first != std::string::npos && last != std::string::npos &&
-        first < last && expected.starts_with(streamed.substr(0, first)) &&
-        ticks(std::string_view(expected).substr(first)) &&
-        ticks(std::string_view(streamed).substr(last + 1)))
-      return "a provisional inline quote streamed call markup";
-  }
   return std::nullopt;
 }
 
@@ -768,7 +730,7 @@ void Splits(const Case& item, const std::string& prefix,
     const auto assembled = Assembled(run);
     if (assembled == reference)
       continue;
-    if (const auto reason = Explained(item, prefix, whole, run)) {
+    if (const auto reason = Explained(item, whole, run)) {
       ++explained[*reason];
       continue;
     }
