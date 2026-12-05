@@ -191,19 +191,20 @@ struct InferenceBackend::Impl {
     std::atomic<bool> waited_{false}, cancelled_{false};
   };
 
-  Result Chat(const std::shared_ptr<const State>& state,
-              const ChatRequest& request, LoraSnapshot selection,
-              std::size_t max_tokens,
-              const sampling::SamplingConfig& sampling_config,
-              const CancellationCheck& is_cancelled,
-              const TokenCallback& on_token) const;
+  // Uses only `state`, so a deferred request may outlive the backend.
+  static Result Chat(const std::shared_ptr<const State>& state,
+                     const ChatRequest& request, LoraSnapshot selection,
+                     std::size_t max_tokens,
+                     const sampling::SamplingConfig& sampling_config,
+                     const CancellationCheck& is_cancelled,
+                     const TokenCallback& on_token);
 
   [[nodiscard]] std::shared_ptr<const State> Snapshot() const {
     const std::lock_guard<std::mutex> lock(state_mutex);
     return state;
   }
 
-  Result GenerateScheduled(
+  static Result GenerateScheduled(
       std::shared_ptr<const State> current,
       std::vector<TextRunnerToken> prompt_tokens,
       Clock::time_point request_start, std::size_t max_tokens,
@@ -215,7 +216,7 @@ struct InferenceBackend::Impl {
       const std::vector<std::string>& stop_sequences = {},
       InitialOutputState initial = InitialOutputState::kContent,
       bool cache_persist = true, bool chat_template = false,
-      bool cache_capture = true, LoraSnapshot lora = {}) const {
+      bool cache_capture = true, LoraSnapshot lora = {}) {
     Result result;
     result.prompt_tokens = prompt_tokens.size();
     result.client_id = client_id.empty() ? "anonymous" : client_id;
@@ -607,8 +608,7 @@ InferenceBackend::Result InferenceBackend::Impl::Chat(
     const std::shared_ptr<const State>& state, const ChatRequest& request,
     LoraSnapshot selection, std::size_t max_tokens,
     const sampling::SamplingConfig& sampling_config,
-    const CancellationCheck& is_cancelled,
-    const TokenCallback& on_token) const {
+    const CancellationCheck& is_cancelled, const TokenCallback& on_token) {
   const auto request_start = Clock::now();
   auto effective_sampling = sampling_config;
   auto constrained = ConstrainChatRequest(request, state->scheduler->runner(),
@@ -698,10 +698,10 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
     // As the generic fallback, prepare again when waited, keeping the
     // selection admitted now.
     return std::make_shared<Impl::DeferredChat>(
-        [impl = impl_.get(), state, request, max_tokens, sampling_config,
+        [state, request, max_tokens, sampling_config,
          selection = std::move(selection)](const TokenCallback& on_token,
                                            const CancellationCheck& cancelled) {
-          return impl->Chat(state, request, selection, max_tokens,
+          return Impl::Chat(state, request, selection, max_tokens,
                             sampling_config, cancelled, on_token);
         },
         is_cancelled);

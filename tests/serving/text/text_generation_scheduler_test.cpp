@@ -2460,6 +2460,8 @@ void TestDeferredChatKeepsItsSelection() {
     auto generation = backend->start_chat(chat, 1, greedy);
     const ext::TextLoraScale half{0, 0.5F};
     backend->replace_lora(std::span(&half, 1));
+    // The request owns what it needs once the backend is released.
+    backend.reset();
     Expect(generation->Wait().tokens == std::vector<tokenization::TokenId>{120},
            "a deferred chat keeps the selection admitted at its start");
   }
