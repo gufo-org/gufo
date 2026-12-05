@@ -49,11 +49,11 @@ buffer has a **kind**:
 
 The declaration's margin is the account's: the tokens the model backs past
 its frontier. The same declaration gives the runner's claim, so the bytes a
-claim counts cannot drift from what a session allocates: `Bytes()` for
-`per_request_state_bytes` and `ContextBytes()` for
-`demand_mapped_state_bytes` where `mem::DemandMapped()`. `StateBytes::kPages`
-counts what the ledger charges; Flash-Next and Qwen 27B claim `kSize`, as they
-did before declarations, and DeepSeek V4 Flash `kPages`.
+claim counts cannot drift from what a session allocates. With demand mapping,
+`Bytes(StateBytes::kPages)` includes the pages backed at creation in
+`per_request_state_bytes`. Only the growing regions contribute to
+`demand_mapped_state_bytes`, measured by `ContextBytes(StateBytes::kPages)`.
+Fixed device allocations count at their declared size.
 
 What a declaration leaves to the model: state it allocates lazily or swaps
 (Flash-Next rollback rows, Qwen 27B's two recurrent buffers, DeepSeek V4
