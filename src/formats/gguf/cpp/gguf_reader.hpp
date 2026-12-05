@@ -220,6 +220,11 @@ struct GgufOpenOptions {
   /// extension's own quantization, instead of rejecting the file. Only
   /// callers that select a provider by `GgufTensorInfo::sized` set this.
   bool allow_unsized_tensors{false};
+  /// Reject split declarations without resolving any sibling path.
+  bool single_file{false};
+  /// Optional shared staging allowance. Each successful header parse debits
+  /// its descriptor charge, including widened metadata arrays.
+  std::size_t* descriptor_allowance{};
 };
 
 /// Zero-copy, lightweight GGUF binary reader and tensor indexer.

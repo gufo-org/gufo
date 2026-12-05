@@ -44,6 +44,7 @@ pub enum Op {
     Argument = 49,
     ArgumentValue = 50,
     Part = 51,
+    Lora = 52,
 }
 
 /// `GufoChatHostField`: a C++ helper and the value it reads.

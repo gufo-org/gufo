@@ -1059,6 +1059,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       return false;
     }
   }
+  // An adapted output projection keeps rows the update reads: F32, or
+  // contiguous F16 rows (LaunchLowRankAddFp16), never only tiled Q8 rows.
+  const auto lora = project_output ? LoraAt(l, kLoraMixerOut) : std::nullopt;
   // Keep the same activation precision across prefill chunk boundaries.
   // The F16 epilogue reuses the F32 output allocation. Switching this
   // projection to Q8 for a short tail changes every subsequent layer.
@@ -1073,7 +1076,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   // Shift successive rows off the 12 KiB pitch while retaining every half.
   // The existing F32 scratch has room for these slightly padded F16 rows.
   const std::uint32_t half_stride =
-      half_output && n_tokens >= 1024 ? l.ssm_out.cols + 32 : 0;
+      half_output && !lora && n_tokens >= 1024 ? l.ssm_out.cols + 32 : 0;
   // A decode batch's output projection reads the epilogue's Q8_1 rows.
   const std::uint32_t value_dim = c.SsmValueDim();
   const bool out_q8_1 = project_output && !tiled && !MatrixRows(n_tokens) &&
@@ -1084,7 +1087,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
                      l.ssm_conv1d.f32(), l.ssm_a.f32(), l.ssm_dt.f32(),
                      l.ssm_norm.f32(), s.conv_state, s_.conv_scratch, s_.qn,
                      s_.kn, s_.gdn_raw, s.state, s_.gdn_out,
-                     tiled && !half_output ? s_.x_q8t : nullptr,
+                     tiled && !half_output && !lora ? s_.x_q8t : nullptr,
                      speculative ? s.state_snapshots : RollbackRows{},
                      speculative ? s.conv_snapshots : RollbackRows{}, n_tokens,
                      c.ssm_num_k_heads, c.ssm_num_v_heads, c.ssm_head_dim,
@@ -1106,9 +1109,11 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       AssignError(error_msg, "SSM output F16 GEMM failed");
       return false;
     }
+    if (lora)
+      pass_lora_->AddFp16(*lora, out_half, out, n_tokens, stream_);
     return true;
   }
-  if (tiled) {
+  if (tiled && !lora) {
     q8t_src_ = nullptr;
     if (!W8A8Gemm(l.ssm_out.data, s_.x_q8t, out, n_tokens, l.ssm_out.rows,
                   l.ssm_out.cols, stream_)) {
@@ -1117,12 +1122,14 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     }
     return true;
   }
-  if (out_q8_1) {
-    return Dense(l.ssm_out,
-                 Q8Input{s_.gdn_out, s_.gdn_q8_1, n_tokens, value_dim}, out,
-                 error_msg);
-  }
-  return Dense(l.ssm_out, s_.gdn_out, out, n_tokens, error_msg);
+  const bool ok =
+      out_q8_1 ? Dense(l.ssm_out,
+                       Q8Input{s_.gdn_out, s_.gdn_q8_1, n_tokens, value_dim},
+                       out, error_msg)
+               : Dense(l.ssm_out, s_.gdn_out, out, n_tokens, error_msg);
+  if (ok && lora)
+    pass_lora_->Add(*lora, s_.gdn_out, out, n_tokens, stream_);
+  return ok;
 }
 
 bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
@@ -1146,7 +1153,13 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
                                                 projections_ready,
                                                 project_output,
                                                 checkpoints};
-  return stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out);
+  if (!stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out))
+    return false;
+  // The output projection read the gated context rows.
+  if (const auto site =
+          project_output ? LoraAt(l, kLoraMixerOut) : std::nullopt)
+    pass_lora_->Add(*site, s_.ctx, out, n_tokens, stream_);
+  return true;
 }
 
 bool Executor::DefaultAttention(
@@ -1485,8 +1498,13 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
                                 std::uint32_t n_tokens,
                                 std::string* error_msg) const {
   shexp_half_ready_ = false;
+  // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
+  const auto lora = LoraAt(l, kLoraSharedDown);
   if (!GatedDense(l.shexp_up, l.shexp_gate, x, s_.shexp_up, n_tokens,
-                  &l.shexp_down, error_msg)) {
+                  lora && !DenseF16Route(l.shexp_down, n_tokens)
+                      ? nullptr
+                      : &l.shexp_down,
+                  error_msg)) {
     return false;
   }
   if (shexp_half_ready_) {
@@ -1496,9 +1514,16 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
       AssignError(error_msg, "shared expert F16 GEMM failed");
       return false;
     }
+    if (lora)
+      pass_lora_->AddFp16(*lora, s_.shexp_half, s_.shexp_out, n_tokens,
+                          stream_);
     return true;
   }
-  return Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg);
+  if (!Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg))
+    return false;
+  if (lora)
+    pass_lora_->Add(*lora, s_.shexp_up, s_.shexp_out, n_tokens, stream_);
+  return true;
 }
 
 bool Executor::DefaultMoeFfn(const DeviceLayer& l,

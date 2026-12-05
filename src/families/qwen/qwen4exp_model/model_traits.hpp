@@ -38,6 +38,13 @@ struct ContinuationTags {
   std::string_view chat_template;
 };
 
+/// The trunk projections request adapters may target, in every trunk layer.
+struct LoraSites {
+  bool mixer_out{false};    ///< attn_output.weight or ssm_out.weight
+  bool shared_down{false};  ///< ffn_down_shexp.weight
+  [[nodiscard]] bool Any() const noexcept { return mixer_out || shared_down; }
+};
+
 class ModelTraits {
 public:
   ModelTraits() = default;
@@ -88,6 +95,10 @@ public:
   /// Leading output rows the speculative draft heads score. Default: the
   /// Qwen draft-vocabulary prefix (draft_vocab.hpp).
   [[nodiscard]] virtual std::uint32_t DraftVocabPrefix() const noexcept;
+
+  /// The projections request adapters may target. Default: none; a model
+  /// opts in once its routes are qualified with adapters.
+  [[nodiscard]] virtual LoraSites TextLoraSites() const noexcept;
 };
 
 }  // namespace gufo::models::qwen4exp
