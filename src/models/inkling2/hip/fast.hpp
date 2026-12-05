@@ -353,7 +353,8 @@ void F32ToBf16(hipStream_t s, const float* x, void* dst, size_t n);
 /// BF16 copy of a BF16-exact F32 [rows][64] controller gain/forget matrix in
 /// the k-interleaved layout k_ctl_apply_norm reads: [16][rows][4].
 void CtlWeightsK4(hipStream_t s, const float* x, void* dst, int rows);
-/// Copies `rows x cols` weights of ggml type `type` (0=F32, 1=F16, 30=BF16)
+/// Copies `rows x cols` weights of ggml type `type` (0=F32, 1=F16, 8=Q8_0 with
+/// cols % 32 == 0, 30=BF16)
 /// into `padded_rows x cols` F32, zero-padding rows `[rows, padded_rows)`.
 void PadRowsToF32(hipStream_t s, const void* src, int type, int rows,
                   int padded_rows, int cols, float* dst);
