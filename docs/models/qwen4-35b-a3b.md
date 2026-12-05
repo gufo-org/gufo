@@ -2,22 +2,25 @@
 
 Qwen4 35B-A3B is a mixture-of-experts model that reads text and images and
 writes text: 40 layers, a 2048-wide stream and 256 experts, 8 of them per
-token. Gufo runs its Q4 GGUF, optionally with the model's own multi-token
-prediction (MTP) head.
+token. Gufo runs its Q4 and Q8 GGUFs, optionally with the model's own
+multi-token prediction (MTP) head.
 
 ## Files
 
 | File | Needed for |
 | --- | --- |
-| `UD-Q4_K_XL/*` (two shards) | Text, and the model's MTP head |
+| `UD-Q4_K_XL/*` (two shards) | Text, and the model's MTP head (Q4) |
+| `UD-Q8_K_XL/*` (two shards) | Text, and the model's MTP head (Q8) |
 | `mmproj-BF16.gguf` | Images |
 | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | A separate MTP head (optional; see [Two MTP heads](#two-mtp-heads)) |
 
 ```sh
-gufo model install qwen4-35b-a3b-q4
+gufo model install qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
 ```
 
-It installs the weights and the image projector.
+It installs the weights and the image projector. Q8 needs about 62 GB for
+the weights and runs at about half Q4's generation speed; see
+[Performance](#performance).
 
 ## Run
 
@@ -60,13 +63,24 @@ efforts to `xhigh`.
 
 ## Performance
 
-As of December 4, 2026, on Strix Halo, one user, 2,048-token prompts:
+As of December 4, 2026, on Strix Halo, one user, 2,048-token prompts (Q4):
 
 | Cached prefix (tokens) | Prompt (tok/s) | Generation, AR (tok/s) |
 | ---: | ---: | ---: |
 | 0 | 3,336 | 58.2 |
 | 8,192 | 3,280 | 56.3 |
 | 32,768 | 3,123 | 56.2 |
+
+As of December 5, 2026, Q8 (`gufo bench -p 2048 -n 128`):
+
+| Cached prefix (tokens) | Prompt (tok/s) | Generation, AR (tok/s) | Generation, MTP (tok/s) |
+| ---: | ---: | ---: | ---: |
+| 0 | 2,705 | 31.9 | 46.0 |
+| 8,192 | 2,707 | 31.4 | 110.4 |
+| 32,768 | 2,597 | 31.3 | 99.6 |
+
+MTP speed depends on how often the model keeps the drafts; the bench text
+at depth repeats, so its drafts are kept more often than in chat.
 
 With MTP see [Two MTP heads](#two-mtp-heads). For llama.cpp comparisons and
 quality measurements see the [benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md)

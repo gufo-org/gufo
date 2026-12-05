@@ -8,8 +8,9 @@ Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 `src/models/qwen4_35b_a3b` started as a copy of Flash-Next's, generalized to
 this model's shapes and formats; the two extensions share no code, and each
 probe claims only its own width. Supported target:
-`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** (two shards), revision
-`85a51187d937`, with its shared Q8_0 MTP block and BF16 vision projector.
+`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** and **UD-Q8_K_XL** (two shards
+each), revision `85a51187d937`, with the shared Q8_0 MTP block and BF16
+vision projector.
 The shapes against Flash-Next's (`Config::Profile()`):
 
 | | Flash-Next | Qwen4-35B-A3B |
@@ -36,6 +37,20 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   - IQ4_NL `token_embd` → Q8_0 (exact; same blocks and scale, int8 code book);
   - Q6_K `ffn_down_exps` of layers 16–39 → Q8_0;
   - F16 `ple_conv1d` → F32.
+- **UD-Q8_K_XL** keeps the attention, SSM, shared-expert and HC up
+  projections in BF16 (routed experts, head and embeddings are Q8_0). The
+  upload narrows them to F16 rows (`DeviceTensor::f16_projection`), stacked
+  as `attn_qkv` and `ssm_in` like the Q8_0 ones: exact from 2^-14 to 65504,
+  F16 subnormals below (0.2% of these weights; 1e-6 flush to zero). Prefill
+  runs them on the Q8_0 F16 WMMA routes with F16 rows in place of decoded
+  codes (`DenseWeights::kF16`; `qwen4exp.f16_projection_ops` checks the two
+  give the same bytes), decode on the F16 GEMV with a lane's whole row in
+  flight. The indexer and PLE stay BF16, as on Q4.
+- The Q8_0 routed experts of UD-Q8_K_XL have no paired gate/up kernel: wide
+  prefill runs gate and up as two 128-token-tile `RoutedDownF16Kernel<Q8_0>`
+  launches and an F16 SwiGLU.
+- The model file's MTP block of UD-Q8_K_XL is BF16, routed experts too;
+  those are re-encoded as Q8_0 at upload.
 - The Q6_K output head is kept as stored: every head row runs
   `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds

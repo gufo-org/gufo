@@ -31,6 +31,10 @@ struct DeviceTensor {
   std::uint32_t rows{0};
   std::uint32_t experts{1};
   const void* format_state{nullptr};
+  /// A BF16 projection uploaded as F16 rows (UD-Q8_K_XL; see
+  /// Uploader::HalfProjection): the dense F16 WMMA routes take it as they
+  /// take Q8_0 weights, with F16 rows in place of the decoded codes.
+  bool f16_projection{false};
 
   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
   [[nodiscard]] const float* f32() const noexcept {
@@ -63,14 +67,15 @@ struct DeviceLayer {
 
   DeviceTensor ssm_qkv, ssm_gate, ssm_conv1d, ssm_dt, ssm_a, ssm_norm, ssm_out;
   /// qkv and gate rows stacked ([hidden -> conv channels + value dim]) when
-  /// both are Q8_0; then ssm_qkv/ssm_gate are empty.
+  /// both are Q8_0, or both BF16 (stacked as F16); then ssm_qkv/ssm_gate are
+  /// empty.
   DeviceTensor ssm_in;
   /// alpha and beta rows stacked: [hidden -> 2 * v_heads] F16.
   DeviceTensor ssm_alpha_beta;
   DeviceTensor attn_q, attn_k, attn_v, attn_out, attn_q_norm, attn_k_norm,
       indexer_q, indexer_k, indexer_q_norm, indexer_k_norm;
-  /// [q|gate ; k ; v] rows stacked when all are Q8_0; then attn_q/k/v are
-  /// empty.
+  /// [q|gate ; k ; v] rows stacked when all are Q8_0, or all BF16 (stacked
+  /// as F16); then attn_q/k/v are empty.
   DeviceTensor attn_qkv;
   DeviceTensor ple_key, ple_value, ple_norm_key, ple_norm_query, ple_norm_conv,
       ple_conv1d;

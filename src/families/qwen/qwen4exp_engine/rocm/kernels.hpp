@@ -230,6 +230,9 @@ void Swiglu(float* gate, const float* up, std::size_t count,
 /// out[i] = silu(gate[i]) * up[i] as F16 (`count` elements).
 void SwigluHalf(const float* gate, const float* up, __half* out,
                 std::size_t count, hipStream_t stream);
+/// up = silu(gate) * up over F16 rows, computed in F32.
+void SwigluHalfInPlace(const __half* gate, __half* up, std::size_t count,
+                       hipStream_t stream);
 /// silu(gate) * up over n_rows rows of k elements, written only into the
 /// W8A8 tiled Q8 layout `out_q8`; false (nothing launched) unless k % 32 == 0.
 bool SwigluQ8Tiled(const float* gate, const float* up, void* out_q8,
@@ -277,6 +280,12 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
                    std::uint32_t n_tokens, std::uint32_t rank,
                    std::uint32_t hc_dim, hipStream_t stream);
 
+/// Weight rows of the dense F16 WMMA routes (AttentionF16Gemm,
+/// HcMixF16Gemm, DenseF16Gemm, DenseF16SsmGemm): Q8_0 codes decoded to F16
+/// in LDS, or F16 rows staged as they are (a BF16 projection uploaded as
+/// F16). The overloads without it take Q8_0.
+enum class DenseWeights { kQ8_0, kF16 };
+
 /// Stacked Q8_0 QKV projection [(2 heads + 4) x 256, hidden], head
 /// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4.
 /// Writes Q/gates in F32 and K/V caches in F16, preserving separate rounding.
@@ -293,11 +302,25 @@ bool AttentionF16Gemm(const void* weights, const __half* input,
                       std::uint32_t hidden, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
                       const YarnRope& yarn = {});
+bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
+                      const __half* input, const float* q_gamma,
+                      const float* k_gamma, float* query, float* gate,
+                      __half* keys, __half* values, std::uint32_t n_tokens,
+                      const std::uint32_t* position, float theta, float eps,
+                      std::uint32_t heads, std::uint32_t hidden,
+                      hipStream_t stream,
+                      const qwen::vision::DeviceRope* rope = nullptr,
+                      const YarnRope& yarn = {});
 
 /// Exact Q8_0 HC up projection and F16-input mixer (hidden a multiple of
 /// 64, rank of 32). Returns false below 96 tokens or for other shapes. low_rank
 /// must not overlap mixed_half; side outputs are optional.
 bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
+                  const float* inject_w, float* mixed, __half* mixed_half,
+                  void* mixed_q8, float* inject, std::uint32_t n_tokens,
+                  std::uint32_t hidden, std::uint32_t rank, hipStream_t stream);
+bool HcMixF16Gemm(DenseWeights weights_format, const void* up,
+                  const __half* low_rank, const __half* xn,
                   const float* inject_w, float* mixed, __half* mixed_half,
                   void* mixed_q8, float* inject, std::uint32_t n_tokens,
                   std::uint32_t hidden, std::uint32_t rank, hipStream_t stream);
@@ -312,6 +335,9 @@ bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
 bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
                   std::size_t m, std::size_t k, hipStream_t stream,
                   std::size_t input_stride = 0);
+bool DenseF16Gemm(DenseWeights weights_format, const void* w, const __half* x,
+                  float* out, std::size_t batch, std::size_t m, std::size_t k,
+                  hipStream_t stream, std::size_t input_stride = 0);
 /// BF16 weight rows [m][k] times BF16 activation rows [batch][k] with one
 /// F32 K16 chain per output, in K order for every token: a row's result does
 /// not depend on its position in the batch (BlasLt::Gemm). out is [batch][m].
@@ -345,6 +371,14 @@ bool DenseF16SsmGemm(const void* w, const __half* x, const float* conv_w,
                      std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                      std::uint32_t channels, std::uint32_t kernel,
                      hipStream_t stream, PassCheckpoints checkpoints = {},
+                     hipStream_t z_stream = nullptr,
+                     hipEvent_t z_start = nullptr);
+bool DenseF16SsmGemm(DenseWeights weights_format, const void* w,
+                     const __half* x, const float* conv_w, const float* history,
+                     float* qkvz, float* convolved, std::uint32_t n_tokens,
+                     std::uint32_t m, std::uint32_t k, std::uint32_t channels,
+                     std::uint32_t kernel, hipStream_t stream,
+                     PassCheckpoints checkpoints = {},
                      hipStream_t z_stream = nullptr,
                      hipEvent_t z_start = nullptr);
 
@@ -392,6 +426,13 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
 
 /// F32/BF16/F16 projection in groups of up to eight token rows. Each token
 /// keeps the same accumulation order at every batch width.
+/// SmallGemm of two projections of one input in one launch: a [m_a][k] to
+/// out_a and b [m_b][k] to out_b, each the same as its own SmallGemm. One
+/// F16 token row only; returns false (launching nothing) otherwise.
+bool SmallGemmPair(const void* a, const void* b, WeightType type,
+                   const float* x, float* out_a, float* out_b,
+                   std::uint32_t n_tokens, std::uint32_t m_a, std::uint32_t m_b,
+                   std::uint32_t k, hipStream_t stream);
 void SmallGemm(const void* w, WeightType type, const float* x, float* out,
                std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                hipStream_t stream);

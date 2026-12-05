@@ -142,6 +142,15 @@ inline constexpr std::uint32_t kAttnSplits = 8;
 /// 10240x320 1.02 -> 0.79, 2560x2560 0.81 -> 0.74, 2560x640 0.24 -> 0.21;
 /// against 2560x6144 1.8 -> 2.1+, 640x2560 0.19 -> 0.23 and 320x10240
 /// 0.40 -> 1.3, which keep the int8 route.
+/// The dense F16 WMMA routes' weight rows: Q8_0 codes, or a BF16 projection
+/// uploaded as F16 (DeviceTensor::f16_projection).
+[[nodiscard]] inline bool DenseQ8OrHalf(const DeviceTensor& w) noexcept {
+  return w.type == GgmlType::kQ8_0 || w.f16_projection;
+}
+[[nodiscard]] inline DenseWeights WeightsOf(const DeviceTensor& w) noexcept {
+  return w.f16_projection ? DenseWeights::kF16 : DenseWeights::kQ8_0;
+}
+
 inline constexpr std::uint32_t kDenseF16MinRows = 2048;
 inline constexpr std::uint32_t kDenseF16MaxCols = 2560;
 
