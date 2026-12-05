@@ -85,6 +85,43 @@ void CheckReset() {
   Require(!vocab.Fits(500, Common), "reset kept a tabled token");
 }
 
+// An extension (IDs 1000-1999, triggered by 1000-1499) counts as common only
+// from the first committed trigger on: its other tokens are misses before
+// that, and tokens outside it stay rare after. Reset drops the extension.
+void CheckExtension() {
+  struct Extension {
+    [[nodiscard]] bool Contains(std::int32_t id) const noexcept {
+      return id >= 1000 && id < 2000;
+    }
+    [[nodiscard]] bool Widens(std::int32_t id) const noexcept {
+      return id >= 1000 && id < 1500;
+    }
+  } extension;
+  qdv::DraftVocab vocab(8);
+  std::vector<std::int32_t> tokens{1, 1600, 1};
+  std::vector<std::int32_t> added;
+  vocab.CatchUp(tokens, Common, extension, &added);
+  Require(!vocab.extended() && added == std::vector<std::int32_t>{1600},
+          "a non-trigger extension token extended the table");
+  tokens.resize(2 + qdv::kDraftVocabWindow, 1);
+  tokens.push_back(1200);
+  added.clear();
+  vocab.CatchUp(tokens, Common, extension, &added);
+  Require(vocab.extended() && added.empty(), "a trigger was tabled");
+  tokens.insert(tokens.end(), {1700, 1800, 1});
+  vocab.CatchUp(tokens, Common, extension, &added);
+  Require(added.empty() && vocab.Fits(1800, Common, extension),
+          "extension tokens are misses after the trigger");
+  Require(!vocab.Fits(1900, Common) && vocab.Fits(1900, Common, extension),
+          "the extension leaked into extension-free calls");
+  tokens.push_back(500);
+  vocab.CatchUp(tokens, Common, extension, &added);
+  Require(added == std::vector<std::int32_t>{500}, "rare token not tabled");
+  vocab.Reset();
+  Require(!vocab.extended() && !vocab.Fits(1800, Common, extension),
+          "reset kept the extension");
+}
+
 // Sampled requests may use the small head at any session count and
 // occupancy, in or out of a batch, so a seeded request drafts the same way
 // whatever overlaps it. Greedy requests, with or without penalties and
@@ -109,6 +146,7 @@ int main() {
     CheckMissWindow();
     CheckCapacity();
     CheckReset();
+    CheckExtension();
     CheckEligibility();
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

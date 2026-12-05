@@ -7,6 +7,7 @@ gufo_extension_target(
   SOURCES
     probe.cpp
     traits.cpp
+    draft_extension.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
