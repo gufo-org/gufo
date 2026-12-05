@@ -3,7 +3,7 @@
 use crate::Defaults;
 use crate::draft::{Draft, Reasoning, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, Rejection, bad_request};
-use crate::fields::{body_view, concat, copy, dump_as_parsed, push};
+use crate::fields::{body_view, concat, copy, dump_as_parsed, prompt_cache_key, push};
 use crate::host::{Host, HostField};
 use crate::message::{Content, message};
 use crate::reasoning;
@@ -78,6 +78,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     field(host, HostField::ResponseFormat, 0, body.get("response_format"))?;
     draft.cache_prompt = flag(&body, "cache_prompt", "invalid_cache_prompt")?;
     draft.cache_persist = flag(&body, "cache_persist", "invalid_cache_persist")?;
+    draft.prompt_cache_key = prompt_cache_key(&body)?;
     field(host, HostField::Stop, 0, body.get("stop"))?;
 
     let items = match body.get_mut("messages") {

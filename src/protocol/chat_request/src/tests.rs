@@ -185,6 +185,37 @@ fn responses_defer_system_items_and_merge_turns() {
 }
 
 #[test]
+fn prompt_cache_key_names_the_agent_when_short() {
+    let key = |api: Api, extra: &str| {
+        let body = match api {
+            Api::Chat => format!(r#"{{"model":"m","messages":[{{"role":"user"}}]{extra}}}"#),
+            _ => format!(r#"{{"input":"x"{extra}}}"#),
+        };
+        run_api(api, &body, &mut Fake::default()).unwrap().prompt_cache_key
+    };
+    for api in [Api::Chat, Api::Responses] {
+        assert_eq!(key(api, r#","prompt_cache_key":"agent-7""#), Some("agent-7".into()));
+        assert_eq!(key(api, ""), None);
+        assert_eq!(key(api, r#","prompt_cache_key":5"#), None);
+        assert_eq!(key(api, r#","prompt_cache_key":"""#), None);
+        let longest = "a".repeat(crate::fields::MAX_PROMPT_CACHE_KEY_BYTES);
+        let quoted = |text: &str| format!(r#","prompt_cache_key":"{text}""#);
+        assert_eq!(key(api, &quoted(&longest)), Some(longest.clone()));
+        assert_eq!(key(api, &quoted(&(longest + "a"))), None);
+    }
+    let mut host = Fake::default();
+    let draft = run_api(
+        Api::Chat,
+        r#"{"model":"m","messages":[{"role":"user"}],"prompt_cache_key":"k"}"#,
+        &mut host,
+    )
+    .unwrap();
+    host.events.clear();
+    draft.emit(&mut host).unwrap();
+    assert!(host.events.iter().any(|event| event.0 == Op::PromptCacheKey && event.3 == b"k"));
+}
+
+#[test]
 fn messages_split_tool_turns() {
     let mut host = Fake::default();
     let draft = run_api(

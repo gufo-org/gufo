@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 
 #include "gufo/ext/text.hpp"
 #include "src/ext/host_budget.hpp"
@@ -107,6 +108,9 @@ public:
                      bool ram_enabled = true,
                      TextRunnerExpertCacheClaim experts = {});
   ~ComponentTextCache();
+  // Replaces the clock client preferences are judged against.
+  void SetTimeForTesting(
+      std::function<std::chrono::steady_clock::time_point()> time);
   // Tests only. While one is alive, caches constructed on its thread wait at
   // most `other_cap` for another conversation's disk writes that read the
   // slot an acquire takes, in place of 1.5 s: a test write may take longer
@@ -148,14 +152,16 @@ public:
   // whenever given, since it touches no stream, and calls the cancellation
   // check on the thread that runs it, not only on the caller's. That wait
   // skips `waited_checkpoint`, a write the caller already waited for as long
-  // as it is worth; 0 skips none.
+  // as it is worth; 0 skips none. A cold prompt prefers an idle session
+  // `client` used in the last 15 minutes and avoids those other clients did;
+  // an empty `client` names nobody.
   [[nodiscard]] std::unique_ptr<Lease> Acquire(
       std::span<const ContinuationToken>, const std::function<bool()>&,
       std::shared_ptr<const TextPromptContext>, bool, std::size_t, bool,
       bool persist = true, std::size_t state_tokens = 0,
       mem::StateReservation* reservation = nullptr,
-      const RestoreRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0);
+      const RestoreRunner& run_copies = {}, std::uint64_t waited_checkpoint = 0,
+      std::string_view client = {});
   // Whether sessions share their demand-mapped state (#715).
   [[nodiscard]] bool shared_state() const noexcept;
   // Whether restores copy where decode work cannot hold them up, and so may

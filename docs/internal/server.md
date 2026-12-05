@@ -950,8 +950,10 @@ functions are rejected. Mid-conversation `system` and `developer` message
 items are accepted as in Chat Completions. Standard Responses request fields
 with
 no native effect are accepted and ignored so conforming clients interoperate
-(for example Codex): `reasoning.summary`, `text.verbosity`,
-`client_metadata` and `prompt_cache_key`.
+(for example Codex): `reasoning.summary`, `text.verbosity` and
+`client_metadata`. `prompt_cache_key` names the agent whose session the
+server keeps (see sticky sessions under
+[lifecycle and limits](#lifecycle-and-limits)).
 `include: ["message.output_text.logprobs"]` enables generated-token scores;
 other string entries in `include` are accepted without native effect.
 `store` and `background` must be false when present; server-side conversations
@@ -1522,6 +1524,21 @@ See the [command line](../cli.md) for supported configuration flags.
 Admission groups text requests by the socket peer's IP address across chat and
 compatibility endpoints. Caller-provided identity headers do not affect quotas;
 clients behind the same proxy or NAT share a peer quota.
+
+**Sticky sessions.** A session is preferred for the client that last used it,
+for 15 minutes. The client is the socket peer's IP address and, when a Chat
+Completions or Responses request sets `prompt_cache_key` to a string of 1 to
+128 bytes, that name within it: several agents behind one address then keep
+a session each. Any other `prompt_cache_key` is ignored, and quotas ignore
+the name. A request that matches no live frontier first avoids sessions
+preferred by another client. Among the rest it gives up the cheapest to lose:
+a session with no live frontier before one holding a conversation, work no
+checkpoint covers last. Where that costs the same, the client's own session
+goes first, oldest use first. A client therefore finds its conversation where
+it left it, its prompt that matches nothing does not replace its own earlier
+conversation while a session holding none is free, and its cache hits survive
+other clients' traffic. When every session is preferred, the ordinary order
+decides: preference never makes a request wait.
 
 Cancellation retains the last successfully executed conversation frontier and
 the immutable prompt snapshot. It does not execute a selected but unfinished

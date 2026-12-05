@@ -938,6 +938,76 @@ void ColdAcquireResetsOnce() {
   assert(!second->cache_hit());
   assert(runner->adapter->Invalidations() == 2);
 }
+// A session is its client's for a while after use: a client whose next prompt
+// matches nothing replaces its own session, not another client's, which
+// plain least-recently-used order would take.
+void ClientKeepsItsSession() {
+  auto runner = std::make_shared<Runner>();
+  ComponentTextCache cache(runner, 2, 1 << 22, {});
+  auto now = std::chrono::steady_clock::now();
+  cache.SetTimeForTesting([&] { return now; });
+  const auto use = [&](std::string_view client,
+                       const std::vector<TextRunnerToken>& prompt) {
+    auto lease = cache.Acquire(prompt, {}, {}, false, 0, true, true, 0, nullptr,
+                               {}, 0, client);
+    auto* slot = &dynamic_cast<State&>(lease->state()).slot;
+    runner->adapter->Append(*slot, prompt, prompt);
+    (void)lease->Commit(prompt, {}, prompt);
+    return slot;
+  };
+  auto* const first = use("b", {1, 2, 3});
+  auto* const second = use("a", {4, 5, 6});
+  assert(first != second);
+  assert(use("a", {7, 8, 9}) == second);
+  assert(use("a", {10, 11, 12}) == second);
+  // An unknown client finds b's session preferred, and a's too: with none
+  // free of preference the least recently used one is taken.
+  assert(use("c", {13, 14, 15}) == first);
+  // The preference lapses after 15 minutes without use: a's session was used
+  // 10 minutes ago and is still a's, so b takes it only because c's is newer;
+  // 16 minutes later neither is anyone's, and b's next unmatched prompt takes
+  // the least recently used session.
+  now += std::chrono::minutes(10);
+  assert(use("b", {16, 17, 18}) == second);
+  now += std::chrono::minutes(16);
+  assert(use("b", {19, 20, 21}) == first);
+}
+// A client's preference for its own session never costs it a conversation: a
+// prompt that matches nothing takes a session that holds nothing before the
+// one holding the client's earlier conversation, so that conversation still
+// continues from its live frontier.
+void ClientColdPromptKeepsItsLiveConversation() {
+  auto runner = std::make_shared<Runner>();
+  ComponentTextCache cache(runner, 3, 1 << 22, {});
+  auto now = std::chrono::steady_clock::now();
+  cache.SetTimeForTesting([&] { return now; });
+  struct Use {
+    const void* slot;
+    bool hit;
+  };
+  const auto use = [&](const std::vector<TextRunnerToken>& prompt) {
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0, nullptr,
+                               {}, 0, "a");
+    auto* slot = &dynamic_cast<State&>(lease->state()).slot;
+    const bool hit = lease->cache_hit();
+    runner->adapter->Append(*slot, prompt, prompt);
+    (void)lease->Commit(prompt, {}, prompt);
+    return Use{slot, hit};
+  };
+  std::vector<TextRunnerToken> conversation(8);
+  std::iota(conversation.begin(), conversation.end(), 1);
+  const auto first = use(conversation);
+  assert(!first.hit);
+  // Unrelated prompts from the same client go to the sessions holding nothing.
+  const auto other = use({20, 21, 22});
+  assert(other.slot != first.slot);
+  const auto another = use({30, 31, 32});
+  assert(another.slot != first.slot && another.slot != other.slot);
+  auto longer = conversation;
+  longer.push_back(9);
+  const auto resumed = use(longer);
+  assert(resumed.hit && resumed.slot == first.slot);
+}
 void ColdAssignmentAvoidsDrainingCancelledSlot(bool deep = false) {
   auto runner = std::make_shared<Runner>();
   runner->defer_idle = true;
@@ -6556,6 +6626,8 @@ int main() {
   PersistedGridServesAnotherQuestionAfterRestart();
   PromptTargetBeforeGridKeepsItsPurpose();
   ColdAcquireResetsOnce();
+  ClientKeepsItsSession();
+  ClientColdPromptKeepsItsLiveConversation();
   ColdAssignmentAvoidsDrainingCancelledSlot();
   ColdAssignmentAvoidsDrainingCancelledSlot(true);
   ColdAssignmentKeepsOneDuplicateDeepFrontier();

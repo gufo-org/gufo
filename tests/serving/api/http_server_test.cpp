@@ -3449,6 +3449,21 @@ void TestResponseSamplingDefaults() {
            std::string::npos);
     assert(server.backend->calls == calls);
   }
+  // prompt_cache_key names the agent whose session the cache keeps; a value
+  // that is not a short string is accepted and ignored.
+  body["cache_persist"] = gufo::json::Value();
+  assert(server.backend->LastCall().chat.prompt_cache_key.empty());
+  body["prompt_cache_key"] = "agent-7";
+  ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+  assert(server.backend->LastCall().chat.prompt_cache_key == "agent-7");
+  body["prompt_cache_key"] = 7;
+  ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+  assert(server.backend->LastCall().chat.prompt_cache_key.empty());
+  ExpectStatus(server.Post("/v1/chat/completions",
+                           R"({"model":"test","prompt_cache_key":"agent-8",
+                      "messages":[{"role":"user","content":"hi"}]})"),
+               200);
+  assert(server.backend->LastCall().chat.prompt_cache_key == "agent-8");
 }
 
 void TestStreamingFraming() {
