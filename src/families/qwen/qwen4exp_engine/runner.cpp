@@ -18,6 +18,7 @@
 
 #include "gufo/ext/component_cache_resources.hpp"
 #include "gufo/ext/experimental/admission_query.hpp"
+#include "gufo/ext/experimental/device_lora.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
@@ -279,7 +280,8 @@ constexpr std::size_t kMaxPrefillLayerGroups = 8;
 // so each round decodes all decoders at once rather than one in turn.
 constexpr std::size_t kMaxBatchWidth = 8;
 
-class Qwen4expTextRunner final : public HipTextModelRunner {
+class Qwen4expTextRunner final : public HipTextModelRunner,
+                                 public TextLoraCapability {
 public:
   sampling::JsonConstraint::ToolFormat ToolFormat() const override {
     return sampling::JsonConstraint::ToolFormat::kQwen;
@@ -392,6 +394,31 @@ public:
     };
   }
 
+  TextLoraCapability* TextLora() override {
+    return model_->SupportsTextLora() ? this : nullptr;
+  }
+  TextLoraRegistration Register(const std::string& path) override {
+    return factors_.Track([&] { return model_->RegisterLora(path); });
+  }
+  void Install(
+      TextRunnerState& state,
+      std::shared_ptr<const TextLoraSelection> selection) const override {
+    auto& bound = RequireQwen4expState(state);
+    bound.session().InstallLora(std::move(selection));
+    // A changed selection invalidated the populated context: reset the slot
+    // so the request replays its prompt.
+    if (!bound.session().IsValid()) {
+      if (!bound.adapter().Invalidate(bound.slot()))
+        throw std::runtime_error(
+            Named(*model_, "cannot reset a changed adapter selection"));
+      bound.set_position(0);
+    }
+  }
+  void FinalizeRegistration(std::size_t sessions) override {
+    // The uploaded factors took device memory the creation fit counted.
+    FitCopyRows(sessions);
+  }
+
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
     const auto mode = speculative_ ? gufo::core::SessionMode::kSpeculative
                                    : gufo::core::SessionMode::kAutoregressive;
@@ -406,7 +433,7 @@ public:
     // Admission charges complete snapshot payloads. Flash-Next can retain
     // mutable state and protected K/V rows in private device storage.
     return {
-        .resident_weights_bytes = model_->ResidentBytes(),
+        .resident_weights_bytes = model_->ResidentBytes() + factors_.Bytes(),
         .state_capacity_bytes = capacity,
         .per_request_state_bytes = session_bytes,
         // Runtime scratch is shared and already allocated at model load;
@@ -887,6 +914,7 @@ private:
 
   mutable models::qwen::vision::ImageCache image_cache_;
   std::shared_ptr<Qwen4expModel> model_;
+  hip::ResidentLoraFactors factors_;
   std::uint32_t max_context_;
   tokenization::QwenChatDialect dialect_;
   bool use_mtp_;

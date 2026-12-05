@@ -924,6 +924,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                        error) ||
       !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
     return false;
+  if (const auto site = LoraAt(l, kLoraSharedDown))
+    pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
   if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
        l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
       l.ffn_up_exps.type == l.ffn_gate_exps.type) {
@@ -991,6 +993,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                                 std::string* error) const {
   selected_logits_ = nullptr;
   wide_rows_ = 0;
+  lora_failed_rows_.clear();
   DropReadyQ8();
   const Config& c = config();
   if (items.empty() || items.size() > kBatchSessions ||
@@ -1452,6 +1455,10 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                       error)) {
         return false;
       }
+      // Every lane's F32 mixer rows, including a cancelled lane's zeros.
+      if (const auto site = LoraAt(l, kLoraMixerOut))
+        pass_lora_->Add(*site, l.linear ? base.gdn_out : base.ctx,
+                        base.block_out, rows, stream_);
       if (reduce_output_hook_ && &l != &model_->mtp() &&
           !stages_->ReduceOutput(
               StageCtx(&l, rows, error), base.block_out, rows, c.hidden_size,
@@ -1501,8 +1508,14 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     UseScratch(base);
     return HcMixBatch(model_->hc_head(), base.res, false, base.mixed, nullptr,
                       rows, error) &&
-           DenseBatch(model_->output(), base.mixed, batch_logits_, rows, error);
+           DenseBatch(model_->output(), base.mixed, batch_logits_, rows,
+                      error) &&
+           (plan == nullptr || ReadLoraStatus(batch_logits_, rows, error));
   };
+  const PassLora pass_lora{*this, plan};
+  std::optional<hip::DeviceLoraPlan::Submission> submission;
+  if (plan != nullptr)
+    submission.emplace(*plan, stream_);
   bool ok = false;
   try {
     ok = body();
@@ -1515,6 +1528,15 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   UseScratch(base);
   if (!ok || !Check(status, error)) {
     return false;
+  }
+  if (plan != nullptr) {
+    lora_failed_rows_.resize(rows);
+    for (std::uint32_t r = 0; r < rows; ++r)
+      lora_failed_rows_[r] = tokens_host_[r] != 0;
+    // A wide verification belongs to one session.
+    if (wide &&
+        std::ranges::find(lora_failed_rows_, true) != lora_failed_rows_.end())
+      return Fail(error, "adapted target produced nonfinite logits");
   }
   for (std::size_t i = 0; i < items.size(); ++i) {
     if (items[i].session->Cancelled())
@@ -1546,6 +1568,12 @@ bool Executor::SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
       offset > batch_rows_ || rows > batch_rows_ - offset) {
     return Fail(error, "logit rows outside the completed decode batch");
   }
+  // A failed lane's rows still occupy their place in the batch.
+  if (!lora_failed_rows_.empty() &&
+      std::any_of(lora_failed_rows_.begin() + offset,
+                  lora_failed_rows_.begin() + offset + rows,
+                  [](bool failed) { return failed; }))
+    return Fail(error, "adapted target produced nonfinite logits");
   const std::size_t vocab = config().vocab_size;
   selected_logits_ = batch_logits_ + static_cast<std::size_t>(offset) * vocab;
   // The pinned staging buffer holds max_logit_rows rows; a wide

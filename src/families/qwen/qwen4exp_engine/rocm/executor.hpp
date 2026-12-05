@@ -1035,9 +1035,11 @@ private:
   /// Runs `body` eagerly, or as the session's captured graph for `key`
   /// when `graph` is set. A prefix may leave its work queued so the host
   /// can wait for disk reads while the GPU computes it.
+  /// `warm` false keeps an eager pass from counting as `key`'s warm-up (an
+  /// adapted target, whose shape a later stock pass may capture).
   bool Run(Session& session, std::uint64_t key, bool graph,
            const std::function<bool()>& body, std::string* error_msg,
-           bool synchronize = true) const;
+           bool synchronize = true, bool warm = true) const;
   /// The host-side dispatch state a pass advances. A pass that is executed
   /// and then recorded again must restore it first (Run).
   [[nodiscard]] auto DispatchState() const {
@@ -1090,6 +1092,35 @@ private:
     return {gdn_keep_, gdn_table_ + il, gdn_table_ + config().num_layers + il,
             gdn_chain_, gdn_chain_ != nullptr ? s.ring : nullptr};
   }
+  /// The adapter plan of the target pass in progress (Forward,
+  /// ForwardBatch), or null for a stock target. It can stay set through a
+  /// scalar pass's MTP catch-up and draft passes inside a layer yield;
+  /// LoraAt never applies it to the draft block (Layer::kMtp).
+  mutable const hip::DeviceLoraPlan* pass_lora_{nullptr};
+  /// Sets pass_lora_ for one target pass and restores the plan of a pass it
+  /// runs inside (a decode in a layer hook).
+  struct PassLora {
+    PassLora(const Executor& executor, const hip::DeviceLoraPlan* plan)
+        : executor(executor), saved(executor.pass_lora_) {
+      executor.pass_lora_ = plan;
+    }
+    ~PassLora() { executor.pass_lora_ = saved; }
+    PassLora(const PassLora&) = delete;
+    PassLora& operator=(const PassLora&) = delete;
+    const Executor& executor;
+    const hip::DeviceLoraPlan* saved;
+  };
+  /// The site of trunk layer `l`'s `slot` projection when the pass's plan
+  /// updates it (never the draft block's).
+  [[nodiscard]] std::optional<std::uint32_t> LoraAt(
+      const DeviceLayer& l, LoraSlot slot) const noexcept;
+  /// Queues the pass plan's nonfinite-row flags of `rows` logit rows into
+  /// tokens_host_ (zero: finite), read once the pass synchronizes.
+  bool ReadLoraStatus(const float* logits, std::uint32_t rows,
+                      std::string* error_msg) const;
+  /// Rows of the last adapted ForwardBatch with nonfinite logits; empty
+  /// after a stock one. SelectBatchLogits fails their lanes alone.
+  mutable std::vector<bool> lora_failed_rows_;
   [[nodiscard]] bool UploadRollbackTable(Session& session,
                                          std::string* error_msg) const;
   /// Allocates every linear layer's Session::LinearState::ring.
