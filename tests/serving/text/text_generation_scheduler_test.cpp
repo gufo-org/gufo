@@ -2907,6 +2907,10 @@ void TestLoraHttp() {
       ExpectStatus(http.Post(path, prefix + R"(,"lora":[{"id":2,"scale":1}]})"),
                    400);
       // Counting validates the selection as generation does.
+      if (path == "/v1/chat/completions")
+        ExpectStatus(http.Post("/apply-template",
+                               prefix + R"(,"lora":[{"id":2,"scale":1}]})"),
+                     400);
       if (path != "/v1/completions") {
         const auto count = path + "/input_tokens";
         ExpectStatus(

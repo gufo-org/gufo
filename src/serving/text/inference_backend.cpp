@@ -777,8 +777,9 @@ std::optional<std::string> InferenceBackend::render_chat_prompt(
   if (state == nullptr) {
     return std::nullopt;
   }
-  // The same preparation as count_chat_tokens(), so the text is what chat()
-  // would tokenize.
+  // The same validation and preparation as count_chat_tokens(), so the text
+  // is what chat() would tokenize.
+  (void)state->Admit(request.lora);
   auto sampling = sampling::SamplingConfig{};
   auto constrained =
       ConstrainChatRequest(request, state->scheduler->runner(), &sampling);
