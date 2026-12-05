@@ -2416,6 +2416,25 @@ void TestOrdinaryAdapterTurnsOnRunner() {
            "each ordinary round steps six distinct live rows");
 }
 
+// A caller without an adapter snapshot runs stock on a slot an adapted
+// request used before.
+void TestRequestWithoutSnapshotClearsSelection() {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  auto runner = std::make_shared<AdapterRunner>(control);
+  server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+  TextGenerationScheduler scheduler(
+      std::make_shared<TextRunnerPool>(runner, 1));
+  TextRequestMetadata adapted{};
+  adapted.lora = registry.Admit({});
+  Expect(scheduler.Submit({1}, 1, 0.f, {}, false, std::move(adapted))
+                 .Wait()
+                 .tokens == std::vector<TextRunnerToken>{120},
+         "the adapted request samples 120");
+  Expect(scheduler.Submit({2}, 1, 0.f).Wait().tokens == ExpectedTokens(2, 1),
+         "a request without a snapshot runs stock");
+}
+
 void TestStockSchedulerWithIdleRegistration() {
   auto run = [](bool registered) {
     auto control = std::make_shared<FakeControl>();
@@ -5760,6 +5779,7 @@ int main() {
   TestSharedBenchWithAndWithoutAdapters();
   TestOrdinaryAdapterRound();
   TestOrdinaryAdapterTurnsOnRunner();
+  TestRequestWithoutSnapshotClearsSelection();
   TestStockSchedulerWithIdleRegistration();
   TestSharedPrefixWaitKeepsSelectionsApart();
   TestIncompatibleFormationDoesNotDelayDecoder();

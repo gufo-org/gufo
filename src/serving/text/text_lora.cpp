@@ -130,8 +130,10 @@ bool RequestLora::Compatible(const RequestLora& other) const {
 
 void RequestLora::Install(ext::TextModelRunner& runner,
                           ext::TextRunnerState& state) const {
-  if (selection_)
-    runner.TextLora()->Install(state, selection_->terms);
+  // A request without a snapshot is stock too: clear any selection an earlier
+  // request left on the reused state.
+  if (auto* capability = runner.TextLora())
+    capability->Install(state, selection_ ? selection_->terms : nullptr);
 }
 
 RequestLora::RequestLora(LoraSnapshot selection,
