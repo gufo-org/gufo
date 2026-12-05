@@ -480,8 +480,6 @@ bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
   context.failure.Rethrow();
   switch (parsed) {
     case GUFO_GGUF_COMPLETE:
-      if (options.descriptor_allowance)
-        *options.descriptor_allowance -= header.descriptor_bytes;
       version_ = header.version;
       alignment_ = header.alignment;
       if (options.single_file && FindMetadata("split.count") &&
@@ -490,6 +488,9 @@ bool GgufReader::ParseHeaders(std::string* error_msg, GgufOpenOptions options) {
           *error_msg = "expected one GGUF file (invalid or split declaration)";
         return false;
       }
+      // Only an accepted file consumes the shared allowance.
+      if (options.descriptor_allowance)
+        *options.descriptor_allowance -= header.descriptor_bytes;
       return true;
     case GUFO_GGUF_REJECTED:
       return false;
