@@ -437,6 +437,17 @@ void Lengths() {
              {0, kAll, 3, 3, true},
              {'0', '9', 1, 1, false},
              {0, kAll, 1000003, kAny, false}}},
+           // A class can have disjoint ranges. Exactly four more codepoints
+           // are needed after any matching first digit.
+           {"^[0-246-8]{5}$",
+            {},
+            {},
+            {{'0', '0', 0, 3, false},
+             {'2', '3', 0, 4, true},
+             {'3', '3', 0, 4, false},
+             {'5', '6', 4, 4, true},
+             {'8', '9', 5, kAny, false},
+             {'9', kAll, 0, kAny, false}}},
            {"^(?:a|bc)+$",
             {{0, 0, false}, {1000003, 1000003, true}},
             {{0, 0, true}},

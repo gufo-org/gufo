@@ -6,7 +6,7 @@
 //! The expressions, their ids, the alphabet and the state numbering follow
 //! the C++ compiler of Gufo 0.35.0 step for step, so the tables match it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 use crate::chars::{Chars, SURROGATES};
 use crate::error::{Result, invalid};
@@ -117,9 +117,11 @@ impl Expressions {
     }
 
     fn add(&mut self, node: Expression) -> Result<Id> {
-        if let Some(&id) = self.ids.get(&node) {
-            return Ok(id);
-        }
+        let entry = match self.ids.entry(node) {
+            Entry::Occupied(entry) => return Ok(*entry.get()),
+            Entry::Vacant(entry) => entry,
+        };
+        let node = entry.key();
         if self.nodes.len() >= MAX_EXPRESSIONS {
             return invalid("regex expression budget exceeded");
         }
@@ -144,8 +146,8 @@ impl Expressions {
             return Ok(self.empty);
         }
         let id = self.nodes.len() as Id;
-        self.ids.insert(node.clone(), id);
-        self.nodes.push(node);
+        self.nodes.push(node.clone());
+        entry.insert(id);
         self.minimums.push(minimum);
         Ok(id)
     }
@@ -189,6 +191,9 @@ impl Expressions {
     }
 
     fn combine(&mut self, kind: Kind, parts: Vec<Id>) -> Result<Id> {
+        if let [part] = parts.as_slice() {
+            return Ok(*part);
+        }
         let mut flat: Vec<Id> = Vec::new();
         for part in parts {
             if kind == Kind::Concat {
