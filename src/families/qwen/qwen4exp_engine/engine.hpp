@@ -7,6 +7,7 @@
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/session_mode.hpp>
+#include <gufo/ext/text.hpp>
 #include <memory>
 #include <optional>
 #include <span>
@@ -164,6 +165,13 @@ public:
     return *tokenizer_;
   }
   [[nodiscard]] std::size_t ResidentBytes() const noexcept;
+  /// Whether request adapters can target this model: its traits name
+  /// adapter sites (ModelTraits::TextLoraSites) and it runs the built-in
+  /// GGUF weights and stages.
+  [[nodiscard]] bool SupportsTextLora() const noexcept;
+  /// Uploads a GGUF adapter declaring only the supported trunk sites.
+  /// Throws std::invalid_argument for an unsupported model or adapter.
+  ext::TextLoraRegistration RegisterLora(const std::string& path);
   /// Worst-case private device state, including the configured rollback cap.
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
                                          std::uint32_t context) const;
@@ -215,9 +223,14 @@ private:
   bool d2_subset_{false};
   /// Prefix and special tokens: always in the small head.
   [[nodiscard]] bool InDraftSubset(std::int32_t token) const;
+  /// Loaded without custom stages or a custom weight source.
+  bool builtin_traversal_{false};
+  /// Draft widths of batched cycles whose target applies request adapters.
+  MtpBatchController adapted_batch_policy_;
 
   friend class Session;
   friend class ContinuationAdapter;
+  friend struct LoraTestAccess;
 };
 
 /// One conversation's context. Sync feeds a prompt (reusing whatever prefix
@@ -318,6 +331,11 @@ public:
   void ConfigureVision(std::shared_ptr<const qwen::vision::Prompt> prompt);
   /// A new request reusing cached context starts its own acceptance history.
   void ResetDraftPolicy();
+  /// Applies `selection` (null or empty: stock) to every following target
+  /// pass. A changed selection invalidates a populated context, which the
+  /// next Sync replays; an equivalent one keeps it. The draft heads keep
+  /// their original weights.
+  void InstallLora(std::shared_ptr<const ext::TextLoraSelection> selection);
 
   struct SpeculativeStats {
     std::uint64_t cycles{0};
@@ -363,6 +381,7 @@ public:
 private:
   friend class Model;
   friend class ContinuationAdapter;
+  friend struct LoraTestAccess;
   Session(std::shared_ptr<Model> model, std::unique_ptr<rocm::Session> session);
   void ResetImpl(bool reuse_mtp);
 
@@ -433,9 +452,19 @@ private:
                     bool long_match = false);
   bool FinishDecode(const DecodeRequest& request, const PendingDecode& pending,
                     std::string* error_msg);
+  /// The batched draft policy of this session's target (stock or adapted).
+  [[nodiscard]] MtpBatchController& BatchPolicy() const noexcept;
+  /// The greedy DFlash2 calibration of this session's target.
+  [[nodiscard]] Dflash2Calibration& D2Calibration() noexcept;
 
   std::shared_ptr<Model> model_;
   std::unique_ptr<rocm::Session> session_;
+  /// Digest of the installed adapter selection, empty for stock. Snapshots
+  /// carry it and restore only under the same selection.
+  std::vector<std::uint8_t> lora_identity_;
+  /// Greedy DFlash2 acceptance under adapters, so a stock request's widths
+  /// never depend on adapted history (d2_cal_ is the stock one).
+  Dflash2Calibration d2_cal_adapted_{false};
   std::vector<std::int32_t> tokens_;
   std::vector<float> logits_;
   std::int32_t draft_token_{0};

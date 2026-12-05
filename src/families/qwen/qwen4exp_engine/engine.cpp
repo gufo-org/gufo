@@ -5,10 +5,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/text_lora.hpp>
 #include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/sha256.hpp>
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
@@ -57,6 +60,11 @@ void AssignError(std::string* error_msg, std::string_view message) {
 
 constexpr std::array<char, 8> kSessionSnapshotMagic{'Q', 'F', 'N', 'S',
                                                     'E', 'S', 'S', '1'};
+
+/// A snapshot under a request adapter selection: its digest follows the
+/// header.
+constexpr std::array<char, 8> kLoraSnapshotMagic{'Q', 'F', 'N', 'L',
+                                                 'O', 'R', 'A', '1'};
 
 /// Host-side session fields ahead of the executor payload: the token
 /// history and the logits of the last token.
@@ -111,7 +119,8 @@ void ConstrainDflash2Drafts(Dflash2::Request& rq,
 
 Model::Model(const ModelOptions& options)
     : batch_policy_(options.traits->mtp_costs()),
-      draft_prefix_(options.traits->DraftVocabPrefix()) {}
+      draft_prefix_(options.traits->DraftVocabPrefix()),
+      adapted_batch_policy_(options.traits->mtp_costs()) {}
 
 Model::~Model() = default;
 
@@ -150,6 +159,7 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
+  m->builtin_traversal_ = !weights && !stages;
   m->source_ = weights ? std::move(weights)
                        : ext::qwen::qwen4exp::CreateGgufWeightSource(
                              std::string(options.traits->display_name()));
@@ -439,6 +449,50 @@ std::size_t Model::ResidentBytes() const noexcept {
   return device_->resident_bytes() + (vision_ ? vision_->ResidentBytes() : 0);
 }
 
+bool Model::SupportsTextLora() const noexcept {
+  return builtin_traversal_ && !weights_->hadamard_folded &&
+         traits().TextLoraSites().Any();
+}
+
+ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
+  const std::string model(traits().display_name());
+  const auto enabled = traits().TextLoraSites();
+  if (!enabled.Any())
+    throw std::invalid_argument(path + ": " + model +
+                                " does not support text LoRA");
+  // Custom stages and weight sources can replace the projections the
+  // updates attach to, or change their basis.
+  if (!builtin_traversal_)
+    throw std::invalid_argument(
+        path + ": " + model +
+        " text LoRA requires the built-in GGUF weights and stages");
+  // Names and shapes cannot tell a rotated basis from the ordinary one.
+  if (weights_->hadamard_folded)
+    throw std::invalid_argument(path + ": Hadamard-folded " + model +
+                                " bases are unsupported");
+  std::vector<lora::TextSite> sites;
+  for (std::uint32_t il = 0; il < weights_->layers.size(); ++il) {
+    const auto& layer = weights_->layers[il];
+    const auto declare = [&](rocm::Executor::LoraSlot slot,
+                             const TensorRef& w) {
+      sites.push_back({std::string(w.name), rocm::Executor::LoraSite(il, slot),
+                       w.experts > 1 ? lora::TextLayout::ExpertStack
+                                     : lora::TextLayout::Dense,
+                       w.cols, w.rows, w.experts});
+    };
+    if (enabled.mixer_out)
+      declare(rocm::Executor::kLoraMixerOut,
+              layer.linear ? layer.ssm_out : layer.attn_out);
+    if (enabled.shared_down)
+      declare(rocm::Executor::kLoraSharedDown, layer.shexp_down);
+    if (enabled.routed_down)
+      declare(rocm::Executor::kLoraRoutedDown, layer.ffn_down_exps);
+  }
+  static constexpr std::string_view unsupported[] = {
+      "prism.hadamard.version", "prism.hadamard.gdn_v_grouped"};
+  return hip::RegisterDeviceLora(this, path, "qwen4exp", sites, unsupported);
+}
+
 std::size_t Model::SessionBytes(core::SessionMode mode,
                                 std::uint32_t context) const {
   const std::size_t vision =
@@ -531,6 +585,58 @@ Session::~Session() {
   Dflash2::FreeState(d2_);
 }
 
+void Session::InstallLora(
+    std::shared_ptr<const ext::TextLoraSelection> selection) {
+  if ((!selection && !session_->lora_) ||
+      (session_->lora_ && selection == session_->lora_->selection))
+    return;
+  // Derive the selection's identity, then install its plan. Both throw
+  // before publishing anything; an equivalent selection keeps the installed
+  // plan, and the frontier stays valid only under its own identity.
+  std::vector<std::uint8_t> identity;
+  if (selection && !selection->empty()) {
+    crypto::Sha256Hasher hash;
+    // DeviceLoraPlan::Compatible compares coefficients numerically: hash
+    // -0.0 as 0.0 so equivalent selections share one identity.
+    const auto update = [&hash](float value) {
+      const float canonical = value == 0.0F ? 0.0F : value;
+      hash.Update({reinterpret_cast<const std::uint8_t*>(&canonical),
+                   sizeof(canonical)});
+    };
+    for (const auto& term : *selection) {
+      const auto* adapter =
+          dynamic_cast<const hip::DeviceLoraAdapter*>(term.handle.get());
+      if (!adapter)
+        throw std::invalid_argument(
+            "LoRA selection is incompatible with the model executor");
+      hash.Update(
+          {reinterpret_cast<const std::uint8_t*>(adapter->fingerprint.data()),
+           adapter->fingerprint.size()});
+      update(term.scale);
+      for (const float multiplier : term.multipliers)
+        update(multiplier);
+    }
+    const auto digest = hash.Finish();
+    identity.assign(digest.begin(), digest.end());
+  }
+  hip::DeviceLoraPlan::Install(
+      session_->lora_, session_->retired_lora_, model_.get(),
+      model_->config().num_layers * rocm::Executor::kLoraSlots,
+      std::move(selection));
+  if (identity != lora_identity_ && !tokens_.empty())
+    valid_ = false;  // Sync resets the old frontier before comparing tokens.
+  lora_identity_.swap(identity);
+}
+
+MtpBatchController& Session::BatchPolicy() const noexcept {
+  return session_->lora_ ? model_->adapted_batch_policy_
+                         : model_->batch_policy_;
+}
+
+Dflash2Calibration& Session::D2Calibration() noexcept {
+  return session_->lora_ ? d2_cal_adapted_ : d2_cal_;
+}
+
 void Session::ResetDraftPolicy() {
   if (continuation_hooks_)
     continuation_hooks_->BeforeExecution();
@@ -610,7 +716,8 @@ std::uint32_t Session::KeptHiddenRows() const noexcept {
 std::uint64_t Session::SnapshotBytes() const {
   if (!valid_)
     return 0;
-  return SessionSnapshotHostBytes(static_cast<std::uint32_t>(tokens_.size()),
+  return lora_identity_.size() +
+         SessionSnapshotHostBytes(static_cast<std::uint32_t>(tokens_.size()),
                                   model_->VocabSize(),
                                   ImageIdentity(tokens_.size()).size()) +
          model_->executor_->SnapshotBytes(*session_, KeptHiddenRows());
@@ -619,7 +726,8 @@ std::uint64_t Session::SnapshotBytes() const {
 std::uint64_t Session::PrefillCheckpointBytes(std::uint32_t position) const {
   if (!session_->VisionLayout().images.empty())
     return 0;
-  return SessionSnapshotHostBytes(position, model_->VocabSize(), 0) +
+  return lora_identity_.size() +
+         SessionSnapshotHostBytes(position, model_->VocabSize(), 0) +
          model_->executor_->PrefillCheckpointBytes(*session_, position);
 }
 
@@ -647,10 +755,11 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshotImpl(
   const std::uint64_t host_bytes = SessionSnapshotHostBytes(
       token_count, model_->VocabSize(), identity.size());
   std::unique_ptr<SessionSnapshot> snapshot(
-      new SessionSnapshot(host_bytes + executor_bytes));
+      new SessionSnapshot(host_bytes + executor_bytes + lora_identity_.size()));
   std::uint8_t* out = snapshot->data_.get();
   const SessionSnapshotHeader header{
-      .magic = kSessionSnapshotMagic,
+      .magic =
+          lora_identity_.empty() ? kSessionSnapshotMagic : kLoraSnapshotMagic,
       .version = kSnapshotPayloadVersion,
       .vocab_size = model_->VocabSize(),
       .token_count = token_count,
@@ -664,6 +773,10 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshotImpl(
   };
   std::memcpy(out, &header, sizeof(header));
   out += sizeof(header);
+  if (!lora_identity_.empty()) {
+    std::memcpy(out, lora_identity_.data(), lora_identity_.size());
+    out += lora_identity_.size();
+  }
   if (!identity.empty())
     std::memcpy(out, identity.data(), identity.size());
   out += identity.size();
@@ -715,7 +828,8 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
     return false;
   }
   std::memcpy(&header, payload.data(), sizeof(header));
-  if (header.magic != kSessionSnapshotMagic ||
+  if (header.magic != (lora_identity_.empty() ? kSessionSnapshotMagic
+                                              : kLoraSnapshotMagic) ||
       header.version != kSnapshotPayloadVersion) {
     AssignError(error_msg, "session snapshot format is not supported");
     return false;
@@ -724,10 +838,11 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
       header.policy_concurrency != model_->DecodeConcurrency() ||
       header.token_count > ContextSize() ||
       (header.image_identity_bytes != 0 && header.image_identity_bytes != 32) ||
-      payload.size() != SessionSnapshotHostBytes(header.token_count,
-                                                 header.vocab_size,
-                                                 header.image_identity_bytes) +
-                            header.executor_bytes) {
+      header.executor_bytes > payload.size() ||
+      payload.size() - header.executor_bytes !=
+          lora_identity_.size() +
+              SessionSnapshotHostBytes(header.token_count, header.vocab_size,
+                                       header.image_identity_bytes)) {
     AssignError(error_msg, "session snapshot does not fit this session");
     return false;
   }
@@ -741,6 +856,11 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
     return false;
   }
   const std::uint8_t* in = payload.data() + sizeof(header);
+  if (!std::equal(lora_identity_.begin(), lora_identity_.end(), in)) {
+    AssignError(error_msg, "snapshot requires its matching LoRA selection");
+    return false;
+  }
+  in += lora_identity_.size();
   std::vector<std::uint8_t> image_identity(in,
                                            in + header.image_identity_bytes);
   if (!image_identity.empty() &&
@@ -1080,8 +1200,10 @@ bool Session::Sync(std::span<const std::int32_t> prompt, std::string* error_msg,
 bool Session::ValidCheckpointBoundaries(
     std::span<const std::int32_t> prompt,
     std::span<const std::uint32_t> boundaries, std::string* error_msg) const {
+  // An invalid session (a changed adapter selection) replays from zero.
+  const std::size_t frontier = valid_ ? tokens_.size() : 0;
   for (std::size_t i = 0; i < boundaries.size(); ++i)
-    if (boundaries[i] <= tokens_.size() || boundaries[i] > prompt.size() ||
+    if (boundaries[i] <= frontier || boundaries[i] > prompt.size() ||
         (i != 0 && boundaries[i] <= boundaries[i - 1])) {
       AssignError(error_msg,
                   "checkpoints must ascend beyond the frontier in the prompt");
@@ -1563,7 +1685,7 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
       const int g = greedy[j];
       conf[j] = rq[g].top.data();
       count[j] = rq[g].n;
-      cal[j] = &requests[who[g]].session->d2_cal_;
+      cal[j] = &requests[who[g]].session->D2Calibration();
       context = std::max<std::uint32_t>(context, pending[who[g]].base);
     }
     ChooseDflash2BatchWidths(joint, conf.data(), count.data(), cal.data(),
@@ -1740,7 +1862,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     Dflash2::Request rq = D2Request(*pending, sampler, anchor);
     model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
     ConstrainDflash2Drafts(rq, sampler);
-    const auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
+    const auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
     const int w = ChooseDflash2Width(rq.top.data(), rq.n, cal, base,
                                      Dflash2Costs::Draft(1), !sampled);
     D2Append(*pending, rq, w, stop_at_eos);
@@ -1974,7 +2096,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   if (pending.d2) {
     // Calibrate on the observed drafts: those kept and the first rejected.
-    auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
+    auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
     const std::uint32_t seen =
         std::min(pending.d2_drafts, keep - 1 + (result->stop ? 0 : 1));
     for (std::uint32_t j = 0; j < seen; ++j)
@@ -2080,7 +2202,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
     return true;
   }
   if (pending.lookup != 0)
-    model_->batch_policy_.SkipCycle();
+    BatchPolicy().SkipCycle();
   float* logits = !pending.speculative       ? logits_.data()
                   : pending.gpu_verification ? nullptr
                                              : verify_logits_.data();
@@ -2123,7 +2245,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
   std::array<speculative::PromptLookup<>::State, 8> lookup_states{};
   std::vector<Request> active;
   active.reserve(requests.size());
-  Model* model = nullptr;
+  const Session* first = nullptr;
   for (std::size_t i = 0; i < requests.size(); ++i) {
     const auto& r = requests[i];
     auto& outcome = outcomes[i];
@@ -2147,7 +2269,12 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
         valid = valid && r.sampler != requests[j].sampler &&
                 r.result != requests[j].result;
     }
-    if (valid && model && r.session->model_.get() != model)
+    // One pass shares the target projections: the same model and
+    // equivalent adapter selections.
+    if (valid && first &&
+        (r.session->model_ != first->model_ ||
+         !hip::DeviceLoraPlan::Compatible(first->session_->lora_.get(),
+                                          r.session->session_->lora_.get())))
       valid = false;
     if (!valid) {
       outcome.error = "invalid or non-independent batch request";
@@ -2162,7 +2289,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
     }
     if (!r.session->session_->CheckCancellation(&outcome.error))
       continue;
-    model = r.session->model_.get();
+    first = r.session;
     if constexpr (std::is_same_v<Request, DecodeRequest>) {
       draws[i] = r.sampler->SaveDrawState();
       lookup_states[i] = r.session->lookup_.Save();
@@ -2255,7 +2382,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
   auto& exec = *requests.front().session->model_->executor_;
   std::optional<std::uint32_t> batch_drafts;
   std::uint32_t batch_context = 0;
-  auto& policy = requests.front().session->model_->batch_policy_;
+  auto& policy = requests.front().session->BatchPolicy();
   if (std::ranges::all_of(
           requests, [](const auto& r) { return r.session->MtpEnabled(); }) &&
       std::ranges::none_of(requests, [](const auto& request) {

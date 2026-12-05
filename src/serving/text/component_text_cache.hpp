@@ -17,6 +17,7 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/continuation_types.hpp"
+#include "src/serving/text/text_lora.hpp"
 #include "src/serving/text/text_publication_wait.hpp"
 
 namespace gufo::server {
@@ -43,7 +44,9 @@ public:
     ~Lease();
     Lease(const Lease&) = delete;
     [[nodiscard]] ContinuationState& state() const;
-    [[nodiscard]] bool cache_hit() const noexcept;
+    [[nodiscard]] bool cache_hit() const noexcept {
+      return cached_tokens() != 0;
+    }
     [[nodiscard]] std::size_t cached_tokens() const noexcept;
     [[nodiscard]] std::size_t restored_snapshot_bytes() const noexcept;
     [[nodiscard]] double restore_ms() const noexcept;
@@ -154,8 +157,8 @@ public:
       std::shared_ptr<const TextPromptContext>, bool, std::size_t, bool,
       bool persist = true, std::size_t state_tokens = 0,
       mem::StateReservation* reservation = nullptr,
-      const RestoreRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0);
+      const RestoreRunner& run_copies = {}, std::uint64_t waited_checkpoint = 0,
+      RequestLora lora = {});
   // Whether sessions share their demand-mapped state (#715).
   [[nodiscard]] bool shared_state() const noexcept;
   // Whether restores copy where decode work cannot hold them up, and so may
@@ -233,10 +236,13 @@ public:
   // from the edges of a reply stays as the model generated it; whitespace
   // missing anywhere else is an edit. A frontier ending inside a prompt token
   // continues with the rest of that token. `stable` follows the rewrite, and
-  // the prompt stays below `max_tokens`. Returns whether the prompt changed.
+  // the prompt stays below `max_tokens`. Only frontiers whose every token has
+  // the input identity `input` qualify: the same text adapter selection, or
+  // none when empty. Returns whether the prompt changed.
   bool AlignToLiveFrontier(std::vector<ContinuationToken>& prompt,
                            std::size_t& stable, std::size_t max_tokens,
-                           bool trimmed) const;
+                           bool trimmed,
+                           const cache::Identity& input = {}) const;
   [[nodiscard]] std::size_t capacity() const noexcept;
   // RAM the cache may retain after host limits; zero with the RAM cache off.
   [[nodiscard]] std::size_t ram_budget() const noexcept;

@@ -544,7 +544,7 @@ void PrefixIndex::AttachDurable(
   record.durable = std::move(durable);
 }
 void PrefixIndex::VisitGenerated(
-    Identity compatibility,
+    Identity compatibility, std::span<const std::uint8_t> input,
     const std::function<void(std::span<const Token>)>& visit) const {
   const auto tree = impl_->trees.find(compatibility);
   if (tree == impl_->trees.end())
@@ -568,8 +568,8 @@ void PrefixIndex::VisitGenerated(
   for (const auto& [id, node] : impl_->directory) {
     (void)node;
     const auto& record = impl_->Get(IndexEntryId{id});
-    if (record.tree == &tree->second && record.Input().empty() &&
-        durable_only(record)) {
+    if (record.tree == &tree->second &&
+        std::ranges::equal(record.Input(), input) && durable_only(record)) {
       any = true;
       deepest = std::max(deepest, static_cast<std::size_t>(record.Boundary()));
     }
@@ -591,7 +591,8 @@ void PrefixIndex::VisitGenerated(
   // any path deeper than the charged buffer rather than grow it.
   for (const auto& [id, node] : impl_->directory) {
     const auto& record = impl_->Get(IndexEntryId{id});
-    if (record.tree != &tree->second || !record.Input().empty())
+    if (record.tree != &tree->second ||
+        !std::ranges::equal(record.Input(), input))
       continue;
     if (resident(record)) {
       visit(record.checkpoint->Tokens());

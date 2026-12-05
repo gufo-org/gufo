@@ -2559,14 +2559,15 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse,
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
-    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint) {
+    const RestoreRunner& run_copies, std::uint64_t waited_checkpoint,
+    RequestLora lora) {
   if (cancelled && cancelled())
     return {};
   // Restore copies go beside decoders only on streams decode cannot hold
   // up; a wait for disk writes touches none (AwaitWrites).
   const RestoreRunner restore_copies =
       impl_->resources->restore_beside_decode ? run_copies : RestoreRunner{};
-  auto input = Inputs(prompt.size(), context.get());
+  auto input = Inputs(prompt.size(), lora.Inputs(context.get()));
   cache::PrefixLookup found;
   Impl::Entry* entry = nullptr;
   std::optional<cache::BorrowedLocation> live;
@@ -2747,6 +2748,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     request.state->SetCancellationCheck(cancelled);
     request.state->SetStopAtEos(stop_at_eos);
     impl_->runner->SetPromptContext(*request.state, context);
+    lora.Install(*impl_->runner, *request.state);
     const auto started = Clock::now();
     // Cold Acquire has already reset the slot. Only an attempted restore (or
     // an unusable live frontier) can require another reset before cold use.
@@ -3137,6 +3139,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     }
     // Restore/reset may clear the attachment; install this request again.
     impl_->runner->SetPromptContext(*request.state, context);
+    lora.Install(*impl_->runner, *request.state);
     impl_->runner->ReconcileComponentState(*request.state, request.cached);
     request.restore_time =
         request.restored
@@ -3504,7 +3507,7 @@ std::optional<FrontierEnd> FrontierTextEnd(
 
 bool ComponentTextCache::AlignToLiveFrontier(
     std::vector<ContinuationToken>& prompt, std::size_t& stable,
-    std::size_t max_tokens, bool trimmed) const {
+    std::size_t max_tokens, bool trimmed, const cache::Identity& id) const {
   const std::lock_guard lock(impl_->mutex);
   // A copy: VisitGenerated's spans end with each callback.
   std::vector<ContinuationToken> selected;
@@ -3541,7 +3544,7 @@ bool ComponentTextCache::AlignToLiveFrontier(
       // fresh tokenization would otherwise diverge from the retained one.
       frontier = frontier.first(end->frontier);
       const cache::PrefixQuery query{impl_->identity, frontier,
-                                     Inputs(frontier.size(), nullptr)};
+                                     cache::InputIdentity(frontier.size(), id)};
       if (impl_->index.CachedPrefixTokens(query) != frontier.size())
         return;
       // The whole prompt is rewritten, so its stable boundary moves to the
@@ -3585,15 +3588,15 @@ bool ComponentTextCache::AlignToLiveFrontier(
   };
   for (const auto& entry : impl_->entries) {
     const auto& frontier = entry->live_tokens;
-    // Positions of image inputs would move with the rewrite.
+    // Image positions would move; other adapter selections ran other states.
     if (!entry->live || entry->busy || frontier.empty() ||
-        !entry->live_input.empty())
+        entry->live_input != id)
       continue;
     consider(frontier, trimmed
                            ? TrimEdges{entry->reply_starts, entry->reply_ends}
                            : TrimEdges{});
   }
-  impl_->index.VisitGenerated(impl_->identity, [&](auto frontier) {
+  impl_->index.VisitGenerated(impl_->identity, id, [&](auto frontier) {
     // Retained checkpoints have no template whitespace-edge metadata. Only
     // byte-identical text may be rewritten after a cold assignment/restart.
     consider(frontier, {});
@@ -3623,9 +3626,6 @@ ComponentTextCache::Lease::~Lease() {
 }
 ContinuationState& ComponentTextCache::Lease::state() const {
   return *impl_->state;
-}
-bool ComponentTextCache::Lease::cache_hit() const noexcept {
-  return impl_->cached != 0;
 }
 std::size_t ComponentTextCache::Lease::cached_tokens() const noexcept {
   return impl_->cached;

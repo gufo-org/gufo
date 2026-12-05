@@ -84,6 +84,11 @@ public:
       const noexcept override {
     return kMtpCosts;
   }
+  // The 96 trunk residual writers, qualified with the MTP head and the
+  // DFlash2 drafter (tests/families/qwen/qwen4exp/text_lora_test.cpp).
+  [[nodiscard]] qwen4exp::LoraSites TextLoraSites() const noexcept override {
+    return {.mixer_out = true, .shared_down = true};
+  }
 };
 
 }  // namespace

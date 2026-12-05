@@ -48,6 +48,8 @@ int RunChatSession(server::TextGenerationBackend& backend,
                                   std::chrono::steady_clock::time_point start);
 [[nodiscard]] int RunRunnerChat(const ext::TextPromptOptions& options,
                                 std::chrono::steady_clock::time_point start);
+void RunBenchSession(server::TextGenerationBackend& backend,
+                     const ext::TextBenchOptions& options, std::ostream& out);
 [[nodiscard]] int RunRunnerBench(const ext::TextBenchOptions& options,
                                  std::chrono::steady_clock::time_point start);
 

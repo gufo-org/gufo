@@ -1516,7 +1516,7 @@ void VisitGeneratedRebuildsDurableOnlyPaths() {
     f.index.DropResident(entry);
   const auto visit = [&] {
     std::vector<std::vector<Token>> seen;
-    f.index.VisitGenerated(identity, [&](std::span<const Token> tokens) {
+    f.index.VisitGenerated(identity, {}, [&](std::span<const Token> tokens) {
       // Reentrant const lookups stay valid.
       (void)f.index.CachedPrefixTokens(
           {identity, tokens, InputIdentity(tokens.size()), 0});

@@ -265,6 +265,44 @@ if (TARGET gufo_qwen38_flash_next_hip)
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
 endif()
 
+# Request adapters under each model whose traits declare adapter sites,
+# against its GGUF (text_lora_test.cpp). Built with the model's model tests;
+# CTest reads QWEN38_FLASH_NEXT_MODEL, _MTP_MODEL and optionally
+# _DFLASH_MODEL and _TEXT_LORA, and skips without the first two.
+if (TARGET gufo_qwen38_flash_next_hip)
+  add_executable(qwen38_flash_next_text_lora_test EXCLUDE_FROM_ALL text_lora_test.cpp)
+  target_compile_definitions(qwen38_flash_next_text_lora_test PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next"
+    "QWEN4EXP_TEST_MODEL_ENV=\"QWEN38_FLASH_NEXT\"")
+  target_link_libraries(qwen38_flash_next_text_lora_test PRIVATE
+    gufo_qwen38_flash_next_hip qwen4exp_test_hip)
+  add_test(NAME qwen38_flash_next.text_lora COMMAND qwen38_flash_next_text_lora_test)
+  set_tests_properties(qwen38_flash_next.text_lora PROPERTIES
+    LABELS "qwen38_flash_next;qwen4exp;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
+endif()
+# Qwen4-35B-A3B has no DFlash2 drafter: pass "-" for DFLASH2 and the first
+# shard as MTP for its built-in head. CTest reads QWEN4_35B_A3B_MODEL and
+# QWEN4_35B_A3B_MTP_MODEL (the first shard) and optionally _TEXT_LORA. Build
+# the qwen4_35b_a3b_text_lora_test target by name: no aggregate target
+# includes it.
+if (TARGET gufo_qwen4_35b_a3b_hip)
+  add_executable(qwen4_35b_a3b_text_lora_test EXCLUDE_FROM_ALL text_lora_test.cpp)
+  target_compile_definitions(qwen4_35b_a3b_text_lora_test PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen4_35b_a3b"
+    "QWEN4EXP_TEST_MODEL_ENV=\"QWEN4_35B_A3B\"")
+  target_link_libraries(qwen4_35b_a3b_text_lora_test PRIVATE
+    gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
+  add_test(NAME qwen4_35b_a3b.text_lora COMMAND qwen4_35b_a3b_text_lora_test)
+  set_tests_properties(qwen4_35b_a3b.text_lora PROPERTIES
+    LABELS "qwen4_35b_a3b;qwen4exp;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
+endif()
+
 if (TARGET gufo_qwen4_35b_a3b_hip)
   add_executable(qwen4_35b_a3b_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)
   target_compile_definitions(qwen4_35b_a3b_gpu_probe PRIVATE
