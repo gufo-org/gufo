@@ -2828,12 +2828,15 @@ void TestLoraHttp() {
     raw(extra, 120);
   raw(R"(,"lora":[{"id":1,"scale":-0.5}])", 80);
   raw(R"(,"lora":[{"id":0,"scale":-0}])", 100);
+  // Scale times alpha overflows float32, but every final multiplier fits.
+  post(R"([{"id":0,"scale":1e38}])", 200);
+  post(R"([{"id":0,"scale":1}])", 200);
   for (auto bad : {"{}", "null", R"([{}])", R"([{"id":2,"scale":1}])",
                    R"([{"id":0,"scale":1},{"id":0,"scale":0}])",
                    R"([{"id":-1,"scale":1}])", R"([{"id":0.0,"scale":1}])",
                    R"([{"id":0,"scale":"1"}])", R"([{"id":0,"scale":1e-99}])",
                    R"([{"id":0,"scale":1e-45}])", R"([{"id":0,"scale":1e39}])",
-                   R"([{"id":0,"scale":1e38}])",
+                   R"([{"id":0,"scale":2e38}])",
                    R"([{"id":0,"scale":1},{"id":2,"scale":1}])"})
     post(bad, 400);
   raw("", 120);
