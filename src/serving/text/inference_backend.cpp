@@ -1,10 +1,12 @@
 #include "src/serving/text/inference_backend.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -161,6 +163,40 @@ struct InferenceBackend::Impl {
     const InitialOutputState initial_;
     const ext::ReasoningMarkup reasoning_;
   };
+
+  // Prepares and runs a chat when waited, with the selection admitted at
+  // its start.
+  class DeferredChat final : public GenerationRequest {
+  public:
+    using Run =
+        std::function<Result(const TokenCallback&, const CancellationCheck&)>;
+    DeferredChat(Run run, CancellationCheck external)
+        : run_(std::move(run)), external_(std::move(external)) {}
+    Result Wait(const TokenCallback& on_token, const ProgressCallback&,
+                const StartCallback&) override {
+      if (waited_.exchange(true, std::memory_order_acq_rel))
+        throw std::logic_error("generation request was already consumed");
+      return run_(on_token, [this] {
+        return cancelled_.load(std::memory_order_acquire) ||
+               (external_ && external_());
+      });
+    }
+    void Cancel() noexcept override {
+      cancelled_.store(true, std::memory_order_release);
+    }
+
+  private:
+    Run run_;
+    CancellationCheck external_;
+    std::atomic<bool> waited_{false}, cancelled_{false};
+  };
+
+  Result Chat(const std::shared_ptr<const State>& state,
+              const ChatRequest& request, LoraSnapshot selection,
+              std::size_t max_tokens,
+              const sampling::SamplingConfig& sampling_config,
+              const CancellationCheck& is_cancelled,
+              const TokenCallback& on_token) const;
 
   [[nodiscard]] std::shared_ptr<const State> Snapshot() const {
     const std::lock_guard<std::mutex> lock(state_mutex);
@@ -559,12 +595,21 @@ InferenceBackend::Result InferenceBackend::chat(
     const ChatRequest& request, std::size_t max_tokens,
     const sampling::SamplingConfig& sampling_config,
     const CancellationCheck& is_cancelled, const TokenCallback& on_token) {
-  const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return {};
   }
-  auto selection = state->Admit(request.lora);
+  return impl_->Chat(state, request, state->Admit(request.lora), max_tokens,
+                     sampling_config, is_cancelled, on_token);
+}
+
+InferenceBackend::Result InferenceBackend::Impl::Chat(
+    const std::shared_ptr<const State>& state, const ChatRequest& request,
+    LoraSnapshot selection, std::size_t max_tokens,
+    const sampling::SamplingConfig& sampling_config,
+    const CancellationCheck& is_cancelled,
+    const TokenCallback& on_token) const {
+  const auto request_start = Clock::now();
   auto effective_sampling = sampling_config;
   auto constrained = ConstrainChatRequest(request, state->scheduler->runner(),
                                           &effective_sampling);
@@ -580,7 +625,7 @@ InferenceBackend::Result InferenceBackend::chat(
     effective_sampling.reasoning_budget =
         state->scheduler->runner().BuildReasoningBudget(
             *request.reasoning.budget_tokens, prompt->tokens, initial);
-  return impl_->GenerateScheduled(
+  return GenerateScheduled(
       state, std::move(prompt->tokens), request_start, max_tokens,
       effective_sampling, is_cancelled, on_token, request.client_id,
       std::move(prompt->context), request.cache_prompt,
@@ -650,11 +695,16 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
   const auto& effective_request = constrained ? *constrained : request;
   auto prompt = state->scheduler->runner().PreparePrompt(effective_request);
   if (!prompt.has_value() || prompt->tokens.empty()) {
-    // The generic fallback cannot carry a request's own selection.
-    if (!request.lora.empty())
-      throw std::invalid_argument("runner could not prepare the text prompt");
-    return TextGenerationBackend::start_chat(
-        request, max_tokens, sampling_config, is_cancelled, stream_output);
+    // As the generic fallback, prepare again when waited, keeping the
+    // selection admitted now.
+    return std::make_shared<Impl::DeferredChat>(
+        [impl = impl_.get(), state, request, max_tokens, sampling_config,
+         selection = std::move(selection)](const TokenCallback& on_token,
+                                           const CancellationCheck& cancelled) {
+          return impl->Chat(state, request, selection, max_tokens,
+                            sampling_config, cancelled, on_token);
+        },
+        is_cancelled);
   }
 
   const auto initial =

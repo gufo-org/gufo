@@ -904,8 +904,12 @@ public:
                              term.multipliers.at(0));
     slot_deltas_.at(&RequireFakeState(state).slot) = delta;
   }
+  // Prompt preparation fails this many more times.
+  mutable std::atomic<int> render_failures{0};
   std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
       const ChatRequest&) const override {
+    if (render_failures.fetch_sub(1) > 0)
+      return std::nullopt;
     return std::vector<TextRunnerToken>{1};
   }
   void AdvanceBatch(std::span<const TextRunnerAdvance> rows) const override {
@@ -2433,6 +2437,32 @@ void TestRequestWithoutSnapshotClearsSelection() {
          "the adapted request samples 120");
   Expect(scheduler.Submit({2}, 1, 0.f).Wait().tokens == ExpectedTokens(2, 1),
          "a request without a snapshot runs stock");
+}
+
+// A chat whose prompt preparation fails at start prepares again when waited,
+// with the selection admitted at its start.
+void TestDeferredChatKeepsItsSelection() {
+  using namespace gufo;
+  for (const bool inherit : {true, false}) {
+    auto control = std::make_shared<FakeControl>();
+    auto runner = std::make_shared<AdapterRunner>(control);
+    auto backend = std::make_shared<server::InferenceBackend>();
+    std::string error;
+    Expect(backend->load(runner, &error, 1, {}, {}, {}, {{{"a", 1}}, false}),
+           error);
+    ChatRequest chat;
+    chat.messages.emplace_back(ext::ChatRole::kUser, std::string("x"));
+    if (!inherit)
+      chat.lora = {{0, 1}};
+    runner->render_failures = 1;
+    sampling::SamplingConfig greedy;
+    greedy.temperature = 0;
+    auto generation = backend->start_chat(chat, 1, greedy);
+    const ext::TextLoraScale half{0, 0.5F};
+    backend->replace_lora(std::span(&half, 1));
+    Expect(generation->Wait().tokens == std::vector<tokenization::TokenId>{120},
+           "a deferred chat keeps the selection admitted at its start");
+  }
 }
 
 void TestStockSchedulerWithIdleRegistration() {
@@ -5780,6 +5810,7 @@ int main() {
   TestOrdinaryAdapterRound();
   TestOrdinaryAdapterTurnsOnRunner();
   TestRequestWithoutSnapshotClearsSelection();
+  TestDeferredChatKeepsItsSelection();
   TestStockSchedulerWithIdleRegistration();
   TestSharedPrefixWaitKeepsSelectionsApart();
   TestIncompatibleFormationDoesNotDelayDecoder();
