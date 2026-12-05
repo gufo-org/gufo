@@ -714,19 +714,31 @@ static void loom_text_embed_strip_logits(char* body, size_t* size, iree_string_v
 }
 
 // Sets bit 30 of the bound sampling record's top_k (control.loom: the per-span export flag of the package). The record the package
-// returned is replaced by a patched copy (it is 16 bytes: temperature, top_p, top_k, seed/nonce).
+// returned is replaced by a patched copy of the whole record: its length depends on the package (16 bytes: temperature, top_p,
+// top_k, seed/nonce; 32 bytes when the package also takes presence/frequency/repeat penalties and min_p). Copying a fixed
+// 16-byte prefix would drop the preset's penalty defaults, and some packages ignore a short record altogether.
 static iree_status_t loom_text_embed_apply_logits_flag(loom_text_embed_t* embed, loom_text_embed_request_t* request) {
   iree_vm_buffer_t* options = request->chat.options;
   if (!options) return iree_ok_status();
+  iree_host_size_t length = iree_vm_buffer_length(options);
+  if (length < 4 * sizeof(uint32_t)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "sampling record is %" PRIhsz " bytes; expected at least 16", length);
+  }
   iree_const_byte_span_t span;
-  IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(options, 0, 4 * sizeof(uint32_t), &span));
-  uint32_t record[4];
-  memcpy(record, span.data, sizeof(record));
-  record[2] |= 0x40000000u;
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(options, 0, length, &span));
   iree_vm_buffer_t* patched = NULL;
-  IREE_RETURN_IF_ERROR(iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ,
-                                            iree_make_const_byte_span(record, sizeof(record)), 1, embed->allocator,
-                                            &patched));
+  IREE_RETURN_IF_ERROR(iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ | IREE_VM_BUFFER_ACCESS_FLAG_WRITE, span, 1,
+                                            embed->allocator, &patched));
+  iree_byte_span_t top_k;
+  iree_status_t status = iree_vm_buffer_map_write(patched, 2 * sizeof(uint32_t), sizeof(uint32_t), &top_k);
+  if (!iree_status_is_ok(status)) {
+    iree_vm_buffer_release(patched);
+    return status;
+  }
+  uint32_t word;
+  memcpy(&word, top_k.data, sizeof(word));
+  word |= 0x40000000u;
+  memcpy(top_k.data, &word, sizeof(word));
   iree_vm_buffer_release(options);
   request->chat.options = patched;
   return iree_ok_status();
