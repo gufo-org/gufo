@@ -250,9 +250,19 @@ std::shared_ptr<Model> Model::Load(
       m->d2_specials_ = std::move(specials);
       m->d2_subset_ = true;
     } else if (specials.size() < speculative::kDraftVocabExtraRows) {
+      // MTP: a request's table also takes the draft vocabulary extension
+      // (ModelTraits::DraftExtension) once the request commits one of its
+      // triggers.
+      auto extension = options.traits->DraftExtension(
+          *m->tokenizer_, m->draft_prefix_, m->device_->output().rows);
+      m->draft_extension_.assign(m->device_->output().rows, 0);
+      for (const auto id : extension.ids)
+        m->draft_extension_[static_cast<std::size_t>(id)] |= kInExtension;
+      for (const auto id : extension.triggers)
+        m->draft_extension_[static_cast<std::size_t>(id)] |= kWidens;
       m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
       if (!m->device_->SetDraftVocab(m->draft_prefix_, std::move(specials),
-                                     error_msg))
+                                     std::move(extension.ids), error_msg))
         return nullptr;
       m->draft_subset_ = true;
     }
@@ -560,9 +570,11 @@ bool Session::SyncDraftVocab(std::string* error_msg) {
   draft_added_.clear();
   draft_vocab_.CatchUp(
       tokens_, [&](std::int32_t token) { return model_->InDraftSubset(token); },
-      &draft_added_);
+      model_->draft_extension(), &draft_added_);
   return exec.AppendDraftRows(*session_, first + tabled, draft_added_,
-                              error_msg);
+                              error_msg) &&
+         (!draft_vocab_.extended() ||
+          exec.ExtendDraftTable(*session_, error_msg));
 }
 
 Session::~Session() {
@@ -1994,10 +2006,12 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   }
   if (allow_subset && !SyncDraftVocab(error_msg))
     return false;
-  pending->draft_subset = allow_subset && model_->draft_subset_ &&
-                          draft_vocab_.Fits(anchor, [&](std::int32_t token) {
-                            return model_->InDraftSubset(token);
-                          });
+  pending->draft_subset =
+      allow_subset && model_->draft_subset_ &&
+      draft_vocab_.Fits(
+          anchor,
+          [&](std::int32_t token) { return model_->InDraftSubset(token); },
+          model_->draft_extension());
   // Wider verification slowed short resumed replies in matched controls.
   // Keep the established costs within two blocks of the remaining budget.
   // Full target rows (for example, active tool constraints) also keep their

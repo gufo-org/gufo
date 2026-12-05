@@ -15,12 +15,27 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 
+namespace gufo::tokenization {
+class QwenTokenizer;
+}
+
 namespace gufo::models::qwen4exp {
+
+/// Tokens above the draft prefix that a request's MTP draft table takes in
+/// whole on demand (draft_vocab.hpp, DraftVocab::CatchUp with an extension).
+/// `triggers` are the ones whose first commit moves the request's table to
+/// the extension. Only proposals change: the target verifies every drafted
+/// token over the full vocabulary, so greedy output does not.
+struct DraftExtensionTokens {
+  std::vector<std::int32_t> ids;       ///< ascending
+  std::vector<std::int32_t> triggers;  ///< ascending, a subset of `ids`
+};
 
 /// Measured MTP cycle costs on gfx1151, in milliseconds per cohort (catch-up,
 /// recursive proposals and target verification). `cycle[d][c][w - 1]` is
@@ -126,6 +141,12 @@ public:
   /// Leading output rows the speculative draft heads score. Default: the
   /// Qwen draft-vocabulary prefix (draft_vocab.hpp).
   [[nodiscard]] virtual std::uint32_t DraftVocabPrefix() const noexcept;
+
+  /// The MTP draft table's on-demand extension over output rows
+  /// [prefix, vocab). Default: none, so every table keeps its fixed rows.
+  [[nodiscard]] virtual DraftExtensionTokens DraftExtension(
+      const tokenization::QwenTokenizer& tokenizer, std::uint32_t prefix,
+      std::uint32_t vocab) const;
 
   /// A greedy request decoding alone does not verify the final proposal of
   /// its chain (the one below its gate) when the head's probability for it is

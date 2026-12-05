@@ -919,6 +919,7 @@ DeviceModel::~DeviceModel() {
 
 bool DeviceModel::SetDraftVocab(std::uint32_t prefix_rows,
                                 std::vector<std::int32_t> specials,
+                                std::vector<std::int32_t> extension,
                                 std::string* error_msg) {
   const auto fail = [&](const std::string& message) {
     if (error_msg != nullptr)
@@ -931,10 +932,44 @@ bool DeviceModel::SetDraftVocab(std::uint32_t prefix_rows,
     return fail("draft vocabulary needs a row-addressable output head");
   if (prefix_rows == 0 || prefix_rows >= head.rows)
     return fail("draft vocabulary prefix must leave rows out");
+  if (specials.size() >= draft_table_rows())
+    return fail("draft table must leave rows after its special tokens");
   for (const auto id : specials) {
     if (id < static_cast<std::int32_t>(prefix_rows) ||
         static_cast<std::uint32_t>(id) >= head.rows)
       return fail("draft special tokens must lie above the prefix");
+  }
+  for (const auto id : extension) {
+    if (id < static_cast<std::int32_t>(prefix_rows) ||
+        static_cast<std::uint32_t>(id) >= head.rows)
+      return fail("draft extension tokens must lie above the prefix");
+  }
+  if (!extension.empty()) {
+    // Extended tables score these rows in place
+    // (Executor::DraftTableLogits).
+    const std::size_t row_bytes = output_row_bytes();
+    const std::size_t rows_bytes = extension.size() * row_bytes;
+    const std::size_t ids_bytes = extension.size() * sizeof(std::int32_t);
+    void* block = nullptr;
+    if (hipMalloc(&block, rows_bytes + ids_bytes) != hipSuccess)
+      return fail("device allocation failed for the draft extension");
+    allocations_.push_back(block);
+    bytes_ += rows_bytes + ids_bytes;
+    auto* rows = static_cast<std::uint8_t*>(block);
+    auto* ids = reinterpret_cast<std::int32_t*>(rows + rows_bytes);
+    for (std::size_t i = 0; i < extension.size(); ++i)
+      if (hipMemcpyAsync(rows + i * row_bytes,
+                         static_cast<const std::uint8_t*>(head.data) +
+                             static_cast<std::size_t>(extension[i]) * row_bytes,
+                         row_bytes, hipMemcpyDeviceToDevice,
+                         nullptr) != hipSuccess)
+        return fail("draft extension row copy failed");
+    if (hipMemcpyAsync(ids, extension.data(), ids_bytes, hipMemcpyHostToDevice,
+                       nullptr) != hipSuccess ||
+        hipStreamSynchronize(nullptr) != hipSuccess)
+      return fail("draft extension upload failed");
+    draft_extension_ = {rows, ids,
+                        static_cast<std::uint32_t>(extension.size())};
   }
   draft_output_ = head;
   draft_output_.rows = prefix_rows;

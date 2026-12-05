@@ -2,6 +2,8 @@
 
 #include <string_view>
 
+#include "src/models/qwen4_35b_a3b/draft_extension.hpp"
+
 namespace gufo::models::qwen4_35b_a3b {
 namespace {
 
@@ -114,6 +116,11 @@ public:
   [[nodiscard]] const qwen4exp::MtpCostTable& mtp_costs()
       const noexcept override {
     return kMtpCosts;
+  }
+  [[nodiscard]] qwen4exp::DraftExtensionTokens DraftExtension(
+      const tokenization::QwenTokenizer& tokenizer, std::uint32_t prefix,
+      std::uint32_t vocab) const override {
+    return qwen4_35b_a3b::DraftExtension(tokenizer, prefix, vocab);
   }
   /// Such a final proposal was accepted too rarely to pay for its
   /// verification row and proposal (gate sweep at C1: English +1.4 %, code

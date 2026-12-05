@@ -739,7 +739,7 @@ int main(int argc, char** argv) {
     }
     auto model = rocm::DeviceModelTestAccess::Build(config);
     std::string error;
-    if (!focused && !model->SetDraftVocab(2048, {8000, 8001}, &error))
+    if (!focused && !model->SetDraftVocab(2048, {8000, 8001}, {}, &error))
       Throw("draft vocabulary", error);
     // The n-gram rows come from a BF16 table file, as from the artifact.
     TemporaryDirectory temp("qfn-wide-verification");

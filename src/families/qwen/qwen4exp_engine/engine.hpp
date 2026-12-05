@@ -221,6 +221,29 @@ private:
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
   std::uint32_t draft_specials_{0};
+  /// MTP: the draft table's on-demand extension (ModelTraits::DraftExtension)
+  /// by token ID; kInExtension, plus kWidens for its trigger tokens.
+  static constexpr std::uint8_t kInExtension = 1;
+  static constexpr std::uint8_t kWidens = 2;
+  std::vector<std::uint8_t> draft_extension_;
+  /// DraftVocab's view of draft_extension_.
+  struct DraftExtensionSet {
+    const std::vector<std::uint8_t>* flags;
+    [[nodiscard]] bool Contains(std::int32_t id) const noexcept {
+      return (Flags(id) & kInExtension) != 0;
+    }
+    [[nodiscard]] bool Widens(std::int32_t id) const noexcept {
+      return (Flags(id) & kWidens) != 0;
+    }
+    [[nodiscard]] std::uint8_t Flags(std::int32_t id) const noexcept {
+      return id >= 0 && static_cast<std::size_t>(id) < flags->size()
+                 ? (*flags)[static_cast<std::size_t>(id)]
+                 : 0;
+    }
+  };
+  [[nodiscard]] DraftExtensionSet draft_extension() const noexcept {
+    return {&draft_extension_};
+  }
   /// Leading output rows the draft head scores (ModelTraits::DraftVocabPrefix).
   std::uint32_t draft_prefix_;
   /// DFlash2: those special tokens, and whether the drafter has the draft

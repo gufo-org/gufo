@@ -341,7 +341,7 @@ int main(int argc, char** argv) {
       if (tokenizer->IsSpecialToken(id))
         specials.push_back(id);
     if (!device->SetDraftVocab(gufo::speculative::kDraftVocabPrefix,
-                               std::move(specials), &error)) {
+                               std::move(specials), {}, &error)) {
       std::fprintf(stderr, "draft vocabulary failed: %s\n", error.c_str());
       return 1;
     }

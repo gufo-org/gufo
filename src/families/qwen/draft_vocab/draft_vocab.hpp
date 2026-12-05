@@ -59,6 +59,21 @@ inline constexpr std::size_t kDraftVocabWindow = 32;
 /// vocabulary (code and comments in the user's language) gets the small
 /// head. Everything is a function of the request's own token history, so
 /// batched, isolated and restored sessions draft the same way.
+///
+/// A model may also give the table an on-demand extension: a fixed token set
+/// (`Extension::Contains`) the table takes in whole once the request commits
+/// one of its trigger tokens (`Extension::Widens`). From that token on the
+/// extension counts as common and extended() is true; requests that never
+/// commit a trigger keep the table they had without it.
+struct NoDraftExtension {
+  [[nodiscard]] constexpr bool Contains(std::int32_t) const noexcept {
+    return false;
+  }
+  [[nodiscard]] constexpr bool Widens(std::int32_t) const noexcept {
+    return false;
+  }
+};
+
 class DraftVocab {
 public:
   /// `rare_rows`: table rows left after the special tokens.
@@ -70,6 +85,7 @@ public:
     scanned_ = 0;
     last_miss_.reset();
     prior_miss_.reset();
+    extended_ = false;
   }
 
   /// Takes in `committed[scanned()..]`. Appends the newly tabled tokens to
@@ -77,9 +93,18 @@ public:
   template<typename Common>
   void CatchUp(std::span<const std::int32_t> committed, Common common,
                std::vector<std::int32_t>* added) {
+    CatchUp(committed, common, NoDraftExtension{}, added);
+  }
+
+  /// CatchUp with an on-demand extension (see the class comment).
+  template<typename Common, typename Extension>
+  void CatchUp(std::span<const std::int32_t> committed, Common common,
+               const Extension& extension, std::vector<std::int32_t>* added) {
     for (; scanned_ < committed.size(); ++scanned_) {
       const std::int32_t id = committed[scanned_];
-      if (common(id) || Known(id))
+      if (!extended_ && extension.Widens(id))
+        extended_ = true;
+      if (common(id) || (extended_ && extension.Contains(id)) || Known(id))
         continue;
       prior_miss_ = last_miss_;
       last_miss_ = scanned_;
@@ -98,7 +123,16 @@ public:
   /// through the small head.
   template<typename Common>
   [[nodiscard]] bool Fits(std::int32_t anchor, Common common) const {
-    return (common(anchor) || Known(anchor)) && Quiet();
+    return Fits(anchor, common, NoDraftExtension{});
+  }
+
+  /// Fits with an on-demand extension (see the class comment).
+  template<typename Common, typename Extension>
+  [[nodiscard]] bool Fits(std::int32_t anchor, Common common,
+                          const Extension& extension) const {
+    return (common(anchor) || (extended_ && extension.Contains(anchor)) ||
+            Known(anchor)) &&
+           Quiet();
   }
 
   /// Whether the window allows the small head; Fits also needs the anchor.
@@ -107,6 +141,8 @@ public:
   }
 
   [[nodiscard]] std::size_t scanned() const noexcept { return scanned_; }
+  /// Whether the scanned tokens included an extension trigger.
+  [[nodiscard]] bool extended() const noexcept { return extended_; }
   /// Tabled rare tokens, in table order.
   [[nodiscard]] std::span<const std::int32_t> rare() const noexcept {
     return rare_;
@@ -124,6 +160,7 @@ private:
   std::size_t scanned_{0};
   std::optional<std::size_t> last_miss_;
   std::optional<std::size_t> prior_miss_;  ///< the miss before last_miss_
+  bool extended_{false};
 };
 
 }  // namespace gufo::speculative
