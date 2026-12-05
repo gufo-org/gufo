@@ -38,6 +38,7 @@ fn defaults_stay_unset() {
     let request = request(&["Hello", "world"]);
     assert_eq!(request.prompt, b"Hello world");
     assert_eq!(request.max_tokens, None);
+    assert_eq!(request.max_context, None);
     assert_eq!(request.sampling, Sampling::default());
     assert_eq!((request.raw, request.no_display_prompt, request.verbose), (false, false, false));
     assert_eq!(request.draft, Draft::default());
@@ -56,6 +57,8 @@ fn reads_values() {
     let request = request(&[
         "--model",
         "m.gguf",
+        "-c",
+        "8192",
         "-n",
         "256",
         "-t",
@@ -80,6 +83,7 @@ fn reads_values() {
         "-v",
     ]);
     assert_eq!(request.model, b"m.gguf");
+    assert_eq!(request.max_context, Some(8192));
     assert_eq!(request.max_tokens, Some(256));
     assert_eq!(request.sampling.temperature, Some(0.7));
     assert_eq!((request.sampling.top_k, request.sampling.seed), (Some(50), Some(-1)));
@@ -104,6 +108,7 @@ fn rejects_bad_command_lines() {
     starts(&["-t", "x"], "invalid value 'x' for '--temperature <T>': not a number");
     starts(&["--image", ""], "--image requires a file path");
     starts(&["--raw=1"], "unexpected value '1' for '--raw'");
+    starts(&["--context", "4294967296"], "invalid value '4294967296' for '--context <N>'");
     starts(&["--draft-tokens", "4294967296"], "invalid value '4294967296' for '--draft-tokens");
     starts(
         &["--speculative=eagle"],
