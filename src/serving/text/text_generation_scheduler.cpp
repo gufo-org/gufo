@@ -1095,9 +1095,9 @@ struct TextGenerationScheduler::Impl {
   /// regardless of when its HTTP request arrived.
   void AlignToLiveFrontier(ScheduledRequest& request) const {
     const auto chat_template = std::exchange(request.align_frontier, {});
-    if (!chat_template ||
-        !runner_pool->AlignToLiveFrontier(
-            request.prompt, request.cache_prefix_tokens, *chat_template))
+    if (!chat_template || !runner_pool->AlignToLiveFrontier(
+                              request.prompt, request.CacheInputs(),
+                              request.cache_prefix_tokens, *chat_template))
       return;
     // The aligned prompt stays below the context; keep its output room.
     const auto context = runner_pool->runner().Descriptor().max_context;
@@ -3084,8 +3084,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing
   // that text needs exact per-token decoding, and a prompt context must
-  // allow the rewrite.
-  const auto* prompt_context = request->CacheInputs();
+  // allow the rewrite. An adapter selection does not move tokens: alignment
+  // matches only frontiers run with the same selection.
+  const auto* prompt_context = request->prompt_context.get();
   if (metadata.cache_prompt &&
       (prompt_context == nullptr ||
        (prompt_context->TokenizationIndependent() &&

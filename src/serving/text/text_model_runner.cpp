@@ -2168,11 +2168,16 @@ std::size_t TextRunnerPool::CachedPrefixTokens(
 }
 
 bool TextRunnerPool::AlignToLiveFrontier(std::vector<TextRunnerToken>& prompt,
+                                         const TextPromptContext* inputs,
                                          std::size_t& cache_prefix_tokens,
                                          bool chat_template) const {
+  // A text adapter selection hashes one identity for every token; inputs at
+  // token positions would move with the rewrite.
+  if (inputs && !inputs->cache_prefixes.empty())
+    return false;
   return impl_->component_cache->AlignToLiveFrontier(
       prompt, cache_prefix_tokens, impl_->validated.descriptor.max_context,
-      chat_template);
+      chat_template, inputs ? inputs->cache_identity : cache::Identity{});
 }
 
 }  // namespace gufo::server

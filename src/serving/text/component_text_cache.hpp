@@ -236,10 +236,13 @@ public:
   // from the edges of a reply stays as the model generated it; whitespace
   // missing anywhere else is an edit. A frontier ending inside a prompt token
   // continues with the rest of that token. `stable` follows the rewrite, and
-  // the prompt stays below `max_tokens`. Returns whether the prompt changed.
+  // the prompt stays below `max_tokens`. Only frontiers whose every token has
+  // the input identity `input` qualify: the same text adapter selection, or
+  // none when empty. Returns whether the prompt changed.
   bool AlignToLiveFrontier(std::vector<ContinuationToken>& prompt,
                            std::size_t& stable, std::size_t max_tokens,
-                           bool trimmed) const;
+                           bool trimmed,
+                           const cache::Identity& input = {}) const;
   [[nodiscard]] std::size_t capacity() const noexcept;
   // RAM the cache may retain after host limits; zero with the RAM cache off.
   [[nodiscard]] std::size_t ram_budget() const noexcept;

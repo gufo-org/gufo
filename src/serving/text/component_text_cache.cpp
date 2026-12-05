@@ -3507,7 +3507,7 @@ std::optional<FrontierEnd> FrontierTextEnd(
 
 bool ComponentTextCache::AlignToLiveFrontier(
     std::vector<ContinuationToken>& prompt, std::size_t& stable,
-    std::size_t max_tokens, bool trimmed) const {
+    std::size_t max_tokens, bool trimmed, const cache::Identity& id) const {
   const std::lock_guard lock(impl_->mutex);
   // A copy: VisitGenerated's spans end with each callback.
   std::vector<ContinuationToken> selected;
@@ -3544,7 +3544,7 @@ bool ComponentTextCache::AlignToLiveFrontier(
       // fresh tokenization would otherwise diverge from the retained one.
       frontier = frontier.first(end->frontier);
       const cache::PrefixQuery query{impl_->identity, frontier,
-                                     Inputs(frontier.size(), nullptr)};
+                                     cache::InputIdentity(frontier.size(), id)};
       if (impl_->index.CachedPrefixTokens(query) != frontier.size())
         return;
       // The whole prompt is rewritten, so its stable boundary moves to the
@@ -3588,15 +3588,15 @@ bool ComponentTextCache::AlignToLiveFrontier(
   };
   for (const auto& entry : impl_->entries) {
     const auto& frontier = entry->live_tokens;
-    // Positions of image inputs would move with the rewrite.
+    // Image positions would move; other adapter selections ran other states.
     if (!entry->live || entry->busy || frontier.empty() ||
-        !entry->live_input.empty())
+        entry->live_input != id)
       continue;
     consider(frontier, trimmed
                            ? TrimEdges{entry->reply_starts, entry->reply_ends}
                            : TrimEdges{});
   }
-  impl_->index.VisitGenerated(impl_->identity, [&](auto frontier) {
+  impl_->index.VisitGenerated(impl_->identity, id, [&](auto frontier) {
     // Retained checkpoints have no template whitespace-edge metadata. Only
     // byte-identical text may be rewritten after a cold assignment/restart.
     consider(frontier, {});
