@@ -1,4 +1,6 @@
-#include "src/serving/vision/video_jobs.hpp"
+// Frozen copy of src/serving/vision/video_jobs.cpp before the Rust video job
+// service; only the namespace and the include differ.
+#include "tests/serving/vision/video_jobs_reference.hpp"
 
 #include <algorithm>
 #include <array>
@@ -29,7 +31,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/logging/logging.hpp"
 
-namespace gufo::server {
+namespace gufo::server::video_jobs_reference {
 namespace {
 
 std::optional<int> ResolveDurationFrames(std::string_view seconds,
@@ -1148,4 +1150,4 @@ VideoJobLookupResult VideoJobService::Delete(std::string_view id) {
       .result = VideoJobResult::kOk, .job = std::move(snapshot), .error = {}};
 }
 
-}  // namespace gufo::server
+}  // namespace gufo::server::video_jobs_reference
