@@ -50,11 +50,13 @@ unsigned Width(unsigned site) {
   return site == kEmbed ? kVocab : site % 2 ? 1152 : 3072;
 }
 void Write(const std::filesystem::path& path, bool mixed,
-           bool embedding_only = false) {
+           bool embedding_only = false, bool experts_only = false) {
   auto meta = test_fixture::TextLoraMetadata("inkling2_loop");
   meta.AddMetadataFloat32("adapter.lora.alpha", 0.0009765625F);
   std::vector<test_fixture::FactorFixture> tensors;
   for (unsigned s = embedding_only ? kEmbed : 0; s <= kEmbed; ++s) {
+    if (experts_only && s % 2 == 0)
+      continue;
     const unsigned r = mixed ? 2 + s % 2 : 1;
     std::vector<std::uint64_t> a{Width(s), r}, b{r, kHidden};
     if (s == kEmbed)
@@ -445,6 +447,130 @@ void PrefillSplits(const std::shared_ptr<const core::GgufReader>& reader,
         "the selection did not change 520-token prefill");
   std::cout << "520-token prefill identical across 511/512 splits\n";
 }
+// An in-pass checkpoint captures the routed-expert tail history from the
+// adapted F16 pair rows and their routing weights. With an expert-only
+// adapter, restoring an interior checkpoint equals stopping prefill there.
+void InteriorCheckpoint(const std::shared_ptr<const core::GgufReader>& reader,
+                        const std::filesystem::path& experts) {
+  using namespace models::inkling2;
+  std::string why;
+  std::shared_ptr<Engine> shared = Engine::Create(reader, 1024, &why);
+  Check(bool(shared), why);
+  Inkling2CacheAdapter adapter(shared, cache::Identity{'l'}, false,
+                               shared->ubatch());
+  auto& engine = *adapter.engine_for_test();
+  const auto file = Open(engine, experts, 1.0F);
+  const auto active = Select({&file, 1});
+  std::vector<int> ids(624);
+  for (std::size_t i = 0; i < ids.size(); ++i)
+    ids[i] = static_cast<int>(100 + (i * 6007) % 150000);
+  const std::span<const int> all(ids), prompt = all.first(600),
+                                       cont = all.subspan(600);
+  constexpr std::size_t kBoundary = 300;
+  Check(engine.CanCaptureInPass(0, prompt.size(), kBoundary),
+        "interior boundary not capturable");
+  struct : cache::MutationGuard {
+    void BeforeOverwrite(cache::ComponentId, cache::Rows,
+                         cache::Rows) override {}
+    void BeforeRelease(cache::ComponentId, cache::Rows,
+                       cache::Rows) noexcept override {}
+  } guard;
+  struct Null final : cache::Stream {
+    cache::TransferResult Synchronize() noexcept override {
+      return cache::TransferResult::kSucceeded;
+    }
+  } stream;
+  auto done = [](cache::Completion c, const char* what) {
+    Check(c.Wait() == cache::TransferResult::kSucceeded, what);
+  };
+  // The fresh reference: prefill stopped at the boundary, then the rest.
+  auto reference = [&](const Selection& sel) {
+    auto slot = adapter.CreateSlot(guard);
+    auto& session = adapter.GetSession(*slot);
+    engine.InstallLora(session, sel);
+    engine.Forward(session, prompt.first(kBoundary));
+    auto logits = session.logits();
+    engine.Forward(session, cont);
+    logits.insert(logits.end(), session.logits().begin(),
+                  session.logits().end());
+    return logits;
+  };
+  const auto want = reference(active);
+  Check(want != reference(nullptr), "the expert adapter changed nothing");
+  auto source = adapter.CreateSlot(guard);
+  engine.InstallLora(adapter.GetSession(*source), active);
+  std::vector<cache::ComponentPosition> positions;
+  std::vector<std::vector<std::byte>> data;
+  const auto components = adapter.Components();
+  const std::array<std::size_t, 1> bounds{kBoundary};
+  const std::array<Block, 1> blocks{Block::kIdle};
+  adapter.PrefillThrough(*source, prompt, bounds, blocks, [&](std::size_t) {
+    positions = adapter.Positions(*source);
+    for (std::size_t i = 0; i < components.size(); ++i) {
+      const auto& d = components[i];
+      auto& bytes = data.emplace_back();
+      if (d.kind == cache::ComponentKind::kPrivateState) {
+        bytes.resize(d.state_bytes);
+        for (std::size_t off = 0; off < bytes.size(); off += 4096)
+          done(adapter.CapturePrivatePiece(
+                   *source, d.id, off,
+                   std::span(bytes).subspan(
+                       off, std::min<std::size_t>(4096, bytes.size() - off)),
+                   stream),
+               "private capture");
+        continue;
+      }
+      const auto [lo, hi] =
+          StateLayout::RestoreRange(d, positions[i].valid_rows);
+      bytes.resize((hi - lo) * d.row_bytes);
+      for (cache::Rows r = lo; r < hi; r += 256) {
+        const auto e = std::min<cache::Rows>(r + 256, hi);
+        done(
+            adapter.CopyRowsOut(*source, d.id, r, e,
+                                std::span(bytes).subspan((r - lo) * d.row_bytes,
+                                                         (e - r) * d.row_bytes),
+                                stream),
+            "rows capture");
+      }
+    }
+  });
+  Check(positions.size() == components.size(), "checkpoint not delivered");
+  auto restored = adapter.CreateSlot(guard);
+  auto& session = adapter.GetSession(*restored);
+  engine.InstallLora(session, active);
+  adapter.BeginRestore(*restored, positions);
+  for (std::size_t i = 0; i < components.size(); ++i) {
+    const auto& d = components[i];
+    if (d.kind == cache::ComponentKind::kPrivateState) {
+      for (std::size_t off = 0; off < data[i].size(); off += 4096)
+        done(adapter.LoadPrivatePiece(
+                 *restored, d.id, off,
+                 std::span<const std::byte>(data[i]).subspan(
+                     off, std::min<std::size_t>(4096, data[i].size() - off)),
+                 stream),
+             "private load");
+      continue;
+    }
+    const auto [lo, hi] = StateLayout::RestoreRange(d, positions[i].valid_rows);
+    for (cache::Rows r = lo; r < hi; r += 256) {
+      const auto e = std::min<cache::Rows>(r + 256, hi);
+      done(
+          adapter.CopyRowsIn(*restored, d.id, r, e,
+                             std::span<const std::byte>(data[i]).subspan(
+                                 (r - lo) * d.row_bytes, (e - r) * d.row_bytes),
+                             stream),
+          "rows load");
+    }
+  }
+  Check(adapter.Validate(*restored, positions), "restore refused");
+  auto got = session.logits();
+  engine.Forward(session, cont);
+  got.insert(got.end(), session.logits().begin(), session.logits().end());
+  Check(got == want, "restored interior checkpoint differs from prefill");
+  std::cout << "adapted interior checkpoint at " << kBoundary
+            << " of 600 equals stopped prefill\n";
+}
+
 void RunnerBatches(const std::shared_ptr<const core::GgufReader>& reader,
                    const std::filesystem::path& fixture, const char* draft) {
   ext::TextRunnerOptions options;
@@ -598,10 +724,11 @@ int main(int argc, char** argv) try {
   const auto dir = argc > 2 ? std::filesystem::path(argv[2]) : temporary.path();
   std::filesystem::create_directories(dir);
   const auto a = dir / "fixture49.gguf", b = dir / "fixture-mixed.gguf",
-             e = dir / "embedding.gguf";
+             e = dir / "embedding.gguf", x = dir / "experts.gguf";
   Write(a, false);
   Write(b, true);
   Write(e, false, true);
+  Write(x, false, false, true);
   if (std::string_view(model) == "--write-only")
     return 0;
   std::string why;
@@ -644,6 +771,7 @@ int main(int argc, char** argv) try {
   Sessions(*engine, Select(files), embed, *target);
   engine.reset();
   PrefillSplits(target, a, b);
+  InteriorCheckpoint(target, x);
   RunnerBatches(target, a, argc > 3 ? argv[3] : nullptr);
   return 0;
 } catch (const std::exception& e) {
