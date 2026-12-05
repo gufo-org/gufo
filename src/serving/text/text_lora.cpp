@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <cmath>
+#include <limits>
 
 #include "src/platform/crypto/sha256.hpp"
 
@@ -76,16 +77,18 @@ LoraSnapshot TextLoraRegistry::Resolve(
       terms = std::make_shared<ext::TextLoraSelection>();
     auto& term = terms->emplace_back(ext::TextLoraTerm{reg.handle, scale, {}});
     for (auto rank : reg.ranks) {
-      const float product = reg.alpha == 0 ? scale : scale * reg.alpha;
-      const float multiplier =
-          reg.alpha == 0 ? scale : product / static_cast<float>(rank);
-      if (!std::isfinite(product) || !std::isfinite(multiplier) ||
-          multiplier == 0)
+      // Only the final multiplier must fit float32: the product is exact in
+      // double, and a nonzero result must not round to zero.
+      const double exact =
+          reg.alpha == 0 ? scale : double(scale) * reg.alpha / rank;
+      const bool overflow =
+          !(std::abs(exact) <= std::numeric_limits<float>::max());
+      if (overflow || static_cast<float>(exact) == 0)
         throw std::invalid_argument(
             "lora entry " + std::to_string(ordered[id]) + " (id " +
-            std::to_string(id) +
-            "): effective multiplier out of float32 range");
-      term.multipliers.push_back(multiplier);
+            std::to_string(id) + "): effective multiplier " +
+            (overflow ? "exceeds float32 range" : "rounds to zero in float32"));
+      term.multipliers.push_back(static_cast<float>(exact));
     }
     snapshot->scales.push_back({id, scale});
     snapshot->identity.insert(snapshot->identity.end(), reg.fingerprint.begin(),
