@@ -102,7 +102,10 @@ struct ContinuationTags {
 struct LoraSites {
   bool mixer_out{false};    ///< attn_output.weight or ssm_out.weight
   bool shared_down{false};  ///< ffn_down_shexp.weight
-  [[nodiscard]] bool Any() const noexcept { return mixer_out || shared_down; }
+  bool routed_down{false};  ///< ffn_down_exps.weight, every routed expert
+  [[nodiscard]] bool Any() const noexcept {
+    return mixer_out || shared_down || routed_down;
+  }
 };
 
 class ModelTraits {

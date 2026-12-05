@@ -10,22 +10,24 @@
 //
 // Two generated adapters cover every site the model's traits declare. The
 // MTP pass checks the FP64 site oracle, the GDN basis and the shared-expert
-// gate, replay and snapshot identity across selections, adapted MTP against
-// AR, packed and wide verification, lane failure, forced failure cleanup,
-// a peer decoding inside an adapted prompt pass, stock graph warm-up after
-// adapted work, a checkpoint after a selection change, prefill chunk
-// invariance and the refusal of a Hadamard-marked adapter. A model loaded
-// with capturing stages checks that each hook reads its projection's input
-// rows on every route (1, 40 and 1,025-row passes). The DFlash2 pass
-// checks adapted DFlash2 against AR, wide verification and that a failed or
-// cancelled lane leaves its neighbours' logits and drafter context intact.
-// A model without a DFlash2 drafter takes DFLASH2 as "-": the MTP pass then
-// checks the lanes with MTP drafts. ADAPTER adds its own FP64 site check.
+// gate, each routed expert down route against an FP64 oracle, replay and
+// snapshot identity across selections, adapted MTP against AR, packed and wide
+// verification, lane failure, forced failure cleanup, a peer decoding inside
+// an adapted prompt pass, stock graph warm-up after adapted work, a checkpoint
+// after a selection change, prefill chunk invariance and the refusal of a
+// Hadamard-marked adapter. Capturing stages check the projection inputs on
+// 1, 40 and 1,025-row passes. The DFlash2 pass checks adapted DFlash2 against AR,
+// wide verification and that a failed or cancelled lane leaves its
+// neighbours' logits and drafter context intact. A model without a DFlash2
+// drafter takes DFLASH2 as "-": the MTP pass then checks the lanes with MTP
+// drafts. ADAPTER adds its own FP64 site checks: the dense one for an F32
+// file that covers every dense site, the routed one for its expert stacks.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -37,6 +39,9 @@
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+// PrefillPhase: the routed oracle drives prompt arithmetic (128-row tiles)
+// through ExecutorTestAccess, which already reaches the executor's privates.
+#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
@@ -123,6 +128,14 @@ struct LoraTestAccess {
 }  // namespace gufo::models::qwen4exp
 
 namespace gufo::models::qwen4exp::rocm {
+// An adapter's alpha as the reader takes it: either metadata key, else zero.
+inline double Alpha(const core::GgufReader& adapter) {
+  for (const char* key : {"adapter.lora.alpha", "adapter.lora_alpha"})
+    if (const auto value = adapter.GetMetadataFloat32(key))
+      return *value;
+  return 0;
+}
+
 struct ExecutorTestAccess {
   static auto PendingRollback(const Session& s) {
     return std::pair{s.gdn_pending_.load(), s.gdn_conv_pending_};
@@ -190,6 +203,284 @@ struct ExecutorTestAccess {
             "shared-down changed another output");
     std::cout << "shared-down gate=" << gate << " delta=" << delta << "\n";
   }
+
+  // Every trunk layer's routed down projection through the decode, matrix
+  // (WMMA, as in a short prefill chunk), prefill (WMMA on 128-row tiles) and
+  // packed routes, stock against a plan holding only that site.
+  // The real router picks the experts and unequal weights. Upstream rows are
+  // unchanged; each unweighted (token, slot) row moves by the FP64 update of
+  // its own expert from the original GGUF factors; the epilogue weights the
+  // moved rows.
+  static void CheckRoutedRoutes(
+      Executor& exec, const hip::DeviceLoraPlan& full,
+      std::span<const test::dense_lora::Adapter> adapters) {
+    using test::dense_lora::Require;
+    const auto& c = exec.config();
+    const std::uint32_t used = c.num_experts_used, ff = c.expert_ff,
+                        hidden = c.hidden_size;
+    enum Route {
+      kDecode,
+      kMatrix,
+      kPrefill,
+      kBatch,
+      kSingle,
+      kMidDecode,
+      kShortPrefill
+    };
+    constexpr std::array<std::uint32_t, 7> rows{3, 40, 40, 13, 1, 13, 3};
+    std::array<std::unique_ptr<test::DeviceBuffer<float>>, rows.size()> inputs;
+    test::dense_lora::Generator gen(5101);
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+      std::vector<float> x(std::size_t{rows[r]} * hidden);
+      for (auto& v : x)
+        v = gen.Next() * 0.5F;
+      inputs[r] = std::make_unique<test::DeviceBuffer<float>>(x);
+    }
+    test::DeviceBuffer<float> output(std::size_t{rows[kMatrix]} * hidden);
+    struct Run {
+      std::vector<std::int32_t> ids;
+      std::vector<float> weights, x, down, out;
+    };
+    const auto widen = [](const void* device, std::size_t n, bool half) {
+      std::vector<float> v(n);
+      if (half) {
+        std::vector<__half> h(n);
+        HIP_CHECK(hipMemcpy(h.data(), device, n * sizeof(__half),
+                            hipMemcpyDeviceToHost));
+        std::transform(h.begin(), h.end(), v.begin(),
+                       [](__half e) { return __half2float(e); });
+      } else {
+        HIP_CHECK(hipMemcpy(v.data(), device, n * sizeof(float),
+                            hipMemcpyDeviceToHost));
+      }
+      return v;
+    };
+    std::string error;
+    const auto run = [&](const DeviceLayer& l, Route route,
+                         const hip::DeviceLoraPlan* plan, bool* half) {
+      const std::uint32_t n = rows[route];
+      const Executor::Scratch base = exec.s_;
+      exec.DropReadyQ8();
+      exec.q8t_src_ = nullptr;
+      exec.half_src_ = nullptr;
+      const PrefillPhase phase(route == kPrefill || route == kShortPrefill);
+      if (route == kSingle) {
+        // Decode's HC mixer leaves a ready Q8_1 row for the fused routed
+        // launch.
+        const auto* x = inputs[route]->data();
+        Require(qwen4exp_mmq_quantize_q8_1(x, base.mixed_q8_1, 1, hidden,
+                                           exec.stream()) == 0,
+                "quantizing the single decode row");
+        exec.mixed_q8_ready_ = {x, base.mixed_q8_1, 1, hidden};
+      }
+      *half = route != kBatch && exec.WmmaExperts(l, n);
+      exec.pass_lora_ = plan;
+      const bool ok = route == kBatch ? exec.MoeBatch(l, inputs[route]->data(),
+                                                      output.data(), n, &error)
+                                      : exec.Moe(l, inputs[route]->data(),
+                                                 output.data(), n, &error);
+      exec.pass_lora_ = nullptr;
+      Require(ok, error);
+      Require(route != kPrefill || !*half || exec.routed_wide_tiles_ > 0,
+              "prefill did not take the 128-row routed tiles");
+      HIP_CHECK(hipStreamSynchronize(exec.stream()));
+      const std::size_t slots = std::size_t{n} * used;
+      Run result{std::vector<std::int32_t>(slots), {}, {}, {}, {}};
+      HIP_CHECK(hipMemcpy(result.ids.data(), base.ids,
+                          slots * sizeof(std::int32_t), hipMemcpyDeviceToHost));
+      result.weights = widen(base.weights, slots, false);
+      result.x = widen(*half ? static_cast<const void*>(base.up_e)
+                             : static_cast<const void*>(base.gate_e),
+                       slots * ff, *half);
+      result.down = widen(base.down_e, slots * hidden, *half);
+      result.out = widen(output.data(), std::size_t{n} * hidden, false);
+      return result;
+    };
+    // The original factors by name, widened from F32 or F16 storage.
+    const auto factor = [](const core::GgufReader& gguf,
+                           const std::string& name) {
+      const auto* t = gguf.FindTensor(name);
+      Require(t != nullptr && (t->type == core::GgmlType::kF32 ||
+                               t->type == core::GgmlType::kF16),
+              name + ": missing or unsupported factor");
+      std::vector<float> v(t->ElementCount());
+      if (t->type == core::GgmlType::kF32) {
+        std::memcpy(v.data(), t->data, v.size() * sizeof(float));
+      } else {
+        const auto* h = static_cast<const __half*>(t->data);
+        for (std::size_t i = 0; i < v.size(); ++i)
+          v[i] = __half2float(h[i]);
+      }
+      return v;
+    };
+    struct Term {
+      std::vector<float> a, b;
+      std::size_t rank;
+      double multiplier;
+    };
+    double worst_f32 = 0, worst_f16 = 0, worst_weighted = 0;
+    // decode, WMMA, tiled, prefill WMMA, prefill tiled, vector, chunked,
+    // single fused, single fallback, mid decode, short prefill WMMA, tiled
+    std::array<unsigned, 12> taken{};
+    unsigned distinct_weights = 0, permuted = 0, repeated = 0, layers = 0;
+    for (std::uint32_t il = 0; il < c.num_layers; ++il) {
+      const auto& l = exec.model_->layers()[il];
+      const auto site = Executor::LoraSite(il, Executor::kLoraRoutedDown);
+      const std::string name =
+          "blk." + std::to_string(il) + ".ffn_down_exps.weight";
+      std::vector<Term> terms;
+      for (const auto& adapter : adapters) {
+        if (adapter.reference->FindTensor(name + ".lora_a") == nullptr)
+          continue;
+        auto a = factor(*adapter.reference, name + ".lora_a");
+        const std::size_t rank = a.size() / (std::size_t{ff} * c.num_experts);
+        // As registration and serving: either alpha key, and the scale
+        // alone without a nonzero alpha.
+        const double alpha = Alpha(*adapter.reference);
+        terms.push_back(
+            {std::move(a), factor(*adapter.reference, name + ".lora_b"), rank,
+             alpha == 0 ? adapter.scale
+                        : double(adapter.scale) * alpha / double(rank)});
+      }
+      if (terms.empty())
+        continue;
+      ++layers;
+      Require(full.sites[site].size() == terms.size(),
+              name + ": plan and file terms differ");
+      hip::DeviceLoraPlan plan;
+      plan.sites.resize(full.sites.size());
+      plan.sites[site] = full.sites[site];
+      for (const Route route : {kDecode, kMatrix, kPrefill, kBatch, kSingle,
+                                kMidDecode, kShortPrefill}) {
+        bool half = false;
+        const auto stock = run(l, route, nullptr, &half);
+        const auto active = run(l, route, &plan, &half);
+        const bool vector = (l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
+                             l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
+                            l.ffn_up_exps.type == l.ffn_gate_exps.type;
+        ++taken[route == kSingle ? (exec.FusedDownInput(l) && !half ? 7 : 8)
+                : route == kMidDecode    ? 9
+                : route == kShortPrefill ? (half ? 10 : 11)
+                : route == kDecode       ? 0
+                : route == kMatrix       ? (half ? 1 : 2)
+                : route == kPrefill      ? (half ? 3 : 4)
+                                         : (vector ? 5 : 6)];
+        Require(stock.ids == active.ids &&
+                    test::dense_lora::BitEqual(stock.weights, active.weights) &&
+                    test::dense_lora::BitEqual(stock.x, active.x),
+                name + ": routing or the down input changed");
+        const std::uint32_t n = rows[route];
+        double moved = 0;
+        for (std::uint32_t t = 0; t < n; ++t) {
+          std::vector<double> sum(hidden), scale(hidden);
+          bool ascending = true;
+          for (std::uint32_t k = 0; k < used; ++k) {
+            const std::size_t s = std::size_t{t} * used + k;
+            Require(stock.ids[s] >= 0 && static_cast<std::uint32_t>(
+                                             stock.ids[s]) < c.num_experts,
+                    name + ": route " + std::to_string(route) + " slot " +
+                        std::to_string(s) + " has expert " +
+                        std::to_string(stock.ids[s]));
+            const auto expert = static_cast<std::size_t>(stock.ids[s]);
+            if (k > 0) {
+              ascending = ascending && stock.ids[s - 1] < stock.ids[s];
+              distinct_weights += stock.weights[s] != stock.weights[s - 1];
+            }
+            if (t > 0)
+              for (std::uint32_t j = 0; j < used; ++j)
+                repeated += stock.ids[s] == stock.ids[s - used - k + j];
+            const float* x = stock.x.data() + s * ff;
+            // Each term in turn, as the plan launches them.
+            std::vector<double> expected(hidden), bound(hidden);
+            double row = 0;
+            for (std::uint32_t o = 0; o < hidden; ++o)
+              expected[o] = stock.down[s * hidden + o];
+            for (const auto& term : terms) {
+              std::vector<double> dot(term.rank), magnitude(term.rank);
+              for (std::size_t r = 0; r < term.rank; ++r)
+                for (std::uint32_t i = 0; i < ff; ++i) {
+                  const double v =
+                      double(term.a[(expert * term.rank + r) * ff + i]) * x[i];
+                  dot[r] += v;
+                  magnitude[r] += std::abs(v);
+                }
+              for (std::uint32_t o = 0; o < hidden; ++o) {
+                double delta = 0, size = 0;
+                for (std::size_t r = 0; r < term.rank; ++r) {
+                  const double w =
+                      term.multiplier *
+                      term.b[(expert * hidden + o) * term.rank + r];
+                  delta += w * dot[r];
+                  size += std::abs(w) * magnitude[r];
+                }
+                expected[o] += delta;
+                // An F16 row rounds after each term: half a unit each (with
+                // slack for the rounded partial sum), at least half the
+                // subnormal step.
+                bound[o] +=
+                    half ? std::max(std::abs(expected[o]) * (1.0 / 2048 + 2e-6),
+                                    0x1p-25) +
+                               1e-6 * size
+                         : 1e-6 * size;
+              }
+            }
+            for (std::uint32_t o = 0; o < hidden; ++o) {
+              const double got = active.down[s * hidden + o];
+              const double base = stock.down[s * hidden + o];
+              const double tolerance =
+                  bound[o] +
+                  (half ? 0.0
+                        : 2 * std::numeric_limits<float>::epsilon() *
+                              (std::abs(base) + std::abs(expected[o])));
+              const double ratio =
+                  std::abs(got - expected[o]) / std::max(1e-30, tolerance);
+              Require(std::isfinite(ratio), name + ": nonfinite row");
+              (half ? worst_f16 : worst_f32) =
+                  std::max(half ? worst_f16 : worst_f32, ratio);
+              moved = std::max(moved, std::abs(got - base));
+              row = std::max(row, ratio);
+              const double w = stock.weights[s];
+              sum[o] += w * (got - base);
+              scale[o] += std::abs(w) * (std::abs(got) + std::abs(base));
+            }
+            Require(row <= 1, name + ": route " + std::to_string(route) +
+                                  (half ? " F16" : " F32") + " row " +
+                                  std::to_string(s) +
+                                  " misses the FP64 update by " +
+                                  std::to_string(row) + " of tolerance");
+          }
+          permuted += !ascending;
+          for (std::uint32_t o = 0; o < hidden; ++o) {
+            const std::size_t i = std::size_t{t} * hidden + o;
+            const double change = double(active.out[i]) - stock.out[i];
+            const double tolerance = 16 *
+                                         std::numeric_limits<float>::epsilon() *
+                                         (scale[o] + std::abs(active.out[i]) +
+                                          std::abs(stock.out[i])) +
+                                     1e-30;
+            const double ratio = std::abs(change - sum[o]) / tolerance;
+            worst_weighted = std::max(worst_weighted, ratio);
+            Require(ratio <= 1, name +
+                                    ": the epilogue did not weight the "
+                                    "moved rows");
+          }
+        }
+        Require(moved > 0, name + ": the update did not reach this route");
+      }
+    }
+    Require(layers > 0 && distinct_weights > 0 && permuted > 0 && repeated > 0,
+            "uninformative routed fixture or routing");
+    std::cout << "routed down " << layers << " layers: decode " << taken[0]
+              << ", WMMA " << taken[1] << ", tiled " << taken[2]
+              << ", prefill WMMA " << taken[3] << ", prefill tiled " << taken[4]
+              << ", packed vector " << taken[5] << ", packed chunked "
+              << taken[6] << ", single fused " << taken[7]
+              << ", single fallback " << taken[8] << ", mid decode " << taken[9]
+              << ", short prefill WMMA " << taken[10]
+              << ", short prefill tiled " << taken[11]
+              << "; FP32 worst=" << worst_f32 << " FP16 worst=" << worst_f16
+              << " weighted worst=" << worst_weighted << " limit=1\n";
+  }
 };
 }  // namespace gufo::models::qwen4exp::rocm
 
@@ -230,6 +521,46 @@ std::vector<Site> Sites(const q::Config& c) {
   return sites;
 }
 
+// Generated factors at every dense site (WriteDenseFixture's ranks) and,
+// when the model declares them, each trunk layer's routed expert stack.
+void WriteFixture(const q::Config& c, std::span<const Site> sites,
+                  const std::filesystem::path& path, unsigned seed) {
+  std::vector<test_fixture::FactorFixture> factors;
+  auto metadata = test_fixture::TextLoraMetadata("qwen4exp");
+  metadata.AddMetadataFloat32("adapter.lora.alpha", 0.0625F);
+  for (const auto& s : sites) {
+    constexpr std::array ranks{1U, 3U, 7U};
+    auto rank = ranks[(s.layer + seed + s.down) % ranks.size()];
+    factors.push_back({s.name + ".lora_a", {s.inputs, rank}});
+    factors.push_back({s.name + ".lora_b", {rank, s.outputs}});
+  }
+  if (QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down)
+    for (unsigned i = 0; i < c.num_layers; ++i) {
+      const std::uint64_t rank = 1 + (i + seed) % 2;
+      const auto name = "blk." + std::to_string(i) + ".ffn_down_exps.weight";
+      factors.push_back({name + ".lora_a", {c.expert_ff, rank, c.num_experts}});
+      factors.push_back(
+          {name + ".lora_b", {rank, c.hidden_size, c.num_experts}});
+    }
+  test_fixture::WriteTextLora(path, std::move(metadata), factors, seed);
+}
+
+// The dense sites' updates in Sites() order, two per layer, as the shared
+// oracle helpers index them.
+std::unique_ptr<hip::DeviceLoraPlan> DensePlan(
+    q::Model& model, std::span<const Site> sites,
+    std::span<const Adapter> adapters) {
+  std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
+  hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
+                               model.config().num_layers * Exec::kLoraSlots,
+                               Select(adapters));
+  auto dense = std::make_unique<hip::DeviceLoraPlan>();
+  for (const auto& site : sites)
+    dense->sites.push_back(plan->sites[Exec::LoraSite(
+        site.layer, site.down ? Exec::kLoraSharedDown : Exec::kLoraMixerOut)]);
+  return dense;
+}
+
 std::vector<Adapter> Register(q::Model& model,
                               std::span<const std::filesystem::path> files,
                               std::span<const float> scales) {
@@ -246,20 +577,90 @@ std::vector<Adapter> Register(q::Model& model,
 
 void CheckSiteOracle(q::Model& model, std::span<const Site> sites,
                      std::span<const Adapter> adapters) {
+  CheckSites(*DensePlan(model, sites, adapters), sites, adapters);
+}
+
+void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
+  // Serving's multipliers: the scale alone for an adapter without alpha.
+  auto selection = std::make_shared<ext::TextLoraSelection>();
+  for (const auto& a : adapters) {
+    auto& term = selection->emplace_back(
+        ext::TextLoraTerm{a.registration.handle, a.scale, {}});
+    for (auto rank : a.registration.ranks)
+      term.multipliers.push_back(static_cast<float>(
+          a.registration.alpha == 0
+              ? a.scale
+              : double(a.scale) * a.registration.alpha / rank));
+  }
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                model.config().num_layers * Exec::kLoraSlots,
-                               Select(adapters));
-  CheckSites(*plan, sites, adapters);
+                               std::move(selection));
+  q::rocm::ExecutorTestAccess::CheckRoutedRoutes(
+      q::LoraTestAccess::Executor(model), *plan, adapters);
 }
 
-void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
-                         std::span<const Adapter> adapters) {
+// A router row without finite probabilities selects expert -1. The routed
+// update skips that slot (the base projection leaves it zero) and still
+// updates a valid neighbour, on the F32 and the F16 rows.
+void CheckInactiveSlot(q::Model& model, std::span<const Adapter> adapters) {
   const auto& c = model.config();
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                c.num_layers * Exec::kLoraSlots,
                                Select(adapters));
+  const auto site = Exec::LoraSite(0, Exec::kLoraRoutedDown);
+  const std::array<int, 2> experts{-1, 17};
+  Generator gen(6113);
+  std::vector<float> x(2 * c.expert_ff), y(2 * c.hidden_size);
+  for (auto& v : x)
+    v = gen.Next();
+  for (auto& v : y)
+    v = gen.Next();
+  std::vector<__half> xh(x.size()), yh(y.size());
+  std::transform(x.begin(), x.end(), xh.begin(), __float2half);
+  std::transform(y.begin(), y.end(), yh.begin(), __float2half);
+  DeviceBuffer<int> ids{std::span<const int>(experts)};
+  DeviceBuffer<float> input(x), output(y);
+  DeviceBuffer<__half> input_half(xh), output_half(yh);
+  plan->AddIndexed(site, input.data(), output.data(), 2,
+                   {ids.data(), nullptr, nullptr}, nullptr);
+  plan->AddIndexedFp16(site, input_half.data(), output_half.data(), 2,
+                       {ids.data(), nullptr, nullptr}, nullptr);
+  const auto f32 = output.CopyToHost();
+  const auto f16 = output_half.CopyToHost();
+  const auto row = [&](auto& v, std::size_t r) {
+    return std::span(v).subspan(r * c.hidden_size, c.hidden_size);
+  };
+  Require(std::ranges::equal(row(f32, 0), row(y, 0)) &&
+              std::memcmp(row(f16, 0).data(), row(yh, 0).data(),
+                          c.hidden_size * sizeof(__half)) == 0,
+          "an inactive routed slot changed");
+  Require(!std::ranges::equal(row(f32, 1), row(y, 1)) &&
+              std::memcmp(row(f16, 1).data(), row(yh, 1).data(),
+                          c.hidden_size * sizeof(__half)) != 0,
+          "the slot beside an inactive one lost its update");
+  std::cout << "inactive routed slot kept its rows; its neighbour updated\n";
+}
+
+// Whether the shared dense oracle can read `adapter`: F32 factors at every
+// site and a nonzero adapter.lora.alpha (it reads no other alpha form).
+bool DenseOracleReads(const core::GgufReader& adapter,
+                      std::span<const Site> sites) {
+  if (adapter.GetMetadataFloat32("adapter.lora.alpha").value_or(0) == 0)
+    return false;
+  return std::ranges::all_of(sites, [&](const Site& site) {
+    const auto* a = adapter.FindTensor(site.name + ".lora_a");
+    const auto* b = adapter.FindTensor(site.name + ".lora_b");
+    return a && b && a->type == core::GgmlType::kF32 &&
+           b->type == core::GgmlType::kF32;
+  });
+}
+
+void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
+                         std::span<const Adapter> adapters) {
+  const auto& c = model.config();
+  const auto plan = DensePlan(model, sites, adapters);
   const unsigned keys = c.ssm_num_k_heads, heads = c.ssm_num_v_heads,
                  dim = c.ssm_head_dim, inner = heads * dim;
   const auto row = MakeGdnOracleRow(
@@ -1560,8 +1961,8 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(dir);
     const std::array files{dir / "fixture-sites.gguf",
                            dir / "fixture-mixed.gguf"};
-    WriteDenseFixture("qwen4exp", sites, files[0], 4101);
-    WriteDenseFixture("qwen4exp", sites, files[1], 4103);
+    WriteFixture(*config, sites, files[0], 4101);
+    WriteFixture(*config, sites, files[1], 4103);
     if (write_only)
       return 0;
     constexpr std::array scales{0.75F, -0.5F};
@@ -1570,11 +1971,25 @@ int main(int argc, char** argv) {
       auto model = q::Model::Load(base, Options(argv[2], {}), &error);
       Require(bool(model), error);
       auto adapters = Register(*model, files, scales);
+      const bool routed =
+          QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down;
       CheckSiteOracle(*model, sites, adapters);
+      if (routed) {
+        CheckRoutedOracle(*model, adapters);
+        CheckInactiveSlot(*model, adapters);
+      }
       if (argc == 6) {
         const std::filesystem::path real[] = {argv[5]};
         const float unit[] = {1.0F};
-        CheckSiteOracle(*model, sites, Register(*model, real, unit));
+        const auto file = Register(*model, real, unit);
+        if (DenseOracleReads(*file[0].reference, sites))
+          CheckSiteOracle(*model, sites, file);
+        if (routed && std::ranges::any_of(
+                          file[0].reference->GetTensors(), [](const auto& t) {
+                            return t.name.find(".ffn_down_exps.") !=
+                                   std::string_view::npos;
+                          }))
+          CheckRoutedOracle(*model, file);
       }
       CheckRecurrentBasis(*model, sites, adapters);
       q::rocm::ExecutorTestAccess::CheckSharedGate(
