@@ -18,6 +18,7 @@
 
 #include "src/cli/bench/bench.hpp"
 #include "src/cli/prompt/prompt.hpp"
+#include "src/cli/provider_options.hpp"
 #include "src/cli/runner_cli.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/serving/text/speculative_settings.hpp"
@@ -722,18 +723,33 @@ class ChatBackend final : public gufo::server::TextGenerationBackend {
 public:
   std::vector<gufo::server::ChatRequest> requests;
   std::vector<std::string> raw_prompts;
+  std::vector<std::size_t> raw_limits;
   std::size_t max_tokens = 0;
   gufo::sampling::SamplingConfig sampling;
 
   std::string model_id() const override { return "chat-fixture"; }
   bool ready() const override { return true; }
-  std::size_t count_tokens(std::string_view) const override { return 0; }
+  std::size_t count_tokens(std::string_view text) const override {
+    return text.size();
+  }
+  std::shared_ptr<GenerationRequest> start_complete(
+      std::string_view prompt, std::size_t limit,
+      const gufo::sampling::SamplingConfig& config,
+      const CancellationCheck& cancelled, bool stream, bool /*ignore_eos*/,
+      std::string_view client, const std::vector<std::string>& stops,
+      bool progress, bool cache_prompt, bool cache_persist) override {
+    // The fixture's raw completion has no end-of-sequence token.
+    return TextGenerationBackend::start_complete(
+        prompt, limit, config, cancelled, stream, false, client, stops,
+        progress, cache_prompt, cache_persist);
+  }
   Result complete(std::string_view prompt, std::size_t limit,
                   const gufo::sampling::SamplingConfig& config,
                   const CancellationCheck&, const TokenCallback& on_token,
                   std::string_view, const std::vector<std::string>&, bool,
                   bool) override {
     raw_prompts.emplace_back(prompt);
+    raw_limits.push_back(limit);
     max_tokens = limit;
     sampling = config;
     Result result;
@@ -963,6 +979,45 @@ bool CheckChatImageErrors() {
                     "exiting before the first turn must not read images");
 }
 
+bool CheckBenchSession() {
+  const struct {
+    std::vector<std::size_t> prompts, generations, lengths, limits;
+  } cases[] = {
+      {{4, 8}, {}, {4, 8}, {1, 1}},
+      {{}, {5, 9}, {1, 1}, {5, 9}},
+      {{4, 8}, {5, 9}, {4, 4, 8, 8}, {5, 9, 5, 9}},
+  };
+  for (const auto& [prompts, generations, expected_lengths, expected_limits] :
+       cases) {
+    ChatBackend backend;
+    std::ostringstream out;
+    gufo::ext::Registry registry;
+    gufo::cli::ProviderOptions provider(registry, "bench");
+    gufo::cli::BenchCommandLine line;
+    line.n_prompt_given = !prompts.empty();
+    line.n_gen_given = !generations.empty();
+    if (line.n_prompt_given)
+      line.options.n_prompts = prompts;
+    if (line.n_gen_given)
+      line.options.n_gens = generations;
+    const auto opt =
+        gufo::cli::CheckBenchCommandLine(std::move(line), provider);
+    if (!opt)
+      return Fail("bench", "one-sided workloads must pass CLI validation");
+    gufo::cli::RunBenchSession(backend, *opt, out);
+    std::vector<std::size_t> lengths;
+    for (const auto& prompt : backend.raw_prompts)
+      lengths.push_back(prompt.size());
+    if (lengths != expected_lengths || backend.raw_limits != expected_limits)
+      return Fail("bench", "runner must execute each requested workload");
+    const auto rows = out.str();
+    if ((rows.find("| pp") != std::string::npos) != !prompts.empty() ||
+        (rows.find("| tg") != std::string::npos) != !generations.empty())
+      return Fail("bench", "runner must print only requested timing rows");
+  }
+  return true;
+}
+
 int main(int argc, char** argv) {
   if (argc != 2) {
     return 2;
@@ -1024,7 +1079,8 @@ int main(int argc, char** argv) {
   const bool unsized_ok =
       CheckUnsizedTensors(command) &&
       (command != "prompt" || CheckPromptSession()) &&
-      (command != "chat" || (CheckChatSession() && CheckChatImageErrors()));
+      (command != "chat" || (CheckChatSession() && CheckChatImageErrors())) &&
+      (command != "bench" || CheckBenchSession());
   std::filesystem::remove(path);
   std::filesystem::remove(other_path);
   std::filesystem::remove(runner_path);
