@@ -476,13 +476,17 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
     const auto declare = [&](rocm::Executor::LoraSlot slot,
                              const TensorRef& w) {
       sites.push_back({std::string(w.name), rocm::Executor::LoraSite(il, slot),
-                       lora::TextLayout::Dense, w.cols, w.rows});
+                       w.experts > 1 ? lora::TextLayout::ExpertStack
+                                     : lora::TextLayout::Dense,
+                       w.cols, w.rows, w.experts});
     };
     if (enabled.mixer_out)
       declare(rocm::Executor::kLoraMixerOut,
               layer.linear ? layer.ssm_out : layer.attn_out);
     if (enabled.shared_down)
       declare(rocm::Executor::kLoraSharedDown, layer.shexp_down);
+    if (enabled.routed_down)
+      declare(rocm::Executor::kLoraRoutedDown, layer.ffn_down_exps);
   }
   static constexpr std::string_view unsupported[] = {
       "prism.hadamard.version", "prism.hadamard.gdn_v_grouped"};
