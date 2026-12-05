@@ -169,6 +169,13 @@ struct MtpWeights {
       std::string* error_msg = nullptr);
 };
 
+/// Re-encodes `cols` elements of one Q4_0 row as Q8_0. Both formats store
+/// 32-element blocks with one F16 scale, and Q8_0's int8 codes cover Q4_0's
+/// -8..7 range, so a re-encoded row holds the same values at the same scale.
+/// `cols` must be a multiple of 32.
+void EncodeQ4_0RowAsQ8_0(const std::uint8_t* src, std::uint8_t* dst,
+                         std::size_t cols) noexcept;
+
 /// Hyper-connection inject and GDN alpha/beta tensors of `layer` stored as
 /// Q8_0. The official trunk GGUF keeps them in F32; the device expands Q8_0
 /// copies to F32 at load, because their W8A8 route breaks copied identifiers.

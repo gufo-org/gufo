@@ -32,6 +32,14 @@ set_tests_properties(qwen4exp.ngram PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_ngram_test)
 
+add_executable(qwen4exp_weight_formats_test weight_formats_test.cpp)
+target_include_directories(qwen4exp_weight_formats_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_weight_formats_test PRIVATE gufo_qwen_qwen4exp_reference)
+add_test(NAME qwen4exp.weight_formats COMMAND qwen4exp_weight_formats_test)
+set_tests_properties(qwen4exp.weight_formats PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_weight_formats_test)
+
 add_executable(qwen4exp_dflash2_policy_test dflash2_policy_test.cpp)
 target_include_directories(qwen4exp_dflash2_policy_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_dflash2_policy_test PRIVATE gufo_qwen_qwen4exp_engine_host)

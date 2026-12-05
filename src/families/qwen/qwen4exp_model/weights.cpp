@@ -1,5 +1,6 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 
+#include <cstring>
 #include <initializer_list>
 #include <string>
 #include <utility>
@@ -16,7 +17,7 @@ struct Format {
 
 /// Storage geometry of the formats this runtime decodes. Unknown types get a
 /// zero block, which every validation below rejects.
-[[nodiscard]] Format FormatOf(GgmlType type) noexcept {
+[[nodiscard]] constexpr Format FormatOf(GgmlType type) noexcept {
   switch (type) {
     case GgmlType::kF32:
       return {1, 4};
@@ -25,6 +26,8 @@ struct Format {
       return {1, 2};
     case GgmlType::kQ8_0:
       return {32, 34};
+    case GgmlType::kQ4_0:
+      return {32, 18};
     case GgmlType::kQ5_1:
       return {32, 24};
     case GgmlType::kIQ4_NL:
@@ -132,10 +135,11 @@ struct Binder {
   HcMixer Mixer(const std::string& prefix, const Config& c, bool with_inject) {
     HcMixer m;
     const std::uint64_t hc_dim = c.HcDim();
-    // Q5_K / Q6_K (the model file's own MTP block) are re-encoded as Q8_0 at
-    // upload.
+    // Q4_0 / Q5_K / Q6_K (a third-party MTP block, or the model file's own)
+    // are re-encoded as Q8_0 at upload.
     const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                              GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+                              GgmlType::kQ4_0, GgmlType::kBF16, GgmlType::kF16,
+                              GgmlType::kF32};
     m.norm = Get(prefix + "_norm.weight", hc_dim, 1, 1, {GgmlType::kF32});
     // Newer converters write [down | inject] as one weight, since both read
     // the same normalized streams.
@@ -151,8 +155,8 @@ struct Binder {
           Get(prefix + "_down.weight", hc_dim, c.hc_low_rank, 1, mixer_types);
       if (with_inject) {
         m.inject = Get(prefix + "_inject.weight", hc_dim, c.hc_count, 1,
-                       {GgmlType::kF32, GgmlType::kQ8_0, GgmlType::kQ5_K,
-                        GgmlType::kBF16});
+                       {GgmlType::kF32, GgmlType::kQ8_0, GgmlType::kQ4_0,
+                        GgmlType::kQ5_K, GgmlType::kBF16});
       }
     }
     m.up = Get(prefix + "_up.weight", c.hc_low_rank, hc_dim, 1, mixer_types);
@@ -166,10 +170,13 @@ struct Binder {
     const std::string p = "blk." + std::to_string(il) + ".";
     const std::uint64_t hidden = c.hidden_size;
     const std::uint64_t hc_dim = c.HcDim();
+    // The upload re-encodes Q4_0 projection rows as Q8_0. The Bartowski
+    // Q6_K GGUF uses Q4_0 in its built-in MTP block.
     const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+                        GgmlType::kQ4_0, GgmlType::kBF16, GgmlType::kF16,
+                        GgmlType::kF32};
     const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0};
+                          GgmlType::kQ4_0, GgmlType::kQ5_1, GgmlType::kQ8_0};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
@@ -366,6 +373,26 @@ std::optional<MtpWeights> MtpWeights::Bind(const core::GgufReader& reader,
     return std::nullopt;
   }
   return m;
+}
+
+void EncodeQ4_0RowAsQ8_0(const std::uint8_t* src, std::uint8_t* dst,
+                         std::size_t cols) noexcept {
+  constexpr auto kQ4_0 = FormatOf(GgmlType::kQ4_0);
+  constexpr auto kQ8_0 = FormatOf(GgmlType::kQ8_0);
+  for (std::size_t b = 0; b < cols / kQ4_0.block; ++b) {
+    const std::uint8_t* in = src + b * kQ4_0.bytes;
+    std::uint8_t* out = dst + b * kQ8_0.bytes;
+    // Both blocks lead with the same F16 scale. Q4_0 then packs a pair of
+    // codes into each of 16 bytes: element j in the low nibble and element
+    // j + 16 in the high one, both biased by 8.
+    std::memcpy(out, in, 2);
+    auto* codes = reinterpret_cast<std::int8_t*>(out + 2);
+    for (std::size_t j = 0; j < kQ4_0.block / 2; ++j) {
+      codes[j] = static_cast<std::int8_t>((in[2 + j] & 0x0FU) - 8);
+      codes[j + kQ4_0.block / 2] =
+          static_cast<std::int8_t>((in[2 + j] >> 4U) - 8);
+    }
+  }
 }
 
 std::size_t ExpandedQ8_0Tensors(const LayerWeights& layer) noexcept {

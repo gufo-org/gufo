@@ -44,11 +44,13 @@ the model checks every drafted token, so greedy output matches AR with both.
 | Built in (recommended) | `blk.40` of the weights | none, or `--mtp-model` set to the first shard | 82.1 | 56% |
 | Separate | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | `--mtp-model PATH` | 75.9 | 51% |
 
-As of December 4, 2026, `gufo bench -p 2048 -n 128` on Strix Halo. The built-in
-head is Q5_K in the GGUF; Gufo converts it to Q8_0 at load, so both heads cost
-the same per draft, and the built-in one proposes tokens the model keeps more
-often. The separate file is only needed by tools that cannot read the head
-from the weights.
+The [December 4, 2026 measurements](../internal/models/qwen4-35b-a3b/BENCHMARKS.md)
+used `gufo bench -p 2048 -n 128` on Strix Halo with a built-in Q5_K head and a
+separate Q8_0 head. The separate file is only needed by tools that cannot read
+the head from the weights.
+
+Gufo also reads the built-in MTP head in Bartowski's Q6_K GGUF, which uses
+Q4_0 for some MTP weights.
 
 ## Decoding and thinking
 

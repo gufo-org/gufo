@@ -20,6 +20,7 @@ set(gufo_pr_targets
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test
+  qwen4exp_weight_formats_test
   gguf_identity_test sha256_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
@@ -64,10 +65,12 @@ endif()
 # The qwen4exp family tests are named qwen4exp.<name> in CTest.
 list(REMOVE_ITEM gufo_pr_tests
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
-  qwen4exp_rope_scaling_test qwen4exp_runner_options_test)
+  qwen4exp_rope_scaling_test qwen4exp_runner_options_test
+  qwen4exp_weight_formats_test)
 list(APPEND gufo_pr_tests
   "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
-  "qwen4exp\.rope_scaling" "qwen4exp\.runner_options")
+  "qwen4exp\.rope_scaling" "qwen4exp\.runner_options"
+  "qwen4exp\.weight_formats")
 # BEGIN GENERATED MODEL CTEST OVERRIDES
 list(REMOVE_ITEM gufo_pr_tests
   ds4_chat_template_test ds4_cli_test ds4_sampling_test inkling2_policy_test

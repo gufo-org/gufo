@@ -190,6 +190,10 @@ struct Inputs {
 /// Inject rows as Upload stores them: F32 as is, BF16 (rounded from the
 /// same values) widened through the upload's conversion.
 std::vector<float> InjectRows(std::uint32_t seed, bool bf16) {
+  static_assert(q::HcInjectUploadFor(gufo::core::GgmlType::kQ4_0) ==
+                q::HcInjectUpload::kDequantizeOnHost);
+  static_assert(q::HcInjectUploadFor(gufo::core::GgmlType::kQ5_K) ==
+                q::HcInjectUpload::kDequantizeOnHost);
   std::vector<float> rows = MakeValues(kStreams * kDim, seed, 0.02F);
   if (!bf16)
     return rows;
