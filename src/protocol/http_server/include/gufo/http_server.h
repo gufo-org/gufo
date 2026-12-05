@@ -66,6 +66,7 @@ typedef struct GufoHttpServerConfig {
   int port;
   size_t max_request_body_bytes;
   size_t max_connections;
+  int trust_forwarded_for;
   uint64_t sse_heartbeat_interval_ms;
   int keep_alive;
   uint64_t keep_alive_idle_timeout_ms;

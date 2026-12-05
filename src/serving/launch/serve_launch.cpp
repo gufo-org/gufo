@@ -150,6 +150,7 @@ ServeResult ServeLaunchContext::Serve() {
       HttpServerOptions{
           .max_request_body_bytes = server_.max_request_body_bytes,
           .max_connections = server_.max_connections,
+          .trust_forwarded_for = server_.trust_forwarded_for,
           .keep_alive = true,
           .on_device_lost =
               [&device_lost] {

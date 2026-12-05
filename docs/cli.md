@@ -52,6 +52,7 @@ These server options work with every modality:
 | `--port`, `-p` | `8080` | Port to listen on. |
 | `--max-connections` | 16 | HTTP connections serving a request; more are refused. Idle kept-alive connections are closed to admit new ones. |
 | `--max-request-bytes` | 8 MiB | Largest request body. Raise it for audio and image uploads. |
+| `--trust-forwarded-for` | off | Use the first address in `X-Forwarded-For` as the client address. Enable this only behind a trusted proxy. |
 | `--log-level` | `info` | `error`, `warn`, `info` or `debug`; `-v` means `debug`. |
 | `--served-model-name` | per model | The model ID clients send. Repeat it to accept aliases. |
 

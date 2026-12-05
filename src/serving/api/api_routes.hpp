@@ -103,6 +103,7 @@ using Handler =
 struct HttpServerOptions {
   std::size_t max_request_body_bytes{static_cast<std::size_t>(8) * 1024 * 1024};
   std::size_t max_connections{16};
+  bool trust_forwarded_for{false};
   std::chrono::milliseconds sse_heartbeat_interval{std::chrono::seconds(15)};
   /// Reuse HTTP/1.1 connections for sequential requests. The CLI enables it;
   /// embedders that assume one request per socket keep the old behavior.

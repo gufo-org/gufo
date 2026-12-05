@@ -212,6 +212,7 @@ typedef struct GufoCliServeServer {
   GufoCliUnsigned session_count;
   GufoCliUnsigned max_connections;
   GufoCliUnsigned max_request_bytes;
+  bool trust_forwarded_for;
   bool verbose;
   GufoCliString log_level;
 } GufoCliServeServer;

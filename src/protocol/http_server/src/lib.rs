@@ -73,6 +73,7 @@ pub struct GufoHttpServerConfig {
     pub port: c_int,
     pub max_request_body_bytes: usize,
     pub max_connections: usize,
+    pub trust_forwarded_for: c_int,
     pub sse_heartbeat_interval_ms: u64,
     pub keep_alive: c_int,
     pub keep_alive_idle_timeout_ms: u64,
@@ -168,6 +169,7 @@ pub unsafe extern "C" fn gufo_http_server_start(
         let options = ConnectionOptions {
             max_request_body_bytes: cfg.max_request_body_bytes,
             max_connections: cfg.max_connections.max(1),
+            trust_forwarded_for: cfg.trust_forwarded_for != 0,
             sse_heartbeat_interval: Duration::from_millis(cfg.sse_heartbeat_interval_ms),
             keep_alive: cfg.keep_alive != 0,
             keep_alive_idle_timeout: Duration::from_millis(cfg.keep_alive_idle_timeout_ms),

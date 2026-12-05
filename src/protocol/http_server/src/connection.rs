@@ -50,6 +50,7 @@ impl HandlerCallback {
 pub(crate) struct ConnectionOptions {
     pub(crate) max_request_body_bytes: usize,
     pub(crate) max_connections: usize,
+    pub(crate) trust_forwarded_for: bool,
     pub(crate) sse_heartbeat_interval: Duration,
     pub(crate) keep_alive: bool,
     pub(crate) keep_alive_idle_timeout: Duration,
@@ -440,6 +441,7 @@ pub(crate) async fn serve_connection(
             let resp = handle_hyper_request(
                 req,
                 &peer,
+                options.trust_forwarded_for,
                 force_close,
                 &options,
                 &runtime,
@@ -517,6 +519,24 @@ fn client_requests_keep_alive(req: &Request<Incoming>) -> bool {
     if req.version() == Version::HTTP_11 { !conn_has("close") } else { conn_has("keep-alive") }
 }
 
+fn request_peer_addr(
+    peer_addr: &str,
+    headers: &[(String, Vec<u8>)],
+    trust_forwarded_for: bool,
+) -> String {
+    if !trust_forwarded_for {
+        return peer_addr.to_string();
+    }
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-forwarded-for"))
+        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .and_then(|value| value.parse::<std::net::IpAddr>().ok())
+        .map_or_else(|| peer_addr.to_string(), |addr| addr.to_string())
+}
+
 /// Status a request is refused with before its handler runs, or `None`.
 fn reject_head(req: &Request<Incoming>, options: &ConnectionOptions) -> Option<u16> {
     if req.headers().len() > 100 {
@@ -577,6 +597,7 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
 async fn handle_hyper_request(
     mut req: Request<Incoming>,
     peer_addr: &str,
+    trust_forwarded_for: bool,
     force_close: bool,
     options: &ConnectionOptions,
     runtime: &Handle,
@@ -622,7 +643,7 @@ async fn handle_hyper_request(
     let mut cancel_guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
     let (resp_tx, resp_rx) = oneshot::channel();
     let handler = Arc::clone(&options.handler);
-    let peer = peer_addr.to_string();
+    let peer = request_peer_addr(peer_addr, &headers, trust_forwarded_for);
     let rt_handle = runtime.clone();
     let sse_interval = options.sse_heartbeat_interval;
     let cancel_for_handler = Arc::clone(&cancel);
