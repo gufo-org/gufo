@@ -2860,13 +2860,15 @@ Engine::StateLayout Engine::DeclareState() const {
 }
 
 std::size_t Engine::session_bytes() const {
-  return DeclareState().state.Bytes(mem::StateBytes::kSize);
+  const auto count =
+      mem::DemandMapped() ? mem::StateBytes::kPages : mem::StateBytes::kSize;
+  return DeclareState().state.Bytes(count);
 }
 
 std::size_t Engine::demand_mapped_bytes() const {
   if (!mem::DemandMapped())
     return 0;
-  return DeclareState().state.ContextBytes(mem::StateBytes::kSize);
+  return DeclareState().state.ContextBytes(mem::StateBytes::kPages);
 }
 
 std::unique_ptr<Session> Engine::NewSession() {

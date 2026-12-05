@@ -7,6 +7,8 @@
 #include <optional>
 #include <string>
 
+#include "src/models/qwen4_35b_a3b/traits.hpp"
+
 namespace gufo::models::qwen4_35b_a3b {
 
 bool ProbeQwen4Gguf(const core::GgufReader& reader) {
@@ -58,27 +60,12 @@ bool ProbeQwen4Gguf(const core::GgufReader& reader) {
 }
 
 std::optional<sampling::TextSamplingDefaults> Qwen4SamplingDefaults() {
-  return sampling::PresetDefaults(sampling::TextModelPreset::kQwen38);
+  return Traits().SamplingDefaults();
 }
 
 std::optional<sampling::TextSamplingDefaults> Qwen4SamplingDefaults(
     const core::GgufReader&) {
   return Qwen4SamplingDefaults();
-}
-
-std::string ResolveMtpPath(const core::GgufReader& reader,
-                           const std::string& model_path,
-                           const std::string& requested) {
-  if (!requested.empty())
-    return requested;
-  const auto blocks = reader.GetMetadataUint32("qwen4exp.block_count");
-  const auto nextn =
-      reader.GetMetadataUint32("qwen4exp.nextn_predict_layers").value_or(0);
-  if (!blocks || nextn != 1 || *blocks == 0)
-    return {};
-  const std::string name =
-      "blk." + std::to_string(*blocks - 1) + ".nextn.eh_proj.weight";
-  return reader.FindTensor(name) != nullptr ? model_path : std::string{};
 }
 
 bool ProbeQwen4(std::string_view model_root) {

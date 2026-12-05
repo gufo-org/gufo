@@ -83,7 +83,7 @@ else()
   ExternalProject_Add(gufo_loom_runtime
     URL https://github.com/ROCm/hrx-system/archive/${GUFO_LOOM_HRX_REVISION}.tar.gz
     URL_HASH SHA256=${GUFO_LOOM_HRX_SHA256}
-    DOWNLOAD_EXTRACT_TIMESTAMP ON
+    DOWNLOAD_EXTRACT_TIMESTAMP OFF
     PREFIX "${_gufo_loom_root}"
     SOURCE_DIR "${_gufo_loom_root}/s"
     BINARY_DIR "${_gufo_loom_root}/b"
@@ -94,6 +94,14 @@ else()
     INSTALL_COMMAND ""
     USES_TERMINAL_CONFIGURE ON
     USES_TERMINAL_BUILD ON)
+  # Another hrx-system revision starts from an empty build tree: outputs of
+  # the previous one would otherwise pass as up to date, or stay behind.
+  ExternalProject_Add_Step(gufo_loom_runtime fresh-build-tree
+    COMMAND ${CMAKE_COMMAND} -E rm -rf <BINARY_DIR>
+    COMMAND ${CMAKE_COMMAND} -E make_directory <BINARY_DIR>
+    COMMENT "Emptying the build tree of 'gufo_loom_runtime'"
+    DEPENDEES download
+    DEPENDERS configure)
   # The embedding library's sources are this extension's: rebuild on change.
   ExternalProject_Add_StepDependencies(gufo_loom_runtime build
     ${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.c

@@ -18,6 +18,8 @@ set(gufo_pr_targets
   sched_policy_test
   extension_runtime_test extension_role_test
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
+  qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
+  qwen4exp_rope_scaling_test qwen4exp_runner_options_test
   gguf_identity_test sha256_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
@@ -42,10 +44,8 @@ set(gufo_pr_targets
   inkling2_text_test loom_package_test loom_runner_logits_test minimax_h3_runtime_test
   minimax_h3_sampling_test qwen27b_continuation_identity_test qwen27b_continuation_layout_test
   qwen27b_prefill_groups_test qwen38_flash_next_config_test qwen38_flash_next_continuation_identity_test
-  qwen38_flash_next_continuation_layout_test qwen38_flash_next_dflash2_policy_test
-  qwen38_flash_next_mtp_sampling_test qwen38_flash_next_probe_test qwen38_flash_next_rope_scaling_test
-  qwen38_flash_next_runner_options_test qwen3_asr_audio_api_test qwen3_asr_config_test
-  qwen3_asr_decode_test qwen3_reranker_probe_test qwen3_reranker_prompt_test
+  qwen38_flash_next_mtp_sampling_test qwen38_flash_next_probe_test qwen3_asr_audio_api_test
+  qwen3_asr_config_test qwen3_asr_decode_test qwen3_reranker_probe_test qwen3_reranker_prompt_test
   qwen3_tts_audio_api_test qwen3_tts_config_test qwen4_35b_a3b_probe_test
   qwen_chat_template_test qwen_image_21_lora_test qwen_image_21_test qwen_image_21_weights_test
   qwen_tokenizer_test video_api_test video_request_test
@@ -61,19 +61,24 @@ list(APPEND gufo_pr_tests "generation_parse_.*_test")
 if(NOT WIN32)
   list(APPEND gufo_pr_tests platform_library_relocated_test extension_schema_test)
 endif()
+# The qwen4exp family tests are named qwen4exp.<name> in CTest.
+list(REMOVE_ITEM gufo_pr_tests
+  qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
+  qwen4exp_rope_scaling_test qwen4exp_runner_options_test)
+list(APPEND gufo_pr_tests
+  "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
+  "qwen4exp\.rope_scaling" "qwen4exp\.runner_options")
 # BEGIN GENERATED MODEL CTEST OVERRIDES
 list(REMOVE_ITEM gufo_pr_tests
   ds4_chat_template_test ds4_cli_test ds4_sampling_test inkling2_policy_test
-  inkling2_probe_test inkling2_text_test qwen38_flash_next_config_test qwen38_flash_next_continuation_layout_test
-  qwen38_flash_next_dflash2_policy_test qwen38_flash_next_mtp_sampling_test
-  qwen38_flash_next_probe_test qwen38_flash_next_rope_scaling_test qwen38_flash_next_runner_options_test
-  qwen3_reranker_probe_test qwen3_reranker_prompt_test qwen4_35b_a3b_probe_test)
+  inkling2_probe_test inkling2_text_test qwen38_flash_next_config_test qwen38_flash_next_mtp_sampling_test
+  qwen38_flash_next_probe_test qwen3_reranker_probe_test qwen3_reranker_prompt_test
+  qwen4_35b_a3b_probe_test)
 list(APPEND gufo_pr_tests
   "ds4\.template" "ds4\.cli" "ds4\.sampling" "inkling2\.policy" "inkling2\.probe"
-  "inkling2\.text" "qwen38_flash_next\.config" "qwen38_flash_next\.continuation_layout"
-  "qwen38_flash_next\.dflash2_policy" "qwen38_flash_next\.mtp_sampling"
-  "qwen38_flash_next\.probe" "qwen38_flash_next\.rope_scaling" "qwen38_flash_next\.runner_options"
-  "qwen3_reranker\.probe" "qwen3_reranker\.prompt" "qwen4_35b_a3b\.probe")
+  "inkling2\.text" "qwen38_flash_next\.config" "qwen38_flash_next\.mtp_sampling"
+  "qwen38_flash_next\.probe" "qwen3_reranker\.probe" "qwen3_reranker\.prompt"
+  "qwen4_35b_a3b\.probe")
 # END GENERATED MODEL CTEST OVERRIDES
 list(APPEND gufo_pr_tests
   gufo_version gufo_help serve_cli_test cli_parity_test eval_http_test functional_runner_test
@@ -107,6 +112,24 @@ if (WIN32)
     cache_disk_publication_test cli_parity_test)
   list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_linux_only})
   list(REMOVE_ITEM gufo_pr_tests ${gufo_pr_linux_only})
+endif()
+
+# Model tests, and shared tests that use a model's code, exist only for the
+# extensions GUFO_EXTENSIONS selects; check-pr builds and runs what exists.
+# Platform-only targets are removed above, so any other gap is a stale name.
+set(gufo_pr_missing_targets)
+foreach(target IN LISTS gufo_pr_targets)
+  if(NOT TARGET ${target})
+    list(APPEND gufo_pr_missing_targets ${target})
+  endif()
+endforeach()
+if(gufo_pr_missing_targets)
+  # With every extension selected, a missing target is a stale name.
+  get_property(gufo_pr_excluded_extensions GLOBAL PROPERTY GUFO_EXCLUDED_EXTENSIONS)
+  if(NOT gufo_pr_excluded_extensions)
+    message(FATAL_ERROR "check-pr: no target named ${gufo_pr_missing_targets}")
+  endif()
+  list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_missing_targets})
 endif()
 
 # Keep hosted tests within the runner's CPU budget. Nested compilation tests

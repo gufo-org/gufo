@@ -6,6 +6,11 @@ use crate::abi::GufoCliBytes;
 use crate::parser::{Kind, Parsed, Value};
 use crate::values::{GufoCliString, GufoCliUnsigned, string, unsigned};
 
+pub(crate) const MTP_MODEL_HELP: &[u8] =
+    b"Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). \
+For Qwen4-35B-A3B with embedded MTP weights, pass the same GGUF as --model \
+(the first shard if split).";
+
 /// `speculative` is set when `--speculative` was given, with its backend
 /// (empty for `none` and `off`); without it the draft models imply one. The
 /// deprecated `draft_*` values are set when given.
@@ -88,14 +93,7 @@ impl DraftOptions {
                 GROUP,
                 Kind::Custom,
             ),
-            mtp_model: add(
-                b"",
-                b"--mtp-model",
-                b"PATH",
-                b"Path to GGUF model containing MTP draft weights",
-                GROUP,
-                Kind::Bytes,
-            ),
+            mtp_model: add(b"", b"--mtp-model", b"PATH", MTP_MODEL_HELP, GROUP, Kind::Bytes),
             dflash_model: add(
                 b"",
                 b"--dflash-model",

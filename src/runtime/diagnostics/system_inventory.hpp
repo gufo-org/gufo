@@ -48,6 +48,12 @@ struct GpuInventory {
   std::string source{"HIP + /sys/class/drm"};
 };
 
+/// The C++ compiler that built Gufo, such as "GCC 16.2.0".
+[[nodiscard]] std::string BuildCompiler();
+
+/// The Gufo source revision this binary was built from (GUFO_REVISION).
+[[nodiscard]] std::string BuildRevision();
+
 struct DriverToolchainInventory {
   // The OS Gufo runs on ("Linux", "Windows") and the target it matches.
   std::string os_name{"Linux"};
@@ -55,7 +61,7 @@ struct DriverToolchainInventory {
   std::string kernel_release;
   std::string amdgpu_status{"loaded"};
   std::string rocm_version{"7.2.3"};
-  std::string cxx_compiler{"GCC 15.3.0"};
+  std::string cxx_compiler{BuildCompiler()};
   std::string cpp_standard{"C++20"};
   std::string source{"Nix Toolchain Pins + Linux UAPI"};
 };

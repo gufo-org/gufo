@@ -13,10 +13,9 @@ def main() -> int:
     root = Path(__file__).resolve().parents[2]
     # BEGIN GENERATED VENDORED PATHS
     excluded = (
+        "src/families/qwen/qwen4exp_mmq/",
         "src/models/deepseek_v4_flash/kernels/rocm/",
         "src/models/deepseek_v4_flash/runtime/",
-        "src/models/qwen38_flash_next/kernels/rocm/mmq/",
-        "src/models/qwen4_35b_a3b/kernels/rocm/mmq/",
     )
     # END GENERATED VENDORED PATHS
     files = sorted(

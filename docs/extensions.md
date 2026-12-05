@@ -60,6 +60,9 @@ for: the same compiler, ROCm, flags and API. After you upgrade Gufo,
 `gufo extension list` shows `needs update`, and Gufo skips the module until
 `gufo extension update` rebuilds it from its pinned source. `update` also moves
 registry extensions to their newest reviewed release that your Gufo supports.
+When the registry withdraws an installed release, `list` and `update` warn
+and `list` marks it `no longer listed in the registry`; it stays installed
+until you remove it.
 
 **Conflicts.** `install` refuses an extension whose name, provider, files or
 model ID clash with one Gufo already has. `--replace-builtin` replaces the

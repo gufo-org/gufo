@@ -484,7 +484,9 @@ python3 tools/ci/check-target-graph.py --report build/<dir>/gufo-link-graph.json
 (`cmake/TargetGraph.cmake`) and holds the transitive link closure of every
 model and support library declared in a `library.json`, plus `gufo_core`,
 `gufo_cache`, `gufo_cache_hip` and `gufo_ext_runtime`. Only explicitly allow-listed HIP libraries may be listed under `absent`,
-and only when the report records `hip: false`; missing protected names fail.
+and only when the report records `hip: false`. Libraries of extensions that
+`GUFO_EXTENSIONS` excludes are listed under `unselected`; missing protected
+names fail.
 Unsupported interface expressions fail configuration. The checker itself has unit coverage in `tests/tools/`.
 
 `ext_runtime_neutral_contracts_test` builds inside the isolated extension

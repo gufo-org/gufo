@@ -202,6 +202,15 @@ fn installs_updates_lists_and_removes_a_local_source() {
             f.store.join(".staging/source").display(),
         )
     );
+    // Let CMake honor CMAKE_BUILD_PARALLEL_LEVEL or its native default.
+    assert_eq!(
+        host.calls[10],
+        format!(
+            "run {} --build {} --target gufo_ext_module_demo",
+            f.root.join("cmake").display(),
+            f.store.join(".staging/build").display(),
+        )
+    );
 
     // A second extension conflicts with the first through the host.
     let other = self::source(&f.root, "other", "0.2.0");
@@ -236,6 +245,11 @@ fn installs_updates_lists_and_removes_a_local_source() {
     assert_eq!(run(&mut host, &["update"]), Ok(0), "{}", host.err_text());
     assert_eq!(host.out_text(), "other 0.2.0 is up to date\nUpdated demo 0.1.0 for this gufo\n");
     assert_eq!(std::fs::read(&module).unwrap(), b"module");
+    assert!(host.calls.contains(&format!(
+        "run {} --build {} --target gufo_ext_module_demo",
+        f.root.join("cmake").display(),
+        f.store.join("demo/build").display(),
+    )));
     assert!(!f.store.join("demo/modules/build.so.new").exists());
     assert!(!f.store.join("demo/build").exists());
     let mut host = self::host();
@@ -412,6 +426,74 @@ fn installs_git_sources_and_registry_releases() {
     );
     assert_eq!(run(&mut host, &["install", "demo@9.9.9"]), Ok(1));
     assert!(host.err_text().ends_with("Error: the extension registry has no demo release 9.9.9\n"));
+}
+
+#[test]
+fn warns_about_an_installed_release_the_registry_no_longer_lists() {
+    // Issue #1620: a ready registry install whose release the
+    // registry withdrew. It is reported, never removed or disabled.
+    let f = fixture("unlisted");
+    std::fs::create_dir_all(f.store.join("demo/source")).unwrap();
+    std::fs::create_dir_all(f.store.join("demo/modules")).unwrap();
+    std::fs::write(f.store.join("demo/source/extension.json"), br#"{"name":"demo"}"#).unwrap();
+    let module = f.store.join("demo/modules/build.so");
+    std::fs::write(&module, b"module").unwrap();
+    std::fs::write(
+        f.store.join("installed.json"),
+        br#"{"schema":1,"extensions":[{"name":"demo","version":"0.1.0","source":{"kind":"registry","location":"https://h/demo","revision":"r1"},"digest":"d","replace_builtin":false}]}"#,
+    )
+    .unwrap();
+    let warning = "Warning: demo 0.1.0 is no longer listed in the extension registry; it stays installed until 'gufo extension remove demo'\n";
+    let index = |revision: &str| {
+        format!(
+            r#"{{"schema":1,"extensions":{{"demo":{{"source":"https://h/demo","releases":[
+              {{"version":"0.1.0","revision":"{revision}","digest":"sha256:d","api_version":">= 0.3.0","platforms":["linux"]}}]}}}}}}"#
+        )
+    };
+
+    // Withdrawn: the extension is gone, then only another revision is listed.
+    for registry in [r#"{"schema":1,"extensions":{}}"#.to_owned(), index("r2")] {
+        std::fs::write(&f.registry, &registry).unwrap();
+        let mut host = self::host();
+        assert_eq!(run(&mut host, &["list"]), Ok(0));
+        assert_eq!(host.err_text(), warning, "{registry}");
+        assert!(
+            host.out_text()
+                .contains("  demo 0.1.0  [installed, ready; no longer listed in the registry]\n"),
+            "{}",
+            host.out_text()
+        );
+        let mut host = self::host();
+        assert_eq!(run(&mut host, &["list", "--json"]), Ok(0));
+        assert!(host.out_text().contains(r#""unlisted":true"#), "{}", host.out_text());
+        assert!(host.err.is_empty());
+        let mut host = self::host();
+        assert_eq!(run(&mut host, &["update"]), Ok(0), "{}", host.err_text());
+        assert_eq!(host.err_text(), warning);
+        assert!(host.out.is_empty(), "{}", host.out_text());
+        assert_eq!(std::fs::read(&module).unwrap(), b"module");
+        assert!(text(&f.store.join("installed.json")).contains(r#""revision":"r1""#));
+    }
+
+    // Still listed at its revision: up to date, no warning.
+    std::fs::write(&f.registry, index("r1")).unwrap();
+    let mut host = self::host();
+    assert_eq!(run(&mut host, &["update"]), Ok(0));
+    assert_eq!(host.out_text(), "demo 0.1.0 is up to date\n");
+    assert!(host.err.is_empty());
+    let mut host = self::host();
+    assert_eq!(run(&mut host, &["list", "--json"]), Ok(0));
+    assert!(host.out_text().contains(r#""unlisted":false"#), "{}", host.out_text());
+    let mut host = self::host();
+    assert_eq!(run(&mut host, &["list"]), Ok(0));
+    assert!(host.err.is_empty(), "{}", host.err_text());
+
+    // An unreadable registry proves nothing about withdrawal.
+    std::fs::write(&f.registry, b"{").unwrap();
+    let mut host = self::host();
+    assert_eq!(run(&mut host, &["list"]), Ok(0));
+    assert!(!host.err_text().contains("no longer listed"), "{}", host.err_text());
+    assert!(host.out_text().contains("  demo 0.1.0  [installed, ready]\n"));
 }
 
 #[test]

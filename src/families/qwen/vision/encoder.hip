@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/prefault.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
@@ -570,6 +571,9 @@ struct Encoder::Impl {
                 patch.size() * sizeof(std::uint16_t));
     weights.emplace("patch", std::move(buffer));
     Check(hipStreamSynchronize(stream));
+    for (const auto& region : reader->GetMappedRegions()) {
+      platform::ReleaseMappedPages(region.data, region.size);
+    }
     resident_bytes.store(bytes_uploaded + patch.size() * sizeof(std::uint16_t));
     uploaded = true;
   }
@@ -615,6 +619,11 @@ const std::string& Encoder::identity() const {
     for (const auto& region : impl_->reader->GetMappedRegions()) {
       hash.Update(std::span(static_cast<const std::uint8_t*>(region.data),
                             region.size));
+    }
+    if (impl_->resident_bytes.load() != 0) {
+      for (const auto& region : impl_->reader->GetMappedRegions()) {
+        platform::ReleaseMappedPages(region.data, region.size);
+      }
     }
     impl_->identity = hash.FinishHex();
   });

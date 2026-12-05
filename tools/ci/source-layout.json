@@ -52,6 +52,7 @@
       "src/models/"
     ],
     "caps": {
+      "src/families/qwen/qwen4exp_mmq/mmq.hpp": 4326,
       "src/runtime/constraint/json_constraint.cpp": 3497,
       "src/serving/text/component_text_cache.cpp": 4541,
       "src/serving/text/text_generation_scheduler.cpp": 3403
