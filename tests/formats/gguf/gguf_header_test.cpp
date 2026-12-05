@@ -72,9 +72,10 @@ constexpr std::string_view kMessages[] = {
     "Invalid GGUF alignment",
     "Duplicate GGUF metadata key",
     "Failed to read tensor name",
-    "Invalid tensor dimensions count",
+    "Invalid tensor dimensions count: ",
+    "Invalid or truncated tensor descriptor: ",
     "Invalid GGUF tensor shape or unsupported storage type: ",
-    "Duplicate GGUF tensor name",
+    "Duplicate GGUF tensor name: ",
     "GGUF data section is truncated before its alignment",
     "Tensor extent or alignment is invalid: ",
     kMalformed,
@@ -582,14 +583,14 @@ void Rejections() {
        kMalformed},
       {"rank 0",
        Writer::Header(1, 0).String("t").Pod<std::uint32_t>(0).Zeros(32).bytes,
-       "Invalid tensor dimensions count"},
+       "Invalid tensor dimensions count: t"},
       {"rank 9",
        Writer::Header(1, 0).String("t").Pod<std::uint32_t>(9).Zeros(80).bytes,
-       "Invalid tensor dimensions count"},
+       "Invalid tensor dimensions count: t"},
       // Not narrowed to F32.
       {"storage type 0x10000",
        Writer::Header(1, 0).Tensor("t", {8}, 0x10000, 0).Data(32, 32).bytes,
-       kMalformed},
+       "Invalid or truncated tensor descriptor: t"},
       {"element overflow",
        Writer::Header(1, 0).Tensor("t", {~0ULL, 2}, 0, 0).Data(32, 32).bytes,
        "Invalid GGUF tensor shape or unsupported storage type: t"},
@@ -606,7 +607,7 @@ void Rejections() {
            .Tensor("t", {8}, 0, 32)
            .Data(32, 64)
            .bytes,
-       "Duplicate GGUF tensor name"},
+       "Duplicate GGUF tensor name: t"},
       {"unpadded", Writer::Header(1, 0).Tensor("t", {8}, 0, 0).bytes,
        "GGUF data section is truncated before its alignment"},
       {"unaligned offset",
@@ -650,7 +651,7 @@ void Rejections() {
 void Budget() {
   constexpr std::size_t kBudget = std::size_t{128} << 20;
   constexpr std::size_t kNumberCharge = 8;
-  constexpr std::string_view kFits = "Invalid tensor dimensions count";
+  constexpr std::string_view kFits = "Invalid tensor dimensions count: ";
   const auto metadata_charge = sizeof(GgufMetadataValue) + 64;
   const auto tensor_charge = sizeof(GgufTensorInfo) + 128;
   const auto string_charge = sizeof(std::string_view);
@@ -662,12 +663,15 @@ void Budget() {
   Bytes bytes(24 + ((most + 1) * 32), 0);
   std::size_t cases = 0;
   const auto header = [&](std::uint64_t tensors, std::uint64_t metadata,
-                          const Bytes& entry, bool fits) {
+                          const Bytes& entry, bool fits,
+                          std::size_t name_length = 1) {
     auto out = Writer::Header(tensors, metadata);
     out.bytes.insert(out.bytes.end(), entry.begin(), entry.end());
     std::ranges::fill(bytes, 0);
     std::ranges::copy(out.bytes, bytes.begin());
-    Rejects(bytes, fits ? kFits : kOverBudget,
+    Rejects(bytes,
+            fits ? std::string(kFits) + std::string(name_length, 't')
+                 : std::string(kOverBudget),
             "budget case " + std::to_string(cases++));
   };
   // A key of `length` bytes and its value type.
@@ -731,7 +735,7 @@ void Budget() {
     return out.String(std::string(length, 't')).bytes;
   };
   const auto name_room = kBudget - (most * tensor_charge);
-  header(most, 0, name(name_room), true);
+  header(most, 0, name(name_room), true, name_room);
   header(most, 0, name(name_room + 1), false);
 }
 

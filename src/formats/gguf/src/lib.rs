@@ -93,6 +93,7 @@ pub struct GufoGgufLimits {
 pub struct GufoGgufHeader {
     pub version: u32,
     pub alignment: u64,
+    pub descriptor_bytes: usize,
 }
 
 /// Returns the encoded bytes of a tensor, or 0 when they cannot be sized.
@@ -327,7 +328,11 @@ pub unsafe extern "C" fn gufo_gguf_parse_header(
         let mut callbacks = Callbacks { context, tensor_bytes, counts, items, metadata, tensor };
         Some(match header::parse(bytes, &limits, &mut callbacks) {
             Ok(parsed) => {
-                *out = GufoGgufHeader { version: parsed.version, alignment: parsed.alignment };
+                *out = GufoGgufHeader {
+                    version: parsed.version,
+                    alignment: parsed.alignment,
+                    descriptor_bytes: parsed.descriptor_bytes,
+                };
                 GufoGgufParse::Complete
             }
             Err(Failure::Rejected(rejection)) => {
