@@ -2854,6 +2854,14 @@ void TestLoraHttp() {
              "wire override reaches leased state");
       ExpectStatus(http.Post(path, prefix + R"(,"lora":[{"id":2,"scale":1}]})"),
                    400);
+      // Counting validates the selection as generation does.
+      if (path != "/v1/completions") {
+        const auto count = path + "/input_tokens";
+        ExpectStatus(
+            http.Post(count, prefix + R"(,"lora":[{"id":1,"scale":1}]})"), 200);
+        ExpectStatus(
+            http.Post(count, prefix + R"(,"lora":[{"id":2,"scale":1}]})"), 400);
+      }
     }
   }
   const auto anth = http.Post(

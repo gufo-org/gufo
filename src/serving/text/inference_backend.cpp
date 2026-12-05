@@ -709,8 +709,10 @@ std::optional<std::size_t> InferenceBackend::count_chat_tokens(
   if (state == nullptr) {
     return std::nullopt;
   }
-  // The same preparation as chat(): constrained tool or format requests add
-  // prompt text before the template is rendered.
+  // The same validation and preparation as chat(): an adapter selection
+  // chat() would refuse is refused here, and constrained tool or format
+  // requests add prompt text before the template is rendered.
+  (void)state->Admit(request.lora);
   auto sampling = sampling::SamplingConfig{};
   auto constrained =
       ConstrainChatRequest(request, state->scheduler->runner(), &sampling);
