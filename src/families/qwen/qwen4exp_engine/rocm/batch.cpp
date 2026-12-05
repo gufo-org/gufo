@@ -605,11 +605,12 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   }
   const auto n = static_cast<std::uint32_t>(items.size());
   // Each request keeps the head it chose. A small-head row's logits are the
-  // prefix rows then the table rows, kSmall wide. When every row reads the
-  // small head they go through one projection over the shared prefix, then
-  // one over each request's own table. A mixed batch reads the full head
-  // anyway, so all rows go through it once (main's cost) and each small-head
-  // row gathers its table rows from its own full logits.
+  // prefix rows then the table rows, kSmall wide. Small-head rows go through
+  // one projection over the shared prefix, then one over each request's own
+  // table; the other rows go through the full head together. A mixed batch
+  // used to send every row through the full head and then re-project each
+  // small-head row's prefix alone, which cost C8 a 2.7 ms full-head launch
+  // plus 0.48 ms per small-head row in most draft rounds.
   const auto& prefix_head = model_->draft_output();
   const auto& full_head = model_->output();
   const std::size_t vocab = full_head.rows;
@@ -625,7 +626,6 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab >
           kBatchSessions * vocab)
     subset_rows = 0;
-  const bool mixed = subset_rows != 0 && subset_rows != n;
   for (std::uint32_t i = 0, a = 0, b = subset_rows; i < n; ++i)
     slot[i] = subset_rows != 0 && UseDraftSubset(*items[i].session,
                                                  items[i].output.draft_subset)
@@ -635,8 +635,6 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     return static_cast<std::uint32_t>(slot[i] < subset_rows ? kSmall : vocab);
   };
   const auto logits_of = [&](std::uint32_t i) {
-    if (mixed)
-      return batch_logits_ + slot[i] * vocab;
     return slot[i] < subset_rows ? batch_logits_ + slot[i] * kSmall
                                  : batch_logits_ + subset_rows * kSmall +
                                        (slot[i] - subset_rows) * vocab;
@@ -656,26 +654,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       return false;
     if (!AnyActive(items))
       return true;
-    static_assert(speculative::kDraftVocabExtraRows <= 1024,
-                  "GatherDraftLogits is one block");
-    if (mixed) {
-      if (!DenseBatch(full_head, base.mixed, batch_logits_, n, error))
-        return false;
-      for (std::uint32_t i = 0; i < n; ++i) {
-        if (slot[i] >= subset_rows)
-          continue;
-        GatherDraftLogits(logits_of(i), items[i].session->mtp_.draft_ids,
-                          static_cast<std::uint32_t>(prefix),
-                          speculative::kDraftVocabExtraRows, stream_);
-        // A requantized prefix scores its rows as alone; the table rows
-        // above keep the full head's values either way.
-        if (prefix_head.data != full_head.data &&
-            !Dense(prefix_head,
-                   base.mixed + std::size_t{slot[i]} * full_head.cols,
-                   logits_of(i), 1, error))
-          return false;
-      }
-    } else if (subset_rows != 0) {
+    if (subset_rows != 0) {
       float* staged = batch_logits_ + kBatchSessions * vocab -
                       std::size_t{subset_rows} * prefix;
       if (!DenseBatch(prefix_head, base.mixed, staged, subset_rows, error) ||
@@ -697,8 +676,11 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                         speculative::kDraftVocabExtraRows, stream_);
       }
     }
-    if (subset_rows == 0 &&
-        !DenseBatch(full_head, base.mixed, batch_logits_, n, error))
+    if (subset_rows != n &&
+        !DenseBatch(full_head,
+                    base.mixed + std::size_t{subset_rows} * full_head.cols,
+                    batch_logits_ + std::size_t{subset_rows} * kSmall,
+                    n - subset_rows, error))
       return false;
     for (std::uint32_t i = 0; i < n; ++i) {
       if (!items[i].session->CheckCancellation(nullptr))

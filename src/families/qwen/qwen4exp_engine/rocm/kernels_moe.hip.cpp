@@ -864,27 +864,6 @@ void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,
                      stream, logits, table, n);
 }
 
-__global__ void GatherDraftLogitsKernel(float* logits,
-                                        const std::int32_t* table,
-                                        std::uint32_t prefix, std::uint32_t n) {
-  // One block: every read finishes before any write, so the table rows can
-  // overwrite the logits they are gathered from.
-  const std::uint32_t i = threadIdx.x;
-  float value = -INFINITY;
-  if (i < n && table[i] >= 0)
-    value = logits[table[i]];
-  __syncthreads();
-  if (i < n)
-    logits[prefix + i] = value;
-}
-
-void GatherDraftLogits(float* logits, const std::int32_t* table,
-                       std::uint32_t prefix, std::uint32_t n,
-                       hipStream_t stream) {
-  hipLaunchKernelGGL(GatherDraftLogitsKernel, dim3(1), dim3(n), 0, stream,
-                     logits, table, prefix, n);
-}
-
 __global__ void RemapDraftIdsKernel(std::uint32_t* ids, std::uint32_t n,
                                     std::uint32_t prefix,
                                     const std::int32_t* table,
