@@ -1470,6 +1470,12 @@ void TestReasoningConstraint() {
                                           native));
       assert(Accepts(*native_grammar,
                      "Example: ``" + native + "``.</think>" + native));
+      // A call glued to a closing fence is a call, constrained like any.
+      assert(Accepts(*native_grammar, "Example:\n```xml\nx\n```" + native));
+      auto invalid_glued = native;
+      invalid_glued.replace(invalid_glued.find("42"), 2, "43");
+      assert(!Accepts(*native_grammar,
+                      "Example:\n```xml\nx\n```" + invalid_glued));
       auto invalid = native;
       invalid.replace(invalid.find("42"), 2, "43");
       assert(!Accepts(*native_grammar, "Read the file.\n\n" + invalid));
