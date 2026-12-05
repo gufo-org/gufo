@@ -1003,6 +1003,14 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   const bool batch_gdn =
       items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
   const bool chain_gdn = batch_gdn && !wide && lazy_rollback_;
+  // One pass applies one adapter plan. Refuse a mix before any pending
+  // recurrent rows are materialized.
+  const hip::DeviceLoraPlan* const plan =
+      items[0].session != nullptr ? items[0].session->lora_.get() : nullptr;
+  for (const auto& item : items)
+    if (item.session != nullptr &&
+        !hip::DeviceLoraPlan::Compatible(plan, item.session->lora_.get()))
+      return Fail(error, "decode batch mixes adapter selections");
   for (const auto& item : items) {
     if (item.session == nullptr)
       continue;

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/session_mode.hpp>
@@ -39,6 +40,9 @@
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/vision/device_input.hpp"
 
+namespace gufo::models::qwen4exp {
+class Session;
+}  // namespace gufo::models::qwen4exp
 namespace gufo::models::qwen4exp::rocm {
 class Executor;
 }  // namespace gufo::models::qwen4exp::rocm
@@ -52,6 +56,7 @@ struct DefaultStagesImpl {
 
 namespace gufo::models::qwen4exp::rocm {
 
+class Session;
 class SnapshotAllocator;
 struct ArgmaxCandidate;
 struct SnapshotHeader;
@@ -170,6 +175,7 @@ private:
   friend struct ExecutorTestAccess;  // eager/replay checks in GPU tests
   friend struct PrefillCheckpoint;
   friend class gufo::models::qwen4exp::ContinuationAdapter;
+  friend class gufo::models::qwen4exp::Session;
   friend struct ext::qwen::qwen4exp::AttentionArgs;
   friend struct ext::qwen::qwen4exp::LinearAttentionArgs;
   Session() = default;
@@ -224,6 +230,9 @@ private:
   mutable bool cancelled_{false};
   std::uint64_t mutation_epoch_{0};
   const Executor* owner_{nullptr};
+  /// The request adapter plan of this session's target passes (null:
+  /// stock), and the plan it replaced, kept until that plan's work ends.
+  std::unique_ptr<hip::DeviceLoraPlan> lora_, retired_lora_;
   qwen::vision::DeviceInput vision_input_;
   std::uint32_t max_context_{0};
   bool mtp_enabled_{false};
@@ -529,6 +538,14 @@ public:
                     std::function<void()> between) const {
     hook_layers_ = std::move(after_layers);
     hook_ = std::move(between);
+  }
+
+  /// Request adapter sites: each trunk layer's `slot` projections take site
+  /// LoraSite(layer, slot) of a session's plan.
+  enum LoraSlot : std::uint32_t { kLoraMixerOut, kLoraSharedDown, kLoraSlots };
+  [[nodiscard]] static constexpr std::uint32_t LoraSite(
+      std::uint32_t layer, LoraSlot slot) noexcept {
+    return layer * kLoraSlots + slot;
   }
 
   struct BatchItem {

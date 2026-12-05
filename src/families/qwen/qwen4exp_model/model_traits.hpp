@@ -98,6 +98,13 @@ struct ContinuationTags {
   std::string_view chat_template;
 };
 
+/// The trunk projections request adapters may target, in every trunk layer.
+struct LoraSites {
+  bool mixer_out{false};    ///< attn_output.weight or ssm_out.weight
+  bool shared_down{false};  ///< ffn_down_shexp.weight
+  [[nodiscard]] bool Any() const noexcept { return mixer_out || shared_down; }
+};
+
 class ModelTraits {
 public:
   ModelTraits() = default;
@@ -171,6 +178,10 @@ public:
   /// below this and an earlier proposal remains. Default 0: every chain keeps
   /// its final proposal.
   [[nodiscard]] virtual float MtpAloneDropProbability() const noexcept;
+
+  /// The projections request adapters may target. Default: none; a model
+  /// opts in once its routes are qualified with adapters.
+  [[nodiscard]] virtual LoraSites TextLoraSites() const noexcept;
 };
 
 }  // namespace gufo::models::qwen4exp

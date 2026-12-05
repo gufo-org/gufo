@@ -145,6 +145,9 @@ struct LayerWeights {
 
 struct ModelWeights {
   Config config;
+  /// The artifact declares a Hadamard-rotated (Prism) basis, which request
+  /// adapters cannot target.
+  bool hadamard_folded{false};
   TensorRef token_embd;  ///< [hidden -> vocab]
   TensorRef output;      ///< [hidden -> vocab]
   HcMixer hc_head;       ///< Final mixer, doubles as the output norm.

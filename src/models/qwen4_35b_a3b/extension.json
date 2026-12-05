@@ -2,7 +2,7 @@
   "schema": 1,
   "name": "qwen4_35b_a3b",
   "version": "0.1.0",
-  "api_version": ">= 0.3.0",
+  "api_version": ">= 0.3.90",
   "entry": "qwen4_35b_a3b_register",
   "registration_target": "gufo_qwen4_35b_a3b",
   "depends": [],
