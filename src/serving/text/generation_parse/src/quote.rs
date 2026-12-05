@@ -180,6 +180,14 @@ impl QuoteTracker {
             return;
         }
         self.flush_run();
+        // A model can close a code block and open a tag on the same line
+        // (```<tool_call>, #1678): the closing run ends the block there, so
+        // the tag is not read as code.
+        if byte == b'<' && self.fence_size > 0 && self.closing_fence {
+            self.spans.push(Span { begin: self.fence_begin, end: self.close_begin });
+            self.fence_size = 0;
+            self.fence_char = 0;
+        }
         if byte == b'\n' {
             if self.fence_size > 0 && self.closing_fence {
                 self.spans.push(Span { begin: self.fence_begin, end: self.close_begin });
@@ -238,6 +246,8 @@ mod tests {
             ("```\n</think>\n`<marker>`", false),
             ("`literal` and <marker>", false),
             ("```\nexample\n```\n<marker>", false),
+            ("```python\nprint(1)\n```<marker>", false),
+            ("```python\nprint(1)\n```  <marker>", false),
         ] {
             let marker = find(text.as_bytes(), b"<marker>", 0);
             assert_eq!(tracker(text).quoted_at(marker), quoted, "{text}");
@@ -262,6 +272,23 @@ mod tests {
         assert!(quotes.quoted_at(1) && !quotes.unclosed_at(1));
         quotes.reset(b"plain <marker>", 0);
         assert!(!quotes.quoted_at(6));
+    }
+
+    #[test]
+    fn a_closing_fence_glued_to_markup_closes_the_block() {
+        for text in [
+            "```python\n<x>\n```<marker>",
+            "```python\n<x>\n```  <marker>",
+            "~~~\n<x>\n~~~<marker>",
+        ] {
+            let quotes = tracker(text);
+            let marker = find(text.as_bytes(), b"<marker>", 0);
+            assert!(quotes.quoted_at(find(text.as_bytes(), b"<x>", 0)), "{text}");
+            assert!(!quotes.quoted_at(marker) && !quotes.unclosed_at(marker), "{text}");
+        }
+        // Ordinary text after the run is still part of the block.
+        let text = "```\n<x>\n```more <marker>";
+        assert!(tracker(text).unclosed_at(find(text.as_bytes(), b"<marker>", 0)));
     }
 
     #[test]

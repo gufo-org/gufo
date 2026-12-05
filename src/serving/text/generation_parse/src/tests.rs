@@ -152,6 +152,15 @@ fn config(initial: Initial, choice: ToolChoice, dialect: bool) -> Config {
 /// What a client assembles: joined deltas per kind and call, then the final
 /// events, and the error.
 fn run(config: &Config, pieces: &[&[u8]], interrupted: bool) -> (Vec<String>, Option<Error>) {
+    run_with(&mut Stub, config, pieces, interrupted)
+}
+
+fn run_with(
+    host: &mut dyn Host,
+    config: &Config,
+    pieces: &[&[u8]],
+    interrupted: bool,
+) -> (Vec<String>, Option<Error>) {
     let mut stream = Stream::new(config.clone());
     let mut reasoning = Vec::new();
     let mut content = Vec::new();
@@ -188,13 +197,13 @@ fn run(config: &Config, pieces: &[&[u8]], interrupted: bool) -> (Vec<String>, Op
     };
     let mut result = Ok(());
     for piece in pieces {
-        result = stream.feed(piece, &mut Stub, &mut sink);
+        result = stream.feed(piece, host, &mut sink);
         if result.is_err() {
             break;
         }
     }
     if result.is_ok() {
-        result = stream.finish(!interrupted, interrupted, &mut Stub, &mut sink);
+        result = stream.finish(!interrupted, interrupted, host, &mut sink);
     }
     let mut out = vec![
         format!("reasoning {:?}", String::from_utf8_lossy(&reasoning)),
@@ -315,6 +324,40 @@ fn a_qwen_json_call_parses_one_byte_at_a_time() {
     assert_eq!(error, None);
     assert_eq!(out[1], r#"content "Calling.""#);
     assert!(out.iter().any(|line| line == r#"final call 0 weather {"city":"Paris"}"#));
+}
+
+/// The stub, except that no grammar accepts a call, so the schema-checked
+/// fallback for calls in unclosed quotation cannot rescue one.
+struct Rejecting;
+
+impl Host for Rejecting {
+    fn qwen_scan(&mut self, text: &[u8]) -> Result<QwenScan, Error> {
+        Stub.qwen_scan(text)
+    }
+    fn dialect_scan(
+        &mut self,
+        text: &[u8],
+        markers: &[&[u8]],
+        partial: bool,
+    ) -> Result<DialectScan, Error> {
+        Stub.dialect_scan(text, markers, partial)
+    }
+    fn grammar_accepts(&mut self, _tool: usize, _arguments: &[u8]) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_call_glued_to_a_closing_fence_parses() {
+    // #1678: the model ends its code block and opens the call on one line.
+    let config = config(Initial::Content, ToolChoice::Auto, false);
+    let text = "```python\nprint(\"hi\")\n```<tool_call>{\"name\":\"weather\",\"arguments\":{\"city\":\"Paris\"}}</tool_call>";
+    let (whole, error) = run_with(&mut Rejecting, &config, &[text.as_bytes()], false);
+    assert_eq!(error, None);
+    assert_eq!(whole[1], r#"content "```python\nprint(\"hi\")\n```""#);
+    assert!(whole.iter().any(|line| line == r#"final call 0 weather {"city":"Paris"}"#));
+    let bytes: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+    assert_eq!(run_with(&mut Rejecting, &config, &bytes, false), (whole, None));
 }
 
 #[test]
