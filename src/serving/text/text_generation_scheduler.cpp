@@ -3256,12 +3256,12 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
       throw TextGenerationError(TextGenerationErrorCode::kDeviceLost,
                                 kDeviceLostMessage);
     }
-    // Queued requests first claim the free sessions; only the rest wait, so
-    // only they count against the pending limits. `--max-pending 0` thus
-    // admits work for a free session and refuses everything else (#1206).
+    // Queued requests take free sessions first. A zero limit still allows
+    // a free session and refuses work that would have to wait (#1206).
     const std::size_t free_sessions = impl_->FreeSessions();
-    if (impl_->queued_count >=
-        impl_->scheduler_policy.max_pending_requests + free_sessions) {
+    if (impl_->queued_count >= free_sessions &&
+        impl_->queued_count - free_sessions >=
+            impl_->scheduler_policy.max_pending_requests) {
       refused = true;
       refusal_code = TextGenerationErrorCode::kQueueFull;
       refusal_message = "text generation pending queue is full";
@@ -3275,9 +3275,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
           });
       const std::size_t client_queued =
           client != impl_->queued_clients.end() ? client->requests.size() : 0;
-      if (client_queued >=
-          impl_->scheduler_policy.max_pending_requests_per_client +
-              free_sessions) {
+      if (client_queued >= free_sessions &&
+          client_queued - free_sessions >=
+              impl_->scheduler_policy.max_pending_requests_per_client) {
         refused = true;
         refusal_code = TextGenerationErrorCode::kClientQueueFull;
         refusal_message = "text generation client pending queue is full";
