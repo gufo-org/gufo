@@ -2696,6 +2696,17 @@ bool DenseBf16Gemm(const void* w, const void* x, float* out, std::size_t batch,
                    std::size_t m, std::size_t k, hipStream_t stream) {
   if (m == 0 || batch == 0 || k == 0 || k % 32 != 0)
     return false;
+  if (m >= 1024 && m % 512 == 0) {
+    // Wide BF16 projections (PLE key and value): keep one K order across
+    // every batch width so chunking stays bit-identical. Row tiles are
+    // grouped in pairs, so the 256-row tile count must be even.
+    hipLaunchKernelGGL((DenseF16GEMMKernel<256, 128, 2, 8, 1, 2, false, false,
+                                           false, false, true>),
+                       dim3((batch + 127) / 128, (m + 255) / 256),
+                       dim3(kThreads), 0, stream, w,
+                       static_cast<const __half*>(x), out, batch, m, k);
+    return true;
+  }
   hipLaunchKernelGGL((DenseF16GEMMKernel<64, 128, 2, 2, 4, 1, false, false,
                                          false, false, true>),
                      dim3((batch + 127) / 128, (m + 63) / 64), dim3(kThreads),
