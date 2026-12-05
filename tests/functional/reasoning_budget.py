@@ -23,6 +23,8 @@ PROMPT = ("Is 1001 a prime number? Think it through step by step, then reply wit
 # Uncapped reasoning ran 86 (Flash-Next) to 148 (DeepSeek) tokens.
 MAX_TOKENS = 256
 BUDGETS = (0, 1, 4, 16, 64)
+# DeepSeek V4.1 reasons about 60-65 tokens here, too close to the largest cap.
+PRESET_BUDGETS = {"deepseek41": (0, 1, 4, 16, 32)}
 
 
 def same(result, expected):
@@ -31,7 +33,9 @@ def same(result, expected):
     return (result[0].strip(), result[1]) == (expected[0].strip(), expected[1])
 
 
-def check_reasoning_budget(client, model, checks, chat_result):
+def check_reasoning_budget(client, model, checks, chat_result, sampling_preset=None):
+    budgets = PRESET_BUDGETS.get(sampling_preset, BUDGETS)
+
     def record(label, value):
         checks["reasoning_budget_" + label] = value
         print(f"CHECK reasoning_budget_{label}", file=sys.stderr, flush=True)
@@ -77,12 +81,12 @@ def check_reasoning_budget(client, model, checks, chat_result):
 
     # The prompt must reason past every budget for the caps to be observable.
     control = responses("control")
-    assert control["reasoning_tokens"] > max(BUDGETS) and control["text"].strip(), control
+    assert control["reasoning_tokens"] > max(budgets) and control["text"].strip(), control
     unlimited = chat("chat_unlimited", -1)
     assert same((unlimited["reasoning"], unlimited["text"]),
                 (control["reasoning"], control["text"])), (unlimited, control)
 
-    for index, budget in enumerate(BUDGETS):
+    for index, budget in enumerate(budgets):
         capped = responses(f"responses_{budget}", budget)
         assert capped["reasoning_tokens"] == budget, capped
         assert capped["text"].strip(), capped

@@ -10,6 +10,7 @@ Adapted code includes:
 - llama.cpp / ggml: Copyright (c) 2023-2026 The ggml authors (MIT).
 - DS4: Copyright (c) 2026 The ds4.c authors (MIT).
 - DS4 GB10/GX10 changes: Copyright (c) 2026 Marco Palaferri (MIT).
+- DeepSeek V4.1 expert ranking: Copyright (c) 2026 IndrasMirror (MIT).
 - Qwen reference chat templates: Alibaba Cloud / Qwen (Apache-2.0); Gufo
   implements a separate bounded renderer with local validation and API wiring.
 - h3.c: Copyright (c) 2026 Salvatore Sanfilippo (MIT).
