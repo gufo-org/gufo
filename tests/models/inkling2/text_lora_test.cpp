@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/experimental/device_lora.hpp>
@@ -483,20 +484,33 @@ void InteriorCheckpoint(const std::shared_ptr<const core::GgufReader>& reader,
   auto done = [](cache::Completion c, const char* what) {
     Check(c.Wait() == cache::TransferResult::kSucceeded, what);
   };
+  // The boundary logits, then every continuation row: a wrong restored
+  // convolution history changes the first rows after the boundary.
+  const auto vocab = engine.config().n_vocab_text;
+  auto continue_from = [&](Session& session) {
+    auto logits = session.logits();
+    engine.Forward(session, cont,
+                   [&](std::size_t, std::size_t count, const float* rows) {
+                     logits.insert(logits.end(), rows, rows + count * vocab);
+                   });
+    Check(logits.size() == (1 + cont.size()) * vocab, "missing logit rows");
+    return logits;
+  };
+  // Byte equality: -0 and +0 differ.
+  auto same = [](const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() &&
+           std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+  };
   // The fresh reference: prefill stopped at the boundary, then the rest.
   auto reference = [&](const Selection& sel) {
     auto slot = adapter.CreateSlot(guard);
     auto& session = adapter.GetSession(*slot);
     engine.InstallLora(session, sel);
     engine.Forward(session, prompt.first(kBoundary));
-    auto logits = session.logits();
-    engine.Forward(session, cont);
-    logits.insert(logits.end(), session.logits().begin(),
-                  session.logits().end());
-    return logits;
+    return continue_from(session);
   };
   const auto want = reference(active);
-  Check(want != reference(nullptr), "the expert adapter changed nothing");
+  Check(!same(want, reference(nullptr)), "the expert adapter changed nothing");
   auto source = adapter.CreateSlot(guard);
   engine.InstallLora(adapter.GetSession(*source), active);
   std::vector<cache::ComponentPosition> positions;
@@ -563,10 +577,8 @@ void InteriorCheckpoint(const std::shared_ptr<const core::GgufReader>& reader,
     }
   }
   Check(adapter.Validate(*restored, positions), "restore refused");
-  auto got = session.logits();
-  engine.Forward(session, cont);
-  got.insert(got.end(), session.logits().begin(), session.logits().end());
-  Check(got == want, "restored interior checkpoint differs from prefill");
+  Check(same(continue_from(session), want),
+        "restored interior checkpoint differs from prefill");
   std::cout << "adapted interior checkpoint at " << kBoundary
             << " of 600 equals stopped prefill\n";
 }
