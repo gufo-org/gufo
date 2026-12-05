@@ -24,7 +24,7 @@ DraftShape DraftShape::Of(const Drafter* drafter) {
 }
 
 StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
-                         DraftShape drafter)
+                         DraftShape drafter, KvDtype kv_dtype)
     : ring_rows_(ring_rows),
       logits_bytes_(std::size_t{c.n_vocab_text} * 4),
       vocab_(c.n_vocab_text),
@@ -34,12 +34,17 @@ StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
     throw std::invalid_argument(
         "inkling2: sliding-window ring smaller than a checkpoint keeps");
   cache::Rows window = kWindowRows;
+  // A component's `layout_version` names its row format, so a cache payload
+  // written as f16 never pairs with a Q8_0 session (the row bytes differ too).
+  const std::size_t kv_row = KvRowBytes(kv_dtype);
+  const std::uint32_t kv_version = kv_dtype == KvDtype::kQ8_0 ? 2 : 1;
   const auto add = [&](Part part, cache::ComponentKind kind, std::size_t row,
-                       std::size_t state, std::uint32_t visit, bool global) {
+                       std::size_t state, std::uint32_t visit, bool global,
+                       std::uint32_t version = 1) {
     const auto id = static_cast<std::uint32_t>(components_.size() + 1);
     cache::ComponentDescriptor d;
     d.id = {id};
-    d.layout_version = 1;
+    d.layout_version = version;
     d.kind = kind;
     d.row_bytes = row;
     d.rows_per_chunk = row ? kRowsPerChunk : 0;
@@ -57,8 +62,8 @@ StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
     const bool global = c.global_layer[c.PhysOfVisit(v)];
     const auto kind = global ? cache::ComponentKind::kAppendRows
                              : cache::ComponentKind::kWindowRows;
-    add(Part::kKey, kind, kKvRowBytes, 0, v, global);
-    add(Part::kValue, kind, kKvRowBytes, 0, v, global);
+    add(Part::kKey, kind, kv_row, 0, v, global, kv_version);
+    add(Part::kValue, kind, kv_row, 0, v, global, kv_version);
   }
   if (drafter_) {
     add(Part::kDraftF, cache::ComponentKind::kPrivateState, 0, kDraftFBytes, 0,
@@ -68,8 +73,8 @@ StateLayout::StateLayout(const Inkling2Config& c, std::uint32_t ring_rows,
       const bool global = drafter.global[l];
       const auto kind = global ? cache::ComponentKind::kAppendRows
                                : cache::ComponentKind::kWindowRows;
-      add(Part::kKey, kind, kKvRowBytes, 0, kVisits + l, global);
-      add(Part::kValue, kind, kKvRowBytes, 0, kVisits + l, global);
+      add(Part::kKey, kind, kDraftKvRowBytes, 0, kVisits + l, global);
+      add(Part::kValue, kind, kDraftKvRowBytes, 0, kVisits + l, global);
     }
   }
 }
@@ -176,10 +181,10 @@ SessionStateAccess::Stream SessionStateAccess::RowStream(const Session& s,
     if (l >= kMaxDraftLayers || s.draft_.k[l] == nullptr)
       throw std::invalid_argument("inkling2: no drafter layer for the visit");
     return {value ? s.draft_.v[l] : s.draft_.k[l], s.draft_.cap[l],
-            !s.draft_.window[l]};
+            !s.draft_.window[l], kDraftKvRowBytes};
   }
   const auto& sl = s.slots_.at(visit);
-  return {value ? sl.v : sl.k, sl.rows, sl.global};
+  return {value ? sl.v : sl.k, sl.rows, sl.global, sl.row_bytes};
 }
 
 std::size_t SessionStateAccess::Position(const Session& s) {
@@ -217,9 +222,9 @@ void SessionStateAccess::RowsOut(const Session& s, std::uint32_t visit,
     const std::size_t n =
         ring ? std::min<std::size_t>(end - first, sl.rows - slot_row)
              : end - first;
-    copied =
-        CopyOut(dst, base + slot_row * kKvRowBytes, n * kKvRowBytes, transfer);
-    dst += n * kKvRowBytes;
+    copied = CopyOut(dst, base + slot_row * sl.row_bytes, n * sl.row_bytes,
+                     transfer);
+    dst += n * sl.row_bytes;
     first += n;
   }
   Settle(copied, transfer, "rows out");
@@ -248,8 +253,8 @@ void SessionStateAccess::RowsIn(Session& s, std::uint32_t visit, bool value,
         ring ? std::min<std::size_t>(end - first, sl.rows - slot_row)
              : end - first;
     copied =
-        CopyIn(base + slot_row * kKvRowBytes, src, n * kKvRowBytes, transfer);
-    src += n * kKvRowBytes;
+        CopyIn(base + slot_row * sl.row_bytes, src, n * sl.row_bytes, transfer);
+    src += n * sl.row_bytes;
     first += n;
   }
   Settle(copied, transfer, "rows in");
@@ -264,7 +269,7 @@ std::span<const std::byte> SessionStateAccess::RowsView(const Session& s,
   if (!sl.global || first > end || end > sl.rows)
     return {};
   const auto* base = static_cast<const std::byte*>(sl.base);
-  return {base + first * kKvRowBytes, (end - first) * kKvRowBytes};
+  return {base + first * sl.row_bytes, (end - first) * sl.row_bytes};
 }
 
 void SessionStateAccess::PrepareRestore(Session& s, std::size_t rows) {

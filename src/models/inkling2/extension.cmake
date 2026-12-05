@@ -137,6 +137,22 @@ gufo_extension_target(
     gufo_inkling2_hip
     hip::host
 )
+gufo_extension_target(
+  NAME inkling2_kv_dtype_test
+  SOURCES
+    tests/kv/kv_dtype_test.cpp
+  LINK_LIBRARIES
+    gufo_inkling2_hip
+    hip::host
+)
+gufo_extension_target(
+  NAME inkling2_kv_contract_test
+  SOURCES
+    tests/kv/kv_contract_test.cpp
+  LINK_LIBRARIES
+    gufo_inkling2_hip
+    hip::host
+)
 
 if(TARGET inkling2_probe_test)
   add_test(NAME inkling2.probe COMMAND inkling2_probe_test)

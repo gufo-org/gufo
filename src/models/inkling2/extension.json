@@ -92,6 +92,19 @@
         "inkling2"
       ],
       "help": "DFlash2 draft model path for speculative decoding"
+    },
+    {
+      "name": "--kv-dtype",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "inkling2"
+      ],
+      "help": "Storage of the persistent K/V cache rows: f16 or q8_0 (Q8_0 blocks keep 47% less KV in memory and move 47% less traffic); each model documents its default"
     }
   ],
   "targets": {
@@ -157,6 +170,20 @@
       "role": "test"
     },
     "inkling2_dflash2_kernels_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "inkling2_kv_dtype_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "inkling2_kv_contract_test": {
       "requires": [
         "hip",
         "testing"
