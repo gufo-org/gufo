@@ -336,6 +336,8 @@ public:
   float* d_logits{nullptr};
   // K and V planes of [layer][position][width], one of the two per policy.
   // Both point into kv_region_, backed as positions are written.
+  // d_attention_kv_f16 holds the token-major Q8_0 rows too; only the
+  // head-major fp32 reference uses d_kv_cache.
   void* d_attention_kv_f16{nullptr};
   float* d_kv_cache{nullptr};
   // Mirrors of the live recurrent buffers (see BeginRecurrentWrite); reassigned
@@ -369,6 +371,30 @@ public:
     // Qwen27B reaches 2^32 elements per plane at context 262144.
     return static_cast<std::size_t>(config_.FullAttentionLayerCount()) *
            config_.num_key_value_heads * max_context_ * config_.head_dim;
+  }
+  /// Storage of the attention K/V planes (QwenExecutionPolicy).
+  [[nodiscard]] QwenKvCacheStorage GetKvStorage() const noexcept {
+    return policy_.kv_cache_storage;
+  }
+  /// Bytes of one K/V row: a whole token as fp16 or Q8_0, one (token, head)
+  /// as the head-major fp32 reference.
+  [[nodiscard]] std::size_t GetKvRowBytes() const noexcept {
+    const std::size_t width =
+        static_cast<std::size_t>(config_.num_key_value_heads) *
+        config_.head_dim;
+    return KvIsTokenMajor(policy_.kv_cache_storage)
+               ? KvRowBytes(policy_.kv_cache_storage, width)
+               : KvRowBytes(QwenKvCacheStorage::kFp32, config_.head_dim);
+  }
+  /// Bytes of one K or V plane, which is where the V plane starts. Equals
+  /// GetAttentionKvPlaneElements() * element bytes for fp16 and fp32.
+  [[nodiscard]] std::size_t GetAttentionKvPlaneBytes() const noexcept {
+    const std::size_t streams =
+        static_cast<std::size_t>(config_.FullAttentionLayerCount()) *
+        (KvIsTokenMajor(policy_.kv_cache_storage)
+             ? 1U
+             : static_cast<std::size_t>(config_.num_key_value_heads));
+    return streams * max_context_ * GetKvRowBytes();
   }
   [[nodiscard]] QwenRecurrentStateStorage GetRecurrentStateStorage()
       const noexcept {

@@ -9,17 +9,18 @@ namespace identity_test {
 using namespace gufo;
 using namespace gufo::server;
 void QwenCases() {
-  for (bool fp16 : {false, true}) {
+  for (const auto storage :
+       {hip::QwenKvCacheStorage::kFp32, hip::QwenKvCacheStorage::kFp16,
+        hip::QwenKvCacheStorage::kQ8_0}) {
     for (bool bf16 : {false, true}) {
       for (bool spec : {false, true}) {
         hip::QwenExecutionPolicy p;
-        p.kv_cache_storage = fp16 ? hip::QwenKvCacheStorage::kFp16
-                                  : hip::QwenKvCacheStorage::kFp32;
+        p.kv_cache_storage = storage;
         p.recurrent_state_storage = bf16
                                         ? hip::QwenRecurrentStateStorage::kBf16
                                         : hip::QwenRecurrentStateStorage::kFp32;
-        Golden("storage-" + std::to_string(fp16) + std::to_string(bf16) +
-                   "-draft-" + std::to_string(spec),
+        Golden("storage-" + std::to_string(static_cast<int>(storage)) +
+                   std::to_string(bf16) + "-draft-" + std::to_string(spec),
                QwenCompatibilityIdentity(
                    artifact, draft, 4096, p, spec, {},
                    speculative::DFlashDraftPolicy::kAdaptive));

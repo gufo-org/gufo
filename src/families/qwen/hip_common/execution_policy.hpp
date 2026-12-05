@@ -4,12 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace gufo::hip {
+#include "src/families/qwen/hip_common/kv_row.hpp"
 
-enum class QwenKvCacheStorage : std::uint8_t {
-  kFp32,
-  kFp16,
-};
+namespace gufo::hip {
 
 enum class QwenRecurrentStateStorage : std::uint8_t {
   kFp32,
@@ -43,15 +40,23 @@ struct QwenExecutionPolicy {
     return kv_cache_storage == QwenKvCacheStorage::kFp16;
   }
 
+  [[nodiscard]] constexpr bool UsesQ8AttentionKv() const noexcept {
+    return kv_cache_storage == QwenKvCacheStorage::kQ8_0;
+  }
+
   [[nodiscard]] constexpr bool UsesBf16RecurrentState() const noexcept {
     return recurrent_state_storage == QwenRecurrentStateStorage::kBf16;
   }
 
   /// Stable bit fingerprint suitable for telemetry and graph-cache identity.
+  /// Bits 10-11 carry the storage value without its low bit, which bit 8
+  /// already flags as fp16: fp16 and the fp32 reference keep their existing
+  /// fingerprints (graph and disk-cache identities) and Q8_0 adds one.
   [[nodiscard]] constexpr std::uint64_t Fingerprint() const noexcept {
     return (static_cast<std::uint64_t>(fuse_qk_norm_rope_kv) << 0U) |
            (static_cast<std::uint64_t>(UsesFp16AttentionKv()) << 8U) |
-           (static_cast<std::uint64_t>(UsesBf16RecurrentState()) << 9U);
+           (static_cast<std::uint64_t>(UsesBf16RecurrentState()) << 9U) |
+           ((static_cast<std::uint64_t>(kv_cache_storage) & ~1ULL) << 10U);
   }
 };
 

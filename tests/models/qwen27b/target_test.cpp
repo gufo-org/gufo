@@ -238,7 +238,8 @@ void CheckVerificationFeatures(Executor& executor,
 
 void CheckMixedContextBatch(const Executor& owner, bool replay) {
   for (const auto storage : {gufo::hip::QwenKvCacheStorage::kFp16,
-                             gufo::hip::QwenKvCacheStorage::kFp32}) {
+                             gufo::hip::QwenKvCacheStorage::kFp32,
+                             gufo::hip::QwenKvCacheStorage::kQ8_0}) {
     auto policy = gufo::hip::QwenExecutionPolicy::Production();
     policy.kv_cache_storage = storage;
     Executor short_session(owner.GetSharedModel(), 32, policy);

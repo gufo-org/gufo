@@ -40,7 +40,9 @@ using ContinuationBackingClass = cache::BackingClass;
 
 // KV rows have a canonical token/head/channel order. FP32's native head-major
 // planes are gathered without conversion; their layout version differs from
-// FP16. The recurrent storage policy also has its own layout version.
+// FP16. K/V layout version 1 is FP16, 2 the FP32 reference and 3 Q8_0 rows
+// (1,088 B per token instead of 2,048 B). The recurrent storage policy also
+// has its own layout version.
 class ContinuationLayout {
 public:
   ContinuationLayout(const core::ModelConfig&, hip::QwenExecutionPolicy,

@@ -33,6 +33,8 @@ struct AttentionSupportParams {
   std::uint32_t head_dim{0};
   bool has_k_cache_f16{false};
   bool has_v_cache_f16{false};
+  // The cache planes hold Q8_0 rows instead of fp16 halves.
+  bool q8_kv{false};
 };
 
 [[nodiscard]] constexpr bool ShouldAttemptOptimizedAttention(
@@ -82,6 +84,8 @@ struct AttentionSupportParams {
 
 [[nodiscard]] constexpr bool IsTiledAttentionSupported(
     const AttentionSupportParams& params) noexcept {
+  // Both cache storages are supported: the tiled and WMMA routes read the
+  // same head offsets, dequantizing Q8_0 rows on the way into their tiles.
   return params.batch_size != 0 &&
          params.num_heads == kTiledAttentionQueryHeads &&
          params.num_kv_heads == kTiledAttentionKvHeads &&
@@ -89,6 +93,28 @@ struct AttentionSupportParams {
          static_cast<std::size_t>(params.start_pos) + params.batch_size <=
              params.max_context &&
          params.has_k_cache_f16 && params.has_v_cache_f16;
+}
+
+/// Q8_0 rows are 32-value blocks, so the head and the token row must be a
+/// whole number of them for the writers' and readers' vector loads.
+[[nodiscard]] constexpr bool IsQ8AttentionKvSupported(
+    std::uint32_t head_dim, std::uint32_t kv_width) noexcept {
+  return head_dim != 0 && (head_dim % 32) == 0 && (kv_width % 32) == 0;
+}
+
+/// The Q8_0 decode and verification kernels are instantiated for the 256-wide
+/// head; a Q8_0 cache of another width would quantize correctly but fail at
+/// the first decode, so the policy rejects it at load.
+[[nodiscard]] constexpr bool IsQ8AttentionKvDecodable(
+    std::uint32_t head_dim) noexcept {
+  return head_dim == 256;
+}
+
+/// Everything a Q8_0 cache needs at load time.
+[[nodiscard]] constexpr bool IsQ8AttentionKvLoadable(
+    std::uint32_t head_dim, std::uint32_t kv_width) noexcept {
+  return IsQ8AttentionKvSupported(head_dim, kv_width) &&
+         IsQ8AttentionKvDecodable(head_dim);
 }
 
 /// The row-split recurrence needs two scratch planes and a 128 x 128 state
