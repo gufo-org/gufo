@@ -305,6 +305,41 @@ fn repeating_reasoning_under_the_tool_grammar() {
 }
 
 #[test]
+fn repeating_reasoning_after_a_tool_call_reaches_the_client() {
+    for mode in [Mode::Plain, Mode::ToolOnly] {
+        let mut config = config(Initial::Auto, ToolChoice::Auto, true);
+        config.mode = mode;
+        config.reasoning.repeats = true;
+        let (out, error) = check(
+            &config,
+            "<think>Plan.</think>Checking.<call:weather>city=«Paris»;</call><think>Again.</think>Done.",
+        );
+        assert_eq!(error, None);
+        assert_eq!(out[0], r#"reasoning "Plan.Again.""#, "{out:?}");
+        assert_eq!(out[1], r#"content "Checking.Done.""#);
+        assert_eq!(out[3], r#"final reasoning "Plan.Again.""#);
+        assert_eq!(out[4], r#"final content "Checking.Done.""#);
+        assert!(out.contains(&r#"final call 0 weather {"city":"Paris"}"#.to_string()));
+    }
+}
+
+#[test]
+fn padded_reasoning_before_a_tool_call_keeps_the_later_thought_whole() {
+    for mode in [Mode::Plain, Mode::ToolOnly] {
+        let mut config = config(Initial::Auto, ToolChoice::Auto, true);
+        config.mode = mode;
+        config.reasoning.repeats = true;
+        let (out, error) = check(
+            &config,
+            "<think> Plan. </think>x<think>\n Again. \n</think><call:weather>city=«Paris»;</call><think>After.</think>",
+        );
+        assert_eq!(error, None);
+        assert!(out[0].ends_with(r#"\n Again. \nAfter.""#), "{out:?}");
+        assert!(out[3].ends_with(r#"Again.After.""#), "{out:?}");
+    }
+}
+
+#[test]
 fn without_repeating_reasoning_a_later_opener_stays_content() {
     let (out, error) = check(
         &config(Initial::Auto, ToolChoice::Auto, false),
