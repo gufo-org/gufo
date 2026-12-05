@@ -221,6 +221,12 @@ public:
     return "50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78";
   }
 
+  /// `ggml-org/Qwen4-35B-A3B-GGUF` tokenizer.chat_template.
+  [[nodiscard]] static constexpr std::string_view
+  GgmlOrgQwen4TemplateSha256() noexcept {
+    return "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f";
+  }
+
   /// The dialect of a GGUF artifact's recognized template; Qwen3.8 for any
   /// other template.
   [[nodiscard]] static QwenChatDialect DialectOf(
