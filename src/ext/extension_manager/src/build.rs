@@ -54,8 +54,7 @@ pub fn build(
     }
     run(host, tools, &configure, &[b"configuring extension ", name])?;
     let module_target = [b"gufo_ext_module_", name].concat();
-    let arguments: &[&[u8]] =
-        &[b"--build", fs::bytes(build), b"--target", &module_target, b"--parallel"];
+    let arguments: &[&[u8]] = &[b"--build", fs::bytes(build), b"--target", &module_target];
     run(host, tools, arguments, &[b"building extension ", name])?;
     let file = fs::path(&[b"gufo-ext-", name, config.module_suffix.as_bytes()].concat());
     let built = build.join("extension-modules").join(file);
