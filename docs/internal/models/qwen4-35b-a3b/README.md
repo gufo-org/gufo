@@ -36,6 +36,13 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   - IQ4_NL `token_embd` → Q8_0 (exact; same blocks and scale, int8 code book);
   - Q6_K `ffn_down_exps` of layers 16–39 → Q8_0;
   - F16 `ple_conv1d` → F32.
+- Bartowski's Q6_K GGUF uses Q4_0 for 17 tensors in the built-in MTP block
+  (layer 40). The upload re-encodes Q4_0 projections as Q8_0 without changing
+  their values. Both formats carry one F16 scale per block, and an int8 holds
+  each Q4_0 code unchanged. The mixer `inject` rows decode directly to F32.
+  To check a GGUF with Q4_0 MTP weights, set `GUFO_QWEN4_Q4_0_GGUF` and run
+  `qwen4exp.weight_formats`. It checks the first and last rows of every Q4_0
+  tensor against the CPU reference decoder.
 - The Q6_K output head is kept as stored: every head row runs
   `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds

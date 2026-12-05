@@ -35,6 +35,13 @@ namespace {
 /// activation padding and contribute nothing).
 constexpr std::size_t kTailMargin = 4096;
 
+/// Formats the upload re-encodes as Q8_0 for dense projections. Routed
+/// experts also re-encode Q4_0 and Q6_K, and have their own Q5_K kernels.
+[[nodiscard]] constexpr bool ReencodedAsQ8_0(core::GgmlType type) noexcept {
+  return type == core::GgmlType::kQ4_0 || type == core::GgmlType::kQ5_K ||
+         type == core::GgmlType::kQ6_K;
+}
+
 struct Conversion {
   void* source;
   void* destination;
@@ -214,9 +221,10 @@ struct Uploader {
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
     // The dense and routed kernels do not decode Q6_K, nor the dense ones
-    // Q5_K (the model file's MTP block); re-encode them as Q8_0.
-    if (t.type == core::GgmlType::kQ6_K ||
-        (t.type == core::GgmlType::kQ5_K && t.experts == 1))
+    // Q5_K (the model file's MTP block) or Q4_0 (a third-party one); re-encode
+    // them as Q8_0.
+    if (ReencodedAsQ8_0(t.type) &&
+        (t.type != core::GgmlType::kQ5_K || t.experts == 1))
       return CopyAsQ8_0(t);
     return Copy(t);
   }
@@ -261,19 +269,16 @@ struct Uploader {
   /// Uploads a narrow projection the quantized tier does not cover (the
   /// hyper-connection inject) as F32. A Q8_0 tensor is uploaded as is and
   /// expanded once the disk pipeline drains, so it runs the F32 kernels with
-  /// its dequantized values instead of quantizing their activations. A BF16
-  /// tensor is widened exactly on the host (see HcInjectUploadFor).
+  /// its dequantized values. BF16, Q4_0 and Q5_K are decoded on the host.
   DeviceTensor CopyF32(const TensorRef& t) {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
-    // The model file's MTP block: Q5_K rows dequantized on the host.
-    if (t.type == core::GgmlType::kQ5_K)
-      return UploadWidened(t);
     switch (HcInjectUploadFor(t.type)) {
       case HcInjectUpload::kCopy:
         return Copy(t);
       case HcInjectUpload::kWidenBF16:
+      case HcInjectUpload::kDequantizeOnHost:
         return UploadWidened(t);
       case HcInjectUpload::kExpandQ8_0:
         break;
@@ -314,15 +319,15 @@ struct Uploader {
   }
 
   /// A tensor in a format the kernels do not decode (IQ4_NL token embedding,
-  /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
-  /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
-  /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more.
+  /// Q6_K output head or routed experts, Q4_0 MTP rows), re-encoded as Q8_0
+  /// on the host. IQ4_NL and Q4_0 are exact in Q8_0: both are 32-element
+  /// blocks with one F16 scale, and their codes fit an int8. Q6_K rounds once
+  /// more.
   DeviceTensor CopyAsQ8_0(const TensorRef& t) {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
-    if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
-        t.type != core::GgmlType::kQ5_K) {
+    if (!ReencodedAsQ8_0(t.type) && t.type != core::GgmlType::kIQ4_NL) {
       return Copy(t);
     }
     constexpr std::size_t kBlock = 32;
@@ -364,6 +369,10 @@ struct Uploader {
               qs[j + 16] = quant::kValuesIq4Nl[q[2 + j] >> 4];
             }
           }
+          continue;
+        }
+        if (t.type == core::GgmlType::kQ4_0) {
+          EncodeQ4_0RowAsQ8_0(in, out, t.cols);
           continue;
         }
         if (t.type == core::GgmlType::kQ5_K) {
@@ -438,11 +447,15 @@ struct Uploader {
       for (std::size_t i = 0; i < count; ++i) {
         host[i] = static_cast<float>(half[i]);
       }
-    } else if (t.type == core::GgmlType::kQ5_K) {
+    } else if (t.type == core::GgmlType::kQ5_K ||
+               t.type == core::GgmlType::kQ4_0) {
       const auto* src = static_cast<const std::uint8_t*>(t.data);
+      const auto dequantize = t.type == core::GgmlType::kQ4_0
+                                  ? quant::DequantizeQ4_0
+                                  : quant::DequantizeQ5_K;
+      const std::size_t row_bytes = t.RowBytes();
       for (std::size_t r = 0; r < t.rows * t.experts; ++r) {
-        quant::DequantizeQ5_K(src + r * t.RowBytes(), host.data() + r * t.cols,
-                              t.cols);
+        dequantize(src + r * row_bytes, host.data() + r * t.cols, t.cols);
       }
     } else {
       WidenBF16(static_cast<const std::uint16_t*>(t.data), host.data(), count);
@@ -469,15 +482,17 @@ struct Uploader {
                           DeviceTensor& hidden) {
     if (t.empty() || !ok || RejectFormat(t))
       return;
-    // A Q5_K block (the model file's own) is re-encoded as Q8_0 first.
-    const bool reencode = t.type == core::GgmlType::kQ5_K;
+    // Re-encode GGUF formats without a dense kernel before splitting.
+    const bool reencode = ReencodedAsQ8_0(t.type);
     const auto combined = reencode ? CopyAsQ8_0(t) : Copy(t);
     if (!ok || (!Measuring() && !stager.Finish(error))) {
       Fail("MTP projection upload failed");
       return;
     }
     const std::size_t row_bytes =
-        (reencode ? t.cols / 32 * 34 : t.SizeBytes() / t.rows) / 2;
+        (reencode ? core::QuantizedRowBytes(core::GgmlType::kQ8_0, t.cols)
+                  : t.RowBytes()) /
+        2;
     const std::size_t part_bytes = row_bytes * t.rows;
     for (std::uint32_t part = 0; part < 2; ++part) {
       auto& dst = part == 0 ? embedding : hidden;
@@ -507,7 +522,7 @@ struct Uploader {
     }
     std::erase(allocations, combined.data);
     (void)hipFree(combined.data);
-    bytes -= t.SizeBytes() + kTailMargin;
+    bytes -= 2 * part_bytes + kTailMargin;
   }
 
   /// Uploads matrices of one type stacked along rows; every input shares
@@ -628,9 +643,7 @@ struct Uploader {
 
   DeviceMixer Mixer(const HcMixer& m) {
     const auto dense = [&](const TensorRef& t) {
-      return t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kQ6_K
-                 ? CopyAsQ8_0(t)
-                 : Copy(t);
+      return ReencodedAsQ8_0(t.type) ? CopyAsQ8_0(t) : Copy(t);
     };
     return {Copy(m.norm), dense(m.down), dense(m.up), CopyF32(m.inject)};
   }
@@ -680,8 +693,8 @@ struct Uploader {
     d.indexer_k = Projection(l.indexer_k);
     d.indexer_q_norm = Copy(l.indexer_q_norm);
     d.indexer_k_norm = Copy(l.indexer_k_norm);
-    d.ple_key = Copy(l.ple_key);
-    d.ple_value = Copy(l.ple_value);
+    d.ple_key = Projection(l.ple_key);
+    d.ple_value = Projection(l.ple_value);
     d.ple_norm_key = Copy(l.ple_norm_key);
     d.ple_norm_query = Copy(l.ple_norm_query);
     d.ple_norm_conv = Copy(l.ple_norm_conv);

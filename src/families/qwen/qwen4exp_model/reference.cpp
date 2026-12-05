@@ -26,6 +26,11 @@ ReferenceModel::ReferenceModel(const ModelWeights& weights, NgramTable* ngram,
 }
 
 namespace {
+bool UsesQuantizedInput(core::GgmlType type) {
+  // The upload re-encodes Q4_0 projections as Q8_0.
+  return type == core::GgmlType::kQ8_0 || type == core::GgmlType::kQ4_0;
+}
+
 float Half(float value) {
   // The supported Linux x86-64 compiler implements IEEE binary16 conversion.
   return static_cast<float>(static_cast<_Float16>(value));
@@ -53,9 +58,8 @@ void ReferenceModel::MatVec(const TensorRef& weight, std::uint64_t expert,
     cpu::MatVec(weight, expert, x, out);
     return;
   }
-  const auto quantized = weight.type == core::GgmlType::kQ8_0
-                             ? QuantizedInput(x)
-                             : std::vector<float>{};
+  const auto quantized = UsesQuantizedInput(weight.type) ? QuantizedInput(x)
+                                                         : std::vector<float>{};
   if (!quantized.empty())
     x = quantized;
   std::vector<float> row(weight.cols);
@@ -131,7 +135,8 @@ void ReferenceModel::HcMix(const HcMixer& m, std::span<const float> res,
     v /= static_cast<float>(c_.hc_count);
   }
   if (!inject.empty()) {
-    MatVec(m.inject, 0, xn, inject);
+    // Inject rows are uploaded as F32 and read the original activations.
+    cpu::MatVec(m.inject, 0, xn, inject);
   }
 }
 
@@ -658,7 +663,7 @@ bool ReferenceModel::MtpStep(const MtpWeights& mtp, std::int32_t token,
   if (trace)
     copy(norm, trace->normalized_hidden);
   if (storage_ == Storage::kDecode &&
-      l.nextn_eh_proj.type == core::GgmlType::kQ8_0) {
+      UsesQuantizedInput(l.nextn_eh_proj.type)) {
     embedding = QuantizedInput(embedding);
     norm = QuantizedInput(norm);
   }

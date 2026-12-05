@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -90,20 +91,37 @@ void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
   const auto& c = exec.config();
   const auto stream = exec.stream();
   std::string error;
-  // Verify the upload split byte for byte against the ORIGINAL GGUF rows.
+  // Compare the uploaded halves to the original GGUF rows. Q4_0 is
+  // re-encoded as Q8_0, so its decoded values must match exactly.
   const auto& combined = mtp.block.nextn_eh_proj;
-  const auto half_row = combined.RowBytes() / 2;
+  const auto disk_row = combined.RowBytes() / 2;
+  const bool q4_0 = combined.type == gufo::core::GgmlType::kQ4_0;
+  const auto expected_type = q4_0 ? gufo::core::GgmlType::kQ8_0 : combined.type;
+  std::vector<float> expected(c.hidden_size), actual(c.hidden_size);
   for (unsigned part = 0; part < 2; ++part) {
     const auto& tensor =
         part ? device.mtp().nextn_fc_hidden : device.mtp().nextn_fc_embedding;
-    std::vector<std::uint8_t> bytes(half_row * combined.rows);
+    Require(tensor.type == expected_type && tensor.cols == c.hidden_size &&
+                tensor.rows == combined.rows,
+            "unexpected MTP split projection format or shape");
+    const auto device_row =
+        q4_0 ? gufo::core::QuantizedRowBytes(tensor.type, tensor.cols)
+             : disk_row;
+    std::vector<std::uint8_t> bytes(device_row * tensor.rows);
     Hip(hipMemcpy(bytes.data(), tensor.data, bytes.size(),
                   hipMemcpyDeviceToHost));
     for (std::size_t r = 0; r < combined.rows; ++r) {
       const auto* original = static_cast<const std::uint8_t*>(combined.data) +
-                             r * combined.RowBytes() + part * half_row;
-      Require(std::memcmp(bytes.data() + r * half_row, original, half_row) == 0,
-              "split projection changed GGUF weight bytes");
+                             r * combined.RowBytes() + part * disk_row;
+      const auto* uploaded = bytes.data() + r * device_row;
+      if (q4_0) {
+        gufo::quant::DequantizeQ4_0(original, expected.data(), tensor.cols);
+        gufo::quant::DequantizeQ8_0(uploaded, actual.data(), tensor.cols);
+        Require(actual == expected, "split projection changed Q4_0 values");
+      } else {
+        Require(std::memcmp(uploaded, original, disk_row) == 0,
+                "split projection changed GGUF weight bytes");
+      }
     }
   }
   Arena arena;
