@@ -140,6 +140,11 @@ public:
   [[nodiscard]] bool bf16_prefill_residual() const noexcept override {
     return true;
   }
+  // The 80 trunk residual writers, qualified with the built-in MTP head
+  // (tests/families/qwen/qwen4exp/text_lora_test.cpp).
+  [[nodiscard]] qwen4exp::LoraSites TextLoraSites() const noexcept override {
+    return {.mixer_out = true, .shared_down = true};
+  }
 };
 
 }  // namespace

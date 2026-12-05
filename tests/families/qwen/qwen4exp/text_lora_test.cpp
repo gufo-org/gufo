@@ -3,10 +3,10 @@
 //   <model>_text_lora_test MODEL MTP DFLASH2 FIXTURE_DIR [ADAPTER]
 //   <model>_text_lora_test --write-only MODEL DIR
 //
-// Without arguments (CTest) it reads <ENV>_MODEL, <ENV>_MTP_MODEL,
-// <ENV>_DFLASH_MODEL and optionally <ENV>_TEXT_LORA, with ENV the model's
+// Without arguments (CTest) it reads <ENV>_MODEL, <ENV>_MTP_MODEL and
+// optionally <ENV>_DFLASH_MODEL and <ENV>_TEXT_LORA, with ENV the model's
 // prefix (QWEN4EXP_TEST_MODEL_ENV), and writes the fixtures to a temporary
-// directory; it skips when they are unset.
+// directory; it skips when the first two are unset.
 //
 // Two generated adapters cover every site the model's traits declare. The
 // MTP pass checks the FP64 site oracle, the GDN basis and the shared-expert
@@ -19,7 +19,8 @@
 // rows on every route (1, 40 and 1,025-row passes). The DFlash2 pass
 // checks adapted DFlash2 against AR, wide verification and that a failed or
 // cancelled lane leaves its neighbours' logits and drafter context intact.
-// ADAPTER adds its own FP64 site check.
+// A model without a DFlash2 drafter takes DFLASH2 as "-": the MTP pass then
+// checks the lanes with MTP drafts. ADAPTER adds its own FP64 site check.
 
 #include <algorithm>
 #include <array>
@@ -1062,17 +1063,27 @@ void CheckPrefillBoundaries(q::Model& m, const Selection& selected) {
                "exact\n";
 }
 
-// DFlash2 lanes with the middle one failed (nonfinite) or cancelled inside a
+// The middle of three equally wide MTP lanes starts a third into the rows.
+void PoisonMiddleLane(const float* logits, std::uint32_t* flags,
+                      std::size_t rows, std::size_t vocab, hipStream_t stream) {
+  HIP_CHECK(hipMemsetAsync(const_cast<float*>(logits) + rows / 3 * vocab, 0xff,
+                           sizeof(float), stream));
+  hip::CheckLoraLogits(logits, flags, rows, vocab, stream);
+}
+
+// Drafting lanes with the middle one failed (nonfinite) or cancelled inside a
 // packed pass: the others match a batch where it succeeds, then propose
 // and verify identically.
-void CheckDflash2Lanes(q::Model& m, const Selection& selected, bool cancel) {
+void CheckDraftLanes(q::Model& m, const Selection& selected, bool cancel,
+                     bool mtp = false) {
   std::string error;
   std::array<std::string_view, 3> prompts{
       "Count from one to twenty: one, two, three,",
       "Repeat after me: the quick brown fox jumps over the lazy dog. The "
       "quick brown fox",
       "Alphabet: a b c d e f g h"};
-  std::array<std::size_t, 3> budget{1, 8, 8};
+  // An MTP batch drafts one width for every lane, below the least budget.
+  const std::array<std::size_t, 3> budget{mtp ? 3U : 1U, 8, 8};
   struct Cohort {
     std::vector<std::unique_ptr<q::Session>> lanes;
     std::vector<sampling::SamplerState> samplers;
@@ -1109,7 +1120,8 @@ void CheckDflash2Lanes(q::Model& m, const Selection& selected, bool cancel) {
     faulty.lanes[1]->SetCancellationCheck([&] { return ++polls > 1; });
   } else {
     q::rocm::ExecutorTestAccess::SetLogitCheck(
-        q::LoraTestAccess::State(*faulty.lanes[0]), test::PoisonLogit<1>);
+        q::LoraTestAccess::State(*faulty.lanes[0]),
+        mtp ? PoisonMiddleLane : test::PoisonLogit<1>);
   }
   step(faulty);
   faulty.lanes[1]->SetCancellationCheck({});
@@ -1124,6 +1136,24 @@ void CheckDflash2Lanes(q::Model& m, const Selection& selected, bool cancel) {
   for (std::size_t i : {0U, 2U}) {
     auto& a = *reference.lanes[i];
     auto& b = *faulty.lanes[i];
+    if (mtp && cancel) {
+      // A cancelled MTP lane leaves before the draft heads run, so its
+      // neighbours' drafts may differ this cycle; not their greedy text, or
+      // their logits once level.
+      auto ids_a = reference.results[i].tokens,
+           ids_b = faulty.results[i].tokens;
+      Require(faulty.outcomes[i].completed && ids_b.size() <= 17 &&
+                  ids_a.size() <= 17,
+              "a cancelled lane failed its neighbour");
+      for (auto [ids, session] :
+           {std::pair{&ids_a, &a}, std::pair{&ids_b, &b}}) {
+        const auto more = Greedy(*session, 17 - ids->size(), error);
+        ids->insert(ids->end(), more.begin(), more.end());
+      }
+      Require(ids_a == ids_b && BitEqual(a.Logits(), b.Logits()),
+              "a cancelled lane changed its neighbour's text");
+      continue;
+    }
     Require(faulty.outcomes[i].completed &&
                 faulty.results[i].tokens == reference.results[i].tokens &&
                 BitEqual(a.Logits(), b.Logits()),
@@ -1131,7 +1161,14 @@ void CheckDflash2Lanes(q::Model& m, const Selection& selected, bool cancel) {
     Lockstep(a, b, 16, error,
              "a failed lane changed its neighbour's drafter context");
   }
-  std::cout << "DFlash2 lanes (the healthy batch committed 1+"
+  if (mtp && cancel) {
+    std::cout << "MTP lanes with the middle cancelled: neighbours' text and "
+                 "logits exact through 17 tokens\n";
+    return;
+  }
+  std::cout << (mtp ? "MTP" : "DFlash2")
+            << " lanes (the healthy batch committed "
+            << reference.results[0].tokens.size() << "+"
             << reference.results[1].tokens.size() << "+"
             << reference.results[2].tokens.size() << " tokens), the middle "
             << (cancel ? "cancelled" : "nonfinite")
@@ -1471,8 +1508,8 @@ void CheckDflash2(q::Model& m, const Selection& selected) {
                  "lockstep with a fresh slot\n";
   }
   CheckWide(m, selected, prefix);
-  CheckDflash2Lanes(m, selected, false);
-  CheckDflash2Lanes(m, selected, true);
+  CheckDraftLanes(m, selected, false);
+  CheckDraftLanes(m, selected, true);
 }
 }  // namespace
 
@@ -1485,9 +1522,11 @@ int main(int argc, char** argv) {
     const std::string prefix = QWEN4EXP_TEST_MODEL_ENV;
     for (const char* name : {"_MODEL", "_MTP_MODEL", "_DFLASH_MODEL"}) {
       const char* value = std::getenv((prefix + name).c_str());
+      if (!value && std::string_view(name) == "_DFLASH_MODEL")
+        value = "-";
       if (!value) {
-        std::cerr << prefix << "_MODEL, " << prefix << "_MTP_MODEL and "
-                  << prefix << "_DFLASH_MODEL are not set; skipping\n";
+        std::cerr << prefix << "_MODEL and " << prefix
+                  << "_MTP_MODEL are not set; skipping\n";
         return 77;
       }
       env_args.push_back(value);
@@ -1550,6 +1589,10 @@ int main(int argc, char** argv) {
       CheckGraphWarmup(*model, selection);
       CheckSwitchCheckpoint(*model, selection);
       CheckPrefillBoundaries(*model, selection);
+      if (std::string_view(argv[3]) == "-") {
+        CheckDraftLanes(*model, selection, false, true);
+        CheckDraftLanes(*model, selection, true, true);
+      }
     }
     {
       // Served without a drafter (--speculative off).
@@ -1557,7 +1600,7 @@ int main(int argc, char** argv) {
       Require(bool(model), error);
       CheckForcedSpan(*model, Select(Register(*model, files, scales)));
     }
-    {
+    if (std::string_view(argv[3]) != "-") {
       auto model = q::Model::Load(base, Options({}, argv[3]), &error);
       Require(bool(model), error);
       const auto generated = Select(Register(*model, files, scales));

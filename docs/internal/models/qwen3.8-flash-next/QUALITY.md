@@ -3,10 +3,12 @@
 ## GGUF text LoRA, December 5, 2026
 
 Build `qwen38_flash_next_text_lora_test` (with `qwen38_flash_next_model_tests`).
-CTest runs it as `qwen38_flash_next.text_lora` when `QWEN38_FLASH_NEXT_MODEL`,
-`QWEN38_FLASH_NEXT_MTP_MODEL` and `QWEN38_FLASH_NEXT_DFLASH_MODEL` are set
-(optionally `QWEN38_FLASH_NEXT_TEXT_LORA`), with fixtures in a temporary
-directory. Manually, pass `MODEL MTP DFLASH2 FIXTURE_DIR [ADAPTER]`;
+CTest runs it as `qwen38_flash_next.text_lora` when `QWEN38_FLASH_NEXT_MODEL`
+and `QWEN38_FLASH_NEXT_MTP_MODEL` are set (optionally
+`QWEN38_FLASH_NEXT_TEXT_LORA`), with fixtures in a temporary directory.
+`QWEN38_FLASH_NEXT_DFLASH_MODEL` adds the DFlash2 pass that the results below
+include; without it the test checks the failed and cancelled lanes with MTP
+drafts instead and does not qualify DFlash2. Manually, pass `MODEL MTP DFLASH2 FIXTURE_DIR [ADAPTER]`;
 `--write-only MODEL DIR` writes the two generated 96-pair adapters (ranks 1,
 3 and 7) alone. On gfx1151 with UD-Q4_K_XL, the shared Q8_0 MTP head and the
 Q4_K_M DFlash2 drafter:
