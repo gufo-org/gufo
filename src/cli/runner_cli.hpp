@@ -44,6 +44,10 @@ int RunChatSession(server::TextGenerationBackend& backend,
                    const ext::TextPromptOptions& options, std::istream& in,
                    std::ostream& out, const ChatResultCallback& on_result = {});
 
+/// Run the requested prefill and decode workloads on a loaded backend.
+void RunBenchSession(server::TextGenerationBackend& backend,
+                     const ext::TextBenchOptions& options, std::ostream& out);
+
 [[nodiscard]] int RunRunnerPrompt(const ext::TextPromptOptions& options,
                                   std::chrono::steady_clock::time_point start);
 [[nodiscard]] int RunRunnerChat(const ext::TextPromptOptions& options,
