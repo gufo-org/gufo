@@ -9,6 +9,7 @@
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
+#include <gufo/ext/platform/prefault.hpp>
 #include <initializer_list>
 #include <iomanip>
 #include <sstream>
@@ -72,8 +73,25 @@ struct Uploader {
   qx::WeightSource* source{nullptr};
   /// Bytes the measuring walk requested: the whole upload.
   std::uint64_t measured{0};
+  /// Mapped GGUF regions indexed by `shard_base + t.shard`.
+  std::span<const core::GgufMappedRegion> shards{};
 
   [[nodiscard]] bool Measuring() const noexcept { return weights == nullptr; }
+
+  /// Drops resident file-view pages for a tensor whose payload was just read
+  /// directly on the host, keeping peak working-set growth bounded during the
+  /// upload.
+  void ReleaseTensorPages(const TensorRef& t) const noexcept {
+    if (t.shard == kHostShard) {
+      return;
+    }
+    const std::size_t index = static_cast<std::size_t>(shard_base) + t.shard;
+    if (index < shards.size()) {
+      const auto& region = shards[index];
+      platform::ReleaseMappedRange(region.data, region.size, t.data,
+                                   t.SizeBytes());
+    }
+  }
 
   /// What a weight source's Upload sees of this walk.
   struct Context final : qx::UploadContext {
@@ -382,6 +400,7 @@ struct Uploader {
     for (auto& thread : threads) {
       thread.join();
     }
+    ReleaseTensorPages(t);
     if (hipMemcpy(ptr, host.data(), size, hipMemcpyHostToDevice) !=
             hipSuccess ||
         hipMemset(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin) !=
@@ -428,6 +447,7 @@ struct Uploader {
     } else {
       WidenBF16(static_cast<const std::uint16_t*>(t.data), host.data(), count);
     }
+    ReleaseTensorPages(t);
     if (hipMemcpy(f32, host.data(), count * sizeof(float),
                   hipMemcpyHostToDevice) != hipSuccess ||
         hipMemset(static_cast<std::uint8_t*>(f32) + count * sizeof(float), 0,
@@ -535,6 +555,7 @@ struct Uploader {
           std::vector<float> host(count);
           WidenBF16(static_cast<const std::uint16_t*>(t->data), host.data(),
                     count);
+          ReleaseTensorPages(*t);
           if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + offset, host.data(),
                         count * sizeof(float),
                         hipMemcpyHostToDevice) != hipSuccess) {
@@ -890,6 +911,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
               m->bytes_, m->max_half_cols_, m->max_q8_cols_, error_msg};
   up.measured = measured;
   up.source = source;
+  up.shards = shards;
   Uploaded uploaded = up.Model(w, mtp, shard_count);
   // The source hears of the walk's end only once its queued region reads
   // have landed, so it may free what they read into.
@@ -937,6 +959,9 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     std::erase(m->allocations_, c.source);
     (void)hipFree(c.source);
     m->bytes_ -= c.source_bytes + kTailMargin;
+  }
+  for (const auto& shard : shards) {
+    platform::ReleaseMappedPages(shard.data, shard.size);
   }
   return m;
 }
