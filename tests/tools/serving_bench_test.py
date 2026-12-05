@@ -906,6 +906,17 @@ try:
         [case.identifier for case in rest] == ["a", "c"],
         "--exclude-category filter",
     )
+    limited = serving_bench.load_prompt_suite(
+        suite_path, limit=1, excluded_categories={"code"}
+    )
+    check([case.identifier for case in limited] == ["b"], "limit after selection")
+    for limit in (0, -1):
+        try:
+            serving_bench.load_prompt_suite(suite_path, limit=limit)
+        except ValueError as exception:
+            check("limit must be positive" in str(exception), "invalid limit")
+        else:
+            raise AssertionError(f"suite accepted limit={limit}")
     try:
         serving_bench.load_prompt_suite(suite_path, categories={"missing"})
     except ValueError as exception:
