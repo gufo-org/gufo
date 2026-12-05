@@ -8,6 +8,7 @@
 // cache capture, never per token or per launch: per-launch differences are
 // compile-time Geometry instantiations and Qwen4expOps entries.
 
+#include <array>
 #include <cstdint>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/sampling.hpp>
@@ -29,6 +30,32 @@ namespace gufo::models::qwen4exp {
 struct MtpCostTable {
   float cycle[3][5][8];
   float sampled_subset[3][8];
+};
+
+/// A model's DFlash2 cycle costs on gfx1151, in milliseconds, and its
+/// drafter's acceptance priors (dflash2_policy.hpp chooses verification
+/// widths with them). Fixed, never request timings: a seeded sampled request
+/// replays the same widths.
+struct Dflash2PolicyTable {
+  /// One session's verification pass over 1..8 rows ([0] unused).
+  std::array<double, 9> one;
+  /// Passes of several sessions: `s` sessions of one row each ([s], s =
+  /// 1..8; [0] unused), then each further row at up to 3, 4 and more
+  /// sessions.
+  std::array<double, 9> base;
+  std::array<double, 3> slope;
+  /// The drafter's pass over one session's block, and each further
+  /// session's.
+  double draft;
+  double draft_per_session;
+  /// P(accepted | the drafter's top probability) per calibration bin (tenths
+  /// below 0.9, then up to 0.95, 0.98, 0.99, 0.998 and above), measured with
+  /// every draft verified: greedy, and at the model's sampling defaults.
+  std::array<double, 14> greedy_prior;
+  std::array<double, 14> sampled_prior;
+  /// A session's width maximises its long-run rate (ChooseDflash2WidthAtRate)
+  /// rather than each cycle's emitted tokens per cost (ChooseDflash2Width).
+  bool long_run_rate = false;
 };
 
 /// The tags a model's disk-cache identity carries; part of the stored key,
@@ -59,6 +86,10 @@ public:
   /// This model's measured MTP cycle costs (mtp_policy.hpp prices drafts
   /// with them).
   [[nodiscard]] virtual const MtpCostTable& mtp_costs() const noexcept = 0;
+  /// This model's DFlash2 costs and priors (dflash2_policy.hpp), used when a
+  /// drafter is attached.
+  [[nodiscard]] virtual const Dflash2PolicyTable& dflash2_policy()
+      const noexcept = 0;
 
   /// Accepts a validated trunk or draft Config. Default: its geometry is
   /// geometry(). Config::FromGguf admits every known geometry; this is

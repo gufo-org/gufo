@@ -1,19 +1,20 @@
-// incoai's DFlash2 drafter of Qwen3.8 Flash-Next
-// (`--speculative dflash2 --dflash-model PATH`), the Q4_K_M GGUF of
-// incoai/Qwen3.8-Flash-Next-DFlash2-GGUF.
+// The DFlash2 drafters of the qwen4exp models (`--speculative dflash2
+// --dflash-model PATH`): incoai's of Qwen3.8 Flash-Next, the Q4_K_M GGUF of
+// incoai/Qwen3.8-Flash-Next-DFlash2-GGUF, and RadixArk's of Qwen4-35B-A3B,
+// RadixArk/Qwen4-35B-A3B-Dflash2 converted by
+// tools/models/qwen4_35b_a3b/convert_dflash2.py and quantized to Q4_K_M.
 //
-// Context: each committed token's five target features (the four-stream mean
-// of the residual entering target layers 6, 16, 26, 36 and 46: the completed
-// outputs of layers 5..45; Executor::DflashFeatures) become
+// Context: each committed token's five target features (Feature, at the
+// GGUF's dflash.target_layers; Executor::DflashFeatures) become
 // c = rms_norm(fc . f), and every drafter layer keeps K = rope(k_norm(W_k c))
 // and V = W_v c in a ring of the last kWindow positions. A block [anchor,
-// mask x 7] at positions pos..pos+7 runs five layers (non-causal attention
-// over the context window and the block, each sublayer wrapped in a two-tap
-// grouped dynamic convolution over the block rows), and the candidate
-// selector walks the target head's top 16 of each row with the
-// predecessor/successor codebooks' transition scores. The kernels are the
-// Inkling 2 Mini drafter's (PR #1527) at Flash-Next's widths
-// (kernels/rocm/dflash2.hpp).
+// mask x 7] at positions pos..pos+7 runs five layers (attention over the
+// context window and the block, non-causal or, with dflash.attention.causal,
+// block-causal; each sublayer wrapped in a two-tap grouped dynamic
+// convolution over the block rows), and the candidate selector walks the
+// target head's top 16 of each row with the predecessor/successor codebooks'
+// transition scores. The kernels are the Inkling 2 Mini drafter's (PR #1527)
+// at each drafter's widths (rocm/dflash2_kernels.hpp).
 #pragma once
 
 #include <array>
@@ -47,13 +48,21 @@ public:
   /// Ring rows per layer: the window plus the widest commit (a wide copy's
   /// rows land before the next proposal reads the window).
   static constexpr std::size_t kRingRows = kWindow + 64;
-  /// Features per committed row (F16).
-  static constexpr std::size_t kFeatureValues = 5 * 2560;
 
-  /// The target tensors the drafter shares (device pointers, Q8_0 rows).
+  /// What a target feature is: at each target layer, the mean of the four
+  /// hyper-connection streams of the residual entering it (incoai's
+  /// drafter), or the layer's mixed read, the hyper-connection mix its
+  /// attention consumes (RadixArk's; the GGUF's dflash.target_feature
+  /// "hc_mixed").
+  enum class Feature { kStreamMean, kMixedRead };
+
+  /// The target tensors the drafter shares (device pointers, Q8_0 rows of
+  /// `width`, the target's hidden size and the drafter's).
   struct Target {
     const void* token_embd = nullptr;
     const void* output = nullptr;
+    int width = 0;
+    int layers = 0;  ///< trunk layers: the target layers lie below
     int vocab = 0;
     /// The draft vocabulary's leading head rows (draft_vocab.hpp; 0: none):
     /// a subset Request scores them and its session's table.
@@ -63,8 +72,8 @@ public:
   static constexpr std::size_t kTableRows = 1024;
 
   /// One session's context: the K/V rings of the five layers (F16
-  /// [kRingRows][1024], position p at row p % kRingRows), the encoded
-  /// context rows they came from (F16 [kRingRows][2560], the same rows; a
+  /// [kRingRows][KV width], position p at row p % kRingRows), the encoded
+  /// context rows they came from (F16 [kRingRows][width], the same rows; a
   /// cached window), and the committed positions they hold: [first, valid),
   /// of which the last kWindow count. `restore` receives a cached window;
   /// `pending` of its rows, ending at position `pending_end`, replace the
@@ -84,10 +93,11 @@ public:
     std::size_t table_count = 0;
     void* memory = nullptr;
     hipEvent_t stored = nullptr;
+    std::size_t width = 0;
   };
 
   /// A cached context window (a continuation component): this header, then
-  /// kWindow rows of encoded context (F16 [kWindow][2560]), the first `rows`
+  /// kWindow rows of encoded context (F16 [kWindow][width]), the first `rows`
   /// of them valid, ending at position `end`.
   struct WindowHeader {
     std::uint32_t magic = kWindowMagic;
@@ -96,9 +106,10 @@ public:
     std::array<std::uint8_t, 48> reserved{};
   };
   static constexpr std::uint32_t kWindowMagic = 0x32574644;  // "DFW2"
-  static constexpr std::size_t kWindowRowBytes = 2560 * sizeof(_Float16);
-  static constexpr std::size_t kWindowBytes =
-      sizeof(WindowHeader) + kWindow * kWindowRowBytes;
+  /// A cached window's bytes at `width`.
+  [[nodiscard]] static constexpr std::size_t WindowBytes(std::size_t width) {
+    return sizeof(WindowHeader) + kWindow * width * sizeof(_Float16);
+  }
   /// The window of a live context: its header and the (up to two) device
   /// ranges of its rows in the ring, oldest first.
   struct Window {
@@ -159,15 +170,31 @@ public:
                                                      const Target& target,
                                                      std::string* error);
 
-  /// The target layers whose inputs are the features (Executor option).
-  [[nodiscard]] static constexpr std::array<std::uint32_t, 5> TargetLayers() {
-    return {6, 16, 26, 36, 46};
+  /// The target layers the features are taken at (Executor option): the
+  /// GGUF's dflash.target_layers, llama.cpp's convention (the layers whose
+  /// inputs follow the checkpoint's target layers).
+  [[nodiscard]] const std::array<std::uint32_t, 5>& TargetLayers()
+      const noexcept {
+    return target_layers_;
+  }
+  [[nodiscard]] Feature feature() const noexcept { return feature_; }
+  /// The drafter's width (the target's hidden size), its features per
+  /// committed row (F16) and a cached window's row and total bytes.
+  [[nodiscard]] std::size_t Width() const noexcept { return width_; }
+  [[nodiscard]] std::size_t FeatureValues() const noexcept {
+    return target_layers_.size() * width_;
+  }
+  [[nodiscard]] std::size_t WindowRowBytes() const noexcept {
+    return width_ * sizeof(_Float16);
+  }
+  [[nodiscard]] std::size_t WindowBytes() const noexcept {
+    return WindowBytes(width_);
   }
   [[nodiscard]] std::size_t WeightBytes() const noexcept {
     return weight_bytes_;
   }
   /// Device bytes of one session's State.
-  [[nodiscard]] static std::size_t StateBytes() noexcept;
+  [[nodiscard]] std::size_t StateBytes() const noexcept;
   [[nodiscard]] bool NewState(State* st, std::string* error) const;
   static void FreeState(State& st) noexcept;
 
@@ -184,11 +211,11 @@ public:
   [[nodiscard]] bool HasSubset() const noexcept;
 
   /// Writes the context rows of committed positions [pos0, pos0 + n) from
-  /// their features (F16 [n][kFeatureValues]).
+  /// their features (F16 [n][FeatureValues()]).
   void Inject(hipStream_t s, State& st, const _Float16* feats, std::size_t pos0,
               int n);
-  /// The encoded context rows of `n` feature rows (F16 [n][2560] to `out`):
-  /// a window cached at an in-pass checkpoint.
+  /// The encoded context rows of `n` feature rows (F16 [n][Width()] to
+  /// `out`): a window cached at an in-pass checkpoint.
   void Encode(hipStream_t s, const _Float16* feats, int n, _Float16* out);
   /// Replaces the context with a restored window (State::pending rows of
   /// State::restore); a no-op without one.
@@ -201,7 +228,10 @@ private:
   explicit Dflash2(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
   std::size_t weight_bytes_ = 0;
-  /// The K/V rows of encoded context rows `c16` (F16 [n][2560]) at
+  std::size_t width_ = 0;
+  Feature feature_ = Feature::kStreamMean;
+  std::array<std::uint32_t, 5> target_layers_{};
+  /// The K/V rows of encoded context rows `c16` (F16 [n][Width()]) at
   /// positions [pos0, pos0 + n), and the rows themselves into the ring.
   void StoreContext(hipStream_t s, State& st, const _Float16* c16,
                     std::size_t pos0, int n, bool quantized);

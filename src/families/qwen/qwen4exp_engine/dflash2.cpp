@@ -15,7 +15,7 @@ namespace gufo::models::qwen4exp {
 namespace {
 void Check(hipError_t e, const char* what) {
   if (e != hipSuccess)
-    throw std::runtime_error(std::string("flash-next dflash2: ") + what + ": " +
+    throw std::runtime_error(std::string("dflash2: ") + what + ": " +
                              hipGetErrorString(e));
 }
 
@@ -23,7 +23,6 @@ using core::GgmlType;
 using core::GgufReader;
 using core::GgufTensorInfo;
 
-constexpr int kE = d2::kEmbd;
 constexpr int B = d2::kBlock;
 constexpr int S = Dflash2::kMaxSessions;
 // Rows per context GEMV pass. The GEMVs pick kernels by row count (Q4_K
@@ -33,10 +32,12 @@ constexpr int S = Dflash2::kMaxSessions;
 // a seeded request's drafts, do not depend on how its rows arrived.
 constexpr int kInjectRows = 8;
 // one session's attention split workspace (floats)
-constexpr std::size_t kAttnWs = static_cast<std::size_t>(d2::kHeads) *
-                                d2::kAttnSplits * B * (d2::kHead + 2);
-static_assert(d2::kFeat == static_cast<int>(Dflash2::kFeatureValues));
+std::size_t AttnWs(const d2::Shape& sh) {
+  return static_cast<std::size_t>(sh.heads) * d2::kAttnSplits * B *
+         (d2::kHead + 2);
+}
 static_assert(d2::kTableRows == static_cast<int>(Dflash2::kTableRows));
+static_assert(d2::kFeatures == 5);
 
 /// A K-quant weight matrix of the Q4_K_M recipe (Q4_K or Q6_K).
 struct Mat {
@@ -50,8 +51,10 @@ struct Dflash2::Impl {
   std::unique_ptr<GgufReader> reader;
   std::unique_ptr<::gufo::hip::WeightUpload> upload;
   Target target{};
+  d2::Shape sh{};  // the drafter's widths (a d2::kShapes entry)
   std::vector<void*> allocs;
   float theta = 1e4f, eps = 1e-6f, softcap = 0.f;
+  bool causal = false;  // dflash.attention.causal: block-causal attention
   int mask_id = 0;
   int head_rows = 0;
   void* head2 = nullptr;  // draft-only Q2_K copy of the target head
@@ -155,11 +158,16 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     if (r.FindTensor("selector_hidden.weight") == nullptr)
       throw std::runtime_error("not a DFlash2 GGUF (no candidate selector)");
     auto u32 = [&](const char* k) { return r.GetMetadataUint32(k); };
-    if (u32("dflash.block_count") != 5u ||
-        u32("dflash.embedding_length") != static_cast<unsigned>(kE) ||
-        u32("dflash.feed_forward_length") != static_cast<unsigned>(d2::kFf) ||
-        u32("dflash.attention.head_count") != 32u ||
-        u32("dflash.attention.head_count_kv") != 8u ||
+    auto dim = [&](const char* k) {
+      return static_cast<int>(u32(k).value_or(0));
+    };
+    D.sh = {.embd = dim("dflash.embedding_length"),
+            .heads = dim("dflash.attention.head_count"),
+            .kv_heads = dim("dflash.attention.head_count_kv"),
+            .ff = dim("dflash.feed_forward_length")};
+    const d2::Shape& sh = D.sh;
+    const int E = sh.embd;
+    if (u32("dflash.block_count") != 5u || !d2::KnownShape(sh) ||
         u32("dflash.block_size") != 8u ||
         u32("dflash.conv_kernel_size") != 2u ||
         u32("dflash.conv_group_size") != 16u ||
@@ -167,9 +175,15 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
         u32("dflash.selector_top_k") != 16u ||
         u32("dflash.attention.sliding_window") != kWindow)
       throw std::runtime_error("unsupported DFlash2 hyperparameters");
+    if (E != target.width)
+      throw std::runtime_error("DFlash2 width " + std::to_string(E) +
+                               " is not the target's hidden size " +
+                               std::to_string(target.width));
+    std::array<std::uint32_t, 5> layers{};
     {
-      // llama.cpp's convention: the target layers whose inputs are the
-      // features (incoai's completed layers 5..45, plus one)
+      // llama.cpp's convention: the target layers whose inputs follow the
+      // checkpoint's target layers (incoai's completed layers 5..45,
+      // RadixArk's 19..35, plus one)
       const auto* m = r.FindMetadata("dflash.target_layers");
       std::vector<std::int64_t> ids;
       if (m != nullptr) {
@@ -179,15 +193,31 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
                      std::get_if<std::vector<std::int64_t>>(&m->value))
           ids = *vi;
       }
-      const auto want = TargetLayers();
-      if (ids != std::vector<std::int64_t>(want.begin(), want.end()))
+      bool ok = ids.size() == layers.size();
+      for (std::size_t i = 0; ok && i < ids.size(); ++i) {
+        ok = ids[i] >= 1 && ids[i] < target.layers &&
+             (i == 0 || ids[i] > ids[i - 1]);
+        layers[i] = ok ? static_cast<std::uint32_t>(ids[i]) : 0;
+      }
+      if (!ok)
         throw std::runtime_error("unsupported DFlash2 target layers");
+    }
+    Feature feature = Feature::kStreamMean;
+    {
+      const std::string_view f =
+          r.GetMetadataString("dflash.target_feature").value_or("");
+      if (f == "hc_mixed")
+        feature = Feature::kMixedRead;
+      else if (!f.empty() && f != "stream_mean")
+        throw std::runtime_error("unsupported DFlash2 target feature " +
+                                 std::string(f));
     }
     D.theta = r.GetMetadataFloat32("dflash.rope.freq_base").value_or(1e4f);
     D.eps = r.GetMetadataFloat32("dflash.attention.layer_norm_rms_epsilon")
                 .value_or(1e-6f);
     D.softcap =
         r.GetMetadataFloat32("dflash.final_logit_softcapping").value_or(0.f);
+    D.causal = r.GetMetadataBool("dflash.attention.causal").value_or(false);
     const auto mask = r.GetMetadataUint32("tokenizer.ggml.mask_token_id");
     if (!mask || static_cast<int>(*mask) >= target.vocab)
       throw std::runtime_error("DFlash2 mask token outside the vocabulary");
@@ -225,10 +255,10 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
       return Mat{upload(*t), static_cast<int>(t->type)};
     };
     const std::uint64_t V = static_cast<std::uint64_t>(target.vocab);
-    D.fc = mat("fc.weight", kE, d2::kFeat);
-    D.enc_norm = f32("enc.output_norm.weight", kE);
-    D.out_norm = f32("output_norm.weight", kE);
-    D.sel_hidden = mat("selector_hidden.weight", d2::kRank, kE);
+    D.fc = mat("fc.weight", E, sh.feat());
+    D.enc_norm = f32("enc.output_norm.weight", E);
+    D.out_norm = f32("output_norm.weight", E);
+    D.sel_hidden = mat("selector_hidden.weight", d2::kRank, E);
     {
       const auto* p = r.FindTensor("selector_predecessor.weight");
       if (p == nullptr || p->ElementCount() != V * d2::kRank)
@@ -239,21 +269,21 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     for (int l = 0; l < kLayers; ++l) {
       const std::string b = "blk." + std::to_string(l) + ".";
       auto& Y = D.layer[l];
-      Y.attn_norm = f32(b + "attn_norm.weight", kE);
-      Y.ffn_norm = f32(b + "ffn_norm.weight", kE);
+      Y.attn_norm = f32(b + "attn_norm.weight", E);
+      Y.ffn_norm = f32(b + "ffn_norm.weight", E);
       Y.q_norm = f32(b + "attn_q_norm.weight", d2::kHead);
       Y.k_norm = f32(b + "attn_k_norm.weight", d2::kHead);
-      Y.wq = mat(b + "attn_q.weight", d2::kQ, kE);
-      Y.wk = mat(b + "attn_k.weight", d2::kKV, kE);
-      Y.wv = mat(b + "attn_v.weight", d2::kKV, kE);
-      Y.wo = mat(b + "attn_output.weight", kE, d2::kQ);
-      Y.wg = mat(b + "ffn_gate.weight", d2::kFf, kE);
-      Y.wu = mat(b + "ffn_up.weight", d2::kFf, kE);
-      Y.wd = mat(b + "ffn_down.weight", kE, d2::kFf);
-      Y.aconv_base = f32(b + "attn_conv_base", 4ull * kE);
-      Y.fconv_base = f32(b + "ffn_conv_base", 4ull * kE);
-      Y.aconv = mat(b + "attn_conv_proj.weight", d2::kConvCoef, kE);
-      Y.fconv = mat(b + "ffn_conv_proj.weight", d2::kConvCoef, kE);
+      Y.wq = mat(b + "attn_q.weight", sh.q(), E);
+      Y.wk = mat(b + "attn_k.weight", sh.kv(), E);
+      Y.wv = mat(b + "attn_v.weight", sh.kv(), E);
+      Y.wo = mat(b + "attn_output.weight", E, sh.q());
+      Y.wg = mat(b + "ffn_gate.weight", sh.ff, E);
+      Y.wu = mat(b + "ffn_up.weight", sh.ff, E);
+      Y.wd = mat(b + "ffn_down.weight", E, sh.ff);
+      Y.aconv_base = f32(b + "attn_conv_base", 4ull * E);
+      Y.fconv_base = f32(b + "ffn_conv_base", 4ull * E);
+      Y.aconv = mat(b + "attn_conv_proj.weight", sh.conv_coef(), E);
+      Y.fconv = mat(b + "ffn_conv_proj.weight", sh.conv_coef(), E);
     }
     if (D.upload) {
       std::string e;
@@ -263,54 +293,54 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
         throw std::runtime_error("weight upload: " + e);
     }
     constexpr std::size_t R = static_cast<std::size_t>(S) * B;
-    D.x = D.Alloc<float>(R * kE);
-    D.h = D.Alloc<float>(R * kE);
-    D.y = D.Alloc<float>(R * kE);
-    D.h16 = D.Alloc<_Float16>(R * kE);
-    D.hc16 = D.Alloc<_Float16>(R * kE);
-    D.a16 = D.Alloc<_Float16>(R * d2::kFf);
-    D.q = D.Alloc<float>(R * d2::kQ);
-    D.o16 = D.Alloc<_Float16>(R * d2::kQ);
+    D.x = D.Alloc<float>(R * E);
+    D.h = D.Alloc<float>(R * E);
+    D.y = D.Alloc<float>(R * E);
+    D.h16 = D.Alloc<_Float16>(R * E);
+    D.hc16 = D.Alloc<_Float16>(R * E);
+    D.a16 = D.Alloc<_Float16>(R * sh.ff);
+    D.q = D.Alloc<float>(R * sh.q());
+    D.o16 = D.Alloc<_Float16>(R * sh.q());
     D.succ_f = D.Alloc<float>(R * d2::kTopK * d2::kRank);
     D.pred_f = D.Alloc<float>(R * d2::kTopK * d2::kRank);
     D.panc_f = D.Alloc<float>(static_cast<std::size_t>(S) * d2::kRank);
-    D.k = D.Alloc<float>(R * d2::kKV);
-    D.v = D.Alloc<float>(R * d2::kKV);
-    D.g = D.Alloc<float>(R * d2::kFf);
-    D.u = D.Alloc<float>(R * d2::kFf);
-    D.coef = D.Alloc<float>(R * d2::kConvCoef);
+    D.k = D.Alloc<float>(R * sh.kv());
+    D.v = D.Alloc<float>(R * sh.kv());
+    D.g = D.Alloc<float>(R * sh.ff);
+    D.u = D.Alloc<float>(R * sh.ff);
+    D.coef = D.Alloc<float>(R * sh.conv_coef());
     D.hid = D.Alloc<float>(R * d2::kRank);
     D.logits = D.Alloc<float>(R * static_cast<std::size_t>(D.head_rows));
     D.head2 =
-        D.Alloc<char>(static_cast<std::size_t>(D.head_rows) * (kE / 256) * 84);
-    d2::Q8ToQ2K(nullptr, target.output, D.head_rows, kE, D.head2);
+        D.Alloc<char>(static_cast<std::size_t>(D.head_rows) * (E / 256) * 84);
+    d2::Q8ToQ2K(nullptr, target.output, D.head_rows, E, D.head2);
     D.cand_v = D.Alloc<float>(R * d2::kShortlist);
     D.cand_x = D.Alloc<float>(R * d2::kShortlist);
     D.cand_i = D.Alloc<int>(R * d2::kShortlist);
     D.tab_x = D.Alloc<float>(R * d2::kTableRows);
-    D.wsa = D.Alloc<float>(static_cast<std::size_t>(S) * kAttnWs);
+    D.wsa = D.Alloc<float>(static_cast<std::size_t>(S) * AttnWs(sh));
     D.tk_ws =
         D.Alloc<float>(d2::TopKWorkspace(static_cast<int>(R), D.head_rows));
     D.tk_vals = D.Alloc<float>(R * d2::kTopK);
     D.tk_ids = D.Alloc<int>(R * d2::kTopK);
-    D.mask = D.Alloc<float>(kE);
+    D.mask = D.Alloc<float>(E);
     D.d_anchor = D.Alloc<int>(S);
     D.d_pos = D.Alloc<int>(S);
     D.d_tok = D.Alloc<int>(R);
     D.d_conf = D.Alloc<float>(R);
     D.d_mass = D.Alloc<unsigned>(R * d2::kTopK);
-    // GEMV activation scratch: 64 rows of up to kFeat inputs
+    // GEMV activation scratch: 64 rows of up to feat() inputs
     const std::size_t qrows = 64;
-    D.qa = D.Alloc<char>(qrows * d2::kFeat);
-    D.qs = D.Alloc<float>(qrows * (d2::kFeat / 32));
-    D.xs = D.Alloc<float>(qrows * (d2::kFeat / 32));
-    D.xs16 = D.Alloc<float>(qrows * (d2::kFeat / 16));
-    D.c16 = D.Alloc<_Float16>(static_cast<std::size_t>(kInjectRows) * kE);
-    D.c = D.Alloc<float>(static_cast<std::size_t>(kInjectRows) * kE);
+    D.qa = D.Alloc<char>(qrows * sh.feat());
+    D.qs = D.Alloc<float>(qrows * (sh.feat() / 32));
+    D.xs = D.Alloc<float>(qrows * (sh.feat() / 32));
+    D.xs16 = D.Alloc<float>(qrows * (sh.feat() / 16));
+    D.c16 = D.Alloc<_Float16>(static_cast<std::size_t>(kInjectRows) * E);
+    D.c = D.Alloc<float>(static_cast<std::size_t>(kInjectRows) * E);
     D.kraw = D.Alloc<float>(static_cast<std::size_t>(kLayers) * kInjectRows *
-                            d2::kKV);
+                            sh.kv());
     D.vraw = D.Alloc<float>(static_cast<std::size_t>(kLayers) * kInjectRows *
-                            d2::kKV);
+                            sh.kv());
     Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in), 2 * S * sizeof(int)),
           "pinned");
     D.h_out_bytes = R * (2 * sizeof(int) + d2::kTopK * 2 * sizeof(int));
@@ -319,12 +349,15 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     // The mask row: the target's embedding of the mask token.
     Check(hipMemcpy(D.d_anchor, &D.mask_id, sizeof(int), hipMemcpyHostToDevice),
           "mask");
-    d2::EmbedRow(nullptr, target.token_embd, D.d_anchor, D.mask);
+    d2::EmbedRow(nullptr, sh, target.token_embd, D.d_anchor, D.mask);
     Check(hipDeviceSynchronize(), "mask");
     for (const auto& region : D.reader->GetMappedRegions())
       ::gufo::platform::ReleaseMappedPages(region.data, region.size);
     std::unique_ptr<Dflash2> out(new Dflash2(std::move(ip)));
     out->weight_bytes_ = total;
+    out->width_ = static_cast<std::size_t>(E);
+    out->feature_ = feature;
+    out->target_layers_ = layers;
     return out;
   } catch (const std::exception& e) {
     if (error)
@@ -333,10 +366,10 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
   }
 }
 
-std::size_t Dflash2::StateBytes() noexcept {
-  return static_cast<std::size_t>(kLayers) * 2 * kRingRows * d2::kKV *
+std::size_t Dflash2::StateBytes() const noexcept {
+  return static_cast<std::size_t>(kLayers) * 2 * kRingRows * impl_->sh.kv() *
              sizeof(_Float16) +
-         (kRingRows + kWindow) * kWindowRowBytes +
+         (kRingRows + kWindow) * WindowRowBytes() +
          kTableRows * sizeof(std::int32_t);
 }
 
@@ -347,7 +380,7 @@ bool Dflash2::HasSubset() const noexcept {
 void Dflash2::SetTable(hipStream_t s, State& st, std::size_t at,
                        std::span<const std::int32_t> ids) {
   if (at + ids.size() > kTableRows)
-    throw std::runtime_error("flash-next dflash2: table overflow");
+    throw std::runtime_error("dflash2: table overflow");
   if (!ids.empty()) {
     std::copy(ids.begin(), ids.end(), st.host_table + at);
     Check(hipMemcpyAsync(st.table + at, st.host_table + at, ids.size() * 4,
@@ -365,14 +398,15 @@ bool Dflash2::NewState(State* st, std::string* error) const {
     return false;
   }
   auto* base = static_cast<_Float16*>(p);
-  const std::size_t ring = kRingRows * d2::kKV;
+  const std::size_t ring = kRingRows * impl_->sh.kv();
   for (int l = 0; l < kLayers; ++l) {
     st->k[l] = base + (2 * l) * ring;
     st->v[l] = base + (2 * l + 1) * ring;
   }
+  st->width = width_;
   st->ctx = base + 2 * kLayers * ring;
-  st->restore = st->ctx + kRingRows * kE;
-  st->table = reinterpret_cast<std::int32_t*>(st->restore + kWindow * kE);
+  st->restore = st->ctx + kRingRows * width_;
+  st->table = reinterpret_cast<std::int32_t*>(st->restore + kWindow * width_);
   if (hipHostMalloc(reinterpret_cast<void**>(&st->host_table),
                     kTableRows * sizeof(std::int32_t)) != hipSuccess) {
     (void)hipFree(p);
@@ -421,10 +455,10 @@ Dflash2::Window Dflash2::LiveWindow(const State& st) noexcept {
   w.header.end = st.valid;
   const std::size_t r0 = lo % kRingRows;
   const std::size_t head = std::min(rows, kRingRows - r0);
-  w.data[0] = st.ctx + r0 * kE;
-  w.bytes[0] = head * kWindowRowBytes;
+  w.data[0] = st.ctx + r0 * st.width;
+  w.bytes[0] = head * st.width * sizeof(_Float16);
   w.data[1] = st.ctx;
-  w.bytes[1] = (rows - head) * kWindowRowBytes;
+  w.bytes[1] = (rows - head) * st.width * sizeof(_Float16);
   return w;
 }
 
@@ -436,23 +470,25 @@ void Dflash2::AwaitStored(const State& st) {
 void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
                            std::size_t pos0, int n, bool quantized) {
   Impl& D = *impl_;
+  const d2::Shape& sh = D.sh;
+  const int E = sh.embd;
   Mat w[2 * kLayers];
   int mm[2 * kLayers];
   float* y[2 * kLayers];
-  const std::size_t kv = static_cast<std::size_t>(kInjectRows) * d2::kKV;
+  const std::size_t kv = static_cast<std::size_t>(kInjectRows) * sh.kv();
   for (int l = 0; l < kLayers; ++l) {
     w[2 * l] = D.layer[l].wk;
     w[2 * l + 1] = D.layer[l].wv;
-    mm[2 * l] = mm[2 * l + 1] = d2::kKV;
+    mm[2 * l] = mm[2 * l + 1] = sh.kv();
     y[2 * l] = D.kraw + l * kv;
     y[2 * l + 1] = D.vraw + l * kv;
   }
   for (int done = 0; done < n; done += kInjectRows) {
     const int m = std::min(n - done, kInjectRows);
-    const _Float16* c = c16 + static_cast<std::size_t>(done) * kE;
+    const _Float16* c = c16 + static_cast<std::size_t>(done) * E;
     const int p = static_cast<int>(pos0 + static_cast<std::size_t>(done));
     // every layer's K and V of the same rows, quantized once
-    D.Gemv(s, 2 * kLayers, w, mm, kE, c, y, m, quantized && n <= kInjectRows);
+    D.Gemv(s, 2 * kLayers, w, mm, E, c, y, m, quantized && n <= kInjectRows);
     d2::KvStore5Args ka{};
     for (int l = 0; l < kLayers; ++l) {
       ka.k[l] = D.kraw + l * kv;
@@ -462,13 +498,13 @@ void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
       ka.vc[l] = st.v[l];
       ka.cap[l] = static_cast<int>(kRingRows);
     }
-    ka.ld = d2::kKV;
+    ka.ld = sh.kv();
     ka.pos0 = p;
     ka.n = m;
     ka.theta = D.theta;
     ka.eps = D.eps;
-    d2::KvStore5(s, ka);
-    d2::StoreRing(s, c, st.ctx, static_cast<int>(kRingRows), p, m);
+    d2::KvStore5(s, sh, ka);
+    d2::StoreRing(s, sh, c, st.ctx, static_cast<int>(kRingRows), p, m);
   }
   // Context rows are queued between passes, never inside a graph capture.
   if (n > 0)
@@ -478,6 +514,8 @@ void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
 void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
                      std::size_t pos0, int n) {
   Impl& D = *impl_;
+  const d2::Shape& sh = D.sh;
+  const int E = sh.embd;
   if (n <= 0)
     return;
   // a gap (or a rewrite reaching back past the ring's slack): the context
@@ -487,10 +525,10 @@ void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
     st.first = pos0;
   for (int done = 0; done < n; done += kInjectRows) {
     const int m = std::min(n - done, kInjectRows);
-    D.Gemv(s, D.fc, kE, d2::kFeat,
-           feats + static_cast<std::size_t>(done) * d2::kFeat, D.c, m);
+    D.Gemv(s, D.fc, E, sh.feat(),
+           feats + static_cast<std::size_t>(done) * sh.feat(), D.c, m);
     // the encoded rows, and their int8 copy for the K/V projections
-    d2::RmsNorm(s, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, D.Kq());
+    d2::RmsNorm(s, sh, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, D.Kq());
     StoreContext(s, st, D.c16, pos0 + static_cast<std::size_t>(done), m, true);
   }
   st.valid = pos0 + static_cast<std::size_t>(n);
@@ -499,12 +537,14 @@ void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
 void Dflash2::Encode(hipStream_t s, const _Float16* feats, int n,
                      _Float16* out) {
   Impl& D = *impl_;
+  const d2::Shape& sh = D.sh;
+  const int E = sh.embd;
   for (int done = 0; done < n; done += kInjectRows) {
     const int m = std::min(n - done, kInjectRows);
-    D.Gemv(s, D.fc, kE, d2::kFeat,
-           feats + static_cast<std::size_t>(done) * d2::kFeat, D.c, m);
-    d2::RmsNorm(s, D.c, D.enc_norm, nullptr,
-                out + static_cast<std::size_t>(done) * kE, m, D.eps);
+    D.Gemv(s, D.fc, E, sh.feat(),
+           feats + static_cast<std::size_t>(done) * sh.feat(), D.c, m);
+    d2::RmsNorm(s, sh, D.c, D.enc_norm, nullptr,
+                out + static_cast<std::size_t>(done) * E, m, D.eps);
   }
 }
 
@@ -521,9 +561,11 @@ void Dflash2::Rebuild(hipStream_t s, State& st) {
 
 void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
   Impl& D = *impl_;
+  const d2::Shape& sh = D.sh;
+  const int E = sh.embd;
   const int ns = static_cast<int>(req.size());
   if (ns < 1 || ns > kMaxSessions)
-    throw std::runtime_error("flash-next dflash2: bad proposal batch");
+    throw std::runtime_error("dflash2: bad proposal batch");
   int nmax = 0;
   for (int g = 0; g < ns; ++g) {
     req[g].n = std::clamp(req[g].n, 0, kMaxDraft);
@@ -541,30 +583,30 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
   const int rows = B * ns;
   // Every matrix is a K-quant: each producer writes the int8 copy its
   // consumer reads, no F16 copies.
-  d2::Embed(s, D.target.token_embd, D.d_anchor, D.mask, D.layer[0].attn_norm,
-            D.x, D.h, nullptr, ns, D.eps, D.Kq());
+  d2::Embed(s, sh, D.target.token_embd, D.d_anchor, D.mask,
+            D.layer[0].attn_norm, D.x, D.h, nullptr, ns, D.eps, D.Kq());
   for (int l = 0; l < kLayers; ++l) {
     const auto& Y = D.layer[l];
     // attention, wrapped in the attention convolution
-    D.Gemv(s, Y.aconv, d2::kConvCoef, kE, D.h16, D.coef, rows, true);
-    d2::DynConv(s, D.h, D.coef, Y.aconv_base, 0, nullptr, nullptr, rows,
+    D.Gemv(s, Y.aconv, sh.conv_coef(), E, D.h16, D.coef, rows, true);
+    d2::DynConv(s, sh, D.h, D.coef, Y.aconv_base, 0, nullptr, nullptr, rows,
                 D.Kq());
     {
       const Mat w[3] = {Y.wq, Y.wk, Y.wv};
-      const int m[3] = {d2::kQ, d2::kKV, d2::kKV};
+      const int m[3] = {sh.q(), sh.kv(), sh.kv()};
       float* y[3] = {D.q, D.k, D.v};
-      D.Gemv(s, 3, w, m, kE, D.a16, y, rows, true);
+      D.Gemv(s, 3, w, m, E, D.a16, y, rows, true);
     }
-    d2::QkNormRope(s, D.q, D.k, Y.q_norm, Y.k_norm, D.d_pos, D.theta, D.eps,
+    d2::QkNormRope(s, sh, D.q, D.k, Y.q_norm, Y.k_norm, D.d_pos, D.theta, D.eps,
                    ns);
     d2::AttnBatch ab{};
     ab.count = ns;
     for (int g = 0; g < ns; ++g) {
       const State& st = *req[g].st;
       d2::AttnArgs& aa = ab.a[g];
-      aa.q = D.q + row(g) * d2::kQ;
-      aa.k = D.k + row(g) * d2::kKV;
-      aa.v = D.v + row(g) * d2::kKV;
+      aa.q = D.q + row(g) * sh.q();
+      aa.k = D.k + row(g) * sh.kv();
+      aa.v = D.v + row(g) * sh.kv();
       aa.kc = st.k[l];
       aa.vc = st.v[l];
       aa.cap = static_cast<int>(kRingRows);
@@ -572,33 +614,34 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
       // block row 0 sees keys within kWindow - 1 positions
       aa.window = static_cast<int>(kWindow) - 1;
       aa.first = static_cast<int>(st.first);
-      aa.ws = D.wsa + static_cast<std::size_t>(g) * kAttnWs;
+      aa.ws = D.wsa + static_cast<std::size_t>(g) * AttnWs(sh);
       aa.out16 = nullptr;
       aa.kq = D.Kq();  // the wo input's int8 copy (session g's rows)
       const int pos_i = static_cast<int>(req[g].pos);
       const int lo = std::max(aa.first, std::max(0, pos_i - aa.window));
       aa.nsplits = d2::AttnSplits(std::max(0, pos_i - lo) + B);
       aa.row0 = static_cast<int>(row(g));
+      aa.causal = D.causal;
     }
-    d2::Attn(s, ab);
-    D.Gemv(s, Y.wo, kE, d2::kQ, D.o16, D.y, rows, true);
-    d2::ConvAddNorm(s, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h, nullptr,
-                    rows, D.eps, D.Kq());
+    d2::Attn(s, sh, ab);
+    D.Gemv(s, Y.wo, E, sh.q(), D.o16, D.y, rows, true);
+    d2::ConvAddNorm(s, sh, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h,
+                    nullptr, rows, D.eps, D.Kq());
     // MLP, wrapped in the MLP convolution
-    D.Gemv(s, Y.fconv, d2::kConvCoef, kE, D.h16, D.coef, rows, true);
-    d2::DynConv(s, D.h, D.coef, Y.fconv_base, 0, nullptr, nullptr, rows,
+    D.Gemv(s, Y.fconv, sh.conv_coef(), E, D.h16, D.coef, rows, true);
+    d2::DynConv(s, sh, D.h, D.coef, Y.fconv_base, 0, nullptr, nullptr, rows,
                 D.Kq());
     {
       const Mat w[2] = {Y.wg, Y.wu};
-      const int m[2] = {d2::kFf, d2::kFf};
+      const int m[2] = {sh.ff, sh.ff};
       float* y[2] = {D.g, D.u};
-      D.Gemv(s, 2, w, m, kE, D.a16, y, rows, true);
+      D.Gemv(s, 2, w, m, E, D.a16, y, rows, true);
     }
-    d2::Swiglu(s, D.g, D.u, nullptr, rows * d2::kFf, D.Kq());
-    D.Gemv(s, Y.wd, kE, d2::kFf, D.a16, D.y, rows, true);
+    d2::Swiglu(s, sh, D.g, D.u, nullptr, rows * sh.ff, D.Kq());
+    D.Gemv(s, Y.wd, E, sh.ff, D.a16, D.y, rows, true);
     // the last norm writes F16 rows for the head (compacted below)
     const bool last = l + 1 == kLayers;
-    d2::ConvAddNorm(s, D.y, D.coef, Y.fconv_base, D.x,
+    d2::ConvAddNorm(s, sh, D.y, D.coef, Y.fconv_base, D.x,
                     last ? D.out_norm : D.layer[l + 1].attn_norm, D.h,
                     last ? D.h16 : nullptr, rows, D.eps,
                     last ? d2::KqOut{} : D.Kq());
@@ -611,13 +654,13 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     off[g] = hrows;
     hrows += req[g].n;
   }
-  const _Float16* hh = D.h16 + kE;  // one session: rows 1..n of its block
+  const _Float16* hh = D.h16 + E;  // one session: rows 1..n of its block
   if (ns > 1) {
     for (int g = 0; g < ns; ++g)
       if (req[g].n > 0)
-        Check(hipMemcpyAsync(D.hc16 + static_cast<std::size_t>(off[g]) * kE,
-                             D.h16 + (row(g) + 1) * kE,
-                             static_cast<std::size_t>(req[g].n) * kE * 2,
+        Check(hipMemcpyAsync(D.hc16 + static_cast<std::size_t>(off[g]) * E,
+                             D.h16 + (row(g) + 1) * E,
+                             static_cast<std::size_t>(req[g].n) * E * 2,
                              hipMemcpyDeviceToDevice, s),
               "head rows");
     hh = D.hc16;
@@ -633,10 +676,10 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     float* y = D.logits;
     const int m = subset ? D.target.prefix : D.head_rows;
     const int n = subset ? D.target.prefix : D.target.vocab;
-    d2::GemvK(s, 10, 1, &w, &m, kE, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16);
+    d2::GemvK(s, 10, 1, &w, &m, E, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16);
     d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
              d2::kShortlist);
-    d2::Rescore(s, D.target.output, hh, D.cand_i, hrows, D.cand_x);
+    d2::Rescore(s, sh, D.target.output, hh, D.cand_i, hrows, D.cand_x);
     if (subset) {
       d2::TableBatch tb{};
       for (int g = 0; g < ns; ++g)
@@ -646,7 +689,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
               .count = static_cast<int>(req[g].st->table_count),
               .row0 = off[g],
               .rows = req[g].n};
-      d2::RescoreTable(s, D.target.output, hh, tb, D.tab_x);
+      d2::RescoreTable(s, sh, D.target.output, hh, tb, D.tab_x);
       d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows, D.tk_vals,
                            D.tk_ids);
     } else {
@@ -654,7 +697,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     }
   }
   // the selector's GEMV reads the Q2_K head's int8 copy of the rows
-  D.Gemv(s, D.sel_hidden, d2::kRank, kE, hh, D.hid, hrows, true);
+  D.Gemv(s, D.sel_hidden, d2::kRank, E, hh, D.hid, hrows, true);
   d2::DequantRows256(s, D.scb.type, D.scb.w, D.tk_ids, hrows * d2::kTopK,
                      D.succ_f);
   d2::DequantRows256(s, D.pcb.type, D.pcb.w, D.tk_ids, hrows * d2::kTopK,
