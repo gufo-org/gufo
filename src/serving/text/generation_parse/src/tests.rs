@@ -315,6 +315,22 @@ fn repeating_reasoning_after_a_tool_call_reaches_the_client() {
 }
 
 #[test]
+fn padded_reasoning_before_a_tool_call_keeps_the_later_thought_whole() {
+    for mode in [Mode::Plain, Mode::ToolOnly] {
+        let mut config = config(Initial::Auto, ToolChoice::Auto, true);
+        config.mode = mode;
+        config.reasoning.repeats = true;
+        let (out, error) = check(
+            &config,
+            "<think> Plan. </think>x<think>\n Again. \n</think><call:weather>city=«Paris»;</call><think>After.</think>",
+        );
+        assert_eq!(error, None);
+        assert!(out[0].ends_with(r#"\n Again. \nAfter.""#), "{out:?}");
+        assert!(out[3].ends_with(r#"Again.After.""#), "{out:?}");
+    }
+}
+
+#[test]
 fn without_repeating_reasoning_a_later_opener_stays_content() {
     let (out, error) = check(
         &config(Initial::Auto, ToolChoice::Auto, false),
