@@ -947,8 +947,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     static fn::Stages gguf_stages;
     e->stages_ = options.stages != nullptr ? options.stages : &gguf_stages;
     // An extension's stages may read the recurrent state themselves.
-    e->lazy_rollback_ = options.stages == nullptr ||
-                        typeid(*options.stages) == typeid(fn::Stages);
+    e->lazy_rollback_ =
+        options.stages == nullptr ||
+        typeid(*options.stages) == typeid(fn::Stages) ||
+        (options.stages->Hooks() & fn::kDefaultRecurrentState) != 0;
     e->stage_impl_.executor = e.get();
     const auto& layers = model.layers();
     e->stage_layers_.reserve(layers.size());

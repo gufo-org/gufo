@@ -18,6 +18,10 @@ const I4rExperts* State(const Tensor& t) {
 
 class DefaultWithI4r final : public Stages {
 public:
+  [[nodiscard]] std::uint32_t Hooks() const override {
+    return kDefaultRecurrentState;
+  }
+
   std::size_t ScratchBytes(const Limits& limits) const override {
     for (const Layer& layer : limits.layers) {
       const Tensor gate = layer.tensor(TensorId::kFfnGateExps);
