@@ -1067,9 +1067,11 @@ __launch_bounds__(256) __global__
   // a stage computes from one while the next stage loads into the other.
   // Activations pass through registers into LDS before each stage.
   uint4 w_codes[2][BK];
-  std::uint32_t w_head[2][BK];  ///< Q8_0: d; Q5_1: d | m; Q5_K: scale | bias
-  std::uint32_t w_high[2][BK];  ///< Q5_1: the block's high-bit word; Q5_K:
-                                ///< this lane's half, as Q5_1's half
+  std::uint32_t w_head[2][BK];  ///< Q8_0: d; Q5_1: d | m
+  std::uint32_t w_high[2][BK];  ///< Q5_1: the block's high-bit word
+  uint4 q5k_h[kQ5K ? 2 : 1];
+  uint4 q5k_qh[kQ5K ? 2 : 1];
+  uint4 q5k_c[kQ5K ? 2 : 1];
   // Padding tokens keep whatever their slots held: their columns are never
   // stored, and WMMA columns do not mix.
   uint4 a_data[kActFetch];
@@ -1077,18 +1079,56 @@ __launch_bounds__(256) __global__
   for (int i = 0; i < kActFetch; ++i)
     a_data[i] = make_uint4(0u, 0u, 0u, 0u);
   const auto fetch_stage = [&]<int S>(int kb0) {
+    if constexpr (kQ5K) {
+      // Superblock: d, dmin, 12 scale/min bytes | 32 high-bit bytes |
+      // 128 code bytes; kb0 and kb0 + 1 share the same 32-byte nibble group.
+      const int sb32 = kb0 % 8;
+      const auto* sb = reinterpret_cast<const uint4*>(
+          w_row + static_cast<std::size_t>(kb0 / 8) * kQ5KBlockBytes);
+      q5k_h[S] = sb[0];
+      q5k_qh[S] = sb[1 + f_c];
+      q5k_c[S] = sb[3 + (sb32 / 2) * 2 + f_c];
+    } else {
 #pragma unroll
-    for (int b = 0; b < BK; ++b) {
+      for (int b = 0; b < BK; ++b) {
+        const std::uint8_t* blk = w_row + ((kb0 + b) * kBlockBytes);
+        if constexpr (kQ5) {
+          const uint2 head = *reinterpret_cast<const uint2*>(blk);
+          w_head[S][b] = head.x;
+          w_high[S][b] = head.y;
+          w_codes[S][b] = *reinterpret_cast<const uint4*>(blk + 8);
+        } else {
+          w_head[S][b] = *reinterpret_cast<const std::uint16_t*>(blk);
+          __builtin_memcpy(&w_codes[S][b], blk + 2 + (16 * f_c), 16);
+        }
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < kActFetch; ++i) {
+      if (a_src[i] != nullptr)
+        a_data[i] = *reinterpret_cast<const uint4*>(a_src[i] + (kb0 * 32));
+    }
+  };
+
+  v8f acc[kTokTiles];
+#pragma unroll
+  for (int j = 0; j < kTokTiles; ++j)
+    acc[j] = v8f{0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+
+  constexpr float kMagic = kQ5 || kQ5K ? -1024.0F : -1152.0F;
+  const __half2 magic = __floats2half2_rn(kMagic, kMagic);
+  const auto compute_stage = [&]<int S>(int kb0) {
+#pragma unroll
+    for (int kb = 0; kb < BK; ++kb) {
+      // This lane's K16 half of the row's block, as RoutedF16GEMMKernel
+      // forms it: (scale, bias) = (d, 0) for Q8_0, (d, m) for Q5_1.
+      std::uint32_t scale_bias;
+      std::uint32_t q5k_high = 0;
+      uint4 c;
       if constexpr (kQ5K) {
-        // Superblock: d, dmin, 12 scale/min bytes | 32 high-bit bytes |
-        // 128 code bytes, two K32 blocks per 32 bytes (low, high nibbles).
-        const int kb = kb0 + b;
-        const int sb32 = kb % 8;
-        const auto* sb = reinterpret_cast<const uint4*>(
-            w_row + static_cast<std::size_t>(kb / 8) * kQ5KBlockBytes);
-        const uint4 h = sb[0];
-        const uint4 qh = sb[1 + f_c];
-        const uint4 codes = sb[3 + (sb32 / 2) * 2 + f_c];
+        const int sb32 = (kb0 % 8) + kb;
+        const uint4 h = q5k_h[S];
+        const uint4 qh = q5k_qh[S];
         const unsigned shift = 8U * (static_cast<unsigned>(sb32) & 3U);
         const std::uint32_t scale_byte = h.y >> shift;
         const std::uint32_t min_byte = h.z >> shift;
@@ -1107,58 +1147,25 @@ __launch_bounds__(256) __global__
             row_live ? __low2float(dm) * static_cast<float>(sc) : 0.0F;
         const float offset =
             row_live ? __high2float(dm) * static_cast<float>(mn) : 0.0F;
-        w_head[S][b] = __builtin_bit_cast(std::uint32_t,
-                                          __floats2half2_rn(scale, -offset));
+        scale_bias = __builtin_bit_cast(std::uint32_t,
+                                        __floats2half2_rn(scale, -offset));
         const std::uint32_t qhw[4] = {qh.x, qh.y, qh.z, qh.w};
-        std::uint32_t high = 0;
 #pragma unroll
         for (int i = 0; i < 4; ++i)
-          high |= GatherBit(qhw[i], sb32) << (4 * i);
-        // Nibble select folded in: codes keep only this block's nibbles.
-        const unsigned nib_shift = 4U * (static_cast<unsigned>(sb32) & 1U);
-        w_high[S][b] = high;
-        w_codes[S][b] = make_uint4((codes.x >> nib_shift) & 0x0F0F0F0FU,
-                                   (codes.y >> nib_shift) & 0x0F0F0F0FU,
-                                   (codes.z >> nib_shift) & 0x0F0F0F0FU,
-                                   (codes.w >> nib_shift) & 0x0F0F0F0FU);
-        continue;
-      }
-      const std::uint8_t* blk = w_row + ((kb0 + b) * kBlockBytes);
-      if constexpr (kQ5) {
-        const uint2 head = *reinterpret_cast<const uint2*>(blk);
-        w_head[S][b] = head.x;
-        w_high[S][b] = head.y;
-        w_codes[S][b] = *reinterpret_cast<const uint4*>(blk + 8);
+          q5k_high |= GatherBit(qhw[i], sb32) << (4 * i);
+        const unsigned nib_shift = 4U * static_cast<unsigned>(kb);
+        const uint4 codes = q5k_c[S];
+        c = make_uint4((codes.x >> nib_shift) & 0x0F0F0F0FU,
+                       (codes.y >> nib_shift) & 0x0F0F0F0FU,
+                       (codes.z >> nib_shift) & 0x0F0F0F0FU,
+                       (codes.w >> nib_shift) & 0x0F0F0F0FU);
       } else {
-        w_head[S][b] = *reinterpret_cast<const std::uint16_t*>(blk);
-        __builtin_memcpy(&w_codes[S][b], blk + 2 + (16 * f_c), 16);
+        scale_bias = kQ5 ? w_head[S][kb] : (row_live ? w_head[S][kb] : 0U);
+        c = w_codes[S][kb];
       }
-    }
-#pragma unroll
-    for (int i = 0; i < kActFetch; ++i) {
-      if (a_src[i] != nullptr)
-        a_data[i] = *reinterpret_cast<const uint4*>(a_src[i] + (kb0 * 32));
-    }
-  };
-
-  v8f acc[kTokTiles];
-#pragma unroll
-  for (int j = 0; j < kTokTiles; ++j)
-    acc[j] = v8f{0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
-
-  constexpr float kMagic = kQ5 || kQ5K ? -1024.0F : -1152.0F;
-  const __half2 magic = __floats2half2_rn(kMagic, kMagic);
-  const auto compute_stage = [&]<int S>() {
-#pragma unroll
-    for (int kb = 0; kb < BK; ++kb) {
-      // This lane's K16 half of the row's block, as RoutedF16GEMMKernel
-      // forms it: (scale, bias) = (d, 0) for Q8_0, (d, m) for Q5_1.
-      const std::uint32_t scale_bias =
-          kQ5 || kQ5K ? w_head[S][kb] : (row_live ? w_head[S][kb] : 0U);
       const __half2 sb = __builtin_bit_cast(__half2, scale_bias);
       const __half2 scale2 = __low2half2(sb);
       const __half2 bias2 = __high2half2(sb);
-      const uint4 c = w_codes[S][kb];
       const std::uint32_t words[4] = {c.x, c.y, c.z, c.w};
       __half2 h[8];
 #pragma unroll
@@ -1168,7 +1175,7 @@ __launch_bounds__(256) __global__
           nib = ((words[i] >> (4U * f_c)) & 0x0F0F0F0FU) |
                 SpreadHighBits((w_high[S][kb] >> (16 * f_c + 4 * i)) & 0xFU);
         } else if constexpr (kQ5K) {
-          nib = words[i] | SpreadHighBits((w_high[S][kb] >> (4 * i)) & 0xFU);
+          nib = words[i] | SpreadHighBits((q5k_high >> (4 * i)) & 0xFU);
         } else {
           nib = words[i] ^ 0x80808080U;
         }
@@ -1213,7 +1220,8 @@ __launch_bounds__(256) __global__
     __syncthreads();
     if (kb0 + BK < num_kb)
       fetch_stage.template operator()<1 - S>(kb0 + BK);
-    compute_stage.template operator()<S>();
+    __builtin_amdgcn_sched_barrier(0);
+    compute_stage.template operator()<S>(kb0);
     __syncthreads();
   };
   fetch_stage.template operator()<0>(0);
