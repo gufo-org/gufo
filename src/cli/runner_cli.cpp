@@ -90,7 +90,8 @@ bool LoadBackend(server::InferenceBackend* backend, const Options& opt,
                  std::chrono::steady_clock::time_point start) {
   std::string error;
   const bool loaded = backend->load(
-      opt.model_path, &error, 0, 1, {}, {}, {}, vision_model, {}, false,
+      opt.model_path, &error, opt.max_context, 1, {}, {}, {}, vision_model, {},
+      false,
       [&](const ext::TextProvider& provider, const core::GgufReader*,
           ext::TextRunnerOptions* options, std::string* message) {
         return PrepareRunnerOptions(opt, provider, options, message);

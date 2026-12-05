@@ -196,6 +196,7 @@ TextCommandLine TextCommandLineOf(const GufoCliTextRequest& request) {
   TextCommandLine line;
   auto& options = line.options;
   options.model_path = Native(request.model);
+  Set(request.max_context, &options.max_context);
   options.vision_model_path = Native(request.mmproj);
   options.image_paths = Strings(request.images, request.image_count);
   options.add_vision_id = request.add_vision_id;
