@@ -62,6 +62,7 @@ void Set(const GufoCliFloat& option, float* target);
 void Set(const GufoCliString& option, std::string* target);
 void Set(const GufoCliString& option, std::filesystem::path* target);
 // The sampling options set, and which ones the command line supplied.
+ext::TextLoraOptions TextLoraOf(const GufoCliLora& options);
 void SetSampling(const GufoCliSampling& options,
                  sampling::SamplingConfig* config,
                  sampling::SamplingOverrides* supplied);

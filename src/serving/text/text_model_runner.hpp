@@ -22,6 +22,7 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/serving/text/continuation_types.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
+#include "src/serving/text/text_lora.hpp"
 #include "src/serving/text/text_publication_wait.hpp"
 
 namespace gufo::server {
@@ -232,7 +233,7 @@ public:
       bool reuse_prompt = true, std::size_t cache_prefix_tokens = 0,
       bool stop_at_eos = true, bool persist = true,
       StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0);
+      std::uint64_t waited_checkpoint = 0, RequestLora lora = {});
 
   /// Whether sessions share their demand-mapped state (#715): more sessions
   /// are configured at full context than fit at once. Each request then
@@ -289,8 +290,10 @@ public:
   /// frontier's tokens for it, so a different split of a previous answer does
   /// not lose the frontier (#1154). Moves `cache_prefix_tokens` with the
   /// rewrite. `chat_template` allows whitespace the template trimmed from
-  /// the edges of a reply.
+  /// the edges of a reply. `inputs`, the request's cache inputs, selects
+  /// frontiers with the same input identity (an adapter selection).
   bool AlignToLiveFrontier(std::vector<TextRunnerToken>& prompt,
+                           const TextPromptContext* inputs,
                            std::size_t& cache_prefix_tokens,
                            bool chat_template) const;
 

@@ -916,10 +916,10 @@ Counting does not schedule inference, prefill or generation, and does not
 update the continuation cache or generation metrics. It can count prompts
 larger than the execution context so clients can decide how much to trim.
 Image inputs still undergo the usual image loading and validation and may
-populate the CPU image-preprocessing cache. Generation options are validated as
-usual, but `stream: true` is accepted and still returns
-one JSON count response. Output-token limits are not added to `input_tokens`.
-Malformed requests return 400, a model that is not served returns 404, and a
+populate the CPU image-preprocessing cache. Generation options, including the
+`lora` selection, are validated as usual, but `stream: true` is accepted and
+still returns one JSON count response. Output-token limits are not added to
+`input_tokens`. Malformed requests return 400, a model that is not served returns 404, and a
 backend without prompt-count support returns 501. As with generation, Responses
 clients must supply the complete conversation; server-side history is not
 resolved by these endpoints.
@@ -2110,3 +2110,13 @@ DSpark's short boundary check is available without the complete serving suite:
 # Set GUFO_DEEPSEEK_V4_FLASH_MODEL and GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL first.
 nix develop -c build/gpu-test/tests/models/deepseek_v4_flash/ds4_serving_test --dspark-eos
 ```
+
+## Text adapters
+
+`GET /lora-adapters` returns the registered files in order with `id`, configured `path`, current `scale`, `task_name` and `prompt_prefix`. POST an array such as `[{"id":0,"scale":0.5}]` to the same route to replace all defaults. Omitted IDs get scale zero. An empty array clears the defaults. An invalid entry rejects the entire replacement.
+
+Chat Completions, Responses and raw completions accept the same array in the `lora` field, and their input-token routes and `/apply-template` validate it. An omitted, null or empty field inherits the defaults when Gufo admits the request, as llama-server does; an empty image `lora` list instead disables image adapters. A nonempty list replaces them for that request. Use a registered ID with scale zero to select stock. Queued requests and streams retain their selection. Anthropic Messages and its count route ignore a `lora` field and use the defaults. A replayed answer is aligned only to a live or retained frontier sampled with the same selection (#1154).
+
+The host registers the factors and validates the defaults, then calls `FinalizeRegistration` with the session count before it reads the resource claim. Qwen fits DFlash verifier width at that point, accounting for the resident factors.
+
+For a reproducible CPU fixture, build `text_lora_test` with the `cpu-test` preset and run `text_lora_test adapter.gguf`. It emits dense, expert-stack and embedding pairs for the test architecture `fixture` using seed 1323.

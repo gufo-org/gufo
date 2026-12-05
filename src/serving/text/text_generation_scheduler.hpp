@@ -12,6 +12,7 @@
 
 #include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
+#include "src/serving/text/text_lora.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 
 namespace gufo::server {
@@ -89,6 +90,7 @@ public:
     std::optional<Clock::time_point> deadline;
     Clock::time_point request_start{Clock::now()};
     std::shared_ptr<const TextPromptContext> prompt_context;
+    LoraSnapshot lora{};
     bool cache_prompt{true};
     /// False keeps this request's checkpoints out of the disk cache.
     bool cache_persist{true};
