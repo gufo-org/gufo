@@ -229,3 +229,14 @@ Restore estimates use the [measured 96 GB/s RAM control](../../design/cache-rede
 and the [3.3 GB/s disk observation](../../cache.md). Both are approximate hardware
 controls. Other quantizations, cold files and concurrent work can differ; inspect
 the `cost_estimate` event beside actual request timings before using the estimates.
+
+## Text LoRA overhead (December 5, 2026)
+
+UD-Q4_K_XL on gfx1151 in the balanced power profile, engine API, the HUIHUI
+rank-1 adapter at scale 1e-20 against no selection on fresh sessions: a
+2,048-token prefill followed by 32 greedy tokens in AR and with the shared
+Q8_0 MTP head. Seven alternating pairs after one warm-up; IDs and MTP
+acceptance (22/31) matched in every pair. Median paired changes: prefill
++2.03%, AR decode +1.28% (adapted targets run without decode graphs), MTP
+decode +0.30%. Before the review fixes, the same layer measured +2.10%,
++1.63% and +0.37%.

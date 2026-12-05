@@ -1,5 +1,59 @@
 # Qwen3.8 Flash-Next quality
 
+## GGUF text LoRA, December 5, 2026
+
+Build `qwen38_flash_next_text_lora_test` (with `qwen38_flash_next_model_tests`).
+CTest runs it as `qwen38_flash_next.text_lora` when `QWEN38_FLASH_NEXT_MODEL`,
+`QWEN38_FLASH_NEXT_MTP_MODEL` and `QWEN38_FLASH_NEXT_DFLASH_MODEL` are set
+(optionally `QWEN38_FLASH_NEXT_TEXT_LORA`), with fixtures in a temporary
+directory. Manually, pass `MODEL MTP DFLASH2 FIXTURE_DIR [ADAPTER]`;
+`--write-only MODEL DIR` writes the two generated 96-pair adapters (ranks 1,
+3 and 7) alone. On gfx1151 with UD-Q4_K_XL, the shared Q8_0 MTP head and the
+Q4_K_M DFlash2 drafter:
+
+- The FP64 site oracle's worst error over five rows at each of the 96 sites
+  was 0.172 (F32 input) and 0.173 (F16 input) of tolerance for the generated
+  adapters, and 0.123 and 0.124 for the HUIHUI F32 adapter. The GDN control in
+  grouped value-head order exceeded tolerance by 76,959 times. An adapter
+  marked `prism.hadamard.version` fails registration.
+- Adapted greedy AR, MTP (16/24 drafts accepted) and DFlash2 (22/41; stock
+  22/39) emitted the same tokens through 24 and 32 tokens. Packed verification
+  of chains of 2, 7 and 4 tokens returned all 3,228,160 logits byte-equal to
+  scalar decoding, and a 12-row wide verification kept to 9 rows matched
+  scalar decoding.
+- Snapshots restore only under their own adapted selection; a term at -0
+  keeps the frontier and snapshot of the same term at +0. A selection
+  change invalidates a populated session, and a checkpoint inside the
+  replayed prompt matches separate passes.
+- Prompts of 1,023, 1,024 and 1,025 tokens gave byte-equal logits in one pass
+  and split at token 512, stock and adapted; an adapted in-pass checkpoint at
+  1,024 equalled its own pass. A peer decoding inside a layer yield of an
+  adapted or a stock prompt pass, and the prompt pass, matched isolated runs.
+- After adapted work, a stock session's first decode of a shape ran eagerly
+  and its second recorded the graph, as on a cold session. A stock DFlash2
+  request after adapted traffic on its slot decoded in step with a fresh slot.
+- DFlash2 batches of three lanes (the healthy batch committed 1, 6 and 5
+  tokens) with the middle lane nonfinite or cancelled: the other lanes'
+  logits equalled the healthy batch's, and the next 16 tokens matched step by
+  step (IDs, drafted and accepted counts, logits).
+- After exceptions in an adapted prompt pass, decode pass and packed pass, a
+  stock session's prompt logits and eight greedy steps' IDs and logits equal
+  those before the failures.
+- Against the float32 reference with the HUIHUI adapter merged into F32
+  copies of all 96 projections, at scale 4 the adapter changed 15 of 17
+  argmax tokens; the device's change of the logits had cosine at least
+  0.9907 and relative error at most 0.136 per position (0.0355 for the
+  prefill row). Leaving either site family out of the merge dropped the
+  cosine to 0.20 or −0.19.
+
+With no adapter selected, AR, MTP and DFlash2 requests matched main
+`bf79d714` in IDs, logit bytes, the ordered kernel dispatches (19,894, 6,603
+and 4,636 in a warmed 341-token prompt with 24 tokens), the HIP
+synchronizations and waits and the executing thread's HIP calls. With the
+HUIHUI file registered and held (2.3 MB of factors resident) but not
+selected, the executing thread matched as well; in the DFlash2 window the
+page-pool thread cleared one more page (4,637 dispatches).
+
 ## Q4_K draft head, November 13, 2026
 
 Main `6858788b` against the candidate on the same host and toolchain; the
