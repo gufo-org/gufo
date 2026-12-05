@@ -47,6 +47,10 @@ keeps the last reference ready, so repeated requests with the same voice start
 faster; switching voices replaces it. The [audio API](../server.md#other-model-services)
 lists accepted formats and limits.
 
+To train one speaker into the Base model instead, use the
+[fine-tuning tools](../../src/models/qwen3_tts/tools/finetune/README.md); a new language is
+not validated.
+
 ## Sampling
 
 Defaults follow the checkpoint: temperature 0.9, top-k 50, top-p 1 and a
