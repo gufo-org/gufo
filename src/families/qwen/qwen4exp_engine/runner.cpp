@@ -834,6 +834,40 @@ public:
             totals.disk_reads};
   }
 
+  /// Each eight rows of wide copy verification past the first reserve
+  /// rollback rows beside the sessions (ResourceClaim). Narrows the width
+  /// until `sessions` fit in the free device memory, rather than refusing a
+  /// session count the ordinary verifier width fits.
+  void FitCopyRows(std::size_t sessions) {
+    std::size_t free_bytes = 0, total_bytes = 0;
+    if (!speculative_ ||
+        mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess)
+      return;
+    sessions = std::max<std::size_t>(sessions, 1);
+    const auto mode = gufo::core::SessionMode::kSpeculative;
+    const auto fit = [&](std::uint32_t rows) {
+      model_->LimitCopyRows(rows);
+      const std::size_t deferred = model_->DeferredScratchBytes();
+      if (free_bytes <= deferred)
+        return mem::SessionFit::Kind::kRefused;
+      return mem::FitSessions(sessions,
+                              model_->SessionBytes(mode, max_context_),
+                              model_->DemandMappedBytes(mode, max_context_),
+                              free_bytes - deferred)
+          .kind;
+    };
+    std::uint32_t rows = rocm::Executor::kWideRows;
+    while (rows > 8 && fit(rows) != mem::SessionFit::Kind::kFits)
+      rows -= 8;
+    // When no width fits every session at full context, the sessions share
+    // their K/V (mem::FitSessions): keep the widest width that allows it.
+    if (fit(rows) != mem::SessionFit::Kind::kFits)
+      for (rows = rocm::Executor::kWideRows;
+           rows > 8 && fit(rows) == mem::SessionFit::Kind::kRefused;)
+        rows -= 8;
+    model_->LimitCopyRows(rows);
+  }
+
 private:
   /// Tokens one prefill step takes from `offset`. A step the pass capacity
   /// ends before the prompt stops on a selection block (prefill_alignment),
@@ -967,37 +1001,6 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       *error = e.what();
     return nullptr;
   }
-  // Each eight rows of wide copy verification past the first reserve
-  // rollback rows beside the sessions (ResourceClaim). Narrow the width
-  // until the configured sessions fit, rather than refusing a session count
-  // the ordinary verifier width fits.
-  if (std::size_t free_bytes = 0, total_bytes = 0;
-      (use_mtp || use_dflash) &&
-      mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
-    const std::size_t sessions =
-        std::max<std::size_t>(options.session_count, 1);
-    const auto mode = gufo::core::SessionMode::kSpeculative;
-    const auto fit = [&](std::uint32_t rows) {
-      model->LimitCopyRows(rows);
-      const std::size_t deferred = model->DeferredScratchBytes();
-      if (free_bytes <= deferred)
-        return mem::SessionFit::Kind::kRefused;
-      return mem::FitSessions(sessions, model->SessionBytes(mode, max_context),
-                              model->DemandMappedBytes(mode, max_context),
-                              free_bytes - deferred)
-          .kind;
-    };
-    std::uint32_t rows = rocm::Executor::kWideRows;
-    while (rows > 8 && fit(rows) != mem::SessionFit::Kind::kFits)
-      rows -= 8;
-    // When no width fits every session at full context, the sessions share
-    // their K/V (mem::FitSessions): keep the widest width that allows it.
-    if (fit(rows) != mem::SessionFit::Kind::kFits)
-      for (rows = rocm::Executor::kWideRows;
-           rows > 8 && fit(rows) == mem::SessionFit::Kind::kRefused;)
-        rows -= 8;
-    model->LimitCopyRows(rows);
-  }
   Fingerprints ids{options.disk_cache.model_artifact_fingerprint,
                    options.disk_cache.draft_model_artifact_fingerprint};
   if (!options.disk_cache.directory.empty() &&
@@ -1026,9 +1029,12 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     }
     ids.draft_scheme = ext::kGgufIdentityScheme;
   }
-  return CreateQwen4expTextRunner(std::move(model), max_context,
-                                  options.speculative, ids.model, ids.draft,
-                                  ids.model_scheme, ids.draft_scheme);
+  auto runner = std::make_shared<Qwen4expTextRunner>(
+      std::move(model), max_context, use_mtp,
+      options.speculative.max_draft_tokens, ids.model, ids.draft,
+      ids.model_scheme, ids.draft_scheme);
+  runner->FitCopyRows(options.session_count);
+  return runner;
 }
 
 }  // namespace
