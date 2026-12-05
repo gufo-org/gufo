@@ -6,7 +6,7 @@
 //! The expressions, their ids, the alphabet and the state numbering follow
 //! the C++ compiler of Gufo 0.35.0 step for step, so the tables match it.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use crate::chars::{Chars, SURROGATES};
 use crate::error::{Result, invalid};
@@ -892,15 +892,20 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
             distance[state] = 0;
             queue.push_back(state as Id);
         }
-        let unique: BTreeSet<Id> = next[state * classes..(state + 1) * classes]
-            .iter()
-            .copied()
-            .filter(|&n| n != DEAD)
-            .collect();
-        for &successor in &unique {
-            successors.push(successor);
-            predecessors[successor as usize].push(state as Id);
+        let begin = successors.len();
+        for &successor in &next[state * classes..(state + 1) * classes] {
+            if successor == DEAD {
+                continue;
+            }
+            // Each state's row is visited in one pass. Its id is already last
+            // in the reverse list if another class reached the same successor.
+            let parents = &mut predecessors[successor as usize];
+            if parents.last() != Some(&(state as Id)) {
+                parents.push(state as Id);
+                successors.push(successor);
+            }
         }
+        successors[begin..].sort_unstable();
         successor_offsets.push(successors.len() as Id);
     }
     while let Some(state) = queue.pop_front() {
