@@ -6,10 +6,16 @@ namespace gufo::models::qwen4_35b_a3b {
 namespace {
 
 // Flash-Next's table, which this engine has priced drafts with since it
-// shipped (#1614). Its own audit (qwen4_35b_a3b_gpu_probe --mtp-model MTP
-// --cost-audit 0, and --cost-audit 1 --sampled-head) measures about half
-// these costs, but pricing with it was 5.5% slower at depth 0 and 12% faster
-// at depth 8192 (gufo bench C1, tg256); replacing it is its own change.
+// shipped (#1614). Qwen4's own audit (qwen4_35b_a3b_gpu_probe --cost-audit 0,
+// and --cost-audit 1 --sampled-head) measures costs 1.9-2.5x lower, but
+// pricing with those rows changed no C1 decision: the head-confidence gate
+// ends the chain before this curve picks a width, and bench C1 moved 0.02% at
+// depth 0, 0.09% at 8192 and 0.23% at 32768 with identical token traces. At
+// C>1 MtpBatchController replaces the prior with live timings after two
+// samples per width; there the measured C4 row changed one planned width and
+// cost 1.7% per user. So the shipped rows stand until the width path changes.
+// The 5.5% and 12% this comment used to claim do not reproduce on the #1628
+// engine; see docs/internal/models/qwen4-35b-a3b/EXPERIMENTS.md.
 constexpr qwen4exp::MtpCostTable kMtpCosts{
     .cycle =
         {
