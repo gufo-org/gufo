@@ -14,14 +14,15 @@
 // snapshot identity across selections, adapted MTP against AR, packed and wide
 // verification, lane failure, forced failure cleanup, a peer decoding inside
 // an adapted prompt pass, stock graph warm-up after adapted work, a checkpoint
-// after a selection change, prefill chunk invariance and the refusal of a
-// Hadamard-marked adapter. Capturing stages check the projection inputs on
-// 1, 40 and 1,025-row passes. The DFlash2 pass checks adapted DFlash2 against AR,
-// wide verification and that a failed or cancelled lane leaves its
-// neighbours' logits and drafter context intact. A model without a DFlash2
-// drafter takes DFLASH2 as "-": the MTP pass then checks the lanes with MTP
-// drafts. ADAPTER adds its own FP64 site checks: the dense one for an F32
-// file that covers every dense site, the routed one for its expert stacks.
+// after a selection change, prefill chunk invariance, the refusal of a
+// Hadamard-marked adapter and stock beside two adapters on one executor.
+// Capturing stages check projection inputs on 1, 40 and 1,025 rows. The
+// DFlash2 pass checks adapted DFlash2 against AR, wide verification and that a
+// failed or cancelled lane leaves its neighbours' logits and drafter context
+// intact. A model without a DFlash2 drafter takes DFLASH2 as "-": the MTP pass
+// then checks the lanes with MTP drafts. ADAPTER adds its own FP64 site checks:
+// the dense one for an F32 file that covers every dense site, the routed one
+// for its expert stacks.
 
 #include <algorithm>
 #include <array>
@@ -1472,6 +1473,95 @@ void PoisonMiddleLane(const float* logits, std::uint32_t* flags,
   hip::CheckLoraLogits(logits, flags, rows, vocab, stream);
 }
 
+// Stock and two adapters on one executor: each lane matches its own lone
+// session while the others interleave prefill and decode steps. The lanes
+// prefill in two pieces of at most eight rows and the lone sessions in one,
+// so each selection's prompt is also split-invariant there. A packed
+// pass runs only the lanes whose selection matches its first; the others
+// fail untouched and continue exactly. An explicitly zero-scaled selection
+// keeps stock's greedy tokens (requests drop zero scales before the engine).
+void CheckMixedSelections(q::Model& m, std::span<const Adapter> adapters) {
+  std::string error;
+  const auto make = [&](const Selection& selection) {
+    auto session = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(bool(session), error);
+    session->InstallLora(selection);
+    return session;
+  };
+  const std::array<Selection, 3> selections{nullptr, Select(adapters.first(1)),
+                                            Select(adapters.last(1))};
+  const auto prompt =
+      m.Tokenize("Describe a lighthouse at night in two short sentences.");
+  constexpr std::size_t kTokens = 12;
+  std::array<std::unique_ptr<q::Session>, 3> alone, lanes;
+  std::array<std::vector<std::int32_t>, 3> expected, ids;
+  std::array<std::vector<float>, 3> prefill;
+  const std::array splits{prompt.size() / 2, prompt.size()};
+  Require(prompt.size() <= 16, "the lanes' prefill pieces exceed eight rows");
+  for (std::size_t i = 0; i < 3; ++i) {
+    alone[i] = make(selections[i]);
+    Require(alone[i]->Sync(prompt, &error), error);
+    prefill[i].assign(alone[i]->Logits().begin(), alone[i]->Logits().end());
+    expected[i] = Greedy(*alone[i], kTokens, error);
+    lanes[i] = make(selections[i]);
+  }
+  Require(!BitEqual(prefill[0], prefill[1]) &&
+              !BitEqual(prefill[0], prefill[2]) &&
+              !BitEqual(prefill[1], prefill[2]),
+          "uninformative selections");
+  for (const auto n : splits)
+    for (auto& lane : lanes)
+      Require(lane->Sync(std::span(prompt).first(n), &error), error);
+  for (std::size_t t = 0; t < kTokens; ++t)
+    for (std::size_t i = 0; i < 3; ++i) {
+      const auto step = Greedy(*lanes[i], 1, error);
+      ids[i].insert(ids[i].end(), step.begin(), step.end());
+    }
+  for (std::size_t i = 0; i < 3; ++i)
+    Require(ids[i] == expected[i] &&
+                BitEqual(lanes[i]->Logits(), alone[i]->Logits()),
+            "an interleaved selection changed another lane");
+  // The second adapter's lane leads: stock and the first adapter refuse.
+  q::Session::BatchOutcome outcomes[3];
+  const std::array<std::int32_t, 3> tokens{101, 102, 103};
+  q::Session::AdvanceRequest requests[]{
+      {lanes[2].get(), tokens[2], &outcomes[0]},
+      {lanes[0].get(), tokens[0], &outcomes[1]},
+      {lanes[1].get(), tokens[1], &outcomes[2]}};
+  Require(!q::Session::EvaluateBatch(requests, &error) &&
+              outcomes[0].completed && !outcomes[1].completed &&
+              !outcomes[2].completed &&
+              outcomes[1].error.find("non-independent") != std::string::npos,
+          "a mixed packed pass did not keep its first selection alone");
+  for (std::size_t i = 0; i < 2; ++i)
+    Require(lanes[i]->Position() == alone[i]->Position() &&
+                BitEqual(lanes[i]->Logits(), alone[i]->Logits()),
+            "a refused lane changed");
+  for (std::size_t i = 0; i < 3; ++i) {
+    Require(alone[i]->Evaluate(tokens[i], &error) &&
+                (i == 2 || lanes[i]->Evaluate(tokens[i], &error)) &&
+                BitEqual(lanes[i]->Logits(), alone[i]->Logits()),
+            "a lane beside a mixed packed pass differs");
+  }
+  auto zero = std::make_shared<ext::TextLoraSelection>(*selections[1]);
+  for (auto& term : *zero) {
+    term.scale = 0;
+    std::ranges::fill(term.multipliers, 0.0F);
+  }
+  auto zeroed = make(zero);
+  Require(zeroed->Sync(prompt, &error), error);
+  auto stock = make(nullptr);
+  Require(stock->Sync(prompt, &error), error);
+  const bool bit_equal = BitEqual(zeroed->Logits(), stock->Logits());
+  const auto stock_ids = Greedy(*stock, kTokens, error);
+  Require(Greedy(*zeroed, kTokens, error) == stock_ids,
+          "a zero-scaled selection changed stock's greedy tokens");
+  std::cout << "stock and two adapters interleaved exact; a mixed packed pass "
+               "ran its leading selection alone; zero scale kept stock tokens"
+            << (bit_equal ? " and prompt logits\n"
+                          : " (prompt logits differ in the last bits)\n");
+}
+
 // Drafting lanes with the middle one failed (nonfinite) or cancelled inside a
 // packed pass: the others match a batch where it succeeds, then propose
 // and verify identically.
@@ -2004,6 +2094,7 @@ int main(int argc, char** argv) {
       CheckGraphWarmup(*model, selection);
       CheckSwitchCheckpoint(*model, selection);
       CheckPrefillBoundaries(*model, selection);
+      CheckMixedSelections(*model, adapters);
       if (std::string_view(argv[3]) == "-") {
         CheckDraftLanes(*model, selection, false, true);
         CheckDraftLanes(*model, selection, true, true);
