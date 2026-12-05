@@ -34,6 +34,24 @@ std::string EscapeJsonStr(std::string_view str) {
 
 }  // namespace
 
+// gufo_diagnostics' build passes both; a compile outside it reports unknown
+// rather than a made-up value.
+std::string BuildCompiler() {
+#if defined(GUFO_CXX_COMPILER)
+  return GUFO_CXX_COMPILER;
+#else
+  return "unknown";
+#endif
+}
+
+std::string BuildRevision() {
+#if defined(GUFO_REVISION)
+  return GUFO_REVISION;
+#else
+  return "unknown";
+#endif
+}
+
 SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
   SystemInventory inv;
 

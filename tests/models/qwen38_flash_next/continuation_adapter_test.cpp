@@ -1,4 +1,4 @@
-#include "src/models/qwen38_flash_next/continuation_adapter.hpp"
+#include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 
 #include <hip/hip_fp16.h>
 
@@ -19,13 +19,14 @@
 #include <thread>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
-#include "src/models/qwen38_flash_next/dflash2.hpp"
 #include "src/runtime/cache/slot.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
 
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 namespace cache = gufo::cache;
 namespace sampling = gufo::sampling;
 void FailNextResetSubmission();
@@ -1178,7 +1179,10 @@ int main(int argc, char** argv) {
     try {
       std::string error;
       auto model = qfn::Model::Load(
-          first, {.max_context = 16384, .dflash_model_path = dflash}, &error);
+          first,
+          qwen38_flash_next_test::FlashNext(
+              {.max_context = 16384, .dflash_model_path = dflash}),
+          &error);
       Require(bool(model), error);
       CheckPeerGraphCapture(model);
       return 0;
@@ -1231,18 +1235,22 @@ int main(int argc, char** argv) {
       // The fractional ceiling is the common shape: --context 409600 is 1.5625.
       auto model = qfn::Model::Load(
           argv[2],
-          {.max_context = kYarnContext,
-           .mtp_model_path = argv[4],
-           .rope_scaling =
-               qfn::RopeScaling{.factor = 2.5F, .original_context = 2048}},
+          qwen38_flash_next_test::FlashNext(
+              {.max_context = kYarnContext,
+               .mtp_model_path = argv[4],
+               .rope_scaling =
+                   qfn::RopeScaling{.factor = 2.5F, .original_context = 2048}}),
           &error);
       Require(bool(model), error);
       CheckDynamicYarn(model, false);
       CheckDynamicYarn(model, true);
       return 0;
     }
-    auto model = qfn::Model::Load(
-        argv[2], {.max_context = 16384, .mtp_model_path = argv[4]}, &error);
+    auto model =
+        qfn::Model::Load(argv[2],
+                         qwen38_flash_next_test::FlashNext(
+                             {.max_context = 16384, .mtp_model_path = argv[4]}),
+                         &error);
     Require(bool(model), error);
     if (policy_only) {
       CheckLearnedDraftPolicy(model);

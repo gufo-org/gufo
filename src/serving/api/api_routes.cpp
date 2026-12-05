@@ -1708,11 +1708,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
     req.client_id = std::move(peer);
   }
   req.request_id = "r" + std::to_string(next_request.fetch_add(1) + 1);
-  GufoHttpCancel* cancel = view.cancel;
-  req.is_cancelled = [cancel] {
-    return cancel != nullptr && gufo_http_cancel_is_cancelled(cancel) != 0;
-  };
-
   bool traced = false;
   std::string traced_stream;
   std::mutex traced_mutex;
@@ -1752,6 +1747,17 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
 
   const Trace::RequestScope trace_scope(req.request_id);
   try {
+    if (view.cancel != nullptr) {
+      // Generation may retain a copy of the check after the handler returns.
+      std::shared_ptr<const GufoHttpCancel> cancel(
+          gufo_http_cancel_retain(view.cancel), gufo_http_cancel_release);
+      if (!cancel)
+        throw std::bad_alloc();
+      req.is_cancelled = [cancel = std::move(cancel)] {
+        return gufo_http_cancel_is_cancelled(cancel.get()) != 0;
+      };
+    }
+
     // The transport refuses a request it could not read whole; the reply
     // carries the usual headers and log line.
     const int rejection = view.rejection;

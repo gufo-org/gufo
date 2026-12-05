@@ -15,7 +15,8 @@
     {
       "id": "flash-next-runtime",
       "paths": [
-        "src/models/qwen38_flash_next/**"
+        "src/models/qwen38_flash_next/**",
+        "src/families/qwen/qwen4exp_*/**"
       ],
       "priority": 10,
       "profiles": [
@@ -31,7 +32,8 @@
     {
       "id": "flash-next-continuation",
       "paths": [
-        "src/models/qwen38_flash_next/continuation_*"
+        "src/models/qwen38_flash_next/continuation_*",
+        "src/families/qwen/qwen4exp_engine/continuation_*"
       ],
       "priority": 20,
       "profiles": [

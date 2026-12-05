@@ -11,6 +11,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/diagnostics/artifact_validator.hpp"
 #include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/report.hpp"
 #include "src/runtime/diagnostics/system_inventory.hpp"
 
 namespace {
@@ -199,6 +200,37 @@ void TestSchemaFileExists() {
 
 }  // namespace
 
+// Reports name the build that wrote them: its revision and the compiler CMake
+// detected, never fixed historical values (issue #1617).
+void TestBuildProvenance() {
+  const std::string revision = GUFO_TEST_EXPECTED_REVISION;
+  const std::string compiler = GUFO_TEST_EXPECTED_CXX_COMPILER;
+  Expect(gufo::diagnostics::BuildRevision() == revision, "build revision");
+  Expect(gufo::diagnostics::BuildCompiler() == compiler, "build compiler");
+
+  const gufo::diagnostics::DiagnosticReport report;
+  Expect(report.EngineRevision() == revision, "diagnose engine revision");
+  Expect(report.ToJson().find("\"engineRevision\": \"" + revision + "\"") !=
+             std::string::npos,
+         "diagnose JSON engine revision");
+  Expect(gufo::diagnostics::BandwidthReport{}.engine_revision == revision,
+         "bandwidth engine revision");
+
+  const auto inventory = gufo::diagnostics::CollectSystemInventory();
+  Expect(inventory.toolchain.cxx_compiler == compiler, "inventory compiler");
+  const auto fingerprint =
+      gufo::diagnostics::GenerateMachineFingerprint(inventory);
+  Expect(fingerprint.canonical.cxx_compiler == compiler,
+         "fingerprint compiler");
+
+  // A different compiler is a different fingerprint.
+  auto other = inventory;
+  other.toolchain.cxx_compiler = compiler + "-other";
+  Expect(gufo::diagnostics::GenerateMachineFingerprint(other).fingerprint_id !=
+             fingerprint.fingerprint_id,
+         "compiler changes the fingerprint");
+}
+
 int main() {
   std::cout << "Running memory bandwidth benchmark test suite...\n";
 
@@ -208,6 +240,7 @@ int main() {
   TestSchemaFileExists();
   TestFingerprintSha256();
   TestArtifactValidation();
+  TestBuildProvenance();
 
   std::cout << "All memory bandwidth tests passed successfully.\n";
   return 0;

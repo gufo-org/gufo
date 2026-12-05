@@ -214,7 +214,7 @@ counts, so both runtimes take the same kernel routes. These are ruled out:
 - **Hardware ceilings.** `tools/bench/gfx1151_peak.hip` gives the same WMMA
   int8/bf16/fp16, FP32 FMA, LDS and DRAM rates on both runtimes.
 - **Kernel speed in isolation.** In
-  `qwen38_flash_next_dense_gemm_bench`, rebuilt with 20 chained launches per
+  `qwen4exp_dense_gemm_bench`, rebuilt with 20 chained launches per
   event pair ([`dense-chain.diff`](hrx-migration/dense-chain.diff)), the large
   GEMM kernels traced 2.5-3.2% faster under HRX than under rocprof.
 - **L2 barriers.** `HRX_PROBE_NO_GL2=1` moved pp2048 by +0.7%, within noise.

@@ -122,18 +122,36 @@ pub fn resolve(
     })
 }
 
+/// Whether the index still lists the release of `name` reviewed at
+/// `revision`. The registry withdraws a release by removing it, so an
+/// installed release that is no longer listed is reported, never removed.
+pub fn lists_release(index: &Value, name: &str, revision: &str) -> bool {
+    !revision.is_empty()
+        && index
+            .get("extensions")
+            .and_then(|extensions| extensions.get(name))
+            .and_then(|entry| array(entry, "releases"))
+            .is_some_and(|releases| {
+                releases.iter().any(|release| member_str(release, "revision") == revision)
+            })
+}
+
 /// Every extension of the index, in index order.
 pub fn list(host: &mut impl Host, config: &Config) -> Result<Vec<Listing>> {
-    let index = fetch(host)?;
+    Ok(listings(&fetch(host)?, config))
+}
+
+/// Every extension of a fetched index, in index order.
+pub fn listings(index: &Value, config: &Config) -> Vec<Listing> {
     let mut listings = Vec::new();
-    for (name, entry) in extensions(&index) {
+    for (name, entry) in extensions(index) {
         listings.push(Listing {
             name: name.clone(),
             description: member_str(entry, "description").to_owned(),
-            release: resolve(&index, name, "", config),
+            release: resolve(index, name, "", config),
         });
     }
-    Ok(listings)
+    listings
 }
 
 #[cfg(test)]
@@ -211,6 +229,20 @@ mod tests {
             why(resolve(&empty, "x", "", &config())),
             "the extension registry has no extension x"
         );
+    }
+
+    #[test]
+    fn lists_a_release_by_its_reviewed_revision() {
+        let index = index(FIXTURE);
+        // Any listed release counts, supported here or not.
+        for revision in ["r1", "r3b", "r5"] {
+            assert!(lists_release(&index, "alpha", revision), "{revision}");
+        }
+        assert!(!lists_release(&index, "alpha", "r2"));
+        assert!(!lists_release(&index, "alpha", ""));
+        assert!(!lists_release(&index, "beta", "r1"));
+        assert!(!lists_release(&index, "gamma", "r1"));
+        assert!(!lists_release(&index, "missing", "r1"));
     }
 
     #[test]

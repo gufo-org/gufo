@@ -5,7 +5,8 @@
   "kind": "static",
   "purpose": "Reference/candidate logit comparison with absolute and relative tolerances, reported by `gufo bench` and the model oracle tests.",
   "consumers": [
-    "gufo_llm_cli"
+    "gufo_llm_cli",
+    "gufo_qwen_qwen4exp_engine"
   ],
   "checks": [
     "qwen27b_target_test",

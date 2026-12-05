@@ -123,7 +123,7 @@ class PlanTest(unittest.TestCase):
     def test_shared_qwen_covers_its_consumers(self):
         # DeepSeek has its own tokenizer and template, and no shared-Qwen profile.
         # Qwen-Image takes the tokenizer and Qwen3-TTS the control tokens.
-        text = {'flash-next-q4', 'qwen27-q4'}
+        text = {'flash-next-q4', 'qwen4-35b-a3b-q4', 'qwen27-q4'}
         tts = {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}
         for path, expected in [('src/families/qwen/text/chat_template.hpp', text),
                                ('src/families/qwen/vision/encoder.hip', text),

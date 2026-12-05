@@ -34,7 +34,7 @@ typedef struct GufoHttpRequestView {
   size_t headers_len;
   GufoHttpSliceView peer_addr;
   int http11;
-  GufoHttpCancel* cancel;
+  const GufoHttpCancel* cancel; /* borrowed for the handler call */
   /* Nonzero when the transport refused the request before reading it whole:
      the HTTP status (400, 413, 431 or 500) to answer with. The body is then
      empty and the connection closes after the response. */
@@ -102,6 +102,9 @@ void gufo_http_server_free(GufoHttpServer* server);
 
 /* Returns 1 if the client has disconnected or the request was cancelled. */
 int gufo_http_cancel_is_cancelled(const GufoHttpCancel* cancel);
+/* Keep a cancellation flag beyond the handler call. Null is a no-op. */
+const GufoHttpCancel* gufo_http_cancel_retain(const GufoHttpCancel* cancel);
+void gufo_http_cancel_release(const GufoHttpCancel* cancel);
 
 /* Sends a buffered response. Returns 1 if delivered, 0 if disconnected. */
 int gufo_http_respond_buffered(GufoHttpResponder* responder, int status,

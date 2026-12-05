@@ -40,7 +40,7 @@ struct BandwidthPathResult {
 struct BandwidthReport {
   std::string schema_version{"1.0.0"};
   std::string fingerprint_id;
-  std::string engine_revision{"0.1.0"};
+  std::string engine_revision{BuildRevision()};
   std::string timestamp;
   BandwidthOptions options;
   std::vector<BandwidthPathResult> paths;

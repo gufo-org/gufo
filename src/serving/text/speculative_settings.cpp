@@ -104,8 +104,13 @@ void RequireDraftModel(std::string_view backend,
       !config.draft_model_path.empty()) {
     return;
   }
-  throw std::invalid_argument(backend == "mtp" ? "MTP requires --mtp-model"
-                              : backend == "dflash2"
+  if (backend == "mtp") {
+    throw std::invalid_argument(
+        "MTP requires --mtp-model PATH. For Qwen4-35B-A3B with embedded MTP "
+        "weights, use the same GGUF as --model (the first shard if split). "
+        "For other models, use the separate MTP draft GGUF.");
+  }
+  throw std::invalid_argument(backend == "dflash2"
                                   ? "DFlash2 requires --dflash-model"
                                   : "DSpark requires --dspark-model");
 }
