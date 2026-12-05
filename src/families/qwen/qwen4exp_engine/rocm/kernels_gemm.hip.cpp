@@ -417,7 +417,6 @@ constexpr std::size_t kRoutedTileTokens = 16;
 // compact rows [pad_bounds[e] + j*BN, +BN) and scatters them to
 // out[rows_out[c]][row] (F32, or F16 with the SwiGLU applied when `out_half`
 // is given: the up projection then writes the down projection's input).
-constexpr std::uint32_t kHalfMagic = 0x64646464U;  // 1024.0 high bytes
 
 /// block_q5_K: the Q4_K header, 32 high-bit bytes (bit s of byte j is the
 /// fifth bit of element j of K block s), then the Q4_K nibble layout.
@@ -443,31 +442,6 @@ __device__ __forceinline__ std::uint32_t SpreadHighBits(std::uint32_t bits) {
   // 0x00204081 = 1 + 2^7 + 2^14 + 2^21: bit b of `bits` lands at 8b, every
   // cross term falls off the 0x01010101 mask.
   return (__umul24(bits, 0x00204081U) & 0x01010101U) << 4U;
-}
-
-/// Lane i receives lane i ^ 16's value (XorLane(v, 16)) without tying the
-/// result to v: every lane is active, so the instruction's old operand is
-/// never read and needs no copy of v.
-__device__ __forceinline__ std::uint32_t SwapHalves(std::uint32_t v) {
-  std::uint32_t old;
-  asm("" : "=v"(old));
-  return static_cast<std::uint32_t>(
-      __builtin_amdgcn_permlanex16(static_cast<int>(old), static_cast<int>(v),
-                                   0x76543210, 0xfedcba98, false, false));
-}
-
-/// Four halves from four code bytes: 1024 + q as F16, minus `magic` (1024,
-/// or 1152 for a signed byte carried as q + 128), then the affine.
-__device__ __forceinline__ void CodesToHalves(std::uint32_t codes,
-                                              __half2 magic, __half2 scale2,
-                                              __half2 bias2, __half2& lo,
-                                              __half2& hi) {
-  const std::uint32_t p0 =
-      __builtin_amdgcn_perm(codes, kHalfMagic, 0x01050004U);
-  const std::uint32_t p1 =
-      __builtin_amdgcn_perm(codes, kHalfMagic, 0x03070206U);
-  lo = __hfma2(__hadd2(__builtin_bit_cast(__half2, p0), magic), scale2, bias2);
-  hi = __hfma2(__hadd2(__builtin_bit_cast(__half2, p1), magic), scale2, bias2);
 }
 
 template<WeightType kType, int BM, int BN, int BK>
@@ -1891,6 +1865,10 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         const std::int32_t* rows_in,
                         const std::int32_t* rows_out, __half* out,
                         std::size_t m, std::size_t k, hipStream_t stream) {
+  if (type == WeightType::kQ8_0) {
+    return RoutedGatedF16GemmQ8(gate, up, x, tiles, n_tiles, pad_bounds,
+                                rows_in, rows_out, out, m, k, stream);
+  }
   // 128-token tiles decode each expert's weights once per wide bucket; in
   // prefill they also beat narrower tiles on short buckets.
   if (m == 0 || k == 0 || k % 256 != 0 || n_tiles == 0 || out == nullptr) {
