@@ -316,13 +316,16 @@ struct Uploader {
   /// A tensor in a format the kernels do not decode (IQ4_NL token embedding,
   /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
   /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
-  /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more.
-  DeviceTensor CopyAsQ8_0(const TensorRef& t) {
+  /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
+  /// does Q5_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too (the
+  /// HC mixers, see Mixer()); other callers keep a BF16 tensor as stored.
+  DeviceTensor CopyAsQ8_0(const TensorRef& t, bool bf16 = false) {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
     if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
-        t.type != core::GgmlType::kQ5_K) {
+        t.type != core::GgmlType::kQ5_K &&
+        !(bf16 && t.type == core::GgmlType::kBF16 && t.cols % 32 == 0)) {
       return Copy(t);
     }
     constexpr std::size_t kBlock = 32;
@@ -368,6 +371,9 @@ struct Uploader {
         }
         if (t.type == core::GgmlType::kQ5_K) {
           quant::DequantizeQ5_K(in, values.data(), t.cols);
+        } else if (t.type == core::GgmlType::kBF16) {
+          WidenBF16(reinterpret_cast<const std::uint16_t*>(in), values.data(),
+                    t.cols);
         } else {
           quant::DequantizeQ6_K(in, values.data(), t.cols);
         }
@@ -627,9 +633,16 @@ struct Uploader {
   }
 
   DeviceMixer Mixer(const HcMixer& m) {
+    // The fast mixer paths read Q8_0: the single-launch decode mixer
+    // (FusedMixer) and the wide prefill route (W8A8 down, fused HC
+    // projection). Q5_K / Q6_K (the model file's MTP block) and BF16
+    // (llama.cpp's Q8_0 conversion keeps the mixers at BF16) are re-encoded to
+    // it; otherwise they would run as separate kernels.
     const auto dense = [&](const TensorRef& t) {
-      return t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kQ6_K
-                 ? CopyAsQ8_0(t)
+      return t.type == core::GgmlType::kQ5_K ||
+                     t.type == core::GgmlType::kQ6_K ||
+                     t.type == core::GgmlType::kBF16
+                 ? CopyAsQ8_0(t, /*bf16=*/true)
                  : Copy(t);
     };
     return {Copy(m.norm), dense(m.down), dense(m.up), CopyF32(m.inject)};
