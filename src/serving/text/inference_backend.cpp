@@ -650,7 +650,8 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
   const auto& effective_request = constrained ? *constrained : request;
   auto prompt = state->scheduler->runner().PreparePrompt(effective_request);
   if (!prompt.has_value() || prompt->tokens.empty()) {
-    if (state->registry)
+    // The generic fallback cannot carry a request's own selection.
+    if (!request.lora.empty())
       throw std::invalid_argument("runner could not prepare the text prompt");
     return TextGenerationBackend::start_chat(
         request, max_tokens, sampling_config, is_cancelled, stream_output);
