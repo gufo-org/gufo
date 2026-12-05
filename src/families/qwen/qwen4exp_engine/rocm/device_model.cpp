@@ -3,6 +3,8 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -214,7 +216,15 @@ struct Uploader {
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
     // The dense and routed kernels do not decode Q6_K, nor the dense ones
-    // Q5_K (the model file's MTP block); re-encode them as Q8_0.
+    // Q5_K (the model file's MTP block), nor the routed ones BF16
+    // (UD-Q8_K_XL's MTP block); re-encode them as Q8_0.
+    if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
+      if (t.cols % 32 != 0) {
+        Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
+        return {};
+      }
+      return CopyAsQ8_0(t, /*bf16=*/true);
+    }
     if (t.type == core::GgmlType::kQ6_K ||
         (t.type == core::GgmlType::kQ5_K && t.experts == 1))
       return CopyAsQ8_0(t);
@@ -318,7 +328,8 @@ struct Uploader {
   /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
   /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
   /// does Q5_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too (the
-  /// HC mixers, see Mixer()); other callers keep a BF16 tensor as stored.
+  /// HC mixers, see Mixer(), and UD-Q8_K_XL's BF16 routed experts); other
+  /// callers keep a BF16 tensor as stored.
   DeviceTensor CopyAsQ8_0(const TensorRef& t, bool bf16 = false) {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
@@ -422,6 +433,94 @@ struct Uploader {
     if (t.experts == 1) {
       max_q8_cols = std::max<std::size_t>(max_q8_cols, t.cols);
     }
+    return d;
+  }
+
+  /// BF16 projections (UD-Q8_K_XL's attention, SSM and shared-expert
+  /// weights) stacked by rows and narrowed to F16 on the host, so the
+  /// dense F16 WMMA routes read them as they read decoded Q8_0 codes. A BF16
+  /// value is exact in F16 from 2^-14 to 65504; below, F16 subnormals keep
+  /// it to 2^-24 (0.2% of these weights, 1e-6 flushed to zero). A finite
+  /// value above 65504 fails the load instead of becoming inf.
+  DeviceTensor HalfProjection(std::initializer_list<const TensorRef*> parts) {
+    DeviceTensor d;
+    if (!ok) {
+      return d;
+    }
+    const std::size_t cols = (*parts.begin())->cols;
+    std::size_t rows = 0;
+    for (const TensorRef* t : parts) {
+      if (RejectFormat(*t))
+        return d;
+      if (t->empty() || t->type != core::GgmlType::kBF16 || t->cols != cols ||
+          t->experts != 1) {
+        Fail("half projection needs BF16 tensors of one width");
+        return d;
+      }
+      rows += t->rows;
+    }
+    const std::size_t size = rows * cols * sizeof(std::uint16_t);
+    void* ptr = nullptr;
+    if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
+      FailAllocation((*parts.begin())->name, size + kTailMargin);
+      return d;
+    }
+    if (Measuring()) {
+      return d;
+    }
+    allocations.push_back(ptr);
+    bytes += size + kTailMargin;
+    std::vector<_Float16> host(rows * cols);
+    std::size_t offset = 0;
+    for (const TensorRef* t : parts) {
+      const auto* src = static_cast<const std::uint16_t*>(t->data);
+      const std::size_t count = t->rows * cols;
+      _Float16* dst = host.data() + offset;
+      // Rows are independent; spread them over the host cores (load time).
+      // A finite value past 65504 would become inf in F16; count them.
+      std::atomic<std::size_t> overflow{0};
+      const auto narrow = [&](std::size_t first, std::size_t last) {
+        std::size_t lost = 0;
+        for (std::size_t i = first; i < last; ++i) {
+          const float value =
+              std::bit_cast<float>(static_cast<std::uint32_t>(src[i]) << 16);
+          dst[i] = static_cast<_Float16>(value);
+          lost += std::isfinite(value) && !std::isfinite(float(dst[i]));
+        }
+        overflow += lost;
+      };
+      const std::size_t workers =
+          std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
+      const std::size_t chunk = (count + workers - 1) / workers;
+      std::vector<std::thread> threads;
+      for (std::size_t first = chunk; first < count; first += chunk) {
+        threads.emplace_back(narrow, first, std::min(count, first + chunk));
+      }
+      narrow(0, std::min(count, chunk));
+      for (auto& thread : threads) {
+        thread.join();
+      }
+      ReleaseTensorPages(*t);
+      if (overflow != 0) {
+        Fail(std::string(t->name) + ": " + std::to_string(overflow.load()) +
+             " BF16 weights exceed the F16 range");
+        return d;
+      }
+      offset += count;
+    }
+    if (hipMemcpy(ptr, host.data(), size, hipMemcpyHostToDevice) !=
+            hipSuccess ||
+        hipMemset(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin) !=
+            hipSuccess) {
+      Fail("upload failed for " + std::string((*parts.begin())->name));
+      return d;
+    }
+    d.data = ptr;
+    d.type = core::GgmlType::kF16;
+    d.cols = static_cast<std::uint32_t>(cols);
+    d.rows = static_cast<std::uint32_t>(rows);
+    d.f16_projection = true;
+    max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
   }
 
@@ -648,6 +747,26 @@ struct Uploader {
     return {Copy(m.norm), dense(m.down), dense(m.up), CopyF32(m.inject)};
   }
 
+  /// BF16 projections HalfProjection uploads: plain tensors of one width.
+  static bool Halvable(std::initializer_list<const TensorRef*> parts) {
+    for (const TensorRef* t : parts) {
+      if (t->empty() || t->format_state != nullptr ||
+          t->type != core::GgmlType::kBF16 || t->experts != 1 ||
+          t->cols != (*parts.begin())->cols || t->cols % 32 != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Projection(), or HalfProjection() for a BF16 one. The upload hint
+  /// (shared-expert placement) applies to Projection() only; F16 rows are
+  /// one host allocation like the other F16 stacks.
+  DeviceTensor DenseProjection(const TensorRef& t,
+                               const qx::UploadHint& hint = {}) {
+    return Halvable({&t}) ? HalfProjection({&t}) : Projection(t, hint);
+  }
+
   DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads) {
     DeviceLayer d;
     d.linear = l.linear;
@@ -668,6 +787,8 @@ struct Uploader {
     };
     if (l.linear && stackable({&l.ssm_qkv, &l.ssm_gate})) {
       d.ssm_in = Stack({&l.ssm_qkv, &l.ssm_gate});
+    } else if (l.linear && Halvable({&l.ssm_qkv, &l.ssm_gate})) {
+      d.ssm_in = HalfProjection({&l.ssm_qkv, &l.ssm_gate});
     } else {
       d.ssm_qkv = Projection(l.ssm_qkv);
       d.ssm_gate = Projection(l.ssm_gate);
@@ -679,15 +800,17 @@ struct Uploader {
     d.ssm_dt = Copy(l.ssm_dt);
     d.ssm_a = Copy(l.ssm_a);
     d.ssm_norm = Copy(l.ssm_norm);
-    d.ssm_out = Projection(l.ssm_out);
+    d.ssm_out = DenseProjection(l.ssm_out);
     if (!l.linear && stackable({&l.attn_q, &l.attn_k, &l.attn_v})) {
       d.attn_qkv = Stack({&l.attn_q, &l.attn_k, &l.attn_v});
+    } else if (!l.linear && Halvable({&l.attn_q, &l.attn_k, &l.attn_v})) {
+      d.attn_qkv = HalfProjection({&l.attn_q, &l.attn_k, &l.attn_v});
     } else {
       d.attn_q = Projection(l.attn_q);
       d.attn_k = Projection(l.attn_k);
       d.attn_v = Projection(l.attn_v);
     }
-    d.attn_out = Projection(l.attn_out);
+    d.attn_out = DenseProjection(l.attn_out);
     d.attn_q_norm = Copy(l.attn_q_norm);
     d.attn_k_norm = Copy(l.attn_k_norm);
     d.indexer_q = Projection(l.indexer_q);
@@ -705,9 +828,9 @@ struct Uploader {
     d.ffn_up_exps = Projection(l.ffn_up_exps);
     d.ffn_down_exps = Projection(l.ffn_down_exps);
     constexpr qx::UploadHint kShared{.beside_routed_experts = true};
-    d.shexp_gate = Projection(l.shexp_gate, kShared);
-    d.shexp_up = Projection(l.shexp_up, kShared);
-    d.shexp_down = Projection(l.shexp_down, kShared);
+    d.shexp_gate = DenseProjection(l.shexp_gate, kShared);
+    d.shexp_up = DenseProjection(l.shexp_up, kShared);
+    d.shexp_down = DenseProjection(l.shexp_down, kShared);
     d.nextn_enorm = Copy(l.nextn_enorm);
     d.nextn_hnorm = Copy(l.nextn_hnorm);
     SplitMtpProjection(l.nextn_eh_proj, d.nextn_fc_embedding,

@@ -892,6 +892,25 @@ __global__ void SwigluHalfKernel(const float* __restrict__ gate,
   *reinterpret_cast<__half2*>(out + i + 2) = hi;
 }
 
+/// up = silu(gate) * up over F16 rows (the separate routed Q8_0 gate and
+/// up projections), in F32, rounded once to F16.
+__global__ void SwigluHalfInPlaceKernel(const __half* __restrict__ gate,
+                                        __half* __restrict__ up,
+                                        std::size_t count) {
+  const std::size_t i =
+      (blockIdx.x * static_cast<std::size_t>(blockDim.x) + threadIdx.x) * 2;
+  if (i + 2 > count) {
+    if (i < count) {
+      up[i] = __float2half(SiluF(__half2float(gate[i])) * __half2float(up[i]));
+    }
+    return;
+  }
+  const float2 g = __half22float2(*reinterpret_cast<const __half2*>(gate + i));
+  const float2 u = __half22float2(*reinterpret_cast<const __half2*>(up + i));
+  *reinterpret_cast<__half2*>(up + i) =
+      __floats2half2_rn(SiluF(g.x) * u.x, SiluF(g.y) * u.y);
+}
+
 /// silu(gate) * up over rows of `k` elements, written only as the W8A8
 /// tiled Q8 layout: four elements per lane, eight lanes per K block.
 __global__ void SwigluQ8Kernel(const float* gate, const float* up, void* out_q8,
@@ -1598,6 +1617,12 @@ void SwigluHalf(const float* gate, const float* up, __half* out,
                 std::size_t count, hipStream_t stream) {
   hipLaunchKernelGGL(SwigluHalfKernel, dim3(Blocks((count + 3) / 4)),
                      dim3(kThreads), 0, stream, gate, up, out, count);
+}
+
+void SwigluHalfInPlace(const __half* gate, __half* up, std::size_t count,
+                       hipStream_t stream) {
+  hipLaunchKernelGGL(SwigluHalfInPlaceKernel, dim3(Blocks((count + 1) / 2)),
+                     dim3(kThreads), 0, stream, gate, up, count);
 }
 
 bool SwigluQ8Tiled(const float* gate, const float* up, void* out_q8,

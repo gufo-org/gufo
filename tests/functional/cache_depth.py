@@ -88,7 +88,10 @@ def check_cache_depth(client, model, checks, chat_result, concurrency=4, server_
     for code in ("RED", "GREEN", "BLUE"):
         branch = deepcopy(messages)
         branch[-1]["content"] = f"Rewritten archive response for branch {code}."
-        branch.append({"role": "user", "content": f"Reply with only {code}."})
+        # "No explanation.": on Qwen4-35B-A3B UD-Q8_K_XL, llama.cpp and Gufo
+        # both put a prose start near the code after a rewritten reply (#1679).
+        branch.append({"role": "user",
+                       "content": f"Reply with only {code}. No explanation."})
         branches.append((code, branch))
     with ThreadPoolExecutor(max_workers=min(len(branches), concurrency)) as executor:
         futures = [(code, executor.submit(chat, "depth_branch_" + code,

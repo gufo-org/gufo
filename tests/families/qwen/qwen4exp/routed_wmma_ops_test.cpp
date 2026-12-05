@@ -1403,6 +1403,11 @@ int main() {
          ok;
     ok = Ok(Run(q::WeightType::kQ8_0, 97, 1, 8, 129, 640, 0x0C0FFEE1U, 128)) &&
          ok;
+    // Q8_0 gate/up view on the 128-row tile (UD-Q8_K_XL routed experts:
+    // token rows gathered, F16 out, SwiGLU applied separately).
+    ok = Ok(Run(q::WeightType::kQ8_0, 300, 8, 64, 512, 2048, 0x0C0FFEE2U,
+                128)) &&
+         ok;
     // Ragged rows against the 128-row tile and a tiny batch.
     ok = Ok(Run(q::WeightType::kQ4_K, 40, 4, 8, 201, 512, 0xDEADBEEFU)) && ok;
     // Paired waves must retain unsaturated SiLU arithmetic and protect the
