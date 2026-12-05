@@ -44,4 +44,8 @@ std::uint32_t ModelTraits::DraftVocabPrefix() const noexcept {
   return speculative::kDraftVocabPrefix;
 }
 
+LoraSites ModelTraits::TextLoraSites() const noexcept {
+  return {};
+}
+
 }  // namespace gufo::models::qwen4exp
