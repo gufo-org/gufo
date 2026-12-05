@@ -665,7 +665,11 @@ bool CheckSpeculativeConfig() {
     required = false;
   }
   const bool rejected =
-      required && rejects("mtp", "MTP requires --mtp-model") &&
+      required &&
+      rejects("mtp",
+              "MTP requires --mtp-model PATH. For Qwen4-35B-A3B with embedded "
+              "MTP weights, use the same GGUF as --model (the first shard if "
+              "split). For other models, use the separate MTP draft GGUF.") &&
       rejects("dflash2", "DFlash2 requires --dflash-model") &&
       rejects("dspark", "DSpark requires --dspark-model") &&
       rejects("eagle", "speculative backend 'eagle' is not supported");
