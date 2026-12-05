@@ -77,6 +77,16 @@
       "model": "qwen4-35b-a3b-q4",
       "mode": "off",
       "vision": true
+    },
+    "qwen4-35b-a3b-q8/mtp": {
+      "model": "qwen4-35b-a3b-q8",
+      "mode": "mtp",
+      "vision": true
+    },
+    "qwen4-35b-a3b-q8/off": {
+      "model": "qwen4-35b-a3b-q8",
+      "mode": "off",
+      "vision": true
     }
   },
   "suites": {
@@ -1711,7 +1721,9 @@
       "priority": 20,
       "profiles": [
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp"
+        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q8/off",
+        "qwen4-35b-a3b-q8/mtp"
       ],
       "affects": [
         "continuation"
@@ -1728,7 +1740,9 @@
       "priority": 10,
       "profiles": [
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp"
+        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q8/off",
+        "qwen4-35b-a3b-q8/mtp"
       ],
       "affects": [
         "*"

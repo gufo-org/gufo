@@ -17,3 +17,12 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+## UD-Q8_K_XL
+
+As of December 5, 2026: logits of a 1,699-token prose and code prompt against
+llama.cpp `59b71652` on the same file (both in 512-token passes): mean KL
+0.0147, top-1 agreement 94.9% (1612/1699). Gufo's 2048-token passes give
+the same bytes. Before the F16 projection routes (hipBLASLt BF16 prefill)
+it was 0.0162. MTP greedy output is byte-identical to AR at depths 0, 8,192
+and 32,768.
