@@ -1285,6 +1285,70 @@ static __device__ __forceinline__ float vec_dot_iq4_xs_q8_1(
 
 // Decode each packed weight fragment once when several requests use an
 // expert. Dot retains the original Q4_K/Q8_1 integer and floating sum order.
+// One lane's Q5_K weights for routed kernels that take several inputs per
+// block: vec_dot_q5_K_q8_1's decode, with `sum += vec_dot_q5_K_q8_1(...)`
+// written out as the routed kernels' fast-math contraction rounds it (sum +
+// d * sumf_d, then - dmin * sumf_m, as two FMAs), so every batch width rounds
+// a row alike.
+struct Q5MoeFragment {
+  int vl[2];
+  int vh[2];
+  uint16_t aux[2];
+  half2 dm;
+  int bq8_offset;
+
+  __device__ __forceinline__ Q5MoeFragment(const void* weights, int block,
+                                           int iqs) {
+    const auto* w = static_cast<const block_q5_K*>(weights) + block;
+    bq8_offset = QR5_K * ((iqs / 2) / (QI8_1 / 2));
+    const int* ql =
+        (const int*)(w->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+    const int* qh = (const int*)(w->qh + 4 * ((iqs / 2) % 4));
+    vl[0] = ql[0];
+    vl[1] = ql[4];
+    vh[0] = qh[0] >> bq8_offset;
+    vh[1] = qh[4] >> bq8_offset;
+    const uint16_t* scales = (const uint16_t*)w->scales;
+    const int j = bq8_offset / 2;
+    if (j < 2) {
+      aux[0] = scales[j + 0] & 0x3f3f;
+      aux[1] = scales[j + 2] & 0x3f3f;
+    } else {
+      aux[0] = ((scales[j + 2] >> 0) & 0x0f0f) | ((scales[j - 2] & 0xc0c0) >> 2);
+      aux[1] = ((scales[j + 2] >> 4) & 0x0f0f) | ((scales[j - 0] & 0xc0c0) >> 2);
+    }
+    dm = w->dm;
+  }
+
+  __device__ __forceinline__ float Accumulate(float sum, const block_q8_1* x,
+                                              int iqs) const {
+    const auto* sc = reinterpret_cast<const uint8_t*>(aux);
+    const uint8_t* m = sc + 2;
+    float sumf_d = 0.0f;
+    float sumf_m = 0.0f;
+#pragma unroll
+    for (int i = 0; i < QR5_K; ++i) {
+      const block_q8_1* bq8i = x + bq8_offset + i;
+      const float d8 = __low2float(bq8i->ds);
+      const int* q8 = (const int*)bq8i->qs + ((iqs / 2) % 4);
+      const int u0 = q8[0];
+      const int u1 = q8[4];
+      const int v0i = ((vl[0] >> (4 * i)) & 0x0F0F0F0F) |
+                      (((vh[0] >> i) << 4) & 0x10101010);
+      const int v1i = ((vl[1] >> (4 * i)) & 0x0F0F0F0F) |
+                      (((vh[1] >> i) << 4) & 0x10101010);
+      const int dot1 =
+          ggml_hip_dp4a(v0i, u0, ggml_hip_dp4a(v1i, u1, 0));
+      const int dot2 = ggml_hip_dp4a(0x01010101, u0,
+                                     ggml_hip_dp4a(0x01010101, u1, 0));
+      sumf_d += d8 * (dot1 * sc[i]);
+      sumf_m += d8 * (dot2 * m[i]);
+    }
+    const float2 dmf = __half22float2(dm);
+    return __builtin_fmaf(-dmf.y, sumf_m, __builtin_fmaf(dmf.x, sumf_d, sum));
+  }
+};
+
 struct Q4MoeFragment {
   int v[2];
   uint16_t aux[2];
