@@ -1376,20 +1376,20 @@ __launch_bounds__(256) __global__
   for (int i = 0; i < kActFetch; ++i)
     a_data[i] = make_uint4(0u, 0u, 0u, 0u);
 
-  const auto fetch_weights = [&](int sb) {
-    const std::uint8_t* blk = w_row + (sb * kBlockBytes);
-    const auto* chunks = reinterpret_cast<const uint4*>(blk);
-    constexpr int kCodeChunk = kQ5K ? 3 : 1;
-    raw_header = chunks[0];
-    if constexpr (kQ5K) {
-      raw_qh[0] = chunks[1];
-      raw_qh[1] = chunks[2];
-    }
+  const auto fetch_stage = [&]<int G>(int sb) {
+    if constexpr (G == 0) {
+      const std::uint8_t* blk = w_row + (sb * kBlockBytes);
+      const auto* chunks = reinterpret_cast<const uint4*>(blk);
+      constexpr int kCodeChunk = kQ5K ? 3 : 1;
+      raw_header = chunks[0];
+      if constexpr (kQ5K) {
+        raw_qh[0] = chunks[1];
+        raw_qh[1] = chunks[2];
+      }
 #pragma unroll
-    for (int g = 0; g < 4; ++g)
-      raw_codes[g] = chunks[kCodeChunk + (g * 2) + f_c];
-  };
-  const auto fetch_act = [&]<int G>(int sb) {
+      for (int g = 0; g < 4; ++g)
+        raw_codes[g] = chunks[kCodeChunk + (g * 2) + f_c];
+    }
     const int kb0 = (sb * 8) + (G * 2);
 #pragma unroll
     for (int i = 0; i < kActFetch; ++i) {
@@ -1513,20 +1513,14 @@ __launch_bounds__(256) __global__
   const auto run_stage = [&]<int G>(int sb) {
     commit_stage.template operator()<G>();
     __syncthreads();
-    if constexpr (G == 0) {
-      if (sb + 1 < num_sb)
-        fetch_weights(sb + 1);
-    }
     if constexpr (G < 3)
-      fetch_act.template operator()<G + 1>(sb);
+      fetch_stage.template operator()<G + 1>(sb);
     else if (sb + 1 < num_sb)
-      fetch_act.template operator()<0>(sb + 1);
-    __builtin_amdgcn_sched_barrier(0);
+      fetch_stage.template operator()<0>(sb + 1);
     compute_stage.template operator()<G>();
     __syncthreads();
   };
-  fetch_weights(0);
-  fetch_act.template operator()<0>(0);
+  fetch_stage.template operator()<0>(0);
   for (int sb = 0; sb < num_sb; ++sb) {
     run_stage.template operator()<0>(sb);
     run_stage.template operator()<1>(sb);
