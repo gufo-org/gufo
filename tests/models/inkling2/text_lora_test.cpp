@@ -404,6 +404,41 @@ void Sessions(Engine& engine, Selection active, const Adapter& embed,
   std::cout << "slot reuse, cancellation after " << polls
             << " polls and image replacement passed\n";
 }
+// The fast routed-expert prefill keeps unweighted F16 pair rows, and from 512
+// rows it uses 256-token tiles. Prefill stays bit-identical for any split
+// across that boundary, with or without a selection.
+void PrefillSplits(const std::shared_ptr<const core::GgufReader>& reader,
+                   const std::filesystem::path& a,
+                   const std::filesystem::path& b) {
+  std::string why;
+  auto engine = Engine::Create(reader, 1024, &why);
+  Check(bool(engine), why);
+  const std::array files{Open(*engine, a, 1.0F), Open(*engine, b, -0.5F)};
+  const auto active = Select(files);
+  std::vector<int> prompt(520);
+  for (std::size_t i = 0; i < prompt.size(); ++i)
+    prompt[i] = static_cast<int>(100 + (i * 7919) % 150000);
+  auto slot = engine->NewSession();
+  auto run = [&](const Selection& sel, std::size_t first) {
+    engine->Reset(*slot);
+    engine->InstallLora(*slot, sel);
+    const std::span<const int> ids(prompt);
+    engine->Forward(*slot, ids.first(first));
+    if (first < ids.size())
+      engine->Forward(*slot, ids.subspan(first));
+    return slot->logits();
+  };
+  for (const Selection& sel : {Selection{}, active}) {
+    const auto whole = run(sel, prompt.size());
+    for (const std::size_t first : {511U, 512U})
+      Check(run(sel, first) == whole,
+            std::string(sel ? "adapted" : "stock") + " prefill split at " +
+                std::to_string(first) + " changed the logits");
+  }
+  Check(run(active, prompt.size()) != run(nullptr, prompt.size()),
+        "the selection did not change 520-token prefill");
+  std::cout << "520-token prefill identical across 511/512 splits\n";
+}
 void RunnerBatches(const std::shared_ptr<const core::GgufReader>& reader,
                    const std::filesystem::path& fixture, const char* draft) {
   ext::TextRunnerOptions options;
@@ -602,6 +637,7 @@ int main(int argc, char** argv) try {
     Check(engine->AttachDrafter(argv[3], &why), why);
   Sessions(*engine, Select(files), embed, *target);
   engine.reset();
+  PrefillSplits(target, a, b);
   RunnerBatches(target, a, argc > 3 ? argv[3] : nullptr);
   return 0;
 } catch (const std::exception& e) {
