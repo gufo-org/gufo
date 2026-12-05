@@ -41,7 +41,9 @@ void LaunchIndexedLowRankAdd(const float* x, const float* a, const float* b,
                              std::uint32_t rank, LowRankRoutes routes,
                              hipStream_t stream);
 /// The indexed add with IEEE half inputs `x` and IEEE half output rows `y`:
-/// each output is widened, updated in float32 and rounded back.
+/// each output is widened, updated in float32 and rounded back. Like the
+/// float32 adds, a plan launches it once per selected term, so each term
+/// rounds the row.
 void LaunchIndexedLowRankAddFp16(const void* x, const float* a, const float* b,
                                  float multiplier, void* y, std::uint32_t rows,
                                  std::uint32_t in, std::uint32_t out,

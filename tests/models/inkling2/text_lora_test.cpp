@@ -176,7 +176,7 @@ void Oracle(Engine& engine, std::span<const Adapter> files) {
       }
     };
     // The fast prefill keeps unweighted F16 pair rows and its tail weights
-    // them, so the update is rounded once into each row.
+    // them. Each selected term rounds its update into the row in turn.
     auto check_pairs = [&](auto launch) {
       std::vector<__half> base(8 * kHidden, __float2half(0.0F));
       for (std::size_t i = 0; i < 2 * kHidden; ++i)
@@ -184,13 +184,19 @@ void Oracle(Engine& engine, std::span<const Adapter> files) {
       DeviceBuffer<__half> y(base);
       launch(y.data());
       const auto got = y.CopyToHost();
-      const auto want = Reference(site, rounded, files, kExperts, false);
-      for (std::size_t i = 0; i < want.size(); ++i) {
-        const double expected = __half2float(base[i]) + want[i];
+      std::vector<std::vector<double>> terms;
+      for (std::size_t t = 0; t < files.size(); ++t)
+        terms.push_back(
+            Reference(site, rounded, files.subspan(t, 1), kExperts, false));
+      for (std::size_t i = 0; i < 2 * kHidden; ++i) {
+        // Half an F16 unit per rounding, at each partial sum.
+        double expected = __half2float(base[i]), bound = 0;
+        for (const auto& term : terms) {
+          expected += term[i];
+          bound += std::abs(expected) / 2048 + 2e-6 * (1 + std::abs(expected));
+        }
         const double value = __half2float(got[i]);
-        Check(std::isfinite(value) && std::abs(value - expected) <=
-                                          std::abs(expected) / 2048 +
-                                              2e-6 * (1 + std::abs(expected)),
+        Check(std::isfinite(value) && std::abs(value - expected) <= bound,
               "LoRA F16 pair row mismatch: " + std::to_string(value) + " vs " +
                   std::to_string(expected));
       }
