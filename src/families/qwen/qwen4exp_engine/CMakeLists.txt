@@ -24,6 +24,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
   rocm/kernels_gdn.hip.cpp
   rocm/kernels_gemm.hip.cpp
   rocm/kernels_moe.hip.cpp
+  rocm/kernels_routed_q8.hip.cpp
   rocm/w8a8_wave64.hip)
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp
