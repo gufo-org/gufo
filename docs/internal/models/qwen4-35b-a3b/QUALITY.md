@@ -17,3 +17,8 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+The fused mixer's geometry guards change no arithmetic: greedy `output_sha256`
+is identical at depth 0 and 8,192 for both checkpoints before and after, and
+`qwen4exp.hc_mix_ops`, `decode_graph` and `wide_verification` pass unchanged.
+
