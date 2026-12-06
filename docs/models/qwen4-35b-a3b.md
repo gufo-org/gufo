@@ -62,26 +62,25 @@ proposes seven tokens in one pass, choosing a path through its 16 best
 candidates per position; one step checks them and keeps those the model
 agrees with, so greedy output matches AR's. Its model card states no license,
 so Gufo publishes no converted file and `gufo model install` does not fetch
-it. Convert the checkpoint yourself (BF16 safetensors, 790 MB) with
-llama.cpp's `gguf-py`, then quantize it with llama.cpp:
+it. Download the checkpoint (BF16 safetensors, 790 MB) and pass its
+directory; Gufo quantizes it to Q4_K_M when it loads:
 
 ```sh
-PYTHONPATH=<llama.cpp>/gguf-py python3 tools/models/qwen4_35b_a3b/convert_dflash2.py \
-  <RadixArk/Qwen4-35B-A3B-Dflash2 snapshot> \
-  <UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf> \
-  Qwen4-35B-A3B-DFlash2-BF16.gguf
-llama-quantize Qwen4-35B-A3B-DFlash2-BF16.gguf \
-  Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf Q4_K_M
+hf download RadixArk/Qwen4-35B-A3B-Dflash2 --local-dir Qwen4-35B-A3B-Dflash2
 gufo serve llm --model qwen4-35b-a3b-q4 --speculative dflash2 \
-  --dflash-model Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
+  --dflash-model Qwen4-35B-A3B-Dflash2
 ```
+
+The quantized matrices are byte for byte the ones llama.cpp's
+`llama-quantize ... Q4_K_M` writes. To make a GGUF instead, for example for
+llama.cpp, use `tools/models/qwen4_35b_a3b/convert_dflash2.py`.
 
 The drafter reads five of the model's layers: the hyper-connection mix that
 the attention of layers 20, 24, 28, 32 and 36 consumes. With these features
 it reaches the acceptance its card reports (GSM8K with thinking on, greedy:
 5.8 tokens per step); the mean of the four residual streams, which the
 Flash-Next drafter reads, reaches 3.7. Its attention within a block is
-causal. The converter records both in the GGUF (`dflash.target_feature`,
+causal. A converted GGUF records both (`dflash.target_feature`,
 `dflash.attention.causal`), so convert again a file made without them.
 
 As of December 5, 2026, on Strix Halo, one user, 256 generated tokens with

@@ -125,6 +125,11 @@ public:
       const noexcept override {
     return kDflash2Policy;
   }
+  // RadixArk's drafter: GSM8K tokens per step 5.81 with mixed reads, 3.67
+  // with the stream mean (docs/internal/models/qwen4-35b-a3b/README.md).
+  [[nodiscard]] bool dflash2_checkpoint_mixed_read() const noexcept override {
+    return true;
+  }
 };
 
 }  // namespace

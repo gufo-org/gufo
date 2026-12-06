@@ -105,6 +105,22 @@ read the same K/V rows.
   priors and costs are measured on the UD-Q4_K_XL target
   (`ModelTraits::dflash2_policy`, `src/models/qwen4_35b_a3b/traits.cpp`);
   several sessions' costs are Flash-Next's, scaled.
+- Checkpoints: `--dflash-model` also takes the original checkpoint
+  (directory or `model.safetensors` with `config.json`;
+  `dflash2_checkpoint.*`). The loader maps SpecForge names to the GGUF's,
+  takes the config's `target_layer_ids` plus one and `is_causal`, and the
+  feature from the target's traits (`dflash2_checkpoint_mixed_read`: this
+  model mixed read, Flash-Next stream mean). It uploads the BF16 matrices to
+  a device staging buffer and quantizes them with llama.cpp's Q4_K_M rule
+  (`Dflash2MoreBits`: Q6_K for `attn_v` and `ffn_down` of layers 2 and 4,
+  Q4_K elsewhere) through `rocm::QuantizeBf16ToQ4K`/`Q6K`, device ports of
+  ggml's reference quantizers without contraction. On RadixArk's checkpoint
+  all 81 tensors equal those of `llama-quantize ... Q4_K_M` (llama.cpp
+  master, built here) on the converted BF16 GGUF, byte for byte
+  (`qwen4exp_dflash2_checkpoint_test CHECKPOINT GGUF`); incoai's published
+  Flash-Next Q4_K_M differs from its checkpoint's in about 1 % of blocks (same
+  types; another llama.cpp build's rounding), with the same greedy text and
+  speed. Loading takes as long as the GGUF (7.4-7.5 s, page cache warm).
 
 ## Chat protocol
 

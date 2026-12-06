@@ -270,7 +270,10 @@ std::shared_ptr<Model> Model::Load(
          .width = static_cast<int>(c.hidden_size),
          .layers = static_cast<int>(c.num_layers),
          .vocab = static_cast<int>(c.vocab_size),
-         .prefix = m->d2_subset_ ? static_cast<int>(m->draft_prefix_) : 0},
+         .prefix = m->d2_subset_ ? static_cast<int>(m->draft_prefix_) : 0,
+         .checkpoint_feature = options.traits->dflash2_checkpoint_mixed_read()
+                                   ? Dflash2::Feature::kMixedRead
+                                   : Dflash2::Feature::kStreamMean},
         error_msg);
     if (!m->dflash_)
       return nullptr;

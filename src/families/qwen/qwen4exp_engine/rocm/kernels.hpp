@@ -861,6 +861,14 @@ void VerificationCandidates(const float* logits, GreedyPenaltyRows penalties,
 /// values. One launch; the result depends only on the input bytes.
 void QuantizeQ8_0ToQ4K(const void* q8, void* q4k, std::size_t rows,
                        std::uint32_t cols, hipStream_t stream);
+/// GGML Q4_K and Q6_K bytes for BF16 values (a multiple of 256, row-major
+/// rows of whole superblocks), computed with ggml's reference
+/// quantize_row_q4_K_ref and quantize_row_q6_K_ref arithmetic: the bytes
+/// llama-quantize writes for a BF16 tensor without an importance matrix.
+void QuantizeBf16ToQ4K(const void* bf16, void* q4k, std::size_t values,
+                       hipStream_t stream);
+void QuantizeBf16ToQ6K(const void* bf16, void* q6k, std::size_t values,
+                       hipStream_t stream);
 
 /// Two-bit codes of 32 draft-head weights: weight 16 h + 4 s + b is bits
 /// 8 b + 2 s of words[h], so (word >> 2 s) & 0x03030303 holds the codes of

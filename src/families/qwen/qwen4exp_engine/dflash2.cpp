@@ -5,11 +5,15 @@
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/platform/prefault.hpp>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <variant>
 
+#include "src/families/qwen/qwen4exp_engine/dflash2_checkpoint.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -148,32 +152,99 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
   try {
     auto ip = std::make_unique<Impl>();
     Impl& D = *ip;
-    std::string err;
-    D.reader = GgufReader::OpenFile(path, &err);
-    if (!D.reader)
-      throw std::runtime_error(err);
-    const GgufReader& r = *D.reader;
-    if (r.GetMetadataString("general.architecture").value_or("") != "dflash")
-      throw std::runtime_error("not a DFlash GGUF");
-    if (r.FindTensor("selector_hidden.weight") == nullptr)
-      throw std::runtime_error("not a DFlash2 GGUF (no candidate selector)");
-    auto u32 = [&](const char* k) { return r.GetMetadataUint32(k); };
-    auto dim = [&](const char* k) {
-      return static_cast<int>(u32(k).value_or(0));
-    };
-    D.sh = {.embd = dim("dflash.embedding_length"),
-            .heads = dim("dflash.attention.head_count"),
-            .kv_heads = dim("dflash.attention.head_count_kv"),
-            .ff = dim("dflash.feed_forward_length")};
+    // The drafter's hyperparameters, from a converted GGUF or the original
+    // checkpoint (dflash2_checkpoint.hpp).
+    struct Spec {
+      int layers = 0, block = 0, conv_kernel = 0, conv_group = 0, rank = 0,
+          top_k = 0, window = 0;
+      std::vector<std::int64_t> target_layers;
+      Feature feature = Feature::kStreamMean;
+      int mask = -1;
+    } spec;
+    std::optional<Dflash2Checkpoint> ckpt;
+    if (Dflash2Checkpoint::Is(path)) {
+      ckpt = Dflash2Checkpoint::Open(path);
+      const Dflash2Checkpoint& c = *ckpt;
+      if (c.vocab != target.vocab)
+        throw std::runtime_error(
+            "DFlash2 vocabulary " + std::to_string(c.vocab) +
+            " is not the target's " + std::to_string(target.vocab));
+      if (c.head_dim != d2::kHead)
+        throw std::runtime_error("unsupported DFlash2 head width");
+      D.sh = {
+          .embd = c.embd, .heads = c.heads, .kv_heads = c.kv_heads, .ff = c.ff};
+      spec = {.layers = c.layers,
+              .block = c.block,
+              .conv_kernel = c.conv_kernel,
+              .conv_group = c.conv_group,
+              .rank = c.rank,
+              .top_k = c.top_k,
+              .window = c.window,
+              .target_layers = c.target_layers,
+              // The checkpoint does not say what its features are: the
+              // target model's traits do (Target::checkpoint_feature).
+              .feature = target.checkpoint_feature,
+              .mask = c.mask_token};
+      D.theta = c.theta;
+      D.eps = c.eps;
+      D.softcap = c.softcap;
+      D.causal = c.causal;
+    } else {
+      std::string err;
+      D.reader = GgufReader::OpenFile(path, &err);
+      if (!D.reader)
+        throw std::runtime_error(err);
+      const GgufReader& r = *D.reader;
+      if (r.GetMetadataString("general.architecture").value_or("") != "dflash")
+        throw std::runtime_error("not a DFlash GGUF");
+      if (r.FindTensor("selector_hidden.weight") == nullptr)
+        throw std::runtime_error("not a DFlash2 GGUF (no candidate selector)");
+      auto dim = [&](const char* k) {
+        return static_cast<int>(r.GetMetadataUint32(k).value_or(0));
+      };
+      D.sh = {.embd = dim("dflash.embedding_length"),
+              .heads = dim("dflash.attention.head_count"),
+              .kv_heads = dim("dflash.attention.head_count_kv"),
+              .ff = dim("dflash.feed_forward_length")};
+      spec.layers = dim("dflash.block_count");
+      spec.block = dim("dflash.block_size");
+      spec.conv_kernel = dim("dflash.conv_kernel_size");
+      spec.conv_group = dim("dflash.conv_group_size");
+      spec.rank = dim("dflash.selector_rank");
+      spec.top_k = dim("dflash.selector_top_k");
+      spec.window = dim("dflash.attention.sliding_window");
+      // llama.cpp's convention: the target layers whose inputs follow the
+      // checkpoint's target layers (incoai's completed layers 5..45,
+      // RadixArk's 19..35, plus one)
+      if (const auto* m = r.FindMetadata("dflash.target_layers")) {
+        if (const auto* v = std::get_if<std::vector<std::uint64_t>>(&m->value))
+          spec.target_layers.assign(v->begin(), v->end());
+        else if (const auto* vi =
+                     std::get_if<std::vector<std::int64_t>>(&m->value))
+          spec.target_layers = *vi;
+      }
+      const std::string_view f =
+          r.GetMetadataString("dflash.target_feature").value_or("");
+      if (f == "hc_mixed")
+        spec.feature = Feature::kMixedRead;
+      else if (!f.empty() && f != "stream_mean")
+        throw std::runtime_error("unsupported DFlash2 target feature " +
+                                 std::string(f));
+      D.theta = r.GetMetadataFloat32("dflash.rope.freq_base").value_or(1e4f);
+      D.eps = r.GetMetadataFloat32("dflash.attention.layer_norm_rms_epsilon")
+                  .value_or(1e-6f);
+      D.softcap =
+          r.GetMetadataFloat32("dflash.final_logit_softcapping").value_or(0.f);
+      D.causal = r.GetMetadataBool("dflash.attention.causal").value_or(false);
+      if (const auto mask = r.GetMetadataUint32("tokenizer.ggml.mask_token_id"))
+        spec.mask = static_cast<int>(*mask);
+    }
     const d2::Shape& sh = D.sh;
     const int E = sh.embd;
-    if (u32("dflash.block_count") != 5u || !d2::KnownShape(sh) ||
-        u32("dflash.block_size") != 8u ||
-        u32("dflash.conv_kernel_size") != 2u ||
-        u32("dflash.conv_group_size") != 16u ||
-        u32("dflash.selector_rank") != 256u ||
-        u32("dflash.selector_top_k") != 16u ||
-        u32("dflash.attention.sliding_window") != kWindow)
+    if (spec.layers != kLayers || !d2::KnownShape(sh) || spec.block != B ||
+        spec.conv_kernel != 2 || spec.conv_group != 16 ||
+        spec.rank != d2::kRank || spec.top_k != d2::kTopK ||
+        spec.window != static_cast<int>(kWindow))
       throw std::runtime_error("unsupported DFlash2 hyperparameters");
     if (E != target.width)
       throw std::runtime_error("DFlash2 width " + std::to_string(E) +
@@ -181,18 +252,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
                                std::to_string(target.width));
     std::array<std::uint32_t, 5> layers{};
     {
-      // llama.cpp's convention: the target layers whose inputs follow the
-      // checkpoint's target layers (incoai's completed layers 5..45,
-      // RadixArk's 19..35, plus one)
-      const auto* m = r.FindMetadata("dflash.target_layers");
-      std::vector<std::int64_t> ids;
-      if (m != nullptr) {
-        if (const auto* v = std::get_if<std::vector<std::uint64_t>>(&m->value))
-          ids.assign(v->begin(), v->end());
-        else if (const auto* vi =
-                     std::get_if<std::vector<std::int64_t>>(&m->value))
-          ids = *vi;
-      }
+      const auto& ids = spec.target_layers;
       bool ok = ids.size() == layers.size();
       for (std::size_t i = 0; ok && i < ids.size(); ++i) {
         ok = ids[i] >= 1 && ids[i] < target.layers &&
@@ -202,50 +262,105 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
       if (!ok)
         throw std::runtime_error("unsupported DFlash2 target layers");
     }
-    Feature feature = Feature::kStreamMean;
-    {
-      const std::string_view f =
-          r.GetMetadataString("dflash.target_feature").value_or("");
-      if (f == "hc_mixed")
-        feature = Feature::kMixedRead;
-      else if (!f.empty() && f != "stream_mean")
-        throw std::runtime_error("unsupported DFlash2 target feature " +
-                                 std::string(f));
-    }
-    D.theta = r.GetMetadataFloat32("dflash.rope.freq_base").value_or(1e4f);
-    D.eps = r.GetMetadataFloat32("dflash.attention.layer_norm_rms_epsilon")
-                .value_or(1e-6f);
-    D.softcap =
-        r.GetMetadataFloat32("dflash.final_logit_softcapping").value_or(0.f);
-    D.causal = r.GetMetadataBool("dflash.attention.causal").value_or(false);
-    const auto mask = r.GetMetadataUint32("tokenizer.ggml.mask_token_id");
-    if (!mask || static_cast<int>(*mask) >= target.vocab)
+    const Feature feature = spec.feature;
+    if (spec.mask < 0 || spec.mask >= target.vocab)
       throw std::runtime_error("DFlash2 mask token outside the vocabulary");
-    D.mask_id = static_cast<int>(*mask);
+    D.mask_id = spec.mask;
     if (target.vocab % 16 != 0)
       throw std::runtime_error("target vocabulary not a multiple of 16");
     D.target = target;
     D.head_rows = target.vocab;
     std::size_t total = 0;
-    auto upload = [&](const GgufTensorInfo& t) -> const void* {
-      void* p = D.Alloc<char>(t.size_bytes);
+    // A checkpoint's BF16 matrices go to one device staging buffer and are
+    // quantized from there once every copy has landed.
+    struct Pending {
+      std::size_t offset;
+      void* dst;
+      int type;
+      std::size_t values;
+    };
+    std::vector<Pending> pending;
+    char* staging = nullptr;
+    std::size_t staged = 0;
+    std::vector<core::GgufMappedRegion> regions;
+    if (ckpt) {
+      regions.push_back({.data = ckpt->file.data(),
+                         .size = ckpt->file.size(),
+                         .file_descriptor = ckpt->file.PlatformHandle(),
+                         .source_path = ckpt->weights});
+      // each tensor at a 256-byte boundary
+      const std::size_t bytes =
+          ckpt->bf16_bytes + 256 * (ckpt->tensors.size() + 1);
+      Check(hipMalloc(reinterpret_cast<void**>(&staging), bytes), "staging");
+    }
+    struct StagingFree {
+      char*& p;
+      ~StagingFree() {
+        if (p)
+          (void)hipFree(p);
+      }
+    } staging_free{staging};
+    auto copy = [&](const void* src, std::size_t bytes, void* dst) {
       std::string e;
       if (!D.upload)
-        D.upload =
-            ::gufo::hip::WeightUpload::Create(D.reader->GetMappedRegions(), &e);
-      if (!D.upload || !D.upload->CopyMapped(t.data, t.size_bytes, p, &e))
+        D.upload = ::gufo::hip::WeightUpload::Create(
+            ckpt ? std::span<const core::GgufMappedRegion>(regions)
+                 : D.reader->GetMappedRegions(),
+            &e);
+      if (!D.upload || !D.upload->CopyMapped(src, bytes, dst, &e))
         throw std::runtime_error("weight upload: " + e);
+    };
+    auto upload = [&](const GgufTensorInfo& t) -> const void* {
+      void* p = D.Alloc<char>(t.size_bytes);
+      copy(t.data, t.size_bytes, p);
       total += t.size_bytes;
       return p;
     };
-    auto f32 = [&](std::string_view n, std::uint64_t e) {
-      const GgufTensorInfo* t = r.FindTensor(n);
+    auto checkpoint_tensor = [&](std::string_view n, std::uint64_t e) {
+      const Dflash2CheckpointTensor* t = ckpt->Find(n);
+      if (t == nullptr || t->rows * t->cols != e)
+        throw std::runtime_error("unexpected tensor " + std::string(n));
+      return t;
+    };
+    auto f32 = [&](std::string_view n, std::uint64_t e) -> const float* {
+      if (ckpt) {
+        const Dflash2CheckpointTensor* t = checkpoint_tensor(n, e);
+        if (t->type != 0)
+          throw std::runtime_error("unexpected tensor " + std::string(n));
+        std::vector<float> host(e);
+        for (std::uint64_t i = 0; i < e; ++i) {
+          const std::uint32_t bits = static_cast<std::uint32_t>(t->bf16[i])
+                                     << 16;
+          std::memcpy(&host[i], &bits, sizeof(float));
+        }
+        float* p = D.Alloc<float>(e);
+        Check(
+            hipMemcpy(p, host.data(), e * sizeof(float), hipMemcpyHostToDevice),
+            "upload");
+        total += e * sizeof(float);
+        return p;
+      }
+      const GgufTensorInfo* t = D.reader->FindTensor(n);
       if (t == nullptr || t->type != GgmlType::kF32 || t->ElementCount() != e)
         throw std::runtime_error("unexpected tensor " + std::string(n));
       return static_cast<const float*>(upload(*t));
     };
     auto mat = [&](std::string_view n, std::uint64_t rows, std::uint64_t cols) {
-      const GgufTensorInfo* t = r.FindTensor(n);
+      if (ckpt) {
+        const Dflash2CheckpointTensor* t = checkpoint_tensor(n, rows * cols);
+        if (t->type == 0 || t->cols != cols)
+          throw std::runtime_error("unexpected tensor " + std::string(n));
+        const std::size_t values = rows * cols;
+        const std::size_t bytes = values / 256 * (t->type == 12 ? 144 : 210);
+        void* p = D.Alloc<char>(bytes);
+        staged = (staged + 255) / 256 * 256;
+        copy(t->bf16, values * 2, staging + staged);
+        pending.push_back({staged, p, t->type, values});
+        staged += values * 2;
+        total += bytes;
+        return Mat{p, t->type};
+      }
+      const GgufTensorInfo* t = D.reader->FindTensor(n);
       if (t == nullptr)
         throw std::runtime_error("missing tensor " + std::string(n));
       if ((t->type != GgmlType::kQ4_K && t->type != GgmlType::kQ6_K) ||
@@ -259,11 +374,6 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.enc_norm = f32("enc.output_norm.weight", E);
     D.out_norm = f32("output_norm.weight", E);
     D.sel_hidden = mat("selector_hidden.weight", d2::kRank, E);
-    {
-      const auto* p = r.FindTensor("selector_predecessor.weight");
-      if (p == nullptr || p->ElementCount() != V * d2::kRank)
-        throw std::runtime_error("unexpected DFlash2 selector codebooks");
-    }
     D.pcb = mat("selector_predecessor.weight", V, d2::kRank);
     D.scb = mat("selector_successor.weight", V, d2::kRank);
     for (int l = 0; l < kLayers; ++l) {
@@ -291,6 +401,16 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
       D.upload.reset();
       if (!ok)
         throw std::runtime_error("weight upload: " + e);
+    }
+    for (const Pending& q : pending) {
+      if (q.type == 12)
+        rocm::QuantizeBf16ToQ4K(staging + q.offset, q.dst, q.values, nullptr);
+      else
+        rocm::QuantizeBf16ToQ6K(staging + q.offset, q.dst, q.values, nullptr);
+    }
+    if (!pending.empty()) {
+      Check(hipGetLastError(), "quantize");
+      Check(hipDeviceSynchronize(), "quantize");
     }
     constexpr std::size_t R = static_cast<std::size_t>(S) * B;
     D.x = D.Alloc<float>(R * E);
@@ -351,8 +471,12 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
           "mask");
     d2::EmbedRow(nullptr, sh, target.token_embd, D.d_anchor, D.mask);
     Check(hipDeviceSynchronize(), "mask");
-    for (const auto& region : D.reader->GetMappedRegions())
-      ::gufo::platform::ReleaseMappedPages(region.data, region.size);
+    if (D.reader)
+      for (const auto& region : D.reader->GetMappedRegions())
+        ::gufo::platform::ReleaseMappedPages(region.data, region.size);
+    else
+      ::gufo::platform::ReleaseMappedPages(ckpt->file.data(),
+                                           ckpt->file.size());
     std::unique_ptr<Dflash2> out(new Dflash2(std::move(ip)));
     out->weight_bytes_ = total;
     out->width_ = static_cast<std::size_t>(E);
