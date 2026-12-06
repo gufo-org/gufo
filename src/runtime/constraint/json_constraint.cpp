@@ -2309,11 +2309,10 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::Compile(
   auto serialized = schema.dump();
   if (serialized.size() > kMaxSchemaBytes)
     Invalid("maximum schema size is 2 MiB");
-  using Key = std::tuple<std::string, bool, bool>;
-  Key key{std::move(serialized), strict, open_objects};
+  std::tuple key{std::move(serialized), strict, open_objects};
   // Bounded cache; compile outside the lock so unrelated HTTP requests proceed.
   static std::mutex mutex;
-  static std::map<Key, std::shared_ptr<const JsonConstraint>> cache;
+  static std::map<decltype(key), std::shared_ptr<const JsonConstraint>> cache;
   {
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
