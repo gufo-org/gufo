@@ -71,17 +71,22 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
             print(&parser.help());
             0
         }
-        Ok(parsed) => host.decide(
-            &registry,
-            &Request {
-                model: parsed.bytes(model).unwrap_or_default(),
-                mmproj: parsed.bytes(mmproj).unwrap_or_default(),
-                request: parsed.bytes(request).unwrap_or_default(),
-                context: parsed.unsigned(context).unwrap_or(8192),
-                jsonl: parsed.flag(jsonl),
-                provider_options: provider.tokens(&parsed),
-            },
-        ),
+        Ok(parsed) => {
+            if !parsed.flag(jsonl) {
+                host.print_banner(&[]);
+            }
+            host.decide(
+                &registry,
+                &Request {
+                    model: parsed.bytes(model).unwrap_or_default(),
+                    mmproj: parsed.bytes(mmproj).unwrap_or_default(),
+                    request: parsed.bytes(request).unwrap_or_default(),
+                    context: parsed.unsigned(context).unwrap_or(8192),
+                    jsonl: parsed.flag(jsonl),
+                    provider_options: provider.tokens(&parsed),
+                },
+            )
+        }
     };
     host.close_registry(registry);
     code
