@@ -1688,7 +1688,7 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
         std::size_t{std::max(options_.max_speculative, max_copy_rows())} *
         c.HcDim() * sizeof(float));
     layout.mtp =
-        attention(model_->mtp().heads.AttentionKvDim() * sizeof(__half));
+        attention(model_->draft_heads().AttentionKvDim() * sizeof(__half));
     layout.mtp_h = state.Fixed(std::size_t{c.HcDim()} * sizeof(float));
     if (!model_->draft_output().empty()) {
       layout.mtp_draft_rows =
@@ -1861,7 +1861,7 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
   const auto* mtp_rope = s.vision_input_.rope();
   if (s.mtp_.k_cache != nullptr && s.mtp_.position != 0)
     RerotateKeys(s.mtp_.k_cache, s.mtp_.k_cache, 0, s.mtp_.position,
-                 model_->mtp().heads.attn_kv, c.head_dim, c.rotary_dim, 1,
+                 model_->draft_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
                  c.rope_theta, mtp_rope, from, to, stream_);
   if (s.mtp_.block_k != nullptr && s.mtp_.blocks != 0 && c.compress_ratio != 0)
     RerotateKeys(s.mtp_.block_k, s.mtp_.block_k, 0, s.mtp_.blocks, 1,
@@ -1889,7 +1889,7 @@ void Executor::CopyNativeKeys(const Session& s, const __half* rows,
                               bool draft) const {
   const Config& c = config();
   const auto heads = pooled  ? 1U
-                     : draft ? model_->mtp().heads.attn_kv
+                     : draft ? model_->draft_heads().attn_kv
                              : model_->trunk_heads().attn_kv;
   const auto dim = pooled ? c.indexer_head_dim : c.head_dim;
   RerotateKeys(rows + std::size_t{first} * heads * dim, destination, first,

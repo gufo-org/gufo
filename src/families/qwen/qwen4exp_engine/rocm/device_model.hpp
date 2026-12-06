@@ -218,6 +218,11 @@ public:
   /// The heads of every trunk layer; the session state of the trunk's GDN and
   /// attention layers has this geometry.
   const MixerHeads& trunk_heads() const noexcept { return trunk_heads_; }
+  /// The heads of the draft KV: the MTP block's, or the trunk's when the
+  /// drafter (DFlash2) has no MTP block.
+  const MixerHeads& draft_heads() const noexcept {
+    return has_mtp_ ? mtp_.heads : trunk_heads_;
+  }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
