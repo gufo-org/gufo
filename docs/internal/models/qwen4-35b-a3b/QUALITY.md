@@ -17,3 +17,14 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+The `Q8_0` checkpoint's routed experts take the F16 WMMA tier. On the batched
+prefill against the same binary's one-token-at-a-time route,
+`gufo bench --validate-prefill 1024` reports rank 1, rmse 0.38, cosine 1.00 and
+max error 2.14 with the hyper-connection pairs on `DenseBf16Gemm` (0.40, 1.00 and
+2.23 before that change); the shipped `UD-Q4_K_XL` route reports 1.08, 0.972 and 4.45 on
+the same check. `routed_wmma_ops` finds the paired gate/up route bit-identical
+to the separate gate and up launches from 1 to 129 rows. Greedy text after a
+1,024-token prefill can differ token for token from the `mmq` fallback it
+replaces: that is a route change with the same weights, and both routes stay
+inside the check's thresholds.
