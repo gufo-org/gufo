@@ -36,8 +36,10 @@
 #include <vector>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/i4r_stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -281,6 +283,25 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "bind failed: %s\n", error.c_str());
     return 1;
   }
+  // I4R128 experts load as the engine loads them: tagged by the GGUF weight
+  // source and run by the I4R stages.
+  namespace ext = gufo::ext::qwen::qwen4exp;
+  std::unique_ptr<ext::WeightSource> source;
+  std::unique_ptr<ext::Stages> stages;
+  if (std::any_of(weights->layers.begin(), weights->layers.end(),
+                  [](const auto& l) { return l.rotation.rotated; })) {
+    if (!mtp_path.empty()) {
+      std::fprintf(stderr, "--mtp is not supported with I4R128 experts\n");
+      return 2;
+    }
+    source = ext::CreateGgufWeightSource("probe");
+    if (!source->Open(model_path, "", &error) ||
+        !source->BindTrunk(&*weights, &error)) {
+      std::fprintf(stderr, "weight source failed: %s\n", error.c_str());
+      return 1;
+    }
+    stages = ext::CreateI4rStages();
+  }
   auto tokenizer =
       gufo::tokenization::QwenTokenizer::CreateFromGguf(*reader, &error);
   if (!tokenizer) {
@@ -327,9 +348,11 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  auto device = q::rocm::DeviceModel::Upload(
-      *weights, *reader, mtp_weights ? &*mtp_weights : nullptr,
-      mtp_reader.get(), &error);
+  auto device =
+      source ? q::rocm::DeviceModel::Upload(*weights, nullptr, *source, &error)
+             : q::rocm::DeviceModel::Upload(
+                   *weights, *reader, mtp_weights ? &*mtp_weights : nullptr,
+                   mtp_reader.get(), &error);
   if (!device) {
     std::fprintf(stderr, "upload failed: %s\n", error.c_str());
     return 1;
@@ -348,6 +371,7 @@ int main(int argc, char** argv) {
   }
   q::rocm::Executor::Options options;
   options.max_batch = batch;
+  options.stages = stages.get();
   options.max_context = context;
   options.max_logit_rows =
       !nll_path.empty() || !kld_base.empty()
