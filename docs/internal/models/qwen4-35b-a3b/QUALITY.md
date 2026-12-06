@@ -44,6 +44,12 @@ The fused mixer's geometry guards change no arithmetic: greedy `output_sha256`
 is identical at depth 0 and 8,192 for both checkpoints before and after, and
 `qwen4exp.hc_mix_ops`, `decode_graph` and `wide_verification` pass unchanged.
 
+Stacking the draft block's query, key and value rows leaves every weight byte
+unchanged (the same host re-encoding each tensor took alone), so logits do not
+move: greedy `output_sha256` is identical at depth 0 for both checkpoints, and
+the draft acceptance counts match (72 cycles, 100 drafted, 56 accepted on the
+ud-Q4_K_XL text).
+
 ## UD-Q8_K_XL
 
 As of December 5, 2026: logits of a 1,699-token prose and code prompt against
