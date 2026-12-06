@@ -1760,8 +1760,8 @@ bool Executor::JoinSide(std::string* error_msg) const {
 
 bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
   const Config& c = config();
-  // Q8_0 gate/up (UD-Q8_K_XL) have no paired kernel: wide prefill runs them
-  // as two 128-token-tile projections and an F16 SwiGLU.
+  // Q8_0 gate/up (UD-Q8_K_XL, llama.cpp's Q8_0 conversion) pair only on
+  // the 128-token tiles of wide prefill (RoutedPairQ8F16Kernel).
   const bool q8_0 = WidePrefill(n_tokens) &&
                     l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
                     l.ffn_up_exps.type == GgmlType::kQ8_0 &&
@@ -1816,27 +1816,12 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // Prefill pairs the gate/up projections and applies SwiGLU without
     // materializing the gate; decode-time batches keep separate projections.
     auto* up_half = reinterpret_cast<__half*>(s_.up_e);
-    const WeightType gate_type = l.ffn_gate_exps.type == GgmlType::kQ5_K
-                                     ? WeightType::kQ5_K
-                                     : WeightType::kQ4_K;
-    // Q8_0 has no paired kernel: gate and up go through the 128-row down
-    // tiles to F16, then an F16 SwiGLU. The gate is rounded to F16 once more
-    // than on the paired route (F32 gate); UD-Q8_K_XL's KL includes it.
-    const bool q8_gate = l.ffn_gate_exps.type == GgmlType::kQ8_0;
-    auto* gate_half = reinterpret_cast<__half*>(s_.gate_e);
+    const WeightType gate_type =
+        l.ffn_gate_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
+        : l.ffn_gate_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
+                                                  : WeightType::kQ4_K;
     const bool gated_ok =
-        q8_gate ? routed_wide_tiles_ != 0 &&
-                      RoutedF16Gemm(l.ffn_gate_exps.data, WeightType::kQ8_0,
-                                    x_half, s_.routed_tiles, routed_wide_tiles_,
-                                    128, s_.routed_bounds, s_.rows_token,
-                                    s_.rows_slot, nullptr, nullptr, gate_half,
-                                    c.expert_ff, c.hidden_size, stream_) &&
-                      RoutedF16Gemm(l.ffn_up_exps.data, WeightType::kQ8_0,
-                                    x_half, s_.routed_tiles, routed_wide_tiles_,
-                                    128, s_.routed_bounds, s_.rows_token,
-                                    s_.rows_slot, nullptr, nullptr, up_half,
-                                    c.expert_ff, c.hidden_size, stream_)
-        : routed_wide_tiles_ != 0
+        routed_wide_tiles_ != 0
             ? RoutedGatedF16Gemm(l.ffn_gate_exps.data, l.ffn_up_exps.data,
                                  gate_type, x_half, s_.routed_tiles,
                                  routed_wide_tiles_, s_.routed_bounds,
@@ -1855,10 +1840,6 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     if (!gated_ok) {
       AssignError(error_msg, "routed F16 gate/up GEMM failed");
       return false;
-    }
-    if (q8_gate) {
-      SwigluHalfInPlace(gate_half, up_half,
-                        static_cast<std::size_t>(slots) * c.expert_ff, stream_);
     }
     const WeightType down_type =
         l.ffn_down_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0

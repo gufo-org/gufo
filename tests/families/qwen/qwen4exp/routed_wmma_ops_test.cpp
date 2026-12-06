@@ -484,13 +484,21 @@ Result Run(q::WeightType type, std::size_t n_tokens, std::size_t used,
 
   // Prefill pairs gate/up for buckets the separate 16- and 48-row tiles take.
   if ((tile_rows == 16 || tile_rows == 48) &&
-      (type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K)) {
+      (type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K ||
+       type == q::WeightType::kQ8_0)) {
     // Different gate/up weights, with the up scale small enough that these
     // deliberately large synthetic weights do not overflow the F16 output.
     auto up = w.packed;
-    const std::size_t block_bytes = type == q::WeightType::kQ4_K ? 144 : 176;
+    // Q4_K and Q5_K carry a scale and a minimum per superblock; Q8_0 one
+    // FP16 scale per 32-element block.
+    const std::size_t block_bytes = type == q::WeightType::kQ4_K   ? 144
+                                    : type == q::WeightType::kQ5_K ? 176
+                                                                   : 34;
+    const std::vector<std::uint32_t> scale_offsets =
+        type == q::WeightType::kQ8_0 ? std::vector<std::uint32_t>{0U}
+                                     : std::vector<std::uint32_t>{0U, 2U};
     for (std::size_t b = 0; b < up.size(); b += block_bytes) {
-      for (std::size_t offset : {0U, 2U}) {
+      for (std::size_t offset : scale_offsets) {
         __half scale;
         std::memcpy(&scale, up.data() + b + offset, sizeof(scale));
         scale = __float2half(__half2float(scale) / 1024.0F);
@@ -1683,12 +1691,15 @@ int main() {
     ok = Ok(Run(q::WeightType::kQ4_K, 40, 4, 8, 201, 512, 0xDEADBEEFU)) && ok;
     // Paired waves must retain unsaturated SiLU arithmetic and protect the
     // last odd output row in short and partial token groups.
-    for (auto type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
+    for (auto type :
+         {q::WeightType::kQ4_K, q::WeightType::kQ5_K, q::WeightType::kQ8_0}) {
       for (std::size_t rows : {1U, 8U, 9U, 32U, 33U, 65U, 129U}) {
         ok = Ok(Run(type, rows, 1, 1, 65, 256, 0x5A1711U, 48, 0.002F)) && ok;
       }
     }
     // The 16-row tile (small buckets) on every type.
+    ok = Ok(Run(q::WeightType::kQ8_0, 300, 10, 64, 640, 2560, 0x16160005U)) &&
+         ok;
     ok = Ok(Run(q::WeightType::kQ4_K, 300, 10, 64, 640, 2560, 0x16161616U,
                 16)) &&
          ok;
