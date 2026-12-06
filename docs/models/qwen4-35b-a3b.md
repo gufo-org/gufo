@@ -12,31 +12,32 @@ multi-token prediction (MTP) head or with RadixArk's DFlash2 drafter.
 | `UD-Q4_K_XL/*` (two shards) | Text, and the model's MTP head (Q4) |
 | `UD-Q8_K_XL/*` (two shards) | Text, and the model's MTP head (Q8) |
 | `mmproj-BF16.gguf` | Images |
+| RadixArk's DFlash2 checkpoint (`config.json`, `model.safetensors`) | DFlash2, the recommended drafter (see [DFlash2](#dflash2)) |
 | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | A separate MTP head (optional; see [Two MTP heads](#two-mtp-heads)) |
-| RadixArk's DFlash2 checkpoint (see [DFlash2](#dflash2)) | DFlash2 (optional) |
 
 ```sh
 gufo model install qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
 ```
 
-It installs the weights and the image projector. Q8 needs about 62 GB for
-the weights and runs at about half Q4's generation speed; see
+It installs the weights, the image projector and the DFlash2 drafter, and
+prints the drafter's path for `--dflash-model`. Q8 needs about 62 GB for the
+weights and runs at about half Q4's generation speed; see
 [Performance](#performance).
 
 ## Run
 
 Pass the model ID, or the path of the first shard; Gufo finds the other.
-The weights carry the model's multi-token prediction (MTP) head, so
-`--speculative mtp` needs no other file:
+DFlash2 decodes fastest; pass the drafter path that `gufo model install`
+printed:
 
 ```sh
-gufo chat --model qwen4-35b-a3b-q4
-gufo serve llm --model qwen4-35b-a3b-q4 --speculative mtp \
-  --sessions 2 --context 32768
+gufo serve llm --model qwen4-35b-a3b-q4 --speculative dflash2 \
+  --dflash-model <path>/model.safetensors --sessions 2 --context 32768
 ```
 
-`gufo bench` and `gufo prompt` take the head from `--mtp-model`: pass the
-model's first shard to use its own.
+Without the drafter, the weights' own multi-token prediction (MTP) head
+needs no other file: `--speculative mtp`. `gufo bench` and `gufo prompt`
+take that head from `--mtp-model`: pass the model's first shard.
 
 ## Two MTP heads
 
@@ -48,55 +49,45 @@ the model checks every drafted token, so greedy output matches AR with both.
 | Built in (recommended) | `blk.40` of the weights | none, or `--mtp-model` set to the first shard | 82.1 | 56% |
 | Separate | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | `--mtp-model PATH` | 75.9 | 51% |
 
-As of December 4, 2026, Q4, `gufo bench -p 2048 -n 128` on Strix Halo. Q4's
-built-in head is Q5_K in the GGUF; Gufo converts it to Q8_0 at load, so both
-heads cost the same per draft, and the built-in one proposes tokens the model
-keeps more often. The separate file is only needed by tools that cannot read
-the head from the weights. Q8's built-in head is BF16; Gufo converts its
-experts and HC mixers to Q8_0 at load.
+As of December 4, 2026, Q4, `gufo bench -p 2048 -n 128`. Both heads cost the
+same per draft (Gufo converts Q4's Q5_K head, and Q8's BF16 experts and HC
+mixers, to Q8_0 at load); the model keeps the built-in head's drafts more
+often. The separate file serves tools that cannot read the head from the
+weights.
 
 ## DFlash2
 
 [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
 proposes seven tokens in one pass, choosing a path through its 16 best
 candidates per position; one step checks them and keeps those the model
-agrees with, so greedy output matches AR's. Its model card states no license,
-so Gufo publishes no converted file and `gufo model install` does not fetch
-it. Download the checkpoint (BF16 safetensors, 790 MB) and pass its
-directory; Gufo quantizes it to Q4_K_M when it loads:
-
-```sh
-hf download RadixArk/Qwen4-35B-A3B-Dflash2 --local-dir Qwen4-35B-A3B-Dflash2
-gufo serve llm --model qwen4-35b-a3b-q4 --speculative dflash2 \
-  --dflash-model Qwen4-35B-A3B-Dflash2
-```
-
-The quantized matrices are byte for byte the ones llama.cpp's
+agrees with, so greedy output matches AR's. Its model card states no license;
+`gufo model install` fetches it from RadixArk's repository, and Gufo
+publishes no copy. Gufo quantizes the BF16 checkpoint (790 MB) to Q4_K_M when
+it loads; `--dflash-model` takes its `model.safetensors` or the directory
+holding it. The quantized matrices are byte for byte the ones llama.cpp's
 `llama-quantize ... Q4_K_M` writes. To make a GGUF instead, for example for
 llama.cpp, use `tools/models/qwen4_35b_a3b/convert_dflash2.py`.
 
-The drafter reads five of the model's layers: the hyper-connection mix that
-the attention of layers 20, 24, 28, 32 and 36 consumes. With these features
-it reaches the acceptance its card reports (GSM8K with thinking on, greedy:
-5.8 tokens per step); the mean of the four residual streams, which the
-Flash-Next drafter reads, reaches 3.7. Its attention within a block is
-causal. A converted GGUF records both (`dflash.target_feature`,
-`dflash.attention.causal`), so convert again a file made without them.
+The drafter reads the hyper-connection mix that the attention of layers 20,
+24, 28, 32 and 36 consumes and attends causally within a block; so it reaches
+its card's acceptance (GSM8K, thinking on, greedy: 5.8 tokens per step). A
+converted GGUF records both (`dflash.target_feature`,
+`dflash.attention.causal`); convert again a file made without them.
 
-As of December 5, 2026, on Strix Halo, one user, 256 generated tokens with
-thinking off (HTTP decode):
+As of December 7, 2026, on Strix Halo: thinking off, greedy, 21 prompts of
+384 tokens (code, JSON, repetitive output, math, SQL and mixed prose),
+aggregate decode in tok/s, MTP from the built-in head:
 
-| Prompt | AR (tok/s) | MTP (tok/s) | DFlash2 (tok/s) |
-| --- | ---: | ---: | ---: |
-| English chat | 57.0 | 86.3 | 90.4 |
-| Korean chat | 57.0 | 65.0 | 72.0 |
-| Summary | 56.3 | 91.1 | 95.0 |
-| JSON | 57.1 | 99.9 | 133.5 |
-| Code | 57.1 | 102.4 | 138.2 |
-| Math | 57.1 | 101.1 | 160.5 |
-| All six | 56.9 | 88.5 | 105.6 |
+| Users | Q4 MTP | Q4 DFlash2 | Q8 MTP | Q8 DFlash2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 98.7 | 129.1 | 59.0 | 77.0 |
+| 2 | 130.7 | 163.3 | 79.7 | 91.8 |
+| 4 | 158.5 | 191.9 | 89.5 | 101.8 |
+| 8 | 184.9 | 219.9 | 99.4 | 114.1 |
 
-MTP uses the model's built-in head.
+DFlash2 gains most on code, JSON and math and least on open-ended prose; at
+56K tokens of context, Q4 code answers decode 42 % faster and summaries 10 %
+([benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md#dflash2-against-mtp-users-and-depth)).
 
 ## Decoding and thinking
 
@@ -124,8 +115,6 @@ As of December 6, 2026, Q8 (`gufo bench -p 2048 -n 128`):
 | 8,192 | 2,816 | 34.0 |
 | 32,768 | 2,689 | 33.9 |
 
-With the built-in MTP head, Q8 generates 42.7 tok/s with no cached prefix.
-
-With MTP see [Two MTP heads](#two-mtp-heads). For llama.cpp comparisons and
-quality measurements see the [benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md)
+For speculative decoding see [DFlash2](#dflash2); for llama.cpp comparisons
+and quality, the [benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md)
 and [quality notes](../internal/models/qwen4-35b-a3b/QUALITY.md).

@@ -12,6 +12,18 @@
         "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
         "mmproj-BF16.gguf"
       ]
+    },
+    "qwen4-35b-a3b-dflash2": {
+      "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+      "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7",
+      "patterns": [
+        "config.json",
+        "model.safetensors"
+      ],
+      "required": [
+        "config.json",
+        "model.safetensors"
+      ]
     }
   },
   "models": {
@@ -21,10 +33,10 @@
       "asset": "qwen4-35b-a3b",
       "target": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
       "projector": "mmproj-BF16.gguf",
-      "draft_asset": "qwen4-35b-a3b",
-      "draft": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-      "draft_option": "--mtp-model",
-      "mode": "mtp",
+      "draft_asset": "qwen4-35b-a3b-dflash2",
+      "draft": "model.safetensors",
+      "draft_option": "--dflash-model",
+      "mode": "dflash2",
       "sampling": "provider",
       "cache_disk_bytes": 25769803776,
       "settings": {

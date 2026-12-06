@@ -78,9 +78,9 @@
       "mode": "off",
       "vision": true
     },
-    "qwen4-35b-a3b-q4/mtp": {
+    "qwen4-35b-a3b-q4/dflash2": {
       "model": "qwen4-35b-a3b-q4",
-      "mode": "mtp",
+      "mode": "dflash2",
       "vision": true
     },
     "qwen4-35b-a3b-q4/off": {
@@ -88,9 +88,9 @@
       "mode": "off",
       "vision": true
     },
-    "qwen4-35b-a3b-q8/mtp": {
+    "qwen4-35b-a3b-q8/dflash2": {
       "model": "qwen4-35b-a3b-q8",
-      "mode": "mtp",
+      "mode": "dflash2",
       "vision": true
     },
     "qwen4-35b-a3b-q8/off": {
@@ -1360,7 +1360,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1392,7 +1392,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1427,7 +1427,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1507,7 +1507,7 @@
         "flash-next-q4/off",
         "flash-next-q4/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp"
+        "qwen4-35b-a3b-q4/dflash2"
       ],
       "affects": [
         "*"
@@ -1531,7 +1531,7 @@
         "flash-next-q4/off",
         "flash-next-q4/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp"
+        "qwen4-35b-a3b-q4/dflash2"
       ],
       "affects": [
         "vision"
@@ -1600,7 +1600,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1629,7 +1629,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1661,7 +1661,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1691,7 +1691,7 @@
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
         "deepseek41/dspark"
       ],
@@ -1761,9 +1761,9 @@
       "priority": 20,
       "profiles": [
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "qwen4-35b-a3b-q8/off",
-        "qwen4-35b-a3b-q8/mtp"
+        "qwen4-35b-a3b-q8/dflash2"
       ],
       "affects": [
         "continuation"
@@ -1780,9 +1780,9 @@
       "priority": 10,
       "profiles": [
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "qwen4-35b-a3b-q8/off",
-        "qwen4-35b-a3b-q8/mtp"
+        "qwen4-35b-a3b-q8/dflash2"
       ],
       "affects": [
         "*"
@@ -1808,7 +1808,7 @@
       "inkling-2-mini/off",
       "inkling-2-mini/dflash2",
       "qwen4-35b-a3b-q4/off",
-      "qwen4-35b-a3b-q4/mtp",
+      "qwen4-35b-a3b-q4/dflash2",
       "deepseek41/off",
       "deepseek41/dspark"
     ],

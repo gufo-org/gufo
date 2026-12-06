@@ -290,7 +290,7 @@ native until it holds more than 262144 tokens",
             b"",
             b"--dflash-model",
             b"PATH",
-            b"Path to Qwen DFlash2 GGUF file",
+            b"Path to the DFlash2 drafter",
             SPECULATIVE,
             Kind::Bytes,
         );

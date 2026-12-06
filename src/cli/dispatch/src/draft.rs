@@ -98,7 +98,7 @@ impl DraftOptions {
                 b"",
                 b"--dflash-model",
                 b"PATH",
-                b"Path to GGUF model containing DFlash draft weights",
+                b"Path to the DFlash2 drafter",
                 GROUP,
                 Kind::Bytes,
             ),

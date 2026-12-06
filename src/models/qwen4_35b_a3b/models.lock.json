@@ -24,6 +24,29 @@
           }
         ]
       },
+      "dflash2": {
+        "source": {
+          "hf": "RadixArk/Qwen4-35B-A3B-Dflash2",
+          "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+        },
+        "include": [
+          "config.json",
+          "model.safetensors"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "config.json",
+            "size": 2072,
+            "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 790326352,
+            "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"
+          }
+        ]
+      },
       "mtp": {
         "source": {
           "hf": "unsloth/Qwen4-35B-A3B-GGUF",
@@ -79,6 +102,29 @@
             "path": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
             "size": 21760487616,
             "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+          }
+        ]
+      },
+      "dflash2": {
+        "source": {
+          "hf": "RadixArk/Qwen4-35B-A3B-Dflash2",
+          "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+        },
+        "include": [
+          "config.json",
+          "model.safetensors"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "config.json",
+            "size": 2072,
+            "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+          },
+          {
+            "path": "model.safetensors",
+            "size": 790326352,
+            "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"
           }
         ]
       },
