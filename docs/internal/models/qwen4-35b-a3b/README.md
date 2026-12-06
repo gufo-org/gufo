@@ -121,6 +121,25 @@ read the same K/V rows.
   Flash-Next Q4_K_M differs from its checkpoint's in about 1 % of blocks (same
   types; another llama.cpp build's rounding), with the same greedy text and
   speed. Loading takes as long as the GGUF (7.4-7.5 s, page cache warm).
+- Disk cache: a cached state holds the drafter's encoded window, which its
+  weights produce, so with DFlash2 the compatibility identity carries
+  `draft_backend=qfn-dflash2-v1` and the drafter artifact's fingerprint
+  (`Dflash2ArtifactIdentity`: a GGUF's cached GgufIdentityHex, a checkpoint's
+  SHA-256 of config.json and model.safetensors). Before, a cache written
+  with one drafter restored its window into another. Measured on a 7,960-token
+  second turn: restored from disk after a restart, same text and drafts as
+  the warm turn (193 against 192 kept); with the other drafter artifact a
+  miss. Warm and cold text differ here exactly as AR's do (decoded history
+  against prefill; the qwen4exp engine's, not the drafter's).
+- Multi-session costs: `qwen4_35b_a3b_gpu_probe --cost-audit 0` measured
+  verification passes of s sessions x 1 row at 17.1, 22.0, 27.0, 32.0 and
+  37.0 ms (s = 1, 2, 4, 6, 8) and 2.27-2.50 ms per further row; the scaled
+  Flash-Next `base` overstates 2-8 sessions by 18-48 %. Replacing it changed
+  aggregate decode by +0.3 % (2 users), +0.1 % (4) and -1.0 % (8; 21 prompts,
+  greedy, alternated twice, same text), so the table stays.
+- `k_gemv_q6k<4, 2, 8>` (17-32 rows) unrolled its four sub-blocks into 256
+  VGPRs and 24 spilled; it now rolls them like wider batches (no drafter
+  kernel uses scratch).
 
 ## Chat protocol
 

@@ -13,7 +13,7 @@ multi-token prediction (MTP) head or with RadixArk's DFlash2 drafter.
 | `UD-Q8_K_XL/*` (two shards) | Text, and the model's MTP head (Q8) |
 | `mmproj-BF16.gguf` | Images |
 | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | A separate MTP head (optional; see [Two MTP heads](#two-mtp-heads)) |
-| A DFlash2 GGUF you convert (see [DFlash2](#dflash2)) | DFlash2 (optional) |
+| RadixArk's DFlash2 checkpoint (see [DFlash2](#dflash2)) | DFlash2 (optional) |
 
 ```sh
 gufo model install qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
