@@ -1136,12 +1136,12 @@ __global__ void __launch_bounds__(NW * 32)
     int8_t sc[8];
     __builtin_memcpy(sc, blk + 192 + 8 * n, 8);
     const float d = __half2float(*(const __half*)(blk + 208));
-    // (rolled for more than two tiles: unrolled, 33 to 64 rows spill)
-#pragma unroll(NTILES <= 2 ? 4 : 1)
+    // (rolled past one tile: unrolled at NTILES=2 spills 256 VGPRs / 24 lanes)
+#pragma unroll(NTILES <= 1 ? 4 : 1)
     for (int r = 0; r < 4; ++r) {
       const int b = sbk * 8 + 4 * n + r;
       int sc0, sc1;
-      if constexpr (NTILES <= 2) {
+      if constexpr (NTILES <= 1) {
         sc0 = sc[2 * r];
         sc1 = sc[2 * r + 1];
       } else {  // no indexed register arrays in the rolled loop
@@ -1426,8 +1426,7 @@ __global__ void __launch_bounds__(256)
     o[n * 512 + rr * 32 + l] = byte;
   }
   if (t == 0) {
-    *(__half*)(o + 1280 + rr * 4) = hd;
-    *(__half*)(o + 1280 + rr * 4 + 2) = hm;
+    *(__half2*)(o + 1280 + rr * 4) = __floats2half2_rn(dd[0], dd[1]);
   }
 }
 
