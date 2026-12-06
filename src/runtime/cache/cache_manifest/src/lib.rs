@@ -287,6 +287,78 @@ pub unsafe extern "C" fn gufo_cache_manifest_decode(
     })
 }
 
+/// The fields of a `GufoCacheManifest`, borrowed for validating or encoding
+/// (or both) without another copy.
+struct ManifestFields<'m> {
+    header: Header,
+    input: &'m [u8],
+    tokens: &'m [u32],
+    components: Vec<Component<&'m [Payload]>>,
+}
+
+/// Borrows the fields of `manifest`, which every entry that reads a
+/// manifest's fields rather than its bytes shares, so they reject and borrow
+/// identically.
+///
+/// # Safety
+/// `manifest` points to a readable value whose input, tokens, components and
+/// their chunks point to as many readable values as their counts, or have a
+/// count of 0, all unchanged during the call.
+#[allow(unsafe_code)]
+unsafe fn borrow_manifest(m: &GufoCacheManifest) -> Result<ManifestFields<'_>, GufoCacheStatus> {
+    // Rejected before the components are borrowed, so no slice outlives
+    // what the caller allocated.
+    if m.component_count > manifest::MAX_COMPONENTS {
+        return Err(GufoCacheStatus::Rejected);
+    }
+    // SAFETY: the caller guarantees the counts of readable values.
+    let (Some(input), Some(tokens), Some(components)) = (unsafe {
+        (
+            gufo_ffi::input(m.input, m.input_len),
+            gufo_ffi::input(m.tokens, m.token_count),
+            gufo_ffi::input(m.components, m.component_count),
+        )
+    }) else {
+        return Err(GufoCacheStatus::Internal);
+    };
+    let mut views = Vec::new();
+    if views.try_reserve_exact(components.len()).is_err() {
+        return Err(GufoCacheStatus::NoMemory);
+    }
+    for c in components {
+        // SAFETY: the caller guarantees `chunk_count` readable chunks.
+        let Some(chunks) = (unsafe { gufo_ffi::input(c.chunks, c.chunk_count) }) else {
+            return Err(GufoCacheStatus::Internal);
+        };
+        views.push(Component {
+            id: c.id,
+            layout_version: c.layout_version,
+            kind: c.kind,
+            row_bytes: c.row_bytes,
+            rows_per_chunk: c.rows_per_chunk,
+            state_bytes: c.state_bytes,
+            window_rows: c.window_rows,
+            position_id: c.position_id,
+            valid_rows: c.valid_rows,
+            chunks,
+            tail: optional(c.has_tail, c.tail),
+            private_state: optional(c.has_private_state, c.private_state),
+        });
+    }
+    Ok(ManifestFields {
+        header: Header {
+            checkpoint: m.checkpoint,
+            lineage: m.lineage,
+            compatibility: m.compatibility,
+            purpose: m.purpose,
+            rank: m.rank,
+        },
+        input,
+        tokens,
+        components: views,
+    })
+}
+
 /// Validates and encodes `manifest` into the buffer `buffer` returns.
 ///
 /// # Safety
@@ -306,60 +378,73 @@ pub unsafe extern "C" fn gufo_cache_manifest_encode(
         // SAFETY: the caller guarantees a readable manifest or passes null.
         let m = unsafe { manifest.as_ref() }?;
         let buffer = buffer?;
-        // Rejected before the components are borrowed, so no slice outlives
-        // what the caller allocated.
-        if m.component_count > manifest::MAX_COMPONENTS {
-            return Some(GufoCacheStatus::Rejected);
-        }
-        // SAFETY: the caller guarantees the counts of readable values.
-        let (Some(input), Some(tokens), Some(components)) = (unsafe {
-            (
-                gufo_ffi::input(m.input, m.input_len),
-                gufo_ffi::input(m.tokens, m.token_count),
-                gufo_ffi::input(m.components, m.component_count),
-            )
-        }) else {
-            return None;
+        // SAFETY: the caller guarantees the manifest's readable counts.
+        let fields = match unsafe { borrow_manifest(m) } {
+            Ok(fields) => fields,
+            Err(status) => return Some(status),
         };
-        let mut views = Vec::new();
-        if views.try_reserve_exact(components.len()).is_err() {
-            return Some(GufoCacheStatus::NoMemory);
-        }
-        for c in components {
-            // SAFETY: the caller guarantees `chunk_count` readable chunks.
-            let chunks = unsafe { gufo_ffi::input(c.chunks, c.chunk_count) }?;
-            views.push(Component {
-                id: c.id,
-                layout_version: c.layout_version,
-                kind: c.kind,
-                row_bytes: c.row_bytes,
-                rows_per_chunk: c.rows_per_chunk,
-                state_bytes: c.state_bytes,
-                window_rows: c.window_rows,
-                position_id: c.position_id,
-                valid_rows: c.valid_rows,
-                chunks,
-                tail: optional(c.has_tail, c.tail),
-                private_state: optional(c.has_private_state, c.private_state),
-            });
-        }
-        let header = Header {
-            checkpoint: m.checkpoint,
-            lineage: m.lineage,
-            compatibility: m.compatibility,
-            purpose: m.purpose,
-            rank: m.rank,
+        Some(status(manifest::encode(
+            &fields.header,
+            fields.input,
+            fields.tokens,
+            &fields.components,
+            |len| {
+                // SAFETY: the caller allows this call and returns null or `len`
+                // exclusively writable bytes that live until the encoding returns.
+                let data = unsafe { buffer(context, len) };
+                // SAFETY: as above; null stops the encoding.
+                match unsafe { gufo_ffi::output(data, len) } {
+                    Some(bytes) if !data.is_null() => Ok(bytes),
+                    _ => Err(Stopped),
+                }
+            },
+        )))
+    })
+}
+
+/// Validates the geometry of `manifest` and writes its exact total encoded
+/// length, trailer included, to `*encoded_bytes` without producing any
+/// bytes. A publisher that resolves payload checksums during a write
+/// rejects an invalid manifest here, reserves and budgets by the reported
+/// length, and encodes the same fields exactly once;
+/// `gufo_cache_manifest_encode` performs the same checks and writes those
+/// bytes. `*encoded_bytes` keeps its value unless the call completes.
+///
+/// # Safety
+/// `manifest` points to a readable value whose input, tokens, components and
+/// their chunks point to as many readable values as their counts, or have a
+/// count of 0, all unchanged during the call; `encoded_bytes` points to a
+/// writable value.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_cache_manifest_validate(
+    manifest: *const GufoCacheManifest,
+    encoded_bytes: *mut usize,
+) -> GufoCacheStatus {
+    guard_or(GufoCacheStatus::Internal, || {
+        // SAFETY: the caller guarantees a readable manifest or passes null.
+        let m = unsafe { manifest.as_ref() }?;
+        // SAFETY: the caller guarantees a writable value or passes null.
+        let out = unsafe { encoded_bytes.as_mut() }?;
+        // SAFETY: the caller guarantees the manifest's readable counts.
+        let fields = match unsafe { borrow_manifest(m) } {
+            Ok(fields) => fields,
+            Err(status) => return Some(status),
         };
-        Some(status(manifest::encode(&header, input, tokens, &views, |len| {
-            // SAFETY: the caller allows this call and returns null or `len`
-            // exclusively writable bytes that live until the encoding returns.
-            let data = unsafe { buffer(context, len) };
-            // SAFETY: as above; null stops the encoding.
-            match unsafe { gufo_ffi::output(data, len) } {
-                Some(bytes) if !data.is_null() => Ok(bytes),
-                _ => Err(Stopped),
-            }
-        })))
+        Some(
+            match manifest::validate_and_size(
+                &fields.header,
+                fields.input.len(),
+                fields.tokens.len(),
+                &fields.components,
+            ) {
+                Ok(total) => {
+                    *out = total;
+                    GufoCacheStatus::Complete
+                }
+                Err(failure) => failure.into(),
+            },
+        )
     })
 }
 
@@ -488,6 +573,11 @@ mod tests {
         // SAFETY: every pointer above lives throughout.
         let encoded = unsafe { gufo_cache_manifest_encode(&m, Some(buffer), context) };
         assert_eq!(encoded, GufoCacheStatus::Complete);
+        let mut total = 0;
+        // SAFETY: all the borrowed fields above and the output are live.
+        let validated = unsafe { gufo_cache_manifest_validate(&m, &mut total) };
+        assert_eq!(validated, GufoCacheStatus::Complete);
+        assert_eq!(total, seen.out.len());
         let bytes = std::mem::take(&mut seen.out);
         let sink = GufoCacheManifestSink {
             context,
@@ -550,6 +640,10 @@ mod tests {
         // SAFETY: the count is rejected before the components are read.
         let encoded = unsafe { gufo_cache_manifest_encode(&wide, Some(buffer), context) };
         assert_eq!(encoded, GufoCacheStatus::Rejected);
+        // SAFETY: the same invalid component count is rejected before use.
+        let rejected = unsafe { gufo_cache_manifest_validate(&wide, &mut total) };
+        assert_eq!(rejected, GufoCacheStatus::Rejected);
+        assert_eq!(total, bytes.len());
     }
 
     #[test]
@@ -580,6 +674,28 @@ mod tests {
             );
             assert_eq!(
                 gufo_cache_manifest_plan(b"1".as_ptr(), 1, std::ptr::null_mut()),
+                GufoCacheStatus::Internal
+            );
+            let empty = GufoCacheManifest {
+                checkpoint: 0,
+                lineage: 0,
+                compatibility: [0; 32],
+                purpose: 0,
+                rank: 0,
+                input: std::ptr::null(),
+                input_len: 0,
+                tokens: std::ptr::null(),
+                token_count: 0,
+                components: std::ptr::null(),
+                component_count: 0,
+            };
+            let mut total = 0;
+            assert_eq!(
+                gufo_cache_manifest_validate(std::ptr::null(), &mut total),
+                GufoCacheStatus::Internal
+            );
+            assert_eq!(
+                gufo_cache_manifest_validate(&empty, std::ptr::null_mut()),
                 GufoCacheStatus::Internal
             );
             assert_eq!(
