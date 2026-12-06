@@ -1,0 +1,383 @@
+{
+  "artifactType": "model-bench-table",
+  "fingerprint": {
+    "canonical": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 15.3.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.6-200.fc44.x86_64",
+      "memoryTotalBytes": 133614067712,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0"
+    },
+    "fingerprintId": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
+    "schemaVersion": "1.0.0"
+  },
+  "measuredOn": "2026-12-04",
+  "mode": "dspark",
+  "model": {
+    "id": "DeepSeek-V4.1-Flash-1017",
+    "variant": null
+  },
+  "notes": [
+    "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+    "synthetic text: 1.138 tokens/word, template overhead 4 tokens"
+  ],
+  "referenceName": "llama.cpp",
+  "rows": {
+    "0": {
+      "acceptance": 59.03,
+      "acceptance_sd": 2.63,
+      "accepted_per_step": 1.17,
+      "accepted_per_step_sd": 0.04,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 0,
+          "completion_sha256": "007544dfb6c15a42269e32e68e0c983e669c5148b809ad8a3943b4e62790de4f",
+          "draft_n": 114,
+          "draft_n_accepted": 70,
+          "predicted_n": 128,
+          "prompt_n": 2035
+        },
+        {
+          "cache_n": 0,
+          "completion_sha256": "ea6662c437ac25735985805dc84a9fe77da573c95093d1fb5a1f2a58b163778b",
+          "draft_n": 116,
+          "draft_n_accepted": 69,
+          "predicted_n": 128,
+          "prompt_n": 2032
+        },
+        {
+          "cache_n": 0,
+          "completion_sha256": "3e31e87bf6160ce86b6a2258aecaa345c08de7652426ed232cd96b6773cb1f36",
+          "draft_n": 121,
+          "draft_n_accepted": 68,
+          "predicted_n": 128,
+          "prompt_n": 2046
+        }
+      ],
+      "pp": 1041.31,
+      "pp_sd": 36.8,
+      "samples": 3,
+      "tg": 26.04,
+      "tg_sd": 1.21,
+      "workload": "prose"
+    },
+    "12288": {
+      "acceptance": 57.59,
+      "acceptance_sd": 5.77,
+      "accepted_per_step": 1.05,
+      "accepted_per_step_sd": 0.13,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 12241,
+          "completion_sha256": "960a5018f37961b27ce30b60c9fddf12f28cf189d9a0783af773c36c924fe3cf",
+          "draft_n": 103,
+          "draft_n_accepted": 66,
+          "predicted_n": 128,
+          "prompt_n": 2042
+        },
+        {
+          "cache_n": 12241,
+          "completion_sha256": "6fd14dddf0105fb99249c10997b7ff26f36c9f4089aedbe1a10c413069e8c2fa",
+          "draft_n": 124,
+          "draft_n_accepted": 69,
+          "predicted_n": 128,
+          "prompt_n": 2039
+        },
+        {
+          "cache_n": 12241,
+          "completion_sha256": "730bab486aab6f447ce6252b6f419f69a118d80abb8d796a986f8dde2bfed8cf",
+          "draft_n": 115,
+          "draft_n_accepted": 61,
+          "predicted_n": 128,
+          "prompt_n": 2042
+        }
+      ],
+      "pp": 1045.5,
+      "pp_sd": 37.8,
+      "samples": 3,
+      "tg": 26.71,
+      "tg_sd": 1.21,
+      "workload": "prose"
+    },
+    "131072": {
+      "acceptance": 65.4,
+      "acceptance_sd": 2.11,
+      "accepted_per_step": 1.13,
+      "accepted_per_step_sd": 0.06,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 131248,
+          "completion_sha256": "ea558d15da9a3acdf18f6388709d0eafdb9f6a9cc4f612fa841a48cd4dffc67a",
+          "draft_n": 102,
+          "draft_n_accepted": 69,
+          "predicted_n": 128,
+          "prompt_n": 2052
+        },
+        {
+          "cache_n": 131248,
+          "completion_sha256": "6765f4bdc77371871010b2cf0bd2a4e7aa18c03dc36199c51381b8491c0d4971",
+          "draft_n": 106,
+          "draft_n_accepted": 69,
+          "predicted_n": 128,
+          "prompt_n": 2053
+        },
+        {
+          "cache_n": 131248,
+          "completion_sha256": "0ecc036c678e158f4404207f4d760990e930754786cffdb14bcd0eb3e3361fe2",
+          "draft_n": 104,
+          "draft_n_accepted": 66,
+          "predicted_n": 128,
+          "prompt_n": 2048
+        }
+      ],
+      "pp": 892.16,
+      "pp_sd": 8.94,
+      "samples": 3,
+      "tg": 25.83,
+      "tg_sd": 0.34,
+      "workload": "prose"
+    },
+    "16384": {
+      "acceptance": 59.68,
+      "acceptance_sd": 3.79,
+      "accepted_per_step": 1.28,
+      "accepted_per_step_sd": 0.14,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 16364,
+          "completion_sha256": "a070b5a5c0f5bcccbdb3cdde1a1fa6acf02dbfb7a8e58e39816eca8e5a6e21f2",
+          "draft_n": 134,
+          "draft_n_accepted": 75,
+          "predicted_n": 128,
+          "prompt_n": 2054
+        },
+        {
+          "cache_n": 16364,
+          "completion_sha256": "5c7cce73fda13b525b9ba6d94b301abcf13ea2c306d00423dc605e3c0eca8a40",
+          "draft_n": 121,
+          "draft_n_accepted": 72,
+          "predicted_n": 128,
+          "prompt_n": 2059
+        },
+        {
+          "cache_n": 16364,
+          "completion_sha256": "fa69a4bb44ad9bfc1bba0e3f507f163d991b1a4424d48cba07e451b3788a3fcf",
+          "draft_n": 107,
+          "draft_n_accepted": 68,
+          "predicted_n": 128,
+          "prompt_n": 2040
+        }
+      ],
+      "pp": 1032.35,
+      "pp_sd": 34.17,
+      "samples": 3,
+      "tg": 28.02,
+      "tg_sd": 0.61,
+      "workload": "prose"
+    },
+    "32768": {
+      "acceptance": 64.32,
+      "acceptance_sd": 9.47,
+      "accepted_per_step": 1.17,
+      "accepted_per_step_sd": 0.19,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 32798,
+          "completion_sha256": "0b28bcea63cbbc82e23752614ad7cbd45102a5d96114562dd99a97d7a5be2e88",
+          "draft_n": 125,
+          "draft_n_accepted": 68,
+          "predicted_n": 128,
+          "prompt_n": 2035
+        },
+        {
+          "cache_n": 32798,
+          "completion_sha256": "2ca7f203e1c23c49e5ba7b60bbe8ea85ff4c777e2eb3b593055f75fed01bd781",
+          "draft_n": 98,
+          "draft_n_accepted": 64,
+          "predicted_n": 128,
+          "prompt_n": 2057
+        },
+        {
+          "cache_n": 32798,
+          "completion_sha256": "73f0850d597e687175f6ea281eae0759d2bad8745b1b1a5c7f7699bb49b4904e",
+          "draft_n": 101,
+          "draft_n_accepted": 74,
+          "predicted_n": 128,
+          "prompt_n": 2044
+        }
+      ],
+      "pp": 992.37,
+      "pp_sd": 61.22,
+      "samples": 3,
+      "tg": 27.68,
+      "tg_sd": 2.73,
+      "workload": "prose"
+    },
+    "4096": {
+      "acceptance": 58.55,
+      "acceptance_sd": 6.56,
+      "accepted_per_step": 1.08,
+      "accepted_per_step_sd": 0.12,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 4116,
+          "completion_sha256": "434147bc6e50df21e1d7b5a7b9466742fe1914a32921a9b238c2f3ea0eafc228",
+          "draft_n": 129,
+          "draft_n_accepted": 69,
+          "predicted_n": 128,
+          "prompt_n": 2040
+        },
+        {
+          "cache_n": 4116,
+          "completion_sha256": "f70f0f47ce79b859fbf8223eb944e5136be367a760191575607b2bf0e2af4fd2",
+          "draft_n": 121,
+          "draft_n_accepted": 68,
+          "predicted_n": 128,
+          "prompt_n": 2031
+        },
+        {
+          "cache_n": 4116,
+          "completion_sha256": "54d285846d090495cad6cfd7631e71cb6f667de9823044e1bc0975b1dd312226",
+          "draft_n": 94,
+          "draft_n_accepted": 62,
+          "predicted_n": 128,
+          "prompt_n": 2025
+        }
+      ],
+      "pp": 1075.97,
+      "pp_sd": 6.8,
+      "samples": 3,
+      "tg": 26.64,
+      "tg_sd": 0.55,
+      "workload": "prose"
+    },
+    "65536": {
+      "acceptance": 58.32,
+      "acceptance_sd": 5.92,
+      "accepted_per_step": 0.59,
+      "accepted_per_step_sd": 0.13,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 65569,
+          "completion_sha256": "f4536fd335b6bd9edcdff547ec85854d8d1f0a9e664d6ff62cc1f91691ba59ee",
+          "draft_n": 84,
+          "draft_n_accepted": 47,
+          "predicted_n": 128,
+          "prompt_n": 2056
+        },
+        {
+          "cache_n": 65569,
+          "completion_sha256": "bb6c6e0fa936477b587bc2a7bb74cec0446846a4ebcd9f7e6df4b5a9efc01ede",
+          "draft_n": 83,
+          "draft_n_accepted": 54,
+          "predicted_n": 128,
+          "prompt_n": 2048
+        },
+        {
+          "cache_n": 65569,
+          "completion_sha256": "d196a9d03e1c4ca7b3f00aaf1e69f78c21c2f25b7d2f53634fc85d87bf4d7e86",
+          "draft_n": 76,
+          "draft_n_accepted": 41,
+          "predicted_n": 128,
+          "prompt_n": 2060
+        }
+      ],
+      "pp": 910.09,
+      "pp_sd": 28.44,
+      "samples": 3,
+      "tg": 21.51,
+      "tg_sd": 1.18,
+      "workload": "story"
+    },
+    "8192": {
+      "acceptance": 65.36,
+      "acceptance_sd": 4.77,
+      "accepted_per_step": 1.21,
+      "accepted_per_step_sd": 0.08,
+      "command": "gufo serve --port 51385 --sessions 1 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 133760 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "counts": [
+        {
+          "cache_n": 8177,
+          "completion_sha256": "44a4d788b15d341c961e6a5414e66bab47d060f0aa0e738fbe527a3511cf859d",
+          "draft_n": 109,
+          "draft_n_accepted": 70,
+          "predicted_n": 128,
+          "prompt_n": 2028
+        },
+        {
+          "cache_n": 8177,
+          "completion_sha256": "1f8d5a18a8d5517ce5eb4ae558032d6ce21484ab47447c3d53845891ea983814",
+          "draft_n": 111,
+          "draft_n_accepted": 68,
+          "predicted_n": 128,
+          "prompt_n": 2051
+        },
+        {
+          "cache_n": 8177,
+          "completion_sha256": "aa161fbd02a88bba16c59bd9b2bae827eafc0b1c6eabbbcd181d01b68813cd1c",
+          "draft_n": 102,
+          "draft_n_accepted": 72,
+          "predicted_n": 128,
+          "prompt_n": 2039
+        }
+      ],
+      "pp": 1098.1,
+      "pp_sd": 11.96,
+      "samples": 3,
+      "tg": 28.33,
+      "tg_sd": 0.92,
+      "workload": "prose"
+    }
+  },
+  "schemaVersion": 1,
+  "server": {
+    "command": [
+      "gufo",
+      "serve",
+      "--port",
+      "51385",
+      "--sessions",
+      "1",
+      "llm",
+      "--model",
+      "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+      "--context",
+      "133760",
+      "--served-model-name",
+      "bench",
+      "--think",
+      "off",
+      "--max-pending-per-client",
+      "8",
+      "--speculative",
+      "dspark",
+      "--dspark-model",
+      "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+    ]
+  },
+  "source": {
+    "buildMode": "nix-release",
+    "dirty": true,
+    "revision": "1947d567a3ca73b554ce17a75cf10bac33e607a8"
+  },
+  "table": "single-dspark",
+  "target": "gufo"
+}
