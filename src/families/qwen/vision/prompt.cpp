@@ -288,9 +288,10 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
   std::vector<tokenization::ContentSpan> content_spans;
   std::size_t stable_prefix_bytes = 0;
   std::string error;
+  std::vector<const tokenization::ChatMessage*> rendered_order;
   const auto rendered = tokenization::QwenChatTemplate::Render(
       messages, tools, options, &error, &offsets, &stable_prefix_bytes,
-      &content_spans);
+      &content_spans, &rendered_order);
   if (!rendered)
     throw std::invalid_argument(error);
   Prompt prompt;
@@ -323,7 +324,9 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
        encoder_identity.size()});
   std::size_t cursor = 0;
   std::size_t index = 0;
-  for (const auto& message : messages) {
+  for (std::size_t i = 0; i < messages.size(); ++i) {
+    const auto& message =
+        rendered_order.empty() ? messages[i] : *rendered_order[i];
     for (const auto& image : message.images) {
       if (encoder_identity.empty()) {
         throw std::invalid_argument(
@@ -355,6 +358,8 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
       cursor = offsets[index++] + tokenization::kImagePad.size();
     }
   }
+  if (index != offsets.size())
+    throw std::logic_error("image rendering added an unexpected part");
   append(cursor, rendered->size());
   // The boundary starts a special token (the assistant turn, or a final user
   // turn an agent replaces each request), after every image.

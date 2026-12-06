@@ -502,13 +502,14 @@ std::optional<std::string> RenderQwen4(
     std::span<const ChatMessage> messages, std::span<const ChatTool> tools,
     const ChatTemplateOptions& options, std::string* error_msg,
     std::vector<std::size_t>* image_offsets, std::size_t* stable_prefix_bytes,
-    std::vector<ContentSpan>* content_spans) {
+    std::vector<ContentSpan>* content_spans,
+    std::vector<const ChatMessage*>* rendered_order) {
   const auto fail = [&](std::string message) {
     if (error_msg != nullptr)
       *error_msg = std::move(message);
     return std::nullopt;
   };
-  const auto order = Qwen4MessageOrder(messages);
+  auto order = Qwen4MessageOrder(messages);
 
   std::string output;
   output.append(kImStart).append("system\nReasoning effort is set to ");
@@ -589,6 +590,8 @@ std::optional<std::string> RenderQwen4(
     output.append(GenerationPrompt(options.enable_thinking, options.dialect));
   if (output.size() > options.max_output_bytes)
     return fail("Prompt exceeded max output bytes after generation prompt");
+  if (rendered_order != nullptr)
+    *rendered_order = std::move(order);
   return output;
 }
 
@@ -882,7 +885,10 @@ std::optional<std::string> QwenChatTemplate::Render(
     std::span<const ChatMessage> messages, std::span<const ChatTool> tools,
     const ChatTemplateOptions& options, std::string* error_msg,
     std::vector<std::size_t>* image_offsets, std::size_t* stable_prefix_bytes,
-    std::vector<ContentSpan>* content_spans) {
+    std::vector<ContentSpan>* content_spans,
+    std::vector<const ChatMessage*>* rendered_order) {
+  if (rendered_order != nullptr)
+    rendered_order->clear();
   if (image_offsets != nullptr)
     image_offsets->clear();
   if (content_spans != nullptr)
@@ -908,7 +914,7 @@ std::optional<std::string> QwenChatTemplate::Render(
   }
   if (options.dialect == QwenChatDialect::kQwen4) {
     return RenderQwen4(messages, tools, options, error_msg, image_offsets,
-                       stable_prefix_bytes, content_spans);
+                       stable_prefix_bytes, content_spans, rendered_order);
   }
 
   // The reference template accepts one leading system turn, but OpenAI clients
