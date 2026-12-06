@@ -79,6 +79,14 @@ void LaunchSmallGemm(const void* w, const float* x, float* out, std::uint32_t m,
                          dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
       return;
     }
+    // The hyper-connection up projection of either geometry is 256 or 320
+    // wide: two whole steps still load four elements per lane at a time.
+    if (aligned && k % (32 * 4 * 2) == 0) {
+      hipLaunchKernelGGL((SmallGemmKernel<type, tokens, false, true, 2>),
+                         dim3((m + kSmallGemmRows - 1) / kSmallGemmRows),
+                         dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
+      return;
+    }
   }
   hipLaunchKernelGGL((SmallGemmKernel<type, tokens>),
                      dim3((m + kSmallGemmRows - 1) / kSmallGemmRows),
