@@ -844,13 +844,6 @@ void SketchQ4K(const void* q4k, void* codes, void* scales, void* row_scales,
 void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,
                      hipStream_t stream);
 
-/// Full-vocabulary logits to the small-head layout, in place: row
-/// prefix + i becomes logits[table[i]], or -infinity for an empty slot
-/// (table[i] < 0). n is at most 1024 (one block).
-void GatherDraftLogits(float* logits, const std::int32_t* table,
-                       std::uint32_t prefix, std::uint32_t n,
-                       hipStream_t stream);
-
 /// Draft head rows back to token IDs: ids[i] >= prefix (a row of the
 /// table_rows-row table) becomes table[ids[i] - prefix]; prefix rows are
 /// already token IDs. A row past the table becomes UINT32_MAX, as an empty
