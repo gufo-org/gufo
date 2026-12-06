@@ -290,7 +290,10 @@ __device__ __forceinline__ void Combine(const I4rExpertArgs& a, int token,
 // its slots times the two 64-row halves.
 template<int NB>
 __global__ __launch_bounds__(kThreads) void DownKernel(I4rExpertArgs a) {
-  __shared__ __attribute__((aligned(16))) _Float16 xs[NB * 128];
+  // Verify batches: the inputs of up to kBatch member tokens are staged
+  // together, then each member's dot runs as before (same arithmetic).
+  constexpr int kBatch = NB <= 8 ? 8 : 2;
+  __shared__ __attribute__((aligned(16))) _Float16 xs[kBatch][NB * 128];
   __shared__ int members[kMaxMembers];
   const int tiles = a.hidden / 128;
   const int per_tile = a.used * 2;
@@ -311,20 +314,26 @@ __global__ __launch_bounds__(kThreads) void DownKernel(I4rExpertArgs a) {
     c[b] = __builtin_nontemporal_load(
         reinterpret_cast<const u32x4*>(w.codes + b * 64 + q * 16));
 #pragma unroll 1
-  for (int m = 0; m < n_mem; ++m) {
-    const int ms = members[m];
-    if (m > 0)
+  for (int m0 = 0; m0 < n_mem; m0 += kBatch) {
+    const int nb = min(kBatch, n_mem - m0);
+    if (m0 > 0)
       __syncthreads();
-#pragma unroll
-    for (int b = 0; b < NB; ++b)
-      asm volatile("" : "+v"(c[b]));
-    const float* din = a.gate_part + std::size_t(ms) * NB * 128;
-    for (int i = tid; i < NB * 128; i += kThreads)
-      Stage(xs, i, din[i]);
+    for (int k = 0; k < nb; ++k) {
+      const float* din = a.gate_part + std::size_t(members[m0 + k]) * NB * 128;
+      for (int i = tid; i < NB * 128; i += kThreads)
+        Stage(xs[k], i, din[i]);
+    }
     __syncthreads();
-    const float acc = RowDot<NB>(c, w.scales, xs, q);
-    if (q == 0)
-      a.down_part[std::size_t(ms) * a.hidden + row] = acc;
+#pragma unroll 1
+    for (int k = 0; k < nb; ++k) {
+      // Unpack the codes per member, not once for all of them.
+#pragma unroll
+      for (int b = 0; b < NB; ++b)
+        asm volatile("" : "+v"(c[b]));
+      const float acc = RowDot<NB>(c, w.scales, xs[k], q);
+      if (q == 0)
+        a.down_part[std::size_t(members[m0 + k]) * a.hidden + row] = acc;
+    }
   }
   // One arrival per member token's tile; the last to arrive combines it.
 #pragma unroll 1
