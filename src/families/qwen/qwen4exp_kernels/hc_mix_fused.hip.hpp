@@ -496,9 +496,11 @@ __launch_bounds__(kThreads) __global__
 
   // SiluScaleQ8Kernel into LDS (and, for the first unit, the F32 and Q8_1
   // rows), then mul_mat_vec_q8 over the unit's 4 x 32 up rows and the
-  // unit's HcMixEpilogueKernel<4> wave. Once the combine is done, a unit
-  // loads its first weights, inject weights and norm while the down tiles
-  // run (not before: the combine's few reads would queue behind them).
+  // unit's HcMixEpilogueKernel<4> wave. A unit loads its weights as soon as
+  // it takes the unit: the combine's few reads then queue behind them, but
+  // DRAM no longer idles through the MoE epilogue and the combine (one
+  // token: 30.6 -> 28.8 us per launch on rotating weights). Its inject
+  // weights and norm wait for the combine.
   constexpr int kAhead = kTokens <= 4 ? 16 : 8;
   bool lo_ready = false;
   bool took_unit = false;
@@ -533,8 +535,8 @@ __launch_bounds__(kThreads) __global__
         }
       }
     };
-    FusedWait(&st->done[0], kRows);
     load(0);
+    FusedWait(&st->done[0], kRows);
     // The epilogue's operands: wave t's norm and inject weights.
     const std::uint32_t hidden = a.hidden;
     const std::uint32_t i = unit * 32 + lane;
