@@ -222,7 +222,9 @@ class Bench:
             record.update(windows)
         if not record["valid"]:
             record["why"] = (invalid_reason(gens + pres, steady, gen_end) if not counted else
-                             "the generators ran alone for under 5 s before the prefills (raise --lead-s)"
+                             "the generators finished before the prefills started (raise --mixed-tokens)"
+                             if gen_end <= pre_start else
+                             "the generators ran alone for under 5 s after a 5 s start-up (raise --lead-s)"
                              if windows["alone"] is None else
                              "the generators did not span the whole prefill (raise --mixed-tokens or lower the prompt)")
         self.results["mixed"].append(record)
@@ -241,9 +243,10 @@ def main() -> None:
     parser.add_argument("--model", required=True, help="served model ID")
     parser.add_argument("--max-sessions", type=int, default=8)
     parser.add_argument("--decode-tokens", type=int, default=300)
-    parser.add_argument("--mixed-tokens", type=int, default=700)
+    parser.add_argument("--mixed-tokens", type=int, default=4096,
+                        help="generator length; must outlast --lead-s, the prefills and 5 s after them")
     parser.add_argument("--prefill-words", type=int, default=4500, help="about 12k tokens")
-    parser.add_argument("--lead-s", type=float, default=25.0, help="how long generators run before prefills start")
+    parser.add_argument("--lead-s", type=float, default=15.0, help="how long generators run before prefills start")
     parser.add_argument("--phases", default="decode,prefill,mixed", help="which of decode, prefill and mixed to run")
     parser.add_argument("--shapes", default="1x1,2x2,4x4,6x2,2x6",
                         help="mixed runs as GENERATORSxPREFILLERS (those that fit --max-sessions)")
