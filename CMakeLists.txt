@@ -1285,6 +1285,11 @@ endfunction()
       $<TARGET_FILE:gufo>)
   set_tests_properties(serve_cli_test PROPERTIES LABELS "cpu;server;cli" TIMEOUT 30)
 
+  add_test(NAME serve_port_env_test
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/serve/serve_port_env_test.py
+      $<TARGET_FILE:gufo>)
+  set_tests_properties(serve_port_env_test PROPERTIES LABELS "cpu;server;cli" TIMEOUT 30)
+
   # Help, parse-error and exit-code goldens for every command line.
   # Re-record with `--record` when the CLI changes on purpose.
   add_test(NAME cli_parity_test
