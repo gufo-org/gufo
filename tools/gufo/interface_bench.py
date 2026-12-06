@@ -458,14 +458,14 @@ def measure_overhead(
             try:
                 sent_at = connection.send_request("GET", request_path, headers, b"")
                 head, first_byte = connection.read_head()
-                body, closed = connection.read_body(head)
             except TimeoutError:
                 # A slow server is not a closed one; retrying would send the
                 # request twice.
                 raise
             except (ConnectionError, OSError):
                 # A server that closes without `Connection: close` cannot be
-                # reused; only a socket that already served a response retries.
+                # reused. Retry only on a previously used socket and only
+                # before its response head has been parsed.
                 if fresh:
                     raise
                 connection.close()
@@ -475,7 +475,10 @@ def measure_overhead(
                 reused = False
                 sent_at = connection.send_request("GET", request_path, headers, b"")
                 head, first_byte = connection.read_head()
-                body, closed = connection.read_body(head)
+            # The body is read outside the retry scope: the head parsed, so
+            # the server received this request and truncating its delivery
+            # must surface as a failure, exactly as on a fresh socket.
+            body, closed = connection.read_body(head)
             finished = clock()
             samples.append(OverheadSample(
                 # A reused socket has no connect; a zero would pull the
