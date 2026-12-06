@@ -1044,10 +1044,10 @@ void CheckGatedWideShape() {
     auto* single = Upload(std::vector<float>(count, 0.0F));
     auto* batch = Upload(std::vector<float>(count, 0.0F));
     for (int t = 0; t < tokens; ++t)
-      if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb,
-                                     dx + t * cols, di + t * used,
-                                     single + std::size_t{t} * used * rows,
-                                     rows, cols, 1, experts, used, nullptr))
+      if (qwen4exp_mmq_moe_gated_vec(
+              static_cast<int>(type), wa, wb, dx + t * cols, di + t * used,
+              single + static_cast<std::size_t>(t) * used * rows, rows, cols, 1,
+              experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
     for (const int n : {9, 12, 16, 24, 32}) {
@@ -1056,8 +1056,9 @@ void CheckGatedWideShape() {
                                      nullptr))
         throw std::runtime_error("wide gated launch failed");
       const auto out = Download(batch, count);
-      if (std::memcmp(reference.data(), out.data(),
-                      std::size_t{n} * used * rows * sizeof(float)) != 0) {
+      if (std::memcmp(
+              reference.data(), out.data(),
+              static_cast<std::size_t>(n) * used * rows * sizeof(float)) != 0) {
         std::size_t i = 0;
         while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
           ++i;
