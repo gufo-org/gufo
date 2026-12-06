@@ -197,6 +197,9 @@ std::shared_ptr<Model> Model::Load(
   if (!m->tokenizer_) {
     return nullptr;
   }
+  // The token-shape table decodes the vocabulary once: at load, not inside
+  // the first request's prompt lookup.
+  (void)m->TokenShape(0);
   if (c.ple_layer >= 0) {
     m->ngram_ = m->source_->Ngram(*m->weights_, error_msg);
     if (!m->ngram_) {

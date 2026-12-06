@@ -461,6 +461,36 @@ void CheckSplice() {
           "a blank shared prefix was spliced");
 }
 
+// Prompt lines whose text before the run is longer than kSpliceMaxField
+// (minified JSON, base64) are not walked back to their start, nor spliced.
+void CheckSpliceLongLine() {
+  constexpr std::int32_t kBreak = 9, kS = 8;
+  const auto is_break = [](std::int32_t t) { return t == kBreak; };
+  const auto is_blank = [](std::int32_t) { return false; };
+  const auto lead = Range(500, Lookup::kSpliceMaxField + 6);
+  const auto prefix = Range(100, 6);
+  std::vector<std::int32_t> committed = {1, 2, kBreak};
+  for (std::int32_t i = 0; i < 4; ++i) {
+    committed.insert(committed.end(), lead.begin(), lead.end());
+    committed.insert(committed.end(), prefix.begin(), prefix.end());
+    committed.push_back(300 + i);
+    committed.push_back(kS);
+    committed.push_back(kBreak);
+  }
+  Lookup lookup;
+  lookup.BeginRequest();
+  Require(!lookup.Step(committed.size()), "a request's first step copied");
+  const std::size_t line0 = committed.size();
+  committed.insert(committed.end(), prefix.begin(), prefix.end());
+  committed.push_back(300);
+  committed.push_back(kS);
+  committed.push_back(kBreak);
+  lookup.Extend(committed);
+  std::vector<std::int32_t> out;
+  Require(!lookup.Splice(committed, line0, 16, is_break, is_blank, out),
+          "a line longer than kSpliceMaxField before the run was spliced");
+}
+
 int main() {
   try {
     CheckCopy();
@@ -476,6 +506,7 @@ int main() {
     CheckSampledSources();
     CheckNoMatch();
     CheckSplice();
+    CheckSpliceLongLine();
   } catch (const std::exception& e) {
     std::cerr << "prompt_lookup_test: " << e.what() << "\n";
     return 1;

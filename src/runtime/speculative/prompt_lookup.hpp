@@ -120,9 +120,14 @@ public:
             !is_break(committed[brk]))
           continue;
         // The run's offset in its prompt line, and the next line's same span.
+        // The template before the run is short: a line starting further back
+        // (minified JSON, base64) is not walked.
         std::size_t line = ps;
-        while (line > 0 && !is_break(committed[line - 1]))
+        while (line > 0 && ps - line < kSpliceMaxField &&
+               !is_break(committed[line - 1]))
           --line;
+        if (line > 0 && !is_break(committed[line - 1]))
+          continue;
         const std::size_t offset = ps - line, next = brk + 1;
         if (next + offset >= request_start_)
           continue;
@@ -188,6 +193,8 @@ public:
   /// Records a verified copy of `proposed` tokens from committed index
   /// `start` of which `accepted` were kept; the copied text continues at
   /// start + accepted. Only a mostly accepted copy enables short matches.
+  /// After a splice the accepted tokens need not map 1:1 onto the source
+  /// (entries differ in length); the resume window absorbs the offset.
   void Observe(std::size_t start, std::size_t proposed, std::size_t accepted) {
     resume_ = 2 * accepted < proposed ? kNoResume : start + accepted;
   }
