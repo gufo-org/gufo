@@ -545,7 +545,8 @@ void PrefixIndex::AttachDurable(
 }
 void PrefixIndex::VisitGenerated(
     Identity compatibility,
-    const std::function<void(std::span<const Token>)>& visit) const {
+    const std::function<void(std::span<const Token>,
+                             std::span<const std::uint8_t>)>& visit) const {
   const auto tree = impl_->trees.find(compatibility);
   if (tree == impl_->trees.end())
     return;
@@ -568,8 +569,7 @@ void PrefixIndex::VisitGenerated(
   for (const auto& [id, node] : impl_->directory) {
     (void)node;
     const auto& record = impl_->Get(IndexEntryId{id});
-    if (record.tree == &tree->second && record.Input().empty() &&
-        durable_only(record)) {
+    if (record.tree == &tree->second && durable_only(record)) {
       any = true;
       deepest = std::max(deepest, static_cast<std::size_t>(record.Boundary()));
     }
@@ -591,14 +591,14 @@ void PrefixIndex::VisitGenerated(
   // any path deeper than the charged buffer rather than grow it.
   for (const auto& [id, node] : impl_->directory) {
     const auto& record = impl_->Get(IndexEntryId{id});
-    if (record.tree != &tree->second || !record.Input().empty())
+    if (record.tree != &tree->second)
       continue;
     if (resident(record)) {
-      visit(record.checkpoint->Tokens());
+      visit(record.checkpoint->Tokens(), record.Input());
     } else if (any && record.Boundary() <= deepest && durable_only(record)) {
       scratch.resize(static_cast<std::size_t>(record.Boundary()));
       Impl::Trie::CopyPath(*node, scratch);
-      visit(scratch);
+      visit(scratch, record.Input());
     }
   }
 }
