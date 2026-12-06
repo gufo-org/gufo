@@ -770,6 +770,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
+  e->moe_down_q8_state_ = Alloc<std::uint32_t>(
+      a, std::size_t{32} * (kMoeDownQ8Rows / 32), error_msg);
   e->indexer_fused_state_ =
       Alloc<std::uint8_t>(a, IndexerFusedStateBytes(), error_msg);
   e->mask_words_ = c.SparseMaskWords(e->context_capacity_);

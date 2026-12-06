@@ -852,6 +852,8 @@ private:
                const DeviceMixer* next = nullptr) const;
   /// Whether HcMix runs a decode batch of `m` as one HcMixQ8Fused launch.
   bool FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const;
+  /// Whether a one-token pass quantizes its down input in the gated launch.
+  bool FusedDownInput(const DeviceLayer& l) const;
   /// Hashes the batch's n-gram rows and starts reading them from disk, so
   /// the read overlaps the layers before the PLE one.
   bool PleFetch(Session& s, std::span<const std::int32_t> tokens,
@@ -1438,6 +1440,10 @@ private:
   void* hc_fused_state_{nullptr};       ///< HcMixQ8Fused's counters (zeroed)
   void* gdn_fused_state_{nullptr};      ///< GatedDeltaNet's fused-pass counters
   void* router_fused_state_{nullptr};   ///< RouterFused's counters
+  /// The one-token gated expert launch's group counters (zeroed; see
+  /// qwen4exp_mmq_moe_gated_down_vec), 32 slots of kMoeDownQ8Rows rows.
+  void* moe_down_q8_state_{nullptr};
+  static constexpr std::uint32_t kMoeDownQ8Rows = 1024;
   void* indexer_fused_state_{nullptr};  ///< IndexerDecodeFused's counters
 };
 

@@ -483,6 +483,24 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
   return true;
 }
 
+bool Executor::FusedDownInput(const DeviceLayer& l) const {
+  const Config& c = config();
+  const auto& g = l.ffn_gate_exps;
+  const auto& u = l.ffn_up_exps;
+  const auto& d = l.ffn_down_exps;
+  return moe_down_q8_state_ != nullptr && g.format_state == nullptr &&
+         u.format_state == nullptr && d.format_state == nullptr &&
+         g.type == u.type && g.rows == u.rows && g.cols == u.cols &&
+         g.experts == u.experts && g.rows == c.expert_ff &&
+         g.rows % 512 == 0 && g.rows <= kMoeDownQ8Rows &&
+         c.num_experts_used > 1 && c.num_experts_used <= 32 &&
+         d.cols == g.rows &&
+         (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
+          g.type == GgmlType::kQ8_0) &&
+         (d.type == GgmlType::kQ5_1 || d.type == GgmlType::kQ5_K ||
+          d.type == GgmlType::kQ8_0);
+}
+
 bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
   // Model geometry and Q8_0 projections only: a mixer in another format
   // keeps the separate kernels.
@@ -1851,6 +1869,20 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                        reinterpret_cast<__half*>(s_.down_e), c.hidden_size,
                        c.expert_ff, stream_)) {
       AssignError(error_msg, "routed F16 down GEMM failed");
+      return false;
+    }
+  } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
+             n_tokens == 1 && ready != nullptr && FusedDownInput(l)) {
+    // One token: the gated launch also quantizes the down input.
+    const auto& g = l.ffn_gate_exps;
+    const auto& d = l.ffn_down_exps;
+    if (qwen4exp_mmq_moe_gated_down_vec(
+            static_cast<int>(g.type), g.data, l.ffn_up_exps.data, ready,
+            s_.ids, s_.gate_e, static_cast<int>(d.type), d.data, s_.down_e,
+            static_cast<int>(g.rows), static_cast<int>(g.cols),
+            static_cast<int>(g.experts), static_cast<int>(used),
+            static_cast<std::uint32_t*>(moe_down_q8_state_), stream_) != 0) {
+      AssignError(error_msg, "routed expert vector projections failed");
       return false;
     }
   } else {

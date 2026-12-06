@@ -583,6 +583,70 @@ extern "C" int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate
                                nullptr, true, x_q8);
 }
 
+extern "C" int qwen4exp_mmq_moe_gated_down_vec(
+    int gate_type, const void* gate, const void* up, const void* x_q8,
+    const int32_t* ids, float* gate_out, int down_type, const void* down,
+    float* down_out, int m, int k, int experts, int experts_used,
+    uint32_t* counters, hipStream_t stream) {
+  constexpr const char* tag = "qwen4exp_mmq_moe_gated_down_vec";
+  const auto gtype = static_cast<ggml_type>(gate_type);
+  const auto dtype = static_cast<ggml_type>(down_type);
+  if (!gate || !up || !x_q8 || !ids || !gate_out || !down || !down_out ||
+      !counters || m <= 0 || k <= 0 || experts_used <= 1 ||
+      experts_used > 32 || experts_used > experts ||
+      m % MATRIX_ROW_PADDING != 0 || k % ggml_blck_size(gtype) != 0 ||
+      m % ggml_blck_size(dtype) != 0 ||
+      (gtype != GGML_TYPE_Q4_K && gtype != GGML_TYPE_Q5_K &&
+       gtype != GGML_TYPE_Q8_0) ||
+      (dtype != GGML_TYPE_Q5_1 && dtype != GGML_TYPE_Q8_0 &&
+       dtype != GGML_TYPE_Q5_K)) {
+    fprintf(stderr, "%s: unsupported arguments\n", tag);
+    return -1;
+  }
+  const int dev = ggml_hip_get_device();
+  ggml_backend_hip_context* ctx = get_ctx_for_device(dev);
+  if (!ctx) {
+    fprintf(stderr, "%s: failed to get HIP context for device %d\n", tag, dev);
+    return -1;
+  }
+  // The down projection's slot rows in expert order (see
+  // moe_vector_projection's by_expert route), written by the gated launch.
+  const size_t q8_bytes =
+      size_t(experts_used) * (m / QK8_1) * sizeof(block_q8_1);
+  ggml_hip_pool_alloc<char> pool(qwen4exp_pool_for_stream(ctx->device, stream),
+                                 q8_bytes + 2 * size_t(experts_used) *
+                                                sizeof(int32_t));
+  auto* y = reinterpret_cast<block_q8_1*>(pool.get());
+  auto* sorted_ids = reinterpret_cast<int32_t*>(pool.get() + q8_bytes);
+  int32_t* slot_of_rank = sorted_ids + experts_used;
+  MoeDownQ8 down_q8;
+  down_q8.y = y;
+  down_q8.sorted_ids = sorted_ids;
+  down_q8.slot_of_rank = slot_of_rank;
+  down_q8.counters = counters;
+  down_q8.y_stride = m / QK8_1;
+  const int input_stride = GGML_PAD(k, MATRIX_ROW_PADDING) / QK8_1;
+  mul_mat_vec_moe_gated(gate, up, gtype, static_cast<const block_q8_1*>(x_q8),
+                        ids, nullptr, gate_out, k, m, 1, experts_used,
+                        input_stride, stream, down_q8);
+  hipError_t err = hipGetLastError();
+  if (err != hipSuccess) {
+    fprintf(stderr, "%s: gated launch failed: %s\n", tag,
+            hipGetErrorString(err));
+    return -3;
+  }
+  mul_mat_vec_moe_dispatch(down, dtype, y, sorted_ids, down_out, m, k,
+                           experts_used, 1, down_q8.y_stride, stream,
+                           slot_of_rank);
+  err = hipGetLastError();
+  if (err != hipSuccess) {
+    fprintf(stderr, "%s: down launch failed: %s\n", tag,
+            hipGetErrorString(err));
+    return -3;
+  }
+  return 0;
+}
+
 extern "C" int qwen4exp_mmq_q8_0_moe_raw(const void* W, const float* X,
                                     const int32_t* ids, float* out, int M,
                                     int K, int n_tokens, int n_experts,
