@@ -1,5 +1,5 @@
 // Print whether gufo's native tool grammar admits each candidate of cases.py.
-// Usage: gufo_probe CASES.tsv qwen|ds auto|required
+// Usage: gufo_probe CASES.tsv qwen auto|required
 #include <fstream>
 #include <iostream>
 
@@ -28,9 +28,7 @@ int main(int, char** argv) {
     std::shared_ptr<const JsonConstraint> p;
     try {
       p = JsonConstraint::ToolParameters(
-          gufo::json::parse(cols[1]), false,
-          (std::string(argv[2]) == "ds" ? JsonConstraint::ToolFormat::kDeepSeek
-                                        : JsonConstraint::ToolFormat::kQwen));
+          gufo::json::parse(cols[1]), false, JsonConstraint::ToolFormat::kQwen);
     } catch (const std::exception& e) {
       std::cout << cols[0] << "\tERROR " << e.what() << "\n";
       continue;
@@ -41,8 +39,7 @@ int main(int, char** argv) {
     }
     auto g = JsonConstraint::WithTools(
         nullptr, {{"record", p}}, std::string(argv[3]) == "required", false,
-        (std::string(argv[2]) == "ds" ? JsonConstraint::ToolFormat::kDeepSeek
-                                      : JsonConstraint::ToolFormat::kQwen));
+        JsonConstraint::ToolFormat::kQwen);
     for (size_t i = 2; i < cols.size(); ++i)
       std::cout << cols[0] << "\tcand" << i - 1 << "\t"
                 << (Accepts(*g, gufo::json::parse(cols[i]).str()) ? "yes"

@@ -52,7 +52,7 @@ def allow_large_http_downloads():
     xet = importlib.util.find_spec('hf_xet') is not None and not constants.HF_HUB_DISABLE_XET
     route = f'Hub endpoint {constants.ENDPOINT}; Xet {"enabled" if xet else "disabled"}'
     print(route, flush=True)
-    # Without Xet headers or hf_xet, files over 50 GB (DeepSeek V4 Flash is 86.7 GB) come over HTTP.
+    # Without Xet headers or hf_xet, files over 50 GB come over HTTP.
     constants.MAX_HTTP_DOWNLOAD_SIZE = 1 << 40
     return route
 

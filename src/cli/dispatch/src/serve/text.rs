@@ -300,7 +300,7 @@ native until it holds more than 262144 tokens",
             b"",
             b"--dspark-model",
             b"PATH",
-            b"Path to DeepSeek V4 Flash DSpark support GGUF file",
+            b"Path to DeepSeek V4.1 Flash DSpark draft GGUF file",
             SPECULATIVE,
             Kind::Bytes,
         );

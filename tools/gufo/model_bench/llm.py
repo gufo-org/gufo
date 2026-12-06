@@ -102,13 +102,8 @@ class Session:
         return None if self.target == "gufo" else True
 
     @property
-    def reference_kind(self) -> str:
-        return self.config.data["reference"].get("kind", "llama.cpp")
-
-    @property
     def request_model(self) -> str:
-        # The upstream alias disables default DeepSeek thinking for corpus requests too.
-        return "deepseek-chat" if self.target == "reference" and self.reference_kind == "ds4" else MODEL_ALIAS
+        return MODEL_ALIAS
 
     # ----- server commands -------------------------------------------------
 
@@ -137,19 +132,8 @@ class Session:
         cfg = self.config
         gguf = cfg.file("gguf", table.variant)
         args = list(cfg.data["reference"]["args"])
-        if self.reference_kind == "ds4":
-            if parallel > 1 and mode and mode != "ar":
-                raise RuntimeError("the pinned ds4 ROCm server disables DSpark in native session batching")
-            # The caller supplies total reference context; ds4 allocates per session.
-            command = [self.reference_binary_for(mode), "--model", str(gguf),
-                       "--ctx", str(context // parallel),
-                       "--port", str(port), "--host", "127.0.0.1", *args]
-            # Even --batched-session 1 disables DSpark in this upstream pin.
-            if parallel > 1:
-                command += ["--batched-session", str(parallel)]
-        else:
-            command = [self.reference_binary_for(mode), "-m", str(gguf), "-c", str(context), "-np", str(parallel),
-                       "--port", str(port), "--host", "127.0.0.1", "--alias", MODEL_ALIAS, *args]
+        command = [self.reference_binary_for(mode), "-m", str(gguf), "-c", str(context), "-np", str(parallel),
+                   "--port", str(port), "--host", "127.0.0.1", "--alias", MODEL_ALIAS, *args]
         if table.kind == "image-encoder":
             command += ["--mmproj", str(cfg.file("mmproj", table.variant))]
         if mode and mode != "ar":
@@ -174,7 +158,6 @@ class Session:
                 )
             self.reference_version(mode)
         placeholder.command = command
-        self.active_log = log
         return placeholder
 
     def reference_version(self, mode: str | None = None) -> str | None:
@@ -183,14 +166,6 @@ class Session:
         binary = self.reference_binary_for(mode)
         cache = self.__dict__.setdefault("_reference_versions", {})
         if binary not in cache:
-            if self.reference_kind == "ds4":
-                executable = Path(shutil.which(binary) or binary).resolve()
-                revision = (executable.parent.parent / "share" / "ds4-revision").read_text().strip()
-                expected = self.config.data["reference"]["revision"]
-                if revision != expected:
-                    raise RuntimeError(f"ds4 reference revision {revision} differs from configured {expected}")
-                cache[binary] = f"ds4 {revision}"
-                return cache[binary]
             completed = subprocess.run([binary, "--version"], capture_output=True, text=True)
             lines = (completed.stdout + completed.stderr).splitlines()
             versions = [line.strip() for line in lines if line.strip().startswith("version:")]
@@ -213,11 +188,7 @@ class Session:
                 messages: list[dict[str, Any]] | None = None,
                 cache_prompt: bool | None = "default",  # type: ignore[assignment]
                 extra_body: dict[str, Any] | None = None, raw: bool = False) -> RequestObservation:
-        if self.target == "reference" and self.reference_kind == "ds4":
-            extra_body = {"thinking": {"type": "disabled"}, **(extra_body or {})}
-        use_log = self.target == "reference" and self.reference_kind == "ds4"
-        offset = self.active_log.stat().st_size if use_log else 0
-        sample = run_request(
+        return run_request(
             base_url=base_url, model=self.request_model, prompt=prompt, max_tokens=max_tokens,
             temperature=float(self.config.data["sampling"]["temperature"]),
             timeout_seconds=REQUEST_TIMEOUT, client_id=CLIENT_ID, concurrency=1,
@@ -225,12 +196,6 @@ class Session:
             cache_prompt=self.cache_prompt if cache_prompt == "default" else cache_prompt, messages=messages,
             extra_body=extra_body, raw=raw,
         )
-        if use_log:
-            from ds4.server_metrics import request_metrics
-            with self.active_log.open("rb") as log:
-                log.seek(offset)
-                sample = request_metrics(log.read().decode(), sample)
-        return sample
 
     def chat_text(self, base_url: str, messages: list[dict[str, str]], max_tokens: int,
                   extra_body: dict[str, Any] | None = None) -> str:
@@ -238,8 +203,6 @@ class Session:
         payload = {"model": self.request_model, "messages": messages, "max_tokens": max_tokens,
                    **benchmark_sampling(float(self.config.data["sampling"]["temperature"]), self.profile),
                    "stream": False}
-        if self.target == "reference" and self.reference_kind == "ds4":
-            payload["thinking"] = {"type": "disabled"}
         if self.cache_prompt is not None:
             payload["cache_prompt"] = self.cache_prompt
         if extra_body:
@@ -645,13 +608,6 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                         suite_bytes = json.dumps(
                             {"recipe": "single-user-d0", "task": task, "prompt": prompt},
                             sort_keys=True).encode()
-                        if (prefill_first and users > 1 and session.target == "gufo"
-                                and session.reference_kind == "ds4"):
-                            # Keep prefill arithmetic identical to the C1 control;
-                            # simultaneous cold prefills use smaller scheduler chunks.
-                            session.request(server.base_url, prompt, 1)
-                    log_offset = (server.log_path.stat().st_size
-                                  if session.target == "reference" and session.reference_kind == "ds4" else 0)
                     report = run_corpus_benchmark(
                         base_url=server.base_url, model=session.request_model, cases=cases,
                         workload_id=f"{cfg.model}-{table.id}-{session.target}-{mode}",
@@ -665,19 +621,13 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                         cache_prompt=(True if prefill_first else
                                       (False if not spec.get("cache_prompt", False) else None)),
                         prefill_first=prefill_first,
-                        pin_slots=prefill_first and session.target == "reference" and session.reference_kind != "ds4",
-                        preparation_tokens=0 if session.target == "reference" and session.reference_kind == "ds4" else 1,
+                        pin_slots=prefill_first and session.target == "reference",
+                        preparation_tokens=1,
                         reference=reference,
                         notes=[note for note in (
                             session.reference_version(mode), " ".join(public_command(server.command)),
                             "fresh server per concurrency level") if note],
                     )
-                    if session.target == "reference" and session.reference_kind == "ds4":
-                        from ds4.server_metrics import cohort_metrics
-                        with server.log_path.open("rb") as log:
-                            log.seek(log_offset)
-                            cohort_metrics(log.read().decode(), report["results"][f"c{users}"],
-                                           int(spec["output_tokens"]))
             except (RuntimeError, OSError):
                 exit_code = server.failure_exit_code
                 wait_process_exit(server)
@@ -713,12 +663,7 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                     "tokensPerWord": tokenizer.ratio,
                     "promptSha256": hashlib.sha256(prompt.encode()).hexdigest(),
                 }
-                result["promptPreparation"] = (
-                    "C1 checkpoint followed by concurrent preparation"
-                    if prefill_first and users > 1 and session.target == "gufo"
-                    and session.reference_kind == "ds4"
-                    else "concurrent preparation" if prefill_first else "cold prompts"
-                )
+                result["promptPreparation"] = "concurrent preparation" if prefill_first else "cold prompts"
             if combined is None or combined.get("artifactType") != report.get("artifactType"):
                 combined = report
             else:

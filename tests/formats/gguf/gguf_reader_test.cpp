@@ -469,8 +469,8 @@ void TestNarrowIntegerArrays() {
 
 void TestIntegerRoutingTensor() {
   GgufBuilder builder;
-  builder.AddMetadataString("general.architecture", "deepseek4");
-  // DS4 uses dense int32 token-to-expert tables, not quantized rows.
+  builder.AddMetadataString("general.architecture", "test");
+  // Token-to-expert routing tables are dense int32 rows, not quantized ones.
   builder.AddTensor("blk.0.ffn_gate_tid2eid.weight", {6, 64},
                     gufo::core::GgmlType::kI32, 0);
   auto bytes = builder.Build(6 * 64 * sizeof(std::int32_t));

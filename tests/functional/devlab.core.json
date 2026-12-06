@@ -233,18 +233,6 @@
       ]
     },
     {
-      "id": "gpu-test-bundles",
-      "priority": 30,
-      "paths": [
-        "tools/ci/ctest_bundle.py",
-        "tests/support/source_path.hpp",
-        "tests/functional/devlab_run.py"
-      ],
-      "owners": [
-        "deepseek4"
-      ]
-    },
-    {
       "id": "devlab-orchestration",
       "priority": 30,
       "paths": [

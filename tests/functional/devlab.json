@@ -48,26 +48,6 @@
         "Qwen3.8-27B-DFlash2-Q4_K_M.gguf"
       ]
     },
-    "deepseek4": {
-      "repo": "antirez/deepseek-v4-gguf",
-      "revision": "1cd7b564460821938add0475a60b942c409295e0",
-      "patterns": [
-        "DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf"
-      ],
-      "required": [
-        "DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf"
-      ]
-    },
-    "dspark": {
-      "repo": "antirez/deepseek-v4-gguf",
-      "revision": "e7f04037032990db0346398d249baf9fb9df1ccc",
-      "patterns": [
-        "DeepSeek-V4-Flash-DSpark-support-0731.gguf"
-      ],
-      "required": [
-        "DeepSeek-V4-Flash-DSpark-support-0731.gguf"
-      ]
-    },
     "embedding": {
       "repo": "google/embeddinggemma-2",
       "revision": "914f7f89142e33e77833254d9c9b90c3cef7303b",
@@ -357,59 +337,6 @@
         "cache"
       ]
     },
-    "deepseek4": {
-      "title": "DeepSeek V4 Flash",
-      "category": "llm",
-      "asset": "deepseek4",
-      "target": "DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf",
-      "draft_asset": "dspark",
-      "draft": "DeepSeek-V4-Flash-DSpark-support-0731.gguf",
-      "draft_option": "--dspark-model",
-      "mode": "dspark",
-      "sampling": "deepseek4",
-      "ctest": {
-        "labels": [
-          "ds4"
-        ],
-        "rules": [
-          "private-deepseek",
-          "gpu-test-bundles"
-        ],
-        "environment": {
-          "GUFO_DEEPSEEK_V4_FLASH_MODEL": "target",
-          "GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL": "draft"
-        }
-      },
-      "settings": {
-        "cache-pressure": {
-          "cache_ram_bytes": 1073741824
-        }
-      },
-      "suites": [
-        "logprobs",
-        "discovery",
-        "messages-image-counts",
-        "responses",
-        "stops",
-        "conversation",
-        "structured",
-        "tool-streaming",
-        "reasoning-separator",
-        "reasoning-budget",
-        "tools",
-        "tool-native-schemas",
-        "sampling-defaults",
-        "batch",
-        "state-edges",
-        "prefill-scheduling",
-        "cache-edits",
-        "cache-depth",
-        "cache-bridge",
-        "system-injection",
-        "cache"
-      ],
-      "max_jobs": 1
-    },
     "embedding-gemma2": {
       "title": "EmbeddingGemma 2",
       "category": "embedding",
@@ -489,15 +416,6 @@
       "mode": "dspark",
       "sampling": "deepseek41",
       "own_paths_on_pr": true,
-      "ctest": {
-        "labels": [
-          "deepseek41flash"
-        ],
-        "rules": [
-          "private-deepseek41"
-        ],
-        "environment": {}
-      },
       "suites": [
         "logprobs",
         "discovery",
@@ -706,17 +624,6 @@
       ],
       "owners": [
         "flash-next-q4"
-      ]
-    },
-    {
-      "id": "private-deepseek",
-      "priority": 20,
-      "paths": [
-        "src/models/deepseek_v4_flash/**",
-        "tests/models/deepseek_v4_flash/**"
-      ],
-      "owners": [
-        "deepseek4"
       ]
     },
     {
@@ -974,18 +881,6 @@
         "embedding-gemma2-npu",
         "qwen3-asr-npu",
         "qwen3-tts-custom-npu"
-      ]
-    },
-    {
-      "id": "gpu-test-bundles",
-      "priority": 30,
-      "paths": [
-        "tools/ci/ctest_bundle.py",
-        "tests/support/source_path.hpp",
-        "tests/functional/devlab_run.py"
-      ],
-      "owners": [
-        "deepseek4"
       ]
     },
     {

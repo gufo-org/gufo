@@ -4,7 +4,6 @@ How benchmark numbers are produced, compared and retained. The public summary
 is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 `result/bin`). Per-model results and qualification gaps live in:
 
-- [DeepSeek V4 Flash](models/deepseek-v4-flash/BENCHMARKS.md)
 - [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/BENCHMARKS.md)
 - [EmbeddingGemma 2](models/embeddinggemma-2/BENCHMARKS.md)
 - [Inkling 2 Mini](models/inkling-2-mini/BENCHMARKS.md)
@@ -20,7 +19,7 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 
 `tools/bench/model-bench.py` measures the tables of a model's `BENCHMARKS.md`
 over HTTP for Gufo and for the reference project of its category (llama.cpp
-for Qwen and Inkling; antirez/ds4 for DeepSeek), writes per-table artifacts, and renders the tables
+for the LLMs), writes per-table artifacts, and renders the tables
 and SVG charts between the `<!-- bench:<id> -->` markers. Workloads and table
 layouts are declared in `docs/internal/models/<model>/artifacts/bench.json`; the
 `benchmark-model` skill in `.agents/skills` describes the procedure.
@@ -32,7 +31,6 @@ the normal development shell and hosted checks:
 | --- | --- | --- |
 | Qwen AR / DFlash2 | `.#llama-cpp-reference` | `llama-server` |
 | Flash-Next MTP | `.#llama-cpp-mtp-reference` | `llama-server-mtp` |
-| DeepSeek AR / DSpark | `.#ds4-reference` | `ds4-server`, `ds4-bench` |
 | Inkling 2 Mini AR | none yet: a llama.cpp `4c92c5bfb` ROCm build, passed with `--reference-binary` | `llama-server` |
 
 For example, enter the development shell and add only the needed baseline:
@@ -43,13 +41,6 @@ nix shell .#llama-cpp-reference .#llama-cpp-mtp-reference
 python3 tools/bench/model-bench.py --model qwen3.8-flash-next --gguf "$MODEL" \
   --mtp "$MTP" run --target reference --table single-mtp
 ```
-
-DeepSeek's HTTP payload omits pp/tg durations. The driver reads the pinned
-server's existing stage timers from its log and checks them against HTTP token
-counts. Native `ds4-bench` also supports single-session AR/DSpark, but not
-concurrency. The pinned ROCm server disables DSpark when batching, so C>1
-DSpark comparisons are **N/A**. See the
-[DS4 method](models/deepseek-v4-flash/QUALITY.md#benchmark-method).
 
 New or refreshed text-model cards use the same pp2048 prose/copying prompts
 for single-user d0 and concurrency, with tg128. The driver shares their prompt

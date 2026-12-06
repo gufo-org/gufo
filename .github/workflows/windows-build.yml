@@ -709,7 +709,7 @@ jobs:
             Copy-Item "$bundle/gufo-video-libraries.txt" $dist
           }
           Copy-Item licenses "$dist\third-party" -Recurse
-          Copy-Item src\models\deepseek_v4_flash\LICENSE.ds4 "$dist\third-party"
+          Copy-Item src\models\deepseek41flash\LICENSE.ds4 "$dist\third-party"
           foreach ($dir in 'rocblas', 'hipblaslt', 'npu') {
             if (Test-Path "$bundle\$dir") { Copy-Item "$bundle\$dir" $dist -Recurse }
           }

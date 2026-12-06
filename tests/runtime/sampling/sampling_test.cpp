@@ -15,6 +15,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
+#include "tests/runtime/constraint/typed_tagged_syntax.hpp"
 
 namespace {
 
@@ -308,10 +309,10 @@ void TestReasoningBudgetFollowsGrammarEnd() {
       gufo::json::parse(R"({"type":"object",
         "properties":{"value":{"type":"string","const":"42"}},
         "required":["value"],"additionalProperties":false})"),
-      true, JsonConstraint::ToolFormat::kDeepSeek);
-  const auto tools = JsonConstraint::WithReasoning(
-      JsonConstraint::WithTools(nullptr, {{"record", arguments}}, true, false,
-                                JsonConstraint::ToolFormat::kDeepSeek));
+      true, gufo::sampling::test::TypedTaggedBlockSyntax());
+  const auto tools = JsonConstraint::WithReasoning(JsonConstraint::WithTools(
+      nullptr, {{"record", arguments}}, true, false,
+      gufo::sampling::test::TypedTaggedBlockSyntax()));
   const std::vector<std::string> native{
       "thinking", "</think>",
       "<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"record\">\n",

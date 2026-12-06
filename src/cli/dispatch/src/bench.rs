@@ -163,7 +163,7 @@ fn options(declared: &[Declared]) -> Options {
         b"-c",
         b"--concurrency",
         b"n,n,...",
-        b"DS4 simultaneous requests, 1..8 (default: 1); pp is aggregate, tg per user",
+        b"Simultaneous requests, 1..8 (default: 1); pp is aggregate, tg per user",
         WORKLOAD,
         Kind::Custom,
     );
@@ -240,7 +240,7 @@ impl Options {
                 {
                     Ok(())
                 }
-                _ => Err(b"--concurrency requires DS4 request counts between 1 and 8".to_vec()),
+                _ => Err(b"--concurrency requires request counts between 1 and 8".to_vec()),
             }
         } else {
             Ok(())

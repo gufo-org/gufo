@@ -342,8 +342,8 @@ Selections from separate paths are combined:
 
 | Changes | Automatic model coverage |
 | --- | --- |
-| Shared LLM behavior, cache, sampling | Every LLM: Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2, DeepSeek V4/DSpark |
-| Shared Qwen chat template or vision | Flash-Next Q4/DFlash2 and Qwen27 Q4/DFlash2; DeepSeek V4 renders its own template, and hosted `openai_chat_test` covers the shared JSON-fallback tool parser |
+| Shared LLM behavior, cache, sampling | Every LLM: Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2; DeepSeek V4.1/DSpark on the full tier |
+| Shared Qwen chat template or vision | Flash-Next Q4/DFlash2 and Qwen27 Q4/DFlash2; DeepSeek V4.1 renders its own template, and hosted `openai_chat_test` covers the shared JSON-fallback tool parser |
 | Shared Qwen tokenizer or control tokens | Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2, the Qwen-Image representative and every TTS model |
 | Private Qwen27, Flash-Next or DeepSeek implementation | That model |
 | Embedding, ASR or TTS code | Every model in the category, NPU variants included |
@@ -358,22 +358,22 @@ A model's `suites` list in its `functional/devlab.json` limits Devlab to those
 suites at every tier; the report counts the others as out of scope. Qwen27 uses
 it to run only the suites its runtime changes (cache and checkpoints, batching
 and scheduling, DFlash2 with sampling, grammars and stops, vision); Flash-Next
-covers the shared Qwen protocol suites. DeepSeek V4's list keeps its runtime,
-cache, DSpark, template and native tool-call suites; the server-generic ones
-(validation, accounting, streaming events, schema shapes, shared-prefix and
-rotation cache logic) run on Flash-Next. So that DeepSeek fits one device,
-`long-context`, `tool-reasoning` and `cache-growth` run on Flash-Next and Qwen27
-only. Flash-Next has no list and runs every
-suite its profile takes.
+covers the shared Qwen protocol suites. DeepSeek V4.1's list keeps its runtime,
+cache, DSpark, template, vision and native tool-call suites; the server-generic
+ones (validation, accounting, streaming events, schema shapes, shared-prefix and
+rotation cache logic) run on Flash-Next. `tool-reasoning` runs on Flash-Next
+only, and `cache-growth` on Flash-Next and Qwen27. Flash-Next has no list and
+runs every suite its profile takes.
 
 A model with `"own_paths_on_pr": true` joins its category's shared-change plans
 only on the full tier; on PRs it runs when its own paths change. DeepSeek V4.1
 sets it: it streams experts from a 280 GiB model and takes the whole device.
 
 A model's `settings` map, keyed by configuration, overrides that
-configuration's server settings for the model. DeepSeek V4 runs `cache-bridge`
-with a 1 GiB `cache_ram_bytes`: its checkpoints are under 1/16 of the shared
-2 GiB budget, so that budget leaves the suite unqualified.
+configuration's server settings for the model. DeepSeek V4.1 runs `cache-bridge`
+with a 240 MiB `cache_ram_bytes`: its checkpoints are too small for the shared
+2 GiB budget to put the suite under pressure, so that budget leaves it
+unqualified.
 
 Embedding runs its text, image, audio and video suites; TTS covers Base,
 CustomVoice and VoiceDesign. Image generation uses Qwen-Image-2.1-Turbo with the
@@ -415,41 +415,35 @@ A model's `devlab.json` fragment names its CTest labels, the rules that select
 them and the environment variables that point them at its pinned weights:
 
 ```json
-{"ctest": {"labels": ["ds4"], "rules": ["private-deepseek", "gpu-test-bundles"],
-           "environment": {"GUFO_DEEPSEEK_V4_FLASH_MODEL": "target",
-                           "GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL": "draft"}}}
+{"ctest": {"labels": ["qwen3-reranker-gpu"], "rules": ["rerank"],
+           "environment": {"GUFO_QWEN3_RERANKER_MODEL": "asset"}}}
 ```
 
 `target` and `draft` name the model's target and draft files in its pinned
 assets; `asset` names the asset directory.
 
 The plan selects them when a listed rule matches a changed path, and on every
-release (`full`) run. The core `gpu-test-bundles` rule owns the bundling and
-running code (`tools/ci/ctest_bundle.py`, `tests/support/source_path.hpp`,
-`tests/functional/devlab_run.py`) and lists every model with GPU tests; `ctest_labels` in the plan reaches the hosted build
+release (`full`) run. `ctest_labels` in the plan reaches the hosted build
 (`tools/ci/linux-checked.nix`). `tools/ci/ctest_bundle.py` bundles each test of
 those labels whose command is an executable built in the tree, with its
 arguments, labels, timeout, skip code and environment from CTest. Tests that run
-an interpreter from the source tree (`ds4.dataset`) stay with the CPU checks; any
-other CTest property is refused at build time. Fixture files named by the tests'
+an interpreter from the source tree stay with the CPU checks; any other CTest
+property is refused at build time. Fixture files named by the tests'
 compile definitions are copied beside them; tests open them through
 `tests/support/source_path.hpp` (link `gufo_test_source_path`), which maps the
 compiled source root to the bundle's copy. On Devlab, the model's job runs the
 labels before its suites (`devlab_run.py --ctest-bundle`), one test at a time in
 CTest order, and reports each test; a failure fails the model's correctness, and
-skips (exit code 77) are listed. DeepSeek V4 Flash runs `ds4`: 22 tests, about
-29 minutes on gfx1151 with 128 GB, where `ds4.dspark` also runs its C8 x 16384
-replay (`ds4.layered_prefill` 9.3 min, `ds4.target` and `ds4.dspark` 6.4 min
-each). Its `ctest_s` in `devlab_costs.json` gives it a device of its own. Reproduce the Devlab step from a clean checkout (the
+skips (exit code 77) are listed. A model's `ctest_s` in `devlab_costs.json`
+sizes its GPU-test job. Reproduce the Devlab step from a clean checkout (the
 bundle never reads the source tree it was built from):
 
 ```sh
-nix build --impure --file tools/ci/linux-checked.nix --argstr labels ds4 -o result-checked
+nix build --impure --file tools/ci/linux-checked.nix --argstr labels qwen3-reranker-gpu -o result-checked
 python3 tools/ci/linux_artifact.py pack --package result-checked \
   --revision "$(git rev-parse HEAD)" --output bundle/checked
-python3 tools/ci/ctest_bundle.py run --bundle bundle/checked --label ds4 --output ds4-results \
-  --env GUFO_DEEPSEEK_V4_FLASH_MODEL=/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf \
-  --env GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL=/models/DeepSeek-V4-Flash-DSpark-support-0731.gguf
+python3 tools/ci/ctest_bundle.py run --bundle bundle/checked --label qwen3-reranker-gpu \
+  --output reranker-results --env GUFO_QWEN3_RERANKER_MODEL=/models/Qwen3-Reranker-0.6B
 ```
 
 The large Linux runtime is archived separately and cached under
@@ -488,7 +482,7 @@ The plan's `shards` split the work into GPU jobs, one device each:
   rest: they fill the RAM cache budget, which would refuse later suites'
   checkpoints.
 - A model fragment with `"max_jobs": 1` keeps all its work, GPU tests included,
-  on one device past the budget. DeepSeek V4 Flash uses it.
+  on one device past the budget.
 - Each model's timing arms run once, on one device.
 - The workflow runs one `smoke` matrix job per shard (`devlab_run.py --shard`,
   `devlab_models.py --shard`). The report job merges each shard's newest attempt
@@ -614,7 +608,7 @@ only affected suites. Reuse matching baseline evidence; do not repeat the whole
 correctness matrix on main. A baseline must match the revision, harness,
 toolchain, weights, settings and preceding cache history.
 
-Use `deepseek4` for DeepSeek. For another model, such as one an extension
+Use `deepseek41` for DeepSeek V4.1. For another model, such as one an extension
 serves, use `provider`: `sampling-defaults` then expects the defaults the
 server reports in `/props`, in both thinking modes, and writes the thinking
 mode instead of a preset's default effort. Qwen-only assertions, such as the

@@ -25,9 +25,8 @@ class SessionState {
 public:
   /// Every buffer of `declaration`, or null with `error` set. The session
   /// has an account when it declares a kContext buffer and `charged`: a
-  /// model whose sessions claim no state (DeepSeek V4 Flash when even
-  /// shared rows do not fit) passes false, and its kContext regions map
-  /// pages without charging any account.
+  /// model whose sessions claim no state passes false, and its kContext
+  /// regions map pages without charging any account.
   [[nodiscard]] static std::unique_ptr<SessionState> Create(
       const StateDeclaration& declaration, std::string* error,
       bool charged = true);

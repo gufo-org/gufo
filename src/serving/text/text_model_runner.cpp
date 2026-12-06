@@ -41,9 +41,8 @@ SelectedToolDialect SelectToolDialect(const std::string& id) {
       selected.format = selected.dialect->format;
     return selected;
   }
-  // Built-in grammars need no registration; a missing DeepSeek registration
-  // only leaves its calls unparsed.
-  for (const auto format : {Format::kJson, Format::kQwen, Format::kDeepSeek})
+  // Built-in grammars need no registration.
+  for (const auto format : {Format::kJson, Format::kQwen})
     if (id == ext::BuiltinToolDialectId(format))
       return {.format = format};
   throw std::invalid_argument("text runner tool dialect '" + id +

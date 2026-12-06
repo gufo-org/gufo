@@ -35,7 +35,6 @@ SKIP_DIRS = {"__pycache__", "vendor", ".git", ".jj"}
 # Historical names that do not match the owning source directory.
 ALIASES = {
     "qwen": {"qwen27b", "qwen_27b", "qwen3.8-27b"},
-    "deepseek_v4_flash": {"deepseek", "deepseek4", "ds4", "deepseek-v4-flash"},
     "embedding_gemma2": {"embeddinggemma", "embeddinggemma-2"},
     "qwen38_flash_next": {"qwen3.8-flash-next"},
     "qwen3_asr": {"qwen3-asr"},

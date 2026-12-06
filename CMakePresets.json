@@ -186,19 +186,6 @@
       }
     },
     {
-      "name": "deepseek-gpu",
-      "displayName": "DeepSeek V4 Flash Checks",
-      "configurePreset": "gpu-test",
-      "output": {
-        "outputOnFailure": true
-      },
-      "filter": {
-        "include": {
-          "label": "ds4"
-        }
-      }
-    },
-    {
       "name": "qwen-gpu-kernel-oracle",
       "displayName": "Qwen Comprehensive GPU Kernel Oracle",
       "configurePreset": "gpu-test",

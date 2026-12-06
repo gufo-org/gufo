@@ -607,7 +607,7 @@
                 cacheDiskStagingBytes = 512;
               };
               dsparkCmd = mkServe {
-                model = "/var/models/ds4.gguf";
+                model = "/var/models/deepseek41.gguf";
                 speculative = "dspark";
                 dsparkModel = "/var/models/dspark.gguf";
                 draftTokens = 3;
@@ -819,9 +819,6 @@
               };
           # Optional benchmark packages: excluded from Gufo, the default
           # development shell and hosted checks.
-          ds4-reference = pkgs.${system}.callPackage ./.devops/nix/ds4-reference.nix {
-            rocmPackages = pkgs.${system}.rocmPackages.gfx1151;
-          };
           llama-cpp-reference = llamaReferences.${system}.release;
           llama-cpp-mtp-reference = llamaReferences.${system}.mtp;
           # Experimental HRX HIP runtime and Gufo wrapped to run on it; not

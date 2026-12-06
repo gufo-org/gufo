@@ -49,7 +49,7 @@ public:
 
   /// Logs a printf-formatted message through `Log()`, dropping it before any
   /// formatting when the threshold filters the level. The imported C-style
-  /// runtimes (DeepSeek V4 Flash) use this instead of writing to stderr
+  /// runtimes (DeepSeek V4.1 Flash) use this instead of writing to stderr
   /// directly, so their informational lines obey the same process-wide level.
   static void LogFormatted(LogLevel level, std::string_view component,
                            const char* format, ...)

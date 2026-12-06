@@ -7,7 +7,6 @@ to run the model and what speed to expect.
 <!-- BEGIN GENERATED MODEL TABLE -->
 | Model | Weights / supported inputs | Guide |
 | --- | --- | --- |
-| DeepSeek V4 Flash | Flash 0731 mixed IQ2/Q2/Q8 GGUF; text | [Usage and modes](deepseek-v4-flash.md) |
 | DeepSeek V4.1 Flash | Flash 1017 UD-IQ2_XXS GGUF, streamed experts; text and images | [Usage](deepseek-v4.1-flash.md) |
 | EmbeddingGemma 2 | BF16 safetensors; text/image to embeddings | [Usage](embeddinggemma-2.md) |
 | Inkling 2 Mini | Unsloth UD-Q4_K_XL GGUF; text/images | [Usage](inkling-2-mini.md) |

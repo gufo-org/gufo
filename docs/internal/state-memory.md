@@ -56,8 +56,7 @@ claim counts cannot drift from what a session allocates. With demand mapping,
 Fixed device allocations count at their declared size.
 
 What a declaration leaves to the model: state it allocates lazily or swaps
-(Flash-Next rollback rows, Qwen 27B's two recurrent buffers, DeepSeek V4
-Flash's raw window and compressor state), whose bytes the model adds to its
+(Flash-Next rollback rows, Qwen 27B's two recurrent buffers), whose bytes the model adds to its
 claim, and every `Ensure`, `MapAhead`, `PrepareWrite` and `Restore` call,
 which stay at the model's write choke point.
 
@@ -516,8 +515,8 @@ tokens, against main built the same way:
 first turns, return turns and a return after a restart (ranges over four runs
 of each, on two days). The return round gains only when the cache can borrow
 free 2 MiB blocks; on a host with none above the free floor it matches main.
-Greedy outputs are byte-identical to main for Flash-Next, Qwen 27B with DFlash2
-and DeepSeek V4 Flash with DSpark, including a 66.6K-token RAM restore;
+Greedy outputs are byte-identical to main for Flash-Next and Qwen 27B with
+DFlash2;
 `gufo bench` is within 0.6%. Growing the cache beside decode does not disturb
 it: committing a 128 MiB segment on another thread (8.5 ms of state pages,
 20 ms of pinned host pages) left a graph-replay loop's p99 unchanged over 40
@@ -529,26 +528,6 @@ segments each.
 | --- | --- | --- | --- |
 | Qwen3.8 Flash-Next | `Executor::DeclareSessionState`: every buffer of a session | Trunk and MTP K/V and pooled indexer keys, one region per buffer; checkpoints share their pages | `Executor::EnsureKv` and `UnshareKv`: forward, batch, MTP, snapshot and cache restore |
 | Qwen 27B | `QwenGpuArena::DeclareState`: the attention K/V | Attention K/V planes, one region per session | `QwenGpuArena::EnsureKvRows`: decode, batch, prefill chunk, verification commit, snapshot and cache restore |
-| DeepSeek V4 Flash | `rocm_graph_declare_state`: the demand-mapped rows | Compressed attention, mirror and indexer rows, and the indexer score scratch, charged to the session's account | `rocm_graph_reserve_compressed_rows` and `rocm_graph_reserve_indexer_scores` grow them in place, before every write and restore |
-
-DeepSeek V4 Flash no longer uses its managed-memory KV policy where state is
-demand-mapped: at the default 1M context, regions decode as fast as managed
-memory (1 session, depths 0/33K/99K: 20.91/19.37/18.80 vs 20.87/19.25/18.63
-tokens/s, identical outputs). At load the runner creates and drops two
-sessions to measure what each allocates whole (0.42 GB; 0.52 GB with DSpark);
-the first also creates the shared batch workspace, which stays. The claim is
-those bytes plus the regions at full context. The indexer score scratch is
-a region too: it grows in place as prefill goes deeper instead of
-reallocating, and a session is charged only for the depth it reaches.
-Chunks whose score matrix would pass 256 MiB (past ~64K tokens of depth)
-score and select their tokens in slices of a multiple of 16 tokens, with
-identical results, so the scratch's worst case is ~0.27 GB per session at 1M
-instead of 4.3 GB. At `--sessions 8 --context 262144` that leaves 32.0 GB of
-shared state instead of 28.2 GB. A configuration that does not fit even sharing its
-rows (two sessions at 1M on a 128 GB host) loads as before: managed policy,
-nothing claimed, `event=state_unclaimed` warning. The F16 copies of Q8
-weights (6 GB) are built once the last session binds at load, not inside the
-first request, where allocating them took up to 2.2 s.
 
 ## Host buffers
 

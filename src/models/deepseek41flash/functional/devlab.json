@@ -41,15 +41,6 @@
       "mode": "dspark",
       "sampling": "deepseek41",
       "own_paths_on_pr": true,
-      "ctest": {
-        "labels": [
-          "deepseek41flash"
-        ],
-        "rules": [
-          "private-deepseek41"
-        ],
-        "environment": {}
-      },
       "suites": [
         "logprobs",
         "discovery",
