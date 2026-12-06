@@ -139,6 +139,14 @@ public:
   private:
     const DiskMetadataTesting* previous_;
   };
+  // State reserved ahead of choosing a session (ReserveState): incremental
+  // ledger bytes plus an optional RAII pin on the idle live frontier that
+  // `prompt` continues so neither reclaim nor another request can take it
+  // before Acquire().
+  struct StateClaim {
+    mem::StateReservation reservation;
+    std::shared_ptr<void> pinned_slot;
+  };
   // With `state_tokens`, the session the prompt lands on claims them from
   // the shared state budget (StateAccount::Claim), drawing on
   // `reservation` first. Throws StateMemoryShort when the budget cannot
@@ -154,8 +162,8 @@ public:
       std::shared_ptr<const TextPromptContext>, bool, std::size_t, bool,
       bool persist = true, std::size_t state_tokens = 0,
       mem::StateReservation* reservation = nullptr,
-      const RestoreRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0);
+      const RestoreRunner& run_copies = {}, std::uint64_t waited_checkpoint = 0,
+      std::shared_ptr<void>* pinned_slot = nullptr);
   // Whether sessions share their demand-mapped state (#715).
   [[nodiscard]] bool shared_state() const noexcept;
   // Whether restores copy where decode work cannot hold them up, and so may
@@ -164,6 +172,14 @@ public:
   // Bytes a session that holds nothing would charge for `tokens`; zero
   // without shared state.
   [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens) const;
+  // Reserves `bytes` for `prompt`, crediting and pinning the idle live
+  // frontier `prompt` continues when `reuse` is set, and reclaiming other
+  // sessions' state when short.
+  [[nodiscard]] std::optional<StateClaim> ReserveState(
+      std::size_t bytes, std::span<const ContinuationToken> prompt,
+      const TextPromptContext* context,
+      std::chrono::milliseconds write_wait = {}, bool reuse = true,
+      std::size_t stable = static_cast<std::size_t>(-1));
   // Frees state pages of sessions until `bytes` can be charged to the
   // shared budget: first pages mapped past each session's need (no state
   // lost), then the live frontiers of idle sessions, the cheapest to lose
@@ -175,10 +191,11 @@ public:
   // while the write is younger than `write_wait`: dropping it would fail
   // the write. Admission waits for such writes (kStateWriteWait); a running
   // request's decode does not wait.
-  [[nodiscard]] bool ReclaimState(std::size_t bytes,
-                                  std::span<const ContinuationToken> prompt,
-                                  const TextPromptContext* context,
-                                  std::chrono::milliseconds write_wait = {});
+  [[nodiscard]] bool ReclaimState(
+      std::size_t bytes, std::span<const ContinuationToken> prompt,
+      const TextPromptContext* context,
+      std::chrono::milliseconds write_wait = {}, bool reuse = true,
+      std::size_t stable = static_cast<std::size_t>(-1));
   // How long admission keeps an idle frontier for a disk write that reads
   // it, from the write's capture. Writes queue one after another and share
   // the disk with restores: three queued 1.9 GB Flash-Next frontiers beside

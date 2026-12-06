@@ -1394,9 +1394,8 @@ struct TextGenerationScheduler::Impl {
   // between two checks.
   static constexpr std::size_t kStateLeadTokens = 1024;
 
-  /// Reserves the tokens `request` claims at admission, reclaiming idle
-  /// sessions' state when short. False when they do not fit now; throws
-  /// for a request that can never fit.
+  /// Reserves the tokens `request` claims at admission, reclaiming idle state
+  /// when short; throws when `request` can never fit.
   [[nodiscard]] bool ReserveState(
       const std::shared_ptr<ScheduledRequest>& request) {
     if (request->state_ticket)
@@ -1409,8 +1408,9 @@ struct TextGenerationScheduler::Impl {
           "prompt has " + std::to_string(request->prompt.size()) +
               " tokens but the shared session state holds at most " +
               std::to_string(runner_pool->MaxPromptTokens()));
-    auto ticket = runner_pool->ReserveState(*tokens, request->prompt,
-                                            request->prompt_context.get());
+    auto ticket = runner_pool->ReserveState(
+        *tokens, request->prompt, request->prompt_context.get(),
+        request->cache_prompt, request->cache_prefix_tokens);
     if (!ticket)
       return false;
     request->state_ticket = std::move(*ticket);
