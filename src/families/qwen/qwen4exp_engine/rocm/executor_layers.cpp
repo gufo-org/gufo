@@ -304,6 +304,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
   routed_max_rows_ = 0;
   routed_n_tiles_ = 0;
   routed_wide_tiles_ = 0;
+  routed_down_tiles_ = 0;
   if (!ExpertMatrixRows(n_tokens)) {
     return true;
   }
@@ -354,6 +355,8 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
   } else {
     append(routed_tile_rows_);
     routed_n_tiles_ = n_tiles;
+    append(128);
+    routed_down_tiles_ = n_tiles - routed_n_tiles_;
   }
   routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
       counts_host_, static_cast<int>(c.num_experts));
@@ -495,10 +498,9 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
   return moe_down_q8_state_ != nullptr && g.format_state == nullptr &&
          u.format_state == nullptr && d.format_state == nullptr &&
          g.type == u.type && g.rows == u.rows && g.cols == u.cols &&
-         g.experts == u.experts && g.rows == c.expert_ff &&
-         g.rows % 512 == 0 && g.rows <= kMoeDownQ8Rows &&
-         c.num_experts_used > 1 && c.num_experts_used <= 32 &&
-         d.cols == g.rows &&
+         g.experts == u.experts && g.rows == c.expert_ff && g.rows % 512 == 0 &&
+         g.rows <= kMoeDownQ8Rows && c.num_experts_used > 1 &&
+         c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
           g.type == GgmlType::kQ8_0) &&
          (d.type == GgmlType::kQ5_1 || d.type == GgmlType::kQ5_K ||
@@ -1866,15 +1868,20 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // Prefill takes the gate/up map's 128-token tiles: each wave decodes its
     // rows' weights once for up to 128 tokens.
     const bool wide_down = routed_wide_tiles_ != 0;
+    // Q6_K rows take the 128-row tiles at every width (routed_down_tiles_).
+    const bool q6k_down = !wide_down && down_type == WeightType::kQ6_K;
     // The down projection's rows are F16 too: the epilogue reads half the
     // bytes of the largest routed intermediate.
-    if (!RoutedF16Gemm(l.ffn_down_exps.data, down_type, up_half,
-                       s_.routed_tiles,
-                       wide_down ? routed_wide_tiles_ : routed_n_tiles_,
-                       wide_down ? 128 : routed_tile_rows_, s_.routed_bounds,
-                       s_.rows_slot, s_.rows_slot, nullptr, nullptr,
-                       reinterpret_cast<__half*>(s_.down_e), c.hidden_size,
-                       c.expert_ff, stream_)) {
+    if (!RoutedF16Gemm(
+            l.ffn_down_exps.data, down_type, up_half,
+            q6k_down ? s_.routed_tiles + routed_n_tiles_ : s_.routed_tiles,
+            wide_down  ? routed_wide_tiles_
+            : q6k_down ? routed_down_tiles_
+                       : routed_n_tiles_,
+            wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
+            s_.rows_slot, s_.rows_slot, nullptr, nullptr,
+            reinterpret_cast<__half*>(s_.down_e), c.hidden_size, c.expert_ff,
+            stream_)) {
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
@@ -1884,8 +1891,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     const auto& g = l.ffn_gate_exps;
     const auto& d = l.ffn_down_exps;
     if (qwen4exp_mmq_moe_gated_down_vec(
-            static_cast<int>(g.type), g.data, l.ffn_up_exps.data, ready,
-            s_.ids, s_.gate_e, static_cast<int>(d.type), d.data, s_.down_e,
+            static_cast<int>(g.type), g.data, l.ffn_up_exps.data, ready, s_.ids,
+            s_.gate_e, static_cast<int>(d.type), d.data, s_.down_e,
             static_cast<int>(g.rows), static_cast<int>(g.cols),
             static_cast<int>(g.experts), static_cast<int>(used),
             static_cast<std::uint32_t*>(moe_down_q8_state_), stream_) != 0) {
