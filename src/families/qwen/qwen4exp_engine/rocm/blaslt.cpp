@@ -29,11 +29,30 @@ bool OwnF16(hipDataType type, int k) {
   return type == HIP_R_16F && IsHiddenWidth(k);
 }
 
+/// The hyper-connection pairs: down [rank, 4 x hidden] and up
+/// [4 x hidden, rank]. A llama.cpp-converted BF16 checkpoint keeps both in
+/// BF16.
+bool IsHcPair(int m, int k) {
+  for (const models::qwen4exp::Geometry& g :
+       models::qwen4exp::kKnownGeometries) {
+    const int rank = static_cast<int>(g.hc_rank);
+    const int hc_dim = 4 * static_cast<int>(g.hidden);
+    if ((m == rank && k == hc_dim) || (m == hc_dim && k == rank)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool OwnBf16(hipDataType type, int m, int k) {
-  // The indexer query/key projections, TP2 halves, and the PLE key
-  // (4 * hidden) and value (hidden) projections.
-  return type == HIP_R_16BF && IsHiddenWidth(k) &&
-         (m == 512 || m == 256 || m == 128 || m == 64 || m == 4 * k || m == k);
+  // The indexer query/key projections, TP2 halves, the PLE key (4 * hidden)
+  // and value (hidden) projections, and the hyper-connection pairs. The
+  // library's narrow tile rotates its K reduction by the token tile's index,
+  // so a token's result depended on its position within the batch.
+  return type == HIP_R_16BF &&
+         ((IsHiddenWidth(k) && (m == 512 || m == 256 || m == 128 || m == 64 ||
+                                m == 4 * k || m == k)) ||
+          IsHcPair(m, k));
 }
 
 }  // namespace
