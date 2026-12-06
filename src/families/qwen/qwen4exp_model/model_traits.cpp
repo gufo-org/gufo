@@ -44,4 +44,8 @@ std::uint32_t ModelTraits::DraftVocabPrefix() const noexcept {
   return speculative::kDraftVocabPrefix;
 }
 
+float ModelTraits::MtpAloneDropProbability() const noexcept {
+  return 0.0F;
+}
+
 }  // namespace gufo::models::qwen4exp

@@ -88,6 +88,12 @@ public:
   /// Leading output rows the speculative draft heads score. Default: the
   /// Qwen draft-vocabulary prefix (draft_vocab.hpp).
   [[nodiscard]] virtual std::uint32_t DraftVocabPrefix() const noexcept;
+
+  /// A greedy request decoding alone does not verify the final proposal of
+  /// its chain (the one below its gate) when the head's probability for it is
+  /// below this and an earlier proposal remains. Default 0: every chain keeps
+  /// its final proposal.
+  [[nodiscard]] virtual float MtpAloneDropProbability() const noexcept;
 };
 
 }  // namespace gufo::models::qwen4exp
