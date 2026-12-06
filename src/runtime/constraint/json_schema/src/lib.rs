@@ -364,7 +364,7 @@ pub unsafe extern "C" fn gufo_json_schema_string(
                 minimum.write(plan.minimum);
                 maximum.write(plan.maximum);
             }
-            for text in &plan.patterns {
+            for text in plan.patterns.iter().flatten() {
                 callbacks.bytes(pattern, text);
             }
         }

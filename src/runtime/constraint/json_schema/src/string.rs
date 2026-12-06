@@ -3,6 +3,8 @@
 //! decoded strings, so an escaped character has exactly the same meaning as
 //! its UTF-8 spelling.
 
+use std::borrow::Cow;
+
 use crate::error::{Result, empty, invalid};
 use crate::value::Value;
 
@@ -14,15 +16,17 @@ const HOSTNAME_LENGTH: u32 = 253;
 /// A string format's pattern, and its length cap (`u32::MAX` for none).
 pub fn format(name: &[u8]) -> Result<(String, u32)> {
     let leap = "(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)";
-    let date = format!(
-        "(?:[0-9]{{4}}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|{leap}-02-29)"
-    );
+    let date = || {
+        format!(
+            "(?:[0-9]{{4}}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|{leap}-02-29)"
+        )
+    };
     let time = "(?:[01][0-9]|2[0-3]):[0-5][0-9]:(?:[0-5][0-9]|60)(?:\\.[0-9]+)?(?:[zZ]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])";
     let ipv4 = "(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
     let pattern = match name {
-        b"date" => format!("^{date}$"),
+        b"date" => format!("^{}$", date()),
         b"time" => format!("^{time}$"),
-        b"date-time" => format!("^{date}[tT]{time}$"),
+        b"date-time" => format!("^{}[tT]{time}$", date()),
         b"uuid" => "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$".into(),
         b"ipv4" => format!("^{ipv4}$"),
         b"hostname" => "^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\\.?$".into(),
@@ -56,14 +60,14 @@ fn ipv6(ipv4: &str) -> String {
 /// The checked string keywords: length bounds and the patterns, in keyword
 /// order, whose intersection the value must match.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Plan {
+pub struct Plan<'a> {
     pub minimum: u32,
     pub maximum: u32,
-    pub patterns: Vec<Vec<u8>>,
+    pub patterns: [Option<Cow<'a, [u8]>>; 2],
 }
 
 /// `keywords` holds the values of `KEYWORDS`, in order.
-pub fn plan(keywords: &[Value<'_>; 4]) -> Result<Plan> {
+pub fn plan<'a>(keywords: &[Value<'a>; 4]) -> Result<Plan<'a>> {
     let mut lengths = [0u32, u32::MAX];
     for (length, value) in lengths.iter_mut().zip(&keywords[..2]) {
         match *value {
@@ -80,8 +84,8 @@ pub fn plan(keywords: &[Value<'_>; 4]) -> Result<Plan> {
     if minimum > maximum {
         return empty("minLength exceeds maxLength");
     }
-    let mut patterns = Vec::new();
-    for (key, value) in KEYWORDS[2..].iter().zip(&keywords[2..]) {
+    let mut patterns = [None, None];
+    for ((key, value), output) in KEYWORDS[2..].iter().zip(&keywords[2..]).zip(&mut patterns) {
         let text = match *value {
             Value::Absent => continue,
             Value::String(text) => text,
@@ -90,9 +94,9 @@ pub fn plan(keywords: &[Value<'_>; 4]) -> Result<Plan> {
         if *key == "format" {
             let (pattern, cap) = format(text)?;
             maximum = maximum.min(cap);
-            patterns.push(pattern.into_bytes());
+            *output = Some(Cow::Owned(pattern.into_bytes()));
         } else {
-            patterns.push(text.to_vec());
+            *output = Some(Cow::Borrowed(text));
         }
     }
     Ok(Plan { minimum, maximum, patterns })
@@ -113,8 +117,8 @@ mod tests {
             plan(&[number(2.0), number(400.0), Value::String(b"a+"), Value::String(b"hostname")])
                 .unwrap();
         assert_eq!((plan.minimum, plan.maximum), (2, 253));
-        assert_eq!(plan.patterns[0], b"a+");
-        assert_eq!(plan.patterns[1], format(b"hostname").unwrap().0.as_bytes());
+        assert_eq!(plan.patterns[0].as_deref(), Some(b"a+".as_slice()));
+        assert_eq!(plan.patterns[1].as_deref(), Some(format(b"hostname").unwrap().0.as_bytes()));
         let lengths = "string lengths must be nonnegative integers up to 1048576";
         for bad in [-1.0, 1.5, 1048577.0, f64::NAN, f64::INFINITY] {
             let keywords = [number(bad), Value::Absent, Value::Absent, Value::Absent];
