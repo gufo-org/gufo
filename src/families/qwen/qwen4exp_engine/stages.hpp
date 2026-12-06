@@ -139,11 +139,26 @@ struct Attachment {
   Limits limits;       ///< its spans stay valid while the executor lives
 };
 
-/// Optional per-layer calls a Stages implementation asks for (Hooks()).
+/// Optional per-layer calls and behavior flags a Stages implementation asks
+/// for (Hooks()).
 enum StageHook : std::uint32_t {
   kNoStageHooks = 0,
   /// PromptLayer() runs before every trunk layer of a prompt pass.
   kPromptLayers = 1U << 0,
+  /// Disable decode HIP graph capture/replay (e.g. stages with host-driven
+  /// per-pass side effects or synchronization).
+  kNoDecodeGraphs = 1U << 1,
+  /// Skip shared-expert side-stream calibration and decode overlap.
+  kNoDecodeOverlap = 1U << 2,
+  /// Invoke ReduceOutput() after every trunk layer's mixer and MoE output
+  /// (disables deferred MoE epilogues so `out` is always materialized first).
+  kReduceOutputs = 1U << 3,
+};
+
+/// Which trunk sub-block produced the output buffer passed to ReduceOutput().
+enum class StageOutputKind : std::uint8_t {
+  kMixer,
+  kMoe,
 };
 
 /// The GGUF implementations, and building blocks for overrides of MoeFfn.
@@ -266,6 +281,19 @@ public:
     (void)ctx;
     (void)edit;
     *use = false;
+    return true;
+  }
+  /// kReduceOutputs: called after a trunk layer's mixer or MoE output is
+  /// written to `out` ([rows][cols] F32 on ctx.stream), for both
+  /// single-session and batched passes.
+  virtual bool ReduceOutput(const StageContext& ctx, float* out,
+                            std::uint32_t rows, std::uint32_t cols,
+                            StageOutputKind kind) {
+    (void)ctx;
+    (void)out;
+    (void)rows;
+    (void)cols;
+    (void)kind;
     return true;
   }
 };
