@@ -1292,6 +1292,15 @@ endfunction()
       --check $<TARGET_FILE:gufo> ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cli_parity)
   set_tests_properties(cli_parity_test PROPERTIES LABELS "cpu;cli" TIMEOUT 60)
 
+  # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
+  # (src/cli/banner.cpp); drives the binary on a pty, so POSIX only.
+  if (NOT WIN32)
+    add_test(NAME banner_locale_test
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/banner_locale_test.py
+        $<TARGET_FILE:gufo>)
+    set_tests_properties(banner_locale_test PROPERTIES LABELS "cpu;cli" TIMEOUT 120)
+  endif()
+
   add_test(NAME kernel_resources_parser_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/kernel_resources_test.py)
