@@ -199,7 +199,14 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
   for (std::size_t i = 0; i < kWorkers; ++i) {
     t->workers_.emplace_back([raw = t.get()] { raw->Worker(); });
   }
-  t->warm_file_ = platform::ReopenUnbuffered(file);
+  // Only a direct-I/O handle (Linux) has a device wake-up for KeepWarm to
+  // hide; elsewhere rows keep their cached reads and no warmer runs.
+  bool direct = false;
+  t->warm_file_ = platform::ReopenRandomReadFile(file, direct);
+  if (!direct && platform::FileValid(t->warm_file_)) {
+    platform::CloseFile(t->warm_file_);
+    t->warm_file_ = platform::kInvalidFile;
+  }
   if (platform::FileValid(t->warm_file_)) {
     t->warmer_ = std::thread([raw = t.get()] { raw->KeepWarm(); });
   }
