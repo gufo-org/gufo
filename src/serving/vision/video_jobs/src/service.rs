@@ -315,6 +315,9 @@ impl<H: Host> Service<H> {
         let runner = Arc::clone(&shared);
         let worker = std::thread::Builder::new()
             .name("video-jobs".to_owned())
+            // The runner generates the whole video on this thread; give it the
+            // 8 MiB a std::thread got from glibc, not Rust's 2 MiB default.
+            .stack_size(8 << 20)
             .spawn(move || crate::worker::run(&runner))
             .map_err(|error| {
                 format!("cannot start the video job worker: {}", storage::message(&error))

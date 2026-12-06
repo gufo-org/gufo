@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <iostream>
 #include <memory>
 
@@ -29,22 +30,30 @@ std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
   }
 
   ModelLoadLog load_log("video_inventory", config.model);
-  context.services().video_jobs =
-      std::make_shared<VideoJobService>(VideoJobServiceOptions{
-          .model_root = config.model,
-          .source_manifest = config.manifest,
-          .storage_root = config.root,
-          .queue_capacity = 1,
-          .artifact_ttl = std::chrono::seconds(
-              static_cast<std::chrono::seconds::rep>(config.ttl_seconds)),
-          // Video's canonical names select presets, so every supplied
-          // name is an accepted alias of the root minimax-h3 (#957).
-          .model_aliases = config.served_model_names,
-          .validate_model_inventory = true,
-          .id_factory = {},
-          .now = {},
-          .runner = {},
-      });
+  // A provider that throws while restart recovery checks a stored job stops
+  // the start; report it like any other startup failure.
+  try {
+    context.services().video_jobs =
+        std::make_shared<VideoJobService>(VideoJobServiceOptions{
+            .model_root = config.model,
+            .source_manifest = config.manifest,
+            .storage_root = config.root,
+            .queue_capacity = 1,
+            .artifact_ttl = std::chrono::seconds(
+                static_cast<std::chrono::seconds::rep>(config.ttl_seconds)),
+            // Video's canonical names select presets, so every supplied
+            // name is an accepted alias of the root minimax-h3 (#957).
+            .model_aliases = config.served_model_names,
+            .validate_model_inventory = true,
+            .id_factory = {},
+            .now = {},
+            .runner = {},
+        });
+  } catch (const std::exception& error) {
+    std::cerr << "Error enabling MiniMax H3 video service: " << error.what()
+              << '\n';
+    return ServeResult{.exit_code = 1};
+  }
   if (!context.services().video_jobs->ready()) {
     std::cerr << "Error enabling MiniMax H3 video service: "
               << context.services().video_jobs->initialization_error() << '\n';
