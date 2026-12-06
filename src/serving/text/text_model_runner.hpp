@@ -285,12 +285,14 @@ public:
   [[nodiscard]] std::optional<TextPendingPublication> PendingPublication(
       std::span<const TextRunnerToken> prompt, const TextPromptContext* context,
       std::uint64_t checkpoint_id = 0) const;
-  /// When a text-only prompt repeats an idle live frontier's text, uses that
-  /// frontier's tokens for it, so a different split of a previous answer does
-  /// not lose the frontier (#1154). Moves `cache_prefix_tokens` with the
-  /// rewrite. `chat_template` allows whitespace the template trimmed from
-  /// the edges of a reply.
+  /// When a prompt repeats an idle live frontier's text, uses that frontier's
+  /// tokens for it, so a different split of a previous answer does not lose
+  /// the frontier (#1154). Moves `cache_prefix_tokens` with the rewrite, and
+  /// image positions through `TextPromptContext::Realigned` (#1539).
+  /// `chat_template` allows whitespace the template trimmed from the edges of
+  /// a reply.
   bool AlignToLiveFrontier(std::vector<TextRunnerToken>& prompt,
+                           std::shared_ptr<const TextPromptContext>& context,
                            std::size_t& cache_prefix_tokens,
                            bool chat_template) const;
 
