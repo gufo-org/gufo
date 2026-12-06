@@ -35,8 +35,14 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
 - The Unsloth mix uses formats the HIP kernels do not decode. The upload
   re-encodes them on the host, in parallel:
   - IQ4_NL `token_embd` → Q8_0 (exact; same blocks and scale, int8 code book);
-  - Q6_K `ffn_down_exps` of layers 16–39 → Q8_0;
   - F16 `ple_conv1d` → F32.
+- The Q6_K `ffn_down_exps` of layers 16–39 are kept as stored: the routed
+  vector and MMQ kernels decode Q6_K, and every WMMA pass sends those rows to
+  the 128-row `RoutedDownF16Kernel` (also in narrower passes, through a
+  second tile map), which expands each lane's K16 half to byte codes with
+  its one scale. The 16/48-row kernel rejects Q6_K: its rows differed from
+  the 128-row kernel's in about 1 of 10,000 F16 outputs, which would make
+  prefill depend on the chunking.
 - llama.cpp's own Q8_0 conversion (`ggml-org/Qwen4-35B-A3B-GGUF`) keeps the
   HC mixers' `down` and `up` at BF16. The upload re-encodes them as Q8_0, the
   format the fast mixer paths read (`Executor::FusedMixer` in decode, the

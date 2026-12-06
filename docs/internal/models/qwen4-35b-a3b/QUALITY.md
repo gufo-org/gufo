@@ -1,6 +1,6 @@
 # Qwen4 35B-A3B quality
 
-As of December 4, 2026.
+As of December 6, 2026.
 
 Logits of a 1029-token prose and code prompt and a 7493-token document.
 A 190-token tool prompt with thinking off is the outlier: against the F32
@@ -18,10 +18,15 @@ reference gives `<tool_call>` −0.25. Open.
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
 
+Keeping the Q6_K routed down experts as stored (instead of re-rounding them to
+Q8_0 at load) is neutral on next-token NLL: `qwen4_35b_a3b_gpu_probe --nll`
+over 22,284 positions of mixed prose and C++ (2,048-token passes), base
+616aafff9 1.827213 against 1.827457; paired difference +0.00024, 95% interval
+[−0.0017, +0.0022] with 64-token blocks, lower at 50.2% of positions.
+
 The fused mixer's geometry guards change no arithmetic: greedy `output_sha256`
 is identical at depth 0 and 8,192 for both checkpoints before and after, and
 `qwen4exp.hc_mix_ops`, `decode_graph` and `wide_verification` pass unchanged.
-
 
 ## UD-Q8_K_XL
 

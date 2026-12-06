@@ -1,6 +1,6 @@
 # Qwen4 35B-A3B experiments
 
-As of December 4, 2026.
+As of December 6, 2026.
 
 | Change | Outcome |
 | --- | --- |
@@ -27,6 +27,15 @@ As of December 4, 2026.
 | Sparse attention union words halved (`kListCapacity` 4 x 512 -> 2 x 512), taking the kernel from 35,120 to 31,024 B of LDS | Rejected: the 4 KB bring the kernel under 32 KB, but selections past 1,024 words then take the non-compact walk that recomputes every word from the rows' masks: pp2048 at depth 8,192 3554-3571 -> 3541-3547 tok/s, at depth 32,768 3348-3357 -> 3307-3316. Greedy output is unchanged, so the walk is exact and simply slower than the LDS it replaced. |
 | Z rows of the wide SSM projection taking the plain epilogue instead of the fused convolution's (`kSsmConv = false`, 24.5 KB of LDS instead of 36.8 KB) | Rejected: the Z tiles carry no convolution, so the fused path only passes them through, but the smaller stage does not buy co-residency with the recurrence: pp1024 3342-3344 -> 3337-3342, pp2048 3683-3691 -> 3679-3682, pp4096 3628-3641 -> 3604-3626 tok/s, `Q8_0` pp2048 1901 -> 1897-1900. Every row is unchanged (the same greedy hash). |
 | `HcMixQ8FusedKernel` geometry guards: `kHeld` from the stream width, the rank-320 second Q8 block behind `if constexpr`, and a 10-slot MoE epilogue instead of a 16-slot one | **Retained (marginal)**: the Qwen4 instance declared and loaded Flash-Next's second block set at rank 256 (always inactive), held 10 elements per thread at hidden 2,048, and unrolled 16 MoE slots for 8 experts. VGPRs 141 -> 122 with no spills. Five alternating pairs, unprofiled: decode at depth 8,192 57.32-57.36 -> 57.42-57.47 tok/s (+0.15%), MTP decode at depth 0 83.47-83.58 -> 83.67-83.80 (+0.23%); both arms never overlap, so the direction is real but below the 1% gate. Depth 0 AR decode is 59.73-59.96 -> 59.87-60.09. Residency is still 2 workgroups per CU (122 VGPRs against a 120 threshold); loading 8 iterations ahead instead of 16 for one and two tokens gave 59.63 tok/s against 60.04 and was rejected. Greedy output is byte-identical. |
+| Q6_K routed down experts kept as stored instead of re-encoded as Q8_0 (vector, MMQ and the 128-row F16 WMMA kernel at every pass width) | Retained: tg128 +1.2%, pp2048 flat, 5.3 GB less upload re-encoding (load 6.5 → 4.4 s); validate-prefill 2048 rmse 0.516 → 0.462 |
+| One-token routed gate/up launch quantizes the down input (last block of each 32-row group) | Retained: tg +0.55%, output bit-identical |
+| Same for the shared expert's gate/up → down | Rejected: −0.15% (the shared expert overlaps on the side stream) |
+| Decode mixer's up-projection weights loaded before the combine finishes | Retained: 30.6 → 28.8 µs per launch on rotating weights; tg +0.13%, MTP +0.15%, Flash-Next +0.35%, bit-identical |
+| Decode mixer: down rows warmed into the cache, deeper down prefetch, 12 waves per SIMD | Rejected: the warm-up delays the combine (31.2 µs); prefetch 8/16 −0.2 µs; occupancy 12 spills and loses 1.2 µs |
+| MoE combine's residual loads hoisted before an unrolled expert sum (FMA chain spelled out) | Retained: pp2048 +0.3%, d8192 +0.25%, bit-identical (the plain unroll reassociated under fast-math) |
+| Fused router builds the 2–8 row expert groups (no `group_moe_slots` launch) | Rejected: MTP −0.13%, bit-identical |
+| One-token BF16 SmallGemm with two rows per wave, or 16-byte loads (PLE, indexer) | Rejected: tg −0.6% and −0.3% |
+| Q5_K and Q6_K one-expert down rows (K 512): 2, 8 or 1 rows per wave instead of 4 | Rejected: 2 rows tg +0.12% but served MTP −0.8% (16–24 slot verification); 8 rows −0.8%; 1 row −0.7% with different rounding |
 
 UD-Q8_K_XL, December 5, 2026 (pp at 2,048 tokens unless noted, tg128 AR;
 intermediate runs on `main` `1f7792ba`, before the rebase that BENCHMARKS.md
