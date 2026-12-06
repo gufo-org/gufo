@@ -388,8 +388,12 @@ __global__ void HcMixEpilogueF16Kernel(const __half* xn, const float* gate,
   }
 }
 
-/// One weight row of SmallGemmKernel on the calling wave.
-template<WeightType type, unsigned tokens, bool kWhole>
+/// One weight row of SmallGemmKernel on the calling wave. `kWholeSteps` is
+/// the load depth a whole-pass call was launched with (4 for a width that is
+/// a multiple of 512, 2 for 256); the arithmetic is the same either way,
+/// since the steps still accumulate one after another in order.
+template<WeightType type, unsigned tokens, bool kWhole,
+         unsigned kWholeSteps = 4>
 __device__ __forceinline__ void SmallGemmRow(const void* w, const float* x,
                                              float* out, std::uint32_t m,
                                              std::uint32_t k, std::uint32_t row,
@@ -399,7 +403,7 @@ __device__ __forceinline__ void SmallGemmRow(const void* w, const float* x,
   // A lane's steps are loaded kSteps at a time so their reads overlap (one
   // step at a time leaves a decode-sized projection latency-bound); the
   // steps still accumulate one after another, in order.
-  constexpr unsigned kSteps = kWhole || tokens <= 2 ? 4 : 2;
+  constexpr unsigned kSteps = kWhole ? kWholeSteps : (tokens <= 2 ? 4 : 2);
   const std::uint32_t stride = warpSize * 4;
   float acc[tokens] = {};
   for (std::uint32_t i_base = lane * 4; i_base < k; i_base += stride * kSteps) {

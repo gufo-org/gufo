@@ -20,7 +20,7 @@ constexpr bool IsStreamOutput(std::size_t m) noexcept {
 constexpr unsigned kSmallGemmRows = 4;
 
 template<WeightType type, unsigned tokens, bool grouped = false,
-         bool kWhole = false>
+         bool kWhole = false, unsigned kWholeSteps = 4>
 __global__ void SmallGemmKernel(const void* w, const float* x, float* out,
                                 std::uint32_t m, std::uint32_t k) {
   if constexpr (grouped) {
@@ -33,7 +33,7 @@ __global__ void SmallGemmKernel(const void* w, const float* x, float* out,
   if (row >= m) {
     return;
   }
-  SmallGemmRow<type, tokens, kWhole>(w, x, out, m, k, row, lane);
+  SmallGemmRow<type, tokens, kWhole, kWholeSteps>(w, x, out, m, k, row, lane);
 }
 
 /// True when pass row `tok` is one of the three raw rows before an in-pass
@@ -2883,7 +2883,15 @@ void LaunchSmallGemm(const void* w, const float* x, float* out, std::uint32_t m,
                              16 ==
                          0;
     if (aligned && k % (32 * 4 * 4) == 0) {
-      hipLaunchKernelGGL((SmallGemmKernel<type, tokens, false, true>),
+      hipLaunchKernelGGL((SmallGemmKernel<type, tokens, false, true, 4>),
+                         dim3((m + kSmallGemmRows - 1) / kSmallGemmRows),
+                         dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
+      return;
+    }
+    // The hyper-connection up projection of either geometry is 256 or 320
+    // wide: two whole steps still load four elements per lane at a time.
+    if (aligned && k % (32 * 4 * 2) == 0) {
+      hipLaunchKernelGGL((SmallGemmKernel<type, tokens, false, true, 2>),
                          dim3((m + kSmallGemmRows - 1) / kSmallGemmRows),
                          dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
       return;

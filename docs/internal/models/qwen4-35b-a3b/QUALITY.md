@@ -17,3 +17,8 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+Widening `SmallGemmKernel`'s whole-row loads to 256-wide rows keeps every
+rounded product and the step order, so `Q8_0` greedy output is byte-identical:
+a 256-token prose prompt returns the same `TokenTrace` hash before and after.
+
