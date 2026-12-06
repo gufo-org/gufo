@@ -1,7 +1,7 @@
 # Qwen4 35B-A3B implementation notes
 
 Developer detail behind the [public model page](../../../models/qwen4-35b-a3b.md).
-[Benchmarks](BENCHMARKS.md) · [Quality](QUALITY.md) · [Experiments](EXPERIMENTS.md)
+[Benchmarks](BENCHMARKS.md) · [Quality](QUALITY.md) · [Experiments](EXPERIMENTS.md) · [Improvement plan](PLAN.md) · [Profile evidence](BASELINES.md) · [Kernel and ISA profiles](PROFILES.md)
 
 Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 [Qwen3.8 Flash-Next](../qwen3.8-flash-next/README.md). Its engine in
