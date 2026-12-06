@@ -118,6 +118,7 @@ void TestSplitGgufDiscovery() {
 
   GgufBuilder first;
   first.AddMetadataString("general.architecture", "qwen35");
+  first.AddMetadataStringArray("tokenizer.ggml.tokens", {"one", "two"});
   first.AddMetadataUint32("split.no", 0);
   first.AddMetadataUint32("split.count", 2);
   first.AddMetadataInt32("split.tensors.count", 2);
@@ -135,6 +136,9 @@ void TestSplitGgufDiscovery() {
   std::string err;
   const auto reader = gufo::core::GgufReader::OpenFile(second_path, &err);
   Expect(reader != nullptr, "Split reader opens from any shard: " + err);
+  Expect(reader->GetMetadataStringArray("tokenizer.ggml.tokens") ==
+             std::vector<std::string_view>{"one", "two"},
+         "Split reader retains the first shard's tokenizer metadata");
   Expect(reader->GetTensorCount() == 2, "Split reader merges tensor indexes");
   Expect(reader->FindTensor("token_embd.weight") != nullptr,
          "Tensor from first shard found");
