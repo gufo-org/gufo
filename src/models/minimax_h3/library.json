@@ -25,6 +25,7 @@
     "video_api_test",
     "video_cli_test",
     "video_jobs_test",
+    "video_jobs_reference_test",
     "video_request_test"
   ]
 }
