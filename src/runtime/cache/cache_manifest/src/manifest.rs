@@ -11,8 +11,10 @@ pub const MAGIC: [u8; 8] = *b"GUFOMNF2";
 pub const FORMAT_VERSION: u32 = 2;
 pub const WINDOW_FORMAT_VERSION: u32 = 3;
 pub const MAX_TOKENS: usize = 2 * 1024 * 1024;
-pub const MAX_COMPONENTS: usize = 256;
-pub const MAX_REFERENCES: usize = 65536;
+/// Large / long-context checkpoints can exceed 256 components and 65536
+/// chunk references.
+pub const MAX_COMPONENTS: usize = 1024;
+pub const MAX_REFERENCES: usize = 1 << 18;
 pub const MAX_INPUT_BYTES: usize = 65536;
 
 /// `ComponentKind` in src/runtime/cache/types.hpp.

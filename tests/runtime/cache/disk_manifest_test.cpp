@@ -3,7 +3,7 @@
 // components encode to the 0.35.0 bytes (pinned by length, header and checksum
 // trailer) under format version 2 or 3, and decode to the same fields with
 // capacities that match the metadata plan disk.cpp charges; each limit (2 Mi
-// tokens, 64 KiB of input, 256 components, 65,536 payload references) is
+// tokens, 64 KiB of input, 1,024 components, 262,144 payload references) is
 // reached and exceeded; incoherent manifests and damaged bytes throw
 // std::invalid_argument; checksums match recorded CRC-64/ECMA-182 values and
 // chain through their seed. The crate's Rust tests cover validation, every
@@ -326,9 +326,9 @@ void Limits() {
   m.components[0].position.valid_rows += 1;
   EncodeRejects(m, "token limit exceeded");
 
-  // 256 components holding 65,536 references.
+  // 1,024 components holding 262,144 references.
   auto wide = Base(0);
-  for (std::uint32_t i = 0; i < 256; ++i) {
+  for (std::uint32_t i = 0; i < GUFO_CACHE_MAX_COMPONENTS; ++i) {
     DiskComponent c{{{i + 1}, 1, ComponentKind::kAppendRows, 2, 1, 0, 0},
                     {{i + 1}, 256},
                     {},
@@ -344,7 +344,7 @@ void Limits() {
   }
   const auto wide_bytes = EncodeManifest(wide);
   RoundTrip(wide, wide_bytes, "component and reference limits");
-  // The same bytes with a 65,537th reference: a tail, a private state or one
+  // The same bytes with a 262,145th reference: a tail, a private state or one
   // more chunk of the last component, whose presence bytes end the body.
   const auto wide_body = Body(wide_bytes);
   const std::vector<std::uint8_t> extra(32, 7);
@@ -361,7 +361,7 @@ void Limits() {
     body.insert(body.end() - 2, extra.begin(), extra.end());
     DecodeRejects(Signed(std::move(body)), "reference limit exceeded");
   }
-  // The last component's tail is reference 65,537.
+  // The last component's tail is reference 262,145.
   auto more = wide;
   auto& last = more.components.back();
   last.descriptor.rows_per_chunk = 2;
@@ -370,7 +370,7 @@ void Limits() {
     chunk.bytes = 4;
   last.tail = Payload(0xEE, 2);
   EncodeRejects(more, "reference limit exceeded");
-  // A 257th component.
+  // A 1,025th component.
   more = wide;
   more.components.back().chunks.pop_back();
   more.components.back().position.valid_rows -= 1;
