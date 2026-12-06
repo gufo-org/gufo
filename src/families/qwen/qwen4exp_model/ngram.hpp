@@ -39,8 +39,9 @@ void HashNgramRows(const Config& config, NgramHistory& history,
                    std::span<std::uint32_t> rows);
 
 /// Rows a sequence gathered. Every row is a deduplicated copy of another row
-/// in the same gather, a row-cache hit or a disk read, so
+/// in the same gather, a row-cache hit or a read from the shard file, so
 /// rows == dedup_rows + cache_hits + disk_reads once its gathers complete.
+/// `disk_reads` counts file reads, which the OS page cache may serve.
 struct NgramTotals {
   std::uint64_t rows{0};
   std::uint64_t dedup_rows{0};
