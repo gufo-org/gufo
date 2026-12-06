@@ -14,6 +14,7 @@ Server:
   -p, --port <N>               Port to listen on
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
+      --trust-forwarded-for    Use the first address in X-Forwarded-For as the client address
 
 Logging:
       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
