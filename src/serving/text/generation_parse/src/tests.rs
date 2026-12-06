@@ -666,7 +666,7 @@ fn a_phase_boundary_inside_such_a_span_waits_for_the_next_piece() {
             "",
         ),
         (repeating(Initial::Content), format!("`{call}<think>``"), "", "`"),
-        (tool_only.clone(), format!("`{call}<think>``"), "", "`"),
+        (tool_only.clone(), format!("`{call}<think>``"), "``", "`"),
     ] {
         let (out, error) = check(&config, &text);
         assert_eq!(error, None, "{text}");
