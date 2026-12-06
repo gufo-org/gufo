@@ -213,7 +213,7 @@ fn parser() -> (Parser, [usize; 24]) {
             Kind::Flag,
         ),
     ];
-    parser.positionals();
+    parser.positionals(b"PROMPT", b"Prompt words, joined with spaces");
     (parser, indices)
 }
 
@@ -252,8 +252,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     ] = indices;
     let parsed = match parser.parse(args, &|text| host.parse_float(text)) {
         Err(message) => {
-            error(&[b"Error: ", &message, b"\n"]);
-            print(&parser.help());
+            error(&[&message]);
             return 2;
         }
         Ok(parsed) if parsed.help => {
@@ -331,9 +330,10 @@ mod tests {
 
     #[test]
     fn overrides_reject_partial_integers_without_the_value() {
-        assert_eq!(parse(&["--steps=7junk"]).unwrap_err(), b"Invalid integer for --steps");
-        assert_eq!(parse(&["--width", ""]).unwrap_err(), b"Invalid integer for --width");
-        assert_eq!(parse(&["--seed", ""]).unwrap_err(), b"Empty value for --seed");
-        assert_eq!(parse(&["--seed=x"]).unwrap_err(), b"Invalid integer for --seed: x");
+        let error = |args: &[&str]| String::from_utf8(parse(args).unwrap_err()).unwrap();
+        assert!(error(&["--steps=7junk"]).starts_with("error: invalid value '7junk' for '--steps"));
+        assert!(error(&["--width", ""]).contains("for '--width <N>': empty value"));
+        assert!(error(&["--seed", ""]).contains("empty value"));
+        assert!(error(&["--seed=x"]).starts_with("error: invalid value 'x' for '--seed"));
     }
 }

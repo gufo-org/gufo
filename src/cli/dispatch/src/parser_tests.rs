@@ -1,15 +1,11 @@
 use super::*;
 
-fn no_float(_: &[u8]) -> Option<f32> {
-    None
-}
-
 fn float(text: &[u8]) -> Option<f32> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-fn parser() -> (Parser, [usize; 6]) {
-    let mut parser = Parser::new(b"gufo test [OPTIONS]", b"A test command.");
+fn parser() -> (Parser, [usize; 7]) {
+    let mut parser = Parser::new(b"gufo test", b"A test command.");
     let model = parser.add(b"-m", b"--model", b"PATH", b"Model path", b"Model", Kind::Bytes);
     let count =
         parser.add(b"-n", b"--count", b"N", b"Count (default: 1)", b"Model", Kind::Unsigned);
@@ -17,108 +13,121 @@ fn parser() -> (Parser, [usize; 6]) {
     let top = parser.add(b"", b"--top-k", b"K", b"Top k", b"Input", Kind::Int);
     let temperature = parser.add(b"", b"--temp", b"T", b"Temperature", b"", Kind::Float);
     let width = parser.add(b"", b"--width", b"N", b"Width", b"", Kind::CustomInt);
-    (parser, [model, count, flag, top, temperature, width])
+    let think = parser.add(b"", b"--think", b"MODE", b"Thinking", b"", Kind::ValueFlag);
+    parser.positionals(b"ARGS", b"Words");
+    (parser, [model, count, flag, top, temperature, width, think])
+}
+
+fn bytes(args: &[&str]) -> Vec<Vec<u8>> {
+    args.iter().map(|arg| arg.as_bytes().to_vec()).collect()
+}
+
+fn parse(args: &[&str]) -> Result<Parsed, String> {
+    let (parser, _) = parser();
+    let args = bytes(args);
+    let args: Vec<&[u8]> = args.iter().map(Vec::as_slice).collect();
+    parser.parse(&args, &float).map_err(|error| String::from_utf8(error).unwrap())
 }
 
 fn error(args: &[&str]) -> String {
-    let (parser, _) = parser();
-    let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
-    String::from_utf8(parser.parse(&args, &float).unwrap_err()).unwrap()
+    parse(args).unwrap_err()
 }
 
 #[test]
 fn reads_values_in_order_and_keeps_the_last() {
-    let (parser, [model, count, flag, top, temperature, width]) = parser();
-    let args: Vec<&[u8]> = vec![
-        b"-m",
-        b"a",
-        b"--model=b",
-        b"-n",
-        b"007",
-        b"--live",
-        b"--top-k=-3",
-        b"--temp",
-        b"0.5",
-        b"--width",
-        b"-2",
-    ];
-    let parsed = parser.parse(&args, &float).unwrap();
+    let (_, [model, count, flag, top, temperature, width, think]) = parser();
+    let parsed = parse(&[
+        "-m",
+        "a",
+        "--model=b",
+        "-n",
+        "007",
+        "--live",
+        "--top-k=-3",
+        "--temp",
+        "0.5",
+        "word",
+        "--width",
+        "-4",
+        "--think",
+        "--live",
+        "x",
+    ])
+    .unwrap();
     assert!(!parsed.help);
     assert_eq!(parsed.bytes(model), Some(b"b".to_vec()));
     assert_eq!(parsed.unsigned(count), Some(7));
     assert!(parsed.flag(flag));
     assert_eq!(parsed.int(top), Some(-3));
     assert_eq!(parsed.float(temperature), Some(0.5));
-    assert_eq!(parsed.int(width), Some(-2));
+    assert_eq!(parsed.int(width), Some(-4));
+    assert_eq!(parsed.bytes(think), Some(Vec::new()));
+    assert_eq!(parsed.positionals, bytes(&["word", "x"]));
+    assert_eq!(parsed.positional_marks, vec![6, 9]);
+    // A value option takes the next argument, whatever it is.
+    assert_eq!(parse(&["-m", "--help"]).unwrap().bytes(model), Some(b"--help".to_vec()));
+    assert_eq!(parse(&["--think=on"]).unwrap().bytes(think), Some(b"on".to_vec()));
 }
 
 #[test]
-fn messages_match_arg_parser() {
-    assert_eq!(error(&["--nope"]), "Unknown option: --nope");
-    assert_eq!(error(&["x"]), "Unexpected argument: x");
-    assert_eq!(error(&["--model"]), "Missing argument for --model");
-    assert_eq!(error(&["--live=1"]), "Option --live does not take a value");
-    assert_eq!(error(&["-n", ""]), "Empty value for -n");
-    assert_eq!(error(&["--count=-1"]), "Invalid integer for --count: -1");
-    assert_eq!(
-        error(&["-n", "18446744073709551616"]),
-        "Invalid integer for -n: 18446744073709551616"
+fn help_stops_reading_unless_an_error_comes_first() {
+    let parsed = parse(&["-m", "a", "--help", "--bogus", "-n", "x"]).unwrap();
+    assert!(parsed.help);
+    assert!(error(&["-n", "x", "-h"]).starts_with("error: invalid value 'x' for '--count <N>'"));
+    assert!(error(&["--bogus", "-h"]).starts_with("error: unexpected argument '--bogus' found"));
+}
+
+#[test]
+fn errors_are_clap_messages() {
+    assert!(error(&["-n"]).starts_with("error: a value is required for '--count <N>'"));
+    assert!(error(&["--count", ""]).contains("'--count <N>': empty value"));
+    assert!(error(&["--count", "-1"]).contains("not an unsigned integer"));
+    assert!(error(&["--top-k", "2147483648"]).contains("not a 32-bit integer"));
+    assert!(error(&["--temp", "x"]).contains("'--temp <T>': not a number"));
+    let live = error(&["--live=1"]);
+    assert!(live.starts_with("error: unexpected value '1' for '--live'"), "{live}");
+    assert!(error(&["--liv"]).starts_with("error: unexpected argument '--liv' found"));
+    for rejected in ["--", "-mPATH", "-nm"] {
+        assert!(
+            error(&[rejected]).starts_with(&format!("error: unexpected argument '{rejected}'")),
+            "{rejected}"
+        );
+    }
+    assert!(error(&["--bogus"]).contains("Usage: gufo test [OPTIONS] [ARGS]..."));
+    // The first error in argument order wins: a bad value before an
+    // unknown argument is the one reported.
+    assert!(error(&["--top-k", "x", "--bogus"]).contains("'--top-k <K>': not a 32-bit integer"));
+    assert!(
+        error(&["--bogus", "--top-k", "x"]).starts_with("error: unexpected argument '--bogus'")
     );
-    assert_eq!(error(&["--top-k", "+1"]), "Invalid integer for --top-k: +1");
-    assert_eq!(error(&["--top-k", "2147483648"]), "Invalid integer for --top-k: 2147483648");
-    assert_eq!(error(&["--temp", "x"]), "Invalid float for --temp: x");
-    assert_eq!(error(&["--width", ""]), "Invalid integer for --width");
-    assert_eq!(error(&["-x=1"]), "Unknown option: -x=1");
 }
 
 #[test]
-fn help_stops_the_walk_but_not_an_earlier_error() {
+fn custom_checks_report_their_message() {
+    let mut parser = Parser::new(b"gufo test", b"");
+    let model = parser.add(b"-m", b"--mode", b"MODE", b"Mode", b"", Kind::Custom);
+    let args: Vec<&[u8]> = vec![b"-m", b"good", b"-m", b"bad"];
+    let error = parser
+        .parse_with(&args, &float, &mut |index, name, value| {
+            assert_eq!(index, model);
+            assert_eq!(name, b"-m");
+            if value == b"bad" { Err(b"-m must not be bad".to_vec()) } else { Ok(()) }
+        })
+        .unwrap_err();
+    assert!(String::from_utf8(error).unwrap().starts_with("error: -m must not be bad\n"));
+}
+
+#[test]
+fn help_lists_groups_in_order() {
     let (parser, _) = parser();
-    assert!(parser.parse(&[b"-h", b"--nope"], &no_float).unwrap().help);
-    assert!(parser.parse(&[b"--nope", b"--help"], &no_float).is_err());
-    // A value option takes the next argument whatever it is.
-    let (parser, [model, ..]) = self::parser();
-    let parsed = parser.parse(&[b"--model", b"--help"], &no_float).unwrap();
-    assert_eq!(parsed.bytes(model), Some(b"--help".to_vec()));
-}
-
-#[test]
-fn positionals_join_as_join_positionals() {
-    let mut parser = Parser::new(b"p", b"");
-    parser.positionals();
-    let parsed = parser.parse(&[b"", b"a", b"-", b"b"], &no_float).unwrap();
-    assert_eq!(parsed.positionals.len(), 4);
-    assert_eq!(parsed.joined_positionals(), b"a - b".to_vec());
-}
-
-#[test]
-fn help_layout_matches_format_help() {
-    let (mut parser, _) = parser();
-    parser.positionals();
     let help = String::from_utf8(parser.help()).unwrap();
-    assert_eq!(
-        help,
-        "Usage: gufo test [OPTIONS] [OPTIONS] [ARGS...]\n\nA test command.\n\nModel:\n\
-         \x20 -m, --model <PATH>         Model path\n\
-         \x20 -n, --count <N>            Count (default: 1)\n\n\
-         Input:\n\
-         \x20     --live                 Live\n\
-         \x20     --top-k <K>            Top k\n\n\
-         Options:\n\
-         \x20     --temp <T>             Temperature\n\
-         \x20     --width <N>            Width\n\n\
-         General:\n\
-         \x20 -h, --help                 Print help\n"
+    assert!(
+        help.starts_with("A test command.\n\nUsage: gufo test [OPTIONS] [ARGS]...\n"),
+        "{help}"
     );
-    let mut general = Parser::new(b"g", b"");
-    general.add(b"", b"--profile", b"", b"Profile", b"General", Kind::Flag);
-    general.add(b"", b"--a-very-long-option-name", b"VALUE", b"Long", b"Other", Kind::Bytes);
-    assert_eq!(
-        String::from_utf8(general.help()).unwrap(),
-        "Usage: g [OPTIONS]\n\nOther:\n\
-         \x20     --a-very-long-option-name <VALUE> Long\n\n\
-         General:\n\
-         \x20     --profile              Profile\n\
-         \x20 -h, --help                 Print help\n"
-    );
+    let model = help.find("Model:\n").unwrap();
+    let input = help.find("Input:\n").unwrap();
+    assert!(model < input);
+    assert!(help.contains("  -m, --model <PATH>"));
+    assert!(help.contains("  -h, --help"));
 }

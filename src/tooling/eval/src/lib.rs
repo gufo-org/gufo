@@ -67,9 +67,7 @@ pub fn run_with_revision(args: &[OsString], data: &EvalPaths, revision: &str) ->
     match options::parse(args) {
         Err(error) => {
             let mut err = std::io::stderr().lock();
-            let _ = err.write_all(b"eval: ");
-            let _ = err.write_all(&error);
-            let _ = err.write_all(b"\n");
+            let _ = err.write_all(error.as_bytes());
             2
         }
         Ok(options::Parsed::Help) => {

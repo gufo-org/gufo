@@ -262,6 +262,12 @@ struct Engine::Impl {
   float *cur, *prelude, *bankout;
   float* blocks[6];
   float* bank[4];
+  // F16 copies of the finished blocks, the bank and the bank's end state: the
+  // mixes read them instead (half the bytes; the mixes' outputs are rounded
+  // to F16 for the GEMMs anyway). Swapped together with their F32 buffers.
+  void* blocks16[6];
+  void* bank16[4];
+  void* bankout16;
   float *mixed, *ctl[3], *in[3], *msgs, *msgs_next, *minv[2], *xinv, *gate64;
   float *Qb, *Kb, *Vb, *Rb, *Gb, *Sb, *Ob, *AOp, *AO, *h, *hn, *mixf, *rlog,
       *wts;
@@ -393,12 +399,10 @@ struct Engine::Impl {
   // attention and expert halves: a pass then stops as soon as one of this
   // width does.
   static constexpr int kMidVisitCancelTokens = 2048;
-  // From this ubatch size the loop controllers' apply also normalises the rows
-  // (fewer bytes moved); below it the separate kernels have more blocks
-  // (measured: pp64 -1%, pp256 equal, pp512 +0.7%).
-  static constexpr int kFusedCtlNormTokens = 512;
   static constexpr int kWideTileTokens =
       256;  // ubatches at least this long use 128-token GEMM tiles
+  // ... and from this length 256-token tiles (dense and routed experts)
+  static constexpr int kTile256Tokens = 512;
   // token strides (floats) of the decode buffers
   static constexpr int kSIn = 3 * kEmbd;   // d_in, d_mixed
   static constexpr int kSCtl = 4 * kEmbd;  // d_ctl, d_msgs
@@ -527,6 +531,13 @@ struct Engine::Impl {
       Check(hipMemcpyAsync(PrefillFeatures(), p_feat_spill, fb,
                            hipMemcpyDeviceToDevice, s),
             "unspill");
+    // The F16 copies the mixes read (other sessions used those buffers).
+    const std::size_t n = static_cast<std::size_t>(T) * kEmbd;
+    for (int i = 0; i < nblocks; ++i)
+      fs::CvtF16(s, blocks[i], blocks16[i], n);
+    for (int i = 0; i < 4; ++i)
+      fs::CvtF16(s, bank[i], bank16[i], n);
+    fs::CvtF16(s, bankout, bankout16, n);
   }
   /// Called after every visit unit; yields at the group boundaries. `mid`:
   /// transient activations are live (inside a ubatch), so they are spilled
@@ -666,6 +677,11 @@ struct Engine::Impl {
       b = NewBuf(u * kEmbd);
     for (auto& b : bank)
       b = NewBuf(u * kEmbd);
+    for (auto& b : blocks16)
+      b = NewBuf(u * kEmbd / 2);
+    for (auto& b : bank16)
+      b = NewBuf(u * kEmbd / 2);
+    bankout16 = NewBuf(u * kEmbd / 2);
     mixed = NewBuf(u * 3 * kEmbd);
     for (auto& b : ctl)
       b = NewBuf(u * kEmbd);
@@ -718,9 +734,13 @@ struct Engine::Impl {
   static bool IsType(const TensorRef& t, int ty) {
     return static_cast<int>(t.type) == ty;
   }
+  // The sink and convolution projections are widened to F32 at load
+  // (PadRowsToF32): llama.cpp's converter writes them as Q8_0, Unsloth's GGUFs
+  // as BF16.
   static bool SmallType(const TensorRef& t) {
     const int ty = static_cast<int>(t.type);
-    return ty == kk::kTF32 || ty == kk::kTF16 || ty == kk::kTBF16;
+    return ty == kk::kTF32 || ty == kk::kTF16 || ty == kk::kTBF16 ||
+           ty == kk::kTQ8_0;
   }
 
   void InitDecode() {
@@ -958,24 +978,55 @@ struct Engine::Impl {
   /// Attention-residual mix of the ubatch's states with `nq` queries into out
   /// [T][nq][2304].
   void FMix(const kk::MixStates& st, const float* query, int nq, float* out,
-            float* inv_out = nullptr) {
-    kk::Mix(s, st, query, nq, kEmbd, T, out, cfg->rms_eps, inv_out);
+            float* inv_out = nullptr, bool f16 = false) {
+    kk::Mix(s, st, query, nq, kEmbd, T, out, cfg->rms_eps, inv_out,
+            f16 ? out : nullptr);
+  }
+
+  /// The loop controllers' inputs (the mixes of their visit and the messages)
+  /// are F16 rows: every core visit takes the fused F16 controllers (BF16
+  /// controller weights, the F16 projection and expert paths), the only
+  /// readers of those rows.
+  bool Msg16() const {
+    if (!ctl_half)
+      return false;
+    for (int ip = static_cast<int>(cfg->core_start);
+         ip < static_cast<int>(cfg->core_end); ++ip)
+      if (!lf[ip].proj || lf[ip].moe < 0)
+        return false;
+    return true;
+  }
+  /// Element `i` of F16 rows stored in a float buffer.
+  static const float* H16At(const float* p, std::size_t i) {
+    return reinterpret_cast<const float*>(reinterpret_cast<const _Float16*>(p) +
+                                          i);
   }
 
   kk::MixStates States(const float* last, int extra_blocks_from = 0) {
     kk::MixStates st{};
-    for (int i = extra_blocks_from; i < nblocks; ++i)
+    for (int i = extra_blocks_from; i < nblocks; ++i) {
+      st.h16[st.n] = blocks16[i];
       st.ptr[st.n++] = blocks[i];
+    }
     st.ptr[st.n++] = last;
     return st;
   }
 
   /// Sink and (global layers) dynamic conv-tap projections from the padded
   /// F32 copies.
+  /// `a16`: the inputs' F16 copies (q, k, v), read instead when given.
   void SkinnyProj(hipStream_t st, const LayerWeights& L, const LayerFast& F,
                   bool is_swa, const float* iq, const float* ik,
-                  const float* iv) {
+                  const float* iv, const void* const* a16 = nullptr) {
     (void)L;
+    if (a16) {
+      fs::Skinny16Prefill(st, a16[0], F.sink_f, 0, 24, Sb, 24, T);
+      if (!is_swa) {
+        fs::Skinny16Prefill(st, a16[1], F.kconv_f, 0, 32, dynK, 32, T);
+        fs::Skinny16Prefill(st, a16[2], F.vconv_f, 0, 32, dynV, 32, T);
+      }
+      return;
+    }
     fs::SkinnyPrefill(st, iq, kEmbd, F.sink_f, 24, Sb, 24, T);
     if (!is_swa) {
       fs::SkinnyPrefill(st, ik, kEmbd, F.kconv_f, 32, dynK, 32, T);
@@ -985,12 +1036,21 @@ struct Engine::Impl {
 
   // ---- one layer visit ----
   /// `side`: work for the side stream, enqueued beside the MoE gate/up GEMM.
+  /// `need_from`: the first row whose output is read (0: all). From the K/V
+  /// write on, rows before `need_from` less 6 are skipped (two causal 4-tap
+  /// convolutions follow the attention); the last 3 rows, which the
+  /// convolution histories keep, always run. Every kernel is per row, so the
+  /// rows that run are bit-identical.
   void Layer(Session& ss, int ip, int slot_idx,
              const float* msg /*[T][4][2304] or null*/,
-             const std::function<void()>& side = {}) {
+             const std::function<void()>& side = {}, int need_from = 0) {
     const LayerWeights& L = w->layers[ip];
     const LayerFast& F = lf[ip];
     const bool is_swa = !L.is_global;
+    const bool m16 = msg && Msg16();  // F16 controller inputs
+    // Every reader of the normalised attention inputs takes their F16 copies
+    // (the projections and the padded skinny products): no F32 rows.
+    const bool f16_only = F.proj && F.tiny_pad;
     Session::Slot& slot = ss.slots_[slot_idx];
     if (dsp && draft_from < T && FeatureIndex(slot_idx) >= 0)
       CaptureFeatureP(s, cur + static_cast<std::size_t>(draft_from) * kEmbd,
@@ -1008,13 +1068,15 @@ struct Engine::Impl {
       if (!msg) {
         fs::MixJob mj{};
         kk::MixStates st = States(cur);
-        for (int i = 0; i < st.n; ++i)
+        for (int i = 0; i < st.n; ++i) {
+          mj.sh[mj.n] = st.h16[i];
           mj.st[mj.n++] = st.ptr[i];
+        }
         mj.query = DF(L.attn_res_query);
         mj.nq = nq;
         mj.ntok = T;
         for (int j = 0; j < nq; ++j) {
-          mj.outq[j] = in[j];
+          mj.outq[j] = f16_only ? nullptr : in[j];
           mj.outh[j] = F.proj ? in16[j] : nullptr;
           mj.nw[j] = is_swa ? DF(L.attn_norm)
                             : DF(j == 0   ? L.attn_q_inp_norm
@@ -1027,10 +1089,12 @@ struct Engine::Impl {
       } else {
         // The controllers that follow read the mixes' inverse RMS (summed as
         // their gate prologue would) instead of re-reading the rows.
-        FMix(States(cur), DF(L.attn_res_query), nq, mixed,
-             msg ? xinv : nullptr);
-        for (int j = 0; j < 3; ++j)
-          inp[j] = {mixed + (is_swa ? 0 : j) * kEmbd, nq * kEmbd};
+        FMix(States(cur), DF(L.attn_res_query), nq, mixed, msg ? xinv : nullptr,
+             m16);
+        for (int j = 0; j < 3; ++j) {
+          const std::size_t off = (is_swa ? 0 : j) * kEmbd;
+          inp[j] = {m16 ? H16At(mixed, off) : mixed + off, nq * kEmbd};
+        }
       }
     }
     if (msg) {
@@ -1041,7 +1105,7 @@ struct Engine::Impl {
         cj.j[j] = {
             inp[j].p,
             inp[j].ld,
-            msg + j * kEmbd,
+            m16 ? H16At(msg, j * kEmbd) : msg + j * kEmbd,
             4 * kEmbd,
             HW(c.down),
             HW(c.gain),
@@ -1051,16 +1115,17 @@ struct Engine::Impl {
             msg_inv ? msg_inv + static_cast<std::size_t>(j) * T : nullptr,
             xinv + static_cast<std::size_t>(is_swa ? 0 : j) * T,
             ctl_half ? 1 : 0};
+        cj.j[j].in16 = m16 ? 1 : 0;
       }
       // The input norms run inside the controllers' apply (same values).
-      if (ctl_half && F.proj && T >= kFusedCtlNormTokens) {
+      if (ctl_half && F.proj) {
         for (int j = 0; j < 3; ++j) {
           cj.j[j].nw = DF(is_swa   ? L.attn_norm
                           : j == 0 ? L.attn_q_inp_norm
                           : j == 1 ? L.attn_k_inp_norm
                                    : L.attn_v_inp_norm);
           // Only the sink projection reads an F32 window-layer input (q's).
-          cj.j[j].nout = is_swa && j ? nullptr : in[j];
+          cj.j[j].nout = f16_only || (is_swa && j) ? nullptr : in[j];
           cj.j[j].nout16 = in16[j];
           const LoopController& c = L.loop[kStreamQ + j];
           cj.j[j].gain4 = HW4(c.gain);
@@ -1134,19 +1199,48 @@ struct Engine::Impl {
         fs::GemmDense(st, D(wt), static_cast<int>(wt.ne[1]),
                       static_cast<int>(wt.ne[0]), a, out, DenseItems());
       };
-      // q and gate fill the GPU; k, v, rel and the skinny projections have
-      // few blocks each and run beside them on the side stream.
-      Check(hipEventRecord(ev_fork, s), "fork");
-      Check(hipStreamWaitEvent(ps, ev_fork, 0), "fork");
-      mm(ps, L.attn_k, a_k, Kb);
-      mm(ps, L.attn_v, a_v, Vb);
-      mm(ps, L.attn_rel, a_q, Rb);
-      if (F.tiny_pad)
-        SkinnyProj(ps, L, F, is_swa, iq, ik, iv);
-      Check(hipEventRecord(ev_join, ps), "join");
-      mm(s, L.attn_q, a_q, Qb);
-      mm(s, L.attn_gate, a_q, Gb);
-      Check(hipStreamWaitEvent(s, ev_join, 0), "join");
+      const fs::GemmItems items = DenseItems();
+      auto is_q8 = [](const TensorRef& t) {
+        return static_cast<int>(t.type) == 8 && t.ne[0] == kEmbd;
+      };
+      const bool q8 = is_q8(L.attn_q) && is_q8(L.attn_gate) &&
+                      is_q8(L.attn_rel) && is_q8(L.attn_k) && is_q8(L.attn_v);
+      if (items.tile == 256 && q8) {
+        // One launch for the five products (the small ones alone fill few
+        // blocks); the skinny products run beside it.
+        if (F.tiny_pad) {
+          Check(hipEventRecord(ev_fork, s), "fork");
+          Check(hipStreamWaitEvent(ps, ev_fork, 0), "fork");
+          const void* const a16[3] = {a_q, a_k, a_v};
+          SkinnyProj(ps, L, F, is_swa, iq, ik, iv, a16);
+          Check(hipEventRecord(ev_join, ps), "join");
+        }
+        const fs::DenseJob jobs[5] = {
+            {D(L.attn_q), static_cast<int>(L.attn_q.ne[1]), a_q, Qb},
+            {D(L.attn_gate), static_cast<int>(L.attn_gate.ne[1]), a_q, Gb},
+            {D(L.attn_k), static_cast<int>(L.attn_k.ne[1]), a_k, Kb},
+            {D(L.attn_v), static_cast<int>(L.attn_v.ne[1]), a_v, Vb},
+            {D(L.attn_rel), static_cast<int>(L.attn_rel.ne[1]), a_q, Rb}};
+        fs::GemmDenseMulti(s, jobs, 5, items);
+        if (F.tiny_pad)
+          Check(hipStreamWaitEvent(s, ev_join, 0), "join");
+      } else {
+        // q and gate fill the GPU; k, v, rel and the skinny projections have
+        // few blocks each and run beside them on the side stream.
+        Check(hipEventRecord(ev_fork, s), "fork");
+        Check(hipStreamWaitEvent(ps, ev_fork, 0), "fork");
+        mm(ps, L.attn_k, a_k, Kb);
+        mm(ps, L.attn_v, a_v, Vb);
+        mm(ps, L.attn_rel, a_q, Rb);
+        if (F.tiny_pad) {
+          const void* const a16[3] = {a_q, a_k, a_v};
+          SkinnyProj(ps, L, F, is_swa, iq, ik, iv, a16);
+        }
+        Check(hipEventRecord(ev_join, ps), "join");
+        mm(s, L.attn_q, a_q, Qb);
+        mm(s, L.attn_gate, a_q, Gb);
+        Check(hipStreamWaitEvent(s, ev_join, 0), "join");
+      }
     } else {
       G(L.attn_q, iq, kEmbd, Qb, kQ, T);
       G(L.attn_k, ik, kEmbd, Kb, kKV, T);
@@ -1171,6 +1265,9 @@ struct Engine::Impl {
     const float conv_scale =
         1.0f / std::sqrt(static_cast<float>((is_swa ? 1 : 2) * 4 + 1));
     float* cs = slot.conv;
+    const int skip = need_from > 0 && msg == nullptr && ubatch_cps == nullptr
+                         ? std::max(0, std::min(need_from, T - 3) - 6)
+                         : 0;
 
     // C/D. clips, KV write, attention
     {
@@ -1208,6 +1305,7 @@ struct Engine::Impl {
       pa.eps = cfg->rms_eps;
       pa.tau_floor = static_cast<float>(cfg->log_scale_floor);
       pa.tau_alpha = cfg->log_scale_alpha;
+      pa.qfrom = skip;
       fs::AttnPrefill(s, pa);
       if (ubatch_cps != nullptr) {
         for (const auto& cp : *ubatch_cps) {
@@ -1224,6 +1322,32 @@ struct Engine::Impl {
       kk::ConvStateUpdate(s, Kb, cs + kConvOffK * 3, T, kKV);
       kk::ConvStateUpdate(s, Vb, cs + kConvOffV * 3, T, kKV);
     }
+    // Rows [skip, T) from here: the residual states are offset, T shrinks
+    // (and the dense GEMM items with it) until the end of the layer.
+    const int full_T = T;
+    const std::size_t soff = static_cast<std::size_t>(skip) * kEmbd;
+    auto shift = [&](std::ptrdiff_t d) {
+      cur += d;
+      AO += d;
+      for (float*& b : blocks)  // the spare ones too: the swaps below
+        b += d;                 // move them into cur and AO
+      for (void*& b : blocks16)
+        b = static_cast<std::uint16_t*>(b) + d;
+    };
+    if (skip > 0) {
+      shift(static_cast<std::ptrdiff_t>(soff));
+      T = full_T - skip;
+      UploadDenseItems();
+    }
+    struct Restore {
+      std::function<void()> f;
+      ~Restore() { f(); }
+    } restore{[&] {
+      if (skip > 0) {
+        shift(-static_cast<std::ptrdiff_t>(soff));
+        T = full_T;
+      }
+    }};
     if (F.oproj) {
       fs::GemmDense(s, D(L.attn_output), kEmbd, kQ, p_ob16, AOp, DenseItems());
     } else {
@@ -1251,6 +1375,8 @@ struct Engine::Impl {
       // the attention output. Nothing before this point writes `cur`, so
       // swapping buffers replaces two copies.
       std::swap(cur, blocks[nblocks++]);
+      fs::CvtF16(s, blocks[nblocks - 1], blocks16[nblocks - 1],
+                 static_cast<std::size_t>(T) * kEmbd);
       std::swap(cur, AO);
     }
     // ffn_inp = cur
@@ -1263,8 +1389,10 @@ struct Engine::Impl {
     if (!msg) {
       fs::MixJob mj{};
       kk::MixStates st = States(cur);
-      for (int i = 0; i < st.n; ++i)
+      for (int i = 0; i < st.n; ++i) {
+        mj.sh[mj.n] = st.h16[i];
         mj.st[mj.n++] = st.ptr[i];
+      }
       mj.query = DF(L.ffn_res_query);
       mj.nq = 1;
       mj.ntok = T;
@@ -1274,7 +1402,8 @@ struct Engine::Impl {
       fs::Mix(s, mj, cfg->rms_eps);
       h_done = true;
     } else {
-      FMix(States(cur), DF(L.ffn_res_query), 1, mixf, msg ? xinv : nullptr);
+      FMix(States(cur), DF(L.ffn_res_query), 1, mixf, msg ? xinv : nullptr,
+           m16);
     }
     if (msg) {
       const LoopController& c = L.loop[kStreamFfn];
@@ -1282,7 +1411,7 @@ struct Engine::Impl {
       cj.n = 1;
       cj.j[0] = {mixf,
                  kEmbd,
-                 msg + 3 * kEmbd,
+                 m16 ? H16At(msg, 3 * kEmbd) : msg + 3 * kEmbd,
                  4 * kEmbd,
                  HW(c.down),
                  HW(c.gain),
@@ -1292,7 +1421,8 @@ struct Engine::Impl {
                  msg_inv ? msg_inv + 3 * static_cast<std::size_t>(T) : nullptr,
                  xinv,
                  ctl_half ? 1 : 0};
-      if (ctl_half && F.moe >= 0 && T >= kFusedCtlNormTokens) {
+      cj.j[0].in16 = m16 ? 1 : 0;
+      if (ctl_half && F.moe >= 0) {
         cj.j[0].nw = DF(L.ffn_norm);
         cj.j[0].nout = h;
         cj.j[0].nout16 = p_h16;
@@ -1316,11 +1446,12 @@ struct Engine::Impl {
           float* dst =
               cp.conv + static_cast<std::size_t>(slot_idx) * kConvChannels * 3;
           fs::MoeTailStateCapture(s, ye, cs + kConvOffFfn * 3,
-                                  dst + kConvOffFfn * 3, cp.local_t, kEmbd);
+                                  dst + kConvOffFfn * 3, cp.local_t, kEmbd,
+                                  wts);
         }
       }
       fs::MoeTail(s, ye, cs + kConvOffFfn * 3, DF(L.ffn_post_conv), cur, T,
-                  kEmbd, 1.0f / std::sqrt(5.0f));
+                  kEmbd, 1.0f / std::sqrt(5.0f), wts);
     } else {
       if (ubatch_cps != nullptr) {
         for (const auto& cp : *ubatch_cps) {
@@ -1342,7 +1473,9 @@ struct Engine::Impl {
   /// Work items of a dense GEMM over the T tokens of the running ubatch (tiles
   /// of 64 tokens). Tokens per dense GEMM item: long ubatches use the 128-token
   /// kernel.
-  int DenseTile() const { return T >= kWideTileTokens ? 128 : 64; }
+  int DenseTile() const {
+    return T >= kTile256Tokens ? 256 : T >= kWideTileTokens ? 128 : 64;
+  }
   fs::GemmItems DenseItems() {
     const int tile = DenseTile();
     return {dn_nitems, dn_ie, dn_is, dn_in, (T + tile - 1) / tile, tile};
@@ -1380,6 +1513,8 @@ struct Engine::Impl {
     const int E = static_cast<int>(cfg->n_expert),
               K = static_cast<int>(cfg->n_expert_used);
     const int nff = static_cast<int>(cfg->n_ff_expert);
+    // F32 rows: the router from h's F16 copy raised the mean KL against the
+    // CPU reference from 1.573e-3 to 1.625e-3 (expert choices at near ties).
     fs::RouterPrefill(s, HW(L.ffn_gate_inp), h, rlog, T, ctl_half);
     if (K == 8 && E == 128)
       fs::TopkPrefill(s, rlog, DF(L.exp_probs_b), ids_d, wts, T,
@@ -1389,7 +1524,7 @@ struct Engine::Impl {
                      cfg->expert_weights_scale);
     const int P = T * K;
     if (F.moe >= 0) {
-      const int tile = T >= 512 ? 128 : 32;
+      const int tile = T >= kTile256Tokens ? 256 : T >= 512 ? 128 : 32;
       const int max_items = (P + tile - 1) / tile + E;
       fs::MoeRoute(s, ids_d, wts, P, tile, mws);  // h's F16 copy is in p_h16
       if (side)
@@ -1590,19 +1725,23 @@ struct Engine::Impl {
         ps.in[i] = in_idx[i];
       }
       if (fuse_tiny) {
-        auto add = [&](const TensorRef& t, int in, float* y, int rows, int ys) {
-          ps.tw[ps.tn] = D(t);
-          ps.ttype[ps.tn] = static_cast<int>(t.type);
+        auto add = [&](const TensorRef& t, const float* f32, int in, float* y,
+                       int rows, int ys) {
+          // Q8_0 rows are read from their F32 copy (the decode kernels take
+          // F32 / F16 / BF16 only).
+          const bool q8 = static_cast<int>(t.type) == kk::kTQ8_0;
+          ps.tw[ps.tn] = q8 ? static_cast<const void*>(f32) : D(t);
+          ps.ttype[ps.tn] = q8 ? kk::kTF32 : static_cast<int>(t.type);
           ps.trows[ps.tn] = rows;
           ps.tin[ps.tn] = in;
           ps.ty[ps.tn] = y;
           ps.tys[ps.tn] = ys;
           ++ps.tn;
         };
-        add(L.attn_sink_proj, 0, d_sink, 24, 24);
+        add(L.attn_sink_proj, F.sink_f, 0, d_sink, 24, 24);
         if (!swa) {
-          add(L.attn_k_conv_proj, three ? 1 : 0, d_dyn, 32, 64);
-          add(L.attn_v_conv_proj, three ? 2 : 0, d_dyn + 32, 32, 64);
+          add(L.attn_k_conv_proj, F.kconv_f, three ? 1 : 0, d_dyn, 32, 64);
+          add(L.attn_v_conv_proj, F.vconv_f, three ? 2 : 0, d_dyn + 32, 32, 64);
         }
       }
       const int ni = three ? 3 : 1;
@@ -1636,9 +1775,11 @@ struct Engine::Impl {
     } else if (F.tiny) {
       fs::TinyJobs tj{};
       tj.n = 0;
-      auto add = [&](const TensorRef& t, const float* x, float* y, int rows) {
-        tj.w[tj.n] = D(t);
-        tj.type[tj.n] = static_cast<int>(t.type);
+      auto add = [&](const TensorRef& t, const float* f32, const float* x,
+                     float* y, int rows) {
+        const bool q8 = static_cast<int>(t.type) == kk::kTQ8_0;
+        tj.w[tj.n] = q8 ? static_cast<const void*>(f32) : D(t);
+        tj.type[tj.n] = q8 ? kk::kTF32 : static_cast<int>(t.type);
         tj.x[tj.n] = x;
         tj.y[tj.n] = y;
         tj.rows[tj.n] = rows;
@@ -1646,10 +1787,10 @@ struct Engine::Impl {
         tj.ys[tj.n] = (y == d_sink) ? 24 : 64;
         ++tj.n;
       };
-      add(L.attn_sink_proj, iq, d_sink, 24);
+      add(L.attn_sink_proj, F.sink_f, iq, d_sink, 24);
       if (!swa) {
-        add(L.attn_k_conv_proj, ik, dynK, 32);
-        add(L.attn_v_conv_proj, iv, dynV, 32);
+        add(L.attn_k_conv_proj, F.kconv_f, ik, dynK, 32);
+        add(L.attn_v_conv_proj, F.vconv_f, iv, dynV, 32);
       }
       fs::Tiny(ds, tj, nb);
     } else {
@@ -2377,9 +2518,12 @@ struct Engine::Impl {
       if (pass > 0) {
         // The previous pass's core blocks and end state become the message bank
         // (buffer swaps).
-        for (int i = prelude_n + 1; i < nblocks; ++i)
+        for (int i = prelude_n + 1; i < nblocks; ++i) {
+          std::swap(blocks16[i], bank16[bank_n]);
           std::swap(blocks[i], bank[bank_n++]);
+        }
         std::swap(cur, bankout);
+        fs::CvtF16(s, bankout, bankout16, static_cast<std::size_t>(T) * kEmbd);
         kk::Copy(s, prelude, cur, T * kEmbd);
         nblocks = prelude_n;
       }
@@ -2391,14 +2535,18 @@ struct Engine::Impl {
         Check(hipEventRecord(ev_bank, s), "msgs");
         Check(hipStreamWaitEvent(ps, ev_bank, 0), "msgs");
         kk::MixStates st{};
-        for (int i = 0; i < bank_n; ++i)
+        for (int i = 0; i < bank_n; ++i) {
+          st.h16[st.n] = bank16[i];
           st.ptr[st.n++] = bank[i];
+        }
+        st.h16[st.n] = bankout16;
         st.ptr[st.n++] = bankout;
         // Long ubatches also take the messages' inverse RMS from the mix
         // (the controllers' gates then skip that half of their prologue); on
         // short ones the longer side-stream chain would delay the next layer.
         kk::Mix(ps, st, msgq[il], 4, kEmbd, T, mbuf[b], cfg->rms_eps,
-                T >= kMsgInvTokens ? minv[b] : nullptr);
+                T >= kMsgInvTokens ? minv[b] : nullptr,
+                Msg16() ? mbuf[b] : nullptr);
         Check(hipEventRecord(ev_msg[b], ps), "msgs");
       };
       if (pass > 0)
@@ -2428,9 +2576,15 @@ struct Engine::Impl {
           launch_msgs(ip + 1);
       }
     }
+    // The last layer's outputs are read only by the head (rows from
+    // draft_from, or the last row) and by the convolution histories.
+    int need_last = 0;
+    if (!sink && !eng->tap_ && (ubatch_cps == nullptr || ubatch_cps->empty()))
+      need_last = dsp && draft_from < T ? draft_from : last_ubatch ? T - 1 : T;
     for (int ip = static_cast<int>(cfg->core_end);
          ip < static_cast<int>(cfg->n_phys); ++ip) {
-      Layer(ss, ip, ip, nullptr);
+      Layer(ss, ip, ip, nullptr, {},
+            ip + 1 == static_cast<int>(cfg->n_phys) ? need_last : 0);
       Tap(visit++, "l_out");
       if (visit < 48)
         MaybeYield(yr,
@@ -2459,8 +2613,11 @@ struct Engine::Impl {
     const std::size_t out_off = static_cast<std::size_t>(out_from) * kEmbd;
     {
       kk::MixStates st = States(cur);
-      for (int i = 0; i < st.n; ++i)
+      for (int i = 0; i < st.n; ++i) {
         st.ptr[i] += out_off;
+        if (st.h16[i])
+          st.h16[i] = static_cast<const std::uint16_t*>(st.h16[i]) + out_off;
+      }
       kk::Mix(s, st, DF(w->output_res_query), 1, kEmbd, out_n, mixf,
               cfg->rms_eps, nullptr);
     }
@@ -2713,13 +2870,15 @@ Engine::StateLayout Engine::DeclareState() const {
 }
 
 std::size_t Engine::session_bytes() const {
-  return DeclareState().state.Bytes(mem::StateBytes::kSize);
+  const auto count =
+      mem::DemandMapped() ? mem::StateBytes::kPages : mem::StateBytes::kSize;
+  return DeclareState().state.Bytes(count);
 }
 
 std::size_t Engine::demand_mapped_bytes() const {
   if (!mem::DemandMapped())
     return 0;
-  return DeclareState().state.ContextBytes(mem::StateBytes::kSize);
+  return DeclareState().state.ContextBytes(mem::StateBytes::kPages);
 }
 
 std::unique_ptr<Session> Engine::NewSession() {
@@ -3140,9 +3299,10 @@ bool Engine::CanCaptureInPass(std::size_t offset, std::size_t consumed,
                               std::size_t boundary) const {
   if (consumed == 0 || boundary <= offset || boundary >= offset + consumed)
     return false;
-  const std::size_t u_idx = (boundary - offset - 1) / ubatch_;
-  const std::size_t u_start = offset + u_idx * ubatch_;
-  const std::size_t u_end = std::min(offset + consumed, u_start + ubatch_);
+  // The pass holding `boundary`: the passes Forward runs over `consumed`.
+  std::size_t u_end = offset + NextPass(consumed);
+  while (u_end < boundary)
+    u_end += NextPass(offset + consumed - u_end);
   if (boundary == u_end)
     return true;
   // Every sliding-window ring holds `ring_rows()` rows; rows needed at
@@ -3186,7 +3346,9 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
   Impl::YieldRun* yr = nullptr;
   if (yield != nullptr &&
       ((yield->groups >= 2 && yield->yield) || yield->cancelled)) {
-    const std::size_t ubatches = (tokens.size() + ubatch_ - 1) / ubatch_;
+    std::size_t ubatches = 0;
+    for (std::size_t d = 0; d < tokens.size(); d += NextPass(tokens.size() - d))
+      ++ubatches;
     run.spec = yield;
     run.lock = &lock;
     run.total = ubatches * 48;
@@ -3210,7 +3372,7 @@ void Engine::Forward(Session& s, std::span<const std::int32_t> tokens,
   std::size_t next_cp = 0;
   const std::size_t start_pos = s.pos_;
   while (done < tokens.size()) {
-    const std::size_t n = std::min<std::size_t>(ubatch_, tokens.size() - done);
+    const std::size_t n = NextPass(tokens.size() - done);
     const std::size_t u_start = s.pos_;
     const std::size_t u_end = u_start + n;
     const std::size_t cp_from = next_cp;  // checkpoints at or after u_start

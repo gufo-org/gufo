@@ -1,6 +1,6 @@
-Usage: gufo probe [OPTIONS]
-
 Probe GPU availability.
 
-General:
-  -h, --help                 Print help
+Usage: gufo probe
+
+Options:
+  -h, --help  Print help

@@ -1,38 +1,41 @@
-Usage: gufo video [OPTIONS] [ARGS...]
-
 Generate MiniMax H3 text-to-video on a Strix Halo gfx1151 GPU.
 Supply a model directory and a positional text prompt. Canvas, frame,
 and denoising defaults come from the selected preset.
 
+Usage: gufo video [OPTIONS] [PROMPT]...
+
+Arguments:
+  [PROMPT]...  Prompt words, joined with spaces
+
 Model & Output:
-  -m, --model <DIR>          MiniMax H3 model directory
-  -o, --output <MP4>         Destination MP4 path
-      --preset <NAME>        exact, exact-1344x768, fast, aggressive, or dev (default: exact)
-      --first-frame <FILE>   FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
-      --last-frame <FILE>    FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+  -m, --model <DIR>         MiniMax H3 model directory
+  -o, --output <MP4>        Destination MP4 path
+      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
+      --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
+      --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
 
 Denoising:
-      --seed <N>             Noise RNG seed (default: 42)
-      --width <N>            Override preset internal canvas width
-      --height <N>           Override preset internal canvas height
-      --output-width <N>     Override preset encoded width
-      --output-height <N>    Override preset encoded height
-      --frames <N>           Override preset frame count (22+17n)
-      --steps <N>            Override preset denoising evaluations
-      --blocks <N>           Override preset active DiT prefix blocks
-      --reuse <N>            Override preset denoiser reuse interval (1 = off)
+      --seed <N>           Noise RNG seed (default: 42)
+      --width <N>          Override preset internal canvas width
+      --height <N>         Override preset internal canvas height
+      --output-width <N>   Override preset encoded width
+      --output-height <N>  Override preset encoded height
+      --frames <N>         Override preset frame count (22+17n)
+      --steps <N>          Override preset denoising evaluations
+      --blocks <N>         Override preset active DiT prefix blocks
+      --reuse <N>          Override preset denoiser reuse interval (1 = off)
 
 Diagnostics:
-      --attention-kernel <NAME> row-parallel or scalar (default: row-parallel)
-      --selected-frames <LIST> Frames to extract (first,middle,last or frame indices)
-      --frames-dir <DIR>     PPM frame dump directory
-      --latents-dir <DIR>    Final F32 latent dump directory
-      --no-audio             Skip AudioVAE (requires --no-mux)
-      --no-mux               Skip MP4 composition (requires --frames-dir)
-      --manifest <PATH>      Pinned source manifest override
-      --parameters <PATH>    Parameter report JSON path
-      --report <PATH>        Timing and memory report JSON path
+      --attention-kernel <NAME>  row-parallel or scalar (default: row-parallel)
+      --selected-frames <LIST>   Frames to extract (first,middle,last or frame indices)
+      --frames-dir <DIR>         PPM frame dump directory
+      --latents-dir <DIR>        Final F32 latent dump directory
+      --no-audio                 Skip AudioVAE (requires --no-mux)
+      --no-mux                   Skip MP4 composition (requires --frames-dir)
+      --manifest <PATH>          Pinned source manifest override
+      --parameters <PATH>        Parameter report JSON path
+      --report <PATH>            Timing and memory report JSON path
 
 General:
-      --profile              Print phase progress and hardware metrics
-  -h, --help                 Print help
+      --profile  Print phase progress and hardware metrics
+  -h, --help     Print help

@@ -1,0 +1,50 @@
+{
+  "profiles": {
+    "qwen4-35b-a3b-q4/off": {
+      "model": "qwen4-35b-a3b-q4",
+      "mode": "off",
+      "vision": true
+    },
+    "qwen4-35b-a3b-q4/mtp": {
+      "model": "qwen4-35b-a3b-q4",
+      "mode": "mtp",
+      "vision": true
+    }
+  },
+  "rules": [
+    {
+      "id": "qwen4-35b-a3b-runtime",
+      "paths": [
+        "src/models/qwen4_35b_a3b/**",
+        "src/families/qwen/qwen4exp_*/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "qwen4-35b-a3b-q4/off",
+        "qwen4-35b-a3b-q4/mtp"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    },
+    {
+      "id": "qwen4-35b-a3b-continuation",
+      "paths": [
+        "src/models/qwen4_35b_a3b/continuation_*",
+        "src/families/qwen/qwen4exp_engine/continuation_*"
+      ],
+      "priority": 20,
+      "profiles": [
+        "qwen4-35b-a3b-q4/off",
+        "qwen4-35b-a3b-q4/mtp"
+      ],
+      "affects": [
+        "continuation"
+      ],
+      "obligations": [],
+      "ignored": false
+    }
+  ]
+}

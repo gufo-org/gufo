@@ -13,6 +13,10 @@
 #include "src/models/inkling2/engine.hpp"
 #include "src/models/inkling2/state_layout.hpp"
 
+namespace gufo::hip {
+class TransferStream;
+}
+
 namespace gufo::models::inkling2 {
 
 class Inkling2CacheAdapter;
@@ -141,7 +145,8 @@ public:
 private:
   friend class Inkling2Slot;
   void CapturePrivateInto(const Inkling2Slot&, const StateComponent&,
-                          std::size_t offset, std::span<std::byte>) const;
+                          std::size_t offset, std::span<std::byte>,
+                          hip::TransferStream* transfer) const;
   std::shared_ptr<Engine> engine_;
   StateLayout layout_;
   std::vector<cache::ComponentDescriptor> descriptors_;

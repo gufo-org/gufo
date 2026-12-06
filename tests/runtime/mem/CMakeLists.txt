@@ -63,7 +63,7 @@ if (ENGINE_ENABLE_HIP)
     target_link_options(mem_region_fault_test PRIVATE
       -Wl,--wrap=hipMemMap -Wl,--wrap=hipMemSetAccess
       -Wl,--wrap=hipMemUnmap -Wl,--wrap=hipMemsetAsync
-      -Wl,--wrap=hipMemGetAccess)
+      -Wl,--wrap=hipMemGetAccess -Wl,--wrap=hipStreamSynchronize)
     add_test(NAME mem_region_fault_test COMMAND mem_region_fault_test)
     set_tests_properties(mem_region_fault_test PROPERTIES
       LABELS "mem;hip;gpu;gfx1151" TIMEOUT 60)

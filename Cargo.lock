@@ -302,6 +302,7 @@ dependencies = [
 name = "gufo-cli"
 version = "0.0.0"
 dependencies = [
+ "clap",
  "gufo-eval",
  "gufo-extension-manager",
  "gufo-ffi",
@@ -336,6 +337,7 @@ dependencies = [
 name = "gufo-extension-manager"
 version = "0.0.0"
 dependencies = [
+ "clap",
  "gufo-crypto",
  "gufo-ffi",
  "gufo-http-client",
@@ -436,6 +438,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-logit-sampler"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-metrics"
 version = "0.0.0"
 dependencies = [
@@ -485,6 +494,7 @@ dependencies = [
  "gufo-jpeg-decode",
  "gufo-json",
  "gufo-json-schema",
+ "gufo-logit-sampler",
  "gufo-metrics",
  "gufo-png",
  "gufo-realtime-voice",
@@ -492,6 +502,7 @@ dependencies = [
  "gufo-speech-request",
  "gufo-speech-stream",
  "gufo-tokenizer-json",
+ "gufo-video-jobs",
  "gufo-video-request",
  "gufo-websocket",
 ]
@@ -528,6 +539,15 @@ dependencies = [
 name = "gufo-tokenizer-json"
 version = "0.0.0"
 dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+]
+
+[[package]]
+name = "gufo-video-jobs"
+version = "0.0.0"
+dependencies = [
+ "gufo-crypto",
  "gufo-ffi",
  "gufo-json",
 ]

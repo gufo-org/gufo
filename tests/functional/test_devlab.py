@@ -46,12 +46,13 @@ class PlanTest(unittest.TestCase):
         data = {**self.registry, 'disabled': {'deepseek4': 'reason'}}
         plan = devlab_plan.select(['src/models/deepseek_v4_flash/model.cpp', 'src/runtime/sampling/sampling.cpp'], data)
         self.assertEqual({item['id'] for item in plan['models']},
-                         {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini'})
+                         {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
         self.assertNotIn('deepseek4', {group['profile'].split('/')[0] for group in plan['groups']})
         self.assertEqual([row['id'] for row in plan['disabled']], ['deepseek4'])
         self.assertTrue(plan['disabled'][0]['reason'])
         self.assertEqual(devlab_models.asset_keys(plan, data),
-                         ['dflash2', 'flash-next', 'inkling2', 'inkling2-dflash2', 'qwen27'])
+                         ['dflash2', 'flash-next', 'flash-next-dflash2', 'inkling2', 'inkling2-dflash2', 'qwen27',
+                          'qwen4-35b-a3b'])
         broken = {**self.registry, 'disabled': {'deepseek-typo': 'reason'}}
         with patch('devlab_models.json.loads', return_value=broken):
             with self.assertRaises(ValueError):
@@ -95,7 +96,7 @@ class PlanTest(unittest.TestCase):
         groups = {(group['profile'], group['configuration']): group['settings']
                   for group in self.plan('src/runtime/sampling/sampling.cpp')['groups']}
         self.assertEqual(groups[('deepseek4/dspark', 'cache-pressure')]['cache_ram_bytes'], 1 << 30)
-        self.assertEqual(groups[('flash-next-q4/mtp', 'cache-pressure')]['cache_ram_bytes'], 2 << 30)
+        self.assertEqual(groups[('flash-next-q4/dflash2', 'cache-pressure')]['cache_ram_bytes'], 2 << 30)
         self.assertNotIn('cache_ram_bytes', groups[('deepseek4/dspark', 'standard')])
         unknown = {**self.data, 'models': {**self.data['models'], 'deepseek4': {
             **self.data['models']['deepseek4'], 'settings': {'no-such-configuration': {}}}}}
@@ -117,12 +118,12 @@ class PlanTest(unittest.TestCase):
         for path in ('src/runtime/sampling/sampling.cpp', 'src/runtime/cache/cache.cpp',
                      'src/serving/text/text_model_runner.cpp'):
             with self.subTest(path=path):
-                self.assertEqual(self.models(path), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
+                self.assertEqual(self.models(path), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
 
     def test_shared_qwen_covers_its_consumers(self):
         # DeepSeek has its own tokenizer and template, and no shared-Qwen profile.
         # Qwen-Image takes the tokenizer and Qwen3-TTS the control tokens.
-        text = {'flash-next-q4', 'qwen27-q4'}
+        text = {'flash-next-q4', 'qwen4-35b-a3b-q4', 'qwen27-q4'}
         tts = {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}
         for path, expected in [('src/families/qwen/text/chat_template.hpp', text),
                                ('src/families/qwen/vision/encoder.hip', text),
@@ -148,18 +149,27 @@ class PlanTest(unittest.TestCase):
                     with self.subTest(path=path, model=model['id']):
                         self.assertIn(model['id'], planned)
 
+    def test_own_paths_on_pr_model_skips_shared_changes_until_full(self):
+        # DeepSeek V4.1 streams a 280 GiB model: PRs run it for its own paths only.
+        own = 'src/models/deepseek41flash/engine.cpp'
+        shared = 'src/runtime/sampling/sampling.cpp'
+        self.assertEqual(self.models(own), {'deepseek41'})
+        self.assertNotIn('deepseek41', self.models(shared))
+        self.assertIn('deepseek41', self.models(own, shared))
+        self.assertIn('deepseek41', self.models(shared, tier='full'))
+
     def test_private_model_and_mixed_paths_preserve_both(self):
         private = 'src/models/deepseek_v4_flash/model.cpp'
         self.assertEqual(self.models(private), {'deepseek4'})
-        self.assertEqual(self.models(private, 'src/runtime/sampling/sampling.cpp'), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
+        self.assertEqual(self.models(private, 'src/runtime/sampling/sampling.cpp'), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
         self.assertEqual(self.models('src/models/qwen/hip/attention.hip'), {'qwen27-q4'})
         self.assertEqual(self.models('src/models/qwen38_flash_next/engine.cpp'), {'flash-next-q4'})
 
     def test_global_changes_cover_every_model_but_one_image_representative(self):
-        self.assertEqual(self.models('src/cli/serve/serve.cpp'),
-                         {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
+        self.assertEqual(self.models('src/cli/serve/serve_request.cpp'),
+                         {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
                          {'embedding-gemma2', 'qwen3-asr', 'qwen-image-turbo'})
-        self.assertIn('qwen-image', self.models('src/cli/serve/serve.cpp', tier='full'))
+        self.assertIn('qwen-image', self.models('src/cli/serve/serve_request.cpp', tier='full'))
         self.assertEqual(self.models('new-unclassified-file'), self.models('CMakeLists.txt'))
 
     def test_hosted_check_list_selects_no_model(self):
@@ -171,7 +181,7 @@ class PlanTest(unittest.TestCase):
         # Its CPU test sources need no model either; the code they test still selects.
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
-                         {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini'})
+                         {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
         self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), self.models('CMakeLists.txt'))

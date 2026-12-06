@@ -49,11 +49,11 @@ buffer has a **kind**:
 
 The declaration's margin is the account's: the tokens the model backs past
 its frontier. The same declaration gives the runner's claim, so the bytes a
-claim counts cannot drift from what a session allocates: `Bytes()` for
-`per_request_state_bytes` and `ContextBytes()` for
-`demand_mapped_state_bytes` where `mem::DemandMapped()`. `StateBytes::kPages`
-counts what the ledger charges; Flash-Next and Qwen 27B claim `kSize`, as they
-did before declarations, and DeepSeek V4 Flash `kPages`.
+claim counts cannot drift from what a session allocates. With demand mapping,
+`Bytes(StateBytes::kPages)` includes the pages backed at creation in
+`per_request_state_bytes`. Only the growing regions contribute to
+`demand_mapped_state_bytes`, measured by `ContextBytes(StateBytes::kPages)`.
+Fixed device allocations count at their declared size.
 
 What a declaration leaves to the model: state it allocates lazily or swaps
 (Flash-Next rollback rows, Qwen 27B's two recurrent buffers, DeepSeek V4
@@ -288,8 +288,9 @@ too and leaves nothing the device could use:
   recycled pages it could not clear.
 - `Region::SettleRemaps` runs none of the queued copies and clears. They wait
   for the next barrier that succeeds, since other regions' threads queue
-  some of them. A region that unmaps pages waits for a barrier that is
-  running their copies and clears, then drops what is still queued.
+  some of them. A region that unmaps pages drops the copies and clears into
+  them, also those a running `SettleRemaps` holds: it waits only for those
+  that call launched already.
 - Creating a region, mapping pass scratch and growing the expert stream
   store fail; a cache capture fails without evicting anything. At teardown
   the expert stream store keeps its address ranges reserved. The store
@@ -356,7 +357,33 @@ that session's state.
   gave up as `unquiet`, and those that failed on their flush as `unflushed`.
 - The hold starts before the unmaps (`RemapBarrier::Hold`): an unmap waits
   for device work in flight, and a disk write's copies beside a request that
-  replaced one page per buffer stalled that request for 290 ms.
+  replaced one page per buffer stalled that request for 290 ms. Holds belong
+  to their thread and count: the thread's `SettleRemaps` ends them, another
+  thread's barrier does not. A thread that holds itself waits for another
+  thread's barrier, not for its hold. Up to 64 threads hold at once: another
+  thread's first hold waits until one of theirs ends or runs out, so a hold
+  never allocates.
+
+The threads of one process share a device's page pool and its 64 scratch
+addresses (the second mapping a copy reads its source through): the thread
+that runs the model, drafters included, the cache's restore beside decoders
+and its captures. Only the first asks for scratch addresses. Gufo processes
+side by side each have their own pool. A write queues its copies and clears
+only once the device may reach their pages, so another thread's
+`SettleRemaps` may run them at once. While one thread's `SettleRemaps` runs
+copies, another thread's call waits for it only when that call may run work
+the other thread queued, a remap is pending or a scratch address waits to
+be unmapped. A write short of scratch addresses runs the queued copies,
+which frees theirs, and waits for other threads to give theirs back or
+queue them, settling again for those queued: 250 ms in all for the write,
+not counting a wait for another thread's settle in each run's first one.
+A later settle counts: it waits for another thread's only while that time
+lasts and some address is free to take instead, otherwise to the end. Then
+it goes on in shorter runs with the addresses free, and fails only when
+none is, as when the barrier fails. Each scratch address whose unmap the
+driver refused makes copy runs one page shorter, also within the write. A
+map, a park or a cache capture that needs only the barrier runs only the
+barrier, none of the queued work.
 
 As of November 2026, a barrier takes about 0.16 ms on gfx1151 with every
 decoder paused, most of it the flush

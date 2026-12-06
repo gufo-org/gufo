@@ -9,7 +9,10 @@ or gufo_http, directly or through an intermediate library.
 
 The report is generated during CMake generation, so this check sees the same
 edges the linker does. A protected target missing from the report is a failure:
-that is how a newly declared library with no coverage gets caught.
+that is how a newly declared library with no coverage gets caught. The only
+libraries a configuration may leave out are the HIP tiers of a HIP-off build
+("absent") and the libraries of extensions GUFO_EXTENSIONS excludes
+("unselected").
 """
 
 import argparse
@@ -34,12 +37,14 @@ PROTECTED = (
 
 FORBIDDEN = {"gufo_serving", "gufo_http"}
 HIP_ONLY = {"gufo_hip_host", "gufo_cache_hip", "gufo_ext_hip",
-            "gufo_deepseek_v4_flash", "gufo_qwen_kernels"}
+            "gufo_deepseek_v4_flash", "gufo_qwen_kernels",
+            "gufo_qwen_qwen4exp_engine", "gufo_qwen_qwen4exp_kernels",
+            "gufo_qwen_qwen4exp_mmq"}
 
 
-def manifest_targets(root):
-    """Every library target a model or family manifest declares."""
-    targets = []
+def library_manifests(root):
+    """Map each library.json directory under src/ to the target it declares."""
+    targets = {}
     for manifest in sorted(root.glob("src/**/library.json")):
         try:
             document = json.loads(manifest.read_text(encoding="utf-8"))
@@ -47,11 +52,26 @@ def manifest_targets(root):
             raise SystemExit(f"check-target-graph: cannot read {manifest}: {error}")
         target = document.get("target")
         if isinstance(target, str) and target:
-            targets.append(target)
-    return sorted(targets)
+            targets[manifest.parent] = target
+    return targets
 
 
-def violations(report, protected):
+def manifest_targets(root):
+    """Every library target a model or family manifest declares."""
+    return sorted(library_manifests(root).values())
+
+
+def extension_targets(root):
+    """The library targets an extension directory declares.
+
+    Only these may be unselected: core and family libraries build for every
+    extension selection.
+    """
+    return sorted(target for directory, target in library_manifests(root).items()
+                  if (directory / "extension.json").is_file())
+
+
+def violations(report, protected, extension_libraries=()):
     forbidden = FORBIDDEN
     problems = []
     if set(report.get("forbidden", [])) != FORBIDDEN:
@@ -64,7 +84,14 @@ def violations(report, protected):
             problems.append(f"protected target {name} cannot be absent in this configuration")
         if name in report["targets"]:
             problems.append(f"target {name} is both present and absent")
-    declared = set(report["targets"]) | absent
+    unselected = set(report.get("unselected", []))
+    for name in sorted(unselected):
+        if name not in extension_libraries:
+            problems.append(f"protected target {name} is not an extension library "
+                            "and cannot be unselected")
+        if name in report["targets"]:
+            problems.append(f"target {name} is both present and unselected")
+    declared = set(report["targets"]) | absent | unselected
     problems.extend(f"protected target {name} is missing from the link graph"
                     for name in protected if name not in declared)
     for name in sorted(report["targets"]):
@@ -89,13 +116,15 @@ def main():
         print(f"check-target-graph: cannot read {args.report}: {error}")
         return 2
     protected = list(PROTECTED)
+    extension_libraries = []
     if args.root:
         protected = sorted(set(protected) | set(manifest_targets(args.root.resolve())))
+        extension_libraries = extension_targets(args.root.resolve())
     if args.show:
         print(f"[check-target-graph] {len(protected)} protected targets")
         for name in sorted(report["targets"]):
             print(f"  {name} -> {', '.join(report['targets'][name]) or '(none)'}")
-    problems = violations(report, protected)
+    problems = violations(report, protected, extension_libraries)
     if problems:
         print("[check-target-graph] LINK GRAPH INVALID (nothing below "
               "gufo_ext_runtime may depend on the serving or HTTP tiers):")

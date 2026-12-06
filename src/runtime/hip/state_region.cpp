@@ -163,7 +163,7 @@ Region::~Region() {
   }
   // Unmapping waits for all in-flight GPU work on the device; regions end
   // with their sessions, at shutdown or between requests, never mid-pass.
-  UnmapMarked(mapped_, false);
+  UnmapMarked(mapped_);
   (void)hipGetLastError();
   StateLedger::Process().RemoveReserved(reserved_bytes_);
   // Each address that had a page took its stamp after the unmap returned (a
@@ -214,14 +214,11 @@ void Region::ReleasePage(std::size_t p) {
     account_->OnUnmap(kPageBytes);
 }
 
-void Region::UnmapRun(std::size_t first, std::size_t end, bool held) {
+void Region::UnmapRun(std::size_t first, std::size_t end) {
   // Copies or clears still queued for these pages would land in whatever
   // the addresses map next.
   const auto* const begin = reinterpret_cast<const std::byte*>(base_);
-  if (pool_->DropFixups(begin + first * kPageBytes, begin + end * kPageBytes) &&
-      held)
-    // It waited for another thread's barrier, which ended the hold.
-    RemapBarrier::Hold();
+  pool_->DropFixups(begin + first * kPageBytes, begin + end * kPageBytes);
   // One call for the run: each call waits for in-flight GPU work.
   (void)hipMemUnmap(base_ + first * kPageBytes, (end - first) * kPageBytes);
   // The device may go on reaching the old pages through these addresses
@@ -233,7 +230,7 @@ void Region::UnmapRun(std::size_t first, std::size_t end, bool held) {
   }
 }
 
-void Region::UnmapMarked(const std::vector<bool>& drop, bool held) {
+void Region::UnmapMarked(const std::vector<bool>& drop) {
   for (std::size_t p = 0; p < pages_.size();) {
     if (!drop[p] || !mapped_[p]) {
       ++p;
@@ -242,7 +239,7 @@ void Region::UnmapMarked(const std::vector<bool>& drop, bool held) {
     std::size_t end = p + 1;
     while (end < pages_.size() && drop[end] && mapped_[end])
       ++end;
-    UnmapRun(p, end, held);
+    UnmapRun(p, end);
     p = end;
   }
 }
@@ -330,12 +327,17 @@ std::shared_ptr<SharedPage> Region::Share(std::size_t page,
   return shared_[page];
 }
 
-bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
-                        std::string* error) {
+std::size_t Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
+                               std::string* error,
+                               std::chrono::steady_clock::duration* patience) {
   const auto& access = pool_->access();
   auto& ledger = StateLedger::Process();
   std::vector<hipMemGenericAllocationHandle_t> fresh(count);
   std::vector<bool> recycled(count, false);
+  // Kept until the copy ran: the other users may let go of the page. Made
+  // before any page is taken, and before the sources, so that an exception
+  // gives back their aliases before these let go of the pages they map.
+  std::vector<std::shared_ptr<SharedPage>> old(count);
   std::size_t acquired = 0;
   const auto give_back = [&] {
     for (std::size_t k = 0; k < acquired; ++k)
@@ -346,7 +348,7 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
     if (!pool_->Acquire(&fresh[acquired], &reused)) {
       give_back();
       SetError(error, "state memory exhausted");
-      return false;
+      return 0;
     }
     recycled[acquired] = reused;
   }
@@ -354,30 +356,26 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
   // addresses here take the new pages now. The copy itself, like a clear,
   // waits for the barrier: until then these addresses still reach the
   // shared pages.
-  std::vector<std::byte*> aliases(count, nullptr);
+  std::vector<PagePool::CopySource> sources;
   if (copy) {
-    std::size_t k = 0;
-    for (int attempt = 0;; ++attempt) {
-      for (; k < count; ++k)
-        if ((aliases[k] = pool_->AliasForCopy(pages_[first + k])) == nullptr)
-          break;
-      // No scratch address free: run what is queued, which unmaps the
-      // aliases of the copies it runs. These stay handed out.
-      if (k == count || attempt == 1 || !pool_->SettleBarrier())
-        break;
-    }
-    if (k != count) {
-      // Given back, they go at once, with any whose access failed: no copy
-      // read them, and this region holds their pages until then. As below,
-      // held until the caller's SettleRemaps().
-      for (std::size_t j = 0; j < k; ++j)
-        pool_->ReturnAlias(aliases[j], nullptr);
+    sources = pool_->AliasesForCopy(std::span(pages_).subspan(first, count),
+                                    patience);
+    if (sources.empty()) {
+      // Any it mapped came back: no copy read them, and this region holds
+      // their pages until they are unmapped, now.
       RemapBarrier::Hold();
       pool_->UnmapDoneAliases();
+      RemapBarrier::Release();
       give_back();
       SetError(error, kNotSettled);
-      return false;
+      return 0;
     }
+    // Fewer when too few scratch addresses could be had: stuck ones, also
+    // those the settle it ran made stuck, or others' still held once the
+    // wait ran out. The run goes on shorter.
+    for (std::size_t k = sources.size(); k < count; ++k)
+      pool_->Release(fresh[k]);
+    acquired = count = sources.size();
   }
   // Until the caller's SettleRemaps(): an unmap waits for device work in
   // flight, other threads' included.
@@ -387,9 +385,8 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
   bool ok = true;
   for (std::size_t k = 0; k < count; ++k) {
     const std::size_t p = first + k;
-    // Kept until the copy ran: the other users may let go of the page.
-    std::shared_ptr<SharedPage> old = std::move(shared_[p]);
-    old->RemoveRegion();
+    old[k] = std::move(shared_[p]);
+    old[k]->RemoveRegion();
     unmapped_at_[p] = stamp;
     if (hipMemMap(base_ + p * kPageBytes, kPageBytes, 0, fresh[k], 0) ==
         hipSuccess) {
@@ -397,21 +394,13 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
       written_here_[p] = true;
       shared_until_[p] = p * kPageBytes;
       ledger.AddMapped(kPageBytes);
-      auto* const address =
-          reinterpret_cast<std::byte*>(base_) + p * kPageBytes;
-      if (copy)
-        pool_->QueueCopy(address, aliases[k], std::move(old));
-      else if (recycled[k])
-        // Cleared like any recycled page: tile reads masked past a frontier
-        // must never meet NaN patterns.
-        pool_->QueueClear(address, kPageBytes);
       continue;
     }
     // The page stays unmapped; the rows from here on are no longer backed.
     ok = false;
     if (copy)
       // Its alias still maps the old page.
-      pool_->ReturnAlias(aliases[k], std::move(old));
+      sources[k].Return(std::move(old[k]));
     pool_->Release(fresh[k]);
     mapped_[p] = false;
     mapped_bytes_.fetch_sub(kPageBytes, std::memory_order_relaxed);
@@ -424,19 +413,34 @@ bool Region::ReplaceRun(std::size_t first, std::size_t count, bool copy,
   if (!ok) {
     (void)hipGetLastError();
     // The device may not reach the new pages: give them back, with the
-    // copies and clears queued into them. The rows from the first are no
-    // longer backed.
+    // aliases of their copies. The rows from the first are no longer backed.
+    for (std::size_t k = 0; k < sources.size(); ++k)
+      if (sources[k])
+        sources[k].Return(std::move(old[k]));
     std::vector<bool> drop(pages_.size(), false);
     for (std::size_t p = first; p < first + count; ++p)
       drop[p] = mapped_[p];
-    UnmapMarked(drop, true);
+    UnmapMarked(drop);
     (void)hipGetLastError();
     const std::size_t backed = std::min(backed_rows(), MappedPrefixRows());
     requested_rows_ = std::min(requested_rows_, backed);
     backed_rows_.store(backed, std::memory_order_release);
     SetError(error, "state page map failed");
+    return 0;
   }
-  return ok;
+  // Queued only now that the device may reach the new pages: another
+  // thread's SettleRemaps() may run the work at once.
+  for (std::size_t k = 0; k < count; ++k) {
+    auto* const address =
+        reinterpret_cast<std::byte*>(base_) + (first + k) * kPageBytes;
+    if (copy)
+      pool_->QueueCopy(address, std::move(sources[k]), std::move(old[k]));
+    else if (recycled[k])
+      // Cleared like any recycled page: tile reads masked past a frontier
+      // must never meet NaN patterns.
+      pool_->QueueClear(address, kPageBytes);
+  }
+  return count;
 }
 
 bool Region::SettleRemaps(std::string* error) {
@@ -458,6 +462,8 @@ bool Region::PrepareWrite(std::size_t first_row, std::size_t end_row,
   const std::size_t kept_bytes = kept_rows * shape_.row_bytes;
   const std::size_t end_byte = end_row * shape_.row_bytes;
   bool replaced = false;
+  // One wait for scratch addresses for the whole write, not one per run.
+  auto patience = std::chrono::steady_clock::duration(PagePool::kAliasWait);
   // Only regions whose pages belong to one segment each share any.
   for (std::size_t s = 0; shareable_ && s < shape_.segments; ++s) {
     const std::size_t start = s * stride_;
@@ -470,15 +476,24 @@ bool Region::PrepareWrite(std::size_t first_row, std::size_t end_row,
       }
       // One run of neighbours that are all copied or all cleared.
       const bool copy = p * kPageBytes < start + kept_bytes;
+      // Copy runs as long as the scratch addresses allow: fewer while some
+      // are stuck, which a settle within this write may make them.
+      const std::size_t copy_run =
+          copy ? std::max<std::size_t>(1, pool_->CopyRunLimit()) : 0;
       std::size_t end = p + 1;
       while (end < last && MustReplace(end, start + first_byte) &&
              (end * kPageBytes < start + kept_bytes) == copy &&
-             (!copy || end - p < PagePool::kScratchPages))
+             (!copy || end - p < copy_run))
         ++end;
-      if (!ReplaceRun(p, end - p, copy, error))
+      const std::size_t done = ReplaceRun(p, end - p, copy, error, &patience);
+      if (done == 0) {
+        // No SettleRemaps() follows a write that failed: the holds before
+        // its unmaps end here.
+        RemapBarrier::ReleaseAll();
         return false;
+      }
       replaced = true;
-      p = end;
+      p += done;
     }
   }
   if (replaced || shared_end_.load(std::memory_order_relaxed) <=
@@ -514,7 +529,7 @@ std::vector<bool> Region::Restore(
   if (dropped) {
     // As in ReplaceRun(): held until the caller's SettleRemaps().
     RemapBarrier::Hold();
-    UnmapMarked(drop, true);
+    UnmapMarked(drop);
   }
   const auto& access = pool_->access();
   // Dropped addresses get pages again as the restore's loads arrive: the
@@ -570,7 +585,7 @@ std::vector<bool> Region::Restore(
     // As above: held until the caller's SettleRemaps(), whose barrier then
     // also cleans these addresses for the loads.
     RemapBarrier::Hold();
-    UnmapMarked(refused, true);
+    UnmapMarked(refused);
     (void)hipGetLastError();
     remapped = true;
     for (std::size_t p = 0; p < std::min(adopted.size(), refused.size()); ++p)
@@ -604,7 +619,7 @@ void Region::TrimTo(std::size_t rows) {
   if (!released)
     return;
   RemapBarrier::Hold();
-  UnmapMarked(drop, true);
+  UnmapMarked(drop);
   RemapBarrier::Release();
   (void)hipGetLastError();
   requested_rows_ = std::min(requested_rows_, rows);
@@ -642,7 +657,7 @@ bool Region::MapPages(std::size_t rows, std::string* error, bool ahead) {
       // The pool's thread holds nothing back.
       if (!ahead)
         RemapBarrier::Hold();
-      UnmapMarked(unready, !ahead);
+      UnmapMarked(unready);
       if (!ahead)
         RemapBarrier::Release();
       (void)hipGetLastError();

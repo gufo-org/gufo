@@ -30,8 +30,11 @@ impl ProviderOptions {
             if parser.find(&option.name).is_some() {
                 continue;
             }
-            let (hint, kind): (&[u8], _) =
-                if option.boolean { (b"", Kind::ValueFlag) } else { (&option.hint, Kind::Bytes) };
+            let (hint, kind): (&[u8], _) = if option.boolean {
+                (b"BOOL", Kind::ValueFlag)
+            } else {
+                (&option.hint, Kind::Bytes)
+            };
             let index =
                 parser.add(b"", &option.name, hint, &option.description, b"Provider options", kind);
             options.push((index, option.clone()));
@@ -94,8 +97,8 @@ mod tests {
             [&b"--level="[..], b"--fast", b"--fast", b"--fast=no", b"--level=3"]
         );
         let help = String::from_utf8(parser.help()).unwrap();
-        assert!(help.contains(
-            "Provider options:\n      --fast                 Fast (a, b)\n      --level <N>            (b)\n"
-        ));
+        assert!(help.contains("Provider options:\n"), "{help}");
+        assert!(help.contains("--fast") && help.contains("Fast (a, b)"), "{help}");
+        assert!(help.contains("--level <N>") && help.contains("(b)"), "{help}");
     }
 }

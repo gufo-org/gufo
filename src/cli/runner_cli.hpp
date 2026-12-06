@@ -30,12 +30,23 @@ namespace gufo::cli {
 using ChatResultCallback =
     std::function<void(const server::TextGenerationBackend::Result&)>;
 
+/// A runner-only `gufo prompt` request on `backend`, streaming into `out`.
+/// Chat-template prompts retain their image bytes before the user text;
+/// raw prompts reject images because complete() accepts text only.
+server::TextGenerationBackend::Result RunPromptSession(
+    server::TextGenerationBackend& backend,
+    const ext::TextPromptOptions& options, std::ostream& out);
+
 /// The `gufo chat` conversation on `backend`: reads user turns from `in` until
 /// its end, /exit or /quit, streams each answer to `out` and keeps the answers
 /// (reasoning apart) in the history; `on_result` receives each answer.
 int RunChatSession(server::TextGenerationBackend& backend,
                    const ext::TextPromptOptions& options, std::istream& in,
                    std::ostream& out, const ChatResultCallback& on_result = {});
+
+/// Run the requested prefill and decode workloads on a loaded backend.
+void RunBenchSession(server::TextGenerationBackend& backend,
+                     const ext::TextBenchOptions& options, std::ostream& out);
 
 [[nodiscard]] int RunRunnerPrompt(const ext::TextPromptOptions& options,
                                   std::chrono::steady_clock::time_point start);

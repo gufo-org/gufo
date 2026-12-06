@@ -82,6 +82,112 @@ request decode rates. C1 cross-checks the single-user table.
 
 ![Multiple users, MTP](artifacts/charts/multi-mtp.svg)
 
+## DFlash2 against MTP (December 1, 2026)
+
+HTTP decode, gfx1151, UD-Q4_K_XL target; DFlash2 is incoai's Q4_K_M drafter,
+MTP the shared Q8_0 head on main `9ed257a7`. One matched run per cell. Eight chat prompts (code, prose,
+Italian, JSON, C++, math, rewrite, reasoning; thinking on), geometric mean of
+per-request decode tok/s; concurrent rows are the aggregate of each wave
+(`--sessions 8 --context 65536`: MTP does not fit eight 262,144-token
+sessions). Greedy outputs are identical across AR, MTP and DFlash2 in every
+cell.
+
+| Workload | AR | MTP | DFlash2 | DFlash2 vs MTP |
+| --- | ---: | ---: | ---: | ---: |
+| C1 greedy, 400 tokens | 31.9 | 63.11 | 66.55 | +5.4% |
+| C1 sampled (default), seeds 100 / 200 / 300 / 400 | | 56.7 / 57.9 / 55.4 / 58.7 | 61.9 / 67.2 / 61.2 / 64.3 | +11.3% (geomean) |
+| C4 greedy, 300 tokens (two waves) | | 75.5 / 82.4 | 86.6 / 87.3 | +10.1% |
+| C4 sampled, seed 9 (two waves) | | 66.6 / 70.4 | 88.6 / 76.3 | +20.3% |
+| C8 greedy, 300 tokens | 81.9 | 90.3 | 102.7 | +13.8% |
+| C8 sampled, seed 9 | | 81.7 | 99.9 | +22.2% |
+| C1 greedy, 8K shared context | | 62.85 | 65.24 | +3.8% |
+| C1 greedy, 30K shared context | | 62.21 | 62.47 | +0.4% |
+| C4 greedy, 30K (aggregate / per-request geomean) | | 83.1 / 24.3 | 86.0 / 28.0 | +3.5% / +15.2% |
+| 4 interleaved 3-turn chats, turn 1 / 2 / 3 | | 58.5 / 52.4 / 55.4 | 60.7 / 54.2 / 53.2 | +3.7% / +3.5% / −4.0% |
+| Copy prompts after 3K tokens of code (copy / code / edit, thinking on) | | 78.8 / 65.3 / 69.8 | 76.5 / 67.4 / 72.7 | +1.4% |
+| Verbatim copies, thinking off (raw / renamed), 800 tokens | | 194.5 / 164.4 | 186.6 / 156.9 | −4.3% |
+
+A verbatim copy of text more than 2,048 tokens back starts with a few
+cycles the drafter cannot predict (it sees the last 2,048 positions) until
+the prompt lookup's 12-token match takes over; MTP's head predicts them.
+Once a request's copies mostly fail, a new copy source must match 24
+tokens before it replaces the drafter's proposal (thinking-heavy copy
+prompts +5.5%). Sampled outputs differ between modes (the same distribution, different
+draws), so sampled cells compare different texts of the same prompts; a
+single seed moves by up to ±7%.
+
+A C1 greedy cycle spends 93% of its time in verification (37.0 / 41.7 /
+45.9 / 50.0 / 53.5 / 58.3 / 63.0 ms for 2..8 rows), 2.2 ms proposing seven
+tokens (drafter layers 1.4 ms, the draft-vocabulary Q2_K shortlist 0.4 ms,
+the rest small kernels), 0.24 ms injecting the kept rows and about 0.2 ms in
+host gaps; MTP pays about 4.8 ms per proposal. At 30K tokens verification
+costs only about 1 ms more. Eight sessions share a 5.6 ms draft pass (3.3%
+of their cycle), and a verification of n sessions costs 31.6 (1) .. 95.5
+(8) ms plus about 4.2 ms per further row. Read at full DRAM bandwidth the
+drafter's 377 MB per cycle would take 1.6 ms: at most 2% is left in the
+drafter. Where MTP leads (follow-up turns that rework earlier answers), its
+full-context head accepts more of its drafts (for example 69% against 51%
+in the third turn of the JSON chat).
+
+### Round 4 (December 1, 2026)
+
+Same harness, prompts and settings, against the build of the table above
+(`41683779`). Block verification decides each sampled block jointly (+1.6
+points of kept drafts); batched decode passes chain their recurrent state
+instead of storing it (and its first-row snapshot) every pass; ungated
+batched projections take one matrix launch per 32 rows. Greedy outputs are
+byte-identical in every greedy cell.
+
+| Workload | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| C1 greedy | 66.54 | 66.60 | flat |
+| C1 sampled, seeds 100 / 200 / 300 / 400 | 62.0 / 67.2 / 61.2 / 64.2 | 64.4 / 65.4 / 63.7 / 68.6 | +3.0% (geomean) |
+| C2 greedy (sum of four waves) | 298.3 | 305.8 | +2.5% |
+| C2 sampled, seed 9 (sum of four waves) | 295.1 | 291.4 | −1.2% |
+| C4 sampled, seed 9 (two waves) | 85.1 / 76.3 | 93.2 / 87.5 | +11.9% |
+| C8 greedy | 103.3 | 107.4 | +4.0% |
+| MTP C8 greedy | 89.8 | 95.9 | +6.7% |
+
+The sampled concurrent cells compare different draws of the same prompts. At
+C8 a pass of 23.8 rows takes 147 ms: routed experts 95 ms (at the
+distinct-expert byte floor), dense projections and head 40 ms (about twice
+their byte floor at 24 rows; at 1-8 rows the vector kernels are at it),
+recurrent layers 8.6 ms and attention 3.4 ms.
+
+Width-policy replays of full-width traces (every draft verified) put the
+calibrated policy within 1% of the best fixed gate and 16% below a perfect
+predictor; faster-forgetting calibrations, per-position calibration and cost
+scaling were all within ±0.5%. Proposal temperatures 0.5x and 0.7x the
+request's lowered sampled acceptance from 62% to 53-57%; 1.25x and 1.5x
+did not raise it. Restoring the cached drafter window gained
+3–4% on interleaved chats' later turns and nothing measurable on single
+deep prompts. Capturing the drafter's proposal as a HIP graph did not change
+C1 speed (65.57 against 65.55): the GPU is not launch bound there.
+
+## Short repeated cycles (December 3, 2026)
+
+Raw `/v1/completions`, greedy, `ignore_eos`, 256 tokens: `buffer = [` +
+`"0, "` × 300 continues with `0, 0, ...` and `seq = [` + `"1, 2, "` × 200
+with `1, 2, ...`. The newest, longest match of a short cycle is one period
+back, and copies stopped at the end of the committed history: one period a
+cycle, too short for the copy-first gate (3 tokens) or a wide copy. A greedy
+copy now continues past the history from the chain and its own proposals
+(the repetition's period); sampled copies stay within the prompt. Decode
+tok/s (second run, cached prompt), main → change:
+
+| Prompt | MTP cycles | MTP | DFlash2 cycles | DFlash2 |
+| --- | --- | --- | --- | --- |
+| `0, ` cycle | 83 → 10 | 66.8 → 208.2 | 32 → 10 | 122.3 → 208.9 |
+| `1, 2, ` cycle | 43 → 10 | 103.8 → 205.6 | 42 → 10 | 105.0 → 206.2 |
+
+With MTP and 8 sessions (`--context 16384`), 512 tokens per user of the two
+cycles and `'abab...`, aggregate tok/s went from 66.2 / 91.7 / 136.3 to
+220.8 / 211.2 / 247.9 at C1 / C4 / C8. Outputs are identical in every cell.
+Code continuation, a 584-space prompt, a dash line, a counted colour list
+and three chat prompts (code, verbatim copy, table) keep the same cycles,
+outputs and timings in both modes; `tests/functional/prompt_lookup.py`
+passes with MTP and DFlash2.
+
 ## Loading time
 
 C1, context capacity 262144, MTP. Cold target/sidecar files to HTTP readiness.

@@ -492,19 +492,31 @@ PlatformFile ReopenUnbuffered(PlatformFile file) noexcept {
 PlatformFile ReopenRandomReadFile(PlatformFile file, bool& direct) noexcept {
   direct = false;
 #if defined(_WIN32)
-  if (!FileValid(file))
-    return kInvalidFile;
   // NTFS serializes non-cached reads while another range of the file is
   // mapped. Cached overlapped reads preserve concurrency; their cached pages
   // remain reclaimable rather than part of the model's resident weights.
+  return ReopenCachedRandomReadFile(file);
+#else
+  const auto reopened = ReopenUnbuffered(file);
+  direct = FileValid(reopened);
+  return reopened;
+#endif
+}
+
+PlatformFile ReopenCachedRandomReadFile(PlatformFile file) noexcept {
+  if (!FileValid(file))
+    return kInvalidFile;
+#if defined(_WIN32)
   HANDLE reopened =
       ReOpenFile(static_cast<HANDLE>(file), GENERIC_READ,
                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                  FILE_FLAG_RANDOM_ACCESS | FILE_FLAG_OVERLAPPED);
   return reopened == INVALID_HANDLE_VALUE ? kInvalidFile : reopened;
 #else
-  const auto reopened = ReopenUnbuffered(file);
-  direct = FileValid(reopened);
+  const auto path = "/proc/self/fd/" + std::to_string(file);
+  const int reopened = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (reopened >= 0)
+    (void)posix_fadvise(reopened, 0, 0, POSIX_FADV_RANDOM);
   return reopened;
 #endif
 }

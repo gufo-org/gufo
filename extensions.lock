@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "extensions": [
+    "deepseek41flash",
     "deepseek_v4_flash",
     "embedding_gemma2",
     "inkling2",
@@ -11,6 +12,7 @@
     "qwen3_reranker",
     "qwen3_tts",
     "qwen38_flash_next",
+    "qwen4_35b_a3b",
     "qwen_image_21"
   ]
 }

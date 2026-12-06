@@ -54,8 +54,8 @@ the generated extension registry, not a direct link.
 ## The link-graph guard
 
 `gufo_serving` (`src/serving/text/`: the text scheduler, runner, cache facade and
-inference backend), `gufo_http` and `gufo_serve_launch` (`src/serving/launch/`,
-`gufo serve` after parsing) are the serving tier. Nothing below them may link
+inference backend), `gufo_http` and `gufo_serve_launch` (`src/serving/launch/`
+and each context's `*_serve_launch.cpp`, `gufo serve` after parsing) are the serving tier. Nothing below them may link
 them. `cmake/TargetGraph.cmake` writes `build/<dir>/gufo-link-graph.json`
 at the end of a configure with `BUILD_TESTING=ON`, listing the transitive
 `INTERFACE_LINK_LIBRARIES` of `gufo_core`, `gufo_cache`, `gufo_cache_hip`,
@@ -70,7 +70,9 @@ This is CTest `extension_link_graph_gate`. It fails when a protected target
 reaches `gufo_serving` or `gufo_http`, or when a protected target is missing
 from the report. Only the HIP-only targets (`gufo_hip_host`, `gufo_cache_hip`,
 `gufo_ext_hip`, `gufo_deepseek_v4_flash`, `gufo_qwen_kernels`) may be absent,
-and only in a build without HIP.
+and only in a build without HIP. The library of an extension that
+`GUFO_EXTENSIONS` excludes is listed as `unselected`; core and family libraries
+never are.
 
 `gufo_serving` links `gufo_ext_runtime`, `gufo_logging`, `gufo_core`,
 `gufo_cache`, `gufo_sched` and, with HIP, `gufo_cache_hip` and `hip::host`. It

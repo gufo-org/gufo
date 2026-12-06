@@ -24,14 +24,15 @@ const STREAM_CHANNEL_CAPACITY: usize = 4;
 
 const SSE_PING: &[u8] = b": ping\n\n";
 
-/// Shared cancellation flag observed by C++ handlers via `is_cancelled`.
+/// Shared cancellation flag. The transport and its observers own Arc refs.
+#[derive(Default)]
 pub struct GufoHttpCancel {
-    cancelled: Arc<AtomicBool>,
+    cancelled: AtomicBool,
 }
 
 impl GufoHttpCancel {
-    pub(crate) fn new(cancelled: Arc<AtomicBool>) -> Self {
-        Self { cancelled }
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -87,7 +88,7 @@ pub(crate) enum ResponseBody {
         heartbeat: Option<Pin<Box<Sleep>>>,
         heartbeat_interval: Duration,
         on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
-        cancel: Arc<AtomicBool>,
+        cancel: Arc<GufoHttpCancel>,
         done: bool,
         yielded_chunk: bool,
         pending_abort: bool,
@@ -98,7 +99,7 @@ impl Drop for ResponseBody {
     fn drop(&mut self) {
         if let Self::Stream { cancel, done, .. } = self {
             if !*done {
-                cancel.store(true, Ordering::Release);
+                cancel.cancel();
             }
         }
     }
@@ -214,7 +215,7 @@ pub struct GufoHttpResponder {
     upgrade: Option<OnUpgrade>,
     runtime: Handle,
     shutdown: watch::Receiver<bool>,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<GufoHttpCancel>,
     is_head: bool,
     force_close: bool,
     sse_heartbeat_interval: Duration,
@@ -227,7 +228,7 @@ impl GufoHttpResponder {
         upgrade: Option<OnUpgrade>,
         runtime: Handle,
         shutdown: watch::Receiver<bool>,
-        cancel: Arc<AtomicBool>,
+        cancel: Arc<GufoHttpCancel>,
         is_head: bool,
         force_close: bool,
         sse_heartbeat_interval: Duration,
@@ -390,7 +391,7 @@ struct PendingStreamHead {
     chunk_rx: Option<mpsc::Receiver<StreamItem>>,
     heartbeat_interval: Duration,
     on_heartbeat: Arc<Mutex<Option<HeartbeatCallback>>>,
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<GufoHttpCancel>,
 }
 
 /// Active streaming response handle owned by the C++ handler during

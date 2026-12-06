@@ -30,10 +30,11 @@ SENTINELS = ["--zz-parity-a", "--zz-parity-b"]
 RERECORD = ("If the change is intended, re-run cli_parity.py --record and "
             "review the fixture diff.")
 
-# Each ArgParser table reached from main.cpp. `serve` is the leading-option
-# pre-scan in serve.cpp; the others are the parsers themselves.
+# Each clap command line of src/cli/dispatch. `serve` is the leading-option
+# pre-scan in src/cli/dispatch/src/serve/mod.rs; the others are the parsers
+# themselves.
 COMMANDS = ["prompt", "chat", "bench", "eval", "video", "transcribe", "speak",
-            "decide", "probe"]
+            "decide", "probe", "diagnose"]
 MODALITIES = ["llm", "video", "tts", "asr", "image", "embedding", "decision",
               "rerank"]
 PARSERS = {name: [name] for name in COMMANDS}
@@ -43,6 +44,8 @@ PARSERS.update({f"serve-{m}": ["serve", m] for m in MODALITIES})
 # Options a parser registers from the extension selection and the providers
 # available at run time; the same goldens must pass on every build.
 PROVIDER_BLOCK = re.compile(r"(?m)^Provider options:\n(?:.+\n)*\n")
+# clap prints the block last, so it can also end the text.
+PROVIDER_TAIL = re.compile(r"\n\nProvider options:\n(?:.+\n)*\Z")
 OPTION_ROW = re.compile(
     r"^  (?:(-[A-Za-z0-9])(?:, (--[A-Za-z0-9][\w-]*))?|    (--[A-Za-z0-9][\w-]*))"
     r"(?: <([^>]*)>)?(?:\s+(.*))?$")
@@ -56,7 +59,7 @@ CORPUS = {"integer": INTEGER_CORPUS, "float": FLOAT_CORPUS,
 
 
 def strip_provider_options(text):
-    return PROVIDER_BLOCK.sub("", text)
+    return PROVIDER_TAIL.sub("\n", PROVIDER_BLOCK.sub("", text))
 
 
 def option_rows(help_text):
@@ -163,12 +166,16 @@ def fetch_helps(runner):
     return helps
 
 
+INTEGER_REASONS = ("not an unsigned integer", "not an unsigned 32-bit integer",
+                   "not a 32-bit integer", "not an integer", "not a non-negative integer")
+
+
 def classify(stderr):
-    if "Invalid integer in list for" in stderr:
+    if "Invalid integer in list for" in stderr or "Invalid token counts for" in stderr:
         return "integer-list"
-    if "Invalid integer for" in stderr:
+    if any(f"': {reason}" in stderr for reason in INTEGER_REASONS):
         return "integer"
-    if "Invalid float for" in stderr:
+    if "': not a number" in stderr:
         return "float"
     return "other"
 

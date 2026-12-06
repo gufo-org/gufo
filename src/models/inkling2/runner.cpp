@@ -862,7 +862,7 @@ public:
       throw std::logic_error("Inkling 2 Mini prefill has no input");
     const std::size_t consumed = std::min<std::size_t>(
         {prompt.size() - offset, std::max<std::size_t>(max_input_tokens, 1),
-         kMaxStepTokens});
+         engine_->NextPass(prompt.size() - offset)});
     const auto ids = ToIds(prompt.subspan(offset, consumed));
     // Layered prefill: the host asks for `groups` groups of visits with a
     // decode round between.
@@ -924,7 +924,7 @@ public:
       return std::nullopt;
     const std::size_t consumed = std::min<std::size_t>(
         {prompt.size() - offset, std::max<std::size_t>(max_input_tokens, 1),
-         kMaxStepTokens});
+         engine_->NextPass(prompt.size() - offset)});
     if (!engine_->CanCaptureInPass(offset, consumed, boundary))
       return std::nullopt;
     return engine_->PrefillCheckpointScratchBytes();
@@ -943,7 +943,7 @@ public:
           "invalid Inkling 2 Mini in-pass checkpoint request");
     const std::size_t consumed = std::min<std::size_t>(
         {prompt.size() - offset, std::max<std::size_t>(max_input_tokens, 1),
-         kMaxStepTokens});
+         engine_->NextPass(prompt.size() - offset)});
     for (std::size_t i = 0; i < boundaries.size(); ++i) {
       if ((i > 0 && boundaries[i] <= boundaries[i - 1]) ||
           !engine_->CanCaptureInPass(offset, consumed, boundaries[i]))
@@ -2243,7 +2243,6 @@ public:
   }
 
 private:
-  static constexpr std::size_t kMaxStepTokens = 4096;
   static constexpr std::size_t kVisionDim = 2304;
   static constexpr int kLowDetailMaxSide = 512;
   static constexpr std::size_t kVisionScratchBytes = std::size_t{1} << 30;

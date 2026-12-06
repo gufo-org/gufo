@@ -27,7 +27,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/video_api.hpp"
-#include "src/serving/vision/video_jobs.hpp"
+#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/video_api_reference.hpp"
 
 void minimax_h3_register(gufo::ext::Registry&);

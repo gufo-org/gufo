@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "name": "qwen4_35b_a3b",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "entry": "qwen4_35b_a3b_register",
+  "registration_target": "gufo_qwen4_35b_a3b",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "providers": [
+    {
+      "id": "qwen4-35b-a3b-q4",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:qwen4exp"
+      ],
+      "model_ids": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "speculative": [
+        "mtp"
+      ],
+      "target": "gufo_qwen4_35b_a3b_hip",
+      "entry": "qwen4_35b_a3b_provider_register",
+      "serving": {
+        "draft_options": {
+          "mtp": "--mtp-model"
+        }
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "qwen4-35b-a3b-q4",
+      "provider": "qwen4-35b-a3b-q4",
+      "license": "apache-2.0",
+      "description": "Qwen4 35B-A3B, UD-Q4_K_XL GGUF",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+          },
+          "include": [
+            "UD-Q4_K_XL/*"
+          ],
+          "entry": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+        },
+        {
+          "role": "mtp",
+          "option": "--mtp-model",
+          "install": "optional",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+          },
+          "include": [
+            "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [
+    {
+      "name": "--mtp-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "help": "MTP draft model path for speculative decoding"
+    }
+  ],
+  "targets": {
+    "gufo_qwen4_35b_a3b": {
+      "requires": []
+    },
+    "gufo_qwen4_35b_a3b_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "qwen4_35b_a3b_probe_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  },
+  "vendored_paths": [],
+  "docs": {
+    "title": "Qwen4 35B-A3B",
+    "inputs": "Sharded Q4 GGUF; text/images",
+    "guide": "docs/models/qwen4-35b-a3b.md"
+  },
+  "tests": [
+    {
+      "target": "qwen4_35b_a3b_probe_test",
+      "ctest": "qwen4_35b_a3b\\.probe",
+      "check_pr": true,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "qwen4_35b_a3b"
+  ],
+  "functional": "functional/"
+}

@@ -13,6 +13,10 @@ and family code never includes a model header.
 | `config` | `gufo_qwen_config` | static (CPU) | `ExtractQwenConfig`: Qwen GGUF configuration extraction and structural validation. Reaches no HIP. | Qwen 27B, text (chat-template shape check), `prompt` |
 | `text` | `gufo_qwen_text` | static (CPU) | Tokenizer and bounded deterministic ChatML template. | Qwen 27B, Flash-Next, Qwen-Image-2.1 |
 | `kernels` | `gufo_qwen_kernels` | static (HIP) | Shared Qwen HIP operators: `ops.hpp`, `ops/` launcher interfaces and the kernel translation units. | Qwen 27B, Flash-Next, Qwen3-TTS |
+| `qwen4exp_mmq` | `gufo_qwen_qwen4exp_mmq` | static (HIP) | Vendored llama.cpp quantized GEMM/GEMV tier of the `qwen4exp` architecture: Q8_0 dense, Q4_K/Q5_K/Q5_1/Q8_0 routed experts and the Q6_K dense head, behind the C adapter `qwen4exp_mmq.h`. Uses no other family library; linked directly, not through `gufo::qwen_family`. See [`VENDOR.md`](qwen4exp_mmq/VENDOR.md). | Flash-Next, Qwen4-35B-A3B |
+| `qwen4exp_model` | `gufo_qwen_qwen4exp_model` | static (CPU) | Host model layer of the `qwen4exp` architecture: `Config` and its kernel `Geometry` (`kKnownGeometries`), YaRN RoPE scaling, GGUF weight binding, the PLE n-gram table, and `ModelTraits`, the interface each model derives from to override the shared defaults (geometry, names, state ABI and continuation tags, chat dialect, MTP cost table, sampling defaults, MTP file lookup, draft prefix, accepted configs and weights). `gufo_qwen_qwen4exp_reference` (EXCLUDE_FROM_ALL) adds the float32 CPU reference. | Flash-Next, Qwen4-35B-A3B |
+| `qwen4exp_kernels` | `gufo_qwen_qwen4exp_kernels` | interface (HIP) | Header-only `qwen4exp` HIP kernels templated on `Geometry`, and `Qwen4expOps`, the per-launch table a model builds from `DefaultOps<G>()` and may override per entry. Holds the fused decode hyper-connection mixer today. | Flash-Next, Qwen4-35B-A3B |
+| `qwen4exp_engine` | `gufo_qwen_qwen4exp_engine` | static (HIP) | The shared `qwen4exp` engine: ROCm executor, device model and kernels, sessions and speculative decoding (MTP, DFlash2, n-gram copies), the serving runner with its continuation adapter, and the bench/prompt/chat drivers. A model binds it with its `ModelTraits` and `Qwen4expOps` (`ModelOptions::traits`/`ops`, `CreateQwen4expTextRunner`). `gufo_qwen_qwen4exp_engine_host` holds the HIP-free continuation layout and identity. Built only when a model links it. | Flash-Next, Qwen4-35B-A3B |
 | `vision` | `gufo_qwen_vision` | static | Vision encoder, device image input, image prompt expansion and image cache. | Qwen 27B, Flash-Next |
 | `npu` | `gufo_qwen_npu` | static | Qwen3 dense-stack NPU runtimes over `src/platform/npu`: `Qwen3Decoder` (one decode token per dispatch) and `Qwen3Prefill`, with their IRON designs in `npu/kernels/` (`qwen3dec`, `qwen3pre`). Uses no other family library. | Qwen3-ASR, Qwen3-TTS |
 | `bench` | `gufo_kernel_bench_support` | static | Kernel benchmark statistics and JSON report for `gufo-kernel-bench` (`kernel_bench_main.cpp`, built with the tools). Built only for tests and tools. | `gufo-kernel-bench`, `kernel_bench_test` |
@@ -29,7 +33,13 @@ control_tokens   hip_common
    (Qwen 27B model, src/models/qwen)
 ```
 
-`npu` stands apart: it uses only `gufo_core`'s NPU runtime. `bench` sits on
+`npu` stands apart: it uses only `gufo_core`'s NPU runtime. `qwen4exp_mmq` also
+stands apart: it is vendored code with no family dependency.
+`qwen4exp_model` uses `text`, `vision` (the CPU reference's image
+prompt) and `draft_vocab`; `qwen4exp_kernels` uses `qwen4exp_model`;
+`qwen4exp_engine` uses all three `qwen4exp_*` libraries and the shared
+`kernels`, `hip_common`, `text`, `vision`, `draft_vocab` and `control_tokens`.
+Its tests are in [`tests/families/qwen/qwen4exp/`](../../../tests/families/qwen/qwen4exp/). `bench` sits on
 `hip_common` and `kernels` and is not part of `gufo::qwen_family`.
 
 ## Public extension library

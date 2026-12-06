@@ -5,6 +5,7 @@
 #include <atomic>
 #include <barrier>
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,21 @@ struct Directory {
   }
   ~Directory() { fs::remove_all(path); }
 };
+// Overwrites one byte of a payload file in place. The store skips the
+// checksum of a file it verified while its inode, size, mtime and ctime are
+// unchanged, and Linux stamps those times from a coarse clock, so a write in
+// the same tick as the file's last change can leave them all equal. Moving
+// mtime forward makes the store check the file again.
+void Corrupt(const fs::path& path, std::streamoff offset = 0,
+             char byte = '\xff') {
+  {
+    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
+    file.seekp(offset);
+    file.put(byte);
+  }
+  fs::last_write_time(path,
+                      fs::last_write_time(path) + std::chrono::seconds(1));
+}
 struct Guard final : MutationGuard {
   void BeforeOverwrite(ComponentId, Rows, Rows) override {}
   void BeforeRelease(ComponentId, Rows, Rows) noexcept override {}
@@ -174,11 +190,7 @@ void PrefetchDoesNotValidateOrAdmitPayload() {
       disk.ReadPayload(*snapshot, false, payload, staging, [](auto, auto) {});
   assert(!read.verification_cached && read.bytes == payload.bytes);
   disk.PrefetchPayload(*snapshot, false, payload, payload.bytes);
-  {
-    std::fstream corrupt(dir.path / "v2/chunks" / DiskFileName(payload.file),
-                         std::ios::in | std::ios::out | std::ios::binary);
-    corrupt.put('\xff');
-  }
+  Corrupt(dir.path / "v2/chunks" / DiskFileName(payload.file));
   bool invalid = false;
   try {
     (void)disk.ReadPayload(*snapshot, false, payload, staging,
@@ -215,11 +227,7 @@ void RestoreGroupsAdjacentFilesWithinStaging() {
   // The second file of a group must still validate independently. No partial
   // group, nor an earlier successful group, may leave partially restored state.
   const auto file = fixture.manifest.components[0].chunks[3].file;
-  {
-    std::fstream corrupt(dir.path / "v2/chunks" / DiskFileName(file),
-                         std::ios::in | std::ios::out | std::ios::binary);
-    corrupt.put('\xff');
-  }
+  Corrupt(dir.path / "v2/chunks" / DiskFileName(file));
   TransferTiming failed;
   assert(!streams.Restore({1}, fixture.manifest.compatibility, fixture.adapter,
                           *destination, failed));
@@ -290,11 +298,7 @@ void RestoreReadsGroupsInParallel() {
   }
   // A corrupt file in a later group fails after earlier groups were copied.
   const auto file = fixture.manifest.components[0].chunks[7].file;
-  {
-    std::fstream corrupt(dir.path / "v2/chunks" / DiskFileName(file),
-                         std::ios::in | std::ios::out | std::ios::binary);
-    corrupt.put('\xff');
-  }
+  Corrupt(dir.path / "v2/chunks" / DiskFileName(file));
   auto destination = fixture.adapter.CreateSlot(fixture.guard);
   TransferTiming failed;
   std::optional<std::pair<bool, DiskFileId>> reported;
@@ -330,12 +334,7 @@ void RestoreReadsLargeFilesInPieces() {
     assert(fixture.adapter.RecurrentHash(*destination) == fixture.hash);
   }
   const auto file = fixture.manifest.components[0].chunks[5].file;
-  {
-    std::fstream corrupt(dir.path / "v2/chunks" / DiskFileName(file),
-                         std::ios::in | std::ios::out | std::ios::binary);
-    corrupt.seekp(9);
-    corrupt.put('\xff');
-  }
+  Corrupt(dir.path / "v2/chunks" / DiskFileName(file), 9);
   auto destination = fixture.adapter.CreateSlot(fixture.guard);
   TransferTiming failed;
   std::optional<std::pair<bool, DiskFileId>> reported;
@@ -477,11 +476,7 @@ void RoundTripAndFailures() {
     assert(!disk.Retire({1}));
   }
   const auto path = dir.path / "v2/chunks" / DiskFileName(Id(1));
-  {
-    std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
-    char corrupt = 99;
-    file.write(&corrupt, 1);
-  }
+  Corrupt(path, 0, 99);
   {
     // Resolving an unspecified checksum must still attest the existing file;
     // a new durable checkpoint cannot hide corruption in a shared chunk.

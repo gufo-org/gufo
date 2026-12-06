@@ -1,352 +1,209 @@
 #include "src/runtime/sampling/sampling.hpp"
 
+#include <gufo/logit_sampler.h>
+
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <condition_variable>
+#include <cstddef>
 #include <limits>
-#include <mutex>
+#include <new>
 #include <random>
 #include <stdexcept>
-#include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
-#include "src/runtime/sampling/sampling_logit_row.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
+
+// The numeric work runs in the Rust crate in logit_sampler/ (see
+// include/gufo/logit_sampler.h); this file keeps the request state: history,
+// penalty counts, the grammar, the reasoning budget and the RNG state.
 
 namespace gufo::sampling {
 namespace {
 
-struct Candidate {
-  TokenId token;
-  double logit;
+// The C structs mirror the C++ value types, so spans cross as they are.
+static_assert(sizeof(TokenPenalty) == sizeof(GufoSamplingPenalty) &&
+              offsetof(TokenPenalty, token) ==
+                  offsetof(GufoSamplingPenalty, token) &&
+              offsetof(TokenPenalty, generated_count) ==
+                  offsetof(GufoSamplingPenalty, generated_count) &&
+              offsetof(TokenPenalty, repeated) ==
+                  offsetof(GufoSamplingPenalty, repeated));
+static_assert(sizeof(Probability) == sizeof(GufoSamplingProbability) &&
+              offsetof(Probability, token) ==
+                  offsetof(GufoSamplingProbability, token) &&
+              offsetof(Probability, value) ==
+                  offsetof(GufoSamplingProbability, value));
+static_assert(sizeof(TokenLogprob) == sizeof(GufoSamplingLogprob) &&
+              offsetof(TokenLogprob, token) ==
+                  offsetof(GufoSamplingLogprob, token) &&
+              offsetof(TokenLogprob, logprob) ==
+                  offsetof(GufoSamplingLogprob, logprob));
+static_assert(sizeof(LogitCandidate) == sizeof(GufoSamplingCandidate) &&
+              offsetof(LogitCandidate, token) ==
+                  offsetof(GufoSamplingCandidate, token) &&
+              offsetof(LogitCandidate, value) ==
+                  offsetof(GufoSamplingCandidate, value));
+
+[[nodiscard]] GufoSamplingConfig RowConfig(const SamplingConfig& config) {
+  return {
+      .temperature = config.temperature,
+      .top_k = config.top_k,
+      .top_p = config.top_p,
+      .min_p = config.min_p,
+      .min_keep = config.min_keep,
+      .repeat_penalty = config.repeat_penalty,
+      .frequency_penalty = config.frequency_penalty,
+      .presence_penalty = config.presence_penalty,
+  };
+}
+
+[[nodiscard]] const GufoSamplingPenalty* Penalties(
+    std::span<const TokenPenalty> penalties) {
+  return reinterpret_cast<const GufoSamplingPenalty*>(penalties.data());
+}
+
+[[nodiscard]] const GufoSamplingProbability* Entries(
+    std::span<const Probability> entries) {
+  return reinterpret_cast<const GufoSamplingProbability*>(entries.data());
+}
+
+[[nodiscard]] GufoSamplingProbability* Entries(std::span<Probability> entries) {
+  return reinterpret_cast<GufoSamplingProbability*>(entries.data());
+}
+
+/// Throws the public API's exception type and message for each failure.
+void Check(GufoSamplingStatus status) {
+  switch (status) {
+    case GUFO_SAMPLING_OK:
+      return;
+    case GUFO_SAMPLING_NO_FINITE_LOGITS:
+      throw std::runtime_error("logit distribution contains no finite values");
+    case GUFO_SAMPLING_NON_FINITE_PENALTY:
+      throw std::runtime_error(
+          "sampling penalties produced a non-finite logit");
+    case GUFO_SAMPLING_SOFTMAX_FAILED:
+      throw std::runtime_error("logit softmax normalization failed");
+    case GUFO_SAMPLING_EMPTY_DISTRIBUTION:
+      throw std::logic_error("sampling distribution is empty");
+    case GUFO_SAMPLING_FILTERS_REMOVED_EVERY:
+      throw std::runtime_error("sampling filters removed every token");
+    case GUFO_SAMPLING_EMPTY_INPUT:
+      throw std::invalid_argument("sampling distribution cannot be empty");
+    case GUFO_SAMPLING_MALFORMED:
+      throw std::invalid_argument("sampling distribution is malformed");
+    case GUFO_SAMPLING_NO_PROBABILITY:
+      throw std::invalid_argument("sampling distribution has no probability");
+    case GUFO_SAMPLING_SPARSE_MALFORMED:
+      throw std::invalid_argument("sparse probability row is malformed");
+    case GUFO_SAMPLING_SPARSE_INVALID:
+      throw std::invalid_argument(
+          "sparse probability row contains an invalid value");
+    case GUFO_SAMPLING_TARGET_NON_FINITE:
+      throw std::runtime_error("non-finite target logits");
+    case GUFO_SAMPLING_TARGET_NO_FINITE:
+      throw std::runtime_error("target logits contain no finite values");
+    case GUFO_SAMPLING_LOGPROB_SELECTION:
+      throw std::invalid_argument("invalid logprob selection");
+    case GUFO_SAMPLING_COMPACT_TOKEN:
+      throw std::invalid_argument("invalid compact token ID");
+    case GUFO_SAMPLING_OUT_OF_MEMORY:
+      throw std::bad_alloc();
+    case GUFO_SAMPLING_MISSING_RNG:
+      throw std::invalid_argument("sampling requires RNG state");
+    case GUFO_SAMPLING_INTERNAL:
+      break;
+  }
+  throw std::logic_error("token sampler internal failure");
+}
+
+/// A caller's entry vector as a C output. An exception from appending is
+/// recorded and rethrown by Finish after Rust returns.
+struct EntrySink {
+  explicit EntrySink(std::vector<Probability>* target) : entries(target) {}
+  EntrySink(const EntrySink&) = delete;
+  EntrySink& operator=(const EntrySink&) = delete;
+
+  [[nodiscard]] const GufoSamplingOutput* get() const { return &output; }
+
+  /// Rethrows a grammar query's failure (`query`), then an append failure,
+  /// then the call's status.
+  void Finish(GufoSamplingStatus status,
+              const core::ffi::CallbackFailure* query = nullptr) const {
+    if (query != nullptr)
+      query->Rethrow();
+    failure.Rethrow();
+    Check(status);
+  }
+
+  static bool Append(void* context, const GufoSamplingProbability* entries,
+                     std::size_t len) noexcept {
+    return core::ffi::Call<EntrySink>(context, false, [&](EntrySink& sink) {
+      const auto* first = reinterpret_cast<const Probability*>(entries);
+      sink.entries->insert(sink.entries->end(), first, first + len);
+      return true;
+    });
+  }
+
+  std::vector<Probability>* entries;
+  core::ffi::CallbackFailure failure;
+  GufoSamplingOutput output{.context = this, .append = Append};
 };
 
-[[nodiscard]] bool IsBetterCandidate(const Candidate& left,
-                                     const Candidate& right) noexcept {
-  if (left.logit == right.logit) {
+/// The grammar queried token by token; after `lazy_limit` queries (0 for
+/// never) the sampler builds the state's whole mask through `BuildMask` and
+/// reads it directly.
+struct GrammarQuery {
+  const TokenConstraint& constraint;
+  const JsonConstraint::State& state;
+  std::size_t lazy_limit;
+  std::shared_ptr<const std::vector<std::uint8_t>> mask{};
+  core::ffi::CallbackFailure failure{};
+
+  static bool Allows(void* context, std::uint32_t token) noexcept {
+    return core::ffi::Call<GrammarQuery>(
+        context, false, [&](GrammarQuery& query) {
+          return query.constraint.vocabulary->Allows(*query.constraint.grammar,
+                                                     query.state, token);
+        });
+  }
+
+  static bool BuildMask(void* context, const std::uint8_t** data,
+                        std::size_t* len) noexcept {
+    return core::ffi::Call<GrammarQuery>(
+        context, false, [&](GrammarQuery& query) {
+          query.mask = query.constraint.Allowed(query.state);
+          *data = query.mask->data();
+          *len = query.mask->size();
+          return true;
+        });
+  }
+};
+
+/// `mask` when there is one, else the grammar through `query`.
+[[nodiscard]] GufoSamplingAllowed Allowed(const std::vector<std::uint8_t>* mask,
+                                          GrammarQuery* query) {
+  if (mask != nullptr)
+    return {.mask = mask->data(),
+            .mask_len = mask->size(),
+            .context = nullptr,
+            .allows = nullptr,
+            .lazy_limit = 0,
+            .build_mask = nullptr};
+  return {.mask = nullptr,
+          .mask_len = 0,
+          .context = query,
+          .allows = GrammarQuery::Allows,
+          .lazy_limit = query->lazy_limit,
+          .build_mask = GrammarQuery::BuildMask};
+}
+
+[[nodiscard]] bool IsBetterProbability(const Probability& left,
+                                       const Probability& right) noexcept {
+  if (left.value == right.value) {
     return left.token < right.token;
   }
-  return left.logit > right.logit;
-}
-
-[[nodiscard]] std::size_t MinimumKept(const SamplingConfig& config,
-                                      std::size_t size) {
-  return std::min(size, std::max<std::size_t>(config.min_keep, 1));
-}
-
-void SortCandidates(std::vector<Candidate>* candidates) {
-  std::ranges::sort(*candidates, IsBetterCandidate);
-}
-
-/// A few threads that share one element-wise pass over a logit row with the
-/// caller. Every element is computed by the same code as in a serial pass,
-/// so the values do not depend on who computes them. The caller starts at
-/// once and the workers take chunks as they wake (they sleep between rows);
-/// one row at a time, a second caller runs its pass alone.
-class RowWorkers {
-public:
-  static RowWorkers& Get() {
-    static RowWorkers workers;
-    return workers;
-  }
-
-  /// body(first, end) over [0, size) in chunks.
-  template<typename Body>
-  void Run(std::size_t size, Body&& body) {
-    std::unique_lock<std::mutex> owner(owner_, std::try_to_lock);
-    if (!owner.owns_lock() || threads_.empty() || size < 2 * kChunk) {
-      body(0, size);
-      return;
-    }
-    // on its own cache lines: every chunk taken writes it
-    struct alignas(128) Next {
-      std::atomic<std::size_t> value{0};
-    } cursor;
-    std::atomic<std::size_t>& next = cursor.value;
-    const auto share = [&] {
-      for (;;) {
-        const std::size_t first = next.fetch_add(kChunk);
-        if (first >= size)
-          return;
-        body(first, std::min(size, first + kChunk));
-      }
-    };
-    using Share = decltype(share);
-    {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      invoke_ = [](const void* self) { (*static_cast<const Share*>(self))(); };
-      argument_ = &share;
-      open_ = true;
-      ++generation_;
-    }
-    wake_.notify_all();
-    share();
-    // Workers that wake from here on find the row closed.
-    std::unique_lock<std::mutex> lock(mutex_);
-    open_ = false;
-    done_.wait(lock, [&] { return active_ == 0; });
-  }
-
-private:
-  static constexpr std::size_t kChunk = 8192;
-
-  RowWorkers() {
-    const unsigned cores = std::thread::hardware_concurrency();
-    const unsigned count = cores >= 16  ? 7
-                           : cores >= 8 ? 3
-                           : cores >= 4 ? 1
-                                        : 0;
-    for (unsigned i = 0; i < count; ++i)
-      threads_.emplace_back([this] { Work(); });
-  }
-  ~RowWorkers() {
-    {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      stop_ = true;
-    }
-    wake_.notify_all();
-    for (auto& thread : threads_)
-      thread.join();
-  }
-
-  void Work() {
-    std::uint64_t seen = 0;
-    std::unique_lock<std::mutex> lock(mutex_);
-    for (;;) {
-      wake_.wait(lock, [&] { return stop_ || generation_ != seen; });
-      if (stop_)
-        return;
-      seen = generation_;
-      if (!open_)
-        continue;
-      const auto invoke = invoke_;
-      const void* argument = argument_;
-      ++active_;
-      lock.unlock();
-      invoke(argument);
-      lock.lock();
-      if (--active_ == 0)
-        done_.notify_one();
-    }
-  }
-
-  std::mutex owner_;
-  std::mutex mutex_;
-  std::condition_variable wake_, done_;
-  std::vector<std::thread> threads_;
-  void (*invoke_)(const void*){nullptr};
-  const void* argument_{nullptr};
-  std::size_t active_{0};
-  std::uint64_t generation_{0};
-  bool open_{false};
-  bool stop_{false};
-};
-
-/// SamplerState::LinearDistribution(logits).Sample(rng) without the list of
-/// candidates: the same weights (each exp from the same operands), their sum
-/// taken in token order, the same quotients subtracted from the same uniform
-/// in token order, and no draw when a single token keeps a non-zero
-/// probability. `adjust` applies the penalties (LinearDistribution's
-/// AdjustedLogit) when `penalized`. The exps are spread over a few threads;
-/// the buffer of weights belongs to the calling thread.
-template<typename Adjust>
-[[nodiscard]] TokenId SampleLinearRow(std::span<const float> logits,
-                                      float temperature, float min_p,
-                                      bool penalized, Adjust&& adjust,
-                                      std::uint64_t* rng_state) {
-  constexpr double kSkipped = -std::numeric_limits<double>::infinity();
-  thread_local std::vector<double> buffer;
-  const std::size_t size = logits.size();
-  buffer.resize(size);
-  double* const weight = buffer.data();
-  double maximum = -std::numeric_limits<double>::infinity();
-  std::size_t finite = 0;
-  if (penalized) {
-    for (std::size_t i = 0; i < size; ++i) {
-      if (!std::isfinite(logits[i])) {
-        weight[i] = kSkipped;  // not a candidate: its weight below is zero
-        continue;
-      }
-      const double value = adjust(static_cast<TokenId>(i), logits[i]);
-      if (!std::isfinite(value))
-        throw std::runtime_error(
-            "sampling penalties produced a non-finite logit");
-      maximum = std::max(maximum, value);
-      weight[i] = value;
-      ++finite;
-    }
-  } else {
-    // The maximum of the finite entries does not depend on the order they
-    // are compared in (nor on taking it before widening), so eight
-    // independent chains take it.
-    constexpr std::size_t kChains = 8;
-    float best[kChains];
-    std::size_t count[kChains] = {};
-    std::ranges::fill(best, -std::numeric_limits<float>::infinity());
-    const auto entry = [&](std::size_t i, std::size_t chain) {
-      const float logit = logits[i];
-      const bool ok = std::abs(logit) <= std::numeric_limits<float>::max();
-      const float value = ok ? logit : -std::numeric_limits<float>::infinity();
-      best[chain] = value > best[chain] ? value : best[chain];
-      count[chain] += ok;
-    };
-    std::size_t i = 0;
-    for (; i + kChains <= size; i += kChains)
-      for (std::size_t chain = 0; chain < kChains; ++chain)
-        entry(i + chain, chain);
-    for (; i < size; ++i)
-      entry(i, 0);
-    for (std::size_t chain = 0; chain < kChains; ++chain) {
-      maximum = std::max(maximum, static_cast<double>(best[chain]));
-      finite += count[chain];
-    }
-  }
-  if (finite == 0)
-    throw std::runtime_error("logit distribution contains no finite values");
-  const double threshold =
-      min_p > 0 ? maximum + static_cast<double>(temperature) *
-                                std::log(static_cast<double>(min_p))
-                : -std::numeric_limits<double>::infinity();
-  RowWorkers::Get().Run(size, [&](std::size_t first, std::size_t end) {
-    for (std::size_t i = first; i < end; ++i) {
-      // a skipped entry (-inf) is below every threshold or has exp(-inf) = 0
-      const double value =
-          penalized ? weight[i]
-          : std::abs(logits[i]) <= std::numeric_limits<float>::max()
-              ? static_cast<double>(logits[i])
-              : kSkipped;
-      weight[i] =
-          value >= threshold ? std::exp((value - maximum) / temperature) : 0;
-    }
-  });
-  double total = 0;
-  for (std::size_t i = 0; i < size; ++i)
-    total += weight[i];
-  if (!(total > 0) || !std::isfinite(total))
-    throw std::runtime_error("logit softmax normalization failed");
-  // The distribution keeps the tokens whose quotient is not zero.
-  std::size_t first = size, second = size;
-  for (std::size_t i = 0; i < size; ++i) {
-    if (weight[i] / total == 0)
-      continue;
-    if (first == size) {
-      first = i;
-    } else {
-      second = i;
-      break;
-    }
-  }
-  if (first == size)
-    throw std::logic_error("sampling distribution is empty");
-  if (second == size)
-    return static_cast<TokenId>(first);
-  double sample = gufo::sampling::Uniform(rng_state);
-  std::size_t last = first;
-  for (std::size_t i = first; i < size; ++i) {
-    const double value = weight[i] / total;
-    if (value == 0)
-      continue;
-    sample -= value;
-    if (sample < 0.0)
-      return static_cast<TokenId>(i);
-    last = i;
-  }
-  return static_cast<TokenId>(last);
-}
-
-[[nodiscard]] std::vector<double> SoftmaxWeights(
-    std::span<const Candidate> candidates, double temperature) {
-  if (candidates.empty()) {
-    throw std::runtime_error("sampling filters removed every token");
-  }
-  const double maximum = candidates.front().logit;
-  std::vector<double> weights;
-  weights.reserve(candidates.size());
-  double sum = 0.0;
-  for (const auto& candidate : candidates) {
-    const double weight = std::exp((candidate.logit - maximum) / temperature);
-    weights.push_back(weight);
-    sum += weight;
-  }
-  if (!(sum > 0.0) || !std::isfinite(sum)) {
-    throw std::runtime_error("logit softmax normalization failed");
-  }
-  for (double& weight : weights) {
-    weight /= sum;
-  }
-  return weights;
-}
-
-void ApplyPenalties(std::vector<Candidate>* candidates,
-                    const SamplingConfig& config,
-                    std::span<const TokenPenalty> penalties) {
-  if (penalties.empty())
-    return;
-  for (auto& candidate : *candidates) {
-    const auto found = std::ranges::lower_bound(penalties, candidate.token, {},
-                                                &TokenPenalty::token);
-    if (found != penalties.end() && found->token == candidate.token)
-      candidate.logit = Penalize(candidate.logit, config, *found);
-  }
-}
-
-void ApplyTopK(std::vector<Candidate>* candidates,
-               const SamplingConfig& config) {
-  if (config.top_k <= 0) {
-    SortCandidates(candidates);
-    return;
-  }
-  const auto configured = static_cast<std::size_t>(config.top_k);
-  const std::size_t keep =
-      std::min(candidates->size(),
-               std::max(configured, MinimumKept(config, candidates->size())));
-  if (keep < candidates->size()) {
-    std::partial_sort(candidates->begin(),
-                      candidates->begin() + static_cast<std::ptrdiff_t>(keep),
-                      candidates->end(), IsBetterCandidate);
-  } else {
-    SortCandidates(candidates);
-  }
-  candidates->resize(keep);
-}
-
-void ApplyTopP(std::vector<Candidate>* candidates,
-               const SamplingConfig& config) {
-  if (config.top_p >= 1.0F || candidates->size() <= 1) {
-    return;
-  }
-  const auto probabilities =
-      SoftmaxWeights(*candidates, static_cast<double>(config.temperature));
-  const std::size_t minimum = MinimumKept(config, candidates->size());
-  double cumulative = 0.0;
-  std::size_t keep = 0;
-  while (keep < candidates->size()) {
-    cumulative += probabilities[keep];
-    ++keep;
-    if (keep >= minimum && cumulative >= static_cast<double>(config.top_p)) {
-      break;
-    }
-  }
-  candidates->resize(keep);
-}
-
-void ApplyMinP(std::vector<Candidate>* candidates,
-               const SamplingConfig& config) {
-  if (config.min_p <= 0.0F || candidates->size() <= 1) {
-    return;
-  }
-  const double threshold = static_cast<double>(config.temperature) *
-                           std::log(static_cast<double>(config.min_p));
-  const double maximum = candidates->front().logit;
-  std::size_t keep = 0;
-  while (keep < candidates->size() &&
-         candidates->at(keep).logit - maximum >= threshold) {
-    ++keep;
-  }
-  keep = std::max(keep, MinimumKept(config, candidates->size()));
-  candidates->resize(std::min(keep, candidates->size()));
+  return left.value > right.value;
 }
 
 [[nodiscard]] std::uint64_t InitialRngState(std::int64_t seed) {
@@ -358,102 +215,6 @@ void ApplyMinP(std::vector<Candidate>* candidates,
          static_cast<std::uint64_t>(random_device());
 }
 
-/// Leading candidates whose softmax mass first reaches `target`, at least
-/// `minimum`; all of them when it never does.
-[[nodiscard]] std::size_t TopPKeep(std::span<const Probability> sorted,
-                                   double temperature, std::size_t minimum,
-                                   double target) {
-  const double maximum = sorted.front().value;
-  double cumulative = 0.0;
-  std::size_t keep = 0;
-  while (keep < sorted.size()) {
-    cumulative += std::exp((sorted[keep].value - maximum) / temperature);
-    ++keep;
-    if (keep >= minimum && cumulative >= target)
-      break;
-  }
-  return keep;
-}
-
-// Returns how many leading candidates the top-p filter keeps: the shortest
-// prefix whose softmax mass reaches top_p times the full-vocabulary sum. On
-// return the first `keep` entries of `scratch` are those candidates in order.
-// The full-vocabulary sum is first bracketed by a cheap approximation; the
-// exact sequential sum is computed only when the bracket cannot decide the
-// keep count.
-[[nodiscard]] std::size_t SelectTopP(const LogitRow& row,
-                                     const SamplingConfig& config,
-                                     std::vector<Probability>* scratch) {
-  const double top_p = static_cast<double>(config.top_p);
-  const double temperature = config.temperature;
-  const std::size_t vocabulary = row.size();
-  const auto keep_for = [&](double low,
-                            double high) -> std::optional<std::size_t> {
-    constexpr std::size_t kInitialCandidates = 64;
-    std::size_t limit = std::min(
-        vocabulary, std::max(kInitialCandidates,
-                             std::max<std::size_t>(config.min_keep, 1)));
-    for (;;) {
-      row.Collect(limit, scratch, /*sorted=*/false);
-      auto& candidates = *scratch;
-      if (candidates.size() <= 1)
-        return candidates.size();
-      const std::size_t minimum = MinimumKept(config, candidates.size());
-      double maximum = 0.0;
-      double cumulative = 0.0;
-      double last = 1.0;
-      std::size_t keep_low = 0;
-      std::size_t keep_high = 0;
-      // Sort only as far as the scan needs, in chunks that double: the keep
-      // count is usually far below the candidate count.
-      std::size_t sorted = 0;
-      while (sorted < candidates.size() && keep_high == 0) {
-        const std::size_t chunk_end =
-            std::min(candidates.size(), std::max<std::size_t>(sorted * 2, 64));
-        const auto first = candidates.begin();
-        if (chunk_end < candidates.size())
-          std::nth_element(first + static_cast<std::ptrdiff_t>(sorted),
-                           first + static_cast<std::ptrdiff_t>(chunk_end),
-                           candidates.end(), IsBetterProbability);
-        std::sort(first + static_cast<std::ptrdiff_t>(sorted),
-                  first + static_cast<std::ptrdiff_t>(chunk_end),
-                  IsBetterProbability);
-        if (sorted == 0)
-          maximum = candidates.front().value;
-        for (std::size_t i = sorted; i < chunk_end && keep_high == 0; ++i) {
-          last = std::exp((candidates[i].value - maximum) / temperature);
-          cumulative += last;
-          if (i + 1 < minimum)
-            continue;
-          if (keep_low == 0 && cumulative >= top_p * low)
-            keep_low = i + 1;
-          if (cumulative >= top_p * high)
-            keep_high = i + 1;
-        }
-        sorted = chunk_end;
-      }
-      if (keep_high != 0)
-        return keep_low == keep_high ? std::optional(keep_high) : std::nullopt;
-      if (candidates.size() < limit || limit >= vocabulary)
-        return keep_low == 0 ? std::optional(candidates.size()) : std::nullopt;
-      // Every further candidate adds at most `last`, which bounds how many
-      // more are needed.
-      const double more = (top_p * high - cumulative) / last;
-      limit = std::min(
-          vocabulary,
-          std::max(limit * 8,
-                   limit + static_cast<std::size_t>(std::min(
-                               more, static_cast<double>(vocabulary)))));
-    }
-  };
-  if (const auto approximate = row.ApproxSoftmaxSum()) {
-    if (const auto keep = keep_for(approximate->low, approximate->high))
-      return *keep;
-  }
-  const double sum = row.ExactSoftmaxSum();
-  return *keep_for(sum, sum);
-}
-
 }  // namespace
 
 std::optional<TokenLogprobs> CollectLogprobs(
@@ -463,50 +224,18 @@ std::optional<TokenLogprobs> CollectLogprobs(
     return std::nullopt;
   if (*count > 20 || selected >= logits.size())
     throw std::invalid_argument("invalid logprob selection");
-  double maximum = -std::numeric_limits<double>::infinity();
-  for (const float value : logits) {
-    if (std::isnan(value) || value == INFINITY)
-      throw std::runtime_error("non-finite target logits");
-    maximum = std::max(maximum, static_cast<double>(value));
-  }
-  if (!std::isfinite(maximum))
-    throw std::runtime_error("target logits contain no finite values");
-  double sum = 0;
-  for (const float value : logits)
-    sum += std::exp(static_cast<double>(value) - maximum);
-  const double log_sum = std::log(sum);
-  const auto entry = [&](TokenId token) {
-    return TokenLogprob{
-        token, (static_cast<double>(logits[token]) - maximum) - log_sum};
-  };
-  TokenLogprobs result{.selected = entry(selected)};
-  if (*count) {
-    std::vector<TokenId> ids(logits.size());
-    for (std::size_t i = 0; i < ids.size(); ++i)
-      ids[i] = static_cast<TokenId>(i);
-    const auto size = std::min<std::size_t>(*count, ids.size());
-    std::partial_sort(
-        ids.begin(), ids.begin() + size, ids.end(), [&](TokenId a, TokenId b) {
-          return logits[a] == logits[b] ? a < b : logits[a] > logits[b];
-        });
-    result.top.reserve(size);
-    for (std::size_t i = 0; i < size; ++i)
-      result.top.push_back(entry(ids[i]));
-  }
+  if (logits.size() > std::numeric_limits<TokenId>::max())
+    throw std::invalid_argument("invalid sampling vocabulary size");
+  GufoSamplingLogprob chosen{};
+  GufoSamplingLogprob top[20]{};
+  std::size_t top_len = 0;
+  Check(gufo_sampling_logprobs(logits.data(), logits.size(), selected, *count,
+                               &chosen, top, &top_len));
+  TokenLogprobs result{.selected = {chosen.token, chosen.logprob}, .top = {}};
+  result.top.reserve(top_len);
+  for (std::size_t i = 0; i < top_len; ++i)
+    result.top.push_back({top[i].token, top[i].logprob});
   return result;
-}
-
-double Penalize(double logit, const SamplingConfig& config,
-                const TokenPenalty& penalty) {
-  if (penalty.repeated && config.repeat_penalty != 1.0F) {
-    logit = logit <= 0 ? logit * config.repeat_penalty
-                       : logit / config.repeat_penalty;
-  }
-  logit -=
-      static_cast<double>(config.frequency_penalty) * penalty.generated_count;
-  if (penalty.generated_count != 0)
-    logit -= config.presence_penalty;
-  return logit;
 }
 
 void SamplingConfig::Validate() const {
@@ -579,42 +308,19 @@ bool SamplerState::CanSelectArgmax(TokenId token,
 
 SamplingDistribution::SamplingDistribution(std::vector<Probability> entries)
     : entries_(std::move(entries)) {
-  if (entries_.empty()) {
-    throw std::invalid_argument("sampling distribution cannot be empty");
-  }
-  std::unordered_set<TokenId> tokens;
-  double sum = 0.0;
-  for (const auto& entry : entries_) {
-    if (!std::isfinite(entry.value) || entry.value < 0.0 ||
-        !tokens.insert(entry.token).second) {
-      throw std::invalid_argument("sampling distribution is malformed");
-    }
-    sum += entry.value;
-  }
-  if (!(sum > 0.0) || !std::isfinite(sum)) {
-    throw std::invalid_argument("sampling distribution has no probability");
-  }
-  for (auto& entry : entries_) {
-    entry.value /= sum;
-  }
-  std::erase_if(entries_, [](const auto& entry) { return entry.value == 0; });
-  std::ranges::sort(entries_,
-                    [](const Probability& left, const Probability& right) {
-                      if (left.value == right.value) {
-                        return left.token < right.token;
-                      }
-                      return left.value > right.value;
-                    });
+  std::size_t kept = 0;
+  Check(gufo_sampling_normalize(Entries(std::span(entries_)), entries_.size(),
+                                &kept));
+  entries_.resize(kept);
 }
 
 SamplingDistribution::SamplingDistribution(std::vector<Probability> entries,
                                            double total)
     : entries_(std::move(entries)) {
-  if (!(total > 0) || !std::isfinite(total))
-    throw std::runtime_error("logit softmax normalization failed");
-  for (auto& entry : entries_)
-    entry.value /= total;
-  std::erase_if(entries_, [](const auto& entry) { return entry.value == 0; });
+  std::size_t kept = 0;
+  Check(gufo_sampling_normalize_total(Entries(std::span(entries_)),
+                                      entries_.size(), total, &kept));
+  entries_.resize(kept);
 }
 
 std::span<const Probability> SamplingDistribution::entries() const noexcept {
@@ -642,55 +348,22 @@ double SamplingDistribution::probability(TokenId token) const noexcept {
 }
 
 TokenId SamplingDistribution::Sample(std::uint64_t* rng_state) const {
-  if (entries_.empty()) {
-    throw std::logic_error("sampling distribution is empty");
-  }
-  if (entries_.size() == 1) {
-    return entries_.front().token;
-  }
-  double sample = gufo::sampling::Uniform(rng_state);
-  for (const auto& entry : entries_) {
-    sample -= entry.value;
-    if (sample < 0.0) {
-      return entry.token;
-    }
-  }
-  return entries_.back().token;
+  TokenId token = 0;
+  Check(gufo_sampling_sample(Entries(std::span(entries_)), entries_.size(),
+                             rng_state, &token));
+  return token;
 }
 
 TokenId SamplingDistribution::SampleResidual(
     std::span<const TokenId> candidate_ids,
     std::span<const float> candidate_probabilities,
     std::uint64_t* rng_state) const {
-  if (candidate_ids.size() != candidate_probabilities.size()) {
-    throw std::invalid_argument("sparse probability row is malformed");
-  }
-  std::unordered_map<TokenId, double> draft;
-  for (std::size_t index = 0; index < candidate_ids.size(); ++index) {
-    const float probability_value = candidate_probabilities[index];
-    if (!std::isfinite(probability_value) || probability_value < 0.0F) {
-      throw std::invalid_argument(
-          "sparse probability row contains an invalid value");
-    }
-    draft[candidate_ids[index]] += static_cast<double>(probability_value);
-  }
-
-  std::vector<Probability> residual;
-  residual.reserve(entries_.size());
-  double sum = 0.0;
-  for (const auto& entry : entries_) {
-    const auto found = draft.find(entry.token);
-    const double q = found == draft.end() ? 0.0 : found->second;
-    const double value = std::max(entry.value - q, 0.0);
-    if (value > 0.0) {
-      residual.push_back({.token = entry.token, .value = value});
-      sum += value;
-    }
-  }
-  if (!(sum > 0.0) || !std::isfinite(sum)) {
-    return Sample(rng_state);
-  }
-  return SamplingDistribution(std::move(residual), sum).Sample(rng_state);
+  TokenId token = 0;
+  Check(gufo_sampling_sample_residual(
+      Entries(std::span(entries_)), entries_.size(), candidate_ids.data(),
+      candidate_ids.size(), candidate_probabilities.data(),
+      candidate_probabilities.size(), rng_state, &token));
+  return token;
 }
 
 static SamplingDistribution DistributionWithPenalties(
@@ -704,37 +377,12 @@ static SamplingDistribution DistributionWithPenalties(
       static_cast<std::size_t>(std::numeric_limits<TokenId>::max())) {
     throw std::invalid_argument("logit distribution exceeds token ID range");
   }
-
-  std::vector<Candidate> candidates;
-  candidates.reserve(logits.size());
-  for (std::size_t index = 0; index < logits.size(); ++index) {
-    if (std::isfinite(logits[index])) {
-      candidates.push_back({
-          .token = static_cast<TokenId>(index),
-          .logit = static_cast<double>(logits[index]),
-      });
-    }
-  }
-  if (candidates.empty()) {
-    throw std::runtime_error("logit distribution contains no finite values");
-  }
-
-  ApplyPenalties(&candidates, config, penalties);
-  ApplyTopK(&candidates, config);
-  if (config.temperature == 0.0F) {
-    return SamplingDistribution(
-        {{.token = candidates.front().token, .value = 1.0}});
-  }
-  ApplyTopP(&candidates, config);
-  ApplyMinP(&candidates, config);
-  const auto probabilities =
-      SoftmaxWeights(candidates, static_cast<double>(config.temperature));
+  const auto row_config = RowConfig(config);
   std::vector<Probability> entries;
-  entries.reserve(candidates.size());
-  for (std::size_t index = 0; index < candidates.size(); ++index) {
-    entries.push_back(
-        {.token = candidates[index].token, .value = probabilities[index]});
-  }
+  EntrySink sink(&entries);
+  sink.Finish(gufo_sampling_build_distribution(
+      &row_config, logits.data(), logits.size(), Penalties(penalties),
+      penalties.size(), sink.get()));
   return SamplingDistribution(std::move(entries));
 }
 
@@ -788,38 +436,6 @@ SamplerState::SamplerState(SamplingConfig config,
   RebuildPenaltyCounts();
 }
 
-SamplerState::SamplerState(const SamplerState& other)
-    : config_(other.config_),
-      constraint_state_(other.constraint_state_),
-      constraint_mask_(other.constraint_mask_),
-      constraint_restricts_(other.constraint_restricts_),
-      history_(other.history_),
-      penalty_counts_(other.penalty_counts_),
-      rng_state_(other.rng_state_),
-      pending_sample_(other.pending_sample_),
-      reasoning_phase_(other.reasoning_phase_),
-      reasoning_remaining_(other.reasoning_remaining_),
-      reasoning_forced_(other.reasoning_forced_) {}
-
-SamplerState& SamplerState::operator=(const SamplerState& other) {
-  if (this == &other) {
-    return *this;
-  }
-  config_ = other.config_;
-  constraint_state_ = other.constraint_state_;
-  constraint_mask_ = other.constraint_mask_;
-  constraint_restricts_ = other.constraint_restricts_;
-  history_ = other.history_;
-  penalty_counts_ = other.penalty_counts_;
-  candidate_scratch_.clear();
-  rng_state_ = other.rng_state_;
-  pending_sample_ = other.pending_sample_;
-  reasoning_phase_ = other.reasoning_phase_;
-  reasoning_remaining_ = other.reasoning_remaining_;
-  reasoning_forced_ = other.reasoning_forced_;
-  return *this;
-}
-
 SamplerState SamplerState::WithoutConstraint() const {
   auto copy = *this;
   copy.config_.constraint.reset();
@@ -869,14 +485,11 @@ std::vector<float> SamplerState::ConstrainedLogits(
       (ids.empty() && logits.size() != mask->size()))
     throw std::invalid_argument(
         "JSON constraint vocabulary differs from logits");
+  if (logits.size() > std::numeric_limits<TokenId>::max())
+    throw std::invalid_argument("invalid sampling vocabulary size");
   std::vector<float> masked(logits.begin(), logits.end());
-  for (std::size_t i = 0; i < masked.size(); ++i) {
-    const auto token = ids.empty() ? i : ids[i];
-    if (token >= mask->size())
-      throw std::invalid_argument("invalid compact token ID");
-    if (!(*mask)[token])
-      masked[i] = -std::numeric_limits<float>::infinity();
-  }
+  Check(gufo_sampling_mask_logits(masked.data(), masked.size(), ids.data(),
+                                  ids.size(), mask->data(), mask->size()));
   return masked;
 }
 
@@ -1060,21 +673,13 @@ SamplingDistribution SamplerState::Distribution(
   const bool needs_floor = config_.min_p > 0 && config_.min_keep > 1;
   if (config_.top_k == 0 && config_.top_p == 1 && !needs_floor)
     return LinearDistribution(logits);
-  auto working = *this;
-  working.PrepareSelected(logits);
-  return working.SelectedDistribution();
-}
-
-SamplingDistribution SamplerState::SelectedDistribution() {
-  auto& candidates = candidate_scratch_;
-  const double maximum = candidates.front().value;
-  double total = 0;
-  for (auto& candidate : candidates) {
-    candidate.value =
-        std::exp((candidate.value - maximum) / config_.temperature);
-    total += candidate.value;
-  }
-  return SamplingDistribution(std::move(candidates), total);
+  const auto row_config = RowConfig(config_);
+  SamplingDistribution distribution;
+  EntrySink sink(&distribution.entries_);
+  sink.Finish(gufo_sampling_selected_distribution(
+      &row_config, logits.data(), logits.size(), Penalties(penalty_counts_),
+      penalty_counts_.size(), sink.get()));
+  return distribution;
 }
 
 SamplingDistribution SamplerState::DistributionFromCandidates(
@@ -1082,29 +687,15 @@ SamplingDistribution SamplerState::DistributionFromCandidates(
   config_.Validate();
   if (config_.temperature <= 0 || config_.top_k <= 0 || NeedsConstraintMask())
     throw std::invalid_argument("compact target requires unconstrained top-k");
-  auto working = *this;
-  auto& candidates = working.candidate_scratch_;
-  candidates.reserve(logits.size());
-  for (const auto& candidate : logits) {
-    if (!std::isfinite(candidate.value))
-      continue;
-    const double adjusted = AdjustedLogit(candidate.token, candidate.value);
-    if (!std::isfinite(adjusted))
-      throw std::runtime_error(
-          "sampling penalties produced a non-finite logit");
-    candidates.push_back({candidate.token, adjusted});
-  }
-  if (candidates.empty())
-    throw std::runtime_error("logit distribution contains no finite values");
-  const auto keep =
-      std::min(candidates.size(),
-               std::max<std::size_t>(
-                   config_.top_k, std::max<std::size_t>(config_.min_keep, 1)));
-  std::partial_sort(candidates.begin(), candidates.begin() + keep,
-                    candidates.end(), IsBetterProbability);
-  candidates.resize(keep);
-  working.FilterSelected();
-  return working.SelectedDistribution();
+  const auto row_config = RowConfig(config_);
+  SamplingDistribution distribution;
+  EntrySink sink(&distribution.entries_);
+  sink.Finish(gufo_sampling_candidate_distribution(
+      &row_config,
+      reinterpret_cast<const GufoSamplingCandidate*>(logits.data()),
+      logits.size(), Penalties(penalty_counts_), penalty_counts_.size(),
+      sink.get()));
+  return distribution;
 }
 
 std::optional<SamplingDistribution> SamplerState::TryDistributionFromCandidates(
@@ -1120,60 +711,24 @@ std::optional<SamplingDistribution> SamplerState::TryDistributionFromCandidates(
     return DistributionFromCandidates(logits);
   if (unpenalized_count == 0 || logits.size() < unpenalized_count)
     return std::nullopt;
-  const std::size_t keep =
-      std::max<std::size_t>(static_cast<std::size_t>(config_.top_k),
-                            std::max<std::size_t>(config_.min_keep, 1));
-  bool saw_empty = false;
-  double floor_logit = std::numeric_limits<double>::infinity();
-  for (std::size_t i = 0; i < unpenalized_count; ++i) {
-    if (logits[i].token == UINT32_MAX || !std::isfinite(logits[i].value)) {
-      saw_empty = true;
-      break;
-    }
-    floor_logit = std::min(floor_logit, static_cast<double>(logits[i].value));
-  }
-  if (saw_empty)
-    floor_logit = -std::numeric_limits<double>::infinity();
-  const auto& vocab = *config_.constraint->vocabulary;
-  const auto& grammar = *config_.constraint->grammar;
-  const std::uint8_t* mask_data =
-      constraint_mask_ ? constraint_mask_->data() : nullptr;
-  const std::size_t mask_size = constraint_mask_ ? constraint_mask_->size() : 0;
-  auto working = *this;
-  auto& candidates = working.candidate_scratch_;
-  candidates.clear();
-  candidates.reserve(std::min<std::size_t>(logits.size(), 128));
-  for (const auto& c : logits) {
-    if (c.token == UINT32_MAX || !std::isfinite(c.value))
-      continue;
-    if (c.token >= vocab.size())
-      throw std::invalid_argument("invalid compact token ID");
-    const double adjusted = penalty_counts_.empty()
-                                ? static_cast<double>(c.value)
-                                : AdjustedLogit(c.token, c.value);
-    if (!saw_empty && std::isfinite(adjusted) && adjusted <= floor_logit)
-      continue;
-    const bool allowed =
-        mask_data != nullptr
-            ? (c.token < mask_size && mask_data[c.token] != 0)
-            : vocab.Allows(grammar, constraint_state_, c.token);
-    if (!allowed)
-      continue;
-    if (!std::isfinite(adjusted))
-      throw std::runtime_error(
-          "sampling penalties produced a non-finite logit");
-    candidates.push_back({c.token, adjusted});
-  }
-  if (candidates.empty() || (!saw_empty && candidates.size() < keep))
+  GrammarQuery query{.constraint = *config_.constraint,
+                     .state = constraint_state_,
+                     .lazy_limit = 0};
+  const auto allowed = Allowed(constraint_mask_.get(), &query);
+  const auto row_config = RowConfig(config_);
+  SamplingDistribution distribution;
+  EntrySink sink(&distribution.entries_);
+  bool proven = false;
+  const auto status = gufo_sampling_constrained_candidate_distribution(
+      &row_config,
+      reinterpret_cast<const GufoSamplingCandidate*>(logits.data()),
+      logits.size(), unpenalized_count, config_.constraint->vocabulary->size(),
+      Penalties(penalty_counts_), penalty_counts_.size(), &allowed, &proven,
+      sink.get());
+  sink.Finish(status, &query.failure);
+  if (!proven)
     return std::nullopt;
-  const auto final_keep = std::min(candidates.size(), keep);
-  std::partial_sort(
-      candidates.begin(),
-      candidates.begin() + static_cast<std::ptrdiff_t>(final_keep),
-      candidates.end(), IsBetterProbability);
-  candidates.resize(final_keep);
-  working.FilterSelected();
-  return working.SelectedDistribution();
+  return distribution;
 }
 
 SamplingDistribution SamplerState::DistributionConstrainedTopK(
@@ -1181,78 +736,23 @@ SamplingDistribution SamplerState::DistributionConstrainedTopK(
   config_.Validate();
   if (logits.empty() || logits.size() > std::numeric_limits<TokenId>::max())
     throw std::invalid_argument("invalid sampling vocabulary size");
-  const auto& vocab = *config_.constraint->vocabulary;
-  const auto& grammar = *config_.constraint->grammar;
-  if (logits.size() != vocab.size())
+  if (logits.size() != config_.constraint->vocabulary->size())
     throw std::invalid_argument(
         "JSON constraint vocabulary differs from logits");
-  const std::size_t limit = std::min(
-      logits.size(),
-      std::max<std::size_t>(static_cast<std::size_t>(config_.top_k),
-                            std::max<std::size_t>(config_.min_keep, 1)));
-  auto working = *this;
-  auto& heap = working.candidate_scratch_;
-  heap.clear();
-  heap.reserve(limit);
-  std::shared_ptr<const std::vector<std::uint8_t>> mask = constraint_mask_;
-  std::size_t allows_calls = 0;
-  const auto is_allowed = [&](TokenId token) {
-    if (mask)
-      return (*mask)[token] != 0;
-    if (++allows_calls > 512) {
-      mask = config_.constraint->Allowed(constraint_state_);
-      return (*mask)[token] != 0;
-    }
-    return vocab.Allows(grammar, constraint_state_, token);
-  };
-  auto penalty = penalty_counts_.begin();
-  for (std::size_t begin = 0; begin < logits.size(); begin += kSkipBlock) {
-    const std::size_t end = std::min(begin + kSkipBlock, logits.size());
-    while (penalty != penalty_counts_.end() && penalty->token < begin)
-      ++penalty;
-    if (heap.size() == limit &&
-        (penalty == penalty_counts_.end() || penalty->token >= end)) {
-      const float maximum = BlockMaximum(logits.subspan(begin, end - begin));
-      if (static_cast<double>(maximum) <= heap.front().value)
-        continue;
-    }
-    for (std::size_t index = begin; index < end; ++index) {
-      if (!std::isfinite(logits[index]))
-        continue;
-      while (penalty != penalty_counts_.end() && penalty->token < index)
-        ++penalty;
-      const double adjusted =
-          penalty != penalty_counts_.end() && penalty->token == index
-              ? Penalize(logits[index], config_, *penalty)
-              : static_cast<double>(logits[index]);
-      const auto token = static_cast<TokenId>(index);
-      if (heap.size() == limit && std::isfinite(adjusted) &&
-          !IsBetterProbability({token, adjusted}, heap.front()))
-        continue;
-      if (!is_allowed(token))
-        continue;
-      if (!std::isfinite(adjusted))
-        throw std::runtime_error(
-            "sampling penalties produced a non-finite logit");
-      const auto worse = [](const Probability& a, const Probability& b) {
-        return IsBetterProbability(a, b);
-      };
-      if (heap.size() < limit) {
-        heap.push_back({token, adjusted});
-        if (heap.size() == limit)
-          std::make_heap(heap.begin(), heap.end(), worse);
-      } else {
-        std::pop_heap(heap.begin(), heap.end(), worse);
-        heap.back() = {token, adjusted};
-        std::push_heap(heap.begin(), heap.end(), worse);
-      }
-    }
-  }
-  if (heap.empty())
-    throw std::runtime_error("logit distribution contains no finite values");
-  std::sort(heap.begin(), heap.end(), IsBetterProbability);
-  working.FilterSelected();
-  return working.SelectedDistribution();
+  // Without a cached mask, query the grammar per candidate token and build
+  // the whole mask after 512 queries.
+  GrammarQuery query{.constraint = *config_.constraint,
+                     .state = constraint_state_,
+                     .lazy_limit = 512};
+  const auto allowed = Allowed(constraint_mask_.get(), &query);
+  const auto row_config = RowConfig(config_);
+  SamplingDistribution distribution;
+  EntrySink sink(&distribution.entries_);
+  const auto status = gufo_sampling_constrained_top_k(
+      &row_config, logits.data(), logits.size(), Penalties(penalty_counts_),
+      penalty_counts_.size(), &allowed, sink.get());
+  sink.Finish(status, &query.failure);
+  return distribution;
 }
 
 SamplingDistribution SamplerState::Distribution(
@@ -1333,13 +833,14 @@ TokenId SamplerState::Sample(std::span<const float> logits) {
   // Distribution()'s linear case (the whole row, temperature and min-p
   // only), drawn without materializing the distribution.
   const bool needs_floor = config_.min_p > 0 && config_.min_keep > 1;
-  if (config_.top_k == 0 && config_.top_p == 1 && !needs_floor)
-    return SampleLinearRow(
-        logits, config_.temperature, config_.min_p, !penalty_counts_.empty(),
-        [this](TokenId token, float logit) {
-          return AdjustedLogit(token, logit);
-        },
-        &rng_state_);
+  if (config_.top_k == 0 && config_.top_p == 1 && !needs_floor) {
+    const auto row_config = RowConfig(config_);
+    TokenId token = 0;
+    Check(gufo_sampling_sample_row(
+        &row_config, logits.data(), logits.size(), Penalties(penalty_counts_),
+        penalty_counts_.size(), &rng_state_, &token));
+    return token;
+  }
   return Distribution(logits).Sample(&rng_state_);
 }
 
@@ -1386,56 +887,13 @@ void SamplerState::RebuildPenaltyCounts() {
   });
 }
 
-double SamplerState::AdjustedLogit(TokenId token, float logit) const noexcept {
-  const auto found = std::ranges::lower_bound(penalty_counts_, token, {},
-                                              &TokenPenalty::token);
-  return found == penalty_counts_.end() || found->token != token
-             ? static_cast<double>(logit)
-             : Penalize(logit, config_, *found);
-}
-
 TokenId SamplerState::SampleGreedy(std::span<const float> logits) const {
-  double best_logit = -std::numeric_limits<double>::infinity();
-  TokenId best_token = 0;
-  bool found = false;
-  auto penalty = penalty_counts_.begin();
-  for (std::size_t begin = 0; begin < logits.size(); begin += kSkipBlock) {
-    const std::size_t end = std::min(begin + kSkipBlock, logits.size());
-    while (penalty != penalty_counts_.end() && penalty->token < begin)
-      ++penalty;
-    // An unpenalized block that cannot exceed the best value is skipped; an
-    // equal later value never replaces the earlier token.
-    if (found && (penalty == penalty_counts_.end() || penalty->token >= end) &&
-        static_cast<double>(BlockMaximum(logits.subspan(begin, end - begin))) <=
-            best_logit)
-      continue;
-    for (std::size_t index = begin; index < end; ++index) {
-      if (!std::isfinite(logits[index])) {
-        continue;
-      }
-      // Both vocab IDs and sparse penalties are sorted. Walk them together
-      // instead of binary-searching the history for every vocabulary entry.
-      while (penalty != penalty_counts_.end() && penalty->token < index)
-        ++penalty;
-      const double adjusted =
-          penalty != penalty_counts_.end() && penalty->token == index
-              ? Penalize(logits[index], config_, *penalty)
-              : static_cast<double>(logits[index]);
-      if (!std::isfinite(adjusted)) {
-        throw std::runtime_error(
-            "sampling penalties produced a non-finite logit");
-      }
-      if (!found || adjusted > best_logit) {
-        best_logit = adjusted;
-        best_token = static_cast<TokenId>(index);
-        found = true;
-      }
-    }
-  }
-  if (!found) {
-    throw std::runtime_error("logit distribution contains no finite values");
-  }
-  return best_token;
+  const auto row_config = RowConfig(config_);
+  TokenId token = 0;
+  Check(gufo_sampling_greedy(&row_config, logits.data(), logits.size(),
+                             Penalties(penalty_counts_), penalty_counts_.size(),
+                             nullptr, 0, &token));
+  return token;
 }
 
 TokenId SamplerState::SampleConstrainedGreedy(
@@ -1444,147 +902,41 @@ TokenId SamplerState::SampleConstrainedGreedy(
   if (logits.size() != mask->size())
     throw std::invalid_argument(
         "JSON constraint vocabulary differs from logits");
-  // Read the mask directly: greedy constraints need neither a copied vocabulary
-  // of masked logits nor a cloned sampler/history. Preserve token-ID tie order.
-  // As in SampleGreedy, skip unpenalized blocks that cannot beat the best
-  // allowed value (the mask only removes candidates) and walk the sorted
-  // penalties alongside the vocabulary.
-  double best_logit = -std::numeric_limits<double>::infinity();
-  TokenId best_token = 0;
-  bool found = false;
-  auto penalty = penalty_counts_.begin();
-  for (std::size_t begin = 0; begin < logits.size(); begin += kSkipBlock) {
-    const std::size_t end = std::min(begin + kSkipBlock, logits.size());
-    while (penalty != penalty_counts_.end() && penalty->token < begin)
-      ++penalty;
-    if (found && (penalty == penalty_counts_.end() || penalty->token >= end) &&
-        static_cast<double>(BlockMaximum(logits.subspan(begin, end - begin))) <=
-            best_logit)
-      continue;
-    for (std::size_t index = begin; index < end; ++index) {
-      if (!(*mask)[index] || !std::isfinite(logits[index]))
-        continue;
-      while (penalty != penalty_counts_.end() && penalty->token < index)
-        ++penalty;
-      const double value =
-          penalty != penalty_counts_.end() && penalty->token == index
-              ? Penalize(logits[index], config_, *penalty)
-              : static_cast<double>(logits[index]);
-      if (!std::isfinite(value))
-        throw std::runtime_error(
-            "sampling penalties produced a non-finite logit");
-      if (!found || value > best_logit) {
-        best_logit = value;
-        best_token = static_cast<TokenId>(index);
-        found = true;
-      }
-    }
-  }
-  if (!found)
-    throw std::runtime_error("logit distribution contains no finite values");
-  return best_token;
+  // The mask is read directly: greedy constraints need neither a copied
+  // vocabulary of masked logits nor a cloned sampler/history.
+  const auto row_config = RowConfig(config_);
+  TokenId token = 0;
+  Check(gufo_sampling_greedy(&row_config, logits.data(), logits.size(),
+                             Penalties(penalty_counts_), penalty_counts_.size(),
+                             mask->data(), mask->size(), &token));
+  return token;
 }
 
 SamplingDistribution SamplerState::LinearDistribution(
     std::span<const float> logits) const {
-  std::vector<Probability> candidates;
-  candidates.reserve(logits.size());
-  double maximum = -std::numeric_limits<double>::infinity();
-  for (std::size_t i = 0; i < logits.size(); ++i) {
-    if (!std::isfinite(logits[i]))
-      continue;
-    const double value =
-        penalty_counts_.empty()
-            ? static_cast<double>(logits[i])
-            : AdjustedLogit(static_cast<TokenId>(i), logits[i]);
-    if (!std::isfinite(value))
-      throw std::runtime_error(
-          "sampling penalties produced a non-finite logit");
-    maximum = std::max(maximum, value);
-    candidates.push_back({static_cast<TokenId>(i), value});
-  }
-  if (candidates.empty())
-    throw std::runtime_error("logit distribution contains no finite values");
-  const double threshold =
-      config_.min_p > 0
-          ? maximum + static_cast<double>(config_.temperature) *
-                          std::log(static_cast<double>(config_.min_p))
-          : -std::numeric_limits<double>::infinity();
+  const auto row_config = RowConfig(config_);
+  std::vector<Probability> weights;
+  weights.reserve(logits.size());
   double total = 0;
-  for (auto& candidate : candidates) {
-    candidate.value =
-        candidate.value >= threshold
-            ? std::exp((candidate.value - maximum) / config_.temperature)
-            : 0;
-    total += candidate.value;
-  }
-  return SamplingDistribution(std::move(candidates), total);
-}
-
-void SamplerState::PrepareSelected(std::span<const float> logits) {
-  const LogitRow row(logits, config_, penalty_counts_, &row_scratch_);
-  const std::size_t minimum_keep = std::max<std::size_t>(config_.min_keep, 1);
-  std::optional<std::size_t> top_p_keep;
-  if (config_.top_k > 0) {
-    row.Collect(
-        std::min(logits.size(),
-                 std::max<std::size_t>(static_cast<std::size_t>(config_.top_k),
-                                       minimum_keep)),
-        &candidate_scratch_);
-  } else if (config_.top_p < 1.0F && logits.size() > 1024) {
-    top_p_keep = SelectTopP(row, config_, &candidate_scratch_);
-  } else {
-    row.Collect(logits.size(), &candidate_scratch_);
-  }
-  FilterSelected(top_p_keep);
-}
-
-void SamplerState::FilterSelected(std::optional<std::size_t> top_p_keep) {
-  std::size_t keep = candidate_scratch_.size();
-  const std::size_t minimum = MinimumKept(config_, candidate_scratch_.size());
-  if (config_.top_p < 1.0F && keep > 1) {
-    if (!top_p_keep) {
-      const double maximum = candidate_scratch_.front().value;
-      double sum = 0.0;
-      for (const auto& candidate : candidate_scratch_)
-        sum += std::exp((candidate.value - maximum) / config_.temperature);
-      top_p_keep = TopPKeep(candidate_scratch_, config_.temperature, minimum,
-                            static_cast<double>(config_.top_p) * sum);
-    }
-    keep = *top_p_keep;
-  }
-  if (config_.min_p > 0.0F && keep > 1) {
-    const double threshold = candidate_scratch_.front().value +
-                             static_cast<double>(config_.temperature) *
-                                 std::log(static_cast<double>(config_.min_p));
-    std::size_t min_p_keep = 0;
-    while (min_p_keep < keep &&
-           candidate_scratch_[min_p_keep].value >= threshold) {
-      ++min_p_keep;
-    }
-    keep = std::min(keep, std::max(min_p_keep, minimum));
-  }
-  candidate_scratch_.resize(keep);
+  EntrySink sink(&weights);
+  sink.Finish(gufo_sampling_linear_weights(
+      &row_config, logits.data(), logits.size(), Penalties(penalty_counts_),
+      penalty_counts_.size(), sink.get(), &total));
+  return SamplingDistribution(std::move(weights), total);
 }
 
 std::uint64_t NextRandom(std::uint64_t* state) {
   if (state == nullptr) {
     throw std::invalid_argument("sampling requires RNG state");
   }
-  std::uint64_t value = *state;
-  if (value == 0) {
-    value = UINT64_C(0x9e3779b97f4a7c15);
-  }
-  value ^= value >> 12U;
-  value ^= value << 25U;
-  value ^= value >> 27U;
-  *state = value;
-  return value * UINT64_C(0x2545f4914f6cdd1d);
+  return gufo_sampling_next_random(state);
 }
 
 double Uniform(std::uint64_t* state) {
-  const std::uint64_t value = NextRandom(state);
-  return static_cast<double>(value >> 11U) * 0x1.0p-53;
+  if (state == nullptr) {
+    throw std::invalid_argument("sampling requires RNG state");
+  }
+  return gufo_sampling_uniform(state);
 }
 
 TokenId SampleLogits(std::span<const float> logits, float temperature,

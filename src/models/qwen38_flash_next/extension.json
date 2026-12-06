@@ -21,13 +21,15 @@
         "flash-next-q4"
       ],
       "speculative": [
-        "mtp"
+        "mtp",
+        "dflash2"
       ],
       "target": "gufo_qwen38_flash_next_hip",
       "entry": "qwen38_flash_next_provider_register",
       "serving": {
         "draft_options": {
-          "mtp": "--mtp-model"
+          "mtp": "--mtp-model",
+          "dflash2": "--dflash-model"
         }
       }
     }
@@ -55,13 +57,25 @@
         {
           "role": "mtp",
           "option": "--mtp-model",
-          "install": "default",
+          "install": "optional",
           "source": {
             "hf": "unsloth/Qwen3.8-Flash-Next-GGUF",
             "revision": "d96201194f103c906994f283f504209dc8d2a10c"
           },
           "include": [
             "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
+          ]
+        },
+        {
+          "role": "dflash",
+          "option": "--dflash-model",
+          "install": "default",
+          "source": {
+            "hf": "incoai/Qwen3.8-Flash-Next-DFlash2-GGUF",
+            "revision": "4f5a39be8f0a9e9a573ac9824251830a8f4096d9"
+          },
+          "include": [
+            "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf"
           ]
         },
         {
@@ -92,6 +106,19 @@
         "flash-next-q4"
       ],
       "help": "MTP draft model path for speculative decoding"
+    },
+    {
+      "name": "--dflash-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "DFlash2 draft model path for speculative decoding"
     }
   ],
   "targets": {
@@ -120,9 +147,7 @@
       "fixtures/"
     ]
   },
-  "vendored_paths": [
-    "src/models/qwen38_flash_next/kernels/rocm/mmq/"
-  ],
+  "vendored_paths": [],
   "docs": {
     "title": "Qwen3.8 Flash-Next",
     "inputs": "Sharded Q4 GGUF; text/images",
@@ -132,12 +157,6 @@
     {
       "target": "qwen38_flash_next_probe_test",
       "ctest": "qwen38_flash_next\\.probe",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
-      "target": "qwen38_flash_next_runner_options_test",
-      "ctest": "qwen38_flash_next\\.runner_options",
       "check_pr": true,
       "windows_build": true
     },
@@ -156,18 +175,6 @@
     {
       "target": "qwen38_flash_next_mtp_sampling_test",
       "ctest": "qwen38_flash_next\\.mtp_sampling",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
-      "target": "qwen38_flash_next_rope_scaling_test",
-      "ctest": "qwen38_flash_next\\.rope_scaling",
-      "check_pr": true,
-      "windows_build": true
-    },
-    {
-      "target": "qwen38_flash_next_continuation_layout_test",
-      "ctest": "qwen38_flash_next\\.continuation_layout",
       "check_pr": true,
       "windows_build": true
     }

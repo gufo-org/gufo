@@ -1,30 +1,27 @@
-Usage: gufo serve [SERVER_OPTIONS] [COMMAND] [OPTIONS]
-
 Start the OpenAI-compatible HTTP server for a specific model modality.
 
+Usage: gufo serve [OPTIONS] [COMMAND]
+
 Commands:
-  llm       Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]
-  video     Serve MiniMax H3 video generation endpoint (/v1/video/generations)
-  image     Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)
-  tts       Serve Qwen3-TTS speech synthesis (/v1/audio/speech)
-  asr       Serve Qwen3-ASR transcription (/v1/audio/transcriptions)
-  embedding Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)
-  decision  Serve decision models (/v1/systemone)
-  rerank    Serve reranking models (/v1/rerank, /v1/reranking, /rerank)
+  llm        Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]
+  video      Serve MiniMax H3 video generation endpoint (/v1/video/generations)
+  image      Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)
+  tts        Serve Qwen3-TTS speech synthesis (/v1/audio/speech)
+  asr        Serve Qwen3-ASR transcription (/v1/audio/transcriptions)
+  embedding  Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)
+  decision   Serve decision models (/v1/systemone)
+  rerank     Serve reranking models (/v1/rerank, /v1/reranking, /rerank)
+
+Options:
+  -h, --help  Print help
 
 Server:
-  -i, --host <IP>        Bind address (default: 127.0.0.1)
-  -p, --port <N>         Port to listen on (default: 8080)
-  -j, --sessions <N>     Preallocated GPU request sessions (default: 1)
-      --max-connections <N>
-                         Maximum simultaneous HTTP connections (default: 16)
-      --max-request-bytes <N>
-                         Maximum HTTP request body bytes (default: 8388608)
+  -i, --host <IP>              Bind address
+  -p, --port <N>               Port to listen on
+  -j, --sessions <N>           Preallocated GPU request sessions
+      --max-connections <N>    Maximum simultaneous HTTP connections
+      --max-request-bytes <N>  Maximum HTTP request body bytes
 
 Logging:
-      --log-level <LEVEL>
-                         Log verbosity: error, warn, info or debug (default: info)
-  -v, --verbose          Shorthand for --log-level=debug
-
-General:
-  -h, --help             Print help
+      --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
+  -v, --verbose            Shorthand for --log-level=debug

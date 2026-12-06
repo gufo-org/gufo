@@ -11,7 +11,7 @@ byte, every SSE event and every socket read get separate timestamps. The report
 keeps those stages apart:
 
 * connect_ms: TCP connect (and TLS handshake when enabled)
-* ttfb_ms: request written -> first response byte
+* ttfb_ms: request written -> first byte of the final response
 * first_event_ms: request written -> first SSE data event of any kind
 * client_ttft_ms: request written -> first token event (content, reasoning
   or tool call)
@@ -188,6 +188,8 @@ class HttpConnection:
     def send_request(self, method: str, path: str, headers: dict[str, str],
                      body: bytes) -> float:
         assert self.socket is not None
+        if self.buffer:
+            raise RuntimeError("unexpected bytes after HTTP response")
         # Read timestamps are per response, not per socket, so a reused
         # connection reports its own first byte rather than the previous one's.
         self.read_times.clear()
@@ -233,27 +235,33 @@ class HttpConnection:
                 raise ConnectionError("connection closed while reading a line")
 
     def read_head(self) -> tuple[ResponseHead, float]:
-        """Return the response head and the time its first byte arrived."""
+        """Return the final response head and its first byte's arrival time."""
         while True:
-            end = self.buffer.find(b"\r\n\r\n")
-            if end >= 0:
-                break
-            if not self._fill():
+            if not self.buffer and not self._fill():
                 raise ConnectionError("connection closed before response head")
-        first_byte = self.read_times[0] if self.read_times else self.clock()
-        raw = bytes(self.buffer[:end])
-        del self.buffer[:end + 4]
+            # Buffered bytes left by the preceding head came in the read
+            # that completed it. A head may then span further reads.
+            first_byte = self.last_read_time
+            while (end := self.buffer.find(b"\r\n\r\n")) < 0:
+                if not self._fill():
+                    raise ConnectionError("connection closed before response head")
+            raw = bytes(self.buffer[:end])
+            del self.buffer[:end + 4]
+            lines = raw.split(b"\r\n")
+            try:
+                status = int(lines[0].split(b" ", 2)[1])
+            except (IndexError, ValueError) as exception:
+                raise RuntimeError("malformed HTTP status line") from exception
+            if status == 101:
+                raise RuntimeError("HTTP protocol switching is unsupported")
+            if not 100 <= status < 200:
+                break
         self.head_only_reads = max(
             len(self.read_times) - (1 if self.buffer else 0), 0
         )
         # The read that completed the head may also carry body bytes; only
         # those count toward body read sizes.
         self.head_body_bytes = len(self.buffer)
-        lines = raw.split(b"\r\n")
-        try:
-            status = int(lines[0].split(b" ", 2)[1])
-        except (IndexError, ValueError) as exception:
-            raise RuntimeError("malformed HTTP status line") from exception
         headers: dict[str, str] = {}
         for line in lines[1:]:
             name, separator, value = line.partition(b":")
@@ -289,7 +297,7 @@ class HttpConnection:
             body = bytes(self.buffer[:length])
             del self.buffer[:length]
             return body, False
-        if head.status in (204, 304) or 100 <= head.status < 200:
+        if head.status in (204, 304):
             return b"", False
         # Close-delimited: the body ends when the server closes.
         while self._fill():

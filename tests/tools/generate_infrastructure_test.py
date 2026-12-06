@@ -27,6 +27,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
         manifests = GEN.load_manifests(ROOT)
         names = [m["name"] for m in manifests]
         expected = [
+            "deepseek41flash",
             "deepseek_v4_flash",
             "embedding_gemma2",
             "inkling2",
@@ -37,6 +38,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
             "qwen3_asr",
             "qwen3_reranker",
             "qwen3_tts",
+            "qwen4_35b_a3b",
             "qwen_image_21",
         ]
         self.assertEqual(names, sorted(expected))

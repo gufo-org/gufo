@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/models/qwen38_flash_next/ngram.hpp"
+#include "src/families/qwen/qwen4exp_model/ngram.hpp"

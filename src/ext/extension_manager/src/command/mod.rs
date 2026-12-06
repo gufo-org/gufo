@@ -1,5 +1,5 @@
-//! `gufo extension <COMMAND>`: the usage text, argument checks and
-//! `Error: …` reporting of extension.cpp `RunExtension`.
+//! `gufo extension <COMMAND>`: the command line, parsed with clap, and the
+//! `Error: …` reporting of the steps.
 
 mod install;
 mod list;
@@ -9,86 +9,93 @@ mod update;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::host::{Host, Stream, print};
-use crate::source::{self, Request};
+use crate::source;
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use std::ffi::OsString;
 
-const USAGE: &str = concat!(
-    "Usage: gufo extension <COMMAND> [OPTIONS]\n\n",
+const ABOUT: &str = concat!(
     "Build extensions as modules for this gufo and manage them. Installed\n",
     "extensions load in every later gufo command; gufo itself is not ",
-    "rebuilt.\n\n",
-    "Commands:\n",
-    "  install <SOURCE>     Build and install an extension. SOURCE is a\n",
-    "                       reviewed registry release, <name>[@<version>], a\n",
-    "                       local directory or <git-url>@<revision>\n",
-    "      --replace-builtin  Replace the built-in extension of the same name\n",
-    "      --yes            Do not ask before building unvalidated code\n",
-    "  list [--json]        List built-in, installed and registry extensions\n",
-    "  update [NAME...]     Move registry installs to their newest reviewed\n",
-    "                       release and build what this gufo lacks\n",
-    "  remove <NAME>        Remove an installed extension\n\n",
+    "rebuilt.",
+);
+
+const AFTER: &str = concat!(
     "Installed extensions live in $GUFO_EXTENSIONS_DIR, else\n",
     "$XDG_DATA_HOME/gufo/extensions. The registry index is\n",
     "$GUFO_EXTENSION_REGISTRY, else ",
-    "https://github.com/gufo-org/gufo-extension.\n",
+    "https://github.com/gufo-org/gufo-extension.",
 );
 
-fn usage_error<T>(text: &str) -> Result<T> {
-    Err(Error::Message(text.as_bytes().to_vec()))
+/// The command line of `gufo extension`, parsed with clap.
+fn command() -> Command {
+    let flag = |name: &'static str, help: &'static str| {
+        Arg::new(name).long(name).action(ArgAction::SetTrue).help(help)
+    };
+    let names = |name: &'static str, value: &'static str| {
+        Arg::new(name).value_name(value).value_parser(clap::value_parser!(OsString))
+    };
+    crate::cli::command("extension", ABOUT, AFTER)
+        .subcommand(
+            Command::new("install")
+                .about(
+                    "Build and install an extension. SOURCE is a reviewed registry release, \
+                     <name>[@<version>], a local directory or <git-url>@<revision>",
+                )
+                .arg(names("source", "SOURCE").required(true))
+                .arg(flag("replace-builtin", "Replace the built-in extension of the same name"))
+                .arg(flag("yes", "Do not ask before building unvalidated code")),
+        )
+        .subcommand(
+            Command::new("list")
+                .about("List built-in, installed and registry extensions")
+                .arg(flag("json", "Print JSON")),
+        )
+        .subcommand(
+            Command::new("update")
+                .about(
+                    "Move registry installs to their newest reviewed release and build what \
+                     this gufo lacks",
+                )
+                .arg(names("names", "NAME").num_args(0..).action(ArgAction::Append)),
+        )
+        .subcommand(
+            Command::new("remove")
+                .about("Remove an installed extension")
+                .arg(names("name", "NAME").required(true)),
+        )
 }
 
-fn dispatch(host: &mut impl Host, config: &Config, command: &[u8], rest: &[&[u8]]) -> Result<i32> {
-    match command {
-        b"install" => {
-            let mut options = Request::default();
-            let mut source: &[u8] = b"";
-            for &argument in rest {
-                if argument == b"--replace-builtin" {
-                    options.replace_builtin = true;
-                } else if argument == b"--yes" {
-                    options.yes = true;
-                } else if argument.starts_with(b"-") || !source.is_empty() {
-                    return Err(Error::Message([b"unexpected argument ", argument].concat()));
-                } else {
-                    source = argument;
-                }
-            }
-            if source.is_empty() {
-                return usage_error("install needs a SOURCE");
-            }
-            let mut request = source::parse(host, source)?;
-            request.replace_builtin = options.replace_builtin;
-            request.yes = options.yes;
+fn dispatch(host: &mut impl Host, config: &Config, matches: &ArgMatches) -> Result<i32> {
+    match matches.subcommand() {
+        Some(("install", matches)) => {
+            let source = crate::cli::bytes(matches, "source");
+            let mut request = source::parse(host, &source)?;
+            request.replace_builtin = matches.get_flag("replace-builtin");
+            request.yes = matches.get_flag("yes");
             install::install(host, config, request)
         }
-        b"list" => {
-            if rest.len() > 1 || (rest.len() == 1 && rest[0] != b"--json") {
-                return usage_error("usage: gufo extension list [--json]");
-            }
-            list::list(host, config, rest.len() == 1)
+        Some(("list", matches)) => list::list(host, config, matches.get_flag("json")),
+        Some(("update", matches)) => {
+            let names = crate::cli::all_bytes(matches, "names");
+            let names: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
+            update::update(host, config, &names)
         }
-        b"update" => update::update(host, config, rest),
-        b"remove" => {
-            let [name] = rest else {
-                return usage_error("usage: gufo extension remove <NAME>");
-            };
-            remove::remove(host, config, name)
+        Some(("remove", matches)) => {
+            remove::remove(host, config, &crate::cli::bytes(matches, "name"))
         }
-        _ => Err(Error::Message([b"unknown extension command ", command].concat())),
+        _ => Err(Error::Internal),
     }
 }
 
-/// Runs the command; its exit code. A failed step prints `Error: <message>`
-/// and exits 1; the other errors end the call.
+/// Runs the command; its exit code. A usage error prints clap's message and
+/// exits 2; a failed step prints `Error: <message>` and exits 1; the other
+/// errors end the call.
 pub fn run(host: &mut impl Host, config: &Config, args: &[&[u8]]) -> Result<i32> {
-    let Some((&command, rest)) = args.split_first() else {
-        host.write(Stream::Out, USAGE.as_bytes())?;
-        return Ok(2);
+    let matches = match crate::cli::matches(host, command(), args)? {
+        Ok(matches) => matches,
+        Err(code) => return Ok(code),
     };
-    if command == b"--help" || command == b"-h" {
-        host.write(Stream::Out, USAGE.as_bytes())?;
-        return Ok(0);
-    }
-    match dispatch(host, config, command, rest) {
+    match dispatch(host, config, &matches) {
         Err(Error::Message(message)) => {
             print(host, Stream::Err, &[b"Error: ", &message, b"\n"])?;
             Ok(1)

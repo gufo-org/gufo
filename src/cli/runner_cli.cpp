@@ -1,12 +1,17 @@
 #include "src/cli/runner_cli.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
+#include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "src/platform/os/mapped_file.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
@@ -61,6 +66,22 @@ void SplitReasoning(const std::string& text, const ext::ReasoningMarkup& markup,
   *content =
       first == std::string::npos ? std::string() : content->substr(first);
 }
+
+void AttachImages(const ext::TextPromptOptions& options,
+                  ext::ChatMessage& message) {
+  for (const auto& path : options.image_paths) {
+    std::string error;
+    const auto image = platform::ReadOnlyMappedFile::Open(
+        std::filesystem::path(std::u8string(path.begin(), path.end())), &error);
+    if (!image.valid())
+      throw std::runtime_error("Failed to read image '" + path + "': " + error);
+    auto bytes = std::make_shared<const std::vector<std::uint8_t>>(
+        image.data(), image.data() + image.size());
+    message.images.push_back(
+        {0, std::move(bytes), ext::ChatMessage::ImageDetail::kAuto});
+  }
+}
+
 #if defined(ENGINE_ENABLE_HIP)
 // The server's backend with one session, for the provider's runner.
 template<typename Options>
@@ -69,7 +90,8 @@ bool LoadBackend(server::InferenceBackend* backend, const Options& opt,
                  std::chrono::steady_clock::time_point start) {
   std::string error;
   const bool loaded = backend->load(
-      opt.model_path, &error, 0, 1, {}, {}, {}, vision_model, {}, false,
+      opt.model_path, &error, opt.max_context, 1, {}, {}, {}, vision_model, {},
+      false,
       [&](const ext::TextProvider& provider, const core::GgufReader*,
           ext::TextRunnerOptions* options, std::string* message) {
         return PrepareRunnerOptions(opt, provider, options, message);
@@ -119,17 +141,42 @@ bool PrepareRunnerOptions(const ext::TextBenchOptions& command,
   return PrepareFor(command, provider, options, error);
 }
 
+server::TextGenerationBackend::Result RunPromptSession(
+    server::TextGenerationBackend& backend, const ext::TextPromptOptions& opt,
+    std::ostream& out) {
+  const auto print = [&out](const server::TokenPiece& piece) {
+    out << piece.text << std::flush;
+    return true;
+  };
+  if (!opt.use_chat_template) {
+    if (!opt.image_paths.empty())
+      throw std::invalid_argument("--raw cannot be used with --image");
+    return backend.complete(opt.prompt_text, opt.max_tokens, opt.sampling, {},
+                            print);
+  }
+  server::ChatRequest request;
+  if (!opt.system_prompt.empty())
+    request.messages.emplace_back(ext::ChatRole::kSystem, opt.system_prompt);
+  request.messages.emplace_back(ext::ChatRole::kUser, opt.prompt_text);
+  AttachImages(opt, request.messages.back());
+  request.add_vision_id = opt.add_vision_id;
+  request.reasoning.enabled = opt.thinking_mode();
+  return backend.chat(request, opt.max_tokens, opt.sampling, {}, print);
+}
+
 int RunChatSession(server::TextGenerationBackend& backend,
                    const ext::TextPromptOptions& opt, std::istream& in,
                    std::ostream& out, const ChatResultCallback& on_result) {
   server::ChatRequest request;
   request.reasoning.enabled = opt.thinking_mode();
+  request.add_vision_id = opt.add_vision_id;
   if (!opt.system_prompt.empty())
     request.messages.emplace_back(ext::ChatRole::kSystem, opt.system_prompt);
   const auto print = [&out](const server::TokenPiece& piece) {
     out << piece.text << std::flush;
     return true;
   };
+  bool first_turn = true;
   for (std::string line;;) {
     out << "\n> " << std::flush;
     if (!std::getline(in, line) || line == "/exit" || line == "/quit")
@@ -137,6 +184,9 @@ int RunChatSession(server::TextGenerationBackend& backend,
     if (line.empty())
       continue;
     request.messages.emplace_back(ext::ChatRole::kUser, line);
+    if (first_turn)
+      AttachImages(opt, request.messages.back());
+    first_turn = false;
     // Streamed: without it the scheduler hands Wait no pieces to print.
     const auto pending =
         backend.start_chat(request, opt.max_tokens, opt.sampling, {},
@@ -161,23 +211,7 @@ int RunRunnerPrompt(const ext::TextPromptOptions& opt,
     server::InferenceBackend backend;
     if (!LoadBackend(&backend, opt, opt.vision_model_path, start))
       return 1;
-    const auto print = [](const server::TokenPiece& piece) {
-      std::cout << piece.text << std::flush;
-      return true;
-    };
-    server::TextGenerationBackend::Result result;
-    if (opt.use_chat_template) {
-      server::ChatRequest request;
-      if (!opt.system_prompt.empty())
-        request.messages.emplace_back(ext::ChatRole::kSystem,
-                                      opt.system_prompt);
-      request.messages.emplace_back(ext::ChatRole::kUser, opt.prompt_text);
-      request.reasoning.enabled = opt.thinking_mode();
-      result = backend.chat(request, opt.max_tokens, opt.sampling, {}, print);
-    } else {
-      result = backend.complete(opt.prompt_text, opt.max_tokens, opt.sampling,
-                                {}, print);
-    }
+    const auto result = RunPromptSession(backend, opt, std::cout);
     std::cout << "\n";
     if (opt.verbose)
       PrintStats(result);
@@ -218,6 +252,57 @@ int RunRunnerChat(const ext::TextPromptOptions& opt,
 #endif
 }
 
+void RunBenchSession(server::TextGenerationBackend& backend,
+                     const ext::TextBenchOptions& opt, std::ostream& out) {
+  // A prompt of exactly `tokens` tokens, from repeated text.
+  const auto prompt_of = [&](std::size_t tokens) {
+    std::string text;
+    while (backend.count_tokens(text) < tokens)
+      text += " the quick brown fox jumps over the lazy dog";
+    while (!text.empty() && backend.count_tokens(text) > tokens)
+      text.pop_back();
+    return text;
+  };
+  out << "| model | test | t/s |\n|---|---|---|\n";
+  if (opt.n_prompts.empty() && opt.n_gens.empty())
+    return;
+  const std::size_t omitted = 0;
+  const auto lengths = [&](const std::vector<std::size_t>& values) {
+    return values.empty() ? std::span(&omitted, 1)
+                          : std::span<const std::size_t>(values);
+  };
+  for (const auto n_prompt : lengths(opt.n_prompts)) {
+    // Generation needs a seed token even when prefill is not measured.
+    const std::string prompt = prompt_of(std::max<std::size_t>(n_prompt, 1));
+    for (const auto n_gen : lengths(opt.n_gens)) {
+      std::vector<double> prefill, decode;
+      for (std::size_t rep = 0; rep < std::max<std::size_t>(opt.repetitions, 1);
+           ++rep) {
+        auto request = backend.start_complete(
+            prompt, std::max<std::size_t>(n_gen, 1), opt.sampling, {}, false,
+            /*ignore_eos=*/true, "bench", {}, false, /*cache_prompt=*/false,
+            /*cache_persist=*/false);
+        const auto result = request->Wait();
+        if (result.prefill_ms > 0)
+          prefill.push_back(result.prompt_tokens / (result.prefill_ms / 1000));
+        if (result.completion_tokens > 1 && result.decode_ms > 0)
+          decode.push_back((result.completion_tokens - 1) /
+                           (result.decode_ms / 1000));
+      }
+      const auto median = [](std::vector<double> values) {
+        std::sort(values.begin(), values.end());
+        return values.empty() ? 0.0 : values[values.size() / 2];
+      };
+      if (!opt.n_prompts.empty())
+        out << "| " << backend.model_id() << " | pp" << n_prompt << " | "
+            << median(prefill) << " |\n";
+      if (n_gen > 0)
+        out << "| " << backend.model_id() << " | tg" << n_gen << " | "
+            << median(decode) << " |\n";
+    }
+  }
+}
+
 int RunRunnerBench(const ext::TextBenchOptions& opt,
                    std::chrono::steady_clock::time_point start) {
 #if defined(ENGINE_ENABLE_HIP)
@@ -225,45 +310,7 @@ int RunRunnerBench(const ext::TextBenchOptions& opt,
     server::InferenceBackend backend;
     if (!LoadBackend(&backend, opt, {}, start))
       return 1;
-    // A prompt of exactly `tokens` tokens, from repeated text.
-    const auto prompt_of = [&](std::size_t tokens) {
-      std::string text;
-      while (backend.count_tokens(text) < tokens)
-        text += " the quick brown fox jumps over the lazy dog";
-      while (!text.empty() && backend.count_tokens(text) > tokens)
-        text.pop_back();
-      return text;
-    };
-    std::cout << "| model | test | t/s |\n|---|---|---|\n";
-    for (const auto n_prompt : opt.n_prompts) {
-      for (const auto n_gen : opt.n_gens) {
-        const std::string prompt = prompt_of(n_prompt);
-        std::vector<double> prefill, decode;
-        for (std::size_t rep = 0;
-             rep < std::max<std::size_t>(opt.repetitions, 1); ++rep) {
-          auto request = backend.start_complete(
-              prompt, std::max<std::size_t>(n_gen, 1), opt.sampling, {}, false,
-              /*ignore_eos=*/true, "bench", {}, false, /*cache_prompt=*/false,
-              /*cache_persist=*/false);
-          const auto result = request->Wait();
-          if (result.prefill_ms > 0)
-            prefill.push_back(result.prompt_tokens /
-                              (result.prefill_ms / 1000));
-          if (result.completion_tokens > 1 && result.decode_ms > 0)
-            decode.push_back((result.completion_tokens - 1) /
-                             (result.decode_ms / 1000));
-        }
-        const auto median = [](std::vector<double> values) {
-          std::sort(values.begin(), values.end());
-          return values.empty() ? 0.0 : values[values.size() / 2];
-        };
-        std::cout << "| " << backend.model_id() << " | pp" << n_prompt << " | "
-                  << median(prefill) << " |\n";
-        if (n_gen > 0)
-          std::cout << "| " << backend.model_id() << " | tg" << n_gen << " | "
-                    << median(decode) << " |\n";
-      }
-    }
+    RunBenchSession(backend, opt, std::cout);
     return 0;
   } catch (const std::exception& exception) {
     std::cerr << "\nError: " << exception.what() << "\n";

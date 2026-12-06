@@ -124,12 +124,6 @@ private:
     std::span<const TokenId> prompt_tokens = {},
     std::span<const TokenId> generated_tokens = {});
 
-/// Buffers the full-row sampler reuses across tokens; not part of the API.
-struct LogitRowScratch {
-  std::vector<std::uint32_t> histogram;
-  std::vector<double> block_maxima;
-};
-
 /// Request-owned controls, repetition window, full generated counts and RNG.
 ///
 /// Call Accept only for committed tokens. The type is copyable so speculative
@@ -139,8 +133,8 @@ public:
   explicit SamplerState(SamplingConfig config = {},
                         std::span<const TokenId> initial_history = {});
   ~SamplerState() = default;
-  SamplerState(const SamplerState& other);
-  SamplerState& operator=(const SamplerState& other);
+  SamplerState(const SamplerState&) = default;
+  SamplerState& operator=(const SamplerState&) = default;
   SamplerState(SamplerState&&) noexcept = default;
   SamplerState& operator=(SamplerState&&) noexcept = default;
 
@@ -232,15 +226,11 @@ private:
       std::span<const float> logits, std::span<const TokenId> ids = {}) const;
   void TrimHistory();
   void RebuildPenaltyCounts();
-  [[nodiscard]] double AdjustedLogit(TokenId token, float logit) const noexcept;
   [[nodiscard]] TokenId SampleGreedy(std::span<const float> logits) const;
   [[nodiscard]] TokenId SampleConstrainedGreedy(
       std::span<const float> logits) const;
   [[nodiscard]] SamplingDistribution LinearDistribution(
       std::span<const float> logits) const;
-  void PrepareSelected(std::span<const float> logits);
-  void FilterSelected(std::optional<std::size_t> top_p_keep = std::nullopt);
-  [[nodiscard]] SamplingDistribution SelectedDistribution();
   [[nodiscard]] SamplingDistribution DistributionConstrainedTopK(
       std::span<const float> logits) const;
   void StartReasoning();
@@ -253,8 +243,6 @@ private:
   mutable bool constraint_restricts_{false};
   std::vector<TokenId> history_;
   std::vector<TokenPenalty> penalty_counts_;
-  std::vector<Probability> candidate_scratch_;
-  LogitRowScratch row_scratch_;
   std::uint64_t rng_state_{0};
   std::optional<TokenId> pending_sample_;
   enum class ReasoningPhase : std::uint8_t {

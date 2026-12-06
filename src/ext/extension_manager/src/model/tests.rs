@@ -392,10 +392,10 @@ fn connections_take_one_to_sixty_four() {
     let fixture = Fixture::new("model-connections");
     let mut host = Script::default();
     for bad in ["0", "65", "1000x", "", "-1", "99999999999999999999"] {
-        assert_eq!(run_with(&mut host, &config("[]"), &["update", "--connections", bad]), 1);
+        assert_eq!(run_with(&mut host, &config("[]"), &["update", "--connections", bad]), 2);
     }
     let err = host.err_text();
-    assert_eq!(err.matches("Error: --connections takes a number from 1 to 64\n").count(), 6);
+    assert_eq!(err.matches("for '--connections <N>': takes a number from 1 to 64\n").count(), 6);
     assert_eq!(run_with(&mut host, &config("[]"), &["update", "--connections", "064"]), 0);
     drop(fixture);
 }
@@ -530,7 +530,7 @@ fn list_widths_and_json() {
     assert!(
         host.out_text().contains(r#""defaultBytes":2500000000,"components":[{"role":"weights""#)
     );
-    assert_eq!(run_with(&mut host, &config(&builtins), &["list", "x"]), 1);
+    assert_eq!(run_with(&mut host, &config(&builtins), &["list", "x"]), 2);
     assert_eq!(bytes(999_999_999), "1000 MB");
     assert_eq!(bytes(1_050_000_000), "1.1 GB");
     assert_eq!(bytes(0), "0 MB");
