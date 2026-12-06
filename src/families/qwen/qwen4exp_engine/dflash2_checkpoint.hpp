@@ -58,4 +58,15 @@ struct Dflash2Checkpoint {
 /// Q4_K.
 [[nodiscard]] bool Dflash2MoreBits(int layer, int layers);
 
+/// Identity scheme of a checkpoint drafter: the SHA-256 of a length-framed
+/// "dflash2-checkpoint-v1", config.json and model.safetensors.
+inline constexpr std::string_view kDflash2CheckpointIdentityScheme =
+    "dflash2-checkpoint-sha256-v1";
+/// The content fingerprint (SHA-256 hex) of the drafter at `path`, a GGUF
+/// (GgufIdentityHex: its digests are cached by file) or a checkpoint (hashed
+/// in full, once per launch with a disk cache); `scheme` receives its
+/// scheme. Throws std::runtime_error.
+[[nodiscard]] std::string Dflash2ArtifactIdentity(
+    const std::filesystem::path& path, std::string_view* scheme);
+
 }  // namespace gufo::models::qwen4exp

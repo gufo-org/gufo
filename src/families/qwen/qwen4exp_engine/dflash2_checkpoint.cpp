@@ -1,10 +1,14 @@
 #include "src/families/qwen/qwen4exp_engine/dflash2_checkpoint.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <fstream>
+#include <gufo/ext/gguf_identity.hpp>
+#include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/json.hpp>
 #include <gufo/ext/safetensors.hpp>
+#include <gufo/ext/sha256.hpp>
 #include <iterator>
 #include <span>
 #include <stdexcept>
@@ -47,6 +51,41 @@ double Number(const json::Value& o, const char* key) {
 bool Dflash2MoreBits(int layer, int layers) {
   return layer < layers / 8 || layer >= 7 * layers / 8 ||
          (layer - layers / 8) % 3 == 2;
+}
+
+std::string Dflash2ArtifactIdentity(const fs::path& path,
+                                    std::string_view* scheme) {
+  if (!Dflash2Checkpoint::Is(path)) {
+    std::string err;
+    const auto reader = core::GgufReader::OpenFile(path.string(), &err);
+    if (!reader)
+      Fail(err);
+    *scheme = core::kGgufIdentityScheme;
+    return core::GgufIdentityHex(*reader);
+  }
+  const fs::path root = fs::is_directory(path) ? path : path.parent_path();
+  const fs::path weights =
+      fs::is_directory(path) ? path / "model.safetensors" : path;
+  crypto::Sha256Hasher hash;
+  const auto framed = [&](const std::uint8_t* data, std::size_t size) {
+    const std::string length = std::to_string(size) + ":";
+    hash.Update(
+        {reinterpret_cast<const std::uint8_t*>(length.data()), length.size()});
+    constexpr std::size_t kChunk = std::size_t{8} << 20;
+    for (std::size_t o = 0; o < size; o += kChunk)
+      hash.Update({data + o, std::min(kChunk, size - o)});
+  };
+  const std::string tag = "dflash2-checkpoint-v1";
+  framed(reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size());
+  for (const fs::path& file : {root / "config.json", weights}) {
+    std::string err;
+    const auto map = platform::ReadOnlyMappedFile::Open(file, &err);
+    if (!map.valid())
+      Fail("cannot map " + file.string() + ": " + err);
+    framed(map.data(), map.size());
+  }
+  *scheme = kDflash2CheckpointIdentityScheme;
+  return hash.FinishHex();
 }
 
 bool Dflash2Checkpoint::Is(const fs::path& path) {
