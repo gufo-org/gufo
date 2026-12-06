@@ -123,7 +123,7 @@ class PlanTest(unittest.TestCase):
     def test_shared_qwen_covers_its_consumers(self):
         # DeepSeek has its own tokenizer and template, and no shared-Qwen profile.
         # Qwen-Image takes the tokenizer and Qwen3-TTS the control tokens.
-        text = {'flash-next-q4', 'qwen27-q4'}
+        text = {'flash-next-q4', 'qwen4-35b-a3b-q4', 'qwen27-q4'}
         tts = {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}
         for path, expected in [('src/families/qwen/text/chat_template.hpp', text),
                                ('src/families/qwen/vision/encoder.hip', text),
@@ -148,6 +148,15 @@ class PlanTest(unittest.TestCase):
                 if model['category'] == 'llm':
                     with self.subTest(path=path, model=model['id']):
                         self.assertIn(model['id'], planned)
+
+    def test_own_paths_on_pr_model_skips_shared_changes_until_full(self):
+        # DeepSeek V4.1 streams a 280 GiB model: PRs run it for its own paths only.
+        own = 'src/models/deepseek41flash/engine.cpp'
+        shared = 'src/runtime/sampling/sampling.cpp'
+        self.assertEqual(self.models(own), {'deepseek41'})
+        self.assertNotIn('deepseek41', self.models(shared))
+        self.assertIn('deepseek41', self.models(own, shared))
+        self.assertIn('deepseek41', self.models(shared, tier='full'))
 
     def test_private_model_and_mixed_paths_preserve_both(self):
         private = 'src/models/deepseek_v4_flash/model.cpp'

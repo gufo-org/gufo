@@ -303,7 +303,7 @@ paths. Inspect a plan locally without running Gufo:
 
 ```sh
 python3 tests/functional/impact.py --model flash-next-q4 \
-  src/models/qwen38_flash_next/continuation_adapter.cpp
+  src/families/qwen/qwen4exp_engine/continuation_adapter.cpp
 ```
 
 `--repo PATH --base SHA --head SHA` reads a Git diff instead. Renames retain both
@@ -365,6 +365,10 @@ rotation cache logic) run on Flash-Next. So that DeepSeek fits one device,
 `long-context`, `tool-reasoning` and `cache-growth` run on Flash-Next and Qwen27
 only. Flash-Next has no list and runs every
 suite its profile takes.
+
+A model with `"own_paths_on_pr": true` joins its category's shared-change plans
+only on the full tier; on PRs it runs when its own paths change. DeepSeek V4.1
+sets it: it streams experts from a 280 GiB model and takes the whole device.
 
 A model's `settings` map, keyed by configuration, overrides that
 configuration's server settings for the model. DeepSeek V4 runs `cache-bridge`

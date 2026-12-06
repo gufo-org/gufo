@@ -154,7 +154,7 @@ def assert_native(result, label):
 
 def check_native_tool_schemas(client, model, checks, chat_result, sampling_preset="qwen38",
                               image=None):
-    deepseek = sampling_preset == "deepseek4"
+    deepseek = sampling_preset in ("deepseek4", "deepseek41")
     command = "echo native-schemas"
     prompt = (f"Use the bash tool to run exactly this command: {command}\n"
               "Set its timeout parameter to 5000. Do not call any other tool.")

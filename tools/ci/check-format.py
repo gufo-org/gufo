@@ -13,10 +13,19 @@ def main() -> int:
     root = Path(__file__).resolve().parents[2]
     # BEGIN GENERATED VENDORED PATHS
     excluded = (
+        "src/families/qwen/qwen4exp_mmq/",
+        "src/models/deepseek41flash/kernels/rocm/backend.hip.cpp",
+        "src/models/deepseek41flash/kernels/rocm/mmq/",
+        "src/models/deepseek41flash/kernels/rocm/resident_api.h",
+        "src/models/deepseek41flash/runtime/model.h",
+        "src/models/deepseek41flash/runtime/model_data.cpp",
+        "src/models/deepseek41flash/runtime/model_data_internal.h",
+        "src/models/deepseek41flash/runtime/native_internal.h",
+        "src/models/deepseek41flash/runtime/sampling.cpp",
+        "src/models/deepseek41flash/runtime/tensor_types.h",
+        "src/models/deepseek41flash/runtime/tokenizer.cpp",
         "src/models/deepseek_v4_flash/kernels/rocm/",
         "src/models/deepseek_v4_flash/runtime/",
-        "src/models/qwen38_flash_next/kernels/rocm/mmq/",
-        "src/models/qwen4_35b_a3b/kernels/rocm/mmq/",
     )
     # END GENERATED VENDORED PATHS
     files = sorted(

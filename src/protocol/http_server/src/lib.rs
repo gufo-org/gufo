@@ -53,7 +53,7 @@ pub struct GufoHttpRequestView {
     pub headers_len: usize,
     pub peer_addr: GufoHttpSliceView,
     pub http11: c_int,
-    pub cancel: *mut GufoHttpCancel,
+    pub cancel: *const GufoHttpCancel,
     /// Nonzero when the transport refused the request before reading it
     /// whole: the HTTP status (400, 413, 431 or 500) to answer with. The body
     /// is then empty and the connection closes after the response.
@@ -243,7 +243,7 @@ gufo_ffi::export_free! {
 }
 
 /// # Safety
-/// `cancel` must be null or a valid pointer from `GufoHttpRequestView::cancel`.
+/// `cancel` must be null, borrowed for this call, or retained and still owned.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_http_cancel_is_cancelled(cancel: *const GufoHttpCancel) -> c_int {
@@ -251,9 +251,63 @@ pub unsafe extern "C" fn gufo_http_cancel_is_cancelled(cancel: *const GufoHttpCa
         if cancel.is_null() {
             return 0;
         }
-        // SAFETY: caller guarantees `cancel` is valid during the handler call.
+        // SAFETY: the caller keeps the flag alive for this call.
         c_int::from(unsafe { &*cancel }.is_cancelled())
     })
+}
+
+/// # Safety
+/// `cancel` must be null, borrowed for this call, or retained and still owned.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_http_cancel_retain(
+    cancel: *const GufoHttpCancel,
+) -> *const GufoHttpCancel {
+    guard(std::ptr::null(), || {
+        if !cancel.is_null() {
+            // SAFETY: the transport supplies Arc::as_ptr and the caller
+            // guarantees a live owner throughout this call.
+            unsafe { Arc::increment_strong_count(cancel) };
+        }
+        cancel
+    })
+}
+
+/// # Safety
+/// `cancel` must be null or a reference owned through `gufo_http_cancel_retain`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_http_cancel_release(cancel: *const GufoHttpCancel) {
+    guard((), || {
+        if !cancel.is_null() {
+            // SAFETY: the caller transfers one retained strong reference.
+            unsafe { Arc::decrement_strong_count(cancel) };
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn retained_cancel_keeps_the_shared_flag_alive() {
+        let transport = Arc::new(GufoHttpCancel::default());
+        let lifetime = Arc::downgrade(&transport);
+        // SAFETY: the transport owns the borrowed flag during retain, and
+        // each later query uses the retained strong reference.
+        unsafe {
+            let retained = gufo_http_cancel_retain(Arc::as_ptr(&transport));
+            assert!(!retained.is_null());
+            assert_eq!(gufo_http_cancel_is_cancelled(retained), 0);
+            transport.cancel();
+            drop(transport);
+            assert_eq!(gufo_http_cancel_is_cancelled(retained), 1);
+            gufo_http_cancel_release(retained);
+        }
+        assert!(lifetime.upgrade().is_none());
+    }
 }
 
 /// # Safety

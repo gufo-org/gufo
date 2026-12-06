@@ -402,6 +402,31 @@ void Lengths() {
             {{'b', 'c', 1, 1, true},
              {0, kAll, 2, 2, false},
              {0, kAll, 1000002, 1000002, false}}},
+           {"^(?:abc)*d$",
+            {{63, 63, false},
+             {64, 64, true},
+             {65, 65, false},
+             {65, 67, true},
+             {1000000, 1000000, true}},
+            {{63, 63, true}, {64, 64, false}, {65, 66, true}},
+            {{'a', 'd', 63, 63, true}, {'d', 'd', 64, 64, false}}},
+           // Sharing a residue does not make every intervening length
+           // reachable.
+           {"^(?:a|b{5}|c{13})$",
+            {{5, 5, true}, {9, 9, false}, {9, 13, true}, {14, kAny, false}},
+            {{0, 0, true}, {1, kAny, false}},
+            {}},
+           {"^(?:aa|bbb)*$",
+            {{1, 1, false}, {2, 2, true}, {5, 5, true}, {kAny, kAny, true}},
+            {{0, 0, false}, {1, 1, true}},
+            {}},
+           // One arm can loop forever while the other ends after a long chain.
+           {"^(?:a*|x(?:ab){65})$",
+            {{kAny, kAny, true}},
+            {{1000, 1000, true}},
+            {{'x', 'x', 129, 129, false},
+             {'x', 'x', 130, 130, true},
+             {'x', 'x', 131, kAny, false}}},
            {"^[a-c]{2,5}$",
             {{0, 0, false},
              {0, 3, true},
@@ -412,6 +437,17 @@ void Lengths() {
              {0, kAll, 3, 3, true},
              {'0', '9', 1, 1, false},
              {0, kAll, 1000003, kAny, false}}},
+           // A class can have disjoint ranges. Exactly four more codepoints
+           // are needed after any matching first digit.
+           {"^[0-246-8]{5}$",
+            {},
+            {},
+            {{'0', '0', 0, 3, false},
+             {'2', '3', 0, 4, true},
+             {'3', '3', 0, 4, false},
+             {'5', '6', 4, 4, true},
+             {'8', '9', 5, kAny, false},
+             {'9', kAll, 0, kAny, false}}},
            {"^(?:a|bc)+$",
             {{0, 0, false}, {1000003, 1000003, true}},
             {{0, 0, true}},
@@ -511,6 +547,11 @@ void Strings() {
          {{"\"abc\"", "C"}, {"\"abcd\"", "-"}, {"\"\xf0\x9f\x98\x80\"", "C"}});
   String(R"({"minLength":1,"maxLength":1})", kOk,
          {{"\"\"", "-"}, {"\"\\ud83d\\ude00\"", "C"}, {"\"ab\"", "-"}});
+  String(R"({"pattern":"^(?:ab)*c$","maxLength":5})", kOk,
+         {{R"("ababc")", "C"},
+          {R"("ababa)", "-"},
+          {R"("abab\u0061)", "-"},
+          {R"("x)", "-"}});
   String(R"({"maxLength":1048576})", kOk, {{"\"a\"", "C"}});
   String(R"({"minLength":1048576})", kOk, {{"\"a", "P"}, {"\"a\"", "-"}});
   // An unanchored pattern keeps any prefix alive; an anchored one does not.

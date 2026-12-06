@@ -2306,13 +2306,13 @@ private:
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::Compile(
     const json::Value& schema, bool strict, bool open_objects) {
-  const auto key = std::string(strict ? "strict:" : "schema:") +
-                   (open_objects ? "open:" : "") + schema.dump();
-  if (key.size() > kMaxSchemaBytes)
+  auto serialized = schema.dump();
+  if (serialized.size() > kMaxSchemaBytes)
     Invalid("maximum schema size is 2 MiB");
+  std::tuple key{std::move(serialized), strict, open_objects};
   // Bounded cache; compile outside the lock so unrelated HTTP requests proceed.
   static std::mutex mutex;
-  static std::map<std::string, std::shared_ptr<const JsonConstraint>> cache;
+  static std::map<decltype(key), std::shared_ptr<const JsonConstraint>> cache;
   {
     const std::lock_guard lock(mutex);
     if (const auto found = cache.find(key); found != cache.end())
@@ -2323,7 +2323,7 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::Compile(
   const std::lock_guard lock(mutex);
   if (cache.size() >= 16)
     cache.erase(cache.begin());
-  return cache.emplace(key, std::move(grammar)).first->second;
+  return cache.emplace(std::move(key), std::move(grammar)).first->second;
 }
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::Object() {

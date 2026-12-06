@@ -496,14 +496,14 @@ pub(crate) async fn serve_connection(
 }
 
 struct CancelOnDrop {
-    cancel: Arc<AtomicBool>,
+    cancel: Arc<GufoHttpCancel>,
     armed: bool,
 }
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         if self.armed {
-            self.cancel.store(true, Ordering::Release);
+            self.cancel.cancel();
         }
     }
 }
@@ -639,7 +639,7 @@ async fn handle_hyper_request(
     // Unread or partial body bytes cannot be followed by another request.
     let force_close = force_close || rejection.is_some();
 
-    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel = Arc::new(GufoHttpCancel::default());
     let mut cancel_guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
     let (resp_tx, resp_rx) = oneshot::channel();
     let handler = Arc::clone(&options.handler);
@@ -664,7 +664,6 @@ async fn handle_hyper_request(
                 },
             })
             .collect();
-        let mut cancel_token = GufoHttpCancel::new(Arc::clone(&cancel_for_handler));
         let req_view = GufoHttpRequestView {
             method: GufoHttpSliceView {
                 data: method.as_ptr(),
@@ -693,7 +692,7 @@ async fn handle_hyper_request(
                 len: peer.len(),
             },
             http11: i32::from(http11),
-            cancel: &mut cancel_token as *mut GufoHttpCancel,
+            cancel: Arc::as_ptr(&cancel_for_handler),
             rejection: rejection.map_or(0, i32::from),
         };
         let mut responder = GufoHttpResponder::new(

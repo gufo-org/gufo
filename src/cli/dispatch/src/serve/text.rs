@@ -5,6 +5,7 @@ use super::{
     signed, string, texts, unsigned,
 };
 use crate::abi::GufoCliBytes;
+use crate::draft::MTP_MODEL_HELP;
 use crate::parser::{self, Kind, Parsed, Parser};
 use crate::provider::Declared;
 use crate::sampling::{GufoCliSampling, Sampling, SamplingOptions};
@@ -303,15 +304,7 @@ native until it holds more than 262144 tokens",
             SPECULATIVE,
             Kind::Bytes,
         );
-        let mtp_model = add(
-            b"",
-            b"--mtp-model",
-            b"PATH",
-            b"Path to the Qwen MTP draft GGUF (Qwen3.8-Flash-Next: the mtp-...-shared-*.gguf \
-sidecar)",
-            SPECULATIVE,
-            Kind::Bytes,
-        );
+        let mtp_model = add(b"", b"--mtp-model", b"PATH", MTP_MODEL_HELP, SPECULATIVE, Kind::Bytes);
         let draft_tokens =
             add(b"-d", b"--draft-tokens", b"N", DEPRECATED_DRAFT, SPECULATIVE, Kind::Unsigned);
         let min_draft_tokens =

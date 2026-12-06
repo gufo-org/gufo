@@ -36,8 +36,12 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   - IQ4_NL `token_embd` → Q8_0 (exact; same blocks and scale, int8 code book);
   - Q6_K `ffn_down_exps` of layers 16–39 → Q8_0;
   - F16 `ple_conv1d` → F32.
+- llama.cpp's own Q8_0 conversion (`ggml-org/Qwen4-35B-A3B-GGUF`) keeps the
+  HC mixers' `down` and `up` at BF16. The upload re-encodes them as Q8_0, the
+  format the fast mixer paths read (`Executor::FusedMixer` in decode, the
+  wide W8A8 route in prefill); at BF16 they would run as separate kernels.
 - The Q6_K output head is kept as stored: every head row runs
-  `qfn_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
+  `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 

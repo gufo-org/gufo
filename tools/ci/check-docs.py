@@ -34,15 +34,17 @@ REQUIRED_DOC_FILES = [
     "docs/internal/performance.md",
     # BEGIN GENERATED MODEL DOCS
     *[f"docs/models/{model}.md"
-      for model in ("deepseek-v4-flash", "embeddinggemma-2", "inkling-2-mini",
-                    "loom", "minimax-h3", "qwen-image-2.1",
-                    "qwen3-asr", "qwen3-reranker-0.6b", "qwen3-tts",
-                    "qwen3.8-27b", "qwen3.8-flash-next", "qwen4-35b-a3b")],
+      for model in ("deepseek-v4-flash", "deepseek-v4.1-flash", "embeddinggemma-2",
+                    "inkling-2-mini", "loom", "minimax-h3",
+                    "qwen-image-2.1", "qwen3-asr", "qwen3-reranker-0.6b",
+                    "qwen3-tts", "qwen3.8-27b", "qwen3.8-flash-next",
+                    "qwen4-35b-a3b")],
     *[f"docs/internal/models/{model}/{document}.md"
-      for model in ("deepseek-v4-flash", "embeddinggemma-2", "inkling-2-mini",
-                    "loom", "minimax-h3", "qwen-image-2.1",
-                    "qwen3-asr", "qwen3-reranker-0.6b", "qwen3-tts",
-                    "qwen3.8-27b", "qwen3.8-flash-next", "qwen4-35b-a3b")
+      for model in ("deepseek-v4-flash", "deepseek-v4.1-flash", "embeddinggemma-2",
+                    "inkling-2-mini", "loom", "minimax-h3",
+                    "qwen-image-2.1", "qwen3-asr", "qwen3-reranker-0.6b",
+                    "qwen3-tts", "qwen3.8-27b", "qwen3.8-flash-next",
+                    "qwen4-35b-a3b")
       for document in ("BENCHMARKS", "QUALITY", "EXPERIMENTS")],
     # END GENERATED MODEL DOCS
 ]

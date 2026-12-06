@@ -1,0 +1,308 @@
+{
+  "schema": 1,
+  "name": "deepseek41flash",
+  "version": "0.7.0",
+  "api_version": ">= 0.3.43",
+  "entry": "deepseek41flash_register",
+  "registration_target": "gufo_deepseek41flash",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "providers": [
+    {
+      "id": "deepseek41",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:deepseek41"
+      ],
+      "model_ids": [
+        "deepseek41"
+      ],
+      "speculative": [
+        "dspark"
+      ],
+      "target": "gufo_deepseek41flash_text",
+      "entry": "deepseek41flash_provider_register",
+      "serving": {
+        "draft_options": {
+          "dspark": "--dspark-model"
+        }
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "deepseek41",
+      "provider": "deepseek41",
+      "license": "mit",
+      "description": "DeepSeek V4.1 Flash 1017, Unsloth UD-IQ2_XXS GGUF with its Q5_K Engram",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+            "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+          },
+          "include": [
+            "UD-IQ2_XXS/*"
+          ],
+          "entry": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf"
+        },
+        {
+          "role": "dspark",
+          "option": "--dspark-model",
+          "install": "default",
+          "source": {
+            "hf": "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF",
+            "revision": "ba58445f0818edfc69e680390bc9b4873af8a621"
+          },
+          "include": [
+            "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+            "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [
+    {
+      "name": "--dspark-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "DSpark drafter GGUF for --speculative dspark"
+    },
+    {
+      "name": "--stream-experts",
+      "type": "boolean",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory"
+    },
+    {
+      "name": "--expert-cache-bytes",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "deepseek41"
+      ],
+      "help": "Streamed expert cache bytes; implies --stream-experts (default: what the sessions leave)"
+    }
+  ],
+  "targets": {
+    "gufo_deepseek41flash": {
+      "requires": []
+    },
+    "gufo_deepseek41flash_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "gufo_deepseek41flash_text": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "deepseek41flash_chat_template_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_text_contract_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_vision_prompt_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_gguf_loader_test": {
+      "requires": [
+        "testing",
+        "hip",
+        "linux"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_tokenizer_test": {
+      "requires": [
+        "testing",
+        "hip",
+        "linux"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_checkpoint_size_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_attention_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_candidate_mask_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_draft_sampling_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_expert_store_test": {
+      "requires": [
+        "testing",
+        "hip",
+        "linux"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_hc_state_pass_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_mmq_typed_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_load_probe": {
+      "requires": [
+        "testing",
+        "hip",
+        "linux"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_f16_bench": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_gemv_bench": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_vision_probe": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    }
+  },
+  "licenses": [
+    "src/models/deepseek41flash/LICENSE.deepseek41flash",
+    "src/models/deepseek41flash/LICENSE.ds4"
+  ],
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "**/*.inc",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  },
+  "vendored_paths": [
+    "src/models/deepseek41flash/kernels/rocm/backend.hip.cpp",
+    "src/models/deepseek41flash/kernels/rocm/mmq/",
+    "src/models/deepseek41flash/kernels/rocm/resident_api.h",
+    "src/models/deepseek41flash/runtime/model.h",
+    "src/models/deepseek41flash/runtime/model_data.cpp",
+    "src/models/deepseek41flash/runtime/model_data_internal.h",
+    "src/models/deepseek41flash/runtime/native_internal.h",
+    "src/models/deepseek41flash/runtime/sampling.cpp",
+    "src/models/deepseek41flash/runtime/tensor_types.h",
+    "src/models/deepseek41flash/runtime/tokenizer.cpp"
+  ],
+  "docs": {
+    "title": "DeepSeek V4.1 Flash",
+    "inputs": "Flash 1017 UD-IQ2_XXS GGUF, streamed experts; text and images",
+    "guide": "docs/models/deepseek-v4.1-flash.md"
+  },
+  "tests": [
+    {
+      "target": "deepseek41flash_chat_template_test",
+      "ctest": "deepseek41flash\\.chat_template",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "deepseek41flash_text_contract_test",
+      "ctest": "deepseek41flash\\.text_contract",
+      "check_pr": true,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "deepseek41flash"
+  ],
+  "functional": "functional/"
+}

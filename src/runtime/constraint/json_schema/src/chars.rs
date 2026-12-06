@@ -32,9 +32,10 @@ impl Chars {
 
     /// Every Unicode scalar value: all codepoints except the surrogates.
     pub fn scalars() -> Self {
-        let mut chars = Self::range(0, MAX_CODEPOINT);
-        chars.remove(SURROGATES.0, SURROGATES.1);
-        chars
+        Self {
+            ranges: vec![(0, SURROGATES.0 - 1), (SURROGATES.1 + 1, MAX_CODEPOINT)],
+            strings: BTreeSet::new(),
+        }
     }
 
     pub fn ranges(&self) -> &[(u32, u32)] {
@@ -114,7 +115,8 @@ impl Chars {
 
     /// Removes `[first, last]`.
     pub fn remove(&mut self, first: u32, last: u32) {
-        if first > last {
+        let next = self.ranges.partition_point(|&(_, end)| end < first);
+        if first > last || self.ranges.get(next).is_none_or(|&(start, _)| start > last) {
             return;
         }
         let mut kept = Vec::with_capacity(self.ranges.len() + 1);
@@ -164,12 +166,13 @@ mod tests {
         chars.add(4, 9);
         assert_eq!(chars.ranges(), [(0, 25)]);
         chars.remove(5, 7);
+        chars.remove(6, 6); // Already in the gap.
         assert_eq!(chars.ranges(), [(0, 4), (8, 25)]);
         assert!(chars.contains(4) && !chars.contains(5) && chars.contains(25));
         assert_eq!(chars.size(), 23);
         chars.complement();
         assert_eq!(chars.ranges(), [(5, 7), (26, MAX_CODEPOINT)]);
-        assert_eq!(Chars::scalars().size(), 0x110000 - 0x800);
+        assert_eq!(Chars::scalars().ranges(), [(0, 0xd7ff), (0xe000, MAX_CODEPOINT)]);
         let mut all = Chars::new();
         all.complement();
         assert_eq!(all, Chars::range(0, MAX_CODEPOINT));

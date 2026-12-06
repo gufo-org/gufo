@@ -538,6 +538,7 @@ timing runs are not the default development loop.
 Model-owned procedures and outstanding qualification gaps live with the model:
 
 - [DeepSeek V4 Flash](models/deepseek-v4-flash/QUALITY.md)
+- [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/QUALITY.md)
 - [Qwen3.8 27B](models/qwen3.8-27b/QUALITY.md)
 - [Qwen3.8 Flash-Next](models/qwen3.8-flash-next/QUALITY.md)
 - [MiniMax H3](models/minimax-h3/QUALITY.md)

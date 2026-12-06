@@ -559,7 +559,7 @@ add_library(gufo_http STATIC
   src/serving/api/audio_tts_api.cpp
   src/serving/audio/tts_service.cpp
   src/serving/api/video_api.cpp
-  src/serving/vision/video_jobs.cpp
+  src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
   src/serving/api/multipart.cpp
   src/serving/api/websocket_upgrade.cpp
@@ -1401,6 +1401,9 @@ endfunction()
   if(TARGET gufo_deepseek_v4_flash)
     add_subdirectory(tests/models/deepseek_v4_flash)
   endif()
+  if(TARGET gufo_qwen_qwen4exp_model)
+    add_subdirectory(tests/families/qwen/qwen4exp)
+  endif()
   if(TARGET gufo_qwen38_flash_next)
     add_subdirectory(tests/models/qwen38_flash_next)
   endif()
@@ -1540,7 +1543,7 @@ endfunction()
 
     add_executable(video_jobs_test
       tests/serving/vision/video_jobs_test.cpp
-      src/serving/vision/video_jobs.cpp
+      src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )
     target_link_libraries(video_jobs_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1548,10 +1551,22 @@ endfunction()
     set_tests_properties(video_jobs_test PROPERTIES
       LABELS "cpu;server;video;minimax-h3;queue;cancellation;quality")
 
+    # The Rust video job service against the frozen C++ one it replaced.
+    add_executable(video_jobs_reference_test
+      tests/serving/vision/video_jobs_reference_test.cpp
+      tests/serving/vision/video_jobs_reference.cpp
+      src/serving/vision/video_jobs/cpp/video_jobs.cpp
+    )
+    target_link_libraries(video_jobs_reference_test PRIVATE gufo_logging gufo_core
+      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
+    add_test(NAME video_jobs_reference_test COMMAND video_jobs_reference_test)
+    set_tests_properties(video_jobs_reference_test PROPERTIES
+      LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
+
     add_executable(video_api_test
       tests/serving/api/video_api_test.cpp
       src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs.cpp
+      src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )
     target_link_libraries(video_api_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1566,7 +1581,7 @@ endfunction()
       tests/serving/api/video_api_reference.cpp
       src/serving/api/multipart.cpp
       src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs.cpp
+      src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )
     target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
@@ -1622,6 +1637,12 @@ endfunction()
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/interface_bench_test.py)
   set_tests_properties(interface_bench_test PROPERTIES
     LABELS "cpu;tools;server;benchmarks;statistics;json")
+
+  add_test(NAME mixed_bench_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/mixed_bench_test.py)
+  set_tests_properties(mixed_bench_test PROPERTIES
+    LABELS "cpu;tools;server;benchmarks")
 
   add_test(NAME functional_runner_test
     COMMAND ${Python3_EXECUTABLE}

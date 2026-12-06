@@ -148,6 +148,20 @@ void TestInvalidShapes() {
   }
   assert(state.buffers().empty());
 
+  constexpr auto last_span =
+      std::numeric_limits<std::size_t>::max() - kPageBytes;
+  assert(Throws(
+      [&] { (void)state.Context({.row_bytes = last_span + 1, .rows = 1}); }));
+  assert(Throws([&] {
+    (void)state.Whole({.row_bytes = 16,
+                       .rows = 1,
+                       .segments = 2,
+                       .segment_stride = last_span - 15});
+  }));
+  const auto largest = state.Context({.row_bytes = last_span, .rows = 1});
+  assert(state.Bytes(largest, StateBytes::kSize) == last_span);
+  assert(state.Bytes(largest, StateBytes::kPages) == last_span + 1);
+
   const auto adjacent = state.Whole(
       {.row_bytes = 3, .rows = 2, .segments = 2, .segment_stride = 6});
   assert(state.Bytes(adjacent, StateBytes::kSize) == 12);

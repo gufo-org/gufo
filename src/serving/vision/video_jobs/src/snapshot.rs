@@ -1,0 +1,203 @@
+//! A job's status as the API reports it, and its persisted form: `job.json`
+//! in the job directory, schema `gufo.video-job.v2` (v1 without keyframe
+//! provenance is still read).
+
+use crate::host::HostFailed;
+use gufo_json::{Number, Numbers, Object, Value, access, dump};
+use std::collections::TryReserveError;
+
+pub const SCHEMA: &str = "gufo.video-job.v2";
+const LEGACY_SCHEMA: &str = "gufo.video-job.v1";
+pub const FIRST_FRAME_FILE: &str = "first_frame.img";
+pub const LAST_FRAME_FILE: &str = "last_frame.img";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Queued,
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl Status {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub id: String,
+    pub status: Status,
+    pub progress: i32,
+    pub created_at: i64,
+    pub completed_at: i64,
+    pub expires_at: i64,
+    pub model: String,
+    pub size: String,
+    pub seconds: String,
+    pub output_format: String,
+    pub error_code: String,
+    pub error_message: String,
+    /// SHA-256 of the staged keyframe bytes; empty when there is none.
+    pub first_frame_sha256: String,
+    pub last_frame_sha256: String,
+}
+
+fn string(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
+fn integer(value: i64) -> Value {
+    // As the C++ value stored it: a double.
+    Number::new(value as f64).map_or(Value::Null, Value::Number)
+}
+
+fn object(members: Vec<(&str, Value)>) -> Result<Value, TryReserveError> {
+    let mut object = Object::new();
+    for (key, value) in members {
+        object.push(key.to_owned(), value)?;
+    }
+    Ok(Value::Object(object))
+}
+
+impl Snapshot {
+    /// The keyframe provenance member, when the job has keyframes.
+    fn keyframes(&self) -> Result<Option<Value>, TryReserveError> {
+        let mut frames = Vec::new();
+        for (key, file, sha256) in [
+            ("first_frame", FIRST_FRAME_FILE, &self.first_frame_sha256),
+            ("last_frame", LAST_FRAME_FILE, &self.last_frame_sha256),
+        ] {
+            if !sha256.is_empty() {
+                frames
+                    .push((key, object(vec![("file", string(file)), ("sha256", string(sha256))])?));
+            }
+        }
+        if frames.is_empty() { Ok(None) } else { object(frames).map(Some) }
+    }
+
+    /// `job.json`: one line of JSON.
+    pub fn to_json(&self) -> Result<String, TryReserveError> {
+        let error = if self.error_code.is_empty() {
+            Value::Null
+        } else {
+            object(vec![
+                ("code", string(&self.error_code)),
+                ("message", string(&self.error_message)),
+            ])?
+        };
+        let mut members = vec![
+            ("schema", string(SCHEMA)),
+            ("id", string(&self.id)),
+            ("status", string(self.status.name())),
+            ("progress", integer(i64::from(self.progress))),
+            ("created_at", integer(self.created_at)),
+            ("completed_at", integer(self.completed_at)),
+            ("expires_at", integer(self.expires_at)),
+            ("model", string(&self.model)),
+            ("size", string(&self.size)),
+            ("seconds", string(&self.seconds)),
+            ("output_format", string(&self.output_format)),
+            ("error", error),
+        ];
+        if let Some(keyframes) = self.keyframes()? {
+            members.push(("keyframes", keyframes));
+        }
+        let mut text = dump(&object(members)?, Numbers::Canonical)?;
+        text.try_reserve(1)?;
+        text.push('\n');
+        Ok(text)
+    }
+}
+
+/// `member_double(key, -1)`: the member's number, or -1.
+fn member_number(value: &Value, key: &str) -> f64 {
+    value.get(key).and_then(access::number).unwrap_or(-1.0)
+}
+
+/// Whether `value` is a whole number no larger than `i64::MAX`.
+fn whole(value: f64) -> bool {
+    value.is_finite() && value.floor() == value && value <= i64::MAX as f64
+}
+
+/// The completed job `text` (a `job.json` in directory `directory_id`)
+/// describes, or `None` when the directory is to be removed: unreadable,
+/// another schema or job, an unknown model, duration or output, inconsistent
+/// times, expired at `now`, or not completed. `known_duration` asks the
+/// provider about the duration; its failure fails the call.
+pub fn recover(
+    text: &[u8],
+    directory_id: &str,
+    now: i64,
+    known_duration: impl Fn(&str) -> Result<bool, HostFailed>,
+) -> Result<Option<Snapshot>, HostFailed> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let Ok(value) = gufo_json::parse_value(text, gufo_json::Limits::NONE) else {
+        return Ok(None);
+    };
+    let text_of = |key: &str| access::member_str(&value, key).to_owned();
+    let mut snapshot = Snapshot {
+        id: text_of("id"),
+        model: text_of("model"),
+        size: text_of("size"),
+        seconds: text_of("seconds"),
+        output_format: text_of("output_format"),
+        ..Snapshot::default()
+    };
+    let progress = member_number(&value, "progress");
+    let created_at = member_number(&value, "created_at");
+    let completed_at = member_number(&value, "completed_at");
+    let expires_at = member_number(&value, "expires_at");
+    let valid_numbers = whole(progress)
+        && progress == 100.0
+        && whole(created_at)
+        && created_at > 0.0
+        && whole(completed_at)
+        && completed_at >= created_at
+        && whole(expires_at)
+        && expires_at > completed_at;
+    // In the C++ order: the provider is asked only about a job that names
+    // itself and a known model.
+    let schema = access::member_str(&value, "schema");
+    if !matches!(schema, SCHEMA | LEGACY_SCHEMA)
+        || !crate::model::is_video_id(snapshot.id.as_bytes())
+        || snapshot.id != directory_id
+        || !crate::model::is_h3_model(&snapshot.model)
+        || !known_duration(&snapshot.seconds)?
+        || !crate::model::is_released_output(&snapshot.output_format, &snapshot.size)
+        || !valid_numbers
+        || expires_at <= now as f64
+        || access::member_str(&value, "status") != "completed"
+    {
+        return Ok(None);
+    }
+    snapshot.status = Status::Completed;
+    snapshot.progress = progress as i32;
+    snapshot.created_at = created_at as i64;
+    snapshot.completed_at = completed_at as i64;
+    snapshot.expires_at = expires_at as i64;
+    // v2 keyframe provenance; v1 has none.
+    if let Some(keyframes) = value.get("keyframes").filter(|value| value.as_object().is_some()) {
+        let sha256 = |key: &str| {
+            keyframes
+                .get(key)
+                .filter(|frame| frame.as_object().is_some())
+                .map(|frame| access::member_str(frame, "sha256").to_owned())
+                .unwrap_or_default()
+        };
+        snapshot.first_frame_sha256 = sha256("first_frame");
+        snapshot.last_frame_sha256 = sha256("last_frame");
+    }
+    Ok(Some(snapshot))
+}

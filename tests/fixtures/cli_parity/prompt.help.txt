@@ -8,6 +8,7 @@ Arguments:
 Model:
   -m, --model <PATH>   Path to GGUF model file
       --mmproj <PATH>  Qwen BF16 vision sidecar (auto-discovered beside model)
+  -c, --context <N>    Context tokens per session (default: 0 = model native context)
 
 Prompt:
       --add-vision-id      Prefix image inputs with Picture N: in the chat template
@@ -43,7 +44,7 @@ Speculative:
       --speculative <none|mtp|dflash2|dspark>
           Speculative decoding backend (default: none)
       --mtp-model <PATH>
-          Path to GGUF model containing MTP draft weights
+          Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). For Qwen4-35B-A3B with embedded MTP weights, pass the same GGUF as --model (the first shard if split).
       --dflash-model <PATH>
           Path to GGUF model containing DFlash draft weights
       --draft-policy <POLICY>

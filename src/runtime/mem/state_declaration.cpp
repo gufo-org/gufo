@@ -4,6 +4,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "src/runtime/mem/ledger.hpp"
+
 namespace gufo::mem {
 
 namespace {
@@ -16,9 +18,7 @@ void CheckShape(const RegionShape& shape) {
   if (shape.segment_stride != 0 &&
       shape.rows > shape.segment_stride / shape.row_bytes)
     throw std::invalid_argument("state buffer segments overlap");
-  // A span that does not fit in a size_t is not declarable: sessions
-  // refuse it (CheckedShape, src/runtime/hip/state_region.cpp), and the
-  // declared bytes a runner claims would wrap instead of spanning.
+  // Match the session's CheckedShape (src/runtime/hip/state_region.cpp).
   if (shape.rows > kMax / shape.row_bytes)
     throw std::invalid_argument("state buffer bytes overflow");
   const std::size_t run = shape.rows * shape.row_bytes;
@@ -26,6 +26,8 @@ void CheckShape(const RegionShape& shape) {
       shape.segment_stride != 0 ? shape.segment_stride : run;
   if (shape.segments - 1 > (kMax - run) / stride)
     throw std::invalid_argument("state buffer span overflow");
+  if (RegionSpanBytes(shape) > kMax - kPageBytes)
+    throw std::invalid_argument("state buffer span leaves no page headroom");
 }
 
 }  // namespace

@@ -230,13 +230,13 @@ ResourceReservation ResourceLedger::Admit(ResourceCategory category,
   const detail::Lock lock(*state_, LedgerStep::kReserve);
   auto& s = state_->snapshot;
   const auto& limits = state_->limits;
-  state_->Fail(LedgerStep::kReserve);
   // Subtraction comparisons avoid overflow even for SIZE_MAX budgets.
   if (bytes > limits.total_bytes - s.total_bytes ||
       (category == Staging
            ? bytes > limits.staging_bytes - s.bytes[Index(Staging)]
            : bytes > limits.ram_bytes - s.ram_bytes))
     throw ResourceExhausted();
+  state_->Fail(LedgerStep::kReserve);
   s.bytes[Index(category)] += bytes;
   s.reserved_bytes[Index(category)] += bytes;
   s.total_bytes += bytes;

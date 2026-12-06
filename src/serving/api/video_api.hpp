@@ -5,7 +5,7 @@
 #include <variant>
 
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/vision/video_jobs.hpp"
+#include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 

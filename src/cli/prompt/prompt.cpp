@@ -162,9 +162,14 @@ bool PrepareForProvider(const ProviderOptions& provider,
                         PromptOptions* opt) {
   try {
     opt->provider_options = provider.Select(selected.id);
-    if (driver)
+    if (driver) {
       server::RequireDraftModel(opt->speculative_backend, opt->mtp_model_path,
                                 opt->dflash_model_path, opt->dspark_model_path);
+      // The model's own driver sizes its context and never reads --context.
+      if (opt->max_context != 0)
+        throw std::invalid_argument("--context is not supported for " +
+                                    selected.id + " models in prompt or chat");
+    }
     const auto settings = server::ResolveSpeculativeSettings(
         selected, opt->speculative_backend, {});
     opt->draft_tokens = settings.max_draft_tokens;

@@ -6239,7 +6239,16 @@ __global__ void __launch_bounds__(256)
     dst[idx] = static_cast<const float*>(src)[idx];
   else if (type == 1)
     dst[idx] = __half2float(static_cast<const __half*>(src)[idx]);
-  else
+  else if (type == 8) {
+    // Q8_0: blocks of 32 values, an f16 scale and 32 int8 quants (34 bytes);
+    // rows are whole blocks (cols % 32 == 0), so the flat index picks the
+    // block.
+    const auto* blk = static_cast<const uint8_t*>(src) + (idx / 32) * 34;
+    __half d;
+    __builtin_memcpy(&d, blk, sizeof d);
+    dst[idx] = __half2float(d) *
+               static_cast<float>(static_cast<int8_t>(blk[2 + idx % 32]));
+  } else
     dst[idx] = __uint_as_float(
         static_cast<uint32_t>(static_cast<const uint16_t*>(src)[idx]) << 16);
 }
