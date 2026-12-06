@@ -86,6 +86,9 @@ public:
 
   struct RequestMetadata {
     std::string client_id{"anonymous"};
+    /// The agent within `client_id` that named itself (ChatRequest); the
+    /// cache keeps a session per client and name. Quotas ignore it.
+    std::string prompt_cache_key;
     std::optional<Clock::time_point> deadline;
     Clock::time_point request_start{Clock::now()};
     std::shared_ptr<const TextPromptContext> prompt_context;

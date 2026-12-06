@@ -120,6 +120,9 @@ struct OutputPiece {
 struct ScheduledRequest {
   std::uint64_t id{0};
   std::string client_id{"anonymous"};
+  // Who the cache keeps a session for: the client, and within it the agent
+  // that named itself with prompt_cache_key. Quotas use `client_id` alone.
+  std::string affinity;
   std::vector<TextRunnerToken> prompt;
   std::shared_ptr<const TextPromptContext> prompt_context;
   bool cache_prompt{true};
@@ -1669,7 +1672,8 @@ struct TextGenerationScheduler::Impl {
             // estimate leaves the decision to the cache's own cost bound.
             request->publication_wait_exhausted
                 ? request->publication.checkpoint_id
-                : 0);
+                : 0,
+            request->affinity);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.
@@ -3132,6 +3136,11 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->id = impl_->next_request_id.fetch_add(1, std::memory_order_relaxed);
   request->client_id =
       metadata.client_id.empty() ? "anonymous" : std::move(metadata.client_id);
+  // A client ID holds no '/', so the agent's name cannot reach another
+  // client's sessions.
+  request->affinity = request->client_id;
+  if (!metadata.prompt_cache_key.empty())
+    request->affinity += "/" + metadata.prompt_cache_key;
   request->result.prompt_tokens = prompt.size();
   request->result.token_metrics_recorded = true;
   request->result.client_id = request->client_id;

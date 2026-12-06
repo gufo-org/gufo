@@ -166,7 +166,7 @@ struct InferenceBackend::Impl {
       Clock::time_point request_start, std::size_t max_tokens,
       const sampling::SamplingConfig& sampling,
       const CancellationCheck& is_cancelled, const TokenCallback& on_token,
-      std::string client_id,
+      std::string client_id, std::string prompt_cache_key,
       std::shared_ptr<const TextPromptContext> context = {},
       bool cache_prompt = true, std::size_t cache_prefix_tokens = 0,
       const std::vector<std::string>& stop_sequences = {},
@@ -188,6 +188,7 @@ struct InferenceBackend::Impl {
         static_cast<bool>(on_token),
         TextRequestMetadata{
             .client_id = std::move(client_id),
+            .prompt_cache_key = std::move(prompt_cache_key),
             .deadline = std::nullopt,
             .request_start = request_start,
             .prompt_context = std::move(context),
@@ -597,7 +598,7 @@ InferenceBackend::Result InferenceBackend::complete(
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
   return impl_->GenerateScheduled(
       state, std::move(prompt_tokens), request_start, max_tokens,
-      sampling_config, is_cancelled, on_token, std::string(client_id), {},
+      sampling_config, is_cancelled, on_token, std::string(client_id), {}, {},
       cache_prompt, 0, stop_sequences, InitialOutputState::kContent,
       cache_persist);
 #else
@@ -642,9 +643,9 @@ InferenceBackend::Result InferenceBackend::chat(
   return impl_->GenerateScheduled(
       state, std::move(prompt->tokens), request_start, max_tokens,
       effective_sampling, is_cancelled, on_token, request.client_id,
-      std::move(prompt->context), request.cache_prompt,
-      prompt->cache_prefix_tokens, request.stop_sequences, initial,
-      request.cache_persist, true);
+      request.prompt_cache_key, std::move(prompt->context),
+      request.cache_prompt, prompt->cache_prefix_tokens, request.stop_sequences,
+      initial, request.cache_persist, true);
 #else
   (void)request;
   (void)max_tokens;
@@ -737,6 +738,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
       stream_output,
       TextRequestMetadata{
           .client_id = client_id,
+          .prompt_cache_key = request.prompt_cache_key,
           .deadline = std::nullopt,
           .request_start = request_start,
           .prompt_context = std::move(prompt->context),
