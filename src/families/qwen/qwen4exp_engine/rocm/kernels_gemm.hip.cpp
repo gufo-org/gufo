@@ -2715,6 +2715,18 @@ bool DenseBf16Gemm(const void* w, const void* x, float* out, std::size_t batch,
                        static_cast<const __half*>(x), out, batch, m, k);
     return true;
   }
+  if (m % 32 == 0 && m <= 512 && k > 4096) {
+    // The hyper-connection down projection [rank, 4 x hidden] over a whole
+    // prompt: 32-row tiles give its 8 rank tiles and the whole batch enough
+    // blocks to fill the device (64-row tiles left 64 blocks at 2,048
+    // tokens, 1.6 waves on 40 CUs).
+    hipLaunchKernelGGL((DenseF16GEMMKernel<32, 128, 2, 1, 8, 1, false, false,
+                                           false, false, true>),
+                       dim3((batch + 127) / 128, (m + 31) / 32), dim3(kThreads),
+                       0, stream, w, static_cast<const __half*>(x), out, batch,
+                       m, k);
+    return true;
+  }
   hipLaunchKernelGGL((DenseF16GEMMKernel<64, 128, 2, 2, 4, 1, false, false,
                                          false, false, true>),
                      dim3((batch + 127) / 128, (m + 63) / 64), dim3(kThreads),

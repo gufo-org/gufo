@@ -17,3 +17,12 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+
+
+On the `Q8_0` checkpoint, whose hyper-connection pairs now take `DenseBf16Gemm`
+and its 32-row down tiles, `gufo bench --validate-prefill 1024` reports rank 1,
+rmse 0.33, cosine 0.997 and max error 1.65 against the same binary's
+one-token-at-a-time route (0.32, 1.00 and 2.04 before the change). Greedy text
+after a long prefill can differ token for token from the library route: the
+weights are the same, the K reduction order is not.
