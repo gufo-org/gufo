@@ -1720,14 +1720,15 @@ std::size_t Executor::DemandMappedBytes(core::SessionMode mode,
   if (!gufo::mem::DemandMapped())
     return 0;
   return DeclareSessionState(mode, max_context)
-      .state.ContextBytes(gufo::mem::StateBytes::kSize);
+      .state.ContextBytes(gufo::mem::StateBytes::kPages);
 }
 
 std::size_t Executor::SessionBytes(core::SessionMode mode,
                                    std::uint32_t max_context,
                                    std::uint32_t rollback_depth) const {
-  return DeclareSessionState(mode, max_context)
-             .state.Bytes(gufo::mem::StateBytes::kSize) +
+  const auto count = gufo::mem::DemandMapped() ? gufo::mem::StateBytes::kPages
+                                               : gufo::mem::StateBytes::kSize;
+  return DeclareSessionState(mode, max_context).state.Bytes(count) +
          RollbackBytes(rollback_depth);
 }
 

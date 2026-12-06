@@ -2254,6 +2254,22 @@ void TestZeroPendingLimitsAdmitOnlyFreeSessions() {
       "freed sessions admit new work again");
 }
 
+void TestMaximumPendingLimitsAdmitWithAFreeSession() {
+  const auto max = std::numeric_limits<std::size_t>::max();
+  for (const auto limit : {max - 2, max - 1, max}) {
+    auto scheduler = MakeScheduler(std::make_shared<FakeControl>(), 2, {},
+                                   {
+                                       .max_pending_requests = limit,
+                                       .max_pending_requests_per_client = limit,
+                                   });
+    auto result =
+        scheduler->Submit({1}, 1, 0.0F, {}, false, ClientMetadata("client"))
+            .Wait();
+    Expect(result.tokens == ExpectedTokens(1, 1),
+           "maximum pending limits admit work while a session is free");
+  }
+}
+
 void TestPendingClientsAreRoundRobinAndIndividuallyBounded() {
   auto control = std::make_shared<FakeControl>();
   control->block_advance_label = 1;
@@ -4761,6 +4777,7 @@ int main() {
   TestFinishedCaptureRejoinsYields();
   TestPendingLimitsRejectBeforeStateAdmission();
   TestZeroPendingLimitsAdmitOnlyFreeSessions();
+  TestMaximumPendingLimitsAdmitWithAFreeSession();
   TestSharedStateWaitsInOrder();
   TestSharedStatePausesThenPreempts();
   TestRestoreCopiesRunBesideDecoders();

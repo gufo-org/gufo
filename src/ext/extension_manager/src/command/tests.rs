@@ -202,6 +202,15 @@ fn installs_updates_lists_and_removes_a_local_source() {
             f.store.join(".staging/source").display(),
         )
     );
+    // Let CMake honor CMAKE_BUILD_PARALLEL_LEVEL or its native default.
+    assert_eq!(
+        host.calls[10],
+        format!(
+            "run {} --build {} --target gufo_ext_module_demo",
+            f.root.join("cmake").display(),
+            f.store.join(".staging/build").display(),
+        )
+    );
 
     // A second extension conflicts with the first through the host.
     let other = self::source(&f.root, "other", "0.2.0");
@@ -236,6 +245,11 @@ fn installs_updates_lists_and_removes_a_local_source() {
     assert_eq!(run(&mut host, &["update"]), Ok(0), "{}", host.err_text());
     assert_eq!(host.out_text(), "other 0.2.0 is up to date\nUpdated demo 0.1.0 for this gufo\n");
     assert_eq!(std::fs::read(&module).unwrap(), b"module");
+    assert!(host.calls.contains(&format!(
+        "run {} --build {} --target gufo_ext_module_demo",
+        f.root.join("cmake").display(),
+        f.store.join("demo/build").display(),
+    )));
     assert!(!f.store.join("demo/modules/build.so.new").exists());
     assert!(!f.store.join("demo/build").exists());
     let mut host = self::host();

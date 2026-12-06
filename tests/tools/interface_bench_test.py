@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -28,6 +29,7 @@ USAGE = (
 
 
 MODELS_BODY = b'{"object":"list","data":[{"id":"test-model"}]}'
+EARLY_HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
 
 
 def stream_events(server):
@@ -81,7 +83,7 @@ class FakeServer(socketserver.ThreadingTCPServer):
     def __init__(self, *, framing="chunked", token_delay=TOKEN_DELAY,
                  force_close=False, silent_close=False, base_path="",
                  delta_key="content", error=False, one_write=False,
-                 models_chunked=False):
+                 models_chunked=False, early_hints=False):
         super().__init__(("127.0.0.1", 0), FakeHandler)
         # Stream body framing: "chunked", "length" or "close".
         self.framing = framing
@@ -95,6 +97,7 @@ class FakeServer(socketserver.ThreadingTCPServer):
         # Send the head and the whole body in one write.
         self.one_write = one_write
         self.models_chunked = models_chunked
+        self.early_hints = early_hints
         self.accepts = 0
         self.paths = []
         self.bodies = []
@@ -191,8 +194,10 @@ class FakeHandler(socketserver.BaseRequestHandler):
         else:
             payload = body
             framing = f"Content-Length: {len(body)}\r\n"
+        interim = EARLY_HINTS if self.server.early_hints else b""
         self.request.sendall(
-            self._head("200 OK", "application/json", close, framing) + payload
+            interim + self._head("200 OK", "application/json", close, framing)
+            + payload
         )
 
     def _error(self, close):
@@ -219,6 +224,8 @@ class FakeHandler(socketserver.BaseRequestHandler):
             header = f"Content-Length: {length}\r\n" if framing == "length" else ""
             tail = b""
         head = self._head("200 OK", "text/event-stream", close, header)
+        if self.server.early_hints:
+            head = EARLY_HINTS + head
         if self.server.one_write:
             self.request.sendall(head + b"".join(pieces) + tail)
             return
@@ -366,6 +373,32 @@ for options in ({"force_close": True}, {"silent_close": True}):
         result = overhead(server)
         check(not result["connectionReused"], f"{options} reused: {result}")
         check(result["reconnects"] == 2, f"{options} reconnects: {result}")
+
+# Informational responses leave the final body and connection in sync.
+with running(early_hints=True, one_write=True) as server:
+    result = overhead(server)
+    check(result["responseBytes"]["minimum"] == len(MODELS_BODY),
+          f"interim response counted as final: {result}")
+    check(result["connectionReused"] and result["connections"] == 1,
+          f"early hints broke keep-alive: {result}")
+    check(stream_sample(server).event_count == 6, "early hints broke SSE")
+
+# A final head starts in the same read as the end of the last interim head.
+# The body split and each read timestamp are deterministic.
+clock = iter((1.0, 2.0, 3.0))
+connection = interface_bench.HttpConnection(
+    interface_bench.Endpoint.parse("http://127.0.0.1"), 1.0, lambda: next(clock)
+)
+connection.socket = Mock()
+connection.socket.recv.side_effect = [
+    EARLY_HINTS + b"HTTP/1.1 100 Continue\r\n",
+    b"\r\nHTTP/1.1 200 OK\r\nContent-Len",
+    b"gth: 3\r\n\r\nabc",
+]
+head, first_byte = connection.read_head()
+check(head.status == 200 and first_byte == 2.0, "timestamp of final head")
+check(connection.read_body(head) == (b"abc", False), "final response bytes")
+check(connection.body_read_sizes() == [3], "interim/head bytes counted as body")
 
 # A chunked overhead response is drained, so the next reused request parses.
 with running(models_chunked=True) as server:

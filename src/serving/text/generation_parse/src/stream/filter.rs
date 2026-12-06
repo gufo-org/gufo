@@ -23,7 +23,7 @@ enum State {
 /// The bytes streamed so far, for the final tail.
 #[derive(Debug, Default)]
 struct Emitted {
-    reasoning: usize,
+    reasoning: Vec<u8>,
     content: usize,
 }
 
@@ -35,6 +35,9 @@ impl Emitted {
         reasoning: bool,
         spans: &[Span],
     ) -> Result<(), Error> {
+        if reasoning {
+            self.reasoning.try_reserve(piece.len())?;
+        }
         let event = if reasoning {
             Event::ReasoningDelta { text: piece, spans }
         } else {
@@ -44,7 +47,9 @@ impl Emitted {
             return Err(Error::Stopped);
         }
         if reasoning {
-            self.reasoning += piece.len();
+            self.reasoning.extend_from_slice(piece);
+        } else {
+            self.content += piece.len();
         }
         Ok(())
     }
@@ -400,7 +405,6 @@ impl Filter {
                 if !prose.is_empty() {
                     self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
-                self.emitted.content += prose.len();
                 self.pending.drain(..thought + open.len());
                 self.state = State::Thinking;
                 return Ok(true);
@@ -419,7 +423,6 @@ impl Filter {
                 if !prose.is_empty() {
                     self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
-                self.emitted.content += prose.len();
                 self.hidden.clear();
                 append(&mut self.hidden, &self.pending[start..])?;
                 self.pending.clear();
@@ -461,7 +464,6 @@ impl Filter {
                 if !text.is_empty() {
                     self.emitted.emit(sink, text, false, Some(offset_in(&self.raw, text)))?;
                 }
-                self.emitted.content += text.len();
             }
             self.pending.drain(..ready);
             return Ok(false);
@@ -508,7 +510,7 @@ impl Filter {
             emitted.mapped(sink, &content[offset..], false, &spans)
         };
         if self.tool_mode && self.state == State::Thinking {
-            let tail = &reasoning[self.emitted.reasoning.min(reasoning.len())..];
+            let tail = &reasoning[self.emitted.reasoning.len().min(reasoning.len())..];
             if !tail.is_empty() {
                 self.emitted.emit(sink, tail, true, None)?;
             }
@@ -517,7 +519,21 @@ impl Filter {
             }
             return Ok(());
         }
-        if self.tool_only && self.tool_mode && hide_tool_markup {
+        if self.tool_mode && hide_tool_markup && (self.tool_only || config.reasoning.repeats) {
+            if config.reasoning.repeats {
+                // The final parse trims each thought, so what streamed may
+                // not prefix its reasoning; then stream the thoughts after
+                // the first call, when the final reasoning ends with them.
+                let tail = if reasoning.starts_with(&self.emitted.reasoning) {
+                    reasoning[self.emitted.reasoning.len()..].to_vec()
+                } else {
+                    let later = thoughts(&self.hidden, config)?;
+                    if reasoning.ends_with(&later) { later } else { Vec::new() }
+                };
+                if !tail.is_empty() {
+                    self.emitted.emit(sink, &tail, true, None)?;
+                }
+            }
             // The prefix was streamed before the first call. Preserve prose
             // between or after complete calls without exposing their markup
             // or partial calls.
@@ -564,5 +580,31 @@ impl Filter {
             return self.emitted.emit(sink, &self.hidden, false, Some(offset));
         }
         Ok(())
+    }
+}
+
+/// The thoughts `text` opens, each trimmed, as the final parse collects them.
+fn thoughts(text: &[u8], config: &Config) -> Result<Vec<u8>, Error> {
+    let open = &config.reasoning.open;
+    let close = &config.reasoning.close;
+    let mut out = Vec::new();
+    if open.is_empty() {
+        return Ok(out);
+    }
+    let mut at = 0;
+    loop {
+        let opener = find(text, open, at);
+        if opener == NPOS {
+            return Ok(out);
+        }
+        let begin = opener + open.len();
+        let end = find(text, close, begin);
+        let thought = trim(&text[begin..if end == NPOS { text.len() } else { end }]);
+        out.try_reserve(thought.len())?;
+        out.extend_from_slice(thought);
+        if end == NPOS {
+            return Ok(out);
+        }
+        at = end + close.len();
     }
 }
