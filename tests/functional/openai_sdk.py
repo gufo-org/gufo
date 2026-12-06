@@ -2189,11 +2189,16 @@ def check_auto_tools(client, model, checks, vision=False):
         record("auto_" + name, result.to_dict())
 
     def independent(index):
+        # Four concurrent slots, each with its own schema. The prompt is the
+        # suite's own (no explanation): without it Qwen4-35B-A3B UD-Q8_K_XL's
+        # F32 reference answers in prose first (#1679), which is not what
+        # this case tests.
         name = f"record_{index}"
         request = {**common, "seed": 70 + index,
                    "tools": [{"type": "function", "function": {**function, "name": name}}],
                    "messages": [{"role": "user", "content":
-                                 f"Call {name} exactly once with value alpha. Omit optional."}]}
+                                 f"Call {name} exactly once with value alpha. Omit optional. "
+                                 "No explanation."}]}
         result = chat_result(client, request, True)
         assert result["tools"] and all(
             call["function"]["name"] == name

@@ -625,7 +625,7 @@ class FunctionalRunnerTest(unittest.TestCase):
             if repeated and retry_work:
                 cached = total - 1
             seen.add(key)
-            code = messages[-1]["content"].rsplit("only ", 1)[-1].rstrip(".")
+            code = messages[-1]["content"].rsplit("only ", 1)[-1].split(".")[0]
             if contaminated and cached:
                 code = "WRONG"
             return {"text": code, "reasoning": "", "tools": [], "finish": "stop",
@@ -681,8 +681,9 @@ class FunctionalRunnerTest(unittest.TestCase):
     def test_cache_depth_single_slot_keeps_branch_admission_order(self):
         requests, checks = self.run_cache_depth(concurrency=1)
         self.assertEqual([body["messages"][-1]["content"] for body in requests[3:6]],
-                         ["Reply with only RED.", "Reply with only GREEN.",
-                          "Reply with only BLUE."])
+                         ["Reply with only RED. No explanation.",
+                          "Reply with only GREEN. No explanation.",
+                          "Reply with only BLUE. No explanation."])
         self.assertEqual(set(checks["depth_branches"]), {"RED", "GREEN", "BLUE"})
 
     def test_cache_depth_rejects_lost_frontiers_and_retry_work(self):
