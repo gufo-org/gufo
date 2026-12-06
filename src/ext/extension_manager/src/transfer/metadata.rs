@@ -124,6 +124,13 @@ fn is_commit(revision: &str) -> bool {
     revision.len() == 40 && revision.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The name guard's text: the manifest read for a release belongs to
+/// another extension.
+fn not_extension(release: &Release) -> Vec<u8> {
+    let text = format!("{}@{} is not extension {}", release.source, release.revision, release.name);
+    text.into_bytes()
+}
+
 /// The cached metadata of a revision, if a readable entry has both parts.
 fn cached(path: &Path) -> Option<(Value, Value)> {
     let text = std::fs::read(path).ok()?;
@@ -167,9 +174,16 @@ pub fn fetch(release: &Release, cache: &Path) -> Result<ReleaseMetadata> {
         (!cache.as_os_str().is_empty()).then(|| cache.join(format!("{}.json", release.revision)));
     if let Some(path) = &cached_path
         && fs::is_regular_file(path).unwrap_or(false)
-        && let Some(found) = cached(path)
+        && let Some((manifest, lock)) = cached(path)
     {
-        return Ok(Ok(found));
+        // The cache is keyed by revision only, and one commit may be
+        // reviewed under another name; the guard below applies to a cached
+        // manifest as well, so the identity verdict never depends on cache
+        // state.
+        if member_str(&manifest, "name") != release.name {
+            return Ok(Err(not_extension(release)));
+        }
+        return Ok(Ok((manifest, lock)));
     }
     let name = format!("gufo-registry-{}-{}", &release.revision[..12], random());
     let scratch = Scratch(temp_directory().join(name));
@@ -183,9 +197,7 @@ pub fn fetch(release: &Release, cache: &Path) -> Result<ReleaseMetadata> {
     };
     drop(scratch);
     if member_str(&manifest, "name") != release.name {
-        let text =
-            format!("{}@{} is not extension {}", release.source, release.revision, release.name);
-        return Ok(Err(text.into_bytes()));
+        return Ok(Err(not_extension(release)));
     }
     let Some(path) = cached_path else {
         return Ok(Ok((manifest, lock)));
