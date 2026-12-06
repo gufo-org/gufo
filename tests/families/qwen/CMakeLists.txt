@@ -14,6 +14,15 @@ add_test(NAME qwen_draft_vocab_test COMMAND qwen_draft_vocab_test)
 set_tests_properties(qwen_draft_vocab_test PROPERTIES
   LABELS "cpu;families;qwen;speculative;correctness")
 
+# ScanQwenToolCall dialect contract plus the streaming native-tool scan
+# workload behind the generation_parse facade; emits one measurement line.
+add_executable(qwen_tool_call_scan_test qwen_tool_call_scan_test.cpp)
+target_include_directories(qwen_tool_call_scan_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen_tool_call_scan_test PRIVATE gufo_core gufo_qwen_text)
+add_test(NAME qwen_tool_call_scan_test COMMAND qwen_tool_call_scan_test)
+set_tests_properties(qwen_tool_call_scan_test PROPERTIES
+  LABELS "cpu;families;qwen;tokenization;performance" TIMEOUT 300)
+
 # The Qwen3 NPU designs' transfer plans, checked against snapshots without IRON
 # or an NPU.
 add_test(NAME npu_decoder_plan_test
