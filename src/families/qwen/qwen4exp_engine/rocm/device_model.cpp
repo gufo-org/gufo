@@ -215,9 +215,9 @@ struct Uploader {
       return {};
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
-    // The dense and routed kernels do not decode Q6_K, nor the dense ones
-    // Q5_K (the model file's MTP block), nor the routed ones BF16
-    // (UD-Q8_K_XL's MTP block); re-encode them as Q8_0.
+    // The dense kernels decode neither Q6_K nor Q5_K (the model file's MTP
+    // block), and the routed ones do not decode BF16 (UD-Q8_K_XL's MTP
+    // block); re-encode those as Q8_0. Routed experts keep Q6_K.
     if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
       if (t.cols % 32 != 0) {
         Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
@@ -225,8 +225,8 @@ struct Uploader {
       }
       return CopyAsQ8_0(t, /*bf16=*/true);
     }
-    if (t.type == core::GgmlType::kQ6_K ||
-        (t.type == core::GgmlType::kQ5_K && t.experts == 1))
+    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
+        t.experts == 1)
       return CopyAsQ8_0(t);
     return Copy(t);
   }

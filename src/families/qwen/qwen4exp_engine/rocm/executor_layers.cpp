@@ -406,6 +406,10 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
         rc = qwen4exp_mmq_q8_0_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
         break;
+      case GgmlType::kQ6_K:
+        rc = qwen4exp_mmq_q6_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                       stream_);
+        break;
       default:
         break;
     }
@@ -498,7 +502,7 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
           g.type == GgmlType::kQ8_0) &&
          (d.type == GgmlType::kQ5_1 || d.type == GgmlType::kQ5_K ||
-          d.type == GgmlType::kQ8_0);
+          d.type == GgmlType::kQ6_K || d.type == GgmlType::kQ8_0);
 }
 
 bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
@@ -1766,8 +1770,10 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
          l.ffn_up_exps.type == l.ffn_gate_exps.type &&
          (l.ffn_down_exps.type == GgmlType::kQ5_1 ||
           l.ffn_down_exps.type == GgmlType::kQ5_K ||
+          l.ffn_down_exps.type == GgmlType::kQ6_K ||
           l.ffn_down_exps.type == GgmlType::kQ8_0) &&
-         c.hidden_size % 256 == 0 && c.expert_ff % 64 == 0;
+         c.hidden_size % 256 == 0 && c.expert_ff % 64 == 0 &&
+         (l.ffn_down_exps.type != GgmlType::kQ6_K || c.expert_ff % 256 == 0);
 }
 
 bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
@@ -1855,6 +1861,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     const WeightType down_type =
         l.ffn_down_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
         : l.ffn_down_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
+        : l.ffn_down_exps.type == GgmlType::kQ6_K ? WeightType::kQ6_K
                                                   : WeightType::kQ5_1;
     // Prefill takes the gate/up map's 128-token tiles: each wave decodes its
     // rows' weights once for up to 128 tokens.
