@@ -441,7 +441,6 @@ pub(crate) async fn serve_connection(
             let resp = handle_hyper_request(
                 req,
                 &peer,
-                options.trust_forwarded_for,
                 force_close,
                 &options,
                 &runtime,
@@ -597,7 +596,6 @@ async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
 async fn handle_hyper_request(
     mut req: Request<Incoming>,
     peer_addr: &str,
-    trust_forwarded_for: bool,
     force_close: bool,
     options: &ConnectionOptions,
     runtime: &Handle,
@@ -643,7 +641,7 @@ async fn handle_hyper_request(
     let mut cancel_guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
     let (resp_tx, resp_rx) = oneshot::channel();
     let handler = Arc::clone(&options.handler);
-    let peer = request_peer_addr(peer_addr, &headers, trust_forwarded_for);
+    let peer = request_peer_addr(peer_addr, &headers, options.trust_forwarded_for);
     let rt_handle = runtime.clone();
     let sse_interval = options.sse_heartbeat_interval;
     let cancel_for_handler = Arc::clone(&cancel);
