@@ -1030,6 +1030,64 @@ void CheckGatedWideShape() {
   }
 }
 
+/// The Q6_K output head over 2..8 caller-quantized inputs must give every
+/// input the logits of its one-input launch bit for bit.
+void CheckQ6KHeadWidths() {
+  constexpr int rows = 1027, cols = 2048, tokens = 8;
+  constexpr std::size_t kBlockBytes = 128 + 64 + 16 + 2;  // block_q6_K
+  const std::size_t blocks = std::size_t{rows} * (cols / 256);
+  std::vector<std::uint8_t> w(blocks * kBlockBytes);
+  std::uint32_t seed = 4242;
+  for (std::size_t b = 0; b < blocks; ++b) {
+    auto* blk = w.data() + b * kBlockBytes;
+    for (int i = 0; i < 128 + 64; ++i)
+      blk[i] = static_cast<std::uint8_t>(NextRandom(&seed));
+    for (int i = 0; i < 16; ++i)
+      blk[192 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
+          static_cast<int>(NextRandom(&seed) % 63) - 31));
+    const __half d = __float2half(0.0005F + 0.001F * (b % 7));
+    std::memcpy(blk + 208, &d, sizeof(d));
+  }
+  std::vector<float> x(tokens * cols);
+  for (auto& v : x)
+    v = Uniform(&seed, 1.0F);
+  auto* dw = Upload(w);
+  auto* dx = Upload(x);
+  void* dq = nullptr;
+  CheckHip(hipMalloc(&dq, qwen4exp_mmq_q8_1_bytes(tokens, cols)), "hipMalloc");
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, tokens, cols, nullptr))
+    throw std::runtime_error("head input quantization failed");
+  const std::size_t count = std::size_t{tokens} * rows;
+  auto* single = Upload(std::vector<float>(count, 0.0F));
+  auto* batch = Upload(std::vector<float>(count, 0.0F));
+  for (int t = 0; t < tokens; ++t)
+    if (qwen4exp_mmq_q6_K_dense_vec_preq(dw,
+                                         static_cast<const std::uint8_t*>(dq) +
+                                             qwen4exp_mmq_q8_1_bytes(t, cols),
+                                         single + std::size_t{t} * rows, rows,
+                                         1, cols, nullptr))
+      throw std::runtime_error("one-input head launch failed");
+  const auto reference = Download(single, count);
+  for (int n = 2; n <= tokens; ++n) {
+    if (qwen4exp_mmq_q6_K_dense_vec_preq(dw, dq, batch, rows, n, cols, nullptr))
+      throw std::runtime_error("multi-input head launch failed");
+    const auto out = Download(batch, count);
+    if (std::memcmp(reference.data(), out.data(),
+                    std::size_t{n} * rows * sizeof(float)) != 0) {
+      std::size_t i = 0;
+      while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
+        ++i;
+      throw std::runtime_error(
+          "Q6_K head differs from one-input launches: n=" + std::to_string(n) +
+          " first index " + std::to_string(i));
+    }
+  }
+  std::cout << "Q6_K head 1027x2048: 2..8 inputs equal one-input launches\n";
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx), dq,
+                  static_cast<void*>(single), static_cast<void*>(batch)})
+    (void)hipFree(p);
+}
+
 /// Routing over `experts` with host-built tile maps for one token range.
 struct Routing {
   std::vector<std::int32_t> ids;
@@ -1309,6 +1367,7 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
 int main() {
   try {
     CheckGatedDecodeShape();
+    CheckQ6KHeadWidths();
     CheckGatedWideShape();
     bool routes = true;
     for (const auto gate : {q::WeightType::kQ4_K, q::WeightType::kQ5_K})
