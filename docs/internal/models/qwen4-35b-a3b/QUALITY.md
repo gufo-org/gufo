@@ -17,3 +17,9 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+Stacking the draft block's query, key and value rows leaves every weight byte
+unchanged (the same host re-encoding each tensor took alone), so logits do not
+move: greedy `output_sha256` is identical at depth 0 for both checkpoints, and
+the draft acceptance counts match (72 cycles, 100 drafted, 56 accepted on the
+ud-Q4_K_XL text).
