@@ -16,6 +16,8 @@ pages explain how to install it, run models, and extend it with your own.
 
 - [Cache](cache.md): how Gufo reuses work across requests, and how to size it.
 - [Troubleshooting](troubleshooting.md): diagnostics, logs and common failures.
+- [Qwen4-35B-A3B improvement plan](VKE-IMPROVEMENTS.md): the measured gaps in
+  that model's prefill and decode, and the work packages that close them.
 - [Benchmarks](benchmarks.md): how the published speeds are measured.
 - [Versions](versions.md): what a release promises and where it's published.
 
