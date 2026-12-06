@@ -458,20 +458,29 @@ public:
 
   [[nodiscard]] std::size_t SharedInstructionTokens(
       std::span<const TextRunnerToken> prompt) const override {
-    // "<|im_start|>system\n...<|im_end|>": client text never tokenizes to
-    // the framing tokens.
+    // Every leading "<|im_start|>system\n...<|im_end|>\n" turn: Qwen4 opens
+    // with its own reasoning-effort turn before the client's system message.
+    // Client text never tokenizes to the framing tokens.
     const auto& tokenizer = model_->tokenizer();
     const auto start = tokenizer.FindSpecialToken(tokenization::kImStart);
     const auto end = tokenizer.FindSpecialToken(tokenization::kImEnd);
     const auto role = Tokenize("system");
-    if (!start || !end || role.empty() || prompt.size() <= role.size() + 1 ||
-        prompt[0] != *start ||
-        !std::ranges::equal(prompt.subspan(1, role.size()), role))
+    const auto newline = Tokenize("\n");
+    if (!start || !end || role.empty())
       return 0;
-    const auto it = std::ranges::find(prompt, *end);
-    return it == prompt.end()
-               ? 0
-               : static_cast<std::size_t>(it - prompt.begin()) + 1;
+    std::size_t done = 0, at = 0;
+    while (prompt.size() > at + role.size() + 1 && prompt[at] == *start &&
+           std::ranges::equal(prompt.subspan(at + 1, role.size()), role)) {
+      const auto it = std::ranges::find(prompt.subspan(at), *end);
+      if (it == prompt.end())
+        break;
+      done = static_cast<std::size_t>(it - prompt.begin()) + 1;
+      at = done;
+      if (prompt.size() >= at + newline.size() &&
+          std::ranges::equal(prompt.subspan(at, newline.size()), newline))
+        at += newline.size();
+    }
+    return done;
   }
 
   [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(
