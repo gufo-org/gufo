@@ -861,6 +861,8 @@ struct TextRunnerOptions {
 
 struct TextBenchOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::vector<std::size_t> n_prompts{2048};
   std::vector<std::size_t> n_gens{128};
   std::vector<std::size_t> n_depths{0};
@@ -889,6 +891,8 @@ struct TextBenchOptions {
 
 struct TextPromptOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::string vision_model_path;
   std::vector<std::string> image_paths;
   bool add_vision_id{false};

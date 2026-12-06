@@ -17,6 +17,7 @@ void TestDefaultOptions() {
   assert(opt.has_value());
   assert(opt->prompt_text == "Hello world");
   assert(opt->max_tokens == 128);
+  assert(opt->max_context == 0);
   assert(opt->sampling.temperature == 0.0F);
   assert(!opt->sampling_supplied.temperature && !opt->sampling_supplied.top_k);
   assert(opt->use_chat_template);
@@ -30,12 +31,13 @@ void TestDefaultOptions() {
 }
 
 void TestExplicitFlags() {
-  const std::array<const char*, 10> args = {
-      "--model", "model.gguf", "-n", "256",  "--temperature",
-      "0.7",     "--raw",      "-v", "Test", "prompt"};
+  const std::array<const char*, 12> args = {
+      "--model",       "model.gguf", "-c",    "8192", "-n",   "256",
+      "--temperature", "0.7",        "--raw", "-v",   "Test", "prompt"};
   const auto opt = gufo::test::ParsePromptOptions(args);
   assert(opt.has_value());
   assert(opt->model_path == "model.gguf");
+  assert(opt->max_context == 8192);
   assert(opt->max_tokens == 256);
   assert(opt->sampling.temperature > 0.69F &&
          opt->sampling.temperature < 0.71F);

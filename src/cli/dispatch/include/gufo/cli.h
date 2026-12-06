@@ -362,6 +362,7 @@ typedef struct GufoCliDraft {
    `raw` and `no_display_prompt` empty. */
 typedef struct GufoCliTextRequest {
   GufoCliBytes model;
+  GufoCliUnsigned max_context;
   GufoCliBytes mmproj;
   const GufoCliBytes* images;
   size_t image_count;
