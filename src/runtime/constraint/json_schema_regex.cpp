@@ -228,6 +228,9 @@ bool JsonSchemaRegex::Impl::CanFinishBeyondShortest(Id state, Id distance,
   // apply the same argument to the shorter remaining length.
   if (max_continuation_slack <= stride)
     return true;
+  // The caller already ruled out the shortest suffix.
+  if (!tables.longer[state])
+    return false;
   // The tables never change; keep their pointers out of the loop.
   const auto* offsets = tables.successor_offsets;
   const auto* successors = tables.successors;
