@@ -812,8 +812,13 @@ struct ComponentTextCache::Impl {
           claim.retained_snapshot_ceiling_bytes.value_or(measured);
       const auto ceiling =
           SaturatingAdd(SaturatingAdd(host_ceiling, owned), borrowable);
+      // A configured host reserve replaces the automatic cap: the cache
+      // takes what the reserve leaves.
       automatic_bytes =
-          std::min(TextRunnerRamCacheOptions::kAutomaticMaxBytes, automatic);
+          mem::HostReserveConfigured()
+              ? automatic
+              : std::min(TextRunnerRamCacheOptions::kAutomaticMaxBytes,
+                         automatic);
       // Staging is pinned host memory too, so the host keeps its reserve
       // only if both fit under the ceiling.
       const auto staging = ledger.Limits().staging_bytes;

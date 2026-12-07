@@ -205,10 +205,24 @@ private:
 [[nodiscard]] std::optional<std::uint64_t> ParseBuddyinfoPageBlocks(
     std::string_view buddyinfo);
 
+/// Default host RAM the cache leaves to the OS and other processes.
+inline constexpr std::uint64_t kDefaultHostReserveBytes = std::uint64_t{4}
+                                                          << 30;
+/// Host RAM the cache leaves to the OS and other processes:
+/// --cache-ram-reserve-bytes, or kDefaultHostReserveBytes.
+[[nodiscard]] std::uint64_t HostReserveBytes() noexcept;
+/// Whether --cache-ram-reserve-bytes set the reserve.
+[[nodiscard]] bool HostReserveConfigured() noexcept;
+/// Sets the reserve for the process; call before a model loads. Nullopt
+/// restores the default.
+void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept;
+
 /// Free pages state memory leaves while serving: the background floor plus
-/// 4 GiB. Disk-tier writes fill free pages with page cache (7-8 GB in a
-/// round of four agents), and with 7-9 GB free the kernel's page migration
-/// evicted the GPU queues for about 1 s per round (11-15 GB free: none).
+/// the larger of 4 GiB and HostReserveBytes(). A smaller reserve keeps the
+/// 4 GiB: the floor guards free pages against compaction, not the reserve.
+/// Disk-tier writes fill free pages with page cache (7-8 GB in a round of four
+/// agents), and with 7-9 GB free the kernel's page migration evicted the GPU
+/// queues for about 1 s per round (11-15 GB free: none).
 [[nodiscard]] std::uint64_t HostFreeFloorBytes();
 
 /// Whether `bytes` of 2 MiB pages can be made from free blocks as they are:

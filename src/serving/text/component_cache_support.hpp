@@ -21,6 +21,7 @@
 #include "src/runtime/cache/disk_catalog.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
 
 namespace gufo::server::component_cache_detail {
@@ -299,13 +300,13 @@ inline std::string HostReserveMessage(std::size_t sessions,
          (sessions == 1 ? " session leaves " : " sessions leave ") +
          std::to_string(available / kMiB) +
          " MiB for the RAM cache above the " +
-         std::to_string(ext::kHostSnapshotHeadroomBytes / kMiB) +
-         " MiB host reserve" +
+         std::to_string(mem::HostReserveBytes() / kMiB) + " MiB host reserve" +
          (requested
               ? " (" + std::to_string(requested / kMiB) + " MiB requested)"
               : std::string()) +
-         ". Use fewer --sessions, a smaller --context, or --cache-ram-bytes "
-         "off to serve without RAM checkpoints";
+         ". Use fewer --sessions, a smaller --context, a smaller "
+         "--cache-ram-reserve-bytes, or --cache-ram-bytes off to serve "
+         "without RAM checkpoints";
 }
 
 inline void LogRestoreFailure(std::size_t tokens,

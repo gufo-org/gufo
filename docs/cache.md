@@ -77,6 +77,17 @@ least useful; the [cache reference](internal/cache.md#what-gets-retained)
 describes the order. More RAM keeps more conversations warm; the startup log
 reports the budget it settled on.
 
+To let the cache use all free RAM except what you keep for the system, set
+`--cache-ram-reserve-bytes`:
+
+```sh
+gufo serve llm --model "$MODEL" --cache-ram-reserve-bytes 8589934592   # leave 8 GiB
+```
+
+With a reserve set, the automatic budget is the RAM available at load minus
+the reserve, without the 32 GiB cap. When other processes later push available
+RAM below the reserve, the cache gives memory back until it recovers.
+
 A checkpoint that can't fit in the RAM budget is kept on disk only, or not at
 all without `--cache-disk`. Size an explicit `--cache-ram-bytes` to at least
 the model's state per token times your longest conversation, plus about 10%:

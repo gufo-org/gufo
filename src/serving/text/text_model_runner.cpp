@@ -374,8 +374,9 @@ struct TextRunnerPool::Impl {
           resources.retained_snapshot_ceiling_bytes.value_or(automatic) +
           borrowable;
       const auto requested =
-          ram_cache_options.capacity_bytes
-              ? ram_cache_options.capacity_bytes
+          ram_cache_options.capacity_bytes ? ram_cache_options.capacity_bytes
+          : mem::HostReserveConfigured()
+              ? automatic
               : std::min(TextRunnerRamCacheOptions::kAutomaticMaxBytes,
                          automatic);
       // This is an upper bound. Providers commit backing only after their

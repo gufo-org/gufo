@@ -1,6 +1,7 @@
 #include "src/runtime/mem/ledger.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -84,10 +85,30 @@ std::optional<std::uint64_t> ParseBuddyinfoPageBlocks(
   return bytes;
 }
 
+namespace {
+// Zero: the default reserve.
+std::atomic<std::uint64_t> configured_host_reserve{0};
+std::atomic<bool> host_reserve_configured{false};
+}  // namespace
+
+std::uint64_t HostReserveBytes() noexcept {
+  return host_reserve_configured.load(std::memory_order_relaxed)
+             ? configured_host_reserve.load(std::memory_order_relaxed)
+             : kDefaultHostReserveBytes;
+}
+
+bool HostReserveConfigured() noexcept {
+  return host_reserve_configured.load(std::memory_order_relaxed);
+}
+
+void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept {
+  configured_host_reserve.store(bytes.value_or(0), std::memory_order_relaxed);
+  host_reserve_configured.store(bytes.has_value(), std::memory_order_relaxed);
+}
+
 std::uint64_t HostFreeFloorBytes() {
-  static const std::uint64_t floor =
-      HostFloorBytes() + (std::uint64_t{4} << 30);
-  return floor;
+  static const std::uint64_t background = HostFloorBytes();
+  return background + std::max(kDefaultHostReserveBytes, HostReserveBytes());
 }
 
 bool CanCreatePagesWithoutReclaim(std::uint64_t bytes) {
