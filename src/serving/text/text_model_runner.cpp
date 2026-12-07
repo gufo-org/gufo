@@ -2014,7 +2014,8 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
     auto lease = impl_->component_cache->Acquire(
         prompt, is_cancelled, context, reuse_prompt, cache_prefix_tokens,
         stop_at_eos, persist, state ? state->tokens : 0,
-        state ? &state->reservation : nullptr, run_copies, waited_checkpoint);
+        state ? &state->reservation : nullptr, run_copies, waited_checkpoint,
+        state ? &state->pinned_slot : nullptr);
     if (!lease)
       return {};
     Request request(std::make_unique<Request::Impl>(
@@ -2094,24 +2095,18 @@ std::size_t TextRunnerPool::MaxPromptTokens() const {
 
 std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     std::size_t tokens, std::span<const TextRunnerToken> prompt,
-    const TextPromptContext* context) {
+    const TextPromptContext* context, bool reuse_prompt,
+    std::size_t cache_prefix_tokens) {
   auto& cache = *impl_->component_cache;
   const std::size_t bytes = cache.StateBytesFor(tokens);
-  StateTicket ticket{.tokens = tokens,
-                     .reservation = mem::StateReservation(bytes)};
-  if (!ticket.reservation.ok()) {
-    // Waiters retry on every scheduler turn: skip the prefix lookup when
-    // even everything reclaimable would not cover them.
-    const auto& ledger = mem::StateLedger::Process();
-    if (ledger.ChargeableBytes() + cache.ReclaimableStateBytes() < bytes ||
-        !cache.ReclaimState(bytes, prompt, context,
-                            ComponentTextCache::kStateWriteWait))
-      return std::nullopt;
-    ticket.reservation = mem::StateReservation(bytes);
-    if (!ticket.reservation.ok())
-      return std::nullopt;
-  }
-  return ticket;
+  auto claim = cache.ReserveState(bytes, prompt, context,
+                                  ComponentTextCache::kStateWriteWait,
+                                  reuse_prompt, cache_prefix_tokens);
+  if (!claim)
+    return std::nullopt;
+  return StateTicket{.tokens = tokens,
+                     .reservation = std::move(claim->reservation),
+                     .pinned_slot = std::move(claim->pinned_slot)};
 }
 
 std::size_t TextRunnerPool::ReclaimableStateBytes() const {
