@@ -264,12 +264,15 @@ public:
   // continues with the rest of that token. `stable` follows the rewrite, and
   // the prompt stays below `max_tokens`. A `context` that is not
   // tokenization independent is replaced by its Realigned copy, and the
-  // rewrite needs one whose inputs match the frontier's (#1539). Returns
-  // whether the prompt changed.
+  // rewrite needs one whose inputs match the frontier's (#1539). Only
+  // frontiers that ran `selection` (RequestLora::Selection, empty for stock)
+  // qualify, and a non-empty one stands for an independent context's inputs.
+  // Returns whether the prompt changed.
   bool AlignToLiveFrontier(std::vector<ContinuationToken>& prompt,
                            std::shared_ptr<const TextPromptContext>& context,
                            std::size_t& stable, std::size_t max_tokens,
-                           bool trimmed) const;
+                           bool trimmed,
+                           const cache::Identity& selection = {}) const;
   [[nodiscard]] std::size_t capacity() const noexcept;
   // RAM the cache may retain after host limits; zero with the RAM cache off.
   [[nodiscard]] std::size_t ram_budget() const noexcept;

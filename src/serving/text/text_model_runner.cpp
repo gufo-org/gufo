@@ -2186,10 +2186,11 @@ std::size_t TextRunnerPool::CachedPrefixTokens(
 bool TextRunnerPool::AlignToLiveFrontier(
     std::vector<TextRunnerToken>& prompt,
     std::shared_ptr<const TextPromptContext>& context,
+    const std::vector<std::uint8_t>& selection,
     std::size_t& cache_prefix_tokens, bool chat_template) const {
   return impl_->component_cache->AlignToLiveFrontier(
       prompt, context, cache_prefix_tokens,
-      impl_->validated.descriptor.max_context, chat_template);
+      impl_->validated.descriptor.max_context, chat_template, selection);
 }
 
 }  // namespace gufo::server

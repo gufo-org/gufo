@@ -4678,77 +4678,128 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     Tokens edited{1, 2, 22, 34, 50, 6};
     assert(!cache.AlignToLiveFrontier(edited, none, stable, 4096, false));
   }
+  for (const bool retained : {false, true}) {
+    // An adapter selection keeps the rewrite for frontiers it ran, live or
+    // retained. Stock and another scale ran other states, and the selection
+    // does not continue a stock frontier.
+    TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+    const ext::TextLoraScale half{0, 0.5F};
+    const RequestLora active(registry.Admit({}), nullptr);
+    const auto identity = [](const RequestLora& lora) {
+      const auto* inputs = lora.Inputs(nullptr);
+      return inputs ? inputs->cache_identity : cache::Identity{};
+    };
+    const Tokens frontier{1, 2, 20, 21, 50};
+    const Tokens replay{1, 2, 22, 50, 6};
+    std::size_t stable = 0;
+    {
+      ComponentTextCache cache(runner, 1, 1 << 22, {});
+      commit(cache, frontier, 2);
+      Tokens prompt = replay;
+      assert(!cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                        identity(active)));
+    }
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    commit(cache, frontier, 2, active);
+    if (retained) {
+      auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+      peer->Invalidate();
+    }
+    for (const RequestLora& other :
+         {RequestLora{},
+          RequestLora(registry.Admit(std::span(&half, 1)), nullptr)}) {
+      Tokens prompt = replay;
+      assert(!cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                        identity(other)));
+    }
+    Tokens prompt = replay;
+    assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                     identity(active)));
+    assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
+    auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0,
+                                 nullptr, {}, 0, nullptr, true, active);
+    assert(resumed->cached_tokens() == frontier.size());
+    resumed->Invalidate();
+  }
   {
-    // A stock prompt ignores adapted frontiers. One beginning with the
-    // rendered tokens does not cover it: the replay keeps the stock frontier,
-    // and a stock one keeps the retry.
     TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
     const RequestLora stock, active(registry.Admit({}), nullptr);
-    for (const bool foreign : {false, true}) {
-      ComponentTextCache cache(runner, 2, 0, {}, false, 0, false);
-      commit(cache, {1, 2, 20, 21, 50}, 2);
-      commit(cache, {1, 2, 22, 50, 6, 7}, 5, foreign ? active : stock);
-      Tokens prompt{1, 2, 22, 50, 6};
-      std::size_t stable = 0;
-      assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false) ==
-             foreign);
-      assert(prompt ==
-             (foreign ? Tokens{1, 2, 20, 21, 50, 6} : Tokens{1, 2, 22, 50, 6}));
-    }
-    // The same with one slot: the covering frontier, as long as the prompt or
-    // longer, is retained once the stock frontier commits, and that one too
-    // once a peer takes the slot. An adapted checkpoint leaves the replay to
-    // the stock frontier.
-    for (const bool foreign : {false, true}) {
-      for (const bool longer : {false, true}) {
-        for (const bool retained : {false, true}) {
-          ComponentTextCache cache(runner, 1, 1 << 22, {});
-          Tokens covering{1, 2, 22, 50, 6};
-          if (longer)
-            covering.push_back(7);
-          commit(cache, covering, covering.size() - 1,
-                 foreign ? active : stock);
-          commit(cache, {1, 2, 20, 21, 50}, 2);
-          if (retained) {
-            auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
-            peer->Invalidate();
+    const auto identity = [](const RequestLora& lora) {
+      const auto* inputs = lora.Inputs(nullptr);
+      return inputs ? inputs->cache_identity : cache::Identity{};
+    };
+    for (const bool adapted : {false, true}) {
+      const RequestLora& own = adapted ? active : stock;
+      const RequestLora& other = adapted ? stock : active;
+      // A prompt ignores another selection's frontiers. One beginning with
+      // the rendered tokens does not cover it: the replay keeps its own
+      // selection's frontier, whose newer one keeps the retry.
+      for (const bool foreign : {false, true}) {
+        ComponentTextCache cache(runner, 2, 0, {}, false, 0, false);
+        commit(cache, {1, 2, 20, 21, 50}, 2, own);
+        commit(cache, {1, 2, 22, 50, 6, 7}, 5, foreign ? other : own);
+        Tokens prompt{1, 2, 22, 50, 6};
+        std::size_t stable = 0;
+        assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                         identity(own)) == foreign);
+        assert(prompt == (foreign ? Tokens{1, 2, 20, 21, 50, 6}
+                                  : Tokens{1, 2, 22, 50, 6}));
+      }
+      // The same with one slot: the covering frontier, as long as the prompt
+      // or longer, is retained once the replay's own frontier commits, and
+      // that one too once a peer takes the slot. Another selection's
+      // checkpoint leaves the replay to its own frontier.
+      for (const bool foreign : {false, true}) {
+        for (const bool longer : {false, true}) {
+          for (const bool retained : {false, true}) {
+            ComponentTextCache cache(runner, 1, 1 << 22, {});
+            Tokens covering{1, 2, 22, 50, 6};
+            if (longer)
+              covering.push_back(7);
+            commit(cache, covering, covering.size() - 1, foreign ? other : own);
+            commit(cache, {1, 2, 20, 21, 50}, 2, own);
+            if (retained) {
+              auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+              peer->Invalidate();
+            }
+            Tokens prompt{1, 2, 22, 50, 6};
+            std::size_t stable = 0;
+            assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                             identity(own)) == foreign);
+            if (!foreign) {
+              assert((prompt == Tokens{1, 2, 22, 50, 6}));
+              continue;
+            }
+            assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
+            auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0,
+                                         nullptr, {}, 0, nullptr, true, own);
+            assert(resumed->cached_tokens() == 5);
+            resumed->Invalidate();
           }
-          Tokens prompt{1, 2, 22, 50, 6};
-          std::size_t stable = 0;
-          assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false) ==
-                 foreign);
-          if (!foreign) {
-            assert((prompt == Tokens{1, 2, 22, 50, 6}));
-            continue;
-          }
-          assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
-          auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true);
-          assert(resumed->cached_tokens() == 5);
-          resumed->Invalidate();
         }
       }
+      // A retained checkpoint borrows reply edges only from a live frontier
+      // of its selection. The whitespace before <|im_end|> was the user's
+      // (the reply is <|im_end|> alone), so removing it is an edit; the other
+      // selection's frontier on the same tokens replied from its start.
+      ComponentTextCache cache(runner, 1, 1 << 22, {});
+      const Tokens frontier{1, 40, 42, 50};
+      const Tokens edited{1, 40, 50, 6};
+      commit(cache, frontier, 3, own);
+      auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+      peer->Invalidate();
+      Tokens prompt = edited;
+      std::size_t stable = 0;
+      assert(!cache.AlignToLiveFrontier(prompt, none, stable, 4096, true,
+                                        identity(own)));
+      commit(cache, frontier, 1, other);
+      assert(!cache.AlignToLiveFrontier(prompt, none, stable, 4096, true,
+                                        identity(own)));
+      assert(prompt == edited);
+      assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, true,
+                                       identity(other)));
+      assert((prompt == Tokens{1, 40, 42, 50, 6}));
     }
-    // A retained checkpoint borrows reply edges only from a stock live
-    // frontier. The whitespace before <|im_end|> was the user's
-    // (the reply is <|im_end|> alone), so removing it is an edit; an adapted
-    // frontier on the same tokens replied from its start.
-    ComponentTextCache cache(runner, 1, 1 << 22, {});
-    const Tokens frontier{1, 40, 42, 50};
-    const Tokens edited{1, 40, 50, 6};
-    commit(cache, frontier, 3);
-    auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
-    peer->Invalidate();
-    Tokens prompt = edited;
-    std::size_t stable = 0;
-    assert(!cache.AlignToLiveFrontier(prompt, none, stable, 4096, true));
-    commit(cache, frontier, 1, active);
-    assert(!cache.AlignToLiveFrontier(prompt, none, stable, 4096, true));
-    assert(prompt == edited);
-    auto adapted =
-        cache.Acquire(Tokens{1, 40, 42, 50, 6}, {}, {}, true, 0, true, true, 0,
-                      nullptr, {}, 0, nullptr, true, active);
-    assert(adapted->cached_tokens() == frontier.size());
-    adapted->Invalidate();
   }
   {
     // After a restart the frontier is durable only, and its tokens live only
@@ -4776,43 +4827,53 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     resumed->Invalidate();
   }
   {
-    // Durable frontiers keep their selection across a restart: an adapted
-    // checkpoint covering the replay, as long as it or longer, leaves it to
-    // the stock frontier, and a stock covering one keeps it.
+    // Durable frontiers keep their selection across a restart: another
+    // selection's checkpoint covering the replay, as long as it or longer,
+    // leaves it to its own selection's frontier, and the replay's own
+    // covering one keeps it. A selection's recovered checkpoints serve its
+    // first request after the restart.
     TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
     const RequestLora stock, active(registry.Admit({}), nullptr);
-    for (const bool foreign : {false, true}) {
-      for (const bool longer : {false, true}) {
-        const TemporaryDirectory temp("gufo-durable-selection");
-        const TextRunnerDiskCacheOptions disk{
-            .directory = temp.path().string(),
-            .capacity_bytes = 1 << 20,
-            .min_checkpoint_step_tokens = 2048};
-        {
+    const auto identity = [](const RequestLora& lora) {
+      const auto* inputs = lora.Inputs(nullptr);
+      return inputs ? inputs->cache_identity : cache::Identity{};
+    };
+    for (const bool adapted : {false, true}) {
+      for (const bool foreign : {false, true}) {
+        for (const bool longer : {false, true}) {
+          const RequestLora& own = adapted ? active : stock;
+          const RequestLora& other = adapted ? stock : active;
+          const TemporaryDirectory temp("gufo-durable-selection");
+          const TextRunnerDiskCacheOptions disk{
+              .directory = temp.path().string(),
+              .capacity_bytes = 1 << 20,
+              .min_checkpoint_step_tokens = 2048};
+          {
+            ComponentTextCache cache(runner, 1, 1 << 22, disk);
+            Tokens covering{1, 2, 22, 50, 6};
+            if (longer)
+              covering.push_back(7);
+            commit(cache, covering, covering.size() - 1, foreign ? other : own);
+            commit(cache, {1, 2, 20, 21, 50}, 2, own);
+            auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+            peer->Invalidate();
+          }
           ComponentTextCache cache(runner, 1, 1 << 22, disk);
-          Tokens covering{1, 2, 22, 50, 6};
-          if (longer)
-            covering.push_back(7);
-          commit(cache, covering, covering.size() - 1,
-                 foreign ? active : stock);
-          commit(cache, {1, 2, 20, 21, 50}, 2);
-          auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
-          peer->Invalidate();
+          Tokens prompt{1, 2, 22, 50, 6};
+          std::size_t stable = 0;
+          assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                           identity(own)) == foreign);
+          if (!foreign) {
+            assert((prompt == Tokens{1, 2, 22, 50, 6}));
+            continue;
+          }
+          assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
+          auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0,
+                                       nullptr, {}, 0, nullptr, true, own);
+          assert(resumed->restored_from_disk());
+          assert(resumed->cached_tokens() == 5);
+          resumed->Invalidate();
         }
-        ComponentTextCache cache(runner, 1, 1 << 22, disk);
-        Tokens prompt{1, 2, 22, 50, 6};
-        std::size_t stable = 0;
-        assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false) ==
-               foreign);
-        if (!foreign) {
-          assert((prompt == Tokens{1, 2, 22, 50, 6}));
-          continue;
-        }
-        assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
-        auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true);
-        assert(resumed->restored_from_disk());
-        assert(resumed->cached_tokens() == 5);
-        resumed->Invalidate();
       }
     }
   }
@@ -4822,38 +4883,49 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     // enough for the five-token matching path, too little for the 512-token
     // foreign path, and the replay still aligns to its own frontier.
     TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
-    const RequestLora own, other(registry.Admit({}), nullptr);
-    const TemporaryDirectory temp("gufo-durable-deep");
-    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
-                                          .capacity_bytes = 1 << 23,
-                                          .min_checkpoint_step_tokens = 2048};
-    {
+    const RequestLora stock, active(registry.Admit({}), nullptr);
+    const auto identity = [](const RequestLora& lora) {
+      const auto* inputs = lora.Inputs(nullptr);
+      return inputs ? inputs->cache_identity : cache::Identity{};
+    };
+    for (const bool adapted : {false, true}) {
+      const RequestLora& own = adapted ? active : stock;
+      const RequestLora& other = adapted ? stock : active;
+      const TemporaryDirectory temp("gufo-durable-deep");
+      const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                            .capacity_bytes = 1 << 23,
+                                            .min_checkpoint_step_tokens = 2048};
+      {
+        ComponentTextCache cache(runner, 1, 1 << 22, disk);
+        Tokens deep{1, 2, 22, 50, 6};
+        deep.resize(512, 7);
+        commit(cache, deep, deep.size() - 1, other);
+        commit(cache, {1, 2, 20, 21, 50}, 2, own);
+        auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+        peer->Invalidate();
+      }
       ComponentTextCache cache(runner, 1, 1 << 22, disk);
-      Tokens deep{1, 2, 22, 50, 6};
-      deep.resize(512, 7);
-      commit(cache, deep, deep.size() - 1, other);
-      commit(cache, {1, 2, 20, 21, 50}, 2, own);
-      auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
-      peer->Invalidate();
+      const auto limits = runner->ledger->Limits();
+      const auto used = runner->ledger->Snapshot();
+      const auto spare = std::min(limits.ram_bytes - used.ram_bytes,
+                                  limits.total_bytes - used.total_bytes);
+      assert(spare > 128);
+      auto pressure =
+          runner->ledger
+              ->Reserve(cache::ResourceCategory::kMetadata, spare - 128)
+              .Convert();
+      Tokens prompt{1, 2, 22, 50, 6};
+      std::size_t stable = 0;
+      assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false,
+                                       identity(own)));
+      pressure = {};
+      assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
+      auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true, true, 0,
+                                   nullptr, {}, 0, nullptr, true, own);
+      assert(resumed->restored_from_disk());
+      assert(resumed->cached_tokens() == 5);
+      resumed->Invalidate();
     }
-    ComponentTextCache cache(runner, 1, 1 << 22, disk);
-    const auto limits = runner->ledger->Limits();
-    const auto used = runner->ledger->Snapshot();
-    const auto spare = std::min(limits.ram_bytes - used.ram_bytes,
-                                limits.total_bytes - used.total_bytes);
-    assert(spare > 128);
-    auto pressure =
-        runner->ledger->Reserve(cache::ResourceCategory::kMetadata, spare - 128)
-            .Convert();
-    Tokens prompt{1, 2, 22, 50, 6};
-    std::size_t stable = 0;
-    assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false));
-    pressure = {};
-    assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
-    auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true);
-    assert(resumed->restored_from_disk());
-    assert(resumed->cached_tokens() == 5);
-    resumed->Invalidate();
   }
   {
     // Pressure at a selection's first admission after a restart hides none
@@ -4900,39 +4972,49 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     // checkpoint on the same tokens is none: with room for the replay's own
     // checkpoint only, the retry still aligns to it.
     TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
-    const RequestLora own, other(registry.Admit({}), nullptr);
-    ComponentTextCache cache(runner, 1, 1 << 22, {});
-    const Tokens split{1, 2, 20, 21, 50, 6};
-    commit(cache, split, 5, other);
-    Tokens extended{1, 2, 20, 21, 50, 6, 7, 8, 9};
-    auto lease = cache.Acquire(extended, {}, {}, true, 0, true);
-    auto& state = dynamic_cast<State&>(lease->state());
-    lease->PreparePrefill(split.size());
-    runner->adapter->Append(state.slot, split, split);
-    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), split.size(), false,
-                                     SnapshotPurpose::kRetry, split));
-    assert(lease->PublishSnapshot(split, lease->Capture(), false));
-    lease->PreparePrefill(extended.size());
-    extended.push_back(8);
-    const auto rest = std::span(extended).subspan(split.size());
-    runner->adapter->Append(state.slot, rest, rest);
-    (void)lease->Commit({}, {}, extended);
-    auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
-    peer->Invalidate();
-    const auto limits = runner->ledger->Limits();
-    const auto used = runner->ledger->Snapshot();
-    const auto spare = std::min(limits.ram_bytes - used.ram_bytes,
-                                limits.total_bytes - used.total_bytes);
-    assert(spare > sizeof(cache::PrefixCandidate));
-    auto pressure = runner->ledger
-                        ->Reserve(cache::ResourceCategory::kMetadata,
-                                  spare - sizeof(cache::PrefixCandidate))
-                        .Convert();
-    Tokens retry{1, 2, 22, 50, 6};
-    std::size_t stable = 0;
-    assert(cache.AlignToLiveFrontier(retry, none, stable, 4096, true));
-    pressure = {};
-    assert(retry == split);
+    const RequestLora stock, active(registry.Admit({}), nullptr);
+    const auto identity = [](const RequestLora& lora) {
+      const auto* inputs = lora.Inputs(nullptr);
+      return inputs ? inputs->cache_identity : cache::Identity{};
+    };
+    for (const bool adapted : {false, true}) {
+      const RequestLora& own = adapted ? active : stock;
+      const RequestLora& other = adapted ? stock : active;
+      ComponentTextCache cache(runner, 1, 1 << 22, {});
+      const Tokens split{1, 2, 20, 21, 50, 6};
+      commit(cache, split, 5, other);
+      Tokens extended{1, 2, 20, 21, 50, 6, 7, 8, 9};
+      auto lease = cache.Acquire(extended, {}, {}, true, 0, true, true, 0,
+                                 nullptr, {}, 0, nullptr, true, own);
+      auto& state = dynamic_cast<State&>(lease->state());
+      lease->PreparePrefill(split.size());
+      runner->adapter->Append(state.slot, split, split);
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), split.size(),
+                                       false, SnapshotPurpose::kRetry, split));
+      assert(lease->PublishSnapshot(split, lease->Capture(), false));
+      lease->PreparePrefill(extended.size());
+      extended.push_back(8);
+      const auto rest = std::span(extended).subspan(split.size());
+      runner->adapter->Append(state.slot, rest, rest);
+      (void)lease->Commit({}, {}, extended);
+      auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+      peer->Invalidate();
+      const auto limits = runner->ledger->Limits();
+      const auto used = runner->ledger->Snapshot();
+      const auto spare = std::min(limits.ram_bytes - used.ram_bytes,
+                                  limits.total_bytes - used.total_bytes);
+      assert(spare > sizeof(cache::PrefixCandidate));
+      auto pressure = runner->ledger
+                          ->Reserve(cache::ResourceCategory::kMetadata,
+                                    spare - sizeof(cache::PrefixCandidate))
+                          .Convert();
+      Tokens retry{1, 2, 22, 50, 6};
+      std::size_t stable = 0;
+      assert(cache.AlignToLiveFrontier(retry, none, stable, 4096, true,
+                                       identity(own)));
+      pressure = {};
+      assert(retry == split);
+    }
   }
   {
     // Another selection's entries are not traversed: a missed prompt's
@@ -5315,6 +5397,18 @@ void RetokenizedAnswerMovesLaterImages() {
   // A context that cannot move its images keeps the rendered tokens.
   assert(!resume({1, 2, 20, 21, 50}, 2, nullptr, {1, 2, 22, 50, 6, 60, 60, 7},
                  MovableImages::Make({{5, 2, 9}}, false), {}, {}));
+  // An adapter selection's identity covers the whole prompt, whose images
+  // would move under it, so such a prompt keeps its rendered tokens.
+  {
+    const cache::Identity selection{1};
+    ComponentTextCache cache(runner, 1, 0, {}, false, 0, false);
+    commit(cache, {1, 2, 20, 21, 50}, 2, nullptr);
+    Tokens prompt{1, 2, 22, 50, 6, 60, 60, 7};
+    Context context = MovableImages::Make({{5, 2, 9}});
+    std::size_t stable = 0;
+    assert(!cache.AlignToLiveFrontier(prompt, context, stable, 4096, true,
+                                      selection));
+  }
   // The frontier's session went to another request, as a cancelled stream's
   // continuation takes it: the frontier is retained in RAM only, with the
   // identity of the image it ran.

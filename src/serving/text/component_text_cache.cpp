@@ -3243,13 +3243,27 @@ std::size_t ComponentTextCache::CachedPrefixTokens(
 bool ComponentTextCache::AlignToLiveFrontier(
     std::vector<ContinuationToken>& prompt,
     std::shared_ptr<const TextPromptContext>& context, std::size_t& stable,
-    std::size_t max_tokens, bool trimmed) const {
+    std::size_t max_tokens, bool trimmed,
+    const cache::Identity& selection) const {
   const std::lock_guard lock(impl_->mutex);
   // A context that holds no token positions follows any tokenization; others
-  // move their inputs through Realigned (#1539).
+  // move their inputs through Realigned (#1539). An adapter selection's
+  // identity covers the whole prompt, so it needs an independent context.
   const bool independent =
       context == nullptr ||
       (context->TokenizationIndependent() && context->cache_identity.empty());
+  if (!independent && !selection.empty())
+    return false;
+  // Only the prompt's selection's frontiers count, live or retained: other
+  // selections ran other states. An unregistered selection has none.
+  const auto* compatibility = impl_->TreeOf(selection);
+  if (!compatibility)
+    return false;
+  const auto inputs_of = [&](std::size_t count,
+                             const TextPromptContext* moved) {
+    return independent ? cache::InputIdentity(count, selection)
+                       : Inputs(count, moved);
+  };
   // The rewritten prompt and context of the deepest frontier so far.
   std::vector<ContinuationToken> selected;
   std::shared_ptr<const TextPromptContext> selected_context;
@@ -3259,8 +3273,7 @@ bool ComponentTextCache::AlignToLiveFrontier(
   // does. Rewriting it to an older frontier's tokens would only change what
   // the identical request samples.
   bool covered = false;
-  const auto prompt_inputs =
-      Inputs(prompt.size(), independent ? nullptr : context.get());
+  const auto prompt_inputs = inputs_of(prompt.size(), context.get());
   const auto consider = [&](std::span<const ContinuationToken> frontier,
                             std::span<const std::uint8_t> frontier_input,
                             TrimEdges edges) {
@@ -3334,13 +3347,12 @@ bool ComponentTextCache::AlignToLiveFrontier(
     if (!independent && !(moved = context->Realigned(
                               aligned, common, end->prompt, aligned_seam)))
       return;
-    const auto inputs =
-        Inputs(aligned.size(), independent ? nullptr : moved.get());
+    const auto inputs = inputs_of(aligned.size(), moved.get());
     if (inside) {
       // The frontier's own identity covers its uncut end, which may hold a
       // later image: the checkpoint at the cut checks the inputs reused
       // (#1725).
-      const cache::PrefixQuery query{impl_->identity, frontier,
+      const cache::PrefixQuery query{*compatibility, frontier,
                                      inputs.Through(frontier.size())};
       if (impl_->index.CachedPrefixTokens(query) != frontier.size())
         return;
@@ -3355,11 +3367,10 @@ bool ComponentTextCache::AlignToLiveFrontier(
     split = tail.size();
     aligned_stable = stable != 0 ? mapped + tail.size() : 0;
   };
-  // An adapted frontier ran other states than this stock prompt (Submit
-  // aligns no other): it neither covers the prompt nor continues it.
   for (const auto& entry : impl_->entries) {
     const auto& frontier = entry->live_tokens;
-    if (!entry->live || entry->busy || frontier.empty() || entry->adapted)
+    if (!entry->live || entry->busy || frontier.empty() ||
+        &impl_->Compatibility(entry->adapted.get()) != compatibility)
       continue;
     consider(frontier, entry->live_input,
              trimmed ? TrimEdges{entry->reply_starts, entry->reply_ends}
@@ -3370,10 +3381,11 @@ bool ComponentTextCache::AlignToLiveFrontier(
   // a cancelled stream continued it. Otherwise only byte-identical text may
   // be rewritten, as after a cold assignment/restart. A checkpoint carries
   // its images' identity.
-  impl_->index.VisitGenerated(impl_->identity, [&](auto frontier, auto input) {
+  impl_->index.VisitGenerated(*compatibility, [&](auto frontier, auto input) {
     TrimEdges edges;
     for (const auto& entry : impl_->entries) {
-      if (!trimmed || !entry->live || entry->busy || entry->adapted ||
+      if (!trimmed || !entry->live || entry->busy ||
+          &impl_->Compatibility(entry->adapted.get()) != compatibility ||
           entry->live_tokens.size() < frontier.size() ||
           !std::ranges::equal(
               frontier, std::span(entry->live_tokens).first(frontier.size())))

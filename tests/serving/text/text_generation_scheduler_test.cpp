@@ -5057,6 +5057,42 @@ void TestPromptContextAllowsFrontierAlignment() {
   }
 }
 
+// An adapter selection does not move prompt tokens: the replayed answer
+// continues the frontier sampled with the same selection. Stock and another
+// scale computed other states and keep the rendered tokens.
+void TestAdapterSelectionKeepsFrontierAlignment() {
+  using namespace gufo;
+  for (const float scale : {1.0F, 0.5F, 0.0F}) {
+    auto control = std::make_shared<FakeControl>();
+    control->snapshots = true;
+    control->incremental_text_is_exact = true;
+    auto runner = std::make_shared<AdapterRunner>(control);
+    server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+    TextGenerationScheduler scheduler(
+        std::make_shared<TextRunnerPool>(runner, 1));
+    TextRequestMetadata metadata{};
+    metadata.lora = registry.Admit({});
+    const auto first =
+        scheduler.Submit({1, 10}, 1, 0.0F, {}, false, metadata).Wait();
+    // Scale 1 multiplies the fake adapter's 10 by alpha 4 over rank 2.
+    Expect(first.tokens == std::vector<TextRunnerToken>{120},
+           "the adapted answer samples 120");
+    const ext::TextLoraScale replay_scale{0, scale};
+    metadata.lora = registry.Admit(std::span(&replay_scale, 1));
+    // Pieces "12" and "0" replay the text of the sampled token 120.
+    const auto replay =
+        scheduler.Submit({1, 10, 12, 0, 7}, 1, 0.0F, {}, false, metadata)
+            .Wait();
+    const bool aligned = scale == 1.0F;
+    Expect(replay.prompt_tokens == (aligned ? 4U : 5U) &&
+               (!aligned || replay.cached_prompt_tokens == 3),
+           "scale " + std::to_string(scale) +
+               (aligned ? " continues" : " keeps") + " the frontier (prompt " +
+               std::to_string(replay.prompt_tokens) + ", cached " +
+               std::to_string(replay.cached_prompt_tokens) + ")");
+  }
+}
+
 void TestIgnoreEosIsRequestScoped() {
   auto control = std::make_shared<FakeControl>();
   control->eos_after = 0;
@@ -5725,6 +5761,7 @@ int main() {
 #endif
   TestRetryDuringCancelledStreamAlignsToItsFrontier();
   TestPromptContextAllowsFrontierAlignment();
+  TestAdapterSelectionKeepsFrontierAlignment();
   TestTokenLogprobs();
   TestReasoningTokenCount();
   TestPublicationWaitUsesRecentSubstantialPrefill();
