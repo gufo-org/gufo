@@ -250,10 +250,12 @@ inline constexpr int kMaxGemvMats = 12;
 /// int8 per 32 values (qa: nrows padded to 16 x k bytes, qs and xs: as many
 /// floats / 32, xs16 twice that), int8 WMMA products. `quantized`: qa, qs and
 /// xs already hold x (a GemvK of the same input just before, or a producer's
-/// KqOut; Q2_K also needs its xs16).
+/// KqOut; Q2_K also needs its xs16). `row_invariant`: every row rounds as
+/// in a launch of at most eight rows (Q4_K and Q6_K, up to 64 rows).
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
-           float* qs, float* xs, float* xs16, bool quantized = false);
+           float* qs, float* xs, float* xs16, bool quantized = false,
+           bool row_invariant = false);
 
 /// Requantizes Q8_0 rows [rows][k] to Q2_K (k % 256 == 0, rows % 16 == 0; 84
 /// bytes per 256), plain rounding: a draft-only copy that only ranks

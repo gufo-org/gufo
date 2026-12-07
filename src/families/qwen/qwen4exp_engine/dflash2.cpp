@@ -31,10 +31,12 @@ constexpr int B = d2::kBlock;
 constexpr int S = Dflash2::kMaxSessions;
 // Rows per context GEMV pass. The GEMVs pick kernels by row count (Q4_K
 // rounds differently above 16 rows, Q2_K above 8), and a position's row comes
-// from a prompt pass, a decode commit (1..8 rows) or a restored window: at
-// most 8 rows per pass round every row as a commit does, so the context, and
-// a seeded request's drafts, do not depend on how its rows arrived.
-constexpr int kInjectRows = 8;
+// from a prompt pass, a decode commit (1..8 rows) or a restored window: the
+// context launches are row-invariant (GemvK's `row_invariant`), so every row
+// rounds as a commit does and the context, and a seeded request's drafts, do
+// not depend on how its rows arrived. 64 rows per pass take an 8K prompt's
+// window in 33 passes instead of 264.
+constexpr int kInjectRows = 64;
 // one session's attention split workspace (floats)
 std::size_t AttnWs(const d2::Shape& sh) {
   return static_cast<std::size_t>(sh.heads) * d2::kAttnSplits * B *
@@ -115,8 +117,8 @@ struct Dflash2::Impl {
   /// values), the input quantized once; `ready`: its producer already wrote
   /// the int8 copy.
   void Gemv(hipStream_t s, int n, const Mat* w, const int* m, int kdim,
-            const _Float16* x16, float* const* y, int rows,
-            bool ready = false) {
+            const _Float16* x16, float* const* y, int rows, bool ready = false,
+            bool row_invariant = false) {
     bool quantized = ready;
     for (const int type : {12, 14}) {
       const void* p[d2::kMaxGemvMats] = {};
@@ -132,13 +134,14 @@ struct Dflash2::Impl {
       if (cnt == 0)
         continue;
       d2::GemvK(s, type, cnt, p, mm, kdim, x16, yy, rows, qa, qs, xs, xs16,
-                quantized);
+                quantized, row_invariant);
       quantized = true;
     }
   }
   void Gemv(hipStream_t s, const Mat& w, int m, int kdim, const _Float16* x16,
-            float* y, int rows, bool ready = false) {
-    Gemv(s, 1, &w, &m, kdim, x16, &y, rows, ready);
+            float* y, int rows, bool ready = false,
+            bool row_invariant = false) {
+    Gemv(s, 1, &w, &m, kdim, x16, &y, rows, ready, row_invariant);
   }
   d2::KqOut Kq() { return {.qa = qa, .qs = qs, .xs = xs}; }
 };
@@ -612,7 +615,8 @@ void Dflash2::StoreContext(hipStream_t s, State& st, const _Float16* c16,
     const _Float16* c = c16 + static_cast<std::size_t>(done) * E;
     const int p = static_cast<int>(pos0 + static_cast<std::size_t>(done));
     // every layer's K and V of the same rows, quantized once
-    D.Gemv(s, 2 * kLayers, w, mm, E, c, y, m, quantized && n <= kInjectRows);
+    D.Gemv(s, 2 * kLayers, w, mm, E, c, y, m, quantized && n <= kInjectRows,
+           true);
     d2::KvStore5Args ka{};
     for (int l = 0; l < kLayers; ++l) {
       ka.k[l] = D.kraw + l * kv;
@@ -647,10 +651,16 @@ void Dflash2::Inject(hipStream_t s, State& st, const _Float16* feats,
   if (pos0 > st.valid || pos0 < st.first ||
       st.valid - pos0 > kRingRows - kWindow)
     st.first = pos0;
-  for (int done = 0; done < n; done += kInjectRows) {
+  // The ring keeps the last kRingRows positions: earlier rows of a longer
+  // injection would be overwritten before this call returns, so a long
+  // prompt pass encodes only its tail and leaves the same ring.
+  const int skip =
+      n > static_cast<int>(kRingRows) ? n - static_cast<int>(kRingRows) : 0;
+  for (int done = skip; done < n; done += kInjectRows) {
     const int m = std::min(n - done, kInjectRows);
     D.Gemv(s, D.fc, E, sh.feat(),
-           feats + static_cast<std::size_t>(done) * sh.feat(), D.c, m);
+           feats + static_cast<std::size_t>(done) * sh.feat(), D.c, m, false,
+           true);
     // the encoded rows, and their int8 copy for the K/V projections
     d2::RmsNorm(s, sh, D.c, D.enc_norm, nullptr, D.c16, m, D.eps, D.Kq());
     StoreContext(s, st, D.c16, pos0 + static_cast<std::size_t>(done), m, true);
@@ -666,7 +676,8 @@ void Dflash2::Encode(hipStream_t s, const _Float16* feats, int n,
   for (int done = 0; done < n; done += kInjectRows) {
     const int m = std::min(n - done, kInjectRows);
     D.Gemv(s, D.fc, E, sh.feat(),
-           feats + static_cast<std::size_t>(done) * sh.feat(), D.c, m);
+           feats + static_cast<std::size_t>(done) * sh.feat(), D.c, m, false,
+           true);
     d2::RmsNorm(s, sh, D.c, D.enc_norm, nullptr,
                 out + static_cast<std::size_t>(done) * E, m, D.eps);
   }
