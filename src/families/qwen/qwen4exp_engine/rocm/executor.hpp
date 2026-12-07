@@ -360,6 +360,9 @@ public:
     /// attention consumes, rather than the four-stream mean of the residual
     /// entering it (Dflash2::Feature).
     bool dflash2_mixed{false};
+    /// Wide prefill passes keep the residual as BF16 between their combines
+    /// (ModelTraits::bf16_prefill_residual).
+    bool bf16_prefill_residual{false};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -910,6 +913,8 @@ private:
                 std::size_t b_bytes = 0) const;
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
+  /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
+  void EnsureRes32(std::uint32_t rows) const;
   /// Orders the main stream after the work queued on side_stream_.
   bool JoinSide(std::string* error_msg) const;
   /// Routing, then the MoeFfn stage (stages_).
@@ -1125,6 +1130,8 @@ private:
     void* ctx_q8_1;  ///< by the attention output gate (attn_out's input)
     void* x_q8t;     ///< tiled Q8 activations of a wide batch (W8A8 route)
     float* res;
+    /// The residual as BF16 between a wide prefill pass's combines.
+    std::uint16_t* res16;
     float* xn;
     __half* xn_half;  ///< xn as F16 on the F16 mixer input route
     void* xn_q8t;     ///< xn as tiled Q8 for the W8A8 mixer down projection
@@ -1375,6 +1382,11 @@ private:
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.
   mutable bool moe_pending_{false};
+  /// A wide prefill layer may keep its residual as BF16 (s_.res16): the
+  /// combines read and write it there; any other reader first expands it
+  /// (EnsureRes32). res16_live_: s_.res16, not s_.res, holds the residual.
+  mutable bool res16_ok_{false};
+  mutable bool res16_live_{false};
   /// Set around a decode pass's Moe whose combine joins the next fused
   /// mixer (see ForwardBody): its F32 epilogue may then run in that launch.
   mutable bool moe_defer_ok_{false};
