@@ -52,7 +52,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(plan['disabled'][0]['reason'])
         self.assertEqual(devlab_models.asset_keys(plan, data),
                          ['dflash2', 'flash-next', 'flash-next-dflash2', 'inkling2', 'inkling2-dflash2', 'qwen27',
-                          'qwen4-35b-a3b'])
+                          'qwen4-35b-a3b', 'qwen4-35b-a3b-dflash2'])
         broken = {**self.registry, 'disabled': {'deepseek-typo': 'reason'}}
         with patch('devlab_models.json.loads', return_value=broken):
             with self.assertRaises(ValueError):

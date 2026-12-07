@@ -42,3 +42,58 @@ main `b06368af` against this change): identical greedy output hashes for Q4
 AR, Q4 MTP and Flash-Next; Q4 pp 3582/3584 → 3577/3569, tg 58.0/59.2 →
 59.2/59.2; Flash-Next pp 1529 (stalled arm)/1909 → 1917/1908, tg 31.9/31.9
 → 31.9/31.9.
+
+## DFlash2 against MTP: users and depth
+
+As of December 7, 2026: release build of the DFlash2 branch, UD-Q4_K_XL,
+RadixArk's checkpoint loaded with `--dflash-model` (quantized at startup),
+MTP from the built-in head; `--sessions 8 --context 73728`, HTTP, greedy
+(temperature 0, presence penalty 0), thinking off. Servers alternated MTP,
+DFlash2, DFlash2, MTP; the two rounds of a mode agree within 1.5 %. Every
+output is the same text in both modes, every round and every user count.
+
+21 prompts (two each of code, JSON, repetitive output, math and SQL, and
+the 27B speculative corpus), 384 tokens, sent by 1-8 clients; aggregate
+tokens/s over wall time:
+
+| Users | MTP | DFlash2 | Gain |
+| ---: | ---: | ---: | ---: |
+| 1 | 98.7 | 129.1 | +31 % |
+| 2 | 130.7 | 163.3 | +25 % |
+| 4 | 158.5 | 191.9 | +21 % |
+| 8 | 184.9 | 219.9 | +19 % |
+
+Context depth (the repository's documentation as the prompt, a question
+after it, 256 tokens; decode tokens/s):
+
+| Prompt tokens | Question | MTP | DFlash2 | Gain |
+| ---: | --- | ---: | ---: | ---: |
+| 7,957 | Python script | 100.1 | 144.3 | +44 % |
+| 7,952 | Summary | 97.8 | 134.2 | +37 % |
+| 30,133 | Python script | 97.9 | 140.8 | +44 % |
+| 30,128 | Summary | 96.0 | 105.5 | +10 % |
+| 56,033 | Python script | 101.5 | 144.3 | +42 % |
+| 56,028 | Summary | 93.0 | 102.7 | +10 % |
+
+Four users at 30K tokens (four questions, one document): 141.2 against 155.8
+tokens/s aggregate (+10 %).
+
+UD-Q8_K_XL, same runs (branch merged with the UD-Q8_K_XL support):
+
+| Users | MTP | DFlash2 | Gain |
+| ---: | ---: | ---: | ---: |
+| 1 | 59.0 | 77.0 | +31 % |
+| 2 | 79.7 | 91.8 | +15 % |
+| 4 | 89.5 | 101.8 | +14 % |
+| 8 | 99.4 | 114.1 | +15 % |
+
+| Prompt tokens | Question | MTP | DFlash2 | Gain |
+| ---: | --- | ---: | ---: | ---: |
+| 7,957 | Python script | 60.9 | 90.8 | +49 % |
+| 7,952 | Summary | 58.4 | 68.5 | +17 % |
+| 30,133 | Python script | 59.6 | 88.0 | +48 % |
+| 30,128 | Summary | 60.4 | 70.4 | +17 % |
+| 56,033 | Python script | 62.8 | 89.7 | +43 % |
+| 56,028 | Summary | 58.0 | 61.1 | +5 % |
+
+Four users at 30K tokens: 84.3 against 88.9 tokens/s aggregate (+5 %).

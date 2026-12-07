@@ -420,7 +420,8 @@ int HostNearest(float value) {
   return static_cast<int>(std::nearbyint(value));
 }
 
-float HostQkx2(const float* x, const float* w, float* the_min) {
+float HostQkx2(const float* x, const float* w, float* the_min,
+               std::uint8_t* codes) {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
@@ -434,6 +435,7 @@ float HostQkx2(const float* x, const float* w, float* the_min) {
   if (min > 0)
     min = 0;
   if (max == min) {
+    std::fill_n(codes, 32, 0);
     *the_min = -min;
     return 0;
   }
@@ -442,6 +444,7 @@ float HostQkx2(const float* x, const float* w, float* the_min) {
   float best = 0;
   for (int i = 0; i < 32; ++i) {
     const int l = std::clamp(HostNearest(iscale * (x[i] - min)), 0, 15);
+    codes[i] = static_cast<std::uint8_t>(l);
     const float diff = scale * static_cast<float>(l) + min - x[i];
     best += w[i] * (diff * diff);
   }
@@ -472,6 +475,9 @@ float HostQkx2(const float* x, const float* w, float* the_min) {
       error += w[i] * (diff * diff);
     }
     if (error < best) {
+      for (int i = 0; i < 32; ++i)
+        codes[i] = static_cast<std::uint8_t>(
+            std::clamp(HostNearest(iscale * (x[i] - min)), 0, 15));
       best = error;
       scale = this_scale;
       min = this_min;
@@ -486,6 +492,7 @@ void HostQ4K(const float* x, std::uint8_t* out) {
 #pragma clang fp contract(off)
 #endif
   float scales[8], mins[8], max_scale = 0, max_min = 0;
+  std::uint8_t codes[256]{};
   for (int j = 0; j < 8; ++j) {
     const float* v = x + 32 * j;
     float sum_x2 = 0;
@@ -495,7 +502,7 @@ void HostQ4K(const float* x, std::uint8_t* out) {
     float w[32];
     for (int i = 0; i < 32; ++i)
       w[i] = av_x + std::fabs(v[i]);
-    scales[j] = HostQkx2(v, w, &mins[j]);
+    scales[j] = HostQkx2(v, w, &mins[j], codes + 32 * j);
     max_scale = std::max(max_scale, scales[j]);
     max_min = std::max(max_min, mins[j]);
   }
@@ -522,7 +529,7 @@ void HostQ4K(const float* x, std::uint8_t* out) {
   const auto dmin = static_cast<_Float16>(max_min / 63.0F);
   std::memcpy(out, &d, 2);
   std::memcpy(out + 2, &dmin, 2);
-  std::uint8_t codes[256]{};
+  // A zero 6-bit scale keeps the search's codes, as ggml does.
   for (int j = 0; j < 8; ++j) {
     const float scale = static_cast<float>(d) * static_cast<float>(sc[j]);
     const float shift = static_cast<float>(dmin) * static_cast<float>(m[j]);

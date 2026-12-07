@@ -1,13 +1,16 @@
-// Adaptive DFlash2 verification width for Qwen3.8 Flash-Next (host only).
+// Adaptive DFlash2 verification width (host only).
 //
 // A cycle proposes up to seven tokens in one drafter pass (a fixed cost, about
 // a tenth of a decode step), then verifies the anchor plus the first W of
 // them in one target pass whose cost grows with W. The width maximises the
-// expected emitted tokens per cost: the drafter's probability of its top
+// expected emitted tokens per cost (ChooseDflash2Width), or the session's
+// long-run rate (ChooseDflash2WidthAtRate; the model's choice,
+// Dflash2PolicyTable::long_run_rate): the drafter's probability of its top
 // candidate at each position, mapped through an acceptance calibration that
 // keeps learning from the outcomes, gives the chance that a prefix survives.
-// The costs are a fixed table, never request timings, so a seeded sampled
-// request replays the same widths (MtpLengthController's rule). None of this
+// The costs are the model's fixed table (ModelTraits::dflash2_policy), never
+// request timings, so a seeded sampled request replays the same widths
+// (MtpLengthController's rule). None of this
 // changes a greedy token: verification is exact. A sampled width must also
 // leave the distribution exact: whether a draft is verified may depend only
 // on what was known before it was drawn (the earlier drafts and its
@@ -24,6 +27,7 @@
 #include <cstdint>
 
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
+#include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 
 namespace gufo::models::qwen4exp {
 
@@ -32,20 +36,11 @@ namespace gufo::models::qwen4exp {
 class Dflash2Calibration {
 public:
   static constexpr std::size_t kBins = 14;
-  /// Priors measured on this drafter with every draft verified (8 chat
-  /// prompts x 400 tokens and 4 three-turn conversations, greedy; the same
-  /// prompts at the default sampling, seeds 100..400 and block verification,
-  /// 3,363 cycles, smoothed to rise with the bin). Sampled positions are
-  /// binned by their top candidate's probability; at the default top-p most
-  /// of them are a single candidate (the last bin, 96% kept).
-  explicit Dflash2Calibration(bool sampled = false)
-      : Dflash2Calibration(
-            sampled ? std::array<double, kBins>{0.26, 0.26, 0.38, 0.43, 0.47,
-                                                0.49, 0.55, 0.60, 0.64, 0.68,
-                                                0.69, 0.70, 0.80, 0.96}
-                    : std::array<double, kBins>{0.10, 0.34, 0.19, 0.30, 0.39,
-                                                0.50, 0.54, 0.62, 0.71, 0.85,
-                                                0.89, 0.93, 0.96, 0.99}) {}
+  /// The model's measured priors (Dflash2PolicyTable): greedy or sampled.
+  /// Sampled positions are binned by their top candidate's probability.
+  Dflash2Calibration(const Dflash2PolicyTable& table, bool sampled)
+      : Dflash2Calibration(sampled ? table.sampled_prior : table.greedy_prior) {
+  }
   explicit Dflash2Calibration(const std::array<double, kBins>& prior) {
     for (std::size_t b = 0; b < kBins; ++b) {
       seen_[b] = kPriorWeight;
@@ -82,40 +77,40 @@ private:
   std::array<double, kBins> seen_{}, hit_{};
 };
 
-/// Cycle costs in milliseconds (gfx1151, Q4 target), measured with HTTP
-/// decode at short context (2026-12-01): a verification pass over `rows`
-/// rows of `sessions` sessions, and the drafter's pass over the sessions'
-/// blocks. A session's one-row step is an ordinary decode; each further row
-/// adds the experts it routes to (fewer new ones as the union fills). Context
-/// costs little (GDN layers and sparse attention): at 30K tokens one session's
-/// pass takes about 1 ms more at any width, four sessions' a few ms. Fixed,
-/// never request timings: a seeded sampled request replays the same widths.
-struct Dflash2Costs {
+/// Cycle costs in milliseconds: the model's table (Dflash2PolicyTable), a
+/// verification pass over `rows` rows of `sessions` sessions and the
+/// drafter's pass over the sessions' blocks. Context costs little (GDN layers
+/// and sparse attention): at 30K tokens one session's pass takes about 1 ms
+/// more at any width, four sessions' a few ms (Flash-Next's term, every
+/// model's).
+class Dflash2Costs {
+public:
   static constexpr int kMaxRows = 64;
-  [[nodiscard]] static double Verify(int rows, std::uint32_t context = 0,
-                                     int sessions = 1) {
-    // one session: measured per width (1..8 rows)
-    static constexpr std::array<double, 9> kOne{0.0,  31.6, 37.0, 41.7, 45.9,
-                                                50.0, 53.5, 58.3, 63.0};
-    // sessions x one row, then the per-row slope of a batch
-    static constexpr std::array<double, 9> kBase{0.0,  31.6, 46.8, 53.4, 65.0,
-                                                 76.7, 85.6, 94.5, 95.5};
+  explicit Dflash2Costs(const Dflash2PolicyTable& table) : t_(&table) {}
+  [[nodiscard]] double Verify(int rows, std::uint32_t context = 0,
+                              int sessions = 1) const {
     sessions = std::clamp(sessions, 1, 8);
     rows = std::max(rows, sessions);
     double ms;
     if (sessions == 1 && rows <= 8) {
-      ms = kOne[rows];
+      ms = t_->one[rows];  // one session: measured per width
     } else {
-      const double slope = sessions <= 3 ? 4.8 : sessions == 4 ? 4.5 : 4.15;
-      ms = kBase[sessions] + slope * (rows - sessions);
+      // sessions x one row, then the per-row slope of a batch
+      const double slope = t_->slope[sessions <= 3 ? 0 : sessions == 4 ? 1 : 2];
+      ms = t_->base[sessions] + slope * (rows - sessions);
     }
     const double k = std::min<double>(context, 262144) / 4096.0;
     ms += k * (0.1 * sessions + 0.02 * (rows - sessions));
     return ms;
   }
-  [[nodiscard]] static double Draft(int sessions) {
-    return 2.2 + 0.6 * (std::max(sessions, 1) - 1);
+  [[nodiscard]] double Draft(int sessions) const {
+    return t_->draft + t_->draft_per_session * (std::max(sessions, 1) - 1);
   }
+  /// Whether a session's width maximises its long-run rate.
+  [[nodiscard]] bool long_run_rate() const { return t_->long_run_rate; }
+
+private:
+  const Dflash2PolicyTable* t_;
 };
 
 /// The number of drafts (0 .. n) to verify after drafting n, given each
@@ -126,16 +121,16 @@ struct Dflash2Costs {
 /// is kept or dropped by p[0..W] alone.
 [[nodiscard]] inline int ChooseDflash2Width(const float* p, int n,
                                             const Dflash2Calibration& cal,
+                                            const Dflash2Costs& costs,
                                             std::uint32_t context,
                                             double draft_ms, bool lookahead) {
   double survive = 1, expect = 1;
   int best = 0;
-  double best_rate = 1 / (draft_ms + Dflash2Costs::Verify(1, context));
+  double best_rate = 1 / (draft_ms + costs.Verify(1, context));
   for (int w = 1; w <= n; ++w) {
     survive *= cal.Estimate(p[w - 1]);
     expect += survive;
-    const double rate =
-        expect / (draft_ms + Dflash2Costs::Verify(w + 1, context));
+    const double rate = expect / (draft_ms + costs.Verify(w + 1, context));
     if (rate > best_rate) {
       best_rate = rate;
       best = w;
@@ -144,6 +139,69 @@ struct Dflash2Costs {
     }
   }
   return best;
+}
+
+/// A running estimate of a session's long-run rate (emitted tokens per
+/// modeled millisecond): an exponential average over its past cycles of their
+/// emitted tokens over the cost table's price of the cycle. Never request
+/// timings: a seeded sampled request replays the same widths.
+class Dflash2Rate {
+public:
+  explicit Dflash2Rate(const Dflash2Costs& costs)
+      : costs_(costs), rate_(2.0 / (costs.Draft(1) + costs.Verify(2))) {}
+  [[nodiscard]] double rate() const { return rate_; }
+  void Observe(std::uint32_t emitted, std::uint32_t verified,
+               std::uint32_t context) {
+    const double ms = costs_.Draft(1) +
+                      costs_.Verify(1 + static_cast<int>(verified), context);
+    rate_ += kAlpha * (static_cast<double>(emitted) / ms - rate_);
+  }
+
+private:
+  static constexpr double kAlpha = 0.05;
+  Dflash2Costs costs_;
+  double rate_;
+};
+
+/// The number of drafts (0 .. n) to verify that maximises E[emitted] - rate x
+/// cost, `rate` the session's long-run rate (Dflash2Rate): draft w pays when
+/// the chance that it survives exceeds rate x its row's price. This
+/// maximises the long-run rate (Dinkelbach's rule); ChooseDflash2Width's
+/// per-cycle ratio verifies too much in weak cycles and too little in strong
+/// ones. Without `lookahead` (sampled drafts) the first draft that does not
+/// pay ends the search.
+[[nodiscard]] inline int ChooseDflash2WidthAtRate(const float* p, int n,
+                                                  const Dflash2Calibration& cal,
+                                                  const Dflash2Costs& costs,
+                                                  std::uint32_t context,
+                                                  double rate, bool lookahead) {
+  double survive = 1, gain = 0, best_gain = 0;
+  int best = 0;
+  for (int w = 1; w <= n; ++w) {
+    survive *= cal.Estimate(p[w - 1]);
+    gain += survive -
+            rate * (costs.Verify(w + 1, context) - costs.Verify(w, context));
+    if (gain > best_gain) {
+      best_gain = gain;
+      best = w;
+    } else if (!lookahead) {
+      break;
+    }
+  }
+  return best;
+}
+
+/// A session's width when it verifies alone (or as a sampled session of a
+/// batch): the model's rule (Dflash2Costs::long_run_rate).
+[[nodiscard]] inline int ChooseDflash2SessionWidth(
+    const float* p, int n, const Dflash2Calibration& cal,
+    const Dflash2Costs& costs, const Dflash2Rate& rate, std::uint32_t context,
+    bool lookahead) {
+  return costs.long_run_rate()
+             ? ChooseDflash2WidthAtRate(p, n, cal, costs, context, rate.rate(),
+                                        lookahead)
+             : ChooseDflash2Width(p, n, cal, costs, context, costs.Draft(1),
+                                  lookahead);
 }
 
 /// Widths of a batched cycle (several sessions in one verification pass):
@@ -156,6 +214,7 @@ struct Dflash2Costs {
 inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
                                      const int* n,
                                      const Dflash2Calibration* const* cal,
+                                     const Dflash2Costs& costs,
                                      std::uint32_t context, double draft_ms,
                                      bool lookahead, int* w, int fixed_rows = 0,
                                      int fixed_sessions = 0) {
@@ -169,8 +228,7 @@ inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
   }
   int rows = sessions + fixed_rows;
   double expect = sessions + fixed_rows;
-  double best_rate =
-      expect / (draft_ms + Dflash2Costs::Verify(rows, context, all));
+  double best_rate = expect / (draft_ms + costs.Verify(rows, context, all));
   int best_rows = rows;
   while (rows < Dflash2Costs::kMaxRows) {
     int pick = -1;
@@ -191,8 +249,7 @@ inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
     order[rows] = pick;
     ++rows;
     expect += gain;
-    const double rate =
-        expect / (draft_ms + Dflash2Costs::Verify(rows, context, all));
+    const double rate = expect / (draft_ms + costs.Verify(rows, context, all));
     if (rate > best_rate) {
       best_rate = rate;
       best_rows = rows;
