@@ -217,6 +217,7 @@ bool AsrService::Transcribe(const ext::TranscriptionRequest& request,
                             std::string* error) {
   AsrRequestScope scope(*impl_->metrics);
   const bool ok = TranscribeAdmitted(request, is_cancelled, result, error);
+  scope.Reported(result);
   if (ok)
     scope.Succeeded(result);
   else if (is_cancelled && is_cancelled())

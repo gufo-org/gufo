@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_ASR_METRICS_HPP_
 #define GUFO_SERVER_ASR_METRICS_HPP_
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <memory>
@@ -28,6 +29,7 @@ struct AsrMetrics {
   core::metrics::FloatCounter batch_audio_seconds;
   core::metrics::FloatCounter live_audio_seconds;
   core::metrics::Histogram request_seconds;
+  core::metrics::Histogram queue_seconds;
   core::metrics::Histogram real_time_factor;
   core::metrics::IntGauge in_flight;
   Sessions live_sessions;
@@ -54,12 +56,23 @@ inline AsrMetrics::AsrMetrics() {
       "Wall seconds from admission to the end of a transcription request, "
       "including time queued behind other requests",
       kRequestSeconds);
+  // As gufo_request_queue_seconds: a request can wait behind long uploads.
+  static constexpr std::array<double, 16> kQueueSeconds = {
+      0.001, 0.01, 0.05, 0.1,  0.25,  0.5,   1.0,   2.5,
+      5.0,   10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1200.0};
+  queue_seconds = registry.Add<Histogram>(
+      "gufo_asr_queue_seconds",
+      "Seconds a transcription request spent blocked behind other requests "
+      "inside the runner, summed over every wait including those between its "
+      "chunks; observed only when the runner reports it",
+      kQueueSeconds);
   static constexpr std::array<double, 8> kRealTimeFactor = {
       0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0};
   real_time_factor = registry.Add<Histogram>(
       "gufo_asr_real_time_factor",
       "Processing seconds per second of audio in successful requests, from "
-      "the runner's own timing, or wall time when it reports none",
+      "the runner's own timing less its queue wait, or wall time when it "
+      "reports none",
       kRealTimeFactor);
   in_flight = registry.Add<IntGauge>("gufo_asr_requests_in_flight",
                                      "Transcription requests admitted and "
@@ -89,6 +102,8 @@ public:
     metrics_.in_flight.Add(-1);
     outcome_.Add(1);
     metrics_.request_seconds.Observe(seconds);
+    if (queue_seconds_)
+      metrics_.queue_seconds.Observe(*queue_seconds_);
     if (audio_seconds_ > 0.0) {
       metrics_.batch_audio_seconds.Add(audio_seconds_);
       metrics_.real_time_factor.Observe(processing_seconds_.value_or(seconds) /
@@ -98,12 +113,22 @@ public:
   AsrRequestScope(const AsrRequestScope&) = delete;
   AsrRequestScope& operator=(const AsrRequestScope&) = delete;
 
+  /// Records the runner's reported queue wait, whatever the outcome.
+  void Reported(const ext::TranscriptionResult* result) {
+    if (result != nullptr && result->timings.queue_ms >= 0.0)
+      queue_seconds_ = result->timings.queue_ms / 1000.0;
+  }
   void Succeeded(const ext::TranscriptionResult* result) {
     outcome_ = metrics_.ok;
     if (result == nullptr)
       return;
+    // The runner's total includes its queue wait, which is not processing.
     if (result->timings.total_ms > 0.0)
-      processing_seconds_ = result->timings.total_ms / 1000.0;
+      processing_seconds_ =
+          std::max(result->timings.total_ms -
+                       std::max(result->timings.queue_ms, 0.0),
+                   0.0) /
+          1000.0;
     if (result->sample_rate != 0)
       audio_seconds_ = static_cast<double>(result->audio_samples) /
                        static_cast<double>(result->sample_rate);
@@ -117,6 +142,7 @@ private:
   std::chrono::steady_clock::time_point start_;
   double audio_seconds_{0.0};
   std::optional<double> processing_seconds_;
+  std::optional<double> queue_seconds_;
 };
 
 class AsrSessionScope {

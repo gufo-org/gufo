@@ -19,7 +19,13 @@ struct TranscriptionTimings {
   double feature_extraction_ms{0.0};
   double audio_encoder_ms{0.0};
   double text_decoder_ms{0.0};
+  /// Wall time of the call, including `queue_ms`.
   double total_ms{0.0};
+  /// Total time the request spent blocked behind other requests, summed over
+  /// every wait in the runner, including waits between its own chunks.
+  /// Negative when the runner does not report it. Set on failure and
+  /// cancellation too where the runner measured it.
+  double queue_ms{-1.0};
 };
 
 struct TranscriptionRequest {

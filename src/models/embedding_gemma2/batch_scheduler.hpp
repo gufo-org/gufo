@@ -69,11 +69,14 @@ public:
   /// belong to another call, with the scheduler's lock held, so it must not
   /// block or throw. A cancelled call returns `kCancelled` and sends no
   /// further sequences to the runner. A failed batch returns `kFailed` with
-  /// the runner's error to every call with sequences in it.
+  /// the runner's error to every call with sequences in it. `queue_ms`, when
+  /// given, receives the call's total time in the queue across its batches,
+  /// whatever the outcome; time in a batch that another call's thread runs is
+  /// not queue time.
   [[nodiscard]] Outcome Run(const std::vector<EncoderSequence>& sequences,
                             const std::function<bool()>& is_cancelled,
                             std::vector<std::vector<float>>* embeddings,
-                            std::string* error);
+                            std::string* error, double* queue_ms = nullptr);
 
   /// Calls waiting for their next batch. Tests use it to wait for
   /// callers to queue.
@@ -87,6 +90,10 @@ private:
   /// Queues `caller` and serves the device while it is at the front, until
   /// it has an outcome.
   Outcome Wait(Caller& caller, std::string* error);
+  /// Queues `caller` and starts its wait. Requires the lock.
+  void Enqueue(Caller& caller);
+  /// Ends the wait of `caller`, which left the queue. Requires the lock.
+  static void Dequeued(Caller& caller);
   /// Runs the next batch. Called with `lock` held and the device free.
   void RunNextBatch(std::unique_lock<std::mutex>& lock);
 

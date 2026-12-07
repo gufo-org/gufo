@@ -341,9 +341,9 @@ public:
     }
     const bool ok =
         npu_ ? npu_->EmbedMultimodal(sequences, &batch->embeddings, error,
-                                     is_cancelled)
+                                     is_cancelled, &batch->queue_ms)
              : encoder_->EmbedMultimodal(sequences, &batch->embeddings, error,
-                                         is_cancelled);
+                                         is_cancelled, &batch->queue_ms);
     if (!ok) {
       if (encoder_ && encoder_->device_lost()) {
         device_lost_.store(true);

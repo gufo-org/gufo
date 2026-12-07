@@ -23,6 +23,12 @@ struct EmbeddingBatch {
   /// Index of the offending input, set only with
   /// `EmbeddingStatus::kInputTooLong`.
   std::size_t failed_index{0};
+  /// Total time the request spent blocked behind other requests, summed over
+  /// every wait in the runner, such as each batch of a split request. Time
+  /// spent in a batch with other requests is not a wait. Negative when the
+  /// runner does not report it. Set with every status where the runner
+  /// measured it.
+  double queue_ms{-1.0};
 };
 
 struct EmbeddingPart {
