@@ -214,6 +214,12 @@ positive value sets a byte cap that may exceed the automatic budget, up to
 a container, its limit minus 4 GiB). The OS keeps its reserve in the free CMA
 pages, which the cache cannot pin, so the two are not subtracted together. The
 startup line reports both as `automatic_bytes` and `max_bytes`.
+`--cache-ram-reserve-bytes N` replaces the 4 GiB reserve with `N` everywhere it
+applies: the explicit-cap ceiling, the shortfall that makes the cache release
+memory and refuse new work, and the refusal message. With it set, the
+automatic budget is that ceiling instead of half the available RAM, and the
+32 GiB cap does not apply. The free-page growth floor uses the larger of 4 GiB
+and `N`, so a smaller reserve never lets page creation force compaction.
 The pinned disk staging buffer comes out of that ceiling, and `max_bytes`
 excludes it.
 The 128 checkpoint records are independent of `--sessions`; more than one can

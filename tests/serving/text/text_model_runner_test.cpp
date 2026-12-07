@@ -27,6 +27,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/runtime/constraint/typed_tagged_syntax.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
@@ -726,6 +727,47 @@ void TestMeminfoByteRange() {
 /// The host reserve and free CMA pages overlap (#1198): the OS keeps its
 /// reserve in pages pins cannot take, so the ceiling subtracts the larger of
 /// the two, never their sum, and still never counts CMA pages as pinnable.
+/// --cache-ram-reserve-bytes replaces the 4 GiB reserve, and the automatic
+/// budget becomes everything above it instead of half.
+void TestConfiguredHostReserve() {
+  using gufo::ext::HostMemorySample;
+  using gufo::ext::HostReserveShortfallBytes;
+  using gufo::ext::SnapshotBudgetBytes;
+  using gufo::ext::SnapshotCeilingBytes;
+  constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+  const HostMemorySample host{.available = 100 * gib};
+  const auto default_floor = gufo::mem::HostFreeFloorBytes();
+  Expect(!gufo::mem::HostReserveConfigured() &&
+             gufo::mem::HostReserveBytes() == 4 * gib,
+         "the reserve defaults to 4 GiB");
+  Expect(SnapshotBudgetBytes(host) == 50 * gib,
+         "without a reserve the automatic budget is half");
+
+  gufo::mem::SetHostReserveBytes(16 * gib);
+  Expect(gufo::mem::HostReserveConfigured() &&
+             gufo::mem::HostReserveBytes() == 16 * gib,
+         "the configured reserve applies");
+  Expect(SnapshotCeilingBytes(host) == 84 * gib &&
+             SnapshotBudgetBytes(host) == 84 * gib,
+         "a configured reserve leaves the rest to the cache");
+  Expect(HostReserveShortfallBytes(HostMemorySample{.available = 10 * gib}) ==
+             6 * gib,
+         "pressure is measured against the configured reserve");
+  Expect(gufo::mem::HostFreeFloorBytes() == default_floor + 12 * gib,
+         "a larger reserve raises the growth floor");
+
+  gufo::mem::SetHostReserveBytes(1 * gib);
+  Expect(SnapshotBudgetBytes(host) == 99 * gib,
+         "a small reserve gives the cache nearly all available RAM");
+  Expect(gufo::mem::HostFreeFloorBytes() == default_floor,
+         "a smaller reserve keeps the free-page floor");
+
+  gufo::mem::SetHostReserveBytes(std::nullopt);
+  Expect(!gufo::mem::HostReserveConfigured() &&
+             SnapshotBudgetBytes(host) == 50 * gib,
+         "clearing the reserve restores the default");
+}
+
 void TestSnapshotCeilingOverlapsCmaWithReserve() {
   using gufo::ext::HostMemorySample;
   using gufo::ext::MeminfoSample;
@@ -1672,6 +1714,7 @@ int main() {
   TestMeminfoAvailableExcludesFreeCma();
   TestMeminfoByteRange();
   TestSnapshotCeilingOverlapsCmaWithReserve();
+  TestConfiguredHostReserve();
   TestCgroupAvailableCountsReclaimableCache();
   std::cout << "All text model runner tests passed\n";
   return 0;

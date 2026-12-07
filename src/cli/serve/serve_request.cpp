@@ -106,6 +106,8 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
       text.cache_ram = *cache_ram;
   }
   text.cache_disk_directory = PathOf(options.cache_disk_directory);
+  if (options.cache_ram_reserve_bytes.set)
+    text.cache_ram_reserve_bytes = options.cache_ram_reserve_bytes.value;
   Set(options.cache_disk_bytes, &text.cache_disk_bytes);
   Set(options.cache_disk_staging_bytes, &text.cache_disk_staging_bytes);
   text.log_progress = options.log_progress;

@@ -29,7 +29,8 @@ namespace gufo::ext {
 /// Unified-memory device allocations draw from the same RAM, so HIP's device
 /// capacity is not used.
 [[nodiscard]] std::uint64_t HostAvailableBytes();
-/// RAM always left to the OS and other processes by an explicit cache limit.
+/// Default RAM left to the OS and other processes by an explicit cache limit;
+/// --cache-ram-reserve-bytes replaces it (mem::HostReserveBytes()).
 inline constexpr std::uint64_t kHostSnapshotHeadroomBytes = std::uint64_t{4}
                                                             << 30;
 
@@ -57,17 +58,19 @@ struct HostMemorySample {
 /// RAM that pinned and GPU memory may still take: available less free CMA
 /// pages, within the cgroup limit, less outstanding state.
 [[nodiscard]] std::uint64_t PinnableBytes(const HostMemorySample& sample);
-/// Automatic snapshot budget: half of PinnableBytes().
+/// Automatic snapshot budget: half of PinnableBytes(), or
+/// SnapshotCeilingBytes() when --cache-ram-reserve-bytes set the reserve.
 [[nodiscard]] std::uint64_t SnapshotBudgetBytes(const HostMemorySample& sample);
 /// Most an explicit cache limit may pin: available less the larger of free
-/// CMA pages and kHostSnapshotHeadroomBytes, within the cgroup limit less the
-/// headroom, less outstanding state. The reserve and free CMA pages overlap:
-/// the OS and other processes keep their headroom in pages pins cannot use,
-/// so it is not subtracted twice (#1198). Pins still never count CMA pages.
+/// CMA pages and the host reserve (mem::HostReserveBytes()), within the cgroup
+/// limit less the reserve, less outstanding state. The reserve and free CMA
+/// pages overlap: the OS and other processes keep their headroom in pages pins
+/// cannot use, so it is not subtracted twice (#1198). Pins still never count
+/// CMA pages.
 [[nodiscard]] std::uint64_t SnapshotCeilingBytes(
     const HostMemorySample& sample);
 /// How far the host's available memory is below its reserve:
-/// max(CmaFree, kHostSnapshotHeadroomBytes) minus MemAvailable, or 0. Memory
+/// max(CmaFree, mem::HostReserveBytes()) minus MemAvailable, or 0. Memory
 /// actually in use, not state promised to sessions: a page the RAM cache
 /// borrowed from that promise and gives back raises the promise as much as
 /// MemAvailable, so only real memory measures what a release achieves. Gufo's

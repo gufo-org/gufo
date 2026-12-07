@@ -249,6 +249,7 @@ typedef struct GufoCliServeLlm {
   GufoCliUnsigned max_buffered_output_bytes_total;
   GufoCliString cache_ram;
   GufoCliBytes cache_disk_directory;
+  GufoCliUnsigned cache_ram_reserve_bytes;
   GufoCliUnsigned cache_disk_bytes;
   GufoCliUnsigned cache_disk_staging_bytes;
   bool log_progress;

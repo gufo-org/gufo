@@ -85,9 +85,8 @@ std::optional<std::uint64_t> ParseBuddyinfoPageBlocks(
 }
 
 std::uint64_t HostFreeFloorBytes() {
-  static const std::uint64_t floor =
-      HostFloorBytes() + (std::uint64_t{4} << 30);
-  return floor;
+  static const std::uint64_t background = HostFloorBytes();
+  return background + std::max(kDefaultHostReserveBytes, HostReserveBytes());
 }
 
 bool CanCreatePagesWithoutReclaim(std::uint64_t bytes) {
