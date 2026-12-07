@@ -734,7 +734,7 @@ qwen::Real real;
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
         status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/models/qwen27b")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
-        status, icon, _ = ISOLATION.classify_edge("tests/cli", "models/deepseek_v4_flash")
+        status, icon, _ = ISOLATION.classify_edge("tests/cli", "models/deepseek41flash")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
 
         # Compliant / expected
@@ -744,7 +744,7 @@ qwen::Real real;
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("src/cli", "src/runtime/cache")
         self.assertEqual((status, icon), ("OK", "✅"))
-        status, icon, _ = ISOLATION.classify_edge("models/deepseek_v4_flash", "src/runtime/mem")
+        status, icon, _ = ISOLATION.classify_edge("models/deepseek41flash", "src/runtime/mem")
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/support")
         self.assertEqual((status, icon), ("OK", "✅"))

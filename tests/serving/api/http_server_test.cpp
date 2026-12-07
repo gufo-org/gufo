@@ -3356,9 +3356,14 @@ void TestCompatibilityThinkingDefaults() {
 void TestResponseSamplingDefaults() {
   RunningServer server;
   using gufo::sampling::TextModelPreset;
-  for (const auto model :
-       {TextModelPreset::kQwen38, TextModelPreset::kDeepSeekV4Flash}) {
-    server.backend->defaults.provider = gufo::sampling::PresetDefaults(model);
+  // A provider whose defaults do not depend on thinking, beside Qwen's.
+  gufo::sampling::TextSamplingValues same;
+  same.temperature = 1.0F;
+  same.top_p = 0.95F;
+  for (const bool qwen : {true, false}) {
+    server.backend->defaults.provider =
+        qwen ? gufo::sampling::PresetDefaults(TextModelPreset::kQwen38)
+             : gufo::sampling::TextSamplingDefaults{same, same, same};
     for (const bool server_thinking : {false, true}) {
       server.backend->reasoning.enabled = server_thinking;
       for (const char* effort :
@@ -3370,7 +3375,7 @@ void TestResponseSamplingDefaults() {
         const bool thinking = std::string_view(effort) == "null"
                                   ? server_thinking
                                   : std::string_view(effort) != "\"none\"";
-        const bool qwen_off = model == TextModelPreset::kQwen38 && !thinking;
+        const bool qwen_off = qwen && !thinking;
         server.backend->defaults.supplied = {};
         ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
         auto call = server.backend->LastCall();
@@ -3379,8 +3384,7 @@ void TestResponseSamplingDefaults() {
         assert(call.sampling.temperature == (qwen_off ? 0.7F : 1.0F));
         assert(call.sampling.top_p == (qwen_off ? 0.8F : 0.95F));
         assert(call.sampling.presence_penalty == (qwen_off ? 1.5F : 0.0F));
-        assert(call.sampling.top_k ==
-               (model == TextModelPreset::kQwen38 ? 20 : 0));
+        assert(call.sampling.top_k == (qwen ? 20 : 0));
         // Explicit CLI values survive reasoning changes and SDK nulls.
         server.backend->defaults.sampling.temperature = 0.25F;
         server.backend->defaults.sampling.top_k = 0;

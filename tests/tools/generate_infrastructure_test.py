@@ -28,7 +28,6 @@ class GenerateInfrastructureTest(unittest.TestCase):
         names = [m["name"] for m in manifests]
         expected = [
             "deepseek41flash",
-            "deepseek_v4_flash",
             "embedding_gemma2",
             "inkling2",
             "loom",

@@ -4342,8 +4342,7 @@ void TestTokenLogprobs() {
 #if defined(ENGINE_ENABLE_HIP)
 void TestBackendPreservesModelSamplingPreset() {
   using gufo::sampling::TextModelPreset;
-  for (const auto preset :
-       {TextModelPreset::kQwen38, TextModelPreset::kDeepSeekV4Flash}) {
+  for (const auto preset : {TextModelPreset::kQwen38}) {
     auto control = std::make_shared<FakeControl>();
     control->sampling_preset = preset;
     gufo::server::InferenceBackend backend;

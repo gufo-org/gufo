@@ -180,8 +180,8 @@ jobs:
       # Devlab job downloads them.
       - name: Download model weights
         env:
-          # One small model per family. Flash-Next (107 GiB) and DeepSeek V4
-          # (81 GiB) are deferred.
+          # One small model per family. Flash-Next (107 GiB) and DeepSeek
+          # V4.1 Flash are deferred.
           GUFO_ASSETS: embedding,asr,tts-base,qwen27,loom-qwen35-2b,loom-qwen35-2b-gguf
           HF_HUB_DOWNLOAD_TIMEOUT: '120'
           HF_HUB_ETAG_TIMEOUT: '60'

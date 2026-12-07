@@ -74,14 +74,8 @@ struct ParsedChatRequest {
   bool include_usage{false};
 };
 
-constexpr std::array<std::string_view, 7> kToolMarkers{
+constexpr std::array<std::string_view, 1> kToolMarkers{
     tokenization::QwenToolSyntax::kCallOpen,
-    "<｜DSML｜tool_calls｜>",
-    "<｜DSML｜tool_calls>",
-    "<DSML｜tool_calls｜>",
-    "<DSML｜tool_calls>",
-    "<tool_calls｜>",
-    "<tool_calls>",
 };
 using ReasoningMarkup = ext::ReasoningMarkup;
 using ToolMarkerSet = std::span<const std::string_view>;
@@ -96,7 +90,7 @@ constexpr std::array<std::string_view, 4> kQwenClosers{
     // The client's envelope, whose block rules already strip it whole.
     "</invoke>",
 };
-constexpr std::array<std::string_view, 9> kToolClosers{
+constexpr std::array<std::string_view, 6> kToolClosers{
     // Qwen family.
     tokenization::QwenToolSyntax::kParameterClose,
     tokenization::QwenToolSyntax::kFunctionClose,
@@ -106,10 +100,6 @@ constexpr std::array<std::string_view, 9> kToolClosers{
     "</invoke>",
     "</function_results>",
     "</tool_calls>",
-    // Model-native dialects, which this fallback admits like any other opener.
-    "</｜DSML｜parameter>",
-    "</｜DSML｜invoke>",
-    "</｜DSML｜tool_calls>",
 };
 
 // The call markup of one admitted request's tool dialect.
@@ -135,8 +125,8 @@ struct ToolMarkup {
 ToolMarkup SelectToolMarkup(const std::optional<std::string>& id) {
   using Format = sampling::JsonConstraint::ToolFormat;
   // The JSON fallback has no native counterpart in llama.cpp. Its grammar
-  // leaves text before <tool_call> unconstrained, where models still write
-  // their native call syntax; keep recognizing every opener there.
+  // leaves text before <tool_call> unconstrained, where Qwen models still
+  // write their native call syntax; keep recognizing it there.
   if (!id || *id == ext::BuiltinToolDialectId(Format::kJson))
     return {
         .markers = kToolMarkers,
@@ -145,7 +135,6 @@ ToolMarkup SelectToolMarkup(const std::optional<std::string>& id) {
         // and every one of them parses.
         .closers =
             id ? ToolCloserSet(kQwenClosers) : ToolCloserSet(kToolClosers),
-        .dialect = ext::FindToolDialect(Format::kDeepSeek),
         .qwen_calls = true,
     };
   if (*id == ext::BuiltinToolDialectId(Format::kQwen)) {

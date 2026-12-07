@@ -1100,39 +1100,39 @@ endfunction()
   add_test(NAME logprobs_test COMMAND logprobs_test)
   set_tests_properties(logprobs_test PROPERTIES LABELS "cpu;server;api;openai")
 
-  # Both suites cover the DeepSeek chat template and tool dialect, so they
-  # need the deepseek_v4_flash extension.
-  if (TARGET gufo_deepseek_v4_flash_text)
-    # openai_chat.cpp and the DeepSeek tool-call scanner come from gufo_http, and
-    # the chat template from the CPU-only DeepSeek text target: this test no
-    # longer compiles a second copy of any of them.
+  # The suite covers the DeepSeek V4.1 chat template and tool dialect, so it
+  # needs the deepseek41flash extension's host target.
+  if (TARGET gufo_deepseek41flash)
+    # openai_chat.cpp comes from gufo_http, and the DeepSeek tool-call scanner
+    # and chat template from the extension's CPU-only host target: this test
+    # compiles no second copy of any of them.
     add_executable(openai_chat_test
       tests/serving/api/openai_chat_test.cpp
     )
     target_link_libraries(openai_chat_test PRIVATE gufo_core gufo_logging gufo_http
-      gufo_deepseek_v4_flash_text ${GUFO_QWEN_FAMILY_LIBRARIES})
+      gufo_deepseek41flash ${GUFO_QWEN_FAMILY_LIBRARIES})
     add_test(NAME openai_chat_test COMMAND openai_chat_test)
     set_tests_properties(openai_chat_test PROPERTIES
       LABELS "cpu;server;api;openai;streaming;tools")
-
-    # Expected results of the generation parser over the corpus in
-    # tests/fixtures/generation_parse, with the real Qwen and DeepSeek scanners
-    # and tool grammar.
-    add_executable(generation_parse_test tests/serving/text/generation_parse_test.cpp)
-    target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
-      gufo_deepseek_v4_flash_text ${GUFO_QWEN_FAMILY_LIBRARIES})
-    # One test per corpus file, so a parallel ctest spreads them.
-    file(GLOB generation_parse_corpus CONFIGURE_DEPENDS
-      ${PROJECT_SOURCE_DIR}/tests/fixtures/generation_parse/*.json)
-    foreach(corpus IN LISTS generation_parse_corpus)
-      get_filename_component(corpus_name "${corpus}" NAME_WE)
-      string(REPLACE "-" "_" corpus_name "${corpus_name}")
-      add_test(NAME generation_parse_${corpus_name}_test
-        COMMAND generation_parse_test "${corpus}")
-      set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
-        LABELS "cpu;server;api;openai;streaming;tools")
-    endforeach()
   endif()
+
+  # Expected results of the generation parser over the corpus in
+  # tests/fixtures/generation_parse, with the real Qwen scanner and tool
+  # grammar.
+  add_executable(generation_parse_test tests/serving/text/generation_parse_test.cpp)
+  target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
+    ${GUFO_QWEN_FAMILY_LIBRARIES})
+  # One test per corpus file, so a parallel ctest spreads them.
+  file(GLOB generation_parse_corpus CONFIGURE_DEPENDS
+    ${PROJECT_SOURCE_DIR}/tests/fixtures/generation_parse/*.json)
+  foreach(corpus IN LISTS generation_parse_corpus)
+    get_filename_component(corpus_name "${corpus}" NAME_WE)
+    string(REPLACE "-" "_" corpus_name "${corpus_name}")
+    add_test(NAME generation_parse_${corpus_name}_test
+      COMMAND generation_parse_test "${corpus}")
+    set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
+      LABELS "cpu;server;api;openai;streaming;tools")
+  endforeach()
 
   # Image provider startup options and request capabilities with fake
   # providers; no sockets, so it runs on every host.
@@ -1399,9 +1399,6 @@ endfunction()
       LABELS "cpu;kernels" TIMEOUT 120)
   endif()
 
-  if(TARGET gufo_deepseek_v4_flash)
-    add_subdirectory(tests/models/deepseek_v4_flash)
-  endif()
   if(TARGET gufo_qwen_qwen4exp_model)
     add_subdirectory(tests/families/qwen/qwen4exp)
   endif()
@@ -1666,7 +1663,7 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/speculative_corpus_test.py)
   set_tests_properties(speculative_corpus_test PROPERTIES
-    LABELS "cpu;tools;benchmarks;speculative;ds4;qwen")
+    LABELS "cpu;tools;benchmarks;speculative;qwen")
 
   add_test(NAME prof_test
     COMMAND ${Python3_EXECUTABLE}

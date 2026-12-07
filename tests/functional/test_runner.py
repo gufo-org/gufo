@@ -854,7 +854,7 @@ class FunctionalRunnerTest(unittest.TestCase):
             self.run_cache_growth(astray=lambda turn, cold: "BETA" if cold or turn != 2 else "")
 
     def test_cache_growth_expects_messages_replay_reuse_only_where_thinking_renders(self):
-        # DeepSeek V4 drops earlier turns' thinking, so its reuse stops at the
+        # DeepSeek V4.1 drops earlier turns' thinking, so its reuse stops at the
         # previous prompt (#670); a template that renders it must reuse more.
         self.run_cache_growth(drops_thinking=True, replay_reuse=-3)
         with self.assertRaisesRegex(AssertionError, "did not cover the replayed turn"):

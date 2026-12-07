@@ -105,8 +105,7 @@ Choose the groups from the time of a full pass:
 - **Up to about half a second:** declare `max_layer_groups` 1. Decoders wait
   for one pass, which is no longer than a few decode steps.
 - **Longer:** split the pass by layers. Decoders otherwise stall for the whole
-  pass: 2 s on Qwen3.8-Flash-Next, 6.5 s on Qwen3.8-27B and 8 s on DeepSeek V4
-  Flash at 4,096 tokens. Allow enough groups for about 250 ms each: the
+  pass: 2 s on Qwen3.8-Flash-Next and 6.5 s on Qwen3.8-27B at 4,096 tokens. Allow enough groups for about 250 ms each: the
   in-tree models declare 8 (Flash-Next) or 16.
 
 To split, before such a pass Gufo calls `SetPrefillYield(groups, yield)` on the
@@ -161,7 +160,7 @@ streamed:
   calls in the text, including an unfinished call while streaming.
 
 `ToolDialect` in [`text.hpp`](../include/gufo/ext/text.hpp) states the rules.
-Runners that use a built-in format (`json`, `qwen`, `deepseek`) need nothing.
+Runners that use a built-in format (`json`, `qwen`) need nothing.
 
 ## Options
 

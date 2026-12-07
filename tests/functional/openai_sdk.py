@@ -386,7 +386,7 @@ def check_sampling_defaults(client, model, checks, preset, overrides, vision=Fal
         # A default server must use the model's recommended thinking mode,
         # including the same effort instructions as an explicit request.
         thinking = server_thinking != "off"
-        effort = ("high" if preset in ("deepseek4", "deepseek41") else "xhigh") if thinking else "none"
+        effort = ("high" if preset == "deepseek41" else "xhigh") if thinking else "none"
         request = {
             "model": model, "seed": 73, "max_completion_tokens": 8,
             "messages": [{"role": "user", "content": "What is two plus two?"}],
@@ -402,7 +402,7 @@ def check_sampling_defaults(client, model, checks, preset, overrides, vision=Fal
         assert bool(default["reasoning"]) == thinking, default
         assert signature(default) == signature(explicit), (default, explicit)
         record("default_thinking_effort", default)
-        if preset in ("deepseek4", "deepseek41") and thinking:
+        if preset == "deepseek41" and thinking:
             xhigh = chat_result(client, {**request, "reasoning_effort": "xhigh"})
             assert signature(xhigh) == signature(explicit), (xhigh, explicit)
             record("deepseek_xhigh_maps_high", xhigh)
@@ -1925,7 +1925,7 @@ def check_tool_edges(client, model, checks, sampling_preset=None):
                            for call in result["tools"])
             assert paths == ["a.txt", "b.txt"], result
             assert "DSML" not in result["text"] and "<tool_call>" not in result["text"], result
-            if sampling_preset in ("deepseek4", "deepseek41") and "tool" in order:
+            if sampling_preset == "deepseek41" and "tool" in order:
                 assert "text" not in order[order.index("tool"):], result
 
     # The newline a model writes between parallel calls is layout, not a reply.
@@ -2903,7 +2903,7 @@ def main():
     parser.add_argument("--suite", choices=("all", *SDK_SUITES), default="all")
     parser.add_argument("--vision", action="store_true",
                         help="Add image checks; the server needs its matching --mmproj")
-    parser.add_argument("--sampling-preset", choices=("qwen38", "deepseek4", "deepseek41", "provider"),
+    parser.add_argument("--sampling-preset", choices=("qwen38", "deepseek41", "provider"),
                         help="Expected text defaults; required for all/sampling-defaults. "
                              "provider reads the served model's own from /props")
     parser.add_argument("--sampling-overrides", type=json.loads, default={},

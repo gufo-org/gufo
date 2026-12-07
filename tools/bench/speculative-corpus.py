@@ -20,7 +20,7 @@ from gufo.control_tokens import kImEnd, kImStart  # noqa: E402
 
 
 GENERATED_RE = re.compile(
-    # Qwen reports "on GPU"; DeepSeek V4 Flash reports "on ROCm".
+    # Qwen reports "on GPU"; DeepSeek V4.1 Flash reports "on ROCm".
     r"Generated\s+(?P<tokens>\d+)\s+tokens on (?:GPU|ROCm) in\s+"
     r"(?P<seconds>[0-9.]+)s\s+\((?P<tps>[0-9.]+)\s+tok/s\)"
 )
@@ -342,7 +342,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--draft-model", required=True)
     parser.add_argument(
-        # dspark is DeepSeek V4 Flash's own drafter; dflash/mtp are Qwen's.
+        # dspark is DeepSeek V4.1 Flash's own drafter; dflash/mtp are Qwen's.
         "--backend", choices=("dflash2", "mtp", "dspark"), default="dflash2"
     )
     parser.add_argument(

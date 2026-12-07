@@ -41,7 +41,7 @@ void TestDs4SamplingOptions() {
   const auto options = gufo::test::ParseBenchOptions(args);
   Expect(options && options->sampling.temperature == 0.6F &&
              options->sampling.seed == 7,
-         "DS4 benchmark retains temperature and seed");
+         "benchmark retains temperature and seed");
   for (const char* value : {"-1", "nan", "inf"}) {
     const std::array<const char*, 2> invalid = {"--temperature", value};
     Expect(!gufo::test::ParseBenchOptions(invalid),

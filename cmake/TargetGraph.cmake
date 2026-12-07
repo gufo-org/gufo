@@ -54,7 +54,7 @@ function(gufo_link_graph_entry TARGET OUT)
       # `::@(<id>)` and closed by `::@`. The markers carry no dependency, while
       # the target names inside them stay ordinary list items, so skipping the
       # markers hides no edge. Verified on this tree: the groups on
-      # gufo_qwen3_tts, gufo_qwen38_flash_next, gufo_deepseek_v4_flash and
+      # gufo_qwen3_tts, gufo_qwen38_flash_next and
       # gufo_qwen_image_21 still list gufo_core, gufo_logging,
       # gufo_qwen_kernels, gufo_qwen_control_tokens and gufo_qwen_text
       # individually, and the generated report keeps each of them.

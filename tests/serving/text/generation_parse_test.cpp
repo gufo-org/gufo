@@ -1,8 +1,8 @@
 // Expected results of the generation parser (src/serving/text/generation_parse,
 // through the C ABI and
 // src/serving/text/generation_parse/cpp/generation_parse.hpp) over the corpus
-// in tests/fixtures/generation_parse, with the real Qwen and DeepSeek
-// scanners and tool grammar and a registered extension dialect.
+// in tests/fixtures/generation_parse, with the real Qwen scanner and tool
+// grammar and a registered extension dialect.
 //
 // Each case's events at its recorded token boundaries, buffered, and from
 // the whole-response parse must equal tests/fixtures/generation_parse/
@@ -39,10 +39,6 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
-
-namespace gufo::models::deepseek_v4_flash {
-void RegisterToolDialect();
-}
 
 namespace {
 
@@ -933,7 +929,6 @@ void Check(const gufo::json::Value& results, const gufo::json::Value* expected,
 int main(int argc, char** argv) {
   Expect(argc >= 2,
          "usage: generation_parse_test CORPUS [--exhaustive | --write]");
-  gufo::models::deepseek_v4_flash::RegisterToolDialect();
   RegisterLedgerToolDialect();
   const std::string_view mode = argc > 2 ? argv[2] : "";
   exhaustive = mode == "--exhaustive";

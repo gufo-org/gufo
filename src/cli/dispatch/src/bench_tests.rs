@@ -54,7 +54,7 @@ fn rejects_malformed_workloads() {
     for count in ["0", "9", "1,", "x", ""] {
         assert_eq!(
             rejection(&["-c", count]),
-            "--concurrency requires DS4 request counts between 1 and 8"
+            "--concurrency requires request counts between 1 and 8"
         );
     }
     assert_eq!(rejection(&["--speculative", "eagle"]), "Unknown speculative backend: eagle");

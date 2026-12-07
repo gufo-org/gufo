@@ -54,12 +54,12 @@ class ImpactTest(unittest.TestCase):
         profiles = {row["profile"] for row in result["selected"]}
         self.assertIn("flash-next-q4/dflash2", profiles)
         self.assertIn("qwen27-q8/dflash2", profiles)
-        self.assertNotIn("deepseek4/off", profiles)
+        self.assertNotIn("deepseek41/off", profiles)
         self.assertTrue(result["obligations"])
 
     def test_multiple_changes_preserve_independent_reasons(self):
         result = impact.plan(self.manifest, ["src/models/qwen38_flash_next/engine.cpp",
-                                             "src/models/deepseek_v4_flash/model.cpp"])
+                                             "src/models/deepseek41flash/model.cpp"])
         for row in result["selected"]:
             if row["profile"].startswith("flash-next"):
                 self.assertTrue(all("qwen38_flash_next" in reason["path"] for reason in row["reasons"]))

@@ -35,7 +35,7 @@ documentation/dependency checks run on the editing host without building Gufo;
 their entrypoints are in `tools/ci/`.
 
 Selection by preset: `gpu-fast` excludes `slow` and `external-model` tests,
-`deepseek-gpu` and `qwen-gpu-kernel-oracle` select model/device suites, and
+`qwen-gpu-kernel-oracle` selects a model/device suite, and
 `gpu-full` covers the complete hardware tree. External-model tests require
 their documented local artifacts. A skip due to an absent model or device is
 not a quality pass.
@@ -540,7 +540,6 @@ timing runs are not the default development loop.
 
 Model-owned procedures and outstanding qualification gaps live with the model:
 
-- [DeepSeek V4 Flash](models/deepseek-v4-flash/QUALITY.md)
 - [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/QUALITY.md)
 - [Qwen3.8 27B](models/qwen3.8-27b/QUALITY.md)
 - [Qwen3.8 Flash-Next](models/qwen3.8-flash-next/QUALITY.md)
