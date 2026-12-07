@@ -9,7 +9,8 @@ Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 this model's shapes and formats; the two extensions share no code, and each
 probe claims only its own width. Supported target:
 `unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** and **UD-Q8_K_XL** (two shards
-each), revision `85a51187d937`, with each file's built-in MTP block, the
+each), revision `400b9113d44d` (Qwen's December 7, 2026 MTP update in
+shard 1), with each file's built-in MTP block, the
 separate Q8_0 MTP file (registered for Q4) and the BF16 vision projector.
 The shapes against Flash-Next's (`Config::Profile()`):
 
@@ -73,9 +74,13 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
 The shared engine's drafter (`src/families/qwen/qwen4exp_engine/dflash2.*`,
 `rocm/dflash2*`) runs
 [RadixArk/Qwen4-35B-A3B-Dflash2](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)
-(revision `cb9d9b2`; five GQA layers, 2048 wide, 16 query and 2 KV heads of
+(Apache-2.0 since revision `e2d57346`; weights unchanged since `cb9d9b2`; five GQA layers, 2048 wide, 16 query and 2 KV heads of
 128, FFN 6144, blocks of 8, a 256-rank selector over the 16 best
-candidates), converted by `tools/models/qwen4_35b_a3b/convert_dflash2.py`.
+candidates), converted by `tools/models/qwen4_35b_a3b/convert_dflash2.py` and quantized
+with llama.cpp's `llama-quantize ... Q4_K_M`. Gufo installs that GGUF from
+[gufo-org/Qwen4-35B-A3B-DFlash2-GGUF](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF)
+(Q4_K_M and BF16; its card records the recipe); the loader reads only
+DFlash2 GGUFs.
 The kernels are Flash-Next's (themselves Inkling 2 Mini's), compiled for each
 drafter's widths (`d2::kShapes`: Flash-Next's and this one); the loader takes
 the GGUF's widths and refuses others. Their attention tiles hold four query
@@ -111,27 +116,10 @@ read the same K/V rows.
   priors and costs are measured on the UD-Q4_K_XL target
   (`ModelTraits::dflash2_policy`, `src/models/qwen4_35b_a3b/traits.cpp`);
   several sessions' costs are Flash-Next's, scaled.
-- Checkpoints: `--dflash-model` also takes the original checkpoint
-  (directory or `model.safetensors` with `config.json`;
-  `dflash2_checkpoint.*`). The loader maps SpecForge names to the GGUF's,
-  takes the config's `target_layer_ids` plus one and `is_causal`, and the
-  feature from the target's traits (`dflash2_checkpoint_mixed_read`: this
-  model mixed read, Flash-Next stream mean). It uploads the BF16 matrices to
-  a device staging buffer and quantizes them with llama.cpp's Q4_K_M rule
-  (`Dflash2MoreBits`: Q6_K for `attn_v` and `ffn_down` of layers 2 and 4,
-  Q4_K elsewhere) through `rocm::QuantizeBf16ToQ4K`/`Q6K`, device ports of
-  ggml's reference quantizers without contraction. On RadixArk's checkpoint
-  all 81 tensors equal those of `llama-quantize ... Q4_K_M` (llama.cpp
-  master, built here) on the converted BF16 GGUF, byte for byte
-  (`qwen4exp_dflash2_checkpoint_test CHECKPOINT GGUF`); incoai's published
-  Flash-Next Q4_K_M differs from its checkpoint's in about 1 % of blocks (same
-  types; another llama.cpp build's rounding), with the same greedy text and
-  speed. Loading takes as long as the GGUF (7.4-7.5 s, page cache warm).
 - Disk cache: a cached state holds the drafter's encoded window, which its
   weights produce, so with DFlash2 the compatibility identity carries
   `draft_backend=qfn-dflash2-v1` and the drafter artifact's fingerprint
-  (`Dflash2ArtifactIdentity`: a GGUF's cached GgufIdentityHex, a checkpoint's
-  SHA-256 of config.json and model.safetensors). Before, a cache written
+  (its GGUF's cached GgufIdentityHex). Before, a cache written
   with one drafter restored its window into another. Measured on a 7,960-token
   second turn: restored from disk after a restart, same text and drafts as
   the warm turn (193 against 192 kept); with the other drafter artifact a

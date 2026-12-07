@@ -67,9 +67,6 @@ public:
     /// The draft vocabulary's leading head rows (draft_vocab.hpp; 0: none):
     /// a subset Request scores them and its session's table.
     int prefix = 0;
-    /// The features of a checkpoint drafter, which does not name them
-    /// (ModelTraits::dflash2_checkpoint_mixed_read); a GGUF names its own.
-    Feature checkpoint_feature = Feature::kStreamMean;
   };
   /// Rows of a session's draft vocabulary table.
   static constexpr std::size_t kTableRows = 1024;
@@ -169,9 +166,7 @@ public:
   Dflash2& operator=(const Dflash2&) = delete;
 
   /// Opens and uploads the drafter; `target` must outlive it. `path`: a
-  /// DFlash2 GGUF (Q4_K and Q6_K matrices), or the original checkpoint's
-  /// directory or model.safetensors (dflash2_checkpoint.hpp), whose BF16
-  /// matrices are quantized on the device to the same Q4_K_M bytes.
+  /// DFlash2 GGUF (Q4_K and Q6_K matrices).
   [[nodiscard]] static std::unique_ptr<Dflash2> Open(const std::string& path,
                                                      const Target& target,
                                                      std::string* error);

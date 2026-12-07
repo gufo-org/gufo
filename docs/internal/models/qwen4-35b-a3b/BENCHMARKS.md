@@ -54,6 +54,47 @@ AR, Q4 MTP and Flash-Next; Q4 pp 3582/3584 → 3577/3569, tg 58.0/59.2 →
 59.2/59.2; Flash-Next pp 1529 (stalled arm)/1909 → 1917/1908, tg 31.9/31.9
 → 31.9/31.9.
 
+## Updated MTP head and DFlash2 GGUF
+
+As of December 7, 2026: release build of the change that installs the
+DFlash2 GGUF from `gufo-org/Qwen4-35B-A3B-DFlash2-GGUF` (`66d7eb47`) and
+Unsloth revision `400b9113` (Qwen's December 7 MTP update; shard 1 of each
+quant and the separate MTP files changed). UD-Q4_K_XL, the harness of the
+next section (21 prompts of 384 tokens at 1-8 users, then one user at
+depth, then four users at 32K; `--sessions 8 --context 73728`, greedy,
+thinking off). Servers alternated old built-in MTP (`85a51187`), new
+built-in MTP, new separate `mtp-Qwen4-35B-A3B-Q8_0.gguf`, DFlash2, then the
+reverse; the two rounds of each mode agree within 1.5 %. All 31 outputs are
+the same text in all four modes.
+
+| Users | MTP, old head | MTP, new built-in | MTP, new Q8_0 file | DFlash2 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 103.4 | 124.6 | 124.0 | 134.6 |
+| 2 | 135.5 | 156.8 | 156.0 | 171.3 |
+| 4 | 167.1 | 188.9 | 187.3 | 206.8 |
+| 8 | 203.5 | 219.6 | 217.5 | 241.9 |
+
+Tokens per step at one user: old MTP 2.70, new built-in 4.04, new file
+4.12, DFlash2 4.46.
+
+| Depth (prompt tokens) | Question | MTP, old | MTP, new built-in | MTP, new file | DFlash2 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 7,957 | code | 101.5 | 134.1 | 133.1 | 141.0 |
+| 7,952 | summary | 99.3 | 120.0 | 122.9 | 114.6 |
+| 30,133 | code | 103.7 | 135.5 | 139.0 | 144.3 |
+| 30,128 | summary | 102.6 | 122.7 | 121.3 | 107.9 |
+| 56,033 | code | 103.3 | 146.0 | 143.1 | 149.2 |
+| 56,028 | summary | 100.8 | 123.0 | 122.1 | 104.6 |
+
+Four users at 32K, aggregate: old MTP 145.7, new built-in 159.7, new file
+160.1, DFlash2 154.9. The new head gains 8-21 % over the old at 1-8 users
+and 21-41 % at depth; DFlash2 stays
+ahead on short prompts (+8-10 %) and code at depth (+2-7 %), and the new MTP
+now leads summaries at depth (+5-18 %) and four users at 32K (+3 %). The
+GGUF drafter is byte-identical to what the removed startup quantization
+produced from RadixArk's checkpoint, so DFlash2 matches the previous
+section's numbers (C1 134.6 both).
+
 ## DFlash2 against MTP: users and depth
 
 As of December 7, 2026: release build of the DFlash2 branch, UD-Q4_K_XL,
