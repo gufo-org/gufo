@@ -52,7 +52,7 @@ set_source_files_properties(rocm/w8a8_wave64.hip
 set_source_files_properties(rocm/draft_head.hip.cpp
   TARGET_DIRECTORY gufo_qwen_qwen4exp_engine
   PROPERTIES COMPILE_OPTIONS
-  "${GUFO_CLANG_SOURCE_OPTION}-fno-fast-math;${GUFO_CLANG_SOURCE_OPTION}-ffp-contract=off")
+  "${GUFO_CLANG_OPTION}-fno-fast-math;${GUFO_CLANG_OPTION}-ffp-contract=off")
 set_target_properties(gufo_qwen_qwen4exp_engine PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
 target_compile_options(gufo_qwen_qwen4exp_engine PRIVATE

@@ -1513,10 +1513,7 @@ function(gufo_extension_build_id out)
         hip_VERSION)
     endif()
     foreach(variable IN LISTS variables)
-      # --ccache-skip is for ccache, not the compiler (CMakeLists.txt): a
-      # build with and without ccache is the same build.
-      string(REPLACE "--ccache-skip " "" value "${${variable}}")
-      string(APPEND material "${variable}=${value}\n")
+      string(APPEND material "${variable}=${${variable}}\n")
     endforeach()
     string(SHA256 id "${material}")
     file(WRITE "${CMAKE_BINARY_DIR}/extension-build-id.txt" "${id}\n${material}")

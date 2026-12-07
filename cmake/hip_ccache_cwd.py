@@ -1,4 +1,8 @@
-"""Run a HIP compile through ccache from a working directory of its own.
+"""Run a clang-cl HIP compile through ccache, which alone could not cache it.
+
+ccache rejects /clang: options as unsupported and compiles such objects
+uncached; every HIP compile has one (/clang:-O3). Prefixed with
+--ccache-skip, ccache passes the option on and still hashes it.
 
 ccache hands clang-cl the object as /Fo. Under /Fo, clang-cl writes the
 device image and the .hipfb into the working directory, named after the
@@ -15,7 +19,11 @@ import sys
 
 
 def main(argv):
-    command = argv[1:]
+    command = []
+    for arg in argv[1:]:
+        if arg.startswith(("/clang:", "-clang:")):
+            command.append("--ccache-skip")
+        command.append(arg)
     try:
         obj = command[command.index("-o") + 1]
     except (ValueError, IndexError):
