@@ -379,6 +379,21 @@ def evaluate(arms):
     return phases, diverged
 
 
+def check_workload(arms, mode):
+    """Every request does its token work; every speculative arm executes drafts.
+
+    Drafts are counted per arm: a gated drafter (DeepSeek V4.1 DSpark) may
+    correctly propose none for one of the word-list prompts.
+    """
+    for arm in arms:
+        requests = arm['requests'].values()
+        for request in requests:
+            if request['completion_tokens'] != GENERATED_TOKENS or request['prompt_tokens'] <= 0:
+                raise ValueError('phase workload did not perform the expected token work')
+        if mode != 'off' and sum(request['draft_tokens'] for request in requests) <= 0:
+            raise ValueError('phase workload did not execute actual drafts')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-binary", type=Path, required=True)
@@ -433,12 +448,7 @@ def main():
     phases, diverged = evaluate(arms)
     from devlab_models import registry
     mode = registry()['models'][args.model_id]['mode'] if args.model_id else 'mtp'
-    for arm in arms:
-        for request in arm['requests'].values():
-            if request['completion_tokens'] != GENERATED_TOKENS or request['prompt_tokens'] <= 0:
-                raise ValueError('phase workload did not perform the expected token work')
-            if mode != 'off' and request['draft_tokens'] <= 0:
-                raise ValueError('phase workload did not execute actual drafts')
+    check_workload(arms, mode)
     result = {
         "schema": 1,
         "revisions": {"base": args.base_revision, "head": args.head_revision},
