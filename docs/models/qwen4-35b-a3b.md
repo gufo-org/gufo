@@ -14,6 +14,17 @@ This downloads the model, its image support and the DFlash2 drafter, and
 prints their paths. Q4 needs about 37 GB of disk; Q8 needs about 63 GB and
 generates text at about half Q4's speed.
 
+To download the files yourself:
+
+| File | Hugging Face repository | Needed for |
+| --- | --- | --- |
+| `UD-Q4_K_XL/*` (two files) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-Q4_K_XL) | The Q4 model |
+| `UD-Q8_K_XL/*` (two files) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-Q8_K_XL) | The Q8 model |
+| `mmproj-BF16.gguf` | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf) | Images |
+| `Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf` | [gufo-org/Qwen4-35B-A3B-DFlash2-GGUF](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) | DFlash2 |
+
+Pass the first of the two model files to `--model`; Gufo finds the other.
+
 ## Run
 
 ```sh
