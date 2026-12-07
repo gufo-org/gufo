@@ -2556,6 +2556,26 @@ void TestListenAddresses() {
   assert(peer(dual, "127.0.0.1") == "127.0.0.1");
 }
 
+// A loopback peer is a local reverse proxy: the client is the rightmost
+// address in X-Forwarded-For that is not loopback. The decoder's unit tests
+// in src/protocol/http_server cover remote peers and malformed entries.
+void TestForwardedClient() {
+  RunningServer server;
+  const auto peer = [&](const std::string& headers) {
+    const auto response =
+        server.Send("GET /peer HTTP/1.1\r\n" + headers + "\r\n");
+    ExpectStatus(response, 200);
+    return response.substr(response.find("\r\n\r\n") + 4);
+  };
+  assert(peer("") == "127.0.0.1");
+  assert(peer("X-Forwarded-For: 198.51.100.1\r\n") == "198.51.100.1");
+  assert(peer("X-Forwarded-For: 1.2.3.4, 198.51.100.1, 127.0.0.1\r\n") ==
+         "198.51.100.1");
+  assert(peer("X-Forwarded-For: 198.51.100.1\r\n"
+              "X-Forwarded-For: ::1\r\n") == "198.51.100.1");
+  assert(peer("X-Forwarded-For: 198.51.100.1, unknown\r\n") == "127.0.0.1");
+}
+
 // Binds port 0 to find a free port, then releases it for the code under test.
 int FreePort(const std::string& host = "127.0.0.1") {
   sockaddr_storage address{};
@@ -4307,6 +4327,7 @@ int main() {
   TestLogLevelNames();
   TestInvalidBindSettings();
   TestListenAddresses();
+  TestForwardedClient();
   TestLoadingResponder();
   TestQueryParameters();
   TestFramingAndMetrics();

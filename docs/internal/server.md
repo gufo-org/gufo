@@ -1508,9 +1508,17 @@ bounds admission and output buffering and propagates client cancellation to
 model runners. An in-flight GPU operation may finish before its request retires.
 See the [command line](../cli.md) for supported configuration flags.
 
-Admission groups text requests by the socket peer's IP address across chat and
-compatibility endpoints. Caller-provided identity headers do not affect quotas;
-clients behind the same proxy or NAT share a peer quota.
+Admission groups text requests by client IP address across chat and
+compatibility endpoints. The client is the socket peer, except that a loopback
+peer is taken to be a reverse proxy on the same host: the client is then the
+rightmost address in `X-Forwarded-For` that is not loopback, so chained local
+proxies are skipped. Each proxy appends the address it received the connection
+from, so entries a client wrote itself stay to the left and cannot select its
+identity. Without the header, with only loopback entries, or when the rightmost
+other entry is not an address, the peer stays the client. Other peers never
+read the header: clients behind a proxy on another host or behind NAT share one
+quota. IPv4-mapped IPv6 addresses count as IPv4. Local processes can set the
+header and choose their identity, as they share the loopback quota otherwise.
 
 Cancellation retains the last successfully executed conversation frontier and
 the immutable prompt snapshot. It does not execute a selected but unfinished
@@ -1954,9 +1962,10 @@ part of this tier.
 Prompt text and message bodies stay unlogged at every level, and debug
 lines use the same escaping and redaction as the rest of the log. Only the
 opt-in [content trace](#content-trace), a separate file, records content. Client
-identity is the exception: scheduler admission lines name a client by the peer
-address of its socket (`client_id=127.0.0.1` on the default loopback bind), so a
-public `--host` writes client IP addresses into the debug tier.
+identity is the exception: scheduler admission lines name a client by its
+address ([Lifecycle and limits](#lifecycle-and-limits)), so a public `--host` or
+a local reverse proxy that sets `X-Forwarded-For` writes client IP addresses
+into the debug tier.
 
 Pass `--log-progress` to `gufo serve llm` to log each prefill chunk, each
 50-token decode boundary, and the final decode remainder. Each line includes the

@@ -6,6 +6,7 @@
 
 mod bridge;
 mod connection;
+mod forwarded;
 mod listener;
 mod loading;
 mod platform;
