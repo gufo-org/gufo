@@ -54,8 +54,12 @@ Rules:
   (old-new)/old. Round to a whole percent. A range across settings is fine.
 - If a gain only applies to a narrow case (for example repetitive prompts or
   one quantization), say so; do not present it as a general speedup.
-- Mention at most the two or three largest user-visible gains. Leave out
-  gains under 5%, micro-benchmarks and internal costs users do not notice.
+- Performance gains can come from any section, including features such as a
+  new drafter, not only from Performance entries.
+- Mention at most the two or three gains that matter most to users. A gain on
+  ordinary workloads outranks a larger gain limited to a narrow case; mention
+  the narrow one only after the general ones. Leave out micro-benchmarks and
+  internal costs users do not notice.
 - Mention bug fixes by count plus at most the one or two most visible ones.
 - Use the entry counts given (for example "7 bug fixes").
 - Never invent numbers. With no measurement, describe the change without one.
