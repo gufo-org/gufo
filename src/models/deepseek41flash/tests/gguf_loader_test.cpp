@@ -1,5 +1,5 @@
-// DeepSeek V4.1 Flash GGUF loader: header counts are bounded by the file
-// before they size the metadata and tensor tables.
+// DeepSeek V4.1 Flash GGUF loader: bounds the header counts and checks
+// tensor extents against the file.
 #include <unistd.h>
 
 #include <cstdint>
@@ -38,10 +38,16 @@ void PutString(std::vector<std::uint8_t>& out, const std::string& text) {
   out.insert(out.end(), text.begin(), text.end());
 }
 
-// A GGUF v3 header followed by `n_kv` string pairs and `entries` F32 tensors
-// of four elements, though the header claims `n_tensors`.
+struct TensorLayout {
+  std::uint32_t type = DS41_TENSOR_F32;
+  std::uint64_t elements = 4;
+  std::uint64_t bytes = 16;
+};
+
+// The header claims `n_tensors`. The table only contains `entries`.
 std::vector<std::uint8_t> Gguf(std::uint64_t n_tensors, std::uint64_t n_kv,
-                               std::uint64_t entries) {
+                               std::uint64_t entries,
+                               TensorLayout tensor = {}) {
   std::vector<std::uint8_t> out;
   PutU32(out, 0x46554747);  // "GGUF"
   PutU32(out, 3);
@@ -55,11 +61,11 @@ std::vector<std::uint8_t> Gguf(std::uint64_t n_tensors, std::uint64_t n_kv,
   for (std::uint64_t i = 0; i < entries; ++i) {
     PutString(out, "t" + std::to_string(i));
     PutU32(out, 1);  // ndim
-    PutU64(out, 4);
-    PutU32(out, 0);  // F32
-    PutU64(out, i * 16);
+    PutU64(out, tensor.elements);
+    PutU32(out, tensor.type);
+    PutU64(out, i * tensor.bytes);
   }
-  out.resize((out.size() + 31) / 32 * 32 + entries * 16, 0);
+  out.resize((out.size() + 31) / 32 * 32 + entries * tensor.bytes, 0);
   return out;
 }
 
@@ -97,6 +103,15 @@ std::string Open(const std::vector<std::uint8_t>& bytes,
 
 int main() {
   Expect(Open(Gguf(2, 1, 2), 2).empty(), "a valid file opens");
+  constexpr std::uint32_t kQ8_1 = 9;
+  const TensorLayout q8_1{.type = kQ8_1, .elements = 32, .bytes = 36};
+  auto q8_1_file = Gguf(1, 0, 1, q8_1);
+  Expect(Open(q8_1_file, 1).empty(),
+         "a Q8_1 block fits exactly at the end of the shard");
+  q8_1_file.pop_back();
+  Expect(Open(q8_1_file).find("tensor points outside its GGUF shard") !=
+             std::string::npos,
+         "a truncated Q8_1 block is rejected");
 
   // (2^57 + 1) * sizeof(ds41_tensor) wraps to one entry; the count is
   // rejected before the table is allocated, not by the walk past it.
