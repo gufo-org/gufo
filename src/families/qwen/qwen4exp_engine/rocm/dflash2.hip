@@ -1973,7 +1973,8 @@ void LaunchRows(int nrows, F&& f) {
 }  // namespace
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
-           float* qs, float* xs, float* xs16, bool quantized) {
+           float* qs, float* xs, float* xs16, bool quantized,
+           bool row_invariant) {
   if (type != 10 && type != 12 && type != 14)
     throw std::runtime_error("dflash2: k-quant gemv type");
   if (nrows < 1 || nrows > 64 || k % 256 != 0 || n < 1 || n > kMaxGemvMats)
@@ -2040,7 +2041,19 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
     Chk("q6k gemv");
     return;
   }
-  if (nrows <= 8)
+  if (row_invariant && nrows > 16) {
+    // The eight-wave kernel over two to four 16-row activation tiles: each
+    // row keeps the narrow launches' wave split and reduction order.
+    if (nrows <= 32)
+      k_gemv_q4k_mt<NW4, 1, 2, 8>
+          <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+    else if (nrows <= 48)
+      k_gemv_q4k_mt<NW4, 1, 3, 8>
+          <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+    else
+      k_gemv_q4k_mt<NW4, 1, 4, 8>
+          <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+  } else if (nrows <= 8)
     k_gemv_q4k_mt<NW4, 1, 1, 4>
         <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
   else if (nrows <= 16)

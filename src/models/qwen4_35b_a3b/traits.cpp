@@ -130,6 +130,12 @@ public:
   [[nodiscard]] bool dflash2_checkpoint_mixed_read() const noexcept override {
     return true;
   }
+  // 2026-12-07: prefill +2.0% at 8K and 32K; against llama.cpp 1.1.1 on the
+  // CPU (10,230 rows) mean KL 0.016435 -> 0.016269 (paired 95% interval
+  // [-0.00071, +0.00039]), NLL -0.0003 [-0.0036, +0.0030].
+  [[nodiscard]] bool bf16_prefill_residual() const noexcept override {
+    return true;
+  }
 };
 
 }  // namespace

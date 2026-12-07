@@ -276,6 +276,7 @@ if (TARGET gufo_qwen38_flash_next_hip)
   add_executable(qwen38_flash_next_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)
   target_compile_definitions(qwen38_flash_next_gpu_probe PRIVATE
     "QWEN4EXP_PROBE_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_PROBE_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
     "QWEN4EXP_PROBE_MODEL_NS=gufo::models::qwen38_flash_next")
   target_link_libraries(qwen38_flash_next_gpu_probe PRIVATE
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
@@ -285,6 +286,7 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
   add_executable(qwen4_35b_a3b_gpu_probe EXCLUDE_FROM_ALL gpu_probe.cpp mtp_audit.cpp)
   target_compile_definitions(qwen4_35b_a3b_gpu_probe PRIVATE
     "QWEN4EXP_PROBE_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_PROBE_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""
     "QWEN4EXP_PROBE_MODEL_NS=gufo::models::qwen4_35b_a3b")
   target_link_libraries(qwen4_35b_a3b_gpu_probe PRIVATE
     gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)

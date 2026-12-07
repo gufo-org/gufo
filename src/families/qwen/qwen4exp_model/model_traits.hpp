@@ -98,6 +98,13 @@ public:
   [[nodiscard]] virtual bool dflash2_checkpoint_mixed_read() const noexcept {
     return false;
   }
+  /// Whether wide prefill passes keep the hyper-connection residual as BF16
+  /// between their combines (half the combine traffic; Loom's layout), a
+  /// choice qualified per model against an independent reference.
+  /// Default: F32.
+  [[nodiscard]] virtual bool bf16_prefill_residual() const noexcept {
+    return false;
+  }
 
   /// Accepts a validated trunk or draft Config. Default: its geometry is
   /// geometry(). Config::FromGguf admits every known geometry; this is

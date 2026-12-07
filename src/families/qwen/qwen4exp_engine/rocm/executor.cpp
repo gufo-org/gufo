@@ -1064,6 +1064,10 @@ bool Executor::CarveRowScratch(
   s.x_half = bytes(T * model.max_half_cols() * sizeof(std::uint16_t));
   s.x_q8t = bytes(Q8TiledBytes(T, model.max_q8_cols()));
   s.res = f32(T * hc_dim);
+  s.res16 = options_.bf16_prefill_residual
+                ? static_cast<std::uint16_t*>(
+                      bytes(T * hc_dim * sizeof(std::uint16_t)))
+                : nullptr;
   s.xn = f32(T * hc_dim);
   s.xn_half = static_cast<__half*>(bytes(T * hc_dim * sizeof(__half)));
   s.xn_q8t = bytes(Q8TiledBytes(T, hc_dim));

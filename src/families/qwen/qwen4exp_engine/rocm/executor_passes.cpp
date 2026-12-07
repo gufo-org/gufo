@@ -574,9 +574,11 @@ void Executor::CaptureDflash(
     if (options_.dflash2_mixed)
       d2::MixedFeature(stream_, hidden, mixed, first, rows, out,
                        static_cast<int>(ld), slot);
-    else
+    else {
+      EnsureRes32(n);
       d2::HcMean(stream_, hidden, res, first, rows, out, static_cast<int>(ld),
                  slot);
+    }
   }
   dflash_last_[wide ? 1 : 0] = f;
 }
@@ -611,9 +613,25 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
   for (const auto* checkpoint : checkpoints)
     pass_rows.tokens[pass_rows.count++] = checkpoint->tokens;
   bool normed = false;  ///< xn holds the next mixer's grouped norm of res
+  // The BF16 residual lives only inside this call (decoders may run between
+  // layer groups); an early return drops it with the pass.
+  struct Res16Scope {
+    const Executor* executor;
+    ~Res16Scope() {
+      executor->res16_ok_ = false;
+      executor->res16_live_ = false;
+    }
+  } res16_scope{this};
+  const bool res16_pass = options_.bf16_prefill_residual && s_.res16 &&
+                          prefill_phase && WidePrefill(n) && wide_mixer_ &&
+                          !prompt_layer_hook_ && !reduce_output_hook_;
   for (std::uint32_t il = first_layer; il < end_layer; ++il) {
     if (!session.CheckCancellation(error_msg))
       return false;
+    // The last layer's row windows and the head read F32 rows.
+    if (il + 1 == c.num_layers || c.IsPleLayer(il))
+      EnsureRes32(n);
+    res16_ok_ = res16_pass && il + 1 < c.num_layers;
     const DeviceLayer* view = &layers[il];
     if (prompt_layer_hook_ && prefill_phase &&
         !PromptLayer(il, n, &view, error_msg))
@@ -762,10 +780,14 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     // for the table read at the PLE layer: yield right after it as well.
     if (hook_ && prefill_phase && il + 1 < c.num_layers &&
         (std::ranges::binary_search(hook_layers_, il) ||
-         (ple_cold_ && c.IsPleLayer(il))) &&
-        !RunLayerHook(session, error_msg))
-      return false;
+         (ple_cold_ && c.IsPleLayer(il)))) {
+      EnsureRes32(n);
+      if (!RunLayerHook(session, error_msg))
+        return false;
+    }
   }
+  res16_ok_ = false;
+  EnsureRes32(n);
   if (end_layer < c.num_layers) {
     return true;
   }

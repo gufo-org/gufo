@@ -47,6 +47,7 @@
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include QWEN4EXP_PROBE_MODEL_OPS
+#include QWEN4EXP_PROBE_MODEL_TRAITS
 
 namespace q = gufo::models::qwen4exp;
 
@@ -364,6 +365,8 @@ int main(int argc, char** argv) {
   // tests/families/qwen/qwen4exp/CMakeLists.txt) launches through its own
   // operator table.
   options.ops = &QWEN4EXP_PROBE_MODEL_NS::rocm::Ops();
+  options.bf16_prefill_residual =
+      QWEN4EXP_PROBE_MODEL_NS::Traits().bf16_prefill_residual();
   auto executor =
       q::rocm::Executor::Create(*device, ngram.get(), options, &error);
   if (!executor) {
