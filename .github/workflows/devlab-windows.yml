@@ -47,14 +47,24 @@ jobs:
             --no-tests=error --timeout 60 -R '^(extension_runtime_test|extension_role_test|ext_runtime_neutral_contracts_test)$'
           if ($LASTEXITCODE -ne 0) { throw 'extension fixture tests failed' }
 
+  # Two parallel builds: the model checks need only the bundle, so they
+  # start without waiting for the CPU and application checks.
   build:
     name: Build
     uses: ./.github/workflows/windows-build.yml
+    with:
+      part: bundle
+
+  checks:
+    name: Check
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      part: checks
 
   # After the hosted caches save; the Devlab job saves none.
   prune-caches:
     name: Prune superseded caches
-    needs: [ extension-contracts, build ]
+    needs: [ extension-contracts, build, checks ]
     if: >-
       always() &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
