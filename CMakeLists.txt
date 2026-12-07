@@ -1301,6 +1301,13 @@ endfunction()
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
+
+  add_executable(voice_clear_desync_test
+    tests/serving/audio/voice_clear_desync_test.cpp)
+  target_link_libraries(voice_clear_desync_test PRIVATE gufo_http)
+  add_test(NAME voice_clear_desync_test COMMAND voice_clear_desync_test)
+  set_tests_properties(voice_clear_desync_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 120)
   endif()
 
   add_test(NAME serve_cli_test
