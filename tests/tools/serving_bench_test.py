@@ -1269,79 +1269,23 @@ with tempfile.TemporaryDirectory() as directory:
             ar_reference.unlink()
             table.spec["modes"] = ["ar"]
 
-# Optional reference builds use their native flags and reject unsupported metrics
-# before spending time loading the model.
-with tempfile.TemporaryDirectory() as directory:
-    config = load_config(ROOT, "deepseek-v4-flash")
-    config.files = {role: {"default": Path(directory) / role} for role in ("gguf", "dspark")}
-    session = Session(
-        config, "reference", gufo_binary=Path("gufo"), reference_binary="ds4-server",
-        source={"revision": "a" * 40, "dirty": False}, fingerprint={},
-        log_dir=Path(directory), document="", todo_only=False,
-    )
-    command = session.reference_command(config.table("multi-ar"), mode="ar",
-                                        context=4 * 4096, parallel=4, port=8081)
-    check(command[command.index("--ctx") + 1] == "4096"
-          and command[command.index("--batched-session") + 1] == "4",
-          "ds4 context is per session, not the total llama.cpp allocation")
-    command = session.reference_command(config.table("single-dspark"), mode="dspark",
-                                        context=4096, parallel=1, port=8081)
-    check("--dspark" in command and "--mtp-model" in command and "--batched-session" not in command
-          and "--alias" not in command and "-np" not in command,
-          "C1 DSpark omits the upstream flag that silently disables speculation")
-    try:
-        session.reference_command(config.table("multi-dspark"), mode="dspark",
-                                  context=8192, parallel=2, port=8081)
-    except RuntimeError as failure:
-        check("disables DSpark" in str(failure), "unsupported speculation must not become an AR baseline")
-    else:
-        raise AssertionError("the pinned reference cannot batch DSpark")
-    session.active_log = Path(directory) / "server.log"
-    session.active_log.write_text("")
-    with patch("gufo.model_bench.llm.run_request") as request, \
-            patch("ds4.server_metrics.request_metrics"):
-        session.request("http://unused", "prompt", 1)
-        check(request.call_args.kwargs["extra_body"]["thinking"] == {"type": "disabled"},
-              "reference HTTP requests disable DeepSeek's default thinking")
-    session.server = MagicMock()
-    config.data["reference"]["stage_timings"] = False
-    try:
-        run_table(session, config.table("single-ar"))
-    except RuntimeError as failure:
-        check("stage timings" in str(failure), "missing reference metrics fail explicitly")
-    else:
-        raise AssertionError("missing reference stage timing must not become a benchmark")
-    check(not session.server.called, "unsupported timing fails before model loading")
-
-    config.artifacts_override = Path(directory)
-    config.files = {"gguf": {"default": Path(__file__)}}
-    table = config.table("multi-ar")
-    table.spec["concurrency"] = [2]
-    session.target = "gufo"
-    session.server = MagicMock(return_value=MagicMock())
-    session.reference_version = lambda mode: None
-    phases = []
-    session.request = lambda *args, **kwargs: phases.append("C1 checkpoint")
-    report = {"artifactType": "servingBenchmark", "workload": {}, "results": {
-        "c2": {"samples": [{"prompt_tokens": 2048, "completion_tokens": 128}] * 2}}}
-
-    def prepared_cohort(**kwargs):
-        phases.append("prepared cohort")
-        check(kwargs["prefill_first"] and kwargs["preparation_tokens"] == 1,
-              "Gufo DS4 still prepares every session before timing decoding")
-        return report
-
-    with patch("gufo.model_bench.llm.Tokenizer", return_value=MagicMock(overhead=4, ratio=1.143)), \
-            patch("gufo.model_bench.llm.run_corpus_benchmark", side_effect=prepared_cohort), \
-            patch("gufo.model_bench.llm.wait_process_exit"), \
-            patch("gufo.model_bench.llm.save_artifact"), \
-            patch("sys.stdout", new=io.StringIO()):
-        run_multi(session, table)
-    check(phases == ["C1 checkpoint", "prepared cohort"],
-          "DS4 builds the scalar prompt checkpoint before concurrent preparation")
-    check(report["results"]["c2"]["promptPreparation"] ==
-          "C1 checkpoint followed by concurrent preparation",
-          "the artifact records the prefill arithmetic control")
+# A reference without qualified stage timings fails before loading the model.
+config = load_config(ROOT, "qwen3.8-flash-next")
+config.files = {"gguf": {"default": Path("target.gguf")}}
+session = Session(
+    config, "reference", gufo_binary=Path("gufo"), reference_binary="llama-server",
+    source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+    log_dir=Path("/tmp"), document="", todo_only=False,
+)
+session.server = MagicMock()
+config.data["reference"]["stage_timings"] = False
+try:
+    run_table(session, config.table("single-ar"))
+except RuntimeError as failure:
+    check("stage timings" in str(failure), "missing reference metrics fail explicitly")
+else:
+    raise AssertionError("missing reference stage timing must not become a benchmark")
+check(not session.server.called, "unsupported timing fails before model loading")
 
 # An AR-only benchmark must not require the optional MTP build on PATH.
 config = load_config(ROOT, "qwen3.8-flash-next")
@@ -1355,28 +1299,6 @@ with patch("gufo.model_bench.llm.shutil.which", return_value="/bin/llama-server"
         patch.object(session, "reference_version"):
     session.server(config.table("single-ar"), mode="ar", context=4096, sessions=1, tag="test")
     which.assert_called_once_with("llama-server")
-
-# Existing server log timers must match HTTP counts; never infer stage time from wall time.
-from ds4.server_metrics import request_metrics, cohort_metrics
-log = (
-    "0924 01:00:00 ds4-server: chat ctx=2..12:10 prompt done 0.020s\n"
-    "0924 01:00:00 ds4-server: chat ctx=12..14:2 gen=2 decoding chunk=200.00 t/s avg=200.00 t/s 0.010s\n"
-)
-parsed = request_metrics(log, sample)
-check(parsed.prefill_ms == 20 and parsed.decode_ms == 10, "native stage timers are milliseconds")
-check(parsed.prefill_tokens_per_second == 500 and parsed.decode_tokens_per_second == 200,
-      "native pp/tg use HTTP counts and independent timers")
-for invalid in (log + log, log.replace("2..12:10", "0..12:12"), log.replace("0.010s", "0.000s")):
-    try:
-        request_metrics(invalid, sample)
-    except RuntimeError:
-        pass
-    else:
-        raise AssertionError("ambiguous, mismatched or invalid native timers must fail")
-cohort = {"samples": [sample.public(), sample.public()], "rounds": [{"sampleCount": 2}]}
-cohort_metrics(log + log.replace("0.010s", "0.020s"), cohort, 2)
-check(_serving_rate({"results": {"c2": cohort}}, 2) == 300,
-      "concurrency sums logged per-request rates without inventing client/log ID mapping")
 
 import hashlib
 plain = serving_bench._completion_sha256([], ["Hel", "lo"])

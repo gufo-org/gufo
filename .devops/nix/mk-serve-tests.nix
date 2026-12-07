@@ -93,18 +93,18 @@ let
       mtpModel = "/draft";
     };
     deepseek = contains "--dspark-model /draft" {
-      provider = "deepseek4";
+      provider = "deepseek41";
       speculative = "dspark";
       dsparkModel = "/draft";
     };
-    providerValidationOnly = !(contains "--provider" { provider = "deepseek4"; });
+    providerValidationOnly = !(contains "--provider" { provider = "deepseek41"; });
     missingDraft = fails { speculative = "mtp"; };
     emptyDraft = fails {
       speculative = "dflash2";
       dflashModel = "";
     };
     wrongDraft = fails {
-      provider = "deepseek4";
+      provider = "deepseek41";
       dflashModel = "/draft";
     };
     wrongMode = fails {

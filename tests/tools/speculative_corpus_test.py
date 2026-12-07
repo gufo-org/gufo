@@ -113,6 +113,37 @@ check(
     "comparison retains a generated trailing newline",
 )
 
+shared_stats = speculative_corpus.parse_speculative_stats(
+    "[Speculative]: cycles=3 drafted=8 accepted=6 lookup_proposed=0 "
+    "lookup_accepted=0"
+)
+check(shared_stats["steps"] == 3, "shared engine cycles are verification steps")
+check(shared_stats["drafted"] == 8 and shared_stats["accepted"] == 6,
+      "shared engine drafted and accepted rows")
+check(abs(shared_stats["acceptance"] - 0.75) < 1.0e-9,
+      "shared engine acceptance from accepted / drafted")
+
+trace = "[TokenTrace]: count=2 sha256=" + "c" * 64
+legacy_run = speculative_corpus.parse_generation(
+    "--- Generation Output ---\nanswer\n\n"
+    "Generated 2 tokens on GPU in 1.00s (2.00 tok/s)\n",
+    trace,
+)
+check(legacy_run["completion"] == "answer\n" and legacy_run["seconds"] == 1.0,
+      "Qwen3.8-27B output on stdout")
+shared_run = speculative_corpus.parse_generation(
+    "answer\n\n",
+    "Model loaded in 4358 ms (success).\n"
+    "Generated 2 tokens (4.00 tok/s)\n" + trace + "\n",
+)
+check(shared_run["completion"] == "answer\n",
+      "shared engine completion keeps a generated trailing newline")
+check(shared_run["tokens"] == 2 and shared_run["tps"] == 4.0,
+      "shared engine timing on stderr")
+check(abs(shared_run["seconds"] - 0.5) < 1.0e-9,
+      "shared engine seconds from tokens / rate")
+check(shared_run["token_sha256"] == "c" * 64, "shared engine token trace")
+
 with tempfile.TemporaryDirectory() as temporary:
     directory = Path(temporary)
     args = make_args("dflash2")

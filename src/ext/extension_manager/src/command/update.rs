@@ -39,11 +39,11 @@ pub fn update(host: &mut impl Host, config: &Config, names: &[&[u8]]) -> Result<
                 Some(index) => index,
                 None => index.insert(index::fetch(host)?),
             };
-            if let Ok(release) = index::resolve(index, &installed.name, "", config) {
-                if version::newer(release.version.as_bytes(), installed.version.as_bytes()) {
-                    upgrades.push((installed, release));
-                    continue;
-                }
+            if let Ok(release) = index::resolve(index, &installed.name, "", config)
+                && version::newer(release.version.as_bytes(), installed.version.as_bytes())
+            {
+                upgrades.push((installed, release));
+                continue;
             }
             unlisted = !index::lists_release(index, &installed.name, &installed.source.revision);
         }

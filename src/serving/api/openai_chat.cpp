@@ -74,14 +74,8 @@ struct ParsedChatRequest {
   bool include_usage{false};
 };
 
-constexpr std::array<std::string_view, 7> kToolMarkers{
+constexpr std::array<std::string_view, 1> kToolMarkers{
     tokenization::QwenToolSyntax::kCallOpen,
-    "<｜DSML｜tool_calls｜>",
-    "<｜DSML｜tool_calls>",
-    "<DSML｜tool_calls｜>",
-    "<DSML｜tool_calls>",
-    "<tool_calls｜>",
-    "<tool_calls>",
 };
 using ReasoningMarkup = ext::ReasoningMarkup;
 using ToolMarkerSet = std::span<const std::string_view>;
@@ -96,7 +90,7 @@ constexpr std::array<std::string_view, 4> kQwenClosers{
     // The client's envelope, whose block rules already strip it whole.
     "</invoke>",
 };
-constexpr std::array<std::string_view, 9> kToolClosers{
+constexpr std::array<std::string_view, 6> kToolClosers{
     // Qwen family.
     tokenization::QwenToolSyntax::kParameterClose,
     tokenization::QwenToolSyntax::kFunctionClose,
@@ -106,10 +100,6 @@ constexpr std::array<std::string_view, 9> kToolClosers{
     "</invoke>",
     "</function_results>",
     "</tool_calls>",
-    // Model-native dialects, which this fallback admits like any other opener.
-    "</｜DSML｜parameter>",
-    "</｜DSML｜invoke>",
-    "</｜DSML｜tool_calls>",
 };
 
 // The call markup of one admitted request's tool dialect.
@@ -135,8 +125,8 @@ struct ToolMarkup {
 ToolMarkup SelectToolMarkup(const std::optional<std::string>& id) {
   using Format = sampling::JsonConstraint::ToolFormat;
   // The JSON fallback has no native counterpart in llama.cpp. Its grammar
-  // leaves text before <tool_call> unconstrained, where models still write
-  // their native call syntax; keep recognizing every opener there.
+  // leaves text before <tool_call> unconstrained, where Qwen models still
+  // write their native call syntax; keep recognizing it there.
   if (!id || *id == ext::BuiltinToolDialectId(Format::kJson))
     return {
         .markers = kToolMarkers,
@@ -145,7 +135,6 @@ ToolMarkup SelectToolMarkup(const std::optional<std::string>& id) {
         // and every one of them parses.
         .closers =
             id ? ToolCloserSet(kQwenClosers) : ToolCloserSet(kToolClosers),
-        .dialect = ext::FindToolDialect(Format::kDeepSeek),
         .qwen_calls = true,
     };
   if (*id == ext::BuiltinToolDialectId(Format::kQwen)) {
@@ -334,12 +323,10 @@ const char* StatusReason(int status) noexcept {
 // src/serving/text/chat_request.cpp.
 std::optional<HttpResponse> ParseRequest(const HttpRequest& request,
                                          TextGenerationBackend& backend,
-                                         ParsedChatRequest* output,
-                                         bool require_model = true) {
+                                         ParsedChatRequest* output) {
   DecodedChatRequest decoded;
-  if (auto error =
-          DecodeChatRequest(ChatApi::kChat, request.body,
-                            ChatEnvironment(backend), require_model, &decoded))
+  if (auto error = DecodeChatRequest(ChatApi::kChat, request.body,
+                                     ChatEnvironment(backend), &decoded))
     return error;
   output->chat = std::move(decoded.chat);
   output->chat.client_id = request.client_id;
@@ -1118,9 +1105,7 @@ HttpResponse HandleOpenAiChatInputTokens(const HttpRequest& request,
 HttpResponse HandleApplyTemplate(const HttpRequest& request,
                                  TextGenerationBackend& backend) {
   ParsedChatRequest parsed;
-  if (auto error = ParseRequest(request, backend, &parsed,
-                                /*require_model=*/false);
-      error.has_value()) {
+  if (auto error = ParseRequest(request, backend, &parsed); error.has_value()) {
     return std::move(*error);
   }
   // As in llama-server, `stream` is ignored: the prompt is one JSON response.

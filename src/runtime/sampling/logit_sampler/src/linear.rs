@@ -110,13 +110,13 @@ fn sample_weights(
             best[chain] = if value > best[chain] { value } else { best[chain] };
             count[chain] += usize::from(ok);
         };
-        let mut chunks = logits.chunks_exact(CHAINS);
-        for chunk in &mut chunks {
+        let (chunks, rest) = logits.as_chunks::<CHAINS>();
+        for chunk in chunks {
             for (chain, &logit) in chunk.iter().enumerate() {
                 entry(logit, chain);
             }
         }
-        for &logit in chunks.remainder() {
+        for &logit in rest {
             entry(logit, 0);
         }
         for chain in 0..CHAINS {

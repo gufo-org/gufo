@@ -785,3 +785,32 @@ fn a_self_intersecting_schema_parses_quickly() {
     assert_eq!(error, None);
     assert_eq!(out[2], r#"tools [("t", "{\"x\":\"1\"}", true)]"#);
 }
+
+#[test]
+fn dialect_strings_outside_their_schema_take_its_json_type() {
+    // DeepSeek may flag 17 a string under enum ["42", 17] (#1715); a string
+    // the schema accepts, such as null under a nullable string, stays one.
+    let mut config = config(Initial::Content, ToolChoice::Auto, true);
+    config.tools = vec![
+        Tool::new(
+            "t".to_owned(),
+            br#"{"type":"object","properties":{"e":{"enum":["42",17]},"n":{"type":["string","null"]}}}"#,
+        )
+        .unwrap(),
+    ];
+    for (text, arguments) in [
+        ("<call:t>e=«17»;n=«null»;</call>", r#"{\"e\":17,\"n\":\"null\"}"#),
+        ("<call:t>e=«42»;</call>", r#"{\"e\":\"42\"}"#),
+        ("<call:t>e=« 17 »;</call>", r#"{\"e\":17}"#),
+    ] {
+        let (whole, error) = run(&config, &[text.as_bytes()], false);
+        assert_eq!(error, None);
+        assert_eq!(whole[2], format!(r#"tools [("t", "{arguments}", true)]"#));
+        // An unfinished value that may still become 17 is not streamed, so
+        // deltas only grow.
+        let bytes: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let (streamed, error) = run(&config, &bytes, false);
+        assert_eq!(error, None);
+        assert_eq!(streamed, whole);
+    }
+}

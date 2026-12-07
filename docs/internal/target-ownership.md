@@ -38,7 +38,6 @@ As of November 2026:
 
 | Directory | Target | Claimed consumers | Tests and tools |
 | --- | --- | --- | --- |
-| `src/models/deepseek_v4_flash` | `gufo_deepseek_v4_flash` | none | 1 |
 | `src/models/embedding_gemma2` | `gufo_embedding_gemma2` | none | 0 |
 | `src/models/minimax_h3` | `gufo_minimax_h3` | none | 16 |
 | `src/models/qwen` | `gufo_qwen27b` | none | 2 |
@@ -69,7 +68,7 @@ python3 tools/ci/check-target-graph.py --report build/<dir>/gufo-link-graph.json
 This is CTest `extension_link_graph_gate`. It fails when a protected target
 reaches `gufo_serving` or `gufo_http`, or when a protected target is missing
 from the report. Only the HIP-only targets (`gufo_hip_host`, `gufo_cache_hip`,
-`gufo_ext_hip`, `gufo_deepseek_v4_flash`, `gufo_qwen_kernels`) may be absent,
+`gufo_ext_hip`, `gufo_qwen_kernels`) may be absent,
 and only in a build without HIP. The library of an extension that
 `GUFO_EXTENSIONS` excludes is listed as `unselected`; core and family libraries
 never are.
@@ -89,7 +88,7 @@ intended direction. The `runtime-excludes-cli-and-serving` rule in
 
 | Target | Exists when |
 | --- | --- |
-| `gufo_deepseek_v4_flash`, `gufo_qwen_kernels`, `gufo_hip_host`, `gufo_cache_hip`, `gufo_ext_hip` | `ENGINE_ENABLE_HIP` |
+| `gufo_qwen_kernels`, `gufo_hip_host`, `gufo_cache_hip`, `gufo_ext_hip` | `ENGINE_ENABLE_HIP` |
 | `minimax_h3_*_hip_test`, `video_*_test`, `qwen3_tts_*_hip_test` | `BUILD_TESTING` and `ENGINE_ENABLE_HIP` |
 | `gufo_serving`, `gufo_compare` | Always |
 

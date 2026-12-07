@@ -4,5 +4,8 @@
   "target": "gufo_deepseek41flash",
   "kind": "static",
   "purpose": "DeepSeek V4.1 Flash host tier (artifact probe, chat template, tool syntax and registration) under its ROCm runtime gufo_deepseek41flash_hip.",
-  "consumers": []
+  "consumers": [],
+  "checks": [
+    "openai_chat_test"
+  ]
 }

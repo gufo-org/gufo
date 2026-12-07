@@ -24,10 +24,10 @@ namespace gufo::sampling {
 // verification.
 class JsonConstraint {
 public:
-  // Grammars built into core. kQwen and kDeepSeek are the descriptors that
-  // Syntax() returns; a provider whose call syntax is none of these describes
-  // it with ToolSyntax instead of adding an entry here.
-  enum class ToolFormat { kJson, kQwen, kDeepSeek };
+  // Grammars built into core. kQwen is the descriptor that Syntax() returns;
+  // a provider whose call syntax is neither describes it with ToolSyntax
+  // instead of adding an entry here.
+  enum class ToolFormat { kJson, kQwen };
   // How JSON-shaped native arguments spell JSON values. The defaults are JSON;
   // schema semantics (types, bounds, finite values, required and closed
   // properties) are the same in every spelling. Numbers, true, false, null,
@@ -105,7 +105,7 @@ public:
     ValueSyntax values;
     std::optional<TaggedArguments> tagged;
     // A complete call header (`open` + `name_prefix`) written inside the
-    // reasoning phase ends it, as for the Qwen and DeepSeek grammars.
+    // reasoning phase ends it, as for the Qwen grammar.
     bool reasoning_header{false};
     auto operator<=>(const ToolSyntax&) const = default;
   };

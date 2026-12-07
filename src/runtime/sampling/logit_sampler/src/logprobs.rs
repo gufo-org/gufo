@@ -39,12 +39,12 @@ pub fn collect_logprobs(
     // stays in a register across the four independent calls.
     let term = |value: f32| (f64::from(value) - maximum).exp();
     let mut sum = 0.0;
-    let mut chunks = logits.chunks_exact(4);
-    for chunk in &mut chunks {
+    let (chunks, rest) = logits.as_chunks::<4>();
+    for chunk in chunks {
         let (a, b, c, d) = (term(chunk[0]), term(chunk[1]), term(chunk[2]), term(chunk[3]));
         sum = sum + a + b + c + d;
     }
-    for &value in chunks.remainder() {
+    for &value in rest {
         sum += term(value);
     }
     let log_sum = sum.ln();

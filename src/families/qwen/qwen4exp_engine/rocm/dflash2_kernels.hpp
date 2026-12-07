@@ -1,6 +1,9 @@
-// Kernels of incoai's Qwen3.8 Flash-Next DFlash2 drafter (see
-// ../../dflash2.hpp), ported from the Inkling 2 Mini drafter's (PR #1527) at
-// Flash-Next's widths: hidden 2560, FFN 7680, five 2560-wide target features.
+// Kernels of the qwen4exp DFlash2 drafters (see ../dflash2.hpp), ported from
+// the Inkling 2 Mini drafter's (PR #1527) and compiled for each drafter's
+// widths (kShapes): incoai's Qwen3.8 Flash-Next drafter (hidden 2560, 32
+// query and 8 KV heads, FFN 7680) and RadixArk's Qwen4-35B-A3B drafter
+// (hidden 2048, 16 query and 2 KV heads, FFN 6144). Each reads five
+// hidden-wide target features.
 #pragma once
 
 #include <hip/hip_runtime.h>
@@ -10,14 +13,48 @@
 
 namespace gufo::models::qwen4exp::d2 {
 
-inline constexpr int kEmbd = 2560, kQ = 4096, kKV = 1024, kHead = 128,
-                     kHeads = 32, kKvHeads = 8, kFf = 7680, kBlock = 8,
-                     kGroups = kEmbd / 16,   // 16 channels each
-    kConvCoef = 2 * 2 * kGroups,             // [side][tap][group]
-    kTopK = 16, kRank = 256, kFeatures = 5,  // target layers
-    kFeat = kFeatures * kEmbd,               // fc input
-    kShortlist = 64;  // head rows rescored exactly per draft row
-static_assert(kEmbd % 256 == 0 && kFf % 256 == 0 && kFeat % 256 == 0);
+inline constexpr int kHead = 128, kBlock = 8, kTopK = 16, kRank = 256,
+                     kFeatures = 5,  // target layers
+    kShortlist = 64;                 // head rows rescored exactly per draft row
+
+/// A drafter's widths. The kernels are compiled for each of kShapes, and a
+/// launch takes its drafter's Shape.
+struct Shape {
+  int embd;      ///< Hidden size: the target's.
+  int heads;     ///< Query heads of kHead.
+  int kv_heads;  ///< KV heads of kHead.
+  int ff;        ///< FFN width.
+  [[nodiscard]] constexpr int q() const { return heads * kHead; }
+  [[nodiscard]] constexpr int kv() const { return kv_heads * kHead; }
+  /// Dynamic-convolution groups (16 channels each).
+  [[nodiscard]] constexpr int groups() const { return embd / 16; }
+  /// Per-row dynamic-convolution coefficients: [side][tap][group].
+  [[nodiscard]] constexpr int conv_coef() const { return 2 * 2 * groups(); }
+  /// The fc input: kFeatures target features.
+  [[nodiscard]] constexpr int feat() const { return kFeatures * embd; }
+  constexpr bool operator==(const Shape&) const = default;
+};
+/// incoai's Qwen3.8 Flash-Next drafter.
+inline constexpr Shape kFlashNextShape{2560, 32, 8, 7680};
+/// RadixArk's Qwen4-35B-A3B drafter.
+inline constexpr Shape kQwen4Shape{2048, 16, 2, 6144};
+inline constexpr Shape kShapes[] = {kFlashNextShape, kQwen4Shape};
+/// Whether the kernels are compiled for `s`.
+[[nodiscard]] constexpr bool KnownShape(const Shape& s) {
+  for (const Shape& k : kShapes)
+    if (k == s)
+      return true;
+  return false;
+}
+// Rows of 256-thread blocks and 32-value int8 blocks, 512-channel feature
+// blocks, and the attention's tiles of 4 query heads that share a KV head.
+static_assert([] {
+  for (const Shape& s : kShapes)
+    if (s.embd % 512 != 0 || s.ff % 256 != 0 || s.q() % 256 != 0 ||
+        s.heads % 4 != 0 || s.heads / 4 % s.kv_heads != 0)
+      return false;
+  return true;
+}());
 
 /// A producer's int8 copy of its output for the next K-quant GemvK (the
 /// tiles, scales and block sums k_quant_act writes from the same F16 values;
@@ -28,18 +65,21 @@ struct KqOut {
   float* xs = nullptr;
 };
 
-/// out = rms_norm(x) * w for rows [0, n) of [n][2304] (F32, F16 and/or q).
-void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
-             _Float16* out16, int n, float eps, const KqOut& q = {});
+/// out = rms_norm(x) * w for rows [0, n) of [n][embd] (F32, F16 and/or q).
+void RmsNorm(hipStream_t s, const Shape& sh, const float* x, const float* w,
+             float* out, _Float16* out16, int n, float eps,
+             const KqOut& q = {});
 
 /// The block rows of `sessions` sessions in one launch: session g's row 0 =
 /// token_embd[anchor[g]] (Q8_0 rows, the target's embedding), rows 1..7 =
 /// mask, at rows 8g..8g+7 of x; h = rms_norm(x) * w (F32, F16 and/or q).
-void Embed(hipStream_t s, const void* token_embd, const int* anchor,
-           const float* mask, const float* w, float* x, float* h, _Float16* h16,
-           int sessions, float eps, const KqOut& q = {});
-/// x[0..kEmbd) = token_embd[*id] (Q8_0 rows), F32.
-void EmbedRow(hipStream_t s, const void* token_embd, const int* id, float* x);
+void Embed(hipStream_t s, const Shape& sh, const void* token_embd,
+           const int* anchor, const float* mask, const float* w, float* x,
+           float* h, _Float16* h16, int sessions, float eps,
+           const KqOut& q = {});
+/// x[0..embd) = token_embd[*id] (Q8_0 rows), F32.
+void EmbedRow(hipStream_t s, const Shape& sh, const void* token_embd,
+              const int* id, float* x);
 
 /// q rows [row0, row0 + n) = the int8 copy of F16(x), x [n][k] (k % 256 ==
 /// 0).
@@ -60,32 +100,33 @@ struct KvStore5Args {
   float theta, eps;
   int layers = 5;  // entries [0, layers) of the arrays
 };
-void KvStore5(hipStream_t s, const KvStore5Args& a);
+void KvStore5(hipStream_t s, const Shape& sh, const KvStore5Args& a);
 
 /// The two-tap grouped dynamic convolution of one side over block rows:
 /// out[t][c] = sum_tap (base[side][tap][c] + coef[t][side][tap][c / 16]) *
 /// x[t - tap][c], where x[t - 1] is zero at each block's first row (rows
 /// [0, n), blocks of 8). Writes F32 and/or F16.
-void DynConv(hipStream_t s, const float* x, const float* coef,
+void DynConv(hipStream_t s, const Shape& sh, const float* x, const float* coef,
              const float* base, int side, float* out, _Float16* out16, int n,
              const KqOut& q = {});
 
 /// The residual step after a convolution-wrapped sublayer, one kernel:
 /// x += DynConv(y, side 1); h = rms_norm(x) * w (F32, F16 and q).
-void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
-                 const float* base, float* x, const float* w, float* h,
-                 _Float16* h16, int n, float eps, const KqOut& q = {});
+void ConvAddNorm(hipStream_t s, const Shape& sh, const float* y,
+                 const float* coef, const float* base, float* x, const float* w,
+                 float* h, _Float16* h16, int n, float eps,
+                 const KqOut& q = {});
 
-/// out16 = F16(silu(g) * u) over n values of rows of kFf (and q).
-void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
-            int n, const KqOut& q = {});
+/// out16 = F16(silu(g) * u) over n values of rows of ff (and q).
+void Swiglu(hipStream_t s, const Shape& sh, const float* g, const float* u,
+            _Float16* out16, int n, const KqOut& q = {});
 
 /// Per-head RMS norm and NeoX RoPE of the 8 block rows of each session's Q
-/// [8][4096] and K [8][1024] (sessions after one another) at positions
-/// pos[g] + r, in place.
-void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
-                const float* knorm, const int* pos, float theta, float eps,
-                int sessions);
+/// [8][q] and K [8][kv] (sessions after one another) at positions pos[g] +
+/// r, in place.
+void QkNormRope(hipStream_t s, const Shape& sh, float* q, float* k,
+                const float* qnorm, const float* knorm, const int* pos,
+                float theta, float eps, int sessions);
 struct QkBatch {
   float* q;
   float* k;
@@ -96,22 +137,24 @@ struct QkBatch {
 };
 
 /// Block attention: every block row attends to the context rows
-/// [max(first, pos - window), pos) of the ring and to all 8 block rows.
+/// [max(first, pos - window), pos) of the ring and to all 8 block rows, or
+/// with `causal` (the drafter's dflash.attention.causal) to block rows 0..r.
 struct AttnArgs {
-  const float* q;  // [8][4096] (normed, rotated)
-  const float* k;  // [8][1024]
-  const float* v;  // [8][1024]
+  const float* q;  // [8][q] (normed, rotated)
+  const float* k;  // [8][kv]
+  const float* v;  // [8][kv]
   const _Float16* kc;
   const _Float16* vc;
   int cap;
   const int* pos;  // device: anchor position
   int window;
   int first;
-  float* ws;        // split workspace: kHeads * kAttnSplits * 8 * (128 + 2)
-  _Float16* out16;  // [8][4096]
+  float* ws;        // split workspace: heads * kAttnSplits * 8 * (128 + 2)
+  _Float16* out16;  // [8][q]
   int nsplits = 16;
-  KqOut kq;      // optional int8 copy of out16, as rows row0..row0 + 7
-  int row0 = 0;  // of a batch
+  KqOut kq;             // optional int8 copy of out16, as rows row0..row0 + 7
+  int row0 = 0;         // of a batch
+  bool causal = false;  // block row r sees block rows 0..r
 };
 inline constexpr int kAttnSplits = 32;
 /// The split count Attn takes for `nkeys` keys (context rows + 8).
@@ -125,7 +168,7 @@ struct AttnBatch {
   AttnArgs a[8];
   int count;
 };
-void Attn(hipStream_t s, const AttnBatch& b);
+void Attn(hipStream_t s, const Shape& sh, const AttnBatch& b);
 
 /// Top `kout` (16 or kShortlist) (value, id) of each of `rows` rows of
 /// `ld`-strided logits over columns [0, n), largest first (ties: lower id).
@@ -135,10 +178,10 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
-/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][2304]), c <
+/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][embd]), c <
 /// kShortlist.
-void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
-             int rows, float* out);
+void Rescore(hipStream_t s, const Shape& sh, const void* head,
+             const _Float16* h, const int* ids, int rows, float* out);
 /// The 16 best (value, id) of each row's kShortlist pairs.
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
                  float* vals, int* ids);
@@ -191,9 +234,9 @@ struct TableBatch {
   int count;
 };
 /// out[r][c] = Q8_0 head row ids[c] of row r's table . h[r] (F16
-/// [rows][kEmbd]), c < the table's count; out is [rows][kTableRows].
-void RescoreTable(hipStream_t s, const void* head, const _Float16* h,
-                  const TableBatch& b, float* out);
+/// [rows][embd]), c < the table's count; out is [rows][kTableRows].
+void RescoreTable(hipStream_t s, const Shape& sh, const void* head,
+                  const _Float16* h, const TableBatch& b, float* out);
 /// Top16OfList over each row's kShortlist pairs and, for the batch's rows,
 /// its table's scores (`tab` [rows][kTableRows]).
 void Top16OfListTable(hipStream_t s, const float* v, const int* id,
@@ -218,20 +261,25 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
 /// [half][row][32], the scale bytes [half][row][8], then d, dmin [row].
 void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
 
-/// The drafter's target features: out[r * ld + slot * kEmbd + c] = F16 of
-/// the mean over the four hyper-connection streams of res[row0 + r][s][c]
-/// (F32 [rows][4][kEmbd]), r < n.
-void HcMean(hipStream_t s, const float* res, int row0, int n, _Float16* out,
-            int ld, int slot);
+/// A drafter's target features (Dflash2::Feature) of a target `hidden`
+/// wide (hidden % 512 == 0), r < n: out[r * ld + slot * hidden + c] = F16 of
+/// HcMean: the mean over the four hyper-connection streams of
+///   res[row0 + r][s][c] (F32 [rows][4][hidden]);
+/// MixedFeature: mixed[row0 + r][c] (F32 [rows][hidden]), a target layer's
+///   mixed read (the hyper-connection mix its attention consumes).
+void HcMean(hipStream_t s, int hidden, const float* res, int row0, int n,
+            _Float16* out, int ld, int slot);
+void MixedFeature(hipStream_t s, int hidden, const float* mixed, int row0,
+                  int n, _Float16* out, int ld, int slot);
 
 /// out[i][0..256) = row ids[i] of a [rows][256] K-quant matrix (ggml 12:
 /// Q4_K, 14: Q6_K; one superblock per row), F32.
 void DequantRows256(hipStream_t s, int type, const void* w, const int* ids,
                     int n, float* out);
 
-/// ring[(pos0 + r) % cap] = src[r] for rows r < n of kEmbd F16 values.
-void StoreRing(hipStream_t s, const _Float16* src, _Float16* ring, int cap,
-               int pos0, int n);
+/// ring[(pos0 + r) % cap] = src[r] for rows r < n of embd F16 values.
+void StoreRing(hipStream_t s, const Shape& sh, const _Float16* src,
+               _Float16* ring, int cap, int pos0, int n);
 
 /// dst[i] = float(src[i]), i < n.
 void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst);

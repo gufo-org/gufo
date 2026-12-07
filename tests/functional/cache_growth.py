@@ -248,7 +248,7 @@ def check_messages_growth(client, model, checks, chat_result, failures, server_l
                 assert total > previous_total, (total, previous_total)
                 # An unchanged replay reproduces the generated assistant turn,
                 # so reuse must reach past the previous prompt into that turn.
-                # A template that drops earlier turns' thinking (DeepSeek V4,
+                # A template that drops earlier turns' thinking (DeepSeek V4.1,
                 # #670) renders a different turn; reuse then stops at the
                 # previous prompt, as it does without thinking.
                 floor = previous_total + (previous_completion // 2

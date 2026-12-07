@@ -329,8 +329,9 @@ std::string Input(std::mt19937_64& random) {
 }
 
 const Dimension kModels = {
-    {R"("model":"m")", R"("model":"alias")", R"("model":null)"},
-    {R"("model":"other")", R"("model":1)", R"("model":"")", R"("model":["m"])"},
+    {R"("model":"m")", R"("model":"alias")", R"("model":null)",
+     R"("model":"")"},
+    {R"("model":"other")", R"("model":1)", R"("model":["m"])"},
 };
 const Dimension kFormats = {
     {R"("encoding_format":"float")", R"("encoding_format":"base64")",

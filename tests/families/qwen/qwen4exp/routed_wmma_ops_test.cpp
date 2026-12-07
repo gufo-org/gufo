@@ -162,6 +162,52 @@ Experts MakeQ5K(std::size_t e, std::size_t m, std::size_t k,
   return w;
 }
 
+/// Random Q6_K blocks: 128 low-nibble bytes, 64 high-bit bytes, 16 int8
+/// scales, d (ggml's block_q6_K and dequantize_row_q6_K).
+Experts MakeQ6K(std::size_t e, std::size_t m, std::size_t k,
+                std::uint32_t seed) {
+  Experts w;
+  const std::size_t blocks = e * m * (k / 256);
+  w.packed.resize(blocks * 210);
+  w.values.resize(e * m * k);
+  for (std::size_t b = 0; b < blocks; ++b) {
+    std::uint8_t* blk = w.packed.data() + b * 210;
+    for (int i = 0; i < 192; ++i)
+      blk[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
+    auto* sc = reinterpret_cast<std::int8_t*>(blk + 192);
+    for (int i = 0; i < 16; ++i)
+      sc[i] = static_cast<std::int8_t>(
+          static_cast<int>(NextRandom(&seed) % 97) - 48);
+    const __half d = __float2half(Uniform(&seed, 0.0005F) + 0.001F);
+    std::memcpy(blk + 208, &d, 2);
+    const float df = __half2float(d);
+    const std::uint8_t* ql = blk;
+    const std::uint8_t* qh = blk + 128;
+    float* y = w.values.data() + b * 256;
+    for (int n = 0; n < 2; ++n) {
+      for (int l = 0; l < 32; ++l) {
+        const int is = l / 16;
+        const int q1 = ((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+        const int q2 = ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+        const int q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+        const int q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+        y[l + 0] = df * static_cast<float>(sc[is + 0]) * static_cast<float>(q1);
+        y[l + 32] =
+            df * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
+        y[l + 64] =
+            df * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
+        y[l + 96] =
+            df * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
+      }
+      y += 128;
+      ql += 64;
+      qh += 32;
+      sc += 8;
+    }
+  }
+  return w;
+}
+
 /// Random Q5_1 blocks: d, m, 32 high bits, 16 packed low nibbles.
 Experts MakeQ5_1(std::size_t e, std::size_t m, std::size_t k,
                  std::uint32_t seed) {
@@ -274,6 +320,7 @@ const char* TypeName(q::WeightType type) {
   return type == q::WeightType::kQ4_K   ? "Q4_K"
          : type == q::WeightType::kQ5_K ? "Q5_K"
          : type == q::WeightType::kQ5_1 ? "Q5_1"
+         : type == q::WeightType::kQ6_K ? "Q6_K"
                                         : "Q8_0";
 }
 
@@ -437,13 +484,21 @@ Result Run(q::WeightType type, std::size_t n_tokens, std::size_t used,
 
   // Prefill pairs gate/up for buckets the separate 16- and 48-row tiles take.
   if ((tile_rows == 16 || tile_rows == 48) &&
-      (type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K)) {
+      (type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K ||
+       type == q::WeightType::kQ8_0)) {
     // Different gate/up weights, with the up scale small enough that these
     // deliberately large synthetic weights do not overflow the F16 output.
     auto up = w.packed;
-    const std::size_t block_bytes = type == q::WeightType::kQ4_K ? 144 : 176;
+    // Q4_K and Q5_K carry a scale and a minimum per superblock; Q8_0 one
+    // FP16 scale per 32-element block.
+    const std::size_t block_bytes = type == q::WeightType::kQ4_K   ? 144
+                                    : type == q::WeightType::kQ5_K ? 176
+                                                                   : 34;
+    const std::vector<std::uint32_t> scale_offsets =
+        type == q::WeightType::kQ8_0 ? std::vector<std::uint32_t>{0U}
+                                     : std::vector<std::uint32_t>{0U, 2U};
     for (std::size_t b = 0; b < up.size(); b += block_bytes) {
-      for (std::size_t offset : {0U, 2U}) {
+      for (std::size_t offset : scale_offsets) {
         __half scale;
         std::memcpy(&scale, up.data() + b + offset, sizeof(scale));
         scale = __float2half(__half2float(scale) / 1024.0F);
@@ -932,10 +987,10 @@ void CheckGatedDecodeShape() {
     auto* single = Upload(std::vector<float>(count, 0.0F));
     auto* batch = Upload(std::vector<float>(count, 0.0F));
     for (int t = 0; t < tokens; ++t)
-      if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb,
-                                     dx + t * cols, di + t * used,
-                                     single + std::size_t{t} * used * rows,
-                                     rows, cols, 1, experts, used, nullptr))
+      if (qwen4exp_mmq_moe_gated_vec(
+              static_cast<int>(type), wa, wb, dx + t * cols, di + t * used,
+              single + static_cast<std::size_t>(t) * used * rows, rows, cols, 1,
+              experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
     for (int n = 2; n <= tokens; ++n) {
@@ -944,8 +999,9 @@ void CheckGatedDecodeShape() {
                                      nullptr))
         throw std::runtime_error("multi-token gated launch failed");
       const auto out = Download(batch, count);
-      if (std::memcmp(reference.data(), out.data(),
-                      std::size_t{n} * used * rows * sizeof(float)) != 0) {
+      if (std::memcmp(
+              reference.data(), out.data(),
+              static_cast<std::size_t>(n) * used * rows * sizeof(float)) != 0) {
         std::size_t i = 0;
         while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
           ++i;
@@ -996,10 +1052,10 @@ void CheckGatedWideShape() {
     auto* single = Upload(std::vector<float>(count, 0.0F));
     auto* batch = Upload(std::vector<float>(count, 0.0F));
     for (int t = 0; t < tokens; ++t)
-      if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb,
-                                     dx + t * cols, di + t * used,
-                                     single + std::size_t{t} * used * rows,
-                                     rows, cols, 1, experts, used, nullptr))
+      if (qwen4exp_mmq_moe_gated_vec(
+              static_cast<int>(type), wa, wb, dx + t * cols, di + t * used,
+              single + static_cast<std::size_t>(t) * used * rows, rows, cols, 1,
+              experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
     for (const int n : {9, 12, 16, 24, 32}) {
@@ -1008,8 +1064,9 @@ void CheckGatedWideShape() {
                                      nullptr))
         throw std::runtime_error("wide gated launch failed");
       const auto out = Download(batch, count);
-      if (std::memcmp(reference.data(), out.data(),
-                      std::size_t{n} * used * rows * sizeof(float)) != 0) {
+      if (std::memcmp(
+              reference.data(), out.data(),
+              static_cast<std::size_t>(n) * used * rows * sizeof(float)) != 0) {
         std::size_t i = 0;
         while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
           ++i;
@@ -1213,11 +1270,13 @@ std::size_t CountDiffs(const std::vector<__half>& a, std::size_t a_offset,
 std::vector<std::uint8_t> MakePacked(q::WeightType type, std::size_t e,
                                      std::size_t m, std::size_t k,
                                      std::uint32_t seed) {
-  const bool k_quant =
-      type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K;
+  const bool k_quant = type == q::WeightType::kQ4_K ||
+                       type == q::WeightType::kQ5_K ||
+                       type == q::WeightType::kQ6_K;
   const std::size_t block = k_quant ? 256 : 32;
   const std::size_t bytes = type == q::WeightType::kQ4_K   ? 144
                             : type == q::WeightType::kQ5_K ? 176
+                            : type == q::WeightType::kQ6_K ? 210
                             : type == q::WeightType::kQ5_1 ? 24
                                                            : 34;
   std::vector<std::uint8_t> packed(e * m * (k / block) * bytes);
@@ -1228,6 +1287,12 @@ std::vector<std::uint8_t> MakePacked(q::WeightType type, std::size_t e,
     const float d = k_quant ? 4e-4F * (1.0F + Uniform(&seed, 0.5F))
                             : 1.5e-3F * (1.0F + Uniform(&seed, 0.5F));
     const __half dh = __float2half(d);
+    if (type == q::WeightType::kQ6_K) {
+      // Q6_K keeps d last, after int8 scales near the model's magnitudes.
+      const __half d6 = __float2half(d / 24.0F);
+      std::memcpy(packed.data() + b + 208, &d6, 2);
+      continue;
+    }
     std::memcpy(packed.data() + b, &dh, 2);
     if (type != q::WeightType::kQ8_0) {
       const __half mh =
@@ -1314,8 +1379,21 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
          ok;
   }
   auto* d_act = Upload(paired);
+  // The executor sends Q6_K down rows to the 128-row tiles at every width.
+  const bool q6k = down_type == q::WeightType::kQ6_K;
+  const auto down_tile = [&](std::uint32_t tile) { return q6k ? 128U : tile; };
   const auto wide_down = RoutedDown(all, d_down, down_type, d_act, k, m, 128);
   for (std::uint32_t tile : {16U, 48U}) {
+    if (q6k) {
+      if (q::RoutedF16Gemm(d_down, down_type, d_act, nullptr, 1, tile,
+                           all.d_bounds, all.d_rows_slot, all.d_rows_slot,
+                           nullptr, nullptr, reinterpret_cast<__half*>(d_act),
+                           k, m, nullptr)) {
+        std::cerr << name << " down accepted " << tile << "-row tiles\n";
+        ok = false;
+      }
+      continue;
+    }
     ok = CountDiffs(wide_down, 0,
                     RoutedDown(all, d_down, down_type, d_act, k, m, tile), k,
                     name + " down 128 vs " + std::to_string(tile)) == 0 &&
@@ -1337,8 +1415,9 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
                                       d_x + first * k, m, k, tile);
     ok = CountDiffs(paired, first * used, gated, m, what + " gate/up") == 0 &&
          ok;
-    const auto short_down = RoutedDown(part, d_down, down_type,
-                                       d_act + first * used * m, k, m, tile);
+    const auto short_down =
+        RoutedDown(part, d_down, down_type, d_act + first * used * m, k, m,
+                   down_tile(tile));
     ok = CountDiffs(wide_down, first * used, short_down, k, what + " down") ==
              0 &&
          ok;
@@ -1362,6 +1441,197 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
   return ok;
 }
 
+/// Qwen4-35B-A3B's Q6_K down view (2048 x 512) through the vector tier,
+/// one token's eight slots and verification widths, against F64 dots over
+/// the dequantized weights and the q8_1 activations the tier consumes.
+bool CheckQ6KVector() {
+  constexpr int experts = 16, rows = 2048, cols = 512;
+  bool ok = true;
+  for (const int slots : {8, 16, 24, 32}) {
+    const std::uint32_t seed = 0x6C6B0000U + slots;
+    const Experts w = MakeQ6K(experts, rows, cols, seed);
+    std::uint32_t state = seed ^ 0xA5A5A5A5U;
+    std::vector<float> x(static_cast<std::size_t>(slots) * cols);
+    for (float& v : x)
+      v = Uniform(&state, 2.0F);
+    std::vector<std::int32_t> ids(slots);
+    for (int i = 0; i < slots; ++i)
+      ids[i] = static_cast<std::int32_t>((5 * i + 3) % experts);
+    auto* dw = Upload(w.packed);
+    auto* dx = Upload(x);
+    auto* di = Upload(ids);
+    auto* dout = Upload(std::vector<float>(ids.size() * rows, 0.0F));
+    if (qwen4exp_mmq_moe_vec(static_cast<int>(q::WeightType::kQ6_K), dw, dx, di,
+                             dout, rows, cols, slots, experts, 1, nullptr))
+      throw std::runtime_error("Q6_K vector launch failed");
+    const auto out = Download(dout, ids.size() * rows);
+    const auto xq = Q8_1Activations(x);
+    double error = 0.0, norm = 0.0;
+    for (int s = 0; s < slots; ++s) {
+      for (int row = 0; row < rows; ++row) {
+        const float* wr =
+            w.values.data() +
+            (static_cast<std::size_t>(ids[s]) * rows + row) * cols;
+        double ref = 0.0;
+        for (int i = 0; i < cols; ++i)
+          ref += static_cast<double>(wr[i]) * xq[s * cols + i];
+        const double e = ref - out[s * rows + row];
+        error += e * e;
+        norm += ref * ref;
+      }
+    }
+    std::cout << "Q6_K vector slots=" << slots << ": NMSE against the q8_1 "
+              << "activations " << error / norm << '\n';
+    // F32 accumulation remains, and the device quantizer's fast-math division
+    // can round a near-tie code differently from the host (one code in one
+    // block moves a slot's rows by ~1e-3 relative).
+    ok = error / norm < 1e-6 && ok;
+    for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
+                    static_cast<void*>(di), static_cast<void*>(dout)})
+      (void)hipFree(p);
+  }
+  return ok;
+}
+
+/// The 128-row F16 route over Q6_K down rows (Qwen4-35B-A3B's 2048 x 512)
+/// against F64 dots over the dequantized weights and the F16 activations.
+bool CheckQ6KWide() {
+  constexpr std::size_t experts = 16, m = 2048, k = 512, slots = 600;
+  const Experts w = MakeQ6K(experts, m, k, 0x6C6B1000U);
+  std::uint32_t state = 0x51A7E;
+  std::vector<std::int32_t> ids(slots);
+  for (std::size_t i = 0; i < slots; ++i)
+    ids[i] = static_cast<std::int32_t>((NextRandom(&state) >> 8) % experts);
+  std::vector<__half> x(slots * k);
+  for (auto& v : x)
+    v = __float2half(Uniform(&state, 2.0F));
+  auto* d_w = Upload(w.packed);
+  auto* d_x = Upload(x);
+  const Routing all(ids, 0, slots, 1, experts);
+  const auto out = RoutedDown(all, d_w, q::WeightType::kQ6_K, d_x, m, k, 128);
+  double worst = 0.0, scale = 0.0;
+  for (std::size_t s = 0; s < slots; ++s) {
+    for (std::size_t row = 0; row < m; ++row) {
+      const float* wr =
+          w.values.data() + (static_cast<std::size_t>(ids[s]) * m + row) * k;
+      double ref = 0.0;
+      for (std::size_t i = 0; i < k; ++i)
+        ref += static_cast<double>(wr[i]) * __half2float(x[s * k + i]);
+      worst = std::max(worst, std::abs(ref - __half2float(out[s * m + row])));
+      scale = std::max(scale, std::abs(ref));
+    }
+  }
+  std::cout << "Q6_K routed F16 down: worst |F16 route - F64| " << worst
+            << " of max " << scale << '\n';
+  // The MMQ tier over the same rows (its activations are q8_1).
+  std::vector<float> xf(x.size());
+  for (std::size_t i = 0; i < x.size(); ++i)
+    xf[i] = __half2float(x[i]);
+  auto* d_xf = Upload(xf);
+  auto* d_ids = Upload(ids);
+  auto* d_mmq = Upload(std::vector<float>(slots * m, 0.0F));
+  if (qwen4exp_mmq_q6_K_moe_raw(d_w, d_xf, d_ids, d_mmq, static_cast<int>(m),
+                                static_cast<int>(k), static_cast<int>(slots),
+                                static_cast<int>(experts), 1, nullptr) != 0)
+    throw std::runtime_error("Q6_K MMQ routed GEMM failed");
+  const auto mmq = Download(d_mmq, slots * m);
+  double worst_mmq = 0.0;
+  for (std::size_t s = 0; s < slots; ++s) {
+    for (std::size_t row = 0; row < m; ++row) {
+      worst_mmq =
+          std::max(worst_mmq, std::abs(static_cast<double>(mmq[s * m + row]) -
+                                       __half2float(out[s * m + row])));
+    }
+  }
+  std::cout << "Q6_K routed MMQ down: worst |MMQ - F16 route| " << worst_mmq
+            << '\n';
+  for (void* p : {static_cast<void*>(d_w), static_cast<void*>(d_x),
+                  static_cast<void*>(d_xf), static_cast<void*>(d_ids),
+                  static_cast<void*>(d_mmq)})
+    (void)hipFree(p);
+  // F16 weights, activations and output rounding; the tier also quantizes
+  // its activations to 8 bits.
+  return worst < 2e-3 * scale && worst_mmq < 1e-2 * scale;
+}
+
+/// One token's gate/up launch that also quantizes the down input
+/// (qwen4exp_mmq_moe_gated_down_vec) against the separate gate/up and down
+/// launches, bit for bit, at Qwen4-35B-A3B's shapes for every down format.
+bool CheckFusedDownInput() {
+  constexpr int experts = 32, used = 8, ff = 512, hidden = 2048;
+  bool ok = true;
+  for (const auto gate_type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
+    for (const auto down_type :
+         {q::WeightType::kQ5_K, q::WeightType::kQ6_K, q::WeightType::kQ8_0}) {
+      const auto gate = MakePacked(gate_type, experts, ff, hidden, 0x6A7E);
+      const auto up = MakePacked(gate_type, experts, ff, hidden, 0x0B0B);
+      const auto down = MakePacked(down_type, experts, hidden, ff, 0xD0E1);
+      std::uint32_t state = 0xF05EDU + static_cast<int>(down_type);
+      std::vector<float> x(hidden);
+      for (float& v : x)
+        v = Uniform(&state, 2.0F);
+      std::vector<std::int32_t> ids(used);
+      for (int i = 0; i < used; ++i)
+        ids[i] = static_cast<std::int32_t>((7 * i + 5) % experts);
+      auto* dg = Upload(gate);
+      auto* du = Upload(up);
+      auto* dd = Upload(down);
+      auto* dx = Upload(x);
+      auto* di = Upload(ids);
+      void* xq = nullptr;
+      CheckHip(hipMalloc(&xq, qwen4exp_mmq_q8_1_bytes(1, hidden)),
+               "fused input allocation");
+      if (qwen4exp_mmq_quantize_q8_1(dx, xq, 1, hidden, nullptr) != 0)
+        throw std::runtime_error("activation quantization failed");
+      auto* counters = Upload(std::vector<std::uint32_t>(used * ff / 32, 0));
+      std::vector<float> poison_g(used * ff, -3.0F),
+          poison_d(used * hidden, -3.0F);
+      auto* g_ref = Upload(poison_g);
+      auto* d_ref = Upload(poison_d);
+      auto* g_fused = Upload(poison_g);
+      auto* d_fused = Upload(poison_d);
+      if (qwen4exp_mmq_moe_gated_vec_preq(static_cast<int>(gate_type), dg, du,
+                                          xq, di, g_ref, ff, hidden, 1, experts,
+                                          used, nullptr) != 0 ||
+          qwen4exp_mmq_moe_vec(static_cast<int>(down_type), dd, g_ref, di,
+                               d_ref, hidden, ff, used, experts, 1,
+                               nullptr) != 0)
+        throw std::runtime_error("separate routed launches failed");
+      for (int round = 0; round < 2; ++round) {
+        // Twice: the first launch must leave its counters zero again.
+        if (qwen4exp_mmq_moe_gated_down_vec(
+                static_cast<int>(gate_type), dg, du, xq, di, g_fused,
+                static_cast<int>(down_type), dd, d_fused, ff, hidden, experts,
+                used, counters, nullptr) != 0)
+          throw std::runtime_error("fused routed launch failed");
+      }
+      CheckHip(hipDeviceSynchronize(), "fused routed launches");
+      const std::string name =
+          std::string(TypeName(gate_type)) + "/" + TypeName(down_type);
+      const bool same_g =
+          Download(g_ref, used * ff) == Download(g_fused, used * ff);
+      const bool same_d =
+          Download(d_ref, used * hidden) == Download(d_fused, used * hidden);
+      const auto left = Download(counters, used * ff / 32);
+      const bool cleared =
+          std::all_of(left.begin(), left.end(), [](auto c) { return c == 0; });
+      if (!same_g || !same_d || !cleared)
+        std::cerr << name << " fused down input: gate/up "
+                  << (same_g ? "same" : "differs") << ", down "
+                  << (same_d ? "same" : "differs") << ", counters "
+                  << (cleared ? "zero" : "left set") << '\n';
+      ok = same_g && same_d && cleared && ok;
+      for (void* p : {static_cast<void*>(dg), static_cast<void*>(du),
+                      static_cast<void*>(dd), static_cast<void*>(dx),
+                      static_cast<void*>(di), xq, static_cast<void*>(counters),
+                      static_cast<void*>(g_ref), static_cast<void*>(d_ref),
+                      static_cast<void*>(g_fused), static_cast<void*>(d_fused)})
+        (void)hipFree(p);
+    }
+  }
+  return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -1374,12 +1644,21 @@ int main() {
       for (const auto down : {q::WeightType::kQ5_1, q::WeightType::kQ8_0})
         routes = CheckPassRoutes(gate, down) && routes;
     for (const auto gate : {q::WeightType::kQ4_K, q::WeightType::kQ5_K})
-      for (const auto down : {q::WeightType::kQ5_K, q::WeightType::kQ8_0})
+      for (const auto down :
+           {q::WeightType::kQ5_K, q::WeightType::kQ6_K, q::WeightType::kQ8_0})
         routes = CheckPassRoutes(gate, down, nullptr, nullptr, 128,
                                  {.m = 512, .k = 2048, .used = 8}) &&
                  routes;
     if (!routes)
       throw std::runtime_error("routed expert rows depend on the pass route");
+    if (!CheckQ6KWide())
+      throw std::runtime_error(
+          "Q6_K routed F16 rows drifted from the reference");
+    if (!CheckQ6KVector())
+      throw std::runtime_error("Q6_K vector rows drifted from the reference");
+    if (!CheckFusedDownInput())
+      throw std::runtime_error(
+          "fused down input differs from separate launches");
     ReportVectorAccuracy();
     CheckVectorGrouping();
     CheckVectorGrouping(true);
@@ -1412,12 +1691,15 @@ int main() {
     ok = Ok(Run(q::WeightType::kQ4_K, 40, 4, 8, 201, 512, 0xDEADBEEFU)) && ok;
     // Paired waves must retain unsaturated SiLU arithmetic and protect the
     // last odd output row in short and partial token groups.
-    for (auto type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
+    for (auto type :
+         {q::WeightType::kQ4_K, q::WeightType::kQ5_K, q::WeightType::kQ8_0}) {
       for (std::size_t rows : {1U, 8U, 9U, 32U, 33U, 65U, 129U}) {
         ok = Ok(Run(type, rows, 1, 1, 65, 256, 0x5A1711U, 48, 0.002F)) && ok;
       }
     }
     // The 16-row tile (small buckets) on every type.
+    ok = Ok(Run(q::WeightType::kQ8_0, 300, 10, 64, 640, 2560, 0x16160005U)) &&
+         ok;
     ok = Ok(Run(q::WeightType::kQ4_K, 300, 10, 64, 640, 2560, 0x16161616U,
                 16)) &&
          ok;

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -136,7 +137,8 @@ int main() {
              .max_new_tokens = 128,
              .on_text = [&](std::string_view) { return ++updates < 3; }},
             {}, &cancelled, &error) &&
-            cancelled.generated_ids.empty() && updates == 3,
+            cancelled.generated_ids.empty() && updates == 3 &&
+            cancelled.timings.queue_ms >= 0.0,
         "cancellation interrupts decode and returns no successful partial "
         "result");
   qwen3_asr::TranscriptionResult recovered;
@@ -161,16 +163,30 @@ int main() {
               {.wav = wav, .context = context, .max_new_tokens = 128}, {},
               &output, &failure),
           "concurrent transcription: " + failure);
-    return output.generated_ids;
+    return output;
   };
   auto first = std::async(std::launch::async, concurrent, "");
   auto second = std::async(std::launch::async, concurrent, "Names: Gufo.");
-  const auto first_ids = first.get();
-  const auto second_ids = second.get();
+  const auto first_output = first.get();
+  const auto second_output = second.get();
   Check(
-      first_ids == result.generated_ids &&
-          second_ids == concurrent("Names: Gufo."),
+      first_output.generated_ids == result.generated_ids &&
+          second_output.generated_ids ==
+              concurrent("Names: Gufo.").generated_ids,
       "concurrent frontend/chunk scheduling preserves independent transcripts");
+  // Each call reports its gate waits, within its wall time; the two contend
+  // for the one GPU turn, so one of them waits longer than a lone call.
+  for (const auto* output : {&result, &first_output, &second_output}) {
+    Check(output->timings.queue_ms >= 0.0 &&
+              output->timings.queue_ms <= output->timings.total_ms,
+          "queue wait is reported and part of the total");
+  }
+  std::cout << "queue_ms lone " << result.timings.queue_ms << " concurrent "
+            << first_output.timings.queue_ms << ' '
+            << second_output.timings.queue_ms << '\n';
+  Check(std::max(first_output.timings.queue_ms,
+                 second_output.timings.queue_ms) > result.timings.queue_ms,
+        "concurrent calls wait for the GPU turn");
   std::cout << "PASS qwen3_asr_transcription_hip_test"
             << " total_ms=" << result.timings.total_ms
             << " features_ms=" << result.timings.feature_extraction_ms

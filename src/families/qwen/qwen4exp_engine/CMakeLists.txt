@@ -29,6 +29,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp
   dflash2.cpp
+  dflash2_checkpoint.cpp
   drivers.cpp
   engine.cpp
   rocm/batch.cpp
@@ -64,6 +65,7 @@ target_include_directories(gufo_qwen_qwen4exp_engine SYSTEM PUBLIC
 target_include_directories(gufo_qwen_qwen4exp_engine PUBLIC
   ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_engine PUBLIC
+  gufo_platform
   gufo_qwen_qwen4exp_engine_host
   gufo_qwen_qwen4exp_kernels
   gufo_qwen_qwen4exp_mmq

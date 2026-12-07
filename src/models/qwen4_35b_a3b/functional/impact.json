@@ -5,9 +5,9 @@
       "mode": "off",
       "vision": true
     },
-    "qwen4-35b-a3b-q4/mtp": {
+    "qwen4-35b-a3b-q4/dflash2": {
       "model": "qwen4-35b-a3b-q4",
-      "mode": "mtp",
+      "mode": "dflash2",
       "vision": true
     },
     "qwen4-35b-a3b-q8/off": {
@@ -15,9 +15,9 @@
       "mode": "off",
       "vision": true
     },
-    "qwen4-35b-a3b-q8/mtp": {
+    "qwen4-35b-a3b-q8/dflash2": {
       "model": "qwen4-35b-a3b-q8",
-      "mode": "mtp",
+      "mode": "dflash2",
       "vision": true
     }
   },
@@ -31,9 +31,9 @@
       "priority": 10,
       "profiles": [
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "qwen4-35b-a3b-q8/off",
-        "qwen4-35b-a3b-q8/mtp"
+        "qwen4-35b-a3b-q8/dflash2"
       ],
       "affects": [
         "*"
@@ -50,9 +50,9 @@
       "priority": 20,
       "profiles": [
         "qwen4-35b-a3b-q4/off",
-        "qwen4-35b-a3b-q4/mtp",
+        "qwen4-35b-a3b-q4/dflash2",
         "qwen4-35b-a3b-q8/off",
-        "qwen4-35b-a3b-q8/mtp"
+        "qwen4-35b-a3b-q8/dflash2"
       ],
       "affects": [
         "continuation"

@@ -370,7 +370,7 @@ down gaps, queues and kernel families. Set `CXXFILT` to a `c++filt` binary.
    comparison inside the full prefill pass.
 3. Switch only after a thermally controlled A/B/A/B matches HIP on prefill and
    decode for every shipped model family, and the functional suites pass.
-   Any route that calls hipBLASLt (DeepSeek V4 Flash, Qwen, EmbeddingGemma 2,
+   Any route that calls hipBLASLt (DeepSeek V4.1 Flash vision, Qwen, EmbeddingGemma 2,
    Qwen3-ASR, MiniMax H3, Qwen-Image and some Flash-Next shapes) is blocked
    until the code-object fix from item 1 lands.
 4. Then promote `.#gufo-hrx` from an experimental wrapper to a supported

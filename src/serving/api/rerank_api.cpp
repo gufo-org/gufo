@@ -298,7 +298,8 @@ HttpResponse Rerank(const HttpRequest& request, RerankService& service) {
     if (!model->is_string()) {
       return BadRequest("'model' must be a string", "invalid_parameter_type");
     }
-    if (!service.serves_model(model->str())) {
+    // An empty name selects the loaded model, as a missing one does.
+    if (!model->str().empty() && !service.serves_model(model->str())) {
       return Error(404, "requested rerank model is not loaded",
                    "model_not_found");
     }

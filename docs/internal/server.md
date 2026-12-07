@@ -99,7 +99,7 @@ setting independently, including when changing thinking mode.
 
 | Model / mode | Temperature | Top-p | Top-k | Presence penalty |
 | --- | --- | --- | --- | --- |
-| DeepSeek V4 Flash 0731 (agentic) | 1.0 | 0.95 | 0 | 0 |
+| DeepSeek V4.1 Flash | 1.0 | 1.0 | 0 | 0 |
 | Qwen3.8 27B / Flash-Next, thinking | 1.0 | 0.95 | 20 | 0 |
 | Qwen3.8 27B / Flash-Next, thinking off | 0.7 | 0.8 | 20 | 1.5 |
 
@@ -113,15 +113,13 @@ DeepSeek maps `minimal`/`low` to `low`, `medium`/`high`/`xhigh` to `high`,
 and `max` to `max`.
 The [functional suite](../../tests/functional/README.md) with
 `--suite sampling-defaults --sampling-preset qwen38` (or
-`deepseek4`, or `provider` for a model with its own defaults) compares omitted
+`deepseek41`, or `provider` for a model with its own defaults) compares omitted
 and explicit settings, including C2 replay.
 
 Sources: [Qwen27B](https://huggingface.co/Qwen/Qwen3.8-27B#best-practices),
 [Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next#best-practices),
-[DeepSeek 0731](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731/blob/7872f01b1d1fe23eabc4c98b48bffcef5a386062/README.md),
 [DeepSeek thinking defaults](https://api-docs.deepseek.com/guides/thinking_mode).
-DeepSeek's 0.95 top-p is its agentic recommendation; neutral penalties and
-disabled unspecified filters are Gufo defaults.
+Neutral penalties and disabled unspecified filters are Gufo defaults.
 
 ```sh
 nix build
@@ -153,20 +151,11 @@ and the executed plan. Prompts, generated text, local paths, request IDs, and
 token IDs are excluded. `tools/serving/gufo-interface-bench.py` reads the same
 metrics to separate connection, framing and token-arrival cost from generation.
 
-DeepSeek V4 Flash batches up to eight active requests. Each request owns its
-attention caches, compressor state, position, and sampling state. Dense and
-expert projections share weight reads across the batch; one request uses the
-single-session path.
-
-With `--dspark-model <support.gguf>`, DSpark is selected automatically unless
-`--speculative off` is explicit. Greedy and sampled requests keep independent
-samplers, cache state and draft policies. C1 uses point-mass proposals and
-retains seeded AR token identity; filtered sampled C>1 can use compact
-probabilistic proposals with exact p/q acceptance and residual correction.
-That route preserves the target distribution with its own seeded trace.
-Request decoding leaves EOS and later speculative tokens out of the reusable
-checkpoint. Fixed-length benchmarks may continue through EOS.
-See the [DS4 benchmark and quality contract](models/deepseek-v4-flash/BENCHMARKS.md).
+With `--dspark-model <support.gguf>`, DeepSeek V4.1 Flash selects DSpark
+automatically unless `--speculative off` is explicit. Greedy requests use
+point-mass proposals; sampled requests draw bounded proposals with exact
+rejection and residual correction, which preserves the target distribution.
+See the [DeepSeek V4.1 Flash notes](models/deepseek-v4.1-flash/README.md).
 
 Qwen3.8-Flash-Next uses the same scheduler, with independent recurrent, KV,
 indexer, sampling and MTP state per session. Prefix snapshots retain complete
@@ -859,7 +848,7 @@ The response holds one embedding per input in request order:
 ```
 
 - `input` is required.  It is a string or an array of 1 to 2048 strings or typed content objects.  The server rejects empty strings.  Token-array input, meaning integers or arrays of integers, is not supported and returns 400 `unsupported_input`, so send text.
-- `model` is optional.  When present it must equal the served model ID, or the request returns 404 `model_not_found`.
+- `model` is optional, and an empty name selects the served model.  Any other name must equal the served model ID, or the request returns 404 `model_not_found`.
 - `encoding_format` is `float` by default or `base64`.  Base64 carries the little-endian float32 bytes of the vector, as OpenAI's SDKs expect.  The server writes floats with enough digits to round-trip a float32 exactly.
 - `dimensions` is optional and must be 128, 256, 512, or 768, which is the default.  Any other value returns 400 `invalid_dimensions`.  A smaller value keeps the leading components of the normalized vector, which is Matryoshka truncation, and renormalizes them to unit length.
 - `user` is accepted and ignored when it is a string, and a non-string `user` returns 400 `invalid_parameter_type`.
@@ -1074,7 +1063,8 @@ ordinary continuation.
 
 `POST /v1/chat/completions` accepts the common compatibility subset:
 
-- `model`
+- `model`: optional. A missing or empty name selects the primary served ID,
+  as in llama-server; another name returns 404 `model_not_found`
 - `messages`: `system` and `developer` messages may appear at any position.
   Agent clients such as Codex send them mid-conversation after context
   compaction or when session settings change. DeepSeek renders them in place.
@@ -1390,7 +1380,8 @@ modalities report the primary ID, with video aliases acting as the root
 `minimax-h3`. Every `gufo serve` modality accepts the repeated option, so
 llama-swap `aliases:` entries can reach the process unchanged.
 Requests naming another model return 404, except on audio and video routes,
-which answer `400 invalid_model`.
+which answer `400 invalid_model`. On text, embedding and rerank routes, a
+missing or empty `model` selects the primary ID, as in llama-server.
 
 ## Errors
 
@@ -1519,9 +1510,29 @@ bounds admission and output buffering and propagates client cancellation to
 model runners. An in-flight GPU operation may finish before its request retires.
 See the [command line](../cli.md) for supported configuration flags.
 
-Admission groups text requests by the socket peer's IP address across chat and
-compatibility endpoints. Caller-provided identity headers do not affect quotas;
-clients behind the same proxy or NAT share a peer quota.
+Admission groups text requests by client IP address across chat and
+compatibility endpoints. The client is the socket peer, except that a loopback
+peer is taken to be a reverse proxy on the same host: the client is then the
+rightmost address in `X-Forwarded-For` that is not loopback, so chained local
+proxies are skipped. Each proxy appends the address it received the connection
+from, so entries a client wrote itself stay to the left and cannot select its
+identity. Without the header, with only loopback entries, or when the rightmost
+other entry is not an address, the peer stays the client. For any other peer
+the header is ignored: clients behind a proxy on another host or behind NAT
+share one quota. IPv4-mapped IPv6 addresses count as IPv4, and an IPv6 zone is
+dropped. Local processes can set the header and choose their identity; without
+it they share the loopback quota.
+
+This trusts every loopback forwarder to append the address it received the
+connection from. A forwarder that passes the client's header through unchanged
+lets that client choose its identity: `ssh -L`, socat, stunnel, `kubectl
+port-forward` and other TCP-level tunnels, HAProxy `option forwardfor if-none`,
+and nginx without `proxy_set_header X-Forwarded-For
+$proxy_add_x_forwarded_for;`. Such a client can take a fresh
+`--max-pending-per-client` allowance per request, fill another client's
+allowance by naming its address, and choose the address admission logs record.
+`--max-pending` still bounds the queue. llama-swap and Caddy append the header
+by default.
 
 Cancellation retains the last successfully executed conversation frontier and
 the immutable prompt snapshot. It does not execute a selected but unfinished
@@ -1685,7 +1696,7 @@ tokens of every document scored, not only the ones returned. Scores are the mode
 | `return_text` | Read in the TEI form only. |
 | `return_documents` | Read in the Jina form only, default false as in llama-server. Each result then carries `document`: `{"text": ...}` for a string, the object as sent otherwise, as vLLM and Jina return it. |
 | `instruction`, `truncate` | Gufo members passed to the runner in `RerankRequestOptions`. |
-| `model` | Optional; a served ID or alias, else 404 `model_not_found`. The response carries the primary ID. |
+| `model` | Optional; empty, a served ID or alias, else 404 `model_not_found`. The response carries the primary ID. |
 | Any member other than `text`, `image` or `content` (such as `video`) in a query or document | 400 `unsupported_input`. Null members are ignored; `text` or `image` with `content` is a 400. |
 
 The service hands the whole request to the runner in one call, the query and
@@ -1755,11 +1766,13 @@ norm. Tokens count only for calls that end `ok`.
 | `gufo_embedding_inputs_total{modality}` | counter | Input parts received by the service before the runner runs, by `text`, `image`, `audio` or `video`. Parts of a request that is then rejected still count. |
 | `gufo_embedding_input_tokens_total` | counter | Tokens embedded by successful requests, after truncation. |
 | `gufo_embedding_request_seconds` | histogram | Time from admission to the end of a request, in buckets from 5 ms to 30 s. |
+| `gufo_embedding_queue_seconds` | histogram | The runner's `EmbeddingBatch::queue_ms`: time the request spent blocked behind other requests inside the runner, summed over every wait, in buckets from 1 ms to 1,200 s. EmbeddingGemma 2 on HIP counts each batch a split request waits for; time spent in a batch shared with other requests is not a wait. On the NPU it is the wait for the encoder. Observed for every outcome the runner reports it on, and never for a runner that does not, so the count shows how many requests reported. Unlike `gufo_request_queue_seconds`, it can include waits after work has started. |
 | `gufo_embedding_requests_in_flight` | gauge | Requests admitted and not yet finished. |
 | `gufo_device_lost_total` | counter | Confirmed GPU context losses, incremented when the service first reports a lost device. |
 
 Batching happens inside the extension's runner, so the service has no device
-batch to time and exports no per-batch histogram.
+batch to time and exports no per-batch histogram; the runner reports the
+request's queue wait instead.
 
 The ASR service owns its registry the same way, built in `AsrMetrics`
 (`src/serving/audio/asr_metrics.hpp`) when the service is constructed. It records
@@ -1778,7 +1791,8 @@ count nowhere.
 | `gufo_asr_requests_total{status}` | counter | `Transcribe` calls by `ok`, `error`, `cancelled` or `invalid`. |
 | `gufo_asr_audio_seconds_total{kind}` | counter | Seconds of audio transcribed. `batch` adds `audio_samples / sample_rate` from the runner's result for each successful call. `live` adds the samples of each `Push` that succeeds, at the rate the session was created with. Voice conversations add nothing. |
 | `gufo_asr_request_seconds` | histogram | Wall time from admission to the end of a call, in buckets from 50 ms to 120 s. It includes time queued behind other requests. An injected runner waits at the transcription gate. The native runtime takes no gate and waits at its own per-chunk admission. |
-| `gufo_asr_real_time_factor` | histogram | Processing seconds divided by audio seconds for successful calls, in buckets from 0.01 to 2. Processing time is the runner's `timings.total_ms` when it is nonzero and wall time otherwise, so queue and gate waits stay out of it for a runner that reports its own timing. |
+| `gufo_asr_queue_seconds` | histogram | The runner's `timings.queue_ms`: time the call spent blocked behind other requests inside the runner, summed over every wait, in buckets from 1 ms to 1,200 s. Qwen3-ASR counts its frontend admission and every per-chunk GPU turn, so the value includes waits between a request's own chunks, unlike `gufo_request_queue_seconds`. Observed for every outcome the runner reports it on, and never for a runner that does not, so the count shows how many calls reported. |
+| `gufo_asr_real_time_factor` | histogram | Processing seconds divided by audio seconds for successful calls, in buckets from 0.01 to 2. Processing time is the runner's `timings.total_ms` less its `timings.queue_ms` when `total_ms` is nonzero, and wall time otherwise. `total_ms` includes the runner's own waits, so a runner that reports no `queue_ms` counts them as processing. |
 | `gufo_asr_requests_in_flight` | gauge | Calls admitted and not yet finished. |
 | `gufo_asr_live_sessions`, `gufo_asr_voice_sessions` | gauge | Realtime sessions that are open. |
 | `gufo_asr_sessions_total{kind}` | counter | Realtime sessions opened, by `live` or `voice`. |
@@ -1960,17 +1974,15 @@ The `debug` tier adds:
 
 Loader phases stay at INFO: the weight-mapping and session-preallocation work is
 HIP-only code, so deeper sub-phases there need a GPU build to verify and are not
-part of this tier. The imported DeepSeek V4 Flash runtime logs through the same
-threshold rather than writing to stderr directly, so its informational startup
-lines (the ROCm model-cache and managed-KV lines, DSpark attachment, the shared
-batch workspace) are suppressed by `--log-level=warn`/`error` too.
+part of this tier.
 
 Prompt text and message bodies stay unlogged at every level, and debug
 lines use the same escaping and redaction as the rest of the log. Only the
 opt-in [content trace](#content-trace), a separate file, records content. Client
-identity is the exception: scheduler admission lines name a client by the peer
-address of its socket (`client_id=127.0.0.1` on the default loopback bind), so a
-public `--host` writes client IP addresses into the debug tier.
+identity is the exception: scheduler admission lines name a client by its
+address ([Lifecycle and limits](#lifecycle-and-limits)), so a public `--host` or
+a local reverse proxy that sets `X-Forwarded-For` writes client IP addresses
+into the debug tier.
 
 Pass `--log-progress` to `gufo serve llm` to log each prefill chunk, each
 50-token decode boundary, and the final decode remainder. Each line includes the
@@ -2098,15 +2110,8 @@ Compare greedy AR/speculative token traces and repeat each sampled mode with the
 same seed. Mix EOS and token-limit stops rather than testing only fixed-length
 generation. This is a session/replay check, not a capability or distribution test.
 
-2026-09-19: six-turn greedy AR/speculative traces matched for DS4/DSpark,
+2026-09-19: six-turn greedy AR/speculative traces matched for
 Flash-Next/MTP and Qwen27B Q4/Q8 with the Q4 DFlash2 draft. Speculative runs
 repeated exactly at temperature 0.6, seed 7, with a 32-token turn limit.
 Two simultaneous Qwen27B Q4/DFlash2 HTTP conversations also retained independent
 facts through six turns, with streaming and memory-cache reuse.
-
-DSpark's short boundary check is available without the complete serving suite:
-
-```sh
-# Set GUFO_DEEPSEEK_V4_FLASH_MODEL and GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL first.
-nix develop -c build/gpu-test/tests/models/deepseek_v4_flash/ds4_serving_test --dspark-eos
-```

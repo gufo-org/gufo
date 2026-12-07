@@ -25,6 +25,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
+#include "src/families/qwen/qwen4exp_engine/dflash2_checkpoint.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
@@ -301,12 +302,15 @@ public:
     // lifetime is an exact process-local identity; durable caches still
     // require the validated full artifact fingerprints below.
     if (!artifact_fingerprint.empty()) {
+      // A DFlash2 drafter's identity arrives as the draft fingerprint.
+      const bool dflash2 = !use_mtp_ && model_->HasDflash2();
       component_identity_ = Qwen4expCompatibilityIdentity(
           model_->traits(), artifact_fingerprint,
           use_mtp_ ? mtp_fingerprint : std::string{}, use_mtp_, max_context_,
           max_draft_tokens_, model_->DecodeConcurrency(),
           models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
-          artifact_scheme, draft_scheme);
+          artifact_scheme, draft_scheme,
+          dflash2 ? mtp_fingerprint : std::string{}, draft_scheme);
     } else {
       component_identity_ = Qwen4expProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
@@ -992,6 +996,20 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   if (!options.disk_cache.directory.empty() &&
       !fingerprints(*model, use_mtp, &ids, error))
     return nullptr;
+  // Cached states hold the drafter's context window, which its weights
+  // encode: a DFlash2 disk cache is keyed by the drafter artifact too.
+  if (!options.disk_cache.directory.empty() && use_dflash &&
+      ids.draft.empty()) {
+    try {
+      ids.draft = Dflash2ArtifactIdentity(options.speculative.draft_model_path,
+                                          &ids.draft_scheme);
+    } catch (const std::exception& e) {
+      if (error)
+        *error =
+            name + " DFlash2 disk cache fingerprinting failed: " + e.what();
+      return nullptr;
+    }
+  }
   return CreateQwen4expTextRunner(std::move(model), max_context,
                                   options.speculative, ids.model, ids.draft,
                                   ids.model_scheme, ids.draft_scheme);

@@ -140,7 +140,7 @@ impl Fft {
         }
         // q = 1: the four butterflies of each 16 values, with the four
         // inputs of one butterfly gathered into the lanes.
-        for (r, i) in re.chunks_exact_mut(16).zip(im.chunks_exact_mut(16)) {
+        for (r, i) in re.as_chunks_mut::<16>().0.iter_mut().zip(im.as_chunks_mut::<16>().0) {
             let g = |s: &[f32], k: usize| -> V { std::array::from_fn(|l| s[4 * l + k]) };
             let (ar, br, cr, dr) = (g(r, 0), g(r, 1), g(r, 2), g(r, 3));
             let (ai, bi, ci, di) = (g(i, 0), g(i, 1), g(i, 2), g(i, 3));
@@ -165,7 +165,7 @@ impl Fft {
     /// (decimation in time), in natural order.
     pub(crate) fn inverse(&self, re: &mut [f32], im: &mut [f32]) {
         assert!(re.len() == self.n && im.len() == self.n);
-        for (r, i) in re.chunks_exact_mut(16).zip(im.chunks_exact_mut(16)) {
+        for (r, i) in re.as_chunks_mut::<16>().0.iter_mut().zip(im.as_chunks_mut::<16>().0) {
             let g = |s: &[f32], k: usize| -> V { std::array::from_fn(|l| s[4 * l + k]) };
             let (v0r, v1r, v2r, v3r) = (g(r, 0), g(r, 1), g(r, 2), g(r, 3));
             let (v0i, v1i, v2i, v3i) = (g(i, 0), g(i, 1), g(i, 2), g(i, 3));

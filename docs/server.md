@@ -206,10 +206,10 @@ buckets run from 1 ms to 1,200 s. `/slots` shows what each session is doing,
 `POST /apply-template` the prompt a chat request becomes.
 See the [GPUStack Grafana setup](../examples/gpustack/README.md) for model dashboards and [troubleshooting](troubleshooting.md) for logs.
 
-`gufo serve embedding`, `asr` and `rerank` answer `/metrics` with
-`gufo_embedding_*`, `gufo_asr_*` or `gufo_rerank_*` families instead of the
-llama-server ones: outcomes, latency, requests in flight and work done. Only
-calls that reach the service count. [Internals](internal/server.md) has all.
+`gufo serve embedding`, `asr` and `rerank` answer `/metrics` with `gufo_embedding_*`,
+`gufo_asr_*` or `gufo_rerank_*` families instead of the llama-server ones: outcomes,
+latency, queue wait, requests in flight and work done. Only calls that reach the
+service count. [Internals](internal/server.md) has all.
 
 ## llama-swap
 

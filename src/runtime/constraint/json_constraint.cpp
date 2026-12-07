@@ -2403,8 +2403,7 @@ ToolSchemaValidation ValidateToolSchema(const json::Value& schema,
 }  // namespace
 
 const JsonConstraint::ToolSyntax& JsonConstraint::Syntax(ToolFormat format) {
-  // Native envelope/typed-parameter approach: llama.cpp common/parsers/
-  // qwen3-coder.cpp and deepseek.cpp at
+  // Native envelope approach: llama.cpp common/parsers/qwen3-coder.cpp at
   // 6a2743f028f78bfb88a7189607b49bde30df3769.
   static const ToolSyntax qwen{
       .open = "<tool_call>",
@@ -2420,26 +2419,8 @@ const JsonConstraint::ToolSyntax& JsonConstraint::Syntax(ToolFormat format) {
           },
       .reasoning_header = true,
   };
-  static const ToolSyntax deepseek{
-      .open = "<｜DSML｜tool_calls>",
-      .name_prefix = "\n<｜DSML｜invoke name=\"",
-      .name_suffix = "\">\n",
-      .close = "</｜DSML｜invoke>",
-      .block_close = "\n</｜DSML｜tool_calls>",
-      .tagged =
-          TaggedArguments{
-              .parameter_open = "<｜DSML｜parameter name=\"",
-              .raw_value_open = "\" string=\"true\">",
-              .typed_value_open = "\" string=\"false\">",
-              .value_close = "</｜DSML｜parameter>",
-              .parameter_separator = "\n",
-          },
-      .reasoning_header = true,
-  };
   if (format == ToolFormat::kQwen)
     return qwen;
-  if (format == ToolFormat::kDeepSeek)
-    return deepseek;
   throw std::invalid_argument("the JSON tool format has no native syntax");
 }
 

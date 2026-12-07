@@ -59,6 +59,15 @@ impl<'a> Cursor<'a> {
         self.next < self.penalties.len() && (self.penalties[self.next].token as usize) < end
     }
 
+    /// The penalties in `[begin, end)`, without consuming them; later calls
+    /// start at `begin`.
+    #[inline]
+    pub fn within(&mut self, begin: usize, end: usize) -> &'a [GufoSamplingPenalty] {
+        self.advance(begin);
+        let rest = &self.penalties[self.next..];
+        &rest[..rest.iter().take_while(|penalty| (penalty.token as usize) < end).count()]
+    }
+
     /// The penalty of `index`, if any; indices must not decrease.
     #[inline]
     pub fn at(&mut self, index: usize) -> Option<&'a GufoSamplingPenalty> {
@@ -119,6 +128,8 @@ mod tests {
         let mut cursor = Cursor::new(&penalties);
         assert!(cursor.any_in(0, 2));
         assert!(!cursor.any_in(6, 64));
+        assert_eq!(cursor.within(6, 65).len(), 1);
+        assert!(cursor.within(6, 64).is_empty());
         let mut cursor = Cursor::new(&penalties);
         for index in 0..70 {
             let logit = index as f32 - 30.0;

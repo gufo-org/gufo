@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Join llama.cpp and gufo verdicts into tests/fixtures/llama_cpp_tool_grammar.json.
 
-Usage: golden.py DIR LLAMA_REVISION OUTPUT. DIR holds cases_{qwen,deepseek}.tsv,
-llama_{qwen,deepseek}.tsv (llama_probe) and gufo_{qwen,deepseek}.tsv
-(gufo_probe ... required). Every disagreement must match a reviewed reason.
+Usage: golden.py DIR LLAMA_REVISION OUTPUT. DIR holds cases_qwen.tsv,
+llama_qwen.tsv (llama_probe) and gufo_qwen.tsv (gufo_probe ... required). Every disagreement must match a reviewed reason.
 """
 
 from collections import Counter
@@ -26,7 +25,7 @@ def verdicts(path, llama):
             d[(x[0], x[1])] = (x[-1].split("=")[1] if llama else x[2]) == "yes"
     return d
 rows, unexplained = [], []
-for fmt in ("qwen", "deepseek"):
+for fmt in ("qwen",):
     cfile, lfile, gfile = f"cases_{fmt}.tsv", f"llama_{fmt}.tsv", f"gufo_{fmt}.tsv"
     cs, ll, gg = cases(f"{S}/{cfile}"), verdicts(f"{S}/{lfile}", True), verdicts(f"{S}/{gfile}", False)
     for label, (schema, cands) in cs.items():
@@ -57,21 +56,13 @@ for fmt in ("qwen", "deepseek"):
                     note = "gufo enforces string const/enum/length, as its native path did before"
                 elif not gv and lv and prop == "const_tag":
                     note = "gufo enforces the string const, as its native path did before"
-                elif fmt == "deepseek" and gv and not lv and cls == "undeclared":
-                    note = "DeepSeek string flag carries wildcard parameters on open roots, as before"
-                elif fmt == "deepseek" and gv and not lv and label in ("root_if_then", "root_oneof", "root_allof"):
-                    note = "DeepSeek open root admits wildcard parameters, as before"
-                elif fmt == "deepseek" and gv and not lv and prop in ("one_of", "str_null", "untyped", "not_null"):
-                    note = "DeepSeek also admits the typed string=\"false\" form, as before"
-                elif fmt == "deepseek" and gv and not lv and prop in ("all_of_int", "int_empty"):
-                    note = "llama.cpp's grammar rejects this schema-valid value"
                 else:
                     unexplained.append((fmt, label, cls, lv, gv))
             rows.append({"format": fmt, "case": label, "parameters": json.loads(schema), "output": text,
                          "class": cls, "llama_cpp": lv, "gufo": gv, **({"difference": note} if note else {})})
 assert not unexplained, unexplained
-fixture = {"source": f"llama.cpp {revision} common/parsers/qwen3-coder.cpp and deepseek.cpp, tool_choice required; "
-           "verdicts from its GBNF grammar engine (Qwen3.8 Flash-Next and DeepSeek V4 Flash templates)",
+fixture = {"source": f"llama.cpp {revision} common/parsers/qwen3-coder.cpp, tool_choice required; "
+           "verdicts from its GBNF grammar engine (Qwen3.8 Flash-Next template)",
            "rows": rows}
 with open(output, "w") as out:
     # One row per line keeps the fixture reviewable.

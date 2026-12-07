@@ -18,6 +18,7 @@
 #include <new>
 #include <numeric>
 #include <optional>
+#include <random>
 #include <semaphore>
 #include <span>
 #include <sstream>
@@ -4341,8 +4342,7 @@ void TestTokenLogprobs() {
 #if defined(ENGINE_ENABLE_HIP)
 void TestBackendPreservesModelSamplingPreset() {
   using gufo::sampling::TextModelPreset;
-  for (const auto preset :
-       {TextModelPreset::kQwen38, TextModelPreset::kDeepSeekV4Flash}) {
+  for (const auto preset : {TextModelPreset::kQwen38}) {
     auto control = std::make_shared<FakeControl>();
     control->sampling_preset = preset;
     gufo::server::InferenceBackend backend;
@@ -4497,6 +4497,164 @@ void TestSharedStateWaitsInOrder() {
   Expect(gufo::mem::StateLedger::Process().ChargedBytes() == 0 &&
              gufo::mem::StateLedger::Process().PromiseCap() == 0,
          "sessions return their charges and the cap ends with the pool");
+}
+
+// Reproduces #1673: with sessions_share_state active and RAM cache off, a
+// conversation whose live frontier already exceeds half of the shared cap
+// admits its next turn without deadlocking in state_wait, and an uncached
+// request on the same prefix reclaims the unused frontier.
+void TestSharedStateContinuesOverHalfCapFrontier() {
+  constexpr std::size_t kPage = gufo::mem::kPageBytes;
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 16384;  // 16 pages at full context
+  control->shared_full_sessions = 1;
+  control->snapshots = true;
+  auto scheduler = MakeScheduler(control, 3, /*ram_cache_bytes=*/0);
+  const auto shared = scheduler->SharedStateSnapshot();
+  Expect(shared && shared->shared_bytes == 16 * kPage,
+         "three sessions share one 16-page full context");
+
+  auto prompt1 = LabeledPrompt(40, 10000);
+  const auto r1 = scheduler->Submit(prompt1, 1, 0.0F).Wait();
+  Expect(!r1.cancelled && r1.tokens.size() == 1,
+         "turn 1 completes at 10,001 tokens (>50% of 16-page cap)");
+
+  auto prompt2 = prompt1;
+  prompt2.push_back(r1.tokens[0]);
+  for (int i = 0; i < 200; ++i)
+    prompt2.push_back(500 + i);
+  const auto r2 = scheduler->Submit(prompt2, 1, 0.0F).Wait();
+  Expect(!r2.cancelled && r2.tokens.size() == 1 &&
+             r2.cached_prompt_tokens == prompt1.size() + 1,
+         "turn 2 continues turn 1's live frontier without deadlocking");
+  const auto mid = scheduler->SharedStateSnapshot();
+  Expect(mid && mid->waits == 0,
+         "continuing an over-half-cap idle frontier needs zero state_waits");
+
+  // Two concurrent continuations behind a held request: the first takes the
+  // frontier once the holder finishes, and the second waits then runs cleanly.
+  control->block_prefill_label = 41;
+  auto hold = scheduler->Submit(LabeledPrompt(41, 6000), 1, 0.0F);
+  control->WaitForPrefill(41);
+  auto prompt3 = prompt2;
+  prompt3.push_back(r2.tokens[0]);
+  for (int i = 0; i < 200; ++i)
+    prompt3.push_back(800 + i);
+  auto w1 = scheduler->Submit(prompt3, 1, 0.0F);
+  auto w2 = scheduler->Submit(prompt3, 1, 0.0F);
+  control->ReleasePrefill();
+  const auto rh = hold.Wait();
+  const auto rw1 = w1.Wait();
+  const auto rw2 = w2.Wait();
+  Expect(!rh.cancelled && !rw1.cancelled && !rw2.cancelled &&
+             rw1.tokens.size() == 1 && rw2.tokens.size() == 1,
+         "queued over-half-cap continuations drain without deadlock");
+
+  // With cache_prompt=false on the same long prompt, ReclaimState drops the
+  // unused live frontier instead of protecting it forever.
+  TextGenerationScheduler::RequestMetadata uncached{};
+  uncached.cache_prompt = false;
+  const auto r3 =
+      scheduler->Submit(prompt3, 1, 0.0F, {}, false, uncached).Wait();
+  Expect(!r3.cancelled && r3.tokens.size() == 1 && r3.cached_prompt_tokens == 0,
+         "cache_prompt=false reclaims an over-half-cap frontier");
+
+  scheduler.reset();
+  control->accounts.clear();
+  Expect(gufo::mem::StateLedger::Process().ChargedBytes() == 0 &&
+             gufo::mem::StateLedger::Process().PromiseCap() == 0,
+         "ledger returns to zero after over-half-cap continuation test");
+}
+
+// 1,000-step randomized property check across 4 sessions sharing 1.5x full
+// context (24 pages over 16,384-token sessions): mixes over-half-cap multi-turn
+// continuations, branches, cold prompts, cache_prompt=false requests, and
+// cancellations, asserting ledger conservation and zero deadlocks.
+void TestSharedStateRandomizedProperty() {
+  constexpr std::size_t kPage = gufo::mem::kPageBytes;
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 16384;
+  control->shared_fixed_bytes = 8 * kPage;
+  control->shared_full_sessions = 2;  // 2 * (16 + 8) - 4 * 8 = 16 pages cap
+  control->snapshots = true;
+  auto scheduler = MakeScheduler(control, 4, /*ram_cache_bytes=*/0);
+  const auto shared = scheduler->SharedStateSnapshot();
+  const std::size_t cap = gufo::mem::StateLedger::Process().PromiseCap();
+  Expect(shared && cap == 16 * kPage, "property test cap is 16 pages");
+
+  std::mt19937 rng(1673U);
+  std::vector<std::vector<TextRunnerToken>> histories;
+  struct InFlight {
+    TextGenerationScheduler::Request handle;
+    std::vector<TextRunnerToken> prompt;
+    bool cancelled{false};
+  };
+  std::vector<InFlight> inflight;
+
+  const auto drain_some = [&](std::size_t keep_max) {
+    while (inflight.size() > keep_max) {
+      Expect(gufo::mem::StateLedger::Process().ChargedBytes() <= cap,
+             "charged bytes never exceed PromiseCap during drain");
+      auto item = std::move(inflight.front());
+      inflight.erase(inflight.begin());
+      const auto res = item.handle.Wait();
+      Expect(gufo::mem::StateLedger::Process().ChargedBytes() <= cap,
+             "charged bytes never exceed PromiseCap after Wait");
+      if (!res.cancelled && !res.tokens.empty()) {
+        auto next = std::move(item.prompt);
+        next.insert(next.end(), res.tokens.begin(), res.tokens.end());
+        if (next.size() + 512 < 15500) {
+          if (histories.size() < 6)
+            histories.push_back(std::move(next));
+          else
+            histories[rng() % histories.size()] = std::move(next);
+        }
+      }
+    }
+  };
+
+  for (int step = 0; step < 1000; ++step) {
+    Expect(gufo::mem::StateLedger::Process().ChargedBytes() <= cap,
+           "charged bytes stay within PromiseCap before step");
+    const std::uint32_t mode = rng() % 10;
+    std::vector<TextRunnerToken> prompt;
+    TextGenerationScheduler::RequestMetadata meta{};
+    if (!histories.empty() && mode < 6) {
+      // Continue or branch an existing history (often >50% of the 16-page cap).
+      prompt = histories[rng() % histories.size()];
+      if (mode == 5 && prompt.size() > 2048)
+        prompt.resize(prompt.size() - 500);
+      const std::size_t extra = 64 + (rng() % 400);
+      for (std::size_t i = 0; i < extra && prompt.size() < 15800; ++i)
+        prompt.push_back(static_cast<TextRunnerToken>(2000 + step * 3 + i));
+      if (mode == 4)
+        meta.cache_prompt = false;
+    } else {
+      // Fresh cold prompt, half of them >50% of the 16-page cap (9..12 pages).
+      const std::size_t len =
+          (mode >= 8) ? (9200 + (rng() % 3000)) : (512 + (rng() % 4000));
+      prompt =
+          LabeledPrompt(static_cast<TextRunnerToken>(100 + (step % 500)), len);
+      if (mode == 7)
+        meta.cache_prompt = false;
+    }
+    const std::size_t max_new = 1 + (rng() % 4);
+    auto handle = scheduler->Submit(prompt, max_new, 0.0F, {}, false, meta);
+    bool cancel_now = (rng() % 7 == 0);
+    if (cancel_now)
+      handle.Cancel();
+    inflight.push_back({std::move(handle), std::move(prompt), cancel_now});
+    if ((rng() % 5 == 0) && !inflight.empty())
+      inflight[rng() % inflight.size()].handle.Cancel();
+    drain_some(3 + (rng() % 4));
+  }
+  drain_some(0);
+
+  scheduler.reset();
+  control->accounts.clear();
+  Expect(gufo::mem::StateLedger::Process().ChargedBytes() == 0 &&
+             gufo::mem::StateLedger::Process().PromiseCap() == 0,
+         "1,000-step property test leaves zero charged bytes");
 }
 
 // Two requests that each decode to the end of the context need more than
@@ -4796,6 +4954,8 @@ int main() {
   TestZeroPendingLimitsAdmitOnlyFreeSessions();
   TestMaximumPendingLimitsAdmitWithAFreeSession();
   TestSharedStateWaitsInOrder();
+  TestSharedStateContinuesOverHalfCapFrontier();
+  TestSharedStateRandomizedProperty();
   TestSharedStatePausesThenPreempts();
   TestRestoreCopiesRunBesideDecoders();
   TestPromptStateAdmissionBudget();

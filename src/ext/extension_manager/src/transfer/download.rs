@@ -782,10 +782,10 @@ impl<'a, D: Disk> Downloader<'a, D> {
             let job = &mut self.jobs[at];
             job.chunks[index].done = true;
             job.done += 1;
-            if let Ok(mut out) = job.out.lock() {
-                if let Some(file) = out.as_mut() {
-                    let _ = file.flush();
-                }
+            if let Ok(mut out) = job.out.lock()
+                && let Some(file) = out.as_mut()
+            {
+                let _ = file.flush();
             }
             self.save_progress(&self.jobs[at])?;
             let job = &self.jobs[at];

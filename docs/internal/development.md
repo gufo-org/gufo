@@ -89,7 +89,7 @@ are not launched through the cache.
 Build preset `pr` configures against `cpu-test` and runs the hosted contract
 target `check-pr`. Test presets: `cpu-test` (label `cpu`), `cpu-sanitizer`,
 `gpu-fast` (excludes `slow` and `external-model`), `gpu-full` (complete GPU
-tree), `deepseek-gpu` and `qwen-gpu-kernel-oracle`. Definitions live in
+tree) and `qwen-gpu-kernel-oracle`. Definitions live in
 [CMakePresets.json](../../CMakePresets.json).
 
 ### Options

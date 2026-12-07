@@ -53,11 +53,13 @@ public:
   /// Like `Embed`, for sequences that may hold images or audio. A call with an
   /// image or audio runs in a batch of its own, in arrival order. The first
   /// such call loads the vision tower in that batch, so a failed load fails
-  /// only that call.
+  /// only that call. `queue_ms`, when given, receives the call's time queued
+  /// behind other calls once it reaches the scheduler, whatever the outcome.
   [[nodiscard]] bool EmbedMultimodal(
       const std::vector<EncoderSequence>& sequences,
       std::vector<std::vector<float>>* embeddings, std::string* error = nullptr,
-      const std::function<bool()>& is_cancelled = {});
+      const std::function<bool()>& is_cancelled = {},
+      double* queue_ms = nullptr);
 
   static constexpr const char* kCancelledMessage =
       "embedding_gemma2: request cancelled";

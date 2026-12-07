@@ -33,9 +33,9 @@ Reasoning Defaults:
 
 Speculative:
       --speculative <MODE>     HTTP draft backend: dspark, dflash2, mtp, or off
-      --dflash-model <PATH>    Path to Qwen DFlash2 GGUF file
+      --dflash-model <PATH>    Path to the DFlash2 drafter
       --draft-policy <POLICY>  Deprecated and ignored: each model sets its draft length
-      --dspark-model <PATH>    Path to DeepSeek V4 Flash DSpark support GGUF file
+      --dspark-model <PATH>    Path to DeepSeek V4.1 Flash DSpark draft GGUF file
       --mtp-model <PATH>       Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). For Qwen4-35B-A3B with embedded MTP weights, pass the same GGUF as --model (the first shard if split).
   -d, --draft-tokens <N>       Deprecated and ignored: each model sets its draft length
       --min-draft-tokens <N>   Deprecated and ignored: each model sets its draft length

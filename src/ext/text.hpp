@@ -983,19 +983,18 @@ struct ScannedToolCall {
 /// the grammar that constrains calls and the parser that reads them back.
 ///
 /// Identity: `id` (or, when empty, BuiltinToolDialectId(format)). `json` and
-/// `qwen` are parsed by the host and cannot be registered; `deepseek` is the
-/// DeepSeek extension's registration. A TextModelRunner selects a dialect with
-/// ToolDialectId(), and that one identity drives both constrained generation
-/// and the buffered and streamed parsers of every OpenAI-compatible and
-/// Messages endpoint. Only the selected dialect's `markers` start calls; other
-/// dialects' markup is ordinary text.
+/// `qwen` are parsed by the host and cannot be registered. A TextModelRunner
+/// selects a dialect with ToolDialectId(), and that one identity drives both
+/// constrained generation and the buffered and streamed parsers of every
+/// OpenAI-compatible and Messages endpoint. Only the selected dialect's
+/// `markers` start calls; other dialects' markup is ordinary text.
 ///
 /// Grammar: `syntax` describes the native call syntax (JsonConstraint::
 /// ToolSyntax), compiled from each tool's JSON schema for tool_choice
 /// required/auto, strict and best-effort tools; a request that allows no calls
 /// (no tools or tool_choice none) after earlier calls admits text that never
 /// completes `syntax->open`, and is otherwise unconstrained. Without `syntax`,
-/// the built-in grammar of `format` (kQwen or kDeepSeek) is used.
+/// the built-in grammar of `format` (kQwen) is used.
 ///
 /// Parsing: `markers` open a call (each must contain '<' and `syntax->open`
 /// must be one of them); `reasoning_markers` are complete native call headers
@@ -1040,7 +1039,7 @@ struct ToolDialect {
   std::optional<sampling::JsonConstraint::ToolSyntax> syntax;
 };
 
-/// `json`, `qwen` or `deepseek`: the identity of a built-in format.
+/// `json` or `qwen`: the identity of a built-in format.
 [[nodiscard]] std::string_view BuiltinToolDialectId(
     sampling::JsonConstraint::ToolFormat format);
 

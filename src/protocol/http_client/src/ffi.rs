@@ -114,8 +114,8 @@ pub unsafe extern "C" fn gufo_http_fetch(
             headers: &pairs,
             body: body.ok_or(Error::InvalidRequest)?,
             connect_timeout: Duration::from_millis(request.connect_timeout_ms),
-            total_timeout: Some(Duration::from_millis(request.total_timeout_ms))
-                .filter(|_| request.total_timeout_ms > 0),
+            total_timeout: (request.total_timeout_ms > 0)
+                .then_some(Duration::from_millis(request.total_timeout_ms)),
             max_body_bytes: request.max_body_bytes,
             https_only: request.flags & HTTPS_ONLY != 0,
             direct: request.flags & DIRECT != 0,

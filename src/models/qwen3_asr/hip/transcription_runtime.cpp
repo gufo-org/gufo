@@ -154,10 +154,17 @@ struct TranscriptionHipRuntime::Impl {
     *result = {};
     const Clock::time_point total_begin = Clock::now();
     bool invalid_audio = false;
+    // Time blocked behind other requests at either gate, reported on every
+    // outcome.
+    double queue_ms = 0.0;
     try {
+      const auto admission_begin = Clock::now();
       auto admission = frontend_gate.Acquire(is_cancelled, error);
-      if (!admission)
+      queue_ms += Milliseconds(admission_begin, Clock::now());
+      if (!admission) {
+        result->timings.queue_ms = queue_ms;
         return false;
+      }
       if (request.wav.empty() == request.pcm16k.empty()) {
         throw std::invalid_argument(
             "Qwen3-ASR requires exactly one audio source");
@@ -245,7 +252,9 @@ struct TranscriptionHipRuntime::Impl {
         }
         result->prompt_tokens += prompt.size();
         CheckCancellation(is_cancelled);
+        const auto gpu_wait_begin = Clock::now();
         auto gpu_lease = gpu_gate.Acquire(is_cancelled, &phase_error);
+        queue_ms += Milliseconds(gpu_wait_begin, Clock::now());
         if (!gpu_lease)
           throw std::runtime_error(phase_error);
         const auto encoder_begin = Clock::now();
@@ -318,10 +327,12 @@ struct TranscriptionHipRuntime::Impl {
       }
       result->sample_rate = kAudioSampleRate;
       result->timings.total_ms = Milliseconds(total_begin, Clock::now());
+      result->timings.queue_ms = queue_ms;
       return true;
     } catch (const std::exception& exception) {
       *result = {};
       result->invalid_audio = invalid_audio;
+      result->timings.queue_ms = queue_ms;
       SetError(error, exception.what());
       return false;
     }

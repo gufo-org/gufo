@@ -117,7 +117,9 @@ impl<H: Host> Session<H> {
 /// Mono floats of little-endian PCM16.
 fn samples(bytes: &[u8]) -> Vec<f32> {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0)
         .collect()
 }

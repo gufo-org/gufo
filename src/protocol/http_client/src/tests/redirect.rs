@@ -71,10 +71,10 @@ fn origin() -> Fixture {
         if let Some((status, location)) = path.strip_prefix("/to").and_then(|r| r.split_once('/')) {
             return reply(status, &format!("Location: {location}\r\n"), "");
         }
-        if let Some(n) = path.strip_prefix("/hop/").and_then(|n| n.parse::<u32>().ok()) {
-            if n > 0 {
-                return reply("302", &format!("Location: /hop/{}\r\n", n - 1), "");
-            }
+        if let Some(n) = path.strip_prefix("/hop/").and_then(|n| n.parse::<u32>().ok())
+            && n > 0
+        {
+            return reply("302", &format!("Location: /hop/{}\r\n", n - 1), "");
         }
         match path.as_str() {
             "/bare" => reply("302", "", ""),

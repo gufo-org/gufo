@@ -236,8 +236,6 @@ std::string_view BuiltinToolDialectId(
   switch (format) {
     case Format::kQwen:
       return "qwen";
-    case Format::kDeepSeek:
-      return "deepseek";
     case Format::kJson:
       break;
   }

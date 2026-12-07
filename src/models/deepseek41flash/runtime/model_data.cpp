@@ -1803,9 +1803,9 @@ static void ds41_release_instance_lock(void) {
   g_ds41_lock.Release();
 }
 
-/* Refuse to start a second DeepSeek process (this engine or DeepSeek V4 Flash,
- * which takes the same lock). The model can map tens of GiB, so a stale
- * accidental second run is more dangerous than a normal CLI error. */
+/* Refuse to start a second DeepSeek V4.1 process. The model can map tens of
+ * GiB, so a stale accidental second run is more dangerous than a normal CLI
+ * error. */
 static void ds41_acquire_instance_lock(void) {
   const char* env_path = getenv("DS41_LOCK_FILE");
   const std::filesystem::path lock_path =

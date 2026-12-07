@@ -257,7 +257,7 @@ def main():
                         help="New report directory; existing results are never overwritten")
     parser.add_argument("--thinking-off-reasons", action="store_true",
                         help="The model still thinks with thinking off (tests/functional/thinking.py)")
-    parser.add_argument("--sampling-preset", choices=("qwen38", "deepseek4", "deepseek41", "provider"), required=True,
+    parser.add_argument("--sampling-preset", choices=("qwen38", "deepseek41", "provider"), required=True,
                         help="Expected text defaults; provider reads the served model's own from /props")
     parser.add_argument("--suite", action="append", choices=("all", *SUITES), required=True,
                         help="Repeat to select affected suites; use all for an explicit full run")

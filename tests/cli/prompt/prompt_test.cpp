@@ -212,9 +212,6 @@ void TestPresetFixtures() {
       {TextModelPreset::kQwen38, true, 1.0F, 0.95F, 20, 0.0F},
       {TextModelPreset::kQwen38, std::nullopt, 1.0F, 0.95F, 20, 0.0F},
       {TextModelPreset::kQwen38, false, 0.7F, 0.8F, 20, 1.5F},
-      {TextModelPreset::kDeepSeekV4Flash, true, 1.0F, 0.95F, 0, 0.0F},
-      {TextModelPreset::kDeepSeekV4Flash, std::nullopt, 1.0F, 0.95F, 0, 0.0F},
-      {TextModelPreset::kDeepSeekV4Flash, false, 1.0F, 0.95F, 0, 0.0F},
   };
   for (const auto& row : rows) {
     const auto r =

@@ -2,7 +2,7 @@
 // before the tier is wrapped in namespace qwen4exp_mmq. The tier's own includes
 // then hit include guards, so its definitions land in the namespace while
 // the runtime headers stay global. The wrap keeps this copy from clashing
-// with the identical tier linked for DeepSeek V4 Flash.
+// with other vendored llama.cpp tiers linked into the same binary.
 #pragma once
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>

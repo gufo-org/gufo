@@ -210,6 +210,7 @@ public:
   struct StateTicket {
     std::size_t tokens{0};
     mem::StateReservation reservation;
+    std::shared_ptr<void> pinned_slot;
   };
   /// Runs a restore's copies, possibly on another thread, told how long they
   /// would stop the calling thread; see cache::RestoreCopyRunner.
@@ -260,7 +261,8 @@ public:
   /// in flight.
   [[nodiscard]] std::optional<StateTicket> ReserveState(
       std::size_t tokens, std::span<const TextRunnerToken> prompt,
-      const TextPromptContext* context);
+      const TextPromptContext* context, bool reuse_prompt = true,
+      std::size_t cache_prefix_tokens = static_cast<std::size_t>(-1));
   /// Raises a running request's claim to `tokens`, reclaiming idle
   /// sessions' state when short. False when it does not fit now.
   [[nodiscard]] bool ExtendState(Request& request, std::size_t tokens);

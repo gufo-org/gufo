@@ -417,7 +417,8 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     )?;
     field(host, HostField::StopSequences, 0, body.get("stop_sequences"))?;
     draft.stream = Some(body.get("stream").and_then(Value::as_bool) == Some(true));
-    if let Some(model) = body.get("model").and_then(Value::as_str) {
+    // An empty name is answered under the primary name, as a missing one is.
+    if let Some(model) = body.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
         draft.model = Some(copy(model)?);
     }
     Ok(draft)

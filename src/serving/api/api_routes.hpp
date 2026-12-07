@@ -44,7 +44,8 @@ struct HttpRequest {
   std::vector<std::pair<std::string, std::string>> headers;
   TextGenerationBackend::CancellationCheck is_cancelled;
   std::string request_id{};
-  /// Transport-derived peer address, never read from client headers.
+  /// Client address: the socket peer, or for a loopback peer the client a
+  /// local proxy named in X-Forwarded-For (src/protocol/http_server).
   std::string client_id{"anonymous"};
 
   /// URL-decoded value of a query param, or "" if absent.

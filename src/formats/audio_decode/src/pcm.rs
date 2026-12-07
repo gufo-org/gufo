@@ -57,19 +57,27 @@ impl Pcm {
         out.clear();
         match self {
             Self::S16 => out.extend(
-                data.chunks_exact(2)
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0),
             ),
             // The arithmetic shift sign-extends the 24-bit value.
-            Self::S24 => out
-                .extend(data.chunks_exact(3).map(|b| {
-                    (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0
-                })),
-            Self::S32 => out.extend(data.chunks_exact(4).map(|b| {
+            Self::S24 => out.extend(
+                data.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0),
+            ),
+            Self::S32 => out.extend(data.as_chunks::<4>().0.iter().map(|b| {
                 (f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 2_147_483_648.0) as f32
             })),
-            Self::F32 => out
-                .extend(data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))),
+            Self::F32 => out.extend(
+                data.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+            ),
             Self::ALaw => {
                 out.extend(data.iter().map(|&b| f32::from(ALAW[usize::from(b)]) / 32_768.0))
             }
