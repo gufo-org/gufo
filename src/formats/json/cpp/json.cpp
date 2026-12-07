@@ -17,13 +17,12 @@
 namespace gufo::json {
 namespace detail {
 
-// Builds the Value tree from the parser's events, each value in place: a key
-// adds its member at once, and open arrays and objects stay on a stack until
-// their end event. A container's address holds while it is open, since only
-// the innermost one grows. The Rust parser reports a well-formed sequence;
-// assertions check it in test builds.
+// Builds the Value tree in place. A key appends a member to the current
+// object. Only the innermost container grows, so pointers to its ancestors
+// stay valid until it closes.
 struct Parser {
-  std::vector<Value*> open;
+  Value* current = nullptr;
+  std::vector<Value*> parents;
   Value root;
   std::string reason;
   core::ffi::CallbackFailure failure;
@@ -35,9 +34,9 @@ struct Parser {
   // Where the next value goes: the root, the newest member of the innermost
   // object, or a new item of the innermost array.
   Value& Next() {
-    if (open.empty())
+    if (!current)
       return root;
-    Value& parent = *open.back();
+    Value& parent = *current;
     if (parent.type_ == Value::Type::kObject) {
       assert(!parent.obj_.empty());
       return parent.obj_.back().second;
@@ -71,8 +70,8 @@ struct Parser {
         return;
       }
       case GUFO_JSON_KEY:
-        assert(!open.empty() && open.back()->type_ == Value::Type::kObject);
-        open.back()->obj_.emplace_back(std::string(Text(event)), Value());
+        assert(current && current->type_ == Value::Type::kObject);
+        current->obj_.emplace_back(std::string(Text(event)), Value());
         return;
       case GUFO_JSON_BEGIN_ARRAY:
       case GUFO_JSON_BEGIN_OBJECT: {
@@ -80,12 +79,19 @@ struct Parser {
         value.type_ = event.kind == GUFO_JSON_BEGIN_ARRAY
                           ? Value::Type::kArray
                           : Value::Type::kObject;
-        open.push_back(&value);
+        if (current)
+          parents.push_back(current);
+        current = &value;
         return;
       }
       case GUFO_JSON_END:
-        assert(!open.empty());
-        open.pop_back();
+        assert(current);
+        if (parents.empty()) {
+          current = nullptr;
+        } else {
+          current = parents.back();
+          parents.pop_back();
+        }
         return;
     }
     throw std::logic_error("unknown JSON parser event");
@@ -115,7 +121,7 @@ Value parse(std::string_view text) {
   parser.failure.Rethrow();
   switch (status) {
     case GUFO_JSON_COMPLETE:
-      assert(parser.open.empty());
+      assert(!parser.current);
       return std::move(parser.root);
     case GUFO_JSON_REJECTED:
       throw std::runtime_error("JSON parse error: " + parser.reason);
