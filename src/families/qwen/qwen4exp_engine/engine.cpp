@@ -1221,6 +1221,124 @@ bool Session::SyncImpl(
   return ok;
 }
 
+bool Session::BatchPrefillEligible() const noexcept {
+  return !D2Enabled() && (valid_ || tokens_.empty());
+}
+
+std::size_t Session::BatchPrefillRows(std::size_t remaining,
+                                      std::size_t capacity) const {
+  if (remaining == 0 || capacity == 0)
+    return 0;
+  std::size_t n = std::min(capacity, remaining);
+  const std::size_t ratio =
+      std::max<std::uint32_t>(1, model_->config().compress_ratio);
+  // A following pass starts on a selection block (WmmaCausalAttention).
+  if (n < remaining) {
+    const std::size_t end = tokens_.size() + n;
+    if (end % ratio != 0 && n > end % ratio)
+      n -= end % ratio;
+  }
+  return n;
+}
+
+bool Session::BeginBatchPrefill(std::string* error_msg) {
+  if (continuation_hooks_)
+    continuation_hooks_->BeforeExecution();
+  lookup_.BeginRequest();
+  copy_rows_ = 0;
+  copy_streak_ = 0;
+  copy_trust_ = 1.0F;
+  ResetSampledDraftPolicy();
+  if (!valid_)
+    Reset();
+  if (session_->position() != tokens_.size()) {
+    AssignError(error_msg,
+                "batched prefill frontier does not match the session");
+    return false;
+  }
+  return true;
+}
+
+void Session::EndBatchPrefill(std::span<const std::int32_t> rows) {
+  const std::size_t kept =
+      std::min<std::size_t>(rows.size(), model_->executor_->max_speculative());
+  hidden_base_ =
+      static_cast<std::uint32_t>(tokens_.size() + rows.size() - kept);
+  tokens_.insert(tokens_.end(), rows.begin(), rows.end());
+  valid_ = true;
+}
+
+bool Session::PrefillBatch(std::span<PrefillShare> shares,
+                           std::string* error_msg) {
+  constexpr std::size_t kMaxShares = 8;
+  if (shares.empty() || shares.size() > kMaxShares) {
+    AssignError(error_msg, "a shared prefill pass takes 1..8 sessions");
+    return false;
+  }
+  Model* model = nullptr;
+  std::size_t capacity = 0;
+  for (auto& share : shares) {
+    Session* session = share.session;
+    if (session == nullptr) {
+      AssignError(error_msg, "shared prefill has a null session");
+      return false;
+    }
+    if (model == nullptr) {
+      model = session->model_.get();
+      capacity = model->executor_->pass_rows();
+    } else if (session->model_.get() != model) {
+      AssignError(error_msg, "shared prefill spans two models");
+      return false;
+    }
+    if (share.pending.empty() || share.logits == nullptr) {
+      AssignError(error_msg, "shared prefill share has no rows or logits");
+      return false;
+    }
+    if (!session->BatchPrefillEligible()) {
+      AssignError(error_msg, "session cannot join a shared prefill pass");
+      return false;
+    }
+  }
+  // Size every share before feeding anything: a pass that does not fit
+  // leaves all the sessions where they were.
+  std::size_t rows = 0;
+  for (auto& share : shares) {
+    const std::size_t left = capacity - std::min(rows, capacity);
+    const std::size_t n =
+        share.session->BatchPrefillRows(share.pending.size(), left);
+    if (n == 0) {
+      AssignError(error_msg, "shared prefill exceeds the pass width");
+      return false;
+    }
+    share.consumed = n;
+    rows += n;
+  }
+  if (rows > model->executor_->narrow_batch())
+    (void)model->executor_->AcquireWidePasses();
+  rocm::Executor& exec = *model->executor_;
+  for (auto& share : shares) {
+    Session& session = *share.session;
+    if (!session.BeginBatchPrefill(error_msg))
+      return false;
+    if (exec.DynamicYarn() &&
+        !exec.SetYarnFactor(
+            *session.session_,
+            exec.YarnLevelFor(session.tokens_.size() + share.consumed),
+            error_msg))
+      return false;
+  }
+  std::vector<rocm::Executor::PrefillItem> items;
+  items.reserve(shares.size());
+  for (auto& share : shares)
+    items.push_back({share.session->session_.get(),
+                     share.pending.first(share.consumed), share.logits});
+  if (!exec.ForwardPrefillBatch(items, error_msg))
+    return false;
+  for (auto& share : shares)
+    share.session->EndBatchPrefill(share.pending.first(share.consumed));
+  return true;
+}
+
 bool Session::Evaluate(std::int32_t token, std::string* error_msg) {
   model_->ReleaseWidePasses();
   if (continuation_hooks_)

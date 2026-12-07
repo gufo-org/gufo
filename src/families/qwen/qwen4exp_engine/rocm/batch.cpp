@@ -8,6 +8,7 @@
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
@@ -19,7 +20,7 @@ constexpr std::uint32_t kDecodeRows = 8;
 static_assert(kBatchSessions * kDecodeRows <= Executor::kHookParkedRows,
               "a batched decode inside a layer hook must fit the parked rows");
 
-bool UnpaddedQ8(std::uint32_t k) noexcept {
+bool BatchUnpaddedQ8(std::uint32_t k) noexcept {
   return k % 32 == 0 &&
          qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(k)) == k / 32 * 36;
 }
@@ -133,9 +134,16 @@ Executor::Scratch Executor::RowScratch(const Scratch& b, std::uint32_t offset,
 }
 
 void Executor::UseScratch(const Scratch& scratch) const {
+  // The narrowed-input caches describe s_.x_half and s_.x_q8t, which a row
+  // view keeps (it offsets only the row-indexed buffers), so switching rows
+  // must not retire them: a fused mixer that writes x_half and skips `mixed`
+  // has no other copy, and re-narrowing would read the stale F32 rows. Only
+  // a different allocation invalidates them.
+  if (scratch.x_half != s_.x_half)
+    half_src_ = nullptr;
+  if (scratch.x_q8t != s_.x_q8t)
+    q8t_src_ = nullptr;
   s_ = scratch;
-  q8t_src_ = nullptr;
-  half_src_ = nullptr;
   xn_half_ = false;
   moe_pending_ = false;
 }
@@ -202,7 +210,7 @@ bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
   q8t_src_ = nullptr;
   half_src_ = nullptr;
   void* mixed_q8 = nullptr;
-  if (UnpaddedQ8(c.hidden_size)) {
+  if (BatchUnpaddedQ8(c.hidden_size)) {
     if (rows <= kDecodeRows) {
       mixed_q8 = s_.mixed_q8_1;
     } else if (!separate_inject) {
@@ -236,7 +244,7 @@ void Executor::CombineBatch(float* res, const float* gamma,
   const auto& c = config();
   DropReadyQ8();
   q8t_src_ = nullptr;
-  if (gamma != nullptr && UnpaddedQ8(c.HcDim())) {
+  if (gamma != nullptr && BatchUnpaddedQ8(c.HcDim())) {
     if (rows <= kDecodeRows &&
         HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
                       s_.xn_q8_1, rows, c.hidden_size, c.hc_count, c.rms_eps,
@@ -1518,6 +1526,284 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   }
   batch_rows_ = rows;
   wide_rows_ = wide ? rows : 0;
+  return true;
+}
+
+bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
+                                   std::string* error) const {
+  const Config& c = config();
+  if (items.empty() || items.size() > kBatchSessions)
+    return Fail(error, "prefill batch must contain 1..8 sessions");
+  // The eager prefill path: no graph capture, no yield hook, no drafter.
+  if (hook_ || dflash2())
+    return Fail(error, "prefill batch does not take layer hooks or DFlash2");
+  PrefillPhase phase(true);
+  struct BatchScope {
+    const Executor* executor;
+    ~BatchScope() { executor->prefill_batch_items_ = 0; }
+  } batch_scope{this};
+  prefill_batch_items_ = static_cast<std::uint32_t>(items.size());
+  selected_logits_ = nullptr;
+  wide_rows_ = 0;
+  DropReadyQ8();
+  std::array<std::uint32_t, kBatchSessions> offsets{};
+  std::array<bool, kBatchSessions> sparse{};
+  std::array<std::uint32_t, kBatchSessions> complete{};
+  std::uint32_t rows = 0;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const auto& item = items[i];
+    if (item.session == nullptr)
+      return Fail(error, "prefill batch has a null session");
+    auto& session = *item.session;
+    const auto n = static_cast<std::uint32_t>(item.tokens.size());
+    if (session.owner_ != this || n == 0 || n > pass_rows() ||
+        item.logits == nullptr || session.mtp_enabled_ ||
+        session.position_ + n > session.max_context_)
+      return Fail(error, "invalid session or span in prefill batch");
+    for (std::size_t j = 0; j < i; ++j)
+      if (items[j].session == item.session)
+        return Fail(error, "prefill batch repeats a session");
+    for (const auto token : item.tokens)
+      if (token < 0 || static_cast<std::uint32_t>(token) >= c.vocab_size)
+        return Fail(error, "token out of range");
+    offsets[i] = rows;
+    rows += n;
+    sparse[i] = c.compress_ratio > 0 && session.position_ + n > c.indexer_top_k;
+    complete[i] =
+        c.compress_ratio > 0 ? (session.position_ + n) / c.compress_ratio : 0;
+  }
+  if (rows > options_.max_batch)
+    return Fail(error, "prefill batch exceeds the pass width");
+  struct WidePassScope {
+    const Executor* executor;
+    bool wide;
+    ~WidePassScope() {
+      if (wide) {
+        executor->UseScratch(executor->narrow_s_);
+        executor->scratch_rows_ = executor->narrow_batch_;
+        executor->wide_pass_running_ = false;
+      }
+    }
+  } wide_scope{this, rows > narrow_batch_};
+  if (wide_scope.wide) {
+    wide_pass_running_ = true;
+    scratch_rows_ = options_.max_batch;
+    UseScratch(wide_s_);
+  }
+  const Scratch base = s_;
+  struct RestoreScratch {
+    const Executor* executor;
+    Scratch scratch;
+    ~RestoreScratch() { executor->UseScratch(scratch); }
+  } restore{this, base};
+  // The same BF16 residual policy as a serial wide prefill pass: each layer
+  // but the last may keep the residual as BF16, and the head reads F32.
+  struct Res16Scope {
+    const Executor* executor;
+    ~Res16Scope() {
+      executor->res16_ok_ = false;
+      executor->res16_live_ = false;
+    }
+  } res16_scope{this};
+  res16_live_ = false;
+  const bool res16_pass = options_.bf16_prefill_residual && base.res16 &&
+                          WidePrefill(rows) && wide_mixer_ &&
+                          !prompt_layer_hook_ && !reduce_output_hook_;
+  if (ple_pending_ && !WaitPle(error))
+    return false;
+  FinishPrefetch();
+  ngram_owners_.clear();
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const auto& item = items[i];
+    auto& session = *item.session;
+    const auto n = static_cast<std::uint32_t>(item.tokens.size());
+    if (session.Cancelled())
+      return Fail(error, "prefill batch has a cancelled session");
+    if (!EnsureKv(session, session.position_ + n, 0, error) ||
+        !MaterializeGdn(session, error))
+      return false;
+    try {
+      session.PreserveSnapshots(session.position_, session.mtp_.position);
+    } catch (...) {
+      throw;
+    }
+    if (session.continuation_hooks_)
+      session.continuation_hooks_->BeforeWrite(
+          false, session.position_, session.position_ + n, session.blocks_,
+          session.position_ + n > c.indexer_top_k
+              ? (session.position_ + n) / c.compress_ratio
+              : session.blocks_);
+    const Session::Control control{session.position_,
+                                   session.blocks_,
+                                   session.mtp_.position,
+                                   -1,
+                                   session.mtp_.blocks,
+                                   session.gdn_pending_.exchange(0),
+                                   {}};
+    if (!Check(
+            hipMemcpyAsync(session.control_, &control, sizeof(Session::Control),
+                           hipMemcpyHostToDevice, stream_),
+            error))
+      return false;
+    ++session.mutation_epoch_;
+    session.spec_base_ = session.position_;
+    session.spec_tokens_ = 0;
+    std::copy(item.tokens.begin(), item.tokens.end(),
+              tokens_host_ + offsets[i]);
+    if (c.ple_layer >= 0) {
+      ngram_owners_.push_back({n * c.ple_heads, &session.ngram_counters_});
+      for (std::size_t t = 0; t < item.tokens.size(); ++t)
+        HashNgramRows(
+            c, session.ngram_, item.tokens.subspan(t, 1),
+            std::span(host_rows_)
+                .subspan((offsets[i] + t) * c.ple_heads, c.ple_heads));
+    }
+  }
+  if (c.ple_layer >= 0) {
+    if (ngram_ == nullptr ||
+        !ngram_->StartRead(std::span(host_rows_).first(rows * c.ple_heads),
+                           std::span(host_emb_, static_cast<std::size_t>(rows) *
+                                                    c.PleEmbeddingDim()),
+                           ngram_owners_))
+      return Fail(error, "prefill batch n-gram read could not start");
+    ple_pending_ = true;
+  }
+  const auto body = [&]() -> bool {
+    if (!Check(hipMemcpyAsync(base.tokens, tokens_host_,
+                              rows * sizeof(std::int32_t),
+                              hipMemcpyHostToDevice, stream_),
+               error))
+      return false;
+    EmbedTokens(model_->token_embd().data, SmallType(model_->token_embd().type),
+                base.tokens, base.res, rows, c.hidden_size, c.hc_count,
+                stream_);
+    for (std::size_t i = 0; i < items.size(); ++i)
+      items[i].session->vision_input_.Inject(
+          base.res + std::size_t{offsets[i]} * c.HcDim(),
+          items[i].session->position_, items[i].tokens.size(), c.hidden_size,
+          c.hc_count, stream_);
+    const auto& layers = model_->layers();
+    bool normed = false;
+    for (std::uint32_t il = 0; il < c.num_layers; ++il) {
+      // The last layer's row windows and the head read F32 rows.
+      if (il + 1 == c.num_layers || c.IsPleLayer(il))
+        EnsureRes32(rows);
+      res16_ok_ = res16_pass && il + 1 < c.num_layers;
+      const DeviceLayer& l = layers[il];
+      if (c.IsPleLayer(il)) {
+        if (!WaitPle(error))
+          return false;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+          auto& session = *items[i].session;
+          const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
+          UseScratch(RowScratch(base, offsets[i]));
+          if (!Ple(l, session, n, s_.res, false, error, true))
+            return false;
+        }
+        UseScratch(base);
+      }
+      const auto& heads = l.heads;
+      const bool half_only = rows <= options_.max_batch && l.linear &&
+                             DenseF16Route(l.ssm_in, rows) &&
+                             l.ssm_alpha_beta.type == core::GgmlType::kF16 &&
+                             l.ssm_alpha_beta.cols == l.ssm_in.cols;
+      mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
+      const bool mixed_ok = HcMix(l.hc_attn, base.res, normed, base.mixed,
+                                  base.inject, rows, error, half_only);
+      mix_next_ = nullptr;
+      if (!mixed_ok)
+        return false;
+      for (std::size_t i = 0; i < items.size(); ++i) {
+        auto& session = *items[i].session;
+        const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
+        auto view = RowScratch(base, offsets[i], heads);
+        UseScratch(view);
+        UseYarn(session);
+        const auto pool = sparse[i] && complete[i] > session.blocks_
+                              ? complete[i] - session.blocks_
+                              : 0;
+        const bool ok =
+            l.linear
+                ? LinearAttention(l, session.linear_[il], s_.mixed,
+                                  s_.block_out, n, false, error, false, true)
+                : Attention(l, session.attention_[il], s_.mixed, s_.block_out,
+                            n, &session.control_->position,
+                            &session.control_->blocks, session.position_, pool,
+                            session.max_context_, sparse[i], error, false,
+                            false, true);
+        if (!ok)
+          return false;
+      }
+      UseScratch(base);
+      const float* next_norm =
+          il + 1 < c.num_layers
+              ? (c.IsPleLayer(il + 1) ? nullptr
+                                      : layers[il + 1].hc_attn.norm.f32())
+              : nullptr;
+      const float* next_inject = next_norm != nullptr
+                                     ? InjectWeights(layers[il + 1].hc_attn)
+                                     : nullptr;
+      defer_residual_ = stages_->MoeDefersEpilogue(StageCtx(&l, rows, error));
+      const bool no_f32 = prefill_phase && defer_residual_ &&
+                          rows <= options_.max_batch &&
+                          l.router.type == core::GgmlType::kF16 &&
+                          l.shexp_gate.type == core::GgmlType::kQ8_0 &&
+                          l.shexp_up.type == core::GgmlType::kQ8_0;
+      Combine(s_.res, l.hc_ffn.norm.f32(), rows, InjectWeights(l.hc_ffn),
+              &l.hc_ffn);
+      mix_next_ = &l.router;
+      const bool ffn_mixed = HcMix(l.hc_ffn, s_.res, true, s_.mixed, s_.inject,
+                                   rows, error, false, no_f32);
+      mix_next_ = nullptr;
+      moe_defer_ok_ = false;
+      const bool moe_ok =
+          ffn_mixed && Moe(l, s_.mixed, s_.block_out, rows, error);
+      if (!moe_ok) {
+        moe_vec_pending_ = false;
+        return false;
+      }
+      if (il + 1 < c.num_layers)
+        Prefetch(rows, &layers[il + 1].hc_attn.down, kPrefetchMixerBytes);
+      Combine(s_.res, next_norm, rows, next_inject,
+              il + 1 < c.num_layers ? &layers[il + 1].hc_attn : nullptr);
+      normed = next_norm != nullptr;
+    }
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
+      UseScratch(RowScratch(base, offsets[i] + n - 1));
+      PrefillPhase head_phase(false);
+      if (!HcMix(model_->hc_head(), s_.res, false, s_.mixed, nullptr, 1,
+                 error) ||
+          !Dense(model_->output(), s_.mixed, s_.logits, 1, error) ||
+          !Check(hipMemcpyAsync(
+                     logits_host_, s_.logits,
+                     static_cast<std::size_t>(c.vocab_size) * sizeof(float),
+                     hipMemcpyDeviceToHost, stream_),
+                 error) ||
+          !Check(hipStreamSynchronize(stream_), error))
+        return false;
+      std::copy_n(logits_host_, c.vocab_size, items[i].logits);
+    }
+    UseScratch(base);
+    return true;
+  };
+  bool ok = false;
+  try {
+    ok = body();
+  } catch (...) {
+    (void)hipStreamSynchronize(stream_);
+    throw;
+  }
+  if (!ok)
+    return false;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    auto& session = *items[i].session;
+    session.position_ += static_cast<std::uint32_t>(items[i].tokens.size());
+    if (sparse[i])
+      session.blocks_ = complete[i];
+    session.chain_spec_ = false;
+  }
+  batch_rows_ = rows;
   return true;
 }
 

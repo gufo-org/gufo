@@ -527,6 +527,21 @@ public:
   /// Logit rows remain in batch order until SelectBatchLogits is called.
   [[nodiscard]] bool ForwardBatch(std::span<const BatchItem> items,
                                   std::string* error_msg) const;
+  /// One request of a batched prefill pass: its tokens and the logits row
+  /// its caller wants for the last token.
+  struct PrefillItem {
+    Session* session;
+    std::span<const std::int32_t> tokens;
+    float* logits;
+  };
+  /// Runs one eager autoregressive prefill pass over several sessions at
+  /// once. Shared projections read their weights once for every row, while
+  /// attention, recurrent state, PLE and KV stay per session, each on its
+  /// own row range. Items take at most `pass_rows()` tokens each, their sum
+  /// at most `max_batch()`, and none may carry MTP, checkpoints or a
+  /// layer hook.
+  [[nodiscard]] bool ForwardPrefillBatch(std::span<const PrefillItem> items,
+                                         std::string* error_msg) const;
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
                                        float* logits,
                                        std::string* error_msg) const;
@@ -1229,6 +1244,11 @@ private:
   mutable std::uint32_t scratch_rows_{1};
   /// Set while a pass wider than narrow_batch_ is in flight.
   mutable bool wide_pass_running_{false};
+  /// Items in the running batched prefill pass. A consumer inside the pass
+  /// sees one item's rows, not the pass's, so a producer that would skip the
+  /// F32 `mixed` rows (the fused mixer's half_only/no_f32 routes) must write
+  /// them when more than one item shares the pass.
+  mutable std::uint32_t prefill_batch_items_{0};
   [[nodiscard]] Scratch RowScratch(const Scratch& base,
                                    std::uint32_t offset) const;
   /// The same view for rows whose GDN and attention activations have the

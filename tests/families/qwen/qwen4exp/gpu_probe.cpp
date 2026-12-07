@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -98,6 +99,197 @@ Stats Compare(const float* a, const float* b, std::size_t n) {
 
 }  // namespace
 
+/// Compares one batched prefill pass against serial prefill of the same
+/// chunks. Every chunk is prefixed serially into its session, as a served
+/// request arrives, and the pass under test covers the chunks only.
+int RunPrefillBatchProbe(q::rocm::Executor& executor,
+                         const gufo::tokenization::QwenTokenizer& tokenizer,
+                         std::uint32_t vocab, std::uint32_t context,
+                         std::uint32_t batch, std::uint32_t ref_width,
+                         const std::string& prompt, int chunks,
+                         std::size_t limit, std::string* error) {
+  std::vector<std::int32_t> tokens;
+  for (auto id : tokenizer.Encode(prompt))
+    tokens.push_back(static_cast<std::int32_t>(id));
+  if (limit != 0 && tokens.size() > limit)
+    tokens.resize(limit);
+  if (chunks < 1 || chunks > 8 ||
+      tokens.size() < static_cast<std::size_t>(chunks) * 8) {
+    std::fprintf(stderr,
+                 "--prefill-batch needs a prompt with 8 tokens per chunk\n");
+    return 2;
+  }
+  std::vector<std::size_t> bounds{0};
+  for (int k = 1; k <= chunks; ++k)
+    bounds.push_back(tokens.size() * static_cast<std::size_t>(k) / chunks);
+  const auto feed = [&](q::rocm::Session& session, std::size_t begin,
+                        std::size_t end, float* logits) {
+    for (std::size_t off = begin; off < end; off += ref_width) {
+      const std::size_t n = std::min<std::size_t>(ref_width, end - off);
+      const std::uint32_t rows = off + n == end ? 1 : 0;
+      if (!executor.Forward(
+              session, std::span<const std::int32_t>(tokens.data() + off, n),
+              rows, rows != 0 ? logits : nullptr,
+              q::rocm::Executor::ForwardMode::kPrefill, error))
+        return false;
+    }
+    return true;
+  };
+  std::vector<std::vector<float>> want(chunks, std::vector<float>(vocab));
+  for (int k = 0; k < chunks; ++k) {
+    auto session = executor.CreateSession(
+        gufo::core::SessionMode::kAutoregressive, context, error);
+    if (!session)
+      return 1;
+    if (!feed(*session, 0, bounds[k], nullptr) ||
+        !feed(*session, bounds[k], bounds[k + 1], want[k].data()))
+      return 1;
+  }
+  std::vector<std::vector<float>> got(chunks, std::vector<float>(vocab));
+  std::vector<std::unique_ptr<q::rocm::Session>> sessions;
+  std::vector<q::rocm::Executor::PrefillItem> items;
+  for (int k = 0; k < chunks; ++k) {
+    sessions.push_back(executor.CreateSession(
+        gufo::core::SessionMode::kAutoregressive, context, error));
+    if (!sessions.back())
+      return 1;
+    if (!feed(*sessions.back(), 0, bounds[k], nullptr))
+      return 1;
+    items.push_back({sessions.back().get(),
+                     std::span<const std::int32_t>(tokens.data() + bounds[k],
+                                                   bounds[k + 1] - bounds[k]),
+                     got[k].data()});
+  }
+  if (!executor.ForwardPrefillBatch(items, error)) {
+    std::fprintf(stderr, "prefill batch failed: %s\n", error->c_str());
+    return 1;
+  }
+  int failures = 0;
+  for (int k = 0; k < chunks; ++k) {
+    double sum = 0.0;
+    double worst = 0.0;
+    std::uint32_t amax_want = 0;
+    std::uint32_t amax_got = 0;
+    double norm = 0.0;
+    double dot = 0.0;
+    for (std::uint32_t v = 0; v < vocab; ++v) {
+      const double a = want[k][v];
+      const double b = got[k][v];
+      const double d = a - b;
+      sum += d * d;
+      worst = std::max(worst, std::fabs(d));
+      norm += a * a;
+      dot += a * b;
+      if (want[k][v] > want[k][amax_want])
+        amax_want = v;
+      if (got[k][v] > got[k][amax_got])
+        amax_got = v;
+    }
+    const auto rmse = std::sqrt(sum / vocab);
+    const auto cosine = dot / std::sqrt(norm * (norm + sum));
+    std::printf(
+        "chunk %d tokens=%zu positions=%zu..%zu rmse=%.6f max=%.4f "
+        "cosine=%.6f argmax=%u/%u %s\n",
+        k, bounds[k + 1] - bounds[k], bounds[k], bounds[k + 1], rmse, worst,
+        cosine, amax_want, amax_got, amax_want == amax_got ? "ok" : "MISMATCH");
+    if (amax_want != amax_got || rmse > 1e-3)
+      ++failures;
+  }
+  return failures == 0 ? 0 : 1;
+}
+
+/// Times one batched prefill pass against the same chunks prefilled serially,
+/// with session creation and the prefix outside both measurements.
+int RunPrefillBatchTiming(q::rocm::Executor& executor,
+                          const gufo::tokenization::QwenTokenizer& tokenizer,
+                          std::uint32_t vocab, std::uint32_t context,
+                          std::uint32_t batch, const std::string& prompt,
+                          int chunks, std::size_t limit, int reps,
+                          std::string* error) {
+  std::vector<std::int32_t> tokens;
+  for (auto id : tokenizer.Encode(prompt))
+    tokens.push_back(static_cast<std::int32_t>(id));
+  if (limit != 0 && tokens.size() > limit)
+    tokens.resize(limit);
+  if (chunks < 1 || chunks > 8 ||
+      tokens.size() < static_cast<std::size_t>(chunks) * 8) {
+    std::fprintf(stderr, "--prefill-time needs 8 tokens per chunk\n");
+    return 2;
+  }
+  std::vector<std::size_t> bounds{0};
+  for (int k = 1; k <= chunks; ++k)
+    bounds.push_back(tokens.size() * static_cast<std::size_t>(k) / chunks);
+  const auto feed = [&](q::rocm::Session& session, std::size_t begin,
+                        std::size_t end, float* logits) {
+    for (std::size_t off = begin; off < end; off += batch) {
+      const std::size_t n = std::min<std::size_t>(batch, end - off);
+      const std::uint32_t rows = off + n == end ? 1 : 0;
+      if (!executor.Forward(
+              session, std::span<const std::int32_t>(tokens.data() + off, n),
+              rows, rows != 0 ? logits : nullptr,
+              q::rocm::Executor::ForwardMode::kPrefill, error))
+        return false;
+    }
+    return true;
+  };
+  std::vector<float> logits(vocab);
+  double serial_ms = 0.0;
+  double batch_ms = 0.0;
+  for (int rep = 0; rep < reps; ++rep) {
+    std::vector<std::unique_ptr<q::rocm::Session>> sessions;
+    for (int k = 0; k < chunks; ++k) {
+      sessions.push_back(executor.CreateSession(
+          gufo::core::SessionMode::kAutoregressive, context, error));
+      if (!sessions.back())
+        return 1;
+      if (!feed(*sessions.back(), 0, bounds[k], nullptr))
+        return 1;
+    }
+    (void)hipDeviceSynchronize();
+    const auto serial_start = std::chrono::steady_clock::now();
+    for (int k = 0; k < chunks; ++k)
+      if (!feed(*sessions[k], bounds[k], bounds[k + 1], logits.data()))
+        return 1;
+    (void)hipDeviceSynchronize();
+    serial_ms += std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - serial_start)
+                     .count();
+    sessions.clear();
+    std::vector<q::rocm::Executor::PrefillItem> items;
+    for (int k = 0; k < chunks; ++k) {
+      sessions.push_back(executor.CreateSession(
+          gufo::core::SessionMode::kAutoregressive, context, error));
+      if (!sessions.back())
+        return 1;
+      if (!feed(*sessions.back(), 0, bounds[k], nullptr))
+        return 1;
+      items.push_back({sessions.back().get(),
+                       std::span<const std::int32_t>(tokens.data() + bounds[k],
+                                                     bounds[k + 1] - bounds[k]),
+                       logits.data()});
+    }
+    (void)hipDeviceSynchronize();
+    const auto batch_start = std::chrono::steady_clock::now();
+    if (!executor.ForwardPrefillBatch(items, error)) {
+      std::fprintf(stderr, "prefill batch failed: %s\n", error->c_str());
+      return 1;
+    }
+    (void)hipDeviceSynchronize();
+    batch_ms += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - batch_start)
+                    .count();
+  }
+  const double rows = static_cast<double>(tokens.size());
+  const double serial_avg = serial_ms / reps;
+  const double batch_avg = batch_ms / reps;
+  std::printf(
+      "chunks %d rows %.0f serial %.1f ms (%.0f tok/s) batched %.1f ms "
+      "(%.0f tok/s) speedup %.2fx\n",
+      chunks, rows, serial_avg, rows / (serial_avg / 1000.0), batch_avg,
+      rows / (batch_avg / 1000.0), serial_avg / batch_avg);
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::string model_path;
   std::string prompt = "The capital of France is";
@@ -117,6 +309,10 @@ int main(int argc, char** argv) {
   std::vector<std::uint32_t> cost_concurrencies;
   std::optional<std::uint32_t> cost_depth;
   std::uint32_t batch = 512;
+  int prefill_chunks = 0;
+  int prefill_time = 0;
+  std::uint32_t prefill_ref_width = 0;
+  std::size_t prefill_limit = 0;
   std::uint32_t context = 4096;
   float yarn_factor = 1.0F;
   for (int i = 1; i < argc; ++i) {
@@ -183,6 +379,42 @@ int main(int argc, char** argv) {
       decode |= arg == "--decode-file";
     } else if (arg == "--decode-ids") {
       decode_ids_path = next();
+    } else if (arg == "--prefill-tokens") {
+      const auto value = next();
+      const auto [end, ec] = std::from_chars(
+          value.data(), value.data() + value.size(), prefill_limit);
+      if (ec != std::errc{} || end != value.data() + value.size() ||
+          prefill_limit < 16) {
+        std::fprintf(stderr, "--prefill-tokens requires 16 or more\n");
+        return 2;
+      }
+    } else if (arg == "--prefill-time") {
+      const auto value = next();
+      const auto [end, ec] = std::from_chars(
+          value.data(), value.data() + value.size(), prefill_time);
+      if (ec != std::errc{} || end != value.data() + value.size() ||
+          prefill_time < 1 || prefill_time > 20) {
+        std::fprintf(stderr, "--prefill-time requires 1..20 reps\n");
+        return 2;
+      }
+    } else if (arg == "--prefill-ref-width") {
+      const auto value = next();
+      const auto [end, ec] = std::from_chars(
+          value.data(), value.data() + value.size(), prefill_ref_width);
+      if (ec != std::errc{} || end != value.data() + value.size() ||
+          prefill_ref_width < 1) {
+        std::fprintf(stderr, "--prefill-ref-width needs a positive width\n");
+        return 2;
+      }
+    } else if (arg == "--prefill-batch") {
+      const auto value = next();
+      const auto [end, ec] = std::from_chars(
+          value.data(), value.data() + value.size(), prefill_chunks);
+      if (ec != std::errc{} || end != value.data() + value.size() ||
+          prefill_chunks < 1 || prefill_chunks > 8) {
+        std::fprintf(stderr, "--prefill-batch requires 2..8 chunks\n");
+        return 2;
+      }
     } else if (arg == "--reference") {
       reference = true;
     } else if (arg == "--batch" || arg == "--context") {
@@ -372,6 +604,17 @@ int main(int argc, char** argv) {
   if (!executor) {
     std::fprintf(stderr, "executor failed: %s\n", error.c_str());
     return 1;
+  }
+  if (prefill_time > 0) {
+    return RunPrefillBatchTiming(*executor, *tokenizer, c.vocab_size, context,
+                                 batch, prompt, prefill_chunks, prefill_limit,
+                                 prefill_time, &error);
+  }
+  if (prefill_chunks > 0) {
+    return RunPrefillBatchProbe(
+        *executor, *tokenizer, c.vocab_size, context, batch,
+        prefill_ref_width == 0 ? batch : prefill_ref_width, prompt,
+        prefill_chunks, prefill_limit, &error);
   }
   if (cost_audit) {
     try {

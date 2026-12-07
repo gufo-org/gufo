@@ -291,3 +291,15 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
   target_link_libraries(qwen4_35b_a3b_gpu_probe PRIVATE
     gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
 endif()
+
+# Session::PrefillBatch (the scheduler's entry point) against Session::Sync.
+if (TARGET gufo_qwen4_35b_a3b_hip)
+  add_executable(qwen4_35b_a3b_prefill_batch_probe EXCLUDE_FROM_ALL
+    prefill_batch_probe.cpp)
+  target_compile_definitions(qwen4_35b_a3b_prefill_batch_probe PRIVATE
+    "QWEN4EXP_PROBE_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_PROBE_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""
+    QWEN4EXP_PROBE_MODEL_NS=gufo::models::qwen4_35b_a3b)
+  target_link_libraries(qwen4_35b_a3b_prefill_batch_probe PRIVATE
+    gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
+endif()

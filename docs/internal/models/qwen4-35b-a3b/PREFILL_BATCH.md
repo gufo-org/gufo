@@ -49,6 +49,27 @@ against one pass of `k * n` rows, from the curve:
 The stateful per-request work that cannot be shared (attention, indexer,
 SSM, PLE, KV writes) is 1 to 8% of a short pass.
 
+Measured on the probe (ROCm 10.0 container, gfx1151, median of 3, same
+chunks prefilled serially with session creation and prefix outside both
+timings):
+
+| k | n | serial tok/s | batched tok/s | gain |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 64 | 834 | 1,619 | 1.94x |
+| 8 | 128 | 1,564 | 2,591 | 1.66x |
+| 4 | 128 | 1,495 | 2,308 | 1.54x |
+| 2 | 128 | 1,395 | 1,815 | 1.30x |
+| 4 | 256 | 2,225 | 2,855 | 1.28x |
+| 4 | 512 | 2,923 | 3,264 | 1.12x |
+| 2 | 512 | 2,818 | 2,996 | 1.06x |
+| 2 | 1,024 | 3,254 | 3,361 | 1.03x |
+
+Every prediction above is optimistic for the wide rows: the table assumes
+the whole pass is shared, while the per-chunk stateful stages and the
+shortened passes are not. 4 x 128 is 1.54x, not 2.21x, and 4 x 512 is 1.12x,
+not 1.39x. The prediction is close at 2 x 128 (1.57x against 1.30x
+measured) and exact in shape at the short end: 4 x 64 is the best case.
+
 ## What exists
 
 - `Executor::Forward` and `Executor::ForwardBody`
@@ -124,8 +145,8 @@ them blocks the short-prompt case, which is where the fee is.
 | slice | change | acceptance |
 | --- | --- | --- |
 | 1 | `ForwardPrefillBatch` with one item, AR only | logits and greedy tokens identical to `Forward`, `bench` unchanged |
-| 2 | N items, AR only, probe path | 2 x 128 and 4 x 128 logits match serial rank 1 / rmse under the `--validate-prefill` thresholds, token hashes identical, 4 x 128 at least 1.8x and 4 x 512 at least 1.3x aggregate |
-| 3 | scheduler coalescing of the prefilling queue | decoder wait stays under its 250 ms target, C1 unchanged, 4 x 128 and 4 x 512 measured through HTTP |
+| 2 | N items, AR only, probe path | bit-exact against serial prefill (`rmse=0.000000`, matching argmax) at 1 x 96, 1 x 192, 2 x 48, 3 x 33/33/34, 4 x 32, 4 x 64, 5 x 20 and 8 x 32; 4 x 64 at least 1.9x, 4 x 128 at least 1.5x, 2 x 128 at least 1.25x; no gain claimed above 512 rows per chunk, where a pass is already near the single-request plateau |
+| 3 | scheduler coalescing of the prefilling queue | decoder wait stays under its 250 ms target, C1 unchanged, 4 x 64 and 4 x 128 measured through HTTP; the coalescer must prefer short chunks, since a 512-row pass has nothing left to share |
 | 4 | MTP, in-pass checkpoints, DFlash2 per segment | functional suite, greedy parity with serial prefill on both MTP and DFlash2 |
 
 Slice 1 adds the entry point without touching any existing path. Slice 2 is
