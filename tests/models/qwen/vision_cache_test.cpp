@@ -249,6 +249,34 @@ void TestRealign() {
   assert(!Realign(prompt, prompt.tokens, first + 1, common, common));
 }
 
+void TestQwen4ReorderedToolImages() {
+  using namespace gufo::tokenization;
+  const auto tokenizer = MakeTokenizer();
+  ChatTemplateOptions options;
+  options.dialect = QwenChatDialect::kQwen4;
+  std::vector<ChatMessage> messages{{ChatRole::kUser, "Compare"},
+                                    {ChatRole::kAssistant, ""},
+                                    {ChatRole::kTool, "first"},
+                                    {ChatRole::kTool, "second"}};
+  messages[1].tool_calls.resize(2);
+  messages[1].tool_calls[0].id = "first";
+  messages[1].tool_calls[1].id = "second";
+  messages[1].tool_calls[0].name = "lookup";
+  messages[1].tool_calls[1].name = "lookup";
+  messages[2].tool_call_id = "first";
+  messages[2].images = {{5, Encoded(17, 320, 224)}};
+  messages[3].tool_call_id = "second";
+  messages[3].images = {{6, Encoded(42)}};
+  const auto ordered =
+      Prepare(*tokenizer, messages, {}, options, "encoder", 8192);
+  assert(ordered.images.size() == 2);
+  assert(ordered.images[0].pixels->pixels.front() == 17);
+  assert(ordered.images[1].pixels->pixels.front() == 42);
+  std::swap(messages[2], messages[3]);
+  EqualPrompts(ordered,
+               Prepare(*tokenizer, messages, {}, options, "encoder", 8192));
+}
+
 void TestDetailKeysCache() {
   const auto large = Encoded(7, 1024, 768);
   ImageCache cache;
@@ -299,6 +327,7 @@ int main(int argc, char** argv) {
   TestConcurrentMisses();
   TestPromptIdentities();
   TestRealign();
+  TestQwen4ReorderedToolImages();
   TestDetailKeysCache();
   TestDetailPrompts();
   if (argc == 2 && std::string_view(argv[1]) == "--capacity-probe") {
