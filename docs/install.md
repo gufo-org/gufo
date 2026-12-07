@@ -149,8 +149,8 @@ set up:
 sudo apt install build-essential cmake ninja-build pkg-config \
   libicu-dev libssl-dev libwebp-dev libopus-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev ffmpeg \
-  hipblas-dev hipblaslt-dev rocblas-dev \
-  hipcub-dev rocprim-dev rocwmma-dev
+  libhipblas-dev libhipblaslt-dev librocblas-dev \
+  libhipcub-dev librocprim-dev librocwmma-dev
 cmake --preset release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 cmake --build --preset release --parallel 4
 cmake --install build/release
