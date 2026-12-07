@@ -132,21 +132,6 @@ pub(crate) fn bind_tcp_listener(addr: SocketAddr, backlog: i32) -> io::Result<Tc
     Ok(socket.into())
 }
 
-/// Formats a peer address for `HttpRequest::client_id`, normalizing
-/// IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) to IPv4.
-pub(crate) fn format_peer_addr(addr: SocketAddr) -> String {
-    match addr.ip() {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                v4.to_string()
-            } else {
-                v6.to_string()
-            }
-        }
-    }
-}
-
 /// Returns true if an `io::Error` indicates the address is already in use.
 pub(crate) fn is_addr_in_use(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::AddrInUse

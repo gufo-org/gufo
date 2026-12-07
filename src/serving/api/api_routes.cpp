@@ -1705,8 +1705,8 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
     req.headers.emplace_back(view_str(view.headers[i].name),
                              view_str(view.headers[i].value));
   }
-  if (auto peer = view_str(view.peer_addr); !peer.empty()) {
-    req.client_id = std::move(peer);
+  if (auto client = view_str(view.client_addr); !client.empty()) {
+    req.client_id = std::move(client);
   }
   req.request_id = "r" + std::to_string(next_request.fetch_add(1) + 1);
   bool traced = false;

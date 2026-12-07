@@ -123,7 +123,7 @@ the same distribution.
 | --- | --- | --- |
 | `--prefill-chunk` | ignored | Deprecated and ignored; it will be removed. A prompt beside decoding requests is split by layers, so they keep decoding. |
 | `--max-pending` | 16 | Requests waiting for a session. `0` turns the queue off: when every session is busy, a request gets `429` at once, so a router can fail over. |
-| `--max-pending-per-client` | `--max-pending` | Waiting requests per client IP. At most `--max-pending`; `0` lets a client run only on a free session. |
+| `--max-pending-per-client` | `--max-pending` | Waiting requests per client IP. At most `--max-pending`; `0` lets a client run only on a free session. Behind a reverse proxy on the same host, the client is the address the proxy appends to `X-Forwarded-For`; a local forwarder that passes the header through unchanged, such as `ssh -L` or socat, lets clients choose it. |
 | `--request-timeout-ms` | off | Cancel a request after this long, waiting included. |
 | `--stall-timeout-ms` | off | Exit as `device_lost` when generation stops progressing, so a supervisor restarts the server. At least 60000. |
 | `--max-output-bytes` | 1 MiB | Largest response. |

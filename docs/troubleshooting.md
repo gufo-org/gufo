@@ -99,7 +99,7 @@ cache miss, `cache_miss_reason`.
 
 At `warn` and `error` the startup line is hidden too, so check `/ready` to
 confirm the server started. No level logs prompts or replies, but `debug` logs
-client IP addresses.
+client IP addresses, including those a local proxy forwards.
 
 ## Content trace
 

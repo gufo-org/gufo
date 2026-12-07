@@ -6,6 +6,7 @@
 
 mod bridge;
 mod connection;
+mod forwarded;
 mod listener;
 mod loading;
 mod platform;
@@ -51,7 +52,7 @@ pub struct GufoHttpRequestView {
     pub body: GufoHttpSliceView,
     pub headers: *const GufoHttpHeaderView,
     pub headers_len: usize,
-    pub peer_addr: GufoHttpSliceView,
+    pub client_addr: GufoHttpSliceView,
     pub http11: c_int,
     pub cancel: *const GufoHttpCancel,
     /// Nonzero when the transport refused the request before reading it
