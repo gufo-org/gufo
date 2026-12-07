@@ -146,9 +146,23 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   enable_language(HIP)
-  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there.
+  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there,
+  # through cmake/hip_ccache_cwd.py: ccache alone compiles every HIP object
+  # uncached (/clang: options), and its /Fo would race (see below). Depend
+  # mode takes the headers from /showIncludes, which lists the device pass's
+  # too: the direct and preprocessed modes miss a header only the device pass
+  # includes and reuse a stale object. An empty base_dir keeps the absolute
+  # paths of a build without ccache: device code embeds __FILE__.
   if (GUFO_CCACHE_CLANG_CL)
-    set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}")
+    find_package(Python3 COMPONENTS Interpreter)
+    if (Python3_Interpreter_FOUND)
+      set(gufo_hip_ccache_cwd ON)
+      set(CMAKE_HIP_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" -I
+        "${PROJECT_SOURCE_DIR}/cmake/hip_ccache_cwd.py" "${GUFO_CCACHE_PROGRAM}"
+        depend_mode=true base_dir=)
+    else()
+      set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}")
+    endif()
     set(CMAKE_DEPFILE_FLAGS_HIP "/showIncludes")
     set(CMAKE_HIP_DEPFILE_FORMAT msvc)
     message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM}")
@@ -176,6 +190,14 @@ if (ENGINE_ENABLE_HIP)
     # and is still recognised by ccache.
     string(REPLACE "/Fo<OBJECT>" "-o <OBJECT>" CMAKE_HIP_COMPILE_OBJECT
       "${CMAKE_HIP_COMPILE_OBJECT}")
+    # ccache hands clang-cl the object as /Fo again, so its launcher compiles
+    # each object from a directory of its own, given absolute paths.
+    if (gufo_hip_ccache_cwd)
+      string(REPLACE "-o <OBJECT>" "-o ${CMAKE_BINARY_DIR}/<OBJECT>"
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+      string(REPLACE "/Fd<TARGET_COMPILE_PDB>" "/Fd${CMAKE_BINARY_DIR}/<TARGET_COMPILE_PDB>"
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+    endif()
   endif()
   find_package(hip REQUIRED)
   find_package(hipblas REQUIRED)
