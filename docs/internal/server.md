@@ -1515,10 +1515,22 @@ rightmost address in `X-Forwarded-For` that is not loopback, so chained local
 proxies are skipped. Each proxy appends the address it received the connection
 from, so entries a client wrote itself stay to the left and cannot select its
 identity. Without the header, with only loopback entries, or when the rightmost
-other entry is not an address, the peer stays the client. Other peers never
-read the header: clients behind a proxy on another host or behind NAT share one
-quota. IPv4-mapped IPv6 addresses count as IPv4. Local processes can set the
-header and choose their identity, as they share the loopback quota otherwise.
+other entry is not an address, the peer stays the client. For any other peer
+the header is ignored: clients behind a proxy on another host or behind NAT
+share one quota. IPv4-mapped IPv6 addresses count as IPv4, and an IPv6 zone is
+dropped. Local processes can set the header and choose their identity; without
+it they share the loopback quota.
+
+This trusts every loopback forwarder to append the address it received the
+connection from. A forwarder that passes the client's header through unchanged
+lets that client choose its identity: `ssh -L`, socat, stunnel, `kubectl
+port-forward` and other TCP-level tunnels, HAProxy `option forwardfor if-none`,
+and nginx without `proxy_set_header X-Forwarded-For
+$proxy_add_x_forwarded_for;`. Such a client can take a fresh
+`--max-pending-per-client` allowance per request, fill another client's
+allowance by naming its address, and choose the address admission logs record.
+`--max-pending` still bounds the queue. llama-swap and Caddy append the header
+by default.
 
 Cancellation retains the last successfully executed conversation frontier and
 the immutable prompt snapshot. It does not execute a selected but unfinished

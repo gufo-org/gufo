@@ -32,7 +32,9 @@ typedef struct GufoHttpRequestView {
   GufoHttpSliceView body;
   const GufoHttpHeaderView* headers;
   size_t headers_len;
-  GufoHttpSliceView peer_addr;
+  /* The socket peer, or for a loopback peer the client a local proxy named
+     in X-Forwarded-For. */
+  GufoHttpSliceView client_addr;
   int http11;
   const GufoHttpCancel* cancel; /* borrowed for the handler call */
   /* Nonzero when the transport refused the request before reading it whole:

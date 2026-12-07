@@ -2574,6 +2574,26 @@ void TestForwardedClient() {
   assert(peer("X-Forwarded-For: 198.51.100.1\r\n"
               "X-Forwarded-For: ::1\r\n") == "198.51.100.1");
   assert(peer("X-Forwarded-For: 198.51.100.1, unknown\r\n") == "127.0.0.1");
+
+  // The scheduler's client is the forwarded one.
+  const std::string chat =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
+  ExpectStatus(server.Send("POST /v1/chat/completions HTTP/1.1\r\n"
+                           "Content-Type: application/json\r\n"
+                           "X-Forwarded-For: 198.51.100.1\r\n"
+                           "Content-Length: " +
+                           std::to_string(chat.size()) + "\r\n\r\n" + chat),
+               200);
+  assert(server.backend->LastCall().client_id == "198.51.100.1");
+
+  if (HasIpv6Loopback()) {
+    RunningServer ipv6({}, false, "::1");
+    const auto response =
+        ipv6.Send("GET /peer HTTP/1.1\r\nX-Forwarded-For: 2001:db8::1\r\n\r\n",
+                  false, "::1");
+    ExpectStatus(response, 200);
+    assert(response.substr(response.find("\r\n\r\n") + 4) == "2001:db8::1");
+  }
 }
 
 // Binds port 0 to find a free port, then releases it for the code under test.
@@ -3022,6 +3042,25 @@ bool ReadsToClose(int fd, std::string& received) {
 // A parked keep-alive connection holds no request, so it never refuses a new
 // client: at the limit the listener closes it to admit the new connection.
 // The idle timeout is long, so only that eviction can close it in time.
+// A proxy reuses one upstream connection for many clients, so the client is
+// chosen per request, not per connection.
+void TestForwardedClientPerRequest() {
+  RunningServer server({.keep_alive = true});
+  const int fd = server.Connect();
+  std::string buffered;
+  for (const char* client : {"198.51.100.1", "198.51.100.2"}) {
+    const std::string request =
+        "GET /peer HTTP/1.1\r\nX-Forwarded-For: " + std::string(client) +
+        "\r\n\r\n";
+    assert(net::SendNoSignal(fd, request.data(), request.size()) ==
+           static_cast<ssize_t>(request.size()));
+    const auto response = ReadFramedResponse(fd, buffered);
+    ExpectStatus(response, 200);
+    assert(response.substr(response.find("\r\n\r\n") + 4) == client);
+  }
+  net::CloseSocket(fd);
+}
+
 void TestKeepAliveParkedConnectionYieldsSlot() {
   RunningServer server({.max_connections = 1,
                         .keep_alive = true,
@@ -4328,6 +4367,7 @@ int main() {
   TestInvalidBindSettings();
   TestListenAddresses();
   TestForwardedClient();
+  TestForwardedClientPerRequest();
   TestLoadingResponder();
   TestQueryParameters();
   TestFramingAndMetrics();

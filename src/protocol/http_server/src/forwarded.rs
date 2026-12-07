@@ -8,9 +8,11 @@
 //! left of the ones the local proxies added. Only loopback is trusted, so a
 //! client that connects directly from another host cannot choose its address.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 
-use http::HeaderMap;
+use http::{HeaderMap, HeaderName};
+
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 
 /// The address `peer` serves the request for, canonical: IPv4-mapped IPv6
 /// addresses become IPv4, so one client has one address however it connects.
@@ -22,12 +24,9 @@ pub(crate) fn client_addr(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
     if !peer.is_loopback() {
         return peer;
     }
-    // Repeated header lines form one list, in order.
-    let mut lines: Vec<&[u8]> =
-        headers.get_all("x-forwarded-for").iter().map(|value| value.as_bytes()).collect();
-    lines.reverse();
-    for line in lines {
-        for entry in line.rsplit(|byte| *byte == b',') {
+    // Repeated header lines form one list, in order, so walk the last first.
+    for line in headers.get_all(X_FORWARDED_FOR).iter().rev() {
+        for entry in line.as_bytes().rsplit(|byte| *byte == b',') {
             match parse_entry(entry) {
                 Some(addr) if addr.is_loopback() => {}
                 Some(addr) => return addr,
@@ -41,15 +40,30 @@ pub(crate) fn client_addr(peer: IpAddr, headers: &HeaderMap) -> IpAddr {
 }
 
 /// One `X-Forwarded-For` entry: an address, optionally bracketed or with a
-/// port, as some proxies write it.
+/// port, as some proxies write it. A zone (`fe80::1%eth0`, as Go's proxy writes
+/// link-local clients) is dropped: it names the proxy's interface, not the
+/// client.
 fn parse_entry(entry: &[u8]) -> Option<IpAddr> {
     let text = std::str::from_utf8(entry).ok()?.trim();
-    let addr = text
-        .parse::<IpAddr>()
-        .ok()
-        .or_else(|| text.strip_prefix('[')?.strip_suffix(']')?.parse().ok())
-        .or_else(|| text.parse::<SocketAddr>().ok().map(|addr| addr.ip()))?;
-    Some(addr.to_canonical())
+    let host = if let Some(rest) = text.strip_prefix('[') {
+        // `[addr]` or `[addr]:port`.
+        let (host, after) = rest.split_once(']')?;
+        if !after.is_empty() {
+            after.strip_prefix(':')?.parse::<u16>().ok()?;
+        }
+        host
+    } else if let Some((host, port)) = text.split_once(':').filter(|(host, _)| host.contains('.')) {
+        // IPv4 with a port; a bare IPv6 address has no dot before its colon.
+        port.parse::<u16>().ok()?;
+        host
+    } else {
+        text
+    };
+    let host = match host.split_once('%') {
+        Some((addr, zone)) if addr.contains(':') && !zone.is_empty() => addr,
+        _ => host,
+    };
+    Some(host.parse::<IpAddr>().ok()?.to_canonical())
 }
 
 #[cfg(test)]
@@ -118,5 +132,22 @@ mod tests {
         assert_eq!(client("127.0.0.1", &["[2001:db8::1]"]), "2001:db8::1");
         assert_eq!(client("127.0.0.1", &["[2001:db8::1]:443"]), "2001:db8::1");
         assert_eq!(client("127.0.0.1", &["198.51.100.1:8080"]), "198.51.100.1");
+        assert_eq!(client("127.0.0.1", &["198.51.100.1, 127.0.0.1:5000"]), "198.51.100.1");
+        assert_eq!(client("127.0.0.1", &["198.51.100.1:http"]), "127.0.0.1");
+        assert_eq!(client("127.0.0.1", &["[2001:db8::1]:x"]), "127.0.0.1");
+    }
+
+    #[test]
+    fn a_zone_names_the_proxy_interface_not_the_client() {
+        assert_eq!(client("127.0.0.1", &["fe80::1%eth0"]), "fe80::1");
+        assert_eq!(client("127.0.0.1", &["[fe80::1%eth0]:443"]), "fe80::1");
+        assert_eq!(client("127.0.0.1", &["198.51.100.1%eth0"]), "127.0.0.1");
+    }
+
+    #[test]
+    fn bytes_that_are_not_text_end_the_walk() {
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", http::HeaderValue::from_bytes(b"\xff").unwrap());
+        assert_eq!(client_addr("127.0.0.1".parse().unwrap(), &headers).to_string(), "127.0.0.1");
     }
 }

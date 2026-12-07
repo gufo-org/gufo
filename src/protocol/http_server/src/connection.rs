@@ -418,7 +418,6 @@ pub(crate) async fn serve_connection(
     let runtime_svc = runtime.clone();
     let shutdown_svc = shutdown.clone();
     let served_svc = Arc::clone(&served_count);
-    let peer_svc = peer_ip;
     let pipelined_svc = Arc::clone(&pipelined);
 
     let service = service_fn(move |req: Request<Incoming>| {
@@ -427,7 +426,6 @@ pub(crate) async fn serve_connection(
         let runtime = runtime_svc.clone();
         let shutdown = shutdown_svc.clone();
         let served = Arc::clone(&served_svc);
-        let peer = peer_svc;
         let pipelined = Arc::clone(&pipelined_svc);
         async move {
             slot.mark_serving();
@@ -440,7 +438,7 @@ pub(crate) async fn serve_connection(
                 || req.headers().contains_key(http::header::TRANSFER_ENCODING);
             let resp = handle_hyper_request(
                 req,
-                peer,
+                peer_ip,
                 force_close,
                 &options,
                 &runtime,
@@ -604,7 +602,7 @@ async fn handle_hyper_request(
         .iter()
         .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
         .collect();
-    let peer = peer_ip
+    let client = peer_ip
         .map_or_else(|| "anonymous".to_string(), |ip| client_addr(ip, req.headers()).to_string());
 
     let body_bytes = if rejection.is_some() || is_upgrade {
@@ -668,9 +666,9 @@ async fn handle_hyper_request(
                 header_views.as_ptr()
             },
             headers_len: header_views.len(),
-            peer_addr: GufoHttpSliceView {
-                data: peer.as_ptr(),
-                len: peer.len(),
+            client_addr: GufoHttpSliceView {
+                data: client.as_ptr(),
+                len: client.len(),
             },
             http11: i32::from(http11),
             cancel: Arc::as_ptr(&cancel_for_handler),
