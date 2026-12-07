@@ -1,4 +1,5 @@
-// Wave32 split batched Q4_K MoE gate/up kernels (compiled without -mwavefrontsize64).
+// Wave32 split batched Q4_K and Q5_K MoE gate/up kernels (compiled without
+// -mwavefrontsize64).
 #include "qwen4exp_mmq_prelude.h"
 namespace qwen4exp_mmq {
 #include "mmvq.hpp"
@@ -225,15 +226,161 @@ __launch_bounds__(32) static __global__ void mul_mat_vec_moe_batch_split_multi_w
   }
 }
 
+// Q5_K gate/up for more than eight rows (Qwen4-35B-A3B layers 24-39), split
+// as the Q4_K kernels above: groups of experts several rows share, then the
+// experts of one row. Each (row, token) output takes vec_dot_q5_K_q8_1 over
+// the lane's blocks and one 32-lane reduction, as mul_mat_vec_moe_grouped
+// does for up to eight rows, so a row's result does not depend on the batch.
+__launch_bounds__(32) static __global__ void
+    mul_mat_vec_moe_batch_split_single_q5k_w32(
+        const void* __restrict__ gate, const void* __restrict__ up,
+        const block_q8_1* __restrict__ input,
+        const int32_t* __restrict__ storage, float* __restrict__ output, int k,
+        int rows, int n_tokens, int experts_used, int input_stride) {
+  constexpr int kRows = 4;
+  const int count = storage[1];
+  if (blockIdx.y >= count)
+    return;
+  const auto* multi_groups = reinterpret_cast<const MoeBatchGroup*>(storage + 2);
+  const auto* groups = multi_groups + n_tokens * experts_used;
+  constexpr int qk = QK_K;
+  constexpr int qi = QI5_K;
+  constexpr int vdr = VDR_Q5_K_Q8_1_MMVQ;
+  constexpr int blocks_per_iter = vdr * 32 / qi;
+  const int lane = threadIdx.x;
+  const int row0 = blockIdx.x * kRows;
+  const int blocks_per_row = k / qk;
+  const int kqs = vdr * (lane % (qi / vdr));
+  for (int anchor = blockIdx.y; anchor < count; anchor += gridDim.y) {
+    const auto& group = groups[anchor];
+    const int expert = group.expert;
+    const int token = group.token[0];
+    const uint32_t mask = group.slots[0];
+    float sum_g[kRows] = {};
+    float sum_u[kRows] = {};
+    for (int kb = lane / (qi / vdr); kb < blocks_per_row;
+         kb += blocks_per_iter) {
+      const auto* x = input + token * input_stride + kb * (qk / QK8_1);
+#pragma unroll
+      for (int r = 0; r < kRows; ++r) {
+        const int blk =
+            (expert * rows + min(row0 + r, rows - 1)) * blocks_per_row + kb;
+        sum_g[r] = Q5MoeFragment(gate, blk, kqs).Accumulate(sum_g[r], x, kqs);
+        sum_u[r] = Q5MoeFragment(up, blk, kqs).Accumulate(sum_u[r], x, kqs);
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < kRows; ++r) {
+      const float rg = warp_reduce_sum<32>(sum_g[r]);
+      const float ru = warp_reduce_sum<32>(sum_u[r]);
+      if (lane == r && row0 + r < rows) {
+        const float g = isfinite(rg) ? rg : 0.0f;
+        const float u = isfinite(ru) ? ru : 0.0f;
+        const float val = (g * (1.0f / (1.0f + __expf(-g)))) * u;
+        uint32_t bits = mask;
+        while (bits) {
+          const int slot = __ffs(static_cast<int>(bits)) - 1;
+          output[(token * experts_used + slot) * rows + row0 + r] = val;
+          bits &= bits - 1;
+        }
+      }
+    }
+  }
+}
+
+__launch_bounds__(32) static __global__ void
+    mul_mat_vec_moe_batch_split_multi_q5k_w32(
+        const void* __restrict__ gate, const void* __restrict__ up,
+        const block_q8_1* __restrict__ input,
+        const int32_t* __restrict__ storage, float* __restrict__ output, int k,
+        int rows, int experts_used, int input_stride) {
+  constexpr int tokens = MMVQ_MAX_BATCH_SIZE;
+  const int count = storage[0];
+  if (blockIdx.y >= count)
+    return;
+  const auto* groups = reinterpret_cast<const MoeBatchGroup*>(storage + 2);
+  constexpr int qk = QK_K;
+  constexpr int qi = QI5_K;
+  constexpr int vdr = VDR_Q5_K_Q8_1_MMVQ;
+  constexpr int blocks_per_iter = vdr * 32 / qi;
+  const int lane = threadIdx.x;
+  const int row = blockIdx.x;
+  const int blocks_per_row = k / qk;
+  const int kqs = vdr * (lane % (qi / vdr));
+  for (int anchor = blockIdx.y; anchor < count; anchor += gridDim.y) {
+    const auto& group = groups[anchor];
+    const int expert = group.expert;
+    if (expert < 0) {
+      if (expert == -2 && lane == 0)
+        output[group.anchor * rows + row] = 0.0f;
+      continue;
+    }
+    int tok[tokens];
+    uint32_t slots[tokens];
+    int ntok = 0;
+#pragma unroll
+    for (int t = 0; t < tokens; ++t) {
+      tok[t] = group.token[t];
+      slots[t] = group.slots[t];
+      if (slots[t] != 0)
+        ++ntok;
+    }
+    float sum_g[tokens] = {};
+    float sum_u[tokens] = {};
+    for (int kb = lane / (qi / vdr); kb < blocks_per_row;
+         kb += blocks_per_iter) {
+      const int blk = (expert * rows + row) * blocks_per_row + kb;
+      const Q5MoeFragment wg(gate, blk, kqs);
+      const Q5MoeFragment wu(up, blk, kqs);
+#pragma unroll
+      for (int t = 0; t < tokens; ++t) {
+        if (t >= ntok)
+          break;
+        const auto* x = input + tok[t] * input_stride + kb * (qk / QK8_1);
+        sum_g[t] = wg.Accumulate(sum_g[t], x, kqs);
+        sum_u[t] = wu.Accumulate(sum_u[t], x, kqs);
+      }
+    }
+#pragma unroll
+    for (int t = 0; t < tokens; ++t) {
+      if (t >= ntok)
+        break;
+      const float rg = warp_reduce_sum<32>(sum_g[t]);
+      const float ru = warp_reduce_sum<32>(sum_u[t]);
+      if (lane == 0) {
+        const float g = isfinite(rg) ? rg : 0.0f;
+        const float u = isfinite(ru) ? ru : 0.0f;
+        const float val = (g * (1.0f / (1.0f + __expf(-g)))) * u;
+        uint32_t bits = slots[t];
+        while (bits) {
+          const int slot = __ffs(static_cast<int>(bits)) - 1;
+          output[(tok[t] * experts_used + slot) * rows + row] = val;
+          bits &= bits - 1;
+        }
+      }
+    }
+  }
+}
+
 void mul_mat_vec_moe_batch_wave32_split(const void* gate, const void* up,
                                        const block_q8_1* input,
                                        const int32_t* storage, float* output,
                                        int k, int rows, int tokens,
                                        int experts_used, int input_stride,
-                                       hipStream_t stream) {
+                                       hipStream_t stream, bool q5k) {
   const int total_slots = tokens * experts_used;
   const int multi_y = min(64, max(1, total_slots / 2));
   const int single_y = min(256, total_slots);
+  if (q5k) {
+    mul_mat_vec_moe_batch_split_multi_q5k_w32<<<dim3(rows, multi_y), 32, 0,
+                                                stream>>>(
+        gate, up, input, storage, output, k, rows, experts_used, input_stride);
+    mul_mat_vec_moe_batch_split_single_q5k_w32
+        <<<dim3((rows + 3) / 4, single_y), 32, 0, stream>>>(
+            gate, up, input, storage, output, k, rows, tokens, experts_used,
+            input_stride);
+    return;
+  }
   mul_mat_vec_moe_batch_split_multi_w32<<<dim3(rows, multi_y), 32, 0, stream>>>(
       gate, up, input, storage, output, k, rows, experts_used, input_stride);
   mul_mat_vec_moe_batch_split_single_w32

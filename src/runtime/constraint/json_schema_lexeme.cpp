@@ -130,6 +130,7 @@ public:
     } else {
       regex_ = JsonSchemaRegex::Compile(patterns, maximum_);
     }
+    maximum_suffix_ = regex_->MaximumSuffix();
     if (!regex_->CanFinish(regex_->Start(), minimum_, maximum_))
       throw JsonSchemaEmpty(
           "JSON Schema: string predicates and lengths have no matching value");
@@ -169,7 +170,7 @@ private:
     // A token can complete at most one Unicode character per byte. If even
     // its longest accepting suffix fits, the upper bound cannot affect its
     // mask. Only canonicalize the cache key; the request keeps its true count.
-    const auto window = token_bytes + regex_->MaximumSuffix();
+    const auto window = token_bytes + maximum_suffix_;
     if (scalar_only_ && state[Count] < minimum_ &&
         minimum_ - state[Count] > token_bytes) {
       // No vocabulary token can reach the minimum or close this string yet.
@@ -357,7 +358,11 @@ private:
     const auto count = state[Count] + 1;
     if (!scalar_only_) {
       const auto next = regex_->Advance(state[Dfa], cp);
-      if (!regex_->CanFinish(next, RemainingMinimum(count), maximum_ - count))
+      // Every live transition can finish within maximum_suffix_ codepoints.
+      const auto remaining = maximum_ - count;
+      if (next == JsonSchemaRegex::kDead ||
+          ((count < minimum_ || remaining < maximum_suffix_) &&
+           !regex_->CanFinish(next, RemainingMinimum(count), remaining)))
         return false;
       state[Dfa] = next;
     }
@@ -409,7 +414,7 @@ private:
                    0x10000 + (std::min(last, 0xdbffU) - 0xd800 + 1) * 1024 - 1);
     return false;
   }
-  std::uint32_t minimum_{0}, maximum_{UINT32_MAX};
+  std::uint32_t minimum_{0}, maximum_{UINT32_MAX}, maximum_suffix_{0};
   bool scalar_only_{false};
   std::shared_ptr<const JsonSchemaRegex> regex_;
 };
@@ -567,6 +572,10 @@ public:
         state.inline_quote = 0;
       state.closing_fence = state.nonblank = 0;
     } else if (byte != ' ' && byte != '\t' && byte != '\r') {
+      // A closing run glued to markup (```<tool_call>) ends the block, as
+      // generation parsing's QuoteTracker reads it.
+      if (byte == '<' && state.fence && state.closing_fence)
+        state.fence = state.fence_char = 0;
       state.closing_fence = 0;
     }
     const auto advance = [&](std::uint32_t prefix, std::string_view marker,

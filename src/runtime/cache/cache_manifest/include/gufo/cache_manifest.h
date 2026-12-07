@@ -32,8 +32,10 @@ enum {
   GUFO_CACHE_MAX_PURPOSE = 3,
   GUFO_CACHE_FORMAT_VERSION = 2,
   GUFO_CACHE_WINDOW_FORMAT_VERSION = 3,
-  GUFO_CACHE_MAX_COMPONENTS = 256,
-  GUFO_CACHE_MAX_REFERENCES = 65536,
+  /* Large / long-context checkpoints (e.g. 262K-token prompts with many
+     row chunks across components) can exceed 65K references or 256 parts. */
+  GUFO_CACHE_MAX_COMPONENTS = 1024,
+  GUFO_CACHE_MAX_REFERENCES = 1U << 18,
   GUFO_CACHE_MAX_MANIFEST_BYTES = 16 * 1024 * 1024,
 };
 

@@ -81,6 +81,12 @@ public:
       const noexcept override {
     return kMtpCosts;
   }
+  /// Such a final proposal was accepted too rarely to pay for its
+  /// verification row and proposal (gate sweep at C1: English +1.4 %, code
+  /// +1.6 %, Czech +2.5 % tokens/s; same greedy text).
+  [[nodiscard]] float MtpAloneDropProbability() const noexcept override {
+    return 0.3F;
+  }
 };
 
 }  // namespace

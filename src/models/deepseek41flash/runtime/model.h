@@ -1,0 +1,420 @@
+#ifndef GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_H_
+#define GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace gufo::expert_stream {
+class Store;
+}  // namespace gufo::expert_stream
+
+struct ds41_tokens {
+  int* v;
+  int len;
+  int cap;
+};
+
+/* A byte range of a rendered chat whose control-token spellings are text. */
+struct ds41_text_span {
+  size_t offset;
+  size_t size;
+};
+
+struct ds41_engine;
+struct ds41_session;
+
+using ds41_session_cancel_fn = bool (*)(void* user_data);
+
+struct ds41_engine_options {
+  const char* model_path;
+  /* Optional DSpark support model. NULL leaves speculative decoding off and
+   * the engine byte-for-byte identical to a non-speculative build. */
+  const char* dspark_model_path;
+  /* Parse, validate and bind the artifacts without uploading any weights. */
+  bool validate_only;
+  /* Most prompt tokens per prefill batch, DS41_MIN_PREFILL_BATCH to
+   * DS41_MAX_PREFILL_BATCH; 0 takes DS41_DEFAULT_PREFILL_BATCH. Larger
+   * batches fill the routed expert tiles better for about 0.6 MiB of
+   * activations per token. */
+  uint32_t prefill_batch;
+  /* Prefill runs every decoder layer over every prompt token instead of the
+   * decoder SWA bounded replay (ds41_decoder_eval_prompt). Not served: the
+   * load probe's replay check measures the replay against it. */
+  bool exact_prefill;
+  /* Keep only dense weights resident and stream routed experts from the
+   * SSD through a bounded cache. A model that does not fit available memory
+   * streams without it. */
+  bool stream_experts;
+  /* Streamed expert cache bytes; 0 sizes it from available memory. Nonzero
+   * implies stream_experts. */
+  uint64_t expert_cache_bytes;
+};
+
+inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
+inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
+inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
+
+struct ds41_session_snapshot {
+  uint8_t* ptr;
+  uint64_t len;
+  uint64_t cap;
+};
+
+struct ds41_session_batch_item {
+  ds41_session* session;
+  int token;
+};
+
+inline constexpr uint32_t DS41_DSPARK_CANDIDATES = 8;
+
+struct ds41_dspark_candidates {
+  int32_t ids[DS41_DSPARK_CANDIDATES];
+  float logits[DS41_DSPARK_CANDIDATES];
+  float confidence;
+};
+
+/* Request sampler for a DSpark cycle. NULL keeps the greedy argmax cycle.
+ *
+ * `sample` draws the next token from one row of target logits with the
+ * request's sampling configuration and RNG. Every drawn token is eventually
+ * emitted in draw order (accepted rows now, a rejected row as the next cycle's
+ * anchor), so the callee may record it as request history immediately.
+ * `accept` reports a token the runtime emits without drawing it: the anchor
+ * carried over from the previous cycle's rejected row.
+ *
+ * Optional paired callbacks `propose`/`verify` implement stochastic proposals.
+ * `propose` retains the normalized q actually used to draw this position;
+ * `verify` returns either that draft (accepted) or an exact residual draw.
+ * Each callback and its probability rows belong to one request and one cycle.
+ * Greedy-with-penalties and legacy callers retain the point-mass path. */
+struct ds41_dspark_sampler {
+  void* ctx;
+  int (*sample)(void* ctx, const float* logits, uint32_t vocabulary_size);
+  void (*accept)(void* ctx, int token);
+  int (*propose)(void* ctx, uint32_t row,
+                 const ds41_dspark_candidates* candidates) = nullptr;
+  int (*verify)(void* ctx, uint32_t row, const float* logits,
+                uint32_t vocabulary_size, int draft) = nullptr;
+  // Device proposals: `draws` writes count 24-bit uniform draws (in row
+  // order) and returns q's temperature; `retain` stores the q a device draw
+  // used for row (masses in units of 2^-24), as `propose` would.
+  float (*draws)(void* ctx, uint32_t count, uint32_t* out) = nullptr;
+  void (*retain)(void* ctx, uint32_t row, const int32_t* ids,
+                 const uint32_t* masses, uint32_t size, int token) = nullptr;
+  // Accept an already-computed target argmax only when it is also the exact
+  // request selection. A false result must leave sampler state unchanged.
+  bool (*try_accept_argmax)(void* ctx, int token) = nullptr;
+  // Device target draws: `device_temperature` returns the temperature while
+  // the request's next selection is plain softmax sampling over the whole
+  // vocabulary, or over the tokens a grammar admits (no filters, penalties,
+  // forced or deferred token), else 0. `uniform` draws the request's next
+  // uniform; `rng`/`set_rng` save and restore its state. Drawn tokens are
+  // recorded with `accept`.
+  float (*device_temperature)(void* ctx) = nullptr;
+  // After a positive `device_temperature`: the grammar's packed mask for that
+  // selection (bit t % 32 of word t / 32 admits token t, *words words), valid
+  // until the next call, or null when every token is allowed.
+  const uint32_t* (*device_mask)(void* ctx, uint32_t* words) = nullptr;
+  // Filtered draws on the host: `totals_temperature` returns the temperature
+  // while the request's next selection sums the whole row's softmax (top-p
+  // without top-k or penalties), else 0. `totals` hands the next `sample` or
+  // `verify` call that row's largest logit and softmax sum, computed on the
+  // device, in place of its own two passes over the row.
+  float (*totals_temperature)(void* ctx, uint32_t vocabulary_size) = nullptr;
+  void (*totals)(void* ctx, double maximum, double sum) = nullptr;
+  double (*uniform)(void* ctx) = nullptr;
+  uint64_t (*rng)(void* ctx) = nullptr;
+  void (*set_rng)(void* ctx, uint64_t state) = nullptr;
+  // A greedy request that only observes logprobs keeps the greedy step:
+  // prompt lookup indexes generated tokens as without a sampler.
+  bool unmodified_argmax = false;
+};
+
+struct ds41_session_dspark_batch_item {
+  ds41_session* session;
+  int* emitted;
+  int emitted_cap;
+  uint32_t max_draft_tokens;
+  int* n_emitted;
+  const ds41_dspark_sampler* sampler;
+  bool stop_at_eos = false;
+};
+
+/* The image placeholder token: every position of an image span holds it. */
+inline constexpr int DS41_IMAGE_TOKEN = 129264;
+
+/* One image span's input embeddings: device rows [rows][5120] for the
+ * positions [pos, pos + rows), delimiters included. */
+struct ds41_image_span {
+  uint32_t pos;
+  uint32_t rows;
+  const float* data;
+};
+
+inline constexpr int DS41_SESSION_SYNC_INTERRUPTED = 2;
+inline constexpr std::uint32_t DS41_SESSION_PAYLOAD_VERSION = 6;
+
+int ds41_engine_open(ds41_engine** out, const ds41_engine_options* options);
+void ds41_engine_close(ds41_engine* engine);
+/* Streamed engines: the expert store, which serving sizes once the sessions
+ * exist; null for a resident engine. */
+gufo::expert_stream::Store* ds41_engine_expert_store(ds41_engine* engine);
+/* Without serving (gufo prompt, gufo bench, probes): sizes and fills the
+ * streamed expert cache from the memory available now, leaving headroom for
+ * the sessions. True for a resident engine. */
+bool ds41_engine_fit_expert_cache(ds41_engine* engine);
+int ds41_engine_vocab_size(const ds41_engine* engine);
+const char* ds41_engine_model_name(const ds41_engine* engine);
+
+void ds41_tokens_free(ds41_tokens* tokens);
+/* `text` is `len` bytes and may hold NULs, which tokenize as bytes. */
+void ds41_tokenize_text(ds41_engine* engine, const char* text, size_t len,
+                        ds41_tokens* out);
+/* Control-token spellings become their tokens, except where they overlap
+ * one of `literal` (ordered byte ranges of `text`), which stays text. */
+void ds41_tokenize_rendered_chat(ds41_engine* engine, const char* text,
+                                 size_t len, ds41_tokens* out,
+                                 const ds41_text_span* literal = nullptr,
+                                 size_t n_literal = 0);
+/* Where the last pretokenizer piece of plain `text` starts: appending to
+ * `text` can change only that piece. */
+size_t ds41_last_piece_start(const char* text, size_t len);
+char* ds41_token_text(ds41_engine* engine, int token, size_t* length);
+int ds41_token_eos(const ds41_engine* engine);
+bool ds41_token_is_stop(const ds41_engine* engine, int token);
+
+int ds41_session_create(ds41_session** out, ds41_engine* engine,
+                        int context_size, bool use_dspark);
+void ds41_session_free(ds41_session* session);
+bool ds41_session_dspark_enabled(const ds41_session* session);
+/* Evaluates the prompt from the longest evaluated prefix. The prompt is the
+ * first part of a prompt ending at prompt_end (0: prompt->len), which
+ * decides the decoder's bounded replay (ds41_decoder_eval_prompt; none with
+ * the engine's exact_prefill). A state synced to a shorter part holds the
+ * decoder rows from replay_from(prompt_end) on, so it continues only prompts
+ * whose replay starts there or later (ds41_session_can_continue); any other
+ * prompt evaluates from the start. `images` replace the input embeddings of the
+ * positions they cover (ds41_decoder_set_images). `after` holds the tokens the
+ * next sync evaluates after this prompt: the last batch reads their Engram
+ * rows ahead (ds41_decoder_set_lookahead). */
+int ds41_session_sync(ds41_session* session, const ds41_tokens* prompt,
+                      int prompt_end, char* error, size_t error_capacity,
+                      const ds41_image_span* images = nullptr,
+                      size_t n_images = 0, const int* after = nullptr,
+                      size_t n_after = 0);
+int ds41_session_argmax(const ds41_session* session);
+int ds41_session_sample(const ds41_session* session, float temperature,
+                        int top_k, float top_p, float min_p,
+                        uint64_t* rng_state);
+int ds41_session_eval(ds41_session* session, int token, char* error,
+                      size_t error_capacity);
+int ds41_sessions_eval_batch(const ds41_session_batch_item* items,
+                             size_t item_count, char* error,
+                             size_t error_capacity);
+void ds41_session_begin_request(ds41_session* session);
+bool ds41_engine_has_dspark(const ds41_engine* engine);
+bool ds41_engine_exact_prefill(const ds41_engine* engine);
+/* Uploads the MoE gates' image routing bias (blk.N.exp_probs_b_vl). Then
+ * every position holding DS41_IMAGE_TOKEN is an image position, as the
+ * official image mask: it takes no part in an Engram n-gram and receives no
+ * Engram term, and its experts are selected with the image bias. Enable it
+ * before creating sessions. */
+int ds41_engine_enable_image_routing(ds41_engine* engine);
+bool ds41_engine_has_image_bias(const ds41_engine* engine);
+int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
+                                    size_t item_count, char* error,
+                                    size_t error_capacity);
+/* A speculative step leaves its last emitted token unevaluated (the next
+ * step's anchor). Evaluates it, so plain steps can continue; a no-op without
+ * one. ds41_session_eval refuses while such a token is outstanding. */
+int ds41_session_flush(ds41_session* session, char* error,
+                       size_t error_capacity);
+void ds41_session_dspark_stats(const ds41_session* session, uint64_t* drafted,
+                               uint64_t* accepted, uint64_t* support_drafted,
+                               uint64_t* support_accepted,
+                               uint64_t* positional_accepted, uint64_t* anchors,
+                               uint64_t* full_blocks, uint64_t* steps,
+                               uint64_t* skipped, uint32_t* context_tokens);
+/* Prompt-lookup copies verified by DSpark steps. */
+void ds41_session_lookup_stats(const ds41_session* session, uint64_t* cycles,
+                               uint64_t* copied, uint64_t* accepted);
+/* The prompt-lookup state the token history cannot rebuild
+ * (PromptLookup::State); setting it fails unless it fits the session's
+ * tokens. */
+void ds41_session_lookup_state(const ds41_session* session, uint32_t* resume,
+                               uint32_t* request_start);
+int ds41_session_set_lookup_state(ds41_session* session, uint32_t resume,
+                                  uint32_t request_start);
+int ds41_session_copy_logits(const ds41_session* session, float* out,
+                             int capacity);
+int ds41_session_save_snapshot(const ds41_session* session,
+                               ds41_session_snapshot* snapshot, char* error,
+                               size_t error_capacity);
+int ds41_session_load_snapshot(ds41_session* session,
+                               const ds41_session_snapshot* snapshot,
+                               char* error, size_t error_capacity);
+void ds41_session_snapshot_free(ds41_session_snapshot* snapshot);
+void ds41_session_set_cancel(ds41_session* session,
+                             ds41_session_cancel_fn callback, void* user_data);
+void ds41_session_invalidate(ds41_session* session);
+int ds41_session_pos(const ds41_session* session);
+int ds41_session_ctx(const ds41_session* session);
+uint32_t ds41_session_prefill_capacity(const ds41_session* session);
+uint64_t ds41_session_payload_bytes(const ds41_session* session);
+
+/* Single-sequence V4.1 decoder from position 0. Prompts run layer-major in
+ * batches of up to ds41_decoder_batch_capacity tokens; decode is a batch of
+ * one. */
+struct ds41_decoder;
+/* Called after each block with the [hc, dim] residual streams and the routed
+ * expert ids of that layer for the batch's last token, in host memory. */
+typedef void (*ds41_decoder_layer_fn)(void* ctx, uint32_t layer,
+                                      const float* hidden,
+                                      const int32_t* experts);
+ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context);
+void ds41_decoder_destroy(ds41_decoder* decoder);
+uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
+/* Wide prefill rows. A streamed engine at the default batch reserves its
+ * batch scratch for DS41_MAX_PREFILL_BATCH rows and backs the rows past the
+ * default batch, and their pinned Engram and embedding rows, only between
+ * ds41_decoder_map_wide and ds41_decoder_release_wide; meanwhile the batch
+ * capacity is DS41_MAX_PREFILL_BATCH. The scratch is shared by every decoder
+ * of the engine and context. wide_bytes is the memory a map takes (0: no
+ * wide rows). prefill_width is the batch a prompt with `remaining` uncached
+ * tokens runs at once its rows are mapped. map returns 0 on success; release
+ * waits for the device. */
+uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder);
+uint32_t ds41_decoder_prefill_width(const ds41_decoder* decoder,
+                                    uint64_t remaining);
+int ds41_decoder_map_wide(ds41_decoder* decoder);
+void ds41_decoder_release_wide(ds41_decoder* decoder);
+/* Releases the wide rows of every decoder of the engine. */
+void ds41_engine_release_wide(ds41_engine* engine);
+/* Evaluates `n` tokens (n <= batch capacity) at the next positions. Writes
+ * vocabulary logits for the last `logit_rows` tokens (0 to n) to `logits`,
+ * row-major; logits may be NULL when logit_rows is 0. */
+int ds41_decoder_eval(ds41_decoder* decoder, const int* tokens, uint32_t n,
+                      float* logits, uint32_t logit_rows,
+                      ds41_decoder_layer_fn layer_fn, void* ctx);
+/* Decoder SWA bounded replay, as in DeepSeek's DeepInfer: of a prompt ending
+ * at prompt_end, the decoder layers run only the last
+ * DS41_DECODER_REPLAY_ROWS positions (the 128-row window and 12 rows of
+ * backtracking) and their windows start there; the first decoder layer
+ * still compresses every position for the global KV and index keys.
+ * ds41_decoder_eval_prompt evaluates `n` tokens of such a prompt
+ * (pos + n <= prompt_end); its logit rows and DSpark features come from the
+ * replayed positions only, and the window state is complete once the
+ * evaluation reaches prompt_end. */
+#define DS41_DECODER_REPLAY_ROWS 140u
+int ds41_decoder_eval_prompt(ds41_decoder* decoder, const int* tokens,
+                             uint32_t n, uint32_t prompt_end, float* logits,
+                             uint32_t logit_rows);
+/* Tokens of the prompt batch that follows the next evaluation (n = 0:
+ * none). Once that evaluation's Engram rows are read, it reads theirs, and
+ * the following evaluation uses them when it evaluates exactly these tokens
+ * at the next position after the same history. */
+int ds41_decoder_set_lookahead(ds41_decoder* decoder, const int* tokens,
+                               uint32_t n);
+/* Image spans whose rows replace the token embeddings of the positions
+ * they cover in later evaluations, until replaced; the device rows must
+ * outlive them. Positions holding DS41_IMAGE_TOKEN outside every span keep
+ * the token's embedding. */
+void ds41_decoder_set_images(ds41_decoder* decoder,
+                             const ds41_image_span* images, size_t n_images);
+/* Rows a speculative batch may hold. With `argmax`, the evaluations also
+ * leave each row's ds41_sample_argmax there, computed on the device. */
+#define DS41_DECODER_MAX_SPECULATIVE 16
+/* ds41_decoder_eval of `n` tokens (n <= DS41_DECODER_MAX_SPECULATIVE) with
+ * logits for every row, whose window rows and compressor inputs stay pending
+ * until ds41_decoder_commit keeps a prefix of them. The decoder's position
+ * advances by n meanwhile; no other evaluation may run before the commit. */
+int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
+                                  uint32_t n, float* logits,
+                                  int32_t* argmax = nullptr);
+/* Rows a joint speculative evaluation may hold in total. */
+#define DS41_DECODER_MAX_JOINT 16
+/* ds41_decoder_eval_speculative of tokens[i] (ns[i] rows) on decoders[i],
+ * for `count` distinct decoders of one engine and context, as one batch of
+ * at most DS41_DECODER_MAX_JOINT rows: each decoder's logits and state are
+ * those of its own evaluation. Returns 2, changing nothing, for batches it
+ * does not take (image tokens, other activations, too many rows). */
+int ds41_decoder_eval_joint(ds41_decoder* const* decoders,
+                            const int* const* tokens, const uint32_t* ns,
+                            uint32_t count, float* const* logits,
+                            int32_t* const* argmax = nullptr);
+/* Keeps the first `keep` (1 to n) tokens of the pending speculative batch,
+ * leaving the state of an evaluation of exactly those tokens. */
+int ds41_decoder_commit(ds41_decoder* decoder, uint32_t keep);
+/* ds41_decoder_eval of one token. */
+int ds41_decoder_step(ds41_decoder* decoder, int token, float* logits,
+                      ds41_decoder_layer_fn layer_fn, void* ctx);
+uint32_t ds41_decoder_pos(const ds41_decoder* decoder);
+/* Returns to position 0 with the windows and pools zeroed on the device; rows
+ * past the position are never read again. */
+int ds41_decoder_reset(ds41_decoder* decoder);
+/* Appends the decoder state to `out`; load consumes it from `data`. */
+uint64_t ds41_decoder_state_bytes(const ds41_decoder* decoder);
+int ds41_decoder_save(const ds41_decoder* decoder, std::vector<uint8_t>* out);
+int ds41_decoder_load(ds41_decoder* decoder, const uint8_t* data, uint64_t size,
+                      uint64_t* consumed);
+
+/* Decoder state arrays, for the component cache. Row parts hold one row per
+ * compression ratio tokens of a KV source layer; the others are whole. */
+enum ds41_state_part {
+  DS41_STATE_WINDOW,      /* sliding-window ring, every layer */
+  DS41_STATE_COMP,        /* compressed KV, FP4 codes */
+  DS41_STATE_COMP_SCALE,  /* compressed KV, FP4 scales */
+  DS41_STATE_INDEX_K,     /* index K, FP4 codes */
+  DS41_STATE_INDEX_SCALE, /* index K, FP4 scales */
+  DS41_STATE_POOL_KV,     /* compressor frontier */
+  DS41_STATE_POOL_SCORE,
+};
+/* Device memory of a layer's part, with the bytes of one row (row parts) or
+ * of the whole part in *bytes; NULL when the layer has no such part. */
+void* ds41_decoder_state_part(ds41_decoder* decoder, uint32_t layer, int part,
+                              uint64_t* bytes);
+/* Tokens per row of a KV source layer's row parts; 0 for other layers. */
+uint32_t ds41_layer_state_ratio(uint32_t layer);
+/* The same ratio as the compiled layout declares it. Loading refuses an
+ * artifact whose ratios differ, so it equals ds41_layer_state_ratio once a
+ * model is loaded, and needs none. */
+uint32_t ds41_layer_layout_state_ratio(uint32_t layer);
+/* Adopts state restored into the decoder's arrays at `n` tokens, rebuilding
+ * the Engram n-gram history from the tokens. */
+int ds41_decoder_adopt(ds41_decoder* decoder, const int* tokens, uint32_t n);
+
+/* Positions [first, end) are about to be evaluated (rows written). */
+typedef void (*ds41_session_write_fn)(void* user_data, uint32_t first,
+                                      uint32_t end);
+void ds41_session_set_write_hook(ds41_session* session,
+                                 ds41_session_write_fn callback,
+                                 void* user_data);
+ds41_decoder* ds41_session_decoder(ds41_session* session);
+/* Whether the session holds evaluated state (false after a failed step). */
+bool ds41_session_valid(const ds41_session* session);
+/* The evaluated tokens and the frontier logits (vocabulary floats). */
+const int* ds41_session_tokens(const ds41_session* session);
+float* ds41_session_logits(ds41_session* session);
+/* Starts a restore of `n` tokens: invalidates the session and returns its
+ * token buffer, resized to n, for the caller to fill with the logits. */
+int* ds41_session_begin_restore(ds41_session* session, uint32_t n);
+/* Adopts the restored tokens, logits and decoder state, whose decoder rows
+ * start at decoder_from (ds41_session_decoder_from at capture). */
+int ds41_session_finish_restore(ds41_session* session, uint32_t decoder_from);
+/* The first position whose decoder-layer rows the session holds through its
+ * frontier (the frontier itself when the last batch skipped them all). */
+uint32_t ds41_session_decoder_from(const ds41_session* session);
+/* Whether the session's state continues a prompt ending at prompt_end: its
+ * decoder rows cover the replay, and a prompt ending at the frontier gets
+ * its logits. */
+bool ds41_session_can_continue(const ds41_session* session, uint32_t prompt_end);
+/* The drafter's device rings and the positions [start, end) they hold
+ * (null and 0 without a drafter). Restoring a range needs end equal to the
+ * session position; finish_restore empties it first. */
+uint64_t ds41_dspark_ring_bytes(void);
+void* ds41_session_dspark_ring(ds41_session* session, uint64_t* bytes);
+int ds41_session_dspark_range(const ds41_session* session, uint32_t* start, uint32_t* end);
+int ds41_session_dspark_set_range(ds41_session* session, uint32_t start, uint32_t end);
+
+#endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_H_

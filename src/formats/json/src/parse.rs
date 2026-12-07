@@ -455,30 +455,21 @@ impl<'a> Parser<'a> {
             return Ok(sink.event(Event::Number(value, token))?);
         }
         let nonzero = s[start..mantissa_end].iter().any(|c| (b'1'..=b'9').contains(c));
-        // Both parsers round correctly, but Rust reads an exponent exactly up
-        // to 655,359 only and `std::from_chars` up to 2^28, while both count
-        // every mantissa digit. A long mantissa can offset a larger exponent,
-        // so such a token is read as 0.<digits from the first nonzero>e<shift>.
+        // A long mantissa can offset an exponent beyond the range Rust's
+        // float parser reads exactly. Read such tokens as
+        // 0.<digits from the first nonzero>e<shift>.
         let mut scaled = Vec::new();
         let mut text = token;
         if nonzero && mantissa_end < self.i {
-            let mut exponent = 0i64;
-            let mut sign = 1;
-            for &c in &s[mantissa_end + 1..self.i] {
-                match c {
-                    b'-' => sign = -1,
-                    b'+' => {}
-                    // The saturation of `std::from_chars` (fast_float).
-                    _ if exponent < 0x1000_0000 => exponent = 10 * exponent + i64::from(c - b'0'),
-                    _ => {}
-                }
-            }
-            if exponent > 0xffff {
+            let Some(exponent) = decimal_exponent(&s[mantissa_end + 1..self.i], token.len()) else {
+                return reject("bad number");
+            };
+            if exponent.abs() > MAX_RESCALE_EXPONENT {
                 let mantissa = s[digits..mantissa_end].iter().filter(|c| c.is_ascii_digit());
                 let zeros = mantissa.clone().take_while(|&&c| c == b'0').count();
-                let shift = (integer_end - digits) as i64 - zeros as i64 + sign * exponent;
+                let shift = (integer_end - digits) as i128 - zeros as i128 + exponent;
                 // Then the value is at least 10^65535 or below 10^-65536.
-                if shift.abs() > 0xffff {
+                if shift.abs() > MAX_RESCALE_EXPONENT {
                     return reject("bad number");
                 }
                 // The token's sign and digits, "0." and "e-" with five
@@ -509,6 +500,28 @@ impl<'a> Parser<'a> {
         }
         Ok(sink.event(Event::Number(value, token))?)
     }
+}
+
+const MAX_RESCALE_EXPONENT: i128 = 0xffff;
+
+// The JSON grammar has already validated the optional sign and digits.
+fn decimal_exponent(text: &[u8], token_len: usize) -> Option<i128> {
+    let (sign, digits) = match text {
+        [b'-', tail @ ..] => (-1, tail),
+        [b'+', tail @ ..] => (1, tail),
+        _ => (1, text),
+    };
+    // The mantissa can shift the decimal place by at most token_len. Reject
+    // irrecoverable magnitudes before another digit could overflow the count.
+    let limit = token_len as i128 + MAX_RESCALE_EXPONENT;
+    let mut magnitude = 0;
+    for &digit in digits {
+        magnitude = 10 * magnitude + i128::from(digit - b'0');
+        if magnitude > limit {
+            return None;
+        }
+    }
+    Some(sign * magnitude)
 }
 
 /// Up to this many bytes of an unescaped run are checked one by one.
@@ -741,6 +754,14 @@ mod tests {
         ] {
             assert_eq!(rejected(token.as_bytes()), "bad number");
         }
+    }
+
+    #[test]
+    fn exponent_is_limited_by_the_available_mantissa_digits() {
+        assert_eq!(decimal_exponent(b"-2684354560", 268_435_470), None);
+        assert_eq!(decimal_exponent(b"-2684354560", 2_684_354_580), Some(-2_684_354_560));
+        assert_eq!(decimal_exponent(b"+000700001", 700_010), Some(700_001));
+        assert_eq!(decimal_exponent(b"999999999999999999999999", 30), None);
     }
 
     #[test]

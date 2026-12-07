@@ -77,6 +77,39 @@
           ]
         }
       ]
+    },
+    {
+      "id": "qwen4-35b-a3b-q8",
+      "provider": "qwen4-35b-a3b-q4",
+      "license": "apache-2.0",
+      "description": "Qwen4 35B-A3B, UD-Q8_K_XL GGUF",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+          },
+          "include": [
+            "UD-Q8_K_XL/*"
+          ],
+          "entry": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf"
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
     }
   ],
   "options": [
@@ -129,7 +162,7 @@
   "vendored_paths": [],
   "docs": {
     "title": "Qwen4 35B-A3B",
-    "inputs": "Sharded Q4 GGUF; text/images",
+    "inputs": "Sharded Q4/Q8 GGUF; text/images",
     "guide": "docs/models/qwen4-35b-a3b.md"
   },
   "tests": [

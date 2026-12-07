@@ -8,8 +8,9 @@ Qwen4-35B-A3B ships as a `qwen4exp` GGUF, the architecture of
 `src/models/qwen4_35b_a3b` started as a copy of Flash-Next's, generalized to
 this model's shapes and formats; the two extensions share no code, and each
 probe claims only its own width. Supported target:
-`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** (two shards), revision
-`85a51187d937`, with its shared Q8_0 MTP block and BF16 vision projector.
+`unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** and **UD-Q8_K_XL** (two shards
+each), revision `85a51187d937`, with each file's built-in MTP block, the
+separate Q8_0 MTP file (registered for Q4) and the BF16 vision projector.
 The shapes against Flash-Next's (`Config::Profile()`):
 
 | | Flash-Next | Qwen4-35B-A3B |
@@ -36,6 +37,26 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   - IQ4_NL `token_embd` → Q8_0 (exact; same blocks and scale, int8 code book);
   - Q6_K `ffn_down_exps` of layers 16–39 → Q8_0;
   - F16 `ple_conv1d` → F32.
+- llama.cpp's own Q8_0 conversion (`ggml-org/Qwen4-35B-A3B-GGUF`) keeps the
+  HC mixers' `down` and `up` at BF16. The upload re-encodes them as Q8_0, the
+  format the fast mixer paths read (`Executor::FusedMixer` in decode, the
+  wide W8A8 route in prefill); at BF16 they would run as separate kernels.
+- **UD-Q8_K_XL** keeps the attention, SSM, shared-expert and HC mixer
+  projections in BF16 (routed experts, head and embeddings are Q8_0). The HC
+  mixers are re-encoded as Q8_0, as above (mean KL against the F32 oracle
+  0.0380 with F16 HC up rows, 0.0435 with Q8_0, for tg 32.0 -> 34.6). The
+  upload narrows the others to F16 rows (`DeviceTensor::f16_projection`), stacked
+  as `attn_qkv` and `ssm_in` like the Q8_0 ones: exact from 2^-14 to 65504,
+  F16 subnormals below (0.2% of these weights; 1e-6 flush to zero). Prefill
+  runs them on the Q8_0 F16 WMMA routes with F16 rows in place of decoded
+  codes (`DenseWeights::kF16`; `qwen4exp.f16_projection_ops` checks the two
+  give the same bytes), decode on the F16 GEMV with a lane's whole row in
+  flight. The indexer and PLE stay BF16, as on Q4.
+- The Q8_0 routed experts of UD-Q8_K_XL have no paired gate/up kernel: wide
+  prefill runs gate and up as two 128-token-tile `RoutedDownF16Kernel<Q8_0>`
+  launches and an F16 SwiGLU.
+- The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
+  mixers too; those are re-encoded as Q8_0 at upload.
 - Bartowski's Q6_K GGUF uses Q4_0 for 17 tensors in the built-in MTP block
   (layer 40). The upload re-encodes Q4_0 projections as Q8_0 without changing
   their values. Both formats carry one F16 scale per block, and an int8 holds

@@ -5,6 +5,7 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 `result/bin`). Per-model results and qualification gaps live in:
 
 - [DeepSeek V4 Flash](models/deepseek-v4-flash/BENCHMARKS.md)
+- [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/BENCHMARKS.md)
 - [EmbeddingGemma 2](models/embeddinggemma-2/BENCHMARKS.md)
 - [Inkling 2 Mini](models/inkling-2-mini/BENCHMARKS.md)
 - [MiniMax H3](models/minimax-h3/BENCHMARKS.md)
@@ -102,6 +103,17 @@ uses the serving benchmark's prompt, sampling, cache policy and concurrency
 levels. The artifact records the served model ID, the source revision and a
 prompt SHA-256, and omits hosts, base paths, prompts, generated text, token
 IDs and timestamps.
+
+`tools/serving/gufo-mixed-bench.py` measures how decoding requests share the
+server with cold prefills. It runs N concurrent decoding requests, N
+concurrent long prefills, then mixed shapes (`--shapes 2x2,6x2`, generators x
+prefillers) where the prefills start `--lead-s` seconds after the generators.
+Each mixed record reports the generators' summed token rate and longest
+inter-token gap alone, during the prefill and after it, plus the prefill rate.
+Every prompt is unique with `cache_prompt: false`. A window counts only when
+each request's streamed pieces match the server's `completion_tokens` within
+1% and every generator spans it; otherwise the record is invalid and says why.
+The artifact omits the base URL.
 
 `tools/bench/speculative-corpus.py` compares direct autoregressive and
 speculative token traces. Request correctness, acceptance, and end-to-end

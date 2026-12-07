@@ -939,7 +939,7 @@ void ContinuationAdapter::CopyNativeKeys(
     model_->executor_->CopyNativeKeys(
         native, rows, static_cast<std::uint32_t>(first),
         static_cast<std::uint32_t>(end - first), Pool(component.part), rope,
-        destination, stream);
+        destination, stream, draft);
   };
   void* mapped{};
   if (hipHostGetDevicePointer(&mapped, bytes.data(), 0) == hipSuccess &&

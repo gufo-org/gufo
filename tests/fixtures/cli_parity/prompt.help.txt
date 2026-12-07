@@ -8,6 +8,7 @@ Arguments:
 Model:
   -m, --model <PATH>   Path to GGUF model file
       --mmproj <PATH>  Qwen BF16 vision sidecar (auto-discovered beside model)
+  -c, --context <N>    Context tokens per session (default: 0 = model native context)
 
 Prompt:
       --add-vision-id      Prefix image inputs with Picture N: in the chat template

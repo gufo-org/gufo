@@ -6,7 +6,10 @@
 #include <unicode/usetiter.h>
 
 #include <algorithm>
+#include <bit>
+#include <limits>
 #include <new>
+#include <numeric>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -70,6 +73,51 @@ struct JsonSchemaRegex::Impl {
   std::unique_ptr<GufoJsonSchemaRegex, Free> handle;
   GufoJsonSchemaRegexTables tables{};
 
+  // Every accepting walk has length distance[start] plus the sum of its
+  // edge slacks (1 + distance[next] - distance[current]).
+  Id period = 0;  // GCD of these slacks over all live edges.
+  // Largest of the cheapest slacks that keep a path going at each nonterminal.
+  // kDead means some nonterminal can only step into terminal states.
+  Id max_continuation_slack = 0;
+
+  [[nodiscard]] bool HasAcceptingSuccessorWithin(Id state, Id remaining) const {
+    for (auto i = tables.successor_offsets[state];
+         i < tables.successor_offsets[state + 1]; ++i)
+      if (Distance(tables.successors[i]) <= remaining)
+        return true;
+    return false;
+  }
+
+  void SummarizeLengths() {
+    const auto* offsets = tables.successor_offsets;
+    if (offsets[tables.states] == 0)
+      return;
+    std::vector<std::uint8_t> continues(tables.states);
+    for (Id state = 0; state < tables.states; ++state)
+      continues[state] = Distance(state) == 0
+                             ? HasAcceptingSuccessorWithin(state, kDead - 1)
+                             : Distance(state) != kDead;
+    for (Id state = 0; state < tables.states; ++state) {
+      if (!continues[state])
+        continue;
+      Id least_slack = kDead;
+      for (auto i = offsets[state]; i < offsets[state + 1]; ++i) {
+        const auto next = tables.successors[i];
+        if (Distance(next) == kDead)
+          continue;
+        const Id slack = 1 + Distance(next) - Distance(state);
+        if (slack != 0 && period != 1)
+          period = std::gcd(period, slack);
+        if (continues[next])
+          least_slack = std::min(least_slack, slack);
+      }
+      max_continuation_slack = std::max(max_continuation_slack, least_slack);
+    }
+  }
+
+  [[nodiscard]] bool CanFinishBeyondShortest(Id state, Id distance, Id minimum,
+                                             Id maximum) const;
+
   [[nodiscard]] Id Next(Id state, Id cls) const {
     return tables.next[static_cast<std::size_t>(state) * tables.classes + cls];
   }
@@ -80,18 +128,20 @@ struct JsonSchemaRegex::Impl {
   }
   // Whether class `cls` has a codepoint in [first, last].
   [[nodiscard]] bool ContainsSome(Id cls, Id first, Id last) const {
-    const auto* begin = tables.class_ranges + 2 * tables.class_offsets[cls];
-    const auto* end = tables.class_ranges + 2 * tables.class_offsets[cls + 1];
-    // The first range whose end reaches `first`.
-    std::size_t low = 0, high = (end - begin) / 2;
+    const auto* ranges = tables.class_ranges;
+    std::size_t low = tables.class_offsets[cls];
+    // Each alphabet class contains at least one range.
+    std::size_t high = tables.class_offsets[cls + 1] - 1;
+    if (ranges[2 * high + 1] < first)
+      return false;
     while (low < high) {
       const auto mid = (low + high) / 2;
-      if (begin[2 * mid + 1] < first)
+      if (ranges[2 * mid + 1] < first)
         low = mid + 1;
       else
         high = mid;
     }
-    return begin + 2 * low != end && begin[2 * low] <= last;
+    return ranges[2 * low] <= last;
   }
 };
 
@@ -115,6 +165,7 @@ std::shared_ptr<const JsonSchemaRegex> JsonSchemaRegex::Compile(
   impl->handle.reset(handle);
   call.Check(status);
   call.Check(gufo_json_schema_regex_tables(handle, &impl->tables));
+  impl->SummarizeLengths();
   return std::shared_ptr<const JsonSchemaRegex>(
       new JsonSchemaRegex(std::move(impl)));
 }
@@ -145,11 +196,37 @@ bool JsonSchemaRegex::CanFinish(Id state, Id minimum, Id maximum) const {
   if (state == kDead || minimum > maximum)
     return false;
   impl_->CheckState(state);
-  const auto& tables = impl_->tables;
   const auto distance = impl_->Distance(state);
   if (distance == kDead || distance > maximum)
     return false;
   if (distance >= minimum)
+    return true;
+  return impl_->CanFinishBeyondShortest(state, distance, minimum, maximum);
+}
+
+bool JsonSchemaRegex::Impl::CanFinishBeyondShortest(Id state, Id distance,
+                                                    Id minimum,
+                                                    Id maximum) const {
+  if (minimum == 1)
+    return HasAcceptingSuccessorWithin(state, maximum - 1);
+  const Id stride = period;
+  if (stride == 0 ||
+      (distance == 0 && !HasAcceptingSuccessorWithin(state, kDead - 1)))
+    return false;
+  const Id window = maximum - minimum;
+  if (max_continuation_slack != kDead && window >= tables.maximum_suffix)
+    return true;  // Follow any continuing path for minimum steps, then finish.
+  // Align the interval to the only possible residue without rounding past
+  // UINT32_MAX. A shortest walk witnesses the first length in the progression.
+  if (stride > 1 && window < stride - 1) {
+    const Id remainder = (minimum - distance) % stride;
+    if (remainder != 0 && stride - remainder > window)
+      return false;
+  }
+  // When each nonterminal has a continuing edge of slack 0 or one period,
+  // every later length in its progression is attainable: take that edge and
+  // apply the same argument to the shorter remaining length.
+  if (max_continuation_slack <= stride)
     return true;
   // The tables never change; keep their pointers out of the loop.
   const auto* offsets = tables.successor_offsets;
@@ -157,35 +234,42 @@ bool JsonSchemaRegex::CanFinish(Id state, Id minimum, Id maximum) const {
   const auto* distances = tables.distance;
   std::vector<Id> active{state};
   auto anchor = active;
-  std::vector<bool> reachable(tables.states);
-  Id steps = 0, block = 1, period = 0;
+  constexpr Id kWordBits = std::numeric_limits<std::uint64_t>::digits;
+  std::vector<std::uint64_t> reachable((tables.states + kWordBits - 1) /
+                                       kWordBits);
+  Id steps = 0, block = 1, cycle_length = 0;
   bool cycle = false;
   while (steps < minimum) {
-    std::fill(reachable.begin(), reachable.end(), false);
     for (auto current : active)
       for (auto i = offsets[current]; i < offsets[current + 1]; ++i) {
         const auto successor = successors[i];
         if (distances[successor] != kDead)
-          reachable[successor] = true;
+          reachable[successor / kWordBits] |= std::uint64_t{1}
+                                              << (successor % kWordBits);
       }
     active.clear();
-    for (Id next = 0; next < reachable.size(); ++next)
-      if (reachable[next])
-        active.push_back(next);
+    for (Id word = 0; word < reachable.size(); ++word) {
+      auto bits = reachable[word];
+      reachable[word] = 0;
+      while (bits) {
+        active.push_back(word * kWordBits + std::countr_zero(bits));
+        bits &= bits - 1;
+      }
+    }
     if (active.empty())
       return false;
     ++steps;
     if (!cycle) {
-      ++period;
+      ++cycle_length;
       if (active == anchor) {
         // Brent cycle detection bounds scratch memory even for very large
         // minLength. Whole periods preserve the set of possible DFA states.
-        steps += ((minimum - steps) / period) * period;
+        steps += ((minimum - steps) / cycle_length) * cycle_length;
         cycle = true;
-      } else if (period == block) {
+      } else if (cycle_length == block) {
         anchor = active;
         block *= 2;
-        period = 0;
+        cycle_length = 0;
       }
     }
   }
@@ -198,10 +282,12 @@ bool JsonSchemaRegex::CanAdvance(Id state, Id first, Id last, Id minimum,
   if (state == kDead || first > last)
     return false;
   impl_->CheckState(state);
+  // Without a minimum, the shortest suffix decides the bound exactly.
   for (Id cls = 0; cls < impl_->tables.classes; ++cls) {
     const auto next = impl_->Next(state, cls);
     if (next != kDead && impl_->ContainsSome(cls, first, last) &&
-        CanFinish(next, minimum, maximum))
+        (minimum == 0 ? impl_->Distance(next) <= maximum
+                      : CanFinish(next, minimum, maximum)))
       return true;
   }
   return false;

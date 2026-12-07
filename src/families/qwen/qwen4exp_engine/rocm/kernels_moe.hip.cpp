@@ -554,7 +554,78 @@ __global__ void GatherVerificationCandidatesKernel(
   }
 }
 
+/// Compacts the routed assignments by expert with 16-row padded buckets.
+/// One block: exclusive scan of the padded counts into pad_bounds[0..E].
+__global__ void RoutedPadBoundsKernel(const std::uint32_t* __restrict__ counts,
+                                      std::int32_t* __restrict__ pad_bounds,
+                                      std::int32_t* __restrict__ cursors,
+                                      std::int32_t* __restrict__ rows_token,
+                                      std::int32_t* __restrict__ rows_slot,
+                                      std::uint32_t n_experts) {
+  __shared__ std::int32_t padded[1024];
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+    padded[e] = static_cast<std::int32_t>((counts[e] + 15u) / 16u * 16u);
+    cursors[e] = 0;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    std::int32_t running = 0;
+    for (std::uint32_t e = 0; e < n_experts; ++e) {
+      pad_bounds[e] = running;
+      running += padded[e];
+    }
+    pad_bounds[n_experts] = running;
+  }
+  __syncthreads();
+  // Scatter overwrites every occupied row. Only the padding can retain a
+  // previous batch's assignments; clear it while the bucket bounds are hot.
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+    for (std::uint32_t row = counts[e];
+         row < static_cast<std::uint32_t>(padded[e]); ++row) {
+      const auto at = pad_bounds[e] + row;
+      rows_token[at] = -1;
+      rows_slot[at] = -1;
+    }
+  }
+}
+
+/// rows_token[c] / rows_slot[c] for every routed (token, slot); the order
+/// inside a bucket is whatever the atomics produce, which changes nothing:
+/// every output row is computed from its own inputs only.
+__global__ void RoutedScatterKernel(const std::int32_t* __restrict__ ids,
+                                    const std::int32_t* __restrict__ pad_bounds,
+                                    std::int32_t* __restrict__ cursors,
+                                    std::int32_t* __restrict__ rows_token,
+                                    std::int32_t* __restrict__ rows_slot,
+                                    std::uint32_t slots, std::uint32_t k) {
+  const std::uint32_t slot = blockIdx.x * blockDim.x + threadIdx.x;
+  if (slot >= slots) {
+    return;
+  }
+  const std::int32_t e = ids[slot];
+  if (e < 0) {
+    return;
+  }
+  const std::int32_t c = pad_bounds[e] + atomicAdd(&cursors[e], 1);
+  rows_token[c] = static_cast<std::int32_t>(slot / k);
+  rows_slot[c] = static_cast<std::int32_t>(slot);
+}
+
 }  // namespace
+
+void RoutedCompact(const std::int32_t* ids, const std::uint32_t* counts,
+                   std::int32_t* pad_bounds, std::int32_t* cursors,
+                   std::int32_t* rows_token, std::int32_t* rows_slot,
+                   std::uint32_t n_tokens, std::uint32_t k,
+                   std::uint32_t n_experts, hipStream_t stream) {
+  const std::size_t slots = static_cast<std::size_t>(n_tokens) * k;
+  hipLaunchKernelGGL(RoutedPadBoundsKernel, dim3(1), dim3(1024), 0, stream,
+                     counts, pad_bounds, cursors, rows_token, rows_slot,
+                     n_experts);
+  hipLaunchKernelGGL(RoutedScatterKernel, dim3(Blocks(slots)), dim3(kThreads),
+                     0, stream, ids, pad_bounds, cursors, rows_token, rows_slot,
+                     static_cast<std::uint32_t>(slots), k);
+}
 
 /// Counters of RouterFusedKernel, zero between launches.
 struct RouterFusedState {
@@ -862,27 +933,6 @@ void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,
                      hipStream_t stream) {
   hipLaunchKernelGGL(MaskDraftLogitsKernel, dim3(Blocks(n)), dim3(kThreads), 0,
                      stream, logits, table, n);
-}
-
-__global__ void GatherDraftLogitsKernel(float* logits,
-                                        const std::int32_t* table,
-                                        std::uint32_t prefix, std::uint32_t n) {
-  // One block: every read finishes before any write, so the table rows can
-  // overwrite the logits they are gathered from.
-  const std::uint32_t i = threadIdx.x;
-  float value = -INFINITY;
-  if (i < n && table[i] >= 0)
-    value = logits[table[i]];
-  __syncthreads();
-  if (i < n)
-    logits[prefix + i] = value;
-}
-
-void GatherDraftLogits(float* logits, const std::int32_t* table,
-                       std::uint32_t prefix, std::uint32_t n,
-                       hipStream_t stream) {
-  hipLaunchKernelGGL(GatherDraftLogitsKernel, dim3(1), dim3(n), 0, stream,
-                     logits, table, prefix, n);
 }
 
 __global__ void RemapDraftIdsKernel(std::uint32_t* ids, std::uint32_t n,

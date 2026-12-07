@@ -65,6 +65,11 @@ WeightType EmbeddingType(core::GgmlType type) {
 
 Executor::Scratch Executor::RowScratch(const Scratch& b,
                                        std::uint32_t offset) const {
+  return RowScratch(b, offset, MixerHeads::All(config()));
+}
+
+Executor::Scratch Executor::RowScratch(const Scratch& b, std::uint32_t offset,
+                                       const MixerHeads& heads) const {
   const Config& c = config();
   const std::size_t r = offset;
   auto s = b;
@@ -77,23 +82,23 @@ Executor::Scratch Executor::RowScratch(const Scratch& b,
   s.mixed += r * c.hidden_size;
   s.inject += r * c.hc_count * HcInjectParts(c.hidden_size);
   s.block_out += r * c.hidden_size;
-  s.qkv += r * c.SsmConvChannels();
-  s.z += r * c.SsmValueDim();
-  s.qkvz += r * (c.SsmConvChannels() + c.SsmValueDim());
-  s.alpha_beta += r * 2 * c.ssm_num_v_heads;
-  s.qn += r * c.SsmKeyDim();
-  s.kn += r * c.SsmKeyDim();
-  s.gdn_raw += r * c.SsmValueDim();
-  s.gdn_out += r * c.SsmValueDim();
-  s.qg += r * (2 * c.AttentionQDim() + 2 * c.AttentionKvDim());
-  s.q += r * c.AttentionQDim();
-  s.attn_gate += r * c.AttentionQDim();
-  s.k += r * c.AttentionKvDim();
-  s.v += r * c.AttentionKvDim();
+  s.qkv += r * heads.SsmConvChannels();
+  s.z += r * heads.SsmValueDim();
+  s.qkvz += r * (heads.SsmConvChannels() + heads.SsmValueDim());
+  s.alpha_beta += r * 2 * heads.ssm_v;
+  s.qn += r * heads.SsmKeyDim();
+  s.kn += r * heads.SsmKeyDim();
+  s.gdn_raw += r * heads.SsmValueDim();
+  s.gdn_out += r * heads.SsmValueDim();
+  s.qg += r * (2 * heads.AttentionQDim() + 2 * heads.AttentionKvDim());
+  s.q += r * heads.AttentionQDim();
+  s.attn_gate += r * heads.AttentionQDim();
+  s.k += r * heads.AttentionKvDim();
+  s.v += r * heads.AttentionKvDim();
   s.iq += r * c.indexer_heads * c.indexer_head_dim;
   s.ik += r * c.indexer_head_dim;
   s.mask += r * mask_words_;
-  s.ctx += r * c.AttentionQDim();
+  s.ctx += r * heads.AttentionQDim();
   if (c.ple_layer >= 0) {
     s.ple_emb += r * c.PleEmbeddingDim();
     s.ple_key += r * c.HcDim();
@@ -380,11 +385,12 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
       // A copy or ordinary target step needs only predictor KV. Batch the
       // same invariant projections, then stop before queries, attention,
       // the output projection and FFN whose residual would be discarded.
+      const MixerHeads& heads = l.heads;
       auto kv = l.attn_qkv;
       const TensorRef layout{.type = kv.type, .cols = kv.cols};
       kv.data = static_cast<std::uint8_t*>(kv.data) +
-                std::size_t{2} * c.AttentionQDim() * layout.RowBytes();
-      kv.rows = 2 * c.AttentionKvDim();
+                std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
+      kv.rows = 2 * heads.AttentionKvDim();
       if (!DenseBatch(kv, base.mixed, base.qg, rows, error) ||
           !DenseBatch(l.indexer_k, base.mixed, base.ik, rows, error))
         return false;
@@ -400,7 +406,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
         if (!PrepareAttention(
                 base.qg + std::size_t{offsets[i]} * kv.rows, kv.rows, nullptr,
                 l.attn_k_norm.f32(), nullptr, nullptr, session.mtp_.k_cache,
-                session.mtp_.v_cache, n, 0, c.num_kv_heads, c.head_dim,
+                session.mtp_.v_cache, n, 0, heads.attn_kv, heads.attn_dim,
                 c.rotary_dim, &session.control_->mtp_position, c.rope_theta,
                 c.rms_eps, stream_, session.vision_input_.rope(), false, yarn_))
           return Fail(error, "batched MTP cache projection failed");
@@ -420,6 +426,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
       }
       return true;
     }
+    const MixerHeads& heads = l.heads;
     if (!l.attn_qkv.empty()) {
       if (!DenseBatch(l.attn_qkv, base.mixed, base.qg, rows, error))
         return false;
@@ -431,14 +438,14 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
     for (std::size_t i = 0; i < items.size(); ++i) {
       auto& session = *items[i].session;
       const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
-      auto view = RowScratch(base, offsets[i]);
+      auto view = RowScratch(base, offsets[i], heads);
       if (l.attn_qkv.empty())
-        view.qg = base.qg + std::size_t{offsets[i]} * 2 * c.AttentionQDim();
+        view.qg = base.qg + std::size_t{offsets[i]} * 2 * heads.AttentionQDim();
       UseScratch(view);
       if (!session.CheckCancellation(nullptr)) {
         if (!Check(hipMemsetAsync(
                        s_.ctx, 0,
-                       std::size_t{n} * c.AttentionQDim() * sizeof(float),
+                       std::size_t{n} * heads.AttentionQDim() * sizeof(float),
                        stream_),
                    error))
           return false;
@@ -487,7 +494,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
                        error);
         };
         if (!copy(tail.mtp_res, base.mtp_res, c.HcDim()) ||
-            !copy(tail.ctx, base.ctx, c.AttentionQDim()) ||
+            !copy(tail.ctx, base.ctx, heads.AttentionQDim()) ||
             !copy(tail.inject, base.inject, c.hc_count * inject_parts_))
           return false;
       }
@@ -605,11 +612,12 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   }
   const auto n = static_cast<std::uint32_t>(items.size());
   // Each request keeps the head it chose. A small-head row's logits are the
-  // prefix rows then the table rows, kSmall wide. When every row reads the
-  // small head they go through one projection over the shared prefix, then
-  // one over each request's own table. A mixed batch reads the full head
-  // anyway, so all rows go through it once (main's cost) and each small-head
-  // row gathers its table rows from its own full logits.
+  // prefix rows then the table rows, kSmall wide. Small-head rows go through
+  // one projection over the shared prefix, then one over each request's own
+  // table; the other rows go through the full head together. A mixed batch
+  // used to send every row through the full head and then re-project each
+  // small-head row's prefix alone, which cost C8 a 2.7 ms full-head launch
+  // plus 0.48 ms per small-head row in most draft rounds.
   const auto& prefix_head = model_->draft_output();
   const auto& full_head = model_->output();
   const std::size_t vocab = full_head.rows;
@@ -625,7 +633,6 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab >
           kBatchSessions * vocab)
     subset_rows = 0;
-  const bool mixed = subset_rows != 0 && subset_rows != n;
   for (std::uint32_t i = 0, a = 0, b = subset_rows; i < n; ++i)
     slot[i] = subset_rows != 0 && UseDraftSubset(*items[i].session,
                                                  items[i].output.draft_subset)
@@ -635,8 +642,6 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     return static_cast<std::uint32_t>(slot[i] < subset_rows ? kSmall : vocab);
   };
   const auto logits_of = [&](std::uint32_t i) {
-    if (mixed)
-      return batch_logits_ + slot[i] * vocab;
     return slot[i] < subset_rows ? batch_logits_ + slot[i] * kSmall
                                  : batch_logits_ + subset_rows * kSmall +
                                        (slot[i] - subset_rows) * vocab;
@@ -656,26 +661,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       return false;
     if (!AnyActive(items))
       return true;
-    static_assert(speculative::kDraftVocabExtraRows <= 1024,
-                  "GatherDraftLogits is one block");
-    if (mixed) {
-      if (!DenseBatch(full_head, base.mixed, batch_logits_, n, error))
-        return false;
-      for (std::uint32_t i = 0; i < n; ++i) {
-        if (slot[i] >= subset_rows)
-          continue;
-        GatherDraftLogits(logits_of(i), items[i].session->mtp_.draft_ids,
-                          static_cast<std::uint32_t>(prefix),
-                          speculative::kDraftVocabExtraRows, stream_);
-        // A requantized prefix scores its rows as alone; the table rows
-        // above keep the full head's values either way.
-        if (prefix_head.data != full_head.data &&
-            !Dense(prefix_head,
-                   base.mixed + std::size_t{slot[i]} * full_head.cols,
-                   logits_of(i), 1, error))
-          return false;
-      }
-    } else if (subset_rows != 0) {
+    if (subset_rows != 0) {
       float* staged = batch_logits_ + kBatchSessions * vocab -
                       std::size_t{subset_rows} * prefix;
       if (!DenseBatch(prefix_head, base.mixed, staged, subset_rows, error) ||
@@ -697,8 +683,11 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                         speculative::kDraftVocabExtraRows, stream_);
       }
     }
-    if (subset_rows == 0 &&
-        !DenseBatch(full_head, base.mixed, batch_logits_, n, error))
+    if (subset_rows != n &&
+        !DenseBatch(full_head,
+                    base.mixed + std::size_t{subset_rows} * full_head.cols,
+                    batch_logits_ + std::size_t{subset_rows} * kSmall,
+                    n - subset_rows, error))
       return false;
     for (std::uint32_t i = 0; i < n; ++i) {
       if (!items[i].session->CheckCancellation(nullptr))
@@ -920,8 +909,9 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                        error) ||
       !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
     return false;
-  if (l.ffn_gate_exps.type == core::GgmlType::kQ4_K &&
-      l.ffn_up_exps.type == core::GgmlType::kQ4_K) {
+  if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
+       l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
+      l.ffn_up_exps.type == l.ffn_gate_exps.type) {
     const bool reuse_q8 =
         q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the
@@ -946,6 +936,11 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
+    if (reduce_output_hook_ && &l != &model_->mtp()) {
+      return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
+                                   c.hidden_size,
+                                   ext::qwen::qwen4exp::StageOutputKind::kMoe);
+    }
     return true;
   }
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
@@ -956,6 +951,11 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     UseScratch(base);
     if (!ok)
       return false;
+  }
+  if (reduce_output_hook_ && &l != &model_->mtp()) {
+    return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
+                                 c.hidden_size,
+                                 ext::qwen::qwen4exp::StageOutputKind::kMoe);
   }
   return true;
 }
@@ -1305,20 +1305,22 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           return false;
         }
       }
+      const MixerHeads& heads = l.heads;
       std::uint32_t gdn_active = 0;
       for (std::size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
         auto& session = *item.session;
         const auto n = static_cast<std::uint32_t>(item.tokens.size());
-        auto view = RowScratch(base, offsets[i]);
+        auto view = RowScratch(base, offsets[i], heads);
         if (!l.linear && l.attn_qkv.empty()) {
           view.qg = base.qg + static_cast<std::size_t>(offsets[i]) * 2 *
-                                  c.AttentionQDim();
+                                  heads.AttentionQDim();
         }
         UseScratch(view);
         if (!session.CheckCancellation(nullptr)) {
           auto* output = l.linear ? s_.gdn_out : s_.ctx;
-          const auto width = l.linear ? c.SsmValueDim() : c.AttentionQDim();
+          const auto width =
+              l.linear ? heads.SsmValueDim() : heads.AttentionQDim();
           if (!Check(hipMemsetAsync(output, 0,
                                     std::size_t{n} * width * sizeof(float),
                                     stream_),
@@ -1329,12 +1331,13 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         if (l.linear && wide) {
           const auto segs = segments_of(i);
           const std::size_t conv_bytes = std::size_t{c.ssm_conv_kernel - 1} *
-                                         c.SsmConvChannels() * sizeof(float);
-          const std::size_t state_bytes = std::size_t{c.ssm_num_v_heads} *
-                                          c.ssm_head_dim * c.ssm_head_dim *
+                                         heads.SsmConvChannels() *
+                                         sizeof(float);
+          const std::size_t state_bytes = std::size_t{heads.ssm_v} *
+                                          heads.ssm_dim * heads.ssm_dim *
                                           sizeof(float);
           for (std::size_t s = 0; s < segs.size(); ++s) {
-            UseScratch(RowScratch(base, segs[s].offset));
+            UseScratch(RowScratch(base, segs[s].offset, heads));
             auto state = session.linear_[il];
             if (s != 0) {
               // Keep the segment's starting state for a rollback that keeps
@@ -1361,12 +1364,12 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
             const auto& state = session.linear_[il];
             batch_gdn_host_[il * kBatchSessions + i] = {
                 l.ssm_in.empty() ? view.qkv : view.qkvz,
-                l.ssm_in.empty() ? view.z : view.qkvz + c.SsmConvChannels(),
+                l.ssm_in.empty() ? view.z : view.qkvz + heads.SsmConvChannels(),
                 view.alpha_beta, state.conv_state,
                 // Short convolution saves history in registers, so each
                 // request needs only its own token rows of staging.
                 base.conv_scratch +
-                    std::size_t{offsets[i]} * c.SsmConvChannels(),
+                    std::size_t{offsets[i]} * heads.SsmConvChannels(),
                 view.qn, view.kn, view.gdn_raw, state.state, view.gdn_out,
                 item.speculative && !chain_gdn ? state.state_snapshots
                                                : RollbackRows{},
@@ -1384,10 +1387,10 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           }
         } else if (wide) {
           for (const auto& seg : segments_of(i)) {
-            auto seg_view = RowScratch(base, seg.offset);
+            auto seg_view = RowScratch(base, seg.offset, heads);
             if (l.attn_qkv.empty()) {
               seg_view.qg = base.qg + static_cast<std::size_t>(seg.offset) * 2 *
-                                          c.AttentionQDim();
+                                          heads.AttentionQDim();
             }
             UseScratch(seg_view);
             const auto pool = seg.sparse && seg.complete > seg.blocks
@@ -1416,17 +1419,22 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         const auto offset = il * kBatchSessions;
         if (!GatedDeltaNetBatch(
                 batch_gdn_ + offset, items.size(), max_tokens, gdn_active,
-                l.ssm_in.empty() ? c.SsmConvChannels() : l.ssm_in.rows,
-                l.ssm_in.empty() ? c.SsmValueDim() : l.ssm_in.rows,
+                l.ssm_in.empty() ? heads.SsmConvChannels() : l.ssm_in.rows,
+                l.ssm_in.empty() ? heads.SsmValueDim() : l.ssm_in.rows,
                 l.ssm_conv1d.f32(), l.ssm_a.f32(), l.ssm_dt.f32(),
-                l.ssm_norm.f32(), c.ssm_num_k_heads, c.ssm_num_v_heads,
-                c.rms_eps, stream_))
+                l.ssm_norm.f32(), heads.ssm_k, heads.ssm_v, c.rms_eps, stream_))
           return Fail(error, "batched GatedDeltaNet launch failed");
       }
       UseScratch(base);
       if (!DenseBatch(l.linear ? l.ssm_out : l.attn_out,
                       l.linear ? base.gdn_out : base.ctx, base.block_out, rows,
                       error)) {
+        return false;
+      }
+      if (reduce_output_hook_ && &l != &model_->mtp() &&
+          !stages_->ReduceOutput(
+              StageCtx(&l, rows, error), base.block_out, rows, c.hidden_size,
+              ext::qwen::qwen4exp::StageOutputKind::kMixer)) {
         return false;
       }
       // This immediate combine/mix pair has no intervening residual reader.

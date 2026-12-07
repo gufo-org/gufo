@@ -965,6 +965,129 @@ void CheckGatedDecodeShape() {
   }
 }
 
+/// Verification batches past eight rows (Qwen4's 512 x 2048 gate/up, top-8)
+/// take the split routes: a row's gate/up output must equal its single-token
+/// launch bit for bit, whatever batch it shares, or the text of a request
+/// would depend on its neighbours and on its own draft lengths.
+void CheckGatedWideShape() {
+  constexpr int experts = 64, rows = 512, cols = 2048, used = 8, tokens = 32;
+  for (const auto type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
+    const auto a = type == q::WeightType::kQ4_K
+                       ? MakeQ4K(experts, rows, cols, 303)
+                       : MakeQ5K(experts, rows, cols, 303);
+    const auto b = type == q::WeightType::kQ4_K
+                       ? MakeQ4K(experts, rows, cols, 404)
+                       : MakeQ5K(experts, rows, cols, 404);
+    std::vector<float> x(tokens * cols);
+    std::uint32_t seed = 77;
+    for (auto& v : x)
+      v = Uniform(&seed, 0.05F);
+    // Every fourth row shares one expert set (multi-token groups); the rest
+    // spread over the experts (single-token groups and partial overlaps).
+    std::vector<std::int32_t> ids(tokens * used);
+    for (int t = 0; t < tokens; ++t)
+      for (int j = 0; j < used; ++j)
+        ids[t * used + j] = (t % 4 == 0 ? j * 3 : t * 5 + j * 11) % experts;
+    auto* wa = Upload(a.packed);
+    auto* wb = Upload(b.packed);
+    auto* dx = Upload(x);
+    auto* di = Upload(ids);
+    const std::size_t count = std::size_t{tokens} * used * rows;
+    auto* single = Upload(std::vector<float>(count, 0.0F));
+    auto* batch = Upload(std::vector<float>(count, 0.0F));
+    for (int t = 0; t < tokens; ++t)
+      if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb,
+                                     dx + t * cols, di + t * used,
+                                     single + std::size_t{t} * used * rows,
+                                     rows, cols, 1, experts, used, nullptr))
+        throw std::runtime_error("single-token gated launch failed");
+    const auto reference = Download(single, count);
+    for (const int n : {9, 12, 16, 24, 32}) {
+      if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
+                                     batch, rows, cols, n, experts, used,
+                                     nullptr))
+        throw std::runtime_error("wide gated launch failed");
+      const auto out = Download(batch, count);
+      if (std::memcmp(reference.data(), out.data(),
+                      std::size_t{n} * used * rows * sizeof(float)) != 0) {
+        std::size_t i = 0;
+        while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
+          ++i;
+        throw std::runtime_error(
+            std::string("wide gated batch differs from single-token "
+                        "launches: ") +
+            TypeName(type) + " n=" + std::to_string(n) + " first index " +
+            std::to_string(i));
+      }
+    }
+    std::cout << TypeName(type)
+              << " gated 512x2048 top-8: 9..32 tokens equal per-token "
+                 "launches\n";
+    for (void* p : {static_cast<void*>(wa), static_cast<void*>(wb),
+                    static_cast<void*>(dx), static_cast<void*>(di),
+                    static_cast<void*>(single), static_cast<void*>(batch)})
+      (void)hipFree(p);
+  }
+}
+
+/// The Q6_K output head over 2..8 caller-quantized inputs must give every
+/// input the logits of its one-input launch bit for bit.
+void CheckQ6KHeadWidths() {
+  constexpr int rows = 1027, cols = 2048, tokens = 8;
+  constexpr std::size_t kBlockBytes = 128 + 64 + 16 + 2;  // block_q6_K
+  const std::size_t blocks = std::size_t{rows} * (cols / 256);
+  std::vector<std::uint8_t> w(blocks * kBlockBytes);
+  std::uint32_t seed = 4242;
+  for (std::size_t b = 0; b < blocks; ++b) {
+    auto* blk = w.data() + b * kBlockBytes;
+    for (int i = 0; i < 128 + 64; ++i)
+      blk[i] = static_cast<std::uint8_t>(NextRandom(&seed));
+    for (int i = 0; i < 16; ++i)
+      blk[192 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
+          static_cast<int>(NextRandom(&seed) % 63) - 31));
+    const __half d = __float2half(0.0005F + 0.001F * (b % 7));
+    std::memcpy(blk + 208, &d, sizeof(d));
+  }
+  std::vector<float> x(tokens * cols);
+  for (auto& v : x)
+    v = Uniform(&seed, 1.0F);
+  auto* dw = Upload(w);
+  auto* dx = Upload(x);
+  void* dq = nullptr;
+  CheckHip(hipMalloc(&dq, qwen4exp_mmq_q8_1_bytes(tokens, cols)), "hipMalloc");
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, tokens, cols, nullptr))
+    throw std::runtime_error("head input quantization failed");
+  const std::size_t count = std::size_t{tokens} * rows;
+  auto* single = Upload(std::vector<float>(count, 0.0F));
+  auto* batch = Upload(std::vector<float>(count, 0.0F));
+  for (int t = 0; t < tokens; ++t)
+    if (qwen4exp_mmq_q6_K_dense_vec_preq(dw,
+                                         static_cast<const std::uint8_t*>(dq) +
+                                             qwen4exp_mmq_q8_1_bytes(t, cols),
+                                         single + std::size_t{t} * rows, rows,
+                                         1, cols, nullptr))
+      throw std::runtime_error("one-input head launch failed");
+  const auto reference = Download(single, count);
+  for (int n = 2; n <= tokens; ++n) {
+    if (qwen4exp_mmq_q6_K_dense_vec_preq(dw, dq, batch, rows, n, cols, nullptr))
+      throw std::runtime_error("multi-input head launch failed");
+    const auto out = Download(batch, count);
+    if (std::memcmp(reference.data(), out.data(),
+                    std::size_t{n} * rows * sizeof(float)) != 0) {
+      std::size_t i = 0;
+      while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
+        ++i;
+      throw std::runtime_error(
+          "Q6_K head differs from one-input launches: n=" + std::to_string(n) +
+          " first index " + std::to_string(i));
+    }
+  }
+  std::cout << "Q6_K head 1027x2048: 2..8 inputs equal one-input launches\n";
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx), dq,
+                  static_cast<void*>(single), static_cast<void*>(batch)})
+    (void)hipFree(p);
+}
+
 /// Routing over `experts` with host-built tile maps for one token range.
 struct Routing {
   std::vector<std::int32_t> ids;
@@ -1244,6 +1367,8 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
 int main() {
   try {
     CheckGatedDecodeShape();
+    CheckQ6KHeadWidths();
+    CheckGatedWideShape();
     bool routes = true;
     for (const auto gate : {q::WeightType::kQ4_K, q::WeightType::kQ5_K})
       for (const auto down : {q::WeightType::kQ5_1, q::WeightType::kQ8_0})
@@ -1277,6 +1402,11 @@ int main() {
                 128)) &&
          ok;
     ok = Ok(Run(q::WeightType::kQ8_0, 97, 1, 8, 129, 640, 0x0C0FFEE1U, 128)) &&
+         ok;
+    // Q8_0 gate/up view on the 128-row tile (UD-Q8_K_XL routed experts:
+    // token rows gathered, F16 out, SwiGLU applied separately).
+    ok = Ok(Run(q::WeightType::kQ8_0, 300, 8, 64, 512, 2048, 0x0C0FFEE2U,
+                128)) &&
          ok;
     // Ragged rows against the 128-row tile and a tiny batch.
     ok = Ok(Run(q::WeightType::kQ4_K, 40, 4, 8, 201, 512, 0xDEADBEEFU)) && ok;

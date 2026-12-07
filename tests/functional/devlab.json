@@ -191,6 +191,33 @@
         "vae/diffusion_pytorch_model.safetensors"
       ]
     },
+    "deepseek41": {
+      "repo": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+      "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8",
+      "patterns": [
+        "UD-IQ2_XXS/*.gguf",
+        "mmproj-BF16.gguf"
+      ],
+      "required": [
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00002-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00003-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00004-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00005-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf",
+        "mmproj-BF16.gguf"
+      ]
+    },
+    "deepseek41-dspark": {
+      "repo": "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF",
+      "revision": "ba58445f0818edfc69e680390bc9b4873af8a621",
+      "patterns": [
+        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "required": [
+        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+      ]
+    },
     "flash-next-dflash2": {
       "repo": "incoai/Qwen3.8-Flash-Next-DFlash2-GGUF",
       "revision": "4f5a39be8f0a9e9a573ac9824251830a8f4096d9",
@@ -449,6 +476,59 @@
       "service": "tts",
       "variant": "custom",
       "npu": true
+    },
+    "deepseek41": {
+      "title": "DeepSeek V4.1 Flash",
+      "category": "llm",
+      "asset": "deepseek41",
+      "target": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+      "projector": "mmproj-BF16.gguf",
+      "draft_asset": "deepseek41-dspark",
+      "draft": "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "draft_option": "--dspark-model",
+      "mode": "dspark",
+      "sampling": "deepseek41",
+      "own_paths_on_pr": true,
+      "ctest": {
+        "labels": [
+          "deepseek41flash"
+        ],
+        "rules": [
+          "private-deepseek41"
+        ],
+        "environment": {}
+      },
+      "suites": [
+        "logprobs",
+        "discovery",
+        "messages-image-counts",
+        "responses",
+        "stops",
+        "conversation",
+        "image-inputs",
+        "tool-images",
+        "structured",
+        "tool-streaming",
+        "reasoning-separator",
+        "reasoning-budget",
+        "tools",
+        "tool-native-schemas",
+        "sampling-defaults",
+        "batch",
+        "long-context",
+        "state-edges",
+        "prefill-scheduling",
+        "cache-edits",
+        "cache-depth",
+        "cache-bridge",
+        "system-injection",
+        "cache"
+      ],
+      "settings": {
+        "cache-pressure": {
+          "cache_ram_bytes": 251658240
+        }
+      }
     },
     "inkling-2-mini": {
       "title": "Inkling 2 Mini",
@@ -917,6 +997,17 @@
       ],
       "owners": [
         "loom-qwen3.5-2b"
+      ]
+    },
+    {
+      "id": "private-deepseek41",
+      "priority": 20,
+      "paths": [
+        "src/models/deepseek41flash/**",
+        "tools/models/deepseek41flash/**"
+      ],
+      "owners": [
+        "deepseek41"
       ]
     },
     {

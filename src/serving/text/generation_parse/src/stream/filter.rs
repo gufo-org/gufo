@@ -9,9 +9,9 @@ use crate::events::{Event, Sink, Span};
 use crate::framing::{content_before, hold};
 use crate::markers::{earliest, held_prefix, is_prefix, reasoning_tool};
 use crate::parse::append_spans;
-use crate::quote::QuoteTracker;
+use crate::quote::{Provisional, QuoteTracker};
 use crate::reasoning::after_separator;
-use crate::text::{NPOS, find, is_space, offset_in, trim};
+use crate::text::{NPOS, find, find_byte, is_space, offset_in, trim};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -23,7 +23,7 @@ enum State {
 /// The bytes streamed so far, for the final tail.
 #[derive(Debug, Default)]
 struct Emitted {
-    reasoning: usize,
+    reasoning: Vec<u8>,
     content: usize,
 }
 
@@ -35,6 +35,9 @@ impl Emitted {
         reasoning: bool,
         spans: &[Span],
     ) -> Result<(), Error> {
+        if reasoning {
+            self.reasoning.try_reserve(piece.len())?;
+        }
         let event = if reasoning {
             Event::ReasoningDelta { text: piece, spans }
         } else {
@@ -44,7 +47,9 @@ impl Emitted {
             return Err(Error::Stopped);
         }
         if reasoning {
-            self.reasoning += piece.len();
+            self.reasoning.extend_from_slice(piece);
+        } else {
+            self.content += piece.len();
         }
         Ok(())
     }
@@ -89,6 +94,21 @@ pub struct Filter {
     emitted: Emitted,
     trim_reasoning_separator: bool,
     reasoning_start: bool,
+    /// The last piece arrived: no later byte can reopen a span.
+    ended: bool,
+    /// The span that only the last bytes close, when it held all of
+    /// `pending` after the last piece, with what waits with it (see
+    /// `push_decoded`).
+    held_by: Option<Provisional>,
+    /// A pattern a pass searches for ends in a space or tab.
+    blank_patterns: bool,
+    /// Passes over `pending`, for the tests.
+    #[cfg(test)]
+    passes: usize,
+}
+
+fn ends_blank(pattern: &[u8]) -> bool {
+    matches!(pattern.last(), Some(b' ' | b'\t'))
 }
 
 impl Filter {
@@ -109,6 +129,19 @@ impl Filter {
             emitted: Emitted::default(),
             trim_reasoning_separator: false,
             reasoning_start: false,
+            ended: false,
+            held_by: None,
+            blank_patterns: ends_blank(&config.reasoning.open)
+                || ends_blank(&config.reasoning.close)
+                || [
+                    &config.markup.markers,
+                    &config.markup.reasoning_markers,
+                    &config.markup.envelope.heads,
+                ]
+                .iter()
+                .any(|patterns| patterns.iter().any(|pattern| ends_blank(pattern))),
+            #[cfg(test)]
+            passes: 0,
         };
         match config.initial {
             Initial::Reasoning => {
@@ -134,10 +167,78 @@ impl Filter {
         self.tool_mode
     }
 
+    #[cfg(test)]
+    pub fn passes(&self) -> usize {
+        self.passes
+    }
+
     /// `pending` always holds a suffix of what the model generated, so the
     /// context of a marker inside it is decided against the whole response.
     fn pending_offset(&self) -> usize {
         self.raw.len() - self.pending.len()
+    }
+
+    /// Where the unstreamed bytes of a span that only the last bytes close
+    /// begin, or NPOS: there is none, or the response ended and nothing can
+    /// reopen it.
+    fn provisional_from(&self) -> usize {
+        let open = self.quotes.provisional_begin();
+        if open == NPOS || self.ended {
+            return NPOS;
+        }
+        open.max(self.pending_offset())
+    }
+
+    /// Bytes at the end of `pending` from the opening delimiter of a span
+    /// that only the last bytes close. More text can reopen that span, which
+    /// makes a call marker or framing tag inside it markup after all, and
+    /// streamed bytes cannot be taken back. Prose without a tag reads the
+    /// same either way and is not held, nor is anything once the response
+    /// ended.
+    fn provisional_hold(&self) -> usize {
+        let from = self.provisional_from();
+        if from == NPOS || find_byte(&self.raw, b'<', from) == NPOS {
+            return 0;
+        }
+        self.raw.len() - from
+    }
+
+    /// Under the tool grammar, the bytes at the end of `pending` that wait
+    /// for a span that only the last bytes close: from its opening delimiter
+    /// back over what waits with it. The text before streams through
+    /// `content_before`, which would remove a client envelope ending there as
+    /// framing: that envelope waits with the span, with the separator before
+    /// it, and so does each one before it in a run that ends at the span.
+    fn provisional_extent(&self, config: &Config) -> usize {
+        let mut extent = self.provisional_hold();
+        if extent == 0 {
+            return 0;
+        }
+        let markup = &config.markup;
+        loop {
+            let more = hold(
+                &self.raw,
+                self.raw.len() - extent,
+                self.pending_offset(),
+                &markup.closers,
+                &markup.envelope,
+                &self.quotes,
+                &config.tools,
+            );
+            if more == 0 || extent + more > self.pending.len() {
+                return extent;
+            }
+            extent += more;
+        }
+    }
+
+    /// Whether a phase boundary at `limit`, a position in `raw`, waits for
+    /// more text: a span that only the last bytes close opens before it and
+    /// holds a '<' before it. Reopened, that span makes a call marker before
+    /// the boundary markup, and the call comes first.
+    fn undecided_before(&self, limit: usize) -> bool {
+        let from = self.provisional_from();
+        from < limit && find_byte(&self.raw, b'<', from) < limit
     }
 
     pub fn push(
@@ -163,12 +264,30 @@ impl Filter {
         piece: &mut Vec<u8>,
     ) -> Result<(), Error> {
         self.decoder.push(bytes, last, piece)?;
+        self.ended = last;
         append(&mut self.raw, piece)?;
         self.quotes.append(piece);
         if self.tool_mode {
             return append(&mut self.hidden, piece);
         }
         append(&mut self.pending, piece)?;
+        // Spaces or tabs after a closing fence leave its span undecided and
+        // change no position's quoting, and no '<' arrives with them. A pass
+        // would find nothing the last one did not: a match that takes in
+        // these bytes would end in a blank, and no searched pattern does. So
+        // the span, with what waits with it, holds all of `pending` again;
+        // keep it without searching it once more per piece.
+        let held_by = self.held_by.take();
+        if held_by.is_some()
+            && !last
+            && !piece.is_empty()
+            && !self.blank_patterns
+            && piece.iter().all(|&byte| byte == b' ' || byte == b'\t')
+            && self.quotes.provisional_state() == held_by
+        {
+            self.held_by = held_by;
+            return Ok(());
+        }
         let open = &config.reasoning.open;
         if self.reasoning_start {
             // A prompt-opened reasoning phase may still emit its opening tag.
@@ -185,12 +304,41 @@ impl Filter {
         // Content can open a later thought (`Reasoning::repeats`), which then
         // runs through the thinking state again.
         while self.process(config, sink)? {}
+        self.held_by = self.held_span(config);
         Ok(())
+    }
+
+    /// The span that only the last bytes close, when it holds all of
+    /// `pending` in a phase that holds for it: reasoning or content with
+    /// tools recognized, or the tool grammar, where what waits with the span
+    /// counts too (`provisional_extent`).
+    fn held_span(&self, config: &Config) -> Option<Provisional> {
+        let holds = match self.state {
+            State::Initial => false,
+            State::Thinking => self.recognize_tools,
+            State::Content => self.tool_only || (self.recognize_tools && !self.raw_content),
+        };
+        if !holds || self.tool_mode || self.reasoning_start || self.pending.is_empty() {
+            return None;
+        }
+        let held = if self.state == State::Content && self.tool_only {
+            self.provisional_extent(config)
+        } else {
+            self.provisional_hold()
+        };
+        if held != self.pending.len() {
+            return None;
+        }
+        self.quotes.provisional_state()
     }
 
     /// One pass over the states; true when content opened a later thought
     /// and the rest of `pending` is reasoning to process.
     fn process(&mut self, config: &Config, sink: &mut dyn Sink) -> Result<bool, Error> {
+        #[cfg(test)]
+        {
+            self.passes += 1;
+        }
         let markup = &config.markup;
         let open = &config.reasoning.open;
         let close = &config.reasoning.close;
@@ -219,7 +367,10 @@ impl Filter {
 
         if self.state == State::Thinking {
             let offset = self.pending_offset();
-            let think_found = find(&self.raw, close, offset);
+            let mut think_found = find(&self.raw, close, offset);
+            if think_found != NPOS && self.recognize_tools && self.undecided_before(think_found) {
+                think_found = NPOS;
+            }
             let end_pos = if think_found == NPOS { NPOS } else { think_found - offset };
             let thinking_markers =
                 if self.raw_content { &markup.reasoning_markers } else { &markup.markers };
@@ -256,6 +407,9 @@ impl Filter {
                     0
                 };
                 held = held.min(self.pending.len());
+                if self.recognize_tools {
+                    held = held.max(self.provisional_hold());
+                }
                 for len in (1..=self.pending.len().min(close.len().saturating_sub(1))).rev() {
                     if close.starts_with(&self.pending[self.pending.len() - len..]) {
                         held = held.max(len);
@@ -292,7 +446,10 @@ impl Filter {
             };
             let marker = if found == NPOS { NPOS } else { found - offset };
             let repeats = config.reasoning.repeats && !open.is_empty();
-            let thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            let mut thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            if thought != NPOS && self.recognize_tools && self.undecided_before(offset + thought) {
+                thought = NPOS;
+            }
             if thought != NPOS && (marker == NPOS || thought < marker) {
                 // A later thought: the content before it, then reasoning.
                 let prose = if self.recognize_tools {
@@ -352,6 +509,7 @@ impl Filter {
                         &config.tools,
                     ))
                     .min(self.pending.len())
+                    .max(self.provisional_hold())
             } else {
                 0
             };
@@ -385,7 +543,10 @@ impl Filter {
             let start = if found == NPOS { NPOS } else { found - offset };
             let open = &config.reasoning.open;
             let repeats = config.reasoning.repeats && !open.is_empty();
-            let thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            let mut thought = if repeats { find(&self.pending, open, 0) } else { NPOS };
+            if thought != NPOS && self.undecided_before(offset + thought) {
+                thought = NPOS;
+            }
             if thought != NPOS && (start == NPOS || thought < start) {
                 let prose = content_before(
                     &self.raw,
@@ -400,7 +561,6 @@ impl Filter {
                 if !prose.is_empty() {
                     self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
-                self.emitted.content += prose.len();
                 self.pending.drain(..thought + open.len());
                 self.state = State::Thinking;
                 return Ok(true);
@@ -419,7 +579,6 @@ impl Filter {
                 if !prose.is_empty() {
                     self.emitted.emit(sink, prose, false, Some(offset_in(&self.raw, prose)))?;
                 }
-                self.emitted.content += prose.len();
                 self.hidden.clear();
                 append(&mut self.hidden, &self.pending[start..])?;
                 self.pending.clear();
@@ -437,7 +596,7 @@ impl Filter {
                     &config.tools,
                 ))
                 .min(self.pending.len());
-            let mut held = held;
+            let mut held = held.max(self.provisional_extent(config));
             if repeats {
                 for len in (1..=self.pending.len().min(open.len() - 1)).rev() {
                     if open.starts_with(&self.pending[self.pending.len() - len..]) {
@@ -461,7 +620,6 @@ impl Filter {
                 if !text.is_empty() {
                     self.emitted.emit(sink, text, false, Some(offset_in(&self.raw, text)))?;
                 }
-                self.emitted.content += text.len();
             }
             self.pending.drain(..ready);
             return Ok(false);
@@ -508,7 +666,7 @@ impl Filter {
             emitted.mapped(sink, &content[offset..], false, &spans)
         };
         if self.tool_mode && self.state == State::Thinking {
-            let tail = &reasoning[self.emitted.reasoning.min(reasoning.len())..];
+            let tail = &reasoning[self.emitted.reasoning.len().min(reasoning.len())..];
             if !tail.is_empty() {
                 self.emitted.emit(sink, tail, true, None)?;
             }
@@ -517,7 +675,21 @@ impl Filter {
             }
             return Ok(());
         }
-        if self.tool_only && self.tool_mode && hide_tool_markup {
+        if self.tool_mode && hide_tool_markup && (self.tool_only || config.reasoning.repeats) {
+            if config.reasoning.repeats {
+                // The final parse trims each thought, so what streamed may
+                // not prefix its reasoning; then stream the thoughts after
+                // the first call, when the final reasoning ends with them.
+                let tail = if reasoning.starts_with(&self.emitted.reasoning) {
+                    reasoning[self.emitted.reasoning.len()..].to_vec()
+                } else {
+                    let later = thoughts(&self.hidden, config)?;
+                    if reasoning.ends_with(&later) { later } else { Vec::new() }
+                };
+                if !tail.is_empty() {
+                    self.emitted.emit(sink, &tail, true, None)?;
+                }
+            }
             // The prefix was streamed before the first call. Preserve prose
             // between or after complete calls without exposing their markup
             // or partial calls.
@@ -564,5 +736,31 @@ impl Filter {
             return self.emitted.emit(sink, &self.hidden, false, Some(offset));
         }
         Ok(())
+    }
+}
+
+/// The thoughts `text` opens, each trimmed, as the final parse collects them.
+fn thoughts(text: &[u8], config: &Config) -> Result<Vec<u8>, Error> {
+    let open = &config.reasoning.open;
+    let close = &config.reasoning.close;
+    let mut out = Vec::new();
+    if open.is_empty() {
+        return Ok(out);
+    }
+    let mut at = 0;
+    loop {
+        let opener = find(text, open, at);
+        if opener == NPOS {
+            return Ok(out);
+        }
+        let begin = opener + open.len();
+        let end = find(text, close, begin);
+        let thought = trim(&text[begin..if end == NPOS { text.len() } else { end }]);
+        out.try_reserve(thought.len())?;
+        out.extend_from_slice(thought);
+        if end == NPOS {
+            return Ok(out);
+        }
+        at = end + close.len();
     }
 }

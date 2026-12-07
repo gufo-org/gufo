@@ -152,6 +152,15 @@ fn config(initial: Initial, choice: ToolChoice, dialect: bool) -> Config {
 /// What a client assembles: joined deltas per kind and call, then the final
 /// events, and the error.
 fn run(config: &Config, pieces: &[&[u8]], interrupted: bool) -> (Vec<String>, Option<Error>) {
+    run_with(&mut Stub, config, pieces, interrupted)
+}
+
+fn run_with(
+    host: &mut dyn Host,
+    config: &Config,
+    pieces: &[&[u8]],
+    interrupted: bool,
+) -> (Vec<String>, Option<Error>) {
     let mut stream = Stream::new(config.clone());
     let mut reasoning = Vec::new();
     let mut content = Vec::new();
@@ -188,13 +197,13 @@ fn run(config: &Config, pieces: &[&[u8]], interrupted: bool) -> (Vec<String>, Op
     };
     let mut result = Ok(());
     for piece in pieces {
-        result = stream.feed(piece, &mut Stub, &mut sink);
+        result = stream.feed(piece, host, &mut sink);
         if result.is_err() {
             break;
         }
     }
     if result.is_ok() {
-        result = stream.finish(!interrupted, interrupted, &mut Stub, &mut sink);
+        result = stream.finish(!interrupted, interrupted, host, &mut sink);
     }
     let mut out = vec![
         format!("reasoning {:?}", String::from_utf8_lossy(&reasoning)),
@@ -296,6 +305,41 @@ fn repeating_reasoning_under_the_tool_grammar() {
 }
 
 #[test]
+fn repeating_reasoning_after_a_tool_call_reaches_the_client() {
+    for mode in [Mode::Plain, Mode::ToolOnly] {
+        let mut config = config(Initial::Auto, ToolChoice::Auto, true);
+        config.mode = mode;
+        config.reasoning.repeats = true;
+        let (out, error) = check(
+            &config,
+            "<think>Plan.</think>Checking.<call:weather>city=«Paris»;</call><think>Again.</think>Done.",
+        );
+        assert_eq!(error, None);
+        assert_eq!(out[0], r#"reasoning "Plan.Again.""#, "{out:?}");
+        assert_eq!(out[1], r#"content "Checking.Done.""#);
+        assert_eq!(out[3], r#"final reasoning "Plan.Again.""#);
+        assert_eq!(out[4], r#"final content "Checking.Done.""#);
+        assert!(out.contains(&r#"final call 0 weather {"city":"Paris"}"#.to_string()));
+    }
+}
+
+#[test]
+fn padded_reasoning_before_a_tool_call_keeps_the_later_thought_whole() {
+    for mode in [Mode::Plain, Mode::ToolOnly] {
+        let mut config = config(Initial::Auto, ToolChoice::Auto, true);
+        config.mode = mode;
+        config.reasoning.repeats = true;
+        let (out, error) = check(
+            &config,
+            "<think> Plan. </think>x<think>\n Again. \n</think><call:weather>city=«Paris»;</call><think>After.</think>",
+        );
+        assert_eq!(error, None);
+        assert!(out[0].ends_with(r#"\n Again. \nAfter.""#), "{out:?}");
+        assert!(out[3].ends_with(r#"Again.After.""#), "{out:?}");
+    }
+}
+
+#[test]
 fn without_repeating_reasoning_a_later_opener_stays_content() {
     let (out, error) = check(
         &config(Initial::Auto, ToolChoice::Auto, false),
@@ -317,6 +361,40 @@ fn a_qwen_json_call_parses_one_byte_at_a_time() {
     assert!(out.iter().any(|line| line == r#"final call 0 weather {"city":"Paris"}"#));
 }
 
+/// The stub, except that no grammar accepts a call, so the schema-checked
+/// fallback for calls in unclosed quotation cannot rescue one.
+struct Rejecting;
+
+impl Host for Rejecting {
+    fn qwen_scan(&mut self, text: &[u8]) -> Result<QwenScan, Error> {
+        Stub.qwen_scan(text)
+    }
+    fn dialect_scan(
+        &mut self,
+        text: &[u8],
+        markers: &[&[u8]],
+        partial: bool,
+    ) -> Result<DialectScan, Error> {
+        Stub.dialect_scan(text, markers, partial)
+    }
+    fn grammar_accepts(&mut self, _tool: usize, _arguments: &[u8]) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_call_glued_to_a_closing_fence_parses() {
+    // #1678: the model ends its code block and opens the call on one line.
+    let config = config(Initial::Content, ToolChoice::Auto, false);
+    let text = "```python\nprint(\"hi\")\n```<tool_call>{\"name\":\"weather\",\"arguments\":{\"city\":\"Paris\"}}</tool_call>";
+    let (whole, error) = run_with(&mut Rejecting, &config, &[text.as_bytes()], false);
+    assert_eq!(error, None);
+    assert_eq!(whole[1], r#"content "```python\nprint(\"hi\")\n```""#);
+    assert!(whole.iter().any(|line| line == r#"final call 0 weather {"city":"Paris"}"#));
+    let bytes: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+    assert_eq!(run_with(&mut Rejecting, &config, &bytes, false), (whole, None));
+}
+
 #[test]
 fn a_quoted_marker_stays_prose() {
     let (out, error) = check(
@@ -325,6 +403,295 @@ fn a_quoted_marker_stays_prose() {
     );
     assert_eq!(error, None);
     assert_eq!(out[1], r#"content "Write `<tool_call>` to call a tool.""#);
+}
+
+// A piece can end inside the backtick run or fence line that closes a span
+// around a call marker or framing tag. The span is closed only for now: more
+// backticks or text on the closing line reopen it, and the tag is markup
+// after all. Every split must stream what the whole response does (#1382).
+#[test]
+fn a_span_the_last_bytes_close_decides_with_the_next_piece() {
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let rome = r#"final call 0 weather {"city":"Rome"}"#.to_string();
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    for (config, after) in
+        [(config(Initial::Content, ToolChoice::Auto, false), false), (tool_only.clone(), true)]
+    {
+        // The tool grammar keeps the prose after a call too.
+        for (text, before, rest) in [
+            (format!("`looks like ``{call}```"), "`looks like ``", "```"),
+            (format!("```\n{call}\n```python\n"), "```\n", "\n```python\n"),
+            (format!("```\n{call}\n``` x\n"), "```\n", "\n``` x\n"),
+            (format!("```\n{call}\n``` \t x\n"), "```\n", "\n``` \t x\n"),
+            (format!("~~~\n{call}\n~~~ x\n"), "~~~\n", "\n~~~ x\n"),
+        ] {
+            let content = if after { format!("{before}{rest}") } else { before.to_string() };
+            let (out, error) = check(&config, &text);
+            assert_eq!(error, None, "{text}");
+            assert_eq!(out[1], format!("content {content:?}"), "{text}");
+            assert!(out.contains(&rome), "{text}");
+        }
+        // Closed after all: the tag is prose and streams once decided.
+        for text in [
+            format!("`{call}` is the format."),
+            format!("```\n{call}\n```\nDone."),
+            format!("```\n{call}\n``` \t \nDone."),
+            format!("~~~\n{call}\n~~~\t\nDone."),
+        ] {
+            let (out, error) = check(&config, &text);
+            assert_eq!(error, None, "{text}");
+            assert_eq!(out[1], format!("content {text:?}"), "{text}");
+            assert!(!out.contains(&rome), "{text}");
+        }
+    }
+
+    // Under the tool grammar a client envelope before such a span waits with
+    // it, and streams as the final parse decides, at every split before or
+    // after the span's tag. (A piece that ends in the tag streams less, as
+    // before such spans were held.)
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
+    let span = r#"`<invoke name="x">`"#;
+    let text = format!("See {envelope} and {span}");
+    let bytes = text.as_bytes();
+    let whole = run(&tool_only, &[bytes], false);
+    assert_eq!(whole.1, None);
+    assert_eq!(whole.0[1], format!("content {text:?}"));
+    assert!(whole.0.contains(&format!("final content {text:?}")), "{whole:?}");
+    let tag = text.len() - span.len() + 1..text.len() - 1;
+    for at in (1..text.len()).filter(|at| !tag.contains(at)) {
+        let split = run(&tool_only, &[&bytes[..at], &bytes[at..]], false);
+        assert_eq!(split, whole, "split {at} of {text}");
+    }
+    // So does every envelope in a run of them that ends at the span. (Its
+    // splits inside the run differ, as for such a run without a span.)
+    let text = format!("{envelope}{envelope}{span}");
+    let (out, error) = run(&tool_only, &[text.as_bytes()], false);
+    assert_eq!(error, None);
+    assert_eq!(out[1], format!("content {text:?}"));
+    assert!(out.contains(&format!("final content {text:?}")), "{out:?}");
+
+    let (out, error) = check(
+        &config(Initial::Reasoning, ToolChoice::Auto, false),
+        &format!("`looks like ``{call}``` done</think>after"),
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[0], r#"reasoning "`looks like ``""#);
+    assert_eq!(out[1], r#"content """#);
+    assert!(out.contains(&rome));
+
+    // A client envelope naming a declared tool is framing, not content.
+    let (out, error) = check(
+        &config(Initial::Content, ToolChoice::Auto, false),
+        r#"`x ``<invoke name="weather"><parameter name="city">Rome</parameter></invoke>```"#,
+    );
+    assert_eq!(error, None);
+    assert_eq!(out[1], r#"content "`x ``""#);
+
+    // At the end nothing can reopen the span: its content streams before the
+    // final parse decides, also when that parse fails. (Splits of a failing
+    // stream may differ: an earlier piece sees the span unfinished.)
+    let text = "`<tool_call>{}</tool_call>`";
+    let required = config(Initial::Content, ToolChoice::Required, false);
+    let (out, error) = run(&required, &[text.as_bytes()], false);
+    assert_eq!(error, Some(Error::ToolChoiceUnsatisfied(Unsatisfied::NotProduced)));
+    assert_eq!(out[1], format!("content {text:?}"));
+    // Nor when the generation is interrupted there.
+    for config in [config(Initial::Content, ToolChoice::Auto, false), tool_only] {
+        for text in [format!("`{call}`"), format!("```\n{call}\n``` ")] {
+            let (out, error) = run(&config, &[text.as_bytes()], true);
+            assert_eq!(error, None, "{text}");
+            assert_eq!(out[1], format!("content {text:?}"), "{text}");
+            assert!(out.contains(&format!("final content {text:?}")), "{text}");
+        }
+    }
+}
+
+// Under the tool grammar every envelope of a run before such a span waits
+// with it, however long the run, with prose or an envelope of an undeclared
+// tool inside it, in front of an inline span or a fence. Closed after all,
+// the run and the span are content, whole and split at the close.
+#[test]
+fn a_run_of_envelopes_before_such_a_span_streams_as_content() {
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
+    let undeclared = r#"<invoke name="x"><parameter name="city">Rome</parameter></invoke>"#;
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    let runs = [
+        envelope.to_string(),
+        envelope.repeat(2),
+        envelope.repeat(3),
+        envelope.repeat(8),
+        format!("{envelope} and {envelope}"),
+        format!("{envelope}{undeclared}{envelope}"),
+    ];
+    for run_of in &runs {
+        for (span, rest) in [
+            (r#"`<invoke name="x">`"#, ""),
+            (r#"`<invoke name="x">`"#, " more"),
+            ("\n```\n<invoke name=\"x\">\n```", "\ntext"),
+            ("\n~~~\n<invoke name=\"x\">\n~~~", " \t\r\ntext"),
+        ] {
+            let first = format!("{run_of}{span}");
+            let text = format!("{first}{rest}");
+            for pieces in [vec![text.as_bytes()], vec![first.as_bytes(), rest.as_bytes()]] {
+                let (out, error) = run(&tool_only, &pieces, false);
+                assert_eq!(error, None, "{text}");
+                assert_eq!(out[1], format!("content {text:?}"), "{text}");
+                assert!(out.contains(&format!("final content {text:?}")), "{out:?}");
+            }
+        }
+    }
+}
+
+// Reopened, the span holds a call. The final parse removes the envelope
+// right before it as framing and keeps the earlier ones, and the stream
+// delivers the same: none lost, none twice.
+#[test]
+fn before_a_reopened_span_only_the_last_envelope_is_framing() {
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let rome = r#"final call 0 weather {"city":"Rome"}"#.to_string();
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    for count in [2, 3, 8] {
+        let run_of = envelope.repeat(count);
+        for (span, rest, after) in
+            [(format!("`{call}`"), "`", "``"), (format!("\n```\n{call}\n```"), "x", "\n```x")]
+        {
+            let first = format!("{run_of}{span}");
+            let text = format!("{first}{rest}");
+            let content = format!("{}{after}", envelope.repeat(count - 1));
+            for pieces in [
+                vec![text.as_bytes()],
+                vec![first.as_bytes(), rest.as_bytes()],
+                vec![run_of.as_bytes(), span.as_bytes(), rest.as_bytes()],
+            ] {
+                let (out, error) = run(&tool_only, &pieces, false);
+                assert_eq!(error, None, "{text}");
+                assert_eq!(out[1], format!("content {content:?}"), "{text}");
+                assert!(out.contains(&format!("final content {content:?}")), "{out:?}");
+                assert!(out.contains(&rome), "{out:?}");
+            }
+        }
+    }
+}
+
+// Spaces or tabs after a closing fence keep its span undecided. They wait
+// with it without another pass over the held span, which would cost its
+// length once per piece; the next other byte decides, as in one piece. That
+// holds after a paragraph too, and under the tool grammar after an envelope,
+// where the separator and the envelope wait with the span.
+#[test]
+fn blanks_after_a_closing_fence_wait_without_another_pass() {
+    use crate::stream::filter::Filter;
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    let configs = [
+        (config(Initial::Content, ToolChoice::Auto, false), false),
+        (config(Initial::Reasoning, ToolChoice::Auto, false), false),
+        (tool_only, true),
+    ];
+    for (config, tool_grammar) in &configs {
+        let mut leads = vec![String::new(), "\n".to_string(), "intro\n".to_string()];
+        if *tool_grammar {
+            leads.push(format!("{envelope}\n"));
+        }
+        for (lead, (fence, end)) in leads.iter().flat_map(|lead| {
+            [("```", "\nDone."), ("```", " x\n"), ("~~~", "\nDone.")].map(|case| (lead, case))
+        }) {
+            let body = format!("{lead}{fence}\n{}{call}\n{fence}", "<a>".repeat(1000));
+            let mut filter = Filter::new(config);
+            let mut sink = |_: Event<'_>| true;
+            filter.push(body.as_bytes(), false, config, &mut sink).unwrap();
+            let passes = filter.passes();
+            for _ in 0..100 {
+                filter.push(b" ", false, config, &mut sink).unwrap();
+                filter.push(b"\t", false, config, &mut sink).unwrap();
+            }
+            assert_eq!(filter.passes(), passes, "{lead:?}{fence}{end:?}");
+            filter.push(end.as_bytes(), false, config, &mut sink).unwrap();
+            assert!(filter.passes() > passes, "{lead:?}{fence}{end:?}");
+
+            let blanks = " \t".repeat(100);
+            let mut pieces = vec![body.as_bytes()];
+            pieces.extend(blanks.as_bytes().chunks(1));
+            pieces.push(end.as_bytes());
+            let text = format!("{body}{blanks}{end}");
+            assert_eq!(
+                run(config, &pieces, false),
+                run(config, &[text.as_bytes()], false),
+                "{text}"
+            );
+        }
+        // After an inline span the next byte decides, a blank too.
+        let mut filter = Filter::new(config);
+        let mut sink = |_: Event<'_>| true;
+        filter.push(format!("x `{call}`").as_bytes(), false, config, &mut sink).unwrap();
+        let passes = filter.passes();
+        filter.push(b" ", false, config, &mut sink).unwrap();
+        assert!(filter.passes() > passes);
+    }
+
+    // A pattern that ends in a blank could close in one: every piece is read.
+    let mut config = config(Initial::Reasoning, ToolChoice::Auto, false);
+    config.reasoning.close = b"</think> ".to_vec();
+    let mut filter = Filter::new(&config);
+    let mut sink = |_: Event<'_>| true;
+    filter.push(format!("```\n{call}\n```").as_bytes(), false, &config, &mut sink).unwrap();
+    let passes = filter.passes();
+    filter.push(b" ", false, &config, &mut sink).unwrap();
+    assert!(filter.passes() > passes);
+}
+
+// An explicit end of reasoning, or a later thought's opener, can lie inside
+// such a span after a call marker. Reopened, the span makes the call markup,
+// and a call before the boundary comes first, so the boundary waits for the
+// next piece too.
+#[test]
+fn a_phase_boundary_inside_such_a_span_waits_for_the_next_piece() {
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    let rome = r#"final call 0 weather {"city":"Rome"}"#.to_string();
+    let reasoning = config(Initial::Reasoning, ToolChoice::Auto, false);
+    let mut tool_only = repeating(Initial::Content);
+    tool_only.mode = Mode::ToolOnly;
+    for (config, text, thought, content) in [
+        (reasoning.clone(), format!("`{call}</think>``"), "`", ""),
+        (
+            config(Initial::Auto, ToolChoice::Auto, false),
+            format!("<think>`{call}</think>``"),
+            "`",
+            "",
+        ),
+        (repeating(Initial::Content), format!("`{call}<think>``"), "", "`"),
+        (tool_only.clone(), format!("`{call}<think>``"), "``", "`"),
+    ] {
+        let (out, error) = check(&config, &text);
+        assert_eq!(error, None, "{text}");
+        assert_eq!(out[0], format!("reasoning {thought:?}"), "{text}");
+        assert_eq!(out[1], format!("content {content:?}"), "{text}");
+        assert!(out.contains(&rome), "{text}");
+    }
+
+    // Closed after all: the call is prose before the boundary.
+    let (out, error) = check(&reasoning, &format!("`{call}</think>` after"));
+    assert_eq!(error, None);
+    assert_eq!(out[0], format!("reasoning {:?}", format!("`{call}")));
+    assert_eq!(out[1], r#"content "` after""#);
+    assert!(!out.contains(&rome));
+    // Only the split at the close: an earlier piece ends inside the
+    // unfinished span, where content takes the call until the span closes,
+    // and a call taken back streams the later thought as content.
+    for config in [repeating(Initial::Content), tool_only] {
+        let first = format!("`{call}<think>`");
+        let text = format!("{first} x");
+        let whole = run(&config, &[text.as_bytes()], false);
+        assert_eq!(run(&config, &[first.as_bytes(), b" x"], false), whole, "{text}");
+        assert_eq!(whole.0[0], r#"reasoning "` x""#, "{text}");
+        assert!(!whole.0.contains(&rome), "{text}");
+    }
 }
 
 #[test]

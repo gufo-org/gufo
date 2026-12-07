@@ -1265,9 +1265,9 @@ struct TextGenerationScheduler::Impl {
   /// regardless of when its HTTP request arrived.
   void AlignToLiveFrontier(ScheduledRequest& request) const {
     const auto chat_template = std::exchange(request.align_frontier, {});
-    if (!chat_template ||
-        !runner_pool->AlignToLiveFrontier(
-            request.prompt, request.cache_prefix_tokens, *chat_template))
+    if (!chat_template || !runner_pool->AlignToLiveFrontier(
+                              request.prompt, request.prompt_context,
+                              request.cache_prefix_tokens, *chat_template))
       return;
     // The aligned prompt stays below the context; keep its output room.
     const auto context = runner_pool->runner().Descriptor().max_context;
@@ -3146,14 +3146,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->cache_prefix_tokens = metadata.cache_prefix_tokens;
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing
-  // that text needs exact per-token decoding, and a prompt context must
-  // allow the rewrite.
-  const auto* prompt_context = request->prompt_context.get();
-  if (metadata.cache_prompt &&
-      (prompt_context == nullptr ||
-       (prompt_context->TokenizationIndependent() &&
-        prompt_context->cache_identity.empty())) &&
-      impl_->incremental_text_is_exact)
+  // that text needs exact per-token decoding. A prompt context with image
+  // positions decides at admission whether it can move them (#1539).
+  if (metadata.cache_prompt && impl_->incremental_text_is_exact)
     request->align_frontier = metadata.chat_template;
   request->stop_at_eos = metadata.stop_at_eos;
   request->requested_max_tokens = max_tokens;
@@ -3256,12 +3251,12 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
       throw TextGenerationError(TextGenerationErrorCode::kDeviceLost,
                                 kDeviceLostMessage);
     }
-    // Queued requests first claim the free sessions; only the rest wait, so
-    // only they count against the pending limits. `--max-pending 0` thus
-    // admits work for a free session and refuses everything else (#1206).
+    // Queued requests take free sessions first. A zero limit still allows
+    // a free session and refuses work that would have to wait (#1206).
     const std::size_t free_sessions = impl_->FreeSessions();
-    if (impl_->queued_count >=
-        impl_->scheduler_policy.max_pending_requests + free_sessions) {
+    if (impl_->queued_count >= free_sessions &&
+        impl_->queued_count - free_sessions >=
+            impl_->scheduler_policy.max_pending_requests) {
       refused = true;
       refusal_code = TextGenerationErrorCode::kQueueFull;
       refusal_message = "text generation pending queue is full";
@@ -3275,9 +3270,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
           });
       const std::size_t client_queued =
           client != impl_->queued_clients.end() ? client->requests.size() : 0;
-      if (client_queued >=
-          impl_->scheduler_policy.max_pending_requests_per_client +
-              free_sessions) {
+      if (client_queued >= free_sessions &&
+          client_queued - free_sessions >=
+              impl_->scheduler_policy.max_pending_requests_per_client) {
         refused = true;
         refusal_code = TextGenerationErrorCode::kClientQueueFull;
         refusal_message = "text generation client pending queue is full";

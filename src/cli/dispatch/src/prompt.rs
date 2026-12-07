@@ -32,6 +32,7 @@ impl TextCommand {
 #[repr(C)]
 pub struct GufoCliTextRequest {
     pub model: GufoCliBytes,
+    pub max_context: GufoCliUnsigned,
     pub mmproj: GufoCliBytes,
     pub images: *const GufoCliBytes,
     pub image_count: usize,
@@ -60,6 +61,7 @@ pub struct GufoCliTextRequest {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Request {
     pub model: Vec<u8>,
+    pub max_context: Option<u64>,
     pub mmproj: Vec<u8>,
     pub images: Vec<Vec<u8>>,
     pub add_vision_id: bool,
@@ -87,6 +89,7 @@ impl Request {
         let bytes = |value: &Vec<u8>| GufoCliBytes::new(value);
         run(&GufoCliTextRequest {
             model: bytes(&self.model),
+            max_context: unsigned(self.max_context),
             mmproj: bytes(&self.mmproj),
             images: images.as_ptr(),
             image_count: images.len(),
@@ -124,6 +127,7 @@ struct Options {
     parser: Parser,
     provider: ProviderOptions,
     model: usize,
+    context: usize,
     add_vision_id: usize,
     mmproj: usize,
     image: usize,
@@ -165,6 +169,14 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
         b"Qwen BF16 vision sidecar (auto-discovered beside model)",
         b"Model",
         Kind::Bytes,
+    );
+    let context = add(
+        b"-c",
+        b"--context",
+        b"N",
+        b"Context tokens per session (default: 0 = model native context)",
+        b"Model",
+        Kind::Unsigned32,
     );
     let image = add(
         b"",
@@ -267,6 +279,7 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
         parser,
         provider,
         model,
+        context,
         add_vision_id,
         mmproj,
         image,
@@ -306,6 +319,7 @@ impl Options {
         let flag = |index: Option<usize>| index.is_some_and(|index| parsed.flag(index));
         Request {
             model: bytes(self.model),
+            max_context: parsed.unsigned(self.context),
             mmproj: bytes(self.mmproj),
             images,
             add_vision_id: parsed.flag(self.add_vision_id),

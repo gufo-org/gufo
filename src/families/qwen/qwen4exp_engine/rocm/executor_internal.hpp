@@ -134,6 +134,15 @@ inline bool UnpaddedQ8(std::uint32_t k) {
 
 /// Key-tile splits per row of a narrow attention batch (decode at depth).
 inline constexpr std::uint32_t kAttnSplits = 8;
+/// The dense F16 WMMA routes' weight rows: Q8_0 codes, or a BF16 projection
+/// uploaded as F16 (DeviceTensor::f16_projection).
+[[nodiscard]] inline bool DenseQ8OrHalf(const DeviceTensor& w) noexcept {
+  return w.type == GgmlType::kQ8_0 || w.f16_projection;
+}
+[[nodiscard]] inline DenseWeights WeightsOf(const DeviceTensor& w) noexcept {
+  return w.f16_projection ? DenseWeights::kF16 : DenseWeights::kQ8_0;
+}
+
 /// Wide dense Q8_0 projections take the F16 WMMA GEMM (F16 activation
 /// rows, weights dequantized as they are staged, no per-block scaling) when
 /// its 256-row tiles fill the device and the K sweep is short enough that

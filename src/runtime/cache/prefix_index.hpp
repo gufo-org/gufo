@@ -129,13 +129,16 @@ public:
   // identity and purpose: its own entry or a disk-only one. Allocates no
   // metadata, so it can run while pressure finds the ledger full.
   [[nodiscard]] bool HasDurableCopy(const Checkpoint&) const;
-  // Visit usable generated frontiers with no non-text input identity, in
-  // entry order. Spans are valid only during the callback; copy to retain.
+  // Visit usable generated frontiers with the input identity at their
+  // boundary, in entry order. Spans are valid only during the callback; copy
+  // to retain.
   // The visitor may call const members but must not mutate the index.
   // Durable-only frontiers are rebuilt from the tree into a charged buffer
   // and skipped when the ledger cannot admit it.
-  void VisitGenerated(Identity compatibility,
-                      const std::function<void(std::span<const Token>)>&) const;
+  void VisitGenerated(
+      Identity compatibility,
+      const std::function<void(std::span<const Token>,
+                               std::span<const std::uint8_t>)>&) const;
   // Applies to every index entry bound to this publication. Corruption erases
   // RAM candidates too; ordinary disk eviction retains coherent RAM copies.
   void RemoveDurable(const DiskDescription&, bool corrupt = false);

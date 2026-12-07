@@ -374,13 +374,13 @@ PrefillCheckpoint::~PrefillCheckpoint() {
 
 std::size_t Executor::CheckpointSlotBytes(const Session& session) const {
   const auto& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   std::size_t floats =
       has_mtp() ? std::size_t{options_.max_speculative} * c.HcDim() : 0;
   for (const auto& linear : session.linear_)
     if (linear.state)
-      floats +=
-          std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels() +
-          std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
+      floats += std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels() +
+                std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
   if (c.ple_layer >= 0)
     floats += std::size_t{c.PleConvHistory()} * c.HcDim();
   if (dflash2())  // the drafter's window (PrefillCheckpoint::dflash_window)
@@ -465,9 +465,11 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
     source.snapshot_lineage_ = std::make_shared<SnapshotLineage>();
   view.snapshots_ = source.snapshots_;
   view.snapshot_lineage_ = source.snapshot_lineage_;
-  const auto conv = std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
+  const MixerHeads& heads = trunk_heads();
+  const auto conv =
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
   const auto recurrent =
-      std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
+      std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
   if (slot == 0 && !checkpoint_storage_[0]) {
     AssignError(error_msg, "prefill checkpoint arena is not reserved");
     return nullptr;
@@ -567,12 +569,13 @@ void Session::Reset(bool reuse_mtp) {
     if (result != hipSuccess && continuation_hooks_)
       throw std::runtime_error(hipGetErrorString(result));
   };
+  const MixerHeads& heads = owner_->trunk_heads();
   for (auto& l : linear_) {
     if (l.state != nullptr) {
       zero(l.conv_state, static_cast<std::size_t>(c.ssm_conv_kernel - 1) *
-                             c.SsmConvChannels() * sizeof(float));
-      zero(l.state, static_cast<std::size_t>(c.ssm_num_v_heads) *
-                        c.ssm_head_dim * c.ssm_head_dim * sizeof(float));
+                             heads.SsmConvChannels() * sizeof(float));
+      zero(l.state, static_cast<std::size_t>(heads.ssm_v) * heads.ssm_dim *
+                        heads.ssm_dim * sizeof(float));
     }
   }
   blocks_ = 0;
@@ -963,7 +966,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     if (!e->stages_->Attach({e->stage_scratch_, bytes, e->stream_, limits},
                             error_msg))
       return nullptr;
-    e->prompt_layer_hook_ = (e->stages_->Hooks() & fn::kPromptLayers) != 0;
+    const std::uint32_t hooks = e->stages_->Hooks();
+    e->prompt_layer_hook_ = (hooks & fn::kPromptLayers) != 0;
+    e->allow_decode_graphs_ = (hooks & fn::kNoDecodeGraphs) == 0;
+    e->allow_decode_overlap_ = (hooks & fn::kNoDecodeOverlap) == 0;
+    e->reduce_output_hook_ = (hooks & fn::kReduceOutputs) != 0;
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
   }
@@ -1187,6 +1194,8 @@ void Executor::ReleaseWidePasses() const {
 
 bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
   decode_overlap_ = false;
+  if (!allow_decode_overlap_)
+    return true;
   const auto& layers = model_->layers();
   // Only Q8_0 shared experts overlap (see Moe).
   if (std::none_of(layers.begin(), layers.end(), [](const DeviceLayer& l) {
@@ -1428,8 +1437,9 @@ bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
     return false;
   }
   const auto& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   const std::size_t conv =
-      std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
   const std::size_t linear =
       c.num_layers - c.num_layers / c.full_attention_interval;
   const std::size_t ple =
@@ -1437,8 +1447,8 @@ bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
   session.rollback_allocations_.reserve(depth);
   session.ngram_snapshots_.resize(depth);
   for (auto row = session.rollback_depth_; row < depth; ++row) {
-    const auto state = GdnRollbackRowFloats(row, c.ssm_num_k_heads,
-                                            c.ssm_num_v_heads, c.ssm_head_dim);
+    const auto state =
+        GdnRollbackRowFloats(row, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
     const auto bytes = (linear * (conv + state) + ple) * sizeof(float);
     float* allocation = nullptr;
     if (!Check(hip::AllocateDevice(&allocation, bytes), "rollback allocation",
@@ -1464,10 +1474,10 @@ bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
 }
 
 bool Executor::AllocateGdnRing(Session& session, std::string* error_msg) const {
-  const auto& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   const std::size_t ring =
-      kGdnChainSlots * GdnRollbackRowFloats(1, c.ssm_num_k_heads,
-                                            c.ssm_num_v_heads, c.ssm_head_dim);
+      kGdnChainSlots *
+      GdnRollbackRowFloats(1, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
   std::size_t layers = 0;
   for (const auto& l : session.linear_)
     layers += l.state != nullptr ? 1 : 0;
@@ -1510,10 +1520,11 @@ bool Executor::UploadRollbackTable(Session& session,
 
 std::size_t Executor::WideSegmentFloats() const {
   const auto& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   const std::size_t conv =
-      std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
-  const std::size_t full = GdnRollbackRowFloats(
-      0, c.ssm_num_k_heads, c.ssm_num_v_heads, c.ssm_head_dim);
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
+  const std::size_t full =
+      GdnRollbackRowFloats(0, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
   const std::size_t ple =
       c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
   constexpr std::uint32_t kRows =
@@ -1524,8 +1535,8 @@ std::size_t Executor::WideSegmentFloats() const {
       continue;
     floats += conv * (kRows + 1) + full;
     for (std::uint32_t row = 0; row < kRows; ++row)
-      floats += GdnRollbackRowFloats(row, c.ssm_num_k_heads, c.ssm_num_v_heads,
-                                     c.ssm_head_dim);
+      floats +=
+          GdnRollbackRowFloats(row, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
   }
   return floats;
 }
@@ -1538,10 +1549,11 @@ bool Executor::EnsureWideSegments(std::uint32_t segments,
              "wide verification controls", error_msg))
     return false;
   const auto& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   const std::size_t conv =
-      std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
-  const std::size_t full = GdnRollbackRowFloats(
-      0, c.ssm_num_k_heads, c.ssm_num_v_heads, c.ssm_head_dim);
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
+  const std::size_t full =
+      GdnRollbackRowFloats(0, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
   const std::size_t ple =
       c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
   constexpr std::uint32_t kRows =
@@ -1570,8 +1582,8 @@ bool Executor::EnsureWideSegments(std::uint32_t segments,
         seg.conv[il].rows[row] = next;
         next += conv;
         seg.state[il].rows[row] = next;
-        next += GdnRollbackRowFloats(row, c.ssm_num_k_heads, c.ssm_num_v_heads,
-                                     c.ssm_head_dim);
+        next +=
+            GdnRollbackRowFloats(row, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
       }
     }
     if (ple != 0) {
@@ -1637,9 +1649,10 @@ bool Executor::UnshareKv(Session& session, bool draft, std::uint32_t first,
 Executor::SessionStateLayout Executor::DeclareSessionState(
     core::SessionMode mode, std::uint32_t max_context) const {
   const Config& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   SessionStateLayout layout(kKvTileRows);
   auto& state = layout.state;
-  const std::size_t kv_row = c.AttentionKvDim() * sizeof(__half);
+  const std::size_t kv_row = heads.AttentionKvDim() * sizeof(__half);
   const std::size_t index_bytes =
       std::size_t{IndexerCapacity(c, options_.max_batch, max_context)} *
       c.indexer_head_dim * sizeof(float);
@@ -1650,10 +1663,10 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   const gufo::mem::RegionShape pooled{
       .row_bytes = c.indexer_head_dim * sizeof(__half),
       .rows = std::size_t{max_context} / c.compress_ratio + 1};
-  const auto attention = [&] {
+  const auto attention = [&](std::size_t row_bytes) {
     SessionStateLayout::Layer ids;
-    ids.k = state.Context({.row_bytes = kv_row, .rows = max_context});
-    ids.v = state.Context({.row_bytes = kv_row, .rows = max_context});
+    ids.k = state.Context({.row_bytes = row_bytes, .rows = max_context});
+    ids.v = state.Context({.row_bytes = row_bytes, .rows = max_context});
     ids.index_k = state.Fixed(index_bytes);
     ids.block_k = state.Whole(pooled);
     return ids;
@@ -1663,11 +1676,11 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     auto& ids = layout.layers[il];
     if (c.IsLinearLayer(il)) {
       ids.conv = state.Fixed(std::size_t{c.ssm_conv_kernel - 1} *
-                             c.SsmConvChannels() * sizeof(float));
-      ids.state = state.Fixed(std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim *
-                              c.ssm_head_dim * sizeof(float));
+                             heads.SsmConvChannels() * sizeof(float));
+      ids.state = state.Fixed(std::size_t{heads.ssm_v} * heads.ssm_dim *
+                              heads.ssm_dim * sizeof(float));
     } else {
-      ids = attention();
+      ids = attention(kv_row);
     }
   }
   if (c.ple_layer >= 0)
@@ -1680,7 +1693,8 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     layout.mtp_target_hidden = state.Fixed(
         std::size_t{std::max(options_.max_speculative, max_copy_rows())} *
         c.HcDim() * sizeof(float));
-    layout.mtp = attention();
+    layout.mtp =
+        attention(model_->draft_heads().AttentionKvDim() * sizeof(__half));
     layout.mtp_h = state.Fixed(std::size_t{c.HcDim()} * sizeof(float));
     if (!model_->draft_output().empty()) {
       layout.mtp_draft_rows =
@@ -1699,18 +1713,18 @@ std::size_t Executor::RollbackBytes(std::uint32_t depth) const noexcept {
   if (depth == 0)
     return 0;
   const auto& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   const std::size_t attention = c.num_layers / c.full_attention_interval;
   const std::size_t linear = c.num_layers - attention;
   const std::size_t conv =
-      std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
   const std::size_t state =
-      std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
+      std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
   const std::size_t ple =
       c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
   const std::size_t rollback_state =
-      state + (depth - 1) * GdnRollbackRowFloats(1, c.ssm_num_k_heads,
-                                                 c.ssm_num_v_heads,
-                                                 c.ssm_head_dim);
+      state + (depth - 1) * GdnRollbackRowFloats(1, heads.ssm_k, heads.ssm_v,
+                                                 heads.ssm_dim);
   return ((linear * conv + ple) * depth + linear * rollback_state) *
          sizeof(float);
 }
@@ -1734,15 +1748,16 @@ std::size_t Executor::SessionBytes(core::SessionMode mode,
 
 std::size_t Executor::DeferredScratchBytes() const {
   const auto& c = config();
+  const auto& heads = model_->trunk_heads();
   std::size_t bytes = batch_logits_ == nullptr
                           ? std::size_t{8} *
                                 std::min(8U, options_.max_logit_rows) *
                                 c.vocab_size * sizeof(float)
                           : 0;
   const auto linear = c.num_layers - c.num_layers / c.full_attention_interval;
-  const auto conv = std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels();
-  const auto state =
-      std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim;
+  const auto conv =
+      std::size_t{c.ssm_conv_kernel - 1} * heads.SsmConvChannels();
+  const auto state = std::size_t{heads.ssm_v} * heads.ssm_dim * heads.ssm_dim;
   const auto ple =
       c.ple_layer >= 0 ? std::size_t{c.PleConvHistory()} * c.HcDim() : 0;
   const auto mutable_bytes = (linear * (conv + state) + ple) * sizeof(float);
@@ -1841,9 +1856,9 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
   // forward, which this precedes.
   for (auto& a : s.attention_) {
     if (a.k_cache != nullptr && s.position_ != 0)
-      RerotateKeys(a.k_cache, a.k_cache, 0, s.position_, c.num_kv_heads,
-                   c.head_dim, c.rotary_dim, 1, c.rope_theta, a.rope, from, to,
-                   stream_);
+      RerotateKeys(a.k_cache, a.k_cache, 0, s.position_,
+                   model_->trunk_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
+                   c.rope_theta, a.rope, from, to, stream_);
     if (a.block_k != nullptr && s.blocks_ != 0 && c.compress_ratio != 0)
       RerotateKeys(a.block_k, a.block_k, 0, s.blocks_, 1, c.indexer_head_dim,
                    c.rotary_dim, c.compress_ratio, c.rope_theta, a.rope, from,
@@ -1852,8 +1867,8 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
   const auto* mtp_rope = s.vision_input_.rope();
   if (s.mtp_.k_cache != nullptr && s.mtp_.position != 0)
     RerotateKeys(s.mtp_.k_cache, s.mtp_.k_cache, 0, s.mtp_.position,
-                 c.num_kv_heads, c.head_dim, c.rotary_dim, 1, c.rope_theta,
-                 mtp_rope, from, to, stream_);
+                 model_->draft_heads().attn_kv, c.head_dim, c.rotary_dim, 1,
+                 c.rope_theta, mtp_rope, from, to, stream_);
   if (s.mtp_.block_k != nullptr && s.mtp_.blocks != 0 && c.compress_ratio != 0)
     RerotateKeys(s.mtp_.block_k, s.mtp_.block_k, 0, s.mtp_.blocks, 1,
                  c.indexer_head_dim, c.rotary_dim, c.compress_ratio,
@@ -1876,9 +1891,12 @@ bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {
 void Executor::CopyNativeKeys(const Session& s, const __half* rows,
                               std::uint32_t first, std::uint32_t count,
                               bool pooled, const qwen::vision::DeviceRope* rope,
-                              __half* destination, hipStream_t stream) const {
+                              __half* destination, hipStream_t stream,
+                              bool draft) const {
   const Config& c = config();
-  const auto heads = pooled ? 1U : c.num_kv_heads;
+  const auto heads = pooled  ? 1U
+                     : draft ? model_->draft_heads().attn_kv
+                             : model_->trunk_heads().attn_kv;
   const auto dim = pooled ? c.indexer_head_dim : c.head_dim;
   RerotateKeys(rows + std::size_t{first} * heads * dim, destination, first,
                count, heads, dim, c.rotary_dim, pooled ? c.compress_ratio : 1,

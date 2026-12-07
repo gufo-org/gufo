@@ -207,6 +207,48 @@ void TestPromptIdentities() {
   assert(rejected);
 }
 
+// #1539: a re-tokenized replay before an image moves it. One more text token
+// before the second image moves it as Prepare places it, identity included.
+void TestRealign() {
+  using namespace gufo::tokenization;
+  const auto tokenizer = MakeTokenizer();
+  ChatTemplateOptions options;
+  options.enable_thinking = false;
+  const auto prepare = [&](std::string text, std::size_t second) {
+    std::vector<ChatMessage> messages{{ChatRole::kUser, std::move(text)}};
+    messages.front().images = {{0, Encoded(17, 48, 32)}, {second, Encoded(42)}};
+    return Prepare(*tokenizer, messages, {}, options, "encoder", 8192);
+  };
+  const auto prompt = prepare("beforeafter", 6);
+  const auto longer = prepare("beforeXafter", 7);
+  const auto common = static_cast<std::size_t>(
+      std::ranges::mismatch(prompt.tokens, longer.tokens).in1 -
+      prompt.tokens.begin());
+  assert(prompt.images[0].grid.offset < common &&
+         prompt.images[1].grid.offset > common);
+  const auto moved = Realign(prompt, longer.tokens, common, common, common + 1);
+  assert(moved);
+  EqualPrompts(*moved, longer);
+  assert(moved->encoder_identity == "encoder");
+  // Back again, and unchanged where nothing moves.
+  const auto back = Realign(*moved, prompt.tokens, common, common + 1, common);
+  assert(back);
+  EqualPrompts(*back, prompt);
+  // Both images inside the replaced tokens move to their pads there.
+  const auto earlier = prepare("xbeforeafter", 7);
+  const auto shifted = prepare("xYbeforeafter", 8);
+  const auto inside = Realign(earlier, shifted.tokens, 0, earlier.tokens.size(),
+                              shifted.tokens.size());
+  assert(inside);
+  auto expected = shifted;
+  expected.stable_prefix_tokens = inside->stable_prefix_tokens;
+  EqualPrompts(*inside, expected);
+  // Replaced tokens may not cover an image.
+  const auto first = prompt.images[0].grid.offset;
+  assert(!Realign(prompt, prompt.tokens, first, first + 1, first + 1));
+  assert(!Realign(prompt, prompt.tokens, first + 1, common, common));
+}
+
 void TestDetailKeysCache() {
   const auto large = Encoded(7, 1024, 768);
   ImageCache cache;
@@ -256,6 +298,7 @@ int main(int argc, char** argv) {
   TestReuseAndEviction();
   TestConcurrentMisses();
   TestPromptIdentities();
+  TestRealign();
   TestDetailKeysCache();
   TestDetailPrompts();
   if (argc == 2 && std::string_view(argv[1]) == "--capacity-probe") {

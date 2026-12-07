@@ -864,10 +864,11 @@ void mul_mat_vec_q4k_dense_dispatch(const void* weights,
 }
 
 // Q6_K dense projection (an output head kept in its GGUF format) of 1..8
-// rows: one wave per weight row, upstream's vec_dot_q6_K_q8_1 per lane and
-// one 32-lane reduction per input, so a row's logits do not depend on the
-// batch width.
-template<int ncols_dst>
+// rows: upstream's vec_dot_q6_K_q8_1 per lane and one 32-lane reduction per
+// input, so a row's logits do not depend on the batch width. A wave takes
+// `wave_rows` adjacent weight rows and loads each input once for all of
+// them: past one input the head is bound by input loads, not by weights.
+template<int ncols_dst, int wave_rows>
 __launch_bounds__(32, 1) static __global__
     void mul_mat_vec_q6k_dense(const void* __restrict__ weights,
                                const block_q8_1* __restrict__ input,
@@ -878,11 +879,10 @@ __launch_bounds__(32, 1) static __global__
   constexpr int vdr = VDR_Q6_K_Q8_1_MMVQ;
   constexpr int blocks_per_iter = vdr * 32 / qi;
   const int lane = threadIdx.x;
-  const int row = blockIdx.x;
+  const int row0 = blockIdx.x * wave_rows;
   const int blocks_per_row = ncols_x / QK_K;
-  const int row_offset = row * blocks_per_row;
   const int kqs = vdr * (lane % (qi / vdr));
-  float sum[ncols_dst] = {};
+  float sum[wave_rows][ncols_dst] = {};
   // vec_dot_q6_K_q8_1 with the weight decode hoisted out of the input loop:
   // each input keeps its products, sum order and final scale.
   const int iqs = kqs;
@@ -894,54 +894,82 @@ __launch_bounds__(32, 1) static __global__
   for (int kbx = lane / (qi / vdr); kbx < blocks_per_row;
        kbx += blocks_per_iter) {
     const int kby = kbx * (QK_K / QK8_1);
-    const block_q6_K* bq6_K =
-        static_cast<const block_q6_K*>(weights) + row_offset + kbx;
-    const int vl = get_int_b2(bq6_K->ql, iqs);
-    const int vh = get_int_b2(bq6_K->qh, (QI6_K / 4) * (iqs / (QI6_K / 2)) +
-                                             iqs % (QI6_K / 4)) >>
-                   vh_shift;
-    const float d = bq6_K->d;
-    int vi[QR6_K];
-    int sc[QR6_K];
+    int vi[wave_rows][QR6_K];
+    int sc[wave_rows][QR6_K];
+    float d[wave_rows];
 #pragma unroll
-    for (int i = 0; i < QR6_K; ++i) {
-      sc[i] = bq6_K->scales[scale_offset + 4 * i];
-      const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
-      const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
-      vi[i] = __vsubss4((vil | vih), 0x20202020);
+    for (int r = 0; r < wave_rows; ++r) {
+      // Rows past the end decode the last row; their sums are not stored.
+      const int row = min(row0 + r, static_cast<int>(nrows_x) - 1);
+      const block_q6_K* bq6_K = static_cast<const block_q6_K*>(weights) +
+                                row * blocks_per_row + kbx;
+      const int vl = get_int_b2(bq6_K->ql, iqs);
+      const int vh =
+          get_int_b2(bq6_K->qh,
+                     (QI6_K / 4) * (iqs / (QI6_K / 2)) + iqs % (QI6_K / 4)) >>
+          vh_shift;
+      d[r] = bq6_K->d;
+#pragma unroll
+      for (int i = 0; i < QR6_K; ++i) {
+        sc[r][i] = bq6_K->scales[scale_offset + 4 * i];
+        const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
+        const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
+        vi[r][i] = __vsubss4((vil | vih), 0x20202020);
+      }
     }
 #pragma unroll
     for (int j = 0; j < ncols_dst; ++j) {
       const block_q8_1* bq8_1 = input + j * stride_col_y + kby;
-      float sumf = 0.0f;
+      int u[QR6_K];
+      float d8[QR6_K];
 #pragma unroll
       for (int i = 0; i < QR6_K; ++i) {
-        const int u = get_int_b4(bq8_1[bq8_offset + 2 * i].qs, iqs % QI8_1);
-        const float d8 = __low2float(bq8_1[bq8_offset + 2 * i].ds);
-        sumf += d8 * (ggml_hip_dp4a(vi[i], u, 0) * sc[i]);
+        u[i] = get_int_b4(bq8_1[bq8_offset + 2 * i].qs, iqs % QI8_1);
+        d8[i] = __low2float(bq8_1[bq8_offset + 2 * i].ds);
       }
-      sum[j] += d * sumf;
+#pragma unroll
+      for (int r = 0; r < wave_rows; ++r) {
+        float sumf = 0.0f;
+#pragma unroll
+        for (int i = 0; i < QR6_K; ++i) {
+          sumf += d8[i] * (ggml_hip_dp4a(vi[r][i], u[i], 0) * sc[r][i]);
+        }
+        sum[r][j] += d[r] * sumf;
+      }
     }
   }
 #pragma unroll
-  for (int j = 0; j < ncols_dst; ++j) {
-    sum[j] = warp_reduce_sum<32>(sum[j]);
-    if (lane == 0)
-      output[j * nrows_x + row] = sum[j];
+  for (int r = 0; r < wave_rows; ++r) {
+#pragma unroll
+    for (int j = 0; j < ncols_dst; ++j) {
+      sum[r][j] = warp_reduce_sum<32>(sum[r][j]);
+      if (lane == 0 && row0 + r < static_cast<int>(nrows_x))
+        output[j * nrows_x + row0 + r] = sum[r][j];
+    }
   }
+}
+
+template<int tokens, int wave_rows>
+static void launch_q6k_rows(const void* weights, const block_q8_1* input,
+                            float* output, int k, int rows, int input_stride,
+                            hipStream_t stream) {
+  mul_mat_vec_q6k_dense<tokens, wave_rows>
+      <<<(rows + wave_rows - 1) / wave_rows, 32, 0, stream>>>(
+          weights, input, output, k, rows, input_stride);
 }
 
 template<int tokens>
 static void launch_q6k(const void* weights, const block_q8_1* input,
                        float* output, int k, int rows, int input_stride,
                        hipStream_t stream) {
-  if (tokens > 1) {
-    mul_mat_vec_q6k_dense<tokens><<<rows, 32, 0, stream>>>(
-        weights, input, output, k, rows, input_stride);
-  } else {
-    mul_mat_vec_q6k_dense<1><<<rows, 32, 0, stream>>>(weights, input, output,
-                                                      k, rows, input_stride);
-  }
+  // Two rows per wave from two inputs on: C4/C8 verification steps of 3-6
+  // rows per session ran 2-5% faster in the cost audit; four or eight rows
+  // per wave gained less.
+  if constexpr (tokens == 1)
+    launch_q6k_rows<1, 1>(weights, input, output, k, rows, input_stride, stream);
+  else
+    launch_q6k_rows<tokens, 2>(weights, input, output, k, rows, input_stride,
+                               stream);
 }
 
 void mul_mat_vec_q6k_dense_dispatch(const void* weights,
@@ -1285,12 +1313,13 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                            hipStream_t stream) {
   GGML_ASSERT(tokens > 0 && tokens <= MMVQ_MAX_ROUTED_BATCH);
   if (tokens > MMVQ_MAX_BATCH_SIZE) {
-    GGML_ASSERT(type == GGML_TYPE_Q4_K && groups && experts_used <= 32);
+    GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) && groups &&
+                experts_used <= 32);
     group_moe_batch_split<<<(tokens * experts_used + 127) / 128, 128, 0,
                             stream>>>(ids, groups, tokens, experts_used);
     mul_mat_vec_moe_batch_wave32_split(gate, up, input, groups, output, k, rows,
                                        tokens, experts_used, input_stride,
-                                       stream);
+                                       stream, type == GGML_TYPE_Q5_K);
     return;
   }
   if (tokens > 1) {

@@ -661,6 +661,24 @@ void TestRootAnyOfObjects() {
     }
 }
 
+void TestSchemaSizeLimit() {
+  constexpr std::size_t limit = 2 * 1024 * 1024;
+  auto schema = parse(
+      R"({"type":"object","additionalProperties":false,"description":""})");
+  const auto overhead = schema.dump().size();
+  schema["description"] = std::string(limit - overhead, 'a');
+  assert(schema.dump().size() == limit);
+  assert(Accepts(*JsonConstraint::Compile(schema, true, true), "{}"));
+  schema["description"] = std::string(limit + 1 - overhead, 'a');
+  try {
+    (void)JsonConstraint::Compile(schema, true, true);
+    assert(false && "oversized schema accepted");
+  } catch (const std::invalid_argument& error) {
+    assert(std::string_view(error.what()).find("maximum schema size") !=
+           std::string_view::npos);
+  }
+}
+
 // Annotations describe a schema without constraining values, so even strict
 // schemas accept them and compile to the same language as without them
 // (#1057: the Vercel AI SDK always sends "$schema").
@@ -1470,6 +1488,12 @@ void TestReasoningConstraint() {
                                           native));
       assert(Accepts(*native_grammar,
                      "Example: ``" + native + "``.</think>" + native));
+      // A call glued to a closing fence is a call, constrained like any.
+      assert(Accepts(*native_grammar, "Example:\n```xml\nx\n```" + native));
+      auto invalid_glued = native;
+      invalid_glued.replace(invalid_glued.find("42"), 2, "43");
+      assert(!Accepts(*native_grammar,
+                      "Example:\n```xml\nx\n```" + invalid_glued));
       auto invalid = native;
       invalid.replace(invalid.find("42"), 2, "43");
       assert(!Accepts(*native_grammar, "Read the file.\n\n" + invalid));
@@ -3667,6 +3691,7 @@ int main(int argc, char** argv) {
   TestMixedEnumValues();
   TestTypeUnions();
   TestRejectedSchemas();
+  TestSchemaSizeLimit();
   TestSchemaAnnotations();
   TestOpenResponseObjects();
   TestIntegerBoundsAndRecursion();

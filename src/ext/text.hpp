@@ -62,9 +62,25 @@ struct TextPromptContext {
   /// prompt text: no token positions, input rows or prepared handles. The
   /// host may then rewrite a replayed answer to the tokens a live frontier
   /// sampled for that text (#1154), as for a request without a context. A
-  /// context with cache inputs is never rewritten. The default keeps the
-  /// rendered tokens.
+  /// context with cache inputs is rewritten only through `Realigned`. The
+  /// default keeps the rendered tokens.
   [[nodiscard]] virtual bool TokenizationIndependent() const { return false; }
+  /// The context for `tokens`, another tokenization of this prompt's text that
+  /// keeps its first `common` tokens and continues with its tokens from `seam`
+  /// on at `aligned_seam` (#1539). Inputs before `common` stay, inputs at or
+  /// after `seam` move by `aligned_seam - seam`, and inputs inside
+  /// `[common, seam)` move, in order, to where `tokens` repeats their
+  /// placeholders before `aligned_seam`; their cache identities follow the
+  /// moved positions. The host keeps the rewrite only when the identity up to
+  /// the frontier's end is the frontier's own. Returns null when an input
+  /// straddles `common` or `seam`, when its placeholders are not found, or
+  /// when the context cannot move its inputs, as the default does: the host
+  /// then keeps the rendered tokens.
+  [[nodiscard]] virtual std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> /*tokens*/, std::size_t /*common*/,
+      std::size_t /*seam*/, std::size_t /*aligned_seam*/) const {
+    return nullptr;
+  }
   /// Moves a candidate prefill stop, a token count, to a position where
   /// prefill may end: the nearest legal one at or before `position`, or at or
   /// after it when `up`. A model whose input rows must be evaluated in one
@@ -83,6 +99,24 @@ struct TextPromptContext {
     return position;
   }
 };
+
+/// For `TextPromptContext::Realigned`: the first run of exactly `count`
+/// `placeholder` tokens in `tokens` at or after `from`.
+[[nodiscard]] inline std::optional<std::size_t> FindPlaceholderRun(
+    std::span<const TextRunnerToken> tokens, std::size_t from,
+    TextRunnerToken placeholder, std::size_t count) {
+  for (std::size_t i = from; i + count <= tokens.size(); ++i) {
+    if (tokens[i] != placeholder || (i != 0 && tokens[i - 1] == placeholder))
+      continue;
+    std::size_t end = i;
+    while (end < tokens.size() && tokens[end] == placeholder)
+      ++end;
+    if (end - i == count)
+      return i;
+    i = end;
+  }
+  return std::nullopt;
+}
 
 struct TextPreparedPrompt {
   std::vector<TextRunnerToken> tokens;
@@ -861,6 +895,8 @@ struct TextRunnerOptions {
 
 struct TextBenchOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::vector<std::size_t> n_prompts{2048};
   std::vector<std::size_t> n_gens{128};
   std::vector<std::size_t> n_depths{0};
@@ -889,6 +925,8 @@ struct TextBenchOptions {
 
 struct TextPromptOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::string vision_model_path;
   std::vector<std::string> image_paths;
   bool add_vision_id{false};

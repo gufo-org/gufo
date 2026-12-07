@@ -1,4 +1,5 @@
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <future>
@@ -38,6 +39,19 @@ using namespace gufo::cache;
 using namespace gufo::cache::testing;
 namespace fs = std::filesystem;
 namespace {
+// Overwrites the first byte of a payload file in place. The store skips the
+// checksum of a file it verified while its inode, size, mtime and ctime are
+// unchanged, and Linux stamps those times from a coarse clock, so a write in
+// the same tick as the file's last change can leave them all equal. Moving
+// mtime forward makes the store check the file again.
+void Corrupt(const fs::path& path) {
+  {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.put('\xff');
+  }
+  fs::last_write_time(path,
+                      fs::last_write_time(path) + std::chrono::seconds(1));
+}
 void DeeperDiskAndRAMEviction() {
   TieredFixture f;
   f.Append(3, 0);
@@ -149,10 +163,7 @@ void CorruptionInvalidatesAllDependents() {
   const auto chunk = first->Manifest().components[0].chunks[0];
   assert(chunk == second->Manifest().components[0].chunks[0]);
   const auto path = f.directory.path / "v2/chunks" / DiskFileName(chunk.file);
-  {
-    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
-    file.put('\xff');
-  }
+  Corrupt(path);
   auto destination = f.adapter.CreateSlot(f.guard);
   TransferTiming timing;
   bool fallback{};
@@ -772,12 +783,7 @@ void PublicationCorruptionQuarantinesImmediately() {
     assert(rejected && !description->Quarantined());
     assert(description->Pin() && f.index.Lookup(f.Query()).selected);
 
-    {
-      std::fstream file(
-          f.directory.path / "v2/chunks" / DiskFileName(chunk.file),
-          std::ios::binary | std::ios::in | std::ios::out);
-      file.put('\xff');
-    }
+    Corrupt(f.directory.path / "v2/chunks" / DiskFileName(chunk.file));
     if (queued) {
       PersistenceQueue queue(f.ledger, f.streams, 1, 1, [] { return true; });
       assert(queue.TrySubmit(
@@ -820,12 +826,7 @@ void RepublishedQuarantineCannotRehabilitateOldRAM() {
     manifest.checkpoint = {999};
     manifest.components.resize(1);
     const auto chunk = manifest.components[0].chunks[0];
-    {
-      std::fstream file(
-          f.directory.path / "v2/chunks" / DiskFileName(chunk.file),
-          std::ios::binary | std::ios::in | std::ios::out);
-      file.put('\xff');
-    }
+    Corrupt(f.directory.path / "v2/chunks" / DiskFileName(chunk.file));
     TransferTiming timing;
     bool failed{};
     try {
@@ -1516,7 +1517,8 @@ void VisitGeneratedRebuildsDurableOnlyPaths() {
     f.index.DropResident(entry);
   const auto visit = [&] {
     std::vector<std::vector<Token>> seen;
-    f.index.VisitGenerated(identity, [&](std::span<const Token> tokens) {
+    f.index.VisitGenerated(identity, [&](std::span<const Token> tokens,
+                                         std::span<const std::uint8_t>) {
       // Reentrant const lookups stay valid.
       (void)f.index.CachedPrefixTokens(
           {identity, tokens, InputIdentity(tokens.size()), 0});

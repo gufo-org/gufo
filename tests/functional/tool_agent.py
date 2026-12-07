@@ -418,7 +418,7 @@ def check_mixed_tool_schemas(client, model, checks, chat_result, vision, image_c
     ):
         prompt = ("Call record exactly once with these exact arguments: " +
                   json.dumps(arguments) + ". Preserve every JSON type. No explanation.")
-        if name == "pattern_root" and sampling_preset != "deepseek4":
+        if name == "pattern_root" and sampling_preset not in ("deepseek4", "deepseek41"):
             # Only DeepSeek's string flag can carry an undeclared typed key.
             arguments = {"value": "alpha"}
         if name == "nullable_null":

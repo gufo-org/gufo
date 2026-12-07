@@ -397,6 +397,100 @@ void CheckSampledSources() {
       "a new request could not copy the preceding answer");
 }
 
+// Structured copy: the prompt lists entries U P1..P6 X_i S <break>; the answer
+// writes T.. Q P1..P6 X_i S E1 E2 <break> per entry (Q differs from U, as a
+// quote fused with the path's first segment does). A copy of the answer's
+// previous line splices in the next entry where that line had its own.
+void CheckSplice() {
+  constexpr std::int32_t kBreak = 9, kS = 8, kE1 = 7, kE2 = 6, kU = 5, kQ = 4;
+  const auto is_break = [](std::int32_t t) { return t == kBreak; };
+  const auto is_blank = [](std::int32_t) { return false; };
+  const auto prefix = Range(100, 6);
+  const auto tmpl = Range(200, 4);
+  // The list follows a line break.
+  std::vector<std::int32_t> committed = {1, 2, kBreak};
+  for (std::int32_t i = 0; i < 4; ++i) {
+    committed.push_back(kU);
+    committed.insert(committed.end(), prefix.begin(), prefix.end());
+    committed.push_back(300 + i);
+    committed.push_back(kS);
+    committed.push_back(kBreak);
+  }
+  Lookup lookup;
+  lookup.BeginRequest();
+  const std::size_t request = committed.size();
+  Require(!lookup.Step(request), "a request's first step copied");
+  const std::size_t line0 = committed.size();
+  committed.insert(committed.end(), tmpl.begin(), tmpl.end());
+  committed.push_back(kQ);
+  committed.insert(committed.end(), prefix.begin(), prefix.end());
+  committed.push_back(300);
+  committed.push_back(kS);
+  committed.push_back(kE1);
+  committed.push_back(kE2);
+  committed.push_back(kBreak);
+  lookup.Extend(committed);
+  std::vector<std::int32_t> out;
+  // A copy of line 0 from its template start: entry 1 replaces entry 0.
+  Require(lookup.Splice(committed, line0, 16, is_break, is_blank, out),
+          "no splice of the next entry");
+  std::vector<std::int32_t> want(tmpl.begin(), tmpl.end());
+  want.push_back(kQ);
+  want.insert(want.end(), prefix.begin(), prefix.end());
+  want.push_back(301);
+  want.push_back(kS);
+  want.push_back(kE1);
+  want.push_back(kE2);
+  want.push_back(kBreak);
+  Require(out == want, "the splice is not template, entry 1, template");
+  // The limit bounds the proposal.
+  Require(lookup.Splice(committed, line0, 8, is_break, is_blank, out) &&
+              out.size() == 8,
+          "the splice exceeded its limit");
+  // A source in the prompt, or a window without a field, keeps the plain copy.
+  Require(
+      !lookup.Splice(committed, 3, 16, is_break, is_blank, out) && out.empty(),
+      "a prompt source was spliced");
+  Require(!lookup.Splice(committed, line0, 4, is_break, is_blank, out),
+          "a window without a whole field was spliced");
+  // A blank shared prefix (indentation) does not make a list.
+  const auto all_blank = [&](std::int32_t t) {
+    return t == kU || t == kQ || (t >= 100 && t < 106);
+  };
+  Require(!lookup.Splice(committed, line0, 16, is_break, all_blank, out),
+          "a blank shared prefix was spliced");
+}
+
+// Prompt lines whose text before the run is longer than kSpliceMaxField
+// (minified JSON, base64) are not walked back to their start, nor spliced.
+void CheckSpliceLongLine() {
+  constexpr std::int32_t kBreak = 9, kS = 8;
+  const auto is_break = [](std::int32_t t) { return t == kBreak; };
+  const auto is_blank = [](std::int32_t) { return false; };
+  const auto lead = Range(500, Lookup::kSpliceMaxField + 6);
+  const auto prefix = Range(100, 6);
+  std::vector<std::int32_t> committed = {1, 2, kBreak};
+  for (std::int32_t i = 0; i < 4; ++i) {
+    committed.insert(committed.end(), lead.begin(), lead.end());
+    committed.insert(committed.end(), prefix.begin(), prefix.end());
+    committed.push_back(300 + i);
+    committed.push_back(kS);
+    committed.push_back(kBreak);
+  }
+  Lookup lookup;
+  lookup.BeginRequest();
+  Require(!lookup.Step(committed.size()), "a request's first step copied");
+  const std::size_t line0 = committed.size();
+  committed.insert(committed.end(), prefix.begin(), prefix.end());
+  committed.push_back(300);
+  committed.push_back(kS);
+  committed.push_back(kBreak);
+  lookup.Extend(committed);
+  std::vector<std::int32_t> out;
+  Require(!lookup.Splice(committed, line0, 16, is_break, is_blank, out),
+          "a line longer than kSpliceMaxField before the run was spliced");
+}
+
 int main() {
   try {
     CheckCopy();
@@ -411,6 +505,8 @@ int main() {
     CheckRequestBoundary();
     CheckSampledSources();
     CheckNoMatch();
+    CheckSplice();
+    CheckSpliceLongLine();
   } catch (const std::exception& e) {
     std::cerr << "prompt_lookup_test: " << e.what() << "\n";
     return 1;

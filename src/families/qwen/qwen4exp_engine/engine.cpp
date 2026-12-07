@@ -197,6 +197,9 @@ std::shared_ptr<Model> Model::Load(
   if (!m->tokenizer_) {
     return nullptr;
   }
+  // The token-shape table decodes the vocabulary once: at load, not inside
+  // the first request's prompt lookup.
+  (void)m->TokenShape(0);
   if (c.ple_layer >= 0) {
     m->ngram_ = m->source_->Ngram(*m->weights_, error_msg);
     if (!m->ngram_) {
@@ -342,6 +345,32 @@ std::string Model::TokenText(std::int32_t token) const {
 
 std::int32_t Model::EosToken() const noexcept {
   return static_cast<std::int32_t>(tokenizer_->GetEosTokenId());
+}
+
+std::uint8_t Model::TokenShape(std::int32_t token) const {
+  std::call_once(token_shapes_once_, [&] {
+    token_shapes_.resize(VocabSize());
+    for (std::size_t t = 0; t < token_shapes_.size(); ++t) {
+      const std::string text = TokenText(static_cast<std::int32_t>(t));
+      std::uint8_t shape = 0;
+      if (text.find('\n') != std::string::npos)
+        shape |= 1;
+      if (text.find_first_not_of(" \t") == std::string::npos)
+        shape |= 2;
+      token_shapes_[t] = shape;
+    }
+  });
+  return token >= 0 && static_cast<std::size_t>(token) < token_shapes_.size()
+             ? token_shapes_[static_cast<std::size_t>(token)]
+             : 0;
+}
+
+bool Model::IsLineBreakToken(std::int32_t token) const {
+  return (TokenShape(token) & 1) != 0;
+}
+
+bool Model::IsBlankToken(std::int32_t token) const {
+  return (TokenShape(token) & 2) != 0;
 }
 
 bool Model::IsStopToken(std::int32_t token) const noexcept {
@@ -1219,6 +1248,8 @@ struct Session::PendingDecode {
   bool gated{false};
   /// The greedy gate: kMtpAloneGateProbability for a request decoding alone.
   float gate{kMtpGateProbability};
+  /// Greedy and decoding alone (the gate is kMtpAloneGateProbability).
+  bool alone{false};
   float draft_confidence{1.0F};
   std::optional<sampling::SamplerState> draft_sampler;
   std::uint64_t draft_rng{0};
@@ -1298,11 +1329,23 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
                                     : room;
   if (available < minimum)
     return false;
+  // Greedy copies of this answer's previous line take the prompt list's next
+  // entry where that line had its own (PromptLookup::Splice).
+  std::vector<std::int32_t> spliced;
+  const bool splice =
+      !pending.sampled &&
+      lookup_.Splice(
+          std::span<const std::int32_t>(tokens_), match.start, room,
+          [&](std::int32_t t) { return model_->IsLineBreakToken(t); },
+          [&](std::int32_t t) { return model_->IsBlankToken(t); }, spliced) &&
+      spliced.size() >= minimum;
+  const std::size_t copy = splice ? spliced.size() : available;
   std::size_t count = 0;
-  for (; count < available; ++count) {
+  for (; count < copy; ++count) {
     const std::size_t at = match.start + count;
     const std::int32_t token =
-        at < history ? tokens_[at] : pending.chain[at - history];
+        splice ? spliced[count]
+               : (at < history ? tokens_[at] : pending.chain[at - history]);
     pending.chain.push_back(token);
     if (pending.sampled) {
       // A point-mass proposal: accepted with the target's p(token), and a
@@ -1678,9 +1721,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->draft = draft_token_;
   pending->width = width;
   pending->gated = true;
-  pending->gate = !sampled && !batch_drafts && occupancy <= 1
-                      ? kMtpAloneGateProbability
-                      : kMtpGateProbability;
+  pending->alone = !sampled && !batch_drafts && occupancy <= 1;
+  pending->gate =
+      pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
   pending->base = base;
   pending->speculative = true;
   pending->sampled = sampled;
@@ -1779,6 +1822,10 @@ bool Session::PrepareDecode(const DecodeRequest& request,
         break;
       }
       if (GateStops(*pending)) {
+        if (pending->alone && pending->chain.size() > 2 &&
+            pending->draft_confidence <
+                model_->traits().MtpAloneDropProbability())
+          pending->chain.pop_back();
         pending->width = pending->chain.size();
         break;
       }

@@ -17,3 +17,34 @@ reference gives `<tool_call>` −0.25. Open.
 
 Against llama.cpp, KL rises only from about 0.01 to 0.03 with depth. MTP greedy
 output is byte-identical to AR.
+
+The fused mixer's geometry guards change no arithmetic: greedy `output_sha256`
+is identical at depth 0 and 8,192 for both checkpoints before and after, and
+`qwen4exp.hc_mix_ops`, `decode_graph` and `wide_verification` pass unchanged.
+
+
+## UD-Q8_K_XL
+
+As of December 5, 2026: logits of a 1,699-token prose and code prompt against
+llama.cpp `59b71652` on the same file (both in 512-token passes): mean KL
+0.0147, top-1 agreement 94.9% (1612/1699). Gufo's 2048-token passes give
+the same bytes. Before the F16 projection routes (hipBLASLt BF16 prefill)
+it was 0.0162. MTP greedy output is byte-identical to AR at depths 0, 8,192
+and 32,768.
+
+On the `tools` suite's independent-schemas prompt without "No explanation."
+(190 tokens, thinking off), the F32 reference on this file starts with `The`,
+not `<tool_call>`, and Gufo follows it into prose. The case now uses the
+suite's own prompt, which every local profile calls.
+
+`cache-depth`'s branch prompt (`Reply with only RED.` after a rewritten
+reply, 18,850 tokens) is close on this file too: cold, Gufo gives `RED`
+−0.59 and `The` −1.12, llama.cpp −0.27 and −1.96. Over twelve such prompts
+(9k-19k tokens) both Gufo and `main` differ from llama.cpp by about 0.7-0.9
+nats on the top two tokens, and llama.cpp itself picks `The` once. Warm
+after three turns, Gufo moved to `The` −0.59 and `RED` −1.06. Prefill is
+chunk-invariant (pass sizes 2048, 700, 512 and 333 give identical logits),
+but matched-token decode differs from prefill by mean KL 0.10 on Q8 and
+0.12 on Q4, so a history whose replies were decoded drifts from its cold
+replay on every qwen4exp quant. With `No explanation.` added, the case keeps
+`RED` by 3.2 nats warm and cold.

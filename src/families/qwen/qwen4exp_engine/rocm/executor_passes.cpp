@@ -9,6 +9,8 @@ namespace gufo::models::qwen4exp::rocm {
 bool Executor::Run(Session& session, std::uint64_t key, bool graph,
                    const std::function<bool()>& pass, std::string* error_msg,
                    bool synchronize) const {
+  if (!allow_decode_graphs_)
+    graph = false;
   // Every pass (and so every capture) ends with its weight prefetches joined.
   const auto body = [&] {
     struct Join {
@@ -823,6 +825,7 @@ bool Executor::MaterializeGdnBeside(const Session& session,
 bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
                                 bool chain, hipStream_t stream) const {
   const Config& c = config();
+  const MixerHeads& heads = model_->trunk_heads();
   if (chain && (session.chain_rows_ != 0 || session.gdn_conv_pending_ != 0)) {
     GdnChainLayers layers;
     for (const auto& l : session.linear_) {
@@ -836,13 +839,14 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
       layers.ring[layers.count++] = l.ring;
     }
     ApplyGdnChains(layers, session.chain_start_, session.chain_rows_,
-                   c.ssm_num_k_heads, c.ssm_num_v_heads, stream);
+                   heads.ssm_k, heads.ssm_v, stream);
     session.chain_start_ =
         (session.chain_start_ + session.chain_rows_) % kGdnChainSlots;
     session.chain_rows_ = 0;
     if (const auto conv = std::exchange(session.gdn_conv_pending_, 0)) {
       const std::size_t conv_elems =
-          static_cast<std::size_t>(c.ssm_conv_kernel - 1) * c.SsmConvChannels();
+          static_cast<std::size_t>(c.ssm_conv_kernel - 1) *
+          heads.SsmConvChannels();
       for (const auto& l : session.linear_) {
         if (l.state != nullptr &&
             !Check(hipMemcpyAsync(l.conv_state, l.conv_snapshots.rows[conv - 1],
@@ -860,7 +864,7 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
   if (keep == 0)
     return true;
   const std::size_t conv_elems =
-      static_cast<std::size_t>(c.ssm_conv_kernel - 1) * c.SsmConvChannels();
+      static_cast<std::size_t>(c.ssm_conv_kernel - 1) * heads.SsmConvChannels();
   GdnRestoreLayers batch;
   bool fits = conv_elems <= UINT32_MAX;
   for (const auto& l : session.linear_) {
@@ -876,15 +880,14 @@ bool Executor::MaterializeGdnOn(const Session& session, std::string* error_msg,
     batch.conv_src[batch.count++] = l.conv_snapshots.rows[keep - 1];
   }
   const bool batched =
-      fits &&
-      RestoreGdnLayers(batch, keep, c.ssm_num_k_heads, c.ssm_num_v_heads,
-                       static_cast<std::uint32_t>(conv_elems), stream);
+      fits && RestoreGdnLayers(batch, keep, heads.ssm_k, heads.ssm_v,
+                               static_cast<std::uint32_t>(conv_elems), stream);
   for (std::size_t il = 0; il < session.linear_.size() && !batched; ++il) {
     const auto& l = session.linear_[il];
     if (l.state == nullptr)
       continue;
-    RestoreGdnState(l.state, l.state_snapshots, keep, c.ssm_num_k_heads,
-                    c.ssm_num_v_heads, stream);
+    RestoreGdnState(l.state, l.state_snapshots, keep, heads.ssm_k, heads.ssm_v,
+                    stream);
     if (!Check(hipGetLastError(), "state rollback", error_msg) ||
         !Check(hipMemcpyAsync(l.conv_state, l.conv_snapshots.rows[keep - 1],
                               conv_elems * sizeof(float),
@@ -929,10 +932,12 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
     return true;
   }
   if (keep < n) {
+    const MixerHeads& heads = model_->trunk_heads();
     const std::size_t conv_elems =
-        static_cast<std::size_t>(c.ssm_conv_kernel - 1) * c.SsmConvChannels();
-    const std::size_t state_elems = GdnRollbackRowFloats(
-        0, c.ssm_num_k_heads, c.ssm_num_v_heads, c.ssm_head_dim);
+        static_cast<std::size_t>(c.ssm_conv_kernel - 1) *
+        heads.SsmConvChannels();
+    const std::size_t state_elems =
+        GdnRollbackRowFloats(0, heads.ssm_k, heads.ssm_v, heads.ssm_dim);
     // A wide verification (ForwardWide) ran consecutive segments of at most
     // eight rows. Cut back within the segment holding the last kept row;
     // keeping a whole segment restores the next one's starting state.
@@ -992,7 +997,7 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
       }
       batched =
           fits && conv_elems <= UINT32_MAX &&
-          RestoreGdnLayers(batch, local, c.ssm_num_k_heads, c.ssm_num_v_heads,
+          RestoreGdnLayers(batch, local, heads.ssm_k, heads.ssm_v,
                            static_cast<std::uint32_t>(conv_elems), stream_);
       if (batched && !Check(hipGetLastError(), "state rollback", error_msg))
         return false;
@@ -1016,8 +1021,8 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
       }
       const auto& state_rows = rows ? rows->state[il] : l.state_snapshots;
       const auto& conv_rows = rows ? rows->conv[il] : l.conv_snapshots;
-      RestoreGdnState(l.state, state_rows, local, c.ssm_num_k_heads,
-                      c.ssm_num_v_heads, stream_);
+      RestoreGdnState(l.state, state_rows, local, heads.ssm_k, heads.ssm_v,
+                      stream_);
       if (!Check(hipGetLastError(), "state rollback", error_msg) ||
           !Check(hipMemcpyAsync(l.conv_state, conv_rows.rows[slot],
                                 conv_elems * sizeof(float),
@@ -1096,15 +1101,15 @@ static_assert(offsetof(SnapshotHeader, payload_bytes) == 104);
 
 namespace {
 
-SnapshotHeader MakeSnapshotHeader(const Config& c, bool has_mtp,
-                                  const Session& session) {
+SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
+                                  bool has_mtp, const Session& session) {
   SnapshotHeader h{};
   h.magic = kSnapshotMagic;
   h.num_layers = c.num_layers;
   h.full_attention_interval = c.full_attention_interval;
-  h.conv_elems = (c.ssm_conv_kernel - 1) * c.SsmConvChannels();
-  h.state_elems = c.ssm_num_v_heads * c.ssm_head_dim * c.ssm_head_dim;
-  h.kv_row = c.AttentionKvDim();
+  h.conv_elems = (c.ssm_conv_kernel - 1) * heads.SsmConvChannels();
+  h.state_elems = heads.ssm_v * heads.ssm_dim * heads.ssm_dim;
+  h.kv_row = heads.AttentionKvDim();
   h.indexer_head_dim = c.indexer_head_dim;
   h.compress_ratio = c.compress_ratio;
   h.hc_dim = c.HcDim();
@@ -1267,8 +1272,8 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
 
 std::uint64_t Executor::SnapshotBytes(const Session& session,
                                       std::uint32_t hidden_rows) const {
-  SnapshotHeader h =
-      MakeSnapshotHeader(config(), session.mtp_enabled_, session);
+  SnapshotHeader h = MakeSnapshotHeader(config(), model_->trunk_heads(),
+                                        session.mtp_enabled_, session);
   h.blocks = session.blocks_;
   h.mtp_blocks = session.mtp_.blocks;
   h.mtp_position = session.mtp_.position;
@@ -1300,8 +1305,8 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
     AssignError(error_msg, "kept trunk rows exceed the position or batch");
     return false;
   }
-  SnapshotHeader h =
-      MakeSnapshotHeader(config(), session.mtp_enabled_, session);
+  SnapshotHeader h = MakeSnapshotHeader(config(), model_->trunk_heads(),
+                                        session.mtp_enabled_, session);
   h.blocks = session.blocks_;
   h.mtp_blocks = session.mtp_.blocks;
   h.mtp_position = session.mtp_.position;
@@ -1435,7 +1440,8 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
 std::uint64_t Executor::PrefillCheckpointBytes(const Session& session,
                                                std::uint32_t position) const {
   const auto& c = config();
-  auto h = MakeSnapshotHeader(c, session.mtp_enabled_, session);
+  auto h = MakeSnapshotHeader(c, model_->trunk_heads(), session.mtp_enabled_,
+                              session);
   h.position = position;
   h.blocks = c.compress_ratio > 0 && position > c.indexer_top_k
                  ? position / c.compress_ratio
@@ -1470,8 +1476,8 @@ bool Executor::RestoreSnapshot(Session& session,
   }
   SnapshotHeader h{};
   std::memcpy(&h, payload.data(), sizeof(h));
-  const SnapshotHeader mine =
-      MakeSnapshotHeader(config(), session.mtp_enabled_, session);
+  const SnapshotHeader mine = MakeSnapshotHeader(
+      config(), model_->trunk_heads(), session.mtp_enabled_, session);
   if (!SameGeometry(h, mine)) {
     AssignError(error_msg, "snapshot was taken with another model geometry");
     return false;
@@ -2224,15 +2230,16 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     // Known trunk rows replace the predictor residual on the next forward.
     // Only K/V and pooled indexer keys survive this catch-up. Slice the
     // packed Q/gate/K/V weight without copying or changing its arithmetic.
+    const MixerHeads& heads = l.heads;
     auto kv = l.attn_qkv;
     const TensorRef layout{.type = kv.type, .cols = kv.cols};
     kv.data = static_cast<std::uint8_t*>(kv.data) +
-              std::size_t{2} * c.AttentionQDim() * layout.RowBytes();
-    kv.rows = 2 * c.AttentionKvDim();
+              std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
+    kv.rows = 2 * heads.AttentionKvDim();
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
         !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
                           nullptr, attn.k_cache, attn.v_cache, n, 0,
-                          c.num_kv_heads, c.head_dim, c.rotary_dim,
+                          heads.attn_kv, heads.attn_dim, c.rotary_dim,
                           &session.control_->mtp_position, c.rope_theta,
                           c.rms_eps, stream_, attn.rope, false, yarn_)) {
       AssignError(error_msg, "MTP cache projection failed");

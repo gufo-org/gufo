@@ -182,6 +182,14 @@ set_tests_properties(qwen4exp.projection_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 add_dependencies(qwen4exp_tests qwen4exp_projection_ops_test)
 
+add_executable(qwen4exp_f16_projection_ops_test f16_projection_ops_test.cpp)
+target_include_directories(qwen4exp_f16_projection_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_f16_projection_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.f16_projection_ops COMMAND qwen4exp_f16_projection_ops_test)
+set_tests_properties(qwen4exp.f16_projection_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+add_dependencies(qwen4exp_tests qwen4exp_f16_projection_ops_test)
+
 add_executable(qwen4exp_routed_wmma_ops_test routed_wmma_ops_test.cpp)
 target_include_directories(qwen4exp_routed_wmma_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_routed_wmma_ops_test PRIVATE qwen4exp_test_hip)

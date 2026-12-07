@@ -11,6 +11,16 @@ struct Span {
     end: usize,
 }
 
+/// `QuoteTracker::provisional_state`: comparable, nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Provisional {
+    open: usize,
+    begin: usize,
+    end: usize,
+    spans: usize,
+    unfinished: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct QuoteTracker {
     /// Bytes read so far, counting the blank origin of `reset`.
@@ -86,31 +96,53 @@ impl QuoteTracker {
         if next > 0 && position < self.spans[next - 1].end {
             return true;
         }
-        // A closing delimiter can be the final bytes, without a following
-        // newline or ordinary character to flush the pending run. This is
-        // provisional: appending more text can make the last line cease to be
-        // a closing fence.
+        self.provisional().is_some_and(|(_, span)| position >= span.begin && position < span.end)
+    }
+
+    /// The opening delimiter of a span that only the last bytes read close,
+    /// or NPOS. More text can reopen that span, so whether a position inside
+    /// it is quoted stays open until a later byte decides: the next one after
+    /// a backtick run, while spaces or tabs keep a closing fence line open.
+    pub fn provisional_begin(&self) -> usize {
+        self.provisional().map_or(NPOS, |(open, _)| open)
+    }
+
+    /// What decides the quoting of a span that only the last bytes close,
+    /// or `None`. The same state before and after more bytes means they
+    /// changed no position's quoting: they only extended the closing line.
+    pub fn provisional_state(&self) -> Option<Provisional> {
+        self.provisional().map(|(open, span)| Provisional {
+            open,
+            begin: span.begin,
+            end: span.end,
+            spans: self.spans.len(),
+            unfinished: self.unfinished_inline.len(),
+        })
+    }
+
+    /// A closing delimiter can be the final bytes, without a following
+    /// newline or ordinary character to flush the pending run. The span it
+    /// closes is provisional: appending more text can make the last line
+    /// cease to be a closing fence, or lengthen the backtick run. Returns the
+    /// position of the opening delimiter and the quoted range.
+    fn provisional(&self) -> Option<(usize, Span)> {
         if self.fence_size > 0 {
-            if self.closing_fence && position >= self.fence_begin && position < self.close_begin {
-                return true;
+            let open = self.fence_begin - self.fence_size;
+            if self.closing_fence {
+                return Some((open, Span { begin: self.fence_begin, end: self.close_begin }));
             }
             if self.run_size >= self.fence_size
                 && self.run_char == self.fence_char
                 && self.at_line_start(self.run_begin)
-                && position >= self.fence_begin
-                && position < self.run_begin
             {
-                return true;
+                return Some((open, Span { begin: self.fence_begin, end: self.run_begin }));
             }
-        } else if self.inline_size > 0
-            && self.run_char == b'`'
-            && self.run_size == self.inline_size
-            && position >= self.inline_begin
-            && position < self.run_begin
+        } else if self.inline_size > 0 && self.run_char == b'`' && self.run_size == self.inline_size
         {
-            return true;
+            let open = self.inline_begin - self.inline_size;
+            return Some((open, Span { begin: self.inline_begin, end: self.run_begin }));
         }
-        false
+        None
     }
 
     pub fn unclosed_at(&self, position: usize) -> bool {
@@ -180,6 +212,14 @@ impl QuoteTracker {
             return;
         }
         self.flush_run();
+        // A model can close a code block and open a tag on the same line
+        // (```<tool_call>, #1678): the closing run ends the block there, so
+        // the tag is not read as code.
+        if byte == b'<' && self.fence_size > 0 && self.closing_fence {
+            self.spans.push(Span { begin: self.fence_begin, end: self.close_begin });
+            self.fence_size = 0;
+            self.fence_char = 0;
+        }
         if byte == b'\n' {
             if self.fence_size > 0 && self.closing_fence {
                 self.spans.push(Span { begin: self.fence_begin, end: self.close_begin });
@@ -238,6 +278,8 @@ mod tests {
             ("```\n</think>\n`<marker>`", false),
             ("`literal` and <marker>", false),
             ("```\nexample\n```\n<marker>", false),
+            ("```python\nprint(1)\n```<marker>", false),
+            ("```python\nprint(1)\n```  <marker>", false),
         ] {
             let marker = find(text.as_bytes(), b"<marker>", 0);
             assert_eq!(tracker(text).quoted_at(marker), quoted, "{text}");
@@ -262,6 +304,56 @@ mod tests {
         assert!(quotes.quoted_at(1) && !quotes.unclosed_at(1));
         quotes.reset(b"plain <marker>", 0);
         assert!(!quotes.quoted_at(6));
+    }
+
+    #[test]
+    fn a_closing_fence_glued_to_markup_closes_the_block() {
+        for text in [
+            "```python\n<x>\n```<marker>",
+            "```python\n<x>\n```  <marker>",
+            "~~~\n<x>\n~~~<marker>",
+        ] {
+            let quotes = tracker(text);
+            let marker = find(text.as_bytes(), b"<marker>", 0);
+            assert!(quotes.quoted_at(find(text.as_bytes(), b"<x>", 0)), "{text}");
+            assert!(!quotes.quoted_at(marker) && !quotes.unclosed_at(marker), "{text}");
+        }
+        // Ordinary text after the run is still part of the block.
+        let text = "```\n<x>\n```more <marker>";
+        assert!(tracker(text).unclosed_at(find(text.as_bytes(), b"<marker>", 0)));
+    }
+
+    #[test]
+    fn a_span_the_last_bytes_close_stays_provisional() {
+        use crate::text::NPOS;
+        for (text, open, quoted) in [
+            ("say `<marker>`", 4, true),
+            ("say ``<marker>`", NPOS, false),
+            ("say `<marker>``", NPOS, false),
+            ("say `<marker>` ", NPOS, true),
+            ("```\n<marker>\n```", 0, true),
+            ("```\n<marker>\n``` ", 0, true),
+            ("```\n<marker>\n```\n", NPOS, true),
+            ("```\n<marker>\n```x", NPOS, false),
+            ("```\n<marker>\n``", NPOS, false),
+            ("~~~~\n<marker>\n~~~~", 0, true),
+            ("`<marker>\n\n`", NPOS, false),
+        ] {
+            let quotes = tracker(text);
+            assert_eq!(quotes.provisional_begin(), open, "{text}");
+            let marker = find(text.as_bytes(), b"<marker>", 0);
+            assert_eq!(quotes.quoted_at(marker), quoted, "{text}");
+        }
+        // More text decides: the run grows past the opening one, or the
+        // closing line gains text, and the span is open again.
+        let mut quotes = tracker("say `<marker>`");
+        quotes.append(b"`");
+        assert_eq!(quotes.provisional_begin(), NPOS);
+        assert!(!quotes.quoted_at(5));
+        let mut quotes = tracker("```\n<marker>\n```");
+        quotes.append(b"python");
+        assert_eq!(quotes.provisional_begin(), NPOS);
+        assert!(!quotes.quoted_at(4));
     }
 
     #[test]

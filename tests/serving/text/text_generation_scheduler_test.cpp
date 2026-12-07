@@ -2254,6 +2254,22 @@ void TestZeroPendingLimitsAdmitOnlyFreeSessions() {
       "freed sessions admit new work again");
 }
 
+void TestMaximumPendingLimitsAdmitWithAFreeSession() {
+  const auto max = std::numeric_limits<std::size_t>::max();
+  for (const auto limit : {max - 2, max - 1, max}) {
+    auto scheduler = MakeScheduler(std::make_shared<FakeControl>(), 2, {},
+                                   {
+                                       .max_pending_requests = limit,
+                                       .max_pending_requests_per_client = limit,
+                                   });
+    auto result =
+        scheduler->Submit({1}, 1, 0.0F, {}, false, ClientMetadata("client"))
+            .Wait();
+    Expect(result.tokens == ExpectedTokens(1, 1),
+           "maximum pending limits admit work while a session is free");
+  }
+}
+
 void TestPendingClientsAreRoundRobinAndIndividuallyBounded() {
   auto control = std::make_shared<FakeControl>();
   control->block_advance_label = 1;
@@ -4148,16 +4164,28 @@ void TestRetryDuringCancelledStreamAlignsToItsFrontier() {
 // A runner may attach a prompt context to every request (Inkling 2 passes its
 // tool names). A context that declares itself independent of the
 // tokenization, and carries no cache inputs, keeps the replayed answer
-// aligned to its frontier (#1154); any other context keeps the rendered
-// tokens.
+// aligned to its frontier (#1154), as does one that moves its image after the
+// replayed answer (#1539); any other context keeps the rendered tokens.
 void TestPromptContextAllowsFrontierAlignment() {
   struct Context final : gufo::server::TextPromptContext {
     bool independent{false};
+    // A movable image at this position, or none.
+    std::size_t image{0};
     [[nodiscard]] bool TokenizationIndependent() const override {
       return independent;
     }
+    [[nodiscard]] std::shared_ptr<const TextPromptContext> Realigned(
+        std::span<const gufo::server::TextRunnerToken>, std::size_t,
+        std::size_t seam, std::size_t aligned_seam) const override {
+      if (image == 0 || image < seam)
+        return nullptr;
+      auto moved = std::make_shared<Context>(*this);
+      moved->image = image - seam + aligned_seam;
+      moved->cache_prefixes = {{moved->image, {}}};
+      return moved;
+    }
   };
-  for (const int kind : {0, 1, 2}) {
+  for (const int kind : {0, 1, 2, 3}) {
     auto control = std::make_shared<FakeControl>();
     control->snapshots = true;
     control->incremental_text_is_exact = true;
@@ -4167,15 +4195,20 @@ void TestPromptContextAllowsFrontierAlignment() {
     Expect(first.tokens == ExpectedTokens(1, 1), "the answer samples 100");
     auto context = std::make_shared<Context>();
     context->independent = kind != 0;
-    if (kind == 2)
+    if (kind >= 2)
       context->cache_identity = {1};
+    if (kind == 3) {
+      context->independent = false;
+      context->image = 4;
+      context->cache_prefixes = {{4, {}}};
+    }
     TextRequestMetadata metadata;
     metadata.prompt_context = context;
     // Pieces "10" and "0" replay the text of the sampled token 100.
     const auto replay =
         scheduler->Submit({1, 10, 10, 0, 7}, 1, 0.0F, {}, false, metadata)
             .Wait();
-    const bool aligned = kind == 1;
+    const bool aligned = kind == 1 || kind == 3;
     Expect(replay.prompt_tokens == (aligned ? 4U : 5U) &&
                (!aligned || replay.cached_prompt_tokens == 3),
            "context kind " + std::to_string(kind) +
@@ -4761,6 +4794,7 @@ int main() {
   TestFinishedCaptureRejoinsYields();
   TestPendingLimitsRejectBeforeStateAdmission();
   TestZeroPendingLimitsAdmitOnlyFreeSessions();
+  TestMaximumPendingLimitsAdmitWithAFreeSession();
   TestSharedStateWaitsInOrder();
   TestSharedStatePausesThenPreempts();
   TestRestoreCopiesRunBesideDecoders();
