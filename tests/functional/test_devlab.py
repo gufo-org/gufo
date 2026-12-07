@@ -476,9 +476,12 @@ class ShardTest(unittest.TestCase):
         plan = devlab_plan.select(['src/runtime/sampling/sampling.cpp', 'src/models/deepseek41flash/engine.cpp'],
                                   data, 'pr')
         # DeepSeek fills more than one job; max_jobs 1 keeps it on one device.
-        self.assertGreater(len([row for row in devlab_plan.shard(plan)
-                                if any(part['model'] == 'deepseek41' for part in row['parts'])]), 1)
-        data['models']['deepseek41'] = {**data['models']['deepseek41'], 'max_jobs': 1}
+        split = {**data, 'models': {**data['models'], 'deepseek41': {
+            key: value for key, value in data['models']['deepseek41'].items() if key != 'max_jobs'}}}
+        with patch('devlab_plan.registry', return_value=split):
+            self.assertGreater(len([row for row in devlab_plan.shard(plan)
+                                    if any(part['model'] == 'deepseek41' for part in row['parts'])]), 1)
+        self.assertEqual(data['models']['deepseek41'].get('max_jobs'), 1)
         with patch('devlab_plan.registry', return_value=data):
             shards = devlab_plan.shard(plan)
         servers = [server['suites'] for row in shards for part in row['parts']
