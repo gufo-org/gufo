@@ -77,11 +77,16 @@ struct RasterTile {
 /// 8 MiB (router, recurrent gates, indexer, shared-expert and HC
 /// projections) are fastest with 256-token groups, larger ones (attention,
 /// GDN input and output projections) with 1,024; a single 4,096-token group
-/// was up to a third slower on the small matrices.
-__device__ __forceinline__ unsigned RasterGroupTokens(std::size_t m,
+/// was up to a third slower on the small matrices. The larger matrices keep
+/// one group below 4,096 tokens: 1,024-token groups slowed Qwen4 prefill by
+/// up to 2 % at 1,536 to 3,072 tokens.
+__device__ __forceinline__ unsigned RasterGroupTokens(std::size_t batch,
+                                                      std::size_t m,
                                                       std::size_t k,
                                                       unsigned block_bytes) {
-  return m * (k / 32) * block_bytes <= (std::size_t{8} << 20) ? 256U : 1024U;
+  if (m * (k / 32) * block_bytes <= (std::size_t{8} << 20))
+    return 256U;
+  return batch >= 4096 ? 1024U : 4096U;
 }
 
 template<int BN>
@@ -147,7 +152,8 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
 
   // kRowsFastest launches keep their (row blocks, token blocks) grid; the
   // others take the grouped raster order.
-  const RasterTile tile = GroupedRasterTile<BN>(RasterGroupTokens(m, k, 34));
+  const RasterTile tile =
+      GroupedRasterTile<BN>(RasterGroupTokens(batch, m, k, 34));
   const std::size_t r_block =
       static_cast<std::size_t>(kRowsFastest ? blockIdx.x : tile.row_tile) * BM;
   const std::size_t t_block =
@@ -1947,7 +1953,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
   const RasterTile tile = GroupedRasterTile<BN>(
       std::size_t{kRowGroup} * BM >= m
           ? 4096U
-          : RasterGroupTokens(m, k, kRawWeights ? 64 : 34));
+          : RasterGroupTokens(batch, m, k, kRawWeights ? 64 : 34));
   const unsigned row_group = tile.row_tile / kRowGroup;
   const unsigned within =
       (tile.row_tile % kRowGroup) * tile.group_width + tile.group_tile;
