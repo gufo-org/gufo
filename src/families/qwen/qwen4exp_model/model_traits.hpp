@@ -90,14 +90,6 @@ public:
   /// drafter is attached.
   [[nodiscard]] virtual const Dflash2PolicyTable& dflash2_policy()
       const noexcept = 0;
-  /// Whether a DFlash2 checkpoint (config.json and model.safetensors, which
-  /// do not say what their target features are) trained against this model
-  /// reads each target layer's mixed read rather than the mean of its
-  /// residual's four streams. A GGUF says so itself
-  /// (`dflash.target_feature`). Default: the stream mean.
-  [[nodiscard]] virtual bool dflash2_checkpoint_mixed_read() const noexcept {
-    return false;
-  }
   /// Whether wide prefill passes keep the hyper-connection residual as BF16
   /// between their combines (half the combine traffic; Loom's layout), a
   /// choice qualified per model against an independent reference.

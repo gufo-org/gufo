@@ -39,7 +39,7 @@
       "id": "qwen4-35b-a3b-q4",
       "provider": "qwen4-35b-a3b-q4",
       "license": "apache-2.0",
-      "description": "Qwen4 35B-A3B, UD-Q4_K_XL GGUF, with RadixArk's DFlash2 drafter (whose card states no license)",
+      "description": "Qwen4 35B-A3B, UD-Q4_K_XL GGUF, with RadixArk's DFlash2 drafter",
       "components": [
         {
           "role": "weights",
@@ -47,7 +47,7 @@
           "install": "required",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
           },
           "include": [
             "UD-Q4_K_XL/*"
@@ -59,14 +59,12 @@
           "option": "--dflash-model",
           "install": "default",
           "source": {
-            "hf": "RadixArk/Qwen4-35B-A3B-Dflash2",
-            "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+            "hf": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+            "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a"
           },
           "include": [
-            "config.json",
-            "model.safetensors"
-          ],
-          "entry": "model.safetensors"
+            "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+          ]
         },
         {
           "role": "mtp",
@@ -74,7 +72,7 @@
           "install": "optional",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
           },
           "include": [
             "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
@@ -86,7 +84,7 @@
           "install": "default",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
           },
           "include": [
             "mmproj-BF16.gguf"
@@ -98,7 +96,7 @@
       "id": "qwen4-35b-a3b-q8",
       "provider": "qwen4-35b-a3b-q4",
       "license": "apache-2.0",
-      "description": "Qwen4 35B-A3B, UD-Q8_K_XL GGUF, with RadixArk's DFlash2 drafter (whose card states no license)",
+      "description": "Qwen4 35B-A3B, UD-Q8_K_XL GGUF, with RadixArk's DFlash2 drafter",
       "components": [
         {
           "role": "weights",
@@ -106,7 +104,7 @@
           "install": "required",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
           },
           "include": [
             "UD-Q8_K_XL/*"
@@ -118,14 +116,12 @@
           "option": "--dflash-model",
           "install": "default",
           "source": {
-            "hf": "RadixArk/Qwen4-35B-A3B-Dflash2",
-            "revision": "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
+            "hf": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+            "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a"
           },
           "include": [
-            "config.json",
-            "model.safetensors"
-          ],
-          "entry": "model.safetensors"
+            "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+          ]
         },
         {
           "role": "mmproj",
@@ -133,7 +129,7 @@
           "install": "default",
           "source": {
             "hf": "unsloth/Qwen4-35B-A3B-GGUF",
-            "revision": "85a51187d937d87d799be9a10fa30732ee31432c"
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
           },
           "include": [
             "mmproj-BF16.gguf"
@@ -154,7 +150,7 @@
       "providers": [
         "qwen4-35b-a3b-q4"
       ],
-      "help": "DFlash2 drafter for speculative decoding: RadixArk's checkpoint (model.safetensors with its config.json, or their directory) or a converted GGUF"
+      "help": "DFlash2 drafter GGUF for speculative decoding"
     },
     {
       "name": "--mtp-model",

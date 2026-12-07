@@ -25,7 +25,6 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
-#include "src/families/qwen/qwen4exp_engine/dflash2_checkpoint.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
@@ -1000,15 +999,24 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   // encode: a DFlash2 disk cache is keyed by the drafter artifact too.
   if (!options.disk_cache.directory.empty() && use_dflash &&
       ids.draft.empty()) {
+    std::string open_error;
+    const auto reader = core::GgufReader::OpenFile(
+        options.speculative.draft_model_path, &open_error);
+    if (!reader) {
+      if (error)
+        *error =
+            name + " DFlash2 disk cache fingerprinting failed: " + open_error;
+      return nullptr;
+    }
     try {
-      ids.draft = Dflash2ArtifactIdentity(options.speculative.draft_model_path,
-                                          &ids.draft_scheme);
+      ids.draft = core::GgufIdentityHex(*reader);
     } catch (const std::exception& e) {
       if (error)
         *error =
             name + " DFlash2 disk cache fingerprinting failed: " + e.what();
       return nullptr;
     }
+    ids.draft_scheme = ext::kGgufIdentityScheme;
   }
   return CreateQwen4expTextRunner(std::move(model), max_context,
                                   options.speculative, ids.model, ids.draft,

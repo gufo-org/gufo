@@ -125,11 +125,6 @@ public:
       const noexcept override {
     return kDflash2Policy;
   }
-  // RadixArk's drafter: GSM8K tokens per step 5.81 with mixed reads, 3.67
-  // with the stream mean (docs/internal/models/qwen4-35b-a3b/README.md).
-  [[nodiscard]] bool dflash2_checkpoint_mixed_read() const noexcept override {
-    return true;
-  }
   // 2026-12-07: prefill +2.0% at 8K and 32K; against llama.cpp 1.1.1 on the
   // CPU (10,230 rows) mean KL 0.016435 -> 0.016269 (paired 95% interval
   // [-0.00071, +0.00039]), NLL -0.0003 [-0.0036, +0.0030].

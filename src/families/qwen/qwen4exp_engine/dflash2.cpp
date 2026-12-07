@@ -5,15 +5,12 @@
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/platform/prefault.hpp>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
 #include <variant>
 
-#include "src/families/qwen/qwen4exp_engine/dflash2_checkpoint.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
-#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -155,8 +152,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
   try {
     auto ip = std::make_unique<Impl>();
     Impl& D = *ip;
-    // The drafter's hyperparameters, from a converted GGUF or the original
-    // checkpoint (dflash2_checkpoint.hpp).
+    // The drafter's hyperparameters.
     struct Spec {
       int layers = 0, block = 0, conv_kernel = 0, conv_group = 0, rank = 0,
           top_k = 0, window = 0;
@@ -164,35 +160,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
       Feature feature = Feature::kStreamMean;
       int mask = -1;
     } spec;
-    std::optional<Dflash2Checkpoint> ckpt;
-    if (Dflash2Checkpoint::Is(path)) {
-      ckpt = Dflash2Checkpoint::Open(path);
-      const Dflash2Checkpoint& c = *ckpt;
-      if (c.vocab != target.vocab)
-        throw std::runtime_error(
-            "DFlash2 vocabulary " + std::to_string(c.vocab) +
-            " is not the target's " + std::to_string(target.vocab));
-      if (c.head_dim != d2::kHead)
-        throw std::runtime_error("unsupported DFlash2 head width");
-      D.sh = {
-          .embd = c.embd, .heads = c.heads, .kv_heads = c.kv_heads, .ff = c.ff};
-      spec = {.layers = c.layers,
-              .block = c.block,
-              .conv_kernel = c.conv_kernel,
-              .conv_group = c.conv_group,
-              .rank = c.rank,
-              .top_k = c.top_k,
-              .window = c.window,
-              .target_layers = c.target_layers,
-              // The checkpoint does not say what its features are: the
-              // target model's traits do (Target::checkpoint_feature).
-              .feature = target.checkpoint_feature,
-              .mask = c.mask_token};
-      D.theta = c.theta;
-      D.eps = c.eps;
-      D.softcap = c.softcap;
-      D.causal = c.causal;
-    } else {
+    {
       std::string err;
       D.reader = GgufReader::OpenFile(path, &err);
       if (!D.reader)
@@ -274,42 +242,11 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.target = target;
     D.head_rows = target.vocab;
     std::size_t total = 0;
-    // A checkpoint's BF16 matrices go to one device staging buffer and are
-    // quantized from there once every copy has landed.
-    struct Pending {
-      std::size_t offset;
-      void* dst;
-      int type;
-      std::size_t values;
-    };
-    std::vector<Pending> pending;
-    char* staging = nullptr;
-    std::size_t staged = 0;
-    std::vector<core::GgufMappedRegion> regions;
-    if (ckpt) {
-      regions.push_back({.data = ckpt->file.data(),
-                         .size = ckpt->file.size(),
-                         .file_descriptor = ckpt->file.PlatformHandle(),
-                         .source_path = ckpt->weights});
-      // each tensor at a 256-byte boundary
-      const std::size_t bytes =
-          ckpt->bf16_bytes + 256 * (ckpt->tensors.size() + 1);
-      Check(hipMalloc(reinterpret_cast<void**>(&staging), bytes), "staging");
-    }
-    struct StagingFree {
-      char*& p;
-      ~StagingFree() {
-        if (p)
-          (void)hipFree(p);
-      }
-    } staging_free{staging};
     auto copy = [&](const void* src, std::size_t bytes, void* dst) {
       std::string e;
       if (!D.upload)
-        D.upload = ::gufo::hip::WeightUpload::Create(
-            ckpt ? std::span<const core::GgufMappedRegion>(regions)
-                 : D.reader->GetMappedRegions(),
-            &e);
+        D.upload =
+            ::gufo::hip::WeightUpload::Create(D.reader->GetMappedRegions(), &e);
       if (!D.upload || !D.upload->CopyMapped(src, bytes, dst, &e))
         throw std::runtime_error("weight upload: " + e);
     };
@@ -319,50 +256,13 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
       total += t.size_bytes;
       return p;
     };
-    auto checkpoint_tensor = [&](std::string_view n, std::uint64_t e) {
-      const Dflash2CheckpointTensor* t = ckpt->Find(n);
-      if (t == nullptr || t->rows * t->cols != e)
-        throw std::runtime_error("unexpected tensor " + std::string(n));
-      return t;
-    };
     auto f32 = [&](std::string_view n, std::uint64_t e) -> const float* {
-      if (ckpt) {
-        const Dflash2CheckpointTensor* t = checkpoint_tensor(n, e);
-        if (t->type != 0)
-          throw std::runtime_error("unexpected tensor " + std::string(n));
-        std::vector<float> host(e);
-        for (std::uint64_t i = 0; i < e; ++i) {
-          const std::uint32_t bits = static_cast<std::uint32_t>(t->bf16[i])
-                                     << 16;
-          std::memcpy(&host[i], &bits, sizeof(float));
-        }
-        float* p = D.Alloc<float>(e);
-        Check(
-            hipMemcpy(p, host.data(), e * sizeof(float), hipMemcpyHostToDevice),
-            "upload");
-        total += e * sizeof(float);
-        return p;
-      }
       const GgufTensorInfo* t = D.reader->FindTensor(n);
       if (t == nullptr || t->type != GgmlType::kF32 || t->ElementCount() != e)
         throw std::runtime_error("unexpected tensor " + std::string(n));
       return static_cast<const float*>(upload(*t));
     };
     auto mat = [&](std::string_view n, std::uint64_t rows, std::uint64_t cols) {
-      if (ckpt) {
-        const Dflash2CheckpointTensor* t = checkpoint_tensor(n, rows * cols);
-        if (t->type == 0 || t->cols != cols)
-          throw std::runtime_error("unexpected tensor " + std::string(n));
-        const std::size_t values = rows * cols;
-        const std::size_t bytes = values / 256 * (t->type == 12 ? 144 : 210);
-        void* p = D.Alloc<char>(bytes);
-        staged = (staged + 255) / 256 * 256;
-        copy(t->bf16, values * 2, staging + staged);
-        pending.push_back({staged, p, t->type, values});
-        staged += values * 2;
-        total += bytes;
-        return Mat{p, t->type};
-      }
       const GgufTensorInfo* t = D.reader->FindTensor(n);
       if (t == nullptr)
         throw std::runtime_error("missing tensor " + std::string(n));
@@ -404,16 +304,6 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
       D.upload.reset();
       if (!ok)
         throw std::runtime_error("weight upload: " + e);
-    }
-    for (const Pending& q : pending) {
-      if (q.type == 12)
-        rocm::QuantizeBf16ToQ4K(staging + q.offset, q.dst, q.values, nullptr);
-      else
-        rocm::QuantizeBf16ToQ6K(staging + q.offset, q.dst, q.values, nullptr);
-    }
-    if (!pending.empty()) {
-      Check(hipGetLastError(), "quantize");
-      Check(hipDeviceSynchronize(), "quantize");
     }
     constexpr std::size_t R = static_cast<std::size_t>(S) * B;
     D.x = D.Alloc<float>(R * E);
@@ -474,12 +364,8 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
           "mask");
     d2::EmbedRow(nullptr, sh, target.token_embd, D.d_anchor, D.mask);
     Check(hipDeviceSynchronize(), "mask");
-    if (D.reader)
-      for (const auto& region : D.reader->GetMappedRegions())
-        ::gufo::platform::ReleaseMappedPages(region.data, region.size);
-    else
-      ::gufo::platform::ReleaseMappedPages(ckpt->file.data(),
-                                           ckpt->file.size());
+    for (const auto& region : D.reader->GetMappedRegions())
+      ::gufo::platform::ReleaseMappedPages(region.data, region.size);
     std::unique_ptr<Dflash2> out(new Dflash2(std::move(ip)));
     out->weight_bytes_ = total;
     out->width_ = static_cast<std::size_t>(E);
