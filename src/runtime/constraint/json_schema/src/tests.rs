@@ -166,6 +166,38 @@ fn languages() {
 }
 
 #[test]
+fn longer_suffix_flags_match_exact_lengths() {
+    for pattern in ["^$", "^(?:abc|xyz)$", "^(?:x|a(?:b|cde))$", "^(?:a|bb)*c$", "^a{5}$"] {
+        for maximum in [2, u32::MAX] {
+            let regex = compile(&[pattern], maximum).unwrap();
+            let t = &regex.tables;
+            let states = t.states as usize;
+            let classes = t.classes as usize;
+            let next = Compiled::table(t.next, states * classes);
+            let mut accepts = Compiled::table(t.accepting, states).to_vec();
+            let mut first = vec![None; states];
+            let mut longer = vec![0; states];
+            // A witness can reach one detour edge on a simple path and
+            // finish along a shortest path, in fewer than 3 * states steps.
+            for length in 0..=3 * states {
+                for (state, &accept) in accepts.iter().enumerate() {
+                    if accept != 0 && *first[state].get_or_insert(length) < length {
+                        longer[state] = 1;
+                    }
+                }
+                accepts = next
+                    .chunks_exact(classes)
+                    .map(|row| {
+                        u8::from(row.iter().any(|&s| s != regex::DEAD && accepts[s as usize] != 0))
+                    })
+                    .collect();
+            }
+            assert_eq!(longer, Compiled::table(t.longer, states), "{pattern} at {maximum}");
+        }
+    }
+}
+
+#[test]
 fn rejections() {
     assert_eq!(rejected("(a"), "truncated regex");
     assert_eq!(rejected("a)"), "unbalanced regex parentheses");
