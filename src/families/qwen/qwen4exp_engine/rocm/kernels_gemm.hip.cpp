@@ -2268,10 +2268,11 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
             if constexpr (kYarn)
               freq = YarnFrequency(freq, lane_id, attention.yarn);
             float sn = 0.0F, cs = 0.0F;
-            sincosf(qwen::vision::RopePosition(
-                        attention.rope, *attention.position + tok, lane_id) *
-                        freq,
-                    &sn, &cs);
+            qwen::vision::RopeSinCos(
+                qwen::vision::RopePosition(attention.rope,
+                                           *attention.position + tok, lane_id) *
+                    freq,
+                &sn, &cs);
             if constexpr (kYarn)
               YarnScale(sn, cs, attention.yarn);
             const float lo = __fmaf_rn(v[0], cs, -__fmul_rn(v[1], sn));
