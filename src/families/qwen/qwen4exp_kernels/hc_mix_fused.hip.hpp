@@ -434,24 +434,36 @@ __launch_bounds__(kThreads) __global__
   // ahead, the MMVQ products and FMA chain.
   for (unsigned tile;
        (tile = FusedTake(&st->taken[1], &item)) < kFusedDownTiles;) {
-    FusedWait(&st->done[0], kRows);
     // One row keeps four iterations of loads in flight: its down tiles
     // are latency bound (320 waves). Wider batches hold more registers.
     constexpr int kPrefetch = kTokens == 1 ? 4 : 2;
     const unsigned row = tile * kFusedWaves + wave;
     const auto* input = static_cast<const Q8_1Block*>(a.xn_q8);
     const int part = (lane & 3) * 2;
+    // The first iteration's weights do not depend on the combine: they load
+    // while it runs (one token: tg128 +0.2%, +0.3% at depth 8,192).
+    int v[kPrefetch][2];
+    __half dw[kPrefetch];
+    const auto load_weights = [&](int first) {
+#pragma unroll
+      for (int j = 0; j < kPrefetch; ++j) {
+        const Q8_0Block& wb = down[row * kFusedDimBlocks + first + 8 * j];
+        dw[j] = wb.d;
+        FusedCodes(wb.qs, part, v[j]);
+      }
+    };
+    load_weights(lane / 4);
+    FusedWait(&st->done[0], kRows);
     float sum[kTokens] = {};
     for (int first = lane / 4; first < static_cast<int>(kFusedDimBlocks);
          first += 8 * kPrefetch) {
-      int v[kPrefetch][2], u[kPrefetch][kTokens][2];
-      __half dw[kPrefetch], dx[kPrefetch][kTokens];
+      int u[kPrefetch][kTokens][2];
+      __half dx[kPrefetch][kTokens];
+      if (first != lane / 4)
+        load_weights(first);
 #pragma unroll
       for (int j = 0; j < kPrefetch; ++j) {
         const int kb = first + 8 * j;
-        const Q8_0Block& wb = down[row * kFusedDimBlocks + kb];
-        dw[j] = wb.d;
-        FusedCodes(wb.qs, part, v[j]);
 #pragma unroll
         for (int t = 0; t < kTokens; ++t) {
           const Q8_1Block& x = input[t * kFusedDimBlocks + kb];
