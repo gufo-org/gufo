@@ -57,15 +57,13 @@ __device__ __forceinline__ float HcScaledSilu(float value) {
 }
 
 /// Tile order of the wide prefill GEMMs (grid.x token tiles, grid.y row
-/// tiles): token tiles go in groups of kRasterTokens rows, and each group
-/// sweeps every row tile in launch order before the next group starts. A
-/// group's activations stay in the caches while the weights stream past, as
-/// in a 4,096-row pass; one sweep over 16K rows re-read them from memory
-/// for every row tile. Grids up to one group keep their order. Only the
-/// block-to-tile assignment changes, so every output tile is computed by the
-/// same code from the same operands.
-constexpr unsigned kRasterTokens = 4096;
-
+/// tiles): token tiles go in groups, and each group sweeps every row tile in
+/// launch order before the next group starts, so a group's activations stay
+/// in the caches while the weights stream past. A smaller group keeps them
+/// cached more surely but streams the weights once more per group, so the
+/// group size follows the weight bytes (RasterGroupTokens). Grids up to one
+/// group keep their order. Only the block-to-tile assignment changes, so
+/// every output tile is computed by the same code from the same operands.
 struct RasterTile {
   unsigned token_tile;  // absolute token tile
   unsigned group_tile;  // token tile within its group
@@ -73,14 +71,27 @@ struct RasterTile {
   unsigned group_width;  // token tiles in this group
 };
 
+/// Token rows per raster group for an m x k weight matrix stored in
+/// `block_bytes` per 32 values (34 for Q8_0, 64 for F16/BF16). Measured on
+/// gfx1151 (dense GEMM bench, 4,096 and 14,208 tokens): matrices up to
+/// 8 MiB (router, recurrent gates, indexer, shared-expert and HC
+/// projections) are fastest with 256-token groups, larger ones (attention,
+/// GDN input and output projections) with 1,024; a single 4,096-token group
+/// was up to a third slower on the small matrices.
+__device__ __forceinline__ unsigned RasterGroupTokens(std::size_t m,
+                                                      std::size_t k,
+                                                      unsigned block_bytes) {
+  return m * (k / 32) * block_bytes <= (std::size_t{8} << 20) ? 256U : 1024U;
+}
+
 template<int BN>
-__device__ __forceinline__ RasterTile GroupedRasterTile() {
-  constexpr unsigned kGroupTiles = kRasterTokens / BN;
-  const unsigned per_group = kGroupTiles * gridDim.y;
+__device__ __forceinline__ RasterTile GroupedRasterTile(unsigned group_tokens) {
+  const unsigned group_tiles = max(1U, group_tokens / BN);
+  const unsigned per_group = group_tiles * gridDim.y;
   const unsigned linear = (blockIdx.y * gridDim.x) + blockIdx.x;
   const unsigned group = linear / per_group;
-  const unsigned first = group * kGroupTiles;
-  const unsigned width = min(kGroupTiles, gridDim.x - first);
+  const unsigned first = group * group_tiles;
+  const unsigned width = min(group_tiles, gridDim.x - first);
   const unsigned rem = linear - (group * per_group);
   return {first + (rem % width), rem % width, rem / width, width};
 }
@@ -136,7 +147,7 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
 
   // kRowsFastest launches keep their (row blocks, token blocks) grid; the
   // others take the grouped raster order.
-  const RasterTile tile = GroupedRasterTile<BN>();
+  const RasterTile tile = GroupedRasterTile<BN>(RasterGroupTokens(m, k, 34));
   const std::size_t r_block =
       static_cast<std::size_t>(kRowsFastest ? blockIdx.x : tile.row_tile) * BM;
   const std::size_t t_block =
@@ -1930,7 +1941,8 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
   const int wave_tok = wave_id % WN;
   // Group row tiles for the narrow HC up projection. The tile grid's row
   // count is divisible by kRowGroup; every dot product keeps its K order.
-  const RasterTile tile = GroupedRasterTile<BN>();
+  const RasterTile tile =
+      GroupedRasterTile<BN>(RasterGroupTokens(m, k, kRawWeights ? 64 : 34));
   const unsigned row_group = tile.row_tile / kRowGroup;
   const unsigned within =
       (tile.row_tile % kRowGroup) * tile.group_width + tile.group_tile;
