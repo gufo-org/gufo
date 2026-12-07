@@ -1377,8 +1377,8 @@ __launch_bounds__(kThreads) __global__ void IndexerDecodeFusedKernel(
         freq = YarnFrequency(freq, i, yarn);
       float sn = 0.0f;
       float cs = 0.0f;
-      sincosf(qwen::vision::RopePosition(rope, *start_pos + t, i) * freq, &sn,
-              &cs);
+      qwen::vision::RopeSinCos(
+          qwen::vision::RopePosition(rope, *start_pos + t, i) * freq, &sn, &cs);
       if constexpr (kYarn)
         YarnScale(sn, cs, yarn);
       const float a = row[i];
@@ -1423,8 +1423,8 @@ __launch_bounds__(kThreads) __global__ void IndexerDecodeFusedKernel(
           freq = YarnFrequency(freq, p, yarn);
         float sn = 0.0f;
         float cs = 0.0f;
-        sincosf(qwen::vision::RopePosition(rope, b * ratio, p) * freq, &sn,
-                &cs);
+        qwen::vision::RopeSinCos(
+            qwen::vision::RopePosition(rope, b * ratio, p) * freq, &sn, &cs);
         if constexpr (kYarn)
           YarnScale(sn, cs, yarn);
         const float a = v[p];

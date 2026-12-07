@@ -100,8 +100,9 @@ __global__ void PrepareAttentionKernel(
         theta, -2.0f * static_cast<float>(tid) / static_cast<float>(rotary));
     if constexpr (kYarn)
       freq = YarnFrequency(freq, tid, yarn);
-    sincosf(qwen::vision::RopePosition(rope, *start_pos + t, tid) * freq, &sine,
-            &cosine);
+    qwen::vision::RopeSinCos(
+        qwen::vision::RopePosition(rope, *start_pos + t, tid) * freq, &sine,
+        &cosine);
     if constexpr (kYarn)
       YarnScale(sine, cosine, yarn);
   }
@@ -154,7 +155,8 @@ __global__ void RopeKernel(float* x, std::uint32_t heads, std::uint32_t d,
       freq = YarnFrequency(freq, i, yarn);
     float s = 0.0f;
     float c = 0.0f;
-    sincosf(qwen::vision::RopePosition(rope, *start_pos + t, i) * freq, &s, &c);
+    qwen::vision::RopeSinCos(
+        qwen::vision::RopePosition(rope, *start_pos + t, i) * freq, &s, &c);
     if constexpr (kYarn)
       YarnScale(s, c, yarn);
     const float a = v[i];
@@ -234,7 +236,8 @@ __global__ void PoolBlocksKernel(
       freq = YarnFrequency(freq, p, yarn);
     float s = 0.0f;
     float c = 0.0f;
-    sincosf(qwen::vision::RopePosition(rope, b * ratio, p) * freq, &s, &c);
+    qwen::vision::RopeSinCos(
+        qwen::vision::RopePosition(rope, b * ratio, p) * freq, &s, &c);
     if constexpr (kYarn)
       YarnScale(s, c, yarn);
     const float a = v[p];
@@ -248,7 +251,7 @@ __global__ void PoolBlocksKernel(
 
 // Dynamic YaRN: turns cached post-RoPE keys written under `from` into the keys
 // `to` would have written. Each pair recomputes both rounded angles exactly as
-// the writing kernels do (base frequency, YarnFrequency, sincosf of the rope
+// the writing kernels do (base frequency, YarnFrequency, RopeSinCos of the rope
 // position, YarnScale), inverts the old scaled rotation and applies the new
 // one. Row r of `source` sits at rope position (first_row + r) * pos_stride;
 // `destination` may alias it.
@@ -270,8 +273,8 @@ __global__ void RerotateKeysKernel(
   if constexpr (kTo)
     fb = YarnFrequency(base, p, to);
   float sa = 0.0f, ca = 0.0f, sb = 0.0f, cb = 0.0f;
-  sincosf(position * fa, &sa, &ca);
-  sincosf(position * fb, &sb, &cb);
+  qwen::vision::RopeSinCos(position * fa, &sa, &ca);
+  qwen::vision::RopeSinCos(position * fb, &sb, &cb);
   if constexpr (kFrom)
     YarnScale(sa, ca, from);
   if constexpr (kTo)

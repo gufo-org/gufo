@@ -2,6 +2,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace qfn = gufo::models::qwen4exp;
@@ -286,6 +288,49 @@ std::vector<float> UnitPairs() {
   std::fill_n(host.begin(), 32, 1.0F);
   std::fill(host.begin() + 64, host.end(), 0.25F);
   return host;
+}
+
+// RopeSinCos replaces sincosf in every rope kernel and must not change one
+// bit of what they wrote before: cached keys, reference fixtures and
+// rerotation all assume the library's values (#1756).
+void CheckRopeSinCos() {
+  std::vector<float> values;
+  // Integer positions (pair 0) across the library's 2^17 reduction bound,
+  // then strides up to the largest rope position.
+  for (std::uint32_t p = 0; p < (1U << 19); ++p)
+    values.push_back(static_cast<float>(p));
+  for (std::uint32_t p = 1U << 19; p <= qfn::kMaxRopePositions; p += 61)
+    values.push_back(static_cast<float>(p));
+  // The other pairs' frequencies, plain and YaRN-scaled.
+  for (std::uint32_t pair = 1; pair < 32; ++pair) {
+    const float freq = std::pow(1e7F, -2.0F * static_cast<float>(pair) / 64.0F);
+    for (std::uint32_t p = 0; p <= qfn::kMaxRopePositions; p += 257) {
+      values.push_back(static_cast<float>(p) * freq);
+      values.push_back(static_cast<float>(p) * freq * 0.4F);
+    }
+  }
+  // Every float beside the bound, both signs, and arbitrary bit patterns
+  // including zeros, subnormals and the largest exponents.
+  for (std::uint32_t bits = 0x47FFFF00U; bits < 0x48000100U; ++bits) {
+    const float value = std::bit_cast<float>(bits);
+    values.push_back(value);
+    values.push_back(-value);
+  }
+  std::uint32_t seed = 0x1756U;
+  for (int i = 0; i < 1 << 20; ++i) {
+    seed = seed * 1664525U + 1013904223U;
+    const float value = std::bit_cast<float>(seed);
+    if (std::isfinite(value))
+      values.push_back(value);
+  }
+  values.insert(values.end(), {0.0F, -0.0F, 0x1.0p-149F, 0x1.fffffep+127F});
+  const std::size_t mismatches =
+      q::testing::RopeSinCosMismatches(values.data(), values.size());
+  if (mismatches != 0)
+    throw std::runtime_error("RopeSinCos differs from sincosf on " +
+                             std::to_string(mismatches) + " arguments");
+  std::cout << "RopeSinCos: " << values.size()
+            << " arguments identical to sincosf\n";
 }
 
 void CheckYarnPhase(float factor, std::uint32_t position) {
@@ -1152,6 +1197,7 @@ int main() {
     CheckPreparation(7, 131069, 256);
     CheckPreparation(8, 4096, 64, Yarn(1.5625F));
     CheckPreparation(65, 300000, 64, Yarn(2.5F));
+    CheckRopeSinCos();
     CheckYarnPhase(1.0F, 262143);  // off: sincosf accuracy at native depth
     for (const float factor : {1.5625F, 2.5F, 4.0F})
       for (const std::uint32_t position : {1000U, 300000U, 650000U})
