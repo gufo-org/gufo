@@ -45,6 +45,13 @@ As of December 7, 2026.
 | SSM projection GEMM (34 TFLOP/s; hipBLASLt BF16 reaches 20–25 on these shapes): WMMA low halves of all row tiles before the high halves; double-buffered activation LDS; 16-token epilogue tile (18 KB LDS) | Rejected: pp −1.5%, +0.1%, −1%; all bit-identical. 256 VGPRs, not LDS, bound occupancy |
 | W8A8 narrow-output launches (HC down, m ≤ 512) with row blocks fastest | Rejected: ±0.5% |
 | BF16 PLE key/value on the 16-step one-token SmallGemm path | Rejected: Q4 tg +0.2%, UD-Q8_K_XL −0.4% (key only as well); bit-identical |
+| Wide prefill residual kept as BF16 between the combines (Loom's layout; `ModelTraits::bf16_prefill_residual`, Qwen4 only) | **Retained**: pp2048 3643 -> 3720 (+2.1%), pp8192 +2.1%, pp32768 +2.0%; UD-Q8_K_XL pp2048 2841 -> 2880. Against llama.cpp 1.1.1 on the CPU (10,230 rows): mean KL 0.016435 -> 0.016269, paired 95% interval [-0.00071, +0.00039]; NLL -0.0003 [-0.0036, +0.0030]; same top 94.77% -> 94.55%. `--validate-prefill 2048` rmse Q4 0.527 -> 0.442, UD-Q8_K_XL 0.609 -> 0.480. Flash-Next rmse rose 0.252 -> 0.282 with it, so Flash-Next keeps F32 |
+| DFlash2 prompt injection: only the drafter ring's last 2,112 rows, 64 rows per GEMV launch (eight-wave Q4_K tiles that round each row as an 8-row launch) | **Retained**: served 8K prefill with the drafter 3326 -> 3354 tok/s; drafts, acceptance and text identical on 25 single-session requests |
+| Load-ahead of the SSM projection GEMM's B fragments (lo/hi halves rotated, `sched_barrier`) | Rejected: pp −3.5%; without the barriers the compiler restores the original schedule |
+| F16 GEMM route for every Q8_0 projection of 512+ rows (shared expert, K/V) | Rejected: pp8192 −1.0%, pp32768 −0.6% |
+| One Q6_K head launch per 16–32 verification rows instead of one per 8 (bit-identical) | Rejected: C8 DFlash2 248 -> 243 tok/s; past eight inputs the head is bound by input loads |
+| PLE key/value projected once per batch instead of per session (SmallGemm grouped path, also with whole-step loads) | Rejected: C8 DFlash2 244 -> 239 tok/s |
+| Chunked WY Gated DeltaNet prefill (32-token chunks, F16 WMMA for K S, Q S and the state update, F32 triangular solves) | Rejected: pp8192 3710 -> 3228; outputs off by 2% of RMS (sequential 1e-5) |
 
 UD-Q8_K_XL, December 5, 2026 (pp at 2,048 tokens unless noted, tg128 AR;
 intermediate runs on `main` `1f7792ba`, before the rebase that BENCHMARKS.md
