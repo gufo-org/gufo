@@ -1,6 +1,6 @@
 # Qwen4 35B-A3B experiments
 
-As of December 6, 2026.
+As of December 7, 2026.
 
 | Change | Outcome |
 | --- | --- |
@@ -37,6 +37,14 @@ As of December 6, 2026.
 | One-token BF16 SmallGemm with two rows per wave, or 16-byte loads (PLE, indexer) | Rejected: tg −0.6% and −0.3% |
 | Q5_K and Q6_K one-expert down rows (K 512): 2, 8 or 1 rows per wave instead of 4 | Rejected: 2 rows tg +0.12% but served MTP −0.8% (16–24 slot verification); 8 rows −0.8%; 1 row −0.7% with different rounding |
 | Stacking the draft block's query, key and value rows (`Stack()` accepting single-expert `Q5_K`, re-encoded as one `Q8_0` tensor with the same bytes each part took alone) instead of leaving `attn_qkv` empty | **Retained**: the ud-Q4_K_XL draft block stores those rows as `Q5_K`, so `attn_qkv` stayed empty and `MtpBody`'s cache-only catch-up fell back to projecting query, gate, attention output and FFN rows whose results are discarded. Catch-up kernel time 27.91 -> 19.04 ms (dispatch count 261 -> 226; the attention, `UnpackQGate`, second `RopeKernel` and three `RoutedF16GEMMKernel` launches are gone, and `mul_mat_q8_decode_batch` drops from six to four). Unprofiled `gufo bench -p 2048 -n 128 -d 0 -r 2 --speculative mtp`, three alternating pairs: pp2048 3480/3482/3480 -> 3534/3531/3534 tok/s (+1.5%); decode and draft acceptance unchanged (72 cycles, 100 drafted, 56 accepted), greedy `output_sha256` identical at depth 0 for both checkpoints. The Q8_0 sidecar already stacked, and stays at 1830 tok/s. |
+| BF16 hyper-connection pairs on `DenseBf16Gemm` (#1703) and two-step whole-row SmallGemm loads for 256-wide rows (#1704) | Kept, bit-identical, but inactive: since #1631 every checkpoint's BF16 HC mixers are re-encoded as Q8_0 |
+| Decode mixer: each down tile loads its first iteration's weights before waiting for the combine | Retained: tg128 +0.2% (+0.3% at d8192), three pairs that never overlap; bit-identical; Flash-Next unchanged |
+| Decode mixer: down loop double-buffered in registers | Rejected: neutral |
+| Decode mixer phase order (instrumented, 4,000 launches): the combine's stores queue behind 2.2 MB of early up-weight loads (combine ends at 14 of 30 µs) | Rejected both fixes: up loads after the combine → combine 6.8 µs but launch 30.7 µs; no next-weight prefetch → launch −3 µs but tg lower |
+| Routed MoE vector loop `#pragma unroll 4` | Rejected: tg −0.7%, and fast-math reassociates the sum (hash changes) |
+| SSM projection GEMM (34 TFLOP/s; hipBLASLt BF16 reaches 20–25 on these shapes): WMMA low halves of all row tiles before the high halves; double-buffered activation LDS; 16-token epilogue tile (18 KB LDS) | Rejected: pp −1.5%, +0.1%, −1%; all bit-identical. 256 VGPRs, not LDS, bound occupancy |
+| W8A8 narrow-output launches (HC down, m ≤ 512) with row blocks fastest | Rejected: ±0.5% |
+| BF16 PLE key/value on the 16-step one-token SmallGemm path | Rejected: Q4 tg +0.2%, UD-Q8_K_XL −0.4% (key only as well); bit-identical |
 
 UD-Q8_K_XL, December 5, 2026 (pp at 2,048 tokens unless noted, tg128 AR;
 intermediate runs on `main` `1f7792ba`, before the rebase that BENCHMARKS.md
@@ -51,6 +59,7 @@ reports):
 | Fused SSM projection: F16 rows through LDS instead of registers | 13.3 → 9.6 ms at 4,096 tokens |
 | Fused attention projection: two K blocks per stage for F16 rows | 8.4 → 7.0 ms at 4,096 tokens |
 | Q8_0 routed gate/up on two 128-token down-kernel launches + F16 SwiGLU instead of MMQ | pp2048 2032 → 2591 |
+| Q8_0 routed gate/up paired in `RoutedPairQ8F16Kernel` (#1702), gate kept in F32 | pp2048 2793 → 2838; `--validate-prefill 2048` rmse 0.817 → 0.609 |
 | Multi-row BF16 decode GEMV (2–4 rows per wave) | Rejected: 106–145 GB/s against 171 for one row per wave |
 | Decode F16 GEMV with 16 steps in flight (rows of 2048+) | tg 29.5 → 31.9; same bytes |
 | Shared-expert gate and up GEMVs in one launch | tg 31.9 → 32.1; same bytes |

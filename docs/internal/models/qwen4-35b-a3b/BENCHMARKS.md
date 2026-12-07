@@ -1,21 +1,26 @@
 # Qwen4 35B-A3B benchmarks
 
-As of December 6, 2026 (Gufo columns; llama.cpp as of December 4).
+As of December 7, 2026 (Gufo columns; llama.cpp as of December 4).
 
-`gufo bench -p 2048 -n 128 -r 2` at revision `616aafff` (release build) against
+`gufo bench -p 2048 -n 128 -r 2` (release build, PR #1712 on `9dd5a068`) against
 `llama-bench -fa 1` at llama.cpp `59b71652`, ROCm 10.1, Strix Halo 128 GB.
 
 | Depth | Gufo pp | llama.cpp pp | Gufo tg | llama.cpp tg |
 | ---: | ---: | ---: | ---: | ---: |
-| 0 | 3633 | 1282 | 60.0 | 42.5 |
-| 8,192 | 3501 | 1119 | 57.4 | 40.0 |
-| 32,768 | 3296 | 752 | 57.2 | 35.4 |
+| 0 | 3638 | 1282 | 60.3 | 42.5 |
+| 8,192 | 3510 | 1119 | 57.8 | 40.0 |
+| 32,768 | 3302 | 752 | 57.5 | 35.4 |
 
-An AR decode step reads about 3.14 GB of weights, 187.8 GB/s at 59.8 tok/s.
+An AR decode step reads about 3.14 GB of weights, 189 GB/s at 60.3 tok/s.
 
 MTP over the same bench text (`-p 2048 -n 128 -r 3`): the model file's own
 Q5_K MTP block (re-encoded as Q8_0 at upload) 82.1 tok/s with 56 of 100
 drafts accepted; the separate Q8_0 sidecar 75.9 tok/s, 47 of 93.
+
+On December 7, 2026, PR #1712 against main `9dd5a068` (two alternating
+pairs): tg128 59.16 → 60.34 (depth 0), 56.63 → 57.76 (8,192), 56.40 → 57.48
+(32,768); pp2048 3615 → 3638, flat at depth. Flash-Next Q4: identical greedy
+output (AR and MTP), tg 31.99 → 32.04, pp2048 1954 → 1954, MTP 69.9 → 70.1.
 
 On December 6, 2026 (release build of this round against main 616aafff9 on
 the same host): AR tg128 59.05 → 60.01 (depth 0), 56.53 → 57.39 (8,192),
