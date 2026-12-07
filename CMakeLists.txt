@@ -126,10 +126,16 @@ set(GUFO_FFPROBE_EXECUTABLE "ffprobe" CACHE STRING
 # ccache rejects /clang: options as unsupported and compiles them uncached;
 # --ccache-skip passes the next argument through but still hashes it. SHELL:
 # keeps the pair together through the de-duplication of target options, but
-# source options take it literally.
+# source options take it literally. HIP goes through ccache only with Python,
+# which runs its launcher; otherwise no compile may get --ccache-skip.
+set(GUFO_CCACHE_HIP OFF)
+if (GUFO_CCACHE_CLANG_CL)
+  find_package(Python3 COMPONENTS Interpreter)
+  set(GUFO_CCACHE_HIP ${Python3_Interpreter_FOUND})
+endif()
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
     AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-  if (GUFO_CCACHE_CLANG_CL)
+  if (GUFO_CCACHE_HIP)
     set(GUFO_CLANG_OPTION "SHELL:--ccache-skip /clang:")
     set(GUFO_CLANG_SOURCE_OPTION --ccache-skip /clang:)
   else()
@@ -158,12 +164,9 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   enable_language(HIP)
-  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there, in
-  # depend mode: it takes the headers from /showIncludes, which lists the
-  # device pass's too. The direct and preprocessed modes miss a header that
-  # only the device pass includes and reuse a stale object.
-  if (GUFO_CCACHE_CLANG_CL)
-    set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}" depend_mode=true)
+  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there,
+  # through cmake/hip_ccache_cwd.py (see the compile rule below).
+  if (GUFO_CCACHE_HIP)
     set(CMAKE_DEPFILE_FLAGS_HIP "/showIncludes")
     set(CMAKE_HIP_DEPFILE_FORMAT msvc)
     message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM}")
@@ -181,7 +184,7 @@ if (ENGINE_ENABLE_HIP)
     # compile, so HIP sources without their own level build device code at
     # -O0. /clang:-O3 is what /O2 already means to clang and reaches both
     # compiles.
-    if (GUFO_CCACHE_CLANG_CL)
+    if (GUFO_CCACHE_HIP)
       set(gufo_hip_o3 "--ccache-skip /clang:-O3")
     else()
       set(gufo_hip_o3 "/clang:-O3")
@@ -196,6 +199,22 @@ if (ENGINE_ENABLE_HIP)
     # and is still recognised by ccache.
     string(REPLACE "/Fo<OBJECT>" "-o <OBJECT>" CMAKE_HIP_COMPILE_OBJECT
       "${CMAKE_HIP_COMPILE_OBJECT}")
+    # ccache hands clang-cl the output as /Fo again, so the launcher compiles
+    # each object from a directory of its own (cmake/hip_ccache_cwd.py), with
+    # the object and PDB paths absolute. Depend mode takes the headers from
+    # /showIncludes, which lists the device pass's too: the direct and
+    # preprocessed modes miss a header only the device pass includes and
+    # reuse a stale object. An empty base_dir keeps the absolute paths of a
+    # build without ccache: device code embeds __FILE__.
+    if (GUFO_CCACHE_HIP)
+      set(CMAKE_HIP_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" -I
+        "${PROJECT_SOURCE_DIR}/cmake/hip_ccache_cwd.py" "${GUFO_CCACHE_PROGRAM}"
+        depend_mode=true base_dir=)
+      string(REPLACE "-o <OBJECT>" "-o ${CMAKE_BINARY_DIR}/<OBJECT>"
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+      string(REPLACE "/Fd<TARGET_COMPILE_PDB>" "/Fd${CMAKE_BINARY_DIR}/<TARGET_COMPILE_PDB>"
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+    endif()
   endif()
   find_package(hip REQUIRED)
   find_package(hipblas REQUIRED)
