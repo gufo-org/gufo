@@ -8,7 +8,7 @@ members = ["src/platform/ffi", "src/platform/ffi/rust_bundle", "src/formats/audi
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 license = "MIT"
 

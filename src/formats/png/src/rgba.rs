@@ -122,7 +122,7 @@ fn read_chunks(bytes: &[u8], color: Color, depth: u8) -> Chunks {
                 } else if !have_plte
                     && color.has_color()
                     && length <= 768
-                    && length % 3 == 0
+                    && length.is_multiple_of(3)
                     && !seen_trns
                     && !seen_bkgd
                 {

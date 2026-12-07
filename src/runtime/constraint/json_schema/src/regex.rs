@@ -689,7 +689,7 @@ impl<'a> Parser<'a> {
                     _ => atom.atom = self.e.chars(Chars::single(cp))?,
                 }
                 let quantifier = self.peek();
-                if [b'*', b'+', b'?', b'{'].map(u32::from).contains(&quantifier) {
+                if b"*+?{".map(u32::from).contains(&quantifier) {
                     self.position += 1;
                     let mut repeated = Syntax::new(SyntaxKind::Repeat);
                     repeated.low = Id::from(quantifier == u32::from(b'+'));

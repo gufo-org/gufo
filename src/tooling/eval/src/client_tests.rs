@@ -23,10 +23,10 @@ fn serve_once(
             let read = peer.read(&mut buffer).unwrap();
             request.extend_from_slice(&buffer[..read]);
             let text = String::from_utf8_lossy(&request);
-            if let Some(end) = text.find("\r\n\r\n") {
-                if request.len() >= end + 4 + body_bytes || read == 0 {
-                    break;
-                }
+            if let Some(end) = text.find("\r\n\r\n")
+                && (request.len() >= end + 4 + body_bytes || read == 0)
+            {
+                break;
             }
             if read == 0 {
                 break;

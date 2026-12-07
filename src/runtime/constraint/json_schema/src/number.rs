@@ -107,10 +107,9 @@ impl Number {
         }
         if let (Some(lower), Some(upper), Some(_)) =
             (&number.lower, &number.upper, &number.multiple)
+            && !number.grid_point(lower.clone(), upper.clone())
         {
-            if !number.grid_point(lower.clone(), upper.clone()) {
-                return empty("numeric constraints contain no multipleOf value");
-            }
+            return empty("numeric constraints contain no multipleOf value");
         }
         // Widen the digit caps only for schema numbers that need longer values.
         let values = [
@@ -259,15 +258,15 @@ impl Number {
         if self.integer && value.scale > 0 {
             return false;
         }
-        if let Some(lower) = &self.lower {
-            if compare(value, &lower.value) < i32::from(lower.exclusive) {
-                return false;
-            }
+        if let Some(lower) = &self.lower
+            && compare(value, &lower.value) < i32::from(lower.exclusive)
+        {
+            return false;
         }
-        if let Some(upper) = &self.upper {
-            if compare(value, &upper.value) > -i32::from(upper.exclusive) {
-                return false;
-            }
+        if let Some(upper) = &self.upper
+            && compare(value, &upper.value) > -i32::from(upper.exclusive)
+        {
+            return false;
         }
         self.multiple.as_ref().is_none_or(|step| multiple(value, step))
     }

@@ -34,11 +34,10 @@ impl Sha1 {
             compress(&mut self.state, &self.block);
             self.filled = 0;
         }
-        let mut blocks = bytes.chunks_exact(64);
-        for block in &mut blocks {
+        let (blocks, rest) = bytes.as_chunks::<64>();
+        for block in blocks {
             compress(&mut self.state, block);
         }
-        let rest = blocks.remainder();
         self.block[..rest.len()].copy_from_slice(rest);
         self.filled = rest.len();
     }
@@ -56,7 +55,7 @@ impl Sha1 {
         self.block[56..].copy_from_slice(&bits.to_be_bytes());
         compress(&mut self.state, &self.block);
         let mut digest = [0; 20];
-        for (out, word) in digest.chunks_exact_mut(4).zip(self.state) {
+        for (out, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
             out.copy_from_slice(&word.to_be_bytes());
         }
         digest
@@ -79,8 +78,8 @@ pub fn sha1(bytes: &[u8]) -> [u8; 20] {
 /// Processes one 64-byte block.
 fn compress(state: &mut [u32; 5], block: &[u8]) {
     let mut w = [0u32; 80];
-    for (word, bytes) in w.iter_mut().zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*bytes);
     }
     for t in 16..80 {
         w[t] = (w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]).rotate_left(1);

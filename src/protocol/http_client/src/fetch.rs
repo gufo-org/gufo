@@ -107,18 +107,19 @@ async fn follow(
         let (response, origin) = hop(request, &url, first.as_ref(), allow, env, connect_by).await?;
         first.get_or_insert(origin);
         let status = response.status().as_u16();
-        if (300..400).contains(&status) && request.max_redirects > 0 {
-            if let Some(location) = redirect::location(response.headers())? {
-                if hops == request.max_redirects {
-                    return Err(Error::TooManyRedirects);
-                }
-                url = redirect::resolve(&url, location, request.https_only)?;
-                hops += 1;
-                // Each hop has its own connection: dropping the response
-                // closes it, unread.
-                drop(response);
-                continue;
+        if (300..400).contains(&status)
+            && request.max_redirects > 0
+            && let Some(location) = redirect::location(response.headers())?
+        {
+            if hops == request.max_redirects {
+                return Err(Error::TooManyRedirects);
             }
+            url = redirect::resolve(&url, location, request.https_only)?;
+            hops += 1;
+            // Each hop has its own connection: dropping the response
+            // closes it, unread.
+            drop(response);
+            continue;
         }
         // The head first, so that a caller refusing the status hears of it
         // before a length over the cap.

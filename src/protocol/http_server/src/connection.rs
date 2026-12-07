@@ -95,11 +95,11 @@ impl ConnectionTracker {
                 .filter_map(|(&id, c)| c.parked_since.map(|t| (id, t)))
                 .min_by_key(|&(_, t)| t)
                 .map(|(id, _)| id);
-            if let Some(id) = oldest_id {
-                if let Some(entry) = guard.get_mut(&id) {
-                    entry.parked_since = None;
-                    entry.evict.notify_one();
-                }
+            if let Some(id) = oldest_id
+                && let Some(entry) = guard.get_mut(&id)
+            {
+                entry.parked_since = None;
+                entry.evict.notify_one();
             }
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -117,21 +117,21 @@ impl ConnectionTracker {
     }
 
     fn set_state(&self, id: usize, serving: bool, parked: bool) {
-        if let Ok(mut guard) = self.conns.lock() {
-            if let Some(entry) = guard.get_mut(&id) {
-                entry.serving = serving;
-                entry.parked_since = parked.then(Instant::now);
-                entry.waiting_since = None;
-            }
+        if let Ok(mut guard) = self.conns.lock()
+            && let Some(entry) = guard.get_mut(&id)
+        {
+            entry.serving = serving;
+            entry.parked_since = parked.then(Instant::now);
+            entry.waiting_since = None;
         }
     }
 
     /// The connection holds its slot while the next request head arrives.
     fn set_waiting(&self, id: usize) {
-        if let Ok(mut guard) = self.conns.lock() {
-            if let Some(entry) = guard.get_mut(&id) {
-                entry.waiting_since = Some(Instant::now());
-            }
+        if let Ok(mut guard) = self.conns.lock()
+            && let Some(entry) = guard.get_mut(&id)
+        {
+            entry.waiting_since = Some(Instant::now());
         }
     }
 
@@ -342,10 +342,10 @@ impl AsyncRead for TrackedStream {
         let res = Pin::new(&mut self.inner).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = &res {
             let newly_read = &buf.filled()[before..];
-            if let Some(pos) = newly_read.windows(4).position(|w| w == b"\r\n\r\n") {
-                if pos + 4 < newly_read.len() {
-                    self.pipelined.store(true, Ordering::Release);
-                }
+            if let Some(pos) = newly_read.windows(4).position(|w| w == b"\r\n\r\n")
+                && pos + 4 < newly_read.len()
+            {
+                self.pipelined.store(true, Ordering::Release);
             }
         }
         res
