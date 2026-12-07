@@ -59,12 +59,11 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     if non_null(&body, "model").is_some_and(|model| !matches!(model, Value::String(_))) {
         return Err(bad_request("invalid_model", "'model' must be a string"));
     }
+    // One model serves the process: a missing or empty name selects it, as
+    // llama-server answers. A name it does not serve is still rejected.
     let mut model = copy(member_str(&body, "model"))?;
-    if model.is_empty() && !defaults.require_model {
-        model = copy(&defaults.model_id)?;
-    }
     if model.is_empty() {
-        return Err(bad_request("missing_model", "'model' is required"));
+        model = copy(&defaults.model_id)?;
     }
     if !host.serves_model(&model)? {
         return Err(Failure::Rejected(Rejection {

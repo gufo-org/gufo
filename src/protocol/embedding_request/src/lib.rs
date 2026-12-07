@@ -113,7 +113,8 @@ pub fn decode(
         let Value::String(model) = model else {
             return bad_request("invalid_parameter_type", "'model' must be a string");
         };
-        if !host.serves_model(model)? {
+        // An empty name selects the loaded model, as a missing one does.
+        if !model.is_empty() && !host.serves_model(model)? {
             return Err(Failure::Rejected(Rejection {
                 status: 404,
                 code: "model_not_found",

@@ -86,9 +86,8 @@ typedef struct GufoChatBytes {
 } GufoChatBytes;
 
 typedef struct GufoChatDefaults {
-  /* Chat: the name a request without "model" selects unless require_model. */
+  /* Chat: the name a request with a missing or empty "model" selects. */
   GufoChatBytes model_id;
-  uint8_t require_model;
   /* Chat merges these server defaults after parsing; Responses and Messages
      start from them. The fragments start from the request's current values. */
   GufoChatReasoning reasoning;

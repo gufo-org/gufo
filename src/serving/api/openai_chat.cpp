@@ -323,12 +323,10 @@ const char* StatusReason(int status) noexcept {
 // src/serving/text/chat_request.cpp.
 std::optional<HttpResponse> ParseRequest(const HttpRequest& request,
                                          TextGenerationBackend& backend,
-                                         ParsedChatRequest* output,
-                                         bool require_model = true) {
+                                         ParsedChatRequest* output) {
   DecodedChatRequest decoded;
-  if (auto error =
-          DecodeChatRequest(ChatApi::kChat, request.body,
-                            ChatEnvironment(backend), require_model, &decoded))
+  if (auto error = DecodeChatRequest(ChatApi::kChat, request.body,
+                                     ChatEnvironment(backend), &decoded))
     return error;
   output->chat = std::move(decoded.chat);
   output->chat.client_id = request.client_id;
@@ -1107,9 +1105,7 @@ HttpResponse HandleOpenAiChatInputTokens(const HttpRequest& request,
 HttpResponse HandleApplyTemplate(const HttpRequest& request,
                                  TextGenerationBackend& backend) {
   ParsedChatRequest parsed;
-  if (auto error = ParseRequest(request, backend, &parsed,
-                                /*require_model=*/false);
-      error.has_value()) {
+  if (auto error = ParseRequest(request, backend, &parsed); error.has_value()) {
     return std::move(*error);
   }
   // As in llama-server, `stream` is ignored: the prompt is one JSON response.

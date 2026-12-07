@@ -66,8 +66,7 @@ struct DecodedChatRequest {
 /// rethrown.
 std::optional<HttpResponse> DecodeChatRequest(
     ChatApi api, std::string_view body,
-    const ChatDecodeEnvironment& environment, bool require_model,
-    DecodedChatRequest* output);
+    const ChatDecodeEnvironment& environment, DecodedChatRequest* output);
 
 /// The Responses controls of `body` applied to `chat`, which keeps its value
 /// on a rejection (ParseOpenAiResponseControls).

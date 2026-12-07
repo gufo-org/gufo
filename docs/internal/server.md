@@ -848,7 +848,7 @@ The response holds one embedding per input in request order:
 ```
 
 - `input` is required.  It is a string or an array of 1 to 2048 strings or typed content objects.  The server rejects empty strings.  Token-array input, meaning integers or arrays of integers, is not supported and returns 400 `unsupported_input`, so send text.
-- `model` is optional.  When present it must equal the served model ID, or the request returns 404 `model_not_found`.
+- `model` is optional, and an empty name selects the served model.  Any other name must equal the served model ID, or the request returns 404 `model_not_found`.
 - `encoding_format` is `float` by default or `base64`.  Base64 carries the little-endian float32 bytes of the vector, as OpenAI's SDKs expect.  The server writes floats with enough digits to round-trip a float32 exactly.
 - `dimensions` is optional and must be 128, 256, 512, or 768, which is the default.  Any other value returns 400 `invalid_dimensions`.  A smaller value keeps the leading components of the normalized vector, which is Matryoshka truncation, and renormalizes them to unit length.
 - `user` is accepted and ignored when it is a string, and a non-string `user` returns 400 `invalid_parameter_type`.
@@ -1063,7 +1063,8 @@ ordinary continuation.
 
 `POST /v1/chat/completions` accepts the common compatibility subset:
 
-- `model`
+- `model`: optional. A missing or empty name selects the primary served ID,
+  as in llama-server; another name returns 404 `model_not_found`
 - `messages`: `system` and `developer` messages may appear at any position.
   Agent clients such as Codex send them mid-conversation after context
   compaction or when session settings change. DeepSeek renders them in place.
@@ -1379,7 +1380,8 @@ modalities report the primary ID, with video aliases acting as the root
 `minimax-h3`. Every `gufo serve` modality accepts the repeated option, so
 llama-swap `aliases:` entries can reach the process unchanged.
 Requests naming another model return 404, except on audio and video routes,
-which answer `400 invalid_model`.
+which answer `400 invalid_model`. On text, embedding and rerank routes, a
+missing or empty `model` selects the primary ID, as in llama-server.
 
 ## Errors
 
@@ -1674,7 +1676,7 @@ tokens of every document scored, not only the ones returned. Scores are the mode
 | `return_text` | Read in the TEI form only. |
 | `return_documents` | Read in the Jina form only, default false as in llama-server. Each result then carries `document`: `{"text": ...}` for a string, the object as sent otherwise, as vLLM and Jina return it. |
 | `instruction`, `truncate` | Gufo members passed to the runner in `RerankRequestOptions`. |
-| `model` | Optional; a served ID or alias, else 404 `model_not_found`. The response carries the primary ID. |
+| `model` | Optional; empty, a served ID or alias, else 404 `model_not_found`. The response carries the primary ID. |
 | Any member other than `text`, `image` or `content` (such as `video`) in a query or document | 400 `unsupported_input`. Null members are ignored; `text` or `image` with `content` is a 400. |
 
 The service hands the whole request to the runner in one call, the query and
