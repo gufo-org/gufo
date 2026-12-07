@@ -262,5 +262,10 @@ mod tests {
         .unwrap();
         let listed = fetch_all(&[release(revision)], &dir).unwrap();
         assert_eq!(listed, vec![Ok((br#"{"name":"demo"}"#.to_vec(), br#"{"a":1}"#.to_vec()))]);
+        // The cache is keyed by revision alone: another name at the same
+        // commit gets the cold fetch's name guard, not demo's manifest.
+        let other = Release { name: "other".into(), ..release(revision) };
+        let text = format!("/nonexistent/demo@{revision} is not extension other");
+        assert_eq!(fetch(&other, &dir).unwrap(), Err(text.into_bytes()));
     }
 }
