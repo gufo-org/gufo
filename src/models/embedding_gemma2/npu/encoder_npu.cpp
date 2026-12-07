@@ -975,7 +975,8 @@ std::unique_ptr<Encoder> Encoder::Create(const std::string& model_dir,
 bool Encoder::EmbedMultimodal(const std::vector<EncoderSequence>& sequences,
                               std::vector<std::vector<float>>* embeddings,
                               std::string* error,
-                              const std::function<bool()>& is_cancelled) {
+                              const std::function<bool()>& is_cancelled,
+                              double* queue_ms) {
   std::vector<std::uint32_t> tokens;
   std::vector<std::size_t> starts{0};
   for (const EncoderSequence& s : sequences) {
@@ -993,7 +994,12 @@ bool Encoder::EmbedMultimodal(const std::vector<EncoderSequence>& sequences,
     tokens.insert(tokens.end(), s.tokens.begin(), s.tokens.end());
     starts.push_back(tokens.size());
   }
+  const auto wait_begin = std::chrono::steady_clock::now();
   std::lock_guard lock(impl_->mutex);
+  if (queue_ms != nullptr)
+    *queue_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - wait_begin)
+                    .count();
   try {
     impl_->EncodeMedia(sequences, starts, is_cancelled);
     auto out = impl_->RunSplit(tokens, starts, is_cancelled);

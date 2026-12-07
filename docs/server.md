@@ -208,7 +208,8 @@ See the [GPUStack Grafana setup](../examples/gpustack/README.md) for model dashb
 
 `gufo serve embedding`, `asr` and `rerank` answer `/metrics` with
 `gufo_embedding_*`, `gufo_asr_*` or `gufo_rerank_*` families instead of the
-llama-server ones: outcomes, latency, requests in flight and work done. Only
+llama-server ones: outcomes, latency, queue wait, requests in flight and work
+done. Only
 calls that reach the service count. [Internals](internal/server.md) has all.
 
 ## llama-swap

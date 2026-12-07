@@ -32,11 +32,13 @@ public:
 
   /// Pooled, L2-normalized embeddings, as hip::EncoderRuntime::
   /// EmbedMultimodal; images, video frames and audio clips go through the
-  /// NPU towers (vision_npu.hpp, audio_npu.hpp) first.
+  /// NPU towers (vision_npu.hpp, audio_npu.hpp) first. Calls run one at a
+  /// time; `queue_ms`, when given, receives the wait for the encoder.
   [[nodiscard]] bool EmbedMultimodal(
       const std::vector<EncoderSequence>& sequences,
       std::vector<std::vector<float>>* embeddings, std::string* error = nullptr,
-      const std::function<bool()>& is_cancelled = {});
+      const std::function<bool()>& is_cancelled = {},
+      double* queue_ms = nullptr);
 
   struct Impl;
 

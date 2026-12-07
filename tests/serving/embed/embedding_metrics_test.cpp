@@ -44,6 +44,8 @@ public:
                        const EmbeddingRequestOptions&, EmbeddingBatch* batch,
                        std::string* error) {
                   std::this_thread::sleep_for(delay.load());
+                  // Reported with every status, as the runners do.
+                  batch->queue_ms = queue_ms.load();
                   if (throws.load())
                     throw std::runtime_error("injected throw");
                   if (status.load() != EmbeddingStatus::kOk) {
@@ -98,6 +100,7 @@ public:
   std::atomic<bool> throws{false};
   std::atomic<bool> cancel_after_run{false};
   std::atomic<bool> late_cancel{false};
+  std::atomic<double> queue_ms{-1.0};
   std::atomic<std::chrono::milliseconds> delay{std::chrono::milliseconds(0)};
   std::shared_ptr<EmbeddingService> service;
   HttpServer server;
@@ -119,6 +122,7 @@ int main() {
   Expect(fresh, "gufo_embedding_requests_total{status=\"ok\"}", "0");
   Expect(fresh, "gufo_embedding_requests_in_flight", "0");
   Expect(fresh, "gufo_embedding_request_seconds_count", "0");
+  Expect(fresh, "gufo_embedding_queue_seconds_count", "0");
   Expect(fresh, "gufo_device_lost_total", "0");
   assert(fresh.find("llamacpp:") == std::string::npos);
   assert(server.Scrape("/v1/metrics") == fresh);
@@ -197,6 +201,21 @@ int main() {
   body = server.Scrape();
   Expect(body, "gufo_embedding_requests_total{status=\"error\"}", "5");
   Expect(body, "gufo_embedding_requests_in_flight", "0");
+  // A runner that reports no wait adds no observations.
+  Expect(body, "gufo_embedding_queue_seconds_count", "0");
+
+  // A reported wait is observed whatever the status.
+  server.queue_ms = 300.0;
+  assert(server.Embed({Input({{Type::kText, "a"}})}) == EmbeddingStatus::kOk);
+  server.status = EmbeddingStatus::kFailed;
+  assert(server.Embed({Input({{Type::kText, "a"}})}) ==
+         EmbeddingStatus::kFailed);
+  server.status = EmbeddingStatus::kOk;
+  server.queue_ms = -1.0;
+  body = server.Scrape();
+  Expect(body, "gufo_embedding_queue_seconds_count", "2");
+  Expect(body, "gufo_embedding_queue_seconds_bucket{le=\"0.25\"}", "0");
+  Expect(body, "gufo_embedding_queue_seconds_bucket{le=\"0.5\"}", "2");
 
   const auto fast_before = Bucket(body, "0.01");
   const auto all_before = Bucket(body, "+Inf");
