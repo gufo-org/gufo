@@ -532,6 +532,11 @@ jobs:
             # The on-device design checks run in Devlab (devlab-windows.yml).
             $targets += 'npu_designs', 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
           }
+          # The bundle carries the video decoder's CPU test; a split build's bundle
+          # job runs no check-pr to build it.
+          if (Test-Path build/windows-release/gufo-video-libraries.txt) {
+            $targets += 'embedding_gemma2_video_processor_test'
+          }
           cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @targets
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
           ccache --show-stats
