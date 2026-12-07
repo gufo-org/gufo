@@ -121,12 +121,24 @@ set(GUFO_FFPROBE_EXECUTABLE "ffprobe" CACHE STRING
 # -ffp-contract=off or -fno-slp-vectorize; its only diagnostic is a
 # -Wunknown-argument warning. It also leaves a plain -O3 unused: since clang 24
 # (ROCm 10.1) HIP device code then gets no optimisation level at all. Prefix such
-# options with ${GUFO_CLANG_OPTION} so they reach clang on both platforms.
+# options with ${GUFO_CLANG_OPTION} so they reach clang on both platforms, or
+# with ${GUFO_CLANG_SOURCE_OPTION} in a source file's COMPILE_OPTIONS.
+# ccache rejects /clang: options as unsupported and compiles them uncached;
+# --ccache-skip passes the next argument through but still hashes it. SHELL:
+# keeps the pair together through the de-duplication of target options, but
+# source options take it literally.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
     AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-  set(GUFO_CLANG_OPTION "/clang:")
+  if (GUFO_CCACHE_CLANG_CL)
+    set(GUFO_CLANG_OPTION "SHELL:--ccache-skip /clang:")
+    set(GUFO_CLANG_SOURCE_OPTION --ccache-skip /clang:)
+  else()
+    set(GUFO_CLANG_OPTION "/clang:")
+    set(GUFO_CLANG_SOURCE_OPTION "/clang:")
+  endif()
 else()
   set(GUFO_CLANG_OPTION "")
+  set(GUFO_CLANG_SOURCE_OPTION "")
 endif()
 
 # CPU-only builds exist for host checks; production targets gfx1151 only.
@@ -146,9 +158,12 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   enable_language(HIP)
-  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there.
+  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there, in
+  # depend mode: it takes the headers from /showIncludes, which lists the
+  # device pass's too. The direct and preprocessed modes miss a header that
+  # only the device pass includes and reuse a stale object.
   if (GUFO_CCACHE_CLANG_CL)
-    set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}")
+    set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}" depend_mode=true)
     set(CMAKE_DEPFILE_FLAGS_HIP "/showIncludes")
     set(CMAKE_HIP_DEPFILE_FORMAT msvc)
     message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM}")
@@ -166,9 +181,14 @@ if (ENGINE_ENABLE_HIP)
     # compile, so HIP sources without their own level build device code at
     # -O0. /clang:-O3 is what /O2 already means to clang and reaches both
     # compiles.
-    string(REPLACE "/O2" "/O2 /clang:-O3" CMAKE_HIP_FLAGS_RELWITHDEBINFO
+    if (GUFO_CCACHE_CLANG_CL)
+      set(gufo_hip_o3 "--ccache-skip /clang:-O3")
+    else()
+      set(gufo_hip_o3 "/clang:-O3")
+    endif()
+    string(REPLACE "/O2" "/O2 ${gufo_hip_o3}" CMAKE_HIP_FLAGS_RELWITHDEBINFO
       "${CMAKE_HIP_FLAGS_RELWITHDEBINFO}")
-    string(REPLACE "/O2" "/O2 /clang:-O3" CMAKE_HIP_FLAGS_RELEASE
+    string(REPLACE "/O2" "/O2 ${gufo_hip_o3}" CMAKE_HIP_FLAGS_RELEASE
       "${CMAKE_HIP_FLAGS_RELEASE}")
     # Under /Fo, clang-cl writes the device image and .hipfb into the build
     # directory named after the source, so same-named sources race and can
@@ -1090,7 +1110,7 @@ endfunction()
       APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   elseif (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set_property(SOURCE tests/runtime/sampling/sampling_reference_row.cpp
-      APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+      APPEND PROPERTY COMPILE_OPTIONS ${GUFO_CLANG_SOURCE_OPTION}-ffp-contract=off)
   endif()
   add_test(NAME sampling_parity_test COMMAND sampling_parity_test)
   set_tests_properties(sampling_parity_test PROPERTIES LABELS "cpu;sampling" TIMEOUT 120)
