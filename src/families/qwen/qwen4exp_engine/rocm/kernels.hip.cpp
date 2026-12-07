@@ -695,15 +695,27 @@ __global__ void HcCombineMoeF16Kernel(
         prior = *reinterpret_cast<const float4*>(
             prior_out + static_cast<std::size_t>(t) * hidden + i);
     }
+    // The residual rows load before the expert sum: none depends on it.
+    float4 r_in[kStreams];
+#pragma unroll
+    for (std::uint32_t s = 0; s < kStreams; ++s) {
+      r_in[s] = float4{0.0F, 0.0F, 0.0F, 0.0F};
+      if (i < hidden)
+        r_in[s] = *reinterpret_cast<const float4*>(
+            dst + (static_cast<std::size_t>(s) * hidden) + i);
+    }
     float4 b{0.0F, 0.0F, 0.0F, 0.0F};
     if (i < hidden) {
+      // Unrolled so the expert rows' loads issue together; the FMAs keep
+      // their order.
+#pragma unroll 8
       for (std::uint32_t k = 0; k < used; ++k) {
         const float wk = weights[t * used + k];
         const float4 e = Load4(rows + static_cast<std::size_t>(k) * hidden + i);
-        b.x += wk * e.x;
-        b.y += wk * e.y;
-        b.z += wk * e.z;
-        b.w += wk * e.w;
+        b.x = __fmaf_rn(wk, e.x, b.x);
+        b.y = __fmaf_rn(wk, e.y, b.y);
+        b.z = __fmaf_rn(wk, e.z, b.z);
+        b.w = __fmaf_rn(wk, e.w, b.w);
       }
       const float4 sh = *reinterpret_cast<const float4*>(
           shared_out + static_cast<std::size_t>(t) * hidden + i);
@@ -717,7 +729,7 @@ __global__ void HcCombineMoeF16Kernel(
       v[s][c] = float4{0.0F, 0.0F, 0.0F, 0.0F};
       if (i < hidden) {
         const std::size_t e = (static_cast<std::size_t>(s) * hidden) + i;
-        float4 r = *reinterpret_cast<const float4*>(dst + e);
+        float4 r = r_in[s];
         if constexpr (kPrior) {
           const float pw = prior_w[static_cast<std::size_t>(t) * kStreams + s];
           r = float4{__fmaf_rn(prior.x, pw, r.x), __fmaf_rn(prior.y, pw, r.y),

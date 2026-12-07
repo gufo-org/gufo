@@ -65,6 +65,7 @@ target_include_directories(gufo_qwen_qwen4exp_engine SYSTEM PUBLIC
 target_include_directories(gufo_qwen_qwen4exp_engine PUBLIC
   ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_engine PUBLIC
+  gufo_platform
   gufo_qwen_qwen4exp_engine_host
   gufo_qwen_qwen4exp_kernels
   gufo_qwen_qwen4exp_mmq

@@ -296,6 +296,7 @@ static constexpr __device__ vec_dot_q_hip_t get_vec_dot_q_hip(ggml_type type) {
         case GGML_TYPE_Q8_0:    return vec_dot_q8_0_q8_1;
         case GGML_TYPE_Q4_K:    return vec_dot_q4_K_q8_1;
         case GGML_TYPE_Q5_K:    return vec_dot_q5_K_q8_1;
+        case GGML_TYPE_Q6_K:    return vec_dot_q6_K_q8_1;
         default:                return nullptr;
     }
 }
@@ -306,6 +307,7 @@ static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type) {
         case GGML_TYPE_Q8_0:    return VDR_Q8_0_Q8_1_MMVQ;
         case GGML_TYPE_Q4_K:    return VDR_Q4_K_Q8_1_MMVQ;
         case GGML_TYPE_Q5_K:    return VDR_Q5_K_Q8_1_MMVQ;
+        case GGML_TYPE_Q6_K:    return VDR_Q6_K_Q8_1_MMVQ;
         default:                return 1;
     }
 }
@@ -324,7 +326,8 @@ __launch_bounds__(mmvq_moe_max_batch(type) * (gated ? 64 : 32),
                            const uint32_t stride_channel_dst,
                            const uint32_t ncols_dst, const uint32_t ids_stride,
                            const void* __restrict__ up_weights = nullptr,
-                           const int32_t* __restrict__ dst_slots = nullptr) {
+                           const int32_t* __restrict__ dst_slots = nullptr,
+                           MoeDownQ8 down_q8 = {}) {
   constexpr int qk = ggml_hip_type_traits<type>::qk;
   constexpr int qi = ggml_hip_type_traits<type>::qi;
   constexpr int vdr = get_vdr_mmvq(type);
@@ -400,6 +403,58 @@ __launch_bounds__(mmvq_moe_max_batch(type) * (gated ? 64 : 32),
         const float u = values[1][threadIdx.x];
         dst[channel_dst * stride_channel_dst + row0 + threadIdx.x] =
             (g * (1.0f / (1.0f + __expf(-g)))) * u;
+      }
+      if (down_q8.y == nullptr) {
+        return;
+      }
+      // The block that completes a 32-row group quantizes it, with
+      // quantize_q8_1_by_expert's arithmetic on the stored SwiGLU values.
+      static_assert(QK8_1 % c_rows_per_block == 0);
+      constexpr uint32_t kArrivals = QK8_1 / c_rows_per_block;
+      const uint32_t group = row0 / QK8_1;
+      const uint32_t groups = nrows_x / QK8_1;
+      uint32_t* counter = down_q8.counters + channel_dst * groups + group;
+      __shared__ bool last;
+      __threadfence();
+      __syncthreads();
+      if (threadIdx.x == 0 && threadIdx.y == 0) {
+        last = __hip_atomic_fetch_add(counter, 1u, __ATOMIC_ACQ_REL,
+                                      __HIP_MEMORY_SCOPE_AGENT) ==
+               kArrivals - 1;
+      }
+      __syncthreads();
+      if (!last || is_up) {
+        return;
+      }
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+      const int lane = threadIdx.x;
+      const int slots = static_cast<int>(ids_stride);
+      const int32_t expert = id_raw;
+      int rank = 0;
+      for (int base = 0; base < slots; base += 32) {
+        const int j = base + lane;
+        const int32_t other = j < slots ? ids[j] : 0;
+        rank += __popc(static_cast<uint32_t>(__ballot(
+            j < slots && (other < expert ||
+                          (other == expert && j < int(channel_dst))))));
+      }
+      if (group == 0 && lane == 0) {
+        down_q8.sorted_ids[rank] = expert;
+        down_q8.slot_of_rank[rank] = channel_dst;
+      }
+      const float xi =
+          dst[channel_dst * stride_channel_dst + group * QK8_1 + lane];
+      float amax = fabsf(xi);
+      amax = warp_reduce_max<QK8_1>(amax);
+      const float d = amax / 127.0f;
+      const int8_t q = amax == 0.0f ? 0 : roundf(xi / d);
+      const int sumq = warp_reduce_sum<QK8_1>((int)q);
+      block_q8_1& yb = down_q8.y[rank * down_q8.y_stride + group];
+      yb.qs[lane] = q;
+      if (lane == 0) {
+        yb.ds = make_half2(d, d * sumq);
+        __hip_atomic_store(counter, 0u, __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
       }
       return;
     }
@@ -1256,7 +1311,7 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
     GGML_ASSERT(!dst_slots ||
                 (down_view &&
                  (type == GGML_TYPE_Q5_1 || type == GGML_TYPE_Q8_0 ||
-                  type == GGML_TYPE_Q5_K)));
+                  type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K)));
     switch (type) {
         case GGML_TYPE_Q5_1:
           // Down projection slots have independent inputs. Wider row tiles
@@ -1302,6 +1357,17 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
             launch_moe<GGML_TYPE_Q5_K>(weights, input, ids, output, k, rows, tokens,
                                           experts_used, input_stride, stream);
             break;
+        case GGML_TYPE_Q6_K:
+          // The model file's Q6_K down projections (Qwen4-35B-A3B).
+          if (down_view) {
+            launch_moe<GGML_TYPE_Q6_K, 4>(weights, input, ids, output, k, rows,
+                                          tokens, experts_used, input_stride,
+                                          stream, dst_slots);
+            break;
+          }
+          launch_moe<GGML_TYPE_Q6_K>(weights, input, ids, output, k, rows,
+                                     tokens, experts_used, input_stride, stream);
+          break;
         default: GGML_ABORT("unsupported vector weight format");
     }
 }
@@ -1310,7 +1376,11 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                            const block_q8_1* input, const int32_t* ids,
                            int32_t* groups, float* output, int k, int rows,
                            int tokens, int experts_used, int input_stride,
-                           hipStream_t stream) {
+                           hipStream_t stream, MoeDownQ8 down_q8) {
+  GGML_ASSERT(down_q8.y == nullptr ||
+              (tokens == 1 && rows % QK8_1 == 0 && down_q8.counters &&
+               down_q8.sorted_ids && down_q8.slot_of_rank &&
+               experts_used <= 32));
   GGML_ASSERT(tokens > 0 && tokens <= MMVQ_MAX_ROUTED_BATCH);
   if (tokens > MMVQ_MAX_BATCH_SIZE) {
     GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) && groups &&
@@ -1351,16 +1421,19 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
   if (type == GGML_TYPE_Q4_K) {
     mul_mat_vec_q_moe<GGML_TYPE_Q4_K, 2, true><<<grid, block, 0, stream>>>(
         gate, input, ids, output, k, rows, row_stride, input_stride,
-        rows * experts_used, rows * row_stride, rows, 1, experts_used, up);
+        rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
+        nullptr, down_q8);
   } else if (type == GGML_TYPE_Q8_0) {
     mul_mat_vec_q_moe<GGML_TYPE_Q8_0, 2, true><<<grid, block, 0, stream>>>(
         gate, input, ids, output, k, rows, row_stride, input_stride,
-        rows * experts_used, rows * row_stride, rows, 1, experts_used, up);
+        rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
+        nullptr, down_q8);
   } else {
     GGML_ASSERT(type == GGML_TYPE_Q5_K);
     mul_mat_vec_q_moe<GGML_TYPE_Q5_K, 2, true><<<grid, block, 0, stream>>>(
         gate, input, ids, output, k, rows, row_stride, input_stride,
-        rows * experts_used, rows * row_stride, rows, 1, experts_used, up);
+        rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
+        nullptr, down_q8);
   }
 }
 

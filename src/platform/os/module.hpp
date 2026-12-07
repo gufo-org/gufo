@@ -15,6 +15,9 @@ namespace gufo::platform {
 /// process. Windows modules import from that file by name, so a renamed copy
 /// of it would map a second image; elsewhere they bind to any executable.
 [[nodiscard]] bool ModulesBindToExecutable(std::string_view host);
+/// Whether the process already maps a library of this file name or soname
+/// (for example one a profiler preloaded). Loads nothing.
+[[nodiscard]] bool ModuleLoaded(const char* file_name);
 /// File suffix of a loadable module on this platform: ".so" or ".dll".
 [[nodiscard]] std::string_view ModuleFileSuffix() noexcept;
 }  // namespace gufo::platform

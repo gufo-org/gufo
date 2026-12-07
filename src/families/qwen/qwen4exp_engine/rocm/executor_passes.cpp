@@ -415,6 +415,7 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   const auto routed_max_rows = routed_max_rows_;
   const auto routed_n_tiles = routed_n_tiles_;
   const auto routed_wide_tiles = routed_wide_tiles_;
+  const auto routed_down_tiles = routed_down_tiles_;
   const auto routed_tile_rows = routed_tile_rows_;
   const auto routed_tile_cols = routed_tile_cols_;
   const bool phase = prefill_phase;
@@ -506,6 +507,7 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   routed_max_rows_ = routed_max_rows;
   routed_n_tiles_ = routed_n_tiles;
   routed_wide_tiles_ = routed_wide_tiles;
+  routed_down_tiles_ = routed_down_tiles;
   routed_tile_rows_ = routed_tile_rows;
   routed_tile_cols_ = routed_tile_cols;
   UseYarn(session);
