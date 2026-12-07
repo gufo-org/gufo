@@ -670,9 +670,9 @@ QwenToolCallScan ScanQwenToolCall(std::string_view text) {
       }
       const std::string spelled(body.substr(0, parameter_name_end));
       body.remove_prefix(parameter_name_end + 1);
-      auto close = body.find(QwenToolSyntax::kParameterClose);
       const bool framed_value =
           body.starts_with('\n') || body.starts_with("\r\n");
+      std::size_t close;
       canonical_parameters &= framed_value;
       if (framed_value) {
         // The canonical Qwen delimiter includes the following newline. A line
@@ -706,6 +706,8 @@ QwenToolCallScan ScanQwenToolCall(std::string_view text) {
                 : static_cast<std::size_t>(body.data() - text.data()) + close +
                       QwenToolSyntax::kParameterClose.size();
         result.end = result.progress;
+      } else {
+        close = body.find(QwenToolSyntax::kParameterClose);
       }
       if (close == std::string_view::npos || spelled.empty()) {
         if (framed_value && !spelled.empty()) {
@@ -725,15 +727,18 @@ QwenToolCallScan ScanQwenToolCall(std::string_view text) {
         valid = false;
         break;
       }
-      const auto nested = body.find(QwenToolSyntax::kCallOpen);
-      if (!body.starts_with('\n') && !body.starts_with("\r\n") &&
-          nested < close &&
-          TrimAscii(body.substr(nested + QwenToolSyntax::kCallOpen.size()))
-              .starts_with(QwenToolSyntax::kFunctionOpen)) {
-        // Recover an unframed, unterminated legacy call at the next complete
-        // opener. A literal <tool_call> alone is always argument data.
-        valid = false;
-        break;
+      // Only unframed values can contain a recovery opener before close.
+      if (!framed_value) {
+        const auto nested =
+            body.substr(0, close).find(QwenToolSyntax::kCallOpen);
+        if (nested < close &&
+            TrimAscii(body.substr(nested + QwenToolSyntax::kCallOpen.size()))
+                .starts_with(QwenToolSyntax::kFunctionOpen)) {
+          // Recover an unframed, unterminated legacy call at the next complete
+          // opener. A literal <tool_call> alone is always argument data.
+          valid = false;
+          break;
+        }
       }
       const auto value = StripFramingNewlines(body.substr(0, close));
       call.parameters.push_back(
