@@ -165,7 +165,12 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
             print(&parser().0.help());
             0
         }
-        Ok(Some(request)) => host.diagnose(&request),
+        Ok(Some(request)) => {
+            if !request.json {
+                host.print_banner(&[]);
+            }
+            host.diagnose(&request)
+        }
     }
 }
 
