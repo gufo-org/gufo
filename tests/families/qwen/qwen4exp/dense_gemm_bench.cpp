@@ -3,8 +3,10 @@
 // shared-expert down projection, the fused SSM projection (16384 x 2560 with
 // its convolution), the stacked attention projection (13312 x 2560 with norms
 // and RoPE), and the F16 router (513 x 2560) and recurrent gates (96 x 2560).
+// The `w8a8` mode instead sweeps the int8-activation route over Q8_0 weights
+// at the Qwen4-35B-A3B projection shapes, one batch width per line.
 //
-// dense_gemm_bench [tokens] [reps]
+// dense_gemm_bench [tokens] [reps] [w8a8]
 //
 // Each line prints the median launch time, TFLOPS and an FNV-1a hash of the
 // output, so launch-order changes can be checked for identical results.
@@ -83,6 +85,14 @@ std::vector<__half> Activations(std::size_t count, std::uint32_t seed) {
   return x;
 }
 
+std::vector<float> FloatActivations(std::size_t count, std::uint32_t seed) {
+  std::vector<float> x(count);
+  for (auto& v : x)
+    v = static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
+        1000.0F;
+  return x;
+}
+
 std::uint64_t Hash(const void* device, std::size_t bytes) {
   std::vector<std::uint8_t> host(bytes);
   CheckHip(hipMemcpy(host.data(), device, bytes, hipMemcpyDeviceToHost),
@@ -112,11 +122,149 @@ double MedianMs(const std::function<void()>& launch, int reps) {
   return ms[reps / 2];
 }
 
+/// Median of one launch per repetition, each preceded by a copy larger than
+/// the last-level cache so the operands are re-read from memory. The model's
+/// own passes share the cache with a 56 GB weight stream, so a kernel's
+/// in-model time is closer to this than to the warm median above.
+double ColdMedianMs(const std::function<void()>& launch,
+                    const std::function<void()>& evict, int reps) {
+  hipEvent_t start;
+  hipEvent_t stop;
+  CheckHip(hipEventCreate(&start), "hipEventCreate");
+  CheckHip(hipEventCreate(&stop), "hipEventCreate");
+  std::vector<float> ms(reps);
+  for (int i = 0; i < reps; ++i) {
+    evict();
+    CheckHip(hipEventRecord(start, nullptr), "hipEventRecord");
+    launch();
+    CheckHip(hipEventRecord(stop, nullptr), "hipEventRecord");
+    CheckHip(hipEventSynchronize(stop), "hipEventSynchronize");
+    CheckHip(hipEventElapsedTime(&ms[i], start, stop), "hipEventElapsedTime");
+  }
+  std::sort(ms.begin(), ms.end());
+  return ms[reps / 2];
+}
+
+/// Sweeps the W8A8 route (int8 activations over Q8_0 weights) across prompt
+/// widths for the Qwen4-35B-A3B projection shapes that take it. One kernel
+/// instance serves every width in a row, so a superlinear row is the
+/// kernel's own scaling, not a different route.
+void RunW8A8Sweep(const std::vector<std::uint32_t>& batches, int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  const Shape shapes[] = {
+      {"shexp", 512, 2048},    // shared-expert gate and up
+      {"mixdown", 256, 8192},  // HC mixer down, 4 x hidden
+      {"ssmout", 2048, 4096},  // SSM output
+      {"attn", 9216, 2048},    // stacked 16-head attention QKV+gate
+  };
+  // 256 MB, eight times the 32 MiB MALL: a copy evicts every operand.
+  auto* evict_src = Zeros(std::size_t{128} << 20);
+  auto* evict_dst = Zeros(std::size_t{128} << 20);
+  const auto evict = [&] {
+    CheckHip(hipMemcpy(evict_dst, evict_src, std::size_t{128} << 20,
+                       hipMemcpyDeviceToDevice),
+             "evict");
+  };
+  for (const Shape& s : shapes) {
+    auto* w = Upload(Q8Weights(s.m, s.k, 61U));
+    for (const std::uint32_t batch : batches) {
+      auto* x = Upload(FloatActivations(std::size_t{batch} * s.k, 62U));
+      auto* xt = Zeros(q::Q8TiledBytes(batch, s.k));
+      auto* y =
+          static_cast<float*>(Zeros(std::size_t{batch} * s.m * sizeof(float)));
+      q::QuantizeQ8Tiled(x, xt, batch, s.k, nullptr);
+      CheckHip(hipDeviceSynchronize(), "setup");
+      const auto gemm = [&] {
+        if (!q::W8A8Gemm(w, xt, y, batch, s.m, s.k, nullptr))
+          throw std::runtime_error("W8A8Gemm");
+      };
+      const double hot = MedianMs(gemm, reps);
+      const double cold = ColdMedianMs(gemm, evict, reps);
+      const std::size_t out_bytes = std::size_t{batch} * s.m * sizeof(float);
+      std::printf(
+          "%-8s batch %5u  m %5zu  k %5zu  hot %8.3f ms  cold %8.3f ms  "
+          "%6.2f / %6.2f TFLOPS  hash %016llx\n",
+          s.name, batch, s.m, s.k, hot, cold,
+          2.0 * batch * s.m * s.k / hot / 1e9,
+          2.0 * batch * s.m * s.k / cold / 1e9,
+          static_cast<unsigned long long>(Hash(y, out_bytes)));
+      CheckHip(hipFree(x), "hipFree");
+      CheckHip(hipFree(xt), "hipFree");
+      CheckHip(hipFree(y), "hipFree");
+    }
+    CheckHip(hipFree(w), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
+/// Sweeps the dense F16 route at the Qwen4-35B-A3B projection shapes, one
+/// line per shape and width. The engine picks its tile plan from (m, k), so
+/// a line here is one launch configuration on its own.
+void RunDenseSweep(const std::vector<std::uint32_t>& batches, int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  const Shape shapes[] = {
+      {"ssm_qkv", 8192, 2048}, {"ssm_z", 4096, 2048},   {"attn_in", 9216, 2048},
+      {"outproj", 2048, 4096}, {"shexp_dn", 2048, 512}, {"hcmix", 8192, 256},
+      {"shexp_gu", 512, 2048},
+  };
+  auto* evict_src = Zeros(std::size_t{128} << 20);
+  auto* evict_dst = Zeros(std::size_t{128} << 20);
+  const auto evict = [&] {
+    CheckHip(hipMemcpy(evict_dst, evict_src, std::size_t{128} << 20,
+                       hipMemcpyDeviceToDevice),
+             "evict");
+  };
+  for (const Shape& s : shapes) {
+    auto* w = Upload(Q8Weights(s.m, s.k, 71U));
+    for (const std::uint32_t batch : batches) {
+      auto* x = Upload(Activations(std::size_t{batch} * s.k, 72U));
+      auto* y =
+          static_cast<float*>(Zeros(std::size_t{batch} * s.m * sizeof(float)));
+      const auto gemm = [&] {
+        if (!q::DenseF16Gemm(w, x, y, batch, s.m, s.k, nullptr))
+          throw std::runtime_error("DenseF16Gemm");
+      };
+      const double hot = MedianMs(gemm, reps);
+      const double cold = ColdMedianMs(gemm, evict, reps);
+      const std::size_t out_bytes = std::size_t{batch} * s.m * sizeof(float);
+      std::printf(
+          "%-8s batch %5u  m %5zu  k %5zu  hot %8.3f ms  cold %8.3f ms  "
+          "%6.2f / %6.2f TFLOPS  hash %016llx\n",
+          s.name, batch, s.m, s.k, hot, cold,
+          2.0 * batch * s.m * s.k / hot / 1e9,
+          2.0 * batch * s.m * s.k / cold / 1e9,
+          static_cast<unsigned long long>(Hash(y, out_bytes)));
+      CheckHip(hipFree(x), "hipFree");
+      CheckHip(hipFree(y), "hipFree");
+    }
+    CheckHip(hipFree(w), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
   const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
+  if (argc > 3 && std::string(argv[3]) == "w8a8") {
+    RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "dense") {
+    RunDenseSweep({2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
   const auto report = [&](const char* name, double ms, double flops,
                           std::uint64_t hash) {
     std::printf("%-5s tokens %u  %8.3f ms  %6.2f TFLOPS  hash %016llx\n", name,
@@ -290,7 +438,7 @@ int main(int argc, char** argv) try {
         [&] {
           if (!q::AttentionF16Gemm(w, x, q_gamma, k_gamma, query, gate, keys,
                                    values, tokens, position, 1.0e7F, 1.0e-6F,
-                                   nullptr))
+                                   heads, k, nullptr))
             throw std::runtime_error("AttentionF16Gemm");
         },
         reps);
