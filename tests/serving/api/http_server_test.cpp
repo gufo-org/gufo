@@ -2178,6 +2178,15 @@ void TestServedModelNames() {
     const auto unknown = post(endpoint, "other");
     ExpectStatus(unknown, 404);
     assert(unknown.find("model_not_found") != std::string::npos);
+    // A missing or empty name selects the primary name, as in llama-server.
+    for (const auto& response :
+         {post(endpoint, ""),
+          server.Post(endpoint.path,
+                      "{" + std::string(endpoint.fields) + "}")}) {
+      ExpectStatus(response, 200);
+      assert(!endpoint.echoes ||
+             body_of(response).member_str("model") == "test");
+    }
   }
   // Streamed events carry the additional name the request selected.
   const auto streamed = server.Post(
@@ -4011,6 +4020,12 @@ void TestRerankService() {
     assert(tei.find("\r\n\r\n[{\"index\":1,\"score\":3,\"text\":\"abc\"},"
                     "{\"index\":0,\"score\":1,\"text\":\"a\"}]") !=
            std::string::npos);
+    // An empty name selects the loaded model, as in llama-server.
+    const auto empty_model =
+        EmbeddingPost(port, R"({"model":"","query":"q","documents":["a"]})", {},
+                      "/v1/rerank");
+    ExpectStatus(empty_model, 200);
+    assert(empty_model.find("\"model\":\"rerank-test\"") != std::string::npos);
     const auto missing_model = EmbeddingPost(
         port, R"({"model":"other","query":"q","documents":["a"]})", {},
         "/v1/rerank");
@@ -4173,6 +4188,11 @@ void TestEmbeddingService() {
     const auto native = EmbeddingPost(port, native_request, {}, "/embeddings");
     ExpectStatus(native, 200);
     assert(native.find("\r\n\r\n[{\"index\":0,\"embedding\":[[1,0]]}]") !=
+           std::string::npos);
+    const auto empty_model =
+        EmbeddingPost(port, R"({"model":"","input":"hi"})");
+    ExpectStatus(empty_model, 200);
+    assert(empty_model.find("\"model\":\"embedding-test\"") !=
            std::string::npos);
     const auto missing_model =
         EmbeddingPost(port, R"({"model":"other","input":"hi"})");

@@ -52,7 +52,6 @@ fn decode(api: i32, body: &[u8]) -> GufoChatDecode {
     };
     let defaults = GufoChatDefaults {
         model_id: GufoChatBytes { data: b"m".as_ptr(), len: 1 },
-        require_model: 1,
         reasoning: GufoChatReasoning {
             enabled: -1,
             effort: -1,

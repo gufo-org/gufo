@@ -54,7 +54,6 @@ pub struct GufoChatReasoning {
 #[repr(C)]
 pub struct GufoChatDefaults {
     pub model_id: GufoChatBytes,
-    pub require_model: u8,
     pub reasoning: GufoChatReasoning,
     pub tool_names: *const GufoChatBytes,
     pub tool_name_count: usize,
@@ -65,7 +64,6 @@ pub struct GufoChatDefaults {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Defaults {
     pub model_id: String,
-    pub require_model: bool,
     pub reasoning: Reasoning,
     pub tool_names: Vec<Vec<u8>>,
     pub tool_choice: ToolChoice,
@@ -75,7 +73,6 @@ impl Default for Defaults {
     fn default() -> Self {
         Self {
             model_id: String::new(),
-            require_model: true,
             reasoning: Reasoning::default(),
             tool_names: Vec::new(),
             tool_choice: ToolChoice::Auto,
@@ -144,13 +141,7 @@ impl GufoChatDefaults {
                 Ok(model) => fields::copy(model)?,
                 Err(_) => String::from_utf8_lossy(model).into_owned(),
             };
-            Ok(Defaults {
-                model_id,
-                require_model: self.require_model != 0,
-                reasoning,
-                tool_names,
-                tool_choice,
-            })
+            Ok(Defaults { model_id, reasoning, tool_names, tool_choice })
         };
         Some(owned())
     }

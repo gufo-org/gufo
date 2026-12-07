@@ -77,6 +77,12 @@ fn header_limits_match_the_decoder() {
 }
 
 #[test]
+fn an_empty_model_selects_the_loaded_model() {
+    assert!(run(r#"{"model":"","input":"a"}"#, "").0.is_ok());
+    assert_eq!(rejection(r#"{"model":"x","input":"a"}"#).0, "model_not_found");
+}
+
+#[test]
 fn audio_is_sniffed_by_magic_number() {
     let file = |head: &[u8]| {
         let mut bytes = head.to_vec();
