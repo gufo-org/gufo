@@ -136,11 +136,11 @@ if (NOT WIN32)
     LABELS "cpu;cache" TIMEOUT 30)
 
   add_executable(cache_disk_publication_test disk_publication_test.cpp)
-  target_link_libraries(cache_disk_publication_test PRIVATE gufo_cache)
+  target_link_libraries(cache_disk_publication_test PRIVATE gufo_cache gufo_rust)
   target_link_options(cache_disk_publication_test PRIVATE
     -Wl,--wrap=fsync -Wl,--wrap=syncfs -Wl,--wrap=fstatfs
     -Wl,--wrap=fstatfs64 -Wl,--wrap=write
-    -Wl,--wrap=unlinkat)
+    -Wl,--wrap=unlinkat -Wl,--wrap=gufo_cache_manifest_encode)
   add_test(NAME cache_disk_publication_test COMMAND cache_disk_publication_test)
   set_tests_properties(cache_disk_publication_test PROPERTIES LABELS "cpu;cache" TIMEOUT 60)
   if (GUFO_BUILD_TOOLS)

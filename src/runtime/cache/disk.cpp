@@ -139,15 +139,16 @@ struct MetadataPlan {
   // `retained` includes the token bytes, `tokens` counts them.
   std::size_t retained{}, references{}, tokens{};
 };
-// The metadata DecodeManifest retains, which reserves exactly these
-// capacities, and the payload references it validates.
-MetadataPlan PlanMetadata(std::span<const std::uint8_t> bytes) {
-  GufoCacheManifestPlan plan{};
-  Check(gufo_cache_manifest_plan(bytes.data(), bytes.size(), &plan));
+MetadataPlan RetainedMetadata(const GufoCacheManifestPlan& plan) {
   auto retained = Add(plan.input_bytes, plan.tokens * sizeof(Token));
   retained = Add(retained, plan.components * sizeof(DiskComponent));
   retained = Add(retained, plan.chunks * sizeof(DiskPayload));
   return {retained, plan.references, plan.tokens};
+}
+MetadataPlan PlanMetadata(std::span<const std::uint8_t> bytes) {
+  GufoCacheManifestPlan plan{};
+  Check(gufo_cache_manifest_plan(bytes.data(), bytes.size(), &plan));
+  return RetainedMetadata(plan);
 }
 class Fd {
 public:
@@ -397,11 +398,19 @@ std::uint64_t DiskChecksum(std::span<const std::uint8_t> bytes,
   return crc;
 }
 namespace {
-// Encodes `m` with `tokens` in place of m.tokens, so a store that holds an
-// entry's tokens beside its manifest writes the same bytes.
-std::vector<std::uint8_t> Encode(const DiskManifest& m,
-                                 std::span<const Token> tokens) {
-  // Oversized manifests are rejected before their C view is built.
+// The codec's C view of `m` with `tokens` in place of m.tokens. The chunks
+// and components vectors own what the view points to and must outlive the
+// codec call.
+struct CodecView {
+  CodecView(const DiskManifest& m, std::span<const Token> tokens);
+  CodecView(const CodecView&) = delete;
+  CodecView& operator=(const CodecView&) = delete;
+  std::vector<GufoCachePayload> chunks;
+  std::vector<GufoCacheComponent> components;
+  GufoCacheManifest manifest{};
+};
+CodecView::CodecView(const DiskManifest& m, std::span<const Token> tokens) {
+  // Reject oversized manifests before allocating the C view.
   if (m.components.size() > GUFO_CACHE_MAX_COMPONENTS)
     Invalid();
   std::size_t chunk_count{};
@@ -410,9 +419,7 @@ std::vector<std::uint8_t> Encode(const DiskManifest& m,
     if (chunk_count > GUFO_CACHE_MAX_REFERENCES)
       Invalid();
   }
-  std::vector<GufoCachePayload> chunks;
   chunks.reserve(chunk_count);
-  std::vector<GufoCacheComponent> components;
   components.reserve(m.components.size());
   for (const auto& c : m.components) {
     const auto& d = c.descriptor;
@@ -429,7 +436,7 @@ std::vector<std::uint8_t> Encode(const DiskManifest& m,
         .window_rows = d.window_rows,
         .position_id = c.position.id.value,
         .valid_rows = c.position.valid_rows,
-        .chunks = chunks.data() + first,
+        .chunks = c.chunks.empty() ? nullptr : chunks.data() + first,
         .chunk_count = c.chunks.size(),
         .has_tail = c.tail.has_value(),
         .tail = c.tail ? CodecPayload(*c.tail) : GufoCachePayload{},
@@ -438,7 +445,7 @@ std::vector<std::uint8_t> Encode(const DiskManifest& m,
                                          : GufoCachePayload{},
     });
   }
-  GufoCacheManifest view{
+  manifest = GufoCacheManifest{
       .checkpoint = m.checkpoint.value,
       .lineage = m.lineage.value,
       .compatibility = {},
@@ -451,13 +458,20 @@ std::vector<std::uint8_t> Encode(const DiskManifest& m,
       .components = components.data(),
       .component_count = components.size(),
   };
-  std::copy(m.compatibility.begin(), m.compatibility.end(), view.compatibility);
+  std::copy(m.compatibility.begin(), m.compatibility.end(),
+            manifest.compatibility);
+}
+// Encodes `m` with `tokens` in place of m.tokens, so a store that holds an
+// entry's tokens beside its manifest writes the same bytes.
+void Encode(const DiskManifest& m, std::span<const Token> tokens,
+            std::vector<std::uint8_t>& bytes) {
+  const CodecView view(m, tokens);
   struct Output {
-    std::vector<std::uint8_t> bytes;
+    std::vector<std::uint8_t>& bytes;
     core::ffi::CallbackFailure failure;
-  } out;
+  } out{bytes, {}};
   const auto status = gufo_cache_manifest_encode(
-      &view,
+      &view.manifest,
       [](void* context, std::size_t len) noexcept -> std::uint8_t* {
         auto& out = *static_cast<Output*>(context);
         return out.failure.Guard<std::uint8_t*>(nullptr, [&] {
@@ -467,11 +481,12 @@ std::vector<std::uint8_t> Encode(const DiskManifest& m,
       },
       &out);
   Check(status, &out.failure);
-  return std::move(out.bytes);
 }
 }  // namespace
 std::vector<std::uint8_t> EncodeManifest(const DiskManifest& m) {
-  return Encode(m, m.tokens);
+  std::vector<std::uint8_t> bytes;
+  Encode(m, m.tokens, bytes);
+  return bytes;
 }
 DiskManifest DecodeManifest(std::span<const std::uint8_t> bytes) {
   // Reserves the exact capacities PlanMetadata accounts for.
@@ -1454,20 +1469,38 @@ struct DiskStore::Impl {
     // before allocating them. Host buffers remain caller-owned.
     std::uint64_t estimate =
         Add(128, Add(m.input.size(), Multiply(m.tokens.size(), 4)));
-    std::size_t references{};
+    GufoCacheManifestPlan counts{.input_bytes = m.input.size(),
+                                 .tokens = m.tokens.size(),
+                                 .components = m.components.size(),
+                                 .chunks = 0,
+                                 .references = 0};
     for (const auto& c : m.components) {
       estimate = Add(estimate, Add(128, Multiply(c.chunks.size(), 32)));
-      references = Add(references,
-                       c.chunks.size() + bool(c.tail) + bool(c.private_state));
+      counts.chunks = Add(counts.chunks, c.chunks.size());
+      counts.references =
+          Add(counts.references,
+              c.chunks.size() + bool(c.tail) + bool(c.private_state));
     }
-    auto working =
-        ledger->Reserve(ResourceCategory::kMetadata,
-                        Add(Multiply(estimate, 2), Multiply(references, 256)));
-    auto bytes = EncodeManifest(m);
-    auto plan = PlanMetadata(bytes);
-    auto [retained, tokens] = ReserveRetained(plan);
+    auto working = ledger->Reserve(
+        ResourceCategory::kMetadata,
+        Add(Multiply(estimate, 2), Multiply(counts.references, 256)));
+
+    // Streamed checksums are final only after writing the payloads. Validate
+    // and reserve the encoder's output before admitting any disk writes.
+    const bool streamed = !staging.empty();
+    std::vector<std::uint8_t> bytes;
+    std::size_t manifest_bytes{};
+    if (streamed) {
+      const CodecView view(m, m.tokens);
+      Check(gufo_cache_manifest_validate(&view.manifest, &manifest_bytes));
+      bytes.reserve(manifest_bytes);
+    } else {
+      Encode(m, m.tokens, bytes);
+      manifest_bytes = bytes.size();
+    }
+    auto [retained, tokens] = ReserveRetained(RetainedMetadata(counts));
     DurableEntry candidate;
-    candidate.manifest_ = std::make_shared<DiskManifest>(DecodeManifest(bytes));
+    candidate.manifest_ = std::make_shared<DiskManifest>(m);
     SeparateTokens(candidate, tokens);
     candidate.file_ = file;
     candidate.durable_ = false;
@@ -1555,9 +1588,9 @@ struct DiskStore::Impl {
     auto remaining = stats.managed_bytes > budget_bytes
                          ? 0
                          : budget_bytes - stats.managed_bytes;
-    bool check_capacity = bytes.size() > remaining;
+    bool check_capacity = manifest_bytes > remaining;
     if (!check_capacity) {
-      remaining -= bytes.size();
+      remaining -= manifest_bytes;
       for (const auto& [key, dependency] : dependencies) {
         if (dependency.payload.bytes > remaining) {
           check_capacity = true;
@@ -1567,7 +1600,7 @@ struct DiskStore::Impl {
       }
     }
     if (check_capacity) {
-      std::uint64_t required = bytes.size();
+      std::uint64_t required = manifest_bytes;
       for (const auto& [key, dependency] : dependencies)
         if (!dependency.attested)
           required = Add(required, dependency.payload.bytes);
@@ -1577,8 +1610,7 @@ struct DiskStore::Impl {
           required > budget_bytes - stats.managed_bytes)
         throw DiskCapacityExhausted();
     }
-    const bool streamed = !staging.empty();
-    std::uint64_t additional = bytes.size();
+    std::uint64_t additional = manifest_bytes;
     for (auto& [key, dependency] : dependencies) {
       auto& p = dependency.payload;
       const platform::Directory& dir = key.first ? private_files : chunks;
@@ -1929,10 +1961,10 @@ struct DiskStore::Impl {
       IndexClaimRefs(*entries.back().manifest_, &claims_registered);
       index_guard.unlock();
       if (streamed) {
-        // Free the provisional encoding before allocating the final one.
-        std::vector<std::uint8_t>().swap(bytes);
-        // ReleaseTokens skips the candidate until it is durable.
-        bytes = Encode(*entries.back().manifest_, Held(entries.back()));
+        // The payload bytes are durable and their checksums final: encode
+        // the one manifest. ReleaseTokens skips the candidate until it is
+        // durable.
+        Encode(*entries.back().manifest_, Held(entries.back()), bytes);
       }
       auto fd = Create(name);
       WriteFile(fd.Get(), bytes);

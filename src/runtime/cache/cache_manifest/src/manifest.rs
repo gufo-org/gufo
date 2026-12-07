@@ -509,19 +509,19 @@ impl Writer<'_> {
     }
 }
 
-/// Validates and encodes a manifest into the buffer of exactly the encoded
-/// length that `buffer` returns.
-pub fn encode<'o>(
+/// Validates a manifest's geometry and reports the exact total length its
+/// encoding would occupy, without producing any bytes. A publisher that
+/// resolves payload checksums during a write rejects an invalid manifest
+/// here and encodes the same fields exactly once afterwards; `encode`
+/// performs the same validation and the same size computation.
+pub fn validate_and_size<C: Chunks>(
     header: &Header,
-    input: &[u8],
-    tokens: &[u32],
-    components: &[Component<&[Payload]>],
-    buffer: impl FnOnce(usize) -> std::result::Result<&'o mut [u8], Stopped>,
-) -> Result<()> {
-    validate(header, input.len(), tokens.len(), components, &mut Vec::new())?;
-    let windowed = components.iter().any(|c| c.kind == WINDOW_ROWS);
-    // Validation bounds every term; the whole stays far below the limit.
-    let mut len = FIXED_BYTES + 4 + input.len() + 4 + 4 * tokens.len() + 4;
+    input_bytes: usize,
+    tokens: usize,
+    components: &[Component<C>],
+) -> Result<usize> {
+    validate(header, input_bytes, tokens, components, &mut Vec::new())?;
+    let mut len = FIXED_BYTES + 4 + input_bytes + 4 + 4 * tokens + 4;
     for c in components {
         len += MIN_COMPONENT_BYTES + PAYLOAD_BYTES * c.chunks.len();
         len += if c.kind == WINDOW_ROWS { 8 } else { 0 };
@@ -531,8 +531,23 @@ pub fn encode<'o>(
     if len > MAX_MANIFEST_BYTES - TRAILER_BYTES {
         return Err(Failure::Rejected);
     }
-    let bytes = buffer(len + TRAILER_BYTES)?;
-    if bytes.len() != len + TRAILER_BYTES {
+    Ok(len + TRAILER_BYTES)
+}
+
+/// Validates and encodes a manifest into the buffer of exactly the encoded
+/// length that `buffer` returns.
+pub fn encode<'o>(
+    header: &Header,
+    input: &[u8],
+    tokens: &[u32],
+    components: &[Component<&[Payload]>],
+    buffer: impl FnOnce(usize) -> std::result::Result<&'o mut [u8], Stopped>,
+) -> Result<()> {
+    let total = validate_and_size(header, input.len(), tokens.len(), components)?;
+    let windowed = components.iter().any(|c| c.kind == WINDOW_ROWS);
+    let len = total - TRAILER_BYTES;
+    let bytes = buffer(total)?;
+    if bytes.len() != total {
         return Err(Failure::Stopped);
     }
     let mut w = Writer { bytes, at: 0 };
@@ -780,6 +795,28 @@ mod tests {
                 assert_eq!(p.chunks, f.chunks.iter().map(Vec::len).sum::<usize>());
             }
         }
+    }
+
+    #[test]
+    fn validate_and_size_agrees_with_encode() {
+        for window in [false, true] {
+            for tokens in [0, 1, 2048, 5000, 3 * TOKEN_BLOCK + 1] {
+                if window && tokens == 0 {
+                    continue;
+                }
+                let f = Fixture::new(tokens, window);
+                let total = validate_and_size(&f.header, f.input.len(), f.tokens.len(), &f.views())
+                    .unwrap();
+                assert_eq!(total, f.encode().unwrap().len());
+            }
+        }
+        // The same geometry rejections as encode, before any size.
+        let mut f = Fixture::new(5000, true);
+        f.components[0].position_id = 2;
+        assert_eq!(
+            validate_and_size(&f.header, f.input.len(), f.tokens.len(), &f.views()).unwrap_err(),
+            Failure::Rejected
+        );
     }
 
     #[test]
