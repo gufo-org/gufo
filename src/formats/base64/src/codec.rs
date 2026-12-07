@@ -52,8 +52,7 @@ pub(crate) fn encode_uninit(bytes: &[u8], out: &mut [MaybeUninit<u8>]) {
 }
 
 fn encode_into<T>(bytes: &[u8], out: &mut [T], byte: impl Fn(u8) -> T) {
-    let mut quads = out.chunks_exact_mut(4);
-    for (group, quad) in bytes.chunks(3).zip(&mut quads) {
+    for (group, quad) in bytes.chunks(3).zip(out.as_chunks_mut::<4>().0) {
         let at = |i: usize| group.get(i).copied().map_or(0, u32::from);
         let word = at(0) << 16 | at(1) << 8 | at(2);
         let digit = |shift: u32| ALPHABET[(word >> shift) as usize & 63];
@@ -120,7 +119,7 @@ fn decode_into<T>(
     };
     let (body, last) = text.split_at(last_start);
     let mut written = 0;
-    for (quad, bytes) in body.chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+    for (quad, bytes) in body.as_chunks::<4>().0.iter().zip(out.as_chunks_mut::<3>().0) {
         let digits = [quad[0], quad[1], quad[2], quad[3]].map(|c| DIGITS[usize::from(c)]);
         // Digits are below 64; `INVALID` sets the top bits.
         if (digits[0] | digits[1] | digits[2] | digits[3]) & 0xc0 != 0 {

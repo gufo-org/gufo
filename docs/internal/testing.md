@@ -47,7 +47,10 @@ Each Rust component is a crate in the Cargo workspace of the root
 links them into the one static library C++ links, so the standard library is
 linked once. The workspace uses the toolchain pinned in `rust-toolchain.toml`.
 `nix build .#checks.x86_64-linux.rust` checks rustfmt, clippy and all workspace
-unit tests offline. `nix flake check` includes it; the CMake `check-pr` target does not lint Rust.
+unit tests offline. The workspace `rust-version` is the oldest toolchain Gufo
+promises to build with; `nix build .#checks.x86_64-linux.rust-msrv` type-checks
+the workspace with it. `nix flake check` includes both; the CMake `check-pr`
+target does not lint Rust.
 Outside Nix, run:
 
 ```sh

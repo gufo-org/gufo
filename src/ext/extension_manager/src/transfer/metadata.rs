@@ -165,12 +165,11 @@ pub fn fetch(release: &Release, cache: &Path) -> Result<ReleaseMetadata> {
     }
     let cached_path =
         (!cache.as_os_str().is_empty()).then(|| cache.join(format!("{}.json", release.revision)));
-    if let Some(path) = &cached_path {
-        if fs::is_regular_file(path).unwrap_or(false) {
-            if let Some(found) = cached(path) {
-                return Ok(Ok(found));
-            }
-        }
+    if let Some(path) = &cached_path
+        && fs::is_regular_file(path).unwrap_or(false)
+        && let Some(found) = cached(path)
+    {
+        return Ok(Ok(found));
     }
     let name = format!("gufo-registry-{}-{}", &release.revision[..12], random());
     let scratch = Scratch(temp_directory().join(name));

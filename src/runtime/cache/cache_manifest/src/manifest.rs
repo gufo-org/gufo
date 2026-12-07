@@ -459,8 +459,8 @@ pub fn decode(bytes: &[u8], sink: &mut impl Sink) -> Result<()> {
     let mut block = [0u32; TOKEN_BLOCK];
     for words in token_bytes.chunks(4 * TOKEN_BLOCK) {
         let block = &mut block[..words.len() / 4];
-        for (token, word) in block.iter_mut().zip(words.chunks_exact(4)) {
-            *token = u32::from_le_bytes(word.try_into().expect("four bytes"));
+        for (token, word) in block.iter_mut().zip(words.as_chunks::<4>().0) {
+            *token = u32::from_le_bytes(*word);
         }
         sink.tokens(block)?;
     }
@@ -470,7 +470,7 @@ pub fn decode(bytes: &[u8], sink: &mut impl Sink) -> Result<()> {
         sink.component(&c.with_chunks(chunks.len()))?;
         for encoded in chunks.0.chunks(PAYLOAD_BYTES * PAYLOAD_BLOCK) {
             let block = &mut block[..encoded.len() / PAYLOAD_BYTES];
-            for (p, bytes) in block.iter_mut().zip(encoded.chunks_exact(PAYLOAD_BYTES)) {
+            for (p, bytes) in block.iter_mut().zip(encoded.as_chunks::<PAYLOAD_BYTES>().0) {
                 *p = payload(bytes);
             }
             sink.chunks(block)?;
@@ -547,7 +547,7 @@ pub fn encode<'o>(
     w.blob(input);
     w.number(tokens.len() as u64, 4);
     let token_bytes = &mut w.bytes[w.at..w.at + 4 * tokens.len()];
-    for (word, token) in token_bytes.chunks_exact_mut(4).zip(tokens) {
+    for (word, token) in token_bytes.as_chunks_mut::<4>().0.iter_mut().zip(tokens) {
         word.copy_from_slice(&token.to_le_bytes());
     }
     w.at += 4 * tokens.len();
@@ -671,7 +671,7 @@ mod tests {
             };
             let rows = tokens as u64;
             let tail = |n: u64, bytes: u64| {
-                (rows % chunk != 0).then_some(Payload { file: id(n), bytes, checksum: 5 })
+                (!rows.is_multiple_of(chunk)).then_some(Payload { file: id(n), bytes, checksum: 5 })
             };
             f.chunks.push(
                 (0..rows / chunk)
