@@ -55,11 +55,24 @@ constexpr int mmvq_moe_group_ints(int tokens, int experts_used) {
   return tokens * experts_used * (tokens + 1) + 2 * (tokens * experts_used + 1);
 }
 
+// A one-token gated launch can also write the down projection's input: the
+// SwiGLU rows quantized in expert order, as quantize_row_q8_1_by_expert_hip
+// writes them (sorted ids and slot of each rank included). The last block to
+// finish a 32-row group quantizes it; counters (rows / 32 per slot, zeroed)
+// are left zero again.
+struct MoeDownQ8 {
+  block_q8_1* y{nullptr};
+  int32_t* sorted_ids{nullptr};
+  int32_t* slot_of_rank{nullptr};
+  uint32_t* counters{nullptr};
+  int y_stride{0};  ///< blocks per quantized row
+};
+
 void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                            const block_q8_1* input, const int32_t* ids,
                            int32_t* groups, float* output, int k, int rows,
                            int tokens, int experts_used, int input_stride,
-                           hipStream_t stream);
+                           hipStream_t stream, MoeDownQ8 down_q8 = {});
 
 // Rows over MMVQ_MAX_BATCH_SIZE: experts shared by 2..8 rows read their
 // weights once; experts a single row uses take one wave32 per four rows. Both

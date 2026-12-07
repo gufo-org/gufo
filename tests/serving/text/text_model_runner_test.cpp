@@ -28,6 +28,7 @@
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
+#include "tests/runtime/constraint/typed_tagged_syntax.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
 #include "tests/support/temporary_directory.hpp"
 
@@ -989,10 +990,16 @@ void TestServerInstructionsAreFraming() {
   using namespace gufo::tokenization;
   class ConstraintRunner final : public FakeRunner {
   public:
-    explicit ConstraintRunner(gufo::sampling::JsonConstraint::ToolFormat format)
-        : FakeRunner(std::make_shared<FakeStats>()), format_(format) {}
+    explicit ConstraintRunner(gufo::sampling::JsonConstraint::ToolFormat format,
+                              std::string dialect = {})
+        : FakeRunner(std::make_shared<FakeStats>()),
+          format_(format),
+          dialect_(std::move(dialect)) {}
     gufo::sampling::JsonConstraint::ToolFormat ToolFormat() const override {
       return format_;
+    }
+    std::string ToolDialectId() const override {
+      return dialect_.empty() ? FakeRunner::ToolDialectId() : dialect_;
     }
     std::shared_ptr<const gufo::sampling::ConstraintVocabulary>
     BuildConstraintVocabulary() const override {
@@ -1005,6 +1012,7 @@ void TestServerInstructionsAreFraming() {
 
   private:
     gufo::sampling::JsonConstraint::ToolFormat format_;
+    std::string dialect_;
   };
   // Only runners without a native call syntax use the JSON envelope and its
   // instruction; a native runner never switches syntax for a schema (#383).
@@ -1012,10 +1020,27 @@ void TestServerInstructionsAreFraming() {
       gufo::sampling::JsonConstraint::ToolFormat::kJson);
   const ConstraintRunner native_runner(
       gufo::sampling::JsonConstraint::ToolFormat::kQwen);
-  for (const auto format :
-       {gufo::sampling::JsonConstraint::ToolFormat::kQwen,
-        gufo::sampling::JsonConstraint::ToolFormat::kDeepSeek}) {
-    const ConstraintRunner plain_runner(format);
+  // The typed-tagged block shape reaches runners as a provider dialect, which
+  // reports no built-in format.
+  gufo::ext::RegisterToolDialect({
+      .markers = {"<｜DSML｜tool_calls>"},
+      .scan_tool_calls = [](std::string_view, std::span<const std::string_view>,
+                            std::vector<gufo::ext::ScannedToolCall>*,
+                            std::vector<std::pair<std::size_t, std::size_t>>*,
+                            bool) {},
+      .id = "typed-tagged-block",
+      .syntax = gufo::sampling::test::TypedTaggedBlockSyntax(),
+  });
+  for (const std::string dialect : {"qwen", "typed-tagged-block"}) {
+    const bool qwen = dialect == "qwen";
+    const auto format =
+        qwen ? std::optional(gufo::sampling::JsonConstraint::ToolFormat::kQwen)
+             : std::nullopt;
+    const ConstraintRunner plain_runner(
+        format.value_or(gufo::sampling::JsonConstraint::ToolFormat::kJson),
+        qwen ? std::string() : dialect);
+    Expect(plain_runner.ToolDialectId() == dialect,
+           "the runner publishes its dialect identity");
     for (const bool json : {false, true}) {
       ChatRequest request;
       if (json)
@@ -1025,9 +1050,11 @@ void TestServerInstructionsAreFraming() {
             false);
       gufo::sampling::SamplingConfig sampling;
       std::optional<gufo::sampling::JsonConstraint::ToolFormat> observed;
+      std::string observed_dialect;
       const auto constrained = gufo::server::ConstrainChatRequest(
-          request, plain_runner, &sampling, &observed);
-      Expect(observed == format && constrained.has_value() == json,
+          request, plain_runner, &sampling, &observed, &observed_dialect);
+      Expect(observed == format && observed_dialect == dialect &&
+                 constrained.has_value() == json,
              "plain and JSON answers retain the native output dialect");
     }
   }

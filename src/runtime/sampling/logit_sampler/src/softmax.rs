@@ -63,7 +63,7 @@ fn coarse_exp(x: f32) -> f32 {
 fn lane_sum(terms: &[f32; SKIP_BLOCK]) -> f64 {
     const LANES: usize = 8;
     let mut lanes = [0.0f32; LANES];
-    for chunk in terms.chunks_exact(LANES) {
+    for chunk in terms.as_chunks::<LANES>().0 {
         for (lane, &term) in lanes.iter_mut().zip(chunk) {
             *lane += term;
         }
@@ -145,20 +145,20 @@ impl LogitRow<'_> {
                 continue;
             }
             let (begin, end) = block_range(block, self.logits.len());
-            if !self.scalar_block[block] {
-                if let Ok(values) = <&[f32; SKIP_BLOCK]>::try_from(&self.logits[begin..end]) {
-                    if (block_max - self.maximum) / f64::from(temperature) < SKIP_EXPONENT {
-                        skipped += 1;
-                        continue;
-                    }
-                    let estimate = block_sum(values, maximum, inverse, coarse_exp);
-                    if estimate <= COARSE_BLOCK_LIMIT {
-                        coarse += estimate;
-                    } else {
-                        accurate += block_sum(values, maximum, inverse, accurate_exp);
-                    }
+            if !self.scalar_block[block]
+                && let Ok(values) = <&[f32; SKIP_BLOCK]>::try_from(&self.logits[begin..end])
+            {
+                if (block_max - self.maximum) / f64::from(temperature) < SKIP_EXPONENT {
+                    skipped += 1;
                     continue;
                 }
+                let estimate = block_sum(values, maximum, inverse, coarse_exp);
+                if estimate <= COARSE_BLOCK_LIMIT {
+                    coarse += estimate;
+                } else {
+                    accurate += block_sum(values, maximum, inverse, accurate_exp);
+                }
+                continue;
             }
             for (index, &logit) in (begin..end).zip(&self.logits[begin..end]) {
                 if logit.is_finite() {

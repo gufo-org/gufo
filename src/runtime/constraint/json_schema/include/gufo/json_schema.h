@@ -92,6 +92,8 @@ typedef struct GufoJsonSchemaRegexTables {
   /* distance[state]: the fewest codepoints to an accepting state, or
      UINT32_MAX. */
   const uint32_t* distance;
+  /* Set when a live state also accepts a suffix longer than its distance. */
+  const uint8_t* longer;
   /* The distinct successors of each state, dead ones included:
      successors[successor_offsets[s], successor_offsets[s + 1]). */
   const uint32_t* successor_offsets;

@@ -210,6 +210,7 @@ public:
   struct StateTicket {
     std::size_t tokens{0};
     mem::StateReservation reservation;
+    std::shared_ptr<void> pinned_slot;
   };
   /// Runs a restore's copies, possibly on another thread, told how long they
   /// would stop the calling thread; see cache::RestoreCopyRunner.
@@ -260,7 +261,8 @@ public:
   /// in flight.
   [[nodiscard]] std::optional<StateTicket> ReserveState(
       std::size_t tokens, std::span<const TextRunnerToken> prompt,
-      const TextPromptContext* context);
+      const TextPromptContext* context, bool reuse_prompt = true,
+      std::size_t cache_prefix_tokens = static_cast<std::size_t>(-1));
   /// Raises a running request's claim to `tokens`, reclaiming idle
   /// sessions' state when short. False when it does not fit now.
   [[nodiscard]] bool ExtendState(Request& request, std::size_t tokens);
@@ -285,12 +287,14 @@ public:
   [[nodiscard]] std::optional<TextPendingPublication> PendingPublication(
       std::span<const TextRunnerToken> prompt, const TextPromptContext* context,
       std::uint64_t checkpoint_id = 0) const;
-  /// When a text-only prompt repeats an idle live frontier's text, uses that
-  /// frontier's tokens for it, so a different split of a previous answer does
-  /// not lose the frontier (#1154). Moves `cache_prefix_tokens` with the
-  /// rewrite. `chat_template` allows whitespace the template trimmed from
-  /// the edges of a reply.
+  /// When a prompt repeats an idle live frontier's text, uses that frontier's
+  /// tokens for it, so a different split of a previous answer does not lose
+  /// the frontier (#1154). Moves `cache_prefix_tokens` with the rewrite, and
+  /// image positions through `TextPromptContext::Realigned` (#1539).
+  /// `chat_template` allows whitespace the template trimmed from the edges of
+  /// a reply.
   bool AlignToLiveFrontier(std::vector<TextRunnerToken>& prompt,
+                           std::shared_ptr<const TextPromptContext>& context,
                            std::size_t& cache_prefix_tokens,
                            bool chat_template) const;
 

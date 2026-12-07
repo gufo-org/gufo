@@ -291,7 +291,7 @@ pub fn looks_like_audio(base64: &str) -> bool {
         return false;
     };
     let mut head = [0u8; 12];
-    for (group, out) in digits.chunks_exact(4).zip(head.chunks_exact_mut(3)) {
+    for (group, out) in digits.as_chunks::<4>().0.iter().zip(head.as_chunks_mut::<3>().0) {
         let mut bits = 0u32;
         for &byte in group {
             let Some(digit) = digit(byte) else {

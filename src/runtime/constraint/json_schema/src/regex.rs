@@ -689,7 +689,7 @@ impl<'a> Parser<'a> {
                     _ => atom.atom = self.e.chars(Chars::single(cp))?,
                 }
                 let quantifier = self.peek();
-                if [b'*', b'+', b'?', b'{'].map(u32::from).contains(&quantifier) {
+                if b"*+?{".map(u32::from).contains(&quantifier) {
                     self.position += 1;
                     let mut repeated = Syntax::new(SyntaxKind::Repeat);
                     repeated.low = Id::from(quantifier == u32::from(b'+'));
@@ -787,6 +787,8 @@ pub struct Dfa {
     pub accepting: Vec<u8>,
     /// The fewest codepoints to an accepting state, or `DEAD`.
     pub distance: Vec<Id>,
+    /// Whether an accepting continuation longer than the shortest exists.
+    pub longer: Vec<u8>,
     /// The distinct successors of each state, before pruning dead ones:
     /// `successors[successor_offsets[s]..successor_offsets[s + 1]]`.
     pub successor_offsets: Vec<Id>,
@@ -913,11 +915,29 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
         successors[begin..].sort_unstable();
         successor_offsets.push(successors.len() as Id);
     }
+    // A longer accepting walk must use an edge that doesn't decrease
+    // distance by one. Collect those edges' sources during the distance
+    // traversal, then mark every state that can reach one.
+    let mut longer = vec![0; count];
+    let mut detours = Vec::new();
     while let Some(state) = queue.pop_front() {
-        for &previous in &predecessors[state as usize] {
-            if distance[previous as usize] == DEAD {
-                distance[previous as usize] = distance[state as usize] + 1;
-                queue.push_back(previous);
+        let via = distance[state as usize] + 1;
+        for &parent in &predecessors[state as usize] {
+            let p = parent as usize;
+            if distance[p] == DEAD {
+                distance[p] = via;
+                queue.push_back(parent);
+            } else if via > distance[p] && longer[p] == 0 {
+                longer[p] = 1;
+                detours.push(parent);
+            }
+        }
+    }
+    while let Some(state) = detours.pop() {
+        for &parent in &predecessors[state as usize] {
+            if longer[parent as usize] == 0 {
+                longer[parent as usize] = 1;
+                detours.push(parent);
             }
         }
     }
@@ -932,6 +952,7 @@ pub fn compile(patterns: &[&[u8]], maximum: Id, sets: &mut dyn UnicodeSets) -> R
         next,
         accepting,
         distance,
+        longer,
         successor_offsets,
         successors,
         maximum_suffix,

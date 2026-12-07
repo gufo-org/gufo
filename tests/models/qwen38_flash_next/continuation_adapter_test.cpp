@@ -1151,7 +1151,7 @@ void CheckPeerGraphCapture(const std::shared_ptr<qfn::Model>& model) {
   for (std::size_t i = 0; i < adapter.Components().size(); ++i) {
     const auto& bytes = checkpoint->bytes[i];
     if (adapter.Components()[i].row_bytes != 0 ||
-        bytes.size() != qfn::Dflash2::kWindowBytes)
+        bytes.size() != qfn::Dflash2::WindowBytes(2560))
       continue;
     qfn::Dflash2::WindowHeader header;
     std::memcpy(&header, bytes.data(), sizeof(header));

@@ -31,6 +31,10 @@ struct DeviceTensor {
   std::uint32_t rows{0};
   std::uint32_t experts{1};
   const void* format_state{nullptr};
+  /// A BF16 projection uploaded as F16 rows (UD-Q8_K_XL; see
+  /// Uploader::HalfProjection): the dense F16 WMMA routes take it as they
+  /// take Q8_0 weights, with F16 rows in place of the decoded codes.
+  bool f16_projection{false};
 
   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
   [[nodiscard]] const float* f32() const noexcept {
@@ -38,7 +42,9 @@ struct DeviceTensor {
   }
 };
 
-/// The stage-facing handle of a device weight, and back.
+/// The stage-facing handle of a device weight, and back. `f16_projection`
+/// does not cross it: an F16 projection a stage sets back is read as a plain
+/// F16 tensor (library GEMM, generic GEMV), which is correct but slower.
 [[nodiscard]] inline ext::qwen::qwen4exp::Tensor ToTensor(
     const DeviceTensor& d) noexcept {
   return {d.data, d.type, d.cols, d.rows, d.experts, d.format_state};
@@ -56,21 +62,55 @@ struct DeviceMixer {
   DeviceTensor inject;
 };
 
+/// The heads of a GDN or attention block: all of them on a whole model, or
+/// the local shard when layers partition heads.
+struct MixerHeads {
+  std::uint32_t ssm_k{0};     ///< GDN key heads
+  std::uint32_t ssm_v{0};     ///< GDN value heads
+  std::uint32_t ssm_dim{0};   ///< GDN head width
+  std::uint32_t attn{0};      ///< attention query heads
+  std::uint32_t attn_kv{0};   ///< attention KV heads
+  std::uint32_t attn_dim{0};  ///< attention head width
+
+  [[nodiscard]] static MixerHeads All(const Config& c) noexcept {
+    return {c.ssm_num_k_heads, c.ssm_num_v_heads, c.ssm_head_dim,
+            c.num_heads,       c.num_kv_heads,    c.head_dim};
+  }
+  [[nodiscard]] std::uint32_t SsmKeyDim() const noexcept {
+    return ssm_k * ssm_dim;
+  }
+  [[nodiscard]] std::uint32_t SsmValueDim() const noexcept {
+    return ssm_v * ssm_dim;
+  }
+  [[nodiscard]] std::uint32_t SsmConvChannels() const noexcept {
+    return 2 * SsmKeyDim() + SsmValueDim();
+  }
+  [[nodiscard]] std::uint32_t AttentionQDim() const noexcept {
+    return attn * attn_dim;
+  }
+  [[nodiscard]] std::uint32_t AttentionKvDim() const noexcept {
+    return attn_kv * attn_dim;
+  }
+};
+
 struct DeviceLayer {
   bool linear{false};
+  /// The heads of this layer's GDN or attention block.
+  MixerHeads heads;
   DeviceMixer hc_attn;
   DeviceMixer hc_ffn;
 
   DeviceTensor ssm_qkv, ssm_gate, ssm_conv1d, ssm_dt, ssm_a, ssm_norm, ssm_out;
   /// qkv and gate rows stacked ([hidden -> conv channels + value dim]) when
-  /// both are Q8_0; then ssm_qkv/ssm_gate are empty.
+  /// both are Q8_0, or both BF16 (stacked as F16); then ssm_qkv/ssm_gate are
+  /// empty.
   DeviceTensor ssm_in;
   /// alpha and beta rows stacked: [hidden -> 2 * v_heads] F16.
   DeviceTensor ssm_alpha_beta;
   DeviceTensor attn_q, attn_k, attn_v, attn_out, attn_q_norm, attn_k_norm,
       indexer_q, indexer_k, indexer_q_norm, indexer_k_norm;
-  /// [q|gate ; k ; v] rows stacked when all are Q8_0; then attn_q/k/v are
-  /// empty.
+  /// [q|gate ; k ; v] rows stacked when all are Q8_0, or all BF16 (stacked
+  /// as F16); then attn_q/k/v are empty.
   DeviceTensor attn_qkv;
   DeviceTensor ple_key, ple_value, ple_norm_key, ple_norm_query, ple_norm_conv,
       ple_conv1d;
@@ -182,6 +222,14 @@ public:
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
   const DeviceLayer& mtp() const noexcept { return mtp_; }
+  /// The heads of every trunk layer; the session state of the trunk's GDN and
+  /// attention layers has this geometry.
+  const MixerHeads& trunk_heads() const noexcept { return trunk_heads_; }
+  /// The heads of the draft KV: the MTP block's, or the trunk's when the
+  /// drafter (DFlash2) has no MTP block.
+  const MixerHeads& draft_heads() const noexcept {
+    return has_mtp_ ? mtp_.heads : trunk_heads_;
+  }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
@@ -216,6 +264,7 @@ private:
   std::vector<DeviceLayer> layers_;
   DeviceLayer mtp_;
   bool has_mtp_{false};
+  MixerHeads trunk_heads_;
   std::vector<void*> allocations_;
   std::size_t bytes_{0};
   std::size_t max_half_cols_{1};

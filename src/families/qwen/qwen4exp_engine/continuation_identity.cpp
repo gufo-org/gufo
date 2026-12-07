@@ -23,7 +23,8 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     std::string_view mtp_fingerprint, bool has_mtp, std::uint32_t max_context,
     std::uint32_t max_draft_tokens, std::uint32_t decode_concurrency,
     std::string_view position_policy, std::string_view artifact_scheme,
-    std::string_view draft_scheme) {
+    std::string_view draft_scheme, std::string_view dflash2_fingerprint,
+    std::string_view dflash2_scheme) {
   if (!IsSha256Hex(artifact_fingerprint)) {
     throw std::invalid_argument(std::string(traits.display_name()) +
                                 " disk cache requires an artifact fingerprint");
@@ -32,6 +33,12 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     throw std::invalid_argument(
         std::string(traits.display_name()) +
         " MTP disk cache requires a draft artifact fingerprint");
+  }
+  if (!dflash2_fingerprint.empty() &&
+      (has_mtp || !IsSha256Hex(dflash2_fingerprint))) {
+    throw std::invalid_argument(
+        std::string(traits.display_name()) +
+        " DFlash2 disk cache requires a drafter fingerprint");
   }
   const ContinuationTags tags = traits.continuation_tags();
   const std::string_view template_sha256 =
@@ -56,6 +63,12 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
     identity << "draft_backend=qfn-mtp-v1\n"
              << "draft_artifact_id=" << draft_scheme << ':' << mtp_fingerprint
              << '\n'
+             << "draft_max_tokens=" << max_draft_tokens << '\n'
+             << "draft_cost_concurrency=" << decode_concurrency << '\n';
+  } else if (!dflash2_fingerprint.empty()) {
+    identity << "draft_backend=qfn-dflash2-v1\n"
+             << "draft_artifact_id=" << dflash2_scheme << ':'
+             << dflash2_fingerprint << '\n'
              << "draft_max_tokens=" << max_draft_tokens << '\n'
              << "draft_cost_concurrency=" << decode_concurrency << '\n';
   }

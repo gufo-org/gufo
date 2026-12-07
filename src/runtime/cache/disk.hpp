@@ -425,6 +425,11 @@ public:
   // running worker.
   void ReclaimOrphans();
   void WaitForReclamation();
+  // Optional. Runs after each chunk or private file is unlinked, by any path
+  // (retirement, reclamation), under the store's locks: it must be quick and
+  // must not call back into the store. Set before ReclaimOrphans.
+  void SetRemovalObserver(
+      std::function<void(bool private_file, DiskFileId)> observer);
 #ifdef GUFO_CACHE_TESTING
   void SetCrashHook(std::function<void(DiskPublicationStep)>);
   // Throws if the claim index drifted from a full walk of the tier.

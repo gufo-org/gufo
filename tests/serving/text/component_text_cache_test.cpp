@@ -4339,6 +4339,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
   };
   auto runner = std::make_shared<TextRunner>();
   using Tokens = std::vector<TextRunnerToken>;
+  std::shared_ptr<const TextPromptContext> none;
   // Commits `frontier`, whose reply the model generated from `reply` on.
   const auto commit = [&](ComponentTextCache& cache, const Tokens& frontier,
                           std::size_t reply) {
@@ -4357,13 +4358,13 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     peer->Invalidate();
     Tokens prompt{1, 2, 22, 50, 6};
     std::size_t stable = 0;
-    assert(cache.AlignToLiveFrontier(prompt, stable, 4096, false));
+    assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false));
     assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
     auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true);
     assert(resumed->cached_tokens() == frontier.size());
     resumed->Invalidate();
     Tokens edited{1, 2, 22, 34, 50, 6};
-    assert(!cache.AlignToLiveFrontier(edited, stable, 4096, false));
+    assert(!cache.AlignToLiveFrontier(edited, none, stable, 4096, false));
   }
   {
     // After a restart the frontier is durable only, and its tokens live only
@@ -4383,7 +4384,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     ComponentTextCache cache(runner, 1, 1 << 22, disk);
     Tokens prompt{1, 2, 22, 50, 6};
     std::size_t stable = 0;
-    assert(cache.AlignToLiveFrontier(prompt, stable, 4096, false));
+    assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false));
     assert((prompt == Tokens{1, 2, 20, 21, 50, 6}));
     auto resumed = cache.Acquire(prompt, {}, {}, true, 0, true);
     assert(resumed->restored_from_disk());
@@ -4400,7 +4401,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     commit(cache, Tokens{1, 2, 22, 50, 6, 7}, 5);
     Tokens retry{1, 2, 22, 50, 6};
     std::size_t stable = 0;
-    assert(!cache.AlignToLiveFrontier(retry, stable, 4096, false));
+    assert(!cache.AlignToLiveFrontier(retry, none, stable, 4096, false));
     assert((retry == Tokens{1, 2, 22, 50, 6}) && stable == 0);
   }
   {
@@ -4424,7 +4425,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     // The stable boundary before the user turn moves with the rewrite.
     Tokens retry{1, 2, 22, 50, 6};
     std::size_t stable = 4;
-    assert(cache.AlignToLiveFrontier(retry, stable, 4096, true));
+    assert(cache.AlignToLiveFrontier(retry, none, stable, 4096, true));
     assert(retry == aligned && stable == 5);
     auto again = cache.Acquire(retry, {}, {}, true, stable, true);
     assert(again->cache_hit());
@@ -4432,12 +4433,12 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     // "ský" ends at the same text as the frontier's "sk" "ý".
     retry = {1, 2, 22, 50, 6};
     stable = 3;
-    assert(cache.AlignToLiveFrontier(retry, stable, 4096, true));
+    assert(cache.AlignToLiveFrontier(retry, none, stable, 4096, true));
     assert(retry == aligned && stable == 4);
     // Without that checkpoint a prompt ending inside the frontier stays.
     Tokens shorter{1, 2, 22, 50};
     stable = 0;
-    assert(!cache.AlignToLiveFrontier(shorter, stable, 4096, true));
+    assert(!cache.AlignToLiveFrontier(shorter, none, stable, 4096, true));
     assert((shorter == Tokens{1, 2, 22, 50}));
   }
   {
@@ -4447,7 +4448,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     commit(cache, {1, 40, 42, 50}, 1);
     Tokens prompt{1, 40, 50, 6};
     std::size_t stable = 0;
-    assert(cache.AlignToLiveFrontier(prompt, stable, 4096, true));
+    assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, true));
     const Tokens aligned{1, 40, 42, 50, 6};
     assert(prompt == aligned);
     auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
@@ -4464,7 +4465,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     // The stable boundary after the trimmed edge maps across it.
     Tokens retry{1, 40, 50, 6};
     stable = 3;
-    assert(cache.AlignToLiveFrontier(retry, stable, 4096, true));
+    assert(cache.AlignToLiveFrontier(retry, none, stable, 4096, true));
     assert(retry == aligned && stable == 4);
     auto again = cache.Acquire(retry, {}, {}, true, 0, true);
     assert(again->cache_hit() && again->cached_tokens() == aligned.size());
@@ -4478,7 +4479,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     commit(cache, frontier, reply);
     const auto original = prompt;
     std::size_t stable = 0;
-    if (!cache.AlignToLiveFrontier(prompt, stable, 4096, trimmed)) {
+    if (!cache.AlignToLiveFrontier(prompt, none, stable, 4096, trimmed)) {
       assert(prompt == original && stable == 0);
       return std::nullopt;
     }
@@ -4524,7 +4525,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     commit(cache, {1, 40, 42, 50}, 1);
     Tokens prompt{1, 40, 50, 6};
     std::size_t stable = 0;
-    assert(cache.AlignToLiveFrontier(prompt, stable, 4096, true));
+    assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, true));
     assert((prompt == Tokens{1, 40, 42, 50, 6}));
     auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
     assert(lease->cache_hit() && lease->cached_tokens() == 4);
@@ -4534,7 +4535,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
     runner->adapter->Append(state.slot, tail, tail);
     (void)lease->Commit({}, {}, Tokens{1, 40, 42, 50, 6, 7});
     Tokens next{1, 40, 50, 6, 7, 8};
-    assert(cache.AlignToLiveFrontier(next, stable, 4096, true));
+    assert(cache.AlignToLiveFrontier(next, none, stable, 4096, true));
     assert((next == Tokens{1, 40, 42, 50, 6, 7, 8}));
   }
 
@@ -4545,7 +4546,8 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
                              std::size_t limit = 4096) {
     const auto original = prompt;
     const auto original_stable = stable;
-    const bool aligned = cache.AlignToLiveFrontier(prompt, stable, limit, true);
+    const bool aligned =
+        cache.AlignToLiveFrontier(prompt, none, stable, limit, true);
     return !aligned && prompt == original && stable == original_stable;
   };
   // Already the frontier's own tokens.
@@ -4563,7 +4565,7 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
 
   Tokens prompt{1, 2, 3, 22, 4, 30, 31, 5, 6, 7};
   std::size_t stable = 8;
-  assert(cache.AlignToLiveFrontier(prompt, stable, 4096, true));
+  assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, true));
   assert((prompt == Tokens{1, 2, 3, 20, 21, 4, 32, 33, 5, 6, 7}));
   assert(stable == 9);
   auto lease = cache.Acquire(prompt, {}, {}, true, stable, true);
@@ -4571,8 +4573,274 @@ void RetokenizedAnswerContinuesTheLiveFrontier() {
   // A busy frontier is not offered.
   Tokens busy{1, 2, 3, 22, 4, 30, 31, 5, 6, 7};
   std::size_t busy_stable = 0;
-  assert(!cache.AlignToLiveFrontier(busy, busy_stable, 4096, true));
+  assert(!cache.AlignToLiveFrontier(busy, none, busy_stable, 4096, true));
   lease->Invalidate();
+}
+// Images at token positions: image k is `count` placeholder tokens (60) from
+// `first`, with `pixels` standing for its contents. The identity covers each
+// image's position, as the models' does.
+struct MovableImages final : TextPromptContext {
+  struct Image {
+    std::size_t first, count;
+    std::uint8_t pixels;
+  };
+  std::vector<Image> images;
+  bool movable{true};
+  static std::shared_ptr<MovableImages> Make(std::vector<Image> images,
+                                             bool movable = true) {
+    auto context = std::make_shared<MovableImages>();
+    context->movable = movable;
+    std::vector<std::uint8_t> identity;
+    for (const auto& image : images) {
+      context->cache_prefixes.push_back({image.first, identity});
+      identity.push_back(static_cast<std::uint8_t>(image.first));
+      identity.push_back(image.pixels);
+    }
+    context->cache_identity = identity;
+    context->images = std::move(images);
+    return context;
+  }
+  std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> tokens, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override {
+    if (!movable)
+      return nullptr;
+    auto moved = images;
+    std::size_t from = common;
+    for (auto& image : moved) {
+      if (image.first >= seam) {
+        image.first = image.first - seam + aligned_seam;
+      } else if (image.first >= common && image.first + image.count <= seam) {
+        const auto at = ext::FindPlaceholderRun(tokens.first(aligned_seam),
+                                                from, 60, image.count);
+        if (!at)
+          return nullptr;
+        image.first = *at;
+        from = *at + image.count;
+      } else if (image.first + image.count > common) {
+        return nullptr;
+      }
+    }
+    return Make(std::move(moved));
+  }
+};
+// #1539: the replayed answer re-tokenizes as in #1154, and the prompt carries
+// images. Images after the replaced tokens move with the rewrite; those the
+// frontier ran must be the same ones.
+void RetokenizedAnswerMovesLaterImages() {
+  static const std::map<TextRunnerToken, std::string> pieces{
+      {20, "sk"},
+      {21, "\xC3\xBD"},
+      {22, "sk\xC3\xBD"},
+      {42, "\n\n"},
+      {50, "<|im_end|>"}};
+  class TextRunner final : public Runner {
+  public:
+    std::vector<TextRunnerToken> Tokenize(
+        std::string_view text) const override {
+      for (const auto& [token, piece] : pieces)
+        if (piece == text)
+          return {token};
+      return {};
+    }
+    std::string Decode(std::span<const TextRunnerToken> tokens) const override {
+      std::string text;
+      for (const auto token : tokens) {
+        const auto found = pieces.find(token);
+        text += found != pieces.end() ? found->second
+                                      : "<" + std::to_string(token) + ">";
+      }
+      return text;
+    }
+  };
+  using Tokens = std::vector<TextRunnerToken>;
+  using Context = std::shared_ptr<const TextPromptContext>;
+  using Image = MovableImages::Image;
+  auto runner = std::make_shared<TextRunner>();
+  // Commits `frontier`, whose reply the model generated from `reply` on.
+  const auto commit = [&](ComponentTextCache& cache, const Tokens& frontier,
+                          std::size_t reply, Context context) {
+    const Tokens prompt(frontier.begin(), frontier.begin() + reply);
+    auto lease = cache.Acquire(prompt, {}, std::move(context), true, 0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(prompt.size());
+    runner->adapter->Append(state.slot, frontier, frontier);
+    (void)lease->Commit({}, {}, frontier);
+  };
+  // The live frontier's tokens the aligned prompt resumes, or nothing.
+  const auto resume = [&](const Tokens& frontier, std::size_t reply,
+                          Context frontier_context, Tokens prompt,
+                          Context context, const Tokens& aligned,
+                          std::vector<Image> moved) -> std::optional<size_t> {
+    ComponentTextCache cache(runner, 1, 0, {}, false, 0, false);
+    commit(cache, frontier, reply, std::move(frontier_context));
+    const auto original = prompt;
+    const auto original_context = context;
+    std::size_t stable = 0;
+    if (!cache.AlignToLiveFrontier(prompt, context, stable, 4096, true)) {
+      assert(prompt == original && context == original_context);
+      return std::nullopt;
+    }
+    assert(prompt == aligned);
+    const auto* images = dynamic_cast<const MovableImages*>(context.get());
+    assert(images && images->images.size() == moved.size());
+    for (std::size_t i = 0; i < moved.size(); ++i)
+      assert(images->images[i].first == moved[i].first &&
+             images->images[i].pixels == moved[i].pixels);
+    auto lease = cache.Acquire(prompt, {}, context, true, 0, true);
+    const auto cached = lease->cached_tokens();
+    lease->Invalidate();
+    return cached;
+  };
+  // A text-only frontier, then the session's first image.
+  assert(resume({1, 2, 20, 21, 50}, 2, nullptr, {1, 2, 22, 50, 6, 60, 60, 7},
+                MovableImages::Make({{5, 2, 9}}),
+                {1, 2, 20, 21, 50, 6, 60, 60, 7}, {{6, 2, 9}}) == 5);
+  // A frontier with an image, then a second one.
+  const Tokens imaged{1, 60, 60, 2, 20, 21, 50};
+  assert(resume(imaged, 4, MovableImages::Make({{1, 2, 9}}),
+                {1, 60, 60, 2, 22, 50, 6, 60, 60, 7},
+                MovableImages::Make({{1, 2, 9}, {6, 2, 8}}),
+                {1, 60, 60, 2, 20, 21, 50, 6, 60, 60, 7},
+                {{1, 2, 9}, {7, 2, 8}}) == imaged.size());
+  // The turn after: the frontier kept the aligned tokens and the image it ran,
+  // and the next prompt re-tokenizes the reply before that image again.
+  const Tokens after{1, 2, 20, 21, 50, 6, 60, 60, 7, 9};
+  assert(resume(after, 9, MovableImages::Make({{6, 2, 9}}),
+                {1, 2, 22, 50, 6, 60, 60, 7, 9, 11, 60, 60},
+                MovableImages::Make({{5, 2, 9}, {10, 2, 8}}),
+                {1, 2, 20, 21, 50, 6, 60, 60, 7, 9, 11, 60, 60},
+                {{6, 2, 9}, {11, 2, 8}}) == after.size());
+  // Not when that image's pixels differ from the frontier's.
+  assert(!resume(after, 9, MovableImages::Make({{6, 2, 9}}),
+                 {1, 2, 22, 50, 6, 60, 60, 7, 9, 11},
+                 MovableImages::Make({{5, 2, 7}}), {}, {}));
+  // The frontier ran other pixels at the same placeholders.
+  assert(!resume(imaged, 4, MovableImages::Make({{1, 2, 7}}),
+                 {1, 60, 60, 2, 22, 50, 6}, MovableImages::Make({{1, 2, 9}}),
+                 {}, {}));
+  // A context that cannot move its images keeps the rendered tokens.
+  assert(!resume({1, 2, 20, 21, 50}, 2, nullptr, {1, 2, 22, 50, 6, 60, 60, 7},
+                 MovableImages::Make({{5, 2, 9}}, false), {}, {}));
+  // The frontier's session went to another request, as a cancelled stream's
+  // continuation takes it: the frontier is retained in RAM only, with the
+  // identity of the image it ran.
+  for (const std::uint8_t pixels : {std::uint8_t{9}, std::uint8_t{7}}) {
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    commit(cache, after, 9, MovableImages::Make({{6, 2, 9}}));
+    auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+    peer->Invalidate();
+    Tokens prompt{1, 2, 22, 50, 6, 60, 60, 7, 9, 11, 60, 60};
+    Context context = MovableImages::Make({{5, 2, pixels}, {10, 2, 8}});
+    std::size_t stable = 0;
+    const bool aligned =
+        cache.AlignToLiveFrontier(prompt, context, stable, 4096, true);
+    // Not when the frontier ran other pixels.
+    assert(aligned == (pixels == 9));
+    if (!aligned)
+      continue;
+    assert((prompt == Tokens{1, 2, 20, 21, 50, 6, 60, 60, 7, 9, 11, 60, 60}));
+    auto lease = cache.Acquire(prompt, {}, context, true, 0, true);
+    assert(lease->cached_tokens() == after.size());
+    lease->Invalidate();
+  }
+  // A turn branched off the frontier, as a stream the client cancelled to
+  // send the next turn does: the live frontier now ends in other text, and
+  // the retained one ends in whitespace the template trimmed from the reply,
+  // which only a live frontier's reply edges allow. The checkpoint of the
+  // aligned image prompt still serves a re-tokenization.
+  for (const std::uint8_t pixels : {std::uint8_t{9}, std::uint8_t{7}}) {
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    const Tokens image_prompt(after.begin(), after.begin() + 9);
+    const Tokens trimmed{1, 2, 20, 21, 50, 6, 60, 60, 7, 9, 42};
+    const Context image_context = MovableImages::Make({{6, 2, 9}});
+    auto lease = cache.Acquire(image_prompt, {}, image_context, true, 0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(image_prompt.size());
+    runner->adapter->Append(state.slot, image_prompt, image_prompt);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), image_prompt.size(),
+                                     false, SnapshotPurpose::kRetry,
+                                     image_prompt));
+    assert(lease->PublishSnapshot(image_prompt, lease->Capture(), false));
+    runner->adapter->Append(state.slot, Tokens{9, 42}, Tokens{9, 42});
+    (void)lease->Commit({}, {}, trimmed);
+    // The branch: another user turn (13) and its cancelled reply (14).
+    Tokens branch = trimmed;
+    branch.push_back(13);
+    auto next = cache.Acquire(branch, {}, image_context, true, 0, true);
+    assert(next->cached_tokens() == trimmed.size());
+    auto& next_state = dynamic_cast<State&>(next->state());
+    next->PreparePrefill(branch.size());
+    runner->adapter->Append(next_state.slot, Tokens{13, 14}, Tokens{13, 14});
+    branch.push_back(14);
+    (void)next->Commit({}, {}, branch);
+    Tokens prompt{1, 2, 22, 50, 6, 60, 60, 7, 9, 11};
+    Context context = MovableImages::Make({{5, 2, pixels}});
+    std::size_t stable = 0;
+    const bool aligned =
+        cache.AlignToLiveFrontier(prompt, context, stable, 4096, true);
+    // Not when the checkpoint ran other pixels.
+    assert(aligned == (pixels == 9));
+    if (!aligned)
+      continue;
+    assert((prompt == Tokens{1, 2, 20, 21, 50, 6, 60, 60, 7, 9, 42, 11}));
+    auto resumed = cache.Acquire(prompt, {}, context, true, 0, true);
+    assert(resumed->cached_tokens() == trimmed.size());
+    resumed->Invalidate();
+  }
+  // Prefill stopped before the request's first image, as a cancel retaining
+  // partial prefill does: the frontier ran no image, so a text-only follow-up
+  // resumes it as it would without the image (#1725).
+  for (const bool image : {false, true}) {
+    ComponentTextCache cache(runner, 1, 0, {}, false, 0, false);
+    const Tokens prefix{1, 2, 20, 21, 50};
+    Tokens full = prefix;
+    full.insert(full.end(), {6, 60, 60, 7});
+    auto lease = cache.Acquire(
+        full, {}, image ? MovableImages::Make({{6, 2, 9}}) : nullptr, true, 0,
+        true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(prefix.size());
+    runner->adapter->Append(state.slot, prefix, prefix);
+    (void)lease->Commit({}, {}, prefix);
+    Tokens follow = prefix;
+    follow.push_back(8);
+    auto resumed = cache.Acquire(follow, {}, nullptr, true, 0, true);
+    assert(resumed->cached_tokens() == prefix.size());
+    resumed->Invalidate();
+  }
+  // A re-tokenized prompt ending inside a live frontier, where the frontier's
+  // later image turn began: the retry checkpoint there serves it, whatever
+  // image the frontier ran after it (#1725).
+  for (const bool image : {false, true}) {
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    const Tokens split{1, 2, 20, 21, 50, 6}, rest{60, 60, 7};
+    Tokens extended = split;
+    extended.insert(extended.end(), rest.begin(), rest.end());
+    auto lease = cache.Acquire(
+        extended, {}, image ? MovableImages::Make({{6, 2, 9}}) : nullptr, true,
+        0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(split.size());
+    runner->adapter->Append(state.slot, split, split);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), split.size(), false,
+                                     SnapshotPurpose::kRetry, split));
+    assert(lease->PublishSnapshot(split, lease->Capture(), false));
+    lease->PreparePrefill(extended.size());
+    runner->adapter->Append(state.slot, rest, rest);
+    runner->adapter->Append(state.slot, Tokens{8}, Tokens{8});
+    extended.push_back(8);
+    (void)lease->Commit({}, {}, extended);
+    assert(cache.CachedPrefixTokens(split, nullptr) == split.size());
+    Tokens retry{1, 2, 22, 50, 6};
+    Context context;
+    std::size_t stable = 0;
+    assert(cache.AlignToLiveFrontier(retry, context, stable, 4096, true));
+    assert(retry == split);
+    auto resumed = cache.Acquire(retry, {}, context, true, 0, true);
+    assert(resumed->cached_tokens() == split.size());
+    resumed->Invalidate();
+  }
 }
 // Disk metadata admission is independent of the RAM and disk budgets.
 // Account for a fully committed disk-capture pool without allocating its bytes.
@@ -6511,6 +6779,128 @@ void RamBudgetBelowContextWarns() {
         std::to_string(per_token) + " needed_bytes=" + std::to_string(needed)));
   }
 }
+// Continuing a live frontier that already holds over half of the shared state
+// cap reserves only the incremental growth, pins that slot against reclaim and
+// cold assignment until Acquire takes it, releases the pin if cancelled before
+// Acquire, and reclaims the frontier when reuse is disabled (#1673).
+void SharedStateReserveCreditsContinuedFrontier() {
+  constexpr std::size_t kPage = mem::kPageBytes;
+  static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
+                                           .rows = 8000};
+  class SharedRunner final : public Runner {
+  public:
+    mutable std::mutex mutex;
+    mutable std::map<const cache::Slot*, std::shared_ptr<mem::StateAccount>>
+        accounts;
+    TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = Runner::Descriptor();
+      descriptor.max_context = 8000;
+      return descriptor;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      const std::lock_guard lock(mutex);
+      auto& account = accounts[&slot];
+      if (!account) {
+        account = std::make_shared<mem::StateAccount>();
+        account->AddRegion(kShape, 1, [raw = account.get()](std::size_t rows) {
+          const auto keep = mem::RegionPageBytes(kShape, rows);
+          if (raw->mapped_bytes() > keep)
+            raw->OnUnmap(raw->mapped_bytes() - keep);
+        });
+      }
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+
+  auto& ledger = mem::StateLedger::Process();
+  assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+  ledger.SetPromiseCap(8 * kPage);
+  {
+    auto runner = std::make_shared<SharedRunner>();
+    ComponentTextCache cache(runner, 2, 0, std::nullopt, false, 0, false);
+    assert(cache.shared_state());
+
+    std::vector<TextRunnerToken> turn1(5000);
+    std::iota(turn1.begin(), turn1.end(), 100);
+    {
+      auto claim1 = cache.ReserveState(5 * kPage, turn1, nullptr);
+      assert(claim1);
+      auto lease1 =
+          cache.Acquire(turn1, {}, {}, true, 0, true, false, turn1.size(),
+                        &claim1->reservation, {}, 0, &claim1->pinned_slot);
+      assert(lease1);
+      auto& state1 = dynamic_cast<State&>(lease1->state());
+      runner->adapter->Append(state1.slot, turn1, turn1);
+      assert(state1.account->OnMap(5 * kPage));
+      (void)lease1->Commit(turn1, {}, turn1);
+    }
+    // Idle live frontier holds 5 pages; only 3 pages remain chargeable.
+    assert(ledger.ChargeableBytes() == 3 * kPage);
+
+    std::vector<TextRunnerToken> turn2 = turn1;
+    for (int i = 0; i < 1500; ++i)
+      turn2.push_back(10000 + i);
+    // 7 pages needed total, with 5 already on the frontier, reserves 2 pages.
+    {
+      auto cancelled_claim = cache.ReserveState(7 * kPage, turn2, nullptr);
+      assert(cancelled_claim && cancelled_claim->pinned_slot);
+      assert(cancelled_claim->reservation.bytes() == 2 * kPage);
+      assert(ledger.ChargeableBytes() == kPage);
+      // While pinned, neither ReclaimableStateBytes nor ReclaimState for
+      // another prompt may touch the frontier.
+      std::vector<TextRunnerToken> cold(4000, 99);
+      assert(cache.ReclaimableStateBytes() == 0);
+      assert(!cache.ReclaimState(4 * kPage, cold, nullptr));
+      // Dropping the ticket (as on pre-Acquire cancellation) unpins the slot
+      // and returns the incremental 2 pages.
+    }
+    assert(ledger.ChargeableBytes() == 3 * kPage);
+    assert(cache.ReclaimableStateBytes() == 5 * kPage);
+
+    // Admitting turn2 reuses the 5,000-token live frontier without reclaiming.
+    auto claim2 = cache.ReserveState(7 * kPage, turn2, nullptr);
+    assert(claim2 && claim2->pinned_slot);
+    // A concurrent short cold acquire while turn2's ticket is pinned takes the
+    // second slot instead of stealing slot 0.
+    {
+      std::vector<TextRunnerToken> short_cold{777, 778};
+      auto side_claim = cache.ReserveState(kPage, short_cold, nullptr);
+      assert(side_claim && !side_claim->pinned_slot);
+      auto side_lease = cache.Acquire(
+          short_cold, {}, {}, true, 0, true, false, short_cold.size(),
+          &side_claim->reservation, {}, 0, &side_claim->pinned_slot);
+      assert(side_lease && side_lease->cached_tokens() == 0);
+      (void)side_lease->Commit(short_cold, {}, short_cold);
+    }
+    auto lease2 =
+        cache.Acquire(turn2, {}, {}, true, 0, true, false, 7000,
+                      &claim2->reservation, {}, 0, &claim2->pinned_slot);
+    assert(lease2 && lease2->cached_tokens() == turn1.size());
+    auto& state2 = dynamic_cast<State&>(lease2->state());
+    assert(state2.account->charged_bytes() == 7 * kPage);
+    const std::span<const TextRunnerToken> tail(turn2.data() + turn1.size(),
+                                                turn2.size() - turn1.size());
+    runner->adapter->Append(state2.slot, tail, turn2);
+    assert(state2.account->OnMap(2 * kPage));
+    (void)lease2->Commit(turn2, {}, turn2);
+    lease2.reset();
+
+    // With reuse=false on the same prefix, ReserveState does not protect the
+    // unused frontier and reclaims it so the 7-page uncached request fits.
+    auto uncached_claim =
+        cache.ReserveState(7 * kPage, turn2, nullptr, {}, /*reuse=*/false);
+    assert(uncached_claim && !uncached_claim->pinned_slot);
+    auto uncached_lease = cache.Acquire(
+        turn2, {}, {}, /*reuse=*/false, 0, true, false, 7000,
+        &uncached_claim->reservation, {}, 0, &uncached_claim->pinned_slot);
+    assert(uncached_lease && uncached_lease->cached_tokens() == 0);
+  }
+  assert(ledger.ChargedBytes() == 0);
+  ledger.SetPromiseCap(0);
+}
 int main() {
   TransferProviderCompatibility();
   SharedStateReclaimWaitsForDiskWrites();
@@ -6611,8 +7001,10 @@ int main() {
   RamBudgetBelowContextWarns();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();
   RetokenizedAnswerContinuesTheLiveFrontier();
+  RetokenizedAnswerMovesLaterImages();
   RamCacheOffWithDiskCommitsOnlyStagingBacking();
   HostBelowReserveRefusesUnlessRamCacheOff();
   TrimmedRamBudgetIsReported();
   RamCacheOffRefusesCapturesWithinTheDiskStep();
+  SharedStateReserveCreditsContinuedFrontier();
 }

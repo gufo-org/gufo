@@ -570,7 +570,6 @@ std::optional<HttpResponse> DecodeFragment(GufoChatApi api,
     names.push_back({Bytes(tool.name), tool.name.size()});
   const GufoChatDefaults defaults{
       .model_id = {},
-      .require_model = 1,
       .reasoning = ToC(chat->reasoning),
       .tool_names = names.data(),
       .tool_name_count = names.size(),
@@ -623,14 +622,12 @@ ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
 
 std::optional<HttpResponse> DecodeChatRequest(
     ChatApi api, std::string_view body,
-    const ChatDecodeEnvironment& environment, bool require_model,
-    DecodedChatRequest* output) {
+    const ChatDecodeEnvironment& environment, DecodedChatRequest* output) {
   core::ImageReadBudget budget;
   budget.accepts_images = environment.accepts_images;
   Decoder decoder(environment, budget);
   const GufoChatDefaults defaults{
       .model_id = {Bytes(environment.model_id), environment.model_id.size()},
-      .require_model = static_cast<std::uint8_t>(require_model ? 1 : 0),
       .reasoning = ToC(environment.reasoning_defaults),
       .tool_names = nullptr,
       .tool_name_count = 0,
@@ -661,7 +658,6 @@ bool DecodeResponseItem(const json::Value& item,
   Decoder decoder(FragmentEnvironment(), budget);
   const GufoChatDefaults defaults{
       .model_id = {},
-      .require_model = 1,
       .reasoning = ToC(ReasoningOptions{}),
       .tool_names = nullptr,
       .tool_name_count = 0,

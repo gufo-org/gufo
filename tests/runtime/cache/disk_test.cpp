@@ -1643,6 +1643,70 @@ void DoubleBufferedStreamWriteAndEmptySourceInheritance() {
          child_desc->Manifest().components[0].chunks[0].checksum ==
              expected_crc);
 }
+void RemovalObserverNotifiedOnRetireAndReclaim() {
+  Directory directory;
+  const std::vector<std::uint8_t> chunk(8, 0x33);
+  const std::array<std::uint8_t, 16> priv{7};
+  std::vector<std::pair<bool, DiskFileId>> removed;
+  {
+    DiskStore store(ledger, directory.path, 1ULL << 30);
+    bool should_throw = false;
+    store.SetRemovalObserver([&](bool private_file, DiskFileId id) {
+      removed.emplace_back(private_file, id);
+      if (should_throw)
+        throw std::runtime_error("observer failure must not abort unlink");
+    });
+    auto m1 = Manifest();
+    m1.checkpoint = {30};
+    m1.tokens.resize(2);
+    m1.components[0].chunks[0] = {Id(200), chunk.size(), DiskChecksum(chunk)};
+    m1.components[0].tail.reset();
+    m1.components[0].position.valid_rows = 2;
+    m1.components[1].position.valid_rows = 2;
+    m1.components[1].private_state =
+        DiskPayload{Id(201), priv.size(), DiskChecksum(priv)};
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(200), chunk}, {true, Id(201), priv}}};
+    store.Publish(Id(30), m1, buffers);
+    should_throw = true;
+    assert(store.TryRetire({30}, 0) == DiskRetireResult::kRetired);
+    assert(removed.size() == 2);
+    assert(removed[0] == std::make_pair(false, Id(200)));
+    assert(removed[1] == std::make_pair(true, Id(201)));
+    assert(store.Stats().managed_bytes == 0);
+  }
+  // Orphaned files unlinked during ReclaimOrphans also fire the observer.
+  removed.clear();
+  {
+    DiskStore seeding(ledger, directory.path, 1ULL << 30);
+    auto m2 = Manifest();
+    m2.checkpoint = {31};
+    m2.tokens.resize(2);
+    m2.components[0].chunks[0] = {Id(202), chunk.size(), DiskChecksum(chunk)};
+    m2.components[0].tail.reset();
+    m2.components[0].position.valid_rows = 2;
+    m2.components[1].position.valid_rows = 2;
+    m2.components[1].private_state =
+        DiskPayload{Id(203), priv.size(), DiskChecksum(priv)};
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(202), chunk}, {true, Id(203), priv}}};
+    seeding.Publish(Id(31), m2, buffers);
+  }
+  fs::remove(directory.path / "v2/manifests" / DiskFileName(Id(31)));
+  fs::remove(directory.path / "v2/uses" / DiskFileName(Id(31)));
+  {
+    DiskStore reclaimed(ledger, directory.path, 1ULL << 30);
+    reclaimed.SetRemovalObserver([&](bool private_file, DiskFileId id) {
+      removed.emplace_back(private_file, id);
+    });
+    reclaimed.ReclaimOrphans();
+    reclaimed.WaitForReclamation();
+    assert(removed.size() == 2);
+    std::sort(removed.begin(), removed.end());
+    assert(removed[0] == std::make_pair(false, Id(202)));
+    assert(removed[1] == std::make_pair(true, Id(203)));
+  }
+}
 int main() {
   Format();
   ChecksumReference();
@@ -1671,6 +1735,7 @@ int main() {
   ReleasedTokensAreEmptyNotDangling();
   InFlightPublicationKeepsItsTokens();
   DoubleBufferedStreamWriteAndEmptySourceInheritance();
+  RemovalObserverNotifiedOnRetireAndReclaim();
   assert(ledger.Snapshot().total_bytes == 0);
   std::cout << "disk format, ownership and metadata index passed\n";
 }

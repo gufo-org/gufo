@@ -44,7 +44,7 @@ release packaging builds the upstream runtime instead.
   from source, needs **CMake ≥ 4.2**, newer than Visual Studio's; put a
   standalone CMake first on `PATH`, or leave Loom out with
   `-DGUFO_EXTENSIONS=<list>`.
-- **Rust 1.88 or newer** from [rustup](https://rustup.rs), with the
+- **Rust 1.89 or newer** from [rustup](https://rustup.rs), with the
   `x86_64-pc-windows-msvc` target. Rustup reads the pinned version from
   `rust-toolchain.toml`; Cargo builds the Rust components.
 - **vcpkg**, a full clone (the manifest baseline resolves through its

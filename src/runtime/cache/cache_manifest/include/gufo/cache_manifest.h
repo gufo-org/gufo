@@ -32,8 +32,10 @@ enum {
   GUFO_CACHE_MAX_PURPOSE = 3,
   GUFO_CACHE_FORMAT_VERSION = 2,
   GUFO_CACHE_WINDOW_FORMAT_VERSION = 3,
-  GUFO_CACHE_MAX_COMPONENTS = 256,
-  GUFO_CACHE_MAX_REFERENCES = 65536,
+  /* Large / long-context checkpoints (e.g. 262K-token prompts with many
+     row chunks across components) can exceed 65K references or 256 parts. */
+  GUFO_CACHE_MAX_COMPONENTS = 1024,
+  GUFO_CACHE_MAX_REFERENCES = 1U << 18,
   GUFO_CACHE_MAX_MANIFEST_BYTES = 16 * 1024 * 1024,
 };
 
@@ -138,6 +140,16 @@ GufoCacheStatus gufo_cache_manifest_decode(const uint8_t* data, size_t len,
 GufoCacheStatus gufo_cache_manifest_encode(const GufoCacheManifest* manifest,
                                            GufoCacheBufferFn buffer,
                                            void* context);
+
+/* Validates the geometry of manifest and writes its exact total encoded
+   length, trailer included, to *encoded_bytes, without producing any
+   bytes. A publisher that resolves payload checksums during a write
+   rejects an invalid manifest here, reserves and budgets by the reported
+   length, and then encodes the same fields exactly once;
+   gufo_cache_manifest_encode performs the same checks. *encoded_bytes
+   keeps its value unless the call completes. */
+GufoCacheStatus gufo_cache_manifest_validate(const GufoCacheManifest* manifest,
+                                             size_t* encoded_bytes);
 
 #ifdef __cplusplus
 }

@@ -133,7 +133,7 @@ struct Binder {
     HcMixer m;
     const std::uint64_t hc_dim = c.HcDim();
     // Q5_K / Q6_K (the model file's own MTP block) are re-encoded as Q8_0 at
-    // upload.
+    // upload, as is a BF16 down projection (UD-Q8_K_XL's MTP block).
     const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
                               GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
     m.norm = Get(prefix + "_norm.weight", hc_dim, 1, 1, {GgmlType::kF32});
@@ -168,8 +168,10 @@ struct Binder {
     const std::uint64_t hc_dim = c.HcDim();
     const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
                         GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
+    // re-encoded as Q8_0 at upload, in any layer.
     const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0};
+                          GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);

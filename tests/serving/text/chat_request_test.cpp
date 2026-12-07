@@ -79,7 +79,6 @@ struct Setting {
   gufo::ReasoningOptions defaults;
   // Provider sampling defaults, one temperature per thinking mode.
   bool provider = false;
-  bool require_model = true;
 };
 
 // One decode's environment and the calls it made.
@@ -286,7 +285,7 @@ std::string Decode(ChatApi api, std::string_view body, const Setting& setting) {
   std::string result;
   try {
     const auto rejection = gufo::server::DecodeChatRequest(
-        api, body, fixture.environment, setting.require_model, &decoded);
+        api, body, fixture.environment, &decoded);
     result = rejection ? Describe(*rejection) : Describe(decoded);
   } catch (const std::exception& exception) {
     result = std::string("threw ") + exception.what();
@@ -316,11 +315,10 @@ Setting ThinkingServer() {
   return setting;
 }
 
-Setting OptionalModelServer() {
+Setting ReasoningOffServer() {
   Setting setting;
   setting.defaults.enabled = false;
   setting.provider = true;
-  setting.require_model = false;
   return setting;
 }
 
@@ -387,9 +385,15 @@ const std::vector<Case>& ChatCases() {
        "log: model:alias image:u1 image:u2 "
        "schema:{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"number\","
        "\"minimum\":1.0}}}"},
-      {"chat: optional model and defaults", ChatApi::kChat,
-       OptionalModelServer(),
+      {"chat: missing model and defaults", ChatApi::kChat, ReasoningOffServer(),
        R"({"messages":[{"role":"user","content":"hi"}]})",
+       "accepted model=m max=-\n"
+       "  user content=hi\n"
+       "  reasoning enabled=0 effort=- preserve=- budget=-\n"
+       "  sampling t=0.75\n"
+       "log: model:m"},
+      {"chat: empty model", ChatApi::kChat, ReasoningOffServer(),
+       R"({"model":"","messages":[{"role":"user","content":"hi"}]})",
        "accepted model=m max=-\n"
        "  user content=hi\n"
        "  reasoning enabled=0 effort=- preserve=- budget=-\n"
@@ -447,14 +451,6 @@ const std::vector<Case>& ChatCases() {
        "process\",\"type\":\"invalid_request_error\",\"code\":\"model_not_"
        "found\"}}\n"
        "log: model:x"},
-      {"chat: model required",
-       ChatApi::kChat,
-       {},
-       R"({"messages":[{"role":"user","content":"hi"}]})",
-       "rejected 400 Bad Request {\"error\":{\"message\":\"'model' is "
-       "required\",\"type\":\"invalid_request_error\",\"code\":\"missing_"
-       "model\"}}\n"
-       "log:"},
       {"chat: no messages",
        ChatApi::kChat,
        {},

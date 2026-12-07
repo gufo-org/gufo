@@ -422,9 +422,12 @@ private:
     auto* self = static_cast<Session*>(ctx);
     try {
       std::string failure;
-      self->turn_pcm_.clear();
-      if (self->conversation_->ClearAudio(&failure))
+      if (self->conversation_->ClearAudio(&failure)) {
+        self->turn_pcm_.clear();
         return true;
+      }
+      // A failed clear keeps the turn open with its audio; the recorded
+      // mirror must stay in step with it.
       SetError(set_error, error_ctx, failure);
       return false;
     } catch (const std::exception& e) {

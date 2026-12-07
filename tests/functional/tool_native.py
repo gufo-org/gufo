@@ -154,7 +154,7 @@ def assert_native(result, label):
 
 def check_native_tool_schemas(client, model, checks, chat_result, sampling_preset="qwen38",
                               image=None):
-    deepseek = sampling_preset in ("deepseek4", "deepseek41")
+    deepseek = sampling_preset == "deepseek41"
     command = "echo native-schemas"
     prompt = (f"Use the bash tool to run exactly this command: {command}\n"
               "Set its timeout parameter to 5000. Do not call any other tool.")
@@ -649,8 +649,13 @@ def check_llama_cpp_parity(client, model, checks, chat_result, common, deepseek)
             arguments[choice] = json.loads(result["tools"][0]["function"]["arguments"])
             assert_native(result, label)
         # The forced call is exact; an optional call may pick another valid
-        # value of the union, but keeps its JSON type.
-        assert arguments["required"] == {"value": expected}, (name, arguments)
+        # value of the union, but keeps its JSON type. DeepSeek's string flag,
+        # not the text, types a value: llama.cpp's DSML grammar admits only
+        # string="true" for a union with a string, so its forced null is the
+        # string "null", which gufo's grammar keeps admitting (#1715).
+        forced = [expected, *(["null"] if deepseek and name == "str_null" else [])]
+        assert arguments["required"] in [{"value": value} for value in forced], (
+            name, arguments)
         allowed = {"str_null": (str, type(None)), "union_integer": (str, int),
                    "all_of_string": (str,), "recursive": (int, float, str, bool, list,
                                                           dict, type(None))}[name]

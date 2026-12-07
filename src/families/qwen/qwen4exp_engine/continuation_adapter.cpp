@@ -255,7 +255,7 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
           context, model_ ? model_->executor_->max_speculative() : 0,
           mode == core::SessionMode::kSpeculative && model_ &&
                   model_->HasDflash2()
-              ? Dflash2::kWindowBytes
+              ? model_->dflash_->WindowBytes()
               : 0),
       identity_(std::move(identity)) {
   if ((mode != core::SessionMode::kAutoregressive &&
@@ -667,7 +667,7 @@ ContinuationAdapter::Region ContinuationAdapter::PrivateRegion(
       } else if (state.checkpoint) {
         add(state.checkpoint->dflash_window,
             std::size_t{state.checkpoint->dflash_rows} *
-                Dflash2::kWindowRowBytes,
+                model_->dflash_->WindowRowBytes(),
             false, header);
       } else {
         const auto w = Dflash2::LiveWindow(session.d2_);
@@ -939,7 +939,7 @@ void ContinuationAdapter::CopyNativeKeys(
     model_->executor_->CopyNativeKeys(
         native, rows, static_cast<std::uint32_t>(first),
         static_cast<std::uint32_t>(end - first), Pool(component.part), rope,
-        destination, stream);
+        destination, stream, draft);
   };
   void* mapped{};
   if (hipHostGetDevicePointer(&mapped, bytes.data(), 0) == hipSuccess &&

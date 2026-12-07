@@ -2178,6 +2178,15 @@ void TestServedModelNames() {
     const auto unknown = post(endpoint, "other");
     ExpectStatus(unknown, 404);
     assert(unknown.find("model_not_found") != std::string::npos);
+    // A missing or empty name selects the primary name, as in llama-server.
+    for (const auto& response :
+         {post(endpoint, ""),
+          server.Post(endpoint.path,
+                      "{" + std::string(endpoint.fields) + "}")}) {
+      ExpectStatus(response, 200);
+      assert(!endpoint.echoes ||
+             body_of(response).member_str("model") == "test");
+    }
   }
   // Streamed events carry the additional name the request selected.
   const auto streamed = server.Post(
@@ -2554,6 +2563,46 @@ void TestListenAddresses() {
   RunningServer dual({}, false, "::");
   assert(peer(dual, "::1") == "::1");
   assert(peer(dual, "127.0.0.1") == "127.0.0.1");
+}
+
+// A loopback peer is a local reverse proxy: the client is the rightmost
+// address in X-Forwarded-For that is not loopback. The decoder's unit tests
+// in src/protocol/http_server cover remote peers and malformed entries.
+void TestForwardedClient() {
+  RunningServer server;
+  const auto peer = [&](const std::string& headers) {
+    const auto response =
+        server.Send("GET /peer HTTP/1.1\r\n" + headers + "\r\n");
+    ExpectStatus(response, 200);
+    return response.substr(response.find("\r\n\r\n") + 4);
+  };
+  assert(peer("") == "127.0.0.1");
+  assert(peer("X-Forwarded-For: 198.51.100.1\r\n") == "198.51.100.1");
+  assert(peer("X-Forwarded-For: 1.2.3.4, 198.51.100.1, 127.0.0.1\r\n") ==
+         "198.51.100.1");
+  assert(peer("X-Forwarded-For: 198.51.100.1\r\n"
+              "X-Forwarded-For: ::1\r\n") == "198.51.100.1");
+  assert(peer("X-Forwarded-For: 198.51.100.1, unknown\r\n") == "127.0.0.1");
+
+  // The scheduler's client is the forwarded one.
+  const std::string chat =
+      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
+  ExpectStatus(server.Send("POST /v1/chat/completions HTTP/1.1\r\n"
+                           "Content-Type: application/json\r\n"
+                           "X-Forwarded-For: 198.51.100.1\r\n"
+                           "Content-Length: " +
+                           std::to_string(chat.size()) + "\r\n\r\n" + chat),
+               200);
+  assert(server.backend->LastCall().client_id == "198.51.100.1");
+
+  if (HasIpv6Loopback()) {
+    RunningServer ipv6({}, false, "::1");
+    const auto response =
+        ipv6.Send("GET /peer HTTP/1.1\r\nX-Forwarded-For: 2001:db8::1\r\n\r\n",
+                  false, "::1");
+    ExpectStatus(response, 200);
+    assert(response.substr(response.find("\r\n\r\n") + 4) == "2001:db8::1");
+  }
 }
 
 // Binds port 0 to find a free port, then releases it for the code under test.
@@ -3002,6 +3051,25 @@ bool ReadsToClose(int fd, std::string& received) {
 // A parked keep-alive connection holds no request, so it never refuses a new
 // client: at the limit the listener closes it to admit the new connection.
 // The idle timeout is long, so only that eviction can close it in time.
+// A proxy reuses one upstream connection for many clients, so the client is
+// chosen per request, not per connection.
+void TestForwardedClientPerRequest() {
+  RunningServer server({.keep_alive = true});
+  const int fd = server.Connect();
+  std::string buffered;
+  for (const char* client : {"198.51.100.1", "198.51.100.2"}) {
+    const std::string request =
+        "GET /peer HTTP/1.1\r\nX-Forwarded-For: " + std::string(client) +
+        "\r\n\r\n";
+    assert(net::SendNoSignal(fd, request.data(), request.size()) ==
+           static_cast<ssize_t>(request.size()));
+    const auto response = ReadFramedResponse(fd, buffered);
+    ExpectStatus(response, 200);
+    assert(response.substr(response.find("\r\n\r\n") + 4) == client);
+  }
+  net::CloseSocket(fd);
+}
+
 void TestKeepAliveParkedConnectionYieldsSlot() {
   RunningServer server({.max_connections = 1,
                         .keep_alive = true,
@@ -3356,9 +3424,14 @@ void TestCompatibilityThinkingDefaults() {
 void TestResponseSamplingDefaults() {
   RunningServer server;
   using gufo::sampling::TextModelPreset;
-  for (const auto model :
-       {TextModelPreset::kQwen38, TextModelPreset::kDeepSeekV4Flash}) {
-    server.backend->defaults.provider = gufo::sampling::PresetDefaults(model);
+  // A provider whose defaults do not depend on thinking, beside Qwen's.
+  gufo::sampling::TextSamplingValues same;
+  same.temperature = 1.0F;
+  same.top_p = 0.95F;
+  for (const bool qwen : {true, false}) {
+    server.backend->defaults.provider =
+        qwen ? gufo::sampling::PresetDefaults(TextModelPreset::kQwen38)
+             : gufo::sampling::TextSamplingDefaults{same, same, same};
     for (const bool server_thinking : {false, true}) {
       server.backend->reasoning.enabled = server_thinking;
       for (const char* effort :
@@ -3370,7 +3443,7 @@ void TestResponseSamplingDefaults() {
         const bool thinking = std::string_view(effort) == "null"
                                   ? server_thinking
                                   : std::string_view(effort) != "\"none\"";
-        const bool qwen_off = model == TextModelPreset::kQwen38 && !thinking;
+        const bool qwen_off = qwen && !thinking;
         server.backend->defaults.supplied = {};
         ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
         auto call = server.backend->LastCall();
@@ -3379,8 +3452,7 @@ void TestResponseSamplingDefaults() {
         assert(call.sampling.temperature == (qwen_off ? 0.7F : 1.0F));
         assert(call.sampling.top_p == (qwen_off ? 0.8F : 0.95F));
         assert(call.sampling.presence_penalty == (qwen_off ? 1.5F : 0.0F));
-        assert(call.sampling.top_k ==
-               (model == TextModelPreset::kQwen38 ? 20 : 0));
+        assert(call.sampling.top_k == (qwen ? 20 : 0));
         // Explicit CLI values survive reasoning changes and SDK nulls.
         server.backend->defaults.sampling.temperature = 0.25F;
         server.backend->defaults.sampling.top_k = 0;
@@ -4007,6 +4079,12 @@ void TestRerankService() {
     assert(tei.find("\r\n\r\n[{\"index\":1,\"score\":3,\"text\":\"abc\"},"
                     "{\"index\":0,\"score\":1,\"text\":\"a\"}]") !=
            std::string::npos);
+    // An empty name selects the loaded model, as in llama-server.
+    const auto empty_model =
+        EmbeddingPost(port, R"({"model":"","query":"q","documents":["a"]})", {},
+                      "/v1/rerank");
+    ExpectStatus(empty_model, 200);
+    assert(empty_model.find("\"model\":\"rerank-test\"") != std::string::npos);
     const auto missing_model = EmbeddingPost(
         port, R"({"model":"other","query":"q","documents":["a"]})", {},
         "/v1/rerank");
@@ -4170,6 +4248,11 @@ void TestEmbeddingService() {
     ExpectStatus(native, 200);
     assert(native.find("\r\n\r\n[{\"index\":0,\"embedding\":[[1,0]]}]") !=
            std::string::npos);
+    const auto empty_model =
+        EmbeddingPost(port, R"({"model":"","input":"hi"})");
+    ExpectStatus(empty_model, 200);
+    assert(empty_model.find("\"model\":\"embedding-test\"") !=
+           std::string::npos);
     const auto missing_model =
         EmbeddingPost(port, R"({"model":"other","input":"hi"})");
     ExpectStatus(missing_model, 404);
@@ -4303,6 +4386,8 @@ int main() {
   TestLogLevelNames();
   TestInvalidBindSettings();
   TestListenAddresses();
+  TestForwardedClient();
+  TestForwardedClientPerRequest();
   TestLoadingResponder();
   TestQueryParameters();
   TestFramingAndMetrics();

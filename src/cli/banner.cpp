@@ -1,6 +1,7 @@
 #include "src/cli/banner.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iostream>
 #include <span>
@@ -12,6 +13,19 @@ namespace gufo::cli {
 
 namespace {
 
+// glibc folds the codeset's case and skips punctuation.
+bool CodesetIsUtf8(std::string_view codeset) {
+  std::string_view expected = "utf8";
+  for (const unsigned char byte : codeset) {
+    if (std::isalnum(byte) == 0)
+      continue;
+    if (expected.empty() || std::tolower(byte) != expected.front())
+      return false;
+    expected.remove_prefix(1);
+  }
+  return expected.empty();
+}
+
 /// True when the environment advertises a UTF-8 locale, so the banner can use
 /// the rounded eyes and the middle dot without risking mojibake.
 bool SupportsUnicode() {
@@ -19,9 +33,17 @@ bool SupportsUnicode() {
     const char* value = std::getenv(name);
     if (value == nullptr || *value == '\0')
       continue;
+    // The codeset field is what the C library resolves, between '.' and the
+    // optional '@modifier'; a name without one advertises no codeset.
     const std::string_view locale(value);
-    return locale.find("UTF-8") != std::string_view::npos ||
-           locale.find("utf8") != std::string_view::npos;
+    const std::size_t dot = locale.find('.');
+    if (dot == std::string_view::npos)
+      return false;
+    std::string_view codeset = locale.substr(dot + 1);
+    const std::size_t modifier = codeset.find('@');
+    if (modifier != std::string_view::npos)
+      codeset = codeset.substr(0, modifier);
+    return CodesetIsUtf8(codeset);
   }
   return false;
 }

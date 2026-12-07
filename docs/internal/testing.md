@@ -35,7 +35,7 @@ documentation/dependency checks run on the editing host without building Gufo;
 their entrypoints are in `tools/ci/`.
 
 Selection by preset: `gpu-fast` excludes `slow` and `external-model` tests,
-`deepseek-gpu` and `qwen-gpu-kernel-oracle` select model/device suites, and
+`qwen-gpu-kernel-oracle` selects a model/device suite, and
 `gpu-full` covers the complete hardware tree. External-model tests require
 their documented local artifacts. A skip due to an absent model or device is
 not a quality pass.
@@ -47,7 +47,10 @@ Each Rust component is a crate in the Cargo workspace of the root
 links them into the one static library C++ links, so the standard library is
 linked once. The workspace uses the toolchain pinned in `rust-toolchain.toml`.
 `nix build .#checks.x86_64-linux.rust` checks rustfmt, clippy and all workspace
-unit tests offline. `nix flake check` includes it; the CMake `check-pr` target does not lint Rust.
+unit tests offline. The workspace `rust-version` is the oldest toolchain Gufo
+promises to build with; `nix build .#checks.x86_64-linux.rust-msrv` type-checks
+the workspace with it. `nix flake check` includes both; the CMake `check-pr`
+target does not lint Rust.
 Outside Nix, run:
 
 ```sh
@@ -537,7 +540,6 @@ timing runs are not the default development loop.
 
 Model-owned procedures and outstanding qualification gaps live with the model:
 
-- [DeepSeek V4 Flash](models/deepseek-v4-flash/QUALITY.md)
 - [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/QUALITY.md)
 - [Qwen3.8 27B](models/qwen3.8-27b/QUALITY.md)
 - [Qwen3.8 Flash-Next](models/qwen3.8-flash-next/QUALITY.md)

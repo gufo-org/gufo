@@ -4,10 +4,15 @@
 // gpu_probe --model FIRST_SHARD.gguf --prompt TEXT [--reference]
 //           [--batch T] [--context N] [--yarn-factor F] [--dump logits.bin]
 //           [--logit-rows N] [--nll nll.bin]
+//           [--kld-base base.kld --kld-out rows.bin]
 // The dump holds the last 64 rows of the final prefill pass, or with
 // --logit-rows the last N rows of every pass in position order. --nll
 // writes each position's negative log likelihood of the next prompt token
-// (float32, tokens - 1 values) and prints the mean.
+// (float32, tokens - 1 values) and prints the mean. --kld-base scores the
+// windows of a llama-perplexity --kl-divergence-base file the way
+// llama-perplexity --kl-divergence does (fresh context per window, rows
+// n_ctx/2 .. n_ctx-2) and writes float32 [kl, nll, base nll, same top,
+// p diff] per row to --kld-out; pass --batch and --context >= its n_ctx.
 // Independent predictor oracle: --mtp-model MTP.gguf --mtp-audit
 // MTP cost calibration: --mtp-model MTP.gguf --cost-audit C (0 = all)
 //                      [--depth N] (default: 0, 4096, 32768)
@@ -20,6 +25,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -41,6 +47,7 @@
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include QWEN4EXP_PROBE_MODEL_OPS
+#include QWEN4EXP_PROBE_MODEL_TRAITS
 
 namespace q = gufo::models::qwen4exp;
 
@@ -97,6 +104,8 @@ int main(int argc, char** argv) {
   std::string dump_path;
   std::uint32_t every_pass_rows = 0;  ///< --logit-rows: rows kept per pass
   std::string nll_path;
+  std::string kld_base;  ///< llama-perplexity --kl-divergence-base file
+  std::string kld_out;
   std::string mtp_path;
   std::string decode_text;
   std::string decode_ids_path;
@@ -210,6 +219,10 @@ int main(int argc, char** argv) {
       every_pass_rows = rows;
     } else if (arg == "--nll") {
       nll_path = next();
+    } else if (arg == "--kld-base") {
+      kld_base = next();
+    } else if (arg == "--kld-out") {
+      kld_out = next();
     } else {
       std::fprintf(stderr, "unknown argument %s\n", arg.c_str());
       return 2;
@@ -229,6 +242,14 @@ int main(int argc, char** argv) {
   }
   if ((mtp_audit || cost_audit) && mtp_path.empty()) {
     std::fprintf(stderr, "MTP audits require --mtp-model\n");
+    return 2;
+  }
+  if (kld_base.empty() != kld_out.empty() ||
+      (!kld_base.empty() &&
+       (!nll_path.empty() || every_pass_rows != 0 || !dump_path.empty() ||
+        reference || decode || cost_audit || mtp_audit))) {
+    std::fprintf(stderr,
+                 "--kld-base needs --kld-out and no other probe options\n");
     return 2;
   }
   if (!nll_path.empty() && (every_pass_rows != 0 || !dump_path.empty())) {
@@ -329,7 +350,7 @@ int main(int argc, char** argv) {
   options.max_batch = batch;
   options.max_context = context;
   options.max_logit_rows =
-      !nll_path.empty()
+      !nll_path.empty() || !kld_base.empty()
           ? batch
           : std::min<std::uint32_t>(
                 batch, every_pass_rows != 0 ? every_pass_rows : 64);
@@ -344,6 +365,8 @@ int main(int argc, char** argv) {
   // tests/families/qwen/qwen4exp/CMakeLists.txt) launches through its own
   // operator table.
   options.ops = &QWEN4EXP_PROBE_MODEL_NS::rocm::Ops();
+  options.bf16_prefill_residual =
+      QWEN4EXP_PROBE_MODEL_NS::Traits().bf16_prefill_residual();
   auto executor =
       q::rocm::Executor::Create(*device, ngram.get(), options, &error);
   if (!executor) {
@@ -373,6 +396,123 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "MTP oracle failed: %s\n", e.what());
       return 1;
     }
+  }
+  if (!kld_base.empty()) {
+    // Mirrors llama.cpp tools/perplexity/perplexity.cpp: base log-probs
+    // are 16-bit codes over the top 16 nats of each row.
+    std::ifstream in(kld_base, std::ios::binary);
+    char magic[8] = {};
+    std::int32_t n_ctx = 0, n_vocab = 0, n_chunk = 0;
+    in.read(magic, 8);
+    in.read(reinterpret_cast<char*>(&n_ctx), 4);
+    in.read(reinterpret_cast<char*>(&n_vocab), 4);
+    in.read(reinterpret_cast<char*>(&n_chunk), 4);
+    if (!in || std::memcmp(magic, "_logits_", 8) != 0 ||
+        n_vocab != static_cast<std::int32_t>(c.vocab_size) ||
+        n_ctx > static_cast<std::int32_t>(batch) ||
+        n_ctx > static_cast<std::int32_t>(context)) {
+      std::fprintf(stderr, "bad kld base (n_ctx %d n_vocab %d vs %u)\n", n_ctx,
+                   n_vocab, c.vocab_size);
+      return 2;
+    }
+    std::vector<std::int32_t> all(static_cast<std::size_t>(n_ctx) * n_chunk);
+    in.read(reinterpret_cast<char*>(all.data()),
+            static_cast<std::streamsize>(all.size() * 4));
+    const int first = n_ctx / 2;
+    const int scored = n_ctx - 1 - first;
+    const std::size_t nv = 2 * ((n_vocab + 1) / 2) + 4;
+    std::vector<std::uint16_t> base(static_cast<std::size_t>(scored) * nv);
+    std::vector<float> out(static_cast<std::size_t>(n_ctx - first) * n_vocab);
+    std::vector<float> rec(static_cast<std::size_t>(scored) * 5);
+    std::ofstream res(kld_out, std::ios::binary);
+    double skl = 0, snll = 0, snllb = 0;
+    std::size_t same = 0, count = 0;
+    for (int k = 0; k < n_chunk; ++k) {
+      in.read(reinterpret_cast<char*>(base.data()),
+              static_cast<std::streamsize>(base.size() * 2));
+      if (!in) {
+        std::fprintf(stderr, "short kld base at chunk %d\n", k);
+        return 1;
+      }
+      auto s = executor->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                       context, &error);
+      const std::int32_t* toks =
+          all.data() + static_cast<std::size_t>(k) * n_ctx;
+      if (!s || !executor->Forward(
+                    *s, std::span<const std::int32_t>(toks, n_ctx),
+                    static_cast<std::uint32_t>(n_ctx - first), out.data(),
+                    q::rocm::Executor::ForwardMode::kPrefill, &error, {}, {})) {
+        std::fprintf(stderr, "chunk %d failed: %s\n", k, error.c_str());
+        return 1;
+      }
+      const unsigned workers =
+          std::max(1U, std::min(16U, std::thread::hardware_concurrency()));
+      std::vector<std::thread> pool;
+      for (unsigned w = 0; w < workers; ++w) {
+        pool.emplace_back([&, w] {
+          for (int i = static_cast<int>(w); i < scored; i += workers) {
+            const float* row =
+                out.data() + static_cast<std::size_t>(i) * n_vocab;
+            const std::uint16_t* b =
+                base.data() + static_cast<std::size_t>(i) * nv;
+            float scale, minlp;
+            std::memcpy(&scale, b, 4);
+            std::memcpy(&minlp, b + 2, 4);
+            b += 4;
+            int imax = 0;
+            for (int v = 1; v < n_vocab; ++v)
+              if (row[v] > row[imax])
+                imax = v;
+            double sum = 0;
+            for (int v = 0; v < n_vocab; ++v)
+              sum += std::exp(static_cast<double>(row[v]) - row[imax]);
+            const double lse = row[imax] + std::log(sum);
+            const int tok = toks[first + i + 1];
+            const double nll = lse - row[tok];
+            const double nllb = -(scale * b[tok] + minlp);
+            double kl = 0;
+            int imaxb = 0;
+            float pmax = 0;
+            for (int v = 0; v < n_vocab; ++v) {
+              const float lpb = scale * b[v] + minlp;
+              if (v == 0 || lpb > pmax) {
+                pmax = lpb;
+                imaxb = v;
+              }
+              if (lpb > -16.F)
+                kl +=
+                    std::exp(static_cast<double>(lpb)) * (lpb - (row[v] - lse));
+            }
+            float* r = rec.data() + static_cast<std::size_t>(i) * 5;
+            r[0] = static_cast<float>(kl);
+            r[1] = static_cast<float>(nll);
+            r[2] = static_cast<float>(nllb);
+            r[3] = imax == imaxb ? 1.F : 0.F;
+            r[4] = static_cast<float>(std::exp(-nll) - std::exp(-nllb));
+          }
+        });
+      }
+      for (auto& t : pool)
+        t.join();
+      res.write(reinterpret_cast<const char*>(rec.data()),
+                static_cast<std::streamsize>(rec.size() * 4));
+      for (int i = 0; i < scored; ++i) {
+        skl += rec[i * 5];
+        snll += rec[i * 5 + 1];
+        snllb += rec[i * 5 + 2];
+        same += rec[i * 5 + 3] != 0;
+        ++count;
+      }
+      std::printf("chunk %d/%d mean kl %.6f top1 %.4f\n", k + 1, n_chunk,
+                  skl / count, static_cast<double>(same) / count);
+      std::fflush(stdout);
+    }
+    std::printf(
+        "kld %zu positions mean kl %.6f nll %.6f base nll %.6f "
+        "same top %.4f\n",
+        count, skl / count, snll / count, snllb / count,
+        static_cast<double>(same) / count);
+    return res ? 0 : 1;
   }
   auto session = executor->CreateSession(
       gufo::core::SessionMode::kAutoregressive, context, &error);

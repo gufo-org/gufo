@@ -47,11 +47,11 @@ pub fn parse(
                 content = &content[reasoning.open.len()..];
             }
             let mut think_end = find(content, &reasoning.close, 0);
-            if tool_marker(content, quotes) < think_end {
+            let marker = tool_marker(content, quotes);
+            if marker < think_end {
                 think_end = NPOS;
             }
             if think_end == NPOS {
-                let marker = tool_marker(content, quotes);
                 parsed.reasoning = copy(trim(substr(content, 0, marker)))?;
                 if marker == NPOS {
                     if enforce_required && required {
@@ -107,7 +107,6 @@ pub fn parse(
                     }
                 } else {
                     let remaining = &content[think_content_start..];
-                    let marker = tool_marker(remaining, quotes);
                     parsed.reasoning = copy(trim(substr(remaining, 0, marker)))?;
                     set_text(&mut parsed, &content[..think_start], raw, track)?;
                     if marker != NPOS {

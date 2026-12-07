@@ -163,14 +163,14 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
         None => Err(String::new()),
     };
     let cancelled = || flags.cancelled.load(Ordering::Relaxed);
-    if let Err(error) = &generated {
-        if !cancelled() {
-            shared.log(
-                LogLevel::Error,
-                &format!("job={id} event=backend_failed detail={error}"),
-                false,
-            );
-        }
+    if let Err(error) = &generated
+        && !cancelled()
+    {
+        shared.log(
+            LogLevel::Error,
+            &format!("job={id} event=backend_failed detail={error}"),
+            false,
+        );
     }
 
     let (mut content_path, media_type) =

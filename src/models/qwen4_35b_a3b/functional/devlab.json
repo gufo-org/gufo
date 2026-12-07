@@ -2,7 +2,7 @@
   "assets": {
     "qwen4-35b-a3b": {
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
       "patterns": [
         "UD-Q4_K_XL/*.gguf",
         "mmproj-BF16.gguf"
@@ -11,6 +11,16 @@
         "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
         "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
         "mmproj-BF16.gguf"
+      ]
+    },
+    "qwen4-35b-a3b-dflash2": {
+      "repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+      "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
+      "patterns": [
+        "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+      ],
+      "required": [
+        "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
       ]
     }
   },
@@ -21,10 +31,10 @@
       "asset": "qwen4-35b-a3b",
       "target": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
       "projector": "mmproj-BF16.gguf",
-      "draft_asset": "qwen4-35b-a3b",
-      "draft": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-      "draft_option": "--mtp-model",
-      "mode": "mtp",
+      "draft_asset": "qwen4-35b-a3b-dflash2",
+      "draft": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+      "draft_option": "--dflash-model",
+      "mode": "dflash2",
       "sampling": "provider",
       "cache_disk_bytes": 25769803776,
       "settings": {

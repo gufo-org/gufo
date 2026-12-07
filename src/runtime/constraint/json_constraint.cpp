@@ -16,6 +16,7 @@
 
 #include "src/formats/json/cpp/json_number_limits.hpp"
 #include "src/runtime/constraint/json_constraint_describe.hpp"
+#include "src/runtime/constraint/json_schema_regex_cache.hpp"
 
 namespace gufo::sampling {
 namespace {
@@ -151,18 +152,18 @@ public:
   explicit JsonConstraintCompiler(const json::Value& schema, bool strict,
                                   bool tool = false,
                                   bool open_response_objects = false,
-                                  JsonConstraint::ValueSyntax values = {})
+                                  JsonConstraint::ValueSyntax values = {},
+                                  JsonSchemaRegexCache* regex_cache = nullptr)
       : schema_(schema),
         strict_(strict),
         open_objects_(tool && !strict),
         open_response_objects_(open_response_objects),
-        values_(std::move(values)) {
+        values_(std::move(values)),
+        regex_cache_(regex_cache ? regex_cache : &owned_regex_cache_) {
     // Literal bytes occupy the first 256 terminal classes.
-    for (unsigned i = 0; i < 256; ++i) {
-      std::bitset<256> bits;
-      bits.set(i);
-      grammar_->classes_.push_back(bits);
-    }
+    grammar_->classes_.resize(256);
+    for (unsigned i = 0; i < 256; ++i)
+      grammar_->classes_[i].set(i);
     ws_ = Optional(Lexeme(JsonSchemaLexeme::Whitespace()));
     const auto digits = Class("0123456789");
     const auto hex = Class("0123456789abcdefABCDEF");
@@ -439,7 +440,8 @@ public:
         if (!text || !untyped_tags) {
           bool supported = true;
           try {
-            auto probe = JsonConstraintCompiler(schema_, strict_, true);
+            auto probe = JsonConstraintCompiler(schema_, strict_, true, false,
+                                                {}, regex_cache_);
             probe.ignore_unknown_keys_ = ignore_unknown_keys_;
             (void)probe.Visit(original, 1);
           } catch (const std::invalid_argument&) {
@@ -490,7 +492,7 @@ public:
           if (schema->contains("pattern"))
             return {};
           const auto matcher =
-              JsonSchemaLexeme::RawString(StringPredicate(*schema), close);
+              regex_cache_->RawString(StringPredicate(*schema), close);
           value = Lexeme(matcher);
           if (matcher->Check("").complete)
             value = Optional(value);
@@ -501,7 +503,8 @@ public:
         // leave unfinished recursive rules in its compiler.
         bool supported = true;
         try {
-          auto probe = JsonConstraintCompiler(schema_, strict_, true);
+          auto probe = JsonConstraintCompiler(schema_, strict_, true, false, {},
+                                              regex_cache_);
           probe.ignore_unknown_keys_ = ignore_unknown_keys_;
           (void)probe.Visit(original, 1);
         } catch (const std::invalid_argument&) {
@@ -591,7 +594,8 @@ public:
         // is guidance here and must not make the whole tool uncallable.
         bool supported = true;
         try {
-          auto probe = JsonConstraintCompiler(schema_, strict_, true);
+          auto probe = JsonConstraintCompiler(schema_, strict_, true, false, {},
+                                              regex_cache_);
           probe.ignore_unknown_keys_ = true;
           probe.grammar_->root_ = probe.Visit(original, 1);
           (void)probe.Finish();
@@ -629,7 +633,7 @@ public:
                 raw = Alt(choices);
             } else {
               const auto matcher =
-                  JsonSchemaLexeme::RawString(StringPredicate(*schema), close);
+                  regex_cache_->RawString(StringPredicate(*schema), close);
               raw = matcher->Check("").complete ? Optional(Lexeme(matcher))
                                                 : Lexeme(matcher);
             }
@@ -1039,8 +1043,7 @@ private:
   }
   // A quoted root string as raw text, so it cannot hold its own quote.
   std::uint32_t PythonString(const json::Value& predicate) {
-    const auto raw =
-        JsonSchemaLexeme::RawString(predicate, values_.string_close);
+    const auto raw = regex_cache_->RawString(predicate, values_.string_close);
     auto text = Lexeme(raw);
     if (raw->Check("").complete)
       text = Optional(text);
@@ -1327,7 +1330,7 @@ private:
       auto& check = value_checks_[{&schema, value.is_string()}];
       if (!check)
         check = value.is_string()
-                    ? JsonSchemaLexeme::String(StringPredicate(schema))
+                    ? regex_cache_->String(StringPredicate(schema))
                     : JsonSchemaLexeme::Number(schema, false);
       if (!check->AcceptValue(value))
         return {};
@@ -1458,13 +1461,12 @@ private:
   // A string satisfying a JSON string predicate, in the value syntax.
   std::uint32_t StringValue(const json::Value& predicate, bool root = false) {
     if (values_.string_open.empty() || values_.keyword_root) {
-      const auto json_string = Lexeme(JsonSchemaLexeme::String(predicate));
+      const auto json_string = Lexeme(regex_cache_->String(predicate));
       return root && values_.keyword_root
                  ? Alt({json_string, PythonString(predicate)})
                  : json_string;
     }
-    const auto raw =
-        JsonSchemaLexeme::RawString(predicate, values_.string_close);
+    const auto raw = regex_cache_->RawString(predicate, values_.string_close);
     auto text = Lexeme(raw);
     if (raw->Check("").complete)
       text = Optional(text);
@@ -2292,6 +2294,8 @@ private:
   bool open_response_objects_;
   bool ignore_unknown_keys_{false};
   JsonConstraint::ValueSyntax values_;
+  JsonSchemaRegexCache owned_regex_cache_;
+  JsonSchemaRegexCache* regex_cache_;
   std::shared_ptr<JsonConstraint> grammar_{new JsonConstraint};
   std::uint32_t ws_, string_, key_, integer_, number_, bool_, null_;
   std::map<std::size_t, std::uint32_t> generic_values_;
@@ -2345,8 +2349,9 @@ struct ToolSchemaValidation {
   bool open_untyped{false};
 };
 
-ToolSchemaValidation ValidateToolSchema(const json::Value& schema,
-                                        bool strict) {
+ToolSchemaValidation ValidateToolSchema(
+    const json::Value& schema, bool strict,
+    JsonSchemaRegexCache* regex_cache = nullptr) {
   ToolSchemaValidation result;
   const auto* properties = schema.find("properties");
   const auto* additional = schema.find("additionalProperties");
@@ -2373,7 +2378,9 @@ ToolSchemaValidation ValidateToolSchema(const json::Value& schema,
   // optional one; tool_choice only decides whether a call must happen.
   try {
     // Validation-only on native models; generic JSON models keep this grammar.
-    grammar = JsonConstraintCompiler(normalized, strict, true).Compile(false);
+    grammar =
+        JsonConstraintCompiler(normalized, strict, true, false, {}, regex_cache)
+            .Compile(false);
   } catch (const std::invalid_argument&) {
     if (strict)
       throw;
@@ -2381,8 +2388,9 @@ ToolSchemaValidation ValidateToolSchema(const json::Value& schema,
     // Unsupported non-strict keywords are guidance, but must not discard
     // supported nested requirements, bounds or finite values.
     try {
-      grammar =
-          JsonConstraintCompiler(normalized, strict, true).Compile(false, true);
+      grammar = JsonConstraintCompiler(normalized, strict, true, false, {},
+                                       regex_cache)
+                    .Compile(false, true);
     } catch (const std::invalid_argument&) {
       grammar.reset();
     }
@@ -2401,47 +2409,6 @@ ToolSchemaValidation ValidateToolSchema(const json::Value& schema,
 }
 
 }  // namespace
-
-const JsonConstraint::ToolSyntax& JsonConstraint::Syntax(ToolFormat format) {
-  // Native envelope/typed-parameter approach: llama.cpp common/parsers/
-  // qwen3-coder.cpp and deepseek.cpp at
-  // 6a2743f028f78bfb88a7189607b49bde30df3769.
-  static const ToolSyntax qwen{
-      .open = "<tool_call>",
-      .name_prefix = "\n<function=",
-      .name_suffix = ">\n",
-      .close = "</function>\n</tool_call>",
-      .tagged =
-          TaggedArguments{
-              .parameter_open = "<parameter=",
-              .raw_value_open = ">\n",
-              .typed_value_open = ">\n",
-              .value_close = "\n</parameter>\n",
-          },
-      .reasoning_header = true,
-  };
-  static const ToolSyntax deepseek{
-      .open = "<｜DSML｜tool_calls>",
-      .name_prefix = "\n<｜DSML｜invoke name=\"",
-      .name_suffix = "\">\n",
-      .close = "</｜DSML｜invoke>",
-      .block_close = "\n</｜DSML｜tool_calls>",
-      .tagged =
-          TaggedArguments{
-              .parameter_open = "<｜DSML｜parameter name=\"",
-              .raw_value_open = "\" string=\"true\">",
-              .typed_value_open = "\" string=\"false\">",
-              .value_close = "</｜DSML｜parameter>",
-              .parameter_separator = "\n",
-          },
-      .reasoning_header = true,
-  };
-  if (format == ToolFormat::kQwen)
-    return qwen;
-  if (format == ToolFormat::kDeepSeek)
-    return deepseek;
-  throw std::invalid_argument("the JSON tool format has no native syntax");
-}
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::ToolParameters(
     const json::Value& schema, bool strict, ToolFormat format) {
@@ -2510,7 +2477,8 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::ToolParameters(
     if (const auto found = cache.find(key); found != cache.end())
       return found->second;
   }
-  auto validation = ValidateToolSchema(schema, strict);
+  JsonSchemaRegexCache regex_cache;
+  auto validation = ValidateToolSchema(schema, strict, &regex_cache);
   const auto& normalized = validation.normalized;
   auto& grammar = validation.grammar;
   auto& best_effort = validation.best_effort;
@@ -2525,7 +2493,8 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::ToolParameters(
       grammar = OpenToolParameters(syntax);
     } else if (grammar) {
       try {
-        grammar = JsonConstraintCompiler(normalized, strict, true)
+        grammar = JsonConstraintCompiler(normalized, strict, true, false, {},
+                                         &regex_cache)
                       .ToolParameters(tags, best_effort);
       } catch (const std::invalid_argument&) {
         if (strict)
@@ -2541,7 +2510,8 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::ToolParameters(
     // (#383). Keep native tags and enforce what they can carry, as llama.cpp.
     if (!grammar) {
       try {
-        grammar = JsonConstraintCompiler(normalized, strict, true)
+        grammar = JsonConstraintCompiler(normalized, strict, true, false, {},
+                                         &regex_cache)
                       .LooseToolParameters(tags);
       } catch (const std::invalid_argument&) {
         grammar = OpenToolParameters(syntax);
@@ -2555,7 +2525,7 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::ToolParameters(
       // natively.
       try {
         grammar = JsonConstraintCompiler(normalized, strict, true, false,
-                                         syntax.values)
+                                         syntax.values, &regex_cache)
                       .Compile(false, best_effort);
       } catch (const std::invalid_argument&) {
         if (strict)
@@ -3069,10 +3039,12 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
       }
       continue;
     }
-    for (const auto& sequence : rules_.at(rule)) {
+    const auto& choices = rules_.at(rule);
+    for (const auto& sequence : choices) {
       if (stack.symbols.size() + sequence.size() > kMaxStack)
         throw std::runtime_error("JSON grammar stack limit exceeded");
-      auto next = stack;
+      // The final alternative owns the popped stack and its buffers.
+      auto next = &sequence == &choices.back() ? std::move(stack) : stack;
       next.symbols.insert(next.symbols.end(), sequence.rbegin(),
                           sequence.rend());
       pending.push_back(std::move(next));
@@ -3084,7 +3056,9 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
 }
 
 JsonConstraint::State JsonConstraint::Start() const {
-  return Expand({{{root_}, {}, {}}});
+  State pending(1);
+  pending.front().symbols.push_back(root_);
+  return Expand(std::move(pending));
 }
 
 JsonConstraint::State JsonConstraint::Advance(const State& state,
@@ -3098,15 +3072,19 @@ JsonConstraint::State JsonConstraint::Advance(const State& state,
       const auto& lexeme = lexemes_.at(symbol & ~kLexeme);
       if (!lexeme->AllowsByte(byte))
         continue;
-      auto candidate = stack;
-      const auto result = lexeme->Advance(candidate.lexeme, byte);
-      if (result.prefix)
-        next.push_back(candidate);
+      auto lexeme_state = stack.lexeme;
+      const auto result = lexeme->Advance(lexeme_state, byte);
+      if (!result.prefix && !result.complete)
+        continue;
+      Stack candidate{stack.symbols, std::move(lexeme_state),
+                      stack.used_parameters};
       if (result.complete) {
+        if (result.prefix)
+          next.push_back(candidate);
         candidate.symbols.pop_back();
         candidate.lexeme.clear();
-        next.push_back(std::move(candidate));
       }
+      next.push_back(std::move(candidate));
     } else if (classes_.at(symbol & ~kTerminal).test(byte)) {
       next.push_back(stack);
       next.back().symbols.pop_back();
@@ -3241,17 +3219,26 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
   // Intern the grammar states reached while walking the token trie. Long word
   // tokens share both trie prefixes and string-body transitions; expanding a
   // pushdown state once per byte edge would otherwise dominate decode time.
+  constexpr auto kRejected = UINT32_MAX - 1;
+  constexpr std::size_t kMaxLiveStates = 8191;  // 8192 including rejection.
   struct CachedState {
-    JsonConstraint::State state;
+    const JsonConstraint::State& state;
+    bool direct;
     std::array<std::uint32_t, 256> next;
-    explicit CachedState(JsonConstraint::State s) : state(std::move(s)) {
+    CachedState(const JsonConstraint::State& s, const JsonConstraint& grammar)
+        : state(s), direct(std::ranges::any_of(s, [&](const auto& stack) {
+            return !stack.symbols.empty() && (stack.symbols.back() & kLexeme) &&
+                   !grammar.lexemes_.at(stack.symbols.back() & ~kLexeme)
+                        ->CacheTransitions();
+          })) {
       next.fill(UINT32_MAX);
     }
   };
+  // Map keys own the states. Their references survive later insertions.
+  std::map<JsonConstraint::State, std::uint32_t> intern;
   std::deque<CachedState> states;
-  states.emplace_back(JsonConstraint::State{});
-  states.emplace_back(state);
-  std::map<JsonConstraint::State, std::uint32_t> intern{{{}, 0}, {state, 1}};
+  const auto initial = intern.emplace(state, 0).first;
+  states.emplace_back(initial->first, grammar);
   std::size_t work = 0;
   // Numeric predicates retain their scalar text; strings use compact lexer/DFA
   // states. Walk numeric branches with depth-bounded scratch rather than
@@ -3272,11 +3259,7 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
   };
   auto walk = [&](auto&& self, std::uint32_t node,
                   std::uint32_t current) -> void {
-    if (std::ranges::any_of(states[current].state, [&](const auto& stack) {
-          return !stack.symbols.empty() && (stack.symbols.back() & kLexeme) &&
-                 !grammar.lexemes_.at(stack.symbols.back() & ~kLexeme)
-                      ->CacheTransitions();
-        })) {
+    if (states[current].direct) {
       direct(direct, node, states[current].state);
       return;
     }
@@ -3291,23 +3274,27 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
       auto& transition = states[current].next[byte];
       if (transition == UINT32_MAX) {
         auto next = grammar.Advance(states[current].state, byte);
-        if (states.size() >= 8192 && !intern.contains(next)) {
-          // Cache capacity is an optimization limit, not a language limit.
-          if (!next.empty())
-            direct(direct, child, next);
+        if (next.empty()) {
+          transition = kRejected;
           continue;
         }
-        auto [found, inserted] = intern.emplace(next, states.size());
+        if (states.size() >= kMaxLiveStates && !intern.contains(next)) {
+          // Cache capacity is an optimization limit, not a language limit.
+          direct(direct, child, next);
+          continue;
+        }
+        auto [found, inserted] =
+            intern.try_emplace(std::move(next), states.size());
         transition = found->second;
         if (inserted) {
-          states.emplace_back(std::move(next));
+          states.emplace_back(found->first, grammar);
         }
       }
-      if (transition != 0)
+      if (transition != kRejected)
         self(self, child, transition);
     }
   };
-  walk(walk, 0, 1);
+  walk(walk, 0, 0);
   if (std::ranges::none_of(mask, [](auto value) { return value != 0; }))
     throw std::runtime_error("JSON constraint has no valid token");
   return mask;

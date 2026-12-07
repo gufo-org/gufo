@@ -52,6 +52,16 @@ bool ModulesBindToExecutable(std::string_view host) {
   return true;
 #endif
 }
+bool ModuleLoaded(const char* file_name) {
+#ifdef _WIN32
+  return GetModuleHandleA(file_name) != nullptr;
+#else
+  void* module = dlopen(file_name, RTLD_LAZY | RTLD_NOLOAD);
+  if (module != nullptr)
+    dlclose(module);  // drops only the reference RTLD_NOLOAD added
+  return module != nullptr;
+#endif
+}
 std::string_view ModuleFileSuffix() noexcept {
 #ifdef _WIN32
   return ".dll";

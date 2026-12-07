@@ -15,6 +15,7 @@
 #include "src/formats/json/cpp/json_number_limits.hpp"
 #include "src/runtime/constraint/json_schema_call.hpp"
 #include "src/runtime/constraint/json_schema_regex.hpp"
+#include "src/runtime/constraint/json_schema_regex_cache.hpp"
 
 namespace gufo::sampling {
 namespace {
@@ -110,12 +111,13 @@ class StringLexeme final : public JsonSchemaLexeme {
   using State = std::array<std::uint32_t, Fields>;
 
 public:
-  explicit StringLexeme(const json::Value& schema) {
+  explicit StringLexeme(const json::Value& schema,
+                        JsonSchemaRegexCache* cache) {
     // Lengths, pattern and format, checked by the Rust compiler. Formats
     // follow JSON Schema's RFC-backed string formats. The grammar validates
     // decoded strings, so an escaped character has exactly the same meaning
     // as its UTF-8 spelling.
-    const detail::JsonSchemaKeywords<4> keywords(
+    const detail::JsonSchemaKeywords<4, false> keywords(
         schema, {"minLength", "maxLength", "pattern", "format"});
     detail::JsonSchemaCall call;
     call.Check(gufo_json_schema_string(keywords.data(), &minimum_, &maximum_,
@@ -127,8 +129,13 @@ public:
       static const auto unconstrained =
           JsonSchemaRegex::Compile({}, UINT32_MAX);
       regex_ = unconstrained;
+    } else if (cache && cache->regex && cache->maximum == maximum_ &&
+               cache->patterns == patterns) {
+      regex_ = cache->regex;
     } else {
       regex_ = JsonSchemaRegex::Compile(patterns, maximum_);
+      if (cache)
+        *cache = {regex_, std::move(call.outputs), maximum_};
     }
     maximum_suffix_ = regex_->MaximumSuffix();
     if (!regex_->CanFinish(regex_->Start(), minimum_, maximum_))
@@ -425,8 +432,9 @@ private:
 // literal data. The enclosing grammar supplies the parameter delimiter.
 class RawStringLexeme final : public JsonSchemaLexeme {
 public:
-  RawStringLexeme(const json::Value& schema, std::string delimiter)
-      : string_(schema),
+  RawStringLexeme(const json::Value& schema, std::string delimiter,
+                  JsonSchemaRegexCache* cache)
+      : string_(schema, cache),
         delimiter_(std::move(delimiter)),
         failure_(delimiter_.size()),
         can_close_(delimiter_.size(), true) {
@@ -634,11 +642,21 @@ private:
 
 std::shared_ptr<const JsonSchemaLexeme> JsonSchemaLexeme::String(
     const json::Value& schema) {
-  return std::make_shared<StringLexeme>(schema);
+  return std::make_shared<StringLexeme>(schema, nullptr);
 }
 std::shared_ptr<const JsonSchemaLexeme> JsonSchemaLexeme::RawString(
     const json::Value& schema, std::string delimiter) {
-  return std::make_shared<RawStringLexeme>(schema, std::move(delimiter));
+  return std::make_shared<RawStringLexeme>(schema, std::move(delimiter),
+                                           nullptr);
+}
+
+std::shared_ptr<const JsonSchemaLexeme> JsonSchemaRegexCache::String(
+    const json::Value& schema) {
+  return std::make_shared<StringLexeme>(schema, this);
+}
+std::shared_ptr<const JsonSchemaLexeme> JsonSchemaRegexCache::RawString(
+    const json::Value& schema, std::string delimiter) {
+  return std::make_shared<RawStringLexeme>(schema, std::move(delimiter), this);
 }
 std::shared_ptr<const JsonSchemaLexeme> JsonSchemaLexeme::Whitespace() {
   static const auto whitespace = std::make_shared<WhitespaceLexeme>();

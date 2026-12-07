@@ -131,54 +131,6 @@
       }
     ]
   },
-  "deepseek": {
-    "repo": "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "revision": "7872f01b1d1fe23eabc4c98b48bffcef5a386062",
-    "encoder_sha256": "abc0d26120250dda0ae077dc64aa28836026e61e970854aaeb792445e6a0dde6",
-    "tokenizer_sha256": "8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf",
-    "cases": {
-      "chat": {
-        "rendered_sha256": "d3953e69808de7acaa73269d1fbd13a930a4ee743b65ec2883b91d206ceb4121",
-        "token_ids_le_u32_sha256": "8e8e58e4ae7e4efd356aabacb28790ad37681602c68fd543540bc7f9611d3c13",
-        "token_count": 11
-      },
-      "thinking_low": {
-        "rendered_sha256": "302d80db67339dedc8489476bde608f250f13f2b7bb89d6c4467538e057e0dba",
-        "token_ids_le_u32_sha256": "7ca6a24b76b38eb95cdaf72609ca247db76274362043b976ac8fa6c89d7945aa",
-        "token_count": 11
-      },
-      "thinking_high": {
-        "rendered_sha256": "4e0a1a55cd4c39b593c49f3ec8384e32cde119bff97416a611d7ab459624aaa9",
-        "token_ids_le_u32_sha256": "867961edffd2cfc304419c5bbb1b9caffe409cefee565e303aef0f79611d3862",
-        "token_count": 90
-      },
-      "thinking_max": {
-        "rendered_sha256": "b61a0552e96f0458cada39d46bd11a15adc206f0cd3a1dfea096687fe3fb4968",
-        "token_ids_le_u32_sha256": "dd52a2f1b490035e79e4da6c342c93ef8574e7d76a446abce7998a8533445121",
-        "token_count": 103
-      },
-      "history_drop": {
-        "rendered_sha256": "df3c2370812a2f993fca67aee691ccf730d57f24f9207cb8e5b1be38ba916e88",
-        "token_ids_le_u32_sha256": "7b72730d7a454c417d5a34b91ef76635ebf4546311a98a47fa10536b463a4a8c",
-        "token_count": 16
-      },
-      "history_preserve": {
-        "rendered_sha256": "2fc631d9339a08cd4fffd643eae2b58426fb0d709e69daaaffb978d55b6906d3",
-        "token_ids_le_u32_sha256": "169de9603c7876e29494f3c357172fb0f4742fef0fbf96750f6d7b4291924486",
-        "token_count": 24
-      },
-      "tools": {
-        "rendered_sha256": "cd89794650716ce13bac7ac2392db6a06231ce9927ceb1d712f7c399a0a2fde6",
-        "token_ids_le_u32_sha256": "aeb24f88f10cdbd8e8278043e02c08670c82e09ef6180d99f7aa89314fa31d1f",
-        "token_count": 344
-      },
-      "parallel_tools": {
-        "rendered_sha256": "f3daf08d1cceae525601cd6e1835e3d0441a0f5d3d8c8fa1703cd75ab3b10b90",
-        "token_ids_le_u32_sha256": "b66f618bb5c8adcf03dd3cfb0d8acc9f97cce485ca4b4eb7866decec928ced04",
-        "token_count": 107
-      }
-    }
-  },
   "qwen4": {
     "repo": "Qwen/Qwen4-35B-A3B",
     "revision": "849378c8db0d4537b7c6731738147378729d8920",

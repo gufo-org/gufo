@@ -64,6 +64,27 @@ bool EndsTurn(const State& state, const Tokens& tokens, int token) {
 }
 
 struct QwenImageContext final : TextPromptContext {
+  explicit QwenImageContext(
+      std::shared_ptr<const models::qwen::vision::Prompt> image_prompt)
+      : prompt(std::move(image_prompt)) {
+    cache_identity = prompt->cache_identity;
+    for (const auto& image : prompt->images) {
+      const auto identity = prompt->IdentityForPrefix(image.grid.offset);
+      cache_prefixes.push_back(
+          {image.grid.offset, {identity.begin(), identity.end()}});
+    }
+  }
+  [[nodiscard]] std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> tokens, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override {
+    auto moved = models::qwen::vision::Realign(*prompt, tokens, common, seam,
+                                               aligned_seam);
+    if (!moved)
+      return nullptr;
+    return std::make_shared<QwenImageContext>(
+        std::make_shared<const models::qwen::vision::Prompt>(
+            std::move(*moved)));
+  }
   std::shared_ptr<const models::qwen::vision::Prompt> prompt;
 };
 
@@ -141,15 +162,9 @@ TextPreparedPrompt PrepareQwenPrompt(
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
-  auto context = std::make_shared<QwenImageContext>();
-  context->cache_identity = prompt->cache_identity;
-  for (const auto& image : prompt->images) {
-    const auto identity = prompt->IdentityForPrefix(image.grid.offset);
-    context->cache_prefixes.push_back(
-        {image.grid.offset, {identity.begin(), identity.end()}});
-  }
-  context->prompt = prompt;
-  return {prompt->tokens, std::move(context), cache_prefix};
+  auto tokens = prompt->tokens;
+  return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
+          cache_prefix};
 }
 
 std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(

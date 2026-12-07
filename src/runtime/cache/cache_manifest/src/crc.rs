@@ -51,10 +51,9 @@ pub fn checksum(bytes: &[u8], crc: u64) -> u64 {
 /// The table path alone, for inputs of any length.
 pub fn table_checksum(bytes: &[u8], mut crc: u64) -> u64 {
     // Eight bytes at a time break the per-byte dependency chain.
-    let mut words = bytes.chunks_exact(8);
-    for word in &mut words {
-        let word: [u8; 8] = word.try_into().expect("eight-byte chunk");
-        crc ^= u64::from_be_bytes(word);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for word in words {
+        crc ^= u64::from_be_bytes(*word);
         // The bytes at the ends need the fewest instructions to look up, so
         // their lookups start the XOR chain.
         crc = TABLE[7][(crc >> 56) as usize]
@@ -66,7 +65,7 @@ pub fn table_checksum(bytes: &[u8], mut crc: u64) -> u64 {
             ^ TABLE[2][((crc >> 16) & 255) as usize]
             ^ TABLE[1][((crc >> 8) & 255) as usize];
     }
-    for &b in words.remainder() {
+    for &b in rest {
         crc = (crc << 8) ^ TABLE[0][((crc >> 56) ^ u64::from(b)) as usize];
     }
     crc
@@ -219,8 +218,12 @@ pub mod fold {
         while bytes.len() >= 64 {
             // Payloads stream from memory; asking four steps ahead keeps short
             // pieces from waiting on the hardware prefetcher.
-            // SAFETY: a prefetch never faults, wherever it points.
-            unsafe { _mm_prefetch::<_MM_HINT_T0>(bytes.as_ptr().wrapping_add(256).cast()) };
+            // SAFETY: a prefetch never faults, wherever it points. Rust 1.89,
+            // the minimum supported version, still declares it unsafe.
+            #[allow(unused_unsafe)]
+            unsafe {
+                _mm_prefetch::<_MM_HINT_T0>(bytes.as_ptr().wrapping_add(256).cast())
+            };
             // All multiplies first: the scheduler keeps this order, which
             // lets them start before the loads and shuffles of the step.
             // Written out, they stay inline in unoptimized test builds too.

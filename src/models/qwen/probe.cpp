@@ -10,7 +10,7 @@ namespace gufo::models::qwen {
 bool ProbeQwenGguf(const core::GgufReader& reader) {
   const auto architecture =
       reader.GetMetadataString("general.architecture").value_or("");
-  if (architecture == "deepseek4" || architecture == "qwen4exp") {
+  if (architecture == "qwen4exp") {
     return false;
   }
   if (architecture != "qwen" && architecture != "qwen2" &&

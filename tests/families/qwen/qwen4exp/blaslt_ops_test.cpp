@@ -56,7 +56,12 @@ int main() {
           std::tuple{HIP_R_16BF, 8192, 2048},
           std::tuple{HIP_R_16BF, 2048, 2048},
           std::tuple{HIP_R_16BF, 10240, 2560},
-          std::tuple{HIP_R_16BF, 2560, 2560}}) {
+          std::tuple{HIP_R_16BF, 2560, 2560},
+          // Hyper-connection pairs of both geometries: down [rank, 4 x
+          // hidden] and up [4 x hidden, rank].
+          std::tuple{HIP_R_16BF, 256, 8192}, std::tuple{HIP_R_16BF, 8192, 256},
+          std::tuple{HIP_R_16BF, 320, 10240},
+          std::tuple{HIP_R_16BF, 10240, 320}}) {
       // Prepare before inputs exist, then compare against lazy plan creation
       // in a fresh instance, including ragged shapes after the prepared one.
       Require(warmed->Prepare(type, m, max_n, k, &error), error);

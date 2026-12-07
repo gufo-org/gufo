@@ -283,6 +283,7 @@ struct ImageEntry {
   std::shared_ptr<const DecodedImage> image;
   std::size_t first = 0;  // prompt index of the first placeholder token
   std::size_t count = 0;  // rows = placeholder tokens
+  g::TextRunnerToken placeholder = 0;  // the placeholder token
   // Set by Inkling2Runner::EnsureRows (under `mutex`).
   std::mutex mutex;
   std::shared_ptr<const ImageRows> rows;
@@ -296,6 +297,8 @@ struct Inkling2PromptContext final : g::TextPromptContext {
   /// Any text after a header may head a call (see Inkling2State).
   bool header_names{false};
   std::vector<std::unique_ptr<ImageEntry>> images;
+  /// The encoder identity the image cache identity starts with.
+  std::string vision_identity;
   /// The prompt's tokens, for copy drafts (a request whose whole prompt is
   /// restored from the cache never prefills).
   std::vector<std::int32_t> tokens;
@@ -305,6 +308,75 @@ struct Inkling2PromptContext final : g::TextPromptContext {
   /// prefill replaces the copy history with the tokens it ran).
   [[nodiscard]] bool TokenizationIndependent() const override {
     return images.empty();
+  }
+  /// Cache identity: SHA-256 over the encoder identity and, per image, its
+  /// position, row count and pixels. The tokens (placeholders) are a separate
+  /// key, so a prefix reuses state only when its images are the same pixels
+  /// at the same positions. A boundary at or before image k's first row keeps
+  /// the identity of the images before it (see PrefixInputIdentity).
+  void IdentifyImages() {
+    cache_prefixes.clear();
+    crypto::Sha256Hasher running;
+    const auto feed = [&](const void* p, std::size_t n) {
+      running.Update({static_cast<const std::uint8_t*>(p), n});
+    };
+    feed(vision_identity.data(), vision_identity.size());
+    for (const auto& e : images) {
+      const auto before = running.Digest();
+      cache_prefixes.push_back(
+          {e->first, e == images.front() ? std::vector<std::uint8_t>{}
+                                         : std::vector<std::uint8_t>(
+                                               before.begin(), before.end())});
+      const std::uint64_t pos[2] = {e->first, e->count};
+      feed(pos, sizeof pos);
+      feed(e->image->digest.data(), e->image->digest.size());
+    }
+    const auto full = running.Finish();
+    cache_identity.assign(full.begin(), full.end());
+  }
+  /// Images move with the text after the seam; their rows do not depend on
+  /// position.
+  [[nodiscard]] std::shared_ptr<const g::TextPromptContext> Realigned(
+      std::span<const g::TextRunnerToken> aligned, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override {
+    auto out = std::make_shared<Inkling2PromptContext>();
+    out->call_required = call_required;
+    out->single_call = single_call;
+    out->call_names = call_names;
+    out->header_names = header_names;
+    out->vision_identity = vision_identity;
+    if (!tokens.empty())
+      out->tokens.assign(aligned.begin(), aligned.end());
+    // Where the next replaced image's placeholders may begin.
+    std::size_t from = common;
+    for (const auto& e : images) {
+      auto moved = std::make_unique<ImageEntry>();
+      moved->image = e->image;
+      moved->count = e->count;
+      moved->placeholder = e->placeholder;
+      if (e->first + e->count <= common) {
+        moved->first = e->first;
+      } else if (e->first >= seam) {
+        moved->first = e->first - seam + aligned_seam;
+      } else if (e->first >= common && e->first + e->count <= seam) {
+        const auto at = g::FindPlaceholderRun(aligned.first(aligned_seam), from,
+                                              e->placeholder, e->count);
+        if (!at)
+          return nullptr;
+        moved->first = *at;
+        from = *at + e->count;
+      } else {
+        return nullptr;
+      }
+      {
+        const std::lock_guard lock(e->mutex);
+        moved->rows = e->rows;
+      }
+      out->images.push_back(std::move(moved));
+    }
+    if (!out->images.empty())
+      out->IdentifyImages();
+    return out;
   }
 };
 
@@ -709,35 +781,14 @@ public:
         if (at + e->count > pt.image_positions.size())
           throw std::logic_error("image placeholders lost");
         e->first = pt.image_positions[at];
+        e->placeholder = (*tokens)[e->first];
         at += e->count;
       }
       if (at != pt.image_positions.size())
         throw std::logic_error("image placeholders left over");
-      // Cache identity: SHA-256 over the encoder identity and, per image, its
-      // position, row count and pixels. The tokens (placeholders) are a
-      // separate key, so a prefix reuses state only when its images are the
-      // same pixels at the same positions. A boundary at or before image k's
-      // first row keeps the identity of the images before it (see
-      // PrefixInputIdentity).
-      crypto::Sha256Hasher running;
-      const auto feed = [&](const void* p, std::size_t n) {
-        running.Update({static_cast<const std::uint8_t*>(p), n});
-      };
-      feed(vision_identity_.data(), vision_identity_.size());
-      for (const auto& e : images) {
-        const auto before = running.Digest();
-        context->cache_prefixes.push_back(
-            {e->first,
-             e == images.front()
-                 ? std::vector<std::uint8_t>{}
-                 : std::vector<std::uint8_t>(before.begin(), before.end())});
-        const std::uint64_t pos[2] = {e->first, e->count};
-        feed(pos, sizeof pos);
-        feed(e->image->digest.data(), e->image->digest.size());
-      }
-      const auto full = running.Finish();
-      context->cache_identity.assign(full.begin(), full.end());
       context->images = std::move(images);
+      context->vision_identity = vision_identity_;
+      context->IdentifyImages();
     }
     return g::TextPreparedPrompt{std::move(*tokens), std::move(context),
                                  prefix};

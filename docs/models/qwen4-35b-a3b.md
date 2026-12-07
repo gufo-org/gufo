@@ -1,73 +1,70 @@
 # Qwen4 35B-A3B
 
 Qwen4 35B-A3B is a mixture-of-experts model that reads text and images and
-writes text: 40 layers, a 2048-wide stream and 256 experts, 8 of them per
-token. Gufo runs its Q4 GGUF, optionally with the model's own multi-token
-prediction (MTP) head.
+writes text. Gufo runs it in two sizes, Q4 and Q8, and speeds up generation
+with a small helper model called a drafter.
 
-## Files
-
-| File | Needed for |
-| --- | --- |
-| `UD-Q4_K_XL/*` (two shards) | Text, and the model's MTP head |
-| `mmproj-BF16.gguf` | Images |
-| `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | A separate MTP head (optional; see [Two MTP heads](#two-mtp-heads)) |
+## Install
 
 ```sh
-gufo model install qwen4-35b-a3b-q4
+gufo model install qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
 ```
 
-It installs the weights and the image projector.
+This downloads the model, its image support and the DFlash2 drafter, and
+prints their paths. Q4 needs about 37 GB of disk; Q8 needs about 63 GB and
+generates text at about half Q4's speed.
+
+To download the files yourself:
+
+| File | Hugging Face repository | Needed for |
+| --- | --- | --- |
+| `UD-Q4_K_XL/*` (two files) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-Q4_K_XL) | The Q4 model |
+| `UD-Q8_K_XL/*` (two files) | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-Q8_K_XL) | The Q8 model |
+| `mmproj-BF16.gguf` | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf) | Images |
+| `Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf` | [gufo-org/Qwen4-35B-A3B-DFlash2-GGUF](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) | DFlash2 |
+
+Pass the first of the two model files to `--model`; Gufo finds the other.
 
 ## Run
 
-Pass the model ID, or the path of the first shard; Gufo finds the other.
-The weights carry the model's multi-token prediction (MTP) head, so
-`--speculative mtp` needs no other file:
-
 ```sh
-gufo chat --model qwen4-35b-a3b-q4
-gufo serve llm --model qwen4-35b-a3b-q4 --speculative mtp \
-  --sessions 2 --context 32768
+gufo serve llm --model qwen4-35b-a3b-q4 \
+  --speculative dflash2 --dflash-model <drafter path printed by install>
 ```
 
-`gufo bench` and `gufo prompt` take the head from `--mtp-model`: pass the
-model's first shard to use its own.
+**DFlash2** is the fastest way to run this model. The drafter guesses several
+tokens ahead and the model checks every guess, so the answers are exactly the
+ones the model would give on its own, only faster.
 
-## Two MTP heads
+Without the drafter, `--speculative mtp` uses the model's own built-in
+predictor. It needs no extra file and is still faster than plain generation.
 
-Qwen4 35B-A3B can draft with either of two MTP heads, with the same results:
-the model checks every drafted token, so greedy output matches AR with both.
+To accept images, add `--mmproj <path>` with the image projector path that
+`gufo model install` printed.
 
-| Head | Where | Option | Generation (tok/s) | Drafts kept |
-| --- | --- | --- | ---: | ---: |
-| Built in (recommended) | `blk.40` of the weights | none, or `--mtp-model` set to the first shard | 82.1 | 56% |
-| Separate | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | `--mtp-model PATH` | 75.9 | 51% |
+## Thinking
 
-As of December 4, 2026, `gufo bench -p 2048 -n 128` on Strix Halo. The built-in
-head is Q5_K in the GGUF; Gufo converts it to Q8_0 at load, so both heads cost
-the same per draft, and the built-in one proposes tokens the model keeps more
-often. The separate file is only needed by tools that cannot read the head
-from the weights.
-
-## Decoding and thinking
-
-Qwen4 has no DFlash2 drafter yet; use AR or MTP. Its chat format differs from
-Qwen3.8's: the reasoning effort is `low`, `high` (the default) or `xhigh`,
-and turning thinking off sets it to `off`. Gufo maps `--reasoning-effort
-minimal` and `low` to `low`, `medium` and `high` to `high`, and higher
+Thinking is on by default. Requests choose how much the model thinks with
+`reasoning_effort`: `low`, `high` (the default) or `xhigh`; `off` turns
+thinking off. Gufo maps `minimal` to `low`, `medium` to `high` and higher
 efforts to `xhigh`.
 
-## Performance
+## Speed
 
-As of December 4, 2026, on Strix Halo, one user, 2,048-token prompts:
+As of December 7, 2026, Q4 on Strix Halo, short chat answers (code, JSON,
+math, SQL and prose), tokens per second for all users together:
 
-| Cached prefix (tokens) | Prompt (tok/s) | Generation, AR (tok/s) |
+| Users | Built-in MTP | DFlash2 |
 | ---: | ---: | ---: |
-| 0 | 3,336 | 58.2 |
-| 8,192 | 3,280 | 56.3 |
-| 32,768 | 3,123 | 56.2 |
+| 1 | 125 | 135 |
+| 2 | 157 | 171 |
+| 4 | 189 | 207 |
+| 8 | 220 | 242 |
 
-With MTP see [Two MTP heads](#two-mtp-heads). For llama.cpp comparisons and
-quality measurements see the [benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md)
-and [quality notes](../internal/models/qwen4-35b-a3b/QUALITY.md).
+DFlash2 is fastest for short and code-heavy answers. When you paste a long
+document (30,000 tokens or more) and ask for a summary, MTP is about 15%
+faster. Gufo reads prompts at about 3,300 tokens per second (Q4).
+
+For how these numbers were measured, and comparisons with llama.cpp, see the
+[benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md); for output
+quality, the [quality notes](../internal/models/qwen4-35b-a3b/QUALITY.md).

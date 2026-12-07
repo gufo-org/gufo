@@ -43,16 +43,16 @@ class PlanTest(unittest.TestCase):
         return devlab_plan.select(paths, self.data, **kwargs)
 
     def test_disabled_models_are_named_and_not_planned(self):
-        data = {**self.registry, 'disabled': {'deepseek4': 'reason'}}
-        plan = devlab_plan.select(['src/models/deepseek_v4_flash/model.cpp', 'src/runtime/sampling/sampling.cpp'], data)
+        data = {**self.registry, 'disabled': {'deepseek41': 'reason'}}
+        plan = devlab_plan.select(['src/models/deepseek41flash/model.cpp', 'src/runtime/sampling/sampling.cpp'], data)
         self.assertEqual({item['id'] for item in plan['models']},
                          {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
-        self.assertNotIn('deepseek4', {group['profile'].split('/')[0] for group in plan['groups']})
-        self.assertEqual([row['id'] for row in plan['disabled']], ['deepseek4'])
+        self.assertNotIn('deepseek41', {group['profile'].split('/')[0] for group in plan['groups']})
+        self.assertEqual([row['id'] for row in plan['disabled']], ['deepseek41'])
         self.assertTrue(plan['disabled'][0]['reason'])
         self.assertEqual(devlab_models.asset_keys(plan, data),
                          ['dflash2', 'flash-next', 'flash-next-dflash2', 'inkling2', 'inkling2-dflash2', 'qwen27',
-                          'qwen4-35b-a3b'])
+                          'qwen4-35b-a3b', 'qwen4-35b-a3b-dflash2'])
         broken = {**self.registry, 'disabled': {'deepseek-typo': 'reason'}}
         with patch('devlab_models.json.loads', return_value=broken):
             with self.assertRaises(ValueError):
@@ -78,14 +78,14 @@ class PlanTest(unittest.TestCase):
         def suites(path, model):
             return {suite for group in self.plan(path)['groups']
                     if group['profile'].startswith(model + '/') for suite in group['suites']}
-        deepseek = suites('src/models/deepseek_v4_flash/engine.cpp', 'deepseek4')
+        deepseek = suites('src/models/deepseek41flash/engine.cpp', 'deepseek41')
         flash = suites('src/models/qwen38_flash_next/engine.cpp', 'flash-next-q4')
         self.assertTrue({'cache', 'cache-bridge', 'cache-depth', 'cache-edits', 'batch',
                          'prefill-scheduling', 'tools', 'tool-native-schemas', 'tool-streaming',
                          'structured', 'sampling-defaults', 'reasoning-budget'} <= deepseek)
         # Left to Flash-Next and Qwen27 so DeepSeek fits one device.
         shared = {'sampling-ranges', 'stream-start', 'progress', 'metrics', 'tool-edges', 'tool-mixed',
-                  'cache-concurrency', 'cache-shared-prefix', 'cache-rotation', 'long-context',
+                  'cache-concurrency', 'cache-shared-prefix', 'cache-rotation',
                   'tool-reasoning', 'cache-growth'}
         self.assertFalse(shared & deepseek)
         self.assertLessEqual(shared, flash)
@@ -94,14 +94,15 @@ class PlanTest(unittest.TestCase):
     def test_model_settings_override_its_configurations(self):
         # DeepSeek checkpoints are too small for the shared 2 GiB bridge budget.
         groups = {(group['profile'], group['configuration']): group['settings']
-                  for group in self.plan('src/runtime/sampling/sampling.cpp')['groups']}
-        self.assertEqual(groups[('deepseek4/dspark', 'cache-pressure')]['cache_ram_bytes'], 1 << 30)
+                  for group in self.plan('src/runtime/sampling/sampling.cpp',
+                                         'src/models/deepseek41flash/engine.cpp')['groups']}
+        self.assertEqual(groups[('deepseek41/dspark', 'cache-pressure')]['cache_ram_bytes'], 240 << 20)
         self.assertEqual(groups[('flash-next-q4/dflash2', 'cache-pressure')]['cache_ram_bytes'], 2 << 30)
-        self.assertNotIn('cache_ram_bytes', groups[('deepseek4/dspark', 'standard')])
-        unknown = {**self.data, 'models': {**self.data['models'], 'deepseek4': {
-            **self.data['models']['deepseek4'], 'settings': {'no-such-configuration': {}}}}}
+        self.assertNotIn('cache_ram_bytes', groups[('deepseek41/dspark', 'standard')])
+        unknown = {**self.data, 'models': {**self.data['models'], 'deepseek41': {
+            **self.data['models']['deepseek41'], 'settings': {'no-such-configuration': {}}}}}
         with self.assertRaises(ValueError):
-            devlab_plan.select(['src/models/deepseek_v4_flash/engine.cpp'], unknown)
+            devlab_plan.select(['src/models/deepseek41flash/engine.cpp'], unknown)
 
     def models(self, *paths, **kwargs):
         return {item['id'] for item in self.plan(*paths, **kwargs)['models']}
@@ -118,7 +119,7 @@ class PlanTest(unittest.TestCase):
         for path in ('src/runtime/sampling/sampling.cpp', 'src/runtime/cache/cache.cpp',
                      'src/serving/text/text_model_runner.cpp'):
             with self.subTest(path=path):
-                self.assertEqual(self.models(path), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
+                self.assertEqual(self.models(path), {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
 
     def test_shared_qwen_covers_its_consumers(self):
         # DeepSeek has its own tokenizer and template, and no shared-Qwen profile.
@@ -159,15 +160,15 @@ class PlanTest(unittest.TestCase):
         self.assertIn('deepseek41', self.models(shared, tier='full'))
 
     def test_private_model_and_mixed_paths_preserve_both(self):
-        private = 'src/models/deepseek_v4_flash/model.cpp'
-        self.assertEqual(self.models(private), {'deepseek4'})
-        self.assertEqual(self.models(private, 'src/runtime/sampling/sampling.cpp'), {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
+        private = 'src/models/deepseek41flash/model.cpp'
+        self.assertEqual(self.models(private), {'deepseek41'})
+        self.assertEqual(self.models(private, 'src/runtime/sampling/sampling.cpp'), {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'} | {'deepseek41'})
         self.assertEqual(self.models('src/models/qwen/hip/attention.hip'), {'qwen27-q4'})
         self.assertEqual(self.models('src/models/qwen38_flash_next/engine.cpp'), {'flash-next-q4'})
 
     def test_global_changes_cover_every_model_but_one_image_representative(self):
         self.assertEqual(self.models('src/cli/serve/serve_request.cpp'),
-                         {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
+                         {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'} | NPU_MODELS |
                          {'embedding-gemma2', 'qwen3-asr', 'qwen-image-turbo'})
         self.assertIn('qwen-image', self.models('src/cli/serve/serve_request.cpp', tier='full'))
         self.assertEqual(self.models('new-unclassified-file'), self.models('CMakeLists.txt'))
@@ -181,7 +182,7 @@ class PlanTest(unittest.TestCase):
         # Its CPU test sources need no model either; the code they test still selects.
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
-                         {'flash-next-q4', 'qwen27-q4', 'deepseek4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
+                         {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'qwen4-35b-a3b-q4'})
         self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), self.models('CMakeLists.txt'))
@@ -244,8 +245,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual({model['id'] for model in image['models']}, {'qwen-image-turbo', 'qwen-image'})
         self.assertEqual({group['suites'][0] for group in image['groups']}, {'image-http'})
         self.assertIn('*.denoise_ms', image['models'][0]['timing_checks'])
-        plan = self.plan('src/models/deepseek_v4_flash/model.cpp', ar=True)
-        self.assertEqual({g['profile'] for g in plan['groups']}, {'deepseek4/off', 'deepseek4/dspark'})
+        plan = self.plan('src/models/deepseek41flash/model.cpp', ar=True)
+        self.assertEqual({g['profile'] for g in plan['groups']}, {'deepseek41/off', 'deepseek41/dspark'})
         self.assertEqual(self.models('docs/README.md', benchmark=True), {'flash-next-q4'})
 
     def test_timing_gates_follow_production_changes(self):
@@ -258,8 +259,8 @@ class PlanTest(unittest.TestCase):
     def test_dependency_downloads_are_plan_scoped(self):
         self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/api/audio_tts_api.cpp'), self.data),
                          ['asr', 'tts-base', 'tts-custom', 'tts-design'])
-        self.assertEqual(devlab_models.asset_keys(self.plan('src/models/deepseek_v4_flash/model.cpp'), self.data),
-                         ['deepseek4', 'dspark'])
+        self.assertEqual(devlab_models.asset_keys(self.plan('src/models/deepseek41flash/model.cpp'), self.data),
+                         ['deepseek41', 'deepseek41-dspark'])
         self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/vision/image_service.cpp'), self.data),
                          ['image-turbo'])
         self.assertEqual(devlab_models.asset_keys(self.plan('docs/server.md'), self.data), [])
@@ -269,13 +270,13 @@ class PlanTest(unittest.TestCase):
     def test_generic_llm_commands_keep_drafts_and_capabilities(self):
         assets = {key: '/weights/' + key for key in self.data['assets']}
         for key, draft, preset in [('qwen27-q4', '--dflash-model', 'qwen38'),
-                                    ('deepseek4', '--dspark-model', 'deepseek4')]:
+                                    ('deepseek41', '--dspark-model', 'deepseek41')]:
             plan = self.plan('src/models/qwen/engine.cpp' if key.startswith('qwen') else
-                             'src/models/deepseek_v4_flash/model.cpp')
+                             'src/models/deepseek41flash/model.cpp')
             args = cluster.command(plan['groups'][0], Path('/gufo'), None, Path('/out'), assets)
             self.assertIn(draft, args)
             self.assertEqual(args[args.index('--sampling-preset')+1], preset)
-            self.assertEqual('--mmproj' in args, key.startswith('qwen'))
+            self.assertIn('--mmproj', args)
             self.assertIn('--record-baseline', args)
             # Qwen27's ~650 MB checkpoints need a larger cache restart budget.
             runner = args[:args.index('--')]
@@ -470,20 +471,30 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(len({row['id'] for row in shards}), len(shards))
 
-    def test_cache_fill_pool_shares_one_server_and_deepseek_stays_on_one_device(self):
-        plan = devlab_plan.select(['src/runtime/sampling/sampling.cpp', 'src/models/deepseek_v4_flash/engine.cpp'],
-                                  without_npu(devlab_models.registry()), 'pr')
-        shards = devlab_plan.shard(plan)
+    def test_cache_fill_pool_shares_one_server_and_a_max_jobs_model_stays_on_one_device(self):
+        data = without_npu(devlab_models.registry())
+        plan = devlab_plan.select(['src/runtime/sampling/sampling.cpp', 'src/models/deepseek41flash/engine.cpp'],
+                                  data, 'pr')
+        # DeepSeek fills more than one job; max_jobs 1 keeps it on one device.
+        split = {**data, 'models': {**data['models'], 'deepseek41': {
+            key: value for key, value in data['models']['deepseek41'].items() if key != 'max_jobs'}}}
+        with patch('devlab_plan.registry', return_value=split):
+            self.assertGreater(len([row for row in devlab_plan.shard(plan)
+                                    if any(part['model'] == 'deepseek41' for part in row['parts'])]), 1)
+        self.assertEqual(data['models']['deepseek41'].get('max_jobs'), 1)
+        with patch('devlab_plan.registry', return_value=data):
+            shards = devlab_plan.shard(plan)
         servers = [server['suites'] for row in shards for part in row['parts']
                    if part['model'] == 'flash-next-q4' for server in part['groups']]
         pool = {'cache-concurrency', 'cache-shared-prefix', 'cache-growth', 'cache-edits'}
         self.assertIn(pool, [set(suites) for suites in servers])
         self.assertFalse(any(pool & set(suites) and set(suites) != pool for suites in servers))
-        # DeepSeek's suites, timing and GPU tests share one device past the budget.
-        deepseek = [row for row in shards if any(part['model'] == 'deepseek4' for part in row['parts'])]
+        # With max_jobs 1, DeepSeek's suites and timing share one device past the budget.
+        deepseek = [row for row in shards if any(part['model'] == 'deepseek41' for part in row['parts'])]
         self.assertEqual(len(deepseek), 1)
         self.assertGreater(deepseek[0]['seconds'], devlab_plan.SHARD_BUDGET_S)
-        self.assertTrue(deepseek[0]['parts'][0].get('ctest') and deepseek[0]['parts'][0]['timing'])
+        self.assertTrue(deepseek[0]['parts'][0]['timing'])
+        self.assertFalse(deepseek[0]['parts'][0].get('ctest'))
 
     def test_order_seed_reaches_the_runner(self):
         plan = self.plan('src/models/qwen38_flash_next/engine.cpp')
@@ -621,38 +632,58 @@ class ShardTest(unittest.TestCase):
 
 class GpuTestsTest(unittest.TestCase):
     """A model's CTest labels run from the checked bundle when its private paths change."""
-    DEEPSEEK = 'src/models/deepseek_v4_flash/engine.cpp'
+    QWEN27 = 'src/models/qwen/engine.cpp'
+    # Qwen27 stands in for an LLM whose GPU tests take its pinned target and drafter.
+    CTEST = {'labels': ['qwen27-gpu'], 'rules': ['private-qwen27'],
+             'environment': {'GUFO_TEST_MODEL': 'target', 'GUFO_TEST_DRAFT_MODEL': 'draft'}}
 
-    def plan(self, *paths, tier='pr'):
-        plan = devlab_plan.select(paths, devlab_models.registry(), tier)
+    def registry(self):
+        data = devlab_models.registry()
+        return {**data, 'models': {**data['models'],
+                                   'qwen27-q4': {**data['models']['qwen27-q4'], 'ctest': self.CTEST}}}
+
+    def plan(self, *paths, tier='pr', data=None):
+        plan = devlab_plan.select(paths, data or self.registry(), tier)
         plan.update(base='a' * 40, head='b' * 40)
         return plan
 
     def test_private_paths_and_release_runs_select_the_label(self):
-        plan = self.plan(self.DEEPSEEK)
-        deepseek = next(model for model in plan['models'] if model['id'] == 'deepseek4')
-        self.assertEqual(deepseek['ctest']['labels'], ['ds4'])
-        self.assertEqual(set(deepseek['ctest']['environment']),
-                         {'GUFO_DEEPSEEK_V4_FLASH_MODEL', 'GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL'})
-        # A shared change selects DeepSeek's suites, not its GPU tests, outside release runs.
+        plan = self.plan(self.QWEN27)
+        qwen27 = next(model for model in plan['models'] if model['id'] == 'qwen27-q4')
+        self.assertEqual(qwen27['ctest']['labels'], ['qwen27-gpu'])
+        self.assertEqual(set(qwen27['ctest']['environment']), {'GUFO_TEST_MODEL', 'GUFO_TEST_DRAFT_MODEL'})
+        # A shared change selects Qwen27's suites, not its GPU tests, outside release runs.
         shared = self.plan('src/serving/text/text_model_runner.cpp')
-        self.assertTrue(any(model['id'] == 'deepseek4' for model in shared['models']))
+        self.assertTrue(any(model['id'] == 'qwen27-q4' for model in shared['models']))
         self.assertFalse(any(model.get('ctest') for model in shared['models']))
         release = self.plan('src/serving/text/text_model_runner.cpp', tier='full')
-        self.assertTrue(any(model.get('ctest') for model in release['models'] if model['id'] == 'deepseek4'))
+        self.assertTrue(any(model.get('ctest') for model in release['models'] if model['id'] == 'qwen27-q4'))
 
-    def test_a_runner_change_runs_the_gpu_tests_and_every_model(self):
-        plan = self.plan('tests/functional/devlab_run.py')
-        self.assertEqual([model['id'] for model in plan['models'] if model.get('ctest')], ['deepseek4'])
+    def test_the_reranker_runs_its_gpu_tests_on_its_own_paths(self):
+        data = devlab_models.registry()
+        plan = self.plan('src/models/qwen3_reranker/model.cpp', data=data)
+        self.assertEqual([(model['id'], model['ctest']['labels']) for model in plan['models'] if model.get('ctest')],
+                         [('qwen3-reranker-0.6b', ['qwen3-reranker-gpu'])])
+        parts = [part for row in devlab_plan.shard(plan) for part in row['parts'] if part.get('ctest')]
+        self.assertEqual([part['model'] for part in parts], ['qwen3-reranker-0.6b'])
+        # Its model directory comes from the pinned asset.
+        selection = next(model for model in plan['models'] if model.get('ctest'))
+        args = devlab_run.ctest_args(selection, Path('/checked'), {'reranker': '/weights/reranker'}, Path('/out'))
+        self.assertEqual(args[args.index('--label') + 1], 'qwen3-reranker-gpu')
+        self.assertIn('GUFO_QWEN3_RERANKER_MODEL=/weights/reranker', args)
+
+    def test_a_runner_change_runs_every_model_but_no_gpu_tests(self):
+        plan = self.plan('tests/functional/devlab_run.py', data=devlab_models.registry())
+        self.assertFalse([model['id'] for model in plan['models'] if model.get('ctest')])
         self.assertIn('qwen27-q4', [model['id'] for model in plan['models']])
 
     def test_one_shard_runs_the_tests_where_the_weights_are(self):
-        plan = self.plan(self.DEEPSEEK)
+        plan = self.plan(self.QWEN27)
         parts = [part for row in devlab_plan.shard(plan) for part in row['parts'] if part.get('ctest')]
-        self.assertEqual([part['model'] for part in parts], ['deepseek4'])
+        self.assertEqual([part['model'] for part in parts], ['qwen27-q4'])
 
     def run_shard(self, status):
-        plan = self.plan(self.DEEPSEEK)
+        plan = self.plan(self.QWEN27)
         plan['shards'] = devlab_plan.shard(plan)
         row = next(row for row in plan['shards'] if any(part.get('ctest') for part in row['parts']))
         calls, order = [], []
@@ -663,8 +694,8 @@ class GpuTestsTest(unittest.TestCase):
                 order.append('ctest')
                 output.mkdir(parents=True)
                 (output / 'results.json').write_text(json.dumps({'status': status, 'tests': [
-                    {'name': 'ds4.target', 'status': status, 'seconds': 1.0, 'log_tail': 'boom'},
-                    {'name': 'ds4.dspark', 'status': 'skipped', 'seconds': 1.0}]}))
+                    {'name': 'qwen27.target', 'status': status, 'seconds': 1.0, 'log_tail': 'boom'},
+                    {'name': 'qwen27.draft', 'status': 'skipped', 'seconds': 1.0}]}))
             elif args[1].endswith('phases.py'):
                 output.write_text('{}')
             return subprocess.CompletedProcess(args, 0)
@@ -692,11 +723,11 @@ class GpuTestsTest(unittest.TestCase):
     def test_the_tests_run_from_the_bundle_with_pinned_model_paths(self):
         plan, summary, args = self.run_shard('passed')
         self.assertEqual(args[args.index('--bundle') + 1], '/checked')
-        self.assertEqual(args[args.index('--label') + 1], 'ds4')
+        self.assertEqual(args[args.index('--label') + 1], 'qwen27-gpu')
         environment = [args[index + 1] for index, arg in enumerate(args) if arg == '--env']
-        model = devlab_models.registry()['models']['deepseek4']
-        self.assertIn(f"GUFO_DEEPSEEK_V4_FLASH_MODEL=/weights/deepseek4/{model['target']}", environment)
-        self.assertIn(f"GUFO_DEEPSEEK_V4_FLASH_DSPARK_MODEL=/weights/dspark/{model['draft']}", environment)
+        model = devlab_models.registry()['models']['qwen27-q4']
+        self.assertIn(f"GUFO_TEST_MODEL=/weights/{model['asset']}/{model['target']}", environment)
+        self.assertIn(f"GUFO_TEST_DRAFT_MODEL=/weights/{model['draft_asset']}/{model['draft']}", environment)
         item = summary['models'][0]
         self.assertEqual((item['correctness'], item['ctest']['status']), ('passed', 'passed'))
 
@@ -704,15 +735,15 @@ class GpuTestsTest(unittest.TestCase):
         plan, summary, _ = self.run_shard('failed')
         item = summary['models'][0]
         self.assertEqual(item['correctness'], 'failed')
-        selection = next(model for model in plan['models'] if model['id'] == 'deepseek4')
+        selection = next(model for model in plan['models'] if model['id'] == 'qwen27-q4')
         text = '\n'.join(report.ctest_section(item, selection))
-        self.assertIn('`ds4.target` failed', text)
+        self.assertIn('`qwen27.target` failed', text)
         self.assertIn('boom', text)
-        self.assertIn('1 skipped (`ds4.dspark`)', text)
+        self.assertIn('1 skipped (`qwen27.draft`)', text)
 
     def test_missing_results_never_pass(self):
         import devlab_merge
-        plan = self.plan(self.DEEPSEEK)
+        plan = self.plan(self.QWEN27)
         plan['shards'] = devlab_plan.shard(plan)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -75,6 +75,7 @@ pub struct GufoJsonSchemaRegexTables {
     pub next: *const u32,
     pub accepting: *const u8,
     pub distance: *const u32,
+    pub longer: *const u8,
     pub successor_offsets: *const u32,
     pub successors: *const u32,
     pub maximum_suffix: u32,
@@ -310,6 +311,7 @@ pub unsafe extern "C" fn gufo_json_schema_regex_tables(
             next: dfa.next.as_ptr(),
             accepting: dfa.accepting.as_ptr(),
             distance: dfa.distance.as_ptr(),
+            longer: dfa.longer.as_ptr(),
             successor_offsets: dfa.successor_offsets.as_ptr(),
             successors: dfa.successors.as_ptr(),
             maximum_suffix: dfa.maximum_suffix,
@@ -362,7 +364,7 @@ pub unsafe extern "C" fn gufo_json_schema_string(
                 minimum.write(plan.minimum);
                 maximum.write(plan.maximum);
             }
-            for text in &plan.patterns {
+            for text in plan.patterns.iter().flatten() {
                 callbacks.bytes(pattern, text);
             }
         }

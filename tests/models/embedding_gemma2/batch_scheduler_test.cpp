@@ -149,8 +149,8 @@ struct Call {
         is_cancelled(std::move(cancelled)),
         thread([this, &scheduler] {
           try {
-            outcome =
-                scheduler.Run(sequences, is_cancelled, &embeddings, &error);
+            outcome = scheduler.Run(sequences, is_cancelled, &embeddings,
+                                    &error, &queue_ms);
           } catch (const std::exception&) {
             threw = true;
           }
@@ -161,6 +161,7 @@ struct Call {
   std::function<bool()> is_cancelled;
   std::vector<std::vector<float>> embeddings;
   std::string error;
+  double queue_ms{-1.0};
   Outcome outcome{Outcome::kFailed};
   bool threw{false};
   std::atomic<bool> finished{false};
@@ -264,6 +265,36 @@ void TestSharedBatch() {
   Check(rig.device.batches() == Batches{{kHold}, expected},
         "callers queued behind a busy device share the next batch in arrival "
         "order");
+}
+
+/// Queue time runs from entering the queue until a batch takes the caller,
+/// for every outcome; time inside a batch, held or not, is not queue time.
+void TestQueueTime() {
+  constexpr double kHeldMs = 30.0;
+  Rig rig;
+  // Splits, so it queues again behind the caller that arrived meanwhile.
+  Call& held = rig.Hold({Tokens(80, kHold), Tokens(80, 10)});
+  Call& waiting = rig.Queue({Tokens(5, 20)});
+  std::atomic<bool> cancel{false};
+  Call& cancelled = rig.Queue({Tokens(5, 21)}, [&] { return cancel.load(); });
+  cancel = true;
+  std::this_thread::sleep_for(
+      std::chrono::duration<double, std::milli>(kHeldMs));
+  rig.Drain();
+  Check(held.outcome == Outcome::kOk && waiting.outcome == Outcome::kOk &&
+            cancelled.outcome == Outcome::kCancelled,
+        "the calls finish as queued");
+  Check(held.queue_ms >= 0.0 && held.queue_ms < kHeldMs,
+        "a caller's own held batch is not queue time");
+  Check(waiting.queue_ms >= kHeldMs,
+        "a caller behind a held batch reports the wait");
+  Check(cancelled.queue_ms >= kHeldMs,
+        "a cancelled caller reports the wait it had");
+  double lone = -1.0;
+  Check(rig.scheduler.Run({Tokens(5, 30)}, {}, &rig.embeddings, &rig.error,
+                          &lone) == Outcome::kOk &&
+            lone >= 0.0 && lone < kHeldMs,
+        "a lone caller barely queues");
 }
 
 void TestCallerThatFitsIsNotSplit() {
@@ -568,6 +599,7 @@ int main() {
   TestLoneCaller();
   TestSharedBatch();
   TestCallerThatFitsIsNotSplit();
+  TestQueueTime();
   TestLargeCallerTakesTurns();
   TestCancellation();
   TestFailure();

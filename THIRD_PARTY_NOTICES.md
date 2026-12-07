@@ -51,15 +51,12 @@ Non-Nix builds must retain the notices of the versions they actually distribute.
 | ccv TensorOps ancestry | Attribution retained through h3.c | `BSD-3-Clause` | h3.c pin above | [liuliu/ccv](https://github.com/liuliu/ccv) |
 
 Upstream license texts are retained in `licenses/` and
-[src/models/deepseek_v4_flash/LICENSE.ds4](src/models/deepseek_v4_flash/LICENSE.ds4),
 [src/models/inkling2/LICENSE.inkling2](src/models/inkling2/LICENSE.inkling2),
 [src/models/deepseek41flash/LICENSE.deepseek41flash](src/models/deepseek41flash/LICENSE.deepseek41flash)
 and [src/models/deepseek41flash/LICENSE.ds4](src/models/deepseek41flash/LICENSE.ds4).
 CMake installs these with `LICENSE`, `NOTICE` and this inventory under
 `share/licenses/gufo`. Preserve embedded copyright notices when modifying
 adapted code. Model-private changes and import boundaries are recorded in the
-[DS4 provenance](src/models/deepseek_v4_flash/UPSTREAM.md),
-[DS4 HIP import](src/models/deepseek_v4_flash/kernels/rocm/mmq/VENDOR.md),
 [qwen4exp HIP import](src/families/qwen/qwen4exp_mmq/VENDOR.md),
 [Inkling 2 Mini import](src/models/inkling2/THIRD_PARTY.md),
 [DeepSeek V4.1 Flash provenance](src/models/deepseek41flash/UPSTREAM.md),
@@ -80,10 +77,7 @@ not just this MIT license. The pinned Nixpkgs expressions and `flake.lock`
 identify those sources and build recipes; a source URL alone is not a substitute
 for fulfilling the applicable distribution terms.
 
-The official 0731 DeepSeek continuations in
-`tests/models/deepseek_v4_flash/fixtures/official-0731.json` come from DS4 revision
-`6289c516273979173abbc062209a81dd3706b804`; the fixture retains source hashes and
-its upstream MIT notice. External model files are never part of the binary package.
+External model files are never part of the binary package.
 
 ## Optimization inspiration
 
@@ -114,7 +108,6 @@ Nathan Wilson's notice is retained in
 | Requests | Evaluation HTTP client | `Apache-2.0` | flake.lock | [Requests](https://github.com/psf/requests) |
 | OpenAI Python SDK | Local API compatibility checks; not shipped | `Apache-2.0` | 2.41.1; flake.lock | [openai-python](https://github.com/openai/openai-python) |
 | SoX | Development audio utility | `GPL-2.0-or-later` | flake.lock | [SoX](https://sourceforge.net/projects/sox/) |
-| antirez/ds4 | Optional benchmark package; not shipped with Gufo | `MIT` | `0aaea5a238fb41a35106a551e73c8409dfb751ac` | [Nix recipe](.devops/nix/ds4-reference.nix) |
 | llama.cpp reference builds | Optional benchmark packages; not shipped with Gufo | `MIT` | Release 1.1.1 `1579b025`; Flash-Next MTP `6fcaa16f` | [Nix recipes](.devops/nix/llama-cpp-reference.nix) |
 | Torchvision AlexNet weights | Evaluation data only; not shipped | `NOASSERTION` | SHA-256 `7be5be791159472b1fbf3c69796f7cb30dca7ad8466c2df70058c37116cdee02` | [PyTorch model distribution](https://download.pytorch.org/models/alexnet-owt-7be5be79.pth) |
 

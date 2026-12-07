@@ -151,10 +151,10 @@ impl GufoLoadingResponder {
 
     pub(crate) fn stop(&self) {
         let _ = self.shutdown_tx.send(true);
-        if let Ok(mut guard) = self.thread.lock() {
-            if let Some(handle) = guard.take() {
-                let _ = handle.join();
-            }
+        if let Ok(mut guard) = self.thread.lock()
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
         }
     }
 }

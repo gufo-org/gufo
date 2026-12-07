@@ -1,7 +1,8 @@
-// Load-time requantization of the MTP draft head (DeviceModel::SetDraftVocab).
-// Built without fast math or contraction (extension.cmake): every operation
-// rounds as in ggml's single-precision reference quantizer. The pragma below
-// keeps contraction off whatever the build flags.
+// Load-time quantization of the MTP draft head (DeviceModel::SetDraftVocab).
+// Built without
+// fast math or contraction (CMakeLists.txt): every operation rounds as in
+// ggml's single-precision reference quantizers. The pragma below keeps
+// contraction off whatever the build flags.
 #include <hip/hip_fp16.h>
 
 #include <algorithm>
@@ -31,6 +32,18 @@ struct Q4KBlock {
 };
 static_assert(sizeof(Q4KBlock) == 144, "block_q4_K must be 144 bytes");
 
+/// The 32 values of Q4_K sub-block `j` of a superblock: a Q8_0 block's
+/// dequantized values.
+struct FromQ8_0 {
+  const Q8_0Block* q8;
+  __device__ void operator()(std::size_t superblock, unsigned j,
+                             float (&x)[32]) const {
+    const Q8_0Block& b = q8[superblock * 8 + j];
+    const float d = __half2float(b.d);
+    for (int i = 0; i < 32; ++i)
+      x[i] = static_cast<float>(b.qs[i]) * d;
+  }
+};
 __device__ __forceinline__ int NearestInt(float value) {
   return static_cast<int>(__builtin_rintf(value));  // ggml: ties to even
 }
@@ -39,11 +52,11 @@ __device__ __forceinline__ int Q4Code(float iscale, float x, float min) {
   return std::max(0, std::min(15, NearestInt(iscale * (x - min))));
 }
 
-/// make_qkx2_quants(32, 15, x, w, L, &the_min, Laux, -1, 0.1, 20, false);
-/// the caller recomputes the codes, so only the scale and the negated
-/// minimum are kept.
+/// make_qkx2_quants(32, 15, x, w, L, &the_min, Laux, -1, 0.1, 20, false):
+/// the scale, the negated minimum and the best step's codes `L` (kept where
+/// the sub-block's 6-bit scale rounds to zero, as in ggml).
 __device__ float Qkx2Scale(const float (&x)[32], const float (&w)[32],
-                           float* the_min) {
+                           float* the_min, std::uint8_t (&L)[32]) {
   float min = x[0];
   float max = x[0];
   float sum_w = w[0];
@@ -59,6 +72,8 @@ __device__ float Qkx2Scale(const float (&x)[32], const float (&w)[32],
   if (min > 0)
     min = 0;
   if (max == min) {
+    for (int i = 0; i < 32; ++i)
+      L[i] = 0;
     *the_min = -min;
     return 0.0F;
   }
@@ -67,6 +82,7 @@ __device__ float Qkx2Scale(const float (&x)[32], const float (&w)[32],
   float best_error = 0;
   for (int i = 0; i < 32; ++i) {
     const int l = Q4Code(iscale, x[i], min);
+    L[i] = static_cast<std::uint8_t>(l);
     const float diff = scale * static_cast<float>(l) + min - x[i];
     best_error += w[i] * (diff * diff);
   }
@@ -95,6 +111,8 @@ __device__ float Qkx2Scale(const float (&x)[32], const float (&w)[32],
       error += w[i] * (diff * diff);
     }
     if (error < best_error) {
+      for (int i = 0; i < 32; ++i)
+        L[i] = static_cast<std::uint8_t>(Q4Code(iscale, x[i], min));
       best_error = error;
       scale = this_scale;
       min = this_min;
@@ -104,11 +122,11 @@ __device__ float Qkx2Scale(const float (&x)[32], const float (&w)[32],
   return scale;
 }
 
-// ggml's quantize_row_q4_K_ref over Q8_0 rows. A thread owns one 32-value
-// sub-block (one Q8_0 block); a superblock's eight threads are consecutive.
-__global__ void QuantizeQ8_0ToQ4KKernel(const Q8_0Block* __restrict__ q8,
-                                        Q4KBlock* __restrict__ q4k,
-                                        std::size_t superblocks) {
+// ggml's quantize_row_q4_K_ref over the values `src` gives. A thread owns
+// one 32-value sub-block; a superblock's eight threads are consecutive.
+template<class Src>
+__global__ void QuantizeQ4KKernel(Src src, Q4KBlock* __restrict__ q4k,
+                                  std::size_t superblocks) {
   constexpr unsigned kPerBlock = kThreads / 8;
   __shared__ float scales_s[kPerBlock][8];
   __shared__ float mins_s[kPerBlock][8];
@@ -119,20 +137,18 @@ __global__ void QuantizeQ8_0ToQ4KKernel(const Q8_0Block* __restrict__ q8,
       static_cast<std::size_t>(blockIdx.x) * kPerBlock + local;
   const bool active = superblock < superblocks;
   float x[32];
+  std::uint8_t search[32];
   if (active) {
-    const Q8_0Block& b = q8[superblock * 8 + j];
-    const float d = __half2float(b.d);
+    src(superblock, j, x);
     float sum_x2 = 0;
-    for (int i = 0; i < 32; ++i) {
-      x[i] = static_cast<float>(b.qs[i]) * d;
+    for (int i = 0; i < 32; ++i)
       sum_x2 += x[i] * x[i];
-    }
     const float av_x = __builtin_sqrtf(sum_x2 / 32);
     float w[32];
     for (int i = 0; i < 32; ++i)
       w[i] = av_x + __builtin_fabsf(x[i]);
     float the_min = 0;
-    scales_s[local][j] = Qkx2Scale(x, w, &the_min);
+    scales_s[local][j] = Qkx2Scale(x, w, &the_min, search);
     mins_s[local][j] = the_min;
   }
   __syncthreads();
@@ -185,9 +201,10 @@ __global__ void QuantizeQ8_0ToQ4KKernel(const Q8_0Block* __restrict__ q8,
     const float dm = __half2float(dmin16) * static_cast<float>(m);
     for (int i = 0; i < 32; ++i) {
       // A zero-scale sub-block dequantizes to its minimum whatever its
-      // codes; ggml leaves its search codes there, this writes zeros.
-      const int l =
-          d != 0 ? std::max(0, std::min(15, NearestInt((x[i] + dm) / d))) : 0;
+      // codes; ggml leaves its search codes there.
+      const int l = d != 0
+                        ? std::max(0, std::min(15, NearestInt((x[i] + dm) / d)))
+                        : search[i];
       codes_s[local][32 * j + i] = static_cast<std::uint8_t>(l);
     }
   }
@@ -317,9 +334,9 @@ void QuantizeQ8_0ToQ4K(const void* q8, void* q4k, std::size_t rows,
   const std::size_t superblocks = rows * (cols / 256);
   constexpr std::size_t kPerBlock = kThreads / 8;
   hipLaunchKernelGGL(
-      QuantizeQ8_0ToQ4KKernel,
+      QuantizeQ4KKernel<FromQ8_0>,
       dim3(static_cast<unsigned>((superblocks + kPerBlock - 1) / kPerBlock)),
-      dim3(kThreads), 0, stream, static_cast<const Q8_0Block*>(q8),
+      dim3(kThreads), 0, stream, FromQ8_0{static_cast<const Q8_0Block*>(q8)},
       static_cast<Q4KBlock*>(q4k), superblocks);
 }
 

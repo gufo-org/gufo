@@ -227,8 +227,11 @@ impl Rejection<'_> {
 /// one.
 fn budget_message(budget: usize) -> Result<Vec<u8>, TryReserveError> {
     const MIB: usize = 1 << 20;
-    let limit =
-        if budget % MIB == 0 { format!("{} MiB", budget / MIB) } else { format!("{budget} bytes") };
+    let limit = if budget.is_multiple_of(MIB) {
+        format!("{} MiB", budget / MIB)
+    } else {
+        format!("{budget} bytes")
+    };
     join("GGUF metadata and tensor index exceed the header limit of ", limit.as_bytes())
 }
 
@@ -771,7 +774,7 @@ mod tests {
             out.u32(ggml_type).u64(offset)
         }
         fn pad(mut self, alignment: usize, data: usize) -> Self {
-            while self.0.len() % alignment != 0 {
+            while !self.0.len().is_multiple_of(alignment) {
                 self.0.push(0);
             }
             self.0.resize(self.0.len() + data, 0xAB);
@@ -815,7 +818,7 @@ mod tests {
         fn tensor_bytes(&mut self, ggml_type: u32, elements: u64, first: u64) -> usize {
             match ggml_type {
                 0 => elements as usize * 4,
-                8 if first % 32 == 0 => elements as usize / 32 * 34,
+                8 if first.is_multiple_of(32) => elements as usize / 32 * 34,
                 _ => 0,
             }
         }

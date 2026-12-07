@@ -10,7 +10,7 @@ Workload:
   -p, --n-prompt <n,n,...>     Prompt token lengths to benchmark (default: 2048)
   -n, --n-gen <n,n,...>        Generation token counts to benchmark (default: 128)
   -d, --n-depth <n,n,...>      Prefix context lengths to benchmark (default: 0)
-  -c, --concurrency <n,n,...>  DS4 simultaneous requests, 1..8 (default: 1); pp is aggregate, tg per user
+  -c, --concurrency <n,n,...>  Simultaneous requests, 1..8 (default: 1); pp is aggregate, tg per user
   -r, --repetitions <N>        Number of repetitions per measurement (default: 1)
       --validate-prefill <N>   Validate prefill logits against reference for N tokens (default: 0 = disabled)
 
@@ -20,7 +20,7 @@ Speculative:
       --mtp-model <PATH>
           Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). For Qwen4-35B-A3B with embedded MTP weights, pass the same GGUF as --model (the first shard if split).
       --dflash-model <PATH>
-          Path to GGUF model containing DFlash draft weights
+          Path to the DFlash2 drafter
       --draft-policy <POLICY>
           Deprecated and ignored: each model sets its draft length
       --dspark-model <PATH>

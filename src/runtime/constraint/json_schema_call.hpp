@@ -57,9 +57,9 @@ struct JsonSchemaCall {
   }
 };
 
-// Schema keyword values as the compiler reads them. The values point into
-// this object, so it stays where it is built.
-template<std::size_t N>
+// Values borrow strings from the schema and any serialized numbers from
+// this object. String lengths need only the numeric value.
+template<std::size_t N, bool EncodeNumbers = true>
 class JsonSchemaKeywords {
 public:
   JsonSchemaKeywords(const json::Value& schema,
@@ -84,18 +84,21 @@ private:
     if (value->is_number()) {
       out.kind = GUFO_JSON_SCHEMA_NUMBER;
       out.number = value->as_double();
-      if (std::isfinite(out.number))
-        texts_[i] = value->dump();
+      if constexpr (EncodeNumbers) {
+        if (std::isfinite(out.number))
+          numbers_[i] = value->dump();
+        out.text = reinterpret_cast<const std::uint8_t*>(numbers_[i].data());
+        out.len = numbers_[i].size();
+      }
     } else if (value->is_string()) {
       out.kind = GUFO_JSON_SCHEMA_STRING;
-      texts_[i] = value->str();
+      out.text = reinterpret_cast<const std::uint8_t*>(value->str().data());
+      out.len = value->str().size();
     } else {
       out.kind = GUFO_JSON_SCHEMA_OTHER;
     }
-    out.text = reinterpret_cast<const std::uint8_t*>(texts_[i].data());
-    out.len = texts_[i].size();
   }
-  std::array<std::string, N> texts_;
+  std::array<std::string, EncodeNumbers ? N : 0> numbers_;
   std::array<GufoJsonSchemaValue, N> values_{};
 };
 

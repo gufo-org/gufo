@@ -34,10 +34,10 @@ pub fn select_top_p(
     config: &GufoSamplingConfig,
     scratch: &mut Vec<GufoSamplingProbability>,
 ) -> Result<usize> {
-    if let Some(approximate) = row.approx_softmax_sum()? {
-        if let Some(keep) = keep_for(row, config, scratch, approximate.low, approximate.high)? {
-            return Ok(keep);
-        }
+    if let Some(approximate) = row.approx_softmax_sum()?
+        && let Some(keep) = keep_for(row, config, scratch, approximate.low, approximate.high)?
+    {
+        return Ok(keep);
     }
     let sum = row.exact_softmax_sum()?;
     // With low == high both counts are set by the same candidate.

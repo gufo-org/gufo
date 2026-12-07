@@ -247,7 +247,9 @@ private:
         break;
       }
       case Type::kString:
-        os << '"' << escape(str_) << '"';
+        os << '"';
+        write_escaped(os, str_);
+        os << '"';
         break;
       case Type::kArray: {
         os << '[';
@@ -264,7 +266,9 @@ private:
         for (std::size_t i = 0; i < obj_.size(); ++i) {
           if (i)
             os << (spaced ? ", " : ",");
-          os << '"' << escape(obj_[i].first) << (spaced ? "\": " : "\":");
+          os << '"';
+          write_escaped(os, obj_[i].first);
+          os << (spaced ? "\": " : "\":");
           obj_[i].second.dump_to(os, spaced, numbers);
         }
         os << '}';
@@ -273,10 +277,22 @@ private:
     }
   }
 
-  static std::string escape(const std::string& s) {
+  static void write_escaped(std::ostream& os, std::string_view text) {
+    // Most keys and values can go straight to the output stream.
+    std::size_t first = 0;
+    for (; first < text.size(); ++first) {
+      const auto c = static_cast<unsigned char>(text[first]);
+      if (c < 0x20 || c == '"' || c == '\\')
+        break;
+    }
+    if (first == text.size()) {
+      os << text;
+      return;
+    }
     std::string out;
-    out.reserve(s.size() + 2);
-    for (const unsigned char c : s) {
+    out.reserve(text.size() + 2);
+    out.append(text.substr(0, first));
+    for (const unsigned char c : text.substr(first)) {
       switch (c) {
         case '"':
           out += "\\\"";
@@ -309,7 +325,7 @@ private:
           }
       }
     }
-    return out;
+    os << out;
   }
 
   Type type_ = Type::kNull;

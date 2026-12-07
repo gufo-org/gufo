@@ -38,7 +38,7 @@ CONTEXT = 32768
 COOL_TIMEOUT_S = 240
 # A suspected slowdown adds balanced pairs (one base-first, one PR-first) until
 # it clears or holds in all of them. A stall that slows a random 20-30% of arms,
-# as on Devlab's DeepSeek runners, then fails a no-op PR with probability
+# as seen on Devlab runners, then fails a no-op PR with probability
 # well below 1e-3 per phase instead of a few percent.
 CONFIRM_STEP = 2
 MAX_REPEATS = 6

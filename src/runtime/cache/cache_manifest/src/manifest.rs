@@ -11,8 +11,10 @@ pub const MAGIC: [u8; 8] = *b"GUFOMNF2";
 pub const FORMAT_VERSION: u32 = 2;
 pub const WINDOW_FORMAT_VERSION: u32 = 3;
 pub const MAX_TOKENS: usize = 2 * 1024 * 1024;
-pub const MAX_COMPONENTS: usize = 256;
-pub const MAX_REFERENCES: usize = 65536;
+/// Large / long-context checkpoints can exceed 256 components and 65536
+/// chunk references.
+pub const MAX_COMPONENTS: usize = 1024;
+pub const MAX_REFERENCES: usize = 1 << 18;
 pub const MAX_INPUT_BYTES: usize = 65536;
 
 /// `ComponentKind` in src/runtime/cache/types.hpp.
@@ -457,8 +459,8 @@ pub fn decode(bytes: &[u8], sink: &mut impl Sink) -> Result<()> {
     let mut block = [0u32; TOKEN_BLOCK];
     for words in token_bytes.chunks(4 * TOKEN_BLOCK) {
         let block = &mut block[..words.len() / 4];
-        for (token, word) in block.iter_mut().zip(words.chunks_exact(4)) {
-            *token = u32::from_le_bytes(word.try_into().expect("four bytes"));
+        for (token, word) in block.iter_mut().zip(words.as_chunks::<4>().0) {
+            *token = u32::from_le_bytes(*word);
         }
         sink.tokens(block)?;
     }
@@ -468,7 +470,7 @@ pub fn decode(bytes: &[u8], sink: &mut impl Sink) -> Result<()> {
         sink.component(&c.with_chunks(chunks.len()))?;
         for encoded in chunks.0.chunks(PAYLOAD_BYTES * PAYLOAD_BLOCK) {
             let block = &mut block[..encoded.len() / PAYLOAD_BYTES];
-            for (p, bytes) in block.iter_mut().zip(encoded.chunks_exact(PAYLOAD_BYTES)) {
+            for (p, bytes) in block.iter_mut().zip(encoded.as_chunks::<PAYLOAD_BYTES>().0) {
                 *p = payload(bytes);
             }
             sink.chunks(block)?;
@@ -507,19 +509,19 @@ impl Writer<'_> {
     }
 }
 
-/// Validates and encodes a manifest into the buffer of exactly the encoded
-/// length that `buffer` returns.
-pub fn encode<'o>(
+/// Validates a manifest's geometry and reports the exact total length its
+/// encoding would occupy, without producing any bytes. A publisher that
+/// resolves payload checksums during a write rejects an invalid manifest
+/// here and encodes the same fields exactly once afterwards; `encode`
+/// performs the same validation and the same size computation.
+pub fn validate_and_size<C: Chunks>(
     header: &Header,
-    input: &[u8],
-    tokens: &[u32],
-    components: &[Component<&[Payload]>],
-    buffer: impl FnOnce(usize) -> std::result::Result<&'o mut [u8], Stopped>,
-) -> Result<()> {
-    validate(header, input.len(), tokens.len(), components, &mut Vec::new())?;
-    let windowed = components.iter().any(|c| c.kind == WINDOW_ROWS);
-    // Validation bounds every term; the whole stays far below the limit.
-    let mut len = FIXED_BYTES + 4 + input.len() + 4 + 4 * tokens.len() + 4;
+    input_bytes: usize,
+    tokens: usize,
+    components: &[Component<C>],
+) -> Result<usize> {
+    validate(header, input_bytes, tokens, components, &mut Vec::new())?;
+    let mut len = FIXED_BYTES + 4 + input_bytes + 4 + 4 * tokens + 4;
     for c in components {
         len += MIN_COMPONENT_BYTES + PAYLOAD_BYTES * c.chunks.len();
         len += if c.kind == WINDOW_ROWS { 8 } else { 0 };
@@ -529,8 +531,23 @@ pub fn encode<'o>(
     if len > MAX_MANIFEST_BYTES - TRAILER_BYTES {
         return Err(Failure::Rejected);
     }
-    let bytes = buffer(len + TRAILER_BYTES)?;
-    if bytes.len() != len + TRAILER_BYTES {
+    Ok(len + TRAILER_BYTES)
+}
+
+/// Validates and encodes a manifest into the buffer of exactly the encoded
+/// length that `buffer` returns.
+pub fn encode<'o>(
+    header: &Header,
+    input: &[u8],
+    tokens: &[u32],
+    components: &[Component<&[Payload]>],
+    buffer: impl FnOnce(usize) -> std::result::Result<&'o mut [u8], Stopped>,
+) -> Result<()> {
+    let total = validate_and_size(header, input.len(), tokens.len(), components)?;
+    let windowed = components.iter().any(|c| c.kind == WINDOW_ROWS);
+    let len = total - TRAILER_BYTES;
+    let bytes = buffer(total)?;
+    if bytes.len() != total {
         return Err(Failure::Stopped);
     }
     let mut w = Writer { bytes, at: 0 };
@@ -545,7 +562,7 @@ pub fn encode<'o>(
     w.blob(input);
     w.number(tokens.len() as u64, 4);
     let token_bytes = &mut w.bytes[w.at..w.at + 4 * tokens.len()];
-    for (word, token) in token_bytes.chunks_exact_mut(4).zip(tokens) {
+    for (word, token) in token_bytes.as_chunks_mut::<4>().0.iter_mut().zip(tokens) {
         word.copy_from_slice(&token.to_le_bytes());
     }
     w.at += 4 * tokens.len();
@@ -669,7 +686,7 @@ mod tests {
             };
             let rows = tokens as u64;
             let tail = |n: u64, bytes: u64| {
-                (rows % chunk != 0).then_some(Payload { file: id(n), bytes, checksum: 5 })
+                (!rows.is_multiple_of(chunk)).then_some(Payload { file: id(n), bytes, checksum: 5 })
             };
             f.chunks.push(
                 (0..rows / chunk)
@@ -778,6 +795,28 @@ mod tests {
                 assert_eq!(p.chunks, f.chunks.iter().map(Vec::len).sum::<usize>());
             }
         }
+    }
+
+    #[test]
+    fn validate_and_size_agrees_with_encode() {
+        for window in [false, true] {
+            for tokens in [0, 1, 2048, 5000, 3 * TOKEN_BLOCK + 1] {
+                if window && tokens == 0 {
+                    continue;
+                }
+                let f = Fixture::new(tokens, window);
+                let total = validate_and_size(&f.header, f.input.len(), f.tokens.len(), &f.views())
+                    .unwrap();
+                assert_eq!(total, f.encode().unwrap().len());
+            }
+        }
+        // The same geometry rejections as encode, before any size.
+        let mut f = Fixture::new(5000, true);
+        f.components[0].position_id = 2;
+        assert_eq!(
+            validate_and_size(&f.header, f.input.len(), f.tokens.len(), &f.views()).unwrap_err(),
+            Failure::Rejected
+        );
     }
 
     #[test]

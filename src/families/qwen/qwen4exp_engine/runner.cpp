@@ -74,6 +74,27 @@ bool EndsTurn(const State& state, const Tokens& tokens, int token) {
 }
 
 struct QwenImageContext final : TextPromptContext {
+  explicit QwenImageContext(
+      std::shared_ptr<const models::qwen::vision::Prompt> image_prompt)
+      : prompt(std::move(image_prompt)) {
+    cache_identity = prompt->cache_identity;
+    for (const auto& image : prompt->images) {
+      const auto identity = prompt->IdentityForPrefix(image.grid.offset);
+      cache_prefixes.push_back(
+          {image.grid.offset, {identity.begin(), identity.end()}});
+    }
+  }
+  [[nodiscard]] std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> tokens, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override {
+    auto moved = models::qwen::vision::Realign(*prompt, tokens, common, seam,
+                                               aligned_seam);
+    if (!moved)
+      return nullptr;
+    return std::make_shared<QwenImageContext>(
+        std::make_shared<const models::qwen::vision::Prompt>(
+            std::move(*moved)));
+  }
   std::shared_ptr<const models::qwen::vision::Prompt> prompt;
 };
 
@@ -155,15 +176,9 @@ TextPreparedPrompt PrepareQwenPrompt(
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
-  auto context = std::make_shared<QwenImageContext>();
-  context->cache_identity = prompt->cache_identity;
-  for (const auto& image : prompt->images) {
-    const auto identity = prompt->IdentityForPrefix(image.grid.offset);
-    context->cache_prefixes.push_back(
-        {image.grid.offset, {identity.begin(), identity.end()}});
-  }
-  context->prompt = prompt;
-  return {prompt->tokens, std::move(context), cache_prefix};
+  auto tokens = prompt->tokens;
+  return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
+          cache_prefix};
 }
 
 std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
@@ -286,12 +301,15 @@ public:
     // lifetime is an exact process-local identity; durable caches still
     // require the validated full artifact fingerprints below.
     if (!artifact_fingerprint.empty()) {
+      // A DFlash2 drafter's identity arrives as the draft fingerprint.
+      const bool dflash2 = !use_mtp_ && model_->HasDflash2();
       component_identity_ = Qwen4expCompatibilityIdentity(
           model_->traits(), artifact_fingerprint,
           use_mtp_ ? mtp_fingerprint : std::string{}, use_mtp_, max_context_,
           max_draft_tokens_, model_->DecodeConcurrency(),
           models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
-          artifact_scheme, draft_scheme);
+          artifact_scheme, draft_scheme,
+          dflash2 ? mtp_fingerprint : std::string{}, draft_scheme);
     } else {
       component_identity_ = Qwen4expProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
@@ -977,6 +995,29 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   if (!options.disk_cache.directory.empty() &&
       !fingerprints(*model, use_mtp, &ids, error))
     return nullptr;
+  // Cached states hold the drafter's context window, which its weights
+  // encode: a DFlash2 disk cache is keyed by the drafter artifact too.
+  if (!options.disk_cache.directory.empty() && use_dflash &&
+      ids.draft.empty()) {
+    std::string open_error;
+    const auto reader = core::GgufReader::OpenFile(
+        options.speculative.draft_model_path, &open_error);
+    if (!reader) {
+      if (error)
+        *error =
+            name + " DFlash2 disk cache fingerprinting failed: " + open_error;
+      return nullptr;
+    }
+    try {
+      ids.draft = core::GgufIdentityHex(*reader);
+    } catch (const std::exception& e) {
+      if (error)
+        *error =
+            name + " DFlash2 disk cache fingerprinting failed: " + e.what();
+      return nullptr;
+    }
+    ids.draft_scheme = ext::kGgufIdentityScheme;
+  }
   return CreateQwen4expTextRunner(std::move(model), max_context,
                                   options.speculative, ids.model, ids.draft,
                                   ids.model_scheme, ids.draft_scheme);

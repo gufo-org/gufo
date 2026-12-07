@@ -301,7 +301,7 @@ struct PrefillCheckpoint {
   std::uint32_t hidden_rows = 0;
   std::vector<float> logits;
   /// DFlash2: the checkpoint's context window (Executor::kDflashPrefillRows
-  /// encoded rows of 2560 F16, the first `dflash_rows` valid), in its slot.
+  /// encoded rows of hidden F16, the first `dflash_rows` valid), in its slot.
   void* dflash_window = nullptr;
   std::uint32_t dflash_rows = 0;
 };
@@ -328,7 +328,7 @@ public:
   void CopyNativeKeys(const Session& s, const __half* rows, std::uint32_t first,
                       std::uint32_t count, bool pooled,
                       const qwen::vision::DeviceRope* rope, __half* destination,
-                      hipStream_t stream) const;
+                      hipStream_t stream, bool draft = false) const;
 
   struct Options {
     /// The model's per-launch operator table (required).
@@ -352,14 +352,22 @@ public:
     ext::qwen::qwen4exp::Stages* stages{nullptr};
     /// A DFlash2 drafter is attached (dflash2.hpp): speculative sessions
     /// verify its proposals, and every pass captures its target features
-    /// (DflashFeatures) at the inputs of these layers (the completed outputs
-    /// of layers 5, 15, 25, 35 and 45); all zero: none.
+    /// (DflashFeatures) at these layers (Dflash2::TargetLayers; incoai's
+    /// Flash-Next drafter: 6, 16, 26, 36 and 46, whose inputs are the
+    /// completed outputs of layers 5..45); all zero: none.
     std::array<std::uint32_t, 5> dflash2_layers{};
+    /// The features are each layer's mixed read, the hyper-connection mix its
+    /// attention consumes, rather than the four-stream mean of the residual
+    /// entering it (Dflash2::Feature).
+    bool dflash2_mixed{false};
+    /// Wide prefill passes keep the residual as BF16 between their combines
+    /// (ModelTraits::bf16_prefill_residual).
+    bool bf16_prefill_residual{false};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
-  /// the four-stream mean of the residual at each capture layer. `ranges`
-  /// map pass rows [first, first + rows) to buffer rows from `row`.
+  /// each capture layer's feature (Options::dflash2_mixed). `ranges` map pass
+  /// rows [first, first + rows) to buffer rows from `row`.
   struct DflashRange {
     std::uint32_t first{0};
     std::uint32_t rows{0};
@@ -725,6 +733,10 @@ public:
     return options_.max_speculative;
   }
   [[nodiscard]] bool has_mtp() const noexcept { return model_->has_mtp(); }
+  /// The heads of every trunk layer (see DeviceModel).
+  [[nodiscard]] const MixerHeads& trunk_heads() const noexcept {
+    return model_->trunk_heads();
+  }
 
 private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
@@ -843,6 +855,8 @@ private:
                const DeviceMixer* next = nullptr) const;
   /// Whether HcMix runs a decode batch of `m` as one HcMixQ8Fused launch.
   bool FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const;
+  /// Whether a one-token pass quantizes its down input in the gated launch.
+  bool FusedDownInput(const DeviceLayer& l) const;
   /// Hashes the batch's n-gram rows and starts reading them from disk, so
   /// the read overlaps the layers before the PLE one.
   bool PleFetch(Session& s, std::span<const std::int32_t> tokens,
@@ -899,6 +913,8 @@ private:
                 std::size_t b_bytes = 0) const;
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
+  /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
+  void EnsureRes32(std::uint32_t rows) const;
   /// Orders the main stream after the work queued on side_stream_.
   bool JoinSide(std::string* error_msg) const;
   /// Routing, then the MoeFfn stage (stages_).
@@ -998,6 +1014,9 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::qwen4exp::Stages* stages_{nullptr};
+  bool allow_decode_graphs_{true};
+  bool allow_decode_overlap_{true};
+  bool reduce_output_hook_{false};
   /// Rollbacks of a verification leave the recurrent state for the next
   /// decode pass to rebuild (Session::gdn_pending_); only with the GGUF
   /// stages, which read that state through GatedDeltaNet alone.
@@ -1111,6 +1130,8 @@ private:
     void* ctx_q8_1;  ///< by the attention output gate (attn_out's input)
     void* x_q8t;     ///< tiled Q8 activations of a wide batch (W8A8 route)
     float* res;
+    /// The residual as BF16 between a wide prefill pass's combines.
+    std::uint16_t* res16;
     float* xn;
     __half* xn_half;  ///< xn as F16 on the F16 mixer input route
     void* xn_q8t;     ///< xn as tiled Q8 for the W8A8 mixer down projection
@@ -1210,6 +1231,10 @@ private:
   mutable bool wide_pass_running_{false};
   [[nodiscard]] Scratch RowScratch(const Scratch& base,
                                    std::uint32_t offset) const;
+  /// The same view for rows whose GDN and attention activations have the
+  /// widths of `heads`.
+  [[nodiscard]] Scratch RowScratch(const Scratch& base, std::uint32_t offset,
+                                   const MixerHeads& heads) const;
   void UseScratch(const Scratch& scratch) const;
   bool DenseBatch(const DeviceTensor& w, const float* x, float* out,
                   std::uint32_t rows, std::string* error_msg) const;
@@ -1265,13 +1290,20 @@ private:
   _Float16* dflash_small_{nullptr};
   _Float16* dflash_wide_{nullptr};
   mutable std::array<DflashFeatures, 2> dflash_last_{};
-  /// Captures layer `il`'s input features of an n-row pass in `res` when
-  /// `il` is a DFlash2 layer (call after its attention mixer): a prompt
-  /// pass (`wide`) its windows ending at its end and at each checkpoint,
-  /// others all rows.
-  void CaptureDflash(std::uint32_t il, const float* res, std::uint32_t n,
-                     bool wide,
+  /// Captures layer `il`'s features of an n-row pass when `il` is a DFlash2
+  /// layer (call after its attention mixer, which settled `res` and wrote
+  /// `mixed`): a prompt pass (`wide`) its windows ending at its end and at
+  /// each checkpoint, others all rows.
+  void CaptureDflash(std::uint32_t il, const float* res, const float* mixed,
+                     std::uint32_t n, bool wide,
                      std::span<PrefillCheckpoint* const> checkpoints) const;
+  /// Whether layer `il` is a DFlash2 capture layer.
+  [[nodiscard]] bool DflashLayer(std::uint32_t il) const noexcept {
+    const auto& l = options_.dflash2_layers;
+    return dflash2() && std::find(l.begin(), l.end(), il) != l.end();
+  }
+  /// F16 values of a feature row: five hidden-wide features.
+  [[nodiscard]] std::size_t DflashFeatureValues() const noexcept;
   /// Compact sampled candidates of a wide verification's rows.
   mutable std::vector<std::vector<sampling::LogitCandidate>> wide_candidates_;
   bool EnsureWideSegments(std::uint32_t segments, std::string* error) const;
@@ -1337,6 +1369,10 @@ private:
   mutable std::uint32_t routed_max_rows_{0};    ///< 0 = no readback yet
   mutable std::uint32_t routed_n_tiles_{0};     ///< routed_tile_rows_ tiles
   mutable std::uint32_t routed_wide_tiles_{0};  ///< prefill 128-row tiles
+  /// A narrower pass's 128-row tiles, after its routed_n_tiles_: the Q6_K
+  /// down projection takes only RoutedDownF16Kernel, so a row's value does
+  /// not depend on the pass width.
+  mutable std::uint32_t routed_down_tiles_{0};
   mutable std::uint32_t routed_tile_rows_{48};  ///< token rows per tile
   mutable int routed_tile_cols_{0};
   float* logits_host_{nullptr};
@@ -1346,6 +1382,11 @@ private:
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.
   mutable bool moe_pending_{false};
+  /// A wide prefill layer may keep its residual as BF16 (s_.res16): the
+  /// combines read and write it there; any other reader first expands it
+  /// (EnsureRes32). res16_live_: s_.res16, not s_.res, holds the residual.
+  mutable bool res16_ok_{false};
+  mutable bool res16_live_{false};
   /// Set around a decode pass's Moe whose combine joins the next fused
   /// mixer (see ForwardBody): its F32 epilogue may then run in that launch.
   mutable bool moe_defer_ok_{false};
@@ -1412,9 +1453,13 @@ private:
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};       ///< HcMixQ8Fused's counters (zeroed)
-  void* gdn_fused_state_{nullptr};      ///< GatedDeltaNet's fused-pass counters
-  void* router_fused_state_{nullptr};   ///< RouterFused's counters
+  void* hc_fused_state_{nullptr};      ///< HcMixQ8Fused's counters (zeroed)
+  void* gdn_fused_state_{nullptr};     ///< GatedDeltaNet's fused-pass counters
+  void* router_fused_state_{nullptr};  ///< RouterFused's counters
+  /// The one-token gated expert launch's group counters (zeroed; see
+  /// qwen4exp_mmq_moe_gated_down_vec), 32 slots of kMoeDownQ8Rows rows.
+  void* moe_down_q8_state_{nullptr};
+  static constexpr std::uint32_t kMoeDownQ8Rows = 1024;
   void* indexer_fused_state_{nullptr};  ///< IndexerDecodeFused's counters
 };
 

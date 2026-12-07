@@ -146,9 +146,23 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   enable_language(HIP)
-  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there.
+  # clang-cl compiles HIP like C++ on Windows, so ccache covers it there,
+  # through cmake/hip_ccache_cwd.py: ccache alone compiles every HIP object
+  # uncached (/clang: options), and its /Fo would race (see below). Depend
+  # mode takes the headers from /showIncludes, which lists the device pass's
+  # too: the direct and preprocessed modes miss a header only the device pass
+  # includes and reuse a stale object. An empty base_dir keeps the absolute
+  # paths of a build without ccache: device code embeds __FILE__.
   if (GUFO_CCACHE_CLANG_CL)
-    set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}")
+    find_package(Python3 COMPONENTS Interpreter)
+    if (Python3_Interpreter_FOUND)
+      set(gufo_hip_ccache_cwd ON)
+      set(CMAKE_HIP_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" -I
+        "${PROJECT_SOURCE_DIR}/cmake/hip_ccache_cwd.py" "${GUFO_CCACHE_PROGRAM}"
+        depend_mode=true base_dir=)
+    else()
+      set(CMAKE_HIP_COMPILER_LAUNCHER "${GUFO_CCACHE_PROGRAM}")
+    endif()
     set(CMAKE_DEPFILE_FLAGS_HIP "/showIncludes")
     set(CMAKE_HIP_DEPFILE_FORMAT msvc)
     message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM}")
@@ -176,6 +190,14 @@ if (ENGINE_ENABLE_HIP)
     # and is still recognised by ccache.
     string(REPLACE "/Fo<OBJECT>" "-o <OBJECT>" CMAKE_HIP_COMPILE_OBJECT
       "${CMAKE_HIP_COMPILE_OBJECT}")
+    # ccache hands clang-cl the object as /Fo again, so its launcher compiles
+    # each object from a directory of its own, given absolute paths.
+    if (gufo_hip_ccache_cwd)
+      string(REPLACE "-o <OBJECT>" "-o ${CMAKE_BINARY_DIR}/<OBJECT>"
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+      string(REPLACE "/Fd<TARGET_COMPILE_PDB>" "/Fd${CMAKE_BINARY_DIR}/<TARGET_COMPILE_PDB>"
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+    endif()
   endif()
   find_package(hip REQUIRED)
   find_package(hipblas REQUIRED)
@@ -418,6 +440,7 @@ add_library(gufo_core STATIC
   src/formats/gguf/cpp/gguf_reader.cpp
   src/formats/gguf/cpp/gguf_identity.cpp
   src/runtime/constraint/json_constraint.cpp
+  src/runtime/constraint/json_tool_syntax.cpp
   src/runtime/constraint/json_schema_lexeme.cpp
   src/runtime/constraint/json_schema_regex.cpp
   src/runtime/lora/adapter.cpp
@@ -523,6 +546,7 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 # side of the boundary, while models reach execution through gufo_ext_runtime.
 add_library(gufo_serving STATIC
   src/serving/text/component_text_cache.cpp
+  src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp
   src/serving/text/text_generation_scheduler.cpp
   src/serving/text/inference_backend.cpp
@@ -1099,39 +1123,39 @@ endfunction()
   add_test(NAME logprobs_test COMMAND logprobs_test)
   set_tests_properties(logprobs_test PROPERTIES LABELS "cpu;server;api;openai")
 
-  # Both suites cover the DeepSeek chat template and tool dialect, so they
-  # need the deepseek_v4_flash extension.
-  if (TARGET gufo_deepseek_v4_flash_text)
-    # openai_chat.cpp and the DeepSeek tool-call scanner come from gufo_http, and
-    # the chat template from the CPU-only DeepSeek text target: this test no
-    # longer compiles a second copy of any of them.
+  # The suite covers the DeepSeek V4.1 chat template and tool dialect, so it
+  # needs the deepseek41flash extension's host target.
+  if (TARGET gufo_deepseek41flash)
+    # openai_chat.cpp comes from gufo_http, and the DeepSeek tool-call scanner
+    # and chat template from the extension's CPU-only host target: this test
+    # compiles no second copy of any of them.
     add_executable(openai_chat_test
       tests/serving/api/openai_chat_test.cpp
     )
     target_link_libraries(openai_chat_test PRIVATE gufo_core gufo_logging gufo_http
-      gufo_deepseek_v4_flash_text ${GUFO_QWEN_FAMILY_LIBRARIES})
+      gufo_deepseek41flash ${GUFO_QWEN_FAMILY_LIBRARIES})
     add_test(NAME openai_chat_test COMMAND openai_chat_test)
     set_tests_properties(openai_chat_test PROPERTIES
       LABELS "cpu;server;api;openai;streaming;tools")
-
-    # Expected results of the generation parser over the corpus in
-    # tests/fixtures/generation_parse, with the real Qwen and DeepSeek scanners
-    # and tool grammar.
-    add_executable(generation_parse_test tests/serving/text/generation_parse_test.cpp)
-    target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
-      gufo_deepseek_v4_flash_text ${GUFO_QWEN_FAMILY_LIBRARIES})
-    # One test per corpus file, so a parallel ctest spreads them.
-    file(GLOB generation_parse_corpus CONFIGURE_DEPENDS
-      ${PROJECT_SOURCE_DIR}/tests/fixtures/generation_parse/*.json)
-    foreach(corpus IN LISTS generation_parse_corpus)
-      get_filename_component(corpus_name "${corpus}" NAME_WE)
-      string(REPLACE "-" "_" corpus_name "${corpus_name}")
-      add_test(NAME generation_parse_${corpus_name}_test
-        COMMAND generation_parse_test "${corpus}")
-      set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
-        LABELS "cpu;server;api;openai;streaming;tools")
-    endforeach()
   endif()
+
+  # Expected results of the generation parser over the corpus in
+  # tests/fixtures/generation_parse, with the real Qwen scanner and tool
+  # grammar.
+  add_executable(generation_parse_test tests/serving/text/generation_parse_test.cpp)
+  target_link_libraries(generation_parse_test PRIVATE gufo_core gufo_http
+    ${GUFO_QWEN_FAMILY_LIBRARIES})
+  # One test per corpus file, so a parallel ctest spreads them.
+  file(GLOB generation_parse_corpus CONFIGURE_DEPENDS
+    ${PROJECT_SOURCE_DIR}/tests/fixtures/generation_parse/*.json)
+  foreach(corpus IN LISTS generation_parse_corpus)
+    get_filename_component(corpus_name "${corpus}" NAME_WE)
+    string(REPLACE "-" "_" corpus_name "${corpus_name}")
+    add_test(NAME generation_parse_${corpus_name}_test
+      COMMAND generation_parse_test "${corpus}")
+    set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
+      LABELS "cpu;server;api;openai;streaming;tools")
+  endforeach()
 
   # Image provider startup options and request capabilities with fake
   # providers; no sockets, so it runs on every host.
@@ -1278,6 +1302,13 @@ endfunction()
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
+
+  add_executable(voice_clear_desync_test
+    tests/serving/audio/voice_clear_desync_test.cpp)
+  target_link_libraries(voice_clear_desync_test PRIVATE gufo_http)
+  add_test(NAME voice_clear_desync_test COMMAND voice_clear_desync_test)
+  set_tests_properties(voice_clear_desync_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 120)
   endif()
 
   add_test(NAME serve_cli_test
@@ -1285,12 +1316,26 @@ endfunction()
       $<TARGET_FILE:gufo>)
   set_tests_properties(serve_cli_test PROPERTIES LABELS "cpu;server;cli" TIMEOUT 30)
 
+  add_test(NAME serve_port_env_test
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/serve/serve_port_env_test.py
+      $<TARGET_FILE:gufo>)
+  set_tests_properties(serve_port_env_test PROPERTIES LABELS "cpu;server;cli" TIMEOUT 30)
+
   # Help, parse-error and exit-code goldens for every command line.
   # Re-record with `--record` when the CLI changes on purpose.
   add_test(NAME cli_parity_test
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/cli_parity.py
       --check $<TARGET_FILE:gufo> ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cli_parity)
   set_tests_properties(cli_parity_test PROPERTIES LABELS "cpu;cli" TIMEOUT 60)
+
+  # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
+  # (src/cli/banner.cpp); drives the binary on a pty, so POSIX only.
+  if (NOT WIN32)
+    add_test(NAME banner_locale_test
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/banner_locale_test.py
+        $<TARGET_FILE:gufo>)
+    set_tests_properties(banner_locale_test PROPERTIES LABELS "cpu;cli" TIMEOUT 120)
+  endif()
 
   add_test(NAME kernel_resources_parser_test
     COMMAND ${Python3_EXECUTABLE}
@@ -1398,9 +1443,6 @@ endfunction()
       LABELS "cpu;kernels" TIMEOUT 120)
   endif()
 
-  if(TARGET gufo_deepseek_v4_flash)
-    add_subdirectory(tests/models/deepseek_v4_flash)
-  endif()
   if(TARGET gufo_qwen_qwen4exp_model)
     add_subdirectory(tests/families/qwen/qwen4exp)
   endif()
@@ -1632,10 +1674,22 @@ endfunction()
   set_tests_properties(serving_bench_test PROPERTIES
     LABELS "cpu;tools;server;benchmarks;statistics;json")
 
+  add_test(NAME serving_bench_null_usage_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/serving_bench_null_usage_test.py)
+  set_tests_properties(serving_bench_null_usage_test PROPERTIES
+    LABELS "cpu;tools;server;benchmarks;statistics;json")
+
   add_test(NAME interface_bench_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/interface_bench_test.py)
   set_tests_properties(interface_bench_test PROPERTIES
+    LABELS "cpu;tools;server;benchmarks;statistics;json")
+
+  add_test(NAME interface_bench_overhead_retry_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/interface_bench_overhead_retry_test.py)
+  set_tests_properties(interface_bench_overhead_retry_test PROPERTIES
     LABELS "cpu;tools;server;benchmarks;statistics;json")
 
   add_test(NAME mixed_bench_test
@@ -1665,7 +1719,7 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/speculative_corpus_test.py)
   set_tests_properties(speculative_corpus_test PROPERTIES
-    LABELS "cpu;tools;benchmarks;speculative;ds4;qwen")
+    LABELS "cpu;tools;benchmarks;speculative;qwen")
 
   add_test(NAME prof_test
     COMMAND ${Python3_EXECUTABLE}

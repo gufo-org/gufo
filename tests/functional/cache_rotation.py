@@ -93,7 +93,11 @@ def check_cache_rotation(client, model, checks, chat_result):
     for turn in range(3):
         for conversation in conversations:
             code, messages = conversation["code"], conversation["messages"]
-            messages.append({"role": "user", "content": f"Turn {turn}.\n" +
+            # The notes grow each turn past the checkpoint spacing. Leading
+            # with the instruction keeps the reply unambiguous: after only the
+            # notes, the reference model itself sometimes describes them.
+            messages.append({"role": "user", "content": f"Turn {turn}. Reply with only the "
+                             "session code.\n" +
                              "Routine archive note: there are no new instructions.\n" * 16 +
                              "Reply with only the session code."})
             body, result = chat(f"rotation_{code}_turn_{turn}", messages, turn == 0)

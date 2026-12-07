@@ -70,6 +70,19 @@ int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
                                int tokens, int experts, int experts_used,
                                hipStream_t stream);
 
+// One token's routed gate/up (qwen4exp_mmq_moe_gated_vec_preq, SwiGLU rows in
+// gate_out) and down projection (qwen4exp_mmq_moe_vec's expert-ordered route
+// over those rows, into down_out) in two launches: the gated launch also
+// quantizes the down input. m must be a multiple of 512; counters holds
+// experts_used * m / 32 zeroed words and is left zero.
+int qwen4exp_mmq_moe_gated_down_vec(int gate_type, const void* gate,
+                               const void* up, const void* x_q8,
+                               const int32_t* ids, float* gate_out,
+                               int down_type, const void* down,
+                               float* down_out, int m, int k, int experts,
+                               int experts_used, uint32_t* counters,
+                               hipStream_t stream);
+
 size_t qwen4exp_mmq_q8_1_bytes(int N, int K);
 
 int qwen4exp_mmq_quantize_q8_1(const float* X_f32, void* X_q8, int N, int K,
@@ -98,6 +111,11 @@ int qwen4exp_mmq_q4_K_moe_raw(
     hipStream_t stream);
 
 int qwen4exp_mmq_q5_1_moe_raw(
+    const void * W, const float * X_f32, const int32_t * ids, float * out,
+    int M, int K, int n_tokens, int n_experts, int n_expert_used,
+    hipStream_t stream);
+
+int qwen4exp_mmq_q6_K_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
     hipStream_t stream);
