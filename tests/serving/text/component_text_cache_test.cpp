@@ -4788,6 +4788,59 @@ void RetokenizedAnswerMovesLaterImages() {
     assert(resumed->cached_tokens() == trimmed.size());
     resumed->Invalidate();
   }
+  // Prefill stopped before the request's first image, as a cancel retaining
+  // partial prefill does: the frontier ran no image, so a text-only follow-up
+  // resumes it as it would without the image (#1725).
+  for (const bool image : {false, true}) {
+    ComponentTextCache cache(runner, 1, 0, {}, false, 0, false);
+    const Tokens prefix{1, 2, 20, 21, 50};
+    Tokens full = prefix;
+    full.insert(full.end(), {6, 60, 60, 7});
+    auto lease = cache.Acquire(
+        full, {}, image ? MovableImages::Make({{6, 2, 9}}) : nullptr, true, 0,
+        true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(prefix.size());
+    runner->adapter->Append(state.slot, prefix, prefix);
+    (void)lease->Commit({}, {}, prefix);
+    Tokens follow = prefix;
+    follow.push_back(8);
+    auto resumed = cache.Acquire(follow, {}, nullptr, true, 0, true);
+    assert(resumed->cached_tokens() == prefix.size());
+    resumed->Invalidate();
+  }
+  // A re-tokenized prompt ending inside a live frontier, where the frontier's
+  // later image turn began: the retry checkpoint there serves it, whatever
+  // image the frontier ran after it (#1725).
+  for (const bool image : {false, true}) {
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    const Tokens split{1, 2, 20, 21, 50, 6}, rest{60, 60, 7};
+    Tokens extended = split;
+    extended.insert(extended.end(), rest.begin(), rest.end());
+    auto lease = cache.Acquire(
+        extended, {}, image ? MovableImages::Make({{6, 2, 9}}) : nullptr, true,
+        0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(split.size());
+    runner->adapter->Append(state.slot, split, split);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), split.size(), false,
+                                     SnapshotPurpose::kRetry, split));
+    assert(lease->PublishSnapshot(split, lease->Capture(), false));
+    lease->PreparePrefill(extended.size());
+    runner->adapter->Append(state.slot, rest, rest);
+    runner->adapter->Append(state.slot, Tokens{8}, Tokens{8});
+    extended.push_back(8);
+    (void)lease->Commit({}, {}, extended);
+    assert(cache.CachedPrefixTokens(split, nullptr) == split.size());
+    Tokens retry{1, 2, 22, 50, 6};
+    Context context;
+    std::size_t stable = 0;
+    assert(cache.AlignToLiveFrontier(retry, context, stable, 4096, true));
+    assert(retry == split);
+    auto resumed = cache.Acquire(retry, {}, context, true, 0, true);
+    assert(resumed->cached_tokens() == split.size());
+    resumed->Invalidate();
+  }
 }
 // Disk metadata admission is independent of the RAM and disk budgets.
 // Account for a fully committed disk-capture pool without allocating its bytes.

@@ -3219,13 +3219,17 @@ bool ComponentTextCache::AlignToLiveFrontier(
       return;
     const auto inputs =
         Inputs(aligned.size(), independent ? nullptr : moved.get());
-    if (!std::ranges::equal(inputs.At(frontier.size()), frontier_input))
-      return;
     if (inside) {
+      // The frontier's own identity covers its uncut end, which may hold a
+      // later image: the checkpoint at the cut checks the inputs reused
+      // (#1725).
       const cache::PrefixQuery query{impl_->identity, frontier,
                                      inputs.Through(frontier.size())};
       if (impl_->index.CachedPrefixTokens(query) != frontier.size())
         return;
+    } else if (!std::ranges::equal(inputs.At(frontier.size()),
+                                   frontier_input)) {
+      return;
     }
     selected = std::move(aligned);
     selected_context = std::move(moved);
@@ -3786,7 +3790,10 @@ std::size_t ComponentTextCache::Lease::Commit(
     // The idle session keeps its frontier's pages.
     if (impl_->account)
       (void)impl_->account->SetNeed(live.size());
-    impl_->entry->live_input = At(impl_->input, impl_->prompt.size());
+    // The inputs the frontier ran: prefill may have stopped before a later
+    // image of the prompt (#1725).
+    impl_->entry->live_input =
+        At(impl_->input, std::min(live.size(), impl_->prompt.size()));
     indexed = index_live();
     if (indexed)
       impl_->entry->busy = false;
