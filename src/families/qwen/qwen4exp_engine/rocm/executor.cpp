@@ -781,7 +781,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   const std::size_t score_stride = std::size_t{e->mask_words_} * 32;
   e->select_score_floats_ =
       std::max(kVecBatch * score_stride,
-               std::min(std::size_t{5 * 1024 * 1024}, 512 * score_stride));
+               std::min(std::size_t{8 * 1024 * 1024}, 512 * score_stride));
   s.scores = f32(e->select_score_floats_);
   s.attn_partials = f32(static_cast<std::size_t>(kVecBatch) * c.num_heads *
                         kAttnSplits * (c.head_dim + 2));

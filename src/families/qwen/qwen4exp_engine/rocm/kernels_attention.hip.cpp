@@ -370,6 +370,141 @@ __global__ void SelectScoreKernel(const float* q, const __half* blocks,
   scores[std::size_t{t0} * max_blocks + b] = total;
 }
 
+/// 8-wave 2x2 F16 WMMA block scorer for wide prefill batches.
+/// Stages 64 pooled F16 block keys in LDS once across 128 queries (4 waves
+/// along Q x 2 waves along B; each wave computes 2 Q-tiles x 2 B-tiles = 4
+/// WMMAs per K=16 step) with FP32 accumulation.
+__launch_bounds__(256) __global__ void SelectScoreWmmaKernel(
+    const float* __restrict__ q, const __half* __restrict__ blocks,
+    float* __restrict__ scores, std::uint32_t n_tokens,
+    const std::uint32_t* start_pos, std::uint32_t first_token,
+    std::uint32_t ratio, std::uint32_t budget, std::uint32_t max_blocks) {
+  constexpr unsigned kQt = 128;
+  constexpr unsigned kBt = 64;
+  constexpr unsigned kLdsStride = kSelectDim + 8;
+  const std::uint32_t t_base = blockIdx.x * kQt;
+  const std::uint32_t b_base = blockIdx.y * kBt;
+  if (t_base >= n_tokens || b_base >= max_blocks)
+    return;
+  const std::uint32_t t_end = min(t_base + kQt, n_tokens);
+  const std::uint32_t start = *start_pos + first_token;
+  const std::uint32_t max_complete = (start + t_end) / ratio;
+  if (max_complete <= budget || b_base >= max_complete)
+    return;
+  const std::uint32_t b_limit = min(max_complete, max_blocks);
+  const std::uint32_t b_live = min(kBt, b_limit - b_base);
+
+  __shared__ _Float16 s_k[kBt][kLdsStride];
+
+  const unsigned tid = threadIdx.x;
+  const unsigned wave = tid >> 5;
+  const unsigned lane = tid & 31u;
+  const unsigned wave_q = wave >> 1;  // 0..3 (32 queries per wave)
+  const unsigned wave_b = wave & 1u;  // 0..1 (32 blocks per wave)
+
+#pragma unroll
+  for (unsigned step = 0; step < 4; ++step) {
+    const unsigned vec_idx = step * 256u + tid;
+    const unsigned b_loc = vec_idx >> 4;
+    const unsigned col = (vec_idx & 15u) * 8u;
+    if (b_loc < b_live) {
+      *reinterpret_cast<uint4*>(&s_k[b_loc][col]) =
+          *reinterpret_cast<const uint4*>(
+              blocks + static_cast<std::size_t>(b_base + b_loc) * kSelectDim +
+              col);
+    } else {
+      *reinterpret_cast<uint4*>(&s_k[b_loc][col]) = uint4{0, 0, 0, 0};
+    }
+  }
+  __syncthreads();
+
+  const std::uint32_t t_wave = t_base + wave_q * 32u;
+  if (t_wave >= n_tokens)
+    return;
+  const unsigned r_lane = lane & 15u;
+  const std::uint32_t t_a0 = t_wave + r_lane;
+  const std::uint32_t t_a1 = t_wave + 16u + r_lane;
+  const bool a0_valid = t_a0 < n_tokens;
+  const bool a1_valid = t_a1 < n_tokens;
+  const unsigned b_row0 = wave_b * 32u + r_lane;
+  const unsigned b_row1 = b_row0 + 16u;
+
+  const auto load_q_f16 = [](const float* ptr, unsigned ks) -> v16h {
+    const float4 q0 = *reinterpret_cast<const float4*>(ptr + ks + 0);
+    const float4 q1 = *reinterpret_cast<const float4*>(ptr + ks + 4);
+    const float4 q2 = *reinterpret_cast<const float4*>(ptr + ks + 8);
+    const float4 q3 = *reinterpret_cast<const float4*>(ptr + ks + 12);
+    __half2 h[8] = {
+        __floats2half2_rn(q0.x, q0.y), __floats2half2_rn(q0.z, q0.w),
+        __floats2half2_rn(q1.x, q1.y), __floats2half2_rn(q1.z, q1.w),
+        __floats2half2_rn(q2.x, q2.y), __floats2half2_rn(q2.z, q2.w),
+        __floats2half2_rn(q3.x, q3.y), __floats2half2_rn(q3.z, q3.w),
+    };
+    return *reinterpret_cast<const v16h*>(h);
+  };
+
+  v8f total00{};
+  v8f total01{};
+  v8f total10{};
+  v8f total11{};
+  for (unsigned h = 0; h < kSelectHeads; ++h) {
+    v8f acc00{};
+    v8f acc01{};
+    v8f acc10{};
+    v8f acc11{};
+    const float* q0_ptr =
+        a0_valid ? q + (static_cast<std::size_t>(t_a0) * kSelectHeads + h) *
+                           kSelectDim
+                 : nullptr;
+    const float* q1_ptr =
+        a1_valid ? q + (static_cast<std::size_t>(t_a1) * kSelectHeads + h) *
+                           kSelectDim
+                 : nullptr;
+#pragma unroll
+    for (unsigned ks = 0; ks < kSelectDim; ks += 16u) {
+      const v16h a0 = a0_valid ? load_q_f16(q0_ptr, ks) : v16h{};
+      const v16h a1 = a1_valid ? load_q_f16(q1_ptr, ks) : v16h{};
+      const v16h b0 = *reinterpret_cast<const v16h*>(&s_k[b_row0][ks]);
+      const v16h b1 = *reinterpret_cast<const v16h*>(&s_k[b_row1][ks]);
+      acc00 = Wmma(a0, b0, acc00);
+      acc01 = Wmma(a0, b1, acc01);
+      acc10 = Wmma(a1, b0, acc10);
+      acc11 = Wmma(a1, b1, acc11);
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      total00[i] += fmaxf(acc00[i], 0.0F);
+      total01[i] += fmaxf(acc01[i], 0.0F);
+      total10[i] += fmaxf(acc10[i], 0.0F);
+      total11[i] += fmaxf(acc11[i], 0.0F);
+    }
+  }
+
+  const unsigned col = lane & 15u;
+  const unsigned half_w = lane >> 4;
+  const auto store_tile = [&](std::uint32_t t_tile, std::uint32_t b_idx,
+                              const v8f& vals) {
+    if (b_idx >= b_limit)
+      return;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const std::uint32_t t_idx = t_tile + i * 2u + half_w;
+      if (t_idx < n_tokens) {
+        const std::uint32_t complete = (start + t_idx + 1u) / ratio;
+        if (complete > budget && b_idx < complete) {
+          scores[static_cast<std::size_t>(t_idx) * max_blocks + b_idx] =
+              vals[i];
+        }
+      }
+    }
+  };
+  const std::uint32_t b0_idx = b_base + wave_b * 32u + col;
+  store_tile(t_wave, b0_idx, total00);
+  store_tile(t_wave, b0_idx + 16u, total01);
+  store_tile(t_wave + 16u, b0_idx, total10);
+  store_tile(t_wave + 16u, b0_idx + 16u, total11);
+}
+
 /// Locate a descending histogram rank cooperatively over kBins bins with a
 /// kBlock-thread block. Each thread owns consecutive bins (threads past the
 /// bins own none); state receives the bin, its remaining rank and count.
@@ -2091,7 +2226,7 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   std::uint32_t heads, std::uint32_t dim, std::uint32_t ratio,
                   std::uint32_t budget, std::uint32_t mask_words,
                   std::uint32_t max_blocks, hipStream_t stream,
-                  std::uint32_t live_blocks) {
+                  std::uint32_t live_blocks, bool wmma_scores) {
   if (heads != kSelectHeads || dim != kSelectDim) {
     return;
   }
@@ -2100,10 +2235,17 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
   // launch passes its live range, sparing the empty workgroups.
   const std::uint32_t grid_blocks =
       live_blocks != 0 ? std::min(live_blocks, max_blocks) : max_blocks;
-  const dim3 grid(n_tokens, (grid_blocks + kThreads - 1) / kThreads);
-  hipLaunchKernelGGL(SelectScoreKernel, grid, dim3(kThreads), 0, stream, q,
-                     blocks, scores, n_tokens, start_pos, first_token, ratio,
-                     budget, max_blocks);
+  if (wmma_scores && n_tokens >= 16) {
+    const dim3 grid((n_tokens + 127) / 128, (grid_blocks + 63) / 64);
+    hipLaunchKernelGGL(SelectScoreWmmaKernel, grid, dim3(kThreads), 0, stream,
+                       q, blocks, scores, n_tokens, start_pos, first_token,
+                       ratio, budget, max_blocks);
+  } else {
+    const dim3 grid(n_tokens, (grid_blocks + kThreads - 1) / kThreads);
+    hipLaunchKernelGGL(SelectScoreKernel, grid, dim3(kThreads), 0, stream, q,
+                       blocks, scores, n_tokens, start_pos, first_token, ratio,
+                       budget, max_blocks);
+  }
   constexpr std::uint32_t kNarrowMarkThreads = 1024;
   const auto mark = n_tokens <= 4 ? SelectMarkKernel<kNarrowMarkThreads>
                                   : SelectMarkKernel<kThreads>;

@@ -41,10 +41,10 @@ namespace {
 // second set of the row buffers (4.6 GiB), mapped only while they run and
 // freed at the next decode step, so loading costs no more memory than
 // before. Passes beside decoders stay narrow: a decoder would wait for every
-// layer group of a wider pass (1.4 s instead of 0.6 s between tokens). With
-// the tail rows, the widest pass plus the indexer's top-k rows fills a
-// 16,384-row ring.
-constexpr std::uint32_t kWidePrefillChunkTokens = 14208;
+// layer group of a wider pass (1.4 s instead of 0.6 s between tokens). At
+// 16,384 rows, 32K and 128K prompts split into exact full passes (2 and 8)
+// without a narrow tail pass.
+constexpr std::uint32_t kWidePrefillChunkTokens = 16384;
 // A prompt ending this close past a chunk finishes in that chunk: a separate
 // tail pass costs about as much as this many more chunk rows.
 constexpr std::uint32_t kPrefillTailTokens = 128;

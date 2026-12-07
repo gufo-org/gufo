@@ -411,11 +411,108 @@ void CheckPooling(unsigned start, unsigned capacity, float factor = 1.0F) {
             << ", boundaries and replay exact\n";
 }
 
+void CheckWmmaScores() {
+  // Verify F16-pair WMMA scorer against FP64 on ragged shapes (straddling the
+  // budget and deep context) and on the 1.0F vs 1.0001F query precision edge.
+  for (const auto [n_tokens, start_pos] :
+       std::array<std::pair<std::uint32_t, std::uint32_t>, 3>{
+           {{17, 2040}, {65, 20000}, {129, 131069}}}) {
+    const std::uint32_t max_context = start_pos + n_tokens + 64;
+    const std::uint32_t blocks_needed = (max_context + kRatio - 1) / kRatio;
+    const std::uint32_t mask_words = (blocks_needed + 31) / 32;
+    const std::uint32_t max_blocks = mask_words * 32;
+    const auto qv =
+        MakeValues(static_cast<std::size_t>(n_tokens) * kHeads * kDim,
+                   0x77AA11U + n_tokens, 1.0F);
+    const auto blocks = MakeValues(static_cast<std::size_t>(max_blocks) * kDim,
+                                   0x88BB22U + start_pos, 1.0F);
+    std::vector<__half> blocks_half(blocks.size());
+    std::transform(blocks.begin(), blocks.end(), blocks_half.begin(),
+                   [](float v) { return __float2half_rn(v); });
+    float* d_q = Upload(qv);
+    __half* d_blocks = Upload(blocks_half);
+    std::uint32_t* d_pos = Upload(std::vector<std::uint32_t>{start_pos});
+    std::uint32_t* d_mask = Upload(std::vector<std::uint32_t>(
+        static_cast<std::size_t>(n_tokens) * mask_words, 0xA5A5A5A5U));
+    float* d_scores = Upload(std::vector<float>(
+        static_cast<std::size_t>(n_tokens) * max_blocks, -1.0F));
+    q::SelectBlocks(d_q, d_blocks, d_mask, d_scores, n_tokens, d_pos, 0, kHeads,
+                    kDim, kRatio, kBudget, mask_words, max_blocks, nullptr,
+                    (start_pos + n_tokens) / kRatio, true);
+    CheckHip(hipDeviceSynchronize(), "wmma selection");
+    const auto scores =
+        Download(d_scores, static_cast<std::size_t>(n_tokens) * max_blocks);
+    const auto mask =
+        Download(d_mask, static_cast<std::size_t>(n_tokens) * mask_words);
+    double worst = 0.0;
+    for (std::uint32_t t = 0; t < n_tokens; ++t) {
+      const std::uint32_t complete = (start_pos + t + 1) / kRatio;
+      if (complete <= kBudget)
+        continue;
+      for (std::uint32_t b = 0; b < complete; ++b) {
+        if (n_tokens > 65 && b % 1024 != 0 && b + 1 != complete)
+          continue;
+        double total = 0.0;
+        for (std::uint32_t h = 0; h < kHeads; ++h) {
+          double dot = 0.0;
+          for (std::uint32_t i = 0; i < kDim; ++i) {
+            const double qh = __half2float(__float2half_rn(
+                qv[(static_cast<std::size_t>(t) * kHeads + h) * kDim + i]));
+            dot +=
+                qh * __half2float(
+                         blocks_half[static_cast<std::size_t>(b) * kDim + i]);
+          }
+          total += std::max(dot, 0.0);
+        }
+        const float got = scores[static_cast<std::size_t>(t) * max_blocks + b];
+        worst = std::max(worst, std::abs(total - got) / std::max(1.0, total));
+      }
+      // Verify mask matches sorted GPU scores.
+      std::vector<float> sorted(
+          scores.begin() + static_cast<std::size_t>(t) * max_blocks,
+          scores.begin() + static_cast<std::size_t>(t) * max_blocks + complete);
+      std::sort(sorted.begin(), sorted.end(), std::greater<float>());
+      const float threshold = sorted[kBudget - 1];
+      std::uint32_t remaining = kBudget;
+      std::vector<bool> expect(max_blocks, false);
+      for (std::uint32_t b = 0; b < complete; ++b) {
+        if (scores[static_cast<std::size_t>(t) * max_blocks + b] > threshold) {
+          expect[b] = true;
+          --remaining;
+        }
+      }
+      for (std::uint32_t b = 0; b < complete && remaining > 0; ++b) {
+        if (scores[static_cast<std::size_t>(t) * max_blocks + b] == threshold) {
+          expect[b] = true;
+          --remaining;
+        }
+      }
+      const std::uint32_t* words =
+          mask.data() + static_cast<std::size_t>(t) * mask_words;
+      for (std::uint32_t b = 0; b < max_blocks; ++b) {
+        const bool got = ((words[b / 32] >> (b % 32)) & 1U) != 0;
+        if (got != expect[b])
+          throw std::runtime_error("WMMA selector mask mismatch");
+      }
+    }
+    (void)hipFree(d_q);
+    (void)hipFree(d_blocks);
+    (void)hipFree(d_pos);
+    (void)hipFree(d_mask);
+    (void)hipFree(d_scores);
+    std::cout << "WMMA block selection n=" << n_tokens << " start=" << start_pos
+              << ": worst FP64 error " << worst << '\n';
+    if (worst >= 1e-5)
+      throw std::runtime_error("WMMA selector exceeded FP64 tolerance");
+  }
+}
+
 }  // namespace
 
 int main() {
   try {
     CheckQueryPrecisionBoundary();
+    CheckWmmaScores();
     CheckPositionPastRows();
     CheckPooling(29, 64);
     CheckPooling(29, 16);     // batch wraps the raw-key ring

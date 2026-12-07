@@ -1396,10 +1396,12 @@ bool Executor::DefaultAttention(
     const std::uint32_t blocks =
         (score_context + c.compress_ratio - 1) / c.compress_ratio;
     const std::uint32_t max_blocks = (blocks + 31) / 32 * 32;
-    // Query rows are independent; rounding down to a power of two wasted
-    // up to half the bounded scratch and doubled launches above 160K.
-    const auto select_chunk = static_cast<std::uint32_t>(
+    // Query rows are independent; align wide chunks to the 128-query WMMA
+    // scorer tile when at least one full tile fits.
+    auto select_chunk = static_cast<std::uint32_t>(
         std::min(std::size_t{512}, select_score_floats_ / max_blocks));
+    if (select_chunk >= 128)
+      select_chunk = (select_chunk / 128) * 128;
     // Catch-up consumes only the final attention tile. Cover its masks even
     // when the dense/sparse boundary shifts the four-query sparse groups.
     const auto first_query = last_only && n_tokens > 16 ? n_tokens - 16 : 0U;
@@ -1410,13 +1412,13 @@ bool Executor::DefaultAttention(
       // max_blocks).
       const std::uint32_t live =
           n_tokens > kVecBatch ? (start_pos + t0 + n) / c.compress_ratio : 0;
-      SelectBlocks(s_.iq + static_cast<std::size_t>(t0) * c.indexer_heads *
-                               c.indexer_head_dim,
-                   s.block_k,
-                   s_.mask + static_cast<std::size_t>(t0) * mask_words_,
-                   s_.scores, n, pos, t0, c.indexer_heads, c.indexer_head_dim,
-                   c.compress_ratio, c.indexer_top_k / c.compress_ratio,
-                   mask_words_, max_blocks, stream_, live);
+      SelectBlocks(
+          s_.iq + static_cast<std::size_t>(t0) * c.indexer_heads *
+                      c.indexer_head_dim,
+          s.block_k, s_.mask + static_cast<std::size_t>(t0) * mask_words_,
+          s_.scores, n, pos, t0, c.indexer_heads, c.indexer_head_dim,
+          c.compress_ratio, c.indexer_top_k / c.compress_ratio, mask_words_,
+          max_blocks, stream_, live, MatrixRows(n_tokens));
     }
     mask = s_.mask;
   }

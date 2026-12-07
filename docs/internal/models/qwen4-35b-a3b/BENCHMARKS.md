@@ -17,6 +17,8 @@ MTP over the same bench text (`-p 2048 -n 128 -r 3`): the model file's own
 Q5_K MTP block (re-encoded as Q8_0 at upload) 82.1 tok/s with 56 of 100
 drafts accepted; the separate Q8_0 sidecar 75.9 tok/s, 47 of 93.
 
+On December 7, 2026, wide prefill optimization (`kWidePrefillChunkTokens` 14,208 → 16,384, 2×2 F16 WMMA `SelectScoreWmmaKernel`, and 8M-float 128-aligned score scratch) against main `5bf9661e` (two alternating pairs, `gufo bench -p 2048,32768,131072 -n 1 -r 1`): pp32768 3700/3681 → 3763/3761 (+1.9 %), pp131072 3422/3407 → 3582/3593 (+5.1 %), pp2048 flat (3777/3762 → 3767/3767); `pp2048 @ d32768` 3373 → 3450 (+2.3 %), `tg128` unchanged at depths 0 / 8,192 / 32,768 (60.3 / 57.9 / 57.7).
+
 On December 7, 2026, PR #1712 against main `9dd5a068` (two alternating
 pairs): tg128 59.16 → 60.34 (depth 0), 56.63 → 57.76 (8,192), 56.40 → 57.48
 (32,768); pp2048 3615 → 3638, flat at depth. Flash-Next Q4: identical greedy
