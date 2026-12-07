@@ -42,7 +42,7 @@ fn block_maximum(block: &[f32]) -> f32 {
 
 /// The scalar form: `value > maximum ? value : maximum` drops NaN values.
 #[inline]
-fn portable_block_maximum(block: &[f32]) -> f32 {
+pub(crate) fn portable_block_maximum(block: &[f32]) -> f32 {
     if let Ok(block) = <&[f32; SKIP_BLOCK]>::try_from(block) {
         // A fixed trip count with independent lanes lets the compiler vectorize.
         let mut lanes = [f32::NEG_INFINITY; 8];
@@ -63,14 +63,53 @@ fn scalar_maximum(start: f32, values: &[f32]) -> f32 {
     values.iter().fold(start, |maximum, &value| if value > maximum { value } else { maximum })
 }
 
-/// The AVX form: four 8-lane accumulators (AVX-512 intrinsics need Rust
-/// 1.89). `_mm256_max_ps(value, accumulator)` returns the accumulator when
-/// the value is NaN, and accumulators never hold NaN.
+/// The AVX form: four 8-lane accumulators. `_mm256_max_ps(value,
+/// accumulator)` returns the accumulator when the value is NaN, and
+/// accumulators never hold NaN.
 #[cfg(target_arch = "x86_64")]
-mod avx {
+pub(crate) mod avx {
     use std::arch::x86_64::{
-        __m256, _mm256_loadu_ps, _mm256_max_ps, _mm256_set1_ps, _mm256_storeu_ps,
+        __m256, _mm_cvtss_f32, _mm_max_ps, _mm_movehl_ps, _mm_shuffle_ps, _mm256_castps256_ps128,
+        _mm256_extractf128_ps, _mm256_loadu_ps, _mm256_max_ps, _mm256_set1_ps,
     };
+
+    /// The largest of the eight lanes, reduced in registers. The lanes hold
+    /// no NaN.
+    #[inline]
+    #[target_feature(enable = "avx")]
+    fn lanes_maximum(lanes: __m256) -> f32 {
+        let half = _mm_max_ps(_mm256_castps256_ps128(lanes), _mm256_extractf128_ps::<1>(lanes));
+        let pair = _mm_max_ps(half, _mm_movehl_ps(half, half));
+        _mm_cvtss_f32(_mm_max_ps(pair, _mm_shuffle_ps::<0b01>(pair, pair)))
+    }
+
+    /// The maximum of one full block, ignoring NaN, for scans compiled with
+    /// AVX that inline it.
+    #[inline]
+    #[target_feature(enable = "avx")]
+    #[allow(unsafe_code)]
+    pub fn full_block_maximum(block: &[f32; super::SKIP_BLOCK]) -> f32 {
+        let p = block.as_ptr();
+        let neg_inf = _mm256_set1_ps(f32::NEG_INFINITY);
+        let (mut a0, mut a1, mut a2, mut a3) = (neg_inf, neg_inf, neg_inf, neg_inf);
+        for i in (0..super::SKIP_BLOCK).step_by(32) {
+            // SAFETY: `i + 32 <= SKIP_BLOCK`, so the 32 floats lie in
+            // `block`; the loads are unaligned.
+            let (v0, v1, v2, v3) = unsafe {
+                (
+                    _mm256_loadu_ps(p.add(i)),
+                    _mm256_loadu_ps(p.add(i + 8)),
+                    _mm256_loadu_ps(p.add(i + 16)),
+                    _mm256_loadu_ps(p.add(i + 24)),
+                )
+            };
+            a0 = _mm256_max_ps(v0, a0);
+            a1 = _mm256_max_ps(v1, a1);
+            a2 = _mm256_max_ps(v2, a2);
+            a3 = _mm256_max_ps(v3, a3);
+        }
+        lanes_maximum(_mm256_max_ps(_mm256_max_ps(a0, a1), _mm256_max_ps(a2, a3)))
+    }
 
     /// The block maximum.
     ///
@@ -110,11 +149,7 @@ mod avx {
             a0 = _mm256_max_ps(value, a0);
             i += 8;
         }
-        let mut lanes = [0.0f32; 8];
-        // SAFETY: `lanes` holds eight writable floats.
-        unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), a0) };
-        let maximum = super::scalar_maximum(f32::NEG_INFINITY, &lanes);
-        super::scalar_maximum(maximum, &block[i..])
+        super::scalar_maximum(lanes_maximum(a0), &block[i..])
     }
 }
 
@@ -144,6 +179,15 @@ mod tests {
                 let expected = scalar_maximum(f32::NEG_INFINITY, block);
                 assert_eq!(block_maximum(block), expected, "n={n} kind={kind}");
                 assert_eq!(portable_block_maximum(block), expected, "n={n} kind={kind}");
+                #[cfg(target_arch = "x86_64")]
+                if let Ok(full) = <&[f32; SKIP_BLOCK]>::try_from(&*block)
+                    && std::arch::is_x86_feature_detected!("avx")
+                {
+                    // SAFETY: AVX was detected.
+                    #[allow(unsafe_code)]
+                    let maximum = unsafe { avx::full_block_maximum(full) };
+                    assert_eq!(maximum, expected, "n={n} kind={kind}");
+                }
             }
             for winner in 0..n {
                 block.fill(-inf);
