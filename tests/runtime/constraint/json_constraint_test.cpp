@@ -1334,6 +1334,26 @@ void TestStringMaskCache() {
   assert(!grammar->Start().empty());
 }
 
+void TestRepeatedStringPredicates() {
+  const auto grammar = JsonConstraint::Compile(parse(R"({
+    "type": "object",
+    "properties": {
+      "a": {"type": "string", "pattern": "^a+$", "maxLength": 2},
+      "b": {"type": "string", "pattern": "^a+$", "minLength": 2, "maxLength": 2},
+      "c": {"type": "string", "pattern": "^a+$", "maxLength": 3},
+      "d": {"type": "string", "pattern": "^b+$", "maxLength": 3}
+    },
+    "required": ["a", "b", "c", "d"],
+    "additionalProperties": false
+  })"),
+                                               true);
+  assert(Accepts(*grammar, R"({"a":"a","b":"aa","c":"aaa","d":"bbb"})"));
+  assert(!Accepts(*grammar, R"({"a":"a","b":"a","c":"aaa","d":"bbb"})"));
+  assert(!Accepts(*grammar, R"({"a":"a","b":"aaa","c":"aaa","d":"bbb"})"));
+  assert(!Accepts(*grammar, R"({"a":"a","b":"aa","c":"aaaa","d":"bbb"})"));
+  assert(!Accepts(*grammar, R"({"a":"a","b":"aa","c":"aaa","d":"aaa"})"));
+}
+
 void TestUnsupportedPatterns() {
   for (const auto pattern :
        {R"((a)\1)", "(?<=a)b", "(?i)a", "(?:(?=a)a)*", R"(\_)", R"(\01)"}) {
@@ -3721,6 +3741,7 @@ int main(int argc, char** argv) {
   TestPrimitiveConstraints();
   TestTokensAndSampling();
   TestStringMaskCache();
+  TestRepeatedStringPredicates();
   TestUnsupportedPatterns();
   TestNativeRequestMaskReuse();
   TestReasoningConstraint();
