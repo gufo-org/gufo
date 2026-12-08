@@ -1269,6 +1269,11 @@ struct Session::PendingDecode {
   std::uint32_t grammar_draft{0};
   /// Grammar draft row budget (identical in isolated and batched execution).
   std::size_t grammar_cap{0};
+  /// Calibrated estimate that every DFlash2 draft survives, when grammar
+  /// tokens follow them, and whether the last draft was the drafter's own
+  /// choice rather than a grammar literal.
+  float d2_chain{1.0F};
+  bool d2_free_last{false};
   /// Committed index the copied tokens were taken from.
   std::size_t lookup_start{0};
   /// Identical copy budget in isolated and batched execution; zero on the
@@ -1378,6 +1383,68 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   return count != 0;
 }
 
+std::size_t Session::D2GrammarRows(PendingDecode& pending,
+                                   const sampling::SamplerState& sampler,
+                                   std::size_t available) const {
+  // Grammar tokens survive only with every DFlash2 draft before them, and
+  // each adds a verification row: verify them as the width policy would a
+  // draft of that survival, learned from the cycles that verified grammar
+  // tokens. A last draft of the drafter's own choice (ending a string or
+  // picking a value) succeeds by request: code strings rarely end where
+  // guessed, enum values usually do. Its estimate follows recent outcomes.
+  {
+    auto walk = sampler;
+    for (std::uint32_t j = 0; j < pending.d2_drafts; ++j)
+      walk.Accept(static_cast<sampling::TokenId>(pending.chain[j]));
+    const auto forced = walk.DraftGrammarTokens(1);
+    pending.d2_free_last =
+        forced.empty() || static_cast<std::int32_t>(forced.front()) !=
+                              pending.chain[pending.d2_drafts];
+  }
+  const auto& cal = pending.sampled ? d2_cal_sampled_ : d2_cal_;
+  double estimate = 1, expect = 1;
+  for (std::uint32_t j = 0; j < pending.d2_drafts; ++j) {
+    estimate *= cal.Estimate(pending.d2_top[j]);
+    expect += estimate;
+  }
+  pending.d2_chain = static_cast<float>(estimate);
+  double survive = (pending.sampled ? d2_chain_cal_sampled_ : d2_chain_cal_)
+                       .Estimate(pending.d2_chain);
+  if (pending.d2_free_last)
+    survive *= (pending.sampled ? d2_free_sampled_ : d2_free_).Ratio();
+  const int rows = static_cast<int>(pending.chain.size());
+  const auto context = static_cast<std::uint32_t>(pending.base);
+  const double verify = d2_costs_.Verify(rows, context);
+  std::size_t best = 0;
+  if (d2_costs_.long_run_rate()) {
+    const double rate = (pending.sampled ? d2_rate_sampled_ : d2_rate_).rate();
+    double best_gain = 0;
+    for (std::size_t k = 1; k <= available; ++k) {
+      const double gain =
+          static_cast<double>(k) * survive -
+          rate *
+              (d2_costs_.Verify(rows + static_cast<int>(k), context) - verify);
+      if (gain > best_gain) {
+        best_gain = gain;
+        best = k;
+      }
+    }
+  } else {
+    const double draft = d2_costs_.Draft(1);
+    double best_rate = expect / (draft + verify);
+    for (std::size_t k = 1; k <= available; ++k) {
+      const double rate =
+          (expect + static_cast<double>(k) * survive) /
+          (draft + d2_costs_.Verify(rows + static_cast<int>(k), context));
+      if (rate > best_rate) {
+        best_rate = rate;
+        best = k;
+      }
+    }
+  }
+  return best;
+}
+
 bool Session::AppendGrammarDraft(PendingDecode& pending,
                                  const sampling::SamplerState& sampler,
                                  bool stop_at_eos, std::size_t minimum) {
@@ -1398,7 +1465,9 @@ bool Session::AppendGrammarDraft(PendingDecode& pending,
     }
     tentative.Accept(static_cast<sampling::TokenId>(token));
   }
-  const auto drafted = tentative.DraftGrammarTokens(room);
+  auto drafted = tentative.DraftGrammarTokens(room);
+  if (pending.d2 && pending.d2_drafts != 0 && !drafted.empty())
+    drafted.resize(D2GrammarRows(pending, sampler, drafted.size()));
   if (drafted.size() < minimum)
     return false;
   std::uint32_t count = 0;
@@ -2121,6 +2190,15 @@ bool Session::FinishDecode(const DecodeRequest& request,
         std::min(pending.d2_drafts, keep - 1 + (result->stop ? 0 : 1));
     for (std::uint32_t j = 0; j < seen; ++j)
       cal.Observe(pending.d2_top[j], j + 1 < keep);
+    if (pending.grammar_draft != 0 && pending.d2_drafts != 0) {
+      const bool survived = keep > pending.d2_drafts;
+      if (pending.d2_free_last)
+        (sampled ? d2_free_sampled_ : d2_free_)
+            .Observe(pending.d2_chain, survived);
+      else
+        (sampled ? d2_chain_cal_sampled_ : d2_chain_cal_)
+            .Observe(pending.d2_chain, survived);
+    }
     (sampled ? d2_rate_sampled_ : d2_rate_)
         .Observe(std::min(keep, 1 + pending.d2_drafts), pending.d2_drafts,
                  base);
