@@ -170,7 +170,9 @@ class NpuArtifactsTest(unittest.TestCase):
             # Windows names the dispatch libraries for what they are: DLLs.
             build = root / 'windows-manifest'
             with patch.dict(os.environ, {'PEANO_INSTALL_DIR': str(root), 'PYTHONPATH': str(root)}):
-                configure('-DCMAKE_SYSTEM_NAME=Windows', f'-DGUFO_IRON_PYTHON={sys.executable}')
+                # A Linux runner has no clang-cl or cl to find; nothing compiles here.
+                configure('-DCMAKE_SYSTEM_NAME=Windows', f'-DGUFO_NPU_HOST_CXX={sys.executable}',
+                          f'-DGUFO_IRON_PYTHON={sys.executable}')
             windows_names = read_manifest(build / 'npu-artifacts.txt')
             self.assertEqual(sorted(windows_names), sorted(
                 name.replace('_dispatch.so', '_dispatch.dll') for name in names))
