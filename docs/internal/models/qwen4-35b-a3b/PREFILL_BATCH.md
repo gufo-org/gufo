@@ -116,8 +116,10 @@ The new function reuses the existing prefill building blocks (`HcMix`,
 `Combine`, `Dense`, `Moe`, `Attention`, `LinearAttention`, `Ple`) over
 concatenated rows, and the existing per-item plumbing from
 `ForwardBatchImpl`: row offsets, control words, `EnsureKv`, n-gram owners.
-It validates each item (owner, context room, cancellation, KV) and runs
-`rows` equal to the sum over items.
+It validates each item (owner, context room, KV) and runs `rows` equal to
+the sum over items. It does not check cancellation: the caller clears each
+share's cancellation check for the pass and completes a cancelled request
+after it, so one cancellation does not fail its peers.
 
 | stage | rows | notes |
 | --- | --- | --- |

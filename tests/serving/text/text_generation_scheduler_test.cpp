@@ -256,6 +256,8 @@ struct FakeControl {
   // Shared passes to refuse before the first one runs, as an engine that
   // cannot map its wide scratch does.
   std::atomic<int> refuse_batched_prefill{0};
+  // Runs inside every shared pass, before its rows.
+  std::function<void()> during_prefill_batch;
   std::size_t actual_batch_width{4};
   bool prefix_reuse{true};
   bool preview_first_token{false};
@@ -413,9 +415,14 @@ public:
       throw std::runtime_error("state memory exhausted");
   }
 
+  void SetCancellationCheck(const CancellationCheck& check) override {
+    cancellation = check;
+  }
+
   gufo::cache::testing::FakeAdapter& adapter;
   gufo::cache::Slot& slot;
   std::shared_ptr<gufo::mem::StateAccount> account;
+  CancellationCheck cancellation;
 };
 
 FakeState& RequireFakeState(TextRunnerState& state) {
@@ -669,6 +676,15 @@ public:
                    .label = 0,
                    .index = 0,
                    .count = prefills.size()});
+    // Inside the pass, as a model checks each session's cancellation while
+    // it runs that session's rows.
+    if (control_->during_prefill_batch)
+      control_->during_prefill_batch();
+    for (const auto& prefill : prefills) {
+      const auto& fake = RequireFakeState(prefill.state.get());
+      if (fake.cancellation && fake.cancellation())
+        throw std::runtime_error("generation cancelled");
+    }
     std::vector<TextPrefillStep> steps(prefills.size());
     for (std::size_t i = 0; i < prefills.size(); ++i) {
       auto& fake = RequireFakeState(prefills[i].state.get());
@@ -1077,6 +1093,47 @@ void TestRefusedSharedPrefillFallsBackToSerial() {
   }
   Expect(control->refuse_batched_prefill == 0,
          "the refused pass was attempted once");
+}
+
+// A request cancelled while a shared pass runs its rows must not fail the
+// peers in that pass: the pass finishes, as a serial step that retains its
+// frontier does, and the cancelled request completes after it.
+void TestCancelledShareDoesNotFailItsPeers() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->block_prefill_label = 2;
+  std::atomic<bool> cancel{false};
+  // The gated prompt is still prefilling when the others join it, so no
+  // decoder holds the shared pass back.
+  control->prefill_capacity = 4;
+  control->during_prefill_batch = [&] { cancel = true; };
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label) {
+    std::vector<TextRunnerToken> tokens{label};
+    for (std::size_t index = 1; index < 9; ++index)
+      tokens.push_back(2000 + label * 10 + index);
+    return tokens;
+  };
+  auto first = scheduler->Submit(prompt(2), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto second = scheduler->Submit(prompt(3), 2, 0.0F);
+  auto cancelled =
+      scheduler->Submit(prompt(4), 2, 0.0F, [&] { return cancel.load(); });
+  auto fourth = scheduler->Submit(prompt(5), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(first.Wait().tokens == ExpectedTokens(2, 2),
+         "the gated prompt keeps its output");
+  for (const auto [request, label] : {std::pair{&second, TextRunnerToken{3}},
+                                      std::pair{&fourth, TextRunnerToken{5}}}) {
+    const auto result = request->Wait();
+    Expect(!result.cancelled && result.tokens == ExpectedTokens(label, 2),
+           "a peer of a cancelled share keeps its output");
+  }
+  Expect(cancelled.Wait().cancelled,
+         "the share cancelled during the pass completes as cancelled");
+  Expect(cancel.load(), "the shared pass ran");
 }
 
 // The leader is cancelled while the worker is still inside its first prefill
@@ -5051,6 +5108,7 @@ int main() {
   TestConcurrentSharedPrefixesPrefillOnce();
   TestQueuedPromptsShareOnePrefillPass();
   TestRefusedSharedPrefillFallsBackToSerial();
+  TestCancelledShareDoesNotFailItsPeers();
   TestLeaderCancelledBeforeFollowerIsAdmitted();
   TestParkedFollowerSurvivesLeaderCancellation();
   TestSharedPrefixWaitRequiresPrefixReuse();

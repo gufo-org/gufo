@@ -792,7 +792,10 @@ public:
   /// it reaches the end of its prompt. A call that fed nothing throws
   /// std::invalid_argument, and the caller may retry the requests one at a
   /// time; any other exception may have changed their states, which the
-  /// caller then fails. A runner that does not batch prefill rejects the call.
+  /// caller then fails. The caller clears each request's cancellation check
+  /// for the call, so a cancellation cannot fail the peers; it completes a
+  /// cancelled request after the pass. A runner that does not batch prefill
+  /// rejects the call.
   [[nodiscard]] virtual std::vector<TextPrefillStep> PrefillBatch(
       std::span<const TextRunnerPrefill> prefills) const {
     (void)prefills;

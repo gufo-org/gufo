@@ -18,8 +18,9 @@ Add an optional shared prefill pass to the text runner contract
 A runner that batches throws `std::invalid_argument` when a pass fed nothing,
 so the caller can retry the same requests one at a time. Any other exception
 means the pass may have changed the requests' states, and the caller fails
-them. The pass captures no checkpoints, so the caller keeps a request whose
-chunk reaches a checkpoint out of it.
+them. The caller clears each request's cancellation check for the pass, so
+one cancellation cannot fail its peers. The pass captures no checkpoints, so
+the caller keeps a request whose chunk reaches a checkpoint out of it.
 
 The change is additive. Existing runners keep compiling and behave as before;
 they must be rebuilt against the new header.

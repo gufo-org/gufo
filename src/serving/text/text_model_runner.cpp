@@ -2056,6 +2056,18 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
   std::vector<TextRunnerPrefill> prefills;
   prefills.reserve(requests.size());
   std::vector<char> reusable(requests.size());
+  // A shared pass is never interrupted: a request cancelled during it must
+  // not fail its peers. As in a serial step that finishes, each share runs
+  // without its cancellation check, and the caller completes a cancelled
+  // request after the pass.
+  struct Rearm {
+    std::vector<std::pair<TextRunnerState*, const CancellationCheck*>> states;
+    ~Rearm() {
+      for (const auto& [state, check] : states)
+        state->SetCancellationCheck(*check);
+    }
+  } rearm;
+  rearm.states.reserve(requests.size());
   for (std::size_t index = 0; index < requests.size(); ++index) {
     auto& impl = *requests[index]->impl_;
     impl.CapturePromptSnapshot();
@@ -2064,6 +2076,10 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
     const std::size_t remaining = impl.prompt.size() - impl.prefill_offset;
     impl.lease->PreparePrefill(std::min(remaining, chunks[index]));
     auto& state = dynamic_cast<TextRunnerState&>(impl.lease->state());
+    if (impl.cancelled) {
+      rearm.states.emplace_back(&state, &impl.cancelled);
+      state.SetCancellationCheck({});
+    }
     state.SetPrefillPromptEnd(impl.prompt.size());
     prefills.push_back({
         .state = state,
