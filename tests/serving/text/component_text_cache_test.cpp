@@ -5574,6 +5574,14 @@ void SharedStateReclaimWaitsForDiskWrites() {
     assert(account->mapped_bytes() == 5 * kPage);
     assert(ledger.ChargeableBytes() == 2 * kPage);
     assert(cache.PendingPublication(prompt, {}, pending->checkpoint_id));
+    // A lossless reclaim (a read-only request fitting beside a frontier)
+    // skips that frontier even with no wait at all, instead of dropping it
+    // with its write.
+    assert(!cache.ReclaimState(7 * kPage, other, nullptr, {}, true,
+                               static_cast<std::size_t>(-1),
+                               /*lossless=*/true));
+    assert(account->mapped_bytes() == 5 * kPage);
+    assert(cache.PendingPublication(prompt, {}, pending->checkpoint_id));
 
     // Once the write has published, the frontier goes too when the whole
     // budget is asked for.

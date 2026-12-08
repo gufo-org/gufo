@@ -176,8 +176,8 @@ public:
   // Reserves `bytes` for `prompt`, crediting and pinning the idle live
   // frontier `prompt` continues when `reuse` is set, and reclaiming other
   // sessions' state when short. A read-only request (`capture` false) keeps
-  // that frontier pinned while it first tries to fit beside it, using only
-  // state that can be reclaimed now, and is credited with it otherwise.
+  // that frontier pinned while it first tries to fit beside it, reclaiming
+  // only state no disk write reads, and is credited with it otherwise.
   [[nodiscard]] std::optional<StateClaim> ReserveState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
@@ -193,12 +193,13 @@ public:
   // A frontier that a disk write still reads in place goes last, and stays
   // while the write is younger than `write_wait`: dropping it would fail
   // the write. Admission waits for such writes (kStateWriteWait); a running
-  // request's decode does not wait.
+  // request's decode does not wait. `lossless` skips such frontiers
+  // whatever their age, so no write is waited for or dropped.
   [[nodiscard]] bool ReclaimState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
       std::chrono::milliseconds write_wait = {}, bool reuse = true,
-      std::size_t stable = static_cast<std::size_t>(-1));
+      std::size_t stable = static_cast<std::size_t>(-1), bool lossless = false);
   // How long admission keeps an idle frontier for a disk write that reads
   // it, from the write's capture. Writes queue one after another and share
   // the disk with restores: three queued 1.9 GB Flash-Next frontiers beside

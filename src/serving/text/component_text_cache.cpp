@@ -4060,10 +4060,10 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
 
   // A read-only request keeps no frontier when it ends, so continuing the
   // pinned one in place would consume another session's live state. While
-  // the pin protects it, fit the whole claim beside it when state that can
-  // go now covers it: tails and idle frontiers no disk write still reads.
-  // Otherwise continue the frontier as a capturing request would, rather
-  // than reclaim part of the way, wait for, or drop another session's write.
+  // the pin protects it, fit the whole claim beside it when state no disk
+  // write reads covers it: busy sessions' tails and idle sessions' state.
+  // That reclaim is lossless, so it never waits for or drops a write;
+  // otherwise continue the frontier as a capturing request would.
   if (!capture && claim.pinned_slot) {
     const auto& ledger = mem::StateLedger::Process();
     mem::StateReservation beside(bytes);
@@ -4071,16 +4071,16 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
     if (!beside.ok()) {
       const std::lock_guard lock(impl_->mutex);
       for (const auto& entry : impl_->entries) {
-        if (!entry->account || entry->reserved)
+        if (!entry->account || entry->reserved ||
+            Impl::ObservedWrites(*entry).since)
           continue;
-        const bool frontier =
-            !entry->busy && !Impl::ObservedWrites(*entry).since;
-        ready += frontier ? entry->account->charged_bytes()
-                          : entry->account->tail_bytes();
+        ready += entry->busy ? entry->account->tail_bytes()
+                             : entry->account->charged_bytes();
       }
     }
     if (!beside.ok() && ledger.ChargeableBytes() + ready >= bytes &&
-        ReclaimState(bytes, prompt, context, write_wait, reuse, lookup_stable))
+        ReclaimState(bytes, prompt, context, write_wait, reuse, lookup_stable,
+                     /*lossless=*/true))
       beside = mem::StateReservation(bytes);
     if (beside.ok()) {
       claim.pinned_slot.reset();
@@ -4167,7 +4167,8 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
                                       std::span<const ContinuationToken> prompt,
                                       const TextPromptContext* context,
                                       std::chrono::milliseconds write_wait,
-                                      bool reuse, std::size_t stable) {
+                                      bool reuse, std::size_t stable,
+                                      bool lossless) {
   auto& ledger = mem::StateLedger::Process();
   if (!shared_state() || ledger.ChargeableBytes() >= bytes)
     return true;
@@ -4265,7 +4266,7 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   }
   const auto now = Clock::now();
   for (const auto& [entry, writing] : order) {
-    if (writing && now - *writing < write_wait) {
+    if (writing && (lossless || now - *writing < write_wait)) {
       ++deferred;
       continue;
     }
@@ -4273,7 +4274,10 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
       const std::lock_guard lock(impl_->mutex);
       if (entry->busy || entry->reserved)
         continue;
-      if (writing && Impl::ObservedWrites(*entry).since)
+      const bool still_writing = bool(Impl::ObservedWrites(*entry).since);
+      if (lossless && still_writing)
+        continue;
+      if (writing && still_writing)
         ++dropped_writes;
       entry->busy = true;
       if (entry->live) {
