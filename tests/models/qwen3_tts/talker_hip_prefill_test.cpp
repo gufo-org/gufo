@@ -225,6 +225,227 @@ void CheckBfloat16Operators() {
                      actual.begin() + position * heads * width),
           "short predictor attention preserves the full reduction");
   }
+
+  // Indirect-position QK norm/RoPE and attention must match direct launches
+  // bit-for-bit across both thread-count regimes (<= 32 and > 32).
+  for (const std::size_t position : {0UL, 15UL, 31UL, 64UL}) {
+    const std::array<std::uint32_t, 1> pos_host{
+        static_cast<std::uint32_t>(position)};
+    DeviceArray<std::uint32_t> d_pos(pos_host);
+    const std::size_t shared_cap = position < 32 ? 32 : tokens;
+    qwen3_tts_hip::LaunchBfloat16AttentionIndirectPos(
+        q.data + position * heads * width, k.data + position * width,
+        v.data + position * width, kc.data, vc.data, last.data, 0, d_pos.data,
+        shared_cap, tokens, heads, 1, width, nullptr, true);
+    const auto indirect_attn = last.Read();
+    Check(std::equal(indirect_attn.begin(), indirect_attn.end(),
+                     actual.begin() + position * heads * width),
+          "indirect-position attention matches direct causal prefill");
+
+    DeviceArray<float> q_dir(input), k_dir(input), v_dir(input);
+    DeviceArray<float> q_ind(input), k_ind(input), v_ind(input);
+    Check(qwen3_tts_hip::LaunchBfloat16QkNormRoPE(
+              q_dir.data, k_dir.data, v_dir.data, device_weight.data,
+              device_weight.data, 1, 1, 1, width,
+              static_cast<std::uint32_t>(position), 10000, 1e-6F, nullptr,
+              nullptr, 0, 0, nullptr) &&
+              qwen3_tts_hip::LaunchBfloat16QkNormRoPEIndirectPos(
+                  q_ind.data, k_ind.data, v_ind.data, device_weight.data,
+                  device_weight.data, 1, 1, width, d_pos.data, 10000, 1e-6F,
+                  nullptr, nullptr, 0, 0, nullptr),
+          "launch direct and indirect QK norm/RoPE");
+    Check(q_dir.Read() == q_ind.Read() && k_dir.Read() == k_ind.Read() &&
+              v_dir.Read() == v_ind.Read(),
+          "indirect-position QK norm/RoPE matches direct launch");
+  }
+
+  // Bias-to-BF16 + indirect projected predictor lookup.
+  {
+    constexpr std::size_t vocab = 6, dim = 128;
+    std::vector<float> raw(vocab * dim);
+    std::vector<std::uint16_t> bias(dim);
+    for (std::size_t d = 0; d < dim; ++d) {
+      bias[d] = Bf16Bits(static_cast<float>(static_cast<int>(d % 9) - 4) / 8);
+    }
+    for (std::size_t v_idx = 0; v_idx < vocab; ++v_idx) {
+      for (std::size_t d = 0; d < dim; ++d) {
+        raw[v_idx * dim + d] =
+            static_cast<float>(static_cast<int>((v_idx * 13 + d) % 21) - 10) /
+            4.0F;
+      }
+    }
+    DeviceArray<float> d_raw(raw);
+    DeviceArray<std::uint16_t> d_bias(bias);
+    DeviceArray<std::uint16_t> d_table{std::vector<std::uint16_t>(vocab * dim)};
+    qwen3_tts_hip::LaunchBfloat16BiasToBfloat16(
+        d_raw.data, d_bias.data, d_table.data, vocab, dim, nullptr);
+    const std::array<std::uint32_t, 1> target_code{4U};
+    DeviceArray<std::uint32_t> d_code(target_code);
+    DeviceArray<float> d_row{std::vector<float>(dim, 0.0F)};
+    qwen3_tts_hip::LaunchProjectedPredictorLookupIndirect(
+        d_table.data, d_code.data, vocab, d_row.data, dim, nullptr);
+    const auto row = d_row.Read();
+    for (std::size_t d = 0; d < dim; ++d) {
+      const float bias_f =
+          std::bit_cast<float>(static_cast<std::uint32_t>(bias[d]) << 16U);
+      const float expected_f = Bf16(raw[4 * dim + d] + bias_f);
+      Check(std::bit_cast<std::uint32_t>(row[d]) ==
+                std::bit_cast<std::uint32_t>(expected_f),
+            "indirect projected lookup matches BF16 bias output");
+    }
+
+    // Exact-order precomputed projected embeddings must match
+    // LaunchBfloat16Gemv followed by LaunchBfloat16Bias bit-for-bit.
+    constexpr std::size_t proj_vocab = 37, proj_rows = 64, proj_cols = 2048;
+    std::vector<std::uint16_t> pw(proj_rows * proj_cols);
+    std::vector<std::uint16_t> pb(proj_rows);
+    std::vector<std::uint16_t> pt(proj_vocab * proj_cols);
+    for (std::size_t i = 0; i < pw.size(); ++i) {
+      pw[i] =
+          Bf16Bits(static_cast<float>(static_cast<int>(i % 19) - 9) / 16.0F);
+    }
+    for (std::size_t i = 0; i < pb.size(); ++i) {
+      pb[i] = Bf16Bits(static_cast<float>(static_cast<int>(i % 11) - 5) / 8.0F);
+    }
+    for (std::size_t i = 0; i < pt.size(); ++i) {
+      pt[i] =
+          Bf16Bits(static_cast<float>(static_cast<int>(i % 17) - 8) / 16.0F);
+    }
+    DeviceArray<std::uint16_t> d_pw(pw), d_pb(pb), d_pt(pt);
+    DeviceArray<std::uint16_t> d_precomp{
+        std::vector<std::uint16_t>(proj_vocab * proj_rows, 0)};
+    Check(qwen3_tts_hip::LaunchPrecomputeProjectedEmbeddings(
+              d_pw.data, d_pb.data, d_pt.data, d_precomp.data, proj_vocab,
+              proj_rows, proj_cols, nullptr),
+          "launch exact projected embedding precomputation");
+    const auto precomp = d_precomp.Read();
+    for (const std::size_t check_v : {0UL, 3UL, 31UL, 32UL, 36UL}) {
+      DeviceArray<float> d_gemv{std::vector<float>(proj_rows, 0.0F)};
+      Check(qwen3_tts_hip::LaunchBfloat16Gemv(
+                d_pw.data, d_pt.data + check_v * proj_cols, d_gemv.data, 1,
+                proj_rows, proj_cols, nullptr),
+            "launch reference BF16 GEMV");
+      qwen3_tts_hip::LaunchBfloat16Bias(d_gemv.data, d_pb.data, d_gemv.data, 1,
+                                        proj_rows, nullptr);
+      const auto ref_row = d_gemv.Read();
+      for (std::size_t r = 0; r < proj_rows; ++r) {
+        Check(
+            precomp[check_v * proj_rows + r] == Bf16Bits(ref_row[r]),
+            "precomputed projected embedding must match GEMV+bias bit-for-bit");
+      }
+    }
+  }
+
+  // GPU predictor sampler: greedy tie-breaking, top-k with boundary ties,
+  // nucleus top-p, temperature, full-vocab (top_k=0), and nonfinite guard.
+  {
+    constexpr std::uint32_t vocab = 2048;
+    std::vector<float> scores(vocab);
+    for (std::uint32_t i = 0; i < vocab; ++i) {
+      scores[i] = Bf16(
+          -3.0F + static_cast<float>(static_cast<int>(i % 37) - 18) / 4.0F);
+    }
+    // Inject explicit boundary ties and a -0.0 / +0.0 tie.
+    scores[17] = Bf16(4.5F);
+    scores[42] = Bf16(4.5F);
+    scores[100] = Bf16(3.0F);
+    scores[200] = Bf16(3.0F);
+    scores[300] = Bf16(3.0F);
+    scores[400] = -0.0F;
+    scores[401] = +0.0F;
+    DeviceArray<float> d_scores(scores);
+    DeviceArray<std::uint32_t> d_out{std::vector<std::uint32_t>(1, 9999U)};
+    DeviceArray<std::uint32_t> d_nf{std::vector<std::uint32_t>(1, 0U)};
+
+    const auto cpu_sample = [&](std::uint32_t top_k, float top_p, float temp,
+                                bool sample, double u) -> std::uint32_t {
+      std::vector<std::pair<std::uint32_t, float>> cands;
+      cands.reserve(vocab);
+      for (std::uint32_t i = 0; i < vocab; ++i) {
+        cands.emplace_back(i, scores[i]);
+      }
+      auto higher = [](const auto& a, const auto& b) {
+        return a.second == b.second ? a.first < b.first : a.second > b.second;
+      };
+      if (!sample) {
+        return std::min_element(cands.begin(), cands.end(), higher)->first;
+      }
+      if (top_k != 0 && top_k < cands.size()) {
+        std::nth_element(cands.begin(), cands.begin() + top_k - 1, cands.end(),
+                         higher);
+        const float cut = cands[top_k - 1].second;
+        std::erase_if(cands, [cut](const auto& c) { return c.second < cut; });
+      }
+      std::sort(cands.begin(), cands.end(), higher);
+      const double max_s = cands.front().second;
+      std::vector<double> w(cands.size());
+      double sum = 0.0;
+      for (std::size_t i = 0; i < cands.size(); ++i) {
+        w[i] = std::exp((static_cast<double>(cands[i].second) - max_s) /
+                        static_cast<double>(temp));
+        sum += w[i];
+      }
+      std::size_t kept = cands.size();
+      if (top_p < 1.0F) {
+        const double thresh = sum * static_cast<double>(top_p);
+        double cum = 0.0;
+        kept = 0;
+        do {
+          cum += w[kept++];
+        } while (kept < cands.size() && cum < thresh);
+        sum = cum;
+      }
+      if (kept <= 1) {
+        return cands[0].first;
+      }
+      double cp = 0.0;
+      for (std::size_t i = 0; i + 1 < kept; ++i) {
+        cp += w[i] / sum;
+        if (cp >= u) {
+          return cands[i].first;
+        }
+      }
+      return cands[kept - 1].first;
+    };
+
+    const std::array<qwen3_tts_hip::PredictorSampleParams, 5> configs{{
+        {0U, 1.0F, 1.0F, 0U},
+        {3U, 1.0F, 0.8F, 1U},
+        {50U, 1.0F, 0.9F, 1U},
+        {30U, 0.85F, 0.7F, 1U},
+        {0U, 0.9F, 1.0F, 1U},
+    }};
+    const std::array<double, 5> uniforms{0.01, 0.23, 0.51, 0.79, 0.98};
+    for (const auto& cfg : configs) {
+      DeviceArray<qwen3_tts_hip::PredictorSampleParams> d_cfg(
+          std::span<const qwen3_tts_hip::PredictorSampleParams>(&cfg, 1));
+      for (const double u : uniforms) {
+        DeviceArray<double> d_u(std::span<const double>(&u, 1));
+        Check(qwen3_tts_hip::LaunchSamplePredictorToken(
+                  d_scores.data, vocab, true, d_cfg.data, d_u.data, d_out.data,
+                  d_nf.data, nullptr),
+              "launch GPU predictor sampler");
+        Check(d_nf.Read().front() == 0U, "finite logits must not flag error");
+        const std::uint32_t gpu_tok = d_out.Read().front();
+        const std::uint32_t ref_tok = cpu_sample(
+            cfg.top_k, cfg.top_p, cfg.temperature, cfg.sample != 0U, u);
+        Check(gpu_tok == ref_tok,
+              "GPU predictor sampler must match CPU SampleCodec");
+      }
+    }
+    scores[1234] = std::numeric_limits<float>::quiet_NaN();
+    DeviceArray<float> d_nan(scores);
+    const qwen3_tts_hip::PredictorSampleParams cfg{50U, 1.0F, 0.9F, 1U};
+    const double u = 0.5;
+    DeviceArray<qwen3_tts_hip::PredictorSampleParams> d_cfg(
+        std::span<const qwen3_tts_hip::PredictorSampleParams>(&cfg, 1));
+    DeviceArray<double> d_u(std::span<const double>(&u, 1));
+    Check(qwen3_tts_hip::LaunchSamplePredictorToken(
+              d_nan.data, vocab, true, d_cfg.data, d_u.data, d_out.data,
+              d_nf.data, nullptr),
+          "launch GPU predictor sampler on NaN");
+    Check(d_nf.Read().front() != 0U, "NaN logit must set nonfinite flag");
+  }
   std::cout << "PASS independent BF16 operator boundaries\n";
 }
 
@@ -451,6 +672,84 @@ void CheckPredictorHistory(qwen3_tts_hip::TalkerHipRuntime& runtime,
             << hidden.shape[0] * 15 << '\n';
 }
 
+void CheckFastPredictorAndOracle(const std::filesystem::path& model_root) {
+  std::string error;
+  auto runtime =
+      qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(), 512, &error);
+  Check(runtime != nullptr, "create HIP runtime: " + error);
+  qwen3_tts::Tokenizer tokenizer;
+  Check(qwen3_tts::Tokenizer::Load(model_root, &tokenizer, &error),
+        "load tokenizer: " + error);
+  std::vector<std::uint32_t> input_ids;
+  Check(tokenizer.EncodeAssistantPrompt(kText, &input_ids, &error),
+        "encode prompt: " + error);
+  qwen3_tts_hip::CustomVoicePromptOutput prompt;
+  Check(runtime->BuildCustomVoicePrompt(input_ids, {}, "vivian", "english",
+                                        &prompt, &error),
+        "build prompt: " + error);
+  const std::vector<std::vector<std::uint32_t>> expected_frames = {
+      {1995, 1159, 355, 22, 1174, 1093, 625, 1814, 1058, 905, 1846, 1247, 1677,
+       889, 812, 901},
+      {1028, 1836, 568, 89, 1191, 84, 1118, 431, 962, 837, 4, 262, 1012, 15,
+       331, 299},
+      {899, 1937, 453, 1626, 674, 1345, 640, 386, 589, 1389, 1861, 1151, 459,
+       356, 1660, 750},
+      {1546, 1473, 177, 1881, 1621, 408, 220, 855, 102, 1261, 135, 943, 986,
+       340, 6, 439},
+      {1546, 1114, 544, 807, 1621, 1605, 220, 314, 1009, 797, 930, 917, 1221,
+       1449, 246, 1206},
+  };
+  qwen3_tts_hip::TalkerPrefillOutput prefill;
+  Check(runtime->Prefill(prompt.embeddings, prompt.tokens, &prefill, &error),
+        "prefill for fast-vs-trace check: " + error);
+  const std::uint32_t first = SelectOfficialGreedy(prefill.logits, {}, 0);
+  qwen3_tts_hip::CodePredictorOutput trace_out;
+  std::vector<std::uint32_t> fast_codes;
+  Check(runtime->PredictCodeFrameTrace(prefill.last_hidden, first, &trace_out,
+                                       &error) &&
+            runtime->PredictCodeFrame(prefill.last_hidden, first, &fast_codes,
+                                      &error),
+        "fast vs trace frame predictor: " + error);
+  Check(fast_codes == trace_out.codes,
+        "fast GPU predictor graph must match step-by-step trace bit-for-bit");
+
+  qwen3_tts_hip::TalkerGenerationOutput greedy;
+  Check(runtime->GenerateGreedy(prompt, 5, &greedy, &error),
+        "greedy oracle generation: " + error);
+  Check(greedy.frames == 5 && greedy.code_groups == 16, "greedy oracle shape");
+  std::size_t matching_first = 0;
+  std::size_t matching_all = 0;
+  for (std::size_t f = 0; f < 5; ++f) {
+    matching_first += greedy.codes[f * 16] == expected_frames[f][0] ? 1 : 0;
+    for (std::size_t g = 0; g < 16; ++g) {
+      matching_all += greedy.codes[f * 16 + g] == expected_frames[f][g] ? 1 : 0;
+    }
+  }
+  std::cout << "oracle_five_main_codes=" << matching_first
+            << "/5 matching_codes=" << matching_all << "/80\n";
+  Check(matching_first == 5, "five-frame greedy main-code oracle parity");
+
+  for (const bool sample : {false, true}) {
+    const qwen3_tts::SamplingOptions sampling{
+        .sample = sample, .seed = 42, .predictor_sample = sample};
+    qwen3_tts_hip::TalkerGenerationOutput first_run, second_run;
+    Check(runtime->Generate(prompt, 64, sampling, &first_run, &error),
+          "warm generation: " + error);
+    const auto t0 = std::chrono::steady_clock::now();
+    Check(runtime->Generate(prompt, 64, sampling, &second_run, &error),
+          "replay generation: " + error);
+    const double ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+    Check(first_run.frames == second_run.frames &&
+              first_run.codes == second_run.codes,
+          "fast graph replay must be bit-identical");
+    std::cout << "PASS fast_graph_replay sampled=" << sample
+              << " frames=" << second_run.frames << " total_ms=" << ms
+              << " ms_per_frame=" << (ms / second_run.frames) << '\n';
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -463,6 +762,11 @@ int main(int argc, char** argv) {
                : "/home/fbozzo/projects/strix-halo.cpp/artifacts/qwen3_tts";
   const std::filesystem::path embeddings_path =
       artifacts / "internals" / "prefill_inputs_embeds.npy";
+  if (std::filesystem::is_regular_file(model_root / "model.safetensors") &&
+      !std::filesystem::is_regular_file(embeddings_path)) {
+    CheckFastPredictorAndOracle(model_root);
+    return 0;
+  }
   if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||
       !std::filesystem::is_regular_file(embeddings_path)) {
     std::cerr << "SKIP qwen3_tts_talker_hip_prefill_test: external model or "
