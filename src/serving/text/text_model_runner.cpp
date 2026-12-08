@@ -540,7 +540,8 @@ struct TextRunnerPool::Request::Impl {
        std::vector<TextRunnerToken> prompt_tokens,
        const sampling::SamplingConfig& sampling_config,
        std::shared_ptr<const TextPromptContext> prompt_context,
-       std::size_t cache_prefix_tokens, bool overlap_snapshots)
+       std::size_t cache_prefix_tokens, std::size_t shared_prefix_tokens,
+       bool overlap_snapshots)
       : runner(std::move(model_runner)),
         lease(std::move(state_lease)),
         prompt(std::move(prompt_tokens)),
@@ -639,28 +640,34 @@ struct TextRunnerPool::Request::Impl {
           std::span<const TextRunnerToken>(prompt).first(prefill_offset));
     }
     ngram_baseline = runner->NgramRows(state);
-    checkpoints = lease->PlannedCaptures(cache_prefix_tokens);
-    // A runner without prefix reuse keeps no captures: planned checkpoints
-    // would only split prefill passes (and run the tail as decode steps).
-    if (!runner->Descriptor().capabilities.prefix_reuse)
-      checkpoints.clear();
     // New conversations repeat a long system message and diverge right after
-    // it, before a second one could teach the cache that boundary: keep a
-    // checkpoint at its end. Short ones are cheaper to recompute.
-    bool instructions = false;
-    if (runner->Descriptor().capabilities.prefix_reuse) {
-      constexpr std::size_t kMinInstructionTokens = 1024;
-      auto end = LegalStop(runner->SharedInstructionTokens(prompt), false);
+    // it, before a second one could teach the cache that boundary: offer its
+    // end as a branch point. The plan drops short ones, which cost less to
+    // prefill again than to keep.
+    std::vector<std::size_t> branch_points;
+    if (shared_prefix_tokens < snapshot_tokens.size()) {
+      auto end = LegalStop(shared_prefix_tokens, false);
       if (alignment > 1)
         end = Aligned(end);
-      if (end >= kMinInstructionTokens && end > prefill_offset &&
-          end < snapshot_tokens.size()) {
-        checkpoints.push_back(end);
-        instructions = true;
-      }
+      if (end > prefill_offset)
+        branch_points.push_back(end);
     }
-    if (alignment > 1 || context || instructions) {
+    for (const auto& capture :
+         lease->PlannedCaptures(cache_prefix_tokens, branch_points)) {
+      checkpoints.push_back(capture.boundary);
+      if (capture.branch)
+        shared_checkpoints.push_back(capture.boundary);
+    }
+    // A runner without prefix reuse keeps no captures: planned checkpoints
+    // would only split prefill passes (and run the tail as decode steps).
+    if (!runner->Descriptor().capabilities.prefix_reuse) {
+      checkpoints.clear();
+      shared_checkpoints.clear();
+    }
+    if (alignment > 1 || context) {
       for (auto& position : checkpoints)
+        position = Aligned(position);
+      for (auto& position : shared_checkpoints)
         position = Aligned(position);
       std::erase_if(checkpoints, [&](std::size_t position) {
         return position <= prefill_offset;
@@ -2034,7 +2041,8 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse_prompt,
     std::size_t cache_prefix_tokens, bool stop_at_eos, bool persist,
     StateTicket* state, const RestoreCopyRunner& run_copies,
-    std::uint64_t waited_checkpoint, bool capture, RequestLora lora) {
+    std::uint64_t waited_checkpoint, bool capture, RequestLora lora,
+    std::size_t shared_prefix_tokens) {
   sampling_config.Validate();
   if (prompt.empty()) {
     throw std::invalid_argument("text runner prompt must not be empty");
@@ -2062,7 +2070,7 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
     Request request(std::make_unique<Request::Impl>(
         impl_->validated.runner, std::move(lease), std::move(prompt),
         sampling_config, std::move(context), cache_prefix_tokens,
-        capacity() > 1));
+        shared_prefix_tokens, capacity() > 1));
     request.impl_->lora = std::move(lora);
     request.impl_->cancelled = is_cancelled;
     if (reuse_prompt && capture) {

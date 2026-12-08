@@ -63,6 +63,21 @@ void Planning() {
   assert(plan.size() == 3 && plan[1].boundary == 4500 && plan[1].required);
   plan = PlanCaptures(adapter, *slot, {6000, 4000, 4500, 4600, true, true, {}});
   assert(plan.size() == 4 && plan[2].purpose == CheckpointPurpose::kLearned);
+  // A branch point may lie close to the prompt's end, unlike a learned one.
+  std::array<Rows, 1> branch{5980};
+  plan = PlanCaptures(adapter, *slot,
+                      {6000, 4000, 4500, 0, true, false, {}, 4, branch});
+  assert(plan.size() == 4 && plan[2].boundary == 5980 && !plan[2].required &&
+         plan[2].purpose == CheckpointPurpose::kLearned);
+  branch[0] = 4400;  // less than 512 improvement over the reused prefix
+  plan = PlanCaptures(adapter, *slot,
+                      {6000, 4000, 4500, 0, true, false, {}, 4, branch});
+  assert(plan.size() == 3);
+  branch[0] = 4100;  // coalesces with the grid point 4 tokens before it
+  plan = PlanCaptures(adapter, *slot,
+                      {10000, 0, 1500, 0, true, false, {}, 4, branch});
+  assert(plan.size() == 6 && plan[2].boundary == 4096 &&
+         plan[2].purpose == CheckpointPurpose::kLearned);
   adapter.SetPrefillPassRows(2000);
   plan = PlanCaptures(adapter, *slot, {10000, 0, 1501, 0, true, true, {}});
   assert(plan[0].boundary == 1501 && plan[0].required && plan[0].splits_pass);

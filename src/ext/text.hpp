@@ -123,6 +123,10 @@ struct TextPreparedPrompt {
   std::shared_ptr<const TextPromptContext> context;
   /// Snapshot before mutable assistant framing. Zero uses the complete prompt.
   std::size_t cache_prefix_tokens{0};
+  /// End of the prefix new conversations are expected to repeat verbatim,
+  /// such as leading system turns, or zero for none. The prompt cache may
+  /// keep a checkpoint there for them.
+  std::size_t shared_prefix_tokens{0};
 };
 
 /// Optional hidden-state encoding, which lets another model use a text
@@ -693,13 +697,6 @@ public:
   [[nodiscard]] virtual std::vector<TextRunnerToken> TokenizeControl(
       std::string_view text) const {
     return Tokenize(text);
-  }
-  /// End of the prompt's leading instructions (a system message) that new
-  /// conversations repeat verbatim, or zero for none. The pool keeps a cache
-  /// checkpoint there when they are long.
-  [[nodiscard]] virtual std::size_t SharedInstructionTokens(
-      std::span<const TextRunnerToken> /*prompt*/) const {
-    return 0;
   }
   [[nodiscard]] virtual std::optional<std::vector<TextRunnerToken>>
   RenderAndTokenize(const ChatRequest& request) const = 0;

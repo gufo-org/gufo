@@ -50,6 +50,7 @@ using gufo::server::TextRunnerDescriptor;
 using gufo::server::TextRunnerDiskCacheOptions;
 using gufo::server::TextRunnerMeasuredResources;
 using gufo::server::TextRunnerPool;
+using gufo::server::TextRunnerRamCacheOptions;
 using gufo::server::TextRunnerResourceClaim;
 using gufo::server::TextRunnerState;
 using gufo::server::TextRunnerToken;
@@ -470,10 +471,11 @@ void TestBoundedPrefillDecodeAndPrefixReuse() {
          "runner receives one decode advance per emitted token");
 }
 
-/// A long leading system message gets a checkpoint at its end, so the next
-/// conversation repeating it resumes there.
-void TestSharedInstructionsCheckpoint() {
-  class InstructionRunner final : public FakeRunner {
+/// A long leading system message gets a branch point at its end, so the
+/// next conversation repeating it resumes there. A read-only request and a
+/// disabled cache plan none, so their first prefill pass is not split.
+void TestSharedPrefixCheckpoint() {
+  class LongRunner final : public FakeRunner {
   public:
     using FakeRunner::FakeRunner;
     [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
@@ -481,28 +483,46 @@ void TestSharedInstructionsCheckpoint() {
       descriptor.max_context = 2048;
       return descriptor;
     }
-    [[nodiscard]] std::size_t SharedInstructionTokens(
-        std::span<const TextRunnerToken> /*prompt*/) const override {
-      return 1100;
-    }
   };
-  auto stats = std::make_shared<FakeStats>();
-  TextRunnerPool pool(std::make_shared<InstructionRunner>(stats), 1);
-  std::vector<TextRunnerToken> prompt(1200, 7);
-  {
-    auto request = pool.Acquire(prompt);
+  const auto prefill = [](TextRunnerPool& pool,
+                          std::vector<TextRunnerToken> prompt, bool capture) {
+    const gufo::sampling::SamplingConfig sampling;
+    auto request = pool.Acquire(std::move(prompt), sampling, {}, {}, true, 0,
+                                true, true, nullptr, {}, 0, capture, {}, 1100);
     while (!request.Prefill(4096).decode_ready) {
     }
     request.Commit();
+  };
+  const std::vector<TextRunnerToken> prompt(1200, 7);
+  {
+    auto stats = std::make_shared<FakeStats>();
+    TextRunnerPool pool(std::make_shared<LongRunner>(stats), 1);
+    prefill(pool, prompt, true);
+    Expect(stats->prefill_spans == std::vector<std::size_t>({1100, 100}),
+           "the first prefill pass ends at the shared prefix");
+    auto repeated = prompt;
+    repeated.resize(1100);
+    repeated.resize(1250, 9);  // the same instructions, a new message
+    auto next = pool.Acquire(repeated);
+    Expect(next.cached_prompt_tokens() == 1100,
+           "a new conversation resumes at the shared prefix's end");
+    next.Invalidate();
   }
-  Expect(stats->prefill_spans == std::vector<std::size_t>({1100, 100}),
-         "the first prefill pass ends at the instructions");
-  prompt.resize(1100);
-  prompt.resize(1250, 9);  // the same instructions, a new message
-  auto next = pool.Acquire(prompt);
-  Expect(next.cached_prompt_tokens() == 1100,
-         "a new conversation resumes at the instructions' end");
-  next.Invalidate();
+  {
+    auto stats = std::make_shared<FakeStats>();
+    TextRunnerPool pool(std::make_shared<LongRunner>(stats), 1);
+    prefill(pool, prompt, false);
+    Expect(stats->prefill_spans == std::vector<std::size_t>({1200}),
+           "a read-only request does not split its pass for a branch point");
+  }
+  {
+    auto stats = std::make_shared<FakeStats>();
+    TextRunnerPool pool(std::make_shared<LongRunner>(stats), 1, std::nullopt,
+                        TextRunnerRamCacheOptions{.enabled = false});
+    prefill(pool, prompt, true);
+    Expect(stats->prefill_spans == std::vector<std::size_t>({1200}),
+           "a disabled cache does not split the pass for a branch point");
+  }
 }
 
 void TestAbandonedRequestRollsBackState() {
@@ -1745,7 +1765,7 @@ int main() {
   TestProviderToolDialectSelection();
   TestPreparedConstraintVocabularyKeepsGrammarBehavior();
   TestBoundedPrefillDecodeAndPrefixReuse();
-  TestSharedInstructionsCheckpoint();
+  TestSharedPrefixCheckpoint();
   TestAbandonedRequestRollsBackState();
   TestRequestBindsAndClearsCancellation();
   TestBatchedAdvancePreservesIndependentRequests();

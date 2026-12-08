@@ -269,6 +269,16 @@ the whole shared prefix and prefills only its own task. A divergence within
 the request's last 64 tokens, such as an edited final message, is covered by
 its own stable checkpoint and takes no extra copy. The same position from the same prefix family is captured
 once; records whose images differ from the prompt are not used to find it.
+
+A chat template can name the most common such point before a second prompt
+shows it. Qwen templates report where the leading system turns end, tool
+definitions included (`TextPreparedPrompt::shared_prefix_tokens`). The first
+conversation offers that position to the capture plan as a branch point,
+beside the learned and grid candidates, so the same 512-token rule, RAM budget,
+read-only requests (`cache_capture: false`) and a disabled cache decide whether
+it is kept. The second conversation then already restores the whole system
+message. Unlike a learned point, it may lie within the prompt's last 64
+tokens: a short question that follows it differs in every new conversation.
 Without disk, this needs no configuration.
 
 Execution and retention have separate limits. `--sessions N` allocates N

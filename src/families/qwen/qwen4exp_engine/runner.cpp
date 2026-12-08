@@ -171,14 +171,15 @@ TextPreparedPrompt PrepareQwenPrompt(
           encoder && has_images ? encoder->identity() : std::string_view{},
           max_context, request.cache_prompt ? &image_cache : nullptr));
   const auto cache_prefix = prompt->stable_prefix_tokens;
+  const auto shared_prefix = prompt->shared_prefix_tokens;
   if (prompt->images.empty())
-    return {std::move(prompt->tokens), {}, cache_prefix};
+    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix};
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
   auto tokens = prompt->tokens;
   return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
-          cache_prefix};
+          cache_prefix, shared_prefix};
 }
 
 std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
@@ -454,33 +455,6 @@ public:
   [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
       std::string_view text) const override {
     return model_->tokenizer().Encode(text);
-  }
-
-  [[nodiscard]] std::size_t SharedInstructionTokens(
-      std::span<const TextRunnerToken> prompt) const override {
-    // Every leading "<|im_start|>system\n...<|im_end|>\n" turn: Qwen4 opens
-    // with its own reasoning-effort turn before the client's system message.
-    // Client text never tokenizes to the framing tokens.
-    const auto& tokenizer = model_->tokenizer();
-    const auto start = tokenizer.FindSpecialToken(tokenization::kImStart);
-    const auto end = tokenizer.FindSpecialToken(tokenization::kImEnd);
-    const auto role = Tokenize("system");
-    const auto newline = Tokenize("\n");
-    if (!start || !end || role.empty())
-      return 0;
-    std::size_t done = 0, at = 0;
-    while (prompt.size() > at + role.size() + 1 && prompt[at] == *start &&
-           std::ranges::equal(prompt.subspan(at + 1, role.size()), role)) {
-      const auto it = std::ranges::find(prompt.subspan(at), *end);
-      if (it == prompt.end())
-        break;
-      done = static_cast<std::size_t>(it - prompt.begin()) + 1;
-      at = done;
-      if (prompt.size() >= at + newline.size() &&
-          std::ranges::equal(prompt.subspan(at, newline.size()), newline))
-        at += newline.size();
-    }
-    return done;
   }
 
   [[nodiscard]] std::optional<std::vector<TextRunnerToken>> RenderAndTokenize(

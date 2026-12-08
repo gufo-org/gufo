@@ -1500,7 +1500,8 @@ struct TextGenerationScheduler::Impl {
             request->publication_wait_exhausted
                 ? request->publication.checkpoint_id
                 : 0,
-            request->cache_capture, request->lora);
+            request->cache_capture, request->lora,
+            request->shared_prefix_tokens);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.
@@ -3080,6 +3081,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->cache_persist = metadata.cache_persist;
   request->cache_capture = metadata.cache_capture;
   request->cache_prefix_tokens = metadata.cache_prefix_tokens;
+  request->shared_prefix_tokens = metadata.shared_prefix_tokens;
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing
   // that text needs exact per-token decoding. A prompt context with image

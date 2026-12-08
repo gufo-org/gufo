@@ -229,6 +229,8 @@ public:
   /// wait for the disk write `waited_checkpoint`
   /// (TextPendingPublication::checkpoint_id): pass it only when the caller
   /// already waited for that write as long as it is worth, or 0.
+  /// `shared_prefix_tokens` ends the prefix new prompts are expected to
+  /// repeat, such as a leading system message (TextPreparedPrompt), or 0.
   [[nodiscard]] Request Acquire(
       std::vector<TextRunnerToken> prompt,
       const sampling::SamplingConfig& sampling,
@@ -238,7 +240,7 @@ public:
       bool stop_at_eos = true, bool persist = true,
       StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {},
       std::uint64_t waited_checkpoint = 0, bool capture = true,
-      RequestLora lora = {});
+      RequestLora lora = {}, std::size_t shared_prefix_tokens = 0);
 
   /// Whether sessions share their demand-mapped state (#715): more sessions
   /// are configured at full context than fit at once. Each request then
