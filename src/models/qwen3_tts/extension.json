@@ -68,6 +68,17 @@
         "qwen3-tts"
       ],
       "help": "Synthesize on the XDNA NPU and the CPU instead of the GPU"
+    },
+    {
+      "name": "--quant",
+      "type": "string",
+      "commands": [
+        "serve tts"
+      ],
+      "providers": [
+        "qwen3-tts"
+      ],
+      "help": "GPU decode weight quantization: bf16 (default), q8_0, q8_q4, or q4_1"
     }
   ],
   "targets": {

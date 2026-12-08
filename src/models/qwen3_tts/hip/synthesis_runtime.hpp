@@ -6,6 +6,7 @@
 #include <string>
 
 #include "src/models/qwen3_tts/config.hpp"
+#include "src/models/qwen3_tts/hip/talker_runtime.hpp"
 #include "src/models/qwen3_tts/synthesis.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
@@ -27,7 +28,8 @@ public:
   [[nodiscard]] static std::unique_ptr<SynthesisHipRuntime> Create(
       const std::string& model_root, std::size_t maximum_context_tokens,
       ModelVariant variant, std::string* error = nullptr,
-      SynthesisDevice device = SynthesisDevice::kGpu);
+      SynthesisDevice device = SynthesisDevice::kGpu,
+      TalkerQuantMode quant = TalkerQuantMode::kBf16);
 
   [[nodiscard]] bool Generate(const SynthesisRequest& request,
                               const CancellationCheck& is_cancelled,

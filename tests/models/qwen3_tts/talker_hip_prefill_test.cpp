@@ -502,6 +502,159 @@ void CheckBfloat16Operators() {
           "launch GPU predictor sampler on NaN");
     Check(d_nf.Read().front() != 0U, "NaN logit must set nonfinite flag");
   }
+
+  // Split-scale Q8_0 and Q4_1 GPU quantizers + zero-LDS single-wave GEMV
+  // (single and grouped, batch=1 and batch=2) against exact BF16 GEMV.
+  {
+    constexpr std::size_t r0 = 64, r1 = 32, cols = 1024, max_b = 2;
+    std::vector<std::uint16_t> w0(r0 * cols), w1(r1 * cols), x(max_b * cols);
+    for (std::size_t i = 0; i < w0.size(); ++i) {
+      w0[i] = Bf16Bits(
+          static_cast<float>(static_cast<int>((i * 7 + 3) % 41) - 20) / 32.0F);
+    }
+    for (std::size_t i = 0; i < w1.size(); ++i) {
+      w1[i] = Bf16Bits(
+          static_cast<float>(static_cast<int>((i * 11 + 5) % 37) - 18) / 32.0F);
+    }
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      x[i] = Bf16Bits(
+          static_cast<float>(static_cast<int>((i * 13 + 1) % 29) - 14) / 16.0F);
+    }
+    DeviceArray<std::uint16_t> d_w0(w0), d_w1(w1), d_x(x);
+    DeviceArray<float> d_ref0{std::vector<float>(max_b * r0, 0.0F)};
+    DeviceArray<float> d_ref1{std::vector<float>(max_b * r1, 0.0F)};
+    Check(qwen3_tts_hip::LaunchBfloat16Gemv(d_w0.data, d_x.data, d_ref0.data,
+                                            max_b, r0, cols, nullptr) &&
+              qwen3_tts_hip::LaunchBfloat16Gemv(
+                  d_w1.data, d_x.data, d_ref1.data, max_b, r1, cols, nullptr),
+          "reference BF16 GEMV for quant test");
+    const auto ref0 = d_ref0.Read();
+    const auto ref1 = d_ref1.Read();
+    auto cosine = [](const std::vector<float>& a, const std::vector<float>& b) {
+      double dot = 0.0, na = 0.0, nb = 0.0;
+      for (std::size_t i = 0; i < a.size(); ++i) {
+        dot += static_cast<double>(a[i]) * b[i];
+        na += static_cast<double>(a[i]) * a[i];
+        nb += static_cast<double>(b[i]) * b[i];
+      }
+      return dot / std::sqrt(na * nb);
+    };
+
+    // Split Q8_0
+    DeviceArray<std::int8_t> d_q8_0{std::vector<std::int8_t>(r0 * cols, 0)};
+    DeviceArray<std::uint16_t> d_s8_0{
+        std::vector<std::uint16_t>(r0 * (cols / 32), 0)};
+    DeviceArray<std::int8_t> d_q8_1{std::vector<std::int8_t>(r1 * cols, 0)};
+    DeviceArray<std::uint16_t> d_s8_1{
+        std::vector<std::uint16_t>(r1 * (cols / 32), 0)};
+    Check(qwen3_tts_hip::LaunchQuantizeBf16ToSplitQ8_0(
+              d_w0.data, d_q8_0.data, d_s8_0.data, r0, cols, nullptr) &&
+              qwen3_tts_hip::LaunchQuantizeBf16ToSplitQ8_0(
+                  d_w1.data, d_q8_1.data, d_s8_1.data, r1, cols, nullptr),
+          "quantize BF16 to split Q8_0");
+    DeviceArray<float> d_o8_0{std::vector<float>(max_b * r0, 0.0F)};
+    DeviceArray<float> d_o8_1{std::vector<float>(max_b * r1, 0.0F)};
+    Check(qwen3_tts_hip::LaunchSplitQ8_0Gemv(d_q8_0.data, d_s8_0.data, d_x.data,
+                                             d_o8_0.data, max_b, r0, cols,
+                                             nullptr) &&
+              qwen3_tts_hip::LaunchSplitQ8_0Gemv(d_q8_1.data, d_s8_1.data,
+                                                 d_x.data, d_o8_1.data, max_b,
+                                                 r1, cols, nullptr),
+          "launch split Q8_0 GEMV");
+    const auto q8_single0 = d_o8_0.Read();
+    const auto q8_single1 = d_o8_1.Read();
+    Check(
+        cosine(q8_single0, ref0) > 0.9999 && cosine(q8_single1, ref1) > 0.9999,
+        "split Q8_0 GEMV cosine must exceed 0.9999");
+    DeviceArray<float> d_g8_0{std::vector<float>(max_b * r0, 0.0F)};
+    DeviceArray<float> d_g8_1{std::vector<float>(max_b * r1, 0.0F)};
+    const std::array<qwen3_tts_hip::SplitQ8_0GemvGroup, 2> g8{{
+        {d_q8_0.data, d_s8_0.data, d_g8_0.data, r0},
+        {d_q8_1.data, d_s8_1.data, d_g8_1.data, r1},
+    }};
+    Check(qwen3_tts_hip::LaunchSplitQ8_0GemvGrouped(
+              g8.data(), g8.size(), d_x.data, max_b, cols, nullptr),
+          "launch split Q8_0 grouped GEMV");
+    Check(d_g8_0.Read() == q8_single0 && d_g8_1.Read() == q8_single1,
+          "split Q8_0 grouped GEMV must match single GEMV bit-for-bit");
+
+    // Split Q4_1
+    DeviceArray<std::uint8_t> d_q4_0{
+        std::vector<std::uint8_t>(r0 * (cols / 2), 0)};
+    DeviceArray<std::uint32_t> d_sm4_0{
+        std::vector<std::uint32_t>(r0 * (cols / 32), 0)};
+    DeviceArray<std::uint8_t> d_q4_1{
+        std::vector<std::uint8_t>(r1 * (cols / 2), 0)};
+    DeviceArray<std::uint32_t> d_sm4_1{
+        std::vector<std::uint32_t>(r1 * (cols / 32), 0)};
+    Check(qwen3_tts_hip::LaunchQuantizeBf16ToSplitQ4_1(
+              d_w0.data, d_q4_0.data, d_sm4_0.data, r0, cols, nullptr) &&
+              qwen3_tts_hip::LaunchQuantizeBf16ToSplitQ4_1(
+                  d_w1.data, d_q4_1.data, d_sm4_1.data, r1, cols, nullptr),
+          "quantize BF16 to split Q4_1");
+    DeviceArray<float> d_o4_0{std::vector<float>(max_b * r0, 0.0F)};
+    DeviceArray<float> d_o4_1{std::vector<float>(max_b * r1, 0.0F)};
+    Check(qwen3_tts_hip::LaunchSplitQ4_1Gemv(d_q4_0.data, d_sm4_0.data,
+                                             d_x.data, d_o4_0.data, max_b, r0,
+                                             cols, nullptr) &&
+              qwen3_tts_hip::LaunchSplitQ4_1Gemv(d_q4_1.data, d_sm4_1.data,
+                                                 d_x.data, d_o4_1.data, max_b,
+                                                 r1, cols, nullptr),
+          "launch split Q4_1 GEMV");
+    const auto q4_single0 = d_o4_0.Read();
+    const auto q4_single1 = d_o4_1.Read();
+    Check(cosine(q4_single0, ref0) > 0.98 && cosine(q4_single1, ref1) > 0.98,
+          "split Q4_1 GEMV cosine must exceed 0.98");
+    // Exact dequantization parity check on row 0, batch 0: verifies every
+    // packed nibble, half2(scale, min), and warp reduction lane.
+    {
+      const auto h_q4 = d_q4_0.Read();
+      const auto h_sm4 = d_sm4_0.Read();
+      auto f16_to_f32 = [](std::uint16_t h) -> float {
+        const std::uint32_t sign = (h & 0x8000U) << 16U;
+        const std::uint32_t exp = (h >> 10U) & 0x1FU;
+        const std::uint32_t mant = h & 0x3FFU;
+        if (exp == 0U) {
+          if (mant == 0U) {
+            return std::bit_cast<float>(sign);
+          }
+          float m = static_cast<float>(mant) / 1024.0F;
+          return (sign ? -1.0F : 1.0F) * std::ldexp(m, -14);
+        }
+        const std::uint32_t f_exp = (exp + 112U) << 23U;
+        const std::uint32_t f_mant = mant << 13U;
+        return std::bit_cast<float>(sign | f_exp | f_mant);
+      };
+      double exact_dot = 0.0;
+      for (std::size_t g = 0; g < cols / 32; ++g) {
+        const std::uint32_t sm = h_sm4[g];
+        const float sc = f16_to_f32(static_cast<std::uint16_t>(sm & 0xFFFFU));
+        const float mn = f16_to_f32(static_cast<std::uint16_t>(sm >> 16U));
+        for (std::size_t k = 0; k < 32; ++k) {
+          const std::uint8_t byte = h_q4[g * 16 + (k / 2)];
+          const std::uint32_t nib =
+              (k & 1U) == 0U ? (byte & 0xFU) : ((byte >> 4U) & 0xFU);
+          const float w_deq = sc * static_cast<float>(nib) + mn;
+          const float xf = std::bit_cast<float>(
+              static_cast<std::uint32_t>(x[g * 32 + k]) << 16U);
+          exact_dot += static_cast<double>(w_deq) * static_cast<double>(xf);
+        }
+      }
+      Check(std::abs(static_cast<double>(q4_single0[0]) - exact_dot) < 1e-4,
+            "split Q4_1 GEMV must match exact CPU dequant+dot");
+    }
+    DeviceArray<float> d_g4_0{std::vector<float>(max_b * r0, 0.0F)};
+    DeviceArray<float> d_g4_1{std::vector<float>(max_b * r1, 0.0F)};
+    const std::array<qwen3_tts_hip::SplitQ4_1GemvGroup, 2> g4{{
+        {d_q4_0.data, d_sm4_0.data, d_g4_0.data, r0},
+        {d_q4_1.data, d_sm4_1.data, d_g4_1.data, r1},
+    }};
+    Check(qwen3_tts_hip::LaunchSplitQ4_1GemvGrouped(
+              g4.data(), g4.size(), d_x.data, max_b, cols, nullptr),
+          "launch split Q4_1 grouped GEMV");
+    Check(d_g4_0.Read() == q4_single0 && d_g4_1.Read() == q4_single1,
+          "split Q4_1 grouped GEMV must match single GEMV bit-for-bit");
+  }
   std::cout << "PASS independent BF16 operator boundaries\n";
 }
 

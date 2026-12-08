@@ -289,6 +289,71 @@ void LaunchBfloat16AttentionIndirectPos(
     const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
     std::size_t rows, std::size_t columns, hipStream_t stream);
 
+/// Group size shared by the split-scale Q8_0 and Q4_1 GPU decode formats.
+constexpr std::size_t kQuantGroupSize = 32;
+
+/// Quantizes a row-major `[rows, columns]` BF16 matrix on device into 16-byte
+/// aligned split-scale Q8_0 (`int8` payload + FP16 scale per 32 weights).
+[[nodiscard]] bool LaunchQuantizeBf16ToSplitQ8_0(
+    const void* src_bfloat16, std::int8_t* dst_qs, std::uint16_t* dst_scales,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Quantizes a row-major `[rows, columns]` BF16 matrix on device into 16-byte
+/// aligned asymmetric split-scale Q4_1 (packed 4-bit nibbles + packed
+/// `half2(scale, min)` per 32 weights).
+[[nodiscard]] bool LaunchQuantizeBf16ToSplitQ4_1(const void* src_bfloat16,
+                                                 std::uint8_t* dst_qs,
+                                                 std::uint32_t* dst_scales_mins,
+                                                 std::size_t rows,
+                                                 std::size_t columns,
+                                                 hipStream_t stream);
+
+struct SplitQ8_0GemvGroup {
+  const std::int8_t* qs{nullptr};
+  const std::uint16_t* scales{nullptr};
+  float* output{nullptr};
+  std::size_t rows{0};
+};
+
+struct SplitQ4_1GemvGroup {
+  const std::uint8_t* qs{nullptr};
+  const std::uint32_t* scales_mins{nullptr};
+  float* output{nullptr};
+  std::size_t rows{0};
+};
+
+/// Single-wavefront-per-row (zero-LDS) split-scale Q8_0 W8A16 GEMV against
+/// BF16 inputs.
+[[nodiscard]] bool LaunchSplitQ8_0Gemv(const std::int8_t* qs,
+                                       const std::uint16_t* scales,
+                                       const void* inputs_bfloat16,
+                                       float* output, std::size_t batch,
+                                       std::size_t rows, std::size_t columns,
+                                       hipStream_t stream);
+
+[[nodiscard]] bool LaunchSplitQ8_0GemvGrouped(const SplitQ8_0GemvGroup* groups,
+                                              std::size_t group_count,
+                                              const void* inputs_bfloat16,
+                                              std::size_t batch,
+                                              std::size_t columns,
+                                              hipStream_t stream);
+
+/// Single-wavefront-per-row (zero-LDS) asymmetric split-scale Q4_1 W4A16 GEMV
+/// against BF16 inputs.
+[[nodiscard]] bool LaunchSplitQ4_1Gemv(const std::uint8_t* qs,
+                                       const std::uint32_t* scales_mins,
+                                       const void* inputs_bfloat16,
+                                       float* output, std::size_t batch,
+                                       std::size_t rows, std::size_t columns,
+                                       hipStream_t stream);
+
+[[nodiscard]] bool LaunchSplitQ4_1GemvGrouped(const SplitQ4_1GemvGroup* groups,
+                                              std::size_t group_count,
+                                              const void* inputs_bfloat16,
+                                              std::size_t batch,
+                                              std::size_t columns,
+                                              hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_tts::hip
 #endif
 

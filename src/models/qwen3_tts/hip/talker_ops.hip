@@ -1,6 +1,7 @@
 #if defined(ENGINE_ENABLE_HIP)
 
 #include <hip/hip_bfloat16.h>
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -1399,6 +1400,308 @@ __launch_bounds__(kGemvWaves* kGemvWavefront) __global__
   }
 }
 
+constexpr unsigned int kQuantWaves = 4;
+
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void QuantizeBf16ToSplitQ8_0Kernel(const hip_bfloat16* __restrict__ src,
+                                       std::int8_t* __restrict__ dst_qs,
+                                       __half* __restrict__ dst_scales,
+                                       std::size_t total_groups) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::size_t group =
+      (static_cast<std::size_t>(blockIdx.x) * kQuantWaves) + wave;
+  if (group >= total_groups) {
+    return;
+  }
+  const std::size_t base = group * kQuantGroupSize;
+  const float w = static_cast<float>(src[base + lane]);
+  float amax = fabsf(w);
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    amax = fmaxf(amax, __shfl_xor(amax, offset, 32));
+  }
+  const __half h_scale = __float2half(amax / 127.0F);
+  const float scale = __half2float(h_scale);
+  const float inv_scale = scale > 0.0F ? (1.0F / scale) : 0.0F;
+  const int q = min(127, max(-127, static_cast<int>(rintf(w * inv_scale))));
+  dst_qs[base + lane] = static_cast<std::int8_t>(q);
+  if (lane == 0U) {
+    dst_scales[group] = h_scale;
+  }
+}
+
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void QuantizeBf16ToSplitQ4_1Kernel(const hip_bfloat16* __restrict__ src,
+                                       std::uint32_t* __restrict__ dst_qs_u32,
+                                       __half2* __restrict__ dst_scales_mins,
+                                       std::size_t total_groups) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::size_t group =
+      (static_cast<std::size_t>(blockIdx.x) * kQuantWaves) + wave;
+  if (group >= total_groups) {
+    return;
+  }
+  const std::size_t base = group * kQuantGroupSize;
+  const float w = static_cast<float>(src[base + lane]);
+  float w_min = w;
+  float w_max = w;
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    w_min = fminf(w_min, __shfl_xor(w_min, offset, 32));
+    w_max = fmaxf(w_max, __shfl_xor(w_max, offset, 32));
+  }
+  const __half h_scale = __float2half((w_max - w_min) / 15.0F);
+  const __half h_min = __float2half(w_min);
+  const float scale = __half2float(h_scale);
+  const float min_val = __half2float(h_min);
+  const float inv_scale = scale > 0.0F ? (1.0F / scale) : 0.0F;
+  const std::uint32_t q = static_cast<std::uint32_t>(
+      min(15, max(0, static_cast<int>(rintf((w - min_val) * inv_scale)))));
+  std::uint32_t word = q << ((lane & 7U) * 4U);
+  word |= __shfl_xor(word, 1, 32);
+  word |= __shfl_xor(word, 2, 32);
+  word |= __shfl_xor(word, 4, 32);
+  if ((lane & 7U) == 0U) {
+    dst_qs_u32[(group * 4U) + (lane >> 3U)] = word;
+  }
+  if (lane == 0U) {
+    dst_scales_mins[group] = __halves2half2(h_scale, h_min);
+  }
+}
+
+__device__ __forceinline__ float Q8HalfDot(uint4 qw, uint4 xv0, uint4 xv1) {
+  auto s8 = [](std::uint32_t word, unsigned int shift) {
+    return static_cast<float>(
+        static_cast<std::int8_t>((word >> shift) & 0xFFU));
+  };
+  float d = 0.0F;
+  d = fmaf(s8(qw.x, 0U), LowBfloat16(xv0.x), d);
+  d = fmaf(s8(qw.x, 8U), HighBfloat16(xv0.x), d);
+  d = fmaf(s8(qw.x, 16U), LowBfloat16(xv0.y), d);
+  d = fmaf(s8(qw.x, 24U), HighBfloat16(xv0.y), d);
+  d = fmaf(s8(qw.y, 0U), LowBfloat16(xv0.z), d);
+  d = fmaf(s8(qw.y, 8U), HighBfloat16(xv0.z), d);
+  d = fmaf(s8(qw.y, 16U), LowBfloat16(xv0.w), d);
+  d = fmaf(s8(qw.y, 24U), HighBfloat16(xv0.w), d);
+  d = fmaf(s8(qw.z, 0U), LowBfloat16(xv1.x), d);
+  d = fmaf(s8(qw.z, 8U), HighBfloat16(xv1.x), d);
+  d = fmaf(s8(qw.z, 16U), LowBfloat16(xv1.y), d);
+  d = fmaf(s8(qw.z, 24U), HighBfloat16(xv1.y), d);
+  d = fmaf(s8(qw.w, 0U), LowBfloat16(xv1.z), d);
+  d = fmaf(s8(qw.w, 8U), HighBfloat16(xv1.z), d);
+  d = fmaf(s8(qw.w, 16U), LowBfloat16(xv1.w), d);
+  d = fmaf(s8(qw.w, 24U), HighBfloat16(xv1.w), d);
+  return d;
+}
+
+__device__ __forceinline__ void Q4WordDot(std::uint32_t qword, uint4 xv,
+                                          float& dot, float& xsum) {
+  const float x0 = LowBfloat16(xv.x);
+  const float x1 = HighBfloat16(xv.x);
+  const float x2 = LowBfloat16(xv.y);
+  const float x3 = HighBfloat16(xv.y);
+  const float x4 = LowBfloat16(xv.z);
+  const float x5 = HighBfloat16(xv.z);
+  const float x6 = LowBfloat16(xv.w);
+  const float x7 = HighBfloat16(xv.w);
+  xsum += (x0 + x1) + (x2 + x3) + (x4 + x5) + (x6 + x7);
+  dot = fmaf(static_cast<float>(qword & 0xFU), x0, dot);
+  dot = fmaf(static_cast<float>((qword >> 4U) & 0xFU), x1, dot);
+  dot = fmaf(static_cast<float>((qword >> 8U) & 0xFU), x2, dot);
+  dot = fmaf(static_cast<float>((qword >> 12U) & 0xFU), x3, dot);
+  dot = fmaf(static_cast<float>((qword >> 16U) & 0xFU), x4, dot);
+  dot = fmaf(static_cast<float>((qword >> 20U) & 0xFU), x5, dot);
+  dot = fmaf(static_cast<float>((qword >> 24U) & 0xFU), x6, dot);
+  dot = fmaf(static_cast<float>((qword >> 28U) & 0xFU), x7, dot);
+}
+
+template<unsigned int kVectors>
+__device__ __forceinline__ void SplitQ8_0RowBody(
+    const uint4* __restrict__ qs_row, const __half* __restrict__ scale_row,
+    const uint4* __restrict__ inputs, float* __restrict__ output,
+    std::uint32_t row, std::uint32_t rows, std::uint32_t packed_halves,
+    unsigned int lane) {
+  const std::uint32_t packed_bf16 = packed_halves * 2U;
+  float sums[kVectors];
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    sums[v] = 0.0F;
+  }
+  for (std::uint32_t p = lane; p < packed_halves; p += kGemvWavefront) {
+    const uint4 qw = qs_row[p];
+    const float scale = __half2float(scale_row[p >> 1U]);
+#pragma unroll
+    for (unsigned int v = 0; v < kVectors; ++v) {
+      const uint4* xv = inputs + (static_cast<std::size_t>(v) * packed_bf16) +
+                        (static_cast<std::size_t>(p) * 2U);
+      sums[v] = fmaf(scale, Q8HalfDot(qw, xv[0], xv[1]), sums[v]);
+    }
+  }
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    float sum = sums[v];
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      sum += __shfl_down(sum, offset, kGemvWavefront);
+    }
+    if (lane == 0U) {
+      output[(static_cast<std::size_t>(v) * rows) + row] = sum;
+    }
+  }
+}
+
+template<unsigned int kVectors>
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void SplitQ8_0GemvKernel(const uint4* __restrict__ qs,
+                             const __half* __restrict__ scales,
+                             const uint4* __restrict__ inputs,
+                             float* __restrict__ output, std::uint32_t rows,
+                             std::uint32_t packed_halves) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t row = (blockIdx.x * kQuantWaves) + wave;
+  if (row >= rows) {
+    return;
+  }
+  const std::uint32_t groups_per_row = packed_halves >> 1U;
+  SplitQ8_0RowBody<kVectors>(
+      qs + (static_cast<std::size_t>(row) * packed_halves),
+      scales + (static_cast<std::size_t>(row) * groups_per_row), inputs, output,
+      row, rows, packed_halves, lane);
+}
+
+template<unsigned int kGroups>
+struct SplitQ8_0GroupedArgs {
+  const uint4* qs[kGroups];
+  const __half* scales[kGroups];
+  float* outputs[kGroups];
+  std::uint32_t row_end[kGroups];
+  std::uint32_t rows[kGroups];
+};
+
+template<unsigned int kGroups, unsigned int kVectors>
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void SplitQ8_0GemvGroupedKernel(SplitQ8_0GroupedArgs<kGroups> args,
+                                    const uint4* __restrict__ inputs,
+                                    std::uint32_t packed_halves) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t global_row = (blockIdx.x * kQuantWaves) + wave;
+  if (global_row >= args.row_end[kGroups - 1]) {
+    return;
+  }
+  unsigned int group = 0;
+#pragma unroll
+  for (unsigned int b = 1; b < kGroups; ++b) {
+    group += global_row >= args.row_end[b - 1] ? 1U : 0U;
+  }
+  const std::uint32_t row =
+      global_row - (group == 0U ? 0U : args.row_end[group - 1]);
+  const std::uint32_t groups_per_row = packed_halves >> 1U;
+  SplitQ8_0RowBody<kVectors>(
+      args.qs[group] + (static_cast<std::size_t>(row) * packed_halves),
+      args.scales[group] + (static_cast<std::size_t>(row) * groups_per_row),
+      inputs, args.outputs[group], row, args.rows[group], packed_halves, lane);
+}
+
+template<unsigned int kVectors>
+__device__ __forceinline__ void SplitQ4_1RowBody(
+    const uint4* __restrict__ qs_row, const __half2* __restrict__ sm_row,
+    const uint4* __restrict__ inputs, float* __restrict__ output,
+    std::uint32_t row, std::uint32_t rows, std::uint32_t groups_per_row,
+    unsigned int lane) {
+  const std::uint32_t packed_bf16 = groups_per_row * 4U;
+  float sums[kVectors];
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    sums[v] = 0.0F;
+  }
+  for (std::uint32_t g = lane; g < groups_per_row; g += kGemvWavefront) {
+    const uint4 qw = qs_row[g];
+    const __half2 sm = sm_row[g];
+    const float scale = __low2float(sm);
+    const float min_val = __high2float(sm);
+#pragma unroll
+    for (unsigned int v = 0; v < kVectors; ++v) {
+      const uint4* xv = inputs + (static_cast<std::size_t>(v) * packed_bf16) +
+                        (static_cast<std::size_t>(g) * 4U);
+      float dot = 0.0F;
+      float xsum = 0.0F;
+      Q4WordDot(qw.x, xv[0], dot, xsum);
+      Q4WordDot(qw.y, xv[1], dot, xsum);
+      Q4WordDot(qw.z, xv[2], dot, xsum);
+      Q4WordDot(qw.w, xv[3], dot, xsum);
+      sums[v] = fmaf(scale, dot, fmaf(min_val, xsum, sums[v]));
+    }
+  }
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    float sum = sums[v];
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      sum += __shfl_down(sum, offset, kGemvWavefront);
+    }
+    if (lane == 0U) {
+      output[(static_cast<std::size_t>(v) * rows) + row] = sum;
+    }
+  }
+}
+
+template<unsigned int kVectors>
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void SplitQ4_1GemvKernel(const uint4* __restrict__ qs,
+                             const __half2* __restrict__ scales_mins,
+                             const uint4* __restrict__ inputs,
+                             float* __restrict__ output, std::uint32_t rows,
+                             std::uint32_t groups_per_row) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t row = (blockIdx.x * kQuantWaves) + wave;
+  if (row >= rows) {
+    return;
+  }
+  SplitQ4_1RowBody<kVectors>(
+      qs + (static_cast<std::size_t>(row) * groups_per_row),
+      scales_mins + (static_cast<std::size_t>(row) * groups_per_row), inputs,
+      output, row, rows, groups_per_row, lane);
+}
+
+template<unsigned int kGroups>
+struct SplitQ4_1GroupedArgs {
+  const uint4* qs[kGroups];
+  const __half2* scales_mins[kGroups];
+  float* outputs[kGroups];
+  std::uint32_t row_end[kGroups];
+  std::uint32_t rows[kGroups];
+};
+
+template<unsigned int kGroups, unsigned int kVectors>
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void SplitQ4_1GemvGroupedKernel(SplitQ4_1GroupedArgs<kGroups> args,
+                                    const uint4* __restrict__ inputs,
+                                    std::uint32_t groups_per_row) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t global_row = (blockIdx.x * kQuantWaves) + wave;
+  if (global_row >= args.row_end[kGroups - 1]) {
+    return;
+  }
+  unsigned int group = 0;
+#pragma unroll
+  for (unsigned int b = 1; b < kGroups; ++b) {
+    group += global_row >= args.row_end[b - 1] ? 1U : 0U;
+  }
+  const std::uint32_t row =
+      global_row - (group == 0U ? 0U : args.row_end[group - 1]);
+  SplitQ4_1RowBody<kVectors>(
+      args.qs[group] + (static_cast<std::size_t>(row) * groups_per_row),
+      args.scales_mins[group] +
+          (static_cast<std::size_t>(row) * groups_per_row),
+      inputs, args.outputs[group], row, args.rows[group], groups_per_row, lane);
+}
+
 dim3 Grid(std::size_t count) {
   constexpr unsigned int block_size = 256;
   return dim3(static_cast<unsigned int>((count + block_size - 1) / block_size));
@@ -2095,6 +2398,260 @@ bool LaunchBfloat16GemvSwiGlu(const void* gate_weights_bfloat16,
     default:
       return false;
   }
+}
+
+bool LaunchQuantizeBf16ToSplitQ8_0(const void* src_bfloat16,
+                                   std::int8_t* dst_qs,
+                                   std::uint16_t* dst_scales, std::size_t rows,
+                                   std::size_t columns, hipStream_t stream) {
+  if (src_bfloat16 == nullptr || dst_qs == nullptr || dst_scales == nullptr ||
+      rows == 0 || columns == 0 || columns % kQuantGroupSize != 0) {
+    return false;
+  }
+  const std::size_t total_groups = rows * (columns / kQuantGroupSize);
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((total_groups + kQuantWaves - 1) / kQuantWaves);
+  QuantizeBf16ToSplitQ8_0Kernel<<<grid, block, 0, stream>>>(
+      static_cast<const hip_bfloat16*>(src_bfloat16), dst_qs,
+      reinterpret_cast<__half*>(dst_scales), total_groups);
+  return true;
+}
+
+bool LaunchQuantizeBf16ToSplitQ4_1(const void* src_bfloat16,
+                                   std::uint8_t* dst_qs,
+                                   std::uint32_t* dst_scales_mins,
+                                   std::size_t rows, std::size_t columns,
+                                   hipStream_t stream) {
+  if (src_bfloat16 == nullptr || dst_qs == nullptr ||
+      dst_scales_mins == nullptr || rows == 0 || columns == 0 ||
+      columns % kQuantGroupSize != 0 ||
+      reinterpret_cast<std::uintptr_t>(dst_qs) % sizeof(std::uint32_t) != 0) {
+    return false;
+  }
+  const std::size_t total_groups = rows * (columns / kQuantGroupSize);
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((total_groups + kQuantWaves - 1) / kQuantWaves);
+  QuantizeBf16ToSplitQ4_1Kernel<<<grid, block, 0, stream>>>(
+      static_cast<const hip_bfloat16*>(src_bfloat16),
+      reinterpret_cast<std::uint32_t*>(dst_qs),
+      reinterpret_cast<__half2*>(dst_scales_mins), total_groups);
+  return true;
+}
+
+bool LaunchSplitQ8_0Gemv(const std::int8_t* qs, const std::uint16_t* scales,
+                         const void* inputs_bfloat16, float* output,
+                         std::size_t batch, std::size_t rows,
+                         std::size_t columns, hipStream_t stream) {
+  if (qs == nullptr || scales == nullptr || inputs_bfloat16 == nullptr ||
+      output == nullptr || batch == 0 || batch > kGemvMaxBatch || rows == 0 ||
+      columns == 0 || columns % kQuantGroupSize != 0 ||
+      rows > std::numeric_limits<std::uint32_t>::max() ||
+      reinterpret_cast<std::uintptr_t>(qs) % sizeof(uint4) != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % sizeof(uint4) != 0) {
+    return false;
+  }
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((rows + kQuantWaves - 1) / kQuantWaves);
+  const auto row_count = static_cast<std::uint32_t>(rows);
+  const auto packed_halves = static_cast<std::uint32_t>(columns / 16);
+  const auto launch = [&]<unsigned int kVectors>() {
+    SplitQ8_0GemvKernel<kVectors>
+        <<<grid, block, 0, stream>>>(reinterpret_cast<const uint4*>(qs),
+                                     reinterpret_cast<const __half*>(scales),
+                                     static_cast<const uint4*>(inputs_bfloat16),
+                                     output, row_count, packed_halves);
+  };
+  switch (batch) {
+    case 1:
+      launch.template operator()<1>();
+      return true;
+    case 2:
+      launch.template operator()<2>();
+      return true;
+    case 3:
+      launch.template operator()<3>();
+      return true;
+    case 4:
+      launch.template operator()<4>();
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool LaunchSplitQ8_0GemvGrouped(const SplitQ8_0GemvGroup* groups,
+                                std::size_t group_count,
+                                const void* inputs_bfloat16, std::size_t batch,
+                                std::size_t columns, hipStream_t stream) {
+  if (groups == nullptr || group_count < 2 ||
+      group_count > kBfloat16GemvMaxGroups || inputs_bfloat16 == nullptr ||
+      batch == 0 || batch > kGemvMaxBatch || columns == 0 ||
+      columns % kQuantGroupSize != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % sizeof(uint4) != 0) {
+    return false;
+  }
+  std::size_t total_rows = 0;
+  for (std::size_t g = 0; g < group_count; ++g) {
+    if (groups[g].qs == nullptr || groups[g].scales == nullptr ||
+        groups[g].output == nullptr || groups[g].rows == 0 ||
+        reinterpret_cast<std::uintptr_t>(groups[g].qs) % sizeof(uint4) != 0) {
+      return false;
+    }
+    total_rows += groups[g].rows;
+  }
+  if (total_rows > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((total_rows + kQuantWaves - 1) / kQuantWaves);
+  const auto packed_halves = static_cast<std::uint32_t>(columns / 16);
+  const auto launch = [&]<unsigned int kGroups, unsigned int kVectors>() {
+    SplitQ8_0GroupedArgs<kGroups> args{};
+    std::uint32_t offset = 0;
+    for (unsigned int g = 0; g < kGroups; ++g) {
+      args.qs[g] = reinterpret_cast<const uint4*>(groups[g].qs);
+      args.scales[g] = reinterpret_cast<const __half*>(groups[g].scales);
+      args.outputs[g] = groups[g].output;
+      args.rows[g] = static_cast<std::uint32_t>(groups[g].rows);
+      offset += args.rows[g];
+      args.row_end[g] = offset;
+    }
+    SplitQ8_0GemvGroupedKernel<kGroups, kVectors><<<grid, block, 0, stream>>>(
+        args, static_cast<const uint4*>(inputs_bfloat16), packed_halves);
+  };
+  const auto dispatch_vectors = [&]<unsigned int kGroups>() {
+    switch (batch) {
+      case 1:
+        launch.template operator()<kGroups, 1>();
+        return true;
+      case 2:
+        launch.template operator()<kGroups, 2>();
+        return true;
+      case 3:
+        launch.template operator()<kGroups, 3>();
+        return true;
+      case 4:
+        launch.template operator()<kGroups, 4>();
+        return true;
+      default:
+        return false;
+    }
+  };
+  return group_count == 2 ? dispatch_vectors.template operator()<2>()
+                          : dispatch_vectors.template operator()<3>();
+}
+
+bool LaunchSplitQ4_1Gemv(const std::uint8_t* qs,
+                         const std::uint32_t* scales_mins,
+                         const void* inputs_bfloat16, float* output,
+                         std::size_t batch, std::size_t rows,
+                         std::size_t columns, hipStream_t stream) {
+  if (qs == nullptr || scales_mins == nullptr || inputs_bfloat16 == nullptr ||
+      output == nullptr || batch == 0 || batch > kGemvMaxBatch || rows == 0 ||
+      columns == 0 || columns % kQuantGroupSize != 0 ||
+      rows > std::numeric_limits<std::uint32_t>::max() ||
+      reinterpret_cast<std::uintptr_t>(qs) % sizeof(uint4) != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % sizeof(uint4) != 0) {
+    return false;
+  }
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((rows + kQuantWaves - 1) / kQuantWaves);
+  const auto row_count = static_cast<std::uint32_t>(rows);
+  const auto groups_per_row =
+      static_cast<std::uint32_t>(columns / kQuantGroupSize);
+  const auto launch = [&]<unsigned int kVectors>() {
+    SplitQ4_1GemvKernel<kVectors><<<grid, block, 0, stream>>>(
+        reinterpret_cast<const uint4*>(qs),
+        reinterpret_cast<const __half2*>(scales_mins),
+        static_cast<const uint4*>(inputs_bfloat16), output, row_count,
+        groups_per_row);
+  };
+  switch (batch) {
+    case 1:
+      launch.template operator()<1>();
+      return true;
+    case 2:
+      launch.template operator()<2>();
+      return true;
+    case 3:
+      launch.template operator()<3>();
+      return true;
+    case 4:
+      launch.template operator()<4>();
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool LaunchSplitQ4_1GemvGrouped(const SplitQ4_1GemvGroup* groups,
+                                std::size_t group_count,
+                                const void* inputs_bfloat16, std::size_t batch,
+                                std::size_t columns, hipStream_t stream) {
+  if (groups == nullptr || group_count < 2 ||
+      group_count > kBfloat16GemvMaxGroups || inputs_bfloat16 == nullptr ||
+      batch == 0 || batch > kGemvMaxBatch || columns == 0 ||
+      columns % kQuantGroupSize != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % sizeof(uint4) != 0) {
+    return false;
+  }
+  std::size_t total_rows = 0;
+  for (std::size_t g = 0; g < group_count; ++g) {
+    if (groups[g].qs == nullptr || groups[g].scales_mins == nullptr ||
+        groups[g].output == nullptr || groups[g].rows == 0 ||
+        reinterpret_cast<std::uintptr_t>(groups[g].qs) % sizeof(uint4) != 0) {
+      return false;
+    }
+    total_rows += groups[g].rows;
+  }
+  if (total_rows > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((total_rows + kQuantWaves - 1) / kQuantWaves);
+  const auto groups_per_row =
+      static_cast<std::uint32_t>(columns / kQuantGroupSize);
+  const auto launch = [&]<unsigned int kGroups, unsigned int kVectors>() {
+    SplitQ4_1GroupedArgs<kGroups> args{};
+    std::uint32_t offset = 0;
+    for (unsigned int g = 0; g < kGroups; ++g) {
+      args.qs[g] = reinterpret_cast<const uint4*>(groups[g].qs);
+      args.scales_mins[g] =
+          reinterpret_cast<const __half2*>(groups[g].scales_mins);
+      args.outputs[g] = groups[g].output;
+      args.rows[g] = static_cast<std::uint32_t>(groups[g].rows);
+      offset += args.rows[g];
+      args.row_end[g] = offset;
+    }
+    SplitQ4_1GemvGroupedKernel<kGroups, kVectors><<<grid, block, 0, stream>>>(
+        args, static_cast<const uint4*>(inputs_bfloat16), groups_per_row);
+  };
+  const auto dispatch_vectors = [&]<unsigned int kGroups>() {
+    switch (batch) {
+      case 1:
+        launch.template operator()<kGroups, 1>();
+        return true;
+      case 2:
+        launch.template operator()<kGroups, 2>();
+        return true;
+      case 3:
+        launch.template operator()<kGroups, 3>();
+        return true;
+      case 4:
+        launch.template operator()<kGroups, 4>();
+        return true;
+      default:
+        return false;
+    }
+  };
+  return group_count == 2 ? dispatch_vectors.template operator()<2>()
+                          : dispatch_vectors.template operator()<3>();
 }
 
 }  // namespace gufo::models::qwen3_tts::hip
