@@ -2581,10 +2581,15 @@ struct TextGenerationScheduler::Impl {
       // One prompt alone with free sessions and nothing to decode waits a
       // moment for simultaneous arrivals: a shared prefill pass reads the
       // weights once for every prompt in it, and an arrival that misses this
-      // window pays a pass of its own.
+      // window pays a pass of its own. Only before its first chunk, and only
+      // when that chunk could be shared: later chunks of a long prompt, and
+      // a prompt that cannot join, gain nothing from waiting.
       if (prefilling.size() == 1 && decoding.empty() && capturing.empty() &&
           runner_pool->BatchPrefillRows() != 0 &&
-          prefilling.size() + waiting.size() < runner_pool->capacity()) {
+          prefilling.size() + waiting.size() < runner_pool->capacity() &&
+          prefilling.front()->result.prefill_chunks == 0 &&
+          prefilling.front()->runner_request.BatchPrefillChunk(
+              policy.options().profile.pass_tokens) != 0) {
         std::unique_lock<std::mutex> lock(queue_mutex);
         const auto deadline = std::chrono::steady_clock::now() + kPrefillGather;
         // Keep waiting for further arrivals until the window closes or the
