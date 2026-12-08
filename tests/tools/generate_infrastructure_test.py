@@ -35,6 +35,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
             "qwen",
             "qwen38_flash_next",
             "qwen3_asr",
+            "qwen3_embedding",
             "qwen3_reranker",
             "qwen3_tts",
             "qwen4_35b_a3b",
