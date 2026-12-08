@@ -340,4 +340,62 @@ const HipblasLtPlanRecord* FindHipblasLtPlanRecord(
   return found == database.records.end() ? nullptr : &*found;
 }
 
+namespace {
+
+std::string KeyText(const HipblasLtPlanDatabaseKey& key) {
+  return key.hardware_fingerprint + "/" +
+         std::to_string(key.hip_runtime_version) + "/" +
+         std::to_string(key.hipblaslt_version);
+}
+
+constexpr const char* kTuneCommand = "run: tune-plan-cache.sh --out ";
+
+}  // namespace
+
+HipblasLtPlanCacheNotice FormatHipblasLtPlanCacheStart(
+    const std::filesystem::path& path,
+    const HipblasLtPlanDatabaseLoadResult& loaded,
+    const HipblasLtPlanDatabaseKey& box_key) {
+  if (path.empty())
+    return {.warn = true,
+            .line = "event=plan_cache disabled hint=\"" +
+                    std::string(kTuneCommand) +
+                    kHipblasLtPlanDatabaseDefaultPath + "\""};
+  switch (loaded.status) {
+    case HipblasLtPlanDatabaseLoadStatus::kLoaded: {
+      std::size_t workspace_bytes = 0;
+      for (const auto& record : loaded.database.records)
+        workspace_bytes = std::max(workspace_bytes, record.workspace_bytes);
+      return {
+          .warn = false,
+          .line = "event=plan_cache loaded path=" + path.string() +
+                  " records=" + std::to_string(loaded.database.records.size()) +
+                  " workspace_mib=" + std::to_string(workspace_bytes >> 20)};
+    }
+    case HipblasLtPlanDatabaseLoadStatus::kNotFound:
+      return {.warn = true,
+              .line = "event=plan_cache missing path=" + path.string() +
+                      " hint=\"" + std::string(kTuneCommand) + path.string() +
+                      "\""};
+    case HipblasLtPlanDatabaseLoadStatus::kInvalid:
+    case HipblasLtPlanDatabaseLoadStatus::kIncompatible: {
+      const auto file = InspectHipblasLtPlanDatabase(path);
+      const std::string file_key =
+          file.status == HipblasLtPlanDatabaseLoadStatus::kLoaded
+              ? KeyText(file.database.key)
+              : "none";
+      return {
+          .warn = true,
+          .line = "event=plan_cache rejected path=" + path.string() +
+                  " status=" +
+                  (loaded.status == HipblasLtPlanDatabaseLoadStatus::kInvalid
+                       ? "invalid"
+                       : "incompatible") +
+                  " error=\"" + loaded.error + "\" file_key=" + file_key +
+                  " box_key=" + KeyText(box_key)};
+    }
+  }
+  return {.warn = true, .line = "event=plan_cache rejected status=unknown"};
+}
+
 }  // namespace gufo::hip::detail

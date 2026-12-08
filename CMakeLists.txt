@@ -2047,7 +2047,8 @@ endfunction()
   target_link_libraries(hipblaslt_plan_cache_test PRIVATE gufo_core)
   add_test(NAME hipblaslt_plan_cache_test COMMAND hipblaslt_plan_cache_test)
   set_tests_properties(hipblaslt_plan_cache_test PROPERTIES
-    LABELS "cpu;hipblaslt;cache")
+    LABELS "cpu;hipblaslt;cache"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
   if (ENGINE_ENABLE_HIP)
     if (TARGET gufo_qwen3_tts_hip)
@@ -2278,6 +2279,38 @@ endfunction()
       COMMAND hipblaslt_runtime_cache_test)
     set_tests_properties(hipblaslt_runtime_cache_test PROPERTIES
       LABELS "hip;gpu;hipblaslt;cache")
+
+    add_executable(hipblaslt_dispatch_guard_test
+      tests/runtime/hip/hipblaslt_dispatch_guard_test.cpp)
+    target_link_libraries(hipblaslt_dispatch_guard_test PRIVATE
+      gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host)
+    target_compile_definitions(hipblaslt_dispatch_guard_test PRIVATE
+      GUFO_HIPBLASLT_GEMM_SOURCE="${CMAKE_SOURCE_DIR}/src/families/qwen/kernels/hipblaslt_gemm.hip")
+    add_test(NAME hipblaslt_dispatch_guard_test
+      COMMAND hipblaslt_dispatch_guard_test)
+    set_tests_properties(hipblaslt_dispatch_guard_test PROPERTIES
+      LABELS "hip;gpu;hipblaslt;guard" TIMEOUT 120)
+
+    add_executable(hipblas_gemm_fallthrough_test
+      tests/runtime/hip/hipblas_gemm_fallthrough_test.cpp)
+    target_link_libraries(hipblas_gemm_fallthrough_test PRIVATE
+      gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host)
+    target_compile_definitions(hipblas_gemm_fallthrough_test PRIVATE
+      GUFO_HIPBLAS_GEMM_SOURCE="${CMAKE_SOURCE_DIR}/src/families/qwen/kernels/hipblas_gemm.hip")
+    add_test(NAME hipblas_gemm_fallthrough_test
+      COMMAND hipblas_gemm_fallthrough_test)
+    set_tests_properties(hipblas_gemm_fallthrough_test PROPERTIES
+      LABELS "hip;gpu;hipblaslt;route" TIMEOUT 120)
+
+    add_executable(hipblaslt_plan_cache_concurrency_test
+      tests/runtime/hip/hipblaslt_plan_cache_concurrency_test.cpp)
+    target_link_libraries(hipblaslt_plan_cache_concurrency_test PRIVATE
+      gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host
+      Threads::Threads)
+    add_test(NAME hipblaslt_plan_cache_concurrency_test
+      COMMAND hipblaslt_plan_cache_concurrency_test)
+    set_tests_properties(hipblaslt_plan_cache_concurrency_test PROPERTIES
+      LABELS "hip;gpu;hipblaslt;cache;concurrency" TIMEOUT 120)
 
     if (TARGET gufo_qwen27b)
       add_executable(persistent_deltanet_test

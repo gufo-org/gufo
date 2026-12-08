@@ -70,6 +70,25 @@ struct HipblasLtPlanDatabaseLoadResult {
     const std::filesystem::path& path, const HipblasLtPlanDatabase& database,
     std::string* error);
 
+// The tuning home convention: one canonical path, so a box needs no
+// environment variable to find its tuned plans.
+inline constexpr const char* kHipblasLtPlanDatabaseDefaultPath =
+    "/opt/gufo/tuning/plans.bin";
+
+// One start-up line telling the operator whether this box runs tuned or on
+// heuristics: INFO when loaded, WARN naming the path and the exact generating
+// command otherwise. Never a crash - an unloaded cache keeps the heuristic
+// dispatch path, which is the production default.
+struct HipblasLtPlanCacheNotice {
+  bool warn{true};
+  std::string line;
+};
+
+[[nodiscard]] HipblasLtPlanCacheNotice FormatHipblasLtPlanCacheStart(
+    const std::filesystem::path& path,
+    const HipblasLtPlanDatabaseLoadResult& loaded,
+    const HipblasLtPlanDatabaseKey& box_key);
+
 [[nodiscard]] const HipblasLtPlanRecord* FindHipblasLtPlanRecord(
     const HipblasLtPlanDatabase& database, std::size_t batch_size,
     std::size_t m, std::size_t k, HipblasLtPlanDataType data_type);

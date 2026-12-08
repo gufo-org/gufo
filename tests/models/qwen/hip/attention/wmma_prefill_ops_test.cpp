@@ -33,8 +33,10 @@
 #include <vector>
 
 #if defined(ENGINE_ENABLE_HIP)
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+#include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
@@ -433,6 +435,134 @@ void RunCase(std::uint32_t start_pos, std::size_t batch_size, bool want_lse,
   HIP_CHECK(hipFree(d_cache_f16));
 }
 
+// The reranker geometry -- 32 query heads, 8 KV heads, 128 dimensions -- scored
+// as one document-packed batch: every row's window starts at the row its own
+// document starts at, so documents sharing a forward cannot see each other's
+// keys. The oracle is the scalar packed kernel the rerank forward falls back to
+// when the WMMA launcher returns false, reading the same FP16 cache through the
+// same stride, so this is the parity contract the serving path depends on.
+//
+// Q is drawn wide (plus or minus 3 across 128 dimensions) so the softmax is
+// peaked. The scale a 256-wide head wants (1/16) against the 1/sqrt(128) these
+// heads need compresses the logits by 0.707, which moves a peaked mixture far
+// outside the tolerance below -- where a flat softmax would hide it entirely.
+void RunPackedCase(const char* label,
+                   const std::vector<std::uint32_t>& documents) {
+  constexpr std::uint32_t kHeads = 32;
+  constexpr std::uint32_t kKvHeads = 8;
+  constexpr std::uint32_t kDim = 128;
+  constexpr std::uint32_t kLayer = 0;
+
+  std::vector<std::uint32_t> row_begin;
+  std::size_t max_window = 0;
+  for (const std::uint32_t length : documents) {
+    for (std::uint32_t row = 0; row < length; ++row) {
+      row_begin.push_back(static_cast<std::uint32_t>(row_begin.size()));
+    }
+    max_window = std::max(max_window, static_cast<std::size_t>(length));
+  }
+  const std::size_t batch = row_begin.size();
+  const std::uint32_t max_context = static_cast<std::uint32_t>(batch + 64);
+  const std::size_t kv_width = static_cast<std::size_t>(kKvHeads) * kDim;
+  const std::size_t kv_elements =
+      static_cast<std::size_t>(max_context) * kv_width;
+  const std::size_t q_elements = batch * kHeads * kDim;
+
+  std::cout << "wmma packed attention (32/8/128): " << label
+            << " docs=" << documents.size() << " rows=" << batch << "\n";
+
+  Rng rng(0x9E3779B9U ^ static_cast<std::uint32_t>(batch));
+  std::vector<float> h_q(q_elements);
+  std::vector<float> h_k(kv_elements);
+  std::vector<float> h_v(kv_elements);
+  for (float& value : h_q)
+    value = rng.Uniform(-3.0F, 3.0F);
+  for (float& value : h_k)
+    value = rng.Uniform(-1.0F, 1.0F);
+  for (float& value : h_v)
+    value = rng.Uniform(-1.0F, 1.0F);
+  // The FP16 KV cache the reranker's fused QK-norm/RoPE kernel would have
+  // written, laid out (layer * max_context + key) * kv_width + head * head_dim.
+  std::vector<__half> h_cache(2 * kv_elements);
+  for (std::size_t i = 0; i < kv_elements; ++i) {
+    h_cache[i] = __float2half_rn(h_k[i]);
+    h_cache[kv_elements + i] = __float2half_rn(h_v[i]);
+  }
+
+  float* d_q = nullptr;
+  float* d_k = nullptr;
+  float* d_v = nullptr;
+  __half* d_cache = nullptr;
+  float* d_reference = nullptr;
+  float* d_got = nullptr;
+  std::uint32_t* d_row_begin = nullptr;
+  HIP_CHECK(hipMalloc(&d_q, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_k, kv_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_v, kv_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_cache, 2 * kv_elements * sizeof(__half)));
+  HIP_CHECK(hipMalloc(&d_reference, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_got, q_elements * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_row_begin, batch * sizeof(std::uint32_t)));
+  HIP_CHECK(hipMemcpy(d_q, h_q.data(), q_elements * sizeof(float),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_k, h_k.data(), kv_elements * sizeof(float),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_v, h_v.data(), kv_elements * sizeof(float),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_cache, h_cache.data(), 2 * kv_elements * sizeof(__half),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_row_begin, row_begin.data(),
+                      batch * sizeof(std::uint32_t), hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(d_reference, 0, q_elements * sizeof(float)));
+  HIP_CHECK(hipMemset(d_got, 0, q_elements * sizeof(float)));
+  __half* d_cache_v = d_cache + kv_elements;
+
+  const std::uint64_t launches_before = gufo::hip::WmmaAttentionLaunchCount();
+  if (!gufo::hip::LaunchQwenWmmaAttention(
+          d_q, d_k, d_v, nullptr, nullptr, nullptr, d_cache, d_cache_v, d_got,
+          kLayer, 0, batch, max_context, kHeads, kKvHeads, kDim, nullptr,
+          nullptr, 0, /*skip_kv_write=*/true, {}, {}, 0, d_row_begin)) {
+    std::cerr << "WMMA attention rejected the reranker shape\n";
+    std::abort();
+  }
+  const std::uint64_t launches =
+      gufo::hip::WmmaAttentionLaunchCount() - launches_before;
+  gufo::hip::LaunchBatchedAttention(
+      d_q, d_k, d_v, nullptr, nullptr, nullptr, d_cache, d_cache_v, d_reference,
+      kLayer, 0, batch, max_context, kHeads, kKvHeads, kDim, nullptr,
+      /*skip_kv_write=*/true, nullptr, d_row_begin, max_window);
+  HIP_CHECK(hipDeviceSynchronize());
+
+  std::vector<float> reference(q_elements);
+  std::vector<float> got(q_elements);
+  HIP_CHECK(hipMemcpy(reference.data(), d_reference, q_elements * sizeof(float),
+                      hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(got.data(), d_got, q_elements * sizeof(float),
+                      hipMemcpyDeviceToHost));
+  if (launches != 1) {
+    std::cerr << "packed case launched " << launches
+              << " WMMA kernels, expected exactly 1\n";
+    std::abort();
+  }
+  // A zeroed output is the silent-empty-kernel signature: the launch returned
+  // clean, the body never ran, and every row reads as an all-masked softmax.
+  double written = 0.0;
+  for (const float value : got) {
+    written = std::max(written, std::fabs(static_cast<double>(value)));
+  }
+  if (written == 0.0) {
+    std::cerr << "WMMA kernel wrote nothing -- compiled-out body\n";
+    std::abort();
+  }
+  Compare("packed context", got, reference, 2e-3);
+
+  for (float* p : {d_q, d_k, d_v, d_reference, d_got}) {
+    HIP_CHECK(hipFree(p));
+  }
+  HIP_CHECK(hipFree(d_cache));
+  HIP_CHECK(hipFree(d_row_begin));
+}
+
 }  // namespace
 
 #endif  // defined(ENGINE_ENABLE_HIP)
@@ -470,6 +600,15 @@ int main() {
   RunCase(8192, 1024, true, 16);
   RunCase(8192, 1024, true, 17);
   RunCase(8192, 1024, false, 9216);
+
+  // The reranker geometry, packed. Each case is WMMA against the scalar packed
+  // kernel over the same FP16 cache and the same per-document windows.
+  RunPackedCase("one document", {100});
+  RunPackedCase("ragged neighbours", {37, 90, 12});
+  RunPackedCase("tile-aligned neighbours", {16, 16});
+  RunPackedCase("one-token documents", {1, 1, 1});
+  RunPackedCase("a document across key tiles", {500});
+  RunPackedCase("long first document", {400, 5, 33});
 
   std::cout << "Qwen WMMA prefill attention ops test passed on gfx1151.\n";
   return 0;

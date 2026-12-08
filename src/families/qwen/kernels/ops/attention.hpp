@@ -82,6 +82,12 @@ void LaunchFusedQKNormRoPEKvWrite(
 /// written as BF16, which saves the caller a conversion launch when the next
 /// projection consumes BF16. Score rows exceeding the gfx1151 LDS budget
 /// use bounded online attention for supported 256-element GQA heads.
+/// Packed documents: `row_key_begin`, when supplied, gives each row the first
+/// key row it may attend to (the row its own document starts at), so one
+/// forward scores many documents without letting them see each other's keys.
+/// Null keeps the ordinary whole-prefix causal window. `max_score_window` is
+/// the longest per-row window in the batch and sizes the LDS score row; it is
+/// only consulted alongside `row_key_begin`.
 void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             const float* gate, float* k_cache, float* v_cache,
                             void* k_cache_f16, void* v_cache_f16,
@@ -91,12 +97,17 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             std::uint32_t num_kv_heads, std::uint32_t head_dim,
                             hipStream_t stream = nullptr,
                             bool skip_kv_write = false,
-                            void* out_context_bf16 = nullptr);
+                            void* out_context_bf16 = nullptr,
+                            const std::uint32_t* row_key_begin = nullptr,
+                            std::size_t max_score_window = 0);
 
 /// Batched fuse of per-head Q/K RMSNorm, RoPE, and the KV-cache write across B
 /// tokens into one launch (opt-c010-qk-rope-kv). Writes the normed+roped Q into
 /// q_out and the normed+roped K into k_out, and K/V into every non-null cache
 /// representation supplied by the caller.
+/// Packed documents: `row_key_begin` restarts each document's RoPE positions at
+/// zero by subtracting the row its document begins at, while the KV-cache row
+/// stays the absolute packed row. Null keeps positions at `start_pos + row`.
 void LaunchBatchedFusedQKNormRoPEKvWrite(
     const float* q, const float* k, const float* v, const float* q_weight,
     const float* k_weight, float* q_out, float* k_out, float* k_cache,
@@ -106,7 +117,8 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps = 1e-6F,
     hipStream_t stream = nullptr,
-    const models::qwen::vision::DeviceRope* rope = nullptr);
+    const models::qwen::vision::DeviceRope* rope = nullptr,
+    const std::uint32_t* row_key_begin = nullptr);
 
 /// Qwen3.8-specific causal GQA tile for gfx1151. The kernel processes 16 query
 /// positions and two query heads per block while reusing one FP16 K/V tile.
@@ -135,6 +147,9 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
 /// first_query skips output tiles only; all KV rows are still written. It
 /// must be a multiple of 32 below batch_size. Skipped output/LSE rows are
 /// untouched, and retained rows use the full call's original arithmetic.
+/// Packed documents: `row_key_begin`, when supplied, gives each row the first
+/// key row it may attend to, exactly as in LaunchBatchedAttention, so one
+/// forward scores several documents without letting them see each other's keys.
 /// Returns false when the shape is unsupported, so the caller can fall back.
 [[nodiscard]] bool LaunchQwenWmmaAttention(
     const float* q, const float* k, const float* v, const float* gate,
@@ -145,7 +160,8 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     hipStream_t stream = nullptr, float* lse_out = nullptr,
     std::uint32_t key_begin = 0, bool skip_kv_write = false,
     std::span<float> packed_k_workspace = {},
-    std::span<float> packed_v_workspace = {}, std::size_t first_query = 0);
+    std::span<float> packed_v_workspace = {}, std::size_t first_query = 0,
+    const std::uint32_t* row_key_begin = nullptr);
 
 /// Large-batch causal attention using float32 QK/PV GEMMs and one reusable
 /// [batch, context] score buffer.

@@ -61,10 +61,12 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <utility>
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
@@ -89,12 +91,22 @@ __global__ void SyncTiledAttentionKvPrefixKernel(
 
 namespace {
 
-constexpr std::uint32_t kHeadDim = detail::kTiledAttentionHeadDim;
-constexpr std::uint32_t kQueryHeads = detail::kTiledAttentionQueryHeads;
-constexpr std::uint32_t kKvHeads = detail::kTiledAttentionKvHeads;
-constexpr std::uint32_t kGqa = kQueryHeads / kKvHeads;
-constexpr std::uint32_t kAttnWidth = kQueryHeads * kHeadDim;
-constexpr std::uint32_t kKvWidth = kKvHeads * kHeadDim;
+// One geometry of detail::kWmmaAttentionShapes as compile-time constants. The
+// tile sizes everything below from this -- fragment steps, LDS rows, head
+// offsets -- so a second head shape costs an instantiation, not an edit.
+template <std::uint32_t kShapeQueryHeads, std::uint32_t kShapeKvHeads,
+          std::uint32_t kShapeHeadDim>
+struct WmmaShape {
+  static constexpr std::uint32_t kQueryHeads = kShapeQueryHeads;
+  static constexpr std::uint32_t kKvHeads = kShapeKvHeads;
+  static constexpr std::uint32_t kHeadDim = kShapeHeadDim;
+  static constexpr std::uint32_t kGqa = kQueryHeads / kKvHeads;
+  static constexpr std::uint32_t kAttnWidth = kQueryHeads * kHeadDim;
+  static constexpr std::uint32_t kKvWidth = kKvHeads * kHeadDim;
+  static constexpr std::uint32_t kKSteps = kHeadDim / 16;
+  // Row padding keeps a 16-byte-per-lane fragment read off a single bank group.
+  static constexpr std::uint32_t kKStride = kHeadDim + 8;
+};
 
 using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
@@ -117,16 +129,20 @@ __device__ __forceinline__ v16h LoadFrag(const __half* p) {
   return cvt.f;
 }
 
-constexpr std::uint32_t kWmmaHeads =
-    2;  // query heads per block, must divide GQA
-// Measured tile: 32 queries x 2 heads = 64 rows per block against 16 keys. See
-// the header note on why more rows per block is the lever that matters.
-constexpr std::uint32_t kWmmaQueryRows = 32;
-constexpr std::uint32_t kWmmaKeys = 16;
-constexpr std::uint32_t kWmmaKSteps = kHeadDim / 16;
+// The tile's own shape, declared once in the shared policy so the host test and
+// this kernel cannot disagree about it.
+constexpr std::uint32_t kWmmaHeads = detail::kWmmaAttentionHeadsPerBlock;
+constexpr std::uint32_t kWmmaQueryRows = detail::kWmmaAttentionQueryRows;
+constexpr std::uint32_t kWmmaKeys = detail::kWmmaAttentionKeys;
+constexpr std::uint32_t kWmmaThreads = detail::kWmmaAttentionThreads;
 
-// Row padding keeps a 16-byte-per-lane fragment read off a single bank group.
-constexpr std::uint32_t kWmmaKStride = kHeadDim + 8;
+// Kernel launches only, so one scoring forward adds one per layer. A feature
+// test reads it to prove the matrix-core route answered, which no logit
+// comparison can: the scalar fallback answers within tolerance too.
+inline std::atomic<std::uint64_t> g_wmma_attention_launches{0};
+
+static_assert(detail::WmmaAnyShapeInstantiable(),
+              "the WMMA route needs at least one compilable shape on the table");
 
 }  // namespace
 
@@ -140,10 +156,12 @@ constexpr std::uint32_t kWmmaKStride = kHeadDim + 8;
 // dimension, which is what keeps Q in registers at 64 VGPRs. Growing kQueryRows
 // and shrinking kKeys in step therefore trades nothing in the tiling but halves
 // the K/V bytes each block pulls per query row -- the dominant cost.
-template<std::uint32_t kQueryRows, std::uint32_t kKeys, bool kHeadMajor = false>
+template <class Shape, std::uint32_t kQueryRows, std::uint32_t kKeys,
+          bool kHeadMajor = false>
 // LLVM 24 otherwise uses 241 VGPRs for packed V, crossing the six-wave
 // allocation boundary. Keep six waves resident without changing the tiling.
-__launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
+__launch_bounds__(kWmmaThreads,
+                  (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
     void WmmaCausalAttention(const float* __restrict__ q,
                              const float* __restrict__ gate,
                              const __half* __restrict__ k_cache_f16,
@@ -152,20 +170,34 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
                              std::uint32_t start_pos, std::size_t batch_size,
                              float* __restrict__ lse_out,
                              std::uint32_t key_begin,
-                             std::uint32_t first_query) {
+                             std::uint32_t first_query,
+                             const std::uint32_t* __restrict__ row_key_begin) {
+  constexpr std::uint32_t kHeadDim = Shape::kHeadDim;
+  constexpr std::uint32_t kGqa = Shape::kGqa;
+  constexpr std::uint32_t kAttnWidth = Shape::kAttnWidth;
+  constexpr std::uint32_t kKvWidth = Shape::kKvWidth;
+  constexpr std::uint32_t kWmmaKSteps = Shape::kKSteps;
+  constexpr std::uint32_t kWmmaKStride = Shape::kKStride;
+  static_assert(kGqa % kWmmaHeads == 0, "a block's heads share one KV head");
   constexpr std::uint32_t kRowBlocks = (kQueryRows / 16) * kWmmaHeads;
   constexpr std::uint32_t kKeyBlocks = kKeys / 16;
   constexpr std::uint32_t kSTiles = kRowBlocks * kKeyBlocks;
   constexpr std::uint32_t kKStepsPerWave = kWmmaKSteps / (8 / kSTiles);
   constexpr std::uint32_t kRows = kRowBlocks * 16;
-  constexpr std::uint32_t kOTilesPerWave = (kRowBlocks * kWmmaKSteps) / 8;
-  constexpr std::uint32_t kSoftmaxLanes = 256 / kRows;
+  // Eight waves split the head dimension, so a wave owns this many 16-wide
+  // dimension tiles: two for 256-element heads, one for 128-element heads.
+  constexpr std::uint32_t kDimTilesPerWave = kWmmaKSteps / 8;
+  constexpr std::uint32_t kOTilesPerWave = kRowBlocks * kDimTilesPerWave;
+  constexpr std::uint32_t kSoftmaxLanes = kWmmaThreads / kRows;
   constexpr std::uint32_t kVtStride = kKeys + 8;
   static_assert(kSTiles == 4, "eight waves cover four S tiles in two halves");
-  static_assert(kOTilesPerWave == 2 * kRowBlocks, "O tiles per wave");
+  static_assert(kWmmaKSteps % 8 == 0, "the waves split the head dimension");
+  static_assert(kOTilesPerWave == kRowBlocks * kDimTilesPerWave,
+                "O tiles per wave");
   static_assert(kKeys % 16 == 0 && kQueryRows % 16 == 0, "16-row WMMA tiles");
   static_assert(kKStepsPerWave * 8 / kSTiles == kWmmaKSteps, "k split");
-  static_assert(!kHeadMajor || kKeys == 16, "packed value tile width");
+  static_assert(!kHeadMajor || (kKeys == 16 && kWmmaKSteps == 16),
+                "the packed value layout is built for sixteen dimension tiles");
   static_assert(kWmmaKStride % 8 == 0 && kVtStride % 8 == 0,
                 "fragment rows must start on a 16-byte boundary");
   static_assert(kSoftmaxLanes * (kKeys / kSoftmaxLanes) == kKeys, "softmax");
@@ -182,7 +214,11 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
   const std::uint32_t pair_in_group = head_pair % (kGqa / kWmmaHeads);
   const std::uint32_t first_query_head =
       (kv_head * kGqa) + (pair_in_group * kWmmaHeads);
-  constexpr float attention_scale = 1.0F / 16.0F;
+  // Softmax scores scale by 1/sqrt(head_dim). Deriving it keeps Qwen3-Next's
+  // 256-element heads on the original 1/16 while giving the 128-element
+  // reranker heads 1/sqrt(128); a hardcoded 1/16 there would compress every
+  // attention logit by 0.707x and flatten the softmax.
+  const float attention_scale = 1.0F / std::sqrt(static_cast<float>(kHeadDim));
 
   // Row block -> (query head, 16-query sub-block of this block's rows).
   const auto row_block_head = [&](std::uint32_t rb) {
@@ -234,7 +270,7 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
 
   // This wave owns dim tiles `wave` and `wave + 8` for every row block, so both
   // halves of the head dimension stay evenly loaded.
-  v8f o_acc[kRowBlocks][2] = {};
+  v8f o_acc[kRowBlocks][kDimTilesPerWave] = {};
   // Each softmax row keeps the same four owner lanes across the key sweep.
   // Only the final statistics and each tile's rescale factor cross waves.
   float running_max = -INFINITY;
@@ -244,13 +280,22 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
       start_pos + static_cast<std::uint32_t>(batch_size);
   const std::uint32_t max_visible =
       min(context_end, start_pos + query_start + kQueryRows);
+  // A document-packed batch gives each row its own first key. The block starts
+  // its key sweep at the earliest of its rows' windows, rounded down to a whole
+  // key tile; keys a given row may not see are dropped by the softmax validity
+  // test below, and the rounding wastes at most one tile of reads per block.
+  const std::uint32_t sweep_begin =
+      row_key_begin != nullptr
+          ? (row_key_begin[query_start] & ~static_cast<std::uint32_t>(kKeys - 1))
+          : key_begin;
 
   // One key per lane for V, a 16-dim slice per thread. This costs a strided
   // global read but makes the transpose's LDS writes conflict-free, which is
   // worth 1.8x; a coalesced remapping was measured and is slower at depth.
-  constexpr std::uint32_t kVRegs = (kKeys * kHeadDim) / (256 * 8);
-  constexpr std::uint32_t kKRegs = (kKeys * (kHeadDim / 8)) / 256;
-  static_assert(kKRegs * 256 == kKeys * (kHeadDim / 8), "K stages evenly");
+  constexpr std::uint32_t kVRegs = (kKeys * kHeadDim) / (kWmmaThreads * 8);
+  constexpr std::uint32_t kKRegs = (kKeys * (kHeadDim / 8)) / kWmmaThreads;
+  static_assert(kKRegs * kWmmaThreads == kKeys * (kHeadDim / 8),
+                "K stages evenly");
   const std::uint32_t v_key = lane % kKeys;
   const std::uint32_t v_slice = (tid / kKeys) * (kVRegs * 8);
   constexpr std::size_t kv_stride = kHeadMajor ? kHeadDim : kKvWidth;
@@ -260,7 +305,8 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
   const auto* k_base = k_cache_f16 + head_offset;
 
   using ValueFragment = std::conditional_t<kHeadMajor, v16h, uint4>;
-  constexpr std::uint32_t kValueFragments = kHeadMajor ? 2 : kVRegs;
+  constexpr std::uint32_t kValueFragments =
+      kHeadMajor ? kDimTilesPerWave : kVRegs;
   const auto load_v = [&](std::uint32_t key_start, ValueFragment* dst) {
     if constexpr (kHeadMajor) {
       // Each wave consumes two dimension tiles. The temporary value layout
@@ -268,7 +314,7 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
       // transpose and barrier for every 16-key tile.
       const std::size_t padded = (context_end + 15u) & ~std::size_t{15};
 #pragma unroll
-      for (std::uint32_t t = 0; t < 2; ++t) {
+      for (std::uint32_t t = 0; t < kDimTilesPerWave; ++t) {
         const std::uint32_t dim = (wave + t * 8u) * 16u + sub;
         dst[t] = LoadFrag(
             v_cache_f16 +
@@ -292,7 +338,7 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
   const auto load_k = [&](std::uint32_t key_start, uint4* dst) {
 #pragma unroll
     for (std::uint32_t n = 0; n < kKRegs; ++n) {
-      const std::uint32_t idx = tid + (n * 256);
+      const std::uint32_t idx = tid + (n * kWmmaThreads);
       const std::uint32_t key_position = key_start + (idx / (kHeadDim / 8));
       const std::uint32_t d8 = (idx % (kHeadDim / 8)) * 8;
       dst[n] =
@@ -308,16 +354,16 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
   ValueFragment v_cur[kValueFragments];
   uint4 k_pre[kKRegs] = {};
   ValueFragment v_pre[kValueFragments] = {};
-  load_k(key_begin, k_cur);
-  load_v(key_begin, v_cur);
+  load_k(sweep_begin, k_cur);
+  load_v(sweep_begin, v_cur);
 
-  for (std::uint32_t key_start = key_begin; key_start < max_visible;
+  for (std::uint32_t key_start = sweep_begin; key_start < max_visible;
        key_start += kKeys) {
     // --- stage K from the registers the previous iteration prefetched
     __syncthreads();
 #pragma unroll
     for (std::uint32_t n = 0; n < kKRegs; ++n) {
-      const std::uint32_t idx = tid + (n * 256);
+      const std::uint32_t idx = tid + (n * kWmmaThreads);
       const std::uint32_t key_row = idx / (kHeadDim / 8);
       const std::uint32_t d8 = (idx % (kHeadDim / 8)) * 8;
       *reinterpret_cast<uint4*>(&kv_lds[(key_row * kWmmaKStride) + d8]) =
@@ -362,15 +408,18 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
       const std::uint32_t local_query =
           query_start + row_block_offset(rb) + row;
       const std::uint32_t absolute_query = start_pos + local_query;
+      const std::uint32_t row_begin =
+          row_key_begin != nullptr && local_query < batch_size
+              ? row_key_begin[local_query]
+              : 0u;
       float part_max = -INFINITY;
       float vals[kPerLane];
 #pragma unroll
       for (std::uint32_t m = 0; m < kPerLane; ++m) {
         const std::uint32_t col = (seg * kPerLane) + m;
         const std::uint32_t key_position = key_start + col;
-        const bool valid = local_query < batch_size &&
-                           key_position <= absolute_query &&
-                           key_position < context_end;
+        const bool valid = detail::WmmaKeyVisible(
+            key_position, absolute_query, context_end, row_begin);
         const std::uint32_t tile = ((col / 16) * kRowBlocks) + rb;
         vals[m] = valid ? (s_lds[0][tile][row][col % 16] +
                            s_lds[1][tile][row][col % 16])
@@ -415,7 +464,7 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
           scale[i] = row_scale[(rb * 16) + (2 * i) + half_id];
         }
 #pragma unroll
-        for (std::uint32_t t = 0; t < 2; ++t) {
+        for (std::uint32_t t = 0; t < kDimTilesPerWave; ++t) {
 #pragma unroll
           for (std::uint32_t i = 0; i < 8; ++i) {
             o_acc[rb][t][i] *= scale[i];
@@ -453,7 +502,8 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
     // The order is compile-time constant and both paths keep the same
     // arithmetic.
 #pragma unroll
-    for (std::uint32_t outer = 0; outer < (kHeadMajor ? kRowBlocks : 2);
+    for (std::uint32_t outer = 0; outer < (kHeadMajor ? kRowBlocks
+                                                     : kDimTilesPerWave);
          ++outer) {
       float scale[8];
       if constexpr (kHeadMajor) {
@@ -462,8 +512,8 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
           scale[i] = row_scale[outer * 16 + 2 * i + half_id];
       }
 #pragma unroll
-      for (std::uint32_t inner = 0; inner < (kHeadMajor ? 2 : kRowBlocks);
-           ++inner) {
+      for (std::uint32_t inner = 0;
+           inner < (kHeadMajor ? kDimTilesPerWave : kRowBlocks); ++inner) {
         const std::uint32_t rb = kHeadMajor ? outer : inner;
         const std::uint32_t t = kHeadMajor ? inner : outer;
         const std::uint32_t dim_tile = wave + t * 8;
@@ -559,7 +609,7 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
     const std::uint32_t query_head = row_block_head(rb);
     const std::uint32_t row_offset = row_block_offset(rb);
 #pragma unroll
-    for (std::uint32_t t = 0; t < 2; ++t) {
+    for (std::uint32_t t = 0; t < kDimTilesPerWave; ++t) {
       const std::uint32_t dim_tile = wave + (t * 8);
 #pragma unroll
       for (std::uint32_t i = 0; i < 8; ++i) {
@@ -600,13 +650,16 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
 
 // FFN scratch is idle during attention. Keep K head-major and transpose each
 // 16-key V tile into the layout consumed by WMMA. Persistent KV is unchanged.
+template <class Shape>
 __global__ void PackAttentionHeads(const __half* keys, const __half* values,
                                    __half* packed_keys, __half* packed_values,
                                    std::uint32_t length) {
+  constexpr std::uint32_t kHeadDim = Shape::kHeadDim;
+  constexpr std::uint32_t kKvHeads = Shape::kKvHeads;
   __shared__ __half tile[16][kHeadDim + 8];
   // Adjacent blocks read adjacent heads of the same source token tile.
   const std::uint32_t head = blockIdx.x, base = blockIdx.y * 16;
-  for (std::uint32_t i = threadIdx.x; i < 16 * kHeadDim / 8; i += 256) {
+  for (std::uint32_t i = threadIdx.x; i < 16 * kHeadDim / 8; i += kWmmaThreads) {
     const std::uint32_t key = i / (kHeadDim / 8);
     const std::uint32_t dim = (i % (kHeadDim / 8)) * 8;
     uint4 value = make_uint4(0, 0, 0, 0);
@@ -625,7 +678,7 @@ __global__ void PackAttentionHeads(const __half* keys, const __half* values,
   }
   __syncthreads();
   const std::size_t padded = (length + 15u) & ~std::size_t{15};
-  for (std::uint32_t i = threadIdx.x; i < 16 * kHeadDim / 8; i += 256) {
+  for (std::uint32_t i = threadIdx.x; i < 16 * kHeadDim / 8; i += kWmmaThreads) {
     const std::uint32_t dim = i / 2, key = (i % 2) * 8;
     union {
       uint4 packed;
@@ -641,31 +694,62 @@ __global__ void PackAttentionHeads(const __half* keys, const __half* values,
   }
 }
 
-bool LaunchQwenWmmaAttention(
-    const float* q, const float* k, const float* v, const float* gate,
-    float* k_cache, float* v_cache, void* k_cache_f16, void* v_cache_f16,
-    float* out_context, std::uint32_t layer_idx, std::uint32_t start_pos,
-    std::size_t batch_size, std::uint32_t max_context, std::uint32_t num_heads,
-    std::uint32_t num_kv_heads, std::uint32_t head_dim, hipStream_t stream,
-    float* lse_out, std::uint32_t key_begin, bool skip_kv_write,
-    std::span<float> packed_k_workspace, std::span<float> packed_v_workspace,
-    std::size_t first_query) {
-  const detail::AttentionSupportParams support_params{
-      .batch_size = batch_size,
-      .start_pos = start_pos,
-      .max_context = max_context,
-      .num_heads = num_heads,
-      .num_kv_heads = num_kv_heads,
-      .head_dim = head_dim,
-      .has_k_cache_f16 = k_cache_f16 != nullptr,
-      .has_v_cache_f16 = v_cache_f16 != nullptr,
-  };
-  if (!detail::IsTiledAttentionSupported(support_params) ||
-      first_query >= batch_size || first_query % kWmmaQueryRows != 0) {
+// Everything one shape's launch needs, so the per-shape body is written once and
+// the dispatch over the shape table stays one expression.
+struct WmmaLaunchArgs {
+  const float* q;
+  const float* k;
+  const float* v;
+  const float* gate;
+  float* k_cache;
+  float* v_cache;
+  __half* k_cache_f16;
+  __half* v_cache_f16;
+  float* out_context;
+  std::uint32_t layer_idx;
+  std::uint32_t start_pos;
+  std::size_t batch_size;
+  std::uint32_t max_context;
+  std::uint32_t num_heads;
+  std::uint32_t num_kv_heads;
+  std::uint32_t head_dim;
+  hipStream_t stream;
+  float* lse_out;
+  std::uint32_t key_begin;
+  bool skip_kv_write;
+  std::span<float> packed_k_workspace;
+  std::span<float> packed_v_workspace;
+  std::size_t first_query;
+  const std::uint32_t* row_key_begin;
+};
+
+// Launches through the one instantiation built for kShape and reports false for
+// every other geometry, so the caller keeps its fallback. The static_assert is
+// the tie between the shape table and its instantiations: a table entry the tile
+// cannot be built for is a compile error, not a silent runtime miss.
+template <detail::WmmaAttentionShape kShape>
+[[nodiscard]] bool LaunchWmmaShape(const WmmaLaunchArgs& args) {
+  static_assert(detail::WmmaShapeIsInstantiable(kShape),
+                "every geometry on kWmmaAttentionShapes must satisfy the tile's "
+                "tiling");
+  if (args.num_heads != kShape.num_heads ||
+      args.num_kv_heads != kShape.num_kv_heads ||
+      args.head_dim != kShape.head_dim) {
     return false;
   }
+  using Shape =
+      WmmaShape<kShape.num_heads, kShape.num_kv_heads, kShape.head_dim>;
+  constexpr std::uint32_t kHeadDim = Shape::kHeadDim;
+  constexpr std::uint32_t kKvHeads = Shape::kKvHeads;
+  constexpr std::uint32_t kGqa = Shape::kGqa;
+  constexpr std::uint32_t kKvWidth = Shape::kKvWidth;
+  const auto& [q, k, v, gate, k_cache, v_cache, k_cache_f16, v_cache_f16,
+               out_context, layer_idx, start_pos, batch_size, max_context,
+               num_heads, num_kv_heads, head_dim, stream, lse_out, key_begin,
+               skip_kv_write, packed_k_workspace, packed_v_workspace,
+               first_query, row_key_begin] = args;
 
-  constexpr std::size_t block_size = 256;
+  constexpr std::size_t block_size = kWmmaThreads;
   const std::size_t layer_cache_offset =
       static_cast<std::size_t>(layer_idx) * max_context * kKvWidth;
   auto* layer_k = static_cast<__half*>(k_cache_f16) + layer_cache_offset;
@@ -707,33 +791,109 @@ bool LaunchQwenWmmaAttention(
   // and speculative commit replays retain the canonical cache directly.
   // Reuse the same workspace for bounded groups at depths where all four
   // heads no longer fit; every head keeps its original key order.
-  if (batch_size >= 1024 && heads_per_group != 0 && key_begin < length &&
-      key_begin % kWmmaKeys == 0) {
-    auto* packed_k = reinterpret_cast<__half*>(packed_k_workspace.data());
-    auto* packed_v = reinterpret_cast<__half*>(packed_v_workspace.data());
-    for (std::uint32_t first = 0; first < kKvHeads; first += heads_per_group) {
-      const auto heads = std::min(heads_per_group, kKvHeads - first);
-      const std::size_t query_offset =
-          static_cast<std::size_t>(first) * kGqa * kHeadDim;
-      PackAttentionHeads<<<dim3(heads, (length + 15u) / 16u), block_size, 0,
-                           stream>>>(layer_k + first * kHeadDim,
-                                     layer_v + first * kHeadDim, packed_k,
-                                     packed_v, length);
-      const dim3 group_grid(grid.x, heads * (kGqa / kWmmaHeads));
-      WmmaCausalAttention<kWmmaQueryRows, kWmmaKeys, true>
-          <<<group_grid, block_size, 0, stream>>>(
-              q + query_offset, gate ? gate + query_offset : nullptr, packed_k,
-              packed_v, out_context + query_offset, start_pos, batch_size,
-              lse_out ? lse_out + first * kGqa * batch_size : nullptr,
-              key_begin, static_cast<std::uint32_t>(first_query));
+  // The packed head-major layout is compiled for sixteen dimension tiles, so a
+  // narrower head reads the canonical FP16 cache directly instead.
+  if constexpr (Shape::kKSteps == 16) {
+    if (batch_size >= 1024 && heads_per_group != 0 && key_begin < length &&
+        key_begin % kWmmaKeys == 0) {
+      auto* packed_k = reinterpret_cast<__half*>(packed_k_workspace.data());
+      auto* packed_v = reinterpret_cast<__half*>(packed_v_workspace.data());
+      for (std::uint32_t first = 0; first < kKvHeads; first += heads_per_group) {
+        const auto heads = std::min(heads_per_group, kKvHeads - first);
+        const std::size_t query_offset =
+            static_cast<std::size_t>(first) * kGqa * kHeadDim;
+        PackAttentionHeads<Shape><<<dim3(heads, (length + 15u) / 16u),
+                                     block_size, 0, stream>>>(
+            layer_k + first * kHeadDim, layer_v + first * kHeadDim, packed_k,
+            packed_v, length);
+        const dim3 group_grid(grid.x, heads * (kGqa / kWmmaHeads));
+        // The counter counts attention launches only, never the KV pack that
+        // feeds it, so a caller can pin it to one per layer.
+        g_wmma_attention_launches.fetch_add(1, std::memory_order_relaxed);
+        WmmaCausalAttention<Shape, kWmmaQueryRows, kWmmaKeys, true>
+            <<<group_grid, block_size, 0, stream>>>(
+                q + query_offset, gate ? gate + query_offset : nullptr, packed_k,
+                packed_v, out_context + query_offset, start_pos, batch_size,
+                lse_out ? lse_out + first * kGqa * batch_size : nullptr,
+                key_begin, static_cast<std::uint32_t>(first_query),
+                row_key_begin);
+      }
+      return true;
     }
-    return true;
   }
-  WmmaCausalAttention<kWmmaQueryRows, kWmmaKeys>
+  g_wmma_attention_launches.fetch_add(1, std::memory_order_relaxed);
+  WmmaCausalAttention<Shape, kWmmaQueryRows, kWmmaKeys>
       <<<grid, block_size, 0, stream>>>(
           q, gate, layer_k, layer_v, out_context, start_pos, batch_size,
-          lse_out, key_begin, static_cast<std::uint32_t>(first_query));
+          lse_out, key_begin, static_cast<std::uint32_t>(first_query),
+          row_key_begin);
   return true;
+}
+
+// Tries every instantiation the shape table declares, in table order. The
+// matching geometry launches; the others return false without emitting work, so
+// adding a row to the table adds an instantiation here by construction.
+template <std::size_t... kIndexes>
+[[nodiscard]] bool LaunchWmmaTable(const WmmaLaunchArgs& args,
+                                   std::index_sequence<kIndexes...>) {
+  return (LaunchWmmaShape<detail::kWmmaAttentionShapes[kIndexes]>(args) || ...);
+}
+
+bool LaunchQwenWmmaAttention(
+    const float* q, const float* k, const float* v, const float* gate,
+    float* k_cache, float* v_cache, void* k_cache_f16, void* v_cache_f16,
+    float* out_context, std::uint32_t layer_idx, std::uint32_t start_pos,
+    std::size_t batch_size, std::uint32_t max_context, std::uint32_t num_heads,
+    std::uint32_t num_kv_heads, std::uint32_t head_dim, hipStream_t stream,
+    float* lse_out, std::uint32_t key_begin, bool skip_kv_write,
+    std::span<float> packed_k_workspace, std::span<float> packed_v_workspace,
+    std::size_t first_query, const std::uint32_t* row_key_begin) {
+  const detail::AttentionSupportParams support_params{
+      .batch_size = batch_size,
+      .start_pos = start_pos,
+      .max_context = max_context,
+      .num_heads = num_heads,
+      .num_kv_heads = num_kv_heads,
+      .head_dim = head_dim,
+      .has_k_cache_f16 = k_cache_f16 != nullptr,
+      .has_v_cache_f16 = v_cache_f16 != nullptr,
+  };
+  if (!detail::IsWmmaAttentionSupported(support_params) ||
+      first_query >= batch_size || first_query % kWmmaQueryRows != 0) {
+    return false;
+  }
+  const WmmaLaunchArgs args{
+      .q = q,
+      .k = k,
+      .v = v,
+      .gate = gate,
+      .k_cache = k_cache,
+      .v_cache = v_cache,
+      .k_cache_f16 = static_cast<__half*>(k_cache_f16),
+      .v_cache_f16 = static_cast<__half*>(v_cache_f16),
+      .out_context = out_context,
+      .layer_idx = layer_idx,
+      .start_pos = start_pos,
+      .batch_size = batch_size,
+      .max_context = max_context,
+      .num_heads = num_heads,
+      .num_kv_heads = num_kv_heads,
+      .head_dim = head_dim,
+      .stream = stream,
+      .lse_out = lse_out,
+      .key_begin = key_begin,
+      .skip_kv_write = skip_kv_write,
+      .packed_k_workspace = packed_k_workspace,
+      .packed_v_workspace = packed_v_workspace,
+      .first_query = first_query,
+      .row_key_begin = row_key_begin,
+  };
+  return LaunchWmmaTable(
+      args, std::make_index_sequence<detail::kWmmaAttentionShapeCount>{});
+}
+
+std::uint64_t WmmaAttentionLaunchCount() {
+  return g_wmma_attention_launches.load(std::memory_order_relaxed);
 }
 
 }  // namespace gufo::hip

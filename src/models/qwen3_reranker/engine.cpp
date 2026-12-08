@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "src/models/qwen3_reranker/hip/kernels.hpp"
+#include "src/runtime/hip/device_error.hpp"
 
 namespace gufo::models::qwen3_reranker {
 namespace {
@@ -27,38 +28,18 @@ constexpr int kLdQ =
     2048 + 64;  // k = heads * head_dim (O input, attention context)
 constexpr int kLdI = 3072 + 64;  // k = intermediate (down input)
 
-// HIP errors that leave the device or its context unusable (sticky faults,
-// device gone). The runner reports them as kDeviceLost so the host marks the
-// service lost; every other HIP error is an ordinary kFailed.
-bool IsDeviceLoss(hipError_t e) {
-  switch (e) {
-    case hipErrorNoDevice:
-    case hipErrorDeinitialized:
-    case hipErrorECCNotCorrectable:
-    case hipErrorIllegalAddress:
-    case hipErrorLaunchFailure:
-    case hipErrorLaunchTimeOut:
-    case hipErrorAssert:
-    case hipErrorContextIsDestroyed:
-      return true;
-    default:
-      return false;
-  }
-}
-
-struct DeviceError : std::runtime_error {
-  DeviceError(const std::string& what, bool lost_device)
-      : std::runtime_error(what), lost(lost_device) {}
-  bool lost;
-};
-
-#define QRR_HIP(expr)                                                      \
-  do {                                                                     \
-    const hipError_t e_ = (expr);                                          \
-    if (e_ != hipSuccess) {                                                \
-      throw DeviceError(std::string(#expr) + ": " + hipGetErrorString(e_), \
-                        IsDeviceLoss(e_));                                 \
-    }                                                                      \
+// A checked HIP failure throws gufo::hip::DeviceError, whose `lost` bit (from
+// IsDeviceLoss) tells the runner below whether the device or its context
+// survives: a loss is reported as kDeviceLost so the host marks the service
+// lost, and every other HIP error stays an ordinary failure of one request.
+#define QRR_HIP(expr)                                        \
+  do {                                                       \
+    const hipError_t e_ = (expr);                            \
+    if (e_ != hipSuccess) {                                  \
+      throw ::gufo::hip::DeviceError(                        \
+          std::string(#expr) + ": " + hipGetErrorString(e_), \
+          ::gufo::hip::IsDeviceLoss(e_));                    \
+    }                                                        \
   } while (0)
 
 template<typename T>
@@ -726,7 +707,7 @@ Status Engine::Score(const std::vector<std::vector<std::int32_t>>& seqs,
       i = j;
     }
     return Status::kOk;
-  } catch (const DeviceError& e) {
+  } catch (const gufo::hip::DeviceError& e) {
     if (err)
       *err = e.what();
     return e.lost ? Status::kDeviceLost : Status::kFailed;

@@ -184,6 +184,7 @@ src/runtime/hip/detail/dispatch_telemetry.hpp
 src/runtime/hip/detail/gemv_dispatcher.hpp
 src/runtime/hip/detail/hip_graph_decode_executor.hpp
 src/runtime/hip/detail/hipblaslt_plan_database.hpp
+src/runtime/hip/device_error.hpp
 src/runtime/hip/expert_stream/store.hpp
 src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp

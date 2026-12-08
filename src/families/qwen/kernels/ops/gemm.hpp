@@ -31,7 +31,32 @@ struct HipblasLtGemmOptions {
   std::string plan_database_path;
   std::size_t tuning_workspace_bytes{0};
   bool ignore_environment{false};
+  /// Names this instance in a dispatch-refusal log line. A rerank server runs
+  /// two of them (the arena's, and the hipBLAS fall-through singleton), so the
+  /// refusing object has to be identifiable in the telemetry.
+  std::string instance{"global"};
 };
+
+/// Why a BF16 GEMM was refused before `hipblasLtMatmul` could be handed the
+/// pointers and scratch the kernel dereferences. A refusal is survivable: the
+/// caller takes the hipBLAS fall-through instead of faulting the device and
+/// taking the process with it (`exit_status=75 device_lost_shutdown`).
+enum class HipblasGemmRefusal : int {
+  kNullInput = 0,
+  kWorkspaceTooSmall,
+  kNullWorkspace,
+  kCount,
+};
+
+/// Counts one refusal and logs it rate-limited: the first of each reason, then
+/// one per `kHipblasGemmRefusalLogInterval`. Process-wide, because the fall-
+/// through singleton re-enters `RunBf16` with the same arguments and both
+/// refusals belong to one request.
+void NoteHipblasGemmRefusal(HipblasGemmRefusal reason,
+                            const std::string& instance, std::size_t rows,
+                            std::size_t m, std::size_t k,
+                            std::int64_t algorithm_id);
+std::uint64_t HipblasGemmRefusals(HipblasGemmRefusal reason);
 
 struct HipblasLtTuningOptions {
   std::uint32_t warmup{2};
@@ -88,6 +113,16 @@ private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+/// Process-wide hipBLASLt plan-cache telemetry. A resolution is a shape that
+/// went through Tensile algorithm selection; a cache hit is a dispatch served
+/// from an installed plan. Both count every `HipblasLtGemm` instance in the
+/// process, so a test that wants per-instance numbers owns exactly one.
+std::uint64_t HipblasLtPlanResolutions();
+std::uint64_t HipblasLtPlanCacheHits();
+
+std::uint64_t HipblasLtPlanShapeReuses();
+void ResetHipblasLtPlanCounters();
 
 /// Computes Matrix-Vector Multiplication: y = A * x
 /// Supports both F32 and BF16 weights A

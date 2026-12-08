@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 #include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
@@ -79,8 +80,8 @@ __global__ void BatchedAttentionKernel(
     const __half* __restrict__ v_cache_f16, float* __restrict__ out_context,
     hip_bfloat16* __restrict__ out_context_bf16, std::uint32_t layer_idx,
     std::uint32_t start_pos, std::size_t batch_size, std::uint32_t max_context,
-    std::uint32_t num_heads, std::uint32_t num_kv_heads,
-    std::uint32_t head_dim) {
+    std::uint32_t num_heads, std::uint32_t num_kv_heads, std::uint32_t head_dim,
+    const std::uint32_t* __restrict__ row_key_begin) {
   const std::uint32_t h = blockIdx.x;
   const std::uint32_t t = blockIdx.y;
   if (h >= num_heads || t >= batch_size) {
@@ -97,8 +98,13 @@ __global__ void BatchedAttentionKernel(
   __shared__ float s_scratch[256];
   extern __shared__ float s_scores[];
 
-  const std::uint32_t cur_pos = start_pos + static_cast<std::uint32_t>(t);
-  const std::size_t seq_len = static_cast<std::size_t>(cur_pos) + 1;
+  // A packed forward gives each row its own document window: the keys start at
+  // the row its document begins at, and the score row holds only the visible
+  // keys, indexed from key_lo. Without the array the window is the whole
+  // causal prefix, which is the unpacked behavior.
+  const std::size_t key_lo = row_key_begin != nullptr ? row_key_begin[t] : 0;
+  const std::size_t seq_len =
+      static_cast<std::size_t>(start_pos) + t + 1 - key_lo;
   const float* q_h =
       q + (t * num_heads * head_dim) + (static_cast<std::size_t>(h) * head_dim);
 
@@ -110,13 +116,14 @@ __global__ void BatchedAttentionKernel(
     const std::size_t wave_id = tid >> 5U;
     const std::size_t waves_per_block = blockDim.x >> 5U;
     for (std::size_t p = wave_id; p < seq_len; p += waves_per_block) {
+      const std::size_t key = key_lo + p;
       const std::size_t p_offset =
           (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_h) *
                 max_context +
-            p) *
+            key) *
            head_dim);
       const std::size_t p_offset_f16 =
-          ((static_cast<std::size_t>(layer_idx) * max_context + p) * kv_width) +
+          ((static_cast<std::size_t>(layer_idx) * max_context + key) * kv_width) +
           (static_cast<std::size_t>(kv_h) * head_dim);
       const auto* k_p_vec =
           use_f16_cache ? nullptr
@@ -140,13 +147,14 @@ __global__ void BatchedAttentionKernel(
     }
   } else {
     for (std::size_t p = tid; p < seq_len; p += blockDim.x) {
+      const std::size_t key = key_lo + p;
       const std::size_t p_offset =
           (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_h) *
                 max_context +
-            p) *
+            key) *
            head_dim);
       const std::size_t p_offset_f16 =
-          ((static_cast<std::size_t>(layer_idx) * max_context + p) * kv_width) +
+          ((static_cast<std::size_t>(layer_idx) * max_context + key) * kv_width) +
           (static_cast<std::size_t>(kv_h) * head_dim);
       const auto* k_p_vec =
           use_f16_cache ? nullptr
@@ -208,14 +216,15 @@ __global__ void BatchedAttentionKernel(
   if (tid < head_dim) {
     float ctx = 0.0F;
     for (std::size_t p = 0; p < seq_len; ++p) {
+      const std::size_t key = key_lo + p;
       const std::size_t p_offset =
           (((static_cast<std::size_t>(layer_idx) * num_kv_heads + kv_h) *
                 max_context +
-            p) *
+            key) *
            head_dim);
       if (use_f16_cache) {
         const std::size_t p_offset_f16 =
-            ((static_cast<std::size_t>(layer_idx) * max_context + p) *
+            ((static_cast<std::size_t>(layer_idx) * max_context + key) *
              kv_width) +
             (static_cast<std::size_t>(kv_h) * head_dim);
         ctx += s_scores[p] * __half2float(v_cache_f16[p_offset_f16 + tid]);
@@ -234,7 +243,9 @@ __global__ void BatchedAttentionKernel(
     const std::size_t out_index = (t * num_heads * head_dim) +
                                   (static_cast<std::size_t>(h) * head_dim) +
                                   tid;
-    out_context[out_index] = ctx;
+    if (out_context != nullptr) {
+      out_context[out_index] = ctx;
+    }
     if (out_context_bf16 != nullptr) {
       out_context_bf16[out_index] = hip_bfloat16(ctx);
     }
@@ -249,14 +260,37 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             std::uint32_t max_context, std::uint32_t num_heads,
                             std::uint32_t num_kv_heads, std::uint32_t head_dim,
                             hipStream_t stream, bool skip_kv_write,
-                            void* out_context_bf16) {
+                            void* out_context_bf16,
+                            const std::uint32_t* row_key_begin,
+                            std::size_t max_score_window) {
+  // Under a pack the longest score row is the longest document, not the whole
+  // packed batch, so the LDS budget is sized by the caller's window. A pack
+  // with no window would size the budget at the whole pack and could under-
+  // allocate it, so the packed route demands the caller's real longest row.
+  if (row_key_begin != nullptr && max_score_window == 0)
+    throw std::invalid_argument(
+        "a document-packed batch must state its longest document as "
+        "max_score_window");
   const std::size_t max_seq_len =
-      static_cast<std::size_t>(start_pos) + batch_size;
+      row_key_begin != nullptr
+          ? max_score_window
+          : static_cast<std::size_t>(start_pos) + batch_size;
   const bool online = !detail::BatchedAttentionScoresFitLds(max_seq_len);
   if (online && (head_dim != 256 || num_heads == 0 || num_kv_heads == 0 ||
                  num_heads % num_kv_heads != 0))
     throw std::invalid_argument(
         "long batched attention requires 256-element GQA heads");
+  // The online fallback reads each query's whole causal prefix, so it cannot
+  // honour a packed batch's per-document key window: it would attend across a
+  // document boundary and return plausible scores for the wrong text.
+  if (online && row_key_begin != nullptr)
+    throw std::invalid_argument(
+        "a document-packed batch longer than the " +
+        std::to_string(detail::kBatchedAttentionLdsScoreLimit) +
+        " key LDS limit cannot use the online fallback, which reads the whole "
+        "causal prefix instead of each document's own window (longest "
+        "document: " +
+        std::to_string(max_seq_len) + " keys)");
   const dim3 kv_grid(num_kv_heads, static_cast<unsigned int>(batch_size));
   if (!skip_kv_write) {
     WriteBatchedKVCacheKernel<<<kv_grid, 256, 0, stream>>>(
@@ -266,6 +300,12 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
   }
 
   if (online) {
+    // The online fallback composes its BF16 output from the FP32 context it
+    // always writes, so a BF16-only caller has nowhere to read from.
+    if (out_context == nullptr && out_context_bf16 != nullptr)
+      throw std::invalid_argument(
+          "batched attention cannot write BF16-only output on the online "
+          "fallback; that path converts its FP32 context in a second launch");
     // The FP32 reference layout cannot use the FP16 tiled kernels. Reuse
     // scalar online arithmetic without context-sized LDS or new scratch.
     LaunchCausalDecodeAttention(q, gate, k_cache, v_cache, k_cache_f16,
@@ -283,7 +323,8 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
       q, gate, k_cache, v_cache, static_cast<const __half*>(k_cache_f16),
       static_cast<const __half*>(v_cache_f16), out_context,
       static_cast<hip_bfloat16*>(out_context_bf16), layer_idx, start_pos,
-      batch_size, max_context, num_heads, num_kv_heads, head_dim);
+      batch_size, max_context, num_heads, num_kv_heads, head_dim,
+      row_key_begin);
 }
 
 __global__ void CausalSoftmaxKernel(float* __restrict__ scores,

@@ -29,7 +29,8 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
     std::uint32_t start_pos, std::size_t batch_size, std::uint32_t max_context,
     std::uint32_t num_heads, std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps,
-    const models::qwen::vision::DeviceRope* rope) {
+    const models::qwen::vision::DeviceRope* rope,
+    const std::uint32_t* __restrict__ row_key_begin) {
   const std::size_t b = blockIdx.y;
   const std::uint32_t block = blockIdx.x;
   const std::size_t tid = threadIdx.x;
@@ -39,6 +40,10 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
 
   const std::uint32_t half_rot = rotary_dim / 2;
   const std::uint32_t cur_pos = start_pos + static_cast<std::uint32_t>(b);
+  // Packed documents each start at position zero, while the KV cache row stays
+  // the absolute packed row, so the RoPE position is a separate value.
+  const std::uint32_t rope_pos =
+      row_key_begin != nullptr ? cur_pos - row_key_begin[b] : cur_pos;
   __shared__ float s_norm[256];
 
   const std::size_t head_total = static_cast<std::size_t>(num_heads) * head_dim;
@@ -81,7 +86,7 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
           static_cast<float>(2 * p) / static_cast<float>(rotary_dim);
       const float inv_freq = 1.0F / powf(rope_theta, exponent);
       const float angle =
-          models::qwen::vision::RopePosition(rope, cur_pos, p) * inv_freq;
+          models::qwen::vision::RopePosition(rope, rope_pos, p) * inv_freq;
       const float cos_val = cosf(angle);
       const float sin_val = sinf(angle);
       q_out[head_base + p] = (q0 * cos_val) - (q1 * sin_val);
@@ -141,7 +146,7 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
         static_cast<float>(2 * p) / static_cast<float>(rotary_dim);
     const float inv_freq = 1.0F / powf(rope_theta, exponent);
     const float angle =
-        models::qwen::vision::RopePosition(rope, cur_pos, p) * inv_freq;
+        models::qwen::vision::RopePosition(rope, rope_pos, p) * inv_freq;
     const float cos_val = cosf(angle);
     const float sin_val = sinf(angle);
     const float k0_rot = (k0 * cos_val) - (k1 * sin_val);
@@ -187,14 +192,15 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps, hipStream_t stream,
-    const models::qwen::vision::DeviceRope* rope) {
+    const models::qwen::vision::DeviceRope* rope,
+    const std::uint32_t* row_key_begin) {
   const dim3 grid(num_heads + num_kv_heads,
                   static_cast<unsigned int>(batch_size));
   BatchedFusedQKNormRoPEKvWriteKernel<<<grid, 256, 0, stream>>>(
       q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
       static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
       layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
-      head_dim, rotary_dim, rope_theta, eps, rope);
+      head_dim, rotary_dim, rope_theta, eps, rope, row_key_begin);
 }
 
 __global__ void BatchedRoPEKernel(
