@@ -1537,7 +1537,8 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
        l.router.type == GgmlType::kBF16) &&
       RouterFused(l.router.data, SmallType(l.router.type), x, s_.router, s_.ids,
                   s_.weights, n_tokens, l.router.rows, l.router.cols,
-                  c.num_experts, used, router_fused_state_, stream_);
+                  c.num_experts, used, router_fused_state_, stream_,
+                  s_.expert_counts);
   if (!fused) {
     if (!Dense(l.router, x, s_.router, n_tokens, error_msg)) {
       return false;
@@ -1551,8 +1552,10 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   // pass's values, a stale sum can push pad_total past the map carve and
   // RoutedPadBoundsKernel's padding blank would write -1 sentinels outside
   // the maps into adjacent state. The download contract below is unchanged.
-  ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
-               stream_);
+  // The fused router counted them already.
+  if (!fused)
+    ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
+                 stream_);
   if (ExpertMatrixRows(n_tokens)) {
     counts_tokens_ = n_tokens;
     if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
