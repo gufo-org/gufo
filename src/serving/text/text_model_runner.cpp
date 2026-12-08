@@ -1644,11 +1644,18 @@ TextRunnerPool::Request::CommitMetrics TextRunnerPool::Request::Commit() {
   impl_->CapturePromptSnapshot();
   auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
   state.SetCancellationCheck({});
-  if (!impl_->runner->Descriptor().capabilities.prefix_reuse ||
-      !impl_->lease->capturing()) {
+  if (!impl_->runner->Descriptor().capabilities.prefix_reuse) {
     impl_->lease->Invalidate();
     impl_.reset();
     return {};
+  }
+  if (!impl_->lease->capturing()) {
+    // A read-only request keeps nothing, but still reports what it reused.
+    CommitMetrics metrics;
+    metrics.component_cache = component_cache_metrics();
+    impl_->lease->Invalidate();
+    impl_.reset();
+    return metrics;
   }
   std::vector<ContinuationToken> checkpoint = impl_->prompt;
   checkpoint.insert(checkpoint.end(), impl_->generated.begin(),
@@ -1697,9 +1704,15 @@ TextRunnerPool::Request::Cancel() noexcept {
     auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
     state.SetCancellationCheck({});
     const auto capabilities = impl_->runner->Descriptor().capabilities;
-    if (!capabilities.prefix_reuse || !impl_->lease->capturing()) {
+    if (!capabilities.prefix_reuse) {
       Invalidate();
       return {};
+    }
+    if (!impl_->lease->capturing()) {
+      CommitMetrics metrics;
+      metrics.component_cache = component_cache_metrics();
+      Invalidate();
+      return metrics;
     }
     std::vector<ContinuationToken> checkpoint;
     if (impl_->state_reusable &&

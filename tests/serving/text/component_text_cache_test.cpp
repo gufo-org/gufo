@@ -3174,7 +3174,8 @@ void UncapturedRequestReusesWithoutCapturing() {
     Prefill(cancelled);
     const auto cancel_commit = cancelled.Cancel();
     assert(cancel_commit.snapshot_bytes == 0 &&
-           cancel_commit.disk_queued_bytes == 0);
+           cancel_commit.disk_queued_bytes == 0 &&
+           cancel_commit.component_cache);
     assert(pool.CachedPrefixTokens(unseen, nullptr) == 0);
   }
   const auto persisted_bytes = ManagedBytes(directory);
@@ -3191,6 +3192,11 @@ void UncapturedRequestReusesWithoutCapturing() {
     (void)Generate(disk_reader);
     const auto commit = disk_reader.Commit();
     assert(commit.snapshot_bytes == 0 && commit.disk_queued_bytes == 0);
+    // The response still reports what the read-only request reused.
+    assert(commit.component_cache &&
+           commit.component_cache->selected == prefix.size() &&
+           commit.component_cache->restored_bytes > 0 &&
+           commit.component_cache->captures == 0);
     assert(pool.CachedPrefixTokens(turn_a, nullptr) == prefix.size());
     // Neither the restored prefix nor the new suffix was captured into RAM.
     auto disk_reader_again = acquire(pool, turn_a, false);
