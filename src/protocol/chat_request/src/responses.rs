@@ -17,8 +17,8 @@ use crate::tool_choice::parse_tool_controls;
 use gufo_json::access::{member_str, non_null};
 use gufo_json::{Numbers, Object, Value};
 
-/// `cache_prompt`, `cache_persist` and `return_progress`: null keeps the
-/// default.
+/// `cache_prompt`, `cache_persist`, `cache_capture` and `return_progress`:
+/// null keeps the default.
 fn flag(body: &Value, key: &str, code: &'static str) -> Outcome<Option<bool>> {
     match non_null(body, key) {
         None => Ok(None),

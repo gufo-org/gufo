@@ -994,21 +994,21 @@ prefix. `null` keeps the default, `true`. Responses echo the applied value as
 a top-level `cache_persist`; see [the server guide](../server.md).
 
 `cache_capture: false` on the same endpoints makes a request read-only with
-respect to the cache: it still restores matching RAM or disk checkpoints
-when `cache_prompt` is `true`, but captures no prompt, grid, shared-prefix or
+respect to the cache: it still restores matching RAM or disk checkpoints when
+`cache_prompt` is `true`, but captures no prompt, grid, shared-prefix or
 frontier checkpoints in RAM or on disk, does not split prefill passes for
 intermediate checkpoints, and releases its session state on completion or
 cancellation without indexing a live frontier. Continuing another session's
 idle live frontier in place would discard it on release, so the request takes
 another slot and recomputes whatever no RAM or disk checkpoint covers. With
-shared session state it first reclaims other sessions' state while that
-frontier stays pinned. It still takes a slot, so it can evict the coldest
-idle frontier like any other request; when that is the frontier it matched,
-or the reclaim cannot make room now (busy tails, disk writes in flight), it
-continues that frontier in place instead of recomputing it. It can still wait behind a
-capturing peer's shared-prefix checkpoint, which that peer captures, and
-restoring a checkpoint refreshes its recency. Decoded images are cached as
-usual. `null` keeps the default, `true`.
+shared session state it first reclaims only state that can go now, tails and
+idle frontiers no disk write still reads, while that frontier stays pinned. It
+still takes a slot, so it can evict the coldest idle frontier like any other
+request; when that is the frontier it matched, or that state cannot make room,
+it continues that frontier in place instead of recomputing it. It can still
+wait behind a capturing peer's shared-prefix checkpoint, which that peer
+captures, and restoring a checkpoint refreshes its recency. Decoded images are
+cached as usual. `null` keeps the default, `true`.
 
 ## Observing it
 
