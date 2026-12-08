@@ -29,16 +29,31 @@ dominates; no substantial whole-model gain is claimed.
 See [quality](QUALITY.md) and the
 [measurement record](artifacts/native-convolution.json).
 
-## Concurrent HTTP
+## Concurrent HTTP and live transcription
 
-| C | Current latency / throughput |
-| ---: | --- |
-| 1 | See the resident control above; HTTP adds transport overhead. |
-| 2 / 4 / 6 / 8 | TODO: refresh after chunk-level admission changes. |
+Matched alternating `release` measurements on `gfx1151` (`Qwen3-ASR-1.7B`, BF16,
+10 s `clear-english-voice.wav`, `--context 1024`, `max_tokens = 512`):
 
-GPU work remains serialized between chunks. CPU frontend preparation can overlap
-for two requests, and long recordings yield device admission between chunks.
-File SSE and committed Realtime utterances preserve buffered transcript output.
+| C | Wall time | Aggregate speed | Speedup vs serialized | Extra GTT peak / idle |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 608.0 ms | 16.45x RT | 1.00x | +0 MiB / +0 MiB |
+| 2 | 722.6 ms | 27.68x RT | 1.66x | +58 MiB / +2 MiB |
+| 4 | 885.4 ms | 45.18x RT | 2.76x | +180 MiB / +8 MiB |
+| 8 | 1,462.8 ms | 54.69x RT | 3.38x | +520 MiB / +14 MiB |
+
+GPU execution uses continuous batching across up to 8 concurrent slots with
+packed multi-slot WMMA prefill and zero-spill batched decode GEMV (`B = 1..8`,
+bit-identical greedy tokens to `C = 1`). Extra slots start compact from prompt
+length, copy-grow on demand during decode, and release their KV and staging
+buffers when the worker returns to idle. Long single-user recordings self-batch
+up to 8 chunks concurrently (`100 s`: `1,673.2 ms`, `59.8x RT`, `2.12x`;
+`200 s`: `3,094.8 ms`, `64.6x RT`, `2.28x`).
+
+Native `LiveTranscription` (`gufo transcribe --live` and `/v1/realtime`) uses
+LocalAgreement-2 append-only deltas with single-pass prefix verification; on the
+10 s clip fed in 100 ms pieces, `Finish()` completes in `157.5 ms` with exact
+character-for-character parity to offline transcription. NPU execution remains
+serialized.
 
 ## Profile and reproduction
 

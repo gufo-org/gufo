@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "src/models/qwen3_asr/audio.hpp"
@@ -203,6 +205,21 @@ int main() {
     Check(out.generated_ids ==
               (i % 2 == 0 ? result.generated_ids : expected_ctx_ids),
           "8-way concurrent batching must preserve exact token IDs");
+  }
+
+  // Idle-release + mid-decode KV copy-on-growth parity: wait briefly so the
+  // worker frees extra slots on idle, then run two concurrent requests of the
+  // 15.05 s clip (211 prompt tokens -> starts at 256-token extra slot and grows
+  // to 512 mid-decode at token 45 of 49).
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto g0 = std::async(std::launch::async, concurrent, "");
+    auto g1 = std::async(std::launch::async, concurrent, "");
+    const auto out0 = g0.get();
+    const auto out1 = g1.get();
+    Check(out0.generated_ids == result.generated_ids &&
+              out1.generated_ids == result.generated_ids,
+          "idle-release and mid-decode KV growth must preserve exact tokens");
   }
 
   // Native LiveTranscription with single-pass speculative prefix verification.

@@ -268,8 +268,11 @@ bool IsStopToken(std::uint32_t token) {
 constexpr std::size_t kMaxVerifyLogitBatch = 64U;
 constexpr std::uint32_t kMaxGraphSharedTokens = 15360U;
 
+constexpr std::size_t kMinExtraSlotCapacity = 128U;
+constexpr std::size_t kInitialExtraSlotHeadroom = 32U;
+
 std::size_t NextPow2Capacity(std::size_t needed, std::size_t limit) {
-  std::size_t capacity = 64U;
+  std::size_t capacity = kMinExtraSlotCapacity;
   while (capacity < needed && capacity < limit) {
     if (capacity > limit / 2U) {
       return limit;
@@ -307,7 +310,6 @@ struct StagedPrefillSlot {
   std::vector<std::uint32_t> prompt_ids;
   std::size_t audio_offset{0U};
   std::size_t audio_tokens{0U};
-  std::size_t needed_tokens{0U};
 };
 
 constexpr std::size_t kMaxPackedPrefillTokens = 2048U;
@@ -596,28 +598,130 @@ struct TextDecoderHipRuntime::Impl {
     LaunchTextRoundBfloat16(logits.get(), config.vocab_size, stream);
   }
 
-  void EnsureSlotCapacity(std::size_t slot, std::size_t needed_tokens) {
+  void EnsureSlotCapacity(std::size_t slot, std::size_t prompt_tokens) {
     if (slot >= kMaxBatchSlots) {
       throw std::out_of_range("Qwen3-ASR decoder slot index out of range");
     }
-    if (needed_tokens > maximum_tokens) {
+    if (prompt_tokens > maximum_tokens) {
       throw std::length_error("Qwen3-ASR slot request exceeds KV capacity");
     }
     if (slot == 0U) {
       return;
     }
     ExtraSlotCache& extra = extra_slots[slot - 1U];
-    if (extra.capacity >= needed_tokens) {
+    const std::size_t desired = std::min(
+        maximum_tokens, std::max(kMinExtraSlotCapacity,
+                                 prompt_tokens + kInitialExtraSlotHeadroom));
+    const std::size_t target = NextPow2Capacity(desired, maximum_tokens);
+    if (extra.capacity >= target) {
       return;
     }
     const TextConfig& config = model.config.text;
-    const std::size_t target = NextPow2Capacity(needed_tokens, maximum_tokens);
     const std::size_t kv_elements =
         static_cast<std::size_t>(config.num_hidden_layers) *
         config.num_key_value_heads * target * config.head_dim;
-    extra.key_cache.Reset(kv_elements);
-    extra.value_cache.Reset(kv_elements);
+    DeviceBuffer<float> new_key(kv_elements);
+    DeviceBuffer<float> new_value(kv_elements);
+    extra.key_cache = std::move(new_key);
+    extra.value_cache = std::move(new_value);
     extra.capacity = target;
+  }
+
+  void GrowSlotForDecode(std::size_t slot, std::size_t required_tokens) {
+    if (slot == 0U || slot >= kMaxBatchSlots ||
+        required_tokens > maximum_tokens) {
+      throw std::length_error("Qwen3-ASR generation exceeds KV capacity");
+    }
+    ExtraSlotCache& extra = extra_slots[slot - 1U];
+    if (extra.capacity == 0U) {
+      throw std::logic_error("Qwen3-ASR decode slot was not prefilled");
+    }
+    if (extra.capacity >= required_tokens) {
+      return;
+    }
+    const TextConfig& config = model.config.text;
+    std::size_t new_cap = std::max(extra.capacity, kMinExtraSlotCapacity);
+    while (new_cap < required_tokens && new_cap < maximum_tokens) {
+      if (new_cap > maximum_tokens / 2U) {
+        new_cap = maximum_tokens;
+        break;
+      }
+      new_cap *= 2U;
+    }
+    new_cap = std::min(new_cap, maximum_tokens);
+    const std::size_t rows =
+        static_cast<std::size_t>(config.num_hidden_layers) *
+        config.num_key_value_heads;
+    const std::size_t kv_elements = rows * new_cap * config.head_dim;
+    DeviceBuffer<float> new_key(kv_elements);
+    DeviceBuffer<float> new_value(kv_elements);
+    const std::size_t used = slot_cache_tokens[slot];
+    if (used != 0U) {
+      const std::size_t old_pitch =
+          extra.capacity * config.head_dim * sizeof(float);
+      const std::size_t new_pitch = new_cap * config.head_dim * sizeof(float);
+      const std::size_t copy_width = used * config.head_dim * sizeof(float);
+      RequireHip(hipMemcpy2DAsync(new_key.get(), new_pitch,
+                                  extra.key_cache.get(), old_pitch, copy_width,
+                                  rows, hipMemcpyDeviceToDevice, stream),
+                 "hipMemcpy2DAsync grow Qwen3-ASR slot key cache");
+      RequireHip(
+          hipMemcpy2DAsync(new_value.get(), new_pitch, extra.value_cache.get(),
+                           old_pitch, copy_width, rows, hipMemcpyDeviceToDevice,
+                           stream),
+          "hipMemcpy2DAsync grow Qwen3-ASR slot value cache");
+      // Wait for device copies before freeing old buffers on move assignment.
+      RequireHip(hipStreamSynchronize(stream),
+                 "hipStreamSynchronize grow Qwen3-ASR slot kv");
+    }
+    extra.key_cache = std::move(new_key);
+    extra.value_cache = std::move(new_value);
+    extra.capacity = new_cap;
+  }
+
+  void ReleaseExtraSlotsImpl() {
+    bool any = batched_logits_rows != 0U || packed_buffer_tokens != 0U ||
+               packed_last_bf16.get() != nullptr;
+    for (const auto& extra : extra_slots) {
+      if (extra.capacity != 0U) {
+        any = true;
+      }
+    }
+    for (const std::size_t cap : slot_audio_capacity) {
+      if (cap != 0U) {
+        any = true;
+      }
+    }
+    if (!any) {
+      return;
+    }
+    (void)hipStreamSynchronize(stream);
+    for (auto& extra : extra_slots) {
+      extra.key_cache.Reset(0U);
+      extra.value_cache.Reset(0U);
+      extra.capacity = 0U;
+    }
+    for (std::size_t s = 1U; s < kMaxBatchSlots; ++s) {
+      slot_cache_tokens[s] = 0U;
+    }
+    for (std::size_t s = 0U; s < kMaxBatchSlots; ++s) {
+      slot_audio_staging[s].Reset(0U);
+      slot_audio_capacity[s] = 0U;
+    }
+    packed_hidden.Reset(0U);
+    packed_q.Reset(0U);
+    packed_k.Reset(0U);
+    packed_v.Reset(0U);
+    packed_work.Reset(0U);
+    packed_gate.Reset(0U);
+    packed_up.Reset(0U);
+    packed_bf16.Reset(0U);
+    packed_last_bf16.Reset(0U);
+    packed_token_ids.Reset(0U);
+    packed_buffer_tokens = 0U;
+    batched_logits.Reset(0U);
+    batched_logits_rows = 0U;
+    staged_prefills.clear();
   }
 
   float* SlotKeyCache(std::size_t slot) const noexcept {
@@ -940,10 +1044,9 @@ struct TextDecoderHipRuntime::Impl {
   std::uint32_t PrefillSlotDeviceImpl(std::size_t slot,
                                       std::span<const std::uint32_t> prompt_ids,
                                       const float* audio_embeddings,
-                                      std::size_t audio_tokens,
-                                      std::size_t needed_tokens) {
+                                      std::size_t audio_tokens) {
     const TextConfig& config = model.config.text;
-    EnsureSlotCapacity(slot, std::max(needed_tokens, prompt_ids.size()));
+    EnsureSlotCapacity(slot, prompt_ids.size());
     PreparePrompt(prompt_ids, audio_embeddings,
                   audio_tokens * config.hidden_size, audio_tokens,
                   hipMemcpyDeviceToDevice);
@@ -986,8 +1089,7 @@ struct TextDecoderHipRuntime::Impl {
   void StageSlotPrefillDeviceImpl(std::size_t slot,
                                   std::span<const std::uint32_t> prompt_ids,
                                   const float* audio_embeddings,
-                                  std::size_t audio_tokens,
-                                  std::size_t needed_tokens) {
+                                  std::size_t audio_tokens) {
     const TextConfig& config = model.config.text;
     if (slot >= kMaxBatchSlots) {
       throw std::out_of_range("Qwen3-ASR decoder slot index out of range");
@@ -1016,7 +1118,7 @@ struct TextDecoderHipRuntime::Impl {
       throw std::invalid_argument(
           "Qwen3-ASR prompt/audio embedding count differs");
     }
-    EnsureSlotCapacity(slot, std::max(needed_tokens, prompt_ids.size()));
+    EnsureSlotCapacity(slot, prompt_ids.size());
 
     const std::size_t floats = audio_tokens * config.hidden_size;
     if (slot_audio_capacity[slot] < floats) {
@@ -1037,7 +1139,6 @@ struct TextDecoderHipRuntime::Impl {
     entry.prompt_ids.assign(prompt_ids.begin(), prompt_ids.end());
     entry.audio_offset = audio_offset;
     entry.audio_tokens = audio_tokens;
-    entry.needed_tokens = std::max(needed_tokens, prompt_ids.size());
     staged_prefills.push_back(std::move(entry));
   }
 
@@ -1048,7 +1149,7 @@ struct TextDecoderHipRuntime::Impl {
       const auto& item = staged_prefills[begin];
       first_tokens->push_back(PrefillSlotDeviceImpl(
           item.slot, item.prompt_ids, slot_audio_staging[item.slot].get(),
-          item.audio_tokens, item.needed_tokens));
+          item.audio_tokens));
       return;
     }
 
@@ -1243,7 +1344,7 @@ struct TextDecoderHipRuntime::Impl {
   PrefixVerifyResult PrefillAndVerifyPrefixDeviceImpl(
       std::size_t slot, std::span<const std::uint32_t> prompt_ids,
       const float* audio_embeddings, std::size_t audio_tokens,
-      std::span<const std::uint32_t> draft_ids, std::size_t needed_tokens) {
+      std::span<const std::uint32_t> draft_ids) {
     const TextConfig& config = model.config.text;
     if (prompt_ids.empty() || prompt_ids.size() > maximum_tokens) {
       throw std::invalid_argument("Qwen3-ASR text prompt shape is invalid");
@@ -1260,12 +1361,12 @@ struct TextDecoderHipRuntime::Impl {
     }
     if (valid_draft == 0U) {
       const std::uint32_t first = PrefillSlotDeviceImpl(
-          slot, prompt_ids, audio_embeddings, audio_tokens, needed_tokens);
+          slot, prompt_ids, audio_embeddings, audio_tokens);
       return {.accepted = 0U, .next_token = first};
     }
 
     const std::size_t total_tokens = prompt_ids.size() + valid_draft;
-    EnsureSlotCapacity(slot, std::max(needed_tokens, total_tokens));
+    EnsureSlotCapacity(slot, total_tokens);
     std::vector<std::uint32_t> combined;
     combined.reserve(total_tokens);
     combined.insert(combined.end(), prompt_ids.begin(), prompt_ids.end());
@@ -1386,15 +1487,23 @@ struct TextDecoderHipRuntime::Impl {
     TextSlotAttentionArgs slot_args{};
     slot_args.slots = static_cast<std::uint32_t>(batch);
     std::uint32_t max_sequence = 0U;
+    std::array<bool, kMaxBatchSlots> seen_slots{};
     for (std::size_t b = 0U; b < batch; ++b) {
       const std::size_t slot = slots[b];
-      if (slot >= kMaxBatchSlots) {
+      if (slot >= kMaxBatchSlots || seen_slots[slot]) {
         throw std::out_of_range("Qwen3-ASR decode slot out of range");
       }
+      seen_slots[slot] = true;
       if (input_tokens[b] >= config.vocab_size) {
         throw std::out_of_range("Qwen3-ASR generated token is out of range");
       }
       const std::size_t pos = slot_cache_tokens[slot];
+      if (pos >= maximum_tokens) {
+        throw std::length_error("Qwen3-ASR generation exceeds KV capacity");
+      }
+      if (slot != 0U && pos >= SlotCapacity(slot)) {
+        GrowSlotForDecode(slot, pos + 1U);
+      }
       const std::size_t cap = SlotCapacity(slot);
       if (pos >= cap) {
         throw std::length_error("Qwen3-ASR generation exceeds KV capacity");
@@ -1792,7 +1901,7 @@ bool TextDecoderHipRuntime::GenerateDevice(
 bool TextDecoderHipRuntime::PrefillSlotDevice(
     std::size_t slot, std::span<const std::uint32_t> prompt_ids,
     const float* audio_embeddings_device, std::size_t audio_tokens,
-    std::size_t needed_tokens, std::uint32_t* first_token, std::string* error,
+    std::uint32_t* first_token, std::string* error,
     const CancellationCheck& is_cancelled) {
   if (first_token == nullptr) {
     SetError(error, "Qwen3-ASR first-token output must not be null");
@@ -1805,7 +1914,7 @@ bool TextDecoderHipRuntime::PrefillSlotDevice(
   } clear{impl_.get()};
   try {
     const std::uint32_t token = impl_->PrefillSlotDeviceImpl(
-        slot, prompt_ids, audio_embeddings_device, audio_tokens, needed_tokens);
+        slot, prompt_ids, audio_embeddings_device, audio_tokens);
     if (token >= impl_->model.config.text.vocab_size) {
       throw std::runtime_error(
           "Qwen3-ASR decoder produced non-finite prefill logits");
@@ -1826,10 +1935,10 @@ void TextDecoderHipRuntime::BeginPackedPrefill() {
 bool TextDecoderHipRuntime::StageSlotPrefillDevice(
     std::size_t slot, std::span<const std::uint32_t> prompt_ids,
     const float* audio_embeddings_device, std::size_t audio_tokens,
-    std::size_t needed_tokens, std::string* error) {
+    std::string* error) {
   try {
     impl_->StageSlotPrefillDeviceImpl(slot, prompt_ids, audio_embeddings_device,
-                                      audio_tokens, needed_tokens);
+                                      audio_tokens);
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
@@ -1865,9 +1974,8 @@ bool TextDecoderHipRuntime::ExecutePackedPrefill(
 bool TextDecoderHipRuntime::PrefillAndVerifyPrefixDevice(
     std::size_t slot, std::span<const std::uint32_t> prompt_ids,
     const float* audio_embeddings_device, std::size_t audio_tokens,
-    std::span<const std::uint32_t> draft_ids, std::size_t needed_tokens,
-    PrefixVerifyResult* result, std::string* error,
-    const CancellationCheck& is_cancelled) {
+    std::span<const std::uint32_t> draft_ids, PrefixVerifyResult* result,
+    std::string* error, const CancellationCheck& is_cancelled) {
   if (result == nullptr) {
     SetError(error, "Qwen3-ASR prefix-verify output must not be null");
     return false;
@@ -1880,8 +1988,7 @@ bool TextDecoderHipRuntime::PrefillAndVerifyPrefixDevice(
   } clear{impl_.get()};
   try {
     *result = impl_->PrefillAndVerifyPrefixDeviceImpl(
-        slot, prompt_ids, audio_embeddings_device, audio_tokens, draft_ids,
-        needed_tokens);
+        slot, prompt_ids, audio_embeddings_device, audio_tokens, draft_ids);
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
@@ -1909,6 +2016,10 @@ bool TextDecoderHipRuntime::DecodeStepBatch(
     SetError(error, exception.what());
     return false;
   }
+}
+
+void TextDecoderHipRuntime::ReleaseExtraSlots() {
+  impl_->ReleaseExtraSlotsImpl();
 }
 
 std::size_t TextDecoderHipRuntime::VocabSize() const noexcept {
@@ -1963,7 +2074,7 @@ bool TextDecoderHipRuntime::GenerateDevice(
 
 bool TextDecoderHipRuntime::PrefillSlotDevice(
     std::size_t, std::span<const std::uint32_t>, const float*, std::size_t,
-    std::size_t, std::uint32_t*, std::string* error, const CancellationCheck&) {
+    std::uint32_t*, std::string* error, const CancellationCheck&) {
   if (error != nullptr) {
     *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
   }
@@ -1974,7 +2085,7 @@ void TextDecoderHipRuntime::BeginPackedPrefill() {}
 
 bool TextDecoderHipRuntime::StageSlotPrefillDevice(
     std::size_t, std::span<const std::uint32_t>, const float*, std::size_t,
-    std::size_t, std::string* error) {
+    std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
   }
@@ -1992,8 +2103,8 @@ bool TextDecoderHipRuntime::ExecutePackedPrefill(std::vector<std::uint32_t>*,
 
 bool TextDecoderHipRuntime::PrefillAndVerifyPrefixDevice(
     std::size_t, std::span<const std::uint32_t>, const float*, std::size_t,
-    std::span<const std::uint32_t>, std::size_t, PrefixVerifyResult*,
-    std::string* error, const CancellationCheck&) {
+    std::span<const std::uint32_t>, PrefixVerifyResult*, std::string* error,
+    const CancellationCheck&) {
   if (error != nullptr) {
     *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
   }
@@ -2010,6 +2121,8 @@ bool TextDecoderHipRuntime::DecodeStepBatch(std::span<const std::size_t>,
   }
   return false;
 }
+
+void TextDecoderHipRuntime::ReleaseExtraSlots() {}
 
 std::size_t TextDecoderHipRuntime::VocabSize() const noexcept {
   return 0U;

@@ -325,6 +325,21 @@ struct TranscriptionHipRuntime::Impl {
     for (const auto& job : jobs) {
       job->cancel_requested.store(true, std::memory_order_release);
     }
+    std::vector<std::shared_ptr<ChunkJob>> dequeued;
+    {
+      const std::lock_guard lock(worker_mutex);
+      for (const auto& job : jobs) {
+        const auto found =
+            std::find(pending_jobs.begin(), pending_jobs.end(), job);
+        if (found != pending_jobs.end()) {
+          dequeued.push_back(std::move(*found));
+          pending_jobs.erase(found);
+        }
+      }
+    }
+    for (const auto& job : dequeued) {
+      FinishJob(job, false, "Qwen3-ASR transcription cancelled");
+    }
     worker_cv.notify_one();
   }
 
@@ -342,13 +357,43 @@ struct TranscriptionHipRuntime::Impl {
     job->sync->cv.notify_one();
   }
 
+  struct ActiveSlot {
+    std::shared_ptr<ChunkJob> job;
+    std::uint32_t last_token{0U};
+  };
+
+  /// Runs the batch loop. Any exception that escapes (for example an allocation
+  /// failure) fails all currently held jobs, releases extra GPU buffers, and
+  /// restarts cleanly instead of terminating the process.
   void WorkerLoop() {
-    struct ActiveSlot {
-      std::shared_ptr<ChunkJob> job;
-      std::uint32_t last_token{0U};
-    };
     std::array<ActiveSlot, TextDecoderHipRuntime::kMaxBatchSlots> active{};
     std::size_t active_count = 0U;
+    for (;;) {
+      std::string failure;
+      try {
+        RunWorkerBatches(&active, &active_count);
+        return;
+      } catch (const std::exception& exception) {
+        failure = exception.what();
+      } catch (...) {
+        failure = "Qwen3-ASR batch worker failed";
+      }
+      for (auto& entry : active) {
+        if (entry.job != nullptr) {
+          FinishJob(entry.job, false, failure);
+          entry = {};
+        }
+      }
+      active_count = 0U;
+      text_decoder->ReleaseExtraSlots();
+    }
+  }
+
+  void RunWorkerBatches(
+      std::array<ActiveSlot, TextDecoderHipRuntime::kMaxBatchSlots>* active_ptr,
+      std::size_t* active_count_ptr) {
+    auto& active = *active_ptr;
+    auto& active_count = *active_count_ptr;
     const std::size_t vocab_size = text_decoder->VocabSize();
 
     auto admit_pending = [&]() {
@@ -426,16 +471,13 @@ struct TranscriptionHipRuntime::Impl {
           --active_count;
           return;
         }
-        const std::size_t needed_tokens =
-            job->prompt.size() + job->max_new_tokens;
         const Clock::time_point dec_begin = Clock::now();
         std::vector<std::uint32_t> initial_tokens;
         if (!job->draft_ids.empty()) {
           TextDecoderHipRuntime::PrefixVerifyResult verified;
           if (!text_decoder->PrefillAndVerifyPrefixDevice(
                   slot, job->prompt, encoded.values, encoded.tokens,
-                  job->draft_ids, needed_tokens, &verified, &phase_error,
-                  cancel_fn)) {
+                  job->draft_ids, &verified, &phase_error, cancel_fn)) {
             FinishJob(job, false, std::move(phase_error));
             active[slot] = {};
             --active_count;
@@ -453,7 +495,7 @@ struct TranscriptionHipRuntime::Impl {
           std::uint32_t first_token = 0U;
           if (!text_decoder->PrefillSlotDevice(
                   slot, job->prompt, encoded.values, encoded.tokens,
-                  needed_tokens, &first_token, &phase_error, cancel_fn)) {
+                  &first_token, &phase_error, cancel_fn)) {
             FinishJob(job, false, std::move(phase_error));
             active[slot] = {};
             --active_count;
@@ -546,11 +588,9 @@ struct TranscriptionHipRuntime::Impl {
             --active_count;
             continue;
           }
-          const std::size_t needed_tokens =
-              job->prompt.size() + job->max_new_tokens;
           if (!text_decoder->StageSlotPrefillDevice(
                   slot, job->prompt, encoded.values, encoded.tokens,
-                  needed_tokens, &phase_error)) {
+                  &phase_error)) {
             FinishJob(job, false, std::move(phase_error));
             active[slot] = {};
             --active_count;
@@ -612,6 +652,16 @@ struct TranscriptionHipRuntime::Impl {
     };
 
     for (;;) {
+      if (active_count == 0U) {
+        bool idle = false;
+        {
+          const std::lock_guard lock(worker_mutex);
+          idle = pending_jobs.empty() && !stopping;
+        }
+        if (idle) {
+          text_decoder->ReleaseExtraSlots();
+        }
+      }
       {
         std::unique_lock lock(worker_mutex);
         worker_cv.wait(lock, [&] {

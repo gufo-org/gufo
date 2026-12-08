@@ -71,12 +71,13 @@ public:
 
   /// Prefills `slot` (`0 <= slot < kMaxBatchSlots`) from device-resident
   /// float32 audio embeddings and returns its first greedy token. Extra slots
-  /// (`slot >= 1`) allocate compact KV caches lazily up to `needed_tokens`.
+  /// (`slot >= 1`) allocate compact KV caches lazily from the prompt length and
+  /// grow on demand during decode up to `maximum_tokens`.
   [[nodiscard]] bool PrefillSlotDevice(
       std::size_t slot, std::span<const std::uint32_t> prompt_ids,
       const float* audio_embeddings_device, std::size_t audio_tokens,
-      std::size_t needed_tokens, std::uint32_t* first_token,
-      std::string* error = nullptr, const CancellationCheck& is_cancelled = {});
+      std::uint32_t* first_token, std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {});
 
   /// Begins staging multiple slots for a packed multi-slot prefill pass.
   void BeginPackedPrefill();
@@ -87,7 +88,7 @@ public:
   [[nodiscard]] bool StageSlotPrefillDevice(
       std::size_t slot, std::span<const std::uint32_t> prompt_ids,
       const float* audio_embeddings_device, std::size_t audio_tokens,
-      std::size_t needed_tokens, std::string* error = nullptr);
+      std::string* error = nullptr);
 
   /// Executes packed multi-slot prefill over all staged slots (sharing one
   /// pass over all decoder and lm_head weights per wave) and returns each
@@ -103,9 +104,8 @@ public:
   [[nodiscard]] bool PrefillAndVerifyPrefixDevice(
       std::size_t slot, std::span<const std::uint32_t> prompt_ids,
       const float* audio_embeddings_device, std::size_t audio_tokens,
-      std::span<const std::uint32_t> draft_ids, std::size_t needed_tokens,
-      PrefixVerifyResult* result, std::string* error = nullptr,
-      const CancellationCheck& is_cancelled = {});
+      std::span<const std::uint32_t> draft_ids, PrefixVerifyResult* result,
+      std::string* error = nullptr, const CancellationCheck& is_cancelled = {});
 
   /// Advances `slots.size()` active decode slots (`1..kMaxBatchSlots`) by one
   /// greedy token in a single shared pass over the decoder and lm_head weights.
@@ -115,6 +115,11 @@ public:
       std::span<const std::uint32_t> input_tokens,
       std::span<std::uint32_t> next_tokens, std::string* error = nullptr,
       const CancellationCheck& is_cancelled = {});
+
+  /// Frees lazy KV caches and staging buffers allocated for extra batch slots
+  /// (`slot >= 1`) and packed prefill once the worker goes idle so steady-state
+  /// device memory matches C == 1.
+  void ReleaseExtraSlots();
 
   [[nodiscard]] std::size_t VocabSize() const noexcept;
 
