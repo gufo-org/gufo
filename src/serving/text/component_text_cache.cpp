@@ -4060,15 +4060,26 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
 
   // A read-only request keeps no frontier when it ends, so continuing the
   // pinned one in place would consume another session's live state. While
-  // the pin protects it, first try to fit the whole claim beside it. When
-  // that reclaim cannot finish now, for example because another session's
-  // disk write is still in flight, continue the frontier as a capturing
-  // request would rather than wait for, or drop, that write.
+  // the pin protects it, fit the whole claim beside it when state that can
+  // go now covers it: tails and idle frontiers no disk write still reads.
+  // Otherwise continue the frontier as a capturing request would, rather
+  // than reclaim part of the way, wait for, or drop another session's write.
   if (!capture && claim.pinned_slot) {
     const auto& ledger = mem::StateLedger::Process();
     mem::StateReservation beside(bytes);
-    if (!beside.ok() &&
-        ledger.ChargeableBytes() + ReclaimableStateBytes() >= bytes &&
+    std::size_t ready = 0;
+    if (!beside.ok()) {
+      const std::lock_guard lock(impl_->mutex);
+      for (const auto& entry : impl_->entries) {
+        if (!entry->account || entry->reserved)
+          continue;
+        const bool frontier =
+            !entry->busy && !Impl::ObservedWrites(*entry).since;
+        ready += frontier ? entry->account->charged_bytes()
+                          : entry->account->tail_bytes();
+      }
+    }
+    if (!beside.ok() && ledger.ChargeableBytes() + ready >= bytes &&
         ReclaimState(bytes, prompt, context, write_wait, reuse, lookup_stable))
       beside = mem::StateReservation(bytes);
     if (beside.ok()) {

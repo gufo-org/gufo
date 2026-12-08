@@ -176,8 +176,8 @@ public:
   // Reserves `bytes` for `prompt`, crediting and pinning the idle live
   // frontier `prompt` continues when `reuse` is set, and reclaiming other
   // sessions' state when short. A read-only request (`capture` false) keeps
-  // that frontier pinned while it first tries to fit beside it, and is
-  // credited with it only when that reclaim cannot make room now.
+  // that frontier pinned while it first tries to fit beside it, using only
+  // state that can be reclaimed now, and is credited with it otherwise.
   [[nodiscard]] std::optional<StateClaim> ReserveState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
