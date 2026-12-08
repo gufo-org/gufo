@@ -373,8 +373,19 @@ struct CpuPredictor::Impl {
   }
 
   void Start() {
-    const std::vector<std::vector<int>> groups =
+    std::vector<std::vector<int>> groups =
         gufo::platform::LastLevelCacheGroups();
+    // Pin only when every group has a CPU for each thread placed in it: two
+    // spinning threads on one CPU wait a time slice at every barrier.
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+      std::size_t placed = 0;
+      for (int t = 0; t < threads; ++t)
+        placed += std::size_t(t) * groups.size() / threads == g;
+      if (groups[g].size() < placed) {
+        groups.clear();
+        break;
+      }
+    }
     for (int t = 0; t < threads; ++t)
       team.emplace_back([this, t, groups] {
         // Half of the threads on each CCD: each has its own path to memory.
