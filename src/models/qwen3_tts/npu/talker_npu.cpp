@@ -409,6 +409,7 @@ struct TalkerNpuRuntime::Impl {
         pc.num_attention_heads != std::uint32_t(Cpu::kHeads) ||
         pc.num_key_value_heads != std::uint32_t(Cpu::kKvHeads) ||
         pc.head_dim != std::uint32_t(Cpu::kHeadDim) ||
+        pc.vocab_size % 16 != 0 || code_groups < 2 ||
         code_groups > std::size_t(Cpu::kCapacity))
       return;
     auto bf = [&](const std::string& n) {

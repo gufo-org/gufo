@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -92,8 +93,10 @@ struct Layer {
         gate(kF, kH, 1 / std::sqrt(double(kH)), rng),
         up(kF, kH, 1 / std::sqrt(double(kH)), rng),
         down(kH, kF, 1 / std::sqrt(double(kF)), rng),
-        input_norm(NormWeights(kH, rng)), post_norm(NormWeights(kH, rng)),
-        q_norm(NormWeights(kD, rng)), k_norm(NormWeights(kD, rng)) {}
+        input_norm(NormWeights(kH, rng)),
+        post_norm(NormWeights(kH, rng)),
+        q_norm(NormWeights(kD, rng)),
+        k_norm(NormWeights(kD, rng)) {}
 
   // One position through the layer, in place.
   void Forward(Row& h, int position) {
@@ -173,11 +176,11 @@ int main() {
                            float(kTheta), threads);
     for (int l = 0; l < kLayers; ++l) {
       const Layer& w = layers[std::size_t(l)];
-      predictor.SetLayer(l, {w.q.bits.data(), w.k.bits.data(), w.v.bits.data(),
-                             w.o.bits.data(), w.gate.bits.data(),
-                             w.up.bits.data(), w.down.bits.data(),
-                             w.input_norm.data(), w.post_norm.data(),
-                             w.q_norm.data(), w.k_norm.data()});
+      predictor.SetLayer(
+          l, {w.q.bits.data(), w.k.bits.data(), w.v.bits.data(),
+              w.o.bits.data(), w.gate.bits.data(), w.up.bits.data(),
+              w.down.bits.data(), w.input_norm.data(), w.post_norm.data(),
+              w.q_norm.data(), w.k_norm.data()});
     }
     for (int h = 0; h + 1 < kRows; ++h)
       predictor.SetHead(h, heads[std::size_t(h)].bits.data());
@@ -205,6 +208,36 @@ int main() {
     if (first.empty())
       first = logits;
     failures += first != logits;
+  }
+  // Positions past the cache and heads past the last one are refused, and
+  // the predictor still runs afterwards.
+  {
+    CpuPredictor predictor(1, 1, kVocabulary, float(kEps), float(kTheta),
+                           CpuPredictor::kThreads);
+    const Layer& w = layers[0];
+    predictor.SetLayer(
+        0, {w.q.bits.data(), w.k.bits.data(), w.v.bits.data(), w.o.bits.data(),
+            w.gate.bits.data(), w.up.bits.data(), w.down.bits.data(),
+            w.input_norm.data(), w.post_norm.data(), w.q_norm.data(),
+            w.k_norm.data()});
+    predictor.SetHead(0, heads[0].bits.data());
+    predictor.SetFinalNorm(final_norm.data());
+    std::vector<float> logits(kVocabulary);
+    const auto refused = [&](int rows, int position, int head) {
+      try {
+        predictor.Frame([&] {
+          predictor.Run(x.data(), rows, position, head, logits.data());
+        });
+      } catch (const std::out_of_range&) {
+        return true;
+      }
+      return false;
+    };
+    failures += !refused(2, CpuPredictor::kCapacity - 1, 0);
+    failures += !refused(1, CpuPredictor::kCapacity, 0);
+    failures += !refused(1, 0, 1);
+    failures += !refused(3, 0, 0);
+    failures += refused(1, CpuPredictor::kCapacity - 1, 0);
   }
   std::printf("%s\n", failures ? "FAIL" : "PASS");
   return failures != 0;

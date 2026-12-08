@@ -16,6 +16,7 @@
 #include <exception>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -164,6 +165,8 @@ void Norm(const float* x, const float* weight, int n, float eps, float* out) {
 }  // namespace
 
 struct CpuPredictor::Impl {
+  // One __m512 and one __mmask16 hold a row's attention scores.
+  static_assert(kCapacity <= 16);
   static constexpr int kQ = kHeads * kHeadDim, kKv = kKvHeads * kHeadDim;
 
   struct Weights {
@@ -250,7 +253,7 @@ struct CpuPredictor::Impl {
     const float* values = w.values.data() + kv * kCapacity * kHeadDim;
     for (int h = 2 * kv; h < 2 * kv + 2; ++h) {
       const float* q = qkv[row] + h * kHeadDim;
-      alignas(64) float s[kCapacity];
+      alignas(64) float s[16] = {};
       for (int p = 0; p < visible; ++p) {
         __m512 sum = _mm512_setzero_ps();
         for (int i = 0; i < kHeadDim; i += 16)
@@ -448,6 +451,10 @@ bool CpuPredictor::Supported() {
 CpuPredictor::CpuPredictor(int layers, int heads, int vocabulary, float eps,
                            float theta, int threads)
     : impl_(std::make_unique<Impl>()) {
+  // Products split their rows in blocks of 16.
+  if (layers < 1 || heads < 1 || vocabulary < 16 || vocabulary % 16 != 0)
+    throw std::invalid_argument(
+        "CpuPredictor: needs layers, heads and a vocabulary in blocks of 16");
   Impl& m = *impl_;
   m.eps = eps;
   m.vocabulary = vocabulary;
@@ -522,6 +529,12 @@ void CpuPredictor::Frame(const std::function<void()>& body) {
 void CpuPredictor::Run(const float* x, int rows, int position, int head,
                        float* logits) {
   Impl& m = *impl_;
+  // Checked before the other threads see the job, so a throw leaves them
+  // waiting for the next one.
+  if ((rows != 1 && rows != 2) || position < 0 ||
+      position + rows > kCapacity || head < 0 ||
+      head >= int(m.heads.size()))
+    throw std::out_of_range("CpuPredictor::Run: rows, position or head");
   m.x = x;
   m.rows = rows;
   m.position = position;
