@@ -1225,6 +1225,75 @@ void TestServerInstructionsAreFraming() {
                          (schema ? 2 : 1),
            "generated description/schema instruction tags retain framing token "
            "identity");
+    // Opting out of response_format prompt injection keeps the grammar active
+    // while leaving message framing and prompt tokens unchanged (#1699).
+    for (const bool with_system : {true, false}) {
+      ChatRequest plain =
+          with_system ? ChatRequest({{ChatRole::kSystem, "Extract fields."},
+                                     {ChatRole::kUser, "Return JSON."}})
+                      : ChatRequest({{ChatRole::kUser, "Return JSON."}});
+      plain.reasoning.enabled = false;
+      ChatRequest no_prompt = plain;
+      no_prompt.response_format = request.response_format;
+      no_prompt.response_format_description =
+          request.response_format_description;
+      no_prompt.response_format_prompt = false;
+      gufo::sampling::SamplingConfig no_prompt_sampling;
+      auto no_prompt_constrained = gufo::server::ConstrainChatRequest(
+          no_prompt, runner, &no_prompt_sampling);
+      Expect(
+          no_prompt_constrained && no_prompt_sampling.constraint != nullptr &&
+              no_prompt_constrained->messages.size() == plain.messages.size() &&
+              no_prompt_constrained->messages.front().framing_suffix.empty(),
+          "response_format_prompt=false binds the grammar without injecting "
+          "framing text or adding a system message");
+      const auto plain_tokens = QwenChatTemplate::RenderAndTokenize(
+          *tokenizer, plain.messages, options);
+      const auto no_prompt_tokens = QwenChatTemplate::RenderAndTokenize(
+          *tokenizer, no_prompt_constrained->messages, options);
+      Expect(plain_tokens && no_prompt_tokens &&
+                 *plain_tokens == *no_prompt_tokens,
+             "response_format_prompt=false preserves exact prompt tokens");
+      const auto& grammar = *no_prompt_sampling.constraint->grammar;
+      const auto accepts = [&](std::string_view text) {
+        auto state = grammar.Start();
+        for (const unsigned char byte : text) {
+          state = grammar.Advance(state, byte);
+          if (state.empty())
+            return false;
+        }
+        return grammar.Complete(state);
+      };
+      Expect(accepts(R"({"text":"<tool_call>"})"),
+             "response_format_prompt=false still accepts schema-valid JSON");
+      Expect(!accepts("not json"),
+             "response_format_prompt=false still rejects non-JSON");
+      if (schema)
+        Expect(!accepts(R"({"other":1})"),
+               "response_format_prompt=false still enforces json_schema keys");
+    }
+  }
+  {
+    ChatRequest native_json({{ChatRole::kSystem, "Answer in JSON."},
+                             {ChatRole::kUser, "Use record or reply."}});
+    native_json.reasoning.enabled = false;
+    native_json.tools = {
+        {.name = "record",
+         .parameters_json =
+             R"({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false})"}};
+    native_json.response_format = gufo::sampling::JsonConstraint::Compile(
+        gufo::json::parse(
+            R"({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false})"),
+        true);
+    native_json.response_format_description = "Schema note";
+    native_json.response_format_prompt = false;
+    gufo::sampling::SamplingConfig native_json_sampling;
+    const auto constrained_native = gufo::server::ConstrainChatRequest(
+        native_json, native_runner, &native_json_sampling);
+    Expect(constrained_native && native_json_sampling.constraint != nullptr &&
+               constrained_native->messages.front().framing_suffix.empty(),
+           "response_format_prompt=false suppresses prompt injection with "
+           "native tools too");
   }
   ChatRequest native({{ChatRole::kUser, "Call record."}});
   native.reasoning.enabled = false;

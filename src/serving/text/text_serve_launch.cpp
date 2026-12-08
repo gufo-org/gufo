@@ -174,6 +174,11 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   if (config.reasoning_budget >= 0)
     reasoning_defaults->budget_tokens =
         static_cast<std::size_t>(config.reasoning_budget);
+  if (config.response_format_prompt != "on" &&
+      config.response_format_prompt != "off") {
+    std::cerr << "Error: --response-format-prompt must be on or off\n";
+    return ServeResult{.exit_code = 2};
+  }
 
   TextSpeculativeConfig speculative_config;
   std::string speculative_backend = config.speculative_backend;
@@ -286,6 +291,8 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
       config.max_tokens < 0 ? 0 : static_cast<std::size_t>(config.max_tokens),
       config.sampling, config.sampling_supplied);
   backend->set_reasoning_defaults(*reasoning_defaults);
+  backend->set_response_format_prompt_default(config.response_format_prompt ==
+                                              "on");
   const auto effective_sampling =
       backend->sampling_defaults().Resolve(reasoning_defaults->enabled);
   ChatRequest default_request;

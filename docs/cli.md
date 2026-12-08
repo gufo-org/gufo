@@ -74,6 +74,9 @@ These server options work with every modality:
   share the memory of those that do: a request runs when its prompt and the
   first 8,192 generated tokens fit, and waits otherwise. `/props` reports the
   longest prompt as `max_prompt_tokens`.
+- `--response-format-prompt on|off` (server only): whether `response_format`
+  adds schema instructions to the prompt (`on` by default). Requests override it
+  with `response_format_prompt`.
 
 **Sampling**
 

@@ -132,8 +132,9 @@ typedef enum GufoChatOp {
   GUFO_CHAT_OP_PARALLEL_TOOL_CALLS = 20, /* [int] */
   GUFO_CHAT_OP_CONSTRAINED_TOOLS = 21,   /* [int] */
   /* tool_namespaces[key] = value. */
-  GUFO_CHAT_OP_NAMESPACE_KEY = 22,   /* [text] */
-  GUFO_CHAT_OP_NAMESPACE_VALUE = 23, /* [text] */
+  GUFO_CHAT_OP_NAMESPACE_KEY = 22,          /* [text] */
+  GUFO_CHAT_OP_NAMESPACE_VALUE = 23,        /* [text] */
+  GUFO_CHAT_OP_RESPONSE_FORMAT_PROMPT = 24, /* [int] */
   /* ChatRequest::cache_capture. */
   GUFO_CHAT_OP_CACHE_CAPTURE = 25, /* [int] */
   /* Appends a ChatTool after the request's current ones. */

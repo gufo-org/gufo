@@ -81,8 +81,9 @@ std::optional<ChatRequest> ConstrainChatRequest(
        request.tool_choice == ChatRequest::ToolChoice::kNone))
     return std::nullopt;
   auto constrained = request;
-  auto instruction = request.response_format ? request.response_format->prompt()
-                                             : std::string();
+  auto instruction = (request.response_format && request.response_format_prompt)
+                         ? request.response_format->prompt()
+                         : std::string();
   auto grammar = request.response_format;
   const auto reasoning = runner.ReasoningGrammarMarkers(request).value_or(
       runner.ReasoningDelimiters());
@@ -145,10 +146,11 @@ std::optional<ChatRequest> ConstrainChatRequest(
           "<tool_call>{\"name\":\"function_name\",\"arguments\":{...}}</"
           "tool_call>. "
           "Tool arguments must follow the chosen function's schema.";
-    if (request.response_format)
+    if (request.response_format && request.response_format_prompt)
       instruction += " The JSON response schema applies to the final answer.";
   }
-  if (!request.response_format_description.empty())
+  if (request.response_format_prompt &&
+      !request.response_format_description.empty())
     instruction.insert(0, request.response_format_description + "\n\n");
   if (instruction.empty()) {
     // Native constraints follow the model's existing template. In particular

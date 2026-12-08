@@ -22,6 +22,7 @@ pub struct GufoCliServeLlm {
     pub served_model_name_count: usize,
     pub max_context: GufoCliUnsigned,
     pub enable_yarn: bool,
+    pub response_format_prompt: GufoCliString,
     pub max_tokens: GufoCliSigned,
     pub sampling: GufoCliSampling,
     /// `--think`.
@@ -66,6 +67,7 @@ pub(crate) struct Config {
     pub served_model_names: Vec<Vec<u8>>,
     pub max_context: Option<u64>,
     pub enable_yarn: bool,
+    pub response_format_prompt: Option<Vec<u8>>,
     pub max_tokens: Option<i64>,
     pub sampling: Sampling,
     pub reasoning_mode: Option<Vec<u8>>,
@@ -113,6 +115,7 @@ impl Config {
             served_model_name_count: names.len(),
             max_context: unsigned(self.max_context),
             enable_yarn: self.enable_yarn,
+            response_format_prompt: string(&self.response_format_prompt),
             max_tokens: signed(self.max_tokens),
             sampling: self.sampling.ffi(),
             reasoning_mode: string(&self.reasoning_mode),
@@ -158,6 +161,7 @@ pub(crate) struct Options {
     names: usize,
     context: usize,
     enable_yarn: usize,
+    response_format_prompt: usize,
     max_tokens: usize,
     sampling: SamplingOptions,
     think: usize,
@@ -241,6 +245,14 @@ impl Command for Options {
 native until it holds more than 262144 tokens",
             b"Model",
             Kind::Flag,
+        );
+        let response_format_prompt = add(
+            b"",
+            b"--response-format-prompt",
+            b"MODE",
+            b"Inject response_format schema instructions into the prompt: on or off (default: on)",
+            b"Model",
+            Kind::Bytes,
         );
         let max_tokens = add(
             b"-n",
@@ -444,6 +456,7 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             names,
             context,
             enable_yarn,
+            response_format_prompt,
             max_tokens,
             sampling,
             think,
@@ -497,6 +510,7 @@ impl Options {
             served_model_names: names,
             max_context: parsed.unsigned(self.context),
             enable_yarn: parsed.flag(self.enable_yarn),
+            response_format_prompt: parsed.bytes(self.response_format_prompt),
             max_tokens: parsed.int64(self.max_tokens),
             sampling: self.sampling.values(parsed),
             reasoning_mode: parsed.bytes(self.think),

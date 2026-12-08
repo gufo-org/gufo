@@ -118,6 +118,7 @@ public:
   [[nodiscard]] std::optional<PromptAdmissionBudget> prompt_admission_budget()
       const override;
   [[nodiscard]] ReasoningOptions reasoning_defaults() const override;
+  [[nodiscard]] bool response_format_prompt_default() const override;
   [[nodiscard]] InitialOutputState initial_output_state(
       const ChatRequest& request) const override;
   /// The first name is primary; the rest are additional served names.
@@ -129,6 +130,7 @@ public:
                              sampling::SamplingOverrides supplied =
                                  sampling::SamplingOverrides::All());
   void set_reasoning_defaults(const ReasoningOptions& reasoning);
+  void set_response_format_prompt_default(bool enabled);
 
   /// Plain text completion (no chat framing).
   Result complete(std::string_view prompt, std::size_t max_tokens,

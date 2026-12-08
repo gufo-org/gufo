@@ -226,6 +226,8 @@ std::string Describe(const ChatRequest& chat) {
     out << "  no cache_prompt\n";
   if (!chat.cache_persist)
     out << "  no cache_persist\n";
+  if (!chat.response_format_prompt)
+    out << "  no response_format_prompt\n";
   if (!chat.cache_capture)
     out << "  no cache_capture\n";
   if (chat.return_progress)
@@ -637,6 +639,23 @@ const std::vector<Case>& ChatCases() {
        "type must be text, json_object or "
        "json_schema\",\"type\":\"invalid_request_error\",\"code\":\"invalid_"
        "response_format\"}}\n"
+       "log: model:m"},
+      {"chat: response_format_prompt false",
+       ChatApi::kChat,
+       {},
+       User(R"("hi")") + R"(,"response_format_prompt":false})",
+       "accepted model=m max=-\n"
+       "  user content=hi\n"
+       "  no response_format_prompt\n"
+       "  sampling\n"
+       "log: model:m"},
+      {"chat: response_format_prompt invalid",
+       ChatApi::kChat,
+       {},
+       User(R"("hi")") + R"(,"response_format_prompt":"off"})",
+       "rejected 400 Bad Request {\"error\":{\"message\":\"'response_format_"
+       "prompt' must be a boolean\",\"type\":\"invalid_request_error\","
+       "\"code\":\"invalid_response_format_prompt\"}}\n"
        "log: model:m"},
       {"chat: cache_capture false",
        ChatApi::kChat,

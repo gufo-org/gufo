@@ -131,6 +131,8 @@ void TestTextErrors() {
                2, "--reasoning-effort cannot be set while --think is off\n");
   RequireError(text([](auto& c) { c.reasoning_budget = -2; }), 2,
                "Error: --reasoning-budget must be -1 or nonnegative\n");
+  RequireError(text([](auto& c) { c.response_format_prompt = "maybe"; }), 2,
+               "Error: --response-format-prompt must be on or off\n");
   RequireError(text([](auto& c) { c.speculative_backend = "foo"; }), 2,
                "Error: speculative backend 'foo' is not supported");
   RequireError(text([](auto&) {}), 2, "Error: --model <PATH> is required\n");

@@ -105,11 +105,11 @@ arguments to the schema. Gufo never runs tools: calls are returned to your
 client.
 
 `response_format` (Chat) or `text.format` (Responses) set to `json_object` or
-`json_schema` constrains the answer to JSON, in every decoding mode and with
-streaming. The official SDK's `parse()` helpers work. Most of JSON Schema is
-supported, including `$ref`, `anyOf`, string formats and patterns; unsupported
-keywords return 400. Always parse the result: a token limit or stop sequence can
-cut the JSON short.
+`json_schema` constrains the answer to JSON across decoding modes and streaming,
+including the official SDK's `parse()` helpers, `$ref`, `anyOf`, formats and
+patterns (unsupported keywords return 400). Pass `response_format_prompt: false`
+or `--response-format-prompt off` to keep schema text out of the prompt. Always
+parse the result: a token limit or stop sequence can cut the JSON short.
 
 ## Images
 

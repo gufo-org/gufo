@@ -376,6 +376,11 @@ public:
   [[nodiscard]] virtual ReasoningOptions reasoning_defaults() const {
     return {};
   }
+  /// Default for ChatRequest::response_format_prompt when the request omits it
+  /// or sets it to null.
+  [[nodiscard]] virtual bool response_format_prompt_default() const {
+    return true;
+  }
   /// The loaded tokenizer's control tokens, or null when it owns none. The
   /// parser treats a pipe-wrapped spelling as call framing only when this trie
   /// knows it; every other lookalike stays literal argument data (#383).

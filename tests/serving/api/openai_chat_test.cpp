@@ -152,6 +152,9 @@ public:
   [[nodiscard]] gufo::ReasoningOptions reasoning_defaults() const override {
     return reasoning_defaults_value;
   }
+  [[nodiscard]] bool response_format_prompt_default() const override {
+    return response_format_prompt_default_value;
+  }
   [[nodiscard]] InitialOutputState initial_output_state(
       const gufo::server::ChatRequest& request) const override {
     if (initial_output_state_override)
@@ -300,6 +303,7 @@ public:
   gufo::server::ChatRequest last_request;
   SamplingDefaults defaults;
   gufo::ReasoningOptions reasoning_defaults_value;
+  bool response_format_prompt_default_value = true;
   std::optional<InitialOutputState> initial_output_state_override;
   std::size_t last_max_tokens{0};
   std::size_t reasoning_tokens{0};
@@ -535,6 +539,48 @@ void TestCachePersistOption() {
       } else {
         Expect(response.body.find("invalid_cache_persist") != std::string::npos,
                "a non-boolean cache_persist names its error code");
+      }
+    }
+  }
+}
+
+void TestResponseFormatPromptOption() {
+  for (bool server_default : {true, false}) {
+    for (bool stream : {false, true}) {
+      for (const auto value : {"", "true", "false", "null", "0", "\"false\""}) {
+        FakeBackend backend;
+        backend.response_format_prompt_default_value = server_default;
+        const std::string field =
+            std::string_view(value).empty()
+                ? std::string()
+                : std::string(R"(,"response_format_prompt":)") + value;
+        auto response = gufo::server::HandleOpenAiChat(
+            Request(
+                std::string(
+                    R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],"stream":)") +
+                (stream ? "true" : "false") + field + "}"),
+            backend);
+        const bool valid = std::string_view(value).empty() ||
+                           std::string_view(value) == "true" ||
+                           std::string_view(value) == "false" ||
+                           std::string_view(value) == "null";
+        Expect(response.status == (valid ? 200 : 400),
+               "response_format_prompt accepts only JSON booleans or null");
+        if (valid) {
+          if (response.streaming_body)
+            response.streaming_body([](std::string_view) { return true; });
+          const bool expected = std::string_view(value) == "true" ? true
+                                : std::string_view(value) == "false"
+                                    ? false
+                                    : server_default;
+          Expect(backend.last_request.response_format_prompt == expected,
+                 "response_format_prompt reaches buffered and streaming "
+                 "backends and respects server defaults");
+        } else {
+          Expect(response.body.find("invalid_response_format_prompt") !=
+                     std::string::npos,
+                 "a non-boolean response_format_prompt names its error code");
+        }
       }
     }
   }
@@ -8071,6 +8117,7 @@ int main() {
   TestResponsesLiveAndCancellation();
   TestCachePromptOption();
   TestCachePersistOption();
+  TestResponseFormatPromptOption();
   TestCacheCaptureOption();
   TestToolChoiceEnforcement();
   TestStructuredRequiredHoldsCallSeparator();

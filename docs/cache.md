@@ -52,7 +52,8 @@ Anything that changes earlier tokens of the prompt:
 - adding, removing or reordering **tools**;
 - a **system prompt** that changes, for example because it holds the time or
   the working directory;
-- a different **response schema**;
+- a different **response schema**, unless `response_format_prompt: false` or
+  `--response-format-prompt off` is set;
 - changing, removing or moving an earlier **image** (appending one is fine);
 - a different **reasoning effort**, which is part of the prompt.
 

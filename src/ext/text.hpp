@@ -555,6 +555,7 @@ struct ChatRequest {
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
+  bool response_format_prompt{true};
 };
 
 class TextModelRunner {

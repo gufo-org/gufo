@@ -30,6 +30,7 @@ struct TextServeConfig {
   std::string reasoning_effort = "auto";
   std::string preserve_thinking = "auto";
   std::int64_t reasoning_budget = -1;
+  std::string response_format_prompt = "on";
   /// `--speculative`; empty when not given.
   std::string speculative_backend;
   std::string dflash_model_path;

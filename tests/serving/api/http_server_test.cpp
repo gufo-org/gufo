@@ -3695,6 +3695,36 @@ void TestResponseSamplingDefaults() {
   }
   body["cache_persist"] = gufo::json::Value();
   ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+  assert(server.backend->LastCall().chat.response_format_prompt);
+  for (const bool server_default : {true, false}) {
+    server.backend->response_format_prompt_default_value.store(server_default);
+    auto rf_body = body;
+    ExpectStatus(server.Post("/v1/responses", rf_body.dump()), 200);
+    assert(server.backend->LastCall().chat.response_format_prompt ==
+           server_default);
+    rf_body["response_format_prompt"] = gufo::json::Value();
+    ExpectStatus(server.Post("/v1/responses", rf_body.dump()), 200);
+    assert(server.backend->LastCall().chat.response_format_prompt ==
+           server_default);
+    for (const bool inject : {false, true}) {
+      rf_body["response_format_prompt"] = inject;
+      ExpectStatus(server.Post("/v1/responses", rf_body.dump()), 200);
+      assert(server.backend->LastCall().chat.response_format_prompt == inject);
+    }
+    for (const char* invalid : {"0", "\"false\""}) {
+      rf_body["response_format_prompt"] = gufo::json::parse(invalid);
+      const int calls = server.backend->calls;
+      const auto rejected = server.Post("/v1/responses", rf_body.dump());
+      ExpectStatus(rejected, 400);
+      assert(rejected.find("'response_format_prompt' must be a boolean") !=
+             std::string::npos);
+      assert(rejected.find("invalid_response_format_prompt") !=
+             std::string::npos);
+      assert(server.backend->calls == calls);
+    }
+  }
+  server.backend->response_format_prompt_default_value.store(true);
+  ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
   assert(server.backend->LastCall().chat.cache_capture);
   for (const bool capture : {false, true}) {
     body["cache_capture"] = capture;

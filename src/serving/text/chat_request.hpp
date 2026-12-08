@@ -26,6 +26,7 @@ struct ChatDecodeEnvironment {
   bool accepts_images{false};
   /// Chat merges these after parsing; Responses and Messages start from them.
   ReasoningOptions reasoning_defaults;
+  bool response_format_prompt_default{true};
   TextGenerationBackend::SamplingDefaults sampling_defaults;
   std::function<bool(std::string_view)> serves_model;
   /// Throws std::exception with the message a client gets.

@@ -226,6 +226,7 @@ typedef struct GufoCliServeLlm {
   size_t served_model_name_count;
   GufoCliUnsigned max_context;
   bool enable_yarn;
+  GufoCliString response_format_prompt;
   GufoCliSigned max_tokens;
   GufoCliSampling sampling;
   GufoCliString reasoning_mode;

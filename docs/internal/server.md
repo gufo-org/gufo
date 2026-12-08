@@ -1305,7 +1305,13 @@ The official SDK supports typed parsing and streaming through
 
 Constraints apply before target sampling in AR, DFlash2, MTP and DSpark, including
 streaming, images and concurrent requests. Reasoning stays separate from JSON
-and counts toward the output budget. Changing the schema changes the cache prefix.
+and counts toward the output budget. By default, Gufo also appends the schema or
+object instruction and any `json_schema.description` to the prompt framing, so
+changing the schema changes the cache prefix. Pass `response_format_prompt: false`
+on Chat Completions or Responses, or start `gufo serve llm` with
+`--response-format-prompt off`, to bind only the grammar without modifying prompt
+tokens or cache prefixes (`null` keeps the server default; non-booleans return
+400 `invalid_response_format_prompt`).
 
 Every schema and tool grammar uses one token vocabulary per loaded model.
 Gufo prepares it automatically while the model loads, before readiness, and

@@ -56,6 +56,9 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
     if let Some(value) = flag(body, "cache_persist", "invalid_cache_persist")? {
         draft.cache_persist = Some(value);
     }
+    if let Some(value) = flag(body, "response_format_prompt", "invalid_response_format_prompt")? {
+        draft.response_format_prompt = Some(value);
+    }
     if let Some(value) = flag(body, "cache_capture", "invalid_cache_capture")? {
         draft.cache_capture = Some(value);
     }
