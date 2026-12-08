@@ -1004,8 +1004,10 @@ another slot and, with shared session state, first reclaims other sessions'
 state while that frontier stays pinned. It still takes a slot, so it can
 evict the coldest idle frontier like any other request; when that is the
 frontier it matched, or nothing else can be reclaimed, it continues that
-frontier in place instead of recomputing it. `null` keeps the default,
-`true`.
+frontier in place instead of recomputing it. It can still wait behind a
+capturing peer's shared-prefix checkpoint, which that peer captures, and
+restoring a checkpoint refreshes its recency. Decoded images are cached as
+usual. `null` keeps the default, `true`.
 
 ## Observing it
 

@@ -1,7 +1,7 @@
 # Read-only prefix cache reuse (`cache_capture`)
 
 Additive: `gufo/ext/text.hpp` adds `ChatRequest::cache_capture` (default
-`true`) between `cache_persist` and `return_progress`.
+`true`).
 
 When `false`, a request still reuses matching RAM and disk checkpoints
 controlled by `cache_prompt`, but captures no new checkpoints into RAM or disk,
@@ -12,6 +12,6 @@ otherwise evict that frontier: when the frontier's slot is the coldest, or when
 shared session state has nothing else to reclaim. Leaving it `true` preserves
 existing behavior.
 
-Migration: none for designated initializers. Positional (aggregate)
-initialization of `ChatRequest` past `cache_persist` shifts by one member;
-name the members instead.
+Migration: none. `ChatRequest` declares constructors, so it was never
+aggregate-initialized and the member's position changes no source. Extensions
+keep compiling and must be rebuilt against the new header.
