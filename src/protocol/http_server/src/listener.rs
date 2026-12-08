@@ -218,6 +218,12 @@ impl GufoHttpServer {
     }
 }
 
+impl Drop for GufoHttpServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,11 +270,5 @@ mod tests {
         assert!(answer_of(17, &mut buf).is_none());
         assert!(answer_of(usize::MAX, &mut buf).is_none());
         assert_eq!(answer_of(16, &mut buf).map(|a| a.len()), Some(16));
-    }
-}
-
-impl Drop for GufoHttpServer {
-    fn drop(&mut self) {
-        self.stop();
     }
 }

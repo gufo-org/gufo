@@ -390,10 +390,9 @@ pub(crate) async fn serve_liveness_probe(
     // A head that never arrives is a refusal, not a silence: falling through
     // keeps the byte-identical 503 a client that connects and says nothing
     // gets today.
-    let head = match tokio::time::timeout(LIVENESS_HEAD_TIMEOUT, read_head(&mut stream)).await {
-        Ok(head) => head,
-        Err(_) => Vec::new(),
-    };
+    let head = tokio::time::timeout(LIVENESS_HEAD_TIMEOUT, read_head(&mut stream))
+        .await
+        .unwrap_or_default();
     if !is_liveness_head(&head) {
         reject_overloaded(stream).await;
         return;
