@@ -266,5 +266,5 @@ not grow with the number of prompts in the wave.
 The `qwen4_35b_a3b_gpu_probe` target can compare batched against serial
 prefill: same prompts, one pass versus one pass per session, logits and
 greedy tokens. The existing `--validate-prefill` thresholds are the bar.
-Bench numbers come from `gufo bench` and from the HTTP concurrency harness
-in `~/qwen4/scripts/conc-q8-decode.sh`.
+Bench numbers come from `gufo bench` and from concurrent HTTP requests
+against `gufo serve`.
