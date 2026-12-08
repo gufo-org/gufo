@@ -1,8 +1,9 @@
 // Times the dense F16 prefill projections on synthetic weights
 // (diagnostic): the Q8_0 2560 x 6144 output projection, the 2560 x 640
 // shared-expert down projection, the fused SSM projection (16384 x 2560 with
-// its convolution), the stacked attention projection (13312 x 2560 with norms
-// and RoPE), and the F16 router (513 x 2560) and recurrent gates (96 x 2560).
+// its convolution, and Qwen4-35B-A3B's 12288 x 2048 as `ssm4`), the stacked
+// attention projection (13312 x 2560 with norms and RoPE), and the F16
+// router (513 x 2560) and recurrent gates (96 x 2560).
 // The `w8a8` mode instead sweeps the int8-activation route over Q8_0 weights
 // at the Qwen4-35B-A3B projection shapes, one batch width per line.
 //
@@ -14,6 +15,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -381,11 +383,11 @@ int main(int argc, char** argv) try {
       CheckHip(hipFree(p), "hipFree");
   }
 
-  // SSM projection fused with the four-tap convolution.
-  {
-    constexpr std::uint32_t m = 16384;
-    constexpr std::uint32_t k = 2560;
-    constexpr std::uint32_t channels = 10240;
+  // SSM projection fused with the four-tap convolution: Flash-Next, then
+  // Qwen4-35B-A3B.
+  for (const auto [m, k, channels] :
+       {std::array<std::uint32_t, 3>{16384, 2560, 10240},
+        std::array<std::uint32_t, 3>{12288, 2048, 8192}}) {
     auto* w = Upload(Q8Weights(m, k, 21U));
     auto* x = Upload(Activations(std::size_t{tokens} * k, 22U));
     std::vector<float> conv(channels * 4);
@@ -406,8 +408,9 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("DenseF16SsmGemm");
         },
         reps);
-    report("ssm", ms, 2.0 * tokens * m * k,
-           Hash(convolved, std::size_t{tokens} * channels * sizeof(float)));
+    report(m == 16384 ? "ssm" : "ssm4", ms, 2.0 * tokens * m * k,
+           Hash(convolved, std::size_t{tokens} * channels * sizeof(float)) ^
+               Hash(qkvz, std::size_t{tokens} * m * sizeof(float)));
     for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
                     static_cast<void*>(conv_w), static_cast<void*>(history),
                     static_cast<void*>(qkvz), static_cast<void*>(convolved)})
