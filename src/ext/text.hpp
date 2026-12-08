@@ -439,7 +439,7 @@ struct TextRunnerPrefill {
   std::reference_wrapper<TextRunnerState> state;
   /// The request's whole prompt.
   std::span<const TextRunnerToken> prompt;
-  /// The state's frontier, which must equal this request's last token.
+  /// The state's frontier: the prompt tokens the state already holds.
   std::size_t offset{0};
   /// Tokens this pass may feed from the frontier, at most the prompt's rest.
   std::size_t limit{0};
