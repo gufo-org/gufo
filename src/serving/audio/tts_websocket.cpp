@@ -1,19 +1,80 @@
 #include <gufo/speech_stream.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 
+#include "gufo/ext/tts.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
+#include "src/serving/audio/audio_stream.hpp"
 #include "src/serving/audio/audio_websocket.hpp"
 
 namespace gufo::server {
 namespace {
+
+class DualTrackQueue {
+public:
+  void Push(std::string_view text) {
+    if (text.empty())
+      return;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (cancelled_ || eof_)
+        return;
+      chunks_.emplace_back(text);
+    }
+    cv_.notify_one();
+  }
+
+  void Finish() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      eof_ = true;
+    }
+    cv_.notify_all();
+  }
+
+  void Cancel() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      cancelled_ = true;
+    }
+    cv_.notify_all();
+  }
+
+  bool Pull(std::string* out) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait(lock, [&] { return !chunks_.empty() || eof_ || cancelled_; });
+    if (cancelled_)
+      return false;
+    if (!chunks_.empty()) {
+      *out = std::move(chunks_.front());
+      chunks_.pop_front();
+      return true;
+    }
+    out->clear();
+    return true;
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::deque<std::string> chunks_;
+  bool eof_{false};
+  bool cancelled_{false};
+};
 
 // The socket and the speech service behind one Rust speech stream session
 // (include/gufo/speech_stream.h), which owns all protocol state.
@@ -22,6 +83,37 @@ struct Host {
   TtsService& service;
   const std::string& request_id;
   core::ffi::CallbackFailure failure;
+  std::mutex send_mutex;
+  std::shared_ptr<DualTrackQueue> dual_queue;
+  std::thread dual_worker;
+  std::atomic<bool> dual_failed{false};
+  std::mutex dual_error_mutex;
+  std::string dual_error;
+
+  ~Host() { StopDualTrack(); }
+
+  void StopDualTrack() {
+    if (dual_queue)
+      dual_queue->Cancel();
+    if (dual_worker.joinable())
+      dual_worker.join();
+    dual_queue.reset();
+  }
+
+  bool SendText(std::string_view text) {
+    std::lock_guard<std::mutex> lock(send_mutex);
+    return socket.SendText(text);
+  }
+
+  bool SendBinary(std::string_view bytes) {
+    std::lock_guard<std::mutex> lock(send_mutex);
+    return socket.SendBinary(bytes);
+  }
+
+  std::string TakeDualError() {
+    std::lock_guard<std::mutex> lock(dual_error_mutex);
+    return dual_error.empty() ? std::string("generation_failed") : dual_error;
+  }
 };
 
 Host& Of(void* context) {
@@ -70,13 +162,12 @@ GufoSpeechStreamHost Callbacks(Host* host) {
       .send_text =
           [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
             return Of(c).failure.Guard(
-                false, [&] { return Of(c).socket.SendText(View(data, len)); });
+                false, [&] { return Of(c).SendText(View(data, len)); });
           },
       .send_binary =
           [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
-            return Of(c).failure.Guard(false, [&] {
-              return Of(c).socket.SendBinary(View(data, len));
-            });
+            return Of(c).failure.Guard(
+                false, [&] { return Of(c).SendBinary(View(data, len)); });
           },
       .cancelled =
           [](void* c) noexcept {
@@ -127,6 +218,103 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                          : GUFO_SPEECH_CALL_OK;
             });
           },
+      .dual_track_start =
+          [](void* c, const std::uint8_t* body, std::size_t len,
+             GufoSpeechBytesFn on_error, void* error_ctx) noexcept {
+            return Run(c, on_error, error_ctx, [&](Host& host) {
+              host.StopDualTrack();
+              ext::SynthesisRequest synthesis;
+              if (auto rejection = DecodeAudioTtsRequest(
+                      Speech(host, body, len), host.service, &synthesis)) {
+                return Report(on_error, error_ctx, rejection->body,
+                              GUFO_SPEECH_CALL_FAILED);
+              }
+              synthesis.text.clear();
+              auto queue = std::make_shared<DualTrackQueue>();
+              host.dual_queue = queue;
+              host.dual_failed.store(false, std::memory_order_release);
+              {
+                std::lock_guard<std::mutex> lock(host.dual_error_mutex);
+                host.dual_error.clear();
+              }
+              host.dual_worker = std::thread(
+                  [&host, queue, synthesis = std::move(synthesis)]() mutable {
+                    bool disconnected = false;
+                    bool invalid_audio = false;
+                    synthesis.next_text = [&host, queue](std::string* chunk) {
+                      if (host.socket.cancelled())
+                        return false;
+                      return queue->Pull(chunk);
+                    };
+                    synthesis.on_audio = [&](std::span<const float> chunk) {
+                      if (host.socket.cancelled())
+                        return false;
+                      const std::string bytes = EncodePcm16(chunk);
+                      if (!chunk.empty() && bytes.empty()) {
+                        invalid_audio = true;
+                        return false;
+                      }
+                      if (!host.SendBinary(bytes)) {
+                        disconnected = true;
+                        return false;
+                      }
+                      return true;
+                    };
+                    const auto check_cancel = [&] {
+                      return disconnected || invalid_audio ||
+                             host.socket.cancelled();
+                    };
+                    ext::SynthesisResult result;
+                    std::string error;
+                    if (!host.service.Synthesize(synthesis, check_cancel,
+                                                 &result, &error)) {
+                      const bool invalid =
+                          invalid_audio ||
+                          error == kInvalidSynthesisResultError;
+                      std::lock_guard<std::mutex> lock(host.dual_error_mutex);
+                      host.dual_error = invalid          ? "invalid_audio"
+                                        : check_cancel() ? "cancelled"
+                                        : error.empty()  ? "generation_failed"
+                                                         : error;
+                      host.dual_failed.store(true, std::memory_order_release);
+                    }
+                  });
+              return GUFO_SPEECH_CALL_OK;
+            });
+          },
+      .dual_track_push =
+          [](void* c, const std::uint8_t* text, std::size_t len,
+             GufoSpeechBytesFn on_error, void* error_ctx) noexcept {
+            return Run(c, on_error, error_ctx, [&](Host& host) {
+              if (host.dual_failed.load(std::memory_order_acquire)) {
+                host.StopDualTrack();
+                return Report(on_error, error_ctx, host.TakeDualError(),
+                              GUFO_SPEECH_CALL_FAILED);
+              }
+              if (!host.dual_queue) {
+                return Report(on_error, error_ctx,
+                              "dual-track session inactive",
+                              GUFO_SPEECH_CALL_FAILED);
+              }
+              host.dual_queue->Push(View(text, len));
+              return GUFO_SPEECH_CALL_OK;
+            });
+          },
+      .dual_track_finish =
+          [](void* c, GufoSpeechBytesFn on_error, void* error_ctx) noexcept {
+            return Run(c, on_error, error_ctx, [&](Host& host) {
+              if (host.dual_queue)
+                host.dual_queue->Finish();
+              if (host.dual_worker.joinable())
+                host.dual_worker.join();
+              host.dual_queue.reset();
+              if (host.dual_failed.load(std::memory_order_acquire)) {
+                return Report(on_error, error_ctx, host.TakeDualError(),
+                              GUFO_SPEECH_CALL_FAILED);
+              }
+              return GUFO_SPEECH_CALL_OK;
+            });
+          },
   };
 }
 
@@ -152,6 +340,7 @@ HttpResponse HandleTtsWebSocket(const HttpRequest& request,
         .task_custom_voice =
             cond.unconditioned &&
             cond.instructions != ext::TtsConditioningMode::kRequired,
+        .supports_text_streaming = service.supports_text_streaming(),
     };
     const auto callbacks = Callbacks(&host);
     const std::unique_ptr<GufoSpeechStream, decltype(&gufo_speech_stream_free)>
@@ -161,6 +350,7 @@ HttpResponse HandleTtsWebSocket(const HttpRequest& request,
     std::string raw;
     while (close == 0 && socket.Receive(&raw))
       close = gufo_speech_stream_handle(stream.get(), Data(raw), raw.size());
+    host.StopDualTrack();
     host.failure.Rethrow();
     if (close == 1011)
       socket.Close(1011);

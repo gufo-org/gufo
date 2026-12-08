@@ -85,6 +85,81 @@ struct BaseAudioFeatures {
   std::unique_ptr<SpeechEncoderOutput> speech;
 };
 
+bool IsAsciiWhitespace(char ch) noexcept {
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+/// Incrementally tokenizes streamed UTF-8 text chunks while preserving exact
+/// Qwen2 byte-level BPE parity with whole-string tokenization by flushing up
+/// to the start of the last whitespace-prefixed word (keeping leading spaces
+/// attached to the following word).
+class IncrementalTextTokenizer {
+public:
+  IncrementalTextTokenizer(const Tokenizer& tokenizer,
+                           const std::function<bool(std::string*)>& next_text,
+                           std::string initial_text)
+      : tokenizer_(tokenizer),
+        next_text_(next_text),
+        pending_(std::move(initial_text)) {}
+
+  [[nodiscard]] bool PullTokens(std::vector<std::uint32_t>* out,
+                                bool* reached_eof, std::string* error) {
+    out->clear();
+    while (out->empty()) {
+      std::size_t cut = std::string::npos;
+      for (std::size_t i = pending_.size(); i > 1; --i) {
+        if (IsAsciiWhitespace(pending_[i - 1]) &&
+            !IsAsciiWhitespace(pending_[i - 2])) {
+          cut = i - 1;
+          break;
+        }
+      }
+      if (cut != std::string::npos && cut > 0) {
+        const std::string piece = pending_.substr(0, cut);
+        pending_.erase(0, cut);
+        if (!tokenizer_.Encode(piece, out, error)) {
+          return false;
+        }
+        if (!out->empty()) {
+          *reached_eof = false;
+          return true;
+        }
+      }
+      if (eof_) {
+        if (!pending_.empty()) {
+          const std::string rest = std::move(pending_);
+          pending_.clear();
+          if (!tokenizer_.Encode(rest, out, error)) {
+            return false;
+          }
+        }
+        *reached_eof = true;
+        return true;
+      }
+      std::string delta;
+      if (!next_text_(&delta)) {
+        SetError(error, "Qwen3-TTS dual-track text stream cancelled");
+        return false;
+      }
+      if (delta.empty()) {
+        eof_ = true;
+      } else {
+        pending_.append(delta);
+      }
+    }
+    *reached_eof = eof_;
+    return true;
+  }
+
+  [[nodiscard]] bool eof() const noexcept { return eof_; }
+
+private:
+  const Tokenizer& tokenizer_;
+  const std::function<bool(std::string*)>& next_text_;
+  std::string pending_;
+  bool eof_{false};
+};
+
 }  // namespace
 
 struct SynthesisHipRuntime::Impl {
@@ -122,6 +197,10 @@ struct SynthesisHipRuntime::Impl {
       return false;
     }
 
+    if (request.next_text) {
+      return GenerateDualTrack(request, is_cancelled, result, error);
+    }
+
     PromptTokens tokens;
     if (!Tokenize(request, &tokens, error)) {
       return false;
@@ -155,11 +234,203 @@ struct SynthesisHipRuntime::Impl {
   }
 
 private:
-  [[nodiscard]] bool GenerateStreaming(const SynthesisRequest& request,
-                                       const NativePrompt& prompt,
+  [[nodiscard]] bool GenerateDualTrack(const SynthesisRequest& request,
                                        const CancellationCheck& is_cancelled,
                                        SynthesisResult* result,
                                        std::string* error) {
+    PromptTokens tokens;
+    if (!tokenizer_.EncodeAssistantPrompt("", &tokens.input, error)) {
+      return false;
+    }
+    if (tokens.input.size() < 8) {
+      SetError(error, "Qwen3-TTS empty assistant prompt template is too short");
+      return false;
+    }
+    if (!request.instruct.empty() &&
+        !tokenizer_.EncodeInstructionPrompt(request.instruct,
+                                            &tokens.instruction, error)) {
+      return false;
+    }
+
+    const auto wrap_assistant = [&](std::span<const std::uint32_t> text_ids)
+        -> std::vector<std::uint32_t> {
+      std::vector<std::uint32_t> wrapped;
+      wrapped.reserve(tokens.input.size() + text_ids.size());
+      wrapped.insert(wrapped.end(), tokens.input.begin(),
+                     tokens.input.begin() + 3);
+      wrapped.insert(wrapped.end(), text_ids.begin(), text_ids.end());
+      wrapped.insert(wrapped.end(), tokens.input.end() - 5, tokens.input.end());
+      return wrapped;
+    };
+
+    IncrementalTextTokenizer text_stream(tokenizer_, request.next_text,
+                                         request.text);
+    std::vector<std::uint32_t> initial_ids;
+    bool stream_eof = false;
+
+    NativePrompt prompt;
+    if (variant_ == ModelVariant::kBase) {
+      BaseAudioFeatures* features =
+          PrepareBaseAudio(request.reference_audio, error);
+      if (features == nullptr) {
+        return false;
+      }
+      std::vector<std::uint32_t> reference_ids;
+      std::size_t min_initial = 1;
+      if (!request.speaker_embedding_only) {
+        if (!PrepareBaseReference(request, *features, &reference_ids,
+                                  &prompt.reference_codes, error)) {
+          return false;
+        }
+        const std::size_t ref_text_tokens =
+            reference_ids.size() >= 5 ? reference_ids.size() - 5 : 0;
+        const std::size_t ref_codec_rows = prompt.reference_codes.frames + 1;
+        min_initial = ref_codec_rows > ref_text_tokens
+                          ? ref_codec_rows - ref_text_tokens
+                          : 1;
+      }
+      while (initial_ids.size() < min_initial && !stream_eof) {
+        if (IsCancelled(is_cancelled, error)) {
+          return false;
+        }
+        std::vector<std::uint32_t> chunk_ids;
+        if (!text_stream.PullTokens(&chunk_ids, &stream_eof, error)) {
+          return false;
+        }
+        initial_ids.insert(initial_ids.end(), chunk_ids.begin(),
+                           chunk_ids.end());
+      }
+      if (initial_ids.empty()) {
+        SetError(error, "Qwen3-TTS dual-track text stream produced no tokens");
+        return false;
+      }
+      const std::vector<std::uint32_t> assistant_ids =
+          wrap_assistant(initial_ids);
+      prompt.prepend_reference_audio = !request.speaker_embedding_only;
+      if (!talker_->BuildVoiceClonePrompt(
+              {
+                  .input_ids = assistant_ids,
+                  .reference_ids = reference_ids,
+                  .reference_codes = prompt.reference_codes.codes,
+                  .speaker_embedding = features->speaker.embedding,
+                  .reference_frames = prompt.reference_codes.frames,
+                  .language = request.language,
+                  .icl_mode = !request.speaker_embedding_only,
+                  .dual_track = request.speaker_embedding_only,
+                  .end_of_text = stream_eof,
+              },
+              &prompt.talker, error)) {
+        return false;
+      }
+    } else {
+      while (initial_ids.empty() && !stream_eof) {
+        if (IsCancelled(is_cancelled, error)) {
+          return false;
+        }
+        std::vector<std::uint32_t> chunk_ids;
+        if (!text_stream.PullTokens(&chunk_ids, &stream_eof, error)) {
+          return false;
+        }
+        initial_ids.insert(initial_ids.end(), chunk_ids.begin(),
+                           chunk_ids.end());
+      }
+      if (initial_ids.empty()) {
+        SetError(error, "Qwen3-TTS dual-track text stream produced no tokens");
+        return false;
+      }
+      const std::vector<std::uint32_t> assistant_ids =
+          wrap_assistant(initial_ids);
+      if (variant_ == ModelVariant::kCustomVoice) {
+        if (!talker_->BuildCustomVoicePrompt(
+                assistant_ids, tokens.instruction, request.speaker,
+                request.language, &prompt.talker, error,
+                /*dual_track=*/true, /*end_of_text=*/stream_eof)) {
+          return false;
+        }
+      } else if (variant_ == ModelVariant::kVoiceDesign) {
+        if (request.instruct.empty()) {
+          SetError(error,
+                   "Qwen3-TTS VoiceDesign requires a non-empty instruction");
+          return false;
+        }
+        if (!talker_->BuildVoiceDesignPrompt(
+                assistant_ids, tokens.instruction, request.language,
+                &prompt.talker, error,
+                /*dual_track=*/true, /*end_of_text=*/stream_eof)) {
+          return false;
+        }
+      } else {
+        SetError(error, "unsupported Qwen3-TTS variant");
+        return false;
+      }
+    }
+
+    if (!FitsContext(prompt.talker, request.max_new_tokens, error)) {
+      return false;
+    }
+
+    const std::size_t hidden = prompt.talker.tts_pad.size();
+    std::deque<std::vector<float>> pending_rows;
+    const std::size_t seeded_rows = prompt.talker.trailing_text.size() / hidden;
+    for (std::size_t r = 0; r < seeded_rows; ++r) {
+      const float* row_ptr = prompt.talker.trailing_text.data() + (r * hidden);
+      pending_rows.emplace_back(row_ptr, row_ptr + hidden);
+    }
+    bool eos_emitted = stream_eof;
+
+    const NextTextEmbedding next_text_embedding =
+        [&](std::vector<float>* row, std::string* feed_error) -> bool {
+      while (pending_rows.empty() && !eos_emitted) {
+        if (IsCancelled(is_cancelled, feed_error)) {
+          return false;
+        }
+        std::vector<std::uint32_t> more_ids;
+        bool reached_eof = false;
+        if (!text_stream.PullTokens(&more_ids, &reached_eof, feed_error)) {
+          return false;
+        }
+        if (!more_ids.empty()) {
+          std::vector<float> projected;
+          if (!talker_->ProjectTextTokens(more_ids, &projected, feed_error)) {
+            return false;
+          }
+          const std::size_t count = projected.size() / hidden;
+          for (std::size_t i = 0; i < count; ++i) {
+            const float* ptr = projected.data() + (i * hidden);
+            pending_rows.emplace_back(ptr, ptr + hidden);
+          }
+        }
+        if (reached_eof) {
+          pending_rows.push_back(prompt.talker.tts_eos);
+          eos_emitted = true;
+        }
+      }
+      if (!pending_rows.empty()) {
+        *row = std::move(pending_rows.front());
+        pending_rows.pop_front();
+        return true;
+      }
+      *row = prompt.talker.tts_pad;
+      return true;
+    };
+
+    if (request.on_audio) {
+      return GenerateStreaming(request, prompt, is_cancelled, result, error,
+                               next_text_embedding);
+    }
+    TalkerGenerationOutput generated;
+    if (!GenerateCodecFrames(request, prompt.talker, is_cancelled, &generated,
+                             error, next_text_embedding) ||
+        IsCancelled(is_cancelled, error)) {
+      return false;
+    }
+    return Decode(prompt, generated, result, error);
+  }
+
+  [[nodiscard]] bool GenerateStreaming(
+      const SynthesisRequest& request, const NativePrompt& prompt,
+      const CancellationCheck& is_cancelled, SynthesisResult* result,
+      std::string* error, const NextTextEmbedding& next_text = {}) {
     std::vector<std::uint32_t> codes;
     const std::size_t reference_frames =
         prompt.prepend_reference_audio ? prompt.reference_codes.frames : 0;
@@ -200,7 +471,8 @@ private:
     if (!talker_->Generate(
             prompt.talker, request.max_new_tokens, request.sampling,
             is_cancelled, &generated, error,
-            [&](const auto& progress) { return emit(progress, false); }) ||
+            [&](const auto& progress) { return emit(progress, false); },
+            next_text) ||
         !emit(generated, true) || generated.frames == 0) {
       if (!stream_error.empty())
         SetError(error, stream_error);
@@ -504,14 +776,13 @@ private:
     return false;
   }
 
-  [[nodiscard]] bool GenerateCodecFrames(const SynthesisRequest& request,
-                                         const TalkerPromptOutput& prompt,
-                                         const CancellationCheck& is_cancelled,
-                                         TalkerGenerationOutput* generated,
-                                         std::string* error) {
+  [[nodiscard]] bool GenerateCodecFrames(
+      const SynthesisRequest& request, const TalkerPromptOutput& prompt,
+      const CancellationCheck& is_cancelled, TalkerGenerationOutput* generated,
+      std::string* error, const NextTextEmbedding& next_text = {}) {
     const SamplingOptions& sampling = request.sampling;
     if (!talker_->Generate(prompt, request.max_new_tokens, sampling,
-                           is_cancelled, generated, error)) {
+                           is_cancelled, generated, error, {}, next_text)) {
       return false;
     }
     if (generated->frames != 0 && generated->code_groups == 16 &&

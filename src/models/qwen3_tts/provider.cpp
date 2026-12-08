@@ -41,6 +41,7 @@ public:
   }
 
   ext::TtsVariant Variant() const override { return variant_; }
+  bool SupportsTextStreaming() const override { return true; }
 
 private:
   std::unique_ptr<hip::SynthesisHipRuntime> runtime_;

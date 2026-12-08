@@ -77,6 +77,8 @@ struct TtsService::Impl {
         options.conditioning = native_runtime->Conditioning();
       }
       options.concurrent = options.concurrent || native_runtime->Concurrent();
+      options.supports_text_streaming = options.supports_text_streaming ||
+                                        native_runtime->SupportsTextStreaming();
       if (options.model_id.empty())
         options.model_id = native_runtime->ModelId();
       if (options.voices.empty()) {
@@ -212,6 +214,10 @@ const ext::TtsConditioningCapabilities& TtsService::conditioning()
       /*instructions=*/ext::TtsConditioningMode::kUnsupported};
   return impl_->options.conditioning.has_value() ? *impl_->options.conditioning
                                                  : kNoneSupported;
+}
+
+bool TtsService::supports_text_streaming() const noexcept {
+  return impl_->options.supports_text_streaming;
 }
 
 bool TtsService::Synthesize(const ext::SynthesisRequest& request,

@@ -31,20 +31,26 @@ public:
       std::span<const std::uint32_t> input_ids,
       std::span<const std::uint32_t> instruction_ids, std::string_view speaker,
       std::string_view language, hip::CustomVoicePromptOutput* output,
-      std::string* error = nullptr) override;
+      std::string* error = nullptr, bool dual_track = false,
+      bool end_of_text = true) override;
   [[nodiscard]] bool BuildVoiceDesignPrompt(
       std::span<const std::uint32_t> input_ids,
       std::span<const std::uint32_t> instruction_ids, std::string_view language,
-      hip::TalkerPromptOutput* output, std::string* error = nullptr) override;
+      hip::TalkerPromptOutput* output, std::string* error = nullptr,
+      bool dual_track = false, bool end_of_text = true) override;
   [[nodiscard]] bool BuildVoiceClonePrompt(
       const hip::VoiceClonePromptInput& input, hip::TalkerPromptOutput* output,
       std::string* error = nullptr) override;
+  [[nodiscard]] bool ProjectTextTokens(std::span<const std::uint32_t> token_ids,
+                                       std::vector<float>* embeddings,
+                                       std::string* error = nullptr) override;
   [[nodiscard]] bool Generate(
       const hip::TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
       const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
       hip::TalkerGenerationOutput* output, std::string* error = nullptr,
       const std::function<bool(const hip::TalkerGenerationOutput&)>& on_codes =
-          {}) override;
+          {},
+      const hip::NextTextEmbedding& next_text = {}) override;
 
   struct Impl;
 
@@ -54,6 +60,7 @@ private:
                               std::span<const std::uint32_t> instruction_ids,
                               std::string_view speaker,
                               std::string_view language, bool include_speaker,
+                              bool dual_track, bool end_of_text,
                               hip::TalkerPromptOutput* output,
                               std::string* error);
   std::unique_ptr<Impl> impl_;
