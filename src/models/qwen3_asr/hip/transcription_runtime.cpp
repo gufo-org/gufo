@@ -30,6 +30,7 @@
 #include "src/models/qwen3_asr/config.hpp"
 #include "src/models/qwen3_asr/hip/audio_encoder_runtime.hpp"
 #include "src/models/qwen3_asr/hip/text_decoder_runtime.hpp"
+#include "src/models/qwen3_asr/live_text.hpp"
 #include "src/models/qwen3_asr/npu/runtime.hpp"
 #include "src/models/qwen3_asr/prompt.hpp"
 #include "src/models/qwen3_asr/tokenizer.hpp"
@@ -138,119 +139,6 @@ struct ChunkJob {
   bool ok{false};
   std::string error;
 };
-
-/// Returns the longest UTF-8-aligned stable prefix shared by two consecutive
-/// live hypotheses (LocalAgreement-2), stopping before the provisional word
-/// touching the audio frontier.
-std::string_view StableLivePrefix(std::string_view previous,
-                                  std::string_view current) {
-  const std::size_t limit = std::min(previous.size(), current.size());
-  std::size_t common = 0U;
-  while (common < limit && previous[common] == current[common]) {
-    ++common;
-  }
-  if (common == 0U) {
-    return {};
-  }
-  std::size_t last_space = std::string_view::npos;
-  for (std::size_t i = 0U; i < common; ++i) {
-    if (previous[i] == ' ' || previous[i] == '\t' || previous[i] == '\n') {
-      last_space = i;
-    }
-  }
-  std::size_t boundary = 0U;
-  if (last_space != std::string_view::npos) {
-    boundary = last_space;
-  } else {
-    // An ASCII prefix without a space is one unfinished word: hold it back.
-    if (static_cast<unsigned char>(previous[common - 1U]) < 0x80U) {
-      return {};
-    }
-    // Non-whitespace scripts (e.g. CJK): hold back at least one full UTF-8
-    // code point before committing.
-    boundary = common;
-    while (boundary > 0U && boundary < previous.size() &&
-           (static_cast<unsigned char>(previous[boundary]) & 0xC0U) == 0x80U) {
-      --boundary;
-    }
-    if (boundary > 0U) {
-      --boundary;
-      while (boundary > 0U && (static_cast<unsigned char>(previous[boundary]) &
-                               0xC0U) == 0x80U) {
-        --boundary;
-      }
-    }
-  }
-  while (boundary > 0U &&
-         (static_cast<unsigned char>(previous[boundary]) & 0xC0U) == 0x80U) {
-    --boundary;
-  }
-  return current.substr(0U, boundary);
-}
-
-/// Computes the clean append-only final suffix when finishing a live chunk.
-std::string ComputeFinalSuffix(std::string_view emitted,
-                               std::string_view final_text) {
-  if (final_text.empty()) {
-    return {};
-  }
-  if (emitted.empty()) {
-    return std::string(final_text);
-  }
-  if (final_text.starts_with(emitted)) {
-    return std::string(final_text.substr(emitted.size()));
-  }
-  // A revision inside text already sent: the sent words stay, and the final
-  // text continues after as many words as were sent past the last word both
-  // agree on, so no word is sent twice. A substring search for the last sent
-  // word could match inside an earlier word and repeat everything after it.
-  const auto is_space = [](char c) {
-    return c == ' ' || c == '\t' || c == '\n';
-  };
-  std::size_t common = 0U;
-  while (common < emitted.size() && common < final_text.size() &&
-         emitted[common] == final_text[common]) {
-    ++common;
-  }
-  std::size_t boundary = common;
-  while (boundary > 0U && !is_space(emitted[boundary - 1U])) {
-    --boundary;
-  }
-  if (boundary > 0U) {
-    std::size_t sent_words = 0U;
-    for (std::size_t i = boundary; i < emitted.size();) {
-      while (i < emitted.size() && is_space(emitted[i])) {
-        ++i;
-      }
-      if (i == emitted.size()) {
-        break;
-      }
-      ++sent_words;
-      while (i < emitted.size() && !is_space(emitted[i])) {
-        ++i;
-      }
-    }
-    std::size_t at = boundary;
-    for (std::size_t word = 0U; word < sent_words; ++word) {
-      while (at < final_text.size() && is_space(final_text[at])) {
-        ++at;
-      }
-      while (at < final_text.size() && !is_space(final_text[at])) {
-        ++at;
-      }
-    }
-    return std::string(final_text.substr(at));
-  }
-  if (final_text.size() > emitted.size()) {
-    std::size_t offset = emitted.size();
-    while (offset < final_text.size() &&
-           (static_cast<unsigned char>(final_text[offset]) & 0xC0U) == 0x80U) {
-      ++offset;
-    }
-    return std::string(final_text.substr(offset));
-  }
-  return {};
-}
 
 }  // namespace
 
@@ -1386,7 +1274,7 @@ struct TranscriptionHipRuntime::Impl {
         return true;
       }
 
-      const std::string suffix = ComputeFinalSuffix(chunk_emitted_, curr_text);
+      const std::string suffix = LiveFinalSuffix(chunk_emitted_, curr_text);
       if (!suffix.empty()) {
         if (!EmitDelta(suffix, on_text, error)) {
           return false;
