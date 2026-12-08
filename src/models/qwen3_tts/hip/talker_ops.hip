@@ -845,10 +845,14 @@ __launch_bounds__(kSampleThreads) __global__ void SamplePredictorTokenKernel(
     bool round_bfloat16, const PredictorSampleParams* __restrict__ params,
     const double* __restrict__ uniform, std::uint32_t* __restrict__ out_code,
     std::uint32_t* __restrict__ nonfinite_flag) {
+  constexpr std::uint32_t kItemsPerThread = kMaxSampleVocab / kSampleThreads;
   const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t lane = tid & 31U;
+  const std::uint32_t wave = tid >> 5U;
   __shared__ std::uint32_t s_nonfinite;
-  __shared__ float s_best_score[kSampleThreads];
-  __shared__ std::uint32_t s_best_idx[kSampleThreads];
+  __shared__ float s_wave_score[8];
+  __shared__ std::uint32_t s_wave_idx[8];
+  __shared__ std::uint32_t s_wave_totals[8];
   __shared__ std::uint32_t s_cand_key[kMaxSampleVocab];
   __shared__ std::uint32_t s_cand_tok[kMaxSampleVocab];
   __shared__ union {
@@ -864,19 +868,28 @@ __launch_bounds__(kSampleThreads) __global__ void SamplePredictorTokenKernel(
   }
   __syncthreads();
 
+  const bool do_sample = params->sample != 0U;
+  std::uint32_t reg_key[kItemsPerThread];
+  std::uint32_t reg_count = 0U;
   float best_score = -std::numeric_limits<float>::infinity();
   std::uint32_t best_idx = 0xFFFFFFFFU;
+  bool any_nonfinite = false;
   for (std::uint32_t i = tid; i < vocab_size; i += kSampleThreads) {
     const float val = LoadLogit(logits, i, round_bfloat16);
     if (!isfinite(val)) {
-      atomicOr(&s_nonfinite, 1U);
-    } else if (val > best_score || (val == best_score && i < best_idx)) {
-      best_score = val;
-      best_idx = i;
+      any_nonfinite = true;
+    } else {
+      if (do_sample) {
+        reg_key[reg_count++] = FloatToOrderedUint(val);
+      } else if (val > best_score || (val == best_score && i < best_idx)) {
+        best_score = val;
+        best_idx = i;
+      }
     }
   }
-  s_best_score[tid] = best_score;
-  s_best_idx[tid] = best_idx;
+  if (any_nonfinite) {
+    atomicOr(&s_nonfinite, 1U);
+  }
   __syncthreads();
 
   if (s_nonfinite != 0U) {
@@ -887,64 +900,99 @@ __launch_bounds__(kSampleThreads) __global__ void SamplePredictorTokenKernel(
     return;
   }
 
-  for (std::uint32_t stride = kSampleThreads / 2; stride > 0; stride >>= 1) {
-    if (tid < stride) {
-      const float other_score = s_best_score[tid + stride];
-      const std::uint32_t other_idx = s_best_idx[tid + stride];
-      if (other_score > s_best_score[tid] ||
-          (other_score == s_best_score[tid] && other_idx < s_best_idx[tid])) {
-        s_best_score[tid] = other_score;
-        s_best_idx[tid] = other_idx;
+  if (!do_sample) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      const float other_score = __shfl_down(best_score, offset, 32);
+      const std::uint32_t other_idx = __shfl_down(best_idx, offset, 32);
+      if (other_score > best_score ||
+          (other_score == best_score && other_idx < best_idx)) {
+        best_score = other_score;
+        best_idx = other_idx;
       }
     }
+    if (lane == 0U) {
+      s_wave_score[wave] = best_score;
+      s_wave_idx[wave] = best_idx;
+    }
     __syncthreads();
-  }
-
-  if (params->sample == 0U) {
-    if (tid == 0) {
-      *out_code = s_best_idx[0];
+    if (tid == 0U) {
+      float winner_score = s_wave_score[0];
+      std::uint32_t winner_idx = s_wave_idx[0];
+#pragma unroll
+      for (std::uint32_t w = 1; w < 8U; ++w) {
+        if (s_wave_score[w] > winner_score ||
+            (s_wave_score[w] == winner_score && s_wave_idx[w] < winner_idx)) {
+          winner_score = s_wave_score[w];
+          winner_idx = s_wave_idx[w];
+        }
+      }
+      *out_code = winner_idx;
     }
     return;
   }
 
-  // Exact 4-pass 8-bit radix selection on ordered IEEE-754 float keys to find
-  // the exact top-k threshold (retaining all ties at the boundary).
+  // Exact radix selection on ordered IEEE-754 float keys to find the exact
+  // top-k threshold (retaining all ties at the boundary). BF16 logits have
+  // deterministic low 16 bits determined by sign, so 2 passes suffice.
   const std::uint32_t k = params->top_k;
   std::uint32_t cutoff_key = 0U;
   if (k != 0U && k < vocab_size) {
     std::uint32_t prefix = 0U;
-    if (tid == 0) {
-      s_remaining = k;
-    }
-    __syncthreads();
-    for (int shift = 24; shift >= 0; shift -= 8) {
+    std::uint32_t rem = k;
+    const int min_shift = round_bfloat16 ? 16 : 0;
+    for (int shift = 24; shift >= min_shift; shift -= 8) {
       s_shared.hist[tid] = 0U;
       __syncthreads();
       const std::uint32_t mask = (shift == 24) ? 0U : (~0U << (shift + 8));
-      for (std::uint32_t i = tid; i < vocab_size; i += kSampleThreads) {
-        const std::uint32_t key =
-            FloatToOrderedUint(LoadLogit(logits, i, round_bfloat16));
+      for (std::uint32_t j = 0; j < reg_count; ++j) {
+        const std::uint32_t key = reg_key[j];
         if ((key & mask) == prefix) {
           atomicAdd(&s_shared.hist[(key >> shift) & 0xFFU], 1U);
         }
       }
       __syncthreads();
-      if (tid == 0) {
-        std::uint32_t rem = s_remaining;
-        std::uint32_t chosen_bucket = 0U;
-        for (int b = 255; b >= 0; --b) {
-          const std::uint32_t c = s_shared.hist[b];
-          if (c >= rem) {
-            chosen_bucket = static_cast<std::uint32_t>(b);
-            break;
-          }
-          rem -= c;
+      // Parallel descending prefix sum over the 256 histogram buckets.
+      const std::uint32_t bucket = 255U - tid;
+      const std::uint32_t val = s_shared.hist[bucket];
+      std::uint32_t scan = val;
+#pragma unroll
+      for (int offset = 1; offset < 32; offset <<= 1) {
+        const std::uint32_t prev = __shfl_up(scan, offset, 32);
+        if (lane >= static_cast<std::uint32_t>(offset)) {
+          scan += prev;
         }
-        s_remaining = rem;
-        s_chosen_bucket = chosen_bucket;
+      }
+      if (lane == 31U) {
+        s_wave_totals[wave] = scan;
+      }
+      __syncthreads();
+      if (wave == 0U && lane < 8U) {
+        std::uint32_t wval = s_wave_totals[lane];
+#pragma unroll
+        for (int offset = 1; offset < 8; offset <<= 1) {
+          const std::uint32_t prev = __shfl_up(wval, offset, 32);
+          if (lane >= static_cast<std::uint32_t>(offset)) {
+            wval += prev;
+          }
+        }
+        s_wave_totals[lane] = wval;
+      }
+      __syncthreads();
+      const std::uint32_t wave_offset =
+          wave == 0U ? 0U : s_wave_totals[wave - 1U];
+      const std::uint32_t inclusive = scan + wave_offset;
+      const std::uint32_t exclusive = inclusive - val;
+      if (inclusive >= rem && exclusive < rem) {
+        s_chosen_bucket = bucket;
+        s_remaining = rem - exclusive;
       }
       __syncthreads();
       prefix |= (s_chosen_bucket << shift);
+      rem = s_remaining;
+    }
+    if (round_bfloat16 && (prefix & 0x80000000U) == 0U) {
+      prefix |= 0xFFFFU;
     }
     cutoff_key = prefix;
   }
@@ -954,13 +1002,12 @@ __launch_bounds__(kSampleThreads) __global__ void SamplePredictorTokenKernel(
   }
   __syncthreads();
 
-  for (std::uint32_t i = tid; i < vocab_size; i += kSampleThreads) {
-    const std::uint32_t key =
-        FloatToOrderedUint(LoadLogit(logits, i, round_bfloat16));
+  for (std::uint32_t j = 0; j < reg_count; ++j) {
+    const std::uint32_t key = reg_key[j];
     if (key >= cutoff_key) {
       const std::uint32_t pos = atomicAdd(&s_count, 1U);
       s_cand_key[pos] = key;
-      s_cand_tok[pos] = i;
+      s_cand_tok[pos] = tid + (j * kSampleThreads);
     }
   }
   __syncthreads();
