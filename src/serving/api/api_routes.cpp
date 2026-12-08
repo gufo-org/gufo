@@ -173,6 +173,39 @@ std::vector<GufoHttpHeaderView> ToHeaderViews(
   return views;
 }
 
+// Frames a response for a caller that writes the bytes itself instead of
+// handing them to the transport: status line, every header from
+// BuildResponseHeaders - so the header set has the one home the pipeline uses -
+// then Content-Length and Connection, the two fields the transport normally
+// adds. Returns the byte count, or 0 having written nothing when `buf` cannot
+// hold the whole reply. Assumes `resp` carries neither Content-Length nor
+// Connection itself - true of every answer framed here today, which are only
+// the health ones - because the transport adds both and a second copy would be
+// a duplicate header on the wire.
+std::size_t WriteAnswerBytes(const HttpResponse& resp, std::uint8_t* buf,
+                             std::size_t buf_len) {
+  std::string head =
+      "HTTP/1.1 " + std::to_string(resp.status) + " " + resp.reason + "\r\n";
+  for (const auto& [name, value] : BuildResponseHeaders(resp)) {
+    head += name;
+    head += ": ";
+    head += value;
+    head += "\r\n";
+  }
+  head += "Content-Length: " + std::to_string(resp.body.size()) +
+          "\r\nConnection: close\r\n\r\n";
+  const std::size_t total = head.size() + resp.body.size();
+  if (total > buf_len) {
+    Logger::Error("http", "event=liveness_reply_too_small bytes=" +
+                              std::to_string(total) +
+                              " capacity=" + std::to_string(buf_len));
+    return 0;
+  }
+  std::memcpy(buf, head.data(), head.size());
+  std::memcpy(buf + head.size(), resp.body.data(), resp.body.size());
+  return total;
+}
+
 // ---------------------------------------------------------------------------
 // Response constructors
 // ---------------------------------------------------------------------------
@@ -621,6 +654,13 @@ HttpResponse OpenAiCompletions(const HttpRequest& req,
       return InvalidCompatibilityRequest("'cache_persist' must be a boolean");
     cache_persist = value->as_bool();
   }
+  bool cache_capture = true;
+  if (const auto* value = body.find("cache_capture");
+      value != nullptr && !value->is_null()) {
+    if (!value->is_bool())
+      return InvalidCompatibilityRequest("'cache_capture' must be a boolean");
+    cache_capture = value->as_bool();
+  }
   std::vector<std::string> stop_sequences;
   if (const auto error = ParseStopSequences(
           body.find("stop"), StopSequenceFormat::kOpenAi, &stop_sequences))
@@ -636,10 +676,10 @@ HttpResponse OpenAiCompletions(const HttpRequest& req,
                "invalid_request_error", "missing_prompt");
   }
 
-  auto generation =
-      b.start_complete(prompt, max_tokens, sampling_config, req.is_cancelled,
-                       stream, ignore_eos, req.client_id, stop_sequences,
-                       return_progress, cache_prompt, cache_persist);
+  auto generation = b.start_complete(
+      prompt, max_tokens, sampling_config, req.is_cancelled, stream, ignore_eos,
+      req.client_id, stop_sequences, return_progress, cache_prompt,
+      cache_persist, cache_capture);
   const std::string id = "cmpl-" + RandomId();
   const long long created = Now();
   const std::string model = RequestedModel(body, b);
@@ -1007,10 +1047,17 @@ HttpResponse LlamaCompletion(const HttpRequest& req,
       return InvalidCompatibilityRequest("'cache_persist' must be a boolean");
     cache_persist = value->as_bool();
   }
+  bool cache_capture = true;
+  if (const auto* value = body.find("cache_capture");
+      value != nullptr && !value->is_null()) {
+    if (!value->is_bool())
+      return InvalidCompatibilityRequest("'cache_capture' must be a boolean");
+    cache_capture = value->as_bool();
+  }
 
-  const auto res =
-      b.complete(prompt, max_tokens, sampling_config, req.is_cancelled, {},
-                 req.client_id, stop_sequences, cache_prompt, cache_persist);
+  const auto res = b.complete(
+      prompt, max_tokens, sampling_config, req.is_cancelled, {}, req.client_id,
+      stop_sequences, cache_prompt, cache_persist, cache_capture);
 
   json::Value resp = json::Value::object();
   resp["content"] = core::Utf8Decoder{}.Push(res.text, true);
@@ -1412,6 +1459,27 @@ bool HttpServer::start(std::string* error) {
   config.handler_context = this;
   config.device_lost = on_device_lost;
   config.device_lost_context = this;
+  // Answers a health poll the connection budget refused. No request slot
+  // exists on this path, so the answer reaches scheduler state only - an
+  // atomic load behind a short shared_ptr snapshot lock - and never a queue, a
+  // batch or a device call, which is what keeps it from taking work past the
+  // budget. The device tick makes the same call every 100 ms. A reply that
+  // cannot be framed returns 0 and the poll is closed unanswered; nothing may
+  // unwind into the transport's frames from here.
+  const auto liveness = [](void* context, std::uint8_t* buf,
+                           std::size_t buf_len) noexcept -> std::size_t {
+    auto* self = static_cast<HttpServer*>(context);
+    if (self == nullptr || buf == nullptr)
+      return 0;
+    try {
+      return WriteAnswerBytes(self->health_answer(), buf, buf_len);
+    } catch (...) {
+      Logger::Error("http", "event=liveness_reply_failed");
+      return 0;
+    }
+  };
+  config.liveness = liveness;
+  config.liveness_context = this;
 
   std::string err_msg;
   server_ = gufo_http_server_start(&config, on_error, &err_msg);
@@ -1492,11 +1560,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
   if (req.method == "GET" &&
       (req.path == "/" || req.path == "/health" || req.path == "/v1/health" ||
        req.path == "/healthz")) {
-    if (device_lost())
-      return DeviceLost();
-    json::Value body = json::Value::object();
-    body["status"] = "ok";
-    return Ok(body);
+    return health_answer();
   }
   if (req.method == "GET" && (req.path == "/ready" || req.path == "/v1/ready" ||
                               req.path == "/readyz")) {
@@ -1662,6 +1726,17 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
   }
   return Err(404, "Not Found", "no route for this path",
              "invalid_request_error", "not_found");
+}
+
+// Health, readiness and the transport's slot-free poll all answer from here,
+// so a poller cannot read a busy server as a dead one. Loss is consulted, not
+// assumed: `device_lost()` is also where the shutdown hook fires.
+HttpResponse HttpServer::health_answer() {
+  if (device_lost())
+    return DeviceLost();
+  json::Value body = json::Value::object();
+  body["status"] = "ok";
+  return Ok(body);
 }
 
 bool HttpServer::device_lost() {

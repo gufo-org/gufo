@@ -34,6 +34,19 @@ assert (mk { models = [ "qwen3-tts" "minimax-h3" ]; }).name == "gufo-model-sync"
 assert fails { models = [ "typo-model" ]; };
 assert fails {
   models = [ "qwen27-q4" ];
+  clean = "yes";
+};
+assert fails {
+  models = [ ];
+  clean = true;
+};
+assert
+  (mk {
+    models = [ "qwen27-q4" ];
+    clean = true;
+  }).name == "gufo-model-sync";
+assert fails {
+  models = [ "qwen27-q4" ];
   directory = "relative";
 };
 # A package without build metadata cannot prove which models it offers.

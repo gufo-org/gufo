@@ -1792,6 +1792,8 @@ struct ComponentTextCache::Lease::Impl {
   bool disk_hit{}, active{true}, preserve_source{};
   // False keeps every checkpoint this lease captures in RAM only.
   bool persist{true};
+  // False skips all RAM, disk, and live-frontier retention for this lease.
+  bool capture{true};
   bool generated_frontier{false};
   cache::CheckpointId source{};
   std::array<cache::CheckpointId, cache::RetentionPolicy::kRecordLimit>
@@ -2310,7 +2312,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
     const RestoreRunner& run_copies, std::uint64_t waited_checkpoint,
-    std::shared_ptr<void>* pinned_slot) {
+    std::shared_ptr<void>* pinned_slot, bool capture) {
   if (cancelled && cancelled())
     return {};
   auto* const pin = pinned_slot && *pinned_slot
@@ -2352,7 +2354,9 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
               found.selected->live->slot.value - 1 == pin->slot)
             live = *found.selected->live;
         }
-      } else if (found.selected && found.selected->live) {
+      } else if (capture && found.selected && found.selected->live) {
+        // A read-only lease keeps no frontier when it ends, so continuing
+        // an idle one in place would discard that session's live state.
         const auto location = *found.selected->live;
         auto& selected_entry = *impl_->entries.at(location.slot.value - 1);
         if (!selected_entry.busy && !selected_entry.reserved) {
@@ -2441,6 +2445,12 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
           if (ready)
             entry = ready;
         }
+        // A read-only lease that takes the frontier it matches cold would
+        // discard it anyway: continue it in place instead of recomputing.
+        if (!capture && entry && found.selected && found.selected->live &&
+            entry ==
+                impl_->entries.at(found.selected->live->slot.value - 1).get())
+          live = *found.selected->live;
       }
       if (!entry)
         throw cache::SlotBusy();
@@ -2502,6 +2512,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
         impl_.get(), entry, std::move(slot), prompt, input, stable));
     auto& request = *lease->impl_;
     request.persist = persist;
+    request.capture = capture;
     // Claim the request's tokens before a restore or prefill writes them.
     // An older frontier's need falls to them; its pages past them stay
     // charged until reclaimed.
@@ -2812,12 +2823,15 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
           // thread while the restore reads, along with the backing of
           // restores not captured yet.
           request.SettleCapture();  // An earlier candidate that failed.
-          request.pending_capture = PayloadBytes(candidate.durable->Manifest());
-          const auto pending =
-              impl_->pending_capture_bytes.fetch_add(request.pending_capture) +
-              request.pending_capture;
-          if (impl_->resources->prepare_capture)
-            impl_->resources->prepare_capture(pending);
+          if (request.capture) {
+            request.pending_capture =
+                PayloadBytes(candidate.durable->Manifest());
+            const auto pending = impl_->pending_capture_bytes.fetch_add(
+                                     request.pending_capture) +
+                                 request.pending_capture;
+            if (impl_->resources->prepare_capture)
+              impl_->resources->prepare_capture(pending);
+          }
           restored = impl_->streaming->Restore(
               id, impl_->digest, *impl_->resources->adapter,
               request.slot.Execution(), timing, {}, {},
@@ -2835,7 +2849,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                           // not in the capture on the serving thread.
                           restore_copies(estimate, [&] {
                             copies();
-                            if (cache::CopyingBesideDecode() &&
+                            if (request.capture &&
+                                cache::CopyingBesideDecode() &&
                                 impl_->resources->await_capture)
                               impl_->resources->await_capture();
                           });
@@ -3307,6 +3322,9 @@ double ComponentTextCache::Lease::restore_ms() const noexcept {
 bool ComponentTextCache::Lease::restored_from_disk() const noexcept {
   return impl_->disk_hit;
 }
+bool ComponentTextCache::Lease::capturing() const noexcept {
+  return impl_->capture;
+}
 ContinuationLookup ComponentTextCache::Lease::lookup() const noexcept {
   return impl_->lookup_result;
 }
@@ -3321,6 +3339,8 @@ bool ComponentTextCache::Lease::HasSnapshotFor(
 bool ComponentTextCache::Lease::TryReserveSnapshot(
     std::size_t bytes, std::size_t boundary, bool preserve,
     SnapshotPurpose purpose, std::span<const ContinuationToken> tokens) {
+  if (!impl_->capture)
+    return false;
   // Grids stay in RAM, except the one this lease persists.
   const bool ram_only =
       purpose == SnapshotPurpose::kHistory && !impl_->DiskGrid(boundary);
@@ -3708,6 +3728,10 @@ std::size_t ComponentTextCache::Lease::Commit(
     std::vector<ContinuationToken> tokens,
     std::shared_ptr<const ContinuationSnapshot> snapshot,
     std::vector<ContinuationToken> live) {
+  if (!impl_->capture) {
+    Invalidate();
+    return 0;
+  }
   const auto bytes =
       snapshot ? PublishSnapshot(std::move(tokens), std::move(snapshot), true)
                : 0;
@@ -3907,8 +3931,8 @@ void ComponentTextCache::Lease::Invalidate() noexcept {
 
 std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
     std::size_t stable) const {
-  // Off with no disk cache keeps no checkpoint, so skip the planning.
-  if (!impl_->cache->ram_enabled && !impl_->cache->queue)
+  // Off with no disk cache, or a read-only lease, keeps no checkpoint.
+  if (!impl_->capture || (!impl_->cache->ram_enabled && !impl_->cache->queue))
     return {};
   const auto& adapter = *impl_->cache->resources->adapter;
   // Checkpoints closer than a window share their window rows, so this bound
@@ -3940,7 +3964,7 @@ void ComponentTextCache::Lease::PersistGrid(
   // The gap leaves the next prompt checkpoint its disk step above the grid
   // even when that question is up to an eighth of the prompt long.
   impl_->disk_grid = 0;
-  if (!impl_->persist || !impl_->cache->queue)
+  if (!impl_->capture || !impl_->persist || !impl_->cache->queue)
     return;
   const auto step = impl_->cache->disk_step;
   const auto gap = std::max(step, boundary / 8) + step;
@@ -4001,7 +4025,7 @@ std::size_t ComponentTextCache::ReclaimableStateBytes() const {
 std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
     std::size_t bytes, std::span<const ContinuationToken> prompt,
     const TextPromptContext* context, std::chrono::milliseconds write_wait,
-    bool reuse, std::size_t stable) {
+    bool reuse, std::size_t stable, bool capture) {
   StateClaim claim{.reservation = mem::StateReservation(bytes)};
   if (claim.reservation.ok())
     return claim;
@@ -4031,6 +4055,39 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
             claim.pinned_slot = impl_->PinSlotLocked(slot);
         }
       }
+    }
+  }
+
+  // A read-only request keeps no frontier when it ends, so continuing the
+  // pinned one in place would consume another session's live state. While
+  // the pin protects it, fit the whole claim beside it when state no disk
+  // write reads covers it: busy sessions' tails and idle sessions' state.
+  // That reclaim is lossless, so it never waits for or drops a write;
+  // otherwise continue the frontier as a capturing request would. A race
+  // after this estimate (a session committing, another reservation) can
+  // still leave the reclaim short after it freed idle frontiers.
+  if (!capture && claim.pinned_slot) {
+    const auto& ledger = mem::StateLedger::Process();
+    mem::StateReservation beside(bytes);
+    std::size_t ready = 0;
+    if (!beside.ok()) {
+      const std::lock_guard lock(impl_->mutex);
+      for (const auto& entry : impl_->entries) {
+        if (!entry->account || entry->reserved ||
+            Impl::ObservedWrites(*entry).since)
+          continue;
+        ready += entry->busy ? entry->account->tail_bytes()
+                             : entry->account->charged_bytes();
+      }
+    }
+    if (!beside.ok() && ledger.ChargeableBytes() + ready >= bytes &&
+        ReclaimState(bytes, prompt, context, write_wait, reuse, lookup_stable,
+                     /*lossless=*/true))
+      beside = mem::StateReservation(bytes);
+    if (beside.ok()) {
+      claim.pinned_slot.reset();
+      claim.reservation = std::move(beside);
+      return claim;
     }
   }
 
@@ -4112,7 +4169,8 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
                                       std::span<const ContinuationToken> prompt,
                                       const TextPromptContext* context,
                                       std::chrono::milliseconds write_wait,
-                                      bool reuse, std::size_t stable) {
+                                      bool reuse, std::size_t stable,
+                                      bool lossless) {
   auto& ledger = mem::StateLedger::Process();
   if (!shared_state() || ledger.ChargeableBytes() >= bytes)
     return true;
@@ -4210,7 +4268,7 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
   }
   const auto now = Clock::now();
   for (const auto& [entry, writing] : order) {
-    if (writing && now - *writing < write_wait) {
+    if (writing && (lossless || now - *writing < write_wait)) {
       ++deferred;
       continue;
     }
@@ -4218,7 +4276,10 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
       const std::lock_guard lock(impl_->mutex);
       if (entry->busy || entry->reserved)
         continue;
-      if (writing && Impl::ObservedWrites(*entry).since)
+      const bool still_writing = bool(Impl::ObservedWrites(*entry).since);
+      if (lossless && still_writing)
+        continue;
+      if (writing && still_writing)
         ++dropped_writes;
       entry->busy = true;
       if (entry->live) {

@@ -61,14 +61,24 @@ One warmed loopback check per transport; WebSocket uses TCP_NODELAY:
 
 WAV, PCM, SSE and WebSocket return identical PCM bytes.
 
-| C | Request completion times |
-| ---: | --- |
-| 1 | 2.018 s |
-| 2 | 2.025 / 4.046 s |
-| 4 / 6 / 8 | TODO |
+| C | CustomVoice wall (64 frames) | CustomVoice aggregate speed | Base ICL wall (64 frames) | Base ICL aggregate speed | Extra GTT peak / idle (`--context 4096`) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.968 s | 2.60x RT | 2.069 s (2.138 s at ctx 4096) | 2.48x RT | +0 MiB / +0 MiB |
+| 2 | 2.337 s | 4.38x RT | 2.570 s | 3.99x RT | +56 MiB / +0 MiB |
+| 4 | 2.978 s | 6.88x RT | 3.372 s (3.467 s at ctx 4096) | 6.07x RT | +168 MiB / +0 MiB |
+| 8 | 4.553 s | 9.00x RT | 5.274 s (5.379 s at ctx 4096) | 7.77x RT | +392 MiB / +0 MiB |
 
-TTS execution remains serialized; streaming delivers audio earlier.
-Queued requests are cancellable. Concurrency does not imply batched model work.
+GPU execution uses frame-level continuous batching across up to 8 concurrent
+slots (talker + code predictor share one BF16 weight pass per step while keeping
+per-slot KV, sampling, RNG, and streaming decoder history strictly isolated and
+byte-identical to `C = 1`). Extra slots (`1..7`) start compact from prompt
+length, grow on demand via device-to-device copy during decode, and are freed
+when the worker returns to idle. At the HTTP default `max_new_tokens = 3000`
+(`--context 4096`, Base ICL natural EOS ~19.7 s / 246 frames per request), a
+`C = 8` burst peaks at **+840 MiB** GTT above `C = 1` idle and returns to
+**+0 MiB** once idle. Queued requests beyond the 8 active slots remain capped
+at 16 and cancellable immediately while queued. NPU execution remains
+serialized.
 
 ## Profile and reproduction
 

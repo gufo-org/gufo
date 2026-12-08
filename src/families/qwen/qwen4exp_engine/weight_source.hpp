@@ -11,8 +11,9 @@
 // Not yet self-contained for include/: it names Config, ModelWeights,
 // MtpWeights and TensorRef (config.hpp, weights.hpp), NgramTable
 // (ngram.hpp) and tokenization::QwenTokenizer, which must move or gain
-// public counterparts with it. NgramTable only reads GGUF row formats, so
-// another source cannot provide its own PLE table yet.
+// public counterparts with it. Another source provides its own PLE table
+// through NgramTable::OpenEncoded, with a row reader when its rows are split
+// or sharded across the file.
 
 #include <cstddef>
 #include <cstdint>

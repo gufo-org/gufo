@@ -160,6 +160,12 @@ public:
 
 private:
   HttpResponse handle_request(const HttpRequest& req);
+  /// The whole health answer - status, headers and body - computed in the one
+  /// place. The dispatch path calls it through `handle_request`; the transport
+  /// calls it through the `liveness` config callback when the connection budget
+  /// is spent and no request slot exists, so an idle and a saturated server
+  /// cannot give a poller different answers.
+  HttpResponse health_answer();
   bool device_lost();
   void dispatch_request(const GufoHttpRequestView& view,
                         GufoHttpResponder* responder);

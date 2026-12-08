@@ -9,6 +9,21 @@
 
 namespace gufo::models::qwen3_tts::hip {
 
+/// Largest number of concurrent decode slots supported in one batched step.
+constexpr std::size_t kBfloat16MaxBatchSlots = 8;
+
+/// Per-slot KV cache descriptors for batched decode attention and QK-norm/RoPE.
+/// Passed by value in kernel arguments so each slot reads its own KV buffer,
+/// position, and capacity with zero extra device allocations.
+struct BatchedSlotAttentionArgs {
+  float* key_caches[kBfloat16MaxBatchSlots]{};
+  float* value_caches[kBfloat16MaxBatchSlots]{};
+  std::uint32_t positions[kBfloat16MaxBatchSlots]{};
+  std::uint32_t capacities[kBfloat16MaxBatchSlots]{};
+  std::uint32_t slots{0};
+  std::uint32_t tokens_per_slot{1};
+};
+
 /// Causal attention with the eager checkpoint's BF16 QK, scaling, probability,
 /// and output boundaries; the softmax reduction itself remains FP32.
 void LaunchBfloat16Attention(const float* query, const float* key,
@@ -19,6 +34,42 @@ void LaunchBfloat16Attention(const float* query, const float* key,
                              std::size_t heads, std::size_t kv_heads,
                              std::size_t head_dim, hipStream_t stream,
                              bool cache_written);
+
+/// Per-slot batched form of `LaunchBfloat16QkNormRoPE`. Every slot runs the
+/// exact same head normalization, RoPE rotation, V rounding, and cache store
+/// as a standalone `batch_size = tokens_per_slot` launch.
+[[nodiscard]] bool LaunchBfloat16QkNormRoPEBatched(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, const BatchedSlotAttentionArgs& slot_args,
+    std::uint32_t num_heads, std::uint32_t num_key_value_heads,
+    std::uint32_t head_dim, float rope_theta, float epsilon,
+    std::uint32_t layer_index, hipStream_t stream);
+
+/// Per-slot batched form of `LaunchBfloat16Attention` (assumes caches were
+/// already written by `LaunchBfloat16QkNormRoPEBatched`). Every slot computes
+/// the exact same dot products, softmax, and P@V reduction order as `B == 1`.
+void LaunchBfloat16AttentionBatched(const float* query, void* output_bfloat16,
+                                    const BatchedSlotAttentionArgs& slot_args,
+                                    std::size_t layer, std::size_t heads,
+                                    std::size_t kv_heads, std::size_t head_dim,
+                                    hipStream_t stream);
+
+/// Looks up `count` token IDs from a BF16 embedding table into contiguous FP32
+/// rows `[count, hidden_size]`, matching `LaunchEmbeddingLookup` bit-for-bit.
+void LaunchBatchedBfloat16EmbeddingLookup(const void* table_bfloat16,
+                                          const std::uint32_t* token_ids,
+                                          float* output, std::size_t count,
+                                          std::size_t hidden_size,
+                                          hipStream_t stream);
+
+/// Extracts the last token row `(s * stride + offset)` from each of `slots`
+/// BF16 rows into a compact `[slots, hidden_size]` BF16 buffer.
+void LaunchGatherStridedBfloat16Rows(const void* input_bfloat16,
+                                     void* output_bfloat16, std::size_t slots,
+                                     std::size_t row_stride,
+                                     std::size_t row_offset,
+                                     std::size_t hidden_size,
+                                     hipStream_t stream);
 
 void LaunchBfloat16PerHeadRMSNorm(float* values, const float* weight,
                                   std::size_t batch_size,
@@ -92,7 +143,8 @@ void LaunchBfloat16Bias(const float* input, const void* bias_bfloat16,
 void LaunchBatchedCodecEmbeddingSum(
     const void* const* embedding_tables_bfloat16, const std::uint32_t* codes,
     const float* text_embedding, float* output, std::size_t frames,
-    std::size_t groups, std::size_t hidden_size, hipStream_t stream);
+    std::size_t groups, std::size_t hidden_size, hipStream_t stream,
+    bool per_frame_text = false);
 
 /// Computes `output[(b * rows) + m] = sum_k weights[(m * columns) + k] *
 /// inputs[(b * columns) + k]` for the decode-time projections, accumulating in
@@ -142,6 +194,90 @@ constexpr std::size_t kBfloat16GemvMaxGroups = 3;
                                              std::size_t batch,
                                              std::size_t columns,
                                              hipStream_t stream);
+
+/// Adds a BF16 bias row to each float32 input row and stores the BF16-rounded
+/// result directly as BF16.
+void LaunchBfloat16BiasToBfloat16(const float* input, const void* bias_bfloat16,
+                                  void* output_bfloat16, std::size_t rows,
+                                  std::size_t columns, hipStream_t stream);
+
+/// Precomputes `output[v][r] = bf16(sum_k weights[r][k] * table[v][k] +
+/// bias[r])` using the exact same `PackedDot` and 8-wave reduction order as
+/// `LaunchBfloat16Gemv`, keeping precomputed predictor embeddings bit-identical
+/// to on-the-fly projection. Returns false if alignment/shape is unsupported.
+[[nodiscard]] bool LaunchPrecomputeProjectedEmbeddings(
+    const void* weights_bfloat16, const void* bias_bfloat16,
+    const void* table_bfloat16, void* output_bfloat16, std::size_t vocab_size,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Looks up row `*device_code` from a precomputed BF16 table and writes it as
+/// float32 to `output`. Reading the code from device memory avoids a host sync
+/// between autoregressive code-predictor steps.
+void LaunchProjectedPredictorLookupIndirect(const void* table_bfloat16,
+                                            const std::uint32_t* device_code,
+                                            std::uint32_t vocab_size,
+                                            float* output,
+                                            std::size_t hidden_size,
+                                            hipStream_t stream);
+
+/// Batched indirect lookup from a precomputed BF16 table for `batch` active
+/// slots. For each slot `b`, reads `frame_codes[b * code_stride + code_offset]`
+/// and writes that row as float32 to
+/// `output[(b * out_row_stride + out_row_offset) * hidden_size]`.
+void LaunchBatchedProjectedPredictorLookupIndirect(
+    const void* table_bfloat16, const std::uint32_t* frame_codes,
+    std::size_t code_stride, std::size_t code_offset, std::uint32_t vocab_size,
+    float* output, std::size_t out_row_stride, std::size_t out_row_offset,
+    std::size_t batch, std::size_t hidden_size, hipStream_t stream);
+
+/// Scatters `batch` contiguous float32 rows of width `hidden_size` into
+/// `output[(b * out_row_stride + out_row_offset) * hidden_size]`.
+void LaunchScatterStridedFloatRows(const float* input, float* output,
+                                   std::size_t batch,
+                                   std::size_t out_row_stride,
+                                   std::size_t out_row_offset,
+                                   std::size_t hidden_size, hipStream_t stream);
+
+/// Device-readable sampling controls for the code predictor so one captured
+/// HIP graph handles both greedy and sampled decode across parameter changes.
+struct PredictorSampleParams {
+  std::uint32_t top_k{0};
+  float top_p{1.0F};
+  float temperature{1.0F};
+  std::uint32_t sample{0};
+};
+
+/// Selects one code-predictor token on device: exact greedy argmax when
+/// `params->sample == 0`, or temperature + top-k (preserving boundary ties) +
+/// nucleus top-p + canonical uniform draw when `params->sample != 0`.
+/// Sets `*nonfinite_flag = 1` if any logit is NaN or Inf.
+/// Returns false without launching if `vocab_size` is unsupported (> 2048).
+[[nodiscard]] bool LaunchSamplePredictorToken(
+    const float* logits, std::uint32_t vocab_size, bool round_bfloat16,
+    const PredictorSampleParams* params, const double* uniform,
+    std::uint32_t* out_code, std::uint32_t* nonfinite_flag, hipStream_t stream);
+
+/// Single-token QK RMSNorm + RoPE + V rounding + KV cache write reading its
+/// cache position from `*device_position`, enabling HIP graph replay across
+/// decode steps.
+[[nodiscard]] bool LaunchBfloat16QkNormRoPEIndirectPos(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+    const std::uint32_t* device_position, float rope_theta, float epsilon,
+    float* key_cache, float* value_cache, std::uint32_t layer_index,
+    std::uint32_t max_context, hipStream_t stream);
+
+/// Single-token causal BF16 attention reading its cache position from
+/// `*device_position` with fixed shared-memory capacity `shared_capacity`
+/// (must satisfy `*device_position + 1 <= shared_capacity`), enabling HIP
+/// graph replay across decode steps.
+void LaunchBfloat16AttentionIndirectPos(
+    const float* query, const float* key, const float* value, float* key_cache,
+    float* value_cache, void* output_bfloat16, std::size_t layer,
+    const std::uint32_t* device_position, std::size_t shared_capacity,
+    std::size_t capacity, std::size_t heads, std::size_t kv_heads,
+    std::size_t head_dim, hipStream_t stream, bool cache_written);
 
 }  // namespace gufo::models::qwen3_tts::hip
 #endif

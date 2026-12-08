@@ -233,7 +233,7 @@ public:
       bool reuse_prompt = true, std::size_t cache_prefix_tokens = 0,
       bool stop_at_eos = true, bool persist = true,
       StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0);
+      std::uint64_t waited_checkpoint = 0, bool capture = true);
 
   /// Whether sessions share their demand-mapped state (#715): more sessions
   /// are configured at full context than fit at once. Each request then
@@ -262,7 +262,8 @@ public:
   [[nodiscard]] std::optional<StateTicket> ReserveState(
       std::size_t tokens, std::span<const TextRunnerToken> prompt,
       const TextPromptContext* context, bool reuse_prompt = true,
-      std::size_t cache_prefix_tokens = static_cast<std::size_t>(-1));
+      std::size_t cache_prefix_tokens = static_cast<std::size_t>(-1),
+      bool capture = true);
   /// Raises a running request's claim to `tokens`, reclaiming idle
   /// sessions' state when short. False when it does not fit now.
   [[nodiscard]] bool ExtendState(Request& request, std::size_t tokens);

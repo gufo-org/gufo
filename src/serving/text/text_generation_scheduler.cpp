@@ -124,6 +124,7 @@ struct ScheduledRequest {
   std::shared_ptr<const TextPromptContext> prompt_context;
   bool cache_prompt{true};
   bool cache_persist{true};
+  bool cache_capture{true};
   std::size_t cache_prefix_tokens{0};
   // Align the prompt to a live frontier when admitted (#1154); the value
   // says whether a chat template trimmed reply whitespace.
@@ -1207,7 +1208,8 @@ struct TextGenerationScheduler::Impl {
     const std::span<const TextRunnerToken> prompt(request->prompt);
     for (const auto* list : residents) {
       for (const auto& resident : *list) {
-        if (IsTerminal(resident) || !resident->runner_request ||
+        if (IsTerminal(resident) || !resident->cache_capture ||
+            !resident->runner_request ||
             resident->runner_request.prefill_complete())
           continue;
         const auto other = resident->runner_request.prompt();
@@ -1410,7 +1412,8 @@ struct TextGenerationScheduler::Impl {
               std::to_string(runner_pool->MaxPromptTokens()));
     auto ticket = runner_pool->ReserveState(
         *tokens, request->prompt, request->prompt_context.get(),
-        request->cache_prompt, request->cache_prefix_tokens);
+        request->cache_prompt, request->cache_prefix_tokens,
+        request->cache_capture);
     if (!ticket)
       return false;
     request->state_ticket = std::move(*ticket);
@@ -1669,7 +1672,8 @@ struct TextGenerationScheduler::Impl {
             // estimate leaves the decision to the cache's own cost bound.
             request->publication_wait_exhausted
                 ? request->publication.checkpoint_id
-                : 0);
+                : 0,
+            request->cache_capture);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.
@@ -3143,6 +3147,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->prompt_context = std::move(metadata.prompt_context);
   request->cache_prompt = metadata.cache_prompt;
   request->cache_persist = metadata.cache_persist;
+  request->cache_capture = metadata.cache_capture;
   request->cache_prefix_tokens = metadata.cache_prefix_tokens;
   // A client replays the previous answer as text, and the next prompt's
   // tokenization of it need not match the sampled tokens (#1154). Comparing

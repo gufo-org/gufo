@@ -9,6 +9,7 @@
 {
   models,
   directory ? "/var/lib/gufo/models",
+  clean ? false,
 }:
 let
   # Only models the package itself ships can be synchronized: the service never
@@ -25,6 +26,11 @@ assert lib.assertMsg (
   unknown == [ ]
 ) "gufo model sync: the Gufo package offers no models ${lib.concatStringsSep ", " unknown}; it offers ${lib.concatStringsSep ", " known}";
 assert lib.assertMsg (lib.hasPrefix "/" directory) "gufo model sync: directory must be absolute";
+assert lib.assertMsg (builtins.isBool clean) "gufo model sync: clean must be a boolean";
+# Without a model to keep, clean would keep every installed one.
+assert lib.assertMsg (
+  !clean || models != [ ]
+) "gufo model sync: clean needs at least one model to keep";
 writeShellApplication {
   name = "gufo-model-sync";
   runtimeInputs = [
@@ -37,6 +43,6 @@ writeShellApplication {
     mkdir -p "$GUFO_MODELS_DIR"
     exec 9>"$GUFO_MODELS_DIR/.sync.lock"
     flock 9
-    python3 ${./model-sync.py} ${lib.escapeShellArg "${gufo}/bin/gufo"} ${lib.escapeShellArg specification}
+    python3 ${./model-sync.py} ${lib.escapeShellArg "${gufo}/bin/gufo"} ${lib.escapeShellArg specification}${lib.optionalString clean " clean"}
   '';
 }

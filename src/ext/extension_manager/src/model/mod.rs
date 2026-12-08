@@ -17,6 +17,7 @@ macro_rules! say {
 
 mod arguments;
 mod catalog;
+mod clean;
 mod install;
 mod list;
 mod pattern;
@@ -207,6 +208,25 @@ fn command() -> Command {
                 .about("Check installed files against their SHA-256")
                 .arg(ids("ids", "ID").num_args(0..).action(ArgAction::Append)),
         )
+        .subcommand(
+            Command::new("clean")
+                .about(
+                    "List what in the model directory no kept model needs; \
+                     --delete deletes what gufo model wrote there",
+                )
+                .arg(flag("delete", "Delete what is listed, except entries left to you"))
+                .arg(
+                    Arg::new("keep")
+                        .long("keep")
+                        .value_name("ID")
+                        .action(ArgAction::Append)
+                        .value_parser(clap::value_parser!(OsString))
+                        .help(
+                            "Keep this model, installed or offered; repeat for several. \
+                             With it, every other installed model is listed too",
+                        ),
+                ),
+        )
 }
 
 fn dispatch(host: &mut impl Host, config: &Config, matches: &ArgMatches) -> Result<i32> {
@@ -233,6 +253,11 @@ fn dispatch(host: &mut impl Host, config: &Config, matches: &ArgMatches) -> Resu
             let ids = crate::cli::all_bytes(matches, "ids");
             let ids: Vec<&[u8]> = ids.iter().map(Vec::as_slice).collect();
             verify::verify(host, config, &ids)
+        }
+        Some(("clean", matches)) => {
+            let keep = crate::cli::all_bytes(matches, "keep");
+            let keep: Vec<&[u8]> = keep.iter().map(Vec::as_slice).collect();
+            clean::clean(host, config, &keep, matches.get_flag("delete"))
         }
         _ => Err(Error::Internal),
     }

@@ -111,6 +111,7 @@ public:
   }
 
   [[nodiscard]] Element* get() const noexcept { return data_; }
+  [[nodiscard]] std::size_t size() const noexcept { return count_; }
 
 private:
   Element* data_{nullptr};
@@ -402,12 +403,26 @@ struct TalkerHipRuntime::Impl {
             model.config.code_predictor.num_key_value_heads *
             model.config.talker.num_code_groups *
             model.config.code_predictor.head_dim),
-        logits(model.config.talker.vocab_size),
+        logits(TalkerHipRuntime::kMaxBatchSlots *
+               std::max(model.config.talker.vocab_size,
+                        model.config.code_predictor.vocab_size)),
+        predictor_head_inputs(TalkerHipRuntime::kMaxBatchSlots *
+                              model.config.code_predictor.hidden_size),
+        batch_token_ids(TalkerHipRuntime::kMaxBatchSlots),
         prompt_ids(token_capacity),
         reference_code_ids(token_capacity *
                            model.config.talker.num_code_groups),
         codec_embedding_tables(model.config.talker.num_code_groups),
-        predictor_token(1) {
+        predictor_token(1),
+        predictor_frame_codes(TalkerHipRuntime::kMaxBatchSlots *
+                              model.config.talker.num_code_groups),
+        predictor_uniforms(TalkerHipRuntime::kMaxBatchSlots *
+                           (model.config.talker.num_code_groups > 1
+                                ? model.config.talker.num_code_groups - 1
+                                : 1)),
+        predictor_sample_params(TalkerHipRuntime::kMaxBatchSlots),
+        predictor_nonfinite(1),
+        talker_decode_position(1) {
     const auto talker_regions = model.RegionsFor("talker.");
     if (talker_regions.size() != 1 ||
         !main_weights.Initialize(talker_regions.front(), model, nullptr)) {
@@ -431,6 +446,14 @@ struct TalkerHipRuntime::Impl {
   }
 
   ~Impl() {
+    if (predictor_graph != nullptr) {
+      (void)hipGraphExecDestroy(predictor_graph);
+    }
+    for (hipGraphExec_t& graph : talker_decode_graphs) {
+      if (graph != nullptr) {
+        (void)hipGraphExecDestroy(graph);
+      }
+    }
     if (blas != nullptr) {
       (void)hipblasDestroy(blas);
     }
@@ -585,18 +608,98 @@ struct TalkerHipRuntime::Impl {
                          embedding_tables.size() * sizeof(const void*),
                          hipMemcpyHostToDevice),
                "hipMemcpy codec embedding table pointers");
+    PrecomputeProjectedEmbeddings();
+    WarmupDecodeGraphs();
+  }
+
+  void WarmupDecodeGraphs() {
+    if (!predictor_graph_attempted && CanCapturePredictorGraph()) {
+      predictor_graph_attempted = true;
+      (void)TryCaptureGraph(&predictor_graph,
+                            [&] { LaunchPredictorFastBody(); });
+    }
+    if (CanCaptureTalkerGraph()) {
+      // Pre-capture the common context buckets (up to 512 tokens) at load time
+      // so the first synthesis request incurs zero graph-instantiation latency.
+      for (std::size_t bucket = 0;
+           bucket < 3 && bucket < kTalkerGraphBuckets.size(); ++bucket) {
+        const std::size_t cap =
+            std::min(kTalkerGraphBuckets[bucket], maximum_tokens);
+        if (cap == 0 ||
+            (bucket > 0 && cap <= kTalkerGraphBuckets[bucket - 1])) {
+          continue;
+        }
+        talker_decode_graph_attempted[bucket] = true;
+        (void)TryCaptureGraph(&talker_decode_graphs[bucket],
+                              [&] { LaunchTalkerTokenIndirectBody(cap); });
+      }
+    }
+  }
+
+  void PrecomputeProjectedEmbeddings() {
+    const auto& talker = model.config.talker;
+    const auto& predictor = model.config.code_predictor;
+    const std::size_t chunk_capacity =
+        std::min<std::size_t>(2048, normalized.size() / predictor.hidden_size);
+    if (chunk_capacity == 0) {
+      return;
+    }
+    const auto project_table = [&](const void* src_table,
+                                   std::size_t vocab_size,
+                                   DeviceBuffer<hip_bfloat16>* dst_table) {
+      dst_table->Reset(vocab_size * predictor.hidden_size);
+      if (LaunchPrecomputeProjectedEmbeddings(
+              predictor_projection, predictor_projection_bias, src_table,
+              dst_table->get(), vocab_size, predictor.hidden_size,
+              talker.hidden_size, stream)) {
+        return;
+      }
+      const auto* src_bf16 = static_cast<const hip_bfloat16*>(src_table);
+      for (std::size_t offset = 0; offset < vocab_size;
+           offset += chunk_capacity) {
+        const std::size_t count = std::min(chunk_capacity, vocab_size - offset);
+        gufo::hip::LaunchHipblasGEMMBF16(
+            blas, predictor_projection,
+            src_bf16 + (offset * talker.hidden_size), normalized.get(), count,
+            predictor.hidden_size, talker.hidden_size, stream);
+        LaunchBfloat16BiasToBfloat16(
+            normalized.get(), predictor_projection_bias,
+            dst_table->get() + (offset * predictor.hidden_size), count,
+            predictor.hidden_size, stream);
+      }
+    };
+    project_table(codec_embedding, talker.vocab_size,
+                  &projected_codec_embedding);
+    const std::size_t feedback_tables =
+        predictor_embeddings.size() > 1 ? predictor_embeddings.size() - 1 : 0;
+    projected_predictor_embeddings.resize(feedback_tables);
+    for (std::size_t group = 0; group < feedback_tables; ++group) {
+      project_table(predictor_embeddings[group], predictor.vocab_size,
+                    &projected_predictor_embeddings[group]);
+    }
+    RequireHip(hipStreamSynchronize(stream),
+               "hipStreamSynchronize precomputed predictor embeddings");
+    RequireHip(hipGetLastError(),
+               "Qwen3-TTS precompute projected predictor embeddings");
   }
 
   [[nodiscard]] std::size_t talker_code_groups() const {
     return model.config.talker.num_code_groups - 1;
   }
 
+  /// Rows up to which Gemm takes the GEMV. Batched decode reaches the wider
+  /// GEMV through GemvDecode instead.
+  static constexpr std::size_t kGemmGemvMaxRows = 4;
+
   void Gemm(const void* weights, const void* inputs_bfloat16, float* output,
             std::size_t batch, std::size_t rows, std::size_t columns) {
     // Decode drives one or two tokens at a time, where the batched GEMM pads
     // the few columns into a tile and reaches only a fraction of DRAM
     // bandwidth. The model-private GEMV streams each weight row instead.
-    if (LaunchBfloat16Gemv(weights, inputs_bfloat16, output, batch, rows,
+    // Prompt projections and prefills of more rows keep hipBLAS, whose
+    // reduction order the single-request output was recorded with.
+    if (batch <= kGemmGemvMaxRows &&
+        LaunchBfloat16Gemv(weights, inputs_bfloat16, output, batch, rows,
                            columns, stream)) {
       return;
     }
@@ -610,7 +713,8 @@ struct TalkerHipRuntime::Impl {
   void GemmGrouped(std::span<const Bfloat16GemvGroup> groups,
                    const void* inputs_bfloat16, std::size_t batch,
                    std::size_t columns) {
-    if (LaunchBfloat16GemvGrouped(groups.data(), groups.size(), inputs_bfloat16,
+    if (batch <= kGemmGemvMaxRows &&
+        LaunchBfloat16GemvGrouped(groups.data(), groups.size(), inputs_bfloat16,
                                   batch, columns, stream)) {
       return;
     }
@@ -618,6 +722,208 @@ struct TalkerHipRuntime::Impl {
       Gemm(group.weights_bfloat16, inputs_bfloat16, group.output, batch,
            group.rows, columns);
     }
+  }
+
+  /// Decode-path GEMV that never falls back to hipBLAS when `batch` exceeds
+  /// `kBfloat16MaxBatchSlots` (e.g. 2-token predictor step 0 at B = 5..8),
+  /// preserving bit-for-bit identical dot-product reduction trees across all
+  /// concurrency levels.
+  void GemvDecode(const void* weights, const hip_bfloat16* inputs_bfloat16,
+                  float* output, std::size_t batch, std::size_t rows,
+                  std::size_t columns) {
+    std::size_t offset = 0;
+    while (offset < batch) {
+      const std::size_t chunk =
+          std::min<std::size_t>(kBfloat16MaxBatchSlots, batch - offset);
+      const hip_bfloat16* chunk_in = inputs_bfloat16 + (offset * columns);
+      float* chunk_out = output + (offset * rows);
+      if (!LaunchBfloat16Gemv(weights, chunk_in, chunk_out, chunk, rows,
+                              columns, stream)) {
+        gufo::hip::LaunchHipblasGEMMBF16(blas, weights, chunk_in, chunk_out,
+                                         chunk, rows, columns, stream);
+      }
+      offset += chunk;
+    }
+  }
+
+  void GemvGroupedDecode(std::span<const Bfloat16GemvGroup> groups,
+                         const hip_bfloat16* inputs_bfloat16, std::size_t batch,
+                         std::size_t columns) {
+    std::size_t offset = 0;
+    while (offset < batch) {
+      const std::size_t chunk =
+          std::min<std::size_t>(kBfloat16MaxBatchSlots, batch - offset);
+      const hip_bfloat16* chunk_in = inputs_bfloat16 + (offset * columns);
+      std::array<Bfloat16GemvGroup, kBfloat16GemvMaxGroups> shifted{};
+      for (std::size_t g = 0; g < groups.size(); ++g) {
+        shifted[g] = groups[g];
+        shifted[g].output = groups[g].output + (offset * groups[g].rows);
+      }
+      if (!LaunchBfloat16GemvGrouped(shifted.data(), groups.size(), chunk_in,
+                                     chunk, columns, stream)) {
+        for (std::size_t g = 0; g < groups.size(); ++g) {
+          GemvDecode(shifted[g].weights_bfloat16, chunk_in, shifted[g].output,
+                     chunk, shifted[g].rows, columns);
+        }
+      }
+      offset += chunk;
+    }
+  }
+
+  struct ExtraSlot {
+    DeviceBuffer<float> key_cache;
+    DeviceBuffer<float> value_cache;
+    DeviceBuffer<float> predictor_key_cache;
+    DeviceBuffer<float> predictor_value_cache;
+    std::size_t capacity{0};
+    std::size_t cache_tokens{0};
+  };
+
+  struct SlotView {
+    float* key_cache{nullptr};
+    float* value_cache{nullptr};
+    float* predictor_key_cache{nullptr};
+    float* predictor_value_cache{nullptr};
+    std::size_t capacity{0};
+    std::size_t* cache_tokens{nullptr};
+  };
+
+  static constexpr std::size_t kMinExtraSlotCapacity = 128;
+  static constexpr std::size_t kInitialExtraSlotHeadroom = 32;
+
+  [[nodiscard]] std::size_t InitialExtraSlotCapacity(
+      std::size_t prompt_tokens) const noexcept {
+    const std::size_t target = std::min(
+        maximum_tokens, std::max(kMinExtraSlotCapacity,
+                                 prompt_tokens + kInitialExtraSlotHeadroom));
+    std::size_t cap = kMinExtraSlotCapacity;
+    while (cap < target && cap < maximum_tokens) {
+      cap <<= 1U;
+    }
+    return std::min(cap, maximum_tokens);
+  }
+
+  SlotView EnsureSlot(std::size_t slot, std::size_t prompt_tokens) {
+    if (slot >= TalkerHipRuntime::kMaxBatchSlots) {
+      throw std::out_of_range("Qwen3-TTS batch slot out of range");
+    }
+    if (slot == 0) {
+      return {key_cache.get(),
+              value_cache.get(),
+              predictor_key_cache.get(),
+              predictor_value_cache.get(),
+              maximum_tokens,
+              &talker_cache_tokens};
+    }
+    const std::size_t idx = slot - 1;
+    if (extra_slots.size() <= idx) {
+      extra_slots.resize(idx + 1);
+    }
+    ExtraSlot& s = extra_slots[idx];
+    const auto& talker = model.config.talker;
+    const auto& predictor = model.config.code_predictor;
+    if (s.predictor_key_cache.get() == nullptr) {
+      const std::size_t pred_elems =
+          static_cast<std::size_t>(predictor.num_hidden_layers) *
+          predictor.num_key_value_heads * talker.num_code_groups *
+          predictor.head_dim;
+      DeviceBuffer<float> pred_k(pred_elems);
+      DeviceBuffer<float> pred_v(pred_elems);
+      s.predictor_key_cache = std::move(pred_k);
+      s.predictor_value_cache = std::move(pred_v);
+    }
+    const std::size_t required = InitialExtraSlotCapacity(prompt_tokens);
+    if (s.capacity < required) {
+      const std::size_t kv_elems =
+          static_cast<std::size_t>(talker.num_hidden_layers) *
+          talker.num_key_value_heads * required * talker.head_dim;
+      DeviceBuffer<float> new_key(kv_elems);
+      DeviceBuffer<float> new_value(kv_elems);
+      s.key_cache = std::move(new_key);
+      s.value_cache = std::move(new_value);
+      s.capacity = required;
+    }
+    return {s.key_cache.get(),
+            s.value_cache.get(),
+            s.predictor_key_cache.get(),
+            s.predictor_value_cache.get(),
+            s.capacity,
+            &s.cache_tokens};
+  }
+
+  SlotView GrowSlotForDecode(std::size_t slot, std::size_t required_tokens) {
+    if (slot == 0) {
+      throw std::length_error(
+          "Qwen3-TTS batched talker slot cache position is invalid");
+    }
+    const std::size_t idx = slot - 1;
+    if (idx >= extra_slots.size() || extra_slots[idx].capacity == 0) {
+      throw std::logic_error("Qwen3-TTS batch slot was not prefilled");
+    }
+    ExtraSlot& s = extra_slots[idx];
+    if (required_tokens > maximum_tokens) {
+      throw std::length_error(
+          "Qwen3-TTS batched talker slot cache position is invalid");
+    }
+    if (s.capacity < required_tokens) {
+      const auto& talker = model.config.talker;
+      std::size_t new_cap = std::max(s.capacity, kMinExtraSlotCapacity);
+      while (new_cap < required_tokens && new_cap < maximum_tokens) {
+        new_cap <<= 1U;
+      }
+      new_cap = std::min(new_cap, maximum_tokens);
+      const std::size_t rows =
+          static_cast<std::size_t>(talker.num_hidden_layers) *
+          talker.num_key_value_heads;
+      const std::size_t kv_elems = rows * new_cap * talker.head_dim;
+      DeviceBuffer<float> new_key(kv_elems);
+      DeviceBuffer<float> new_value(kv_elems);
+      if (s.cache_tokens != 0) {
+        const std::size_t old_pitch =
+            s.capacity * talker.head_dim * sizeof(float);
+        const std::size_t new_pitch = new_cap * talker.head_dim * sizeof(float);
+        const std::size_t copy_width =
+            s.cache_tokens * talker.head_dim * sizeof(float);
+        RequireHip(hipMemcpy2DAsync(new_key.get(), new_pitch, s.key_cache.get(),
+                                    old_pitch, copy_width, rows,
+                                    hipMemcpyDeviceToDevice, stream),
+                   "hipMemcpy2DAsync grow slot key cache");
+        RequireHip(hipMemcpy2DAsync(new_value.get(), new_pitch,
+                                    s.value_cache.get(), old_pitch, copy_width,
+                                    rows, hipMemcpyDeviceToDevice, stream),
+                   "hipMemcpy2DAsync grow slot value cache");
+        // Ensure device-to-device copies finish before the old buffers are
+        // freed by move assignment.
+        RequireHip(hipStreamSynchronize(stream),
+                   "hipStreamSynchronize grow slot kv");
+      }
+      s.key_cache = std::move(new_key);
+      s.value_cache = std::move(new_value);
+      s.capacity = new_cap;
+    }
+    return ActiveSlot(slot);
+  }
+
+  SlotView ActiveSlot(std::size_t slot) {
+    if (slot == 0) {
+      return {key_cache.get(),
+              value_cache.get(),
+              predictor_key_cache.get(),
+              predictor_value_cache.get(),
+              maximum_tokens,
+              &talker_cache_tokens};
+    }
+    const std::size_t idx = slot - 1;
+    if (idx >= extra_slots.size() || extra_slots[idx].capacity == 0) {
+      throw std::logic_error("Qwen3-TTS batch slot was not prefilled");
+    }
+    ExtraSlot& s = extra_slots[idx];
+    return {s.key_cache.get(),
+            s.value_cache.get(),
+            s.predictor_key_cache.get(),
+            s.predictor_value_cache.get(),
+            s.capacity,
+            &s.cache_tokens};
   }
 
   /// Normalizes and rotates q/k and rounds v in one launch where the head fits
@@ -740,7 +1046,8 @@ struct TalkerHipRuntime::Impl {
     return result;
   }
 
-  void ProjectPredictorInput(const float* input, std::size_t rows) {
+  void ProjectPredictorInputTo(const float* input, float* output,
+                               std::size_t rows) {
     const auto& talker = model.config.talker;
     const auto& predictor = model.config.code_predictor;
     if (rows == 0 || rows > talker.num_code_groups) {
@@ -748,10 +1055,281 @@ struct TalkerHipRuntime::Impl {
     }
     gufo::hip::LaunchFloatToBfloat16(input, bfloat16_scratch.get(),
                                      rows * talker.hidden_size, stream);
-    Gemm(predictor_projection, bfloat16_scratch.get(), hidden.get(), rows,
-         predictor.hidden_size, talker.hidden_size);
-    LaunchBfloat16Bias(hidden.get(), predictor_projection_bias, hidden.get(),
-                       rows, predictor.hidden_size, stream);
+    GemvDecode(predictor_projection, bfloat16_scratch.get(), output, rows,
+               predictor.hidden_size, talker.hidden_size);
+    LaunchBfloat16Bias(output, predictor_projection_bias, output, rows,
+                       predictor.hidden_size, stream);
+  }
+
+  void ProjectPredictorInput(const float* input, std::size_t rows) {
+    ProjectPredictorInputTo(input, hidden.get(), rows);
+  }
+
+  template<typename CaptureFn>
+  bool TryCaptureGraph(hipGraphExec_t* exec_out, CaptureFn&& fn) {
+    hipGraph_t graph = nullptr;
+    if (hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal) !=
+        hipSuccess) {
+      return false;
+    }
+    try {
+      fn();
+    } catch (...) {
+      hipGraph_t abandoned = nullptr;
+      (void)hipStreamEndCapture(stream, &abandoned);
+      if (abandoned != nullptr) {
+        (void)hipGraphDestroy(abandoned);
+      }
+      throw;
+    }
+    if (hipStreamEndCapture(stream, &graph) != hipSuccess || graph == nullptr) {
+      if (graph != nullptr) {
+        (void)hipGraphDestroy(graph);
+      }
+      return false;
+    }
+    hipGraphExec_t exec = nullptr;
+    const hipError_t inst =
+        hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0);
+    (void)hipGraphDestroy(graph);
+    if (inst != hipSuccess || exec == nullptr) {
+      if (exec != nullptr) {
+        (void)hipGraphExecDestroy(exec);
+      }
+      return false;
+    }
+    *exec_out = exec;
+    return true;
+  }
+
+  static bool IsGemvAligned(const void* ptr, std::size_t columns) {
+    return ptr != nullptr &&
+           (reinterpret_cast<std::uintptr_t>(ptr) % sizeof(uint2) == 0) &&
+           ((columns * sizeof(std::uint16_t)) % sizeof(uint2) == 0);
+  }
+
+  [[nodiscard]] bool CanCapturePredictorGraph() const {
+    const auto& talker = model.config.talker;
+    const auto& predictor = model.config.code_predictor;
+    if (projected_codec_embedding.size() == 0 ||
+        projected_predictor_embeddings.size() + 1 < predictor_heads.size() ||
+        predictor.vocab_size == 0 || predictor.vocab_size > 2048 ||
+        predictor.head_dim > 128 || predictor.head_dim % 2 != 0 ||
+        !IsGemvAligned(predictor_projection, talker.hidden_size)) {
+      return false;
+    }
+    for (const PredictorLayerWeights& w : predictor_layers) {
+      if (!IsGemvAligned(w.q, predictor.hidden_size) ||
+          !IsGemvAligned(w.k, predictor.hidden_size) ||
+          !IsGemvAligned(w.v, predictor.hidden_size) ||
+          !IsGemvAligned(w.o,
+                         predictor.num_attention_heads * predictor.head_dim) ||
+          !IsGemvAligned(w.gate, predictor.hidden_size) ||
+          !IsGemvAligned(w.up, predictor.hidden_size) ||
+          !IsGemvAligned(w.down, predictor.intermediate_size)) {
+        return false;
+      }
+    }
+    for (const void* head : predictor_heads) {
+      if (!IsGemvAligned(head, predictor.hidden_size)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  [[nodiscard]] bool CanCaptureTalkerGraph() const {
+    const auto& config = model.config.talker;
+    if (config.head_dim > 128 || config.head_dim % 2 != 0 ||
+        !IsGemvAligned(codec_head, config.hidden_size)) {
+      return false;
+    }
+    for (const LayerWeights& w : layers) {
+      if (!IsGemvAligned(w.q, config.hidden_size) ||
+          !IsGemvAligned(w.k, config.hidden_size) ||
+          !IsGemvAligned(w.v, config.hidden_size) ||
+          !IsGemvAligned(w.o, config.num_attention_heads * config.head_dim) ||
+          !IsGemvAligned(w.gate, config.hidden_size) ||
+          !IsGemvAligned(w.up, config.hidden_size) ||
+          !IsGemvAligned(w.down, config.intermediate_size)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void LaunchPredictorLayersAndHead(std::size_t tokens,
+                                    std::uint32_t start_position,
+                                    std::size_t head_index, bool round_logits) {
+    const auto& config = model.config.code_predictor;
+    const std::size_t context = model.config.talker.num_code_groups;
+    const std::size_t ffn_elements = tokens * config.intermediate_size;
+    RmsNormToBfloat16(hidden.get(),
+                      predictor_layers.front().input_norm.values.get(), tokens,
+                      config.hidden_size, config.rms_norm_eps);
+    for (std::size_t layer = 0; layer < predictor_layers.size(); ++layer) {
+      const PredictorLayerWeights& weights = predictor_layers[layer];
+      const std::array<Bfloat16GemvGroup, 3> qkv{{
+          {weights.q, q.get(), config.num_attention_heads * config.head_dim},
+          {weights.k, k.get(), config.num_key_value_heads * config.head_dim},
+          {weights.v, v.get(), config.num_key_value_heads * config.head_dim},
+      }};
+      GemmGrouped(qkv, bfloat16_scratch.get(), tokens, config.hidden_size);
+      const bool cached = NormalizeRotateQkv(
+          q.get(), k.get(), v.get(), weights.q_norm.values.get(),
+          weights.k_norm.values.get(), tokens, config.num_attention_heads,
+          config.num_key_value_heads, config.head_dim, start_position,
+          config.rope_theta, config.rms_norm_eps, predictor_key_cache.get(),
+          predictor_value_cache.get(), layer, context);
+      LaunchBfloat16Attention(
+          q.get(), k.get(), v.get(), predictor_key_cache.get(),
+          predictor_value_cache.get(), bfloat16_scratch.get(), layer,
+          start_position, tokens, context, config.num_attention_heads,
+          config.num_key_value_heads, config.head_dim, stream, cached);
+      Gemm(weights.o, bfloat16_scratch.get(), attention_output.get(), tokens,
+           config.hidden_size, config.num_attention_heads * config.head_dim);
+      ResidualAddNormToBfloat16(attention_output.get(),
+                                weights.post_norm.values.get(), tokens,
+                                config.hidden_size, config.rms_norm_eps);
+      const std::array<Bfloat16GemvGroup, 2> gate_up{{
+          {weights.gate, gate.get(), config.intermediate_size},
+          {weights.up, up.get(), config.intermediate_size},
+      }};
+      GemmGrouped(gate_up, bfloat16_scratch.get(), tokens, config.hidden_size);
+      LaunchBfloat16SwiGlu(gate.get(), up.get(), nullptr,
+                           bfloat16_scratch.get(), ffn_elements, stream);
+      Gemm(weights.down, bfloat16_scratch.get(), feed_forward_output.get(),
+           tokens, config.hidden_size, config.intermediate_size);
+      // The next layer opens with an RMSNorm, so the trailing residual folds
+      // into it; the last layer folds into the predictor's final norm.
+      ResidualAddNormToBfloat16(
+          feed_forward_output.get(),
+          layer + 1 < predictor_layers.size()
+              ? predictor_layers[layer + 1].input_norm.values.get()
+              : predictor_norm.values.get(),
+          tokens, config.hidden_size, config.rms_norm_eps);
+    }
+
+    const auto* last_hidden_bfloat16 =
+        bfloat16_scratch.get() + ((tokens - 1) * config.hidden_size);
+    Gemm(predictor_heads[head_index], last_hidden_bfloat16, logits.get(), 1,
+         config.vocab_size, config.hidden_size);
+    if (round_logits) {
+      LaunchRoundBfloat16InPlace(logits.get(), config.vocab_size, stream);
+    }
+  }
+
+  void LaunchPredictorFastBody() {
+    const auto& talker = model.config.talker;
+    const auto& predictor = model.config.code_predictor;
+    ProjectPredictorInput(attention_output.get(), 1);
+    LaunchProjectedPredictorLookupIndirect(
+        projected_codec_embedding.get(), predictor_frame_codes.get(),
+        talker.vocab_size, hidden.get() + predictor.hidden_size,
+        predictor.hidden_size, stream);
+    LaunchPredictorLayersAndHead(2, 0, 0, /*round_logits=*/false);
+    if (!LaunchSamplePredictorToken(
+            logits.get(), predictor.vocab_size, /*round_bfloat16=*/true,
+            predictor_sample_params.get(), predictor_uniforms.get(),
+            predictor_frame_codes.get() + 1, predictor_nonfinite.get(),
+            stream)) {
+      throw std::runtime_error("Qwen3-TTS GPU predictor sampler failed");
+    }
+    for (std::size_t head = 1; head < predictor_heads.size(); ++head) {
+      LaunchProjectedPredictorLookupIndirect(
+          projected_predictor_embeddings[head - 1].get(),
+          predictor_frame_codes.get() + head, predictor.vocab_size,
+          hidden.get(), predictor.hidden_size, stream);
+      LaunchPredictorLayersAndHead(1, static_cast<std::uint32_t>(head + 1),
+                                   head, /*round_logits=*/false);
+      if (!LaunchSamplePredictorToken(
+              logits.get(), predictor.vocab_size, /*round_bfloat16=*/true,
+              predictor_sample_params.get(), predictor_uniforms.get() + head,
+              predictor_frame_codes.get() + head + 1, predictor_nonfinite.get(),
+              stream)) {
+        throw std::runtime_error("Qwen3-TTS GPU predictor sampler failed");
+      }
+    }
+  }
+
+  void RunPredictorFastFrame(std::span<const float> talker_hidden,
+                             bool copy_talker_hidden, std::uint32_t first_code,
+                             std::vector<std::uint32_t>* out_codes) {
+    const auto& talker = model.config.talker;
+    const auto& predictor = model.config.code_predictor;
+    if (!predictor_graph_attempted && CanCapturePredictorGraph()) {
+      predictor_graph_attempted = true;
+      RequireHip(hipStreamSynchronize(stream),
+                 "hipStreamSynchronize before predictor graph capture");
+      (void)TryCaptureGraph(&predictor_graph,
+                            [&] { LaunchPredictorFastBody(); });
+    }
+    if (copy_talker_hidden) {
+      RequireHip(hipMemcpyAsync(attention_output.get(), talker_hidden.data(),
+                                talker.hidden_size * sizeof(float),
+                                hipMemcpyHostToDevice, stream),
+                 "hipMemcpyAsync predictor talker hidden");
+    }
+    RequireHip(
+        hipMemcpyAsync(predictor_frame_codes.get(), &first_code,
+                       sizeof(first_code), hipMemcpyHostToDevice, stream),
+        "hipMemcpyAsync predictor first code");
+    const PredictorSampleParams params{
+        .top_k = static_cast<std::uint32_t>(predictor_top_k),
+        .top_p = predictor_top_p,
+        .temperature = predictor_temperature,
+        .sample = sampling_rng != nullptr ? 1U : 0U,
+    };
+    if (!predictor_params_uploaded ||
+        std::memcmp(&params, &cached_predictor_params, sizeof(params)) != 0) {
+      RequireHip(hipMemcpyAsync(predictor_sample_params.get(), &params,
+                                sizeof(params), hipMemcpyHostToDevice, stream),
+                 "hipMemcpyAsync predictor sample params");
+      cached_predictor_params = params;
+      predictor_params_uploaded = true;
+    }
+    if (sampling_rng != nullptr) {
+      predictor_uniforms_host.resize(predictor_heads.size());
+      for (std::size_t head = 0; head < predictor_heads.size(); ++head) {
+        predictor_uniforms_host[head] = std::generate_canonical<
+            double, std::numeric_limits<double>::digits>(*sampling_rng);
+      }
+      RequireHip(hipMemcpyAsync(predictor_uniforms.get(),
+                                predictor_uniforms_host.data(),
+                                predictor_uniforms_host.size() * sizeof(double),
+                                hipMemcpyHostToDevice, stream),
+                 "hipMemcpyAsync predictor uniforms");
+    }
+    RequireHip(hipMemsetAsync(predictor_nonfinite.get(), 0,
+                              sizeof(std::uint32_t), stream),
+               "hipMemsetAsync predictor nonfinite");
+
+    if (predictor_graph != nullptr) {
+      RequireHip(hipGraphLaunch(predictor_graph, stream),
+                 "hipGraphLaunch code predictor");
+    } else {
+      LaunchPredictorFastBody();
+    }
+
+    out_codes->resize(talker.num_code_groups);
+    std::uint32_t nonfinite = 0;
+    RequireHip(hipMemcpyAsync(out_codes->data(), predictor_frame_codes.get(),
+                              talker.num_code_groups * sizeof(std::uint32_t),
+                              hipMemcpyDeviceToHost, stream),
+               "hipMemcpyAsync predictor frame codes");
+    RequireHip(hipMemcpyAsync(&nonfinite, predictor_nonfinite.get(),
+                              sizeof(nonfinite), hipMemcpyDeviceToHost, stream),
+               "hipMemcpyAsync predictor nonfinite");
+    RequireHip(hipStreamSynchronize(stream),
+               "hipStreamSynchronize predictor frame");
+    RequireHip(hipGetLastError(), "Qwen3-TTS code predictor frame");
+    if (nonfinite != 0U) {
+      throw std::runtime_error("Qwen3-TTS sampler received nonfinite logits");
+    }
+    for (std::size_t group = 1; group < talker.num_code_groups; ++group) {
+      (*out_codes)[group] = gufo::hip::CheckedSampleToken((*out_codes)[group],
+                                                          predictor.vocab_size);
+    }
   }
 
   std::uint32_t RunPredictor(std::size_t tokens, std::uint32_t start_position,
@@ -763,64 +1341,9 @@ struct TalkerHipRuntime::Impl {
         head_index >= predictor_heads.size()) {
       throw std::length_error("Qwen3-TTS predictor step is out of range");
     }
-    const std::size_t ffn_elements = tokens * config.intermediate_size;
 
-    const auto launch_predictor = [&] {
-      RmsNormToBfloat16(hidden.get(),
-                        predictor_layers.front().input_norm.values.get(),
-                        tokens, config.hidden_size, config.rms_norm_eps);
-      for (std::size_t layer = 0; layer < predictor_layers.size(); ++layer) {
-        const PredictorLayerWeights& weights = predictor_layers[layer];
-        const std::array<Bfloat16GemvGroup, 3> qkv{{
-            {weights.q, q.get(), config.num_attention_heads * config.head_dim},
-            {weights.k, k.get(), config.num_key_value_heads * config.head_dim},
-            {weights.v, v.get(), config.num_key_value_heads * config.head_dim},
-        }};
-        GemmGrouped(qkv, bfloat16_scratch.get(), tokens, config.hidden_size);
-        const bool cached = NormalizeRotateQkv(
-            q.get(), k.get(), v.get(), weights.q_norm.values.get(),
-            weights.k_norm.values.get(), tokens, config.num_attention_heads,
-            config.num_key_value_heads, config.head_dim, start_position,
-            config.rope_theta, config.rms_norm_eps, predictor_key_cache.get(),
-            predictor_value_cache.get(), layer, context);
-        LaunchBfloat16Attention(
-            q.get(), k.get(), v.get(), predictor_key_cache.get(),
-            predictor_value_cache.get(), bfloat16_scratch.get(), layer,
-            start_position, tokens, context, config.num_attention_heads,
-            config.num_key_value_heads, config.head_dim, stream, cached);
-        Gemm(weights.o, bfloat16_scratch.get(), attention_output.get(), tokens,
-             config.hidden_size, config.num_attention_heads * config.head_dim);
-        ResidualAddNormToBfloat16(attention_output.get(),
-                                  weights.post_norm.values.get(), tokens,
-                                  config.hidden_size, config.rms_norm_eps);
-        const std::array<Bfloat16GemvGroup, 2> gate_up{{
-            {weights.gate, gate.get(), config.intermediate_size},
-            {weights.up, up.get(), config.intermediate_size},
-        }};
-        GemmGrouped(gate_up, bfloat16_scratch.get(), tokens,
-                    config.hidden_size);
-        LaunchBfloat16SwiGlu(gate.get(), up.get(), nullptr,
-                             bfloat16_scratch.get(), ffn_elements, stream);
-        Gemm(weights.down, bfloat16_scratch.get(), feed_forward_output.get(),
-             tokens, config.hidden_size, config.intermediate_size);
-        // The next layer opens with an RMSNorm, so the trailing residual folds
-        // into it; the last layer folds into the predictor's final norm.
-        ResidualAddNormToBfloat16(
-            feed_forward_output.get(),
-            layer + 1 < predictor_layers.size()
-                ? predictor_layers[layer + 1].input_norm.values.get()
-                : predictor_norm.values.get(),
-            tokens, config.hidden_size, config.rms_norm_eps);
-      }
-
-      const auto* last_hidden_bfloat16 =
-          bfloat16_scratch.get() + ((tokens - 1) * config.hidden_size);
-      Gemm(predictor_heads[head_index], last_hidden_bfloat16, logits.get(), 1,
-           config.vocab_size, config.hidden_size);
-      LaunchRoundBfloat16InPlace(logits.get(), config.vocab_size, stream);
-    };
-
-    launch_predictor();
+    LaunchPredictorLayersAndHead(tokens, start_position, head_index,
+                                 /*round_logits=*/true);
     std::vector<float>* host_logits = trace_logits;
     if (sampling_rng != nullptr && host_logits == nullptr) {
       host_logits = &predictor_logit_scratch;
@@ -855,11 +1378,8 @@ struct TalkerHipRuntime::Impl {
     return gufo::hip::CheckedSampleToken(token, config.vocab_size);
   }
 
-  void RunTalkerToken(TalkerPrefillOutput* output) {
+  void LaunchTalkerTokenIndirectBody(std::size_t shared_capacity) {
     const auto& config = model.config.talker;
-    if (talker_cache_tokens == 0 || talker_cache_tokens >= maximum_tokens) {
-      throw std::length_error("Qwen3-TTS talker cache position is invalid");
-    }
     constexpr std::size_t tokens = 1;
     const std::size_t ffn_elements = config.intermediate_size;
 
@@ -873,17 +1393,17 @@ struct TalkerHipRuntime::Impl {
           {weights.v, v.get(), config.num_key_value_heads * config.head_dim},
       }};
       GemmGrouped(qkv, bfloat16_scratch.get(), tokens, config.hidden_size);
-      const bool cached = NormalizeRotateQkv(
+      const bool cached = LaunchBfloat16QkNormRoPEIndirectPos(
           q.get(), k.get(), v.get(), weights.q_norm.values.get(),
-          weights.k_norm.values.get(), tokens, config.num_attention_heads,
+          weights.k_norm.values.get(), config.num_attention_heads,
           config.num_key_value_heads, config.head_dim,
-          static_cast<std::uint32_t>(talker_cache_tokens), config.rope_theta,
-          config.rms_norm_eps, key_cache.get(), value_cache.get(), layer,
-          maximum_tokens);
-      LaunchBfloat16Attention(
+          talker_decode_position.get(), config.rope_theta, config.rms_norm_eps,
+          key_cache.get(), value_cache.get(), static_cast<std::uint32_t>(layer),
+          static_cast<std::uint32_t>(maximum_tokens), stream);
+      LaunchBfloat16AttentionIndirectPos(
           q.get(), k.get(), v.get(), key_cache.get(), value_cache.get(),
-          bfloat16_scratch.get(), layer, talker_cache_tokens, tokens,
-          maximum_tokens, config.num_attention_heads,
+          bfloat16_scratch.get(), layer, talker_decode_position.get(),
+          shared_capacity, maximum_tokens, config.num_attention_heads,
           config.num_key_value_heads, config.head_dim, stream, cached);
       Gemm(weights.o, bfloat16_scratch.get(), attention_output.get(), tokens,
            config.hidden_size, config.num_attention_heads * config.head_dim);
@@ -899,8 +1419,6 @@ struct TalkerHipRuntime::Impl {
                            bfloat16_scratch.get(), ffn_elements, stream);
       Gemm(weights.down, bfloat16_scratch.get(), feed_forward_output.get(),
            tokens, config.hidden_size, config.intermediate_size);
-      // The next layer opens with an RMSNorm, so the trailing residual folds
-      // into it; the last layer folds into the talker's final norm.
       ResidualAddNormToBfloat16(
           feed_forward_output.get(),
           layer + 1 < layers.size() ? layers[layer + 1].input_norm.values.get()
@@ -913,14 +1431,113 @@ struct TalkerHipRuntime::Impl {
     LaunchRoundBfloat16InPlace(logits.get(), config.vocab_size, stream);
     LaunchBfloat16ToFloat(bfloat16_scratch.get(), attention_output.get(),
                           config.hidden_size, stream);
+  }
 
-    output->last_hidden.resize(config.hidden_size);
+  void RunTalkerToken(TalkerPrefillOutput* output, bool copy_hidden = true) {
+    const auto& config = model.config.talker;
+    if (talker_cache_tokens == 0 || talker_cache_tokens >= maximum_tokens) {
+      throw std::length_error("Qwen3-TTS talker cache position is invalid");
+    }
+
+    std::size_t bucket = kTalkerGraphBuckets.size();
+    std::size_t shared_cap = 0;
+    for (std::size_t i = 0; i < kTalkerGraphBuckets.size(); ++i) {
+      const std::size_t cap = std::min(kTalkerGraphBuckets[i], maximum_tokens);
+      if (talker_cache_tokens + 1 <= cap) {
+        bucket = i;
+        shared_cap = cap;
+        break;
+      }
+    }
+
+    bool launched_graph = false;
+    if (bucket < kTalkerGraphBuckets.size() && CanCaptureTalkerGraph()) {
+      if (!talker_decode_graph_attempted[bucket]) {
+        talker_decode_graph_attempted[bucket] = true;
+        RequireHip(hipStreamSynchronize(stream),
+                   "hipStreamSynchronize before talker graph capture");
+        (void)TryCaptureGraph(&talker_decode_graphs[bucket], [&] {
+          LaunchTalkerTokenIndirectBody(shared_cap);
+        });
+      }
+      if (talker_decode_graphs[bucket] != nullptr) {
+        const std::uint32_t pos =
+            static_cast<std::uint32_t>(talker_cache_tokens);
+        RequireHip(hipMemcpyAsync(talker_decode_position.get(), &pos,
+                                  sizeof(pos), hipMemcpyHostToDevice, stream),
+                   "hipMemcpyAsync talker decode position");
+        RequireHip(hipGraphLaunch(talker_decode_graphs[bucket], stream),
+                   "hipGraphLaunch talker decode");
+        launched_graph = true;
+      }
+    }
+
+    if (!launched_graph) {
+      constexpr std::size_t tokens = 1;
+      const std::size_t ffn_elements = config.intermediate_size;
+      RmsNormToBfloat16(hidden.get(), layers.front().input_norm.values.get(),
+                        tokens, config.hidden_size, config.rms_norm_eps);
+      for (std::size_t layer = 0; layer < layers.size(); ++layer) {
+        const LayerWeights& weights = layers[layer];
+        const std::array<Bfloat16GemvGroup, 3> qkv{{
+            {weights.q, q.get(), config.num_attention_heads * config.head_dim},
+            {weights.k, k.get(), config.num_key_value_heads * config.head_dim},
+            {weights.v, v.get(), config.num_key_value_heads * config.head_dim},
+        }};
+        GemmGrouped(qkv, bfloat16_scratch.get(), tokens, config.hidden_size);
+        const bool cached = NormalizeRotateQkv(
+            q.get(), k.get(), v.get(), weights.q_norm.values.get(),
+            weights.k_norm.values.get(), tokens, config.num_attention_heads,
+            config.num_key_value_heads, config.head_dim,
+            static_cast<std::uint32_t>(talker_cache_tokens), config.rope_theta,
+            config.rms_norm_eps, key_cache.get(), value_cache.get(), layer,
+            maximum_tokens);
+        LaunchBfloat16Attention(
+            q.get(), k.get(), v.get(), key_cache.get(), value_cache.get(),
+            bfloat16_scratch.get(), layer, talker_cache_tokens, tokens,
+            maximum_tokens, config.num_attention_heads,
+            config.num_key_value_heads, config.head_dim, stream, cached);
+        Gemm(weights.o, bfloat16_scratch.get(), attention_output.get(), tokens,
+             config.hidden_size, config.num_attention_heads * config.head_dim);
+        ResidualAddNormToBfloat16(attention_output.get(),
+                                  weights.post_norm.values.get(), tokens,
+                                  config.hidden_size, config.rms_norm_eps);
+        const std::array<Bfloat16GemvGroup, 2> gate_up{{
+            {weights.gate, gate.get(), config.intermediate_size},
+            {weights.up, up.get(), config.intermediate_size},
+        }};
+        GemmGrouped(gate_up, bfloat16_scratch.get(), tokens,
+                    config.hidden_size);
+        LaunchBfloat16SwiGlu(gate.get(), up.get(), nullptr,
+                             bfloat16_scratch.get(), ffn_elements, stream);
+        Gemm(weights.down, bfloat16_scratch.get(), feed_forward_output.get(),
+             tokens, config.hidden_size, config.intermediate_size);
+        // The next layer opens with an RMSNorm, so the trailing residual folds
+        // into it; the last layer folds into the talker's final norm.
+        ResidualAddNormToBfloat16(
+            feed_forward_output.get(),
+            layer + 1 < layers.size()
+                ? layers[layer + 1].input_norm.values.get()
+                : final_norm.values.get(),
+            tokens, config.hidden_size, config.rms_norm_eps);
+      }
+
+      Gemm(codec_head, bfloat16_scratch.get(), logits.get(), 1,
+           config.vocab_size, config.hidden_size);
+      LaunchRoundBfloat16InPlace(logits.get(), config.vocab_size, stream);
+      LaunchBfloat16ToFloat(bfloat16_scratch.get(), attention_output.get(),
+                            config.hidden_size, stream);
+    }
+
+    if (copy_hidden) {
+      output->last_hidden.resize(config.hidden_size);
+      RequireHip(
+          hipMemcpyAsync(output->last_hidden.data(), attention_output.get(),
+                         config.hidden_size * sizeof(float),
+                         hipMemcpyDeviceToHost, stream),
+          "hipMemcpyAsync talker hidden");
+    }
     output->logits.resize(config.vocab_size);
-    RequireHip(
-        hipMemcpyAsync(output->last_hidden.data(), attention_output.get(),
-                       config.hidden_size * sizeof(float),
-                       hipMemcpyDeviceToHost, stream),
-        "hipMemcpyAsync talker hidden");
     RequireHip(hipMemcpyAsync(output->logits.data(), logits.get(),
                               config.vocab_size * sizeof(float),
                               hipMemcpyDeviceToHost, stream),
@@ -953,6 +1570,19 @@ struct TalkerHipRuntime::Impl {
         talker.hidden_size, stream);
   }
 
+  void PrepareCodeFrameEmbeddingFromDeviceCodes(
+      std::span<const float> text_embedding) {
+    const auto& talker = model.config.talker;
+    RequireHip(hipMemcpyAsync(feed_forward_output.get(), text_embedding.data(),
+                              talker.hidden_size * sizeof(float),
+                              hipMemcpyHostToDevice, stream),
+               "hipMemcpyAsync trailing text embedding");
+    LaunchBatchedCodecEmbeddingSum(
+        codec_embedding_tables.get(), predictor_frame_codes.get(),
+        feed_forward_output.get(), hidden.get(), 1, talker.num_code_groups,
+        talker.hidden_size, stream);
+  }
+
   std::vector<float> BuildReferenceCodecEmbeddings(
       std::span<const std::uint32_t> codes, std::size_t frames) {
     const auto& talker = model.config.talker;
@@ -980,6 +1610,17 @@ struct TalkerHipRuntime::Impl {
     return result;
   }
 
+  [[nodiscard]] bool CanUseFastPredictor() const {
+    const auto& predictor = model.config.code_predictor;
+    return projected_codec_embedding.size() != 0 &&
+           projected_predictor_embeddings.size() + 1 >=
+               predictor_heads.size() &&
+           predictor.vocab_size != 0 && predictor.vocab_size <= 2048;
+  }
+
+  static constexpr std::array<std::size_t, 6> kTalkerGraphBuckets{
+      32, 256, 512, 1024, 2048, 4096};
+
   LoadResult model;
   std::size_t maximum_tokens;
   std::size_t talker_cache_tokens{0};
@@ -999,8 +1640,14 @@ struct TalkerHipRuntime::Impl {
   const void* predictor_projection_bias{nullptr};
   std::vector<const void*> predictor_embeddings;
   std::vector<const void*> predictor_heads;
+  DeviceBuffer<hip_bfloat16> projected_codec_embedding;
+  std::vector<DeviceBuffer<hip_bfloat16>> projected_predictor_embeddings;
   hipStream_t stream{nullptr};
   hipblasHandle_t blas{nullptr};
+  hipGraphExec_t predictor_graph{nullptr};
+  bool predictor_graph_attempted{false};
+  std::array<hipGraphExec_t, 6> talker_decode_graphs{};
+  std::array<bool, 6> talker_decode_graph_attempted{};
   DeviceBuffer<float> hidden;
   DeviceBuffer<float> normalized;
   DeviceBuffer<float> q;
@@ -1016,10 +1663,23 @@ struct TalkerHipRuntime::Impl {
   DeviceBuffer<float> predictor_key_cache;
   DeviceBuffer<float> predictor_value_cache;
   DeviceBuffer<float> logits;
+  DeviceBuffer<hip_bfloat16> predictor_head_inputs;
+  DeviceBuffer<std::uint32_t> batch_token_ids;
   DeviceBuffer<std::uint32_t> prompt_ids;
   DeviceBuffer<std::uint32_t> reference_code_ids;
   DeviceBuffer<const void*> codec_embedding_tables;
   DeviceBuffer<std::uint32_t> predictor_token;
+  DeviceBuffer<std::uint32_t> predictor_frame_codes;
+  DeviceBuffer<double> predictor_uniforms;
+  DeviceBuffer<PredictorSampleParams> predictor_sample_params;
+  DeviceBuffer<std::uint32_t> predictor_nonfinite;
+  DeviceBuffer<std::uint32_t> talker_decode_position;
+  PredictorSampleParams cached_predictor_params{};
+  bool predictor_params_uploaded{false};
+  std::vector<double> predictor_uniforms_host;
+  std::vector<ExtraSlot> extra_slots;
+  std::vector<float> batch_host_scratch;
+  std::vector<std::uint32_t> batch_code_scratch;
   std::mt19937* sampling_rng{nullptr};
   std::size_t predictor_top_k{50};
   float predictor_temperature{0.9F};
@@ -1494,6 +2154,16 @@ bool TalkerHipRuntime::PredictFrame(
     return false;
   }
   try {
+    if (!collect_logits && reference_codes.empty() &&
+        impl_->CanUseFastPredictor()) {
+      impl_->RunPredictorFastFrame(talker_hidden, /*copy_talker_hidden=*/true,
+                                   first_code, &output->codes);
+      if (output->codes.size() != talker.num_code_groups) {
+        throw std::runtime_error(
+            "Qwen3-TTS code predictor output shape mismatch");
+      }
+      return true;
+    }
     // Every frame starts at position zero. Its two prefix rows and each later
     // codec row overwrite K/V before attention can see them.
     RequireHip(
@@ -1712,6 +2382,8 @@ bool TalkerHipRuntime::Generate(
     generated_first_codes.assign(config.vocab_size, 0);
     const std::size_t trailing_rows =
         prompt.trailing_text.size() / config.hidden_size;
+    const bool fast_predictor = impl_->CanUseFastPredictor();
+    std::vector<std::uint32_t> frame;
     for (std::size_t step = 0; step < maximum_new_tokens; ++step) {
       if (cancelled()) {
         return false;
@@ -1724,8 +2396,13 @@ bool TalkerHipRuntime::Generate(
         break;
       }
       generated_first_codes[first_code] = 1;
-      std::vector<std::uint32_t> frame;
-      if (!PredictCodeFrame(current.last_hidden, first_code, &frame, error)) {
+      if (fast_predictor) {
+        impl_->RunPredictorFastFrame(
+            step == 0 ? std::span<const float>(current.last_hidden)
+                      : std::span<const float>{},
+            /*copy_talker_hidden=*/step == 0, first_code, &frame);
+      } else if (!PredictCodeFrame(current.last_hidden, first_code, &frame,
+                                   error)) {
         return false;
       }
       output->codes.insert(output->codes.end(), frame.begin(), frame.end());
@@ -1745,7 +2422,10 @@ bool TalkerHipRuntime::Generate(
                     config.hidden_size)
               : std::span<const float>(prompt.tts_pad);
       TalkerPrefillOutput next;
-      if (!DecodeCodeFrame(frame, text_embedding, &next, error)) {
+      if (fast_predictor) {
+        impl_->PrepareCodeFrameEmbeddingFromDeviceCodes(text_embedding);
+        impl_->RunTalkerToken(&next, /*copy_hidden=*/false);
+      } else if (!DecodeCodeFrame(frame, text_embedding, &next, error)) {
         return false;
       }
       current = std::move(next);
@@ -1754,6 +2434,757 @@ bool TalkerHipRuntime::Generate(
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     *output = {};
+    return false;
+  }
+}
+
+std::size_t TalkerHipRuntime::TalkerVocabSize() const noexcept {
+  return impl_->model.config.talker.vocab_size;
+}
+
+std::size_t TalkerHipRuntime::TalkerHiddenSize() const noexcept {
+  return impl_->model.config.talker.hidden_size;
+}
+
+std::size_t TalkerHipRuntime::TalkerCodeGroups() const noexcept {
+  return impl_->model.config.talker.num_code_groups;
+}
+
+std::uint32_t TalkerHipRuntime::TalkerEosTokenId() const noexcept {
+  return impl_->model.config.talker.codec_eos_token_id;
+}
+
+std::uint32_t TalkerHipRuntime::SelectMainToken(
+    std::span<const float> logits,
+    std::span<const std::uint8_t> generated_first_codes, std::size_t step,
+    const SamplingOptions& sampling, std::mt19937* rng) {
+  return SelectMainCode(logits, generated_first_codes, step,
+                        impl_->model.config.talker.codec_eos_token_id, sampling,
+                        sampling.sample ? rng : nullptr,
+                        &impl_->candidate_scratch);
+}
+
+void TalkerHipRuntime::ReleaseExtraSlots() {
+  if (impl_->extra_slots.empty()) {
+    return;
+  }
+  (void)hipStreamSynchronize(impl_->stream);
+  impl_->extra_slots.clear();
+}
+
+bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
+                                   std::span<const float> input_embeddings,
+                                   std::size_t tokens,
+                                   TalkerPrefillOutput* output,
+                                   std::string* error) {
+  if (output == nullptr) {
+    SetError(error, "Qwen3-TTS prefill output must not be null");
+    return false;
+  }
+  *output = {};
+  const auto& config = impl_->model.config.talker;
+  if (tokens == 0 || tokens > impl_->maximum_tokens ||
+      input_embeddings.size() != tokens * config.hidden_size) {
+    SetError(error, "Qwen3-TTS prefill embedding shape is invalid");
+    return false;
+  }
+  try {
+    const auto sv = impl_->EnsureSlot(slot, tokens);
+    if (tokens > sv.capacity) {
+      throw std::length_error("Qwen3-TTS prefill exceeds slot capacity");
+    }
+    *sv.cache_tokens = 0;
+    const std::size_t hidden_elements = tokens * config.hidden_size;
+    const std::size_t ffn_elements = tokens * config.intermediate_size;
+    RequireHip(hipMemcpyAsync(impl_->hidden.get(), input_embeddings.data(),
+                              hidden_elements * sizeof(float),
+                              hipMemcpyHostToDevice, impl_->stream),
+               "hipMemcpyAsync prefill embeddings");
+    impl_->RmsNormToBfloat16(impl_->hidden.get(),
+                             impl_->layers.front().input_norm.values.get(),
+                             tokens, config.hidden_size, config.rms_norm_eps);
+    for (std::size_t layer = 0; layer < impl_->layers.size(); ++layer) {
+      const LayerWeights& weights = impl_->layers[layer];
+      const std::array<Bfloat16GemvGroup, 3> qkv{{
+          {weights.q, impl_->q.get(),
+           config.num_attention_heads * config.head_dim},
+          {weights.k, impl_->k.get(),
+           config.num_key_value_heads * config.head_dim},
+          {weights.v, impl_->v.get(),
+           config.num_key_value_heads * config.head_dim},
+      }};
+      impl_->GemmGrouped(qkv, impl_->bfloat16_scratch.get(), tokens,
+                         config.hidden_size);
+      const bool cached = impl_->NormalizeRotateQkv(
+          impl_->q.get(), impl_->k.get(), impl_->v.get(),
+          weights.q_norm.values.get(), weights.k_norm.values.get(), tokens,
+          config.num_attention_heads, config.num_key_value_heads,
+          config.head_dim, 0, config.rope_theta, config.rms_norm_eps,
+          sv.key_cache, sv.value_cache, layer, sv.capacity);
+      LaunchBfloat16Attention(
+          impl_->q.get(), impl_->k.get(), impl_->v.get(), sv.key_cache,
+          sv.value_cache, impl_->bfloat16_scratch.get(), layer, 0, tokens,
+          sv.capacity, config.num_attention_heads, config.num_key_value_heads,
+          config.head_dim, impl_->stream, cached);
+      impl_->Gemm(weights.o, impl_->bfloat16_scratch.get(),
+                  impl_->attention_output.get(), tokens, config.hidden_size,
+                  config.num_attention_heads * config.head_dim);
+      impl_->ResidualAddNormToBfloat16(impl_->attention_output.get(),
+                                       weights.post_norm.values.get(), tokens,
+                                       config.hidden_size, config.rms_norm_eps);
+      const std::array<Bfloat16GemvGroup, 2> gate_up{{
+          {weights.gate, impl_->gate.get(), config.intermediate_size},
+          {weights.up, impl_->up.get(), config.intermediate_size},
+      }};
+      impl_->GemmGrouped(gate_up, impl_->bfloat16_scratch.get(), tokens,
+                         config.hidden_size);
+      LaunchBfloat16SwiGlu(impl_->gate.get(), impl_->up.get(), nullptr,
+                           impl_->bfloat16_scratch.get(), ffn_elements,
+                           impl_->stream);
+      impl_->Gemm(weights.down, impl_->bfloat16_scratch.get(),
+                  impl_->feed_forward_output.get(), tokens, config.hidden_size,
+                  config.intermediate_size);
+      impl_->ResidualAddNormToBfloat16(
+          impl_->feed_forward_output.get(),
+          layer + 1 < impl_->layers.size()
+              ? impl_->layers[layer + 1].input_norm.values.get()
+              : impl_->final_norm.values.get(),
+          tokens, config.hidden_size, config.rms_norm_eps);
+    }
+
+    const auto* last_hidden_bfloat16 =
+        impl_->bfloat16_scratch.get() + ((tokens - 1) * config.hidden_size);
+    impl_->Gemm(impl_->codec_head, last_hidden_bfloat16, impl_->logits.get(), 1,
+                config.vocab_size, config.hidden_size);
+    LaunchRoundBfloat16InPlace(impl_->logits.get(), config.vocab_size,
+                               impl_->stream);
+    output->last_hidden.resize(config.hidden_size);
+    output->logits.resize(config.vocab_size);
+    LaunchBfloat16ToFloat(last_hidden_bfloat16, impl_->attention_output.get(),
+                          config.hidden_size, impl_->stream);
+    RequireHip(hipMemcpyAsync(output->last_hidden.data(),
+                              impl_->attention_output.get(),
+                              config.hidden_size * sizeof(float),
+                              hipMemcpyDeviceToHost, impl_->stream),
+               "hipMemcpyAsync slot prefill hidden");
+    RequireHip(hipMemcpyAsync(output->logits.data(), impl_->logits.get(),
+                              config.vocab_size * sizeof(float),
+                              hipMemcpyDeviceToHost, impl_->stream),
+               "hipMemcpyAsync slot prefill logits");
+    RequireHip(hipStreamSynchronize(impl_->stream),
+               "hipStreamSynchronize slot prefill");
+    RequireHip(hipGetLastError(), "Qwen3-TTS HIP slot prefill");
+    *sv.cache_tokens = tokens;
+    return true;
+  } catch (const std::exception& exception) {
+    (void)hipStreamSynchronize(impl_->stream);
+    (void)hipGetLastError();
+    SetError(error, exception.what());
+    *output = {};
+    return false;
+  }
+}
+
+bool TalkerHipRuntime::PredictCodeFramesBatch(
+    std::span<const std::size_t> slots,
+    std::span<const std::span<const float>> talker_hiddens,
+    std::span<const std::uint32_t> first_codes,
+    std::span<const SamplingOptions> samplings,
+    std::span<std::mt19937* const> rngs,
+    std::vector<std::vector<std::uint32_t>>* frames_out, std::string* error) {
+  if (frames_out == nullptr || slots.empty() || slots.size() > kMaxBatchSlots ||
+      talker_hiddens.size() != slots.size() ||
+      first_codes.size() != slots.size() || samplings.size() != slots.size() ||
+      rngs.size() != slots.size()) {
+    SetError(error, "Qwen3-TTS batched predictor arguments are invalid");
+    return false;
+  }
+  const std::size_t batch = slots.size();
+  // Exact zero-overhead C=1 fast path for slot 0.
+  if (batch == 1 && slots[0] == 0) {
+    impl_->sampling_rng = samplings[0].predictor_sample ? rngs[0] : nullptr;
+    impl_->predictor_top_k = samplings[0].predictor_top_k;
+    impl_->predictor_temperature = samplings[0].predictor_temperature;
+    impl_->predictor_top_p = samplings[0].predictor_top_p;
+    struct Reset {
+      Impl* impl;
+      ~Reset() { impl->sampling_rng = nullptr; }
+    } reset{impl_.get()};
+    frames_out->resize(1);
+    return PredictCodeFrame(talker_hiddens[0], first_codes[0],
+                            &(*frames_out)[0], error);
+  }
+  if (2 * batch > impl_->maximum_tokens) {
+    SetError(error,
+             "Qwen3-TTS batched predictor exceeds scratch token capacity");
+    return false;
+  }
+
+  const auto& talker = impl_->model.config.talker;
+  const auto& predictor = impl_->model.config.code_predictor;
+  const std::size_t pred_context = talker.num_code_groups;
+  std::array<bool, kMaxBatchSlots> seen_slots{};
+  for (std::size_t b = 0; b < batch; ++b) {
+    if (slots[b] >= kMaxBatchSlots || seen_slots[slots[b]]) {
+      SetError(error, "Qwen3-TTS batched predictor slot ids are invalid");
+      return false;
+    }
+    seen_slots[slots[b]] = true;
+    if (talker_hiddens[b].size() != talker.hidden_size ||
+        first_codes[b] >= talker.vocab_size) {
+      SetError(error, "Qwen3-TTS batched predictor input shape is invalid");
+      return false;
+    }
+  }
+
+  try {
+    BatchedSlotAttentionArgs slot_args{};
+    slot_args.slots = static_cast<std::uint32_t>(batch);
+    for (std::size_t b = 0; b < batch; ++b) {
+      const auto sv = impl_->ActiveSlot(slots[b]);
+      slot_args.key_caches[b] = sv.predictor_key_cache;
+      slot_args.value_caches[b] = sv.predictor_value_cache;
+      slot_args.capacities[b] = static_cast<std::uint32_t>(pred_context);
+    }
+
+    frames_out->assign(batch, {});
+    for (std::size_t b = 0; b < batch; ++b) {
+      (*frames_out)[b].reserve(talker.num_code_groups);
+      (*frames_out)[b].push_back(first_codes[b]);
+    }
+
+    auto sample_batch_logits = [&](std::size_t head_idx) {
+      const std::size_t vocab = predictor.vocab_size;
+      const std::size_t total_logits = batch * vocab;
+      impl_->predictor_logit_scratch.resize(total_logits);
+      RequireHip(
+          hipMemcpyAsync(impl_->predictor_logit_scratch.data(),
+                         impl_->logits.get(), total_logits * sizeof(float),
+                         hipMemcpyDeviceToHost, impl_->stream),
+          "hipMemcpyAsync batched predictor logits");
+      RequireHip(hipStreamSynchronize(impl_->stream),
+                 "hipStreamSynchronize batched predictor");
+      RequireHip(hipGetLastError(), "Qwen3-TTS batched predictor step");
+      impl_->batch_code_scratch.resize(batch);
+      for (std::size_t b = 0; b < batch; ++b) {
+        const float* row = impl_->predictor_logit_scratch.data() + (b * vocab);
+        std::uint32_t chosen = 0;
+        if (samplings[b].predictor_sample && rngs[b] != nullptr) {
+          impl_->candidate_scratch.clear();
+          impl_->candidate_scratch.reserve(vocab);
+          for (std::uint32_t token = 0; token < vocab; ++token) {
+            impl_->candidate_scratch.push_back({token, row[token]});
+          }
+          chosen = SampleCodec(impl_->candidate_scratch,
+                               samplings[b].predictor_top_k,
+                               samplings[b].predictor_top_p,
+                               samplings[b].predictor_temperature, rngs[b]);
+        } else {
+          float best = -std::numeric_limits<float>::infinity();
+          bool found = false;
+          for (std::uint32_t token = 0; token < vocab; ++token) {
+            const float value = row[token];
+            if (!std::isfinite(value)) {
+              throw std::runtime_error(
+                  "Qwen3-TTS batched predictor produced non-finite logit");
+            }
+            if (!found || value > best) {
+              best = value;
+              chosen = token;
+              found = true;
+            }
+          }
+        }
+        impl_->batch_code_scratch[b] = chosen;
+        (*frames_out)[b].push_back(chosen);
+      }
+      (void)head_idx;
+    };
+
+    auto run_predictor_layers = [&](std::size_t total_rows) {
+      const std::size_t ffn_elements = total_rows * predictor.intermediate_size;
+      impl_->RmsNormToBfloat16(
+          impl_->hidden.get(),
+          impl_->predictor_layers.front().input_norm.values.get(), total_rows,
+          predictor.hidden_size, predictor.rms_norm_eps);
+      for (std::size_t layer = 0; layer < impl_->predictor_layers.size();
+           ++layer) {
+        const PredictorLayerWeights& weights = impl_->predictor_layers[layer];
+        const std::array<Bfloat16GemvGroup, 3> qkv{{
+            {weights.q, impl_->q.get(),
+             predictor.num_attention_heads * predictor.head_dim},
+            {weights.k, impl_->k.get(),
+             predictor.num_key_value_heads * predictor.head_dim},
+            {weights.v, impl_->v.get(),
+             predictor.num_key_value_heads * predictor.head_dim},
+        }};
+        impl_->GemvGroupedDecode(qkv, impl_->bfloat16_scratch.get(), total_rows,
+                                 predictor.hidden_size);
+        if (!LaunchBfloat16QkNormRoPEBatched(
+                impl_->q.get(), impl_->k.get(), impl_->v.get(),
+                weights.q_norm.values.get(), weights.k_norm.values.get(),
+                slot_args, predictor.num_attention_heads,
+                predictor.num_key_value_heads, predictor.head_dim,
+                predictor.rope_theta, predictor.rms_norm_eps,
+                static_cast<std::uint32_t>(layer), impl_->stream)) {
+          throw std::runtime_error(
+              "Qwen3-TTS batched predictor QK-norm/RoPE shape unsupported");
+        }
+        LaunchBfloat16AttentionBatched(
+            impl_->q.get(), impl_->bfloat16_scratch.get(), slot_args, layer,
+            predictor.num_attention_heads, predictor.num_key_value_heads,
+            predictor.head_dim, impl_->stream);
+        impl_->GemvDecode(weights.o, impl_->bfloat16_scratch.get(),
+                          impl_->attention_output.get(), total_rows,
+                          predictor.hidden_size,
+                          predictor.num_attention_heads * predictor.head_dim);
+        impl_->ResidualAddNormToBfloat16(
+            impl_->attention_output.get(), weights.post_norm.values.get(),
+            total_rows, predictor.hidden_size, predictor.rms_norm_eps);
+        const std::array<Bfloat16GemvGroup, 2> gate_up{{
+            {weights.gate, impl_->gate.get(), predictor.intermediate_size},
+            {weights.up, impl_->up.get(), predictor.intermediate_size},
+        }};
+        impl_->GemvGroupedDecode(gate_up, impl_->bfloat16_scratch.get(),
+                                 total_rows, predictor.hidden_size);
+        LaunchBfloat16SwiGlu(impl_->gate.get(), impl_->up.get(), nullptr,
+                             impl_->bfloat16_scratch.get(), ffn_elements,
+                             impl_->stream);
+        impl_->GemvDecode(weights.down, impl_->bfloat16_scratch.get(),
+                          impl_->feed_forward_output.get(), total_rows,
+                          predictor.hidden_size, predictor.intermediate_size);
+        impl_->ResidualAddNormToBfloat16(
+            impl_->feed_forward_output.get(),
+            layer + 1 < impl_->predictor_layers.size()
+                ? impl_->predictor_layers[layer + 1].input_norm.values.get()
+                : impl_->predictor_norm.values.get(),
+            total_rows, predictor.hidden_size, predictor.rms_norm_eps);
+      }
+    };
+
+    // Fast zero-sync GPU-sampled path using precomputed projected predictor
+    // embedding tables: avoids 14 mid-frame host syncs, 15 predictor input
+    // projections on steps 1..14, and all host-side codec sorting.
+    if (impl_->CanUseFastPredictor()) {
+      const std::size_t code_groups = talker.num_code_groups;
+      const std::size_t num_heads = impl_->predictor_heads.size();
+      const std::size_t vocab = predictor.vocab_size;
+
+      std::array<PredictorSampleParams, kMaxBatchSlots> params_host{};
+      impl_->predictor_uniforms_host.assign(batch * num_heads, 0.0);
+      impl_->batch_code_scratch.assign(batch * code_groups, 0U);
+      impl_->batch_host_scratch.resize(batch * talker.hidden_size);
+      for (std::size_t b = 0; b < batch; ++b) {
+        const bool do_sample =
+            samplings[b].predictor_sample && rngs[b] != nullptr;
+        params_host[b] = PredictorSampleParams{
+            .top_k = static_cast<std::uint32_t>(samplings[b].predictor_top_k),
+            .top_p = samplings[b].predictor_top_p,
+            .temperature = samplings[b].predictor_temperature,
+            .sample = do_sample ? 1U : 0U,
+        };
+        impl_->batch_code_scratch[b * code_groups] = first_codes[b];
+        if (do_sample) {
+          for (std::size_t head = 0; head < num_heads; ++head) {
+            impl_->predictor_uniforms_host[(b * num_heads) + head] =
+                std::generate_canonical<double,
+                                        std::numeric_limits<double>::digits>(
+                    *rngs[b]);
+          }
+        }
+        std::copy(talker_hiddens[b].begin(), talker_hiddens[b].end(),
+                  impl_->batch_host_scratch.begin() +
+                      static_cast<std::ptrdiff_t>(b * talker.hidden_size));
+      }
+      impl_->predictor_params_uploaded = false;
+      RequireHip(
+          hipMemcpyAsync(impl_->attention_output.get(),
+                         impl_->batch_host_scratch.data(),
+                         impl_->batch_host_scratch.size() * sizeof(float),
+                         hipMemcpyHostToDevice, impl_->stream),
+          "hipMemcpyAsync batched predictor hiddens");
+      RequireHip(hipMemcpyAsync(
+                     impl_->predictor_frame_codes.get(),
+                     impl_->batch_code_scratch.data(),
+                     impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
+                     hipMemcpyHostToDevice, impl_->stream),
+                 "hipMemcpyAsync batched predictor frame codes");
+      RequireHip(hipMemcpyAsync(impl_->predictor_sample_params.get(),
+                                params_host.data(),
+                                batch * sizeof(PredictorSampleParams),
+                                hipMemcpyHostToDevice, impl_->stream),
+                 "hipMemcpyAsync batched predictor sample params");
+      RequireHip(
+          hipMemcpyAsync(impl_->predictor_uniforms.get(),
+                         impl_->predictor_uniforms_host.data(),
+                         impl_->predictor_uniforms_host.size() * sizeof(double),
+                         hipMemcpyHostToDevice, impl_->stream),
+          "hipMemcpyAsync batched predictor uniforms");
+      RequireHip(hipMemsetAsync(impl_->predictor_nonfinite.get(), 0,
+                                sizeof(std::uint32_t), impl_->stream),
+                 "hipMemsetAsync batched predictor nonfinite");
+
+      // Step 0: project only the B talker hidden rows, scatter to even rows,
+      // and gather precomputed projected first-code embeddings into odd rows.
+      impl_->ProjectPredictorInputTo(impl_->attention_output.get(),
+                                     impl_->normalized.get(), batch);
+      LaunchScatterStridedFloatRows(impl_->normalized.get(),
+                                    impl_->hidden.get(), batch, 2, 0,
+                                    predictor.hidden_size, impl_->stream);
+      LaunchBatchedProjectedPredictorLookupIndirect(
+          impl_->projected_codec_embedding.get(),
+          impl_->predictor_frame_codes.get(), code_groups, 0, talker.vocab_size,
+          impl_->hidden.get(), 2, 1, batch, predictor.hidden_size,
+          impl_->stream);
+      slot_args.tokens_per_slot = 2;
+      for (std::size_t b = 0; b < batch; ++b) {
+        slot_args.positions[b] = 0;
+      }
+      run_predictor_layers(2 * batch);
+      LaunchGatherStridedBfloat16Rows(
+          impl_->bfloat16_scratch.get(), impl_->predictor_head_inputs.get(),
+          batch, 2, 1, predictor.hidden_size, impl_->stream);
+      impl_->GemvDecode(impl_->predictor_heads[0],
+                        impl_->predictor_head_inputs.get(), impl_->logits.get(),
+                        batch, vocab, predictor.hidden_size);
+      for (std::size_t b = 0; b < batch; ++b) {
+        if (!LaunchSamplePredictorToken(
+                impl_->logits.get() + (b * vocab),
+                static_cast<std::uint32_t>(vocab), /*round_bfloat16=*/true,
+                impl_->predictor_sample_params.get() + b,
+                impl_->predictor_uniforms.get() + (b * num_heads),
+                impl_->predictor_frame_codes.get() + (b * code_groups) + 1,
+                impl_->predictor_nonfinite.get(), impl_->stream)) {
+          throw std::runtime_error(
+              "Qwen3-TTS batched GPU predictor sampler failed");
+        }
+      }
+
+      // Steps 1..14: lookup precomputed projected embeddings indirectly and
+      // sample on device with zero intermediate host synchronization.
+      slot_args.tokens_per_slot = 1;
+      for (std::size_t head = 1; head < num_heads; ++head) {
+        LaunchBatchedProjectedPredictorLookupIndirect(
+            impl_->projected_predictor_embeddings[head - 1].get(),
+            impl_->predictor_frame_codes.get(), code_groups, head,
+            static_cast<std::uint32_t>(vocab), impl_->hidden.get(), 1, 0, batch,
+            predictor.hidden_size, impl_->stream);
+        for (std::size_t b = 0; b < batch; ++b) {
+          slot_args.positions[b] = static_cast<std::uint32_t>(head + 1);
+        }
+        run_predictor_layers(batch);
+        impl_->GemvDecode(impl_->predictor_heads[head],
+                          impl_->bfloat16_scratch.get(), impl_->logits.get(),
+                          batch, vocab, predictor.hidden_size);
+        for (std::size_t b = 0; b < batch; ++b) {
+          if (!LaunchSamplePredictorToken(
+                  impl_->logits.get() + (b * vocab),
+                  static_cast<std::uint32_t>(vocab), /*round_bfloat16=*/true,
+                  impl_->predictor_sample_params.get() + b,
+                  impl_->predictor_uniforms.get() + (b * num_heads) + head,
+                  impl_->predictor_frame_codes.get() + (b * code_groups) +
+                      head + 1,
+                  impl_->predictor_nonfinite.get(), impl_->stream)) {
+            throw std::runtime_error(
+                "Qwen3-TTS batched GPU predictor sampler failed");
+          }
+        }
+      }
+
+      std::uint32_t nonfinite = 0;
+      RequireHip(hipMemcpyAsync(
+                     impl_->batch_code_scratch.data(),
+                     impl_->predictor_frame_codes.get(),
+                     impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
+                     hipMemcpyDeviceToHost, impl_->stream),
+                 "hipMemcpyAsync batched predictor codes out");
+      RequireHip(hipMemcpyAsync(&nonfinite, impl_->predictor_nonfinite.get(),
+                                sizeof(nonfinite), hipMemcpyDeviceToHost,
+                                impl_->stream),
+                 "hipMemcpyAsync batched predictor nonfinite");
+      RequireHip(hipStreamSynchronize(impl_->stream),
+                 "hipStreamSynchronize batched fast predictor");
+      RequireHip(hipGetLastError(), "Qwen3-TTS batched fast code predictor");
+      if (nonfinite != 0) {
+        throw std::runtime_error(
+            "Qwen3-TTS batched predictor produced non-finite logit");
+      }
+      for (std::size_t b = 0; b < batch; ++b) {
+        const std::uint32_t* base =
+            impl_->batch_code_scratch.data() + (b * code_groups);
+        for (std::size_t group = 1; group < code_groups; ++group) {
+          if (base[group] >= vocab) {
+            throw std::out_of_range(
+                "Qwen3-TTS batched predictor sampled out-of-range code");
+          }
+        }
+        (*frames_out)[b].assign(base, base + code_groups);
+      }
+      return true;
+    }
+
+    // Step 0: 2 tokens per slot ([talker_hidden, first_code_embedding]) at pos
+    // 0.
+    RequireHip(hipMemcpyAsync(impl_->batch_token_ids.get(), first_codes.data(),
+                              batch * sizeof(std::uint32_t),
+                              hipMemcpyHostToDevice, impl_->stream),
+               "hipMemcpyAsync batched first codes");
+    LaunchBatchedBfloat16EmbeddingLookup(
+        impl_->codec_embedding, impl_->batch_token_ids.get(), impl_->gate.get(),
+        batch, talker.hidden_size, impl_->stream);
+    for (std::size_t b = 0; b < batch; ++b) {
+      RequireHip(
+          hipMemcpyAsync(
+              impl_->attention_output.get() + ((2 * b) * talker.hidden_size),
+              talker_hiddens[b].data(), talker.hidden_size * sizeof(float),
+              hipMemcpyHostToDevice, impl_->stream),
+          "hipMemcpyAsync batched talker hidden");
+      RequireHip(hipMemcpyAsync(impl_->attention_output.get() +
+                                    (((2 * b) + 1) * talker.hidden_size),
+                                impl_->gate.get() + (b * talker.hidden_size),
+                                talker.hidden_size * sizeof(float),
+                                hipMemcpyDeviceToDevice, impl_->stream),
+                 "hipMemcpyAsync batched first code embed");
+    }
+    impl_->ProjectPredictorInput(impl_->attention_output.get(), 2 * batch);
+    slot_args.tokens_per_slot = 2;
+    for (std::size_t b = 0; b < batch; ++b) {
+      slot_args.positions[b] = 0;
+    }
+    run_predictor_layers(2 * batch);
+    LaunchGatherStridedBfloat16Rows(impl_->bfloat16_scratch.get(),
+                                    impl_->predictor_head_inputs.get(), batch,
+                                    2, 1, predictor.hidden_size, impl_->stream);
+    impl_->GemvDecode(impl_->predictor_heads[0],
+                      impl_->predictor_head_inputs.get(), impl_->logits.get(),
+                      batch, predictor.vocab_size, predictor.hidden_size);
+    LaunchRoundBfloat16InPlace(impl_->logits.get(),
+                               batch * predictor.vocab_size, impl_->stream);
+    sample_batch_logits(0);
+
+    // Steps 1..14: 1 token per slot at pos = head + 1.
+    slot_args.tokens_per_slot = 1;
+    for (std::size_t head = 1; head < impl_->predictor_heads.size(); ++head) {
+      RequireHip(hipMemcpyAsync(impl_->batch_token_ids.get(),
+                                impl_->batch_code_scratch.data(),
+                                batch * sizeof(std::uint32_t),
+                                hipMemcpyHostToDevice, impl_->stream),
+                 "hipMemcpyAsync batched predictor prev codes");
+      LaunchBatchedBfloat16EmbeddingLookup(
+          impl_->predictor_embeddings[head - 1], impl_->batch_token_ids.get(),
+          impl_->attention_output.get(), batch, talker.hidden_size,
+          impl_->stream);
+      impl_->ProjectPredictorInput(impl_->attention_output.get(), batch);
+      for (std::size_t b = 0; b < batch; ++b) {
+        slot_args.positions[b] = static_cast<std::uint32_t>(head + 1);
+      }
+      run_predictor_layers(batch);
+      impl_->GemvDecode(impl_->predictor_heads[head],
+                        impl_->bfloat16_scratch.get(), impl_->logits.get(),
+                        batch, predictor.vocab_size, predictor.hidden_size);
+      LaunchRoundBfloat16InPlace(impl_->logits.get(),
+                                 batch * predictor.vocab_size, impl_->stream);
+      sample_batch_logits(head);
+    }
+    return true;
+  } catch (const std::exception& exception) {
+    (void)hipStreamSynchronize(impl_->stream);
+    (void)hipGetLastError();
+    SetError(error, exception.what());
+    frames_out->clear();
+    return false;
+  }
+}
+
+bool TalkerHipRuntime::DecodeCodeFramesBatch(
+    std::span<const std::size_t> slots,
+    std::span<const std::span<const std::uint32_t>> frames,
+    std::span<const std::span<const float>> text_embeddings,
+    std::vector<TalkerPrefillOutput>* outputs, std::string* error) {
+  if (outputs == nullptr || slots.empty() || slots.size() > kMaxBatchSlots ||
+      frames.size() != slots.size() || text_embeddings.size() != slots.size()) {
+    SetError(error, "Qwen3-TTS batched decode arguments are invalid");
+    return false;
+  }
+  const std::size_t batch = slots.size();
+  if (batch == 1 && slots[0] == 0) {
+    outputs->resize(1);
+    return DecodeCodeFrame(frames[0], text_embeddings[0], &(*outputs)[0],
+                           error);
+  }
+  const auto& config = impl_->model.config.talker;
+  const auto& predictor = impl_->model.config.code_predictor;
+  std::array<bool, kMaxBatchSlots> seen_slots{};
+  for (std::size_t b = 0; b < batch; ++b) {
+    if (slots[b] >= kMaxBatchSlots || seen_slots[slots[b]]) {
+      SetError(error, "Qwen3-TTS batched decode slot ids are invalid");
+      return false;
+    }
+    seen_slots[slots[b]] = true;
+    if (frames[b].size() != config.num_code_groups ||
+        text_embeddings[b].size() != config.hidden_size) {
+      SetError(error, "Qwen3-TTS batched decode frame shape is invalid");
+      return false;
+    }
+    for (std::size_t group = 0; group < frames[b].size(); ++group) {
+      const std::uint32_t vocabulary =
+          group == 0 ? config.vocab_size : predictor.vocab_size;
+      if (frames[b][group] >= vocabulary) {
+        SetError(error, "Qwen3-TTS codec token is out of range");
+        return false;
+      }
+    }
+  }
+  try {
+    BatchedSlotAttentionArgs slot_args{};
+    slot_args.slots = static_cast<std::uint32_t>(batch);
+    slot_args.tokens_per_slot = 1;
+    std::array<std::size_t*, kMaxBatchSlots> slot_positions{};
+    for (std::size_t b = 0; b < batch; ++b) {
+      auto sv = impl_->ActiveSlot(slots[b]);
+      if (*sv.cache_tokens == 0 || *sv.cache_tokens >= impl_->maximum_tokens) {
+        throw std::length_error(
+            "Qwen3-TTS batched talker slot cache position is invalid");
+      }
+      if (*sv.cache_tokens >= sv.capacity) {
+        sv = impl_->GrowSlotForDecode(slots[b], *sv.cache_tokens + 1);
+      }
+      slot_args.key_caches[b] = sv.key_cache;
+      slot_args.value_caches[b] = sv.value_cache;
+      slot_args.positions[b] = static_cast<std::uint32_t>(*sv.cache_tokens);
+      slot_args.capacities[b] = static_cast<std::uint32_t>(sv.capacity);
+      slot_positions[b] = sv.cache_tokens;
+    }
+
+    impl_->batch_code_scratch.resize(batch * config.num_code_groups);
+    impl_->batch_host_scratch.resize(batch * config.hidden_size);
+    for (std::size_t b = 0; b < batch; ++b) {
+      std::copy(frames[b].begin(), frames[b].end(),
+                impl_->batch_code_scratch.begin() +
+                    static_cast<std::ptrdiff_t>(b * config.num_code_groups));
+      std::copy(text_embeddings[b].begin(), text_embeddings[b].end(),
+                impl_->batch_host_scratch.begin() +
+                    static_cast<std::ptrdiff_t>(b * config.hidden_size));
+    }
+    RequireHip(
+        hipMemcpyAsync(impl_->reference_code_ids.get(),
+                       impl_->batch_code_scratch.data(),
+                       impl_->batch_code_scratch.size() * sizeof(std::uint32_t),
+                       hipMemcpyHostToDevice, impl_->stream),
+        "hipMemcpyAsync batched talker codes");
+    RequireHip(hipMemcpyAsync(impl_->feed_forward_output.get(),
+                              impl_->batch_host_scratch.data(),
+                              impl_->batch_host_scratch.size() * sizeof(float),
+                              hipMemcpyHostToDevice, impl_->stream),
+               "hipMemcpyAsync batched talker text embeddings");
+    LaunchBatchedCodecEmbeddingSum(
+        impl_->codec_embedding_tables.get(), impl_->reference_code_ids.get(),
+        impl_->feed_forward_output.get(), impl_->hidden.get(), batch,
+        config.num_code_groups, config.hidden_size, impl_->stream,
+        /*per_frame_text=*/true);
+
+    const std::size_t ffn_elements = batch * config.intermediate_size;
+    impl_->RmsNormToBfloat16(impl_->hidden.get(),
+                             impl_->layers.front().input_norm.values.get(),
+                             batch, config.hidden_size, config.rms_norm_eps);
+    for (std::size_t layer = 0; layer < impl_->layers.size(); ++layer) {
+      const LayerWeights& weights = impl_->layers[layer];
+      const std::array<Bfloat16GemvGroup, 3> qkv{{
+          {weights.q, impl_->q.get(),
+           config.num_attention_heads * config.head_dim},
+          {weights.k, impl_->k.get(),
+           config.num_key_value_heads * config.head_dim},
+          {weights.v, impl_->v.get(),
+           config.num_key_value_heads * config.head_dim},
+      }};
+      impl_->GemvGroupedDecode(qkv, impl_->bfloat16_scratch.get(), batch,
+                               config.hidden_size);
+      if (!LaunchBfloat16QkNormRoPEBatched(
+              impl_->q.get(), impl_->k.get(), impl_->v.get(),
+              weights.q_norm.values.get(), weights.k_norm.values.get(),
+              slot_args, config.num_attention_heads, config.num_key_value_heads,
+              config.head_dim, config.rope_theta, config.rms_norm_eps,
+              static_cast<std::uint32_t>(layer), impl_->stream)) {
+        throw std::runtime_error(
+            "Qwen3-TTS batched talker QK-norm/RoPE shape unsupported");
+      }
+      LaunchBfloat16AttentionBatched(
+          impl_->q.get(), impl_->bfloat16_scratch.get(), slot_args, layer,
+          config.num_attention_heads, config.num_key_value_heads,
+          config.head_dim, impl_->stream);
+      impl_->GemvDecode(weights.o, impl_->bfloat16_scratch.get(),
+                        impl_->attention_output.get(), batch,
+                        config.hidden_size,
+                        config.num_attention_heads * config.head_dim);
+      impl_->ResidualAddNormToBfloat16(impl_->attention_output.get(),
+                                       weights.post_norm.values.get(), batch,
+                                       config.hidden_size, config.rms_norm_eps);
+      const std::array<Bfloat16GemvGroup, 2> gate_up{{
+          {weights.gate, impl_->gate.get(), config.intermediate_size},
+          {weights.up, impl_->up.get(), config.intermediate_size},
+      }};
+      impl_->GemvGroupedDecode(gate_up, impl_->bfloat16_scratch.get(), batch,
+                               config.hidden_size);
+      LaunchBfloat16SwiGlu(impl_->gate.get(), impl_->up.get(), nullptr,
+                           impl_->bfloat16_scratch.get(), ffn_elements,
+                           impl_->stream);
+      impl_->GemvDecode(weights.down, impl_->bfloat16_scratch.get(),
+                        impl_->feed_forward_output.get(), batch,
+                        config.hidden_size, config.intermediate_size);
+      impl_->ResidualAddNormToBfloat16(
+          impl_->feed_forward_output.get(),
+          layer + 1 < impl_->layers.size()
+              ? impl_->layers[layer + 1].input_norm.values.get()
+              : impl_->final_norm.values.get(),
+          batch, config.hidden_size, config.rms_norm_eps);
+    }
+
+    impl_->GemvDecode(impl_->codec_head, impl_->bfloat16_scratch.get(),
+                      impl_->logits.get(), batch, config.vocab_size,
+                      config.hidden_size);
+    LaunchRoundBfloat16InPlace(impl_->logits.get(), batch * config.vocab_size,
+                               impl_->stream);
+    LaunchBfloat16ToFloat(impl_->bfloat16_scratch.get(),
+                          impl_->attention_output.get(),
+                          batch * config.hidden_size, impl_->stream);
+
+    impl_->batch_host_scratch.resize(batch * config.hidden_size);
+    impl_->predictor_logit_scratch.resize(batch * config.vocab_size);
+    RequireHip(hipMemcpyAsync(impl_->batch_host_scratch.data(),
+                              impl_->attention_output.get(),
+                              batch * config.hidden_size * sizeof(float),
+                              hipMemcpyDeviceToHost, impl_->stream),
+               "hipMemcpyAsync batched talker hidden");
+    RequireHip(hipMemcpyAsync(impl_->predictor_logit_scratch.data(),
+                              impl_->logits.get(),
+                              batch * config.vocab_size * sizeof(float),
+                              hipMemcpyDeviceToHost, impl_->stream),
+               "hipMemcpyAsync batched talker logits");
+    RequireHip(hipStreamSynchronize(impl_->stream),
+               "hipStreamSynchronize batched talker");
+    RequireHip(hipGetLastError(), "Qwen3-TTS batched talker step");
+
+    outputs->resize(batch);
+    for (std::size_t b = 0; b < batch; ++b) {
+      auto& out = (*outputs)[b];
+      out.last_hidden.assign(
+          impl_->batch_host_scratch.begin() +
+              static_cast<std::ptrdiff_t>(b * config.hidden_size),
+          impl_->batch_host_scratch.begin() +
+              static_cast<std::ptrdiff_t>((b + 1) * config.hidden_size));
+      out.logits.assign(
+          impl_->predictor_logit_scratch.begin() +
+              static_cast<std::ptrdiff_t>(b * config.vocab_size),
+          impl_->predictor_logit_scratch.begin() +
+              static_cast<std::ptrdiff_t>((b + 1) * config.vocab_size));
+      ++(*slot_positions[b]);
+    }
+    return true;
+  } catch (const std::exception& exception) {
+    (void)hipStreamSynchronize(impl_->stream);
+    (void)hipGetLastError();
+    SetError(error, exception.what());
+    outputs->clear();
     return false;
   }
 }
@@ -1882,6 +3313,60 @@ bool TalkerHipRuntime::Generate(
     const CustomVoicePromptOutput&, std::size_t, const SamplingOptions&,
     const CancellationCheck&, TalkerGenerationOutput*, std::string* error,
     const std::function<bool(const TalkerGenerationOutput&)>&) {
+  if (error != nullptr) {
+    *error = "Qwen3-TTS HIP support is not enabled";
+  }
+  return false;
+}
+
+std::size_t TalkerHipRuntime::TalkerVocabSize() const noexcept {
+  return 0;
+}
+std::size_t TalkerHipRuntime::TalkerHiddenSize() const noexcept {
+  return 0;
+}
+std::size_t TalkerHipRuntime::TalkerCodeGroups() const noexcept {
+  return 0;
+}
+std::uint32_t TalkerHipRuntime::TalkerEosTokenId() const noexcept {
+  return 0;
+}
+
+bool TalkerHipRuntime::PrefillSlot(std::size_t, std::span<const float>,
+                                   std::size_t, TalkerPrefillOutput*,
+                                   std::string* error) {
+  if (error != nullptr) {
+    *error = "Qwen3-TTS HIP support is not enabled";
+  }
+  return false;
+}
+
+void TalkerHipRuntime::ReleaseExtraSlots() {}
+
+std::uint32_t TalkerHipRuntime::SelectMainToken(std::span<const float>,
+                                                std::span<const std::uint8_t>,
+                                                std::size_t,
+                                                const SamplingOptions&,
+                                                std::mt19937*) {
+  return 0;
+}
+
+bool TalkerHipRuntime::PredictCodeFramesBatch(
+    std::span<const std::size_t>, std::span<const std::span<const float>>,
+    std::span<const std::uint32_t>, std::span<const SamplingOptions>,
+    std::span<std::mt19937* const>, std::vector<std::vector<std::uint32_t>>*,
+    std::string* error) {
+  if (error != nullptr) {
+    *error = "Qwen3-TTS HIP support is not enabled";
+  }
+  return false;
+}
+
+bool TalkerHipRuntime::DecodeCodeFramesBatch(
+    std::span<const std::size_t>,
+    std::span<const std::span<const std::uint32_t>>,
+    std::span<const std::span<const float>>, std::vector<TalkerPrefillOutput>*,
+    std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }

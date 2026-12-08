@@ -1032,6 +1032,56 @@ void TestSharedPrefixWaitRequiresPrefixReuse() {
          "runners without prefix reuse never park concurrent requests");
 }
 
+// A read-only resident shares no checkpoint. A request whose prompt it shares
+// longest still parks behind the capturing peer that shares a shorter prefix,
+// instead of picking the read-only one and prefilling alone.
+void TestSharedPrefixWaitSkipsReadOnlyLeader() {
+  auto control = SharedPrefixControl(true);
+  control->block_prefill_label = 1;
+  auto scheduler = MakeScheduler(control, 4);
+  TextGenerationScheduler::RequestMetadata read_only;
+  read_only.cache_capture = false;
+  const auto prompt = SharedPrompt(1200, 8000, 100);
+  auto reader = scheduler->Submit(prompt, 2, 0.0F, {}, false, read_only);
+  control->WaitForPrefill(1);
+  auto peer = scheduler->Submit(SharedPrompt(1200, 7000, 100), 2, 0.0F);
+  auto follower = scheduler->Submit(prompt, 2, 0.0F);
+  control->ReleasePrefill();
+  const auto r = reader.Wait();
+  const auto p = peer.Wait();
+  const auto f = follower.Wait();
+  for (const auto* result : {&r, &p, &f})
+    Expect(result->tokens == ExpectedTokens(1, 2),
+           "read-only peers preserve every output");
+  Expect(p.shared_prefix_wait_ms == 0.0 && p.prefill_tokens == 1300,
+         "nobody parks behind a read-only request");
+  Expect(f.cached_prompt_tokens == 1200 && f.shared_prefix_wait_ms > 0.0,
+         "a peer parks behind the capturing request, not the read-only one");
+}
+
+// A scheduled read-only request captures no checkpoint and keeps no frontier,
+// so the same prompt sent next reuses nothing.
+void TestReadOnlyRequestRetainsNothing() {
+  std::atomic<unsigned> captures{0};
+  auto control = SharedPrefixControl(false);
+  control->snapshot_callback = [&] { captures.fetch_add(1); };
+  auto scheduler = MakeScheduler(control, 1);
+  TextGenerationScheduler::RequestMetadata read_only;
+  read_only.cache_capture = false;
+  const auto prompt = SharedPrompt(1200, 7000, 100);
+  const auto first =
+      scheduler->Submit(prompt, 2, 0.0F, {}, false, read_only).Wait();
+  Expect(captures.load() == 0, "a read-only request captures nothing");
+  const auto second = scheduler->Submit(prompt, 2, 0.0F).Wait();
+  Expect(first.tokens == ExpectedTokens(1, 2) &&
+             second.tokens == ExpectedTokens(1, 2),
+         "read-only output matches");
+  Expect(second.cached_prompt_tokens == 0,
+         "a read-only request leaves no checkpoint or frontier to reuse");
+  Expect(first.prefill_tokens == prompt.size(),
+         "a read-only request prefills its whole prompt cold");
+}
+
 void TestParkedFollowersReserveVisibleSessions() {
   namespace metrics = gufo::server::testing;
   auto control = SharedPrefixControl(true);
@@ -4909,6 +4959,8 @@ int main() {
   TestLeaderCancelledBeforeFollowerIsAdmitted();
   TestParkedFollowerSurvivesLeaderCancellation();
   TestSharedPrefixWaitRequiresPrefixReuse();
+  TestSharedPrefixWaitSkipsReadOnlyLeader();
+  TestReadOnlyRequestRetainsNothing();
   TestParkedFollowersReserveVisibleSessions();
   TestRetainedHistoryBeatsSharedPrefixWait();
   TestAwaitedCheckpointSurvivesCachePressure();

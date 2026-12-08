@@ -737,16 +737,17 @@ public:
       const gufo::sampling::SamplingConfig& config,
       const CancellationCheck& cancelled, bool stream, bool /*ignore_eos*/,
       std::string_view client, const std::vector<std::string>& stops,
-      bool progress, bool cache_prompt, bool cache_persist) override {
+      bool progress, bool cache_prompt, bool cache_persist,
+      bool cache_capture) override {
     // The fixture's raw completion has no end-of-sequence token.
     return TextGenerationBackend::start_complete(
         prompt, limit, config, cancelled, stream, false, client, stops,
-        progress, cache_prompt, cache_persist);
+        progress, cache_prompt, cache_persist, cache_capture);
   }
   Result complete(std::string_view prompt, std::size_t limit,
                   const gufo::sampling::SamplingConfig& config,
                   const CancellationCheck&, const TokenCallback& on_token,
-                  std::string_view, const std::vector<std::string>&, bool,
+                  std::string_view, const std::vector<std::string>&, bool, bool,
                   bool) override {
     raw_prompts.emplace_back(prompt);
     raw_limits.push_back(limit);

@@ -342,6 +342,14 @@ with tempfile.TemporaryDirectory() as temporary:
     assert config.read_bytes() == FILES["weights/config.json"]
     exactly(gufo("model", "verify"), 0, "fixture-model: ok\n", "")
     gufo("model", "install", "gated-model")
+    exactly(gufo("model", "clean"), 0, "Nothing to clean\n", "")
+    (store / "fixture-model.staging").mkdir()
+    listed = gufo("model", "clean", "--keep", "gated-model").stdout.splitlines()
+    assert listed[:2] == ["fixture-model.staging  directory  left by an interrupted install",
+                          "fixture-model/  73 MB  installed, not kept"], listed
+    assert directory.exists(), "clean without --delete deletes nothing"
+    exactly(gufo("model", "clean", "--delete"), 0, "Deleted fixture-model.staging\nDeleted 1 entry, 0 MB. "
+            "Running gufo processes keep open files until they exit.\n", "")
     exactly(gufo("model", "remove", "fixture-model"), 0,
             "Removed fixture-model. Running gufo processes keep its files until they exit.\n", "")
     assert not directory.exists()

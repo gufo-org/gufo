@@ -61,6 +61,102 @@ __global__ void Bfloat16CacheWriteKernel(
   }
 }
 
+__global__ void Bfloat16CacheWriteIndirectPosKernel(
+    const float* key, const float* value, float* key_cache, float* value_cache,
+    std::size_t layer, const std::uint32_t* device_position,
+    std::size_t capacity, std::size_t kv_heads, std::size_t head_dim) {
+  const std::size_t head = blockIdx.y;
+  const std::size_t position = *device_position;
+  for (std::size_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+    const auto source = head * head_dim + d;
+    const auto destination =
+        ((layer * kv_heads + head) * capacity + position) * head_dim + d;
+    key_cache[destination] = key[source];
+    value_cache[destination] = value[source];
+  }
+}
+
+template<unsigned int Threads>
+__device__ __forceinline__ void Bfloat16AttentionBody(
+    const float* query, const float* key_cache, const float* value_cache,
+    hip_bfloat16* output, std::size_t layer, std::size_t position,
+    std::size_t capacity, std::size_t heads, std::size_t kv_heads,
+    std::size_t head_dim, float* reduction, float* scores) {
+  const std::size_t head = blockIdx.x;
+  const std::size_t row = blockIdx.y;
+  const std::size_t tid = threadIdx.x;
+  const std::size_t visible = position + row + 1;
+  const std::size_t kv_head = head / (heads / kv_heads);
+  const std::size_t cache_base =
+      (layer * kv_heads + kv_head) * capacity * head_dim;
+  const auto* q =
+      reinterpret_cast<const float4*>(query + (row * heads + head) * head_dim);
+  const float scale = 1.0F / sqrtf(static_cast<float>(head_dim));
+  const auto dot_at = [&](std::size_t token, std::size_t begin,
+                          std::size_t step) {
+    const auto* key = reinterpret_cast<const float4*>(key_cache + cache_base +
+                                                      token * head_dim);
+    float dot = 0;
+    for (std::size_t d = begin; d < head_dim / 4; d += step) {
+      const float4 a = q[d], b = key[d];
+      dot += a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    }
+    return dot;
+  };
+  if (visible >= 64) {
+    const std::size_t lane = tid & 31;
+    for (std::size_t p = tid / 32; p < visible; p += blockDim.x / 32) {
+      float dot = dot_at(p, lane, 32);
+      for (int offset = 16; offset > 0; offset /= 2)
+        dot += __shfl_xor(dot, offset);
+      if (lane == 0)
+        scores[p] = static_cast<float>(
+            hip_bfloat16(static_cast<float>(hip_bfloat16(dot)) * scale));
+    }
+  } else {
+    for (std::size_t p = tid; p < visible; p += blockDim.x)
+      scores[p] = static_cast<float>(hip_bfloat16(
+          static_cast<float>(hip_bfloat16(dot_at(p, 0, 1))) * scale));
+  }
+  __syncthreads();
+  float maximum = -std::numeric_limits<float>::infinity();
+  for (std::size_t p = tid; p < visible; p += blockDim.x)
+    maximum = fmaxf(maximum, scores[p]);
+  reduction[tid] = maximum;
+  __syncthreads();
+  for (std::size_t stride = blockDim.x / 2; stride != 0; stride /= 2) {
+    if (tid < stride)
+      reduction[tid] = fmaxf(reduction[tid], reduction[tid + stride]);
+    __syncthreads();
+  }
+  maximum = reduction[0];
+  __syncthreads();
+  float total = 0;
+  for (std::size_t p = tid; p < visible; p += blockDim.x) {
+    scores[p] = expf(scores[p] - maximum);
+    total += scores[p];
+  }
+  reduction[tid] = total;
+  __syncthreads();
+  for (std::size_t stride = blockDim.x / 2; stride != 0; stride /= 2) {
+    if (tid < stride)
+      reduction[tid] += reduction[tid + stride];
+    __syncthreads();
+  }
+  const float inverse = 1.0F / reduction[0];
+  __syncthreads();
+  // PyTorch eager attention casts the FP32 softmax back to BF16 before P @ V.
+  for (std::size_t p = tid; p < visible; p += blockDim.x)
+    scores[p] = static_cast<float>(hip_bfloat16(scores[p] * inverse));
+  __syncthreads();
+  for (std::size_t d = tid; d < head_dim; d += blockDim.x) {
+    float result = 0;
+    for (std::size_t p = 0; p < visible; ++p)
+      result += scores[p] * value_cache[cache_base + p * head_dim + d];
+    output[(row * heads + head) * head_dim + d] = hip_bfloat16(result);
+  }
+}
+
 template<unsigned int Threads>
 __launch_bounds__(Threads) __global__
     void Bfloat16AttentionKernel(const float* query, const float* key_cache,
@@ -68,10 +164,48 @@ __launch_bounds__(Threads) __global__
                                  std::size_t layer, std::size_t position,
                                  std::size_t capacity, std::size_t heads,
                                  std::size_t kv_heads, std::size_t head_dim) {
+  __shared__ float reduction[Threads];
+  extern __shared__ float scores[];
+  Bfloat16AttentionBody<Threads>(query, key_cache, value_cache, output, layer,
+                                 position, capacity, heads, kv_heads, head_dim,
+                                 reduction, scores);
+}
+
+template<unsigned int Threads>
+__launch_bounds__(Threads) __global__ void Bfloat16AttentionIndirectPosKernel(
+    const float* query, const float* key_cache, const float* value_cache,
+    hip_bfloat16* output, std::size_t layer,
+    const std::uint32_t* device_position, std::size_t capacity,
+    std::size_t heads, std::size_t kv_heads, std::size_t head_dim) {
+  __shared__ float reduction[Threads];
+  extern __shared__ float scores[];
+  Bfloat16AttentionBody<Threads>(query, key_cache, value_cache, output, layer,
+                                 static_cast<std::size_t>(*device_position),
+                                 capacity, heads, kv_heads, head_dim, reduction,
+                                 scores);
+}
+
+template<unsigned int Threads>
+__launch_bounds__(Threads) __global__
+    void Bfloat16AttentionBatchedKernel(const float* query,
+                                        hip_bfloat16* output,
+                                        BatchedSlotAttentionArgs args,
+                                        std::size_t layer, std::size_t heads,
+                                        std::size_t kv_heads,
+                                        std::size_t head_dim) {
   const std::size_t head = blockIdx.x;
   const std::size_t row = blockIdx.y;
+  const std::size_t slot = row / args.tokens_per_slot;
+  const std::size_t local_row = row % args.tokens_per_slot;
+  if (slot >= args.slots) {
+    return;
+  }
   const std::size_t tid = threadIdx.x;
-  const std::size_t visible = position + row + 1;
+  const std::size_t visible =
+      static_cast<std::size_t>(args.positions[slot]) + local_row + 1;
+  const std::size_t capacity = args.capacities[slot];
+  const float* key_cache = args.key_caches[slot];
+  const float* value_cache = args.value_caches[slot];
   const std::size_t kv_head = head / (heads / kv_heads);
   const std::size_t cache_base =
       (layer * kv_heads + kv_head) * capacity * head_dim;
@@ -133,7 +267,6 @@ __launch_bounds__(Threads) __global__
   }
   const float inverse = 1.0F / reduction[0];
   __syncthreads();
-  // PyTorch eager attention casts the FP32 softmax back to BF16 before P @ V.
   for (std::size_t p = tid; p < visible; p += blockDim.x)
     scores[p] = static_cast<float>(hip_bfloat16(scores[p] * inverse));
   __syncthreads();
@@ -283,23 +416,14 @@ __device__ void NormalizeAndRotateHead(float* head_values, const float* weight,
 }
 
 template<std::uint32_t ThreadsPerBlock>
-__launch_bounds__(ThreadsPerBlock) __global__ void Bfloat16QkNormRoPEKernel(
+__device__ __forceinline__ void Bfloat16QkNormRoPEBody(
     float* query, float* key, float* value, const float* query_weight,
-    const float* key_weight, std::size_t batch_size, std::uint32_t num_heads,
-    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
-    std::uint32_t start_position, float rope_theta, float epsilon,
-    float* key_cache, float* value_cache, std::uint32_t layer_index,
-    std::uint32_t max_context) {
-  const std::size_t batch = blockIdx.y;
-  const std::uint32_t head = blockIdx.x;
-  if (batch >= batch_size) {
-    return;
-  }
-  __shared__ float shared_sum[ThreadsPerBlock];
-  __shared__ float normalized[ThreadsPerBlock];
-  const std::uint32_t position =
-      start_position + static_cast<std::uint32_t>(batch);
-
+    const float* key_weight, std::size_t batch, std::uint32_t head,
+    std::uint32_t num_heads, std::uint32_t num_key_value_heads,
+    std::uint32_t head_dim, std::uint32_t position, float rope_theta,
+    float epsilon, float* key_cache, float* value_cache,
+    std::uint32_t layer_index, std::uint32_t max_context, float* shared_sum,
+    float* normalized) {
   // Both branches are uniform across the workgroup, so the barriers inside the
   // helper stay collective.
   if (head < num_heads) {
@@ -333,6 +457,169 @@ __launch_bounds__(ThreadsPerBlock) __global__ void Bfloat16QkNormRoPEKernel(
       }
     }
   }
+}
+
+template<std::uint32_t ThreadsPerBlock>
+__launch_bounds__(ThreadsPerBlock) __global__ void Bfloat16QkNormRoPEKernel(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, std::size_t batch_size, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+    std::uint32_t start_position, float rope_theta, float epsilon,
+    float* key_cache, float* value_cache, std::uint32_t layer_index,
+    std::uint32_t max_context) {
+  const std::size_t batch = blockIdx.y;
+  const std::uint32_t head = blockIdx.x;
+  if (batch >= batch_size) {
+    return;
+  }
+  __shared__ float shared_sum[ThreadsPerBlock];
+  __shared__ float normalized[ThreadsPerBlock];
+  const std::uint32_t position =
+      start_position + static_cast<std::uint32_t>(batch);
+  Bfloat16QkNormRoPEBody<ThreadsPerBlock>(
+      query, key, value, query_weight, key_weight, batch, head, num_heads,
+      num_key_value_heads, head_dim, position, rope_theta, epsilon, key_cache,
+      value_cache, layer_index, max_context, shared_sum, normalized);
+}
+
+template<std::uint32_t ThreadsPerBlock>
+__launch_bounds__(ThreadsPerBlock) __global__
+    void Bfloat16QkNormRoPEIndirectPosKernel(
+        float* query, float* key, float* value, const float* query_weight,
+        const float* key_weight, std::uint32_t num_heads,
+        std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+        const std::uint32_t* device_position, float rope_theta, float epsilon,
+        float* key_cache, float* value_cache, std::uint32_t layer_index,
+        std::uint32_t max_context) {
+  const std::uint32_t head = blockIdx.x;
+  __shared__ float shared_sum[ThreadsPerBlock];
+  __shared__ float normalized[ThreadsPerBlock];
+  const std::uint32_t position = *device_position;
+  Bfloat16QkNormRoPEBody<ThreadsPerBlock>(
+      query, key, value, query_weight, key_weight, 0, head, num_heads,
+      num_key_value_heads, head_dim, position, rope_theta, epsilon, key_cache,
+      value_cache, layer_index, max_context, shared_sum, normalized);
+}
+
+template<std::uint32_t ThreadsPerBlock>
+__launch_bounds__(ThreadsPerBlock) __global__
+    void Bfloat16QkNormRoPEBatchedKernel(
+        float* query, float* key, float* value, const float* query_weight,
+        const float* key_weight, BatchedSlotAttentionArgs args,
+        std::uint32_t num_heads, std::uint32_t num_key_value_heads,
+        std::uint32_t head_dim, float rope_theta, float epsilon,
+        std::uint32_t layer_index) {
+  const std::size_t row = blockIdx.y;
+  const std::uint32_t head = blockIdx.x;
+  const std::size_t total_rows =
+      static_cast<std::size_t>(args.slots) * args.tokens_per_slot;
+  if (row >= total_rows) {
+    return;
+  }
+  const std::size_t slot = row / args.tokens_per_slot;
+  const std::uint32_t local_row =
+      static_cast<std::uint32_t>(row % args.tokens_per_slot);
+  const std::uint32_t position = args.positions[slot] + local_row;
+  float* key_cache = args.key_caches[slot];
+  float* value_cache = args.value_caches[slot];
+  const std::uint32_t max_context = args.capacities[slot];
+
+  __shared__ float shared_sum[ThreadsPerBlock];
+  __shared__ float normalized[ThreadsPerBlock];
+
+  if (head < num_heads) {
+    const std::size_t stride = static_cast<std::size_t>(num_heads) * head_dim;
+    NormalizeAndRotateHead(
+        query + (row * stride) + (static_cast<std::size_t>(head) * head_dim),
+        query_weight, head_dim, epsilon, position, rope_theta, shared_sum,
+        normalized);
+  }
+  if (head < num_key_value_heads) {
+    const std::size_t stride =
+        static_cast<std::size_t>(num_key_value_heads) * head_dim;
+    const std::size_t offset =
+        (row * stride) + (static_cast<std::size_t>(head) * head_dim);
+    NormalizeAndRotateHead(key + offset, key_weight, head_dim, epsilon,
+                           position, rope_theta, shared_sum, normalized);
+    const std::size_t cache_offset =
+        ((((static_cast<std::size_t>(layer_index) * num_key_value_heads) +
+           head) *
+              max_context +
+          position) *
+         head_dim);
+    for (std::uint32_t index = threadIdx.x; index < head_dim;
+         index += blockDim.x) {
+      const float rounded =
+          static_cast<float>(hip_bfloat16(value[offset + index]));
+      value[offset + index] = rounded;
+      if (key_cache != nullptr) {
+        key_cache[cache_offset + index] = key[offset + index];
+        value_cache[cache_offset + index] = rounded;
+      }
+    }
+  }
+}
+
+__global__ void BatchedBfloat16EmbeddingLookupKernel(
+    const hip_bfloat16* table, const std::uint32_t* token_ids, float* output,
+    std::size_t elements, std::size_t hidden_size) {
+  const std::size_t index = (blockIdx.x * blockDim.x) + threadIdx.x;
+  if (index >= elements) {
+    return;
+  }
+  const std::size_t row = index / hidden_size;
+  const std::size_t dim = index % hidden_size;
+  const std::uint32_t token = token_ids[row];
+  output[index] = static_cast<float>(
+      table[(static_cast<std::size_t>(token) * hidden_size) + dim]);
+}
+
+__global__ void GatherStridedBfloat16RowsKernel(
+    const hip_bfloat16* input, hip_bfloat16* output, std::size_t elements,
+    std::size_t row_stride, std::size_t row_offset, std::size_t hidden_size) {
+  const std::size_t index = (blockIdx.x * blockDim.x) + threadIdx.x;
+  if (index >= elements) {
+    return;
+  }
+  const std::size_t slot = index / hidden_size;
+  const std::size_t dim = index % hidden_size;
+  const std::size_t src_row = (slot * row_stride) + row_offset;
+  output[index] = input[(src_row * hidden_size) + dim];
+}
+
+__global__ void BatchedProjectedPredictorLookupIndirectKernel(
+    const hip_bfloat16* table, const std::uint32_t* frame_codes,
+    std::size_t code_stride, std::size_t code_offset, std::uint32_t vocab_size,
+    float* output, std::size_t out_row_stride, std::size_t out_row_offset,
+    std::size_t batch, std::size_t hidden_size) {
+  const std::size_t slot = blockIdx.x;
+  if (slot >= batch) {
+    return;
+  }
+  const std::uint32_t code = frame_codes[(slot * code_stride) + code_offset];
+  const std::uint32_t safe_code = code < vocab_size ? code : 0U;
+  const hip_bfloat16* src =
+      table + (static_cast<std::size_t>(safe_code) * hidden_size);
+  float* dst =
+      output + (((slot * out_row_stride) + out_row_offset) * hidden_size);
+  for (std::size_t dim = threadIdx.x; dim < hidden_size; dim += blockDim.x) {
+    dst[dim] = static_cast<float>(src[dim]);
+  }
+}
+
+__global__ void ScatterStridedFloatRowsKernel(const float* input, float* output,
+                                              std::size_t elements,
+                                              std::size_t out_row_stride,
+                                              std::size_t out_row_offset,
+                                              std::size_t hidden_size) {
+  const std::size_t index = (blockIdx.x * blockDim.x) + threadIdx.x;
+  if (index >= elements) {
+    return;
+  }
+  const std::size_t slot = index / hidden_size;
+  const std::size_t dim = index % hidden_size;
+  const std::size_t dst_row = (slot * out_row_stride) + out_row_offset;
+  output[(dst_row * hidden_size) + dim] = input[index];
 }
 
 /// Fuses residual addition and RMSNorm while retaining the upstream BF16
@@ -443,7 +730,7 @@ __global__ void Bfloat16BiasKernel(const float* input, const hip_bfloat16* bias,
 __global__ void BatchedCodecEmbeddingSumKernel(
     const hip_bfloat16* const* embedding_tables, const std::uint32_t* codes,
     const float* text_embedding, float* output, std::size_t elements,
-    std::size_t groups, std::size_t hidden_size) {
+    std::size_t groups, std::size_t hidden_size, bool per_frame_text) {
   const std::size_t index = (blockIdx.x * blockDim.x) + threadIdx.x;
   if (index >= elements) {
     return;
@@ -460,7 +747,7 @@ __global__ void BatchedCodecEmbeddingSumKernel(
   if (text_embedding != nullptr) {
     // Upstream sums BF16 codec embeddings before a separate BF16 text add.
     sum = static_cast<float>(hip_bfloat16(sum));
-    sum += text_embedding[dimension];
+    sum += text_embedding[per_frame_text ? index : dimension];
   }
   output[index] = static_cast<float>(hip_bfloat16(sum));
 }
@@ -494,7 +781,7 @@ __device__ __forceinline__ float PackedDot(uint2 left, uint2 right) {
 
 constexpr unsigned int kGemvWavefront = 32;
 constexpr unsigned int kGemvWaves = 8;
-constexpr std::size_t kGemvMaxBatch = 4;
+constexpr std::size_t kGemvMaxBatch = kBfloat16MaxBatchSlots;
 
 /// Reduces one output row per workgroup. Eight wavefronts each walk the row
 /// with their own coalesced stream, which is what lets a single-token
@@ -621,6 +908,402 @@ __launch_bounds__(kGemvWaves* kGemvWavefront) __global__
   }
 }
 
+__global__ void Bfloat16BiasToBfloat16Kernel(const float* input,
+                                             const hip_bfloat16* bias,
+                                             hip_bfloat16* output,
+                                             std::size_t count,
+                                             std::size_t columns) {
+  const std::size_t index = (blockIdx.x * blockDim.x) + threadIdx.x;
+  if (index < count) {
+    output[index] =
+        hip_bfloat16(input[index] + static_cast<float>(bias[index % columns]));
+  }
+}
+
+template<typename Packed>
+__launch_bounds__(kGemvWaves* kGemvWavefront) __global__
+    void PrecomputeProjectedEmbeddingsKernel(
+        const Packed* __restrict__ weights,
+        const hip_bfloat16* __restrict__ bias, const Packed* __restrict__ table,
+        hip_bfloat16* __restrict__ output, std::uint32_t vocab_size,
+        std::uint32_t rows, std::uint32_t packed_columns) {
+  constexpr std::uint32_t kVocabTile = 32;
+  constexpr std::uint32_t kBatch = 4;
+  __shared__ float wave_sums[kBatch][kGemvWaves];
+  const unsigned int lane = threadIdx.x & (kGemvWavefront - 1U);
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t row = blockIdx.x;
+  const std::uint32_t vocab_base = blockIdx.y * kVocabTile;
+  const std::uint32_t vocab_end = min(vocab_base + kVocabTile, vocab_size);
+  const Packed* weight_row =
+      weights + (static_cast<std::size_t>(row) * packed_columns);
+  const float bias_val = static_cast<float>(bias[row]);
+  const std::uint32_t tid = (wave * kGemvWavefront) + lane;
+
+  // When the entire weight row fits in one packed element per thread
+  // (e.g. 2048 BF16 columns = 256 uint4s), keep it resident in registers
+  // across all 32 vocabulary rows.
+  const bool single_pass = packed_columns <= (kGemvWaves * kGemvWavefront);
+  Packed cached_weight{};
+  if (single_pass && tid < packed_columns) {
+    cached_weight = weight_row[tid];
+  }
+
+  for (std::uint32_t v0 = vocab_base; v0 < vocab_end; v0 += kBatch) {
+    const std::uint32_t count = min(kBatch, vocab_end - v0);
+    float sums[kBatch] = {0.0F, 0.0F, 0.0F, 0.0F};
+    if (single_pass) {
+      if (tid < packed_columns) {
+#pragma unroll
+        for (std::uint32_t b = 0; b < kBatch; ++b) {
+          if (b < count) {
+            sums[b] = PackedDot(
+                cached_weight,
+                table[(static_cast<std::size_t>(v0 + b) * packed_columns) +
+                      tid]);
+          }
+        }
+      }
+    } else {
+      for (std::uint32_t index = tid; index < packed_columns;
+           index += kGemvWaves * kGemvWavefront) {
+        const Packed weight = weight_row[index];
+#pragma unroll
+        for (std::uint32_t b = 0; b < kBatch; ++b) {
+          if (b < count) {
+            sums[b] += PackedDot(
+                weight,
+                table[(static_cast<std::size_t>(v0 + b) * packed_columns) +
+                      index]);
+          }
+        }
+      }
+    }
+#pragma unroll
+    for (std::uint32_t b = 0; b < kBatch; ++b) {
+      float sum = sums[b];
+#pragma unroll
+      for (int offset = kGemvWavefront / 2; offset > 0; offset >>= 1) {
+        sum += __shfl_down(sum, offset, kGemvWavefront);
+      }
+      if (lane == 0) {
+        wave_sums[b][wave] = sum;
+      }
+    }
+    __syncthreads();
+    if (threadIdx.x < count) {
+      float total = 0.0F;
+#pragma unroll
+      for (unsigned int w = 0; w < kGemvWaves; ++w) {
+        total += wave_sums[threadIdx.x][w];
+      }
+      output[(static_cast<std::size_t>(v0 + threadIdx.x) * rows) + row] =
+          hip_bfloat16(total + bias_val);
+    }
+    __syncthreads();
+  }
+}
+
+__launch_bounds__(256) __global__ void ProjectedPredictorLookupIndirectKernel(
+    const hip_bfloat16* __restrict__ table,
+    const std::uint32_t* __restrict__ device_code, std::uint32_t vocab_size,
+    float* __restrict__ output, std::size_t hidden_size) {
+  const std::uint32_t raw_code = *device_code;
+  const std::uint32_t code = raw_code < vocab_size ? raw_code : 0U;
+  const hip_bfloat16* row =
+      table + (static_cast<std::size_t>(code) * hidden_size);
+  for (std::size_t d = threadIdx.x; d < hidden_size; d += blockDim.x) {
+    output[d] = static_cast<float>(row[d]);
+  }
+}
+
+constexpr std::uint32_t kSampleThreads = 256;
+constexpr std::uint32_t kMaxSampleVocab = 2048;
+
+__device__ __forceinline__ float LoadLogit(const float* logits,
+                                           std::uint32_t index,
+                                           bool round_bfloat16) {
+  const float raw = logits[index];
+  return round_bfloat16 ? static_cast<float>(hip_bfloat16(raw)) : raw;
+}
+
+__device__ __forceinline__ std::uint32_t FloatToOrderedUint(float value) {
+  if (value == 0.0F) {
+    value = 0.0F;
+  }
+  const std::uint32_t bits = __float_as_uint(value);
+  return (bits & 0x80000000U) != 0U ? ~bits : (bits ^ 0x80000000U);
+}
+
+__device__ __forceinline__ float OrderedUintToFloat(std::uint32_t key) {
+  const std::uint32_t bits =
+      (key & 0x80000000U) != 0U ? (key ^ 0x80000000U) : ~key;
+  return __uint_as_float(bits);
+}
+
+__device__ __forceinline__ bool CandidateHigher(std::uint32_t ka,
+                                                std::uint32_t ta,
+                                                std::uint32_t kb,
+                                                std::uint32_t tb) {
+  if (ta == 0xFFFFFFFFU) {
+    return false;
+  }
+  if (tb == 0xFFFFFFFFU) {
+    return true;
+  }
+  return ka == kb ? ta < tb : ka > kb;
+}
+
+__launch_bounds__(kSampleThreads) __global__ void SamplePredictorTokenKernel(
+    const float* __restrict__ logits, std::uint32_t vocab_size,
+    bool round_bfloat16, const PredictorSampleParams* __restrict__ params,
+    const double* __restrict__ uniform, std::uint32_t* __restrict__ out_code,
+    std::uint32_t* __restrict__ nonfinite_flag) {
+  constexpr std::uint32_t kItemsPerThread = kMaxSampleVocab / kSampleThreads;
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t lane = tid & 31U;
+  const std::uint32_t wave = tid >> 5U;
+  __shared__ std::uint32_t s_nonfinite;
+  __shared__ float s_wave_score[8];
+  __shared__ std::uint32_t s_wave_idx[8];
+  __shared__ std::uint32_t s_wave_totals[8];
+  __shared__ std::uint32_t s_cand_key[kMaxSampleVocab];
+  __shared__ std::uint32_t s_cand_tok[kMaxSampleVocab];
+  __shared__ union {
+    std::uint32_t hist[256];
+    double weights[kMaxSampleVocab];
+  } s_shared;
+  __shared__ std::uint32_t s_remaining;
+  __shared__ std::uint32_t s_chosen_bucket;
+  __shared__ std::uint32_t s_count;
+
+  if (tid == 0) {
+    s_nonfinite = 0U;
+  }
+  __syncthreads();
+
+  const bool do_sample = params->sample != 0U;
+  std::uint32_t reg_key[kItemsPerThread];
+  std::uint32_t reg_count = 0U;
+  float best_score = -std::numeric_limits<float>::infinity();
+  std::uint32_t best_idx = 0xFFFFFFFFU;
+  bool any_nonfinite = false;
+  for (std::uint32_t i = tid; i < vocab_size; i += kSampleThreads) {
+    const float val = LoadLogit(logits, i, round_bfloat16);
+    if (!isfinite(val)) {
+      any_nonfinite = true;
+    } else {
+      if (do_sample) {
+        reg_key[reg_count++] = FloatToOrderedUint(val);
+      } else if (val > best_score || (val == best_score && i < best_idx)) {
+        best_score = val;
+        best_idx = i;
+      }
+    }
+  }
+  if (any_nonfinite) {
+    atomicOr(&s_nonfinite, 1U);
+  }
+  __syncthreads();
+
+  if (s_nonfinite != 0U) {
+    if (tid == 0) {
+      *nonfinite_flag = 1U;
+      *out_code = 0U;
+    }
+    return;
+  }
+
+  if (!do_sample) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      const float other_score = __shfl_down(best_score, offset, 32);
+      const std::uint32_t other_idx = __shfl_down(best_idx, offset, 32);
+      if (other_score > best_score ||
+          (other_score == best_score && other_idx < best_idx)) {
+        best_score = other_score;
+        best_idx = other_idx;
+      }
+    }
+    if (lane == 0U) {
+      s_wave_score[wave] = best_score;
+      s_wave_idx[wave] = best_idx;
+    }
+    __syncthreads();
+    if (tid == 0U) {
+      float winner_score = s_wave_score[0];
+      std::uint32_t winner_idx = s_wave_idx[0];
+#pragma unroll
+      for (std::uint32_t w = 1; w < 8U; ++w) {
+        if (s_wave_score[w] > winner_score ||
+            (s_wave_score[w] == winner_score && s_wave_idx[w] < winner_idx)) {
+          winner_score = s_wave_score[w];
+          winner_idx = s_wave_idx[w];
+        }
+      }
+      *out_code = winner_idx;
+    }
+    return;
+  }
+
+  // Exact radix selection on ordered IEEE-754 float keys to find the exact
+  // top-k threshold (retaining all ties at the boundary). BF16 logits have
+  // deterministic low 16 bits determined by sign, so 2 passes suffice.
+  const std::uint32_t k = params->top_k;
+  std::uint32_t cutoff_key = 0U;
+  if (k != 0U && k < vocab_size) {
+    std::uint32_t prefix = 0U;
+    std::uint32_t rem = k;
+    const int min_shift = round_bfloat16 ? 16 : 0;
+    for (int shift = 24; shift >= min_shift; shift -= 8) {
+      s_shared.hist[tid] = 0U;
+      __syncthreads();
+      const std::uint32_t mask = (shift == 24) ? 0U : (~0U << (shift + 8));
+      for (std::uint32_t j = 0; j < reg_count; ++j) {
+        const std::uint32_t key = reg_key[j];
+        if ((key & mask) == prefix) {
+          atomicAdd(&s_shared.hist[(key >> shift) & 0xFFU], 1U);
+        }
+      }
+      __syncthreads();
+      // Parallel descending prefix sum over the 256 histogram buckets.
+      const std::uint32_t bucket = 255U - tid;
+      const std::uint32_t val = s_shared.hist[bucket];
+      std::uint32_t scan = val;
+#pragma unroll
+      for (int offset = 1; offset < 32; offset <<= 1) {
+        const std::uint32_t prev = __shfl_up(scan, offset, 32);
+        if (lane >= static_cast<std::uint32_t>(offset)) {
+          scan += prev;
+        }
+      }
+      if (lane == 31U) {
+        s_wave_totals[wave] = scan;
+      }
+      __syncthreads();
+      if (wave == 0U && lane < 8U) {
+        std::uint32_t wval = s_wave_totals[lane];
+#pragma unroll
+        for (int offset = 1; offset < 8; offset <<= 1) {
+          const std::uint32_t prev = __shfl_up(wval, offset, 32);
+          if (lane >= static_cast<std::uint32_t>(offset)) {
+            wval += prev;
+          }
+        }
+        s_wave_totals[lane] = wval;
+      }
+      __syncthreads();
+      const std::uint32_t wave_offset =
+          wave == 0U ? 0U : s_wave_totals[wave - 1U];
+      const std::uint32_t inclusive = scan + wave_offset;
+      const std::uint32_t exclusive = inclusive - val;
+      if (inclusive >= rem && exclusive < rem) {
+        s_chosen_bucket = bucket;
+        s_remaining = rem - exclusive;
+      }
+      __syncthreads();
+      prefix |= (s_chosen_bucket << shift);
+      rem = s_remaining;
+    }
+    if (round_bfloat16 && (prefix & 0x80000000U) == 0U) {
+      prefix |= 0xFFFFU;
+    }
+    cutoff_key = prefix;
+  }
+
+  if (tid == 0) {
+    s_count = 0U;
+  }
+  __syncthreads();
+
+  for (std::uint32_t j = 0; j < reg_count; ++j) {
+    const std::uint32_t key = reg_key[j];
+    if (key >= cutoff_key) {
+      const std::uint32_t pos = atomicAdd(&s_count, 1U);
+      s_cand_key[pos] = key;
+      s_cand_tok[pos] = tid + (j * kSampleThreads);
+    }
+  }
+  __syncthreads();
+
+  const std::uint32_t count = s_count;
+  std::uint32_t n_pow2 = 1U;
+  while (n_pow2 < count) {
+    n_pow2 <<= 1U;
+  }
+  for (std::uint32_t i = count + tid; i < n_pow2; i += kSampleThreads) {
+    s_cand_key[i] = 0U;
+    s_cand_tok[i] = 0xFFFFFFFFU;
+  }
+  __syncthreads();
+
+  // Sort survivors descending by score, ascending by token index.
+  for (std::uint32_t size = 2; size <= n_pow2; size <<= 1) {
+    for (std::uint32_t stride = size >> 1; stride > 0; stride >>= 1) {
+      for (std::uint32_t pair = tid; pair < (n_pow2 >> 1);
+           pair += kSampleThreads) {
+        const std::uint32_t block = pair / stride;
+        const std::uint32_t offset = pair % stride;
+        const std::uint32_t i = block * (stride << 1) + offset;
+        const std::uint32_t j = i + stride;
+        const bool ascending = ((i & size) == 0U);
+        const bool i_higher = CandidateHigher(s_cand_key[i], s_cand_tok[i],
+                                              s_cand_key[j], s_cand_tok[j]);
+        if (ascending ? !i_higher : i_higher) {
+          const std::uint32_t tk = s_cand_key[i];
+          const std::uint32_t tt = s_cand_tok[i];
+          s_cand_key[i] = s_cand_key[j];
+          s_cand_tok[i] = s_cand_tok[j];
+          s_cand_key[j] = tk;
+          s_cand_tok[j] = tt;
+        }
+      }
+      __syncthreads();
+    }
+  }
+
+  const double max_score =
+      static_cast<double>(OrderedUintToFloat(s_cand_key[0]));
+  const double temperature = static_cast<double>(params->temperature);
+  for (std::uint32_t i = tid; i < count; i += kSampleThreads) {
+    const double score = static_cast<double>(OrderedUintToFloat(s_cand_key[i]));
+    s_shared.weights[i] = exp((score - max_score) / temperature);
+  }
+  __syncthreads();
+
+  if (tid == 0) {
+    double sum = 0.0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+      sum += s_shared.weights[i];
+    }
+    std::uint32_t kept = count;
+    if (params->top_p < 1.0F) {
+      const double threshold = sum * static_cast<double>(params->top_p);
+      double cumulative = 0.0;
+      kept = 0;
+      do {
+        cumulative += s_shared.weights[kept++];
+      } while (kept < count && cumulative < threshold);
+      sum = cumulative;
+    }
+    if (kept <= 1) {
+      *out_code = s_cand_tok[0];
+    } else {
+      const double target = *uniform;
+      double cp = 0.0;
+      std::uint32_t chosen = kept - 1;
+      for (std::uint32_t i = 0; i + 1 < kept; ++i) {
+        cp += s_shared.weights[i] / sum;
+        if (cp >= target) {
+          chosen = i;
+          break;
+        }
+      }
+      *out_code = s_cand_tok[chosen];
+    }
+  }
+}
+
 dim3 Grid(std::size_t count) {
   constexpr unsigned int block_size = 256;
   return dim3(static_cast<unsigned int>((count + block_size - 1) / block_size));
@@ -657,6 +1340,106 @@ void LaunchBfloat16Attention(const float* query, const float* key,
     launch.template operator()<128>();
   else
     launch.template operator()<256>();
+}
+
+void LaunchBfloat16AttentionBatched(const float* query, void* output_bfloat16,
+                                    const BatchedSlotAttentionArgs& slot_args,
+                                    std::size_t layer, std::size_t heads,
+                                    std::size_t kv_heads, std::size_t head_dim,
+                                    hipStream_t stream) {
+  if (slot_args.slots == 0 || slot_args.slots > kBfloat16MaxBatchSlots ||
+      slot_args.tokens_per_slot == 0 || kv_heads == 0 || heads == 0 ||
+      heads % kv_heads != 0 || head_dim == 0 || head_dim > 256 ||
+      head_dim % 4 != 0) {
+    throw std::invalid_argument(
+        "unsupported Qwen3-TTS batched attention shape");
+  }
+  std::size_t max_visible = 0;
+  for (std::uint32_t s = 0; s < slot_args.slots; ++s) {
+    const std::size_t visible =
+        static_cast<std::size_t>(slot_args.positions[s]) +
+        slot_args.tokens_per_slot;
+    if (visible > slot_args.capacities[s] ||
+        slot_args.key_caches[s] == nullptr ||
+        slot_args.value_caches[s] == nullptr) {
+      throw std::invalid_argument(
+          "unsupported Qwen3-TTS batched attention slot state");
+    }
+    max_visible = std::max(max_visible, visible);
+  }
+  const std::size_t total_rows =
+      static_cast<std::size_t>(slot_args.slots) * slot_args.tokens_per_slot;
+  const auto launch = [&]<unsigned int Threads>() {
+    Bfloat16AttentionBatchedKernel<Threads>
+        <<<dim3(heads, total_rows), Threads, max_visible * sizeof(float),
+           stream>>>(query, static_cast<hip_bfloat16*>(output_bfloat16),
+                     slot_args, layer, heads, kv_heads, head_dim);
+  };
+  if (max_visible <= 32)
+    launch.template operator()<128>();
+  else
+    launch.template operator()<256>();
+}
+
+bool LaunchBfloat16QkNormRoPEBatched(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, const BatchedSlotAttentionArgs& slot_args,
+    std::uint32_t num_heads, std::uint32_t num_key_value_heads,
+    std::uint32_t head_dim, float rope_theta, float epsilon,
+    std::uint32_t layer_index, hipStream_t stream) {
+  constexpr std::uint32_t kThreads = 128;
+  if (slot_args.slots == 0 || slot_args.slots > kBfloat16MaxBatchSlots ||
+      slot_args.tokens_per_slot == 0 || num_heads == 0 ||
+      num_key_value_heads == 0 || head_dim == 0 || head_dim > kThreads ||
+      head_dim % 2 != 0) {
+    return false;
+  }
+  for (std::uint32_t s = 0; s < slot_args.slots; ++s) {
+    if (slot_args.key_caches[s] != nullptr &&
+        (slot_args.value_caches[s] == nullptr ||
+         slot_args.positions[s] + slot_args.tokens_per_slot >
+             slot_args.capacities[s])) {
+      return false;
+    }
+  }
+  const std::size_t total_rows =
+      static_cast<std::size_t>(slot_args.slots) * slot_args.tokens_per_slot;
+  const dim3 grid(std::max(num_heads, num_key_value_heads),
+                  static_cast<unsigned int>(total_rows));
+  Bfloat16QkNormRoPEBatchedKernel<kThreads><<<grid, kThreads, 0, stream>>>(
+      query, key, value, query_weight, key_weight, slot_args, num_heads,
+      num_key_value_heads, head_dim, rope_theta, epsilon, layer_index);
+  return true;
+}
+
+void LaunchBatchedBfloat16EmbeddingLookup(const void* table_bfloat16,
+                                          const std::uint32_t* token_ids,
+                                          float* output, std::size_t count,
+                                          std::size_t hidden_size,
+                                          hipStream_t stream) {
+  const std::size_t elements = count * hidden_size;
+  if (elements == 0) {
+    return;
+  }
+  BatchedBfloat16EmbeddingLookupKernel<<<Grid(elements), 256, 0, stream>>>(
+      static_cast<const hip_bfloat16*>(table_bfloat16), token_ids, output,
+      elements, hidden_size);
+}
+
+void LaunchGatherStridedBfloat16Rows(const void* input_bfloat16,
+                                     void* output_bfloat16, std::size_t slots,
+                                     std::size_t row_stride,
+                                     std::size_t row_offset,
+                                     std::size_t hidden_size,
+                                     hipStream_t stream) {
+  const std::size_t elements = slots * hidden_size;
+  if (elements == 0) {
+    return;
+  }
+  GatherStridedBfloat16RowsKernel<<<Grid(elements), 256, 0, stream>>>(
+      static_cast<const hip_bfloat16*>(input_bfloat16),
+      static_cast<hip_bfloat16*>(output_bfloat16), elements, row_stride,
+      row_offset, hidden_size);
 }
 
 void LaunchBfloat16PerHeadRMSNorm(float* values, const float* weight,
@@ -793,14 +1576,16 @@ void LaunchBfloat16Bias(const float* input, const void* bias_bfloat16,
 void LaunchBatchedCodecEmbeddingSum(
     const void* const* embedding_tables_bfloat16, const std::uint32_t* codes,
     const float* text_embedding, float* output, std::size_t frames,
-    std::size_t groups, std::size_t hidden_size, hipStream_t stream) {
+    std::size_t groups, std::size_t hidden_size, hipStream_t stream,
+    bool per_frame_text) {
   const std::size_t elements = frames * hidden_size;
   if (elements == 0 || groups == 0) {
     return;
   }
   BatchedCodecEmbeddingSumKernel<<<Grid(elements), 256, 0, stream>>>(
       reinterpret_cast<const hip_bfloat16* const*>(embedding_tables_bfloat16),
-      codes, text_embedding, output, elements, groups, hidden_size);
+      codes, text_embedding, output, elements, groups, hidden_size,
+      per_frame_text);
 }
 
 bool LaunchBfloat16Gemv(const void* weights_bfloat16,
@@ -855,6 +1640,18 @@ bool LaunchBfloat16Gemv(const void* weights_bfloat16,
       return true;
     case 4:
       launch.operator()<4>();
+      return true;
+    case 5:
+      launch.operator()<5>();
+      return true;
+    case 6:
+      launch.operator()<6>();
+      return true;
+    case 7:
+      launch.operator()<7>();
+      return true;
+    case 8:
+      launch.operator()<8>();
       return true;
     default:
       return false;
@@ -939,6 +1736,18 @@ bool LaunchBfloat16GemvGrouped(const Bfloat16GemvGroup* groups,
       case 4:
         launch.template operator()<Packed, kGroups, 4>();
         return true;
+      case 5:
+        launch.template operator()<Packed, kGroups, 5>();
+        return true;
+      case 6:
+        launch.template operator()<Packed, kGroups, 6>();
+        return true;
+      case 7:
+        launch.template operator()<Packed, kGroups, 7>();
+        return true;
+      case 8:
+        launch.template operator()<Packed, kGroups, 8>();
+        return true;
       default:
         return false;
     }
@@ -949,6 +1758,184 @@ bool LaunchBfloat16GemvGrouped(const Bfloat16GemvGroup* groups,
   };
   return lanes == 8 ? dispatch_groups.template operator()<uint4>()
                     : dispatch_groups.template operator()<uint2>();
+}
+
+void LaunchBfloat16BiasToBfloat16(const float* input, const void* bias_bfloat16,
+                                  void* output_bfloat16, std::size_t rows,
+                                  std::size_t columns, hipStream_t stream) {
+  const std::size_t count = rows * columns;
+  if (count == 0) {
+    return;
+  }
+  Bfloat16BiasToBfloat16Kernel<<<Grid(count), 256, 0, stream>>>(
+      input, static_cast<const hip_bfloat16*>(bias_bfloat16),
+      static_cast<hip_bfloat16*>(output_bfloat16), count, columns);
+}
+
+bool LaunchPrecomputeProjectedEmbeddings(
+    const void* weights_bfloat16, const void* bias_bfloat16,
+    const void* table_bfloat16, void* output_bfloat16, std::size_t vocab_size,
+    std::size_t rows, std::size_t columns, hipStream_t stream) {
+  if (weights_bfloat16 == nullptr || bias_bfloat16 == nullptr ||
+      table_bfloat16 == nullptr || output_bfloat16 == nullptr ||
+      vocab_size == 0 || rows == 0 || columns == 0 ||
+      vocab_size > std::numeric_limits<std::uint32_t>::max() ||
+      rows > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
+  const auto aligned = [&](std::size_t bytes) {
+    return reinterpret_cast<std::uintptr_t>(weights_bfloat16) % bytes == 0 &&
+           reinterpret_cast<std::uintptr_t>(table_bfloat16) % bytes == 0 &&
+           (columns * sizeof(std::uint16_t)) % bytes == 0;
+  };
+  const std::size_t lanes = aligned(sizeof(uint4))   ? 8
+                            : aligned(sizeof(uint2)) ? 4
+                                                     : 0;
+  if (lanes == 0) {
+    return false;
+  }
+  constexpr std::size_t kVocabTile = 32;
+  const dim3 grid(
+      static_cast<unsigned int>(rows),
+      static_cast<unsigned int>((vocab_size + kVocabTile - 1) / kVocabTile));
+  const unsigned int block = kGemvWaves * kGemvWavefront;
+  const auto packed = static_cast<std::uint32_t>(columns / lanes);
+  if (lanes == 8) {
+    PrecomputeProjectedEmbeddingsKernel<uint4><<<grid, block, 0, stream>>>(
+        static_cast<const uint4*>(weights_bfloat16),
+        static_cast<const hip_bfloat16*>(bias_bfloat16),
+        static_cast<const uint4*>(table_bfloat16),
+        static_cast<hip_bfloat16*>(output_bfloat16),
+        static_cast<std::uint32_t>(vocab_size),
+        static_cast<std::uint32_t>(rows), packed);
+  } else {
+    PrecomputeProjectedEmbeddingsKernel<uint2><<<grid, block, 0, stream>>>(
+        static_cast<const uint2*>(weights_bfloat16),
+        static_cast<const hip_bfloat16*>(bias_bfloat16),
+        static_cast<const uint2*>(table_bfloat16),
+        static_cast<hip_bfloat16*>(output_bfloat16),
+        static_cast<std::uint32_t>(vocab_size),
+        static_cast<std::uint32_t>(rows), packed);
+  }
+  return true;
+}
+
+void LaunchProjectedPredictorLookupIndirect(const void* table_bfloat16,
+                                            const std::uint32_t* device_code,
+                                            std::uint32_t vocab_size,
+                                            float* output,
+                                            std::size_t hidden_size,
+                                            hipStream_t stream) {
+  if (vocab_size == 0 || hidden_size == 0) {
+    return;
+  }
+  ProjectedPredictorLookupIndirectKernel<<<1, 256, 0, stream>>>(
+      static_cast<const hip_bfloat16*>(table_bfloat16), device_code, vocab_size,
+      output, hidden_size);
+}
+
+void LaunchBatchedProjectedPredictorLookupIndirect(
+    const void* table_bfloat16, const std::uint32_t* frame_codes,
+    std::size_t code_stride, std::size_t code_offset, std::uint32_t vocab_size,
+    float* output, std::size_t out_row_stride, std::size_t out_row_offset,
+    std::size_t batch, std::size_t hidden_size, hipStream_t stream) {
+  if (batch == 0 || vocab_size == 0 || hidden_size == 0) {
+    return;
+  }
+  BatchedProjectedPredictorLookupIndirectKernel<<<
+      static_cast<unsigned int>(batch), 256, 0, stream>>>(
+      static_cast<const hip_bfloat16*>(table_bfloat16), frame_codes,
+      code_stride, code_offset, vocab_size, output, out_row_stride,
+      out_row_offset, batch, hidden_size);
+}
+
+void LaunchScatterStridedFloatRows(const float* input, float* output,
+                                   std::size_t batch,
+                                   std::size_t out_row_stride,
+                                   std::size_t out_row_offset,
+                                   std::size_t hidden_size,
+                                   hipStream_t stream) {
+  const std::size_t elements = batch * hidden_size;
+  if (elements == 0) {
+    return;
+  }
+  constexpr unsigned int kThreads = 256;
+  const unsigned int blocks =
+      static_cast<unsigned int>((elements + kThreads - 1) / kThreads);
+  ScatterStridedFloatRowsKernel<<<blocks, kThreads, 0, stream>>>(
+      input, output, elements, out_row_stride, out_row_offset, hidden_size);
+}
+
+bool LaunchSamplePredictorToken(const float* logits, std::uint32_t vocab_size,
+                                bool round_bfloat16,
+                                const PredictorSampleParams* params,
+                                const double* uniform, std::uint32_t* out_code,
+                                std::uint32_t* nonfinite_flag,
+                                hipStream_t stream) {
+  if (logits == nullptr || params == nullptr || uniform == nullptr ||
+      out_code == nullptr || nonfinite_flag == nullptr || vocab_size == 0 ||
+      vocab_size > kMaxSampleVocab) {
+    return false;
+  }
+  SamplePredictorTokenKernel<<<1, kSampleThreads, 0, stream>>>(
+      logits, vocab_size, round_bfloat16, params, uniform, out_code,
+      nonfinite_flag);
+  return true;
+}
+
+bool LaunchBfloat16QkNormRoPEIndirectPos(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+    const std::uint32_t* device_position, float rope_theta, float epsilon,
+    float* key_cache, float* value_cache, std::uint32_t layer_index,
+    std::uint32_t max_context, hipStream_t stream) {
+  constexpr std::uint32_t kThreads = 128;
+  if (num_heads == 0 || num_key_value_heads == 0 || head_dim == 0 ||
+      head_dim > kThreads || head_dim % 2 != 0 || device_position == nullptr) {
+    return false;
+  }
+  if (key_cache != nullptr && value_cache == nullptr) {
+    return false;
+  }
+  const dim3 grid(std::max(num_heads, num_key_value_heads), 1U);
+  Bfloat16QkNormRoPEIndirectPosKernel<kThreads><<<grid, kThreads, 0, stream>>>(
+      query, key, value, query_weight, key_weight, num_heads,
+      num_key_value_heads, head_dim, device_position, rope_theta, epsilon,
+      key_cache, value_cache, layer_index, max_context);
+  return true;
+}
+
+void LaunchBfloat16AttentionIndirectPos(
+    const float* query, const float* key, const float* value, float* key_cache,
+    float* value_cache, void* output_bfloat16, std::size_t layer,
+    const std::uint32_t* device_position, std::size_t shared_capacity,
+    std::size_t capacity, std::size_t heads, std::size_t kv_heads,
+    std::size_t head_dim, hipStream_t stream, bool cache_written) {
+  if (device_position == nullptr || shared_capacity == 0 ||
+      shared_capacity > capacity || kv_heads == 0 || heads == 0 ||
+      heads % kv_heads != 0 || head_dim == 0 || head_dim > 256 ||
+      head_dim % 4 != 0) {
+    throw std::invalid_argument(
+        "unsupported Qwen3-TTS indirect attention shape");
+  }
+  if (!cache_written) {
+    Bfloat16CacheWriteIndirectPosKernel<<<dim3(1U, kv_heads), 256, 0, stream>>>(
+        key, value, key_cache, value_cache, layer, device_position, capacity,
+        kv_heads, head_dim);
+  }
+  const auto launch = [&]<unsigned int Threads>() {
+    Bfloat16AttentionIndirectPosKernel<Threads>
+        <<<dim3(heads, 1U), Threads, shared_capacity * sizeof(float), stream>>>(
+            query, key_cache, value_cache,
+            static_cast<hip_bfloat16*>(output_bfloat16), layer, device_position,
+            capacity, heads, kv_heads, head_dim);
+  };
+  if (shared_capacity <= 32) {
+    launch.template operator()<128>();
+  } else {
+    launch.template operator()<256>();
+  }
 }
 
 }  // namespace gufo::models::qwen3_tts::hip

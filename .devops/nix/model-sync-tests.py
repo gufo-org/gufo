@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import sys
@@ -53,6 +54,51 @@ else:
                     module.sync(str(binary), ["new"])
                 with self.assertRaisesRegex(RuntimeError, "not in gufo model list"):
                     module.sync(str(binary), ["unknown"])
+
+    def test_clean_keeps_declared_models_only_after_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "gufo"
+            binary.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
+from pathlib import Path
+root = Path(os.environ["SYNC_FIXTURE"])
+if sys.argv[1:] == ["model", "list", "--json"]:
+    print((root / "listing.json").read_text())
+else:
+    with (root / "calls").open("a") as out:
+        out.write(json.dumps(sys.argv[1:]) + "\\n")
+    failing = sys.argv[2] == "clean" and (root / "fail-clean").exists()
+    sys.exit(1 if "broken" in sys.argv[3:4] or failing else 0)
+''')
+            binary.chmod(0o755)
+            rows = [{"id": name, "extension": "fixture", "extensionStatus": "installed",
+                     "downloadable": True, "path": "/fixture/model"} for name in ("a", "b", "broken")]
+            (root / "listing.json").write_text(json.dumps({"models": rows}))
+            calls = root / "calls"
+            with patch.dict(os.environ, {"SYNC_FIXTURE": str(root)}):
+                self.assertEqual(module.sync(str(binary), ["a", "b"], clean=True), 0)
+                self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [
+                    ["model", "update", "a"], ["model", "update", "b"],
+                    ["model", "clean", "--delete", "--keep", "a", "--keep", "b"]])
+                calls.unlink()
+                self.assertEqual(module.sync(str(binary), ["broken", "a"], clean=True), 1)
+                self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()],
+                                 ["update", "update"])
+                calls.unlink()
+                self.assertEqual(module.sync(str(binary), ["a"]), 0)
+                self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()], ["update"])
+                calls.unlink()
+                # The wrapper passes clean as a third argument.
+                script = Path(spec.origin)
+                run = subprocess.run([sys.executable, str(script), str(binary), '["a"]', "clean"], check=False)
+                self.assertEqual(run.returncode, 0)
+                self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()],
+                                 ["update", "clean"])
+                calls.unlink()
+                (root / "fail-clean").touch()
+                self.assertEqual(module.sync(str(binary), ["a"], clean=True), 1)
+                self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()],
+                                 ["update", "clean"])
 
 
 if __name__ == "__main__":
