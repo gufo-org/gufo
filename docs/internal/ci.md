@@ -10,7 +10,8 @@ with a verb; a reusable workflow's jobs appear as `caller / called job`.
 | `checks.yml` | Repository checks | Warm Linux package cache | GitHub Ubuntu, via `linux-build.yml` | Main and manual only. Builds the production package to fill the shared cache. |
 | `warm-caches.yml` | Compiler cache warming | Warm check compiler caches | GitHub Ubuntu | Pushes to main, nightly, manual. Compiles the CPU and Rust checks without running them to fill `main`'s compiler caches. Blocks nothing. |
 | `linux-build.yml` | Linux build | Linux package, Linux checked package | GitHub Ubuntu | Reusable. Main cache warming, candidate and baseline packages for comparisons, and on request the candidate's assertion-enabled `.#checked` package. |
-| `windows-build.yml` | Windows build | Windows package | GitHub Windows | Reusable. Builds the native application, runs CPU contracts and verifies the bundle. Called by Windows validation and by Toolboxes releases. |
+| `windows-build.yml` | Windows build | Windows package | GitHub Windows | Reusable. Builds the native application, runs CPU contracts and verifies the bundle. Called by Windows validation and Windows release. |
+| `windows-release.yml` | Windows release | Build / Windows package, Check / Windows CPU checks | GitHub Windows, via `windows-build.yml` | `windows-release` dispatch from Toolboxes' stable release, manual. Builds and checks the release ZIP of a tag on `main`'s caches; Toolboxes downloads the ZIP from the run. |
 | `devlab-windows.yml` | Windows validation | Build, then Run Windows model checks | GitHub Windows, then Devlab Windows Strix Halo | PRs to main, pushes to main, manual. GPU diagnostics and model smoke checks on the same run's bundle. |
 | `devlab-linux.yml` | Linux validation | Authorize and select checks | GitHub Ubuntu | Non-draft PR updates and manual runs. Pins revisions and plans the affected checks. |
 | `devlab-linux.yml` | Linux validation | Build | GitHub Ubuntu, via `linux-build.yml` | When the plan selects work. Builds the candidate and `main` packages, and the checked candidate that correctness runs on. |
@@ -37,7 +38,8 @@ The **Required CI** ruleset requires these contexts on `main`:
 A required context is the caller and leaf job name, not the workflow display
 name, so renaming a job means updating the ruleset, `release-please.yml`'s check
 names and `devlab-comment.yml`'s `workflow_run` subscription in the same change.
-Toolboxes calls `windows-build.yml@main` by path.
+Toolboxes starts `windows-release.yml` by its dispatch type and downloads its
+`windows-release-<tag>-<attempt>` artifact by name.
 
 `devlab/functional` fails on correctness failures and on checked phases that
 are consistently slower than `main`. Missing or incomparable evidence is an
@@ -90,9 +92,8 @@ Which runs save each cache:
 size changed, since the restore. A failed measurement saves. Outside a pull
 request, a Linux build saves only when it built the calling ref's own revision:
 a dispatched Devlab run builds a PR from `main`'s ref and must not fill `main`'s
-cache. Toolboxes calls `windows-build.yml` from `repository_dispatch`,
-`schedule` and `workflow_dispatch`, so its runs save as `main` does, in the
-Toolboxes cache.
+cache. Likewise `windows-release.yml` runs on `main`'s ref and restores its
+caches, but saves none: a tag's objects must not become `main`'s newest cache.
 
 - **Repository checks** use the compiler cache, Cachix and the Magic Nix Cache.
   On `main` every check comes from Cachix and compiles nothing, so
