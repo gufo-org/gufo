@@ -95,7 +95,11 @@ public:
   GenerationStream(const GenerationStream&) = delete;
   GenerationStream& operator=(const GenerationStream&) = delete;
 
-  bool Feed(std::string_view bytes, const GenerationEventFn& on_event);
+  /// `structural`: -1 when the backend reports no token identities (legacy
+  /// detection), 0 for an ordinary piece, 1 for a piece the runner emitted as
+  /// a single control token.
+  bool Feed(std::string_view bytes, const GenerationEventFn& on_event,
+            int structural = -1);
   bool Finish(bool enforce_required, bool interrupted,
               const GenerationEventFn& on_event);
 
@@ -122,8 +126,14 @@ struct GeneratedText {
 
 /// Parses a whole response, which may hold malformed UTF-8; throws as
 /// GenerationStream does.
-GeneratedText ParseGeneratedText(const GenerationSetup& setup,
-                                 std::string_view bytes, bool enforce_required);
+/// Parses a whole response. `spans` addresses the byte ranges the runner
+/// emitted as single control tokens; a delimiter spelling is structural only
+/// inside one of them. nullopt means the backend reports no token identities
+/// and every spelling is detected as before.
+GeneratedText ParseGeneratedText(
+    const GenerationSetup& setup, std::string_view bytes, bool enforce_required,
+    std::optional<std::vector<std::pair<std::size_t, std::size_t>>> spans =
+        std::nullopt);
 
 }  // namespace gufo::server
 

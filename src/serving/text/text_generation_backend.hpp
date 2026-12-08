@@ -137,6 +137,14 @@ public:
   using CancellationCheck = std::function<bool()>;
   using TokenCallback = std::function<bool(const TokenPiece&)>;
 
+  /// The (spelling, id) pairs of the control tokens this backend's model
+  /// emits atomically as single tokens. An empty list (the default) means the
+  /// backend reports no token identities, and nothing is defused.
+  [[nodiscard]] virtual std::vector<std::pair<std::string, std::uint32_t>>
+  SpecialTokenVocabulary() const {
+    return {};
+  }
+
   /// llama-server `prompt_progress`; `processed` includes cached tokens.
   struct PromptProgress {
     std::size_t total{0};

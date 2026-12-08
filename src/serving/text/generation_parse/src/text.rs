@@ -10,6 +10,49 @@ pub fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
 }
 
+/// The first occurrence of `needle` at or after `from` whose byte range lies
+/// entirely inside one of the structural spans - a range the runner emitted as
+/// a single control token - or NPOS. Prose that merely spells `needle` never
+/// matches, so a delimiter assembled from ordinary pieces triggers nothing.
+pub fn find_structural(
+    haystack: &[u8],
+    needle: &[u8],
+    from: usize,
+    spans: &[(usize, usize)],
+) -> usize {
+    let mut pos = from;
+    while pos <= haystack.len() {
+        let found = find(haystack, needle, pos);
+        if found == NPOS {
+            return NPOS;
+        }
+        let structural = spans
+            .iter()
+            .any(|&(begin, end)| begin <= found && found + needle.len() <= end);
+        if structural {
+            return found;
+        }
+        pos = found + 1;
+    }
+    NPOS
+}
+
+/// Find a delimiter occurrence: with `Some(spans)` only an occurrence inside
+/// a structural span (an emitted control token) matches; with `None` the
+/// backend reports no token identities and every spelling matches, which is
+/// the legacy behaviour backends without identities had before.
+pub fn find_delimiter(
+    haystack: &[u8],
+    needle: &[u8],
+    from: usize,
+    spans: Option<&[(usize, usize)]>,
+) -> usize {
+    match spans {
+        Some(spans) => find_structural(haystack, needle, from, spans),
+        None => find(haystack, needle, from),
+    }
+}
+
 /// `haystack.find(needle, from)`.
 pub fn find(haystack: &[u8], needle: &[u8], from: usize) -> usize {
     if from > haystack.len() || needle.len() > haystack.len() - from {

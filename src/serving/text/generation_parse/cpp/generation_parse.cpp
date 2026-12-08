@@ -348,11 +348,11 @@ GenerationStream::~GenerationStream() {
 }
 
 bool GenerationStream::Feed(std::string_view bytes,
-                            const GenerationEventFn& on_event) {
+                            const GenerationEventFn& on_event, int structural) {
   Events events{.on_event = on_event};
   const auto status = gufo_generation_feed(
       handle_, reinterpret_cast<const std::uint8_t*>(bytes.data()),
-      bytes.size(), &Events::Receive, &events);
+      bytes.size(), structural, &Events::Receive, &events);
   return host_->Check(status, events);
 }
 
@@ -364,10 +364,20 @@ bool GenerationStream::Finish(bool enforce_required, bool interrupted,
   return host_->Check(status, events);
 }
 
-GeneratedText ParseGeneratedText(const GenerationSetup& setup,
-                                 std::string_view bytes,
-                                 bool enforce_required) {
+GeneratedText ParseGeneratedText(
+    const GenerationSetup& setup, std::string_view bytes, bool enforce_required,
+    std::optional<std::vector<std::pair<std::size_t, std::size_t>>> spans) {
   GenerationStream::Host host(setup);
+  std::vector<GufoGenerationRange> ranges;
+  if (spans)
+    ranges.reserve(spans->size());
+  for (const auto& [begin, end] : spans.value_or({}))
+    ranges.push_back({begin, end});
+  // NULL means legacy detection; an empty non-null list means the backend
+  // reported identities and emitted no control token, so nothing is structural.
+  static constexpr GufoGenerationRange kNoRange{0, 0};
+  const auto* span_ptr =
+      spans ? (ranges.empty() ? &kNoRange : ranges.data()) : nullptr;
   GeneratedText generated;
   const GenerationEventFn collect = [&](const GenerationEvent& event) {
     switch (event.kind) {
@@ -393,7 +403,8 @@ GeneratedText ParseGeneratedText(const GenerationSetup& setup,
   Events events{.on_event = collect};
   const auto status = gufo_generation_parse(
       &host.config, reinterpret_cast<const std::uint8_t*>(bytes.data()),
-      bytes.size(), enforce_required, &Events::Receive, &events);
+      bytes.size(), span_ptr, ranges.size(), enforce_required,
+      &Events::Receive, &events);
   if (!host.Check(status, events))
     throw std::logic_error("generation parser stopped");
   return generated;

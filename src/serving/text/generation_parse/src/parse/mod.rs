@@ -79,6 +79,10 @@ pub(crate) fn copy(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 pub fn parse(
     raw: &[u8],
     config: &Config,
+    // Byte ranges of `raw` the runner emitted as single control tokens; a
+    // delimiter spelling is structural only inside one of them. None means
+    // the backend reports no token identities (legacy detection).
+    spans: Option<&[(usize, usize)]>,
     enforce_required: bool,
     partial: bool,
     track: bool,
@@ -95,6 +99,7 @@ pub fn parse(
                 raw,
                 config.initial,
                 config,
+                spans,
                 enforce_required,
                 quotes,
                 partial,
@@ -118,6 +123,7 @@ pub fn parse(
                 track,
                 host,
             )?;
+            let _ = spans;  // structured mode keeps spelling detection this wave
             // A response format is one value; only tool turns hold blocks.
             if config.mode == Mode::ToolOnly && config.reasoning.repeats {
                 later_thoughts(&mut parsed, config)?;
