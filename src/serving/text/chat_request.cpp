@@ -351,6 +351,9 @@ struct Decoder {
       case GUFO_CHAT_OP_CACHE_PERSIST:
         chat.cache_persist = on;
         return;
+      case GUFO_CHAT_OP_CACHE_CAPTURE:
+        chat.cache_capture = on;
+        return;
       case GUFO_CHAT_OP_RETURN_PROGRESS:
         chat.return_progress = on;
         return;

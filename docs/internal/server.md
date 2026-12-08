@@ -278,6 +278,12 @@ the flag. Streams carry it on the finishing chunk and the usage chunk (Chat and
 text completions) or on the final `response` object (Responses), never on a
 content delta.
 
+`cache_capture: false` on the same endpoints reuses checkpoints without
+capturing any; see [the cache reference](cache.md). `null` keeps the default,
+`true`. A non-boolean returns 400: `invalid_cache_capture` on Chat and
+Responses, `invalid_request` on the text completion endpoints, as for
+`cache_persist`.
+
 Qwen image identity is checked only for images consumed before each checkpoint.
 Appending an image reuses the preceding text/image state in RAM or on disk;
 changing, removing or moving an earlier image invalidates checkpoints after it.

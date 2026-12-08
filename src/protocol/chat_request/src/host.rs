@@ -27,6 +27,7 @@ pub enum Op {
     ConstrainedTools = 21,
     NamespaceKey = 22,
     NamespaceValue = 23,
+    CacheCapture = 25,
     Tool = 30,
     ToolDescription = 31,
     ToolParameters = 32,

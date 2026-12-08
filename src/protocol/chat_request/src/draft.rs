@@ -213,6 +213,7 @@ pub struct Draft {
     pub include_usage: Option<bool>,
     pub cache_prompt: Option<bool>,
     pub cache_persist: Option<bool>,
+    pub cache_capture: Option<bool>,
     pub return_progress: Option<bool>,
     pub add_vision_id: Option<bool>,
     pub reasoning: Reasoning,
@@ -229,6 +230,7 @@ impl Draft {
             include_usage: None,
             cache_prompt: None,
             cache_persist: None,
+            cache_capture: None,
             return_progress: None,
             add_vision_id: None,
             reasoning,
@@ -250,6 +252,7 @@ impl Draft {
             (Op::IncludeUsage, self.include_usage),
             (Op::CachePrompt, self.cache_prompt),
             (Op::CachePersist, self.cache_persist),
+            (Op::CacheCapture, self.cache_capture),
             (Op::ReturnProgress, self.return_progress),
             (Op::AddVisionId, self.add_vision_id),
         ];
