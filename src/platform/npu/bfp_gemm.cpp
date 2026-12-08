@@ -853,9 +853,11 @@ void BfpGemm::UseArena(std::span<std::byte> memory) {
     throw Error("BfpGemm: the weight arena exceeds the design's 2 GiB");
   if (!memory.empty() && memory.size() < m.arena_used * 4)
     throw Error("BfpGemm: the new weight arena is too small");
-  m.arena = {};
+  // Import before releasing, so a refused import keeps the current arena.
+  Buffer next;
   if (!memory.empty())
-    m.arena = m.modes[0].program.Import(memory, kArgW);
+    next = m.modes[0].program.Import(memory, kArgW);
+  m.arena = std::move(next);
 }
 
 std::span<std::byte> BfpGemm::arena() const {

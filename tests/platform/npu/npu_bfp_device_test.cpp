@@ -253,6 +253,15 @@ int Run(int argc, char** argv) {
     std::memcpy(memory, source.arena().data(), source.arena_used());
     target.FlushArena(0, bytes);
     target.Run(id, x.data(), rows, moved.data());
+    // A refused import keeps the arena in use.
+    bool kept = false;
+    try {
+      target.UseArena({memory + 1, bytes});
+    } catch (const npu::Error&) {
+      std::vector<float> again(y.size());
+      target.Run(id, x.data(), rows, again.data());
+      kept = again == y;
+    }
     target.UseArena({});
     bool refused = false;
     try {
@@ -260,7 +269,7 @@ int Run(int argc, char** argv) {
     } catch (const npu::Error&) {
       refused = true;
     }
-    const bool ok = same_place && refused && moved == y;
+    const bool ok = same_place && kept && refused && moved == y;
     std::printf("imported arena: %s\n", ok ? "identical" : "DIFFERENT");
     if (!ok)
       ++failures;
