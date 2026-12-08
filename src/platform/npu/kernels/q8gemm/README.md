@@ -4,7 +4,7 @@ The IRON design behind `gufo::npu::Q8Gemm` (`src/platform/npu/q8_gemm.hpp`):
 `y = W x` with Q8_0 weights, on all 32 cores of the Strix Halo NPU.
 
 ```sh
-python3 q8gemm.py <dir>  # writes <dir>/q8gemm.xclbin and <dir>/q8gemm_dispatch.so
+python3 q8gemm.py <dir>  # writes <dir>/q8gemm.xclbin and <dir>/q8gemm_dispatch.so (.dll on Windows)
 ```
 
 Compiling needs an mlir-aie (IRON) Python with Peano (`nix develop` has them);
