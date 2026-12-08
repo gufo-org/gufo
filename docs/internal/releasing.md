@@ -85,9 +85,11 @@ Toolboxes' `publish_release.yml` handles the dispatch:
 
 - **Container images:** builds from the tag and pushes `X.Y.Z`, `X.Y` and
   `latest`. Rolling images follow `main` as `edge` and `sha-<revision>`.
-- **Windows ZIP:** calls Gufo's reusable `windows-build.yml@main` with the tag
-  as source, sets the version and revision, and checks `gufo.exe --version` and
-  diagnostics with only the bundled runtime on `PATH`. It attaches
+- **Windows ZIP:** sends the tag as a `windows-release` dispatch to Gufo's
+  `windows-release.yml`, which builds it on `main`'s caches with the reusable
+  `windows-build.yml`: it sets the version and revision, runs `check-pr`, and
+  checks `gufo.exe --version` and diagnostics with only the bundled runtime on
+  `PATH`. Toolboxes waits for that run, downloads the ZIP and attaches
   `gufo-vX.Y.Z-windows-x86_64.zip` and its `.sha256` to the Gufo release. This
   doesn't run the Windows Devlab GPU checks.
 - **Debian package:** builds `gufo_<version>-1_amd64.deb` for Debian 13,
