@@ -4,6 +4,7 @@
 #include <cassert>
 #include <charconv>
 #include <chrono>
+#include <exception>
 #include <future>
 #include <iomanip>
 #include <limits>
@@ -2073,6 +2074,14 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
   std::vector<TextRunnerPrefill> prefills;
   prefills.reserve(requests.size());
   std::vector<char> reusable(requests.size());
+  for (std::size_t index = 0; index < requests.size(); ++index)
+    reusable[index] = requests[index]->impl_->state_reusable;
+  // Until the runner feeds a row, every state is where it was, and as
+  // reusable.
+  const auto restore_reusable = [&] {
+    for (std::size_t index = 0; index < requests.size(); ++index)
+      requests[index]->impl_->state_reusable = reusable[index] != 0;
+  };
   // A shared pass is never interrupted: a request cancelled during it must
   // not fail its peers. As in a serial step that finishes, each share runs
   // without its cancellation check, and the caller completes a cancelled
@@ -2085,26 +2094,6 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
     }
   } rearm;
   rearm.states.reserve(requests.size());
-  for (std::size_t index = 0; index < requests.size(); ++index) {
-    auto& impl = *requests[index]->impl_;
-    impl.CapturePromptSnapshot();
-    reusable[index] = impl.state_reusable;
-    impl.state_reusable = false;
-    const std::size_t remaining = impl.prompt.size() - impl.prefill_offset;
-    impl.lease->PreparePrefill(std::min(remaining, chunks[index]));
-    auto& state = dynamic_cast<TextRunnerState&>(impl.lease->state());
-    if (impl.cancelled) {
-      rearm.states.emplace_back(&state, &impl.cancelled);
-      state.SetCancellationCheck({});
-    }
-    state.SetPrefillPromptEnd(impl.prompt.size());
-    prefills.push_back({
-        .state = state,
-        .prompt = std::span<const TextRunnerToken>(impl.prompt),
-        .offset = impl.prefill_offset,
-        .limit = chunks[index],
-    });
-  }
   struct ClearPromptEnd {
     std::vector<TextRunnerPrefill>& prefills;
     ~ClearPromptEnd() {
@@ -2112,13 +2101,38 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
         prefill.state.get().SetPrefillPromptEnd(0);
     }
   } clear_prompt_end{prefills};
+  try {
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+      auto& impl = *requests[index]->impl_;
+      impl.CapturePromptSnapshot();
+      impl.state_reusable = false;
+      const std::size_t remaining = impl.prompt.size() - impl.prefill_offset;
+      impl.lease->PreparePrefill(std::min(remaining, chunks[index]));
+      auto& state = dynamic_cast<TextRunnerState&>(impl.lease->state());
+      if (impl.cancelled) {
+        rearm.states.emplace_back(&state, &impl.cancelled);
+        state.SetCancellationCheck({});
+      }
+      state.SetPrefillPromptEnd(impl.prompt.size());
+      prefills.push_back({
+          .state = state,
+          .prompt = std::span<const TextRunnerToken>(impl.prompt),
+          .offset = impl.prefill_offset,
+          .limit = chunks[index],
+      });
+    }
+  } catch (...) {
+    // Preparing a share fed nothing. The caller retries the requests one at
+    // a time, so only a request whose own preparation fails fails.
+    restore_reusable();
+    std::throw_with_nested(
+        std::invalid_argument("shared prefill preparation failed"));
+  }
   std::vector<TextPrefillStep> steps;
   try {
     steps = impl_->validated.runner->PrefillBatch(prefills);
   } catch (const std::invalid_argument&) {
-    // Nothing was fed: every state is where it was, and as reusable.
-    for (std::size_t index = 0; index < requests.size(); ++index)
-      requests[index]->impl_->state_reusable = reusable[index] != 0;
+    restore_reusable();
     throw;
   }
   if (steps.size() != requests.size())
