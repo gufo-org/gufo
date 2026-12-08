@@ -1947,13 +1947,8 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
   const int wave_tok = wave_id % WN;
   // Group row tiles for the narrow HC up projection. The tile grid's row
   // count is divisible by kRowGroup; every dot product keeps its K order.
-  // A row group spanning every row tile (the SSM output walk) already
-  // sweeps a token tile's rows back to back; it keeps the single 4,096-token
-  // group (smaller ones made that walk 8 % slower at 4,096 tokens).
   const RasterTile tile = GroupedRasterTile<BN>(
-      std::size_t{kRowGroup} * BM >= m
-          ? 4096U
-          : RasterGroupTokens(batch, m, k, kRawWeights ? 64 : 34));
+      RasterGroupTokens(batch, m, k, kRawWeights ? 64 : 34));
   const unsigned row_group = tile.row_tile / kRowGroup;
   const unsigned within =
       (tile.row_tile % kRowGroup) * tile.group_width + tile.group_tile;
