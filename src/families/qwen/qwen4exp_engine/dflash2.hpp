@@ -94,6 +94,7 @@ public:
     void* memory = nullptr;
     hipEvent_t stored = nullptr;
     std::size_t width = 0;
+    std::uint64_t graph_id = 0;
   };
 
   /// A cached context window (a continuation component): this header, then

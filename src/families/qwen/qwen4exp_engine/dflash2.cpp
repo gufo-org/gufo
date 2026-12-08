@@ -1,6 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
@@ -8,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
@@ -90,6 +92,39 @@ struct Dflash2::Impl {
   char* h_out = nullptr;
   std::size_t h_out_bytes = 0;
 
+  // Single-session Propose() HIP graph cache (Embed through DequantRows256).
+  struct ProposeKey {
+    std::uint64_t graph_id;
+    const void* st_k0;
+    const void* st_table;
+    int n;
+    int first;
+    int nsplits;
+    int table_count;
+    bool subset;
+    bool operator==(const ProposeKey&) const = default;
+  };
+  struct ProposeKeyHash {
+    std::size_t operator()(const ProposeKey& k) const noexcept {
+      std::size_t h = static_cast<std::size_t>(k.graph_id);
+      h ^= reinterpret_cast<std::uintptr_t>(k.st_k0) * 0x9e3779b97f4a7c15ULL;
+      h ^= reinterpret_cast<std::uintptr_t>(k.st_table) * 0xbf58476d1ce4e5b9ULL;
+      h ^= static_cast<std::size_t>(k.n) << 1;
+      h ^= static_cast<std::size_t>(k.first) << 8;
+      h ^= static_cast<std::size_t>(k.nsplits) << 20;
+      h ^= static_cast<std::size_t>(k.table_count) << 28;
+      h ^= static_cast<std::size_t>(k.subset);
+      return h;
+    }
+  };
+  mutable std::uint64_t next_state_id = 0;
+  std::unordered_map<ProposeKey, hipGraphExec_t, ProposeKeyHash> propose_graphs;
+  void ClearGraphs() noexcept {
+    for (auto& [k, g] : propose_graphs)
+      (void)hipGraphExecDestroy(g);
+    propose_graphs.clear();
+  }
+
   template<class T>
   T* Alloc(std::size_t n) {
     void* p = nullptr;
@@ -98,6 +133,7 @@ struct Dflash2::Impl {
     return static_cast<T*>(p);
   }
   ~Impl() {
+    ClearGraphs();
     if (upload) {
       std::string ignored;
       (void)upload->Finish(&ignored);
@@ -439,6 +475,7 @@ bool Dflash2::NewState(State* st, std::string* error) const {
   st->table_count = 0;
   st->memory = p;
   st->first = st->valid = st->pending = st->pending_end = 0;
+  st->graph_id = ++impl_->next_state_id;
   return true;
 }
 
@@ -606,71 +643,6 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
         "pos");
   const auto row = [](int g) { return static_cast<std::size_t>(g) * B; };
   const int rows = B * ns;
-  // Every matrix is a K-quant: each producer writes the int8 copy its
-  // consumer reads, no F16 copies.
-  d2::Embed(s, sh, D.target.token_embd, D.d_anchor, D.mask,
-            D.layer[0].attn_norm, D.x, D.h, nullptr, ns, D.eps, D.Kq());
-  for (int l = 0; l < kLayers; ++l) {
-    const auto& Y = D.layer[l];
-    // attention, wrapped in the attention convolution
-    D.Gemv(s, Y.aconv, sh.conv_coef(), E, D.h16, D.coef, rows, true, invariant);
-    d2::DynConv(s, sh, D.h, D.coef, Y.aconv_base, 0, nullptr, nullptr, rows,
-                D.Kq());
-    {
-      const Mat w[3] = {Y.wq, Y.wk, Y.wv};
-      const int m[3] = {sh.q(), sh.kv(), sh.kv()};
-      float* y[3] = {D.q, D.k, D.v};
-      D.Gemv(s, 3, w, m, E, D.a16, y, rows, true, invariant);
-    }
-    d2::QkNormRope(s, sh, D.q, D.k, Y.q_norm, Y.k_norm, D.d_pos, D.theta, D.eps,
-                   ns);
-    d2::AttnBatch ab{};
-    ab.count = ns;
-    for (int g = 0; g < ns; ++g) {
-      const State& st = *req[g].st;
-      d2::AttnArgs& aa = ab.a[g];
-      aa.q = D.q + row(g) * sh.q();
-      aa.k = D.k + row(g) * sh.kv();
-      aa.v = D.v + row(g) * sh.kv();
-      aa.kc = st.k[l];
-      aa.vc = st.v[l];
-      aa.cap = static_cast<int>(kRingRows);
-      aa.pos = D.d_pos + g;
-      // block row 0 sees keys within kWindow - 1 positions
-      aa.window = static_cast<int>(kWindow) - 1;
-      aa.first = static_cast<int>(st.first);
-      aa.ws = D.wsa + static_cast<std::size_t>(g) * AttnWs(sh);
-      aa.out16 = nullptr;
-      aa.kq = D.Kq();  // the wo input's int8 copy (session g's rows)
-      const int pos_i = static_cast<int>(req[g].pos);
-      const int lo = std::max(aa.first, std::max(0, pos_i - aa.window));
-      aa.nsplits = d2::AttnSplits(std::max(0, pos_i - lo) + B);
-      aa.row0 = static_cast<int>(row(g));
-      aa.causal = D.causal;
-    }
-    d2::Attn(s, sh, ab);
-    D.Gemv(s, Y.wo, E, sh.q(), D.o16, D.y, rows, true, invariant);
-    d2::ConvAddNorm(s, sh, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h,
-                    nullptr, rows, D.eps, D.Kq());
-    // MLP, wrapped in the MLP convolution
-    D.Gemv(s, Y.fconv, sh.conv_coef(), E, D.h16, D.coef, rows, true, invariant);
-    d2::DynConv(s, sh, D.h, D.coef, Y.fconv_base, 0, nullptr, nullptr, rows,
-                D.Kq());
-    {
-      const Mat w[2] = {Y.wg, Y.wu};
-      const int m[2] = {sh.ff, sh.ff};
-      float* y[2] = {D.g, D.u};
-      D.Gemv(s, 2, w, m, E, D.a16, y, rows, true, invariant);
-    }
-    d2::Swiglu(s, sh, D.g, D.u, nullptr, rows * sh.ff, D.Kq());
-    D.Gemv(s, Y.wd, E, sh.ff, D.a16, D.y, rows, true, invariant);
-    // the last norm writes F16 rows for the head (compacted below)
-    const bool last = l + 1 == kLayers;
-    d2::ConvAddNorm(s, sh, D.y, D.coef, Y.fconv_base, D.x,
-                    last ? D.out_norm : D.layer[l + 1].attn_norm, D.h,
-                    last ? D.h16 : nullptr, rows, D.eps,
-                    last ? d2::KqOut{} : D.Kq());
-  }
   // The head and the selector read only the rows proposals come from:
   // proposal j of session g comes from block row j + 1 (compacted).
   int off[S] = {};
@@ -679,56 +651,176 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     off[g] = hrows;
     hrows += req[g].n;
   }
-  const _Float16* hh = D.h16 + E;  // one session: rows 1..n of its block
-  if (ns > 1) {
-    for (int g = 0; g < ns; ++g)
-      if (req[g].n > 0)
-        Check(hipMemcpyAsync(D.hc16 + static_cast<std::size_t>(off[g]) * E,
-                             D.h16 + (row(g) + 1) * E,
-                             static_cast<std::size_t>(req[g].n) * E * 2,
-                             hipMemcpyDeviceToDevice, s),
-              "head rows");
-    hh = D.hc16;
-  }
-  // a shortlist from the draft-only Q2_K head, its exact Q8_0 logits, the
-  // best 16. The draft vocabulary shortlists the head's leading rows and
-  // adds its table's rows, exactly scored.
   bool subset = D.target.prefix > 0;
   for (int g = 0; g < ns; ++g)
     subset = subset && (req[g].n == 0 || req[g].subset);
-  {
-    const void* w = D.head2;
-    float* y = D.logits;
-    const int m = subset ? D.target.prefix : D.head_rows;
-    const int n = subset ? D.target.prefix : D.target.vocab;
-    d2::GemvK(s, 10, 1, &w, &m, E, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16,
-              false, invariant);
-    d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
-             d2::kShortlist);
-    d2::Rescore(s, sh, D.target.output, hh, D.cand_i, hrows, D.cand_x);
-    if (subset) {
-      d2::TableBatch tb{};
+
+  const auto run_body = [&]() {
+    // Every matrix is a K-quant: each producer writes the int8 copy its
+    // consumer reads, no F16 copies.
+    d2::Embed(s, sh, D.target.token_embd, D.d_anchor, D.mask,
+              D.layer[0].attn_norm, D.x, D.h, nullptr, ns, D.eps, D.Kq());
+    for (int l = 0; l < kLayers; ++l) {
+      const auto& Y = D.layer[l];
+      // attention, wrapped in the attention convolution
+      D.Gemv(s, Y.aconv, sh.conv_coef(), E, D.h16, D.coef, rows, true,
+             invariant);
+      d2::DynConv(s, sh, D.h, D.coef, Y.aconv_base, 0, nullptr, nullptr, rows,
+                  D.Kq());
+      {
+        const Mat w[3] = {Y.wq, Y.wk, Y.wv};
+        const int m[3] = {sh.q(), sh.kv(), sh.kv()};
+        float* y[3] = {D.q, D.k, D.v};
+        D.Gemv(s, 3, w, m, E, D.a16, y, rows, true, invariant);
+      }
+      d2::QkNormRope(s, sh, D.q, D.k, Y.q_norm, Y.k_norm, D.d_pos, D.theta,
+                     D.eps, ns);
+      d2::AttnBatch ab{};
+      ab.count = ns;
+      for (int g = 0; g < ns; ++g) {
+        const State& st = *req[g].st;
+        d2::AttnArgs& aa = ab.a[g];
+        aa.q = D.q + row(g) * sh.q();
+        aa.k = D.k + row(g) * sh.kv();
+        aa.v = D.v + row(g) * sh.kv();
+        aa.kc = st.k[l];
+        aa.vc = st.v[l];
+        aa.cap = static_cast<int>(kRingRows);
+        aa.pos = D.d_pos + g;
+        // block row 0 sees keys within kWindow - 1 positions
+        aa.window = static_cast<int>(kWindow) - 1;
+        aa.first = static_cast<int>(st.first);
+        aa.ws = D.wsa + static_cast<std::size_t>(g) * AttnWs(sh);
+        aa.out16 = nullptr;
+        aa.kq = D.Kq();  // the wo input's int8 copy (session g's rows)
+        const int pos_i = static_cast<int>(req[g].pos);
+        const int lo = std::max(aa.first, std::max(0, pos_i - aa.window));
+        aa.nsplits = d2::AttnSplits(std::max(0, pos_i - lo) + B);
+        aa.row0 = static_cast<int>(row(g));
+        aa.causal = D.causal;
+      }
+      d2::Attn(s, sh, ab);
+      D.Gemv(s, Y.wo, E, sh.q(), D.o16, D.y, rows, true, invariant);
+      d2::ConvAddNorm(s, sh, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h,
+                      nullptr, rows, D.eps, D.Kq());
+      // MLP, wrapped in the MLP convolution
+      D.Gemv(s, Y.fconv, sh.conv_coef(), E, D.h16, D.coef, rows, true,
+             invariant);
+      d2::DynConv(s, sh, D.h, D.coef, Y.fconv_base, 0, nullptr, nullptr, rows,
+                  D.Kq());
+      {
+        const Mat w[2] = {Y.wg, Y.wu};
+        const int m[2] = {sh.ff, sh.ff};
+        float* y[2] = {D.g, D.u};
+        D.Gemv(s, 2, w, m, E, D.a16, y, rows, true, invariant);
+      }
+      d2::Swiglu(s, sh, D.g, D.u, nullptr, rows * sh.ff, D.Kq());
+      D.Gemv(s, Y.wd, E, sh.ff, D.a16, D.y, rows, true, invariant);
+      // the last norm writes F16 rows for the head (compacted below)
+      const bool last = l + 1 == kLayers;
+      d2::ConvAddNorm(s, sh, D.y, D.coef, Y.fconv_base, D.x,
+                      last ? D.out_norm : D.layer[l + 1].attn_norm, D.h,
+                      last ? D.h16 : nullptr, rows, D.eps,
+                      last ? d2::KqOut{} : D.Kq());
+    }
+    const _Float16* hh = D.h16 + E;  // one session: rows 1..n of its block
+    if (ns > 1) {
       for (int g = 0; g < ns; ++g)
         if (req[g].n > 0)
-          tb.seq[tb.count++] = {
-              .ids = req[g].st->table,
-              .count = static_cast<int>(req[g].st->table_count),
-              .row0 = off[g],
-              .rows = req[g].n};
-      d2::RescoreTable(s, sh, D.target.output, hh, tb, D.tab_x);
-      d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows, D.tk_vals,
-                           D.tk_ids);
-    } else {
-      d2::Top16OfList(s, D.cand_x, D.cand_i, hrows, D.tk_vals, D.tk_ids);
+          Check(hipMemcpyAsync(D.hc16 + static_cast<std::size_t>(off[g]) * E,
+                               D.h16 + (row(g) + 1) * E,
+                               static_cast<std::size_t>(req[g].n) * E * 2,
+                               hipMemcpyDeviceToDevice, s),
+                "head rows");
+      hh = D.hc16;
     }
+    // a shortlist from the draft-only Q2_K head, its exact Q8_0 logits, the
+    // best 16. The draft vocabulary shortlists the head's leading rows and
+    // adds its table's rows, exactly scored.
+    {
+      const void* w = D.head2;
+      float* y = D.logits;
+      const int m = subset ? D.target.prefix : D.head_rows;
+      const int n = subset ? D.target.prefix : D.target.vocab;
+      d2::GemvK(s, 10, 1, &w, &m, E, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16,
+                false, invariant);
+      d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
+               d2::kShortlist);
+      d2::Rescore(s, sh, D.target.output, hh, D.cand_i, hrows, D.cand_x);
+      if (subset) {
+        d2::TableBatch tb{};
+        for (int g = 0; g < ns; ++g)
+          if (req[g].n > 0)
+            tb.seq[tb.count++] = {
+                .ids = req[g].st->table,
+                .count = static_cast<int>(req[g].st->table_count),
+                .row0 = off[g],
+                .rows = req[g].n};
+        d2::RescoreTable(s, sh, D.target.output, hh, tb, D.tab_x);
+        d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows,
+                             D.tk_vals, D.tk_ids);
+      } else {
+        d2::Top16OfList(s, D.cand_x, D.cand_i, hrows, D.tk_vals, D.tk_ids);
+      }
+    }
+    // the selector's GEMV reads the Q2_K head's int8 copy of the rows
+    D.Gemv(s, D.sel_hidden, d2::kRank, E, hh, D.hid, hrows, true, invariant);
+    d2::DequantRows256(s, D.scb.type, D.scb.w, D.tk_ids, hrows * d2::kTopK,
+                       D.succ_f);
+    d2::DequantRows256(s, D.pcb.type, D.pcb.w, D.tk_ids, hrows * d2::kTopK,
+                       D.pred_f);
+    d2::DequantRows256(s, D.pcb.type, D.pcb.w, D.d_anchor, ns, D.panc_f);
+  };
+
+  if (ns == 1) {
+    const State& st = *req[0].st;
+    const int pos_i = static_cast<int>(req[0].pos);
+    const int first_i = static_cast<int>(st.first);
+    const int lo =
+        std::max(first_i, std::max(0, pos_i - (static_cast<int>(kWindow) - 1)));
+    const int nsplits = d2::AttnSplits(std::max(0, pos_i - lo) + B);
+    const Impl::ProposeKey key{st.graph_id,
+                               st.k[0],
+                               subset ? st.table : nullptr,
+                               req[0].n,
+                               first_i,
+                               nsplits,
+                               subset ? static_cast<int>(st.table_count) : -1,
+                               subset};
+    auto it = D.propose_graphs.find(key);
+    if (it == D.propose_graphs.end()) {
+      if (D.propose_graphs.size() >= 32)
+        D.ClearGraphs();
+      hipGraph_t graph = nullptr;
+      if (hipStreamBeginCapture(s, hipStreamCaptureModeThreadLocal) ==
+          hipSuccess) {
+        try {
+          run_body();
+        } catch (...) {
+          (void)hipStreamEndCapture(s, &graph);
+          if (graph != nullptr)
+            (void)hipGraphDestroy(graph);
+          throw;
+        }
+        if (hipStreamEndCapture(s, &graph) == hipSuccess && graph != nullptr) {
+          hipGraphExec_t exec = nullptr;
+          if (hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0) ==
+                  hipSuccess &&
+              exec != nullptr) {
+            it = D.propose_graphs.emplace(key, exec).first;
+          }
+          (void)hipGraphDestroy(graph);
+        }
+      }
+    }
+    if (it != D.propose_graphs.end()) {
+      Check(hipGraphLaunch(it->second, s), "propose graph launch");
+    } else {
+      run_body();
+    }
+  } else {
+    run_body();
   }
-  // the selector's GEMV reads the Q2_K head's int8 copy of the rows
-  D.Gemv(s, D.sel_hidden, d2::kRank, E, hh, D.hid, hrows, true, invariant);
-  d2::DequantRows256(s, D.scb.type, D.scb.w, D.tk_ids, hrows * d2::kTopK,
-                     D.succ_f);
-  d2::DequantRows256(s, D.pcb.type, D.pcb.w, D.tk_ids, hrows * d2::kTopK,
-                     D.pred_f);
-  d2::DequantRows256(s, D.pcb.type, D.pcb.w, D.d_anchor, ns, D.panc_f);
   d2::SelectBatch sb{};
   sb.count = 0;
   for (int g = 0; g < ns; ++g) {
