@@ -134,9 +134,10 @@ public:
                                           const PrefillYield& yield = {});
     /// The chunk a shared prefill pass would feed this request, or 0 when it
     /// cannot join one: prefill finished, a pending decode token, a
-    /// checkpoint or prompt-snapshot boundary inside the chunk, or a runner
-    /// without batched prefill. A shared pass cannot capture those in place
-    /// or yield between layer groups.
+    /// checkpoint inside the chunk or at its end, or a runner without
+    /// batched prefill. A shared pass cannot capture those in place or yield
+    /// between layer groups. A prompt-snapshot target inside the chunk does
+    /// not stop it; the shared pass skips that capture.
     [[nodiscard]] std::size_t BatchPrefillChunk(
         std::size_t max_input_tokens) const;
     [[nodiscard]] TextDecodeSelection SelectNext();

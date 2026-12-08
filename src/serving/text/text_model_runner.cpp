@@ -1226,11 +1226,13 @@ std::size_t TextRunnerPool::Request::BatchPrefillChunk(
     return 0;
   const auto end = impl.prefill_offset + max_input_tokens;
   // An intermediate checkpoint would have to be captured in place, which a
-  // shared pass does not do: such a request runs its own chunk. The prompt's
+  // shared pass does not do: such a request runs its own chunk. So does one
+  // whose chunk ends on a checkpoint, which Prefill captures after its pass
+  // and the shared pass would skip. The prompt's
   // own snapshot target does not end a shared chunk: the pass cannot capture
   // there either, and stopping just short of the prompt to capture it costs a
   // whole further pass of weight reads for the last few tokens.
-  if (!impl.checkpoints.empty() && impl.checkpoints.front() < end)
+  if (!impl.checkpoints.empty() && impl.checkpoints.front() <= end)
     return 0;
   return end - impl.prefill_offset;
 }
