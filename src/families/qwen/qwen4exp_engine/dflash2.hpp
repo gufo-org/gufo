@@ -134,7 +134,8 @@ public:
   /// masses, summing to 2^24) comes back for rejection sampling. `subset`:
   /// the candidates come from the draft vocabulary (Target::prefix and the
   /// session's table) instead of the whole head; a batch scores the whole
-  /// head unless every request may take the subset. `top` is each
+  /// head unless every request may take the subset (a sampled request shares
+  /// a batch only with requests of its own `subset`). `top` is each
   /// position's largest candidate probability, fixed before its draw: a
   /// sampled width may depend on it but not on `confidence` (the drawn
   /// token's), or the verified tokens stop following the target.
@@ -222,6 +223,8 @@ public:
   /// State::restore); a no-op without one.
   void Rebuild(hipStream_t s, State& st);
   /// One block per request (1..kMaxSessions), then waits for the stream.
+  /// With a sampled request in the batch every request gets the drafts it
+  /// gets alone, bit for bit (given the `subset` rule above).
   void Propose(hipStream_t s, std::span<Request> req);
 
 private:

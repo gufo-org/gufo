@@ -1,6 +1,6 @@
 # Qwen4 35B-A3B experiments
 
-As of December 7, 2026.
+As of December 8, 2026.
 
 | Change | Outcome |
 | --- | --- |
@@ -47,6 +47,7 @@ As of December 7, 2026.
 | BF16 PLE key/value on the 16-step one-token SmallGemm path | Rejected: Q4 tg +0.2%, UD-Q8_K_XL −0.4% (key only as well); bit-identical |
 | Wide prefill residual kept as BF16 between the combines (Loom's layout; `ModelTraits::bf16_prefill_residual`, Qwen4 only) | **Retained**: pp2048 3643 -> 3720 (+2.1%), pp8192 +2.1%, pp32768 +2.0%; UD-Q8_K_XL pp2048 2841 -> 2880. Against llama.cpp 1.1.1 on the CPU (10,230 rows): mean KL 0.016435 -> 0.016269, paired 95% interval [-0.00071, +0.00039]; NLL -0.0003 [-0.0036, +0.0030]; same top 94.77% -> 94.55%. `--validate-prefill 2048` rmse Q4 0.527 -> 0.442, UD-Q8_K_XL 0.609 -> 0.480. Flash-Next rmse rose 0.252 -> 0.282 with it, so Flash-Next keeps F32 |
 | DFlash2 prompt injection: only the drafter ring's last 2,112 rows, 64 rows per GEMV launch (eight-wave Q4_K tiles that round each row as an 8-row launch) | **Retained**: served 8K prefill with the drafter 3326 -> 3354 tok/s; drafts, acceptance and text identical on 25 single-session requests |
+| Sampled sessions share one DFlash2 drafter pass (row-invariant Q4_K, Q6_K and Q2_K launches) instead of drafting alone | **Retained**: every row rounds as in its session's own pass, so seeded requests replay the same text at 1-8 users. Sampled, thinking on: UD-Q4_K_XL C8 170.7 -> 183.0 tok/s, C4 157.0 -> 166.3; `Q8_0` C8 155.9 -> 165.3; C1 and greedy C8 unchanged. Drafter kernels 13.0 -> 5.3 ms per C8 round |
 | Load-ahead of the SSM projection GEMM's B fragments (lo/hi halves rotated, `sched_barrier`) | Rejected: pp −3.5%; without the barriers the compiler restores the original schedule |
 | F16 GEMM route for every Q8_0 projection of 512+ rows (shared expert, K/V) | Rejected: pp8192 −1.0%, pp32768 −0.6% |
 | One Q6_K head launch per 16–32 verification rows instead of one per 8 (bit-identical) | Rejected: C8 DFlash2 248 -> 243 tok/s; past eight inputs the head is bound by input loads |

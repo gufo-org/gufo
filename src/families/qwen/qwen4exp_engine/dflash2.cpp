@@ -588,9 +588,13 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
   if (ns < 1 || ns > kMaxSessions)
     throw std::runtime_error("dflash2: bad proposal batch");
   int nmax = 0;
+  // A sampled session's drafts decide its text: with one in the batch every
+  // row rounds as when its session drafts alone.
+  bool invariant = false;
   for (int g = 0; g < ns; ++g) {
     req[g].n = std::clamp(req[g].n, 0, kMaxDraft);
     nmax = std::max(nmax, req[g].n);
+    invariant = invariant || (ns > 1 && req[g].sampled);
     D.h_in[g] = req[g].anchor;
     D.h_in[S + g] = static_cast<int>(req[g].pos);
   }
@@ -609,14 +613,14 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
   for (int l = 0; l < kLayers; ++l) {
     const auto& Y = D.layer[l];
     // attention, wrapped in the attention convolution
-    D.Gemv(s, Y.aconv, sh.conv_coef(), E, D.h16, D.coef, rows, true);
+    D.Gemv(s, Y.aconv, sh.conv_coef(), E, D.h16, D.coef, rows, true, invariant);
     d2::DynConv(s, sh, D.h, D.coef, Y.aconv_base, 0, nullptr, nullptr, rows,
                 D.Kq());
     {
       const Mat w[3] = {Y.wq, Y.wk, Y.wv};
       const int m[3] = {sh.q(), sh.kv(), sh.kv()};
       float* y[3] = {D.q, D.k, D.v};
-      D.Gemv(s, 3, w, m, E, D.a16, y, rows, true);
+      D.Gemv(s, 3, w, m, E, D.a16, y, rows, true, invariant);
     }
     d2::QkNormRope(s, sh, D.q, D.k, Y.q_norm, Y.k_norm, D.d_pos, D.theta, D.eps,
                    ns);
@@ -645,21 +649,21 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
       aa.causal = D.causal;
     }
     d2::Attn(s, sh, ab);
-    D.Gemv(s, Y.wo, E, sh.q(), D.o16, D.y, rows, true);
+    D.Gemv(s, Y.wo, E, sh.q(), D.o16, D.y, rows, true, invariant);
     d2::ConvAddNorm(s, sh, D.y, D.coef, Y.aconv_base, D.x, Y.ffn_norm, D.h,
                     nullptr, rows, D.eps, D.Kq());
     // MLP, wrapped in the MLP convolution
-    D.Gemv(s, Y.fconv, sh.conv_coef(), E, D.h16, D.coef, rows, true);
+    D.Gemv(s, Y.fconv, sh.conv_coef(), E, D.h16, D.coef, rows, true, invariant);
     d2::DynConv(s, sh, D.h, D.coef, Y.fconv_base, 0, nullptr, nullptr, rows,
                 D.Kq());
     {
       const Mat w[2] = {Y.wg, Y.wu};
       const int m[2] = {sh.ff, sh.ff};
       float* y[2] = {D.g, D.u};
-      D.Gemv(s, 2, w, m, E, D.a16, y, rows, true);
+      D.Gemv(s, 2, w, m, E, D.a16, y, rows, true, invariant);
     }
     d2::Swiglu(s, sh, D.g, D.u, nullptr, rows * sh.ff, D.Kq());
-    D.Gemv(s, Y.wd, E, sh.ff, D.a16, D.y, rows, true);
+    D.Gemv(s, Y.wd, E, sh.ff, D.a16, D.y, rows, true, invariant);
     // the last norm writes F16 rows for the head (compacted below)
     const bool last = l + 1 == kLayers;
     d2::ConvAddNorm(s, sh, D.y, D.coef, Y.fconv_base, D.x,
@@ -697,7 +701,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     float* y = D.logits;
     const int m = subset ? D.target.prefix : D.head_rows;
     const int n = subset ? D.target.prefix : D.target.vocab;
-    d2::GemvK(s, 10, 1, &w, &m, E, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16);
+    d2::GemvK(s, 10, 1, &w, &m, E, hh, &y, hrows, D.qa, D.qs, D.xs, D.xs16,
+              false, invariant);
     d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
              d2::kShortlist);
     d2::Rescore(s, sh, D.target.output, hh, D.cand_i, hrows, D.cand_x);
@@ -718,7 +723,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
     }
   }
   // the selector's GEMV reads the Q2_K head's int8 copy of the rows
-  D.Gemv(s, D.sel_hidden, d2::kRank, E, hh, D.hid, hrows, true);
+  D.Gemv(s, D.sel_hidden, d2::kRank, E, hh, D.hid, hrows, true, invariant);
   d2::DequantRows256(s, D.scb.type, D.scb.w, D.tk_ids, hrows * d2::kTopK,
                      D.succ_f);
   d2::DequantRows256(s, D.pcb.type, D.pcb.w, D.tk_ids, hrows * d2::kTopK,

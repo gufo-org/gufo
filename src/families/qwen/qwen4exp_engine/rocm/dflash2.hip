@@ -1256,6 +1256,17 @@ __device__ __forceinline__ v4i q2_scaled(v4i x, int sc) {
   const v8u16 m = (unsigned short)sc;
   return __builtin_bit_cast(v4i, __builtin_bit_cast(v8u16, x) * m);
 }
+// acc + d * sa * c - m0 * xa - m1 * xb with its rounding spelled out:
+// -ffast-math reorders the sum differently in each instance, and a row must
+// round alike in narrow and row-invariant launches.
+__device__ __forceinline__ float q2_add(float acc, float d, float sa, int c,
+                                        float m0, float xa, float m1,
+                                        float xb) {
+#pragma clang fp reassociate(off) contract(off)
+  const float ds = d * sa;
+  acc = __builtin_fmaf(ds, (float)c, acc);
+  return __builtin_fmaf(-m1, xb, __builtin_fmaf(-m0, xa, acc));
+}
 template<int NW, int NTILES, int MAX_I>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q2k(Q4kSet set, int K, const v4i* __restrict__ qa,
@@ -1308,7 +1319,7 @@ __global__ void __launch_bounds__(NW * 32)
         row_vals<MAX_I>(xs16, 2 * tb + 1, half, xb);
 #pragma unroll
         for (int i = 0; i < MAX_I; ++i)
-          acc[t][i] += d * sa[i] * (float)c[i] - (m0 * xa[i] + m1 * xb[i]);
+          acc[t][i] = q2_add(acc[t][i], d, sa[i], c[i], m0, xa[i], m1, xb[i]);
       }
     }
   }
@@ -1407,7 +1418,7 @@ __global__ void __launch_bounds__(NW * 32)
                                                        false);
 #pragma unroll
         for (int i = 0; i < MAX_I; ++i)
-          acc[t][i] += d * sa[i] * (float)c[i] - (m0 * xa[i] + m1 * xb[i]);
+          acc[t][i] = q2_add(acc[t][i], d, sa[i], c[i], m0, xa[i], m1, xb[i]);
       }
     }
   }
@@ -2017,9 +2028,12 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
         set.blocks[i] /= Q2MT;
       k_gemv_q2k_mt<Q2NW, Q2MT, 4>
           <<<blocks / Q2MT, Q2NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
-    } else if (nrows <= 8)
-      k_gemv_q2k<Q2NW, 1, 4>
-          <<<blocks, Q2NW * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+    } else if (nrows <= 8 || row_invariant)
+      // four waves at every width: two would sum a row in another order
+      LaunchRows<Q2NW>(nrows, [&]<int W, int T, int I>() {
+        k_gemv_q2k<W, T, I>
+            <<<blocks, W * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
+      });
     else if (nrows <= 16)
       k_gemv_q2k<Q2NWB, 1, 8>
           <<<blocks, Q2NWB * 32, 0, s>>>(set, k, qap, qs, xs16, nrows);
