@@ -112,6 +112,6 @@ one URL.
 As of September 20, 2026, on Strix Halo, CustomVoice speaks at up to **2.54×
 real time** and starts playing after **201 ms**; `gufo serve tts --npu` runs
 every variant on the XDNA NPU and four CPU threads with the GPU off, at about
-1.5× real time (December 8, 2026). See
+1.5× real time (1.7B Base, December 8, 2026). See
 the [benchmarks](../internal/models/qwen3-tts/BENCHMARKS.md#npu) and the
 [quality report](../internal/models/qwen3-tts/QUALITY.md).

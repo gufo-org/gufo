@@ -127,5 +127,6 @@ English texts and one Korean, two seeds each) over three alternating rounds:
 
 The four predictor threads spin while a frame's predictor runs (about 9 ms of
 each 80 ms frame) and sleep between frames; that is the added CPU time. With
-32 busy processes beside the server, the NPU predictor ran at 0.47x real time.
+32 busy processes beside the server, the NPU predictor ran at 0.47x real time
+and the CPU predictor at 0.58x, using 1.65 CPU seconds per audio second.
 See [the NPU notes](../../npu.md).
