@@ -58,6 +58,27 @@ typedef void (*GufoHttpHandlerFn)(void* context,
    and after each request. May be NULL. */
 typedef int (*GufoHttpDeviceLostFn)(void* context);
 
+/* Largest health reply a GufoHttpLivenessFn can write. The transport sizes its
+   buffer with this and the application refuses to answer rather than truncate,
+   so the two numbers must move together: the Rust side mirrors it as
+   LIVENESS_REPLY_MAX in src/protocol/http_server/src/connection.rs. Today's
+   largest reply - the device-lost 503 with its CORS headers - needs well under
+   a third of it. */
+#define GUFO_HTTP_LIVENESS_REPLY_MAX 1024
+
+/* Writes the whole health answer - status line, the application's shared
+   response headers, Content-Length, Connection: close and body - into `buf`
+   and returns its length. Called from the transport when the connection budget
+   is spent, so no request slot exists: it reaches scheduler state only - an
+   atomic load behind a short shared_ptr snapshot lock - and never a queue, a
+   batch or a device call, which is what keeps it from taking work past the
+   budget. Returns 0 having written nothing when no answer could be produced,
+   and the transport then closes the connection unanswered. A NULL callback is
+   the ordinary refusal instead, byte-identical: it is the absence of an
+   application, not a failure to answer. */
+typedef size_t (*GufoHttpLivenessFn)(void* context, uint8_t* buf,
+                                     size_t buf_len);
+
 /* Called on the request's handler thread once a WebSocket upgrade completes,
    from within gufo_http_respond_websocket. */
 typedef void (*GufoWsHandlerFn)(void* context, GufoWsSession* session);
@@ -76,6 +97,12 @@ typedef struct GufoHttpServerConfig {
   void* handler_context;
   GufoHttpDeviceLostFn device_lost;
   void* device_lost_context;
+  /* Answers a health poll that arrives with the connection budget spent.
+     Appended last and mirrored field-for-field, in order, by the #[repr(C)]
+     GufoHttpServerConfig in src/protocol/http_server/src/lib.rs: the two
+     declarations must change together. */
+  GufoHttpLivenessFn liveness;
+  void* liveness_context;
 } GufoHttpServerConfig;
 
 /* Returns 1 if host is a valid numeric IPv4 or IPv6 literal (with optional
