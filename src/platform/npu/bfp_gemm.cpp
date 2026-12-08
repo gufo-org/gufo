@@ -620,8 +620,9 @@ struct BfpGemm::Impl {
 
   // Copies the jobs' output tiles into their calls' rows: one work item per
   // (job, column, tile) and block of 64 rows, read in place (host_only
-  // buffers are cached host memory). Each item first invalidates the rows it
-  // reads, so the workers share that cost and unused rows add none.
+  // buffers are cached host memory). Only rows that are read get invalidated:
+  // by the items themselves, so the workers share that cost, or up front where
+  // a buffer takes one sync at a time.
   void Unpack(const Mode& md, Lane& lane, const Dispatch& d,
               std::span<const Call> calls,
               const std::vector<Matrix>& resolved) {
@@ -631,6 +632,14 @@ struct BfpGemm::Impl {
       int col, tile, r0, r1;
     };
     std::vector<Item> items;
+    // The bf16 offset of row `row` of a job's tile; a row has 128 outputs.
+    const auto offset = [&](const Job& j, int col, int tile, int row) {
+      return j.c_words * 2 +
+             ((std::size_t(col) * std::size_t(j.Tiles()) + std::size_t(tile)) *
+                  kBand +
+              std::size_t(row)) *
+                 128;
+    };
     for (const Job& j : d.jobs) {
       const Block& b = d.blocks[j.block];
       for (int col = 0; col < 8; ++col)
@@ -643,6 +652,9 @@ struct BfpGemm::Impl {
           if (n0 >= resolved[src.call].n)
             continue;
           const int rows = src.nr;
+          if constexpr (!Buffer::kConcurrentSync)
+            lane.c.FromDevice(offset(j, col, t, 0) * 2,
+                              std::size_t(rows) * 256);
           for (int r0 = 0; r0 < rows; r0 += 64)
             items.push_back({&j, col, t, r0, std::min(rows, r0 + 64)});
         }
@@ -661,20 +673,17 @@ struct BfpGemm::Impl {
         const Call& call = calls[src.call];
         const int n = resolved[src.call].n;
         const int w = std::min(128, n - n0);
-        const std::uint16_t* p =
-            base + j.c_words * 2 +
-            ((std::size_t(it.col) * std::size_t(j.Tiles()) +
-              std::size_t(it.tile)) *
-                 kBand +
-             std::size_t(it.r0)) *
-                128;
+        const std::size_t at = offset(j, it.col, it.tile, it.r0);
+        const std::uint16_t* p = base + at;
         const std::size_t rows = std::size_t(it.r1 - it.r0);
-        try {
-          lane.c.FromDevice(std::size_t(p - base) * 2, rows * 256);
-        } catch (...) {
-          std::lock_guard lock(error_mutex);
-          error = std::current_exception();
-          return;
+        if constexpr (Buffer::kConcurrentSync) {
+          try {
+            lane.c.FromDevice(at * 2, rows * 256);
+          } catch (...) {
+            std::lock_guard lock(error_mutex);
+            error = std::current_exception();
+            return;
+          }
         }
         if (call.epilogue) {
           (*call.epilogue)(src.r0 + it.r0, int(rows), n0, w, p);

@@ -177,6 +177,35 @@ int Run(int argc, char** argv) {
     if (!(worst < 2e-2))
       ++failures;
   }
+  // A new input for every product: an output row the CPU still has cached from
+  // the product before shows up as a difference. Repeated inputs would hide it.
+  for (const Shape s : {Shape{1024, 768, 100}, Shape{4096, 1024, 163},
+                        Shape{3072, 768, 700}, Shape{4096, 1024, 1024}}) {
+    std::vector<float> w(std::size_t(s.n) * s.k);
+    for (float& v : w)
+      v = normal(rng) * 0.05f;
+    const int id = gemm.Upload(s.n, s.k, w);
+    std::vector<std::vector<float>> xs(3), first(3);
+    for (auto& x : xs) {
+      x.resize(std::size_t(s.rows) * s.k);
+      for (float& v : x)
+        v = normal(rng);
+    }
+    std::vector<float> y(std::size_t(s.rows) * s.n);
+    const int products = 90;
+    int different = 0;
+    for (int i = 0; i < products; ++i) {
+      gemm.Run(id, xs[i % 3].data(), s.rows, y.data());
+      if (i < 3)
+        first[i] = y;
+      else if (y != first[i % 3])
+        ++different;
+    }
+    std::printf("n %d k %d rows %d, changing inputs: %d of %d differ\n", s.n,
+                s.k, s.rows, different, products - 3);
+    if (different)
+      ++failures;
+  }
   // Switching programs: 128-row bands for short calls, 512-row bands for
   // long ones, alternately.
   {
