@@ -32,11 +32,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/provider_options.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/expert_store.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/streaming_options.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/platform/os/mapped_file.hpp"
