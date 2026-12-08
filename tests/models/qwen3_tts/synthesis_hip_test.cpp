@@ -213,6 +213,54 @@ int main(int argc, char** argv) {
       assert(c8_results[i].samples == c1_refs[i].samples);
     }
   }
+
+  // A request cancelled while every slot is busy must end at once instead of
+  // waiting for a slot. Its cancellation check runs only on its own thread.
+  {
+    std::array<tts::SynthesisResult, kBatchCount> busy_results;
+    std::array<std::string, kBatchCount> busy_errors;
+    std::array<tts::SynthesisRequest, kBatchCount> busy_reqs = batch_reqs;
+    std::atomic<std::size_t> busy_done{0};
+    std::vector<std::thread> busy;
+    for (std::size_t i = 0; i < kBatchCount; ++i) {
+      busy_reqs[i].on_audio = {};
+      busy_reqs[i].max_new_tokens = 48;
+      busy.emplace_back([&, i] {
+        (void)runtime->Generate(busy_reqs[i], {}, &busy_results[i],
+                                &busy_errors[i]);
+        busy_done.fetch_add(1);
+      });
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    std::atomic<bool> cancel{false};
+    std::atomic<bool> checked_elsewhere{false};
+    tts::SynthesisResult queued_result;
+    std::string queued_error;
+    std::thread queued([&] {
+      const auto owner = std::this_thread::get_id();
+      const bool ok = runtime->Generate(
+          request,
+          [&, owner] {
+            if (std::this_thread::get_id() != owner)
+              checked_elsewhere = true;
+            return cancel.load();
+          },
+          &queued_result, &queued_error);
+      assert(!ok && queued_result.codes.empty());
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    cancel = true;
+    queued.join();
+    const std::size_t finished_first = busy_done.load();
+    for (auto& t : busy)
+      t.join();
+    if (finished_first != 0)
+      std::cerr << "queued cancel waited for " << finished_first
+                << " busy request(s)\n";
+    assert(finished_first == 0);
+    assert(!checked_elsewhere);
+  }
+
   std::cout
       << "PASS synthesis replay/stream/cancel/batched-c8 frames="
       << buffered.codes.size() / 16 << " buffered_ms="

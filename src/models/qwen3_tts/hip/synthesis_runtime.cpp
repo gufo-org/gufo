@@ -569,20 +569,22 @@ private:
   struct BatchJob {
     const SynthesisRequest* request{nullptr};
     PromptTokens tokens;
-    CancellationCheck is_cancelled;
     SynthesisResult* result{nullptr};
 
     std::mutex mutex;
     std::condition_variable cv;
     std::deque<std::vector<float>> ready_chunks;
     std::atomic<bool> stream_aborted{false};
+    // Set by the caller's thread, which alone runs the request's cancellation
+    // check: the check may read state the caller's audio callback writes.
+    std::atomic<bool> cancel_requested{false};
     std::string error;
     bool ok{false};
     bool done{false};
 
     [[nodiscard]] bool Cancelled() const {
       return stream_aborted.load(std::memory_order_acquire) ||
-             (is_cancelled && is_cancelled());
+             cancel_requested.load(std::memory_order_acquire);
     }
 
     void PushChunk(std::vector<float> samples) {
@@ -596,6 +598,9 @@ private:
     void FinishOk() {
       {
         std::lock_guard<std::mutex> lock(mutex);
+        if (done) {
+          return;
+        }
         ok = true;
         done = true;
       }
@@ -605,6 +610,9 @@ private:
     void FinishError(std::string message) {
       {
         std::lock_guard<std::mutex> lock(mutex);
+        if (done) {
+          return;
+        }
         error = std::move(message);
         ok = false;
         done = true;
@@ -637,7 +645,6 @@ private:
     auto job = std::make_shared<BatchJob>();
     job->request = &request;
     job->tokens = std::move(tokens);
-    job->is_cancelled = is_cancelled;
     job->result = result;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -671,8 +678,24 @@ private:
           result->sample_count += samples.size();
         }
       }
-      if (is_cancelled && is_cancelled()) {
-        queue_cv_.notify_one();
+      if (!finished && is_cancelled && is_cancelled()) {
+        job->cancel_requested.store(true, std::memory_order_release);
+        // A job still waiting for a slot ends here instead of waiting for
+        // one to free up.
+        bool dequeued = false;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          const auto queued =
+              std::find(pending_jobs_.begin(), pending_jobs_.end(), job);
+          if (queued != pending_jobs_.end()) {
+            pending_jobs_.erase(queued);
+            dequeued = true;
+          }
+        }
+        if (dequeued) {
+          job->FinishError("Qwen3-TTS native generation cancelled");
+        }
+        continue;
       }
       if (finished) {
         if (!job->stream_aborted.load(std::memory_order_acquire) &&
