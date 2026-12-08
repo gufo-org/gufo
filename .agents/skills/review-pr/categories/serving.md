@@ -38,6 +38,15 @@ The functional suites need a model.
   (`$ref`, `anyOf`, `allOf`, `Conjoin`) needs a memo or work budget, not only
   a depth cap. Ask for a repro table of input size against time (#1387, #1388,
   #1439, #1663). Measure what grammar-forced bans cost decode (#1440).
+- **Scheduler contracts.**
+  - The policy sizes prefill passes so decoders wait no longer than
+    `kTargetDecoderWait` (`src/runtime/sched/policy.hpp`). A change that
+    widens a pass after the policy sized it must keep that bound. Measure the
+    maximum decoder gap on main and the PR (#1776).
+  - A new kind of pass must not feed `PrefillRate` with times that mean
+    something else (#1776).
+  - Grouping or batching requests needs the serial-against-concurrent greedy
+    check in [SKILL.md](../SKILL.md#validation).
 - **Lifecycle.**
   - Stream headers commit at admission or after a queue bound, never after
     the first token (#406).
@@ -72,10 +81,14 @@ The functional suites need a model.
     (#393).
 - **Agent loops.** Replay with `tests/functional/pi_agent.py` (cases `edit`
   and `literal-protocol`), keep the sessions and read the tool results (#257,
-  #400).
-- **Rust parser changes.** Split fuzzing (every two-piece split and byte by
-  byte, base against PR) and the exhaustive mode of the parse test (#1380,
-  #1584).
+  #400). It needs the `pi` agent installed; otherwise list it under "Not
+  run".
+- **Generation parser changes** (`src/serving/text/generation_parse`, which
+  parses model output into reasoning and tool calls): split fuzzing (every
+  two-piece split and byte by byte, base against PR) and
+  `generation_parse_test --exhaustive` (#1380, #1584). Request parsers
+  (`src/protocol/*_request`) need differential and hostile-body tests instead;
+  see formats.md.
 
 ## Common rejections
 

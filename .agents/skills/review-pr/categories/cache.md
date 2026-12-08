@@ -3,7 +3,8 @@
 This covers the prompt and KV cache, the RAM and disk tiers, checkpoints,
 continuation adapters, retention, state memory, host and GTT budgets, and
 allocators. Cache PRs had the most review rounds of any category; #509 took
-five. Default to [deep mode](../SKILL.md#deep-mode) above ~300 lines.
+five. The depth rule in [SKILL.md](../SKILL.md#triage) sends cache changes
+over ~300 lines to deep mode.
 
 ## Check in the diff
 
@@ -58,9 +59,10 @@ five. Default to [deep mode](../SKILL.md#deep-mode) above ~300 lines.
 
 ## Evidence
 
-- **CPU tests.** Run the cache tests normally and under ASan/UBSan, and TSan
-  for concurrency (`cpu-sanitizer`). The regression test fails without the
-  fix (#501, #505, #1549).
+- **CPU tests.** Run the cache tests normally and under ASan/UBSan
+  (`cpu-sanitizer`). For lock or thread changes, also run TSan, which needs a
+  hand-configured build because there is no preset. The regression test fails
+  without the fix (#501, #505, #1549).
 - **Fault injection.** Allocation failure, each `fsync` in retirement and
   startup, and failed recovery sync (#504, #509).
 - **Repeat flaky-prone tests.** Run `cache_streaming_test` 20 times, as
