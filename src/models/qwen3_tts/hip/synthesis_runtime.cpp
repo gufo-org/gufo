@@ -40,6 +40,30 @@ bool SameAudio(const AudioBuffer& left, const AudioBuffer& right) {
          left.channels == right.channels && left.samples == right.samples;
 }
 
+/// Progressive streaming chunk schedule (2 -> 2 -> 4 -> 6 -> 10 -> 16 frames).
+///
+/// Emitting the first chunk at 2 frames (160 ms of 24 kHz audio) cuts first-
+/// audio latency sharply compared to waiting for 4 frames, while ramping the
+/// chunk size gradually keeps every chunk's talker + waveform-decoder time
+/// inside the accumulated real-time playout buffer (eliminating the ~245 ms
+/// chunk-1 -> chunk-2 stall of jumping straight from 4 to 16 frames) before
+/// settling at 16-frame steady-state decoder efficiency.
+std::size_t NextStreamChunkFrames(std::size_t emitted_frames) noexcept {
+  if (emitted_frames < 4) {
+    return 2;
+  }
+  if (emitted_frames < 8) {
+    return 4;
+  }
+  if (emitted_frames < 14) {
+    return 6;
+  }
+  if (emitted_frames < 24) {
+    return 10;
+  }
+  return 16;
+}
+
 struct PromptTokens {
   std::vector<std::uint32_t> input;
   std::vector<std::uint32_t> instruction;
@@ -125,7 +149,8 @@ private:
     std::string stream_error;
     const auto emit = [&](const TalkerGenerationOutput& generated, bool flush) {
       const std::size_t pending = generated.frames - emitted_frames;
-      if (pending == 0 || (!flush && pending < (emitted_frames == 0 ? 4 : 16)))
+      if (pending == 0 ||
+          (!flush && pending < NextStreamChunkFrames(emitted_frames)))
         return true;
       if (IsCancelled(is_cancelled, &stream_error))
         return false;
