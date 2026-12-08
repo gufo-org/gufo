@@ -466,6 +466,75 @@ fn install_update_remove_verify() {
 }
 
 #[test]
+fn clean_lists_then_deletes() {
+    let fixture = Fixture::new("model-clean");
+    let store = fixture.store();
+    let builtins = format!(
+        "[{},{}]",
+        builtin("e", "m", &[("a.bin", 1, 3)]),
+        builtin("f", "n", &[("b.bin", 2, 3)])
+    );
+    let with = config(&builtins);
+    for id in ["m", "n"] {
+        assert_eq!(run_with(&mut Script::default(), &with, &["install", id]), 0);
+    }
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["clean"]), 0);
+    assert_eq!(host.out_text(), "Nothing to clean\n");
+    std::fs::write(store.join("m/stale.bin"), b"xy").unwrap();
+    std::fs::create_dir_all(store.join("old/sub")).unwrap();
+    std::fs::create_dir_all(store.join("m.staging")).unwrap();
+    std::fs::write(store.join(".sync.lock"), b"").unwrap();
+    std::fs::write(store::blob_path(&store, &sha(7)), b"seven").unwrap();
+    std::fs::create_dir_all(store.join("downloads")).unwrap();
+    for n in [8, 9] {
+        std::fs::write(store.join("downloads").join(sha(n) + ".part"), b"p").unwrap();
+    }
+    let report = |stray: &str| {
+        format!(
+            "blobs/{}  0 MB  no kept model lists it\n\
+             downloads/{}.part  0 MB  no kept model pins it\n\
+             m.staging  directory  not part of a kept model\n\
+             {stray}\
+             old  directory  not part of a kept model\n",
+            sha(7),
+            sha(8)
+        )
+    };
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["clean"]), 0);
+    let out = host.out_text();
+    let mine = report("m/stale.bin  0 MB  not part of a kept model\n");
+    assert!(out.starts_with(&mine), "{out}");
+    assert!(out.ends_with("Run it again with --delete to delete them.\n"), "{out}");
+    assert!(out.contains("5 entries, 0 MB in "), "{out}");
+    // The stray file goes with the model that holds it.
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["clean", "--keep", "n"]), 0);
+    let out = host.out_text();
+    assert!(out.starts_with(&report("m/  0 MB  installed, not kept\n")), "{out}");
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["clean", "--keep", "z", "--delete"]), 1);
+    assert_eq!(
+        host.err_text(),
+        "Error: model z is neither installed nor offered by an extension\n"
+    );
+    assert!(store.join("m.staging").exists(), "a bad name deletes nothing");
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["clean", "--keep", "n", "--delete"]), 0);
+    assert!(host.out_text().ends_with("Running gufo processes keep open files until they exit.\n"));
+    let ids: Vec<String> = store::read(&store).unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["n"]);
+    assert!(!store.join("m").exists() && !store::blob_path(&store, &sha(1)).exists());
+    assert!(store::blob_path(&store, &sha(2)).exists() && store.join("n/b.bin").exists());
+    assert!(store.join(".sync.lock").exists(), "hidden entries stay");
+    assert!(store.join("downloads").join(sha(9) + ".part").exists(), "n pins it");
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["clean", "--keep", "n"]), 0);
+    assert_eq!(host.out_text(), "Nothing to clean\n");
+}
+
+#[test]
 fn update_of_resolved_models() {
     let fixture = Fixture::new("model-update-resolved");
     let store = fixture.store();

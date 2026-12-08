@@ -201,15 +201,15 @@ extensions you have not installed, read with Git from each reviewed commit
 without building it. A model without a size pins no download; pass its weights'
 path to `--model`. `--json` reports `extensionStatus` and `downloadable`.
 
-Pass an installed model's ID to `--model`; a path still works for weights you
-download yourself. `install` also fetches a model's default companions, such as
-an image projector or a draft model, and prints their paths. `--component ROLE`
-adds an optional one.
+Pass an installed model's ID to `--model`, or a path to weights you download
+yourself. `install` also fetches default companions, such as an image projector,
+and prints their paths; `--component ROLE` adds an optional one.
 
 Downloads run over 16 parallel connections (`--connections`), resume after an
 interruption and reuse files already in the Hugging Face cache. Models live in
 `$GUFO_MODELS_DIR`, else `$XDG_DATA_HOME/gufo/models`; models that share a file
-store it once.
+store it once. `gufo model clean` lists what no model needs; `--delete` deletes
+it, and `--keep ID`, repeated, adds the models you did not name.
 
 A Hugging Face token is optional. Set `HF_TOKEN`, or run `hf auth login`, for
 gated models and higher rate limits; Gufo sends it only to Hugging Face, never
@@ -232,10 +232,10 @@ Import `gufo.nixosModules.model-sync` from your Gufo flake input:
 }
 ```
 
-Only the calendar timer starts sync; activation and boot do not start it or
-catch up missed runs. It installs missing models and calls `gufo model update`
-for installed ones, following the files pinned by their local extensions.
-It never installs extensions, deletes undeclared models or starts Gufo.
+Only the calendar timer starts sync; activation and boot neither start it nor
+catch up missed runs. It installs missing models and updates installed ones to
+the files their extensions pin, never installing extensions or starting Gufo.
+`clean = true;` makes a fully successful run delete undeclared models.
 llama-swap can launch Gufo independently using `--model <ID>`.
 
 The default account is `gufo` and the model directory is `/var/lib/gufo/models`.
