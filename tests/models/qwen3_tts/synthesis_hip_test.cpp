@@ -264,19 +264,28 @@ int main(int argc, char** argv) {
   // After the worker returns to idle (freeing extra slots), verify that a
   // fresh concurrent burst re-allocates compact extra slots, grows slot 1's
   // KV cache mid-decode across its initial power-of-two capacity boundary,
-  // and still matches the standalone C=1 reference bit-for-bit.
+  // and still matches a standalone C=1 reference bit-for-bit. Extra slots
+  // start at the next power of two >= prompt + 32 tokens (135 -> 256 for the
+  // Base fixture), so 64 frames never cross it; 192 frames do.
   {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    tts::SynthesisRequest grow_request = request;
+    grow_request.max_new_tokens = 192;
+    tts::SynthesisResult grow_reference;
+    const bool grow_reference_ok =
+        runtime->Generate(grow_request, {}, &grow_reference, &error);
+    assert(grow_reference_ok);
+    // Fails the test if sampling ends before the capacity boundary.
+    assert(grow_reference.codes.size() / 16 > 121);
     std::array<tts::SynthesisResult, 2> grow_results;
     std::array<std::string, 2> grow_errors;
     std::array<bool, 2> grow_ok{};
     std::thread t0([&] {
-      grow_ok[0] =
-          runtime->Generate(request, {}, &grow_results[0], &grow_errors[0]);
+      grow_ok[0] = runtime->Generate(grow_request, {}, &grow_results[0],
+                                     &grow_errors[0]);
     });
     std::thread t1([&] {
-      grow_ok[1] =
-          runtime->Generate(request, {}, &grow_results[1], &grow_errors[1]);
+      grow_ok[1] = runtime->Generate(grow_request, {}, &grow_results[1],
+                                     &grow_errors[1]);
     });
     t0.join();
     t1.join();
@@ -286,8 +295,8 @@ int main(int argc, char** argv) {
                   << '\n';
       }
       assert(grow_ok[i]);
-      assert(grow_results[i].codes == buffered.codes);
-      assert(grow_results[i].samples == buffered.samples);
+      assert(grow_results[i].codes == grow_reference.codes);
+      assert(grow_results[i].samples == grow_reference.samples);
     }
   }
 
