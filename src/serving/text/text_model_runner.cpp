@@ -2100,12 +2100,12 @@ std::size_t TextRunnerPool::MaxPromptTokens() const {
 std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     std::size_t tokens, std::span<const TextRunnerToken> prompt,
     const TextPromptContext* context, bool reuse_prompt,
-    std::size_t cache_prefix_tokens) {
+    std::size_t cache_prefix_tokens, bool capture) {
   auto& cache = *impl_->component_cache;
   const std::size_t bytes = cache.StateBytesFor(tokens);
   auto claim = cache.ReserveState(bytes, prompt, context,
                                   ComponentTextCache::kStateWriteWait,
-                                  reuse_prompt, cache_prefix_tokens);
+                                  reuse_prompt, cache_prefix_tokens, capture);
   if (!claim)
     return std::nullopt;
   return StateTicket{.tokens = tokens,

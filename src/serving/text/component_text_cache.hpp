@@ -175,12 +175,14 @@ public:
   [[nodiscard]] std::size_t StateBytesFor(std::size_t tokens) const;
   // Reserves `bytes` for `prompt`, crediting and pinning the idle live
   // frontier `prompt` continues when `reuse` is set, and reclaiming other
-  // sessions' state when short.
+  // sessions' state when short. A read-only request (`capture` false) keeps
+  // that frontier pinned while it first tries to fit beside it, and is
+  // credited with it only when nothing else can be reclaimed.
   [[nodiscard]] std::optional<StateClaim> ReserveState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,
       std::chrono::milliseconds write_wait = {}, bool reuse = true,
-      std::size_t stable = static_cast<std::size_t>(-1));
+      std::size_t stable = static_cast<std::size_t>(-1), bool capture = true);
   // Frees state pages of sessions until `bytes` can be charged to the
   // shared budget: first pages mapped past each session's need (no state
   // lost), then the live frontiers of idle sessions, the cheapest to lose

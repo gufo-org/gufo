@@ -1412,7 +1412,8 @@ struct TextGenerationScheduler::Impl {
               std::to_string(runner_pool->MaxPromptTokens()));
     auto ticket = runner_pool->ReserveState(
         *tokens, request->prompt, request->prompt_context.get(),
-        request->cache_prompt, request->cache_prefix_tokens);
+        request->cache_prompt, request->cache_prefix_tokens,
+        request->cache_capture);
     if (!ticket)
       return false;
     request->state_ticket = std::move(*ticket);

@@ -2445,6 +2445,12 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
           if (ready)
             entry = ready;
         }
+        // A read-only lease that takes the frontier it matches cold would
+        // discard it anyway: continue it in place instead of recomputing.
+        if (entry && found.selected && found.selected->live &&
+            entry ==
+                impl_->entries.at(found.selected->live->slot.value - 1).get())
+          live = *found.selected->live;
       }
       if (!entry)
         throw cache::SlotBusy();
@@ -4019,7 +4025,7 @@ std::size_t ComponentTextCache::ReclaimableStateBytes() const {
 std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
     std::size_t bytes, std::span<const ContinuationToken> prompt,
     const TextPromptContext* context, std::chrono::milliseconds write_wait,
-    bool reuse, std::size_t stable) {
+    bool reuse, std::size_t stable, bool capture) {
   StateClaim claim{.reservation = mem::StateReservation(bytes)};
   if (claim.reservation.ok())
     return claim;
@@ -4049,6 +4055,24 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
             claim.pinned_slot = impl_->PinSlotLocked(slot);
         }
       }
+    }
+  }
+
+  // A read-only request keeps no frontier when it ends, so continuing the
+  // pinned one in place would consume another session's live state. While
+  // the pin protects it, first try to fit the whole claim beside it; only
+  // when nothing else can be reclaimed is the frontier continued.
+  if (!capture && claim.pinned_slot) {
+    const auto& ledger = mem::StateLedger::Process();
+    mem::StateReservation beside(bytes);
+    if (!beside.ok() &&
+        ledger.ChargeableBytes() + ReclaimableStateBytes() >= bytes &&
+        ReclaimState(bytes, prompt, context, write_wait, reuse, lookup_stable))
+      beside = mem::StateReservation(bytes);
+    if (beside.ok()) {
+      claim.pinned_slot.reset();
+      claim.reservation = std::move(beside);
+      return claim;
     }
   }
 

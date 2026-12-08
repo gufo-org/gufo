@@ -998,10 +998,14 @@ respect to the cache: it still restores matching RAM or disk checkpoints
 when `cache_prompt` is `true`, but captures no prompt, grid, shared-prefix or
 frontier checkpoints in RAM or on disk, does not split prefill passes for
 intermediate checkpoints, and releases its session state on completion or
-cancellation without indexing a live frontier. It does not continue another
-session's idle live frontier in place, since it would discard it on release;
-it still takes a slot, so it can evict the coldest idle frontier like any
-other request. `null` keeps the default, `true`.
+cancellation without indexing a live frontier. Continuing another session's
+idle live frontier in place would discard it on release, so the request takes
+another slot and, with shared session state, first reclaims other sessions'
+state while that frontier stays pinned. It still takes a slot, so it can
+evict the coldest idle frontier like any other request; when that is the
+frontier it matched, or nothing else can be reclaimed, it continues that
+frontier in place instead of recomputing it. `null` keeps the default,
+`true`.
 
 ## Observing it
 

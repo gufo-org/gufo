@@ -3241,9 +3241,10 @@ void UncapturedRequestKeepsAnotherConversationsLiveFrontier() {
   auto runner = std::make_shared<Runner>();
   ComponentTextCache cache(runner, 2, 1 << 22, {});
   const auto turn = [&](const std::vector<TextRunnerToken>& tokens,
-                        bool capture) {
-    auto lease = cache.Acquire(tokens, {}, {}, true, 0, true, true, 0, nullptr,
-                               {}, 0, nullptr, capture);
+                        bool capture, ComponentTextCache* in = nullptr) {
+    auto lease = (in ? *in : cache)
+                     .Acquire(tokens, {}, {}, true, 0, true, true, 0, nullptr,
+                              {}, 0, nullptr, capture);
     const auto live = lease->cache_hit() && !lease->restored_snapshot_bytes();
     const auto cached = lease->cached_tokens();
     auto& state = dynamic_cast<State&>(lease->state());
@@ -3260,6 +3261,13 @@ void UncapturedRequestKeepsAnotherConversationsLiveFrontier() {
   const auto frontier = conversation.size();
   conversation.push_back(8);
   assert(turn(conversation, true) == frontier);
+  // With one slot the read-only request takes that frontier cold anyway, so
+  // it continues it in place instead of recomputing it.
+  ComponentTextCache single(runner, 1, 1 << 22, {});
+  (void)turn(conversation, true, &single);
+  side = conversation;
+  side.push_back(9);
+  assert(turn(side, false, &single) == conversation.size());
 }
 void DiskMetadataAllowanceRetiresOlderConversations() {
   // Over the allowance, each publication retires older disk checkpoints
@@ -6935,7 +6943,8 @@ void RamBudgetBelowContextWarns() {
 // Continuing a live frontier that already holds over half of the shared state
 // cap reserves only the incremental growth, pins that slot against reclaim and
 // cold assignment until Acquire takes it, releases the pin if cancelled before
-// Acquire, and reclaims the frontier when reuse is disabled (#1673).
+// Acquire, and reclaims the frontier when reuse is disabled (#1673). A
+// read-only request keeps the frontier when anything else can be reclaimed.
 void SharedStateReserveCreditsContinuedFrontier() {
   constexpr std::size_t kPage = mem::kPageBytes;
   static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
@@ -7050,6 +7059,63 @@ void SharedStateReserveCreditsContinuedFrontier() {
         turn2, {}, {}, /*reuse=*/false, 0, true, false, 7000,
         &uncached_claim->reservation, {}, 0, &uncached_claim->pinned_slot);
     assert(uncached_lease && uncached_lease->cached_tokens() == 0);
+  }
+  assert(ledger.ChargedBytes() == 0);
+  // A read-only request keeps no frontier when it ends. It first fits beside
+  // the frontier it matches by reclaiming another idle session, so that
+  // frontier survives. With nothing else to reclaim it is credited with the
+  // pinned frontier instead of waiting for state that never frees.
+  {
+    auto runner = std::make_shared<SharedRunner>();
+    ComponentTextCache cache(runner, 2, 0, std::nullopt, false, 0, false);
+    const auto commit = [&](const std::vector<TextRunnerToken>& tokens,
+                            std::size_t pages) {
+      auto claim = cache.ReserveState(pages * kPage, tokens, nullptr);
+      assert(claim && !claim->pinned_slot);
+      auto lease =
+          cache.Acquire(tokens, {}, {}, true, 0, true, false, tokens.size(),
+                        &claim->reservation, {}, 0, &claim->pinned_slot);
+      assert(lease && lease->cached_tokens() == 0);
+      auto& state = dynamic_cast<State&>(lease->state());
+      runner->adapter->Append(state.slot, tokens, tokens);
+      assert(state.account->OnMap(pages * kPage));
+      (void)lease->Commit(tokens, {}, tokens);
+    };
+    // The other session is older, so cold selection takes its slot.
+    commit(std::vector<TextRunnerToken>(2000, 55), 4);
+    std::vector<TextRunnerToken> conversation(2000);
+    std::iota(conversation.begin(), conversation.end(), 100);
+    commit(conversation, 2);
+    assert(ledger.ChargeableBytes() == 2 * kPage);
+
+    auto side = conversation;
+    side.push_back(42);
+    constexpr auto kAllStable = static_cast<std::size_t>(-1);
+    {
+      auto claim = cache.ReserveState(3 * kPage, side, nullptr, {}, true,
+                                      kAllStable, /*capture=*/false);
+      assert(claim && !claim->pinned_slot);
+      assert(claim->reservation.bytes() == 3 * kPage);
+      auto lease = cache.Acquire(side, {}, {}, true, 0, true, false,
+                                 side.size(), &claim->reservation, {}, 0,
+                                 &claim->pinned_slot, /*capture=*/false);
+      assert(lease && lease->cached_tokens() == 0);
+      (void)lease->Commit(side, {}, side);
+    }
+    {
+      auto claim = cache.ReserveState(7 * kPage, side, nullptr, {}, true,
+                                      kAllStable, /*capture=*/false);
+      assert(claim && claim->pinned_slot);
+      assert(claim->reservation.bytes() == 5 * kPage);
+    }
+    // The conversation's next turn still continues its live frontier.
+    auto next = conversation;
+    next.push_back(43);
+    auto claim = cache.ReserveState(3 * kPage, next, nullptr);
+    assert(claim);
+    auto lease = cache.Acquire(next, {}, {}, true, 0, true, false, next.size(),
+                               &claim->reservation, {}, 0, &claim->pinned_slot);
+    assert(lease && lease->cached_tokens() == conversation.size());
   }
   assert(ledger.ChargedBytes() == 0);
   ledger.SetPromiseCap(0);
