@@ -29,6 +29,11 @@ endfunction()
 
 add_qwen38_flash_next_test(probe gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(config gufo_qwen38_flash_next "cpu")
+if (ENGINE_ENABLE_HIP)
+  # This model's calibrated anchors and its skewed slot profile.
+  add_qwen38_flash_next_test(expert_cache_slot_profile gufo_expert_cache
+    "cpu;storage")
+endif()
 # The MTP draft policy priced with this model's measured costs.
 add_qwen38_flash_next_test(mtp_sampling
   "gufo_qwen38_flash_next;gufo_qwen_qwen4exp_engine_host" "cpu")

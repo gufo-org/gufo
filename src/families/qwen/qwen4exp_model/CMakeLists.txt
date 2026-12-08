@@ -10,6 +10,7 @@ add_library(gufo_qwen_qwen4exp_model STATIC
 target_include_directories(gufo_qwen_qwen4exp_model PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_model PUBLIC
   gufo_core
+  gufo_storage
   gufo_qwen_draft_vocab
   gufo_qwen_text
   Threads::Threads)

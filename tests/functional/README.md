@@ -132,6 +132,19 @@ alongside successful runs. CPU checks for metric and incomplete-stream refusal:
 nix develop -c python3 -m unittest discover -s tests/functional -p test_service_http.py
 ```
 
+## Flash-Next MTP acceptance floor
+
+`mtp_floor_qwen38.py` covers the anchor-only gated cycle with streamed experts:
+sampled and greedy MTP at floor `1.0`, plus DFlash2 with a floor that must be
+ignored with a warning. It owns its servers and checks HTTP 200, aligned
+logprobs, deterministic fresh-server replay and the server log.
+
+```sh
+python3 tests/functional/mtp_floor_qwen38.py --output /tmp/mtp-floor \
+  --binary build/release/gufo --model models/flash-next.gguf \
+  --mtp-model models/mtp.gguf --dflash-model models/dflash2.gguf
+```
+
 Qwen 27B deep-history recovery uses separate, explicitly selected workloads:
 
 ```sh

@@ -119,6 +119,214 @@
         "flash-next-q4"
       ],
       "help": "DFlash2 draft model path for speculative decoding"
+    },
+    {
+      "name": "--memory-budget-gb",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Qwen3.8-Flash-Next memory budget in GiB (default: off)"
+    },
+    {
+      "name": "--ple-shelf-mib",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "PLE shelf size in MiB (0 disables; default: 128)"
+    },
+    {
+      "name": "--prefetch-layers-ahead",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Token-prior prefetch horizon in layers (default: 2)"
+    },
+    {
+      "name": "--ssd-stats",
+      "type": "boolean",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Print SSD, cache, memory and session-write telemetry"
+    },
+    {
+      "name": "--cache-prior-bias",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Weight learned expert priors in cache retention (default: 0)"
+    },
+    {
+      "name": "--cache-policy",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Expert cache victim policy: lru, hotness, or decayed (default: lru)"
+    },
+    {
+      "name": "--cache-slot-profile",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Per-layer expert-cache slots: uniform, skewed, or a JSON profile path (default: skewed)"
+    },
+    {
+      "name": "--cache-router-bonus",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Residency bonus applied to the router logits (default: 0)"
+    },
+    {
+      "name": "--cache-router-bonus-core",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Keep the first N selected experts unbiased by the residency bonus (default: 0)"
+    },
+    {
+      "name": "--cache-router-bonus-skip-layers",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Skip the residency bonus for the first N layers (default: 0)"
+    },
+    {
+      "name": "--shadow-prefetch-streak",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Prefetch experts overridden by the residency bonus after appearing in this many MTP rows (0 disables; default: 0)"
+    },
+    {
+      "name": "--shadow-prefetch-max-rank",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Highest unbiased raw-router rank eligible for shadow prefetch (default: 1)"
+    },
+    {
+      "name": "--mtp-verify-acceptance-floor",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Verify only draft prefixes whose live acceptance confidence reaches this floor (0 disables; default: 0)"
+    },
+    {
+      "name": "--dump-routing",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Write a binary GURT expert-routing trace"
+    },
+    {
+      "name": "--prompt-lookup",
+      "type": "boolean",
+      "commands": [
+        "prompt",
+        "chat"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Allow repeated committed text to fill remaining MTP draft slots"
     }
   ],
   "targets": {

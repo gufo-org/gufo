@@ -47,8 +47,9 @@ public:
     Refuse(error);
     return nullptr;
   }
-  std::unique_ptr<flash_next::NgramTable> Ngram(const flash_next::ModelWeights&,
-                                                std::string* error) override {
+  std::unique_ptr<flash_next::NgramTable> Ngram(
+      const flash_next::ModelWeights&, std::string* error, std::size_t,
+      gufo::storage::SsdStats*) override {
     Refuse(error);
     return nullptr;
   }

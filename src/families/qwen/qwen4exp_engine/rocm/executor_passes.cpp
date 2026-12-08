@@ -17,6 +17,13 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
       const Executor* executor;
       ~Join() { executor->JoinPrefetch(); }
     } join{this};
+    // A streamed pass may leave layer pins pending until their GEMV completion
+    // events retire. Drain them on every exit, including failures and graph
+    // recording paths, so pins cannot leak across turns.
+    struct DrainLayerReleases {
+      const Executor* executor;
+      ~DrainLayerReleases() { executor->DrainPendingLayerReleases(); }
+    } drain{this};
     return pass();
   };
   // A batch shape runs eagerly once before it is captured: the first pass
@@ -124,6 +131,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     prefetch_next_ = next;
   }
   const bool speculative = mode == ForwardMode::kVerify;
+  shadow_verify_pass_ = speculative;
   PrefillPhase phase(mode == ForwardMode::kPrefill);
   selected_logits_ = nullptr;
   wide_rows_ = 0;
@@ -147,6 +155,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     AssignError(error_msg, "token batch is empty or exceeds the batch limit");
     return false;
   }
+  if (speculative)
+    BeginSpeculativeDemandTelemetry(n);
+  ++route_forward_seq_;
   // A wide pass runs on the wide scratch set; ReleaseWidePasses() leaves it
   // mapped until the pass is done.
   struct WidePassScope {
@@ -301,8 +312,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   // Decode-sized batches replay as graphs; a pooling backlog (the first
   // batch past the budget) needs the wider eager grid.
   const std::uint32_t graph_pool_grid = n / std::max(c.compress_ratio, 1u) + 1;
-  const bool graph = !prefill_phase && n <= kVecBatch &&
-                     pool_grid <= graph_pool_grid &&
+  const bool graph = !MoeStreamingActive() && !prefill_phase &&
+                     n <= kVecBatch && pool_grid <= graph_pool_grid &&
                      session.position_ >= session.VisionLayout().PrefixLength();
   const std::uint64_t key = static_cast<std::uint64_t>(n) |
                             (static_cast<std::uint64_t>(n_logits) << 16) |
@@ -592,6 +603,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                            std::span<PrefillCheckpoint* const> checkpoints,
                            bool embeddings_ready) const {
   UseYarn(session);
+  pass_tokens_base_ = s_.tokens;
   const Config& c = config();
   if (first_layer == 0) {
     if (!Check(hipMemcpyAsync(session.control_, control_host_,
@@ -716,12 +728,13 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                                   rows, error_msg, false, no_f32);
       mix_next_ = nullptr;
       // A decode pass's MoE epilogue runs in the next layer's fused mixer
-      // when the combine below joins it.
+      // when the combine below joins it. A streamed layer passes
+      // allow_defer=false to MoeEpilogueRows, so it keeps its own epilogue.
       moe_defer_ok_ = !prefill_phase && next_norm != nullptr &&
                       il + 1 < end_layer &&
                       FusedMixer(layers[il + 1].hc_attn, rows);
-      const bool moe_ok =
-          mixed_ok && Moe(l, s_.mixed, s_.block_out, rows, error_msg);
+      const bool moe_ok = mixed_ok && Moe(l, s_.mixed, s_.block_out, rows,
+                                          error_msg, false, s_.res);
       moe_defer_ok_ = false;
       if (!moe_ok) {
         moe_vec_pending_ = false;
@@ -1709,7 +1722,9 @@ bool Executor::RestoreSnapshot(Session& session,
   session.snapshot_lineage_.reset();
   // Every live state region is overwritten below. Retain only scratch that
   // the restored operation can use; this never allocates new rollback rows.
-  // Explicit reset and failed restoration still release all scratch.
+  // A streamed-expert session keeps its load-time reservation and only
+  // invalidates deeper verifier graphs; other sessions release scratch on
+  // explicit reset and failed restoration.
   const auto remaining = session.max_context_ - h.position;
   session.TrimRollback(std::min({next_drafts, options_.max_speculative - 1,
                                  remaining ? remaining - 1 : 0}));
@@ -2230,6 +2245,7 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                        std::uint32_t pool_grid, const float* hidden_source,
                        MtpTrace* trace, bool kv_only, bool draft_subset) const {
   UseYarn(session);
+  pass_tokens_base_ = s_.tokens;
   const Config& c = config();
   const DeviceLayer& l = model_->mtp();
   const std::uint32_t hc_dim = c.HcDim();
@@ -2409,7 +2425,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   }
   // The discarded padding row shares the final row's routed experts, so
   // preserving multi-row arithmetic does not reread another expert set.
-  if (!Moe(l, s_.mixed, s_.block_out, tail_rows, error_msg, last_only)) {
+  if (!Moe(l, s_.mixed, s_.block_out, tail_rows, error_msg, last_only,
+           s_.mtp_res)) {
     return false;
   }
   Combine(s_.mtp_res, nullptr, tail_rows);

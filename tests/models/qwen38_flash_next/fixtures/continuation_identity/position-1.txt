@@ -8,6 +8,10 @@ state_abi=qwen38-flash-next-rocm-session-v1
 payload_layout=qfn-rocm-session-snapshot-v20
 context_tokens=4096
 position_policy=absolute-yarn-v1;factor=0x1p+1;original=262144;beta_fast=0x1p+5;beta_slow=0x1p+0
+cache_router_bonus_bits=00000000
+cache_router_bonus_core=0
+cache_router_bonus_skip_layers=0
+cache_prior_bias_bits=00000000
 adapters=none
 draft_backend=qfn-mtp-v1
 draft_artifact_id=gguf-sha256-v1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

@@ -231,6 +231,50 @@ void CheckRollbackReuse(const std::shared_ptr<qfn::Model>& model) {
       << "rollback restore is bounded, reuses warm rows and replays exactly\n";
 }
 
+void CheckStreamedRollback(const std::shared_ptr<qfn::Model>& model) {
+  std::string error;
+  const auto prompt = model->Tokenize("Continue: red, blue, red, blue,");
+  const auto context = static_cast<std::uint32_t>(prompt.size() + 4);
+  auto session = model->CreateSession(
+      model->HasMtp() ? gufo::core::SessionMode::kSpeculative
+                      : gufo::core::SessionMode::kAutoregressive,
+      context, &error);
+  Require(session != nullptr, error);
+  const auto reserved = session->AllocatedBytes();
+  Require(reserved <= model->SessionBytes(gufo::core::SessionMode::kSpeculative,
+                                          context),
+          "streamed session exceeded its budgeted reservation");
+  Require(session->Sync(prompt, &error), error);
+  sampling::SamplerState sampler(
+      {.seed = 73},
+      std::vector<sampling::TokenId>(prompt.begin(), prompt.end()));
+  qfn::Session::DecodeResult step;
+  Require(session->DecodeStep(2, sampler, &step, &error, false), error);
+  Require(session->AllocatedBytes() == reserved,
+          "streamed decode grew rollback scratch past its reservation");
+  const auto warm = session->SaveSnapshot(&error);
+  Require(warm && session->RestoreSnapshot(*warm, &error), error);
+  Require(session->AllocatedBytes() == reserved,
+          "streamed restore released the rollback reservation");
+  auto replay_sampler = sampler;
+  qfn::Session::DecodeResult replay;
+  Require(session->DecodeStep(2, replay_sampler, &replay, &error, false),
+          error);
+  while (session->Position() < context)
+    Require(session->Evaluate(prompt.front(), &error), error);
+  const auto full = session->SaveSnapshot(&error);
+  Require(full && session->RestoreSnapshot(*full, &error), error);
+  Require(session->AllocatedBytes() == reserved,
+          "full-context streamed restore released the reservation");
+  session->Reset();
+  Require(session->AllocatedBytes() == reserved,
+          "streamed reset released the reservation");
+  Require(session->Sync(prompt, &error) &&
+              session->DecodeStep(2, sampler, &step, &error, false),
+          error);
+  std::cout << "streamed rollback reservation survives restore and reset\n";
+}
+
 void CheckImageSnapshotAttachment(const std::shared_ptr<qfn::Model>& model) {
   namespace vision = gufo::models::qwen::vision;
   if (!model->VisionEncoder()) {
@@ -2122,16 +2166,18 @@ int main(int argc, char** argv) {
   const bool cache_only =
       argc == 6 && std::string_view(argv[5]) == "--cache-only";
   const bool eos_only = argc == 6 && std::string_view(argv[5]) == "--eos-only";
+  const bool streamed_rollback_only =
+      argc == 6 && std::string_view(argv[5]) == "--streamed-rollback-only";
   if ((argc != 5 && !batch_only && !prefill_only && !sampling_only &&
-       !cache_only && !eos_only && !execution_only && !lookup_only &&
-       !logprobs_only) ||
+       !cache_only && !eos_only && !streamed_rollback_only && !execution_only &&
+       !lookup_only && !logprobs_only) ||
       std::string_view(argv[1]) != "--model" ||
       std::string_view(argv[3]) != "--mtp-model") {
-    std::cerr
-        << "Usage: session_test --model FIRST.gguf --mtp-model MTP.gguf "
-           "[--batch-only | --prefill-only | --sampling-only | "
-           "--cache-only | --eos-only | --lookup-only | --logprobs-only | "
-           "--execution-only TOKENS]\n";
+    std::cerr << "Usage: session_test --model FIRST.gguf --mtp-model MTP.gguf "
+                 "[--batch-only | --prefill-only | --sampling-only | "
+                 "--cache-only | --eos-only | --streamed-rollback-only | "
+                 "--lookup-only | --logprobs-only | "
+                 "--execution-only TOKENS]\n";
     return 77;
   }
   if (execution_only) {
@@ -2150,11 +2196,21 @@ int main(int argc, char** argv) {
         argv[2],
         qwen38_flash_next_test::FlashNext(
             {.max_context = execution_only ? execution_tokens + 16 : 6145,
+             .memory_budget_gb = streamed_rollback_only ? 36.0 : 0.0,
+             .cache_router_bonus = streamed_rollback_only ? 0.75F : 0.0F,
              .mtp_model_path = argv[4],
              .max_draft_tokens = 7,
-             .decode_concurrency = 8}),
+             .decode_concurrency = streamed_rollback_only ? 1U : 8U}),
         &error);
     Require(model != nullptr, error);
+    if (streamed_rollback_only) {
+      if (!model->HasMtp()) {
+        std::cerr << "--streamed-rollback-only requires an MTP model\n";
+        return 77;
+      }
+      CheckStreamedRollback(model);
+      return 0;
+    }
     CheckPreallocatedStateClaim(model);
     if (logprobs_only) {
       CheckLogprobs(model);

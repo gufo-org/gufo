@@ -1,4 +1,7 @@
 #include "qwen4exp_mmq_prelude.h"
+
+#include <climits>
+#include <limits>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 namespace qwen4exp_mmq {
 #include "common.hpp"
@@ -132,28 +135,35 @@ static __global__ void mm_ids_scatter_kernel(
     ids_dst[pos] = it * n_expert_used + iex;
 }
 
-static int32_t * g_ids_scratch = nullptr;
-static size_t g_ids_scratch_elems = 0;
-
-static void launch_mm_ids_helper_scan(
+static bool launch_mm_ids_helper_scan(
         const int32_t * __restrict__ ids, int32_t * __restrict__ ids_src1, int32_t * __restrict__ ids_dst, int32_t * __restrict__ expert_bounds,
         const int n_experts, const int n_tokens, const int n_expert_used, const int nchannels_y, const int si1, const int sis1, hipStream_t stream) {
+    if (n_tokens <= 0 || n_expert_used <= 0 || n_experts <= 0 ||
+        n_tokens > INT_MAX / n_expert_used) {
+        return false;
+    }
     const int n_rows = n_tokens * n_expert_used;
-    const int n_blocks = (n_rows + kIdsRowsPerBlock - 1) / kIdsRowsPerBlock;
-    const size_t need = (size_t)n_rows + (size_t)n_blocks * (n_experts + 1);
+    const int n_blocks = (n_rows - 1) / kIdsRowsPerBlock + 1;
+    const size_t n_expert_columns = (size_t)n_experts + 1;
+    if ((size_t)n_blocks > (std::numeric_limits<size_t>::max() - (size_t)n_rows) /
+                               n_expert_columns) {
+        return false;
+    }
+    const size_t need = (size_t)n_rows + (size_t)n_blocks * n_expert_columns;
+    if (need > std::numeric_limits<size_t>::max() / sizeof(int32_t)) {
+        return false;
+    }
     const size_t lds = (size_t)(n_experts + 1) * kIdsWaves * sizeof(int32_t);
     GGML_ASSERT(n_rows > 0 && lds <= 48 * 1024 && "routed id maps: shape");
-    if (need > g_ids_scratch_elems) {
-        // Grown only while the previous buffer may still be in flight, so
-        // the old allocation is left to the process (it happens once per
-        // widest shape).
-        int32_t * grown = nullptr;
-        HIP_CHECK(gufo::hip::AllocateDevice(&grown, need * sizeof(int32_t)));
-        g_ids_scratch = grown;
-        g_ids_scratch_elems = need;
-    }
-    int32_t * local_rank = g_ids_scratch;
-    int32_t * block_counts = g_ids_scratch + n_rows;
+    // The id-map scratch belongs to the stream that runs the kernels, like the
+    // rest of the quantized tier's workspace. Allocating it from that stream's
+    // pool keeps unload/reload and simultaneous executors independent, and the
+    // stack pool's stream-order reuse makes the early free below safe.
+    ggml_hip_pool & pool =
+        qwen4exp_pool_for_stream(ggml_hip_get_device(), stream);
+    ggml_hip_pool_alloc<int32_t> scratch(pool, need);
+    int32_t * local_rank = scratch.ptr;
+    int32_t * block_counts = scratch.ptr + n_rows;
     mm_ids_rank_kernel<<<n_blocks, kIdsRowsPerBlock, lds, stream>>>(
         ids, local_rank, block_counts, n_rows, n_experts, n_expert_used, si1);
     mm_ids_bounds_kernel<<<1, 1024, (size_t)(n_experts + 1) * sizeof(int32_t), stream>>>(
@@ -161,12 +171,13 @@ static void launch_mm_ids_helper_scan(
     mm_ids_scatter_kernel<<<n_blocks, kIdsRowsPerBlock, 0, stream>>>(
         ids, local_rank, block_counts, expert_bounds, ids_src1, ids_dst, n_rows,
         n_experts, n_expert_used, nchannels_y, si1, sis1);
+    return hipGetLastError() == hipSuccess;
 }
 
-void ggml_hip_launch_mm_ids_helper(
+bool ggml_hip_launch_mm_ids_helper(
         const int32_t * __restrict__ ids, int32_t * __restrict__ ids_src1, int32_t * __restrict__ ids_dst, int32_t * __restrict__ expert_bounds,
         const int n_experts, const int n_tokens, const int n_expert_used, const int nchannels_y, const int si1, const int sis1, hipStream_t stream) {
-    launch_mm_ids_helper_scan(ids, ids_src1, ids_dst, expert_bounds, n_experts, n_tokens, n_expert_used, nchannels_y, si1, sis1, stream);
+    return launch_mm_ids_helper_scan(ids, ids_src1, ids_dst, expert_bounds, n_experts, n_tokens, n_expert_used, nchannels_y, si1, sis1, stream);
 }
 
 }  // namespace qwen4exp_mmq

@@ -75,11 +75,12 @@ public:
   }
 
   std::unique_ptr<NgramTable> Ngram(const ModelWeights& weights,
-                                    std::string* error) override {
+                                    std::string* error, std::size_t cache_bytes,
+                                    ::gufo::storage::SsdStats* stats) override {
     const auto& t = weights.ple_table;
     return NgramTable::Open(
         reader_->GetMappedRegions()[t.shard].file_descriptor, t.file_offset,
-        t.rows, weights.config.ple_head_dim, t.type, error);
+        t.rows, weights.config.ple_head_dim, t.type, error, cache_bytes, stats);
   }
 
   [[nodiscard]] std::span<const core::GgufMappedRegion> Regions(

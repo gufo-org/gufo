@@ -4,6 +4,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <gufo/ext/experimental/moe_streaming.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <memory>
 #include <span>
@@ -22,6 +24,8 @@ class WeightSource;
 }  // namespace gufo::ext::qwen::qwen4exp
 
 namespace gufo::models::qwen4exp::rocm {
+
+using DeviceExpertSource = gufo::storage::StreamedExpertSource;
 
 /// One weight resident in device memory, still in its GGUF encoding, or in
 /// the encoding its weight source describes by `format_state` (Tensor).
@@ -95,6 +99,7 @@ struct MixerHeads {
 };
 
 struct DeviceLayer {
+  std::uint32_t layer_index{0};
   bool linear{false};
   /// The heads of this layer's GDN or attention block.
   MixerHeads heads;
@@ -120,6 +125,9 @@ struct DeviceLayer {
   DeviceTensor router;
   DeviceTensor ffn_gate_exps, ffn_up_exps, ffn_down_exps, shexp_gate, shexp_up,
       shexp_down;
+  std::array<DeviceExpertSource, 3> expert_sources;
+  std::uint32_t expert_cache_slots{0};
+  bool experts_streamed{false};
   DeviceTensor nextn_enorm, nextn_hnorm, nextn_fc_embedding, nextn_fc_hidden;
   DeviceMixer nextn_head;
 };
@@ -161,13 +169,13 @@ public:
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const core::GgufReader& reader,
       const MtpWeights* mtp, const core::GgufReader* mtp_reader,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, bool stream_experts = false);
   /// Streams tensors from `source`'s regions; tensors with format_state go
   /// through WeightSource::Upload.
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const MtpWeights* mtp,
       ext::qwen::qwen4exp::WeightSource& source,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, bool stream_experts = false);
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }
@@ -221,6 +229,8 @@ public:
                                    std::string* error_msg);
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
+  [[nodiscard]] std::vector<gufo::storage::StreamedLayerSpec>
+  StreamedLayerSpecs() const;
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
   const DeviceLayer& mtp() const noexcept { return mtp_; }
   /// The heads of every trunk layer; the session state of the trunk's GDN and
@@ -232,6 +242,15 @@ public:
     return has_mtp_ ? mtp_.heads : trunk_heads_;
   }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
+  [[nodiscard]] std::size_t backbone_bytes() const noexcept {
+    return backbone_bytes_;
+  }
+  [[nodiscard]] std::size_t draft_bytes() const noexcept {
+    return draft_bytes_;
+  }
+  [[nodiscard]] std::size_t routed_expert_bytes() const noexcept {
+    return routed_expert_bytes_;
+  }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
     return max_half_cols_;
@@ -257,7 +276,8 @@ private:
   static std::unique_ptr<DeviceModel> UploadShards(
       const ModelWeights& weights, const MtpWeights* mtp,
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
-      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg);
+      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
+      bool stream_experts);
 
   Config config_;
   DeviceTensor token_embd_;
@@ -276,6 +296,9 @@ private:
   MixerHeads trunk_heads_;
   std::vector<void*> allocations_;
   std::size_t bytes_{0};
+  std::size_t backbone_bytes_{0};
+  std::size_t draft_bytes_{0};
+  std::size_t routed_expert_bytes_{0};
   std::size_t max_half_cols_{1};
   std::size_t max_q8_cols_{32};
 };

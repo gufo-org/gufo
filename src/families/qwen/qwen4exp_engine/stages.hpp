@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/primitives.hpp"
 
@@ -98,6 +99,14 @@ struct MoeScratch {
   std::int32_t* routed_tiles;  ///< device tile map ((expert | tile << 16))
 };
 
+/// Experts a lookahead router predicts for a later streamed layer; the
+/// executor prefetches them while this layer's experts run.
+struct LookaheadPrediction {
+  std::uint32_t layer{0};
+  std::size_t max_slots{0};
+  std::vector<std::int32_t> expert_ids;
+};
+
 /// The routing a MoE FFN runs after: router logits, top-k ids and weights.
 struct MoeRouting {
   const std::int32_t* ids;  ///< [n_tokens][used]
@@ -119,6 +128,9 @@ struct MoeRouting {
   bool last_only;  ///< catch-up: only the last row's output is consumed
   bool overlap;    ///< the shared expert may run on the side stream
   MoeScratch scratch;
+  /// Experts the executor predicted for streamed layers ahead (empty when
+  /// experts are resident).
+  std::span<const LookaheadPrediction> lookahead;
 };
 
 /// The executor's sizes, for ScratchBytes and Attach.

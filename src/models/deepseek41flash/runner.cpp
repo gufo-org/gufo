@@ -817,6 +817,7 @@ public:
         stats_after.support_drafted - stats_before.support_drafted;
     step.draft_accepted_tokens =
         stats_after.support_accepted - stats_before.support_accepted;
+    step.draft_verified_tokens = step.draft_tokens;
     step.lookup_tokens = stats_after.lookup_copied - stats_before.lookup_copied;
     step.lookup_accepted_tokens =
         stats_after.lookup_accepted - stats_before.lookup_accepted;
@@ -928,6 +929,7 @@ public:
           stats_after.support_drafted - stats_before[index].support_drafted;
       step.draft_accepted_tokens =
           stats_after.support_accepted - stats_before[index].support_accepted;
+      step.draft_verified_tokens = step.draft_tokens;
       step.lookup_tokens =
           stats_after.lookup_copied - stats_before[index].lookup_copied;
       step.lookup_accepted_tokens =

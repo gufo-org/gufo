@@ -1792,6 +1792,7 @@ public:
       step.draft_rounds = 1;
       step.draft_tokens = static_cast<std::size_t>(width);
       step.draft_accepted_tokens = keep - 1;
+      step.draft_verified_tokens = static_cast<std::size_t>(width);
     }
     if (copy_width > 0) {
       const int copy_kept = std::max(0, kept - draft_width);
@@ -2238,6 +2239,8 @@ public:
               steps[l.i].draft_rounds = 1;
               steps[l.i].draft_tokens = static_cast<std::size_t>(l.width);
               steps[l.i].draft_accepted_tokens = keep - 1;
+              steps[l.i].draft_verified_tokens =
+                  static_cast<std::size_t>(l.width);
             }
             if (l.copied && l.width > 0) {
               steps[l.i].lookup_tokens = static_cast<std::size_t>(l.width);

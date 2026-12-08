@@ -307,13 +307,20 @@ public:
           model_->traits(), artifact_fingerprint,
           use_mtp_ ? mtp_fingerprint : std::string{}, use_mtp_, max_context_,
           max_draft_tokens_, model_->DecodeConcurrency(),
+          model_->options().cache_router_bonus,
+          model_->options().cache_router_bonus_core,
+          model_->options().cache_router_bonus_skip_layers,
+          model_->options().cache_prior_bias,
           models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
           artifact_scheme, draft_scheme,
           dflash2 ? mtp_fingerprint : std::string{}, draft_scheme);
     } else {
       component_identity_ = Qwen4expProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
-          model_->DecodeConcurrency());
+          model_->DecodeConcurrency(), model_->options().cache_router_bonus,
+          model_->options().cache_router_bonus_core,
+          model_->options().cache_router_bonus_skip_layers,
+          model_->options().cache_prior_bias);
     }
   }
 
@@ -355,6 +362,10 @@ public:
   void ReconcileComponentState(TextRunnerState& state,
                                std::size_t position) const override {
     RequireQwen4expState(state).set_position(position);
+  }
+
+  [[nodiscard]] std::string SsdStatsReport() const override {
+    return model_->SsdStatsReport();
   }
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
@@ -709,6 +720,15 @@ public:
     step.draft_rounds = stats_after.cycles - stats_before.cycles;
     step.draft_tokens = stats_after.drafted - stats_before.drafted;
     step.draft_accepted_tokens = stats_after.accepted - stats_before.accepted;
+    step.draft_verified_tokens = stats_after.verified - stats_before.verified;
+    step.prefix_cold_misses =
+        stats_after.prefix_cold_experts - stats_before.prefix_cold_experts;
+    step.tail_cold_misses =
+        stats_after.tail_cold_experts - stats_before.tail_cold_experts;
+    step.prefix_stall_nanoseconds = stats_after.prefix_stall_nanoseconds -
+                                    stats_before.prefix_stall_nanoseconds;
+    step.tail_stall_nanoseconds = stats_after.tail_stall_nanoseconds -
+                                  stats_before.tail_stall_nanoseconds;
     step.lookup_tokens = stats_after.lookup - stats_before.lookup;
     step.lookup_accepted_tokens =
         stats_after.lookup_accepted - stats_before.lookup_accepted;
@@ -799,6 +819,15 @@ public:
       step.draft_rounds = stats.cycles - before[i].cycles;
       step.draft_tokens = stats.drafted - before[i].drafted;
       step.draft_accepted_tokens = stats.accepted - before[i].accepted;
+      step.draft_verified_tokens = stats.verified - before[i].verified;
+      step.prefix_cold_misses =
+          stats.prefix_cold_experts - before[i].prefix_cold_experts;
+      step.tail_cold_misses =
+          stats.tail_cold_experts - before[i].tail_cold_experts;
+      step.prefix_stall_nanoseconds =
+          stats.prefix_stall_nanoseconds - before[i].prefix_stall_nanoseconds;
+      step.tail_stall_nanoseconds =
+          stats.tail_stall_nanoseconds - before[i].tail_stall_nanoseconds;
       // A request whose peers dropped out runs a single-session step,
       // which can use prompt lookup.
       step.lookup_tokens = stats.lookup - before[i].lookup;
@@ -923,22 +952,38 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  auto parsed_options =
+      ParseModelOptions(options.provider_options,
+                        {.ple_shelf_bytes = kDefaultPleShelfBytes,
+                         .prompt_lookup = true,
+                         .reserve_vision_session_bytes = true,
+                         .dflash = use_dflash},
+                        error);
+  if (!parsed_options) {
+    return nullptr;
+  }
+  parsed_options->max_context = max_context;
+  parsed_options->mtp_model_path = use_mtp ? mtp_path : std::string{};
+  parsed_options->dflash_model_path =
+      use_dflash ? options.speculative.draft_model_path : std::string{};
+  parsed_options->vision_model_path = options.vision_model_path;
+  // The cost model always calibrates on one concurrent decode under a memory
+  // budget; physical reservations still cover every configured session.
+  parsed_options->decode_concurrency =
+      parsed_options->memory_budget_gb > 0.0
+          ? 1U
+          : DecodeConcurrencyForSessions(options.session_count);
+  parsed_options->reserved_sessions = static_cast<std::uint32_t>(
+      std::max<std::size_t>(options.session_count, 1));
+  parsed_options->rope_scaling = rope_scaling;
+  parsed_options->traits = &traits;
+  parsed_options->ops = &ops;
+  parsed_options->reserve_vision_session_bytes =
+      parsed_options->memory_budget_gb <= 0.0 ||
+      !options.vision_model_path.empty();
   std::string load_error;
-  auto model = Model::Load(
-      options.model_path,
-      ModelOptions{
-          .max_context = max_context,
-          .mtp_model_path = use_mtp ? mtp_path : std::string{},
-          .dflash_model_path =
-              use_dflash ? options.speculative.draft_model_path : std::string{},
-          .vision_model_path = options.vision_model_path,
-          .decode_concurrency =
-              DecodeConcurrencyForSessions(options.session_count),
-          .rope_scaling = rope_scaling,
-          .traits = &traits,
-          .ops = &ops,
-      },
-      std::move(stages), std::move(weights), &load_error);
+  auto model = Model::Load(options.model_path, *parsed_options,
+                           std::move(stages), std::move(weights), &load_error);
   if (!model) {
     if (error)
       *error = "Failed to load " + name + " model: " + load_error;
@@ -964,7 +1009,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   // until the configured sessions fit, rather than refusing a session count
   // the ordinary verifier width fits.
   if (std::size_t free_bytes = 0, total_bytes = 0;
-      (use_mtp || use_dflash) &&
+      (use_mtp || use_dflash) && parsed_options->memory_budget_gb <= 0.0 &&
       mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
     const std::size_t sessions =
         std::max<std::size_t>(options.session_count, 1);

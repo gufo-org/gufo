@@ -276,6 +276,14 @@ struct ExecutorTestAccess {
   static std::size_t Graphs(const Session& session) {
     return session.graphs_.size();
   }
+  /// Test-only switch: production sets this from the memory-budget option
+  /// before the executor is created.
+  static void SetStreamedExperts(const Executor& exec, bool enabled) {
+    const_cast<Executor&>(exec).options_.streamed_experts = enabled;
+  }
+  static std::uint32_t RollbackRows(const Session& session) {
+    return session.rollback_depth_;
+  }
   static bool Capturing(const Executor& exec) { return exec.capturing_; }
   /// Forces a decode layout; returns the one Create calibrated.
   static bool SetDecodeOverlap(const Executor& exec, bool overlap) {
@@ -586,6 +594,102 @@ void DecodeGraphChecks(const Executor& exec) {
   std::cout << "capture exception/cancellation recovery exact\n";
 }
 
+/// Streamed experts reserve the session's full speculative rollback width at
+/// CreateSession and cannot grow it later. A restore or reset may only
+/// invalidate deeper verifier graphs; it must keep the rows so the next MTP
+/// verification still fits. This exercises next_drafts=0 (the restored draft
+/// policy is in AR backoff), next_drafts=1 (a partial reservation) and Reset.
+void StreamedRollbackChecks(const Executor& exec) {
+  using Access = rocm::ExecutorTestAccess;
+  const auto vocab = exec.config().vocab_size;
+  const auto max_drafts = exec.max_speculative() - 1;
+  std::string error;
+  Access::SetStreamedExperts(exec, true);
+  {
+    const auto make = [&](const char* what) {
+      auto session = exec.CreateSession(gufo::core::SessionMode::kSpeculative,
+                                        512, &error);
+      if (!session)
+        Throw(what, error);
+      return session;
+    };
+    std::array<std::int32_t, 8> prompt{};
+    for (std::size_t i = 0; i < prompt.size(); ++i)
+      prompt[i] = static_cast<std::int32_t>((i * 40503U + 17U) % (vocab - 2));
+    std::array<std::int32_t, 8> chain{};
+    for (std::size_t i = 0; i < chain.size(); ++i)
+      chain[i] =
+          static_cast<std::int32_t>((i * 2246822519U + 31U) % (vocab - 2));
+    const auto prefill = [&](Session& session) {
+      if (!exec.Forward(session, prompt, 0, nullptr,
+                        Executor::ForwardMode::kPrefill, &error))
+        Throw("streamed prefill", error);
+    };
+    const auto verify = [&](Session& session) {
+      std::vector<float> logits(std::size_t{chain.size()} * vocab);
+      if (!exec.Forward(session, chain,
+                        static_cast<std::uint32_t>(chain.size()), logits.data(),
+                        Executor::ForwardMode::kVerify, &error))
+        Throw("streamed verification", error);
+      return logits;
+    };
+    auto probe = make("streamed probe session");
+    prefill(*probe);
+    std::vector<std::uint8_t> snapshot(exec.SnapshotBytes(*probe, 0));
+    if (!exec.SaveSnapshot(*probe, 0, snapshot, &error))
+      Throw("streamed snapshot", error);
+
+    const auto check_reserved = [&](const Session& session, const char* what) {
+      if (Access::RollbackRows(session) != max_drafts)
+        throw std::runtime_error(std::string{what} +
+                                 ": reservation was not retained");
+    };
+    for (const std::uint32_t next_drafts : {0U, 1U}) {
+      auto restored = make("streamed restored session");
+      auto control = make("streamed control session");
+      prefill(*restored);
+      prefill(*control);
+      const auto reserved = restored->AllocatedBytes();
+      check_reserved(*restored, "created");
+      // Warm the verifier graphs this restore must invalidate and re-record.
+      (void)verify(*restored);
+      Executor::SnapshotInfo info;
+      if (!exec.RestoreSnapshot(*restored, snapshot, &info, &error,
+                                next_drafts))
+        Throw("streamed restore", error);
+      // Run the restored session first: a released reservation fails here
+      // with the load-time-reservation error before any byte accounting.
+      const auto actual = verify(*restored);
+      if (restored->AllocatedBytes() != reserved)
+        throw std::runtime_error(
+            "streamed restore released the rollback reservation");
+      check_reserved(*restored, "restored");
+      const auto expected = verify(*control);
+      RequireExact(expected, actual,
+                   "streamed restore changed verification logits");
+    }
+
+    auto reset = make("streamed reset session");
+    prefill(*reset);
+    const auto reserved = reset->AllocatedBytes();
+    check_reserved(*reset, "before reset");
+    reset->Reset();
+    if (reset->AllocatedBytes() != reserved)
+      throw std::runtime_error(
+          "streamed reset released the rollback reservation");
+    check_reserved(*reset, "after reset");
+    auto control = make("streamed reset control");
+    prefill(*reset);
+    prefill(*control);
+    const auto expected = verify(*control);
+    const auto actual = verify(*reset);
+    RequireExact(expected, actual,
+                 "streamed reset changed verification logits");
+    std::cout << "streamed rollback reservation survives restore and reset\n";
+  }
+  Access::SetStreamedExperts(exec, false);
+}
+
 /// A wide copy verification (ForwardWide) must give every row the logits of
 /// consecutive verification passes of at most eight rows, and a rollback to
 /// any kept prefix must continue exactly as those passes cut back at the
@@ -788,6 +892,7 @@ int main(int argc, char** argv) {
       DecodeGraphChecks(*exec);
       return 0;
     }
+    StreamedRollbackChecks(*exec);
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";

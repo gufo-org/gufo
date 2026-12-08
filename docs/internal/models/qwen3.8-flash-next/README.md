@@ -161,6 +161,10 @@ in one launch, radix top-k, the candidate-path selector).
   of encoded rows and the five layers' K/V rings (2,112 rows: the 2,048-row
   window plus a wide copy's rows). Rejected rows are never injected, so the
   drafter has no rollback. 62 MiB of device state per session.
+- **Graph cache.** `Propose()` reuses one HIP graph per distinct state and
+  shape. HIP does not expose the driver-internal graph-exec size, so
+  `DeviceScratchBytes()` carries a fixed 4 MiB allowance for that cache in
+  the model memory budget.
 - **Proposal.** One block (anchor plus seven mask rows; the target's Q8_0
   embedding) per session; the target head's top 16 per row come from a
   draft-only Q2_K copy of the Q8_0 head (shortlist of 64, exact Q8_0
@@ -216,3 +220,41 @@ Build a microbenchmark with
 `dense_blaslt_sweep.hip` times hipBLASLt on the dense prefill shapes.
 No historical logit dump is required. New retained result summaries belong in
 `artifacts/`; generated traces stay in the ignored top-level `artifacts/` tree.
+
+## Out-of-core experts
+
+A 64 GiB Strix Halo can keep the backbone resident and stream the routed experts
+from the GGUF on NVMe. `--memory-budget-gb 53.5` caps the whole model: Gufo
+reserves the resident weights, MTP head, sessions, scratch and PLE shelf, and
+uses the rest as a device expert cache. Raising `--context` or lowering the
+budget shrinks the cache, and startup fails when the fixed reservation does not
+fit. Without `--memory-budget-gb`, experts stay resident and this path costs
+nothing.
+
+```sh
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --memory-budget-gb 53.5 --context 65536 \
+  --cache-slot-profile skewed --cache-router-bonus 0.75 --cache-prior-bias 0.5 \
+  --shadow-prefetch-streak 3 --shadow-prefetch-max-rank 1 --ssd-stats
+```
+
+`--cache-slot-profile`, `--cache-router-bonus` and `--cache-prior-bias` size
+and steer the cache. `--shadow-prefetch-streak N` prefetches experts that the
+residency bonus suppressed and that recur across N verification rows; 0
+disables it. `--shadow-prefetch-max-rank N` limits it to the first N unbiased
+router ranks, 1 by default. Prefetch needs both a memory budget and speculation.
+
+The marginal slot curves were measured at 34, 44 and 47 GiB expert-cache
+budgets; 53.5 GiB remains the daily-driver example above.
+
+`--ssd-stats` prints expert-cache hits, prefetch timeliness, hard stalls and
+PLE shelf hits when the command ends. With the residency bonus off, greedy
+decoding gives identical output with prefetch off or on. With a nonzero bonus,
+routing depends on cache residency by design, so the functional test keeps an
+exact-parity control at bonus 0 and a separate active-shadow run at bonus 0.75.
+
+The streak evidence is committed only for the verified prefix: a rejected
+speculative tail row never advances the persistent streak or cooldown state.
+Intra-pass prefetch is provisional because acceptance is known only after the
+target forward; that provisional path is the only public execution mode. An
+internal accepted-only setting remains for tests and cost measurements.

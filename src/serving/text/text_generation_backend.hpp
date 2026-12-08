@@ -216,8 +216,17 @@ public:
     std::size_t draft_rounds{0};
     std::size_t draft_tokens{0};
     std::size_t draft_accepted_tokens{0};
+    /// Of draft_tokens: proposals inside the verified prefix. Equals
+    /// draft_tokens when a runner does not truncate verification.
+    std::size_t draft_verified_tokens{0};
     std::size_t lookup_tokens{0};
     std::size_t lookup_accepted_tokens{0};
+    /// Cold demand expert reads and hard-stall nanoseconds during speculative
+    /// verification, split at the accepted prefix.
+    std::uint64_t prefix_cold_misses{0};
+    std::uint64_t tail_cold_misses{0};
+    std::uint64_t prefix_stall_nanoseconds{0};
+    std::uint64_t tail_stall_nanoseconds{0};
     /// Hashed n-gram embedding rows gathered for this request, split by how
     /// each was served.
     std::size_t ngram_rows{0};

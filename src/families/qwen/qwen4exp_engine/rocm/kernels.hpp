@@ -737,9 +737,14 @@ void ExpertCounts(const std::int32_t* ids, std::uint32_t* counts,
 
 /// Softmax over `n_experts` logits per token (rows `stride` apart), top-k
 /// selection, renormalized weights. ids [t][k] int32, weights [t][k] f32.
+/// The optional residency bonus changes selection only; weights stay unbiased.
+/// `raw_ids`, when requested, receives the unbiased top-k IDs for speculative
+/// cache work. It is null by default and never affects selected IDs/weights.
 void RouterTopK(const float* logits, std::uint32_t stride, std::int32_t* ids,
                 float* weights, std::uint32_t n_tokens, std::uint32_t n_experts,
-                std::uint32_t k, hipStream_t stream);
+                std::uint32_t k, hipStream_t stream,
+                const std::int32_t* residency = nullptr, float bonus = 0.0F,
+                std::uint32_t core = 0, std::int32_t* raw_ids = nullptr);
 
 /// Bytes of the zeroed device state IndexerDecodeFused takes.
 std::size_t IndexerFusedStateBytes();

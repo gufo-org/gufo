@@ -1022,6 +1022,7 @@ public:
           step.draft_rounds = 1;
           step.draft_tokens = depth;
           step.draft_accepted_tokens = counts[k] ? counts[k] - 1 : 0;
+          step.draft_verified_tokens = depth;
         }
         FinishLocked(loom, step, decodes[active[k]].max_tokens);
       }

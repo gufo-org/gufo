@@ -911,6 +911,11 @@ int ggml_hip_get_device();
 struct ggml_hip_pool {
     virtual ~ggml_hip_pool() = default;
 
+    virtual bool reserve(size_t /*bytes*/) { return false; }
+    /// Device bytes the pool has actually committed, including power-of-two
+    /// rounding. Zero for pools that do not track a reservation.
+    virtual size_t committed_bytes() const { return 0; }
+    virtual void freeze() {}
     virtual void * alloc(size_t size, size_t * actual_size) = 0;
     virtual void free(void * ptr, size_t size) = 0;
 };

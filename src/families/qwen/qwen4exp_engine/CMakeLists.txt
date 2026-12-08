@@ -5,6 +5,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
+  model_options.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
@@ -34,12 +35,16 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   dflash2.cpp
   drivers.cpp
   engine.cpp
+  model_reports.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp
   rocm/device_model.cpp
   rocm/executor.cpp
+  rocm/executor_expert_cache.cpp
   rocm/executor_layers.cpp
   rocm/executor_passes.cpp
+  rocm/executor_shadow.cpp
+  rocm/executor_streaming.cpp
   rocm/stages.cpp
   runner.cpp
   ${QWEN4EXP_ENGINE_HIP_SOURCES})
@@ -77,6 +82,7 @@ target_link_libraries(gufo_qwen_qwen4exp_engine PUBLIC
   gufo_qwen_draft_vocab
   gufo_qwen_hip_common
   gufo_cache_hip
+  gufo_expert_cache
   gufo_compare
   hip::host
   roc::hipblas

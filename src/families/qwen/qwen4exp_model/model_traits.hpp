@@ -13,12 +13,14 @@
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/runtime/hip/moe_cache/cache_policy.hpp"
 
 namespace gufo::models::qwen4exp {
 
@@ -132,6 +134,17 @@ public:
   /// below this and an earlier proposal remains. Default 0: every chain keeps
   /// its final proposal.
   [[nodiscard]] virtual float MtpAloneDropProbability() const noexcept;
+
+  /// Model-owned expert-cache calibration. Empty defaults keep models that do
+  /// not stream experts free of any slot-profile dependency.
+  [[nodiscard]] virtual std::span<const std::uint32_t> skewed_slot_profile()
+      const noexcept {
+    return {};
+  }
+  [[nodiscard]] virtual std::span<const storage::SlotMarginalCurve>
+  slot_marginal_curves() const noexcept {
+    return {};
+  }
 };
 
 }  // namespace gufo::models::qwen4exp

@@ -20,8 +20,10 @@
 #include <gufo/ext/experimental/snapshot_transfer.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/platform/pages.hpp>
+#include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -34,12 +36,14 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/routed_stream_policy.hpp"
 #include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
 namespace gufo::models::qwen4exp::rocm {
 namespace executor_detail {
 
 using core::GgmlType;
+using LookaheadPrediction = ext::qwen::qwen4exp::LookaheadPrediction;
 
 // Rows past the frontier that must be backed now: tile-rounded attention
 // reads and the next steps' writes.
@@ -118,6 +122,15 @@ inline bool MatrixRows(std::uint32_t rows) {
 inline bool ExpertMatrixRows(std::uint32_t rows) {
   return prefill_phase || rows > 4 * kVecBatch;
 }
+inline bool UsesRoutedF16Experts(const DeviceLayer& layer, const Config& config,
+                                 std::uint32_t rows) {
+  return ExpertMatrixRows(rows) &&
+         UsesRoutedF16ExpertFormats(
+             layer.ffn_gate_exps.type, layer.ffn_up_exps.type,
+             layer.ffn_down_exps.type, config.hidden_size, config.expert_ff);
+}
+inline constexpr std::size_t kQfnMmqScratchReserveBytes =
+    std::size_t{256} * 1024 * 1024;
 /// Prefill passes wider than a vector batch take the fused projections and
 /// the paired routed expert tiles: they win from 9 rows up to the full chunk.
 /// Decode and verification batches keep their single-token arithmetic.

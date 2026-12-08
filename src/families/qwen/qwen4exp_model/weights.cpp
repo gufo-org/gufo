@@ -187,9 +187,12 @@ struct Binder {
     const std::uint64_t hc_dim = c.HcDim();
     const auto dense = kDenseFormats;
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
-    // re-encoded as Q8_0 at upload, in any layer.
-    const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    // re-encoded as Q8_0 at upload, in any layer. IQ formats are native MMQ
+    // experts too.
+    const auto experts = {
+        GgmlType::kQ4_K,  GgmlType::kQ5_K,   GgmlType::kQ6_K,
+        GgmlType::kQ5_1,  GgmlType::kQ8_0,   GgmlType::kBF16,
+        GgmlType::kIQ3_S, GgmlType::kIQ4_XS, GgmlType::kIQ4_NL};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);

@@ -3,8 +3,8 @@
 Qwen3.8 Flash-Next is a mixture-of-experts model that reads text and images and
 writes text. Gufo runs its Q4 GGUF, sped up with incoai's DFlash2 draft model.
 The model's own multi-token prediction (MTP) head also works, but DFlash2 is
-faster, most of all for sampling and several users; see
-[Performance](#performance).
+faster, most of all for sampling and several users; see [Performance](#performance)
+and the [out-of-core guide](../internal/models/qwen3.8-flash-next/README.md#out-of-core-experts).
 
 ## Files
 
@@ -41,6 +41,12 @@ gufo serve llm --model flash-next-q4 --speculative mtp \
   --mtp-model "$MTP" --sessions 2 --context 32768
 ```
 
+`--memory-budget-gb N` streams routed experts from disk and sizes the expert
+cache from what remains; `--ssd-stats` reports it,
+`--shadow-prefetch-streak`/`--shadow-prefetch-max-rank` tune shadow prefetch,
+and the [internal guide](../internal/models/qwen3.8-flash-next/README.md#out-of-core-experts)
+has the 64 GiB profile.
+
 ## Decoding modes
 
 | Mode | Options | What happens |
@@ -49,25 +55,22 @@ gufo serve llm --model flash-next-q4 --speculative mtp \
 | DFlash2 (recommended) | `--speculative dflash2 --dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
 | MTP | `--speculative mtp --mtp-model PATH` | The MTP head proposes up to seven tokens; the model checks them in one pass and keeps the ones it agrees with. |
 
-DFlash2 always proposes a whole block of seven tokens, which costs about a
-fourteenth of a decode step, and then checks only the prefix that is likely to
-be kept: it learns from each request's outcomes how often its proposals at
-each confidence are accepted. Greedy requests decoding together share one
-draft pass, and the checked tokens go to the requests most likely to keep
-them. In tool calls and JSON, it drafts only tokens the grammar admits.
+DFlash2 proposes a seven-token block (about a fourteenth of a decode step) and
+checks only the likely prefix, learning acceptance by confidence; greedy
+requests share one draft pass whose checked tokens go to the likely keepers.
+Tool calls and JSON draft only grammar-admitted tokens.
 
 MTP adapts how many tokens it proposes, up to seven. When
 proposals keep failing, a request falls back to AR for a while.
 
-Both modes also propose copies of earlier text from the same conversation, which
-speeds up answers that repeat code, tool output or a previous reply. A request
-decoding alone can check up to 64 copied tokens in one pass. The `timings`
-object in a response reports copies as `lookup_n` and `lookup_n_accepted`.
+Both modes also propose copies of earlier conversation text, which speeds up
+answers that repeat code, tool output or a previous reply; a lone request can
+check up to 64 copied tokens per pass, reported as `lookup_n` and
+`lookup_n_accepted`.
 
-With greedy decoding, MTP and DFlash2 produce exactly the AR output. With
-sampling, all modes follow the same distribution, but the same seed gives
-different text. A seeded request repeats its text in either mode, whether or
-not its prompt comes from the cache and whatever else decodes beside it.
+Greedy MTP and DFlash2 produce exactly the AR output; sampling follows the same
+distribution, but the same seed gives different text. A seeded request repeats
+its text in either mode, cached prompt or not.
 
 ## Thinking
 
@@ -77,25 +80,22 @@ in the conversation. Change this per request with the
 
 ## Long context
 
-The model's native context is 262,144 tokens. To go further, start the server
-with `--enable-yarn` and a larger `--context`; without the flag, Gufo refuses a
-`--context` above 262,144. The flag is an error at or below 262,144, where it
-would change nothing.
+Native context is 262,144 tokens. `--enable-yarn` with a larger `--context`
+allows more; the flag is an error at or below 262,144.
 
-**YaRN** stretches the model's position encoding to cover more tokens. Requests
-that stay within 262,144 tokens run unchanged; longer ones use the smallest
-whole stretch factor that fits, up to context / 262,144 (1.5625 for
-`--context 409600`). Larger factors change the output more. As of October 2026,
-multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
+**YaRN** stretches position encoding to cover more tokens. Requests within
+262,144 tokens run unchanged; longer ones use the smallest whole factor up to
+context / 262,144 (1.5625 at 409600). Larger factors change output more;
+multiple-choice accuracy stayed within noise from 1.5625 to 3.875 (Oct 2026).
 
-Memory grows with the context in use: about 27.5 KiB per token with MTP. Gufo
-reserves the configured capacity when it starts. DFlash2 adds a fixed 62 MiB
-per session, whatever the context.
+Memory grows with context in use: about 27.5 KiB/token with MTP, reserved at
+start; DFlash2 adds a fixed 62 MiB per session whatever the context.
 
 ## Images
 
 Gufo finds `mmproj-BF16.gguf` next to the target; pass `--mmproj PATH` to use
-another location. Images work the same way as for
+another location. Budgeted (`--memory-budget-gb`) serving suppresses automatic
+vision loading unless `--mmproj` is explicit. Images work the same way as for
 [Qwen3.8 27B](qwen3.8-27b.md#images), with every decoding mode.
 
 ## Performance

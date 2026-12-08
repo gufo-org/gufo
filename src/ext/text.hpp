@@ -339,8 +339,17 @@ struct TextDecodeStep {
   std::size_t draft_rounds{0};
   std::size_t draft_tokens{0};
   std::size_t draft_accepted_tokens{0};
+  /// Of draft_tokens: proposals inside the verified prefix. Equals
+  /// draft_tokens when a runner does not truncate verification.
+  std::size_t draft_verified_tokens{0};
   std::size_t lookup_tokens{0};
   std::size_t lookup_accepted_tokens{0};
+  /// Cold demand expert reads and hard-stall nanoseconds during speculative
+  /// verification, split at the accepted prefix.
+  std::uint64_t prefix_cold_misses{0};
+  std::uint64_t tail_cold_misses{0};
+  std::uint64_t prefix_stall_nanoseconds{0};
+  std::uint64_t tail_stall_nanoseconds{0};
   bool stop{false};
   std::optional<sampling::TokenLogprobs> terminal_logprobs;
   TextExecutionPlan execution_plan{};
@@ -737,6 +746,9 @@ public:
     (void)state;
     return {};
   }
+  /// SSD cache and shadow-prefetch telemetry; empty when SSD streaming is off.
+  /// Reading the report never changes execution or request output.
+  [[nodiscard]] virtual std::string SsdStatsReport() const { return {}; }
   virtual void PrepareBatchExecution(TextRunnerState& state) const {
     (void)state;
   }

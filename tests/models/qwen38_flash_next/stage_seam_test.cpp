@@ -172,15 +172,17 @@ public:
       const qfn::Config& config, std::string* error) override {
     return inner_->Tokenizer(config, error);
   }
-  std::unique_ptr<qfn::NgramTable> Ngram(const qfn::ModelWeights& w,
-                                         std::string* error) override {
+  std::unique_ptr<qfn::NgramTable> Ngram(
+      const qfn::ModelWeights& w, std::string* error, std::size_t cache_bytes,
+      gufo::storage::SsdStats* stats) override {
     if (mode_ != Mode::kNeutral)
-      return inner_->Ngram(w, error);
+      return inner_->Ngram(w, error, cache_bytes, stats);
     const auto& t = w.ple_table;
     return qfn::NgramTable::OpenEncoded(
         inner_->Regions(false)[t.shard].file_descriptor, t.file_offset, t.rows,
         w.config.ple_head_dim, t.RowBytes(),
-        GgufRows(t.type, w.config.ple_head_dim, c_.ngram_rows), error);
+        GgufRows(t.type, w.config.ple_head_dim, c_.ngram_rows), error, {},
+        cache_bytes, stats);
   }
   [[nodiscard]] std::span<const gufo::core::GgufMappedRegion> Regions(
       bool mtp) const override {

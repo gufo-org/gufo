@@ -34,21 +34,36 @@ template<unsigned MaxExperts>
 __device__ __forceinline__ void RouterTopKToken(
     const float* logits, std::uint32_t stride, std::int32_t* ids,
     float* weights, std::uint32_t n_experts, std::uint32_t k, std::uint32_t t,
-    float* probs, float* shared, std::uint32_t* chosen, float* chosen_p) {
+    float* probs, float* shared, std::uint32_t* chosen, float* chosen_p,
+    const std::int32_t* residency = nullptr, float bonus = 0.0F,
+    std::uint32_t core = 0, std::int32_t* raw_ids = nullptr) {
   const float* src = logits + static_cast<std::size_t>(t) * stride;
   float local_max = -INFINITY;
   for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
     local_max = fmaxf(local_max, src[e]);
   }
   const float max_logit = BlockMax(local_max, shared);
-  float local_sum = 0.0f;
-  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
-    probs[e] = __expf(src[e] - max_logit);
-    local_sum += probs[e];
-  }
-  const float denom = BlockSum(local_sum, shared);
-  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
-    probs[e] /= denom;
+  const bool biased = residency != nullptr && bonus != 0.0F;
+  const bool split_bonus = biased && core > 0;
+  if (biased && !split_bonus) {
+    for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+      probs[e] =
+          __expf(src[e] - max_logit + (residency[e] >= 0 ? bonus : 0.0F));
+    }
+  } else if (biased) {
+    for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+      probs[e] = __expf(src[e] - max_logit);
+    }
+  } else {
+    float local_sum = 0.0f;
+    for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+      probs[e] = __expf(src[e] - max_logit);
+      local_sum += probs[e];
+    }
+    const float denom = BlockSum(local_sum, shared);
+    for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
+      probs[e] /= denom;
+    }
   }
   __syncthreads();
 
@@ -61,14 +76,19 @@ __device__ __forceinline__ void RouterTopKToken(
     unsigned e = threadIdx.x + j * 32;
     values[j] = e < n_experts ? probs[e] : -1.0f;
   }
+  const float bias_scale = split_bonus ? __expf(bonus) : 1.0f;
   for (unsigned slot = 0; slot < k; ++slot) {
+    const bool tail_biased = split_bonus && slot >= core;
     float best = -1.0f;
     unsigned index = 0xffffffffu;
 #pragma unroll
     for (unsigned j = 0; j < Items; ++j) {
       unsigned e = threadIdx.x + j * 32;
-      if (values[j] > best) {
-        best = values[j];
+      float value = values[j];
+      if (tail_biased && value >= 0.0f && residency[e] >= 0)
+        value *= bias_scale;
+      if (value > best) {
+        best = value;
         index = e;
       }
     }
@@ -93,13 +113,65 @@ __device__ __forceinline__ void RouterTopKToken(
   }
   if (threadIdx.x == 0) {
     float sum = 0.0f;
-    for (std::uint32_t slot = 0; slot < k; ++slot) {
-      sum += chosen_p[slot];
+    if (biased) {
+      for (std::uint32_t slot = 0; slot < k; ++slot)
+        sum += __expf(src[chosen[slot]] - max_logit);
+      sum = fmaxf(sum, 6.103515625e-5f);
+      for (std::uint32_t slot = 0; slot < k; ++slot) {
+        ids[t * k + slot] = static_cast<std::int32_t>(chosen[slot]);
+        weights[t * k + slot] = __expf(src[chosen[slot]] - max_logit) / sum;
+      }
+    } else {
+      for (std::uint32_t slot = 0; slot < k; ++slot)
+        sum += chosen_p[slot];
+      sum = fmaxf(sum, 6.103515625e-5f);
+      for (std::uint32_t slot = 0; slot < k; ++slot) {
+        ids[t * k + slot] = static_cast<std::int32_t>(chosen[slot]);
+        weights[t * k + slot] = chosen_p[slot] / sum;
+      }
     }
-    sum = fmaxf(sum, 6.103515625e-5f);
-    for (std::uint32_t slot = 0; slot < k; ++slot) {
-      ids[t * k + slot] = static_cast<std::int32_t>(chosen[slot]);
-      weights[t * k + slot] = chosen_p[slot] / sum;
+  }
+  if (raw_ids != nullptr) {
+    if (biased) {
+      // Recover the unbiased ordering after biased selection consumed values.
+      // This only writes raw_ids; ids/weights above are already final.
+#pragma unroll
+      for (unsigned j = 0; j < Items; ++j) {
+        unsigned e = threadIdx.x + j * 32;
+        values[j] = e < n_experts ? __expf(src[e] - max_logit) : -1.0f;
+      }
+      for (unsigned slot = 0; slot < k; ++slot) {
+        float best = -1.0f;
+        unsigned index = 0xffffffffu;
+#pragma unroll
+        for (unsigned j = 0; j < Items; ++j) {
+          unsigned e = threadIdx.x + j * 32;
+          float value = values[j];
+          if (value > best) {
+            best = value;
+            index = e;
+          }
+        }
+#pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1) {
+          float other = XorLane(best, offset);
+          unsigned oi = XorLane(index, offset);
+          if (other > best || (other == best && oi < index)) {
+            best = other;
+            index = oi;
+          }
+        }
+        if (threadIdx.x == 0)
+          raw_ids[t * k + slot] = static_cast<std::int32_t>(index);
+#pragma unroll
+        for (unsigned j = 0; j < Items; ++j) {
+          if (threadIdx.x + j * 32 == index)
+            values[j] = -1.0f;
+        }
+      }
+    } else if (threadIdx.x == 0) {
+      for (std::uint32_t slot = 0; slot < k; ++slot)
+        raw_ids[t * k + slot] = static_cast<std::int32_t>(chosen[slot]);
     }
   }
 }
@@ -107,13 +179,17 @@ __device__ __forceinline__ void RouterTopKToken(
 template<unsigned MaxExperts>
 __global__ void RouterTopKKernel(const float* logits, std::uint32_t stride,
                                  std::int32_t* ids, float* weights,
-                                 std::uint32_t n_experts, std::uint32_t k) {
+                                 std::uint32_t n_experts, std::uint32_t k,
+                                 const std::int32_t* residency = nullptr,
+                                 float bonus = 0.0F, std::uint32_t core = 0,
+                                 std::int32_t* raw_ids = nullptr) {
   __shared__ float probs[1024];
   __shared__ float shared[32];
   __shared__ std::uint32_t chosen[32];
   __shared__ float chosen_p[32];
   RouterTopKToken<MaxExperts>(logits, stride, ids, weights, n_experts, k,
-                              blockIdx.x, probs, shared, chosen, chosen_p);
+                              blockIdx.x, probs, shared, chosen, chosen_p,
+                              residency, bonus, core, raw_ids);
 }
 
 /// grid (tokens, dim chunks of kThreads). Up to kMaxSlots slots, every read
@@ -714,13 +790,18 @@ __global__ void ExpertCountsSmallKernel(const std::int32_t* ids,
 
 void RouterTopK(const float* logits, std::uint32_t stride, std::int32_t* ids,
                 float* weights, std::uint32_t n_tokens, std::uint32_t n_experts,
-                std::uint32_t k, hipStream_t stream) {
+                std::uint32_t k, hipStream_t stream,
+                const std::int32_t* residency, float bonus, std::uint32_t core,
+                std::int32_t* raw_ids) {
+  core = std::min(core, k);
   if (n_experts <= 512) {
     hipLaunchKernelGGL((RouterTopKKernel<512>), dim3(n_tokens), dim3(kThreads),
-                       0, stream, logits, stride, ids, weights, n_experts, k);
+                       0, stream, logits, stride, ids, weights, n_experts, k,
+                       residency, bonus, core, raw_ids);
   } else {
     hipLaunchKernelGGL((RouterTopKKernel<1024>), dim3(n_tokens), dim3(kThreads),
-                       0, stream, logits, stride, ids, weights, n_experts, k);
+                       0, stream, logits, stride, ids, weights, n_experts, k,
+                       residency, bonus, core, raw_ids);
   }
 }
 

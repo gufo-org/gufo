@@ -6,5 +6,8 @@
   "purpose": "Qwen3.8-Flash-Next's binding of the shared qwen4exp engine (src/families/qwen/qwen4exp_engine): its probes, ModelTraits and operator table.",
   "consumers": [
     "bench_cli_test"
+  ],
+  "checks": [
+    "expert_cache_manager_test"
   ]
 }

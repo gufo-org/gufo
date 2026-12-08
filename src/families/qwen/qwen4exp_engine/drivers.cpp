@@ -204,20 +204,33 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
     std::cerr << "Unsupported " << name << " chat template: " << error << '\n';
     return nullptr;
   }
-  auto model = models::qwen4exp::Model::Load(
-      opt.model_path,
-      {.max_context = kDefaultContext,
-       .mtp_model_path = opt.speculative_backend == "mtp"
-                             ? traits.ResolveMtpPath(reader, opt.model_path,
-                                                     opt.mtp_model_path)
-                             : "",
-       .dflash_model_path =
-           opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
-       .max_draft_tokens = opt.draft_tokens,
-       .vision_model_path = opt.vision_model_path,
-       .traits = &traits,
-       .ops = &ops},
-      &error);
+  std::string parse_error;
+  auto parsed_options = ParseModelOptions(
+      opt.provider_options,
+      {.ple_shelf_bytes = kDefaultPleShelfBytes,
+       .prompt_lookup = true,
+       .reserve_vision_session_bytes =
+           !opt.image_paths.empty() || !opt.vision_model_path.empty(),
+       .dflash = opt.speculative_backend == "dflash2"},
+      &parse_error);
+  if (!parsed_options) {
+    std::cerr << name << ": " << parse_error << '\n';
+    return nullptr;
+  }
+  parsed_options->max_context = kDefaultContext;
+  parsed_options->reserved_sessions = 1;
+  parsed_options->mtp_model_path =
+      opt.speculative_backend == "mtp"
+          ? traits.ResolveMtpPath(reader, opt.model_path, opt.mtp_model_path)
+          : "";
+  parsed_options->dflash_model_path =
+      opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "";
+  parsed_options->max_draft_tokens = opt.draft_tokens;
+  parsed_options->vision_model_path = opt.vision_model_path;
+  parsed_options->traits = &traits;
+  parsed_options->ops = &ops;
+  auto model =
+      models::qwen4exp::Model::Load(opt.model_path, *parsed_options, &error);
   PrintModelLoadTime(load_start, model != nullptr);
   if (!model)
     std::cerr << name << " load failed: " << error << '\n';
@@ -265,6 +278,9 @@ int GenerateQwen4expResponse(const ext::TextPromptOptions& opt,
       break;
   }
   std::cout << '\n';
+  const bool ssd_stats =
+      ext::FindOption<bool>(opt.provider_options, "--ssd-stats") &&
+      *ext::FindOption<bool>(opt.provider_options, "--ssd-stats");
   if (opt.verbose) {
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
@@ -279,9 +295,27 @@ int GenerateQwen4expResponse(const ext::TextPromptOptions& opt,
                 << " accepted=" << stats.accepted - stats_before.accepted
                 << " lookup_proposed=" << stats.lookup - stats_before.lookup
                 << " lookup_accepted="
-                << stats.lookup_accepted - stats_before.lookup_accepted << '\n';
+                << stats.lookup_accepted - stats_before.lookup_accepted
+                << " prefix_cold_misses="
+                << stats.prefix_cold_experts - stats_before.prefix_cold_experts
+                << " tail_cold_misses="
+                << stats.tail_cold_experts - stats_before.tail_cold_experts
+                << " prefix_stall_ms="
+                << static_cast<double>(stats.prefix_stall_nanoseconds -
+                                       stats_before.prefix_stall_nanoseconds) /
+                       1.0e6
+                << " tail_stall_ms="
+                << static_cast<double>(stats.tail_stall_nanoseconds -
+                                       stats_before.tail_stall_nanoseconds) /
+                       1.0e6
+                << '\n';
     }
     PrintTokenTrace(generated);
+  }
+  if (ssd_stats) {
+    const auto report = model.SsdStatsReport();
+    if (!report.empty())
+      std::cerr << report;
   }
   return 0;
 }
@@ -360,19 +394,31 @@ int RunQwen4expBenchmarkImpl(
     return 1;
   }
 
+  std::string parse_error;
+  auto parsed_options =
+      ParseModelOptions(options.provider_options,
+                        {.ple_shelf_bytes = qfn::kDefaultPleShelfBytes,
+                         .prompt_lookup = true,
+                         .reserve_vision_session_bytes = false,
+                         .dflash = dflash},
+                        &parse_error);
+  if (!parsed_options) {
+    std::cerr << "Error: " << name << " benchmark: " << parse_error << '\n';
+    PrintModelLoadTime(model_load_start, false);
+    return 1;
+  }
+  parsed_options->max_context = static_cast<std::uint32_t>(required_context);
+  parsed_options->reserved_sessions = 1;
+  parsed_options->mtp_model_path = mtp_path;
+  parsed_options->dflash_model_path = dflash ? options.dflash_model_path : "";
+  parsed_options->max_draft_tokens =
+      std::max<std::uint32_t>(1, options.draft_tokens);
+  parsed_options->rope_scaling = rope_scaling;
+  parsed_options->traits = &traits;
+  parsed_options->ops = &ops;
+
   std::string error;
-  auto model = qfn::Model::Load(
-      options.model_path,
-      qfn::ModelOptions{
-          .max_context = static_cast<std::uint32_t>(required_context),
-          .mtp_model_path = mtp_path,
-          .dflash_model_path = dflash ? options.dflash_model_path : "",
-          .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
-          .rope_scaling = rope_scaling,
-          .traits = &traits,
-          .ops = &ops,
-      },
-      &error);
+  auto model = qfn::Model::Load(options.model_path, *parsed_options, &error);
   if (model == nullptr) {
     std::cerr << "Error creating " << name << " model: " << error << '\n';
     PrintModelLoadTime(model_load_start, false);
@@ -581,6 +627,11 @@ int RunQwen4expBenchmarkImpl(
     }
   }
   std::cout << '\n';
+  if (parsed_options->ssd_stats) {
+    const auto report = model->SsdStatsReport();
+    if (!report.empty())
+      std::cerr << report;
+  }
   return 0;
 }
 

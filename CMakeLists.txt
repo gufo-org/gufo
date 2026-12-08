@@ -1558,6 +1558,13 @@ endfunction()
   set_tests_properties(logit_sampler_test PROPERTIES
     LABELS "cpu;server;sampling")
 
+  add_executable(decode_step_telemetry_test
+    tests/serving/text/decode_step_telemetry_test.cpp)
+  target_link_libraries(decode_step_telemetry_test PRIVATE gufo_serving)
+  add_test(NAME decode_step_telemetry_test COMMAND decode_step_telemetry_test)
+  set_tests_properties(decode_step_telemetry_test PROPERTIES
+    LABELS "cpu;server;runner;telemetry")
+
   add_executable(text_generation_scheduler_test
     tests/serving/text/text_generation_scheduler_test.cpp)
   target_link_libraries(text_generation_scheduler_test PRIVATE gufo_cache_fake

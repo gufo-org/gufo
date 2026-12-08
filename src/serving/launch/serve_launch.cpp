@@ -180,6 +180,13 @@ ServeResult ServeLaunchContext::Serve() {
     throw;
   }
   exit_if_device_lost();
+  // The model's SSD/cache/process-memory telemetry, if the provider collects
+  // it. The backend outlives the HTTP server and is released with the context.
+  if (services_.backend != nullptr) {
+    const auto report = services_.backend->ssd_stats_report();
+    if (!report.empty())
+      std::cerr << report;
+  }
   return ServeResult{.exit_code = 0};
 }
 
