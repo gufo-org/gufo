@@ -1,8 +1,11 @@
 #include "src/platform/os/os_info.hpp"
 
 #include <cstddef>
+#include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -243,6 +246,69 @@ PageFaults ReadPageFaults() noexcept {
   return {static_cast<std::uint64_t>(usage.ru_minflt),
           static_cast<std::uint64_t>(usage.ru_majflt)};
 #endif
+}
+
+ProcessMemory ReadProcessMemory() noexcept {
+  ProcessMemory sample;
+#if defined(_WIN32)
+  PROCESS_MEMORY_COUNTERS_EX counters{};
+  counters.cb = sizeof(counters);
+  if (GetProcessMemoryInfo(
+          GetCurrentProcess(),
+          reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+          sizeof(counters))) {
+    sample.working_set_bytes = counters.WorkingSetSize;
+  }
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status)) {
+    sample.swap_used_bytes =
+        status.ullTotalPageFile > status.ullAvailPageFile
+            ? status.ullTotalPageFile - status.ullAvailPageFile
+            : 0;
+  }
+#else
+  const auto read_status_value = [](std::string_view key,
+                                    std::uint64_t multiplier) {
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+      if (!line.starts_with(key))
+        continue;
+      std::istringstream value_stream(line.substr(key.size()));
+      std::uint64_t value = 0;
+      if (value_stream >> value)
+        return value * multiplier;
+    }
+    return std::uint64_t{0};
+  };
+  sample.working_set_bytes = read_status_value("VmRSS:", 1024);
+  if (sample.working_set_bytes == 0) {
+    struct rusage usage{};
+    if (::getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_maxrss > 0)
+      sample.working_set_bytes =
+          static_cast<std::uint64_t>(usage.ru_maxrss) * 1024;
+  }
+  std::ifstream memory("/proc/meminfo");
+  std::string line;
+  std::uint64_t total_kib = 0;
+  std::uint64_t free_kib = 0;
+  while (std::getline(memory, line)) {
+    std::istringstream value_stream(line);
+    std::string name;
+    std::uint64_t value = 0;
+    std::string unit;
+    if (!(value_stream >> name >> value >> unit))
+      continue;
+    if (name == "SwapTotal:")
+      total_kib = value;
+    else if (name == "SwapFree:")
+      free_kib = value;
+  }
+  sample.swap_used_bytes =
+      total_kib > free_kib ? (total_kib - free_kib) * 1024 : 0;
+#endif
+  return sample;
 }
 
 bool FillRandomBytes(std::span<std::uint8_t> out) noexcept {

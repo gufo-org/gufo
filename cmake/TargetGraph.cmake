@@ -14,6 +14,8 @@ set(GUFO_LINK_GRAPH_PROTECTED
   gufo_cache
   gufo_cache_hip
   gufo_core
+  gufo_storage
+  gufo_expert_cache
   gufo_ext_runtime
   gufo_ext_core
   gufo_ext_cache

@@ -8,6 +8,11 @@
 
 namespace gufo::platform {
 
+/// Allocates/frees memory aligned to a caller-specified power-of-two boundary.
+/// Returns nullptr on failure. Intended for direct-I/O bounce buffers.
+void* AllocateAligned(std::size_t bytes, std::size_t alignment = 4096) noexcept;
+void FreeAligned(void* pointer) noexcept;
+
 struct SharedTempMapping {
   void* data = nullptr;
   std::size_t size = 0;

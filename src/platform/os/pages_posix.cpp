@@ -8,6 +8,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -20,6 +21,18 @@
 #include "src/platform/os/pages.hpp"
 
 namespace gufo::platform {
+
+void* AllocateAligned(std::size_t bytes, std::size_t alignment) noexcept {
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0)
+    return nullptr;
+  void* result = nullptr;
+  return posix_memalign(&result, alignment, bytes) == 0 ? result : nullptr;
+}
+
+void FreeAligned(void* pointer) noexcept {
+  std::free(pointer);
+}
+
 namespace {
 
 // Ordinary anonymous pages, populated before use. Opting out of THP before

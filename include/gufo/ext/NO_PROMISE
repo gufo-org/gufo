@@ -14,6 +14,7 @@ include/gufo/ext/experimental/hipblaslt_plan_database.hpp
 include/gufo/ext/experimental/host_allocations.hpp
 include/gufo/ext/experimental/lora_adapter.hpp
 include/gufo/ext/experimental/managed_alloc.hpp
+include/gufo/ext/experimental/moe_streaming.hpp
 include/gufo/ext/experimental/npu.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
@@ -95,6 +96,12 @@ src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp
 src/runtime/hip/host_allocations.hpp
 src/runtime/hip/managed_alloc.hpp
+src/runtime/hip/moe_cache/cache_policy.hpp
+src/runtime/hip/moe_cache/expert_cache_manager.hpp
+src/runtime/hip/moe_cache/memory_budget_planner.hpp
+src/runtime/hip/moe_cache/ssd_batch_reader.hpp
+src/runtime/hip/moe_cache/ssd_stats.hpp
+src/runtime/hip/moe_cache/streamed_moe_policy.hpp
 src/runtime/hip/rocblas_gemm.hpp
 src/runtime/hip/scratch_arena.hpp
 src/runtime/hip/session_state.hpp

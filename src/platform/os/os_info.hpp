@@ -95,6 +95,16 @@ struct PageFaults {
 /// platform cannot report them; Windows reports every fault as minor.
 PageFaults ReadPageFaults() noexcept;
 
+/// Process resident memory and system swap/page-file usage. Fields are zero
+/// when the OS cannot report them. Swap usage is system-wide, matching Linux
+/// /proc/meminfo and Windows GlobalMemoryStatusEx.
+struct ProcessMemory {
+  std::uint64_t working_set_bytes{0};
+  std::uint64_t swap_used_bytes{0};
+};
+
+ProcessMemory ReadProcessMemory() noexcept;
+
 /// Fills `out` with OS-provided cryptographically random bytes.
 bool FillRandomBytes(std::span<std::uint8_t> out) noexcept;
 

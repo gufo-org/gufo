@@ -6,6 +6,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <malloc.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -16,6 +17,16 @@
 #include <vector>
 
 namespace gufo::platform {
+
+void* AllocateAligned(std::size_t bytes, std::size_t alignment) noexcept {
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0)
+    return nullptr;
+  return _aligned_malloc(bytes, alignment);
+}
+
+void FreeAligned(void* pointer) noexcept {
+  _aligned_free(pointer);
+}
 
 void* CommitZeroedPages(std::size_t bytes) noexcept {
   // Reserving and committing together hands out zero-filled ordinary pages;
