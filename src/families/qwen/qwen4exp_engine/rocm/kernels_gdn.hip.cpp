@@ -174,6 +174,17 @@ __device__ __forceinline__ float* CheckpointState(const GdnCheckpoint& c,
   return nullptr;
 }
 
+/// The first checkpoint row count past `rows` (~0U when none): a token loop
+/// compares one value per token instead of scanning every checkpoint.
+__device__ __forceinline__ std::uint32_t NextCheckpoint(const GdnCheckpoint& c,
+                                                        std::uint32_t rows) {
+  std::uint32_t next = ~0U;
+  for (std::uint32_t i = 0; i < c.count; ++i)
+    if (c.tokens[i] > rows)
+      next = min(next, c.tokens[i]);
+  return next;
+}
+
 /// grid (value heads, row groups): each block owns kGdnRowsPerBlock state
 /// rows of one head, kGdnLanes threads per row, each lane a contiguous
 /// slice of the key dimension. Rows of the delta rule are independent, so
@@ -857,6 +868,7 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
     asm volatile("" ::: "memory");
   };
 
+  std::uint32_t next_checkpoint = NextCheckpoint(checkpoint, 0);
   load_window(0, r0);
   load_window(1, r1);
   load_window(2, r2);
@@ -935,8 +947,9 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
           s[rr][i].w = __builtin_fmaf(update, kc[i].w, s[rr][i].w);
         }
       }
-      if (float* const captured =
-              CheckpointState(checkpoint, w * kW + tl + 1)) {
+      const auto done = static_cast<std::uint32_t>((w * kW) + tl + 1);
+      if (done == next_checkpoint) [[unlikely]] {
+        float* const captured = CheckpointState(checkpoint, done);
 #pragma unroll
         for (int rr = 0; rr < kRows; ++rr) {
           auto* target = reinterpret_cast<float4*>(
@@ -945,6 +958,7 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
           for (int i = 0; i < kVec; ++i)
             target[vec0 + i] = s[rr][i];
         }
+        next_checkpoint = NextCheckpoint(checkpoint, done);
       }
     }
     // The other q/k/v slot was last read one window ago (before the
