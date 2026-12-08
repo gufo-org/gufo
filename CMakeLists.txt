@@ -1053,6 +1053,9 @@ endfunction()
   gufo_qwen_image_21_register_tests()
 
   add_subdirectory(tests/models/embedding_gemma2)
+  if (TARGET gufo_embedding_gemma2 AND TARGET gufo_qwen3_embedding)
+    add_subdirectory(tests/models/embedding_selection)
+  endif()
 
   add_test(NAME gufo_version COMMAND gufo --version)
   set_tests_properties(gufo_version PROPERTIES

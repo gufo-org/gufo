@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "qwen3_embedding",
+  "target": "gufo_qwen3_embedding",
+  "kind": "static",
+  "purpose": "Qwen3-Embedding host tier (configuration and probe) under its ROCm runtime gufo_qwen3_embedding_hip.",
+  "consumers": []
+}
