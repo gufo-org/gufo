@@ -454,9 +454,9 @@ public:
                 .multi_token_decode = control_->multi_token_decode,
                 .batched_multi_token_decode =
                     control_->batched_multi_token_decode,
-                .batched_prefill = control_->batched_prefill,
                 .batched_multi_token_decode_max_width = 4,
                 .prefix_reuse = control_->prefix_reuse && control_->Retains(),
+                .batched_prefill = control_->batched_prefill,
             },
         .sampling_defaults = control_->sampling_defaults,
         .sampling_preset = control_->sampling_preset,

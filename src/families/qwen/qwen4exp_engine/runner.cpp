@@ -370,7 +370,6 @@ public:
                 .incremental_text_is_exact = true,
                 .multi_token_decode = speculative_,
                 .batched_multi_token_decode = speculative_,
-                .batched_prefill = SharedPrefill(),
                 .batched_multi_token_decode_max_width =
                     speculative_ ? kMaxBatchWidth : 0u,
                 .prefix_reuse = true,
@@ -381,6 +380,7 @@ public:
                 .prefill_alignment =
                     std::max<std::size_t>(1, model_->config().compress_ratio),
                 .max_in_pass_checkpoints = rocm::kMaxPassCheckpoints,
+                .batched_prefill = SharedPrefill(),
             },
         .sampling_defaults = model_->traits().SamplingDefaults(),
         .scheduling =

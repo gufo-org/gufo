@@ -210,8 +210,6 @@ struct TextRunnerCapabilities {
   bool incremental_text_is_exact{false};
   bool multi_token_decode{false};
   bool batched_multi_token_decode{false};
-  /// Prefills independent requests in one shared pass (PrefillBatch).
-  bool batched_prefill{false};
   std::size_t batched_multi_token_decode_max_width{0};
   bool prefix_reuse{true};
   bool in_pass_checkpoint{false};
@@ -224,6 +222,8 @@ struct TextRunnerCapabilities {
   std::size_t prefill_alignment{1};
   /// Boundaries one PrefillThrough call may capture in place.
   std::size_t max_in_pass_checkpoints{1};
+  /// Prefills independent requests in one shared pass (PrefillBatch).
+  bool batched_prefill{false};
 };
 
 struct TextRunnerDescriptor {
@@ -783,12 +783,16 @@ public:
       sampling::SamplerState& sampler) const;
   [[nodiscard]] virtual std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const;
-  /// Prefills several requests in one shared pass, one step per request in
-  /// order. Every request's state must be at its own frontier. A runner that
-  /// does not batch prefill rejects the call.
   /// Rows one shared prefill pass may take in total, 0 when the runner does
   /// not batch prefill.
   [[nodiscard]] virtual std::size_t BatchPrefillRows() const { return 0; }
+  /// Prefills several requests in one shared pass, one step per request in
+  /// order. Every request's state must be at its own frontier. A step feeds
+  /// 1..`limit` tokens, is never interrupted, and is decode-ready exactly when
+  /// it reaches the end of its prompt. A call that fed nothing throws
+  /// std::invalid_argument, and the caller may retry the requests one at a
+  /// time; any other exception may have changed their states, which the
+  /// caller then fails. A runner that does not batch prefill rejects the call.
   [[nodiscard]] virtual std::vector<TextPrefillStep> PrefillBatch(
       std::span<const TextRunnerPrefill> prefills) const {
     (void)prefills;
