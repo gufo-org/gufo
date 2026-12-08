@@ -687,12 +687,19 @@ struct TalkerHipRuntime::Impl {
     return model.config.talker.num_code_groups - 1;
   }
 
+  /// Rows up to which Gemm takes the GEMV. Batched decode reaches the wider
+  /// GEMV through GemvDecode instead.
+  static constexpr std::size_t kGemmGemvMaxRows = 4;
+
   void Gemm(const void* weights, const void* inputs_bfloat16, float* output,
             std::size_t batch, std::size_t rows, std::size_t columns) {
     // Decode drives one or two tokens at a time, where the batched GEMM pads
     // the few columns into a tile and reaches only a fraction of DRAM
     // bandwidth. The model-private GEMV streams each weight row instead.
-    if (LaunchBfloat16Gemv(weights, inputs_bfloat16, output, batch, rows,
+    // Prompt projections and prefills of more rows keep hipBLAS, whose
+    // reduction order the single-request output was recorded with.
+    if (batch <= kGemmGemvMaxRows &&
+        LaunchBfloat16Gemv(weights, inputs_bfloat16, output, batch, rows,
                            columns, stream)) {
       return;
     }
@@ -706,7 +713,8 @@ struct TalkerHipRuntime::Impl {
   void GemmGrouped(std::span<const Bfloat16GemvGroup> groups,
                    const void* inputs_bfloat16, std::size_t batch,
                    std::size_t columns) {
-    if (LaunchBfloat16GemvGrouped(groups.data(), groups.size(), inputs_bfloat16,
+    if (batch <= kGemmGemvMaxRows &&
+        LaunchBfloat16GemvGrouped(groups.data(), groups.size(), inputs_bfloat16,
                                   batch, columns, stream)) {
       return;
     }
