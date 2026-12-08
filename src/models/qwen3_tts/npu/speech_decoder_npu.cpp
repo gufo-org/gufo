@@ -136,8 +136,9 @@ struct SpeechDecoderNpuRuntime::Impl {
   std::vector<DecoderBlock> blocks;
   Snake output_activation;
   CpuConv output_conv;
+  static constexpr std::size_t kMaxCachedReferenceHistories = 4;
   DecoderHistory history;
-  std::unique_ptr<DecoderHistory> reference_history;
+  std::vector<std::unique_ptr<DecoderHistory>> reference_histories;
   // Every convolution's multiply-accumulates on the NPU (npu_conv.hpp).
   std::unordered_map<const CpuConv*, NpuConv> npu_convs;
   DecoderHistory* active{nullptr};
@@ -746,15 +747,23 @@ bool SpeechDecoderNpuRuntime::DecodeAfterReference(
   try {
     if (prefix_frames != 0) {
       const auto prefix = codes.first(prefix_frames * kCodeGroups);
-      auto& saved = impl_->reference_history;
-      if (saved == nullptr || saved->codes.size() != prefix.size() ||
-          !std::equal(prefix.begin(), prefix.end(), saved->codes.begin())) {
+      auto& saved_list = impl_->reference_histories;
+      auto found = std::ranges::find_if(saved_list, [&](const auto& entry) {
+        return entry->codes.size() == prefix.size() &&
+               std::equal(prefix.begin(), prefix.end(), entry->codes.begin());
+      });
+      if (found == saved_list.end()) {
         hip::SpeechDecoderOutput discarded;
         if (!DecodeIncremental(prefix, prefix_frames, 0, &discarded, error))
           return false;
-        saved = std::make_unique<DecoderHistory>(impl_->history);
+        saved_list.insert(saved_list.begin(),
+                          std::make_unique<DecoderHistory>(impl_->history));
+        if (saved_list.size() > Impl::kMaxCachedReferenceHistories)
+          saved_list.pop_back();
       } else {
-        impl_->history = *saved;
+        if (found != saved_list.begin())
+          std::rotate(saved_list.begin(), found, found + 1);
+        impl_->history = *saved_list.front();
       }
     }
     if (!DecodeIncremental(codes, frames, prefix_frames, output, error))

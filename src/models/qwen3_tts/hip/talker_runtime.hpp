@@ -221,6 +221,12 @@ private:
       CodePredictorOutput* output, bool collect_logits, std::string* error,
       std::span<const std::uint32_t> reference_codes = {});
 
+  [[nodiscard]] bool PrefillInternal(std::span<const float> input_embeddings,
+                                     std::size_t tokens,
+                                     TalkerPrefillOutput* output,
+                                     std::string* error, bool capture_layer0,
+                                     bool reuse_prefix);
+
   [[nodiscard]] bool BuildConditionedPrompt(
       std::span<const std::uint32_t> input_ids,
       std::span<const std::uint32_t> instruction_ids, std::string_view speaker,
