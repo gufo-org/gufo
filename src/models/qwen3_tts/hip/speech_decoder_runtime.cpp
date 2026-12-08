@@ -1353,9 +1353,24 @@ bool SpeechDecoderHipRuntime::DecodeAfterReferenceSlot(
 }
 
 void SpeechDecoderHipRuntime::ReleaseSlot(std::size_t slot) {
-  auto& slot_history = impl_->HistoryForSlot(slot);
-  slot_history.codes.clear();
-  slot_history.ResetBlock();
+  if (slot == 0) {
+    impl_->history.codes.clear();
+    impl_->history.ResetBlock();
+    return;
+  }
+  const std::size_t index = slot - 1;
+  if (index < impl_->extra_histories.size() && impl_->extra_histories[index]) {
+    impl_->extra_histories[index]->codes.clear();
+    impl_->extra_histories[index]->ResetBlock();
+  }
+}
+
+void SpeechDecoderHipRuntime::ReleaseExtraSlots() {
+  if (impl_->extra_histories.empty()) {
+    return;
+  }
+  (void)hipStreamSynchronize(impl_->stream);
+  impl_->extra_histories.clear();
 }
 
 }  // namespace gufo::models::qwen3_tts::hip
@@ -1422,6 +1437,8 @@ bool SpeechDecoderHipRuntime::DecodeAfterReferenceSlot(
 }
 
 void SpeechDecoderHipRuntime::ReleaseSlot(std::size_t) {}
+
+void SpeechDecoderHipRuntime::ReleaseExtraSlots() {}
 
 }  // namespace gufo::models::qwen3_tts::hip
 

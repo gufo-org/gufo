@@ -169,13 +169,18 @@ public:
   [[nodiscard]] std::uint32_t TalkerEosTokenId() const noexcept;
 
   /// Prefills one request into an independent KV slot (0..kMaxBatchSlots-1).
-  /// Slot 0 aliases the primary KV cache; higher slots allocate lazily up to
-  /// `needed_tokens` (clamped to the runtime's maximum token capacity).
+  /// Slot 0 aliases the primary KV cache; higher slots allocate lazily from
+  /// the prompt length and grow on demand during decode up to
+  /// `maximum_tokens`.
   [[nodiscard]] bool PrefillSlot(std::size_t slot,
                                  std::span<const float> input_embeddings,
-                                 std::size_t tokens, std::size_t needed_tokens,
+                                 std::size_t tokens,
                                  TalkerPrefillOutput* output,
                                  std::string* error = nullptr);
+
+  /// Frees lazy KV caches allocated for extra batch slots (1..kMaxBatchSlots-1)
+  /// once the worker goes idle so steady-state device memory matches C == 1.
+  void ReleaseExtraSlots();
 
   /// Selects the next first-codebook token for one slot using its own history,
   /// sampling parameters, and RNG state.

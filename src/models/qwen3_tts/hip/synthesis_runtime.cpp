@@ -774,7 +774,7 @@ private:
     return true;
   }
 
-  void FinalizeSlot(ActiveSlot& slot) {
+  void FinalizeSlot(ActiveSlot& slot, bool slot0_streaming) {
     std::string err;
     const bool streaming = static_cast<bool>(slot.job->request->on_audio);
     if (slot.job->Cancelled()) {
@@ -808,7 +808,9 @@ private:
       slot.job->FinishOk();
       return;
     }
-    // Buffered WAV decode using slot-isolated decoder history for Base ICL.
+    // Buffered WAV decode runs synchronously on the worker thread. Reuse slot
+    // 0's decoder history whenever no other request is actively streaming on
+    // slot 0 so buffered Base ICL bursts avoid allocating per-slot histories.
     std::vector<std::uint32_t> decoder_codes;
     std::span<const std::uint32_t> codes_to_decode = slot.generated.codes;
     std::size_t decoder_frames = slot.generated.frames;
@@ -824,14 +826,15 @@ private:
       decoder_frames += slot.prompt.reference_codes.frames;
     }
     SpeechDecoderOutput audio;
+    const std::size_t decode_slot = slot0_streaming ? slot.slot_idx : 0;
     const bool decoded =
         slot.prompt.prepend_reference_audio
             ? decoder_hip_->DecodeAfterReferenceSlot(
-                  slot.slot_idx, codes_to_decode, decoder_frames,
+                  decode_slot, codes_to_decode, decoder_frames,
                   slot.prompt.reference_codes.frames, &audio, &err)
             : decoder_hip_->Decode(codes_to_decode, decoder_frames, &audio,
                                    nullptr, &err);
-    decoder_hip_->ReleaseSlot(slot.slot_idx);
+    decoder_hip_->ReleaseSlot(decode_slot);
     if (!decoded) {
       slot.job->FinishError(std::move(err));
       return;
@@ -859,6 +862,8 @@ private:
            ++slot) {
         decoder_hip_->ReleaseSlot(slot);
       }
+      talker_hip_->ReleaseExtraSlots();
+      decoder_hip_->ReleaseExtraSlots();
       for (const auto& job : owned) {
         job->FinishError(message);
       }
@@ -871,6 +876,7 @@ private:
     const std::size_t max_slots = std::min(
         kMaxSlots, std::max<std::size_t>(1, maximum_context_tokens_ / 2));
     std::array<bool, kMaxSlots> slot_in_use{};
+    std::array<bool, kMaxSlots> slot_streaming{};
     std::vector<ActiveSlot> active;
     active.reserve(max_slots);
 
@@ -890,6 +896,7 @@ private:
 
     auto release_slot = [&](ActiveSlot& slot) {
       slot_in_use[slot.slot_idx] = false;
+      slot_streaming[slot.slot_idx] = false;
     };
 
     std::vector<std::size_t> step_slots;
@@ -903,6 +910,17 @@ private:
     std::vector<TalkerPrefillOutput> next_outputs;
 
     for (;;) {
+      if (active.empty()) {
+        bool idle = false;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          idle = pending_jobs_.empty() && !stopping_;
+        }
+        if (idle) {
+          talker_hip_->ReleaseExtraSlots();
+          decoder_hip_->ReleaseExtraSlots();
+        }
+      }
       std::deque<std::shared_ptr<BatchJob>> admitted;
       {
         std::unique_lock<std::mutex> lock(queue_mutex_);
@@ -951,15 +969,14 @@ private:
           continue;
         }
         const std::size_t slot_idx = pick_free_slot();
-        const std::size_t needed_tokens =
-            slot.prompt.talker.tokens + req.max_new_tokens;
         if (!talker_hip_->PrefillSlot(slot_idx, slot.prompt.talker.embeddings,
-                                      slot.prompt.talker.tokens, needed_tokens,
-                                      &slot.current, &err)) {
+                                      slot.prompt.talker.tokens, &slot.current,
+                                      &err)) {
           job->FinishError(std::move(err));
           continue;
         }
         slot_in_use[slot_idx] = true;
+        slot_streaming[slot_idx] = static_cast<bool>(req.on_audio);
         slot.slot_idx = slot_idx;
         slot.job = std::move(job);
         slot.rng.seed(req.sampling.seed);
@@ -1012,7 +1029,7 @@ private:
           continue;
         }
         if (first_code == eos_id) {
-          FinalizeSlot(slot);
+          FinalizeSlot(slot, slot_streaming[0]);
           release_slot(slot);
           continue;
         }
@@ -1069,7 +1086,7 @@ private:
           }
         }
         if (slot.step + 1 == slot.job->request->max_new_tokens) {
-          FinalizeSlot(slot);
+          FinalizeSlot(slot, slot_streaming[0]);
           release_slot(slot);
           continue;
         }

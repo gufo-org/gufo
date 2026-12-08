@@ -261,6 +261,36 @@ int main(int argc, char** argv) {
     assert(!checked_elsewhere);
   }
 
+  // After the worker returns to idle (freeing extra slots), verify that a
+  // fresh concurrent burst re-allocates compact extra slots, grows slot 1's
+  // KV cache mid-decode across its initial power-of-two capacity boundary,
+  // and still matches the standalone C=1 reference bit-for-bit.
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::array<tts::SynthesisResult, 2> grow_results;
+    std::array<std::string, 2> grow_errors;
+    std::array<bool, 2> grow_ok{};
+    std::thread t0([&] {
+      grow_ok[0] =
+          runtime->Generate(request, {}, &grow_results[0], &grow_errors[0]);
+    });
+    std::thread t1([&] {
+      grow_ok[1] =
+          runtime->Generate(request, {}, &grow_results[1], &grow_errors[1]);
+    });
+    t0.join();
+    t1.join();
+    for (std::size_t i = 0; i < 2; ++i) {
+      if (!grow_ok[i]) {
+        std::cerr << "kv-growth slot " << i << " failed: " << grow_errors[i]
+                  << '\n';
+      }
+      assert(grow_ok[i]);
+      assert(grow_results[i].codes == buffered.codes);
+      assert(grow_results[i].samples == buffered.samples);
+    }
+  }
+
   std::cout
       << "PASS synthesis replay/stream/cancel/batched-c8 frames="
       << buffered.codes.size() / 16 << " buffered_ms="

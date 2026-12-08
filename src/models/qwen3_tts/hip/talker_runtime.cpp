@@ -788,7 +788,22 @@ struct TalkerHipRuntime::Impl {
     std::size_t* cache_tokens{nullptr};
   };
 
-  SlotView EnsureSlot(std::size_t slot, std::size_t needed_tokens) {
+  static constexpr std::size_t kMinExtraSlotCapacity = 128;
+  static constexpr std::size_t kInitialExtraSlotHeadroom = 32;
+
+  [[nodiscard]] std::size_t InitialExtraSlotCapacity(
+      std::size_t prompt_tokens) const noexcept {
+    const std::size_t target = std::min(
+        maximum_tokens, std::max(kMinExtraSlotCapacity,
+                                 prompt_tokens + kInitialExtraSlotHeadroom));
+    std::size_t cap = kMinExtraSlotCapacity;
+    while (cap < target && cap < maximum_tokens) {
+      cap <<= 1U;
+    }
+    return std::min(cap, maximum_tokens);
+  }
+
+  SlotView EnsureSlot(std::size_t slot, std::size_t prompt_tokens) {
     if (slot >= TalkerHipRuntime::kMaxBatchSlots) {
       throw std::out_of_range("Qwen3-TTS batch slot out of range");
     }
@@ -812,22 +827,21 @@ struct TalkerHipRuntime::Impl {
           static_cast<std::size_t>(predictor.num_hidden_layers) *
           predictor.num_key_value_heads * talker.num_code_groups *
           predictor.head_dim;
-      s.predictor_key_cache.Reset(pred_elems);
-      s.predictor_value_cache.Reset(pred_elems);
+      DeviceBuffer<float> pred_k(pred_elems);
+      DeviceBuffer<float> pred_v(pred_elems);
+      s.predictor_key_cache = std::move(pred_k);
+      s.predictor_value_cache = std::move(pred_v);
     }
-    const std::size_t required = std::min(maximum_tokens, needed_tokens);
+    const std::size_t required = InitialExtraSlotCapacity(prompt_tokens);
     if (s.capacity < required) {
-      std::size_t cap = 512;
-      while (cap < required && cap < maximum_tokens) {
-        cap <<= 1U;
-      }
-      cap = std::min(cap, maximum_tokens);
       const std::size_t kv_elems =
           static_cast<std::size_t>(talker.num_hidden_layers) *
-          talker.num_key_value_heads * cap * talker.head_dim;
-      s.key_cache.Reset(kv_elems);
-      s.value_cache.Reset(kv_elems);
-      s.capacity = cap;
+          talker.num_key_value_heads * required * talker.head_dim;
+      DeviceBuffer<float> new_key(kv_elems);
+      DeviceBuffer<float> new_value(kv_elems);
+      s.key_cache = std::move(new_key);
+      s.value_cache = std::move(new_value);
+      s.capacity = required;
     }
     return {s.key_cache.get(),
             s.value_cache.get(),
@@ -835,6 +849,59 @@ struct TalkerHipRuntime::Impl {
             s.predictor_value_cache.get(),
             s.capacity,
             &s.cache_tokens};
+  }
+
+  SlotView GrowSlotForDecode(std::size_t slot, std::size_t required_tokens) {
+    if (slot == 0) {
+      throw std::length_error(
+          "Qwen3-TTS batched talker slot cache position is invalid");
+    }
+    const std::size_t idx = slot - 1;
+    if (idx >= extra_slots.size() || extra_slots[idx].capacity == 0) {
+      throw std::logic_error("Qwen3-TTS batch slot was not prefilled");
+    }
+    ExtraSlot& s = extra_slots[idx];
+    if (required_tokens > maximum_tokens) {
+      throw std::length_error(
+          "Qwen3-TTS batched talker slot cache position is invalid");
+    }
+    if (s.capacity < required_tokens) {
+      const auto& talker = model.config.talker;
+      std::size_t new_cap = std::max(s.capacity, kMinExtraSlotCapacity);
+      while (new_cap < required_tokens && new_cap < maximum_tokens) {
+        new_cap <<= 1U;
+      }
+      new_cap = std::min(new_cap, maximum_tokens);
+      const std::size_t rows =
+          static_cast<std::size_t>(talker.num_hidden_layers) *
+          talker.num_key_value_heads;
+      const std::size_t kv_elems = rows * new_cap * talker.head_dim;
+      DeviceBuffer<float> new_key(kv_elems);
+      DeviceBuffer<float> new_value(kv_elems);
+      if (s.cache_tokens != 0) {
+        const std::size_t old_pitch =
+            s.capacity * talker.head_dim * sizeof(float);
+        const std::size_t new_pitch = new_cap * talker.head_dim * sizeof(float);
+        const std::size_t copy_width =
+            s.cache_tokens * talker.head_dim * sizeof(float);
+        RequireHip(hipMemcpy2DAsync(new_key.get(), new_pitch, s.key_cache.get(),
+                                    old_pitch, copy_width, rows,
+                                    hipMemcpyDeviceToDevice, stream),
+                   "hipMemcpy2DAsync grow slot key cache");
+        RequireHip(hipMemcpy2DAsync(new_value.get(), new_pitch,
+                                    s.value_cache.get(), old_pitch, copy_width,
+                                    rows, hipMemcpyDeviceToDevice, stream),
+                   "hipMemcpy2DAsync grow slot value cache");
+        // Ensure device-to-device copies finish before the old buffers are
+        // freed by move assignment.
+        RequireHip(hipStreamSynchronize(stream),
+                   "hipStreamSynchronize grow slot kv");
+      }
+      s.key_cache = std::move(new_key);
+      s.value_cache = std::move(new_value);
+      s.capacity = new_cap;
+    }
+    return ActiveSlot(slot);
   }
 
   SlotView ActiveSlot(std::size_t slot) {
@@ -2397,10 +2464,17 @@ std::uint32_t TalkerHipRuntime::SelectMainToken(
                         &impl_->candidate_scratch);
 }
 
+void TalkerHipRuntime::ReleaseExtraSlots() {
+  if (impl_->extra_slots.empty()) {
+    return;
+  }
+  (void)hipStreamSynchronize(impl_->stream);
+  impl_->extra_slots.clear();
+}
+
 bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
                                    std::span<const float> input_embeddings,
                                    std::size_t tokens,
-                                   std::size_t needed_tokens,
                                    TalkerPrefillOutput* output,
                                    std::string* error) {
   if (output == nullptr) {
@@ -2415,7 +2489,7 @@ bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
     return false;
   }
   try {
-    const auto sv = impl_->EnsureSlot(slot, std::max(tokens, needed_tokens));
+    const auto sv = impl_->EnsureSlot(slot, tokens);
     if (tokens > sv.capacity) {
       throw std::length_error("Qwen3-TTS prefill exceeds slot capacity");
     }
@@ -2549,7 +2623,13 @@ bool TalkerHipRuntime::PredictCodeFramesBatch(
   const auto& talker = impl_->model.config.talker;
   const auto& predictor = impl_->model.config.code_predictor;
   const std::size_t pred_context = talker.num_code_groups;
+  std::array<bool, kMaxBatchSlots> seen_slots{};
   for (std::size_t b = 0; b < batch; ++b) {
+    if (slots[b] >= kMaxBatchSlots || seen_slots[slots[b]]) {
+      SetError(error, "Qwen3-TTS batched predictor slot ids are invalid");
+      return false;
+    }
+    seen_slots[slots[b]] = true;
     if (talker_hiddens[b].size() != talker.hidden_size ||
         first_codes[b] >= talker.vocab_size) {
       SetError(error, "Qwen3-TTS batched predictor input shape is invalid");
@@ -2933,11 +3013,26 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
                            error);
   }
   const auto& config = impl_->model.config.talker;
+  const auto& predictor = impl_->model.config.code_predictor;
+  std::array<bool, kMaxBatchSlots> seen_slots{};
   for (std::size_t b = 0; b < batch; ++b) {
+    if (slots[b] >= kMaxBatchSlots || seen_slots[slots[b]]) {
+      SetError(error, "Qwen3-TTS batched decode slot ids are invalid");
+      return false;
+    }
+    seen_slots[slots[b]] = true;
     if (frames[b].size() != config.num_code_groups ||
         text_embeddings[b].size() != config.hidden_size) {
       SetError(error, "Qwen3-TTS batched decode frame shape is invalid");
       return false;
+    }
+    for (std::size_t group = 0; group < frames[b].size(); ++group) {
+      const std::uint32_t vocabulary =
+          group == 0 ? config.vocab_size : predictor.vocab_size;
+      if (frames[b][group] >= vocabulary) {
+        SetError(error, "Qwen3-TTS codec token is out of range");
+        return false;
+      }
     }
   }
   try {
@@ -2946,10 +3041,13 @@ bool TalkerHipRuntime::DecodeCodeFramesBatch(
     slot_args.tokens_per_slot = 1;
     std::array<std::size_t*, kMaxBatchSlots> slot_positions{};
     for (std::size_t b = 0; b < batch; ++b) {
-      const auto sv = impl_->ActiveSlot(slots[b]);
-      if (*sv.cache_tokens == 0 || *sv.cache_tokens >= sv.capacity) {
+      auto sv = impl_->ActiveSlot(slots[b]);
+      if (*sv.cache_tokens == 0 || *sv.cache_tokens >= impl_->maximum_tokens) {
         throw std::length_error(
             "Qwen3-TTS batched talker slot cache position is invalid");
+      }
+      if (*sv.cache_tokens >= sv.capacity) {
+        sv = impl_->GrowSlotForDecode(slots[b], *sv.cache_tokens + 1);
       }
       slot_args.key_caches[b] = sv.key_cache;
       slot_args.value_caches[b] = sv.value_cache;
@@ -3235,13 +3333,15 @@ std::uint32_t TalkerHipRuntime::TalkerEosTokenId() const noexcept {
 }
 
 bool TalkerHipRuntime::PrefillSlot(std::size_t, std::span<const float>,
-                                   std::size_t, std::size_t,
-                                   TalkerPrefillOutput*, std::string* error) {
+                                   std::size_t, TalkerPrefillOutput*,
+                                   std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }
   return false;
 }
+
+void TalkerHipRuntime::ReleaseExtraSlots() {}
 
 std::uint32_t TalkerHipRuntime::SelectMainToken(std::span<const float>,
                                                 std::span<const std::uint8_t>,

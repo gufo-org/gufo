@@ -32,6 +32,7 @@
 | Upload only talker and waveform-decoder components | Retained: unused encoder weights excluded; all variants load and preserve exact synthesis/decoder replay. |
 | Compact reference snapshots | Retained: only live convolution/attention rows, exact replacement/cancellation and 300-frame boundary replay. |
 | Speaker softmax scratch synchronization | Corrected: independent FP64 check and fresh-process voice-cloning replay; cached references previously hid nondeterminism. |
+| Continuous batched talker and code predictor (`B = 1..8`) | Retained: frame-level GPU batch worker shares one BF16 weight read per step across up to 8 slots with unchanged `B = 1` reduction order and byte-exact WAV/PCM output (`2.44x–2.64x` at `C = 4`, `3.13x–3.43x` at `C = 8`, zero `C = 1` regression). Extra slots allocate compactly from prompt length, copy-grow on demand during decode, and free on worker idle (`+0 MiB` steady-state GTT). |
 
 Next: broaden long-request replay coverage and qualify long reference clips
 before wider optimization. See [quality](QUALITY.md); no lower-precision

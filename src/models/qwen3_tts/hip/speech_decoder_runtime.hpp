@@ -104,6 +104,10 @@ public:
 
   void ReleaseSlot(std::size_t slot);
 
+  /// Frees lazy decoder history allocated for extra slots (slot >= 1) when
+  /// the worker goes idle so steady-state device memory matches C == 1.
+  void ReleaseExtraSlots();
+
 private:
   struct Impl;
   explicit SpeechDecoderHipRuntime(std::unique_ptr<Impl> impl);
