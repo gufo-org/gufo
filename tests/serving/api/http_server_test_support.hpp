@@ -111,7 +111,7 @@ public:
       const CancellationCheck& cancellation, bool stream, bool ignore_eos,
       std::string_view client_id,
       const std::vector<std::string>& stop_sequences, bool return_progress,
-      bool cache_prompt, bool cache_persist) override {
+      bool cache_prompt, bool cache_persist, bool cache_capture) override {
     if (reject_memory)
       throw gufo::server::TextGenerationError(
           gufo::server::TextGenerationErrorCode::kInsufficientMemory,
@@ -121,7 +121,7 @@ public:
         TextGenerationBackend::start_complete(
             prompt, max_tokens, sampling, cancellation, stream, false,
             client_id, stop_sequences, return_progress, cache_prompt,
-            cache_persist),
+            cache_persist, cache_capture),
         progress, admit.load());
   }
   std::shared_ptr<GenerationRequest> start_chat(
@@ -189,11 +189,12 @@ public:
                   const CancellationCheck& cancel, const TokenCallback& token,
                   std::string_view client_id = "anonymous",
                   const std::vector<std::string>& stop_sequences = {},
-                  bool cache_prompt = true,
-                  bool cache_persist = true) override {
+                  bool cache_prompt = true, bool cache_persist = true,
+                  bool cache_capture = true) override {
     ++calls;
     last_cache_prompt = cache_prompt;
     last_cache_persist = cache_persist;
+    last_cache_capture = cache_capture;
     if (failure == 1)
       throw std::length_error("context exceeded");
     if (failure == 2)
@@ -290,6 +291,7 @@ public:
   std::atomic<bool> last_ignore_eos{false};
   std::atomic<bool> last_cache_prompt{true};
   std::atomic<bool> last_cache_persist{true};
+  std::atomic<bool> last_cache_capture{true};
   std::vector<PromptProgress> progress;
   // Report a scheduler admission before generation, as the HIP backend does.
   std::atomic<bool> admit{false};

@@ -550,6 +550,7 @@ struct ChatRequest {
   bool add_vision_id{false};
   bool cache_prompt{true};
   bool cache_persist{true};
+  bool cache_capture{true};
   bool return_progress{false};
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;

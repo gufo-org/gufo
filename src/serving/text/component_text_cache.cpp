@@ -1792,6 +1792,8 @@ struct ComponentTextCache::Lease::Impl {
   bool disk_hit{}, active{true}, preserve_source{};
   // False keeps every checkpoint this lease captures in RAM only.
   bool persist{true};
+  // False skips all RAM, disk, and live-frontier retention for this lease.
+  bool capture{true};
   bool generated_frontier{false};
   cache::CheckpointId source{};
   std::array<cache::CheckpointId, cache::RetentionPolicy::kRecordLimit>
@@ -2310,7 +2312,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
     const RestoreRunner& run_copies, std::uint64_t waited_checkpoint,
-    std::shared_ptr<void>* pinned_slot) {
+    std::shared_ptr<void>* pinned_slot, bool capture) {
   if (cancelled && cancelled())
     return {};
   auto* const pin = pinned_slot && *pinned_slot
@@ -2502,6 +2504,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
         impl_.get(), entry, std::move(slot), prompt, input, stable));
     auto& request = *lease->impl_;
     request.persist = persist;
+    request.capture = capture;
     // Claim the request's tokens before a restore or prefill writes them.
     // An older frontier's need falls to them; its pages past them stay
     // charged until reclaimed.
@@ -2812,12 +2815,15 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
           // thread while the restore reads, along with the backing of
           // restores not captured yet.
           request.SettleCapture();  // An earlier candidate that failed.
-          request.pending_capture = PayloadBytes(candidate.durable->Manifest());
-          const auto pending =
-              impl_->pending_capture_bytes.fetch_add(request.pending_capture) +
-              request.pending_capture;
-          if (impl_->resources->prepare_capture)
-            impl_->resources->prepare_capture(pending);
+          if (request.capture) {
+            request.pending_capture =
+                PayloadBytes(candidate.durable->Manifest());
+            const auto pending = impl_->pending_capture_bytes.fetch_add(
+                                     request.pending_capture) +
+                                 request.pending_capture;
+            if (impl_->resources->prepare_capture)
+              impl_->resources->prepare_capture(pending);
+          }
           restored = impl_->streaming->Restore(
               id, impl_->digest, *impl_->resources->adapter,
               request.slot.Execution(), timing, {}, {},
@@ -2835,7 +2841,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                           // not in the capture on the serving thread.
                           restore_copies(estimate, [&] {
                             copies();
-                            if (cache::CopyingBesideDecode() &&
+                            if (request.capture &&
+                                cache::CopyingBesideDecode() &&
                                 impl_->resources->await_capture)
                               impl_->resources->await_capture();
                           });
@@ -3307,6 +3314,9 @@ double ComponentTextCache::Lease::restore_ms() const noexcept {
 bool ComponentTextCache::Lease::restored_from_disk() const noexcept {
   return impl_->disk_hit;
 }
+bool ComponentTextCache::Lease::capturing() const noexcept {
+  return impl_->capture;
+}
 ContinuationLookup ComponentTextCache::Lease::lookup() const noexcept {
   return impl_->lookup_result;
 }
@@ -3321,6 +3331,8 @@ bool ComponentTextCache::Lease::HasSnapshotFor(
 bool ComponentTextCache::Lease::TryReserveSnapshot(
     std::size_t bytes, std::size_t boundary, bool preserve,
     SnapshotPurpose purpose, std::span<const ContinuationToken> tokens) {
+  if (!impl_->capture)
+    return false;
   // Grids stay in RAM, except the one this lease persists.
   const bool ram_only =
       purpose == SnapshotPurpose::kHistory && !impl_->DiskGrid(boundary);
@@ -3708,6 +3720,10 @@ std::size_t ComponentTextCache::Lease::Commit(
     std::vector<ContinuationToken> tokens,
     std::shared_ptr<const ContinuationSnapshot> snapshot,
     std::vector<ContinuationToken> live) {
+  if (!impl_->capture) {
+    Invalidate();
+    return 0;
+  }
   const auto bytes =
       snapshot ? PublishSnapshot(std::move(tokens), std::move(snapshot), true)
                : 0;
@@ -3907,8 +3923,8 @@ void ComponentTextCache::Lease::Invalidate() noexcept {
 
 std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
     std::size_t stable) const {
-  // Off with no disk cache keeps no checkpoint, so skip the planning.
-  if (!impl_->cache->ram_enabled && !impl_->cache->queue)
+  // Off with no disk cache, or a read-only lease, keeps no checkpoint.
+  if (!impl_->capture || (!impl_->cache->ram_enabled && !impl_->cache->queue))
     return {};
   const auto& adapter = *impl_->cache->resources->adapter;
   // Checkpoints closer than a window share their window rows, so this bound
@@ -3940,7 +3956,7 @@ void ComponentTextCache::Lease::PersistGrid(
   // The gap leaves the next prompt checkpoint its disk step above the grid
   // even when that question is up to an eighth of the prompt long.
   impl_->disk_grid = 0;
-  if (!impl_->persist || !impl_->cache->queue)
+  if (!impl_->capture || !impl_->persist || !impl_->cache->queue)
     return;
   const auto step = impl_->cache->disk_step;
   const auto gap = std::max(step, boundary / 8) + step;

@@ -92,6 +92,9 @@ public:
     bool cache_prompt{true};
     /// False keeps this request's checkpoints out of the disk cache.
     bool cache_persist{true};
+    /// False reuses existing prefixes without capturing checkpoints or
+    /// retaining a live frontier.
+    bool cache_capture{true};
     std::size_t cache_prefix_tokens{0};
     bool stop_at_eos{true};
     std::vector<std::string> stop_sequences;

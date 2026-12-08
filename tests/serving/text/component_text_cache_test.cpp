@@ -3108,6 +3108,99 @@ void UnpersistedOverRamCaptureIsRefused() {
   assert(ManagedBytes(directory) == 0);
   std::filesystem::remove_all(directory);
 }
+void UncapturedRequestReusesWithoutCapturing() {
+  const TemporaryDirectory temp("gufo-component-uncaptured-test");
+  const std::filesystem::path directory = temp.path();
+  const TextRunnerDiskCacheOptions disk{.directory = directory.string(),
+                                        .capacity_bytes = 1 << 20,
+                                        .min_checkpoint_step_tokens = 1};
+  const std::vector<TextRunnerToken> prefix{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  const std::vector<TextRunnerToken> turn_a{10, 11, 12, 13, 14, 15,
+                                            16, 17, 18, 19, 20, 21};
+  const std::vector<TextRunnerToken> turn_b{10, 11, 12, 13, 14, 15,
+                                            16, 17, 18, 30, 31, 32};
+  const std::vector<TextRunnerToken> unseen{40, 41, 42, 43, 44, 45, 46, 47, 48};
+  const auto acquire = [](TextRunnerPool& pool,
+                          const std::vector<TextRunnerToken>& prompt,
+                          bool capture) {
+    return pool.Acquire(prompt, {}, {}, {}, true, 0, true, true, nullptr, {}, 0,
+                        capture);
+  };
+  {
+    auto runner = std::make_shared<Runner>();
+    TextRunnerPool pool(runner, 1, disk);
+    auto cold = acquire(pool, prefix, false);
+    assert(!cold.cache_hit());
+    Prefill(cold);
+    (void)Generate(cold);
+    const auto cold_commit = cold.Commit();
+    assert(cold_commit.snapshot_bytes == 0 &&
+           cold_commit.disk_queued_bytes == 0);
+    assert(pool.CachedPrefixTokens(prefix, nullptr) == 0);
+    // Nothing was retained in RAM or as an idle live frontier.
+    auto again = acquire(pool, prefix, false);
+    assert(!again.cache_hit() && again.cached_prompt_tokens() == 0);
+    again.Invalidate();
+  }
+  assert(ManagedBytes(directory) == 0);
+  {
+    auto runner = std::make_shared<Runner>();
+    TextRunnerPool pool(runner, 1, disk);
+    // Seed a shared prefix normally (RAM + disk).
+    auto seed = acquire(pool, prefix, true);
+    Prefill(seed);
+    (void)Generate(seed);
+    assert(seed.Commit().disk_queued_bytes > 0);
+    assert(pool.CachedPrefixTokens(prefix, nullptr) == prefix.size());
+
+    // Read-only turns reuse the prefix without capturing their own tails.
+    auto ro_a = acquire(pool, turn_a, false);
+    assert(ro_a.cache_hit() && !ro_a.cache_disk_hit());
+    assert(ro_a.cached_prompt_tokens() == prefix.size());
+    assert(ro_a.ShareCheckpoint(turn_a.size() - 1) == 0);
+    Prefill(ro_a);
+    (void)Generate(ro_a);
+    const auto ro_commit = ro_a.Commit();
+    assert(ro_commit.snapshot_bytes == 0 && ro_commit.disk_queued_bytes == 0);
+    assert(pool.CachedPrefixTokens(turn_a, nullptr) == prefix.size());
+
+    // Subsequent read-only turn still hits the untouched shared prefix.
+    auto ro_b = acquire(pool, turn_b, false);
+    assert(ro_b.cache_hit() && ro_b.cached_prompt_tokens() == prefix.size());
+    ro_b.Invalidate();
+
+    // Cancelling a read-only request also retains nothing.
+    auto cancelled = acquire(pool, unseen, false);
+    Prefill(cancelled);
+    const auto cancel_commit = cancelled.Cancel();
+    assert(cancel_commit.snapshot_bytes == 0 &&
+           cancel_commit.disk_queued_bytes == 0);
+    assert(pool.CachedPrefixTokens(unseen, nullptr) == 0);
+  }
+  const auto persisted_bytes = ManagedBytes(directory);
+  assert(persisted_bytes > 0);
+  {
+    // After restart, read-only requests can still restore from disk without
+    // capturing into RAM or queueing new disk writes.
+    auto runner = std::make_shared<Runner>();
+    TextRunnerPool pool(runner, 1, disk);
+    auto disk_reader = acquire(pool, turn_a, false);
+    assert(disk_reader.cache_disk_hit());
+    assert(disk_reader.cached_prompt_tokens() == prefix.size());
+    Prefill(disk_reader);
+    (void)Generate(disk_reader);
+    const auto commit = disk_reader.Commit();
+    assert(commit.snapshot_bytes == 0 && commit.disk_queued_bytes == 0);
+    assert(pool.CachedPrefixTokens(turn_a, nullptr) == prefix.size());
+    // Neither the restored prefix nor the new suffix was captured into RAM.
+    auto disk_reader_again = acquire(pool, turn_a, false);
+    assert(disk_reader_again.cache_disk_hit());
+    assert(disk_reader_again.cached_prompt_tokens() == prefix.size());
+    disk_reader_again.Invalidate();
+  }
+  assert(ManagedBytes(directory) == persisted_bytes);
+  std::filesystem::remove_all(directory);
+}
 void DiskMetadataAllowanceRetiresOlderConversations() {
   // Over the allowance, each publication retires older disk checkpoints
   // instead of filling the ledger, and never itself (#1329).
@@ -6971,6 +7064,7 @@ int main() {
   LoweredDiskBudgetEvictsOldestAtStartup();
   UnpersistedRequestStaysOffDisk();
   UnpersistedOverRamCaptureIsRefused();
+  UncapturedRequestReusesWithoutCapturing();
   OrphansLeaveBeforeCheckpoints();
   StagingIsInternal();
   WarmDiskReadsOnlyDiskCheckpoints();

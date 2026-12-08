@@ -48,6 +48,7 @@ public:
     [[nodiscard]] std::size_t restored_snapshot_bytes() const noexcept;
     [[nodiscard]] double restore_ms() const noexcept;
     [[nodiscard]] bool restored_from_disk() const noexcept;
+    [[nodiscard]] bool capturing() const noexcept;
     [[nodiscard]] ContinuationLookup lookup() const noexcept;
     [[nodiscard]] bool HasSnapshotFor(std::span<const ContinuationToken>) const;
     [[nodiscard]] bool TryReserveSnapshot(
@@ -163,7 +164,7 @@ public:
       bool persist = true, std::size_t state_tokens = 0,
       mem::StateReservation* reservation = nullptr,
       const RestoreRunner& run_copies = {}, std::uint64_t waited_checkpoint = 0,
-      std::shared_ptr<void>* pinned_slot = nullptr);
+      std::shared_ptr<void>* pinned_slot = nullptr, bool capture = true);
   // Whether sessions share their demand-mapped state (#715).
   [[nodiscard]] bool shared_state() const noexcept;
   // Whether restores copy where decode work cannot hold them up, and so may

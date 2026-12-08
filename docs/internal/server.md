@@ -278,6 +278,13 @@ the flag. Streams carry it on the finishing chunk and the usage chunk (Chat and
 text completions) or on the final `response` object (Responses), never on a
 content delta.
 
+`cache_capture: false` on the same endpoints keeps prefix reuse controlled by
+`cache_prompt` while capturing no RAM or disk checkpoints and retaining no live
+frontier when the request completes or cancels. Ephemeral requests (such as
+voice turns, classifiers, or one-shot extractions sharing a static system
+prompt) avoid checkpoint copies and RAM cache evictions. `null` keeps the
+default, `true`; non-booleans return 400 `invalid_cache_capture`.
+
 Qwen image identity is checked only for images consumed before each checkpoint.
 Appending an image reuses the preceding text/image state in RAM or on disk;
 changing, removing or moving an earlier image invalidates checkpoints after it.
