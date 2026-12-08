@@ -9,7 +9,7 @@ does not split prefill for intermediate or shared checkpoints, and releases its
 session state on completion or cancellation without retaining a live frontier.
 It continues another session's idle live frontier in place only when it would
 otherwise evict that frontier: when the frontier's slot is the coldest, or when
-shared session state has nothing else to reclaim. Leaving it `true` preserves
+shared session state cannot reclaim other state now. Leaving it `true` preserves
 existing behavior.
 
 Migration: none. `ChatRequest` declares constructors, so it was never

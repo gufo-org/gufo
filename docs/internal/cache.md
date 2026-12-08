@@ -1000,11 +1000,12 @@ frontier checkpoints in RAM or on disk, does not split prefill passes for
 intermediate checkpoints, and releases its session state on completion or
 cancellation without indexing a live frontier. Continuing another session's
 idle live frontier in place would discard it on release, so the request takes
-another slot and, with shared session state, first reclaims other sessions'
-state while that frontier stays pinned. It still takes a slot, so it can
-evict the coldest idle frontier like any other request; when that is the
-frontier it matched, or nothing else can be reclaimed, it continues that
-frontier in place instead of recomputing it. It can still wait behind a
+another slot and recomputes whatever no RAM or disk checkpoint covers. With
+shared session state it first reclaims other sessions' state while that
+frontier stays pinned. It still takes a slot, so it can evict the coldest
+idle frontier like any other request; when that is the frontier it matched,
+or the reclaim cannot make room now (busy tails, disk writes in flight), it
+continues that frontier in place instead of recomputing it. It can still wait behind a
 capturing peer's shared-prefix checkpoint, which that peer captures, and
 restoring a checkpoint refreshes its recency. Decoded images are cached as
 usual. `null` keeps the default, `true`.
