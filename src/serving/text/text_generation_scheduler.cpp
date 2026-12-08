@@ -1628,10 +1628,13 @@ struct TextGenerationScheduler::Impl {
   /// The chosen request and the peers that share one pass with it, in queue
   /// order, or empty when the unit must stay unsplit for decoders (it runs
   /// with layer groups) or fewer than two requests fit. A shared pass cannot
-  /// yield between layer groups, so it never widens one that does.
+  /// yield between layer groups, so it never widens one that does. Beside
+  /// decoders, the policy sized the unit for the chosen request alone, so a
+  /// peer joins only while the serial rate puts the whole pass within the
+  /// decoders' wait target; it overestimates a shared pass.
   std::vector<std::shared_ptr<ScheduledRequest>> BatchPrefillMembers(
       const std::deque<std::shared_ptr<ScheduledRequest>>& queue,
-      std::size_t first, std::size_t budget) {
+      std::size_t first, std::size_t budget, bool beside_decoders) {
     std::vector<std::shared_ptr<ScheduledRequest>> members;
     if (budget == 0 || first >= queue.size())
       return members;
@@ -1650,6 +1653,11 @@ struct TextGenerationScheduler::Impl {
         return {};
       if (rows + chunk > cap)
         continue;
+      if (beside_decoders && !members.empty()) {
+        const auto pass = publication_prefill.Estimate(rows + chunk);
+        if (!pass || *pass > sched::kTargetDecoderWait)
+          continue;
+      }
       rows += chunk;
       members.push_back(request);
     }
@@ -2718,10 +2726,10 @@ struct TextGenerationScheduler::Impl {
       };
       const std::size_t budget =
           prefill.max_tokens.value_or(policy.options().profile.pass_tokens);
-      auto members =
-          prefill.layer_groups == 1
-              ? BatchPrefillMembers(prefilling, prefill.request, budget)
-              : std::vector<std::shared_ptr<ScheduledRequest>>{};
+      auto members = prefill.layer_groups == 1
+                         ? BatchPrefillMembers(prefilling, prefill.request,
+                                               budget, prefill.beside_decoders)
+                         : std::vector<std::shared_ptr<ScheduledRequest>>{};
       if (members.size() >= 2) {
         for (const auto& member : members) {
           const auto it =
