@@ -261,6 +261,83 @@ int main(int argc, char** argv) {
       ++failures;
   }
 
+  // A share narrower than one vector batch keeps its own pass: a shared pass
+  // routes its rows like a pass of the whole group, so the same rows would
+  // differ from the ones a serial pass of that width gives. The pass must
+  // refuse before it feeds anything, and the session must then behave as if
+  // it never tried: its serial continuation stays bit-exact.
+  {
+    const std::size_t kPrefix = 64;
+    const std::size_t len[4] = {6, 64, 64, 64};
+    if (kPrefix + 64 <= ids.size()) {
+      std::vector<std::unique_ptr<q::Session>> plain;
+      std::vector<std::unique_ptr<q::Session>> attempted;
+      std::vector<std::vector<float>> plain_logits(4,
+                                                   std::vector<float>(vocab));
+      std::vector<std::vector<float>> attempted_logits(
+          4, std::vector<float>(vocab));
+      std::vector<q::Session::PrefillShare> narrow_shares;
+      const auto prefix = std::span<const std::int32_t>(ids.data(), kPrefix);
+      for (int k = 0; k < 4; ++k) {
+        auto first = make_session();
+        auto second = make_session();
+        if (!first || !second) {
+          std::fprintf(stderr, "session failed: %s\n", error.c_str());
+          return 1;
+        }
+        if (!first->Sync(prefix, &error) || !second->Sync(prefix, &error)) {
+          std::fprintf(stderr, "narrow prefix failed: %s\n", error.c_str());
+          return 1;
+        }
+        plain.push_back(std::move(first));
+        attempted.push_back(std::move(second));
+        narrow_shares.push_back({.session = attempted.back().get(),
+                                 .pending = std::span<const std::int32_t>(
+                                     ids.data() + kPrefix, len[k]),
+                                 .logits = attempted_logits[k].data()});
+      }
+      std::string narrow_error;
+      bool narrow_started = true;
+      const bool accepted = q::Session::PrefillBatch(
+          narrow_shares, &narrow_error, &narrow_started);
+      const bool refused = !accepted && !narrow_started &&
+                           narrow_error.find("share 0") != std::string::npos;
+      std::printf("narrow share refused=%d started=%d error=\"%s\" %s\n",
+                  int(!accepted), int(narrow_started), narrow_error.c_str(),
+                  refused ? "ok" : "MISMATCH");
+      if (!refused)
+        ++failures;
+      for (int k = 0; k < 4; ++k) {
+        const bool untouched = attempted[k]->Position() == kPrefix;
+        const std::span<const std::int32_t> whole(ids.data(), kPrefix + len[k]);
+        const bool fed =
+            plain[k]->Sync(whole, &error) && attempted[k]->Sync(whole, &error);
+        if (!untouched || !fed) {
+          std::fprintf(stderr, "narrow retry %d failed: %s\n", k,
+                       error.c_str());
+          ++failures;
+          continue;
+        }
+        const auto want = plain[k]->Logits();
+        const auto got = attempted[k]->Logits();
+        std::copy(want.begin(), want.end(), plain_logits[k].begin());
+        std::copy(got.begin(), got.end(), attempted_logits[k].begin());
+        double sum = 0.0;
+        for (std::size_t v = 0; v < vocab; ++v) {
+          const double d = static_cast<double>(plain_logits[k][v]) -
+                           static_cast<double>(attempted_logits[k][v]);
+          sum += d * d;
+        }
+        const auto rmse = std::sqrt(sum / static_cast<double>(vocab));
+        const bool exact = rmse <= 1e-3;
+        std::printf("narrow retry %d tokens=%zu rmse=%.6f %s\n", k, len[k],
+                    rmse, exact ? "ok" : "MISMATCH");
+        if (!exact)
+          ++failures;
+      }
+    }
+  }
+
   if (!args.mtp.empty()) {
     for (int k = 0; k < args.chunks; ++k) {
       const auto history =

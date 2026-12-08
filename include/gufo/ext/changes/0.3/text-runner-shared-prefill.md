@@ -6,6 +6,11 @@ Add an optional shared prefill pass to the text runner contract
 - `TextRunnerCapabilities::batched_prefill` advertises the capability. It is
   appended after `max_in_pass_checkpoints`, so positional initializers of the
   existing members are unchanged.
+- `TextRunnerCapabilities::batched_prefill_min_rows` names the narrowest share
+  the runner will take in a shared pass. A caller keeps requests whose next
+  chunk is under it out of the pass; zero, the default, takes any width. A
+  runner that feeds narrow shares through fused routes of a different width
+  than a serial pass would sets it so the rows keep matching serial output.
 - `TextRunnerPrefill` names one request's share of a pass: its state, its whole
   prompt, the state's frontier and the tokens this pass may feed.
 - `TextRunner::BatchPrefillRows()` reports the rows one shared pass may take in

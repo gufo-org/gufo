@@ -253,6 +253,9 @@ struct FakeControl {
   bool batched_multi_token_decode{false};
   bool batched_prefill{false};
   std::size_t batch_prefill_rows{16};
+  // Shares under this many rows keep their own pass, as a runner whose fused
+  // routes differ from a serial pass of that width asks.
+  std::size_t batched_prefill_min_rows{0};
   // Shared passes to refuse before the first one runs, as an engine that
   // cannot map its wide scratch does.
   std::atomic<int> refuse_batched_prefill{0};
@@ -464,6 +467,7 @@ public:
                 .batched_multi_token_decode_max_width = 4,
                 .prefix_reuse = control_->prefix_reuse && control_->Retains(),
                 .batched_prefill = control_->batched_prefill,
+                .batched_prefill_min_rows = control_->batched_prefill_min_rows,
             },
         .sampling_defaults = control_->sampling_defaults,
         .sampling_preset = control_->sampling_preset,
@@ -1052,6 +1056,42 @@ void TestQueuedPromptsShareOnePrefillPass() {
   }
   Expect(batches >= 2 && widest == 4,
          "the queued prompts share their prefill passes");
+}
+
+// A runner whose fused routes differ from a serial pass below one vector
+// batch keeps such a request out of every shared pass, so its rows always
+// come from the serial route.
+void TestNarrowShareKeepsItsOwnPass() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->prefill_capacity = 4;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->batched_prefill_min_rows = 9;
+  control->block_prefill_label = 2;
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label, std::size_t tokens) {
+    std::vector<TextRunnerToken> out{label};
+    for (std::size_t index = 1; index < tokens; ++index)
+      out.push_back(2000 + label * 10 + index);
+    return out;
+  };
+  auto wide = scheduler->Submit(prompt(2, 9), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto narrow = scheduler->Submit(prompt(3, 8), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(wide.Wait().tokens == ExpectedTokens(2, 2),
+         "the wide prompt keeps its output");
+  const auto narrow_result = narrow.Wait();
+  Expect(narrow_result.tokens == ExpectedTokens(3, 2),
+         "the narrow prompt keeps its output");
+  Expect(narrow_result.prefill_tokens == 8,
+         "the narrow prompt prefills once, on its own");
+  std::size_t batches = 0;
+  for (const auto& event : control->Events())
+    if (event.kind == EventKind::kPrefillBatch)
+      ++batches;
+  Expect(batches == 0, "a share under the runner's minimum keeps its own pass");
 }
 
 // A shared pass the engine refuses before feeding anything leaves every
@@ -5155,6 +5195,7 @@ int main() {
   TestIdlePrefillUsesBulkWorkUnit();
   TestConcurrentSharedPrefixesPrefillOnce();
   TestQueuedPromptsShareOnePrefillPass();
+  TestNarrowShareKeepsItsOwnPass();
   TestRefusedSharedPrefillFallsBackToSerial();
   TestCancelledShareDoesNotFailItsPeers();
   TestSharedPrefillKeepsCompletePromptSnapshot();

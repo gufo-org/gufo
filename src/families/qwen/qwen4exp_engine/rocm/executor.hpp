@@ -52,6 +52,11 @@ struct DefaultStagesImpl {
 
 namespace gufo::models::qwen4exp::rocm {
 
+/// The narrowest share a shared prefill pass may take. Below this width the
+/// pass's fused routes are not the ones a serial pass of the same size takes,
+/// so such a share prefills on its own; one vector batch of rows is 8.
+inline constexpr std::uint32_t kMinSharedPrefillRows = 9;
+
 class SnapshotAllocator;
 struct ArgmaxCandidate;
 struct SnapshotHeader;
@@ -534,6 +539,13 @@ public:
     std::span<const std::int32_t> tokens;
     float* logits;
   };
+  /// Backs and materializes the K/V and recurrent state every item of a
+  /// shared prefill pass will write, without feeding a row. A false return
+  /// leaves every session where it was and names the item that does not fit,
+  /// so the caller can retry the same items one at a time.
+  /// ForwardPrefillBatch repeats these calls; they are idempotent.
+  [[nodiscard]] bool ReservePrefillBatch(std::span<const PrefillItem> items,
+                                         std::string* error_msg) const;
   /// Runs one eager autoregressive prefill pass over several sessions at
   /// once. Shared projections read their weights once for every row, while
   /// attention, recurrent state, PLE and KV stay per session, each on its

@@ -224,6 +224,11 @@ struct TextRunnerCapabilities {
   std::size_t max_in_pass_checkpoints{1};
   /// Prefills independent requests in one shared pass (PrefillBatch).
   bool batched_prefill{false};
+  /// Narrowest share, in tokens, that a shared pass may take. Below it the
+  /// pass's fused routes can differ from the ones a serial pass of that width
+  /// takes, so the caller keeps such a request out of the pass. Zero takes
+  /// any width.
+  std::size_t batched_prefill_min_rows{0};
 };
 
 struct TextRunnerDescriptor {

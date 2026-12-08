@@ -1529,6 +1529,44 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   return true;
 }
 
+bool Executor::ReservePrefillBatch(std::span<const PrefillItem> items,
+                                   std::string* error) const {
+  if (items.empty() || items.size() > kBatchSessions)
+    return Fail(error, "prefill batch must contain 1..8 sessions");
+  if (hook_ || dflash2())
+    return Fail(error, "prefill batch does not take layer hooks or DFlash2");
+  std::uint32_t rows = 0;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    const auto& item = items[i];
+    if (item.session == nullptr)
+      return Fail(error, "prefill batch has a null session");
+    const auto& session = *item.session;
+    const auto n = static_cast<std::uint32_t>(item.tokens.size());
+    if (session.owner_ != this || n == 0 || n > pass_rows() ||
+        item.logits == nullptr || session.position_ + n > session.max_context_)
+      return Fail(error, "invalid session or span in prefill batch");
+    for (std::size_t j = 0; j < i; ++j)
+      if (items[j].session == item.session)
+        return Fail(error, "prefill batch repeats a session");
+    rows += n;
+  }
+  if (rows > options_.max_batch)
+    return Fail(error, "prefill batch exceeds the pass width");
+  // Back the K/V first and materialize the recurrent state last: a failed
+  // MaterializeGdn has already consumed its pending rollback, while a failed
+  // EnsureKv unmaps what it started.
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    auto& session = *items[i].session;
+    const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
+    std::string detail;
+    if (!EnsureKv(session, session.position_ + n, 0, &detail) ||
+        !MaterializeGdn(session, &detail))
+      return Fail(error,
+                  "shared prefill share " + std::to_string(i) + ": " + detail);
+  }
+  return true;
+}
+
 bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
                                    std::string* error) const {
   const Config& c = config();

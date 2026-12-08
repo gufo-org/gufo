@@ -6,6 +6,18 @@
 
 namespace gufo::sched {
 
+bool SharedPassFitsDecoderWait(const PrefillRate& rate, std::size_t rows,
+                               std::size_t position, std::size_t remaining,
+                               std::size_t unit_tokens) {
+  const auto pass = rate.Estimate(rows);
+  if (!pass || *pass > kTargetDecoderWait)
+    return false;
+  if (remaining > unit_tokens)
+    return true;
+  const auto context = rate.EstimateContext(position);
+  return !context || *pass + *context <= kTargetDecoderWait;
+}
+
 Policy::Policy(PolicyOptions options) : options_(options) {
   if (options_.unit_tokens == 0)
     throw std::invalid_argument("prefill unit must be at least one token");

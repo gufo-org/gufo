@@ -1319,6 +1319,16 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
       AssignError(error_msg, "shared prefill exceeds the pass width");
       return false;
     }
+    // A share narrower than one vector batch would take the pass's fused
+    // routes where a serial pass of that width takes the vector ones: the
+    // rows differ from the same rows prefilled alone. Such a share prefills
+    // on its own, exactly as the caller's serial retry does.
+    if (n < rocm::kMinSharedPrefillRows) {
+      AssignError(error_msg, "shared prefill share " +
+                                 std::to_string(&share - shares.data()) +
+                                 " is narrower than one vector pass");
+      return false;
+    }
     share.consumed = n;
     rows += n;
   }
@@ -1329,6 +1339,17 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
     return false;
   }
   rocm::Executor& exec = *model->executor_;
+  std::vector<rocm::Executor::PrefillItem> items;
+  items.reserve(shares.size());
+  for (auto& share : shares)
+    items.push_back({share.session->session_.get(),
+                     share.pending.first(share.consumed),
+                     share.session->logits_.data()});
+  // Back the state every share will write before the pass becomes
+  // unrepeatable: a share that does not fit here fed nothing, and the caller
+  // retries the same shares one at a time.
+  if (!exec.ReservePrefillBatch(items, error_msg))
+    return false;
   // Everything above left the sessions alone; from here a failure can have
   // reset or reshaped them, so the pass is no longer safe to retry serially.
   if (started != nullptr)
@@ -1353,12 +1374,6 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
         !session.DraftCatchUp(share.pending[0], false, error_msg))
       return false;
   }
-  std::vector<rocm::Executor::PrefillItem> items;
-  items.reserve(shares.size());
-  for (auto& share : shares)
-    items.push_back({share.session->session_.get(),
-                     share.pending.first(share.consumed),
-                     share.session->logits_.data()});
   if (!exec.ForwardPrefillBatch(items, error_msg))
     return false;
   for (auto& share : shares) {

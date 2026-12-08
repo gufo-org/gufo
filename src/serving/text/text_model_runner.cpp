@@ -1252,6 +1252,13 @@ std::size_t TextRunnerPool::Request::BatchPrefillChunk(
   // whole further pass of weight reads for the last few tokens.
   if (!impl.checkpoints.empty() && impl.checkpoints.front() <= end)
     return 0;
+  // Below the runner's own minimum, a shared pass would route the chunk like
+  // a pass of the whole group instead of like a pass of this chunk alone:
+  // the request keeps its own pass and its serial rows.
+  if (const std::size_t min_rows =
+          impl_->runner->Descriptor().capabilities.batched_prefill_min_rows;
+      min_rows != 0 && end - impl.prefill_offset < min_rows)
+    return 0;
   return end - impl.prefill_offset;
 }
 

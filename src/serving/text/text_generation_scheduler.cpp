@@ -1631,7 +1631,9 @@ struct TextGenerationScheduler::Impl {
   /// yield between layer groups, so it never widens one that does. Beside
   /// decoders, the policy sized the unit for the chosen request alone, so a
   /// peer joins only while the serial rate puts the whole pass within the
-  /// decoders' wait target; it overestimates a shared pass.
+  /// decoders' wait target; it overestimates a shared pass whose shares are
+  /// wide, and a short share deep in a long context pays attention for the
+  /// pace of a few tokens, which the per-token rate does not price.
   std::vector<std::shared_ptr<ScheduledRequest>> BatchPrefillMembers(
       const std::deque<std::shared_ptr<ScheduledRequest>>& queue,
       std::size_t first, std::size_t budget, bool beside_decoders) {
@@ -1659,8 +1661,15 @@ struct TextGenerationScheduler::Impl {
       if (rows + chunk > cap)
         continue;
       if (beside_decoders && !members.empty()) {
-        const auto pass = publication_prefill.Estimate(rows + chunk);
-        if (!pass || *pass > sched::kTargetDecoderWait)
+        // A short remainder attends over its whole context for a few tokens,
+        // which the per-token rate does not price. The policy splits the
+        // chosen request for it, and a shared pass cannot split: a peer the
+        // policy would have split must not widen this one.
+        const auto& peer = request->runner_request;
+        const std::size_t position = peer.prefill_position();
+        if (!sched::SharedPassFitsDecoderWait(
+                publication_prefill, rows + chunk, position,
+                peer.prompt_tokens() - position, policy.options().unit_tokens))
           continue;
       }
       rows += chunk;

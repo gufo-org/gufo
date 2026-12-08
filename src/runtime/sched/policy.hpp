@@ -26,6 +26,17 @@ inline constexpr std::size_t kPrefillUnitTokens = 512;
 /// is split only by the time passes like it spent on a context as deep.
 inline constexpr std::chrono::milliseconds kTargetDecoderWait{250};
 
+/// Whether a peer of a shared prefill pass fits the decoders' wait beside
+/// them. The pass's `rows` take the measured per-token time; a remainder
+/// short enough for the policy to split by layers also pays the time its
+/// context costs, which that rate does not see. A shared pass cannot yield
+/// between layer groups, so such a peer joins only when both fit the target.
+[[nodiscard]] bool SharedPassFitsDecoderWait(const PrefillRate& rate,
+                                             std::size_t rows,
+                                             std::size_t position,
+                                             std::size_t remaining,
+                                             std::size_t unit_tokens);
+
 struct PolicyOptions {
   /// The runner's profile; every field must be at least one.
   TextSchedulingProfile profile{};

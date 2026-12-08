@@ -260,6 +260,29 @@ void ShortPassesFollowTheirContext() {
   assert(groups(513, 76000, deep) == 2);
 }
 
+// A peer joining a shared pass beside decoders pays for the context its short
+// remainder attends over, the same time the policy splits the chosen request
+// for. Without that, a 7-token continuation at 76K would widen a pass the
+// decoders then wait 350 ms for.
+void SharedPeersPayForTheirContext() {
+  PrefillRate rate;
+  rate.Observe(256, 2);
+  // Unmeasured context: the peer joins on the per-token rate alone, as the
+  // gate did before it priced context.
+  assert(SharedPassFitsDecoderWait(rate, 64, 76000, 7, 512));
+  rate.ObserveContext(7, 0, 130);
+  rate.ObserveContext(7, 76000, 350);
+  // 7 tokens at 76K: the pass plus its context is 350 ms, past the target.
+  assert(!SharedPassFitsDecoderWait(rate, 64, 76000, 7, 512));
+  // The same context within the wait joins.
+  assert(SharedPassFitsDecoderWait(rate, 64, 40000, 7, 512));
+  // A remainder past the unit takes the token rule: its context is part of
+  // the per-token cost already, so it is not charged twice.
+  assert(SharedPassFitsDecoderWait(rate, 64, 76000, 513, 512));
+  // A pass past the target admits nobody.
+  assert(!SharedPassFitsDecoderWait(rate, 100000, 0, 7, 512));
+}
+
 void ProfiledPassesSplitByLayers() {
   const Policy policy(
       {.profile = TextSchedulingProfile{.pass_tokens = 4096,
@@ -417,6 +440,7 @@ int main() {
   CustomUnit();
   PrefillRateTracksRecentWork();
   ShortPassesFollowTheirContext();
+  SharedPeersPayForTheirContext();
   ProfiledPassesSplitByLayers();
   OnePassPeersGoFirst();
   RoundsBetweenGroups();

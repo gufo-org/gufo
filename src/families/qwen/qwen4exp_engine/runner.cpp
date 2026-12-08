@@ -381,6 +381,7 @@ public:
                     std::max<std::size_t>(1, model_->config().compress_ratio),
                 .max_in_pass_checkpoints = rocm::kMaxPassCheckpoints,
                 .batched_prefill = SharedPrefill(),
+                .batched_prefill_min_rows = rocm::kMinSharedPrefillRows,
             },
         .sampling_defaults = model_->traits().SamplingDefaults(),
         .scheduling =
