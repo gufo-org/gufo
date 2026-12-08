@@ -3201,6 +3201,33 @@ void UncapturedRequestReusesWithoutCapturing() {
   assert(ManagedBytes(directory) == persisted_bytes);
   std::filesystem::remove_all(directory);
 }
+void UncapturedRequestKeepsAnotherConversationsLiveFrontier() {
+  // A read-only side request that replays a conversation must not consume
+  // that conversation's idle live frontier: it would end with no frontier,
+  // and the conversation's next turn would lose its live continuation.
+  auto runner = std::make_shared<Runner>();
+  ComponentTextCache cache(runner, 2, 1 << 22, {});
+  const auto turn = [&](const std::vector<TextRunnerToken>& tokens,
+                        bool capture) {
+    auto lease = cache.Acquire(tokens, {}, {}, true, 0, true, true, 0, nullptr,
+                               {}, 0, nullptr, capture);
+    const auto live = lease->cache_hit() && !lease->restored_snapshot_bytes();
+    const auto cached = lease->cached_tokens();
+    auto& state = dynamic_cast<State&>(lease->state());
+    const auto tail = std::span(tokens).subspan(cached);
+    runner->adapter->Append(state.slot, tail, tail);
+    (void)lease->Commit({}, {}, tokens);
+    return live ? cached : 0;
+  };
+  std::vector<TextRunnerToken> conversation(12, 7);
+  (void)turn(conversation, true);
+  auto side = conversation;
+  side.push_back(9);
+  (void)turn(side, false);
+  const auto frontier = conversation.size();
+  conversation.push_back(8);
+  assert(turn(conversation, true) == frontier);
+}
 void DiskMetadataAllowanceRetiresOlderConversations() {
   // Over the allowance, each publication retires older disk checkpoints
   // instead of filling the ledger, and never itself (#1329).
@@ -7065,6 +7092,7 @@ int main() {
   UnpersistedRequestStaysOffDisk();
   UnpersistedOverRamCaptureIsRefused();
   UncapturedRequestReusesWithoutCapturing();
+  UncapturedRequestKeepsAnotherConversationsLiveFrontier();
   OrphansLeaveBeforeCheckpoints();
   StagingIsInternal();
   WarmDiskReadsOnlyDiskCheckpoints();

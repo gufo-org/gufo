@@ -994,12 +994,14 @@ prefix. `null` keeps the default, `true`. Responses echo the applied value as
 a top-level `cache_persist`; see [the server guide](../server.md).
 
 `cache_capture: false` on the same endpoints makes a request read-only with
-respect to the cache: it still restores matching RAM, disk or live prefixes
+respect to the cache: it still restores matching RAM or disk checkpoints
 when `cache_prompt` is `true`, but captures no prompt, grid, shared-prefix or
 frontier checkpoints in RAM or on disk, does not split prefill passes for
 intermediate checkpoints, and releases its session state on completion or
-cancellation without indexing a live frontier. `null` keeps the default,
-`true`.
+cancellation without indexing a live frontier. It does not continue another
+session's idle live frontier in place, since it would discard it on release;
+it still takes a slot, so it can evict the coldest idle frontier like any
+other request. `null` keeps the default, `true`.
 
 ## Observing it
 

@@ -2354,7 +2354,9 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
               found.selected->live->slot.value - 1 == pin->slot)
             live = *found.selected->live;
         }
-      } else if (found.selected && found.selected->live) {
+      } else if (capture && found.selected && found.selected->live) {
+        // A read-only lease keeps no frontier when it ends, so continuing
+        // an idle one in place would discard that session's live state.
         const auto location = *found.selected->live;
         auto& selected_entry = *impl_->entries.at(location.slot.value - 1);
         if (!selected_entry.busy && !selected_entry.reserved) {
