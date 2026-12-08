@@ -113,7 +113,8 @@ passes for every variant.
 | --- | ---: | ---: | ---: |
 | CustomVoice | 0.396 | 0.72 | 55% |
 
-The talker decodes on the fused Qwen3 decoder (about 31 ms per frame), the
-code predictor on the CPU (about 23 ms per frame), the prompt and the speech
-decoder's linear layers on `BfpGemm`, and the codec convolutions on the CPU,
-overlapped with generation. See [the NPU notes](../../npu.md).
+The talker decodes on the fused Qwen3 decoder (about 31 ms per 80 ms frame),
+the code predictor on four CPU threads (`CpuPredictor`, about 10 ms), and the
+prompt and the speech decoder's matrix products on `BfpGemm`. On December 9,
+2026, moving the predictor there from the NPU (38 ms) took CustomVoice from
+0.96 to 1.46x real time. See [the NPU notes](../../npu.md).
