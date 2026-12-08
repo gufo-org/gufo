@@ -704,6 +704,10 @@ struct BfpGemm::Impl {
         impl->lane_free.notify_all();
       }
     } release{this, lane};
+    if (lane->c.size() == 0) {  // most callers never use every lane
+      lane->a = modes[0].program.Allocate(kABytes, kArgA);
+      lane->c = modes[0].program.Allocate(kCBytes, kArgC);
+    }
 
     using Clock = std::chrono::steady_clock;
     auto us = [](Clock::time_point t) {
@@ -798,8 +802,6 @@ BfpGemm BfpGemm::Open(Device& device, const std::filesystem::path& dir,
     md.loaded = true;
   }
   for (Lane& lane : m.lanes) {
-    lane.a = m.modes[0].program.Allocate(kABytes, kArgA);
-    lane.c = m.modes[0].program.Allocate(kCBytes, kArgC);
     for (int i = 0; i < 2; ++i)
       if (m.modes[i].loaded)
         lane.ins[i] = m.modes[i].program.AllocateInstructions(kLaneWords);
