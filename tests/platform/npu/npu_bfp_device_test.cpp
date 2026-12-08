@@ -241,13 +241,16 @@ int Run(int argc, char** argv) {
     const int id = source.Upload(n, k, w);
     source.Run(id, x.data(), rows, y.data());
     const std::size_t bytes = (source.arena_used() + 4095) / 4096 * 4096;
-    const std::unique_ptr<std::byte, decltype(&std::free)> memory(
-        static_cast<std::byte*>(std::aligned_alloc(4096, bytes)), &std::free);
+    std::vector<std::byte> storage(bytes + 4096);
+    void* aligned = storage.data();
+    std::size_t space = storage.size();
+    auto* memory =
+        static_cast<std::byte*>(std::align(4096, bytes, aligned, space));
     auto target = npu::BfpGemm::Open(device, argv[1], 4096);
-    target.UseArena({memory.get(), bytes});
+    target.UseArena({memory, bytes});
     const bool same_place =
         target.Adopt(n, k) == id && target.arena_used() == source.arena_used();
-    std::memcpy(memory.get(), source.arena().data(), source.arena_used());
+    std::memcpy(memory, source.arena().data(), source.arena_used());
     target.FlushArena(0, bytes);
     target.Run(id, x.data(), rows, moved.data());
     target.UseArena({});
