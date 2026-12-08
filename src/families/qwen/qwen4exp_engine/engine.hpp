@@ -124,7 +124,8 @@ public:
   [[nodiscard]] std::uint32_t VocabSize() const noexcept;
   [[nodiscard]] std::uint32_t PrefillCapacity() const noexcept;
   [[nodiscard]] std::uint32_t PrefillThroughCapacity() const noexcept;
-  /// Rows one shared prefill pass may take in total.
+  /// Rows one shared prefill pass may take in total; zero when a stage hook
+  /// replaces prompt layers, which a shared pass does not apply.
   [[nodiscard]] std::uint32_t PrefillBatchCapacity() const noexcept;
   /// Rows the next prompt step over `remaining` tokens may take under a
   /// scheduler budget of `budget`: a wide pass when the budget allows more

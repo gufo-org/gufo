@@ -726,6 +726,11 @@ public:
   [[nodiscard]] std::uint32_t narrow_batch() const noexcept {
     return narrow_batch_;
   }
+  /// Stages::Hooks() has kPromptLayers, which a shared prefill pass does
+  /// not apply.
+  [[nodiscard]] bool prompt_layer_hook() const noexcept {
+    return prompt_layer_hook_;
+  }
   /// Rows one pass may take now: max_batch while the wide scratch is
   /// mapped, otherwise narrow_batch.
   [[nodiscard]] std::uint32_t pass_rows() const noexcept {

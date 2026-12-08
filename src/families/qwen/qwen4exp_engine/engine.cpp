@@ -395,7 +395,7 @@ std::uint32_t Model::PrefillThroughCapacity() const noexcept {
 }
 
 std::uint32_t Model::PrefillBatchCapacity() const noexcept {
-  return executor_->max_batch();
+  return executor_->prompt_layer_hook() ? 0 : executor_->max_batch();
 }
 
 std::size_t Model::StepThrough(std::size_t remaining,
@@ -1226,7 +1226,8 @@ bool Session::SyncImpl(
 }
 
 bool Session::BatchPrefillEligible() const noexcept {
-  return !D2Enabled() && (valid_ || tokens_.empty());
+  return !D2Enabled() && !model_->executor_->prompt_layer_hook() &&
+         (valid_ || tokens_.empty());
 }
 
 std::size_t Session::BatchPrefillRows(std::size_t remaining,

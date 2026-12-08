@@ -890,11 +890,13 @@ private:
     return count;
   }
 
-  /// DFlash2 sessions never join a shared prefill pass
-  /// (Session::BatchPrefillEligible), so a DFlash2 runner does not offer one:
-  /// the scheduler would hold each lone prompt for arrivals it cannot share.
+  /// DFlash2 sessions and prompt-layer stage hooks never join a shared
+  /// prefill pass (Session::BatchPrefillEligible), so such a runner does not
+  /// offer one: the scheduler would hold each lone prompt for arrivals it
+  /// cannot share.
   [[nodiscard]] bool SharedPrefill() const noexcept {
-    return use_mtp_ || !model_->HasDflash2();
+    return (use_mtp_ || !model_->HasDflash2()) &&
+           model_->PrefillBatchCapacity() != 0;
   }
 
   mutable models::qwen::vision::ImageCache image_cache_;
