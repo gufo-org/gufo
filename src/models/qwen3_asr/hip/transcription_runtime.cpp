@@ -1105,14 +1105,19 @@ struct TranscriptionHipRuntime::Impl {
       const std::size_t overhead = base.size() - 1U;
       max_new_tokens_ =
           std::min<std::size_t>(256U, runtime_->maximum_context_tokens / 2U);
+      if (runtime_->maximum_context_tokens <= overhead + max_new_tokens_) {
+        throw std::length_error("Qwen3-ASR context and output exceed capacity");
+      }
       const std::size_t budget =
-          runtime_->maximum_context_tokens > overhead + max_new_tokens_
-              ? runtime_->maximum_context_tokens - overhead - max_new_tokens_
-              : 13U;
+          runtime_->maximum_context_tokens - overhead - max_new_tokens_;
       // The capacity of one piece, as Transcribe computes it, so a stream is
       // cut where a recording of the same audio would be.
-      chunk_samples_16k_ = std::max<std::size_t>(
-          kAudioSampleRate, AudioSamplesForTokenBudget(budget));
+      chunk_samples_16k_ = AudioSamplesForTokenBudget(budget);
+      if (chunk_samples_16k_ < kAudioSampleRate) {
+        throw std::length_error(
+            "Qwen3-ASR context is too small for live transcription: a piece "
+            "must hold at least one second of audio");
+      }
       // SplitAudio cuts within the last 2 * search samples of a piece. Text
       // of audio there may belong to the next piece, so it is sent only once
       // the piece is cut; earlier text is sent as soon as it is stable.
