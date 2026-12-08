@@ -647,7 +647,14 @@ private:
     job->tokens = std::move(tokens);
     job->result = result;
     {
+      // The same bound and refusal as the service's gate, which a concurrent
+      // runner bypasses.
       std::lock_guard<std::mutex> lock(queue_mutex_);
+      if (pending_jobs_.size() >= kMaximumQueuedJobs) {
+        SetError(error, "audio request queue is full");
+        *result = {};
+        return false;
+      }
       pending_jobs_.push_back(job);
     }
     queue_cv_.notify_one();
@@ -693,7 +700,7 @@ private:
           }
         }
         if (dequeued) {
-          job->FinishError("Qwen3-TTS native generation cancelled");
+          job->FinishError("audio request cancelled while queued");
         }
         continue;
       }
@@ -1131,6 +1138,7 @@ private:
   std::unique_ptr<BaseAudioFeatures> base_audio_features_;
   std::mutex queue_mutex_;
   std::condition_variable queue_cv_;
+  static constexpr std::size_t kMaximumQueuedJobs = 16;
   std::deque<std::shared_ptr<BatchJob>> pending_jobs_;
   bool stopping_{false};
   std::thread worker_thread_;
