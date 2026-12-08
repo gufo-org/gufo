@@ -1574,6 +1574,140 @@ void TestSpeculativeLogprobs() {
          "tokens");
 }
 
+void TestThinkingTemperatureVerificationAcrossBoundary() {
+  // Token 2 is </think>; target logits strongly favor token 2 then token 1 vs
+  // 0.
+  const std::vector<float> logits{1.1F, 1.8F, 2.5F};
+  auto budget = std::make_shared<gufo::sampling::ReasoningBudget>();
+  budget->tokens = gufo::sampling::ReasoningBudget::kUnlimitedTokens;
+  budget->forced = {2};
+  budget->ends = {2};
+
+  // Case 1: warm thinking (1.2) -> cool answer (0.3) and warm -> greedy (0.0).
+  // Draft draws each token from a valid q distribution using rng_state; verify
+  // both thinking-phase (row 0) and answer-phase (row 1 after </think>) match
+  // the exact target distributions at thinking_temperature and temperature.
+  for (const float answer_temp : {0.3F, 0.0F}) {
+    gufo::sampling::SamplingConfig cfg;
+    cfg.temperature = answer_temp;
+    cfg.thinking_temperature = 1.2F;
+    cfg.reasoning_budget = budget;
+    gufo::speculative::SpeculativeOptions options;
+    options.max_draft_tokens = 2;
+    options.initial_draft_tokens = 2;
+    options.enable_adaptive_draft_length = false;
+
+    std::size_t after_end_total = 0;
+    std::array<std::size_t, 3> row0_counts{};
+    std::array<std::size_t, 3> after_end_counts{};
+    constexpr int kTrials = 3000;
+    std::uint64_t draft_rng = 0x1724ULL;
+    for (int trial = 0; trial < kTrials; ++trial) {
+      auto draw_q = [&](std::array<float, 3> probs) -> TokenId {
+        const double u = gufo::sampling::Uniform(&draft_rng);
+        if (u < probs[0])
+          return 0;
+        if (u < probs[0] + probs[1])
+          return 1;
+        return 2;
+      };
+      const std::array<float, 3> q0{0.2F, 0.3F, 0.5F};
+      const std::array<float, 3> q1{0.3F, 0.4F, 0.3F};
+      gufo::speculative::DraftProposal proposal{
+          .tokens = {draw_q(q0), draw_q(q1)},
+          .candidate_ids = {0, 1, 2, 0, 1, 2},
+          .candidate_probabilities = {q0[0], q0[1], q0[2], q1[0], q1[1], q1[2]},
+          .candidates_per_token = 3,
+          .start_pos = 1,
+      };
+      SampledTargetExecutor target(logits, /*repeat_logits=*/true);
+      gufo::speculative::SpeculativeVerifier verifier(
+          target, std::make_unique<FixedSampledDraftBackend>(proposal),
+          options);
+      const std::vector<TokenId> prompt{0};
+      const TokenId current = verifier.Prime(prompt);
+      std::vector<TokenId> seq{0, current};
+      cfg.seed = 1000 + trial;
+      gufo::sampling::SamplerState sampler(cfg);
+      const auto res = verifier.VerifyStep(seq, 1, current, 99, 3, sampler);
+      ++row0_counts[res.emitted_tokens[0]];
+      if (res.emitted_tokens.size() >= 2 && res.emitted_tokens[0] == 2) {
+        ++after_end_total;
+        ++after_end_counts[res.emitted_tokens[1]];
+      }
+    }
+    gufo::sampling::SamplingConfig think_ref{.temperature = 1.2F};
+    const auto expected_think =
+        gufo::sampling::SamplerState(think_ref).Distribution(logits);
+    for (TokenId tok = 0; tok < 3; ++tok) {
+      const double observed =
+          static_cast<double>(row0_counts[tok]) / static_cast<double>(kTrials);
+      Expect(std::abs(observed - expected_think.probability(tok)) < 0.04,
+             "speculative verification inside thinking must match "
+             "thinking_temperature distribution");
+    }
+    Expect(after_end_total > 1000,
+           "enough trials accept </think> to check answer-phase distribution");
+    gufo::sampling::SamplingConfig ans_ref{.temperature = answer_temp};
+    const auto expected =
+        gufo::sampling::SamplerState(ans_ref).Distribution(logits);
+    for (TokenId tok = 0; tok < 3; ++tok) {
+      const double observed = static_cast<double>(after_end_counts[tok]) /
+                              static_cast<double>(after_end_total);
+      const double want = expected.probability(tok);
+      Expect(std::abs(observed - want) < 0.04,
+             "speculative verification after </think> must match answer "
+             "temperature distribution");
+    }
+  }
+
+  // Case 2: greedy thinking (0.0) -> stochastic answer (1.0).
+  {
+    gufo::sampling::SamplingConfig cfg;
+    cfg.temperature = 1.0F;
+    cfg.thinking_temperature = 0.0F;
+    cfg.reasoning_budget = budget;
+    gufo::speculative::DraftProposal proposal{
+        .tokens = {2, 2},
+        .candidate_ids = {},
+        .candidate_probabilities = {},
+        .start_pos = 1,
+    };
+    gufo::speculative::SpeculativeOptions options;
+    options.max_draft_tokens = 2;
+    options.initial_draft_tokens = 2;
+    options.enable_adaptive_draft_length = false;
+
+    std::array<std::size_t, 3> counts{};
+    constexpr int kTrials = 1500;
+    for (int trial = 0; trial < kTrials; ++trial) {
+      SampledTargetExecutor target(logits, /*repeat_logits=*/true);
+      gufo::speculative::SpeculativeVerifier verifier(
+          target, std::make_unique<FixedSampledDraftBackend>(proposal),
+          options);
+      const std::vector<TokenId> prompt{0};
+      const TokenId current = verifier.Prime(prompt);
+      std::vector<TokenId> seq{0, current};
+      cfg.seed = 5000 + trial;
+      gufo::sampling::SamplerState sampler(cfg);
+      const auto res = verifier.VerifyStep(seq, 1, current, 99, 3, sampler);
+      Expect(res.emitted_tokens.size() >= 2 && res.emitted_tokens[0] == 2,
+             "greedy thinking accepts </think> deterministically");
+      ++counts[res.emitted_tokens[1]];
+    }
+    gufo::sampling::SamplingConfig ans_ref{.temperature = 1.0F};
+    const auto expected =
+        gufo::sampling::SamplerState(ans_ref).Distribution(logits);
+    for (TokenId tok = 0; tok < 3; ++tok) {
+      const double observed =
+          static_cast<double>(counts[tok]) / static_cast<double>(kTrials);
+      Expect(std::abs(observed - expected.probability(tok)) < 0.05,
+             "greedy-to-stochastic transition after </think> matches answer "
+             "distribution");
+    }
+  }
+}
+
 int main() {
   TestSpeculativeLogprobs();
   TestSpeculativeDraftBackendInterface();
@@ -1592,6 +1726,7 @@ int main() {
   TestFilteredSampledSpeculationMatchesTargetDistribution(true);
   TestGreedyPenaltiesRetainSpeculationAndHistory();
   TestGreedyReasoningBudgetForcesEndThroughVerification();
+  TestThinkingTemperatureVerificationAcrossBoundary();
   TestMalformedProposalDoesNotAdvanceTarget();
   TestStopAndBudgetKeepExactFrontier();
   TestConcurrentTargetOnlySteps();

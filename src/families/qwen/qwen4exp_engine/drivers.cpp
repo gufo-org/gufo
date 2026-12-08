@@ -242,7 +242,29 @@ int GenerateQwen4expResponse(const ext::TextPromptOptions& opt,
               << '\n';
     return 1;
   }
-  sampling::SamplerState sampler(opt.sampling, prompt);
+  auto sampling = opt.sampling;
+  if (opt.use_chat_template && opt.thinking_mode().value_or(true) &&
+      sampling.thinking_temperature.has_value() &&
+      *sampling.thinking_temperature != sampling.temperature &&
+      !sampling.reasoning_budget) {
+    const auto start_tok = model.tokenizer().Encode("<think>");
+    const auto end_tok = model.tokenizer().Encode("</think>");
+    const auto call_tok = model.tokenizer().Encode("<tool_call>");
+    if (start_tok.size() == 1 && end_tok.size() == 1) {
+      auto budget = std::make_shared<sampling::ReasoningBudget>();
+      budget->tokens = sampling::ReasoningBudget::kUnlimitedTokens;
+      budget->forced = end_tok;
+      budget->ends.push_back(end_tok.front());
+      if (call_tok.size() == 1)
+        budget->ends.push_back(call_tok.front());
+      const auto opened =
+          std::ranges::find(prompt.rbegin(), prompt.rend(), start_tok.front());
+      if (opened != prompt.rend())
+        budget->prompt.assign(opened.base(), prompt.end());
+      sampling.reasoning_budget = std::move(budget);
+    }
+  }
+  sampling::SamplerState sampler(sampling, prompt);
   std::vector<tokenization::TokenId> generated;
   const auto stats_before = session.Statistics();
   const auto start = std::chrono::steady_clock::now();

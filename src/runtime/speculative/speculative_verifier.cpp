@@ -281,13 +281,14 @@ SpeculativeVerifier::PreparedStep SpeculativeVerifier::PrepareStep(
   PreparedStep prepared;
   prepared.position = request.position;
   prepared.eos_id = request.eos_id;
-  prepared.random_sampling = request.sampler.config().uses_random_sampling();
+  prepared.random_sampling = request.sampler.UsesRandomSampling();
   // A reasoning budget can force a token the target never predicts, so its
   // greedy rows go through the sampler like penalties and constraints.
   prepared.sampled = prepared.random_sampling ||
                      request.sampler.config().penalties_enabled() ||
                      request.sampler.config().constraint != nullptr ||
-                     request.sampler.config().reasoning_budget != nullptr;
+                     request.sampler.config().reasoning_budget != nullptr ||
+                     request.sampler.HasPendingTemperatureChange();
   if (prepared.sampled)
     prepared.working_sampler.emplace(request.sampler);
   prepared.max_draft_tokens =
@@ -306,7 +307,7 @@ SpeculativeVerifier::PreparedStep SpeculativeVerifier::PrepareStep(
   prepared.proposal = draft_backend_->ProposeForRequest(
       {draft_backend_, request.sequence, request.position,
        prepared.max_draft_tokens,
-       prepared.random_sampling ? request.sampler.config().temperature : 0.0F,
+       prepared.random_sampling ? request.sampler.EffectiveTemperature() : 0.0F,
        prepared.random_sampling ? working_sampler.mutable_rng_state() : nullptr,
        &working_sampler});
   PrepareProposalVerification(prepared, request, defer_target_only);
@@ -543,10 +544,11 @@ SpeculativeVerifier::ProcessVerificationChunk(
       }
       continue;
     }
-    if (!random_sampling) {
-      // Penalties change the target argmax after each committed token. Draft
-      // proposals remain useful: verify against that same evolving AR history,
-      // without drawing random numbers or constructing a proposal distribution.
+    if (!random_sampling || !working_sampler.UsesRandomSampling()) {
+      // Penalties change the target argmax after each committed token, and a
+      // phase-aware temperature switch can transition between greedy and
+      // stochastic sampling mid-chain. Verify against the evolving AR sampler
+      // directly without constructing a proposal residual.
       const auto target_token = select_row(local_row);
       if (target_token != proposal.tokens[accepted_count] ||
           IsStopToken(target_token, eos_id)) {
@@ -738,7 +740,7 @@ std::vector<SpeculativeVerifier::StepResult> SpeculativeVerifier::VerifyBatch(
       draft_requests.push_back(
           {verifier.draft_backend_, request.sequence, request.position,
            step.max_draft_tokens,
-           step.random_sampling ? request.sampler.config().temperature : 0.0F,
+           step.random_sampling ? request.sampler.EffectiveTemperature() : 0.0F,
            step.random_sampling ? sampler.mutable_rng_state() : nullptr,
            &sampler});
     }

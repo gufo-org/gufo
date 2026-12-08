@@ -85,6 +85,7 @@ Each value is a default; requests can override it.
 | Option | Effect |
 | --- | --- |
 | `--temperature` | Randomness. 0 is greedy: always the most likely token. |
+| `--thinking-temperature` | Randomness inside reasoning blocks; falls back to `--temperature` for the final answer. |
 | `--top-p`, `--top-k`, `--min-p` | Keep only likely tokens: by probability mass, by count, or relative to the best token. |
 | `--min-keep` | Keep at least this many tokens after those filters. |
 | `--seed` | Repeatable sampling. |

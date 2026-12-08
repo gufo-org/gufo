@@ -99,6 +99,7 @@ typedef struct GufoCliSampling {
   GufoCliUnsigned repeat_last_n;
   GufoCliFloat frequency_penalty;
   GufoCliFloat presence_penalty;
+  GufoCliFloat thinking_temperature;
 } GufoCliSampling;
 
 typedef struct GufoCliDecideRequest {

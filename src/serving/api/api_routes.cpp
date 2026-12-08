@@ -1188,6 +1188,9 @@ HttpResponse LlamaProps(const HttpRequest& req, TextGenerationBackend& b) {
   const auto sampling = defaults.Resolve(b.reasoning_defaults().enabled);
   json::Value params = json::Value::object();
   params["temperature"] = static_cast<double>(sampling.temperature);
+  if (sampling.thinking_temperature.has_value())
+    params["thinking_temperature"] =
+        static_cast<double>(*sampling.thinking_temperature);
   params["top_k"] = static_cast<int>(sampling.top_k);
   params["top_p"] = static_cast<double>(sampling.top_p);
   params["min_p"] = static_cast<double>(sampling.min_p);

@@ -21,7 +21,19 @@ fn declared() -> Vec<Declared> {
 #[test]
 fn text_options_keep_defaults_unless_given() {
     let parsed = text::parse(
-        &args(&["-m", "a.gguf", "-t", "0.5", "--served-model-name", "x", "--fast", "-j", "2"]),
+        &args(&[
+            "-m",
+            "a.gguf",
+            "-t",
+            "0.5",
+            "--thinking-temperature",
+            "0.9",
+            "--served-model-name",
+            "x",
+            "--fast",
+            "-j",
+            "2",
+        ]),
         &declared(),
         &float,
     )
@@ -32,6 +44,7 @@ fn text_options_keep_defaults_unless_given() {
     assert_eq!(tokens, [b"--fast".to_vec()]);
     assert_eq!(config.model, b"a.gguf");
     assert_eq!(config.sampling.temperature, Some(0.5));
+    assert_eq!(config.sampling.thinking_temperature, Some(0.9));
     assert_eq!(config.sampling.top_p, None);
     assert_eq!(config.served_model_names, [b"x".to_vec()]);
     assert_eq!(config.max_pending_requests_per_client, None);

@@ -300,7 +300,7 @@ tokenization::TokenId QwenGpuExecutor::SampleLastLogits(
   if (sampler.NeedsConstraintMask())
     return sampler.Sample(CopyLastLogits());
   auto parameters = PrepareGpuSamplingParameters(sampler);
-  if (sampler.config().uses_random_sampling()) {
+  if (sampler.UsesRandomSampling()) {
     parameters.uniform = sampler.Uniform();
   }
 
@@ -340,7 +340,7 @@ GpuSamplingParameters QwenGpuExecutor::PrepareGpuSamplingParameters(
   const auto& config = sampler.config();
 
   return GpuSamplingParameters{
-      .temperature = config.temperature,
+      .temperature = sampler.EffectiveTemperature(),
       .top_k = config.top_k,
       .top_p = config.top_p,
       .min_p = config.min_p,
@@ -360,7 +360,7 @@ tokenization::TokenId QwenGpuExecutor::SampleVerificationLogits(
   if (sampler.NeedsConstraintMask())
     return sampler.Sample(CopyVerificationLogits(row));
   auto parameters = PrepareGpuSamplingParameters(sampler);
-  if (sampler.config().uses_random_sampling()) {
+  if (sampler.UsesRandomSampling()) {
     parameters.uniform = sampler.Uniform();
   }
   auto scratch = arena_.GetScratchView();
@@ -394,7 +394,7 @@ QwenSampledVerificationResult QwenGpuExecutor::VerifySampledToken(
         "Qwen sampled verification proposal is malformed");
   }
 
-  if (sampler.NeedsConstraintMask()) {
+  if (sampler.NeedsConstraintMask() || sampler.EffectiveTemperature() <= 0.0F) {
     const auto target = sampler.Distribution(CopyVerificationLogits(row));
     if (sampler.Uniform() * draft_token_probability <
         target.probability(draft_token)) {

@@ -890,6 +890,186 @@ void TestDraftGrammarTokensStylesAndGuards() {
          "ForcedToken suppresses grammar drafting");
 }
 
+void TestThinkingTemperaturePhaseSwitch() {
+  using gufo::sampling::LogitCandidate;
+  // Validation rejects negative and non-finite thinking_temperature.
+  for (const float bad : {-0.01F, std::nanf(""), INFINITY, -INFINITY}) {
+    SamplingConfig invalid;
+    invalid.temperature = 0.6F;
+    invalid.thinking_temperature = bad;
+    bool threw = false;
+    try {
+      invalid.Validate();
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    Expect(threw, "invalid thinking_temperature must throw");
+  }
+
+  const std::vector<float> logits{0.1F, 2.0F, 1.5F, 0.8F, -0.5F};
+  const std::vector<LogitCandidate> candidates{
+      {1, 2.0F}, {2, 1.5F}, {3, 0.8F}, {0, 0.1F}};
+  const std::vector<TokenId> shortlist_ids{1, 2, 3};
+  const std::vector<float> shortlist_logits{2.0F, 1.5F, 0.8F};
+
+  auto check_dist_equal = [&](const gufo::sampling::SamplingDistribution& a,
+                              const gufo::sampling::SamplingDistribution& b,
+                              const char* msg) {
+    Expect(a.entries().size() == b.entries().size(), msg);
+    for (std::size_t i = 0; i < a.entries().size(); ++i) {
+      Expect(a.entries()[i].token == b.entries()[i].token &&
+                 std::bit_cast<std::uint64_t>(a.entries()[i].value) ==
+                     std::bit_cast<std::uint64_t>(b.entries()[i].value),
+             msg);
+    }
+  };
+
+  // Unlimited reasoning phase: stays at thinking_temperature until </think>
+  // (4).
+  auto unlimited = std::make_shared<ReasoningBudget>();
+  unlimited->tokens = ReasoningBudget::kUnlimitedTokens;
+  unlimited->ends = {4};
+  {
+    SamplingConfig cfg;
+    cfg.temperature = 0.4F;
+    cfg.thinking_temperature = 1.2F;
+    cfg.top_k = 3;
+    cfg.reasoning_budget = unlimited;
+    SamplerState state(cfg);
+
+    SamplingConfig ref_think_cfg{.temperature = 1.2F, .top_k = 3};
+    SamplingConfig ref_ans_cfg{.temperature = 0.4F, .top_k = 3};
+    const auto ref_think = SamplerState(ref_think_cfg).Distribution(logits);
+    const auto ref_ans = SamplerState(ref_ans_cfg).Distribution(logits);
+
+    Expect(state.InReasoningPhase(), "prompt-opened reasoning starts active");
+    Expect(state.EffectiveTemperature() == 1.2F,
+           "thinking phase uses thinking_temperature");
+    Expect(state.HasPendingTemperatureChange(),
+           "pending switch true while inside thinking");
+    Expect(!state.ForcedToken().has_value(),
+           "unlimited reasoning budget never forces end");
+    check_dist_equal(state.Distribution(logits), ref_think,
+                     "full distribution uses thinking_temperature");
+    check_dist_equal(
+        state.DistributionFromCandidates(candidates), ref_think,
+        "compact candidate distribution uses thinking_temperature");
+    check_dist_equal(state.Distribution(shortlist_logits, shortlist_ids),
+                     SamplerState(ref_think_cfg)
+                         .Distribution(shortlist_logits, shortlist_ids),
+                     "shortlist distribution uses thinking_temperature");
+
+    // Non-end tokens keep thinking_temperature indefinitely without forcing.
+    for (int i = 0; i < 10; ++i) {
+      state.Accept(1);
+      Expect(state.InReasoningPhase() && !state.ForcedToken().has_value() &&
+                 state.EffectiveTemperature() == 1.2F,
+             "unlimited reasoning stays active until end token");
+    }
+
+    // WithoutConstraint preserves reasoning phase and thinking_temperature.
+    auto draft = state.WithoutConstraint();
+    Expect(draft.EffectiveTemperature() == 1.2F,
+           "WithoutConstraint keeps thinking_temperature");
+
+    // Accepting </think> (4) switches immediately to answer temperature.
+    state.Accept(4);
+    Expect(!state.InReasoningPhase(), "end token leaves reasoning phase");
+    Expect(state.EffectiveTemperature() == 0.4F,
+           "answer phase switches to temperature");
+    Expect(!state.HasPendingTemperatureChange(),
+           "no pending switch after reasoning closes");
+    check_dist_equal(state.Distribution(logits), ref_ans,
+                     "full distribution uses answer temperature after end");
+    check_dist_equal(state.DistributionFromCandidates(candidates), ref_ans,
+                     "compact distribution uses answer temperature after end");
+    check_dist_equal(
+        state.Distribution(shortlist_logits, shortlist_ids),
+        SamplerState(ref_ans_cfg).Distribution(shortlist_logits, shortlist_ids),
+        "shortlist distribution uses answer temperature after end");
+  }
+
+  // Stochastic thinking (0.9) -> greedy answer (0.0).
+  {
+    SamplingConfig cfg;
+    cfg.temperature = 0.0F;
+    cfg.thinking_temperature = 0.9F;
+    cfg.top_k = 3;
+    cfg.reasoning_budget = unlimited;
+    SamplerState state(cfg);
+    Expect(state.UsesRandomSampling(), "stochastic thinking uses RNG");
+    Expect(!state.CanSelectArgmax(1),
+           "cannot select argmax while thinking_temperature > 0");
+    state.Accept(4);
+    Expect(!state.UsesRandomSampling(), "greedy answer disables RNG");
+    Expect(state.CanSelectArgmax(1), "answer phase permits greedy argmax");
+    Expect(!state.TryDistributionFromCandidates(candidates, 4).has_value(),
+           "greedy answer declines compact stochastic candidate distribution");
+    Expect(state.Sample(logits) == 1, "greedy answer returns argmax");
+  }
+
+  // Greedy thinking (0.0) -> stochastic answer (0.9).
+  {
+    SamplingConfig cfg;
+    cfg.temperature = 0.9F;
+    cfg.thinking_temperature = 0.0F;
+    cfg.reasoning_budget = unlimited;
+    SamplerState state(cfg);
+    Expect(!state.UsesRandomSampling(), "greedy thinking disables RNG");
+    Expect(state.CanSelectArgmax(1), "greedy thinking permits argmax");
+    Expect(state.Sample(logits) == 1, "greedy thinking selects argmax");
+    state.Accept(4);
+    Expect(state.UsesRandomSampling(), "answer phase enables RNG");
+    Expect(!state.CanSelectArgmax(1), "stochastic answer forbids argmax");
+    Expect(state.EffectiveTemperature() == 0.9F,
+           "answer phase uses temperature 0.9");
+  }
+
+  // Opener (kAuto) mode: uses temperature until <think> (3), then switches.
+  {
+    auto auto_budget = std::make_shared<ReasoningBudget>();
+    auto_budget->tokens = ReasoningBudget::kUnlimitedTokens;
+    auto_budget->opener = 3;
+    auto_budget->ends = {4};
+    SamplingConfig cfg;
+    cfg.temperature = 0.5F;
+    cfg.thinking_temperature = 1.1F;
+    cfg.reasoning_budget = auto_budget;
+    SamplerState opened(cfg);
+    Expect(!opened.InReasoningPhase() && opened.EffectiveTemperature() == 0.5F,
+           "kWaitingOpen uses answer temperature before opener");
+    opened.Accept(3);
+    Expect(opened.InReasoningPhase() && opened.EffectiveTemperature() == 1.1F,
+           "accepting opener enters thinking_temperature");
+    opened.Accept(4);
+    Expect(!opened.InReasoningPhase() && opened.EffectiveTemperature() == 0.5F,
+           "accepting closer returns to answer temperature");
+
+    SamplerState skipped(cfg);
+    skipped.Accept(1);
+    Expect(
+        !skipped.InReasoningPhase() && !skipped.HasPendingTemperatureChange(),
+        "non-blank non-opener closes reasoning permanently");
+  }
+
+  // Combined finite reasoning budget + thinking_temperature.
+  {
+    SamplingConfig cfg;
+    cfg.temperature = 0.3F;
+    cfg.thinking_temperature = 1.0F;
+    cfg.reasoning_budget = Budget(2);
+    SamplerState state(cfg);
+    Expect(state.EffectiveTemperature() == 1.0F, "starts at thinking temp");
+    state.Accept(1);
+    Expect(state.EffectiveTemperature() == 1.0F, "still thinking after 1 tok");
+    state.Accept(2);
+    Expect(state.ForcedToken() == TokenId{3}, "budget forces </think>");
+    state.Accept(3);
+    Expect(!state.InReasoningPhase() && state.EffectiveTemperature() == 0.3F,
+           "switches to answer temp after forced </think>");
+  }
+}
+
 int main() {
   TestLinearSampleMatchesDistribution();
   TestConstrainedTopKMatchesMaskedRow();
@@ -902,6 +1082,7 @@ int main() {
   TestReasoningBudgetKeepsLiteralAnswer();
   TestReasoningBudgetWithGrammar();
   TestReasoningBudgetFollowsGrammarEnd();
+  TestThinkingTemperaturePhaseSwitch();
   TestCompactTargetContract();
   TestTopPOverLargeVocabularyMatchesDefinition();
   TestDraftGrammarTokensStylesAndGuards();

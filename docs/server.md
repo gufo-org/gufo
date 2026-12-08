@@ -81,12 +81,12 @@ itself:
 | Thinking off | `reasoning_effort: "none"` or `chat_template_kwargs.enable_thinking: false` | `reasoning.effort: "none"` | `thinking.type: "disabled"` |
 | Effort | `reasoning_effort` | `reasoning.effort` | `output_config.effort` |
 | Token budget | `reasoning_budget_tokens` | `reasoning_budget_tokens` | `thinking.budget_tokens` |
+| Thinking temperature | `thinking_temperature` | `thinking_temperature` | `thinking_temperature` |
 
-Effort is one of `minimal`, `low`, `medium`, `high`, `xhigh` and `max`; it is an
-instruction to the model, not a limit. Some models can't switch thinking off
-(Inkling 2 Mini): for them, thinking off selects the lowest effort, and a short
-thought may still come back. The budget forces the end of reasoning
-after that many tokens; `--reasoning-budget` sets the server default.
+Effort (`minimal`..`max`) is an instruction, not a limit; models that can't
+disable thinking (Inkling 2 Mini) use the lowest effort instead. The budget caps
+reasoning tokens (`--reasoning-budget`), and `thinking_temperature`
+(`--thinking-temperature`) sets a separate reasoning temperature.
 
 Reasoning comes back separately from the answer: as `reasoning_content` in
 Chat Completions, `reasoning` items in Responses and `thinking` blocks in

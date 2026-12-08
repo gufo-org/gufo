@@ -298,8 +298,11 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                        ? "on"
                    : TextGenerationBackend::IsContent(initial_output) ? "off"
                                                                       : "auto")
-               << " temperature=" << effective_sampling.temperature
-               << " top_k=" << effective_sampling.top_k
+               << " temperature=" << effective_sampling.temperature;
+  if (effective_sampling.thinking_temperature.has_value())
+    sampling_log << " thinking_temperature="
+                 << *effective_sampling.thinking_temperature;
+  sampling_log << " top_k=" << effective_sampling.top_k
                << " top_p=" << effective_sampling.top_p
                << " min_p=" << effective_sampling.min_p
                << " min_keep=" << effective_sampling.min_keep

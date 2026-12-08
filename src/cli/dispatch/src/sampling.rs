@@ -20,6 +20,7 @@ pub struct GufoCliSampling {
     pub repeat_last_n: GufoCliUnsigned,
     pub frequency_penalty: GufoCliFloat,
     pub presence_penalty: GufoCliFloat,
+    pub thinking_temperature: GufoCliFloat,
 }
 
 /// The sampling options a command line set; `None` keeps the default.
@@ -35,6 +36,7 @@ pub(crate) struct Sampling {
     pub repeat_last_n: Option<u64>,
     pub frequency_penalty: Option<f32>,
     pub presence_penalty: Option<f32>,
+    pub thinking_temperature: Option<f32>,
 }
 
 impl Sampling {
@@ -50,12 +52,13 @@ impl Sampling {
             repeat_last_n: unsigned(self.repeat_last_n),
             frequency_penalty: float(self.frequency_penalty),
             presence_penalty: float(self.presence_penalty),
+            thinking_temperature: float(self.thinking_temperature),
         }
     }
 }
 
 /// The indices of the sampling options in a parser.
-pub(crate) struct SamplingOptions([usize; 10]);
+pub(crate) struct SamplingOptions([usize; 11]);
 
 impl SamplingOptions {
     /// Registers the options in `group` through `add` (`Parser::add`).
@@ -188,6 +191,14 @@ model preset, otherwise 0.0 = disabled)",
                 group,
                 Kind::Float,
             ),
+            add(
+                b"",
+                b"--thinking-temperature",
+                b"T",
+                b"Randomness scale inside reasoning blocks (default: same as --temperature)",
+                group,
+                Kind::Float,
+            ),
         ])
     }
 
@@ -203,6 +214,7 @@ model preset, otherwise 0.0 = disabled)",
             repeat_last_n,
             frequency,
             presence,
+            thinking_temperature,
         ] = self.0;
         Sampling {
             temperature: parsed.float(temperature),
@@ -215,6 +227,7 @@ model preset, otherwise 0.0 = disabled)",
             repeat_last_n: parsed.unsigned(repeat_last_n),
             frequency_penalty: parsed.float(frequency),
             presence_penalty: parsed.float(presence),
+            thinking_temperature: parsed.float(thinking_temperature),
         }
     }
 }

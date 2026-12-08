@@ -45,9 +45,10 @@ static_assert(sizeof(LogitCandidate) == sizeof(GufoSamplingCandidate) &&
               offsetof(LogitCandidate, value) ==
                   offsetof(GufoSamplingCandidate, value));
 
-[[nodiscard]] GufoSamplingConfig RowConfig(const SamplingConfig& config) {
+[[nodiscard]] GufoSamplingConfig RowConfig(const SamplingConfig& config,
+                                           float temperature) {
   return {
-      .temperature = config.temperature,
+      .temperature = temperature,
       .top_k = config.top_k,
       .top_p = config.top_p,
       .min_p = config.min_p,
@@ -244,11 +245,18 @@ void SamplingConfig::Validate() const {
   if (constraint && (!constraint->grammar || !constraint->vocabulary ||
                      constraint->vocabulary->size() == 0))
     throw std::invalid_argument("sampling constraint is incomplete");
-  if (reasoning_budget && reasoning_budget->forced.empty())
+  if (reasoning_budget &&
+      reasoning_budget->tokens != ReasoningBudget::kUnlimitedTokens &&
+      reasoning_budget->forced.empty())
     throw std::invalid_argument("reasoning budget has no forced end");
   if (!std::isfinite(temperature) || temperature < 0.0F) {
     throw std::invalid_argument(
         "sampling temperature must be finite and nonnegative");
+  }
+  if (thinking_temperature &&
+      (!std::isfinite(*thinking_temperature) || *thinking_temperature < 0.0F)) {
+    throw std::invalid_argument(
+        "sampling thinking_temperature must be finite and nonnegative");
   }
   if (top_k < 0) {
     throw std::invalid_argument("sampling top-k must be nonnegative");
@@ -280,11 +288,14 @@ bool SamplingConfig::penalties_enabled() const noexcept {
 }
 
 bool SamplingConfig::uses_random_sampling() const noexcept {
-  return temperature > 0.0F && (top_k != 1 || min_keep > 1);
+  const bool stochastic = temperature > 0.0F || (thinking_temperature &&
+                                                 *thinking_temperature > 0.0F);
+  return stochastic && (top_k != 1 || min_keep > 1);
 }
 
 bool SamplingConfig::can_use_unmodified_argmax() const noexcept {
   return !constraint && !reasoning_budget && temperature == 0.0F &&
+         (!thinking_temperature || *thinking_temperature == 0.0F) &&
          !penalties_enabled();
 }
 
@@ -292,7 +303,7 @@ bool SamplerState::CanSelectArgmax(TokenId token,
                                    bool penalties_applied) const {
   if (const auto forced = ForcedToken())
     return !pending_sample_ && token == *forced;
-  if (pending_sample_ || config_.temperature != 0.0F ||
+  if (pending_sample_ || EffectiveTemperature() != 0.0F ||
       (!penalties_applied && config_.penalties_enabled()))
     return false;
   if (!config_.constraint)
@@ -368,7 +379,7 @@ TokenId SamplingDistribution::SampleResidual(
 
 static SamplingDistribution DistributionWithPenalties(
     std::span<const float> logits, const SamplingConfig& config,
-    std::span<const TokenPenalty> penalties) {
+    std::span<const TokenPenalty> penalties, float temperature) {
   config.Validate();
   if (logits.empty()) {
     throw std::invalid_argument("cannot sample an empty logit distribution");
@@ -377,7 +388,7 @@ static SamplingDistribution DistributionWithPenalties(
       static_cast<std::size_t>(std::numeric_limits<TokenId>::max())) {
     throw std::invalid_argument("logit distribution exceeds token ID range");
   }
-  const auto row_config = RowConfig(config);
+  const auto row_config = RowConfig(config, temperature);
   std::vector<Probability> entries;
   EntrySink sink(&entries);
   sink.Finish(gufo_sampling_build_distribution(
@@ -420,7 +431,8 @@ SamplingDistribution BuildDistribution(
   for (const auto& [token, penalty] : counts)
     penalties.push_back(penalty);
   std::ranges::sort(penalties, {}, &TokenPenalty::token);
-  return DistributionWithPenalties(logits, config, penalties);
+  return DistributionWithPenalties(logits, config, penalties,
+                                   config.temperature);
 }
 
 SamplerState::SamplerState(SamplingConfig config,
@@ -689,6 +701,29 @@ std::optional<TokenId> SamplerState::ForcedToken() const noexcept {
   return std::nullopt;
 }
 
+bool SamplerState::InReasoningPhase() const noexcept {
+  return reasoning_phase_ == ReasoningPhase::kCounting ||
+         reasoning_phase_ == ReasoningPhase::kWaitingUtf8 ||
+         reasoning_phase_ == ReasoningPhase::kForcing;
+}
+
+float SamplerState::EffectiveTemperature() const noexcept {
+  if (config_.thinking_temperature && InReasoningPhase())
+    return *config_.thinking_temperature;
+  return config_.temperature;
+}
+
+bool SamplerState::UsesRandomSampling() const noexcept {
+  return EffectiveTemperature() > 0.0F &&
+         (config_.top_k != 1 || config_.min_keep > 1);
+}
+
+bool SamplerState::HasPendingTemperatureChange() const noexcept {
+  return config_.thinking_temperature.has_value() &&
+         *config_.thinking_temperature != config_.temperature &&
+         reasoning_phase_ != ReasoningPhase::kOff;
+}
+
 void SamplerState::StartReasoning() {
   reasoning_phase_ = ReasoningPhase::kOff;
   const auto& budget = config_.reasoning_budget;
@@ -738,6 +773,8 @@ void SamplerState::AdvanceReasoning(TokenId token) {
     reasoning_phase_ = ReasoningPhase::kOff;
     return;
   }
+  if (budget.tokens == ReasoningBudget::kUnlimitedTokens)
+    return;
   const bool complete = !budget.partial_utf8 ||
                         token >= budget.partial_utf8->size() ||
                         !(*budget.partial_utf8)[token];
@@ -799,8 +836,9 @@ SamplingDistribution SamplerState::Distribution(
       throw std::invalid_argument("forced token exceeds vocabulary");
     return SamplingDistribution({{*forced, 1.0}}, 1.0);
   }
+  const float temperature = EffectiveTemperature();
   if (config_.constraint) {
-    if (config_.temperature == 0.0F) {
+    if (temperature == 0.0F) {
       config_.Validate();
       return SamplingDistribution({{SampleConstrainedGreedy(logits), 1.0}},
                                   1.0);
@@ -809,7 +847,7 @@ SamplingDistribution SamplerState::Distribution(
       return DistributionConstrainedTopK(logits);
   }
   if (NeedsConstraintMask()) {
-    if (config_.temperature == 0) {
+    if (temperature == 0.0F) {
       config_.Validate();
       return SamplingDistribution({{SampleConstrainedGreedy(logits), 1.0}},
                                   1.0);
@@ -820,12 +858,12 @@ SamplingDistribution SamplerState::Distribution(
   config_.Validate();
   if (logits.empty() || logits.size() > std::numeric_limits<TokenId>::max())
     throw std::invalid_argument("invalid sampling vocabulary size");
-  if (config_.temperature == 0)
+  if (temperature == 0.0F)
     return SamplingDistribution({{SampleGreedy(logits), 1.0}}, 1.0);
   const bool needs_floor = config_.min_p > 0 && config_.min_keep > 1;
   if (config_.top_k == 0 && config_.top_p == 1 && !needs_floor)
     return LinearDistribution(logits);
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, temperature);
   SamplingDistribution distribution;
   EntrySink sink(&distribution.entries_);
   sink.Finish(gufo_sampling_selected_distribution(
@@ -837,9 +875,10 @@ SamplingDistribution SamplerState::Distribution(
 SamplingDistribution SamplerState::DistributionFromCandidates(
     std::span<const LogitCandidate> logits) const {
   config_.Validate();
-  if (config_.temperature <= 0 || config_.top_k <= 0 || NeedsConstraintMask())
+  const float temperature = EffectiveTemperature();
+  if (temperature <= 0.0F || config_.top_k <= 0 || NeedsConstraintMask())
     throw std::invalid_argument("compact target requires unconstrained top-k");
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, temperature);
   SamplingDistribution distribution;
   EntrySink sink(&distribution.entries_);
   sink.Finish(gufo_sampling_candidate_distribution(
@@ -857,7 +896,8 @@ std::optional<SamplingDistribution> SamplerState::TryDistributionFromCandidates(
   if (const auto forced = ForcedToken()) {
     return SamplingDistribution({{*forced, 1.0}}, 1.0);
   }
-  if (config_.temperature <= 0.0F || config_.top_k <= 0)
+  const float temperature = EffectiveTemperature();
+  if (temperature <= 0.0F || config_.top_k <= 0)
     return std::nullopt;
   if (!config_.constraint)
     return DistributionFromCandidates(logits);
@@ -867,7 +907,7 @@ std::optional<SamplingDistribution> SamplerState::TryDistributionFromCandidates(
                      .state = constraint_state_,
                      .lazy_limit = 0};
   const auto allowed = Allowed(constraint_mask_.get(), &query);
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, temperature);
   SamplingDistribution distribution;
   EntrySink sink(&distribution.entries_);
   bool proven = false;
@@ -897,7 +937,7 @@ SamplingDistribution SamplerState::DistributionConstrainedTopK(
                      .state = constraint_state_,
                      .lazy_limit = 512};
   const auto allowed = Allowed(constraint_mask_.get(), &query);
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, EffectiveTemperature());
   SamplingDistribution distribution;
   EntrySink sink(&distribution.entries_);
   const auto status = gufo_sampling_constrained_top_k(
@@ -938,7 +978,8 @@ SamplingDistribution SamplerState::Distribution(
       penalties.push_back(penalty);
     }
   }
-  return DistributionWithPenalties(logits, config_, penalties);
+  return DistributionWithPenalties(logits, config_, penalties,
+                                   EffectiveTemperature());
 }
 
 void SamplerState::DeferSample(TokenId token) {
@@ -974,19 +1015,20 @@ TokenId SamplerState::Sample(std::span<const float> logits) {
     pending_sample_.reset();
     return token;
   }
+  const float temperature = EffectiveTemperature();
   if (config_.constraint) {
     const auto distribution = Distribution(logits);
-    return config_.temperature == 0 ? distribution.best_token()
-                                    : distribution.Sample(&rng_state_);
+    return temperature == 0.0F ? distribution.best_token()
+                               : distribution.Sample(&rng_state_);
   }
-  if (config_.temperature == 0.0F) {
+  if (temperature == 0.0F) {
     return SampleGreedy(logits);
   }
   // Distribution()'s linear case (the whole row, temperature and min-p
   // only), drawn without materializing the distribution.
   const bool needs_floor = config_.min_p > 0 && config_.min_keep > 1;
   if (config_.top_k == 0 && config_.top_p == 1 && !needs_floor) {
-    const auto row_config = RowConfig(config_);
+    const auto row_config = RowConfig(config_, temperature);
     TokenId token = 0;
     Check(gufo_sampling_sample_row(
         &row_config, logits.data(), logits.size(), Penalties(penalty_counts_),
@@ -1040,7 +1082,7 @@ void SamplerState::RebuildPenaltyCounts() {
 }
 
 TokenId SamplerState::SampleGreedy(std::span<const float> logits) const {
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, EffectiveTemperature());
   TokenId token = 0;
   Check(gufo_sampling_greedy(&row_config, logits.data(), logits.size(),
                              Penalties(penalty_counts_), penalty_counts_.size(),
@@ -1056,7 +1098,7 @@ TokenId SamplerState::SampleConstrainedGreedy(
         "JSON constraint vocabulary differs from logits");
   // The mask is read directly: greedy constraints need neither a copied
   // vocabulary of masked logits nor a cloned sampler/history.
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, EffectiveTemperature());
   TokenId token = 0;
   Check(gufo_sampling_greedy(&row_config, logits.data(), logits.size(),
                              Penalties(penalty_counts_), penalty_counts_.size(),
@@ -1066,7 +1108,7 @@ TokenId SamplerState::SampleConstrainedGreedy(
 
 SamplingDistribution SamplerState::LinearDistribution(
     std::span<const float> logits) const {
-  const auto row_config = RowConfig(config_);
+  const auto row_config = RowConfig(config_, EffectiveTemperature());
   std::vector<Probability> weights;
   weights.reserve(logits.size());
   double total = 0;

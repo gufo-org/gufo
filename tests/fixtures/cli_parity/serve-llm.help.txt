@@ -13,17 +13,18 @@ Model:
       --enable-yarn             Flash-Next: YaRN for --context above the native 262144; each session stays native until it holds more than 262144 tokens
 
 Sampling Defaults:
-  -n, --max-tokens <N>         Default new-token limit (default: -1 = until EOS or context full)
-  -t, --temperature <T>        Randomness scale; 0 selects greedy (default: model/thinking preset)
-      --top-k <K>              Highest-logit token limit; 0 disables (default: model preset)
-      --top-p <P>              Cumulative probability cutoff (default: model/thinking preset)
-      --min-p <P>              Keep tokens with probability at least P times the best token (default: model preset, otherwise 0.0 = disabled)
-      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: model preset, otherwise 0)
-  -s, --seed <N>               RNG seed for reproducible generation (default: -1 = random)
-      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: model preset, otherwise 1.0 = disabled)
-      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: model preset, otherwise 64; 0 = disabled)
-      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: model preset, otherwise 0.0 = disabled)
-      --presence-penalty <N>   Generated-token presence penalty (default: model/thinking preset)
+  -n, --max-tokens <N>            Default new-token limit (default: -1 = until EOS or context full)
+  -t, --temperature <T>           Randomness scale; 0 selects greedy (default: model/thinking preset)
+      --top-k <K>                 Highest-logit token limit; 0 disables (default: model preset)
+      --top-p <P>                 Cumulative probability cutoff (default: model/thinking preset)
+      --min-p <P>                 Keep tokens with probability at least P times the best token (default: model preset, otherwise 0.0 = disabled)
+      --min-keep <N>              Minimum candidates retained by enabled sampling filters (default: model preset, otherwise 0)
+  -s, --seed <N>                  RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>        Multiplicative penalty for recently used tokens (default: model preset, otherwise 1.0 = disabled)
+      --repeat-last-n <N>         Trailing token window used by repetition penalties (default: model preset, otherwise 64; 0 = disabled)
+      --frequency-penalty <N>     Penalty multiplied by each token's generated occurrence count (default: model preset, otherwise 0.0 = disabled)
+      --presence-penalty <N>      Generated-token presence penalty (default: model/thinking preset)
+      --thinking-temperature <T>  Randomness scale inside reasoning blocks (default: same as --temperature)
 
 Reasoning Defaults:
       --think <MODE>              Default reasoning mode: on, off, or auto (default: model)

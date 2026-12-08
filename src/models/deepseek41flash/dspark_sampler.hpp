@@ -30,28 +30,30 @@ class DsparkSamplerBridge {
 public:
   explicit DsparkSamplerBridge(const sampling::SamplerState& sampler)
       : working_(sampler),
-        hook_{
-            .ctx = this,
-            .sample = &Sample,
-            .accept = &Accept,
-            .propose = UseStochastic(sampler.config()) ? &Propose : nullptr,
-            .verify = UseStochastic(sampler.config()) ? &Verify : nullptr,
-            .draws = UseStochastic(sampler.config()) ? &Draws : nullptr,
-            .retain = UseStochastic(sampler.config()) ? &Retain : nullptr,
-            // Logprobs need every selection's host logits.
-            .try_accept_argmax = !sampler.config().logprobs &&
-                                         sampler.config().temperature == 0.F &&
-                                         !sampler.config().penalties_enabled()
-                                     ? &TryAcceptArgmax
-                                     : nullptr,
-            .device_temperature =
-                sampler.config().logprobs ? nullptr : &DeviceTemperature,
-            .device_mask = &DeviceMask,
-            .uniform = &DrawUniform,
-            .rng = &Rng,
-            .set_rng = &SetRng,
-            .unmodified_argmax = sampler.config().can_use_unmodified_argmax()} {
-  }
+        hook_{.ctx = this,
+              .sample = &Sample,
+              .accept = &Accept,
+              .propose = UseStochastic(sampler.config()) ? &Propose : nullptr,
+              .verify = UseStochastic(sampler.config()) ? &Verify : nullptr,
+              .draws = UseStochastic(sampler.config()) ? &Draws : nullptr,
+              .retain = UseStochastic(sampler.config()) ? &Retain : nullptr,
+              // Logprobs need every selection's host logits.
+              .try_accept_argmax =
+                  !sampler.config().logprobs &&
+                          !sampler.config().penalties_enabled() &&
+                          (sampler.config().temperature == 0.F ||
+                           (sampler.config().thinking_temperature &&
+                            *sampler.config().thinking_temperature == 0.F))
+                      ? &TryAcceptArgmax
+                      : nullptr,
+              .device_temperature =
+                  sampler.config().logprobs ? nullptr : &DeviceTemperature,
+              .device_mask = &DeviceMask,
+              .uniform = &DrawUniform,
+              .rng = &Rng,
+              .set_rng = &SetRng,
+              .unmodified_argmax =
+                  sampler.config().can_use_unmodified_argmax()} {}
 
   DsparkSamplerBridge(const DsparkSamplerBridge&) = delete;
   DsparkSamplerBridge& operator=(const DsparkSamplerBridge&) = delete;
@@ -103,7 +105,7 @@ private:
     // Restricting q to this shortlist changes acceptance, never the target.
     const auto distribution = sampling::BuildDistribution(
         candidates->logits,
-        {.temperature = self.working_.config().temperature});
+        {.temperature = self.working_.EffectiveTemperature()});
     auto& proposal = self.proposals_[row];
     proposal = {};
     proposal.confidence = candidates->confidence;
@@ -147,7 +149,7 @@ private:
     auto& self = *static_cast<DsparkSamplerBridge*>(ctx);
     for (uint32_t i = 0; i < count; ++i)
       out[i] = static_cast<std::uint32_t>(self.working_.Uniform() * (1U << 24));
-    return self.working_.config().temperature;
+    return self.working_.EffectiveTemperature();
   }
 
   static void Retain(void* ctx, uint32_t row, const int32_t* ids,
@@ -232,8 +234,9 @@ private:
     auto& self = *static_cast<DsparkSamplerBridge*>(ctx);
     const auto& working = self.working_;
     const auto& config = working.config();
+    const float temperature = working.EffectiveTemperature();
     self.mask_.reset();
-    const bool plain = config.temperature > 0.F && config.top_k == 0 &&
+    const bool plain = temperature > 0.F && config.top_k == 0 &&
                        config.top_p == 1.F && config.min_p <= 0.F &&
                        !config.penalties_enabled() &&
                        !working.SaveDrawState().pending;
@@ -248,7 +251,7 @@ private:
         return 0.F;
       }
     }
-    return config.temperature;
+    return temperature;
   }
 
   static const std::uint32_t* DeviceMask(void* ctx, std::uint32_t* words) {

@@ -122,6 +122,10 @@ void TestTextErrors() {
                2, "Error: sampling and scheduling limits are invalid\n");
   RequireError(text([](auto& c) { c.stall_timeout_ms = 5; }), 2,
                "Error: sampling and scheduling limits are invalid\n");
+  RequireError(text([](auto& c) { c.sampling.thinking_temperature = -0.1F; }),
+               2, "Error: sampling and scheduling limits are invalid\n");
+  RequireError(text([](auto& c) { c.sampling.thinking_temperature = 2.1F; }), 2,
+               "Error: sampling and scheduling limits are invalid\n");
   RequireError(text([](auto& c) { c.reasoning_mode = "maybe"; }), 2,
                "Error: --think must be on, off, or auto\n");
   RequireError(text([](auto& c) {

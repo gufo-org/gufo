@@ -750,6 +750,49 @@ void Logprobs() {
           "a greedy request that observes logprobs keeps the greedy step");
   }
 }
+void ThinkingTemperature() {
+  using gufo::models::deepseek_v41_flash::DsparkSamplerBridge;
+  using gufo::sampling::SamplerState;
+  using gufo::sampling::SamplingConfig;
+  auto budget = std::make_shared<gufo::sampling::ReasoningBudget>();
+  budget->tokens = gufo::sampling::ReasoningBudget::kUnlimitedTokens;
+  budget->forced = {2};
+  budget->ends = {2};
+
+  SamplingConfig cfg;
+  cfg.temperature = 0.5F;
+  cfg.thinking_temperature = 1.1F;
+  cfg.seed = 9;
+  cfg.reasoning_budget = budget;
+  DsparkSamplerBridge warm_to_cool{SamplerState(cfg)};
+  const auto* hook = warm_to_cool.hook();
+  uint32_t draws[2]{};
+  Check(hook->device_temperature(hook->ctx) == 1.1F,
+        "DSpark device draw uses thinking_temperature while reasoning");
+  Check(hook->draws(hook->ctx, 2, draws) == 1.1F,
+        "DSpark proposal draws use thinking_temperature while reasoning");
+  hook->accept(hook->ctx, 2);
+  Check(hook->device_temperature(hook->ctx) == 0.5F,
+        "DSpark device draw switches to temperature after </think>");
+  Check(hook->draws(hook->ctx, 2, draws) == 0.5F,
+        "DSpark proposal draws switch to temperature after </think>");
+
+  cfg.temperature = 0.0F;
+  cfg.thinking_temperature = 0.9F;
+  DsparkSamplerBridge warm_to_greedy{SamplerState(cfg)};
+  hook = warm_to_greedy.hook();
+  Check(hook->try_accept_argmax != nullptr,
+        "DSpark enables try_accept_argmax when answer phase is greedy");
+  Check(!hook->try_accept_argmax(hook->ctx, 1),
+        "DSpark rejects argmax fast path while thinking_temperature > 0");
+  Check(hook->device_temperature(hook->ctx) == 0.9F,
+        "DSpark uses thinking_temperature before </think>");
+  hook->accept(hook->ctx, 2);
+  Check(hook->device_temperature(hook->ctx) == 0.0F,
+        "DSpark disables device softmax draw once answer phase is greedy");
+  Check(hook->try_accept_argmax(hook->ctx, 1),
+        "DSpark accepts greedy argmax once </think> closes reasoning");
+}
 }  // namespace
 
 int main() {
@@ -765,6 +808,7 @@ int main() {
   DeviceTargetDraw();
   MaskedTargetDraw();
   GrammarDeviceMask();
+  ThinkingTemperature();
   std::puts(
       "PASS: logprobs, post-Markov top8, fused Markov selection, learned "
       "confidence, "

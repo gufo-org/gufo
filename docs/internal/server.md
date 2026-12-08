@@ -106,6 +106,10 @@ setting independently, including when changing thinking mode.
 | Qwen3.8 27B / Flash-Next, thinking off | 0.7 | 0.8 | 20 | 1.5 |
 
 Min-p and frequency penalty default to zero; repetition penalty is 1.0.
+`thinking_temperature` (0.0 to 2.0, server default via
+`--thinking-temperature`) overrides `temperature` while the sampler is inside
+the reasoning phase and switches back to `temperature` once reasoning ends;
+leaving it unset preserves single-temperature sampling.
 AR and DFlash2/MTP/DSpark use the same target defaults.
 Use `--temperature 0` or request `"temperature": 0` for greedy
 output; `bench` remains greedy by default. Audio and image generation retain

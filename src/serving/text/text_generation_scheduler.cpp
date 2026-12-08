@@ -474,9 +474,8 @@ double TraceFloat(float value) {
   std::array<char, 32> buffer{};
   const auto [end, error] =
       std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-  if (error != std::errc{}) {
+  if (error != std::errc{})
     return value;
-  }
   return std::strtod(std::string(buffer.data(), end).c_str(), nullptr);
 }
 
@@ -491,18 +490,20 @@ GenerationTrace StartGenerationTrace(
   };
   trace.record["generation"] = request.id;
   trace.record["max_tokens"] = request.token_limit;
+  const auto& s = request.sampling;
   json::Value sampling = json::Value::object();
-  sampling["temperature"] = TraceFloat(request.sampling.temperature);
-  sampling["top_k"] = request.sampling.top_k;
-  sampling["top_p"] = TraceFloat(request.sampling.top_p);
-  sampling["min_p"] = TraceFloat(request.sampling.min_p);
-  sampling["seed"] = request.sampling.seed;
-  sampling["repeat_penalty"] = TraceFloat(request.sampling.repeat_penalty);
-  sampling["repeat_last_n"] = request.sampling.repeat_last_n;
-  sampling["frequency_penalty"] =
-      TraceFloat(request.sampling.frequency_penalty);
-  sampling["presence_penalty"] = TraceFloat(request.sampling.presence_penalty);
-  sampling["constrained"] = request.sampling.constraint != nullptr;
+  sampling["temperature"] = TraceFloat(s.temperature);
+  if (s.thinking_temperature)
+    sampling["thinking_temperature"] = TraceFloat(*s.thinking_temperature);
+  sampling["top_k"] = s.top_k;
+  sampling["top_p"] = TraceFloat(s.top_p);
+  sampling["min_p"] = TraceFloat(s.min_p);
+  sampling["seed"] = s.seed;
+  sampling["repeat_penalty"] = TraceFloat(s.repeat_penalty);
+  sampling["repeat_last_n"] = s.repeat_last_n;
+  sampling["frequency_penalty"] = TraceFloat(s.frequency_penalty);
+  sampling["presence_penalty"] = TraceFloat(s.presence_penalty);
+  sampling["constrained"] = s.constraint != nullptr;
   trace.record["sampling"] = std::move(sampling);
   // What the output parser reads the generated text with.
   trace.record["tool_dialect"] = runner.ToolDialectId();
@@ -517,9 +518,8 @@ GenerationTrace StartGenerationTrace(
 }
 
 const char* FinishName(const TextGenerationScheduler::Result& result) {
-  if (result.cancelled) {
+  if (result.cancelled)
     return "cancelled";
-  }
   switch (result.finish_reason) {
     case TextGenerationBackend::FinishReason::kStop:
       return "stop";

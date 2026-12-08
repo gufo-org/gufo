@@ -1259,17 +1259,19 @@ public:
     // logits only if the argmax is forbidden.
     // (temperature 0 only: CanSelectArgmax refuses a top_k = 1 request with a
     // temperature, which would read every row back on its own)
-    m.greedy =
-        cfg.temperature == 0.0F && !cfg.penalties_enabled() && !cfg.logprobs;
-    m.coupled = !m.greedy && cfg.temperature > 0 && !cfg.constraint &&
+    const float temperature = working.EffectiveTemperature();
+    const bool may_switch = working.HasPendingTemperatureChange();
+    m.greedy = !may_switch && temperature == 0.0F && !cfg.penalties_enabled() &&
+               !cfg.logprobs;
+    m.coupled = !m.greedy && temperature > 0 && !cfg.constraint &&
                 !working.ForcedToken() && cfg.top_k == 0 && cfg.top_p == 1 &&
                 !(cfg.min_p > 0 && cfg.min_keep > 1);
-    m.gpu_linear = m.coupled && cfg.temperature >= 0.1F &&
+    m.gpu_linear = m.coupled && !may_switch && temperature >= 0.1F &&
                    !cfg.reasoning_budget && !cfg.penalties_enabled() &&
                    cfg.min_p == 0.0F && !cfg.logprobs && !st.budget_closed &&
                    !st.call_required && !st.call_done;
     if (m.coupled) {
-      m.cp.temperature = cfg.temperature;
+      m.cp.temperature = temperature;
       m.cp.min_p = cfg.min_p;
       auto peek = working;  // the draws the rows' selections will make
       for (float& u : m.cp.u)
@@ -1467,10 +1469,12 @@ public:
     // RNG state are those of the rows one after another.
     const bool parallel =
         !greedy && gpu_sampled == nullptr && width > 0 &&
-        cfg.temperature >= 0.1F && !cfg.constraint && !working.ForcedToken() &&
-        !cfg.reasoning_budget && !cfg.penalties_enabled() && cfg.top_k == 0 &&
-        cfg.top_p == 1 && cfg.min_p == 0 && !st.budget_closed &&
-        !st.call_required && !st.call_done &&
+        !working.HasPendingTemperatureChange() &&
+        working.EffectiveTemperature() >= 0.1F && !cfg.constraint &&
+        !working.ForcedToken() && !cfg.reasoning_budget &&
+        !cfg.penalties_enabled() && cfg.top_k == 0 && cfg.top_p == 1 &&
+        cfg.min_p == 0 && !st.budget_closed && !st.call_required &&
+        !st.call_done &&
         pos + static_cast<std::size_t>(width) + 1 < max_context_;
     std::array<std::uint64_t, Engine::kMaxVerifyRows + 1> draws{};
     std::array<g::TextRunnerToken, Engine::kMaxVerifyRows> sampled{};
@@ -1603,7 +1607,7 @@ public:
     int n = 0;
     const RowMode mode = ModeOf(st, working);
     const bool greedy = mode.greedy;
-    const bool sampled = working.config().temperature > 0;
+    const bool sampled = working.EffectiveTemperature() > 0;
     const std::size_t rows_room = engine_->VerifyRows(ss) - 1;
     // Copies of earlier context (prompt lookup). While a copy keeps being
     // accepted, the next cycle copies first, up to CopyRows() rows in one
@@ -1720,7 +1724,7 @@ public:
       const auto& scfg = working.config();
       for (int j = 0; j <= width; ++j) {
         gpu_draws[j] = ahead.rng_state();
-        ls[j] = {.temperature = scfg.temperature,
+        ls[j] = {.temperature = ahead.EffectiveTemperature(),
                  .min_p = scfg.min_p,
                  .u = ahead.Uniform()};
       }
@@ -1897,7 +1901,7 @@ public:
       for (auto& l : lanes) {
         try {
           l.mode = ModeOf(*l.st, working[l.i]);
-          l.sampled = working[l.i].config().temperature > 0;
+          l.sampled = working[l.i].EffectiveTemperature() > 0;
           if (l.budget == 0)
             continue;
           const int room = costs_batch_.MaxRows() - B;
@@ -2032,7 +2036,7 @@ public:
             if (gpu_lin[k]) {
               auto ahead = working[lanes[k].i];
               const auto& scfg = ahead.config();
-              ls[k] = {.temperature = scfg.temperature,
+              ls[k] = {.temperature = ahead.EffectiveTemperature(),
                        .min_p = scfg.min_p,
                        .u = ahead.Uniform()};
               next_rng[k] = ahead.rng_state();
@@ -2149,7 +2153,7 @@ public:
           for (int j = 0; j <= l.width; ++j) {
             lane_draws[k][j] = ahead.rng_state();
             ls[first[k] + static_cast<std::size_t>(j)] = {
-                .temperature = scfg.temperature,
+                .temperature = ahead.EffectiveTemperature(),
                 .min_p = scfg.min_p,
                 .u = ahead.Uniform()};
           }

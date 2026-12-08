@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -24,6 +25,11 @@ using TokenId = std::uint32_t;
 /// constraint grammar leaving its reasoning phase. Later tokens are answer
 /// content, including literal reasoning tags, as in Gufo's response framing.
 struct ReasoningBudget {
+  /// Sentinel for `tokens` that tracks the reasoning phase without capping
+  /// token count or forcing an end sequence (e.g., for `thinking_temperature`).
+  static constexpr std::size_t kUnlimitedTokens =
+      std::numeric_limits<std::size_t>::max();
+
   std::size_t tokens{0};
   std::vector<TokenId> forced;
   std::vector<TokenId> ends;
@@ -57,6 +63,9 @@ struct SamplingConfig {
   std::shared_ptr<const TokenConstraint> constraint;
   /// Set only for requests whose output starts in, or may open, reasoning.
   std::shared_ptr<const ReasoningBudget> reasoning_budget;
+  /// Optional sampling temperature used while inside a reasoning block. When
+  /// unset, `temperature` governs both reasoning and answer phases.
+  std::optional<float> thinking_temperature;
 
   void Validate() const;
 
@@ -172,6 +181,15 @@ public:
   /// The token every sampling path returns next, if any: an exhausted
   /// reasoning budget forces its end sequence.
   [[nodiscard]] std::optional<TokenId> ForcedToken() const noexcept;
+  /// Whether the sampler is currently inside an open reasoning block.
+  [[nodiscard]] bool InReasoningPhase() const noexcept;
+  /// Active temperature for the next token: `thinking_temperature` while
+  /// inside reasoning when configured, otherwise `temperature`.
+  [[nodiscard]] float EffectiveTemperature() const noexcept;
+  /// Whether the next token uses stochastic sampling at EffectiveTemperature().
+  [[nodiscard]] bool UsesRandomSampling() const noexcept;
+  /// Whether accepting a future token can still change EffectiveTemperature().
+  [[nodiscard]] bool HasPendingTemperatureChange() const noexcept;
   [[nodiscard]] std::span<const TokenPenalty> penalties() const noexcept {
     return penalty_counts_;
   }

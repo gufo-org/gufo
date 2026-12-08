@@ -31,16 +31,17 @@ Speculative:
           Deprecated and ignored: each model sets its draft length
 
 Sampling:
-      --temperature <T>        Randomness scale; 0.0 selects greedy argmax (default: 0.0)
-      --top-k <K>              Keep only the K highest-logit tokens (default: 0 = disabled)
-      --top-p <P>              Keep the smallest token set whose cumulative probability reaches P (default: 1.0 = disabled)
-      --min-p <P>              Keep tokens with probability at least P times the best token (default: 0.0 = disabled)
-      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: 0)
-      --seed <N>               RNG seed for reproducible generation (default: -1 = random)
-      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: 1.0 = disabled)
-      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: 64; 0 = disabled)
-      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: 0.0 = disabled)
-      --presence-penalty <N>   One-time penalty for tokens already generated in this response (default: 0.0 = disabled)
+      --temperature <T>           Randomness scale; 0.0 selects greedy argmax (default: 0.0)
+      --top-k <K>                 Keep only the K highest-logit tokens (default: 0 = disabled)
+      --top-p <P>                 Keep the smallest token set whose cumulative probability reaches P (default: 1.0 = disabled)
+      --min-p <P>                 Keep tokens with probability at least P times the best token (default: 0.0 = disabled)
+      --min-keep <N>              Minimum candidates retained by enabled sampling filters (default: 0)
+      --seed <N>                  RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>        Multiplicative penalty for recently used tokens (default: 1.0 = disabled)
+      --repeat-last-n <N>         Trailing token window used by repetition penalties (default: 64; 0 = disabled)
+      --frequency-penalty <N>     Penalty multiplied by each token's generated occurrence count (default: 0.0 = disabled)
+      --presence-penalty <N>      One-time penalty for tokens already generated in this response (default: 0.0 = disabled)
+      --thinking-temperature <T>  Randomness scale inside reasoning blocks (default: same as --temperature)
 
 General:
   -v, --verbose  Print detailed timing, latency breakdown, and tok/s metrics

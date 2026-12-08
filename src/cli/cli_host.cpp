@@ -163,6 +163,8 @@ void SetSampling(const GufoCliSampling& options,
   Set(options.repeat_last_n, &config->repeat_last_n);
   Set(options.frequency_penalty, &config->frequency_penalty);
   Set(options.presence_penalty, &config->presence_penalty);
+  if (options.thinking_temperature.set)
+    config->thinking_temperature = options.thinking_temperature.value;
   *supplied = {
       options.temperature.set,
       options.top_k.set,
@@ -174,6 +176,7 @@ void SetSampling(const GufoCliSampling& options,
       options.repeat_last_n.set,
       options.frequency_penalty.set,
       options.presence_penalty.set,
+      options.thinking_temperature.set,
   };
 }
 

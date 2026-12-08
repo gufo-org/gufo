@@ -1824,6 +1824,37 @@ void TestCompatibilityRequests() {
     ExpectStatus(rejected, 400);
     assert(rejected.find("thinking.budget_tokens") != std::string::npos);
   }
+  // Phase-aware thinking_temperature across Chat, Responses and Messages.
+  for (const auto* path :
+       {"/v1/chat/completions", "/v1/responses", "/v1/messages"}) {
+    const auto input = gufo::json::parse(
+        std::string_view(path) == "/v1/responses"
+            ? R"({"input":"hi"})"
+            : R"({"model":"test","messages":[{"role":"user","content":"hi"}]})");
+    {
+      auto body = input;
+      body["temperature"] = 0.6;
+      body["thinking_temperature"] = 0.9;
+      response_body(server.Post(path, body.dump()));
+      assert(server.backend->LastCall().sampling.temperature == 0.6F);
+      assert(server.backend->LastCall().sampling.thinking_temperature == 0.9F);
+    }
+    {
+      auto body = input;
+      body["temperature"] = 0.6;
+      body["thinking_temperature"] = gufo::json::Value{};
+      response_body(server.Post(path, body.dump()));
+      assert(!server.backend->LastCall()
+                  .sampling.thinking_temperature.has_value());
+    }
+    for (const auto* invalid : {"-0.1", "2.00000001", "2.5", "\"0.9\""}) {
+      auto body = input;
+      body["thinking_temperature"] = gufo::json::parse(invalid);
+      const auto rejected = server.Post(path, body.dump());
+      ExpectStatus(rejected, 400);
+      assert(rejected.find("thinking_temperature") != std::string::npos);
+    }
+  }
   server.backend->reasoning.budget_tokens.reset();
   assert(replayed.messages.size() == 3 &&
          replayed.messages[1].thought == "plan" &&

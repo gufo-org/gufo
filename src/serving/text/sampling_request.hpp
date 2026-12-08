@@ -256,6 +256,15 @@ inline std::optional<SamplingRequestError> ParseSamplingConfig(
                                              &output->temperature, true)) {
     return error;
   }
+  if (const json::Value* value = body.find("thinking_temperature");
+      value != nullptr && !value->is_null()) {
+    float thinking_temp = 0.0F;
+    if (auto error = detail::ReadSamplingFloat(body, "thinking_temperature",
+                                               &thinking_temp, true)) {
+      return error;
+    }
+    output->thinking_temperature = thinking_temp;
+  }
   if (auto error = detail::ReadSamplingInteger(
           body, "top_k", std::int32_t{0},
           std::numeric_limits<std::int32_t>::max(), &output->top_k)) {
@@ -301,6 +310,7 @@ inline std::optional<SamplingRequestError> ParseSamplingConfig(
   // be broader; these bounds implement the public API contract.
   for (const auto& [field, minimum, maximum] :
        {std::tuple{"temperature", 0.0, 2.0},
+        {"thinking_temperature", 0.0, 2.0},
         {"top_p", 0.0, 1.0},
         {"min_p", 0.0, 1.0},
         {"frequency_penalty", -2.0, 2.0},
@@ -329,6 +339,12 @@ inline std::optional<SamplingRequestError> ParseSamplingConfig(
     return SamplingRequestError{
         .message = "'temperature' must be between 0 and 2",
         .code = "invalid_temperature",
+    };
+  }
+  if (output->thinking_temperature && *output->thinking_temperature > 2.0F) {
+    return SamplingRequestError{
+        .message = "'thinking_temperature' must be between 0 and 2",
+        .code = "invalid_thinking_temperature",
     };
   }
   for (const auto& [field, value] :

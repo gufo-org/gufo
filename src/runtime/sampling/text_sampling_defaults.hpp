@@ -26,9 +26,10 @@ struct SamplingOverrides {
   bool repeat_last_n{false};
   bool frequency_penalty{false};
   bool presence_penalty{false};
+  bool thinking_temperature{false};
 
   static constexpr SamplingOverrides All() noexcept {
-    return {true, true, true, true, true, true, true, true, true, true};
+    return {true, true, true, true, true, true, true, true, true, true, true};
   }
 };
 
@@ -53,6 +54,7 @@ struct TextSamplingValues {
   std::optional<std::size_t> repeat_last_n{};
   std::optional<float> frequency_penalty{};
   std::optional<float> presence_penalty{};
+  std::optional<float> thinking_temperature{};
 
   bool operator==(const TextSamplingValues&) const = default;
 };
@@ -130,6 +132,10 @@ inline SamplingConfig ResolveTextSampling(
        values.frequency_penalty, &result.frequency_penalty);
   pick(supplied.presence_penalty, configured.presence_penalty,
        values.presence_penalty, &result.presence_penalty);
+  if (supplied.thinking_temperature)
+    result.thinking_temperature = configured.thinking_temperature;
+  else if (values.thinking_temperature.has_value())
+    result.thinking_temperature = *values.thinking_temperature;
   if (supplied.seed)
     result.seed = configured.seed;
   return result;

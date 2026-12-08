@@ -1980,7 +1980,7 @@ bool Executor::CanCompactWideVerification(const sampling::SamplerState& sampler,
 bool Executor::CanCompactMtpVerification(
     const sampling::SamplerState& sampler) {
   const auto& config = sampler.config();
-  return config.uses_random_sampling() && config.top_k > 0 &&
+  return sampler.UsesRandomSampling() && config.top_k > 0 &&
          std::size_t(config.top_k) <= kMtpCandidates &&
          config.min_keep <= kMtpCandidates &&
          sampler.penalties().size() + 8 <= kCompactPenaltyLimit &&

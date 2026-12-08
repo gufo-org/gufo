@@ -1650,7 +1650,9 @@ Dflash2::Request Session::D2Request(const PendingDecode& pending,
   rq.sampled = pending.sampled;
   if (pending.sampled) {
     const auto& cfg = sampler.config();
-    rq.temperature = cfg.temperature;
+    rq.temperature = pending.draft_sampler
+                         ? pending.draft_sampler->EffectiveTemperature()
+                         : sampler.EffectiveTemperature();
     rq.top_p = cfg.top_p > 0 && cfg.top_p < 1 ? cfg.top_p : 1.0F;
     rq.min_p = cfg.min_p > 0 ? cfg.min_p : 0.0F;
     // the proposal stream's own uniforms (PrepareDecode's draft_rng)
@@ -1889,16 +1891,18 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   }
 
   const std::uint32_t base = static_cast<std::uint32_t>(tokens_.size());
-  const bool sampled = sampler.config().uses_random_sampling();
-  const bool gpu_greedy = sampler.config().temperature == 0.0F;
+  pending->draft_sampler = sampler.WithoutConstraint();
+  pending->draft_sampler->Accept(static_cast<sampling::TokenId>(anchor));
+  const bool sampled = pending->draft_sampler->UsesRandomSampling();
+  const bool gpu_greedy =
+      pending->draft_sampler->EffectiveTemperature() == 0.0F;
   const bool gpu_verification =
-      gpu_greedy || rocm::Executor::CanCompactMtpVerification(sampler);
+      gpu_greedy ||
+      rocm::Executor::CanCompactMtpVerification(*pending->draft_sampler);
   // A cycle-local proposal stream needs no pending RNG state in snapshots.
   // Target verification keeps its own draws after this independent seed.
   pending->draft_rng =
       sampled ? sampling::NextRandom(sampler.mutable_rng_state()) : 0;
-  pending->draft_sampler = sampler.WithoutConstraint();
-  pending->draft_sampler->Accept(static_cast<sampling::TokenId>(anchor));
   pending->chain = {anchor};
   pending->draft = draft_token_;
   pending->width = width;
@@ -1947,10 +1951,11 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   // are accepted, so a copy that diverges costs at most the last width.
   // Sampled requests qualify when nothing replays them (no seed) and their
   // rows verify compactly on the device.
-  pending->wide = !defer_head && pending->lookup_cap != 0 &&
-                  (gpu_greedy || (sampled && sampler.config().seed < 0 &&
-                                  rocm::Executor::CanCompactWideVerification(
-                                      sampler, exec.max_copy_rows())));
+  pending->wide =
+      !defer_head && pending->lookup_cap != 0 &&
+      (gpu_greedy || (sampled && sampler.config().seed < 0 &&
+                      rocm::Executor::CanCompactWideVerification(
+                          *pending->draft_sampler, exec.max_copy_rows())));
   const std::size_t wide_rows =
       pending->wide
           ? std::min<std::size_t>(
