@@ -12,6 +12,7 @@
     "qwen3_tts_config_test",
     "qwen3_tts_loader_test",
     "qwen3_tts_npu_encoders_hip_test",
+    "qwen3_tts_predictor_cpu_test",
     "qwen3_tts_prompt_test",
     "qwen3_tts_speech_decoder_hip_test",
     "qwen3_tts_synthesis_hip_test",
@@ -23,7 +24,7 @@
     {
       "target": "qwen3_tts_predictor_cpu_test",
       "source": "src/models/qwen3_tts/npu/predictor_cpu.cpp",
-      "reason": "Tests the CPU code predictor in builds without HIP, where gufo_qwen3_tts_hip does not exist."
+      "reason": "Tests the CPU code predictor without HIP; HIP builds also compile it into gufo_qwen3_tts_hip."
     }
   ]
 }
