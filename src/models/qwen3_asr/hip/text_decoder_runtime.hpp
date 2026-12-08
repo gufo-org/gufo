@@ -22,6 +22,17 @@ struct TextDecoderTrace {
 
 class TextDecoderHipRuntime {
 public:
+  static constexpr std::size_t kMaxBatchSlots = 8;
+
+  struct PrefixVerifyResult {
+    /// Leading draft tokens verified as bit-exact greedy matches on the new
+    /// audio embeddings.
+    std::size_t accepted{0U};
+    /// Exact greedy token immediately following the verified prefix (may be a
+    /// stop token).
+    std::uint32_t next_token{0U};
+  };
+
   ~TextDecoderHipRuntime();
 
   TextDecoderHipRuntime(const TextDecoderHipRuntime&) = delete;
@@ -57,6 +68,55 @@ public:
       std::string* error = nullptr,
       const std::function<bool(std::span<const std::uint32_t>)>& on_tokens = {},
       const CancellationCheck& is_cancelled = {});
+
+  /// Prefills `slot` (`0 <= slot < kMaxBatchSlots`) from device-resident
+  /// float32 audio embeddings and returns its first greedy token. Extra slots
+  /// (`slot >= 1`) allocate compact KV caches lazily up to `needed_tokens`.
+  [[nodiscard]] bool PrefillSlotDevice(
+      std::size_t slot, std::span<const std::uint32_t> prompt_ids,
+      const float* audio_embeddings_device, std::size_t audio_tokens,
+      std::size_t needed_tokens, std::uint32_t* first_token,
+      std::string* error = nullptr, const CancellationCheck& is_cancelled = {});
+
+  /// Begins staging multiple slots for a packed multi-slot prefill pass.
+  void BeginPackedPrefill();
+
+  /// Stages `slot`'s prompt and device-resident audio embeddings for packed
+  /// prefill, copying `audio_embeddings_device` immediately on the GPU so the
+  /// audio encoder output buffer can be reused for the next slot.
+  [[nodiscard]] bool StageSlotPrefillDevice(
+      std::size_t slot, std::span<const std::uint32_t> prompt_ids,
+      const float* audio_embeddings_device, std::size_t audio_tokens,
+      std::size_t needed_tokens, std::string* error = nullptr);
+
+  /// Executes packed multi-slot prefill over all staged slots (sharing one
+  /// pass over all decoder and lm_head weights per wave) and returns each
+  /// slot's first greedy token in staging order.
+  [[nodiscard]] bool ExecutePackedPrefill(
+      std::vector<std::uint32_t>* first_tokens, std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {});
+
+  /// Single-pass exact greedy verification of `draft_ids` after `prompt_ids`
+  /// into `slot`. Rewinds `slot`'s KV position to `prompt_ids.size() +
+  /// result->accepted` so subsequent `DecodeStepBatch` calls continue from
+  /// `result->next_token`.
+  [[nodiscard]] bool PrefillAndVerifyPrefixDevice(
+      std::size_t slot, std::span<const std::uint32_t> prompt_ids,
+      const float* audio_embeddings_device, std::size_t audio_tokens,
+      std::span<const std::uint32_t> draft_ids, std::size_t needed_tokens,
+      PrefixVerifyResult* result, std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {});
+
+  /// Advances `slots.size()` active decode slots (`1..kMaxBatchSlots`) by one
+  /// greedy token in a single shared pass over the decoder and lm_head weights.
+  /// Single-slot decode on slot 0 executes the captured HIP decode graph.
+  [[nodiscard]] bool DecodeStepBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::uint32_t> input_tokens,
+      std::span<std::uint32_t> next_tokens, std::string* error = nullptr,
+      const CancellationCheck& is_cancelled = {});
+
+  [[nodiscard]] std::size_t VocabSize() const noexcept;
 
 private:
   struct Impl;

@@ -2,6 +2,7 @@
 #define GUFO_MODELS_QWEN3_ASR_HIP_TRANSCRIPTION_RUNTIME_HPP_
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -28,10 +29,15 @@ public:
                                 TranscriptionResult* result,
                                 std::string* error = nullptr);
 
+  [[nodiscard]] bool SupportsLiveTranscription() const noexcept;
+
+  [[nodiscard]] std::unique_ptr<ext::LiveTranscription> CreateLiveTranscription(
+      std::uint32_t sample_rate, std::string* error = nullptr);
+
 private:
   struct Impl;
-  explicit TranscriptionHipRuntime(std::unique_ptr<Impl> impl);
-  std::unique_ptr<Impl> impl_;
+  explicit TranscriptionHipRuntime(std::shared_ptr<Impl> impl);
+  std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace gufo::models::qwen3_asr::hip

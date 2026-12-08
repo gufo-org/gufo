@@ -176,7 +176,9 @@ int main() {
       "concurrent frontend/chunk scheduling preserves independent transcripts");
   // Each call reports its gate waits, within its wall time; the two contend
   // for the one GPU turn, so one of them waits longer than a lone call.
-  for (const auto* output : {&result, &first_output, &second_output}) {
+  for (const auto* output :
+       {static_cast<const qwen3_asr::TranscriptionResult*>(&result),
+        &first_output, &second_output}) {
     Check(output->timings.queue_ms >= 0.0 &&
               output->timings.queue_ms <= output->timings.total_ms,
           "queue wait is reported and part of the total");
@@ -187,6 +189,44 @@ int main() {
   Check(std::max(first_output.timings.queue_ms,
                  second_output.timings.queue_ms) > result.timings.queue_ms,
         "concurrent calls wait for the GPU turn");
+
+  // 8-way concurrent batching must preserve bit-identical generated tokens.
+  std::vector<std::future<qwen3_asr::TranscriptionResult>> batch_futures;
+  batch_futures.reserve(8U);
+  for (int i = 0; i < 8; ++i) {
+    batch_futures.push_back(std::async(std::launch::async, concurrent,
+                                       i % 2 == 0 ? "" : "Names: Gufo."));
+  }
+  const auto expected_ctx_ids = concurrent("Names: Gufo.").generated_ids;
+  for (int i = 0; i < 8; ++i) {
+    const auto out = batch_futures[i].get();
+    Check(out.generated_ids ==
+              (i % 2 == 0 ? result.generated_ids : expected_ctx_ids),
+          "8-way concurrent batching must preserve exact token IDs");
+  }
+
+  // Native LiveTranscription with single-pass speculative prefix verification.
+  Check(runtime->SupportsLiveTranscription(),
+        "GPU runtime must support live transcription");
+  auto live =
+      runtime->CreateLiveTranscription(qwen3_asr::kAudioSampleRate, &error);
+  Check(live != nullptr, "create live transcription: " + error);
+  std::string live_concat;
+  const auto on_live = [&](std::string_view delta) {
+    live_concat += delta;
+    return true;
+  };
+  constexpr std::size_t kLiveStep = qwen3_asr::kAudioSampleRate / 10U;
+  for (std::size_t offset = 0U; offset < mono.size(); offset += kLiveStep) {
+    const std::size_t count = std::min(kLiveStep, mono.size() - offset);
+    Check(live->Push(std::span<const float>(mono.data() + offset, count),
+                     on_live, &error),
+          "live push: " + error);
+  }
+  Check(live->Finish(on_live, &error), "live finish: " + error);
+  Check(live->text() == live_concat && !live->text().empty(),
+        "live text must equal exact concatenation of emitted deltas");
+
   std::cout << "PASS qwen3_asr_transcription_hip_test"
             << " total_ms=" << result.timings.total_ms
             << " features_ms=" << result.timings.feature_extraction_ms

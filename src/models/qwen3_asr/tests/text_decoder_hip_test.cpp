@@ -177,6 +177,152 @@ void CheckAttention() {
   std::cout << "PASS independent eager attention and cached boundaries\n";
 }
 
+void CheckBatchedOps() {
+  // 1. Batched LDS-tiled decode GEMV (B = 1..8, 1..3 fused tensors, K = 2048
+  //    and 6144) must be bit-identical to B independent batch-one calls.
+  for (const std::size_t columns : {std::size_t{2048U}, std::size_t{6144U}}) {
+    constexpr std::uint32_t kRowsA = 64U;
+    constexpr std::uint32_t kRowsB = 48U;
+    constexpr std::uint32_t kRowsC = 32U;
+    std::vector<std::uint16_t> w_a(kRowsA * columns);
+    std::vector<std::uint16_t> w_b(kRowsB * columns);
+    std::vector<std::uint16_t> w_c(kRowsC * columns);
+    auto fill_bf16 = [](std::vector<std::uint16_t>& dst, std::uint32_t seed) {
+      std::uint32_t s = seed;
+      for (auto& value : dst) {
+        s = (s * 1664525U) + 1013904223U;
+        const float f =
+            static_cast<float>(static_cast<int>((s >> 24U) % 19U) - 9) / 16.0F;
+        value = static_cast<std::uint16_t>(
+            std::bit_cast<std::uint32_t>(Bf16(f)) >> 16U);
+      }
+    };
+    fill_bf16(w_a, 101U + static_cast<std::uint32_t>(columns));
+    fill_bf16(w_b, 202U + static_cast<std::uint32_t>(columns));
+    fill_bf16(w_c, 303U + static_cast<std::uint32_t>(columns));
+    std::vector<std::uint16_t> inputs(qwen3_asr_hip::kTextMaxBatchSlots *
+                                      columns);
+    fill_bf16(inputs, 404U + static_cast<std::uint32_t>(columns));
+
+    DeviceArray<std::uint16_t> d_wa(w_a), d_wb(w_b), d_wc(w_c), d_in(inputs);
+    DeviceArray<float> ref_a{std::vector<float>(kRowsA)};
+    DeviceArray<float> ref_b{std::vector<float>(kRowsB)};
+    DeviceArray<float> ref_c{std::vector<float>(kRowsC)};
+
+    std::vector<float> expected_a(qwen3_asr_hip::kTextMaxBatchSlots * kRowsA);
+    std::vector<float> expected_b(qwen3_asr_hip::kTextMaxBatchSlots * kRowsB);
+    std::vector<float> expected_c(qwen3_asr_hip::kTextMaxBatchSlots * kRowsC);
+    for (std::size_t b = 0U; b < qwen3_asr_hip::kTextMaxBatchSlots; ++b) {
+      const qwen3_asr_hip::TextDecodeGemvTensor tensors[3]{
+          {d_wa.data, ref_a.data, kRowsA},
+          {d_wb.data, ref_b.data, kRowsB},
+          {d_wc.data, ref_c.data, kRowsC}};
+      Check(qwen3_asr_hip::LaunchTextDecodeGemv(
+                tensors, 3U, d_in.data + (b * columns), columns, nullptr),
+            "batch-1 reference decode GEMV");
+      const auto a_row = ref_a.Read();
+      const auto b_row = ref_b.Read();
+      const auto c_row = ref_c.Read();
+      std::copy(a_row.begin(), a_row.end(), expected_a.begin() + (b * kRowsA));
+      std::copy(b_row.begin(), b_row.end(), expected_b.begin() + (b * kRowsB));
+      std::copy(c_row.begin(), c_row.end(), expected_c.begin() + (b * kRowsC));
+    }
+
+    for (std::size_t batch = 2U; batch <= qwen3_asr_hip::kTextMaxBatchSlots;
+         ++batch) {
+      DeviceArray<float> out_a{std::vector<float>(batch * kRowsA)};
+      DeviceArray<float> out_b{std::vector<float>(batch * kRowsB)};
+      DeviceArray<float> out_c{std::vector<float>(batch * kRowsC)};
+      const qwen3_asr_hip::TextDecodeGemvTensor tensors[3]{
+          {d_wa.data, out_a.data, kRowsA},
+          {d_wb.data, out_b.data, kRowsB},
+          {d_wc.data, out_c.data, kRowsC}};
+      Check(qwen3_asr_hip::LaunchTextDecodeGemvBatched(tensors, 3U, d_in.data,
+                                                       batch, columns, nullptr),
+            "batched decode GEMV launch");
+      const auto got_a = out_a.Read();
+      const auto got_b = out_b.Read();
+      const auto got_c = out_c.Read();
+      Check(std::equal(got_a.begin(), got_a.end(), expected_a.begin()) &&
+                std::equal(got_b.begin(), got_b.end(), expected_b.begin()) &&
+                std::equal(got_c.begin(), got_c.end(), expected_c.begin()),
+            "batched decode GEMV must be bit-identical to batch-1");
+    }
+  }
+
+  // 2. Indirect-position and batched per-slot attention must match eager
+  //    attention bit for bit across mixed short (<64) and long (>=64) slots.
+  constexpr std::size_t max_tokens = 96U, heads = 4U, kv_heads = 2U,
+                        width = 128U;
+  std::vector<float> q_all(qwen3_asr_hip::kTextMaxBatchSlots * heads * width);
+  std::vector<float> k_cache(kv_heads * max_tokens * width);
+  std::vector<float> v_cache(kv_heads * max_tokens * width);
+  for (std::size_t i = 0U; i < q_all.size(); ++i) {
+    q_all[i] = static_cast<float>(static_cast<int>((i * 7U) % 13U) - 6) / 8.0F;
+  }
+  for (std::size_t i = 0U; i < k_cache.size(); ++i) {
+    k_cache[i] =
+        static_cast<float>(static_cast<int>((i * 11U) % 17U) - 8) / 16.0F;
+    v_cache[i] =
+        static_cast<float>(static_cast<int>((i * 13U) % 19U) - 9) / 16.0F;
+  }
+  DeviceArray<float> d_q(q_all), d_k(k_cache), d_v(v_cache);
+  constexpr std::uint32_t kPositions[qwen3_asr_hip::kTextMaxBatchSlots] = {
+      0U, 1U, 15U, 62U, 63U, 64U, 79U, 95U};
+  qwen3_asr_hip::TextSlotAttentionArgs slot_args{};
+  slot_args.slots =
+      static_cast<std::uint32_t>(qwen3_asr_hip::kTextMaxBatchSlots);
+  std::vector<std::uint16_t> expected_bf16(q_all.size());
+  DeviceArray<float> ref_ctx{std::vector<float>(heads * width)};
+  DeviceArray<std::uint16_t> ref_bf16{
+      std::vector<std::uint16_t>(heads * width)};
+  DeviceArray<std::uint32_t> d_pos{std::vector<std::uint32_t>(1U)};
+
+  for (std::size_t s = 0U; s < qwen3_asr_hip::kTextMaxBatchSlots; ++s) {
+    slot_args.key_caches[s] = d_k.data;
+    slot_args.value_caches[s] = d_v.data;
+    slot_args.positions[s] = kPositions[s];
+    slot_args.capacities[s] = static_cast<std::uint32_t>(max_tokens);
+    const float* q_slot = d_q.data + (s * heads * width);
+    if (!qwen3_asr_hip::LaunchTextDecodeAttention(
+            q_slot, d_k.data, d_v.data, ref_ctx.data, ref_bf16.data, 0U,
+            kPositions[s], static_cast<std::uint32_t>(max_tokens), heads,
+            kv_heads, width, nullptr)) {
+      qwen3_asr_hip::LaunchTextBatchedAttention(
+          q_slot, d_k.data, d_v.data, ref_ctx.data, ref_bf16.data, 0U,
+          kPositions[s], 1U, static_cast<std::uint32_t>(max_tokens), heads,
+          kv_heads, width, nullptr);
+    }
+    const auto ref = ref_bf16.Read();
+    std::copy(ref.begin(), ref.end(),
+              expected_bf16.begin() + (s * heads * width));
+
+    Check(hipMemcpy(d_pos.data, &kPositions[s], sizeof(std::uint32_t),
+                    hipMemcpyHostToDevice) == hipSuccess,
+          "upload indirect position");
+    DeviceArray<std::uint16_t> ind_bf16{
+        std::vector<std::uint16_t>(heads * width)};
+    Check(qwen3_asr_hip::LaunchTextDecodeAttentionIndirectPos(
+              q_slot, d_k.data, d_v.data, ref_ctx.data, ind_bf16.data, 0U,
+              d_pos.data, static_cast<std::uint32_t>(max_tokens), 128U, heads,
+              kv_heads, width, nullptr),
+          "indirect-position decode attention");
+    Check(ind_bf16.Read() == ref,
+          "indirect-position decode attention must be bit-identical");
+  }
+
+  DeviceArray<float> batch_ctx{std::vector<float>(q_all.size())};
+  DeviceArray<std::uint16_t> batch_bf16{
+      std::vector<std::uint16_t>(q_all.size())};
+  Check(qwen3_asr_hip::LaunchTextAttentionBatched(
+            d_q.data, batch_ctx.data, batch_bf16.data, slot_args, 0U, heads,
+            kv_heads, width, static_cast<std::uint32_t>(max_tokens), nullptr),
+        "batched decode attention");
+  Check(batch_bf16.Read() == expected_bf16,
+        "batched per-slot decode attention must be bit-identical");
+  std::cout << "PASS bit-exact batched decode GEMV and attention (B=1..8)\n";
+}
+
 std::uint16_t ReadU16(std::istream& input) {
   unsigned char bytes[2]{};
   input.read(reinterpret_cast<char*>(bytes), sizeof(bytes));
@@ -302,6 +448,7 @@ double Seconds(std::chrono::steady_clock::time_point start,
 int main() {
   CheckArgmax();
   CheckAttention();
+  CheckBatchedOps();
   const char* configured_model = std::getenv("QWEN3_ASR_MODEL_ROOT");
   const std::filesystem::path model_root =
       configured_model != nullptr ? configured_model

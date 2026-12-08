@@ -5,18 +5,26 @@
 #if defined(ENGINE_ENABLE_HIP)
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <future>
 #include <gufo/ext/cancellable_gate.hpp>
 #include <gufo/ext/utf8.hpp>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 #include "src/models/qwen3_asr/audio.hpp"
 #include "src/models/qwen3_asr/config.hpp"
@@ -30,6 +38,15 @@ namespace gufo::models::qwen3_asr::hip {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+constexpr std::uint32_t kEndOfTextToken = 151643;
+constexpr std::uint32_t kImEndToken = 151645;
+constexpr std::size_t kLiveMinInitialSamples16k = 8000U;
+constexpr std::size_t kLiveStepSamples16k = 9600U;
+
+bool IsStopToken(std::uint32_t token) {
+  return token == kEndOfTextToken || token == kImEndToken;
+}
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -89,6 +106,129 @@ void CheckCancellation(const CancellationCheck& is_cancelled) {
   }
 }
 
+/// Shared synchronization primitive between a caller wave and the GPU worker.
+/// Held by shared_ptr so early caller cancellation can never leave dangling
+/// references in the worker thread.
+struct WaveSync {
+  std::mutex mutex;
+  std::condition_variable cv;
+};
+
+struct ChunkJob {
+  LogMelFeatures features;
+  std::vector<std::uint32_t> prompt;
+  std::size_t expected_audio_tokens{0U};
+  std::size_t max_new_tokens{0U};
+  std::vector<std::uint32_t> draft_ids;
+
+  Clock::time_point submitted_at;
+  bool notify_on_token{false};
+  std::atomic<bool> cancel_requested{false};
+  std::shared_ptr<WaveSync> sync;
+
+  // Guarded by sync->mutex.
+  std::vector<std::uint32_t> generated_ids;
+  std::size_t audio_tokens{0U};
+  double encoder_ms{0.0};
+  bool started{false};
+  Clock::time_point started_at;
+  Clock::time_point decode_started_at;
+  Clock::time_point finished_at;
+  bool finished{false};
+  bool ok{false};
+  std::string error;
+};
+
+/// Returns the longest UTF-8-aligned stable prefix shared by two consecutive
+/// live hypotheses (LocalAgreement-2), stopping before the provisional word
+/// touching the audio frontier.
+std::string_view StableLivePrefix(std::string_view previous,
+                                  std::string_view current) {
+  const std::size_t limit = std::min(previous.size(), current.size());
+  std::size_t common = 0U;
+  while (common < limit && previous[common] == current[common]) {
+    ++common;
+  }
+  if (common == 0U) {
+    return {};
+  }
+  std::size_t last_space = std::string_view::npos;
+  for (std::size_t i = 0U; i < common; ++i) {
+    if (previous[i] == ' ' || previous[i] == '\t' || previous[i] == '\n') {
+      last_space = i;
+    }
+  }
+  std::size_t boundary = 0U;
+  if (last_space != std::string_view::npos) {
+    boundary = last_space;
+  } else {
+    // Non-whitespace scripts (e.g. CJK): hold back at least one full UTF-8
+    // code point before committing.
+    boundary = common;
+    while (boundary > 0U &&
+           (static_cast<unsigned char>(previous[boundary]) & 0xC0U) == 0x80U) {
+      --boundary;
+    }
+    if (boundary > 0U) {
+      --boundary;
+      while (boundary > 0U && (static_cast<unsigned char>(previous[boundary]) &
+                               0xC0U) == 0x80U) {
+        --boundary;
+      }
+    }
+  }
+  while (boundary > 0U &&
+         (static_cast<unsigned char>(previous[boundary]) & 0xC0U) == 0x80U) {
+    --boundary;
+  }
+  return current.substr(0U, boundary);
+}
+
+/// Computes the clean append-only final suffix when finishing a live chunk.
+std::string ComputeFinalSuffix(std::string_view emitted,
+                               std::string_view final_text) {
+  if (final_text.empty()) {
+    return {};
+  }
+  if (emitted.empty()) {
+    return std::string(final_text);
+  }
+  if (final_text.starts_with(emitted)) {
+    return std::string(final_text.substr(emitted.size()));
+  }
+  // Rare acoustic revision inside an already-emitted prefix: anchor on the
+  // last emitted word near the boundary so words are never duplicated.
+  std::size_t word_end = emitted.size();
+  while (word_end > 0U &&
+         (emitted[word_end - 1U] == ' ' || emitted[word_end - 1U] == '\t' ||
+          emitted[word_end - 1U] == '\n')) {
+    --word_end;
+  }
+  std::size_t word_start = word_end;
+  while (word_start > 0U && emitted[word_start - 1U] != ' ' &&
+         emitted[word_start - 1U] != '\t' && emitted[word_start - 1U] != '\n') {
+    --word_start;
+  }
+  const std::string_view anchor =
+      emitted.substr(word_start, word_end - word_start);
+  if (!anchor.empty()) {
+    const std::size_t search_from = word_start > 16U ? word_start - 16U : 0U;
+    const std::size_t found = final_text.find(anchor, search_from);
+    if (found != std::string_view::npos) {
+      return std::string(final_text.substr(found + anchor.size()));
+    }
+  }
+  if (final_text.size() > emitted.size()) {
+    std::size_t offset = emitted.size();
+    while (offset < final_text.size() &&
+           (static_cast<unsigned char>(final_text[offset]) & 0xC0U) == 0x80U) {
+      ++offset;
+    }
+    return std::string(final_text.substr(offset));
+  }
+  return {};
+}
+
 }  // namespace
 
 struct TranscriptionHipRuntime::Impl {
@@ -142,20 +282,441 @@ struct TranscriptionHipRuntime::Impl {
     }
     audio_encoder = std::move(loaded_audio);
     text_decoder = std::move(loaded_text);
+    worker_thread = std::thread([this] { WorkerLoop(); });
   }
 
-  bool Transcribe(const TranscriptionRequest& request,
-                  const CancellationCheck& is_cancelled,
-                  TranscriptionResult* result, std::string* error) {
-    if (result == nullptr) {
-      SetError(error, "Qwen3-ASR transcription result must not be null");
-      return false;
+  ~Impl() {
+    if (worker_thread.joinable()) {
+      {
+        const std::lock_guard lock(worker_mutex);
+        stopping = true;
+      }
+      worker_cv.notify_all();
+      worker_thread.join();
     }
-    *result = {};
-    const Clock::time_point total_begin = Clock::now();
+  }
+
+  std::vector<std::uint32_t> BuildPromptLocked(
+      const std::string& context, const std::optional<std::string>& language,
+      std::size_t audio_tokens) {
+    const std::lock_guard lock(tokenizer_mutex);
+    return BuildPrompt(tokenizer,
+                       PromptOptions{.context = context,
+                                     .language = language,
+                                     .audio_embedding_tokens = audio_tokens});
+  }
+
+  std::string DecodeTokensLocked(std::span<const std::uint32_t> ids) {
+    const std::lock_guard lock(tokenizer_mutex);
+    return tokenizer.Decode(ids, true);
+  }
+
+  void EnqueueWave(const std::vector<std::shared_ptr<ChunkJob>>& jobs) {
+    {
+      const std::lock_guard lock(worker_mutex);
+      for (const auto& job : jobs) {
+        pending_jobs.push_back(job);
+      }
+    }
+    worker_cv.notify_one();
+  }
+
+  void CancelWave(const std::vector<std::shared_ptr<ChunkJob>>& jobs) {
+    for (const auto& job : jobs) {
+      job->cancel_requested.store(true, std::memory_order_release);
+    }
+    worker_cv.notify_one();
+  }
+
+  static void FinishJob(const std::shared_ptr<ChunkJob>& job, bool ok,
+                        std::string error_message) {
+    {
+      const std::lock_guard lock(job->sync->mutex);
+      job->finished = true;
+      job->ok = ok;
+      job->finished_at = Clock::now();
+      if (!ok) {
+        job->error = std::move(error_message);
+      }
+    }
+    job->sync->cv.notify_one();
+  }
+
+  void WorkerLoop() {
+    struct ActiveSlot {
+      std::shared_ptr<ChunkJob> job;
+      std::uint32_t last_token{0U};
+    };
+    std::array<ActiveSlot, TextDecoderHipRuntime::kMaxBatchSlots> active{};
+    std::size_t active_count = 0U;
+    const std::size_t vocab_size = text_decoder->VocabSize();
+
+    auto admit_pending = [&]() {
+      std::vector<std::pair<std::size_t, std::shared_ptr<ChunkJob>>> admitted;
+      {
+        const std::lock_guard lock(worker_mutex);
+        while (active_count < TextDecoderHipRuntime::kMaxBatchSlots &&
+               !pending_jobs.empty()) {
+          auto job = std::move(pending_jobs.front());
+          pending_jobs.pop_front();
+          if (job->cancel_requested.load(std::memory_order_acquire)) {
+            FinishJob(job, false, "Qwen3-ASR transcription cancelled");
+            continue;
+          }
+          std::size_t slot = 0U;
+          while (slot < TextDecoderHipRuntime::kMaxBatchSlots &&
+                 active[slot].job != nullptr) {
+            ++slot;
+          }
+          active[slot].job = job;
+          ++active_count;
+          admitted.emplace_back(slot, std::move(job));
+        }
+      }
+      std::vector<std::pair<std::size_t, std::shared_ptr<ChunkJob>>> plain_jobs;
+      std::vector<std::pair<std::size_t, std::shared_ptr<ChunkJob>>> draft_jobs;
+      for (auto& pair : admitted) {
+        if (pair.second->draft_ids.empty()) {
+          plain_jobs.push_back(std::move(pair));
+        } else {
+          draft_jobs.push_back(std::move(pair));
+        }
+      }
+
+      // Single plain job or prefix-verified live jobs prefill directly with
+      // zero staging overhead; 2+ plain jobs pack into a shared WMMA prefill.
+      auto run_direct = [&](std::size_t slot, std::shared_ptr<ChunkJob>& job) {
+        if (job->cancel_requested.load(std::memory_order_acquire)) {
+          FinishJob(job, false, "Qwen3-ASR transcription cancelled");
+          active[slot] = {};
+          --active_count;
+          return;
+        }
+        const auto cancel_fn = [raw = job.get()] {
+          return raw->cancel_requested.load(std::memory_order_acquire);
+        };
+        const Clock::time_point started_at = Clock::now();
+        {
+          const std::lock_guard lock(job->sync->mutex);
+          job->started = true;
+          job->started_at = started_at;
+        }
+        AudioEncoderDeviceOutput encoded;
+        std::string phase_error;
+        const Clock::time_point enc_begin = Clock::now();
+        if (!audio_encoder->EncodeDevice(job->features.values,
+                                         job->features.frames, &encoded,
+                                         &phase_error, cancel_fn)) {
+          FinishJob(job, false, std::move(phase_error));
+          active[slot] = {};
+          --active_count;
+          return;
+        }
+        const double enc_ms = Milliseconds(enc_begin, Clock::now());
+        if (encoded.tokens != job->expected_audio_tokens) {
+          FinishJob(job, false,
+                    "Qwen3-ASR audio frontend token count is inconsistent");
+          active[slot] = {};
+          --active_count;
+          return;
+        }
+        if (cancel_fn()) {
+          FinishJob(job, false, "Qwen3-ASR transcription cancelled");
+          active[slot] = {};
+          --active_count;
+          return;
+        }
+        const std::size_t needed_tokens =
+            job->prompt.size() + job->max_new_tokens;
+        const Clock::time_point dec_begin = Clock::now();
+        std::vector<std::uint32_t> initial_tokens;
+        if (!job->draft_ids.empty()) {
+          TextDecoderHipRuntime::PrefixVerifyResult verified;
+          if (!text_decoder->PrefillAndVerifyPrefixDevice(
+                  slot, job->prompt, encoded.values, encoded.tokens,
+                  job->draft_ids, needed_tokens, &verified, &phase_error,
+                  cancel_fn)) {
+            FinishJob(job, false, std::move(phase_error));
+            active[slot] = {};
+            --active_count;
+            return;
+          }
+          const std::size_t take_verified =
+              std::min(verified.accepted, job->max_new_tokens);
+          initial_tokens.reserve(take_verified + 1U);
+          initial_tokens.insert(initial_tokens.end(), job->draft_ids.begin(),
+                                job->draft_ids.begin() + take_verified);
+          if (initial_tokens.size() < job->max_new_tokens) {
+            initial_tokens.push_back(verified.next_token);
+          }
+        } else {
+          std::uint32_t first_token = 0U;
+          if (!text_decoder->PrefillSlotDevice(
+                  slot, job->prompt, encoded.values, encoded.tokens,
+                  needed_tokens, &first_token, &phase_error, cancel_fn)) {
+            FinishJob(job, false, std::move(phase_error));
+            active[slot] = {};
+            --active_count;
+            return;
+          }
+          initial_tokens.push_back(first_token);
+        }
+        const std::uint32_t last_token = initial_tokens.back();
+        const bool done = IsStopToken(last_token) ||
+                          initial_tokens.size() >= job->max_new_tokens;
+        {
+          const std::lock_guard lock(job->sync->mutex);
+          job->audio_tokens = encoded.tokens;
+          job->encoder_ms = enc_ms;
+          job->decode_started_at = dec_begin;
+          job->generated_ids.insert(job->generated_ids.end(),
+                                    initial_tokens.begin(),
+                                    initial_tokens.end());
+          if (done) {
+            job->finished = true;
+            job->ok = true;
+            job->finished_at = Clock::now();
+          }
+        }
+        if (done || job->notify_on_token) {
+          job->sync->cv.notify_one();
+        }
+        if (done) {
+          active[slot] = {};
+          --active_count;
+        } else {
+          active[slot].last_token = last_token;
+        }
+      };
+
+      for (auto& [slot, job] : draft_jobs) {
+        run_direct(slot, job);
+      }
+
+      if (plain_jobs.size() == 1U) {
+        run_direct(plain_jobs.front().first, plain_jobs.front().second);
+      } else if (plain_jobs.size() >= 2U) {
+        struct StagedInfo {
+          std::size_t slot{0U};
+          std::shared_ptr<ChunkJob> job;
+          std::size_t audio_tokens{0U};
+          double encoder_ms{0.0};
+        };
+        std::vector<StagedInfo> staged;
+        staged.reserve(plain_jobs.size());
+        text_decoder->BeginPackedPrefill();
+        for (auto& [slot, job] : plain_jobs) {
+          if (job->cancel_requested.load(std::memory_order_acquire)) {
+            FinishJob(job, false, "Qwen3-ASR transcription cancelled");
+            active[slot] = {};
+            --active_count;
+            continue;
+          }
+          const auto cancel_fn = [raw = job.get()] {
+            return raw->cancel_requested.load(std::memory_order_acquire);
+          };
+          const Clock::time_point started_at = Clock::now();
+          {
+            const std::lock_guard lock(job->sync->mutex);
+            job->started = true;
+            job->started_at = started_at;
+          }
+          AudioEncoderDeviceOutput encoded;
+          std::string phase_error;
+          const Clock::time_point enc_begin = Clock::now();
+          if (!audio_encoder->EncodeDevice(job->features.values,
+                                           job->features.frames, &encoded,
+                                           &phase_error, cancel_fn)) {
+            FinishJob(job, false, std::move(phase_error));
+            active[slot] = {};
+            --active_count;
+            continue;
+          }
+          const double enc_ms = Milliseconds(enc_begin, Clock::now());
+          if (encoded.tokens != job->expected_audio_tokens) {
+            FinishJob(job, false,
+                      "Qwen3-ASR audio frontend token count is inconsistent");
+            active[slot] = {};
+            --active_count;
+            continue;
+          }
+          if (cancel_fn()) {
+            FinishJob(job, false, "Qwen3-ASR transcription cancelled");
+            active[slot] = {};
+            --active_count;
+            continue;
+          }
+          const std::size_t needed_tokens =
+              job->prompt.size() + job->max_new_tokens;
+          if (!text_decoder->StageSlotPrefillDevice(
+                  slot, job->prompt, encoded.values, encoded.tokens,
+                  needed_tokens, &phase_error)) {
+            FinishJob(job, false, std::move(phase_error));
+            active[slot] = {};
+            --active_count;
+            continue;
+          }
+          staged.push_back({.slot = slot,
+                            .job = job,
+                            .audio_tokens = encoded.tokens,
+                            .encoder_ms = enc_ms});
+        }
+
+        if (!staged.empty()) {
+          const Clock::time_point dec_begin = Clock::now();
+          std::vector<std::uint32_t> first_tokens;
+          std::string prefill_error;
+          const bool ok =
+              text_decoder->ExecutePackedPrefill(&first_tokens, &prefill_error);
+          if (!ok || first_tokens.size() != staged.size()) {
+            for (auto& info : staged) {
+              FinishJob(info.job, false,
+                        prefill_error.empty()
+                            ? "Qwen3-ASR packed prefill failed"
+                            : prefill_error);
+              active[info.slot] = {};
+              --active_count;
+            }
+          } else {
+            for (std::size_t i = 0U; i < staged.size(); ++i) {
+              auto& info = staged[i];
+              const std::uint32_t first_token = first_tokens[i];
+              const bool done =
+                  IsStopToken(first_token) || info.job->max_new_tokens <= 1U;
+              {
+                const std::lock_guard lock(info.job->sync->mutex);
+                info.job->audio_tokens = info.audio_tokens;
+                info.job->encoder_ms = info.encoder_ms;
+                info.job->decode_started_at = dec_begin;
+                info.job->generated_ids.push_back(first_token);
+                if (done) {
+                  info.job->finished = true;
+                  info.job->ok = true;
+                  info.job->finished_at = Clock::now();
+                }
+              }
+              if (done || info.job->notify_on_token) {
+                info.job->sync->cv.notify_one();
+              }
+              if (done) {
+                active[info.slot] = {};
+                --active_count;
+              } else {
+                active[info.slot].last_token = first_token;
+              }
+            }
+          }
+        }
+      }
+      return !admitted.empty();
+    };
+
+    for (;;) {
+      {
+        std::unique_lock lock(worker_mutex);
+        worker_cv.wait(lock, [&] {
+          return stopping || !pending_jobs.empty() || active_count > 0U;
+        });
+        if (stopping && pending_jobs.empty() && active_count == 0U) {
+          break;
+        }
+      }
+
+      // Admit any pending jobs into free slots; re-check once after prefill so
+      // peers that arrived during encode/prefill join the same decode batch.
+      while (active_count < TextDecoderHipRuntime::kMaxBatchSlots &&
+             admit_pending()) {
+      }
+
+      if (active_count == 0U) {
+        continue;
+      }
+
+      std::array<std::size_t, TextDecoderHipRuntime::kMaxBatchSlots>
+          step_slots{};
+      std::array<std::uint32_t, TextDecoderHipRuntime::kMaxBatchSlots>
+          step_inputs{};
+      std::array<std::uint32_t, TextDecoderHipRuntime::kMaxBatchSlots>
+          step_outputs{};
+      std::size_t step_count = 0U;
+
+      for (std::size_t slot = 0U; slot < TextDecoderHipRuntime::kMaxBatchSlots;
+           ++slot) {
+        auto& entry = active[slot];
+        if (entry.job == nullptr) {
+          continue;
+        }
+        if (entry.job->cancel_requested.load(std::memory_order_acquire)) {
+          FinishJob(entry.job, false, "Qwen3-ASR transcription cancelled");
+          entry = {};
+          --active_count;
+          continue;
+        }
+        step_slots[step_count] = slot;
+        step_inputs[step_count] = entry.last_token;
+        ++step_count;
+      }
+      if (step_count == 0U) {
+        continue;
+      }
+
+      std::string step_error;
+      const bool stepped = text_decoder->DecodeStepBatch(
+          std::span<const std::size_t>(step_slots.data(), step_count),
+          std::span<const std::uint32_t>(step_inputs.data(), step_count),
+          std::span<std::uint32_t>(step_outputs.data(), step_count),
+          &step_error);
+      if (!stepped) {
+        for (std::size_t i = 0U; i < step_count; ++i) {
+          const std::size_t slot = step_slots[i];
+          FinishJob(active[slot].job, false, step_error);
+          active[slot] = {};
+          --active_count;
+        }
+        continue;
+      }
+
+      for (std::size_t i = 0U; i < step_count; ++i) {
+        const std::size_t slot = step_slots[i];
+        auto& entry = active[slot];
+        const std::uint32_t token = step_outputs[i];
+        if (token >= vocab_size) {
+          FinishJob(entry.job, false,
+                    "Qwen3-ASR decoder produced non-finite logits");
+          entry = {};
+          --active_count;
+          continue;
+        }
+        bool done = false;
+        {
+          const std::lock_guard lock(entry.job->sync->mutex);
+          entry.job->generated_ids.push_back(token);
+          done = IsStopToken(token) ||
+                 entry.job->generated_ids.size() >= entry.job->max_new_tokens;
+          if (done) {
+            entry.job->finished = true;
+            entry.job->ok = true;
+            entry.job->finished_at = Clock::now();
+          }
+        }
+        if (done || entry.job->notify_on_token) {
+          entry.job->sync->cv.notify_one();
+        }
+        if (done) {
+          entry = {};
+          --active_count;
+        } else {
+          entry.last_token = token;
+        }
+      }
+    }
+  }
+
+  bool TranscribeNpu(const TranscriptionRequest& request,
+                     const CancellationCheck& is_cancelled,
+                     TranscriptionResult* result, std::string* error,
+                     Clock::time_point total_begin) {
     bool invalid_audio = false;
-    // Time blocked behind other requests at either gate, reported on every
-    // outcome.
     double queue_ms = 0.0;
     try {
       const auto admission_begin = Clock::now();
@@ -200,21 +761,8 @@ struct TranscriptionHipRuntime::Impl {
       result->audio_samples = waveform.size();
       CheckCancellation(is_cancelled);
 
-      const auto make_prompt = [&](std::size_t audio_tokens) {
-        const std::lock_guard lock(tokenizer_mutex);
-        return BuildPrompt(
-            tokenizer, PromptOptions{.context = request.context,
-                                     .language = language,
-                                     .audio_embedding_tokens = audio_tokens});
-      };
-      const auto decode_text = [&](std::span<const std::uint32_t> ids) {
-        // Context/language encoding can lazily replace the tokenizer while
-        // another request is generating its transcript.
-        const std::lock_guard lock(tokenizer_mutex);
-        return tokenizer.Decode(ids, true);
-      };
-      const auto base = make_prompt(1);
-      const std::size_t overhead = base.size() - 1;
+      const auto base = BuildPromptLocked(request.context, language, 1U);
+      const std::size_t overhead = base.size() - 1U;
       if (overhead >= maximum_context_tokens ||
           request.max_new_tokens >= maximum_context_tokens - overhead) {
         throw std::length_error("Qwen3-ASR context and output exceed capacity");
@@ -231,11 +779,9 @@ struct TranscriptionHipRuntime::Impl {
         std::span<const float> chunk_waveform =
             waveform.subspan(chunk.offset, chunk.samples);
         std::vector<float> padded;
-        // Match upstream's padding of short tails after splitting. Preserve
-        // the existing frontend exactly for an unsplit recording.
-        if (chunks.size() > 1 && chunk.samples < kAudioSampleRate / 2) {
+        if (chunks.size() > 1U && chunk.samples < kAudioSampleRate / 2U) {
           padded.assign(chunk_waveform.begin(), chunk_waveform.end());
-          padded.resize(kAudioSampleRate / 2, 0.0F);
+          padded.resize(kAudioSampleRate / 2U, 0.0F);
           chunk_waveform = padded;
         }
         const auto features_begin = Clock::now();
@@ -244,7 +790,7 @@ struct TranscriptionHipRuntime::Impl {
             Milliseconds(features_begin, Clock::now());
         result->mel_frames += features.frames;
         const auto expected = AudioEmbeddingTokenCount(features.frames);
-        auto prompt = make_prompt(expected);
+        auto prompt = BuildPromptLocked(request.context, language, expected);
         if (prompt.size() > maximum_context_tokens ||
             request.max_new_tokens > maximum_context_tokens - prompt.size()) {
           throw std::length_error(
@@ -258,21 +804,13 @@ struct TranscriptionHipRuntime::Impl {
         if (!gpu_lease)
           throw std::runtime_error(phase_error);
         const auto encoder_begin = Clock::now();
-        AudioEncoderDeviceOutput encoded;
         std::vector<float> npu_encoded;
-        if (npu_runtime) {
-          encoded.tokens = npu_runtime->Encode(features.values, features.frames,
-                                               &npu_encoded, is_cancelled);
-          encoded.values = npu_encoded.data();
-        } else if (!audio_encoder->EncodeDevice(features.values,
-                                                features.frames, &encoded,
-                                                &phase_error, is_cancelled)) {
-          throw std::runtime_error(phase_error);
-        }
+        const std::size_t encoded_tokens = npu_runtime->Encode(
+            features.values, features.frames, &npu_encoded, is_cancelled);
         result->timings.audio_encoder_ms +=
             Milliseconds(encoder_begin, Clock::now());
-        result->audio_tokens += encoded.tokens;
-        if (encoded.tokens != expected) {
+        result->audio_tokens += encoded_tokens;
+        if (encoded_tokens != expected) {
           throw std::runtime_error(
               "Qwen3-ASR audio frontend token count is inconsistent");
         }
@@ -282,8 +820,7 @@ struct TranscriptionHipRuntime::Impl {
           CheckCancellation(is_cancelled);
           if (!request.on_text)
             return true;
-          const std::string raw = decode_text(ids);
-          // Automatic language metadata is not user-visible transcript text.
+          const std::string raw = DecodeTokensLocked(ids);
           if (!language && raw.find("<asr_text>") == std::string::npos)
             return true;
           auto partial = ParseTranscription(raw, language);
@@ -295,19 +832,12 @@ struct TranscriptionHipRuntime::Impl {
           return request.on_text(published);
         };
         const auto decoder_begin = Clock::now();
-        if (npu_runtime) {
-          npu_runtime->Generate(prompt, npu_encoded, encoded.tokens,
-                                request.max_new_tokens, &generated, progress,
-                                is_cancelled);
-        } else if (!text_decoder->GenerateDevice(
-                       prompt, encoded.values, encoded.tokens,
-                       request.max_new_tokens, &generated, &phase_error,
-                       progress, is_cancelled)) {
-          throw std::runtime_error(phase_error);
-        }
+        npu_runtime->Generate(prompt, npu_encoded, encoded_tokens,
+                              request.max_new_tokens, &generated, progress,
+                              is_cancelled);
         result->timings.text_decoder_ms +=
             Milliseconds(decoder_begin, Clock::now());
-        const std::string raw = decode_text(generated);
+        const std::string raw = DecodeTokensLocked(generated);
         const auto parsed = ParseTranscription(raw, language);
         result->text += parsed.text;
         result->decoded += raw;
@@ -338,21 +868,544 @@ struct TranscriptionHipRuntime::Impl {
     }
   }
 
+  bool Transcribe(const TranscriptionRequest& request,
+                  const CancellationCheck& is_cancelled,
+                  TranscriptionResult* result, std::string* error) {
+    if (result == nullptr) {
+      SetError(error, "Qwen3-ASR transcription result must not be null");
+      return false;
+    }
+    *result = {};
+    const Clock::time_point total_begin = Clock::now();
+    if (npu_runtime) {
+      return TranscribeNpu(request, is_cancelled, result, error, total_begin);
+    }
+
+    bool invalid_audio = false;
+    double queue_ms = 0.0;
+    try {
+      if (request.wav.empty() == request.pcm16k.empty()) {
+        throw std::invalid_argument(
+            "Qwen3-ASR requires exactly one audio source");
+      }
+      if (request.max_new_tokens == 0U) {
+        throw std::invalid_argument(
+            "Qwen3-ASR max_new_tokens must be positive");
+      }
+      const std::optional<std::string> language =
+          NormalizeLanguage(request.language, config.supported_languages);
+      CheckCancellation(is_cancelled);
+
+      std::vector<float> decoded_waveform;
+      std::span<const float> waveform = request.pcm16k;
+      {
+        const auto admission_begin = Clock::now();
+        auto admission = frontend_gate.Acquire(is_cancelled, error);
+        queue_ms += Milliseconds(admission_begin, Clock::now());
+        if (!admission) {
+          result->timings.queue_ms = queue_ms;
+          return false;
+        }
+        const Clock::time_point decode_begin = Clock::now();
+        std::string phase_error;
+        if (!request.wav.empty()) {
+          AudioBuffer decoded_audio;
+          if (!DecodeWav(request.wav, &decoded_audio, &phase_error)) {
+            invalid_audio = true;
+            throw std::invalid_argument(phase_error);
+          }
+          decoded_waveform = ResampleMono16k(decoded_audio);
+          waveform = decoded_waveform;
+        }
+        for (const float sample : waveform) {
+          if (!std::isfinite(sample)) {
+            throw std::invalid_argument("Qwen3-ASR PCM must be finite");
+          }
+        }
+        result->timings.decode_audio_ms =
+            Milliseconds(decode_begin, Clock::now());
+      }
+      result->audio_samples = waveform.size();
+      CheckCancellation(is_cancelled);
+
+      const auto base = BuildPromptLocked(request.context, language, 1U);
+      const std::size_t overhead = base.size() - 1U;
+      if (overhead >= maximum_context_tokens ||
+          request.max_new_tokens >= maximum_context_tokens - overhead) {
+        throw std::length_error("Qwen3-ASR context and output exceed capacity");
+      }
+      const std::size_t budget =
+          maximum_context_tokens - overhead - request.max_new_tokens;
+      const auto chunks =
+          SplitAudio(waveform, AudioSamplesForTokenBudget(budget));
+      result->chunks = chunks.size();
+      std::string previous_language;
+      std::string published;
+
+      const auto emit_partial = [&](std::span<const std::uint32_t> ids) {
+        if (!request.on_text) {
+          return true;
+        }
+        const std::string raw = DecodeTokensLocked(ids);
+        // Automatic language metadata is not user-visible transcript text.
+        if (!language && raw.find("<asr_text>") == std::string::npos) {
+          return true;
+        }
+        auto partial = ParseTranscription(raw, language);
+        const std::string current =
+            core::Utf8Decoder{}.Push(result->text + partial.text);
+        if (current == published) {
+          return true;
+        }
+        published = current;
+        return request.on_text(published);
+      };
+
+      // Submit chunks in waves of up to `kMaxBatchSlots` so long single-user
+      // recordings self-batch across GPU slots while keeping strict in-order
+      // streaming and fair admission for concurrent peers.
+      for (std::size_t wave_begin = 0U; wave_begin < chunks.size();
+           wave_begin += TextDecoderHipRuntime::kMaxBatchSlots) {
+        CheckCancellation(is_cancelled);
+        const std::size_t wave_end = std::min(
+            chunks.size(), wave_begin + TextDecoderHipRuntime::kMaxBatchSlots);
+        const std::size_t wave_size = wave_end - wave_begin;
+        auto sync = std::make_shared<WaveSync>();
+        std::vector<std::shared_ptr<ChunkJob>> wave_jobs;
+        wave_jobs.reserve(wave_size);
+
+        {
+          const auto admission_begin = Clock::now();
+          auto admission = frontend_gate.Acquire(is_cancelled, error);
+          queue_ms += Milliseconds(admission_begin, Clock::now());
+          if (!admission) {
+            result->timings.queue_ms = queue_ms;
+            return false;
+          }
+          for (std::size_t idx = wave_begin; idx < wave_end; ++idx) {
+            CheckCancellation(is_cancelled);
+            const AudioChunk& chunk = chunks[idx];
+            std::span<const float> chunk_waveform =
+                waveform.subspan(chunk.offset, chunk.samples);
+            std::vector<float> padded;
+            if (chunks.size() > 1U && chunk.samples < kAudioSampleRate / 2U) {
+              padded.assign(chunk_waveform.begin(), chunk_waveform.end());
+              padded.resize(kAudioSampleRate / 2U, 0.0F);
+              chunk_waveform = padded;
+            }
+            const auto features_begin = Clock::now();
+            LogMelFeatures features = ComputeLogMelFeatures(chunk_waveform);
+            result->timings.feature_extraction_ms +=
+                Milliseconds(features_begin, Clock::now());
+            result->mel_frames += features.frames;
+            const auto expected = AudioEmbeddingTokenCount(features.frames);
+            auto prompt =
+                BuildPromptLocked(request.context, language, expected);
+            if (prompt.size() > maximum_context_tokens ||
+                request.max_new_tokens >
+                    maximum_context_tokens - prompt.size()) {
+              throw std::length_error(
+                  "Qwen3-ASR audio chunk exceeds context capacity");
+            }
+            result->prompt_tokens += prompt.size();
+            auto job = std::make_shared<ChunkJob>();
+            job->features = std::move(features);
+            job->prompt = std::move(prompt);
+            job->expected_audio_tokens = expected;
+            job->max_new_tokens = request.max_new_tokens;
+            job->notify_on_token = static_cast<bool>(request.on_text);
+            job->sync = sync;
+            wave_jobs.push_back(std::move(job));
+          }
+        }
+
+        const Clock::time_point wave_submitted = Clock::now();
+        for (const auto& job : wave_jobs) {
+          job->submitted_at = wave_submitted;
+        }
+        EnqueueWave(wave_jobs);
+
+        bool recorded_wave_queue = false;
+        bool has_decode_window = false;
+        Clock::time_point wave_decode_begin{};
+        Clock::time_point wave_decode_end{};
+
+        std::size_t stream_idx = 0U;
+        std::size_t seen_tokens = 0U;
+        while (stream_idx < wave_jobs.size()) {
+          const auto& current_job = wave_jobs[stream_idx];
+          std::vector<std::uint32_t> snapshot;
+          bool is_finished = false;
+          bool is_ok = false;
+          std::string job_error;
+          std::size_t job_audio_tokens = 0U;
+          double job_encoder_ms = 0.0;
+          Clock::time_point job_decode_begin{};
+          Clock::time_point job_finished_at{};
+
+          {
+            std::unique_lock lock(sync->mutex);
+            const auto ready = [&] {
+              if (!recorded_wave_queue && wave_jobs.front()->started) {
+                recorded_wave_queue = true;
+                queue_ms +=
+                    Milliseconds(wave_submitted, wave_jobs.front()->started_at);
+              }
+              return current_job->finished ||
+                     (request.on_text &&
+                      current_job->generated_ids.size() > seen_tokens);
+            };
+            while (!ready()) {
+              if (is_cancelled && is_cancelled()) {
+                if (!recorded_wave_queue) {
+                  recorded_wave_queue = true;
+                  queue_ms += Milliseconds(wave_submitted, Clock::now());
+                }
+                lock.unlock();
+                CancelWave(wave_jobs);
+                throw std::runtime_error("Qwen3-ASR transcription cancelled");
+              }
+              if (is_cancelled) {
+                sync->cv.wait_for(lock, std::chrono::milliseconds(5), ready);
+              } else {
+                sync->cv.wait(lock, ready);
+              }
+            }
+            if (request.on_text &&
+                current_job->generated_ids.size() > seen_tokens) {
+              snapshot = current_job->generated_ids;
+            }
+            is_finished = current_job->finished;
+            if (is_finished) {
+              is_ok = current_job->ok;
+              job_error = current_job->error;
+              if (is_ok && snapshot.empty()) {
+                snapshot = current_job->generated_ids;
+              }
+              job_audio_tokens = current_job->audio_tokens;
+              job_encoder_ms = current_job->encoder_ms;
+              job_decode_begin = current_job->decode_started_at;
+              job_finished_at = current_job->finished_at;
+            }
+          }
+
+          if (request.on_text && snapshot.size() > seen_tokens) {
+            for (std::size_t len = seen_tokens + 1U; len <= snapshot.size();
+                 ++len) {
+              if (is_cancelled && is_cancelled()) {
+                CancelWave(wave_jobs);
+                throw std::runtime_error("Qwen3-ASR transcription cancelled");
+              }
+              if (!emit_partial(
+                      std::span<const std::uint32_t>(snapshot.data(), len))) {
+                CancelWave(wave_jobs);
+                throw std::runtime_error("Qwen3-ASR transcription cancelled");
+              }
+            }
+            seen_tokens = snapshot.size();
+          }
+
+          if (is_finished) {
+            if (!is_ok) {
+              CancelWave(wave_jobs);
+              throw std::runtime_error(job_error.empty()
+                                           ? "Qwen3-ASR transcription failed"
+                                           : job_error);
+            }
+            result->audio_tokens += job_audio_tokens;
+            result->timings.audio_encoder_ms += job_encoder_ms;
+            if (!has_decode_window) {
+              has_decode_window = true;
+              wave_decode_begin = job_decode_begin;
+              wave_decode_end = job_finished_at;
+            } else {
+              wave_decode_begin = std::min(wave_decode_begin, job_decode_begin);
+              wave_decode_end = std::max(wave_decode_end, job_finished_at);
+            }
+            const std::string raw = DecodeTokensLocked(snapshot);
+            const auto parsed = ParseTranscription(raw, language);
+            result->text += parsed.text;
+            result->decoded += raw;
+            result->generated_ids.insert(result->generated_ids.end(),
+                                         snapshot.begin(), snapshot.end());
+            if (!parsed.language.empty() &&
+                parsed.language != previous_language) {
+              if (!result->language.empty())
+                result->language += ",";
+              result->language += parsed.language;
+              previous_language = parsed.language;
+            }
+            ++stream_idx;
+            seen_tokens = 0U;
+          }
+        }
+        if (has_decode_window) {
+          result->timings.text_decoder_ms +=
+              Milliseconds(wave_decode_begin, wave_decode_end);
+        }
+      }
+
+      result->text = core::Utf8Decoder{}.Push(result->text, true);
+      if (request.on_text && result->text != published &&
+          !request.on_text(result->text)) {
+        throw std::runtime_error("Qwen3-ASR transcription cancelled");
+      }
+      result->sample_rate = kAudioSampleRate;
+      result->timings.total_ms = Milliseconds(total_begin, Clock::now());
+      result->timings.queue_ms = queue_ms;
+      return true;
+    } catch (const std::exception& exception) {
+      *result = {};
+      result->invalid_audio = invalid_audio;
+      result->timings.queue_ms = queue_ms;
+      SetError(error, exception.what());
+      return false;
+    }
+  }
+
+  /// Runs one synchronous speculative-verified chunk pass on the shared GPU
+  /// worker (used by LiveTranscription so live streams share slots cleanly with
+  /// concurrent HTTP/WebSocket traffic).
+  bool RunLiveChunkPass(std::span<const float> pcm16k,
+                        std::span<const std::uint32_t> draft_ids,
+                        std::size_t max_new_tokens,
+                        std::vector<std::uint32_t>* generated_out,
+                        std::string* error) {
+    try {
+      LogMelFeatures features = ComputeLogMelFeatures(pcm16k);
+      const std::size_t expected = AudioEmbeddingTokenCount(features.frames);
+      auto prompt = BuildPromptLocked({}, std::nullopt, expected);
+      if (prompt.size() >= maximum_context_tokens) {
+        throw std::length_error(
+            "Qwen3-ASR live audio chunk exceeds context capacity");
+      }
+      const std::size_t allowed_new =
+          std::min(max_new_tokens, maximum_context_tokens - prompt.size());
+      auto sync = std::make_shared<WaveSync>();
+      auto job = std::make_shared<ChunkJob>();
+      job->features = std::move(features);
+      job->prompt = std::move(prompt);
+      job->expected_audio_tokens = expected;
+      job->max_new_tokens = allowed_new;
+      job->draft_ids.assign(draft_ids.begin(), draft_ids.end());
+      job->sync = sync;
+      job->submitted_at = Clock::now();
+      EnqueueWave({job});
+
+      std::unique_lock lock(sync->mutex);
+      sync->cv.wait(lock, [&] { return job->finished; });
+      if (!job->ok) {
+        SetError(error, job->error.empty()
+                            ? "Qwen3-ASR live transcription failed"
+                            : job->error);
+        return false;
+      }
+      *generated_out = std::move(job->generated_ids);
+      return true;
+    } catch (const std::exception& exception) {
+      SetError(error, exception.what());
+      return false;
+    }
+  }
+
   ModelConfig config;
   std::string root;
   std::size_t maximum_context_tokens{0};
   Tokenizer tokenizer;
   std::mutex tokenizer_mutex;
-  // Bound CPU frontend memory, and yield the shared device state between
-  // chunks so a long upload cannot monopolize every shorter request.
-  core::CancellableGate frontend_gate{2};
+  core::CancellableGate frontend_gate{4};
   core::CancellableGate gpu_gate;
   std::unique_ptr<AudioEncoderHipRuntime> audio_encoder;
   std::unique_ptr<TextDecoderHipRuntime> text_decoder;
   std::unique_ptr<npu::Runtime> npu_runtime;
+
+  std::mutex worker_mutex;
+  std::condition_variable worker_cv;
+  std::deque<std::shared_ptr<ChunkJob>> pending_jobs;
+  bool stopping{false};
+  std::thread worker_thread;
+
+  class LiveSession final : public ext::LiveTranscription {
+  public:
+    LiveSession(std::shared_ptr<Impl> runtime, std::uint32_t sample_rate)
+        : runtime_(std::move(runtime)), input_rate_(sample_rate) {
+      const auto base = runtime_->BuildPromptLocked({}, std::nullopt, 1U);
+      const std::size_t overhead = base.size() - 1U;
+      max_new_tokens_ =
+          std::min<std::size_t>(256U, runtime_->maximum_context_tokens / 2U);
+      const std::size_t budget =
+          runtime_->maximum_context_tokens > overhead + max_new_tokens_
+              ? runtime_->maximum_context_tokens - overhead - max_new_tokens_
+              : 13U;
+      const std::size_t hard_samples = AudioSamplesForTokenBudget(budget);
+      // Roll over slightly below the hard context limit so a single live stream
+      // can run indefinitely without ever hitting context overflow.
+      chunk_rollover_samples_16k_ =
+          std::max<std::size_t>(kAudioSampleRate, (hard_samples * 9U) / 10U);
+    }
+
+    bool Push(std::span<const float> samples, const Text& on_text,
+              std::string* error) override {
+      if (finished_) {
+        SetError(error, "Qwen3-ASR live transcription is already finished");
+        return false;
+      }
+      if (samples.empty()) {
+        return true;
+      }
+      for (const float sample : samples) {
+        if (!std::isfinite(sample)) {
+          SetError(error, "Qwen3-ASR live PCM must be finite");
+          return false;
+        }
+      }
+      raw_audio_.insert(raw_audio_.end(), samples.begin(), samples.end());
+      samples_since_decode_ += samples.size();
+
+      const std::size_t samples_16k = static_cast<std::size_t>(
+          (static_cast<std::uint64_t>(raw_audio_.size()) * kAudioSampleRate) /
+          input_rate_);
+      const std::size_t delta_16k = static_cast<std::size_t>(
+          (static_cast<std::uint64_t>(samples_since_decode_) *
+           kAudioSampleRate) /
+          input_rate_);
+
+      if (samples_16k >= chunk_rollover_samples_16k_) {
+        if (!RunPass(/*is_final=*/true, on_text, error)) {
+          return false;
+        }
+        raw_audio_.clear();
+        prev_draft_ids_.clear();
+        prev_chunk_text_.clear();
+        chunk_emitted_.clear();
+        samples_since_decode_ = 0U;
+        return true;
+      }
+      if (samples_16k >= kLiveMinInitialSamples16k &&
+          delta_16k >= kLiveStepSamples16k) {
+        samples_since_decode_ = 0U;
+        return RunPass(/*is_final=*/false, on_text, error);
+      }
+      return true;
+    }
+
+    bool Finish(const Text& on_text, std::string* error) override {
+      if (finished_) {
+        return true;
+      }
+      finished_ = true;
+      if (raw_audio_.empty()) {
+        return true;
+      }
+      const bool ok = RunPass(/*is_final=*/true, on_text, error);
+      raw_audio_.clear();
+      prev_draft_ids_.clear();
+      return ok;
+    }
+
+    const std::string& text() const override { return full_text_; }
+
+  private:
+    bool EmitDelta(std::string_view delta, const Text& on_text,
+                   std::string* error) {
+      if (delta.empty()) {
+        return true;
+      }
+      std::string piece;
+      if (!full_text_.empty() && chunk_emitted_.empty() &&
+          std::isalnum(static_cast<unsigned char>(full_text_.back())) &&
+          std::isalnum(static_cast<unsigned char>(delta.front()))) {
+        piece.reserve(delta.size() + 1U);
+        piece.push_back(' ');
+        piece.append(delta);
+      } else {
+        piece.assign(delta);
+      }
+      full_text_ += piece;
+      if (on_text && !on_text(piece)) {
+        SetError(error, "Qwen3-ASR live transcription cancelled");
+        return false;
+      }
+      return true;
+    }
+
+    bool RunPass(bool is_final, const Text& on_text, std::string* error) {
+      std::vector<float> resampled;
+      std::span<const float> pcm16k;
+      if (input_rate_ == kAudioSampleRate) {
+        pcm16k = raw_audio_;
+      } else {
+        AudioBuffer buf{
+            .sample_rate = input_rate_, .channels = 1U, .samples = raw_audio_};
+        resampled = ResampleMono16k(buf);
+        pcm16k = resampled;
+      }
+      // Reflected STFT padding requires more than 200 samples (12.5 ms at 16
+      // kHz).
+      if (pcm16k.size() <= kAudioFftSize / 2U) {
+        return true;
+      }
+
+      std::vector<std::uint32_t> generated;
+      if (!runtime_->RunLiveChunkPass(pcm16k, prev_draft_ids_, max_new_tokens_,
+                                      &generated, error)) {
+        return false;
+      }
+
+      const std::string raw = runtime_->DecodeTokensLocked(generated);
+      const auto parsed = ParseTranscription(raw, std::nullopt);
+      const std::string curr_text = core::Utf8Decoder{}.Push(parsed.text, true);
+
+      prev_draft_ids_.clear();
+      prev_draft_ids_.reserve(generated.size());
+      for (const std::uint32_t tok : generated) {
+        if (IsStopToken(tok)) {
+          break;
+        }
+        prev_draft_ids_.push_back(tok);
+      }
+
+      if (!is_final) {
+        const std::string_view stable =
+            StableLivePrefix(prev_chunk_text_, curr_text);
+        if (stable.size() > chunk_emitted_.size() &&
+            stable.starts_with(chunk_emitted_)) {
+          const std::string_view delta = stable.substr(chunk_emitted_.size());
+          if (!EmitDelta(delta, on_text, error)) {
+            return false;
+          }
+          chunk_emitted_.assign(stable);
+        }
+        prev_chunk_text_ = curr_text;
+        return true;
+      }
+
+      const std::string suffix = ComputeFinalSuffix(chunk_emitted_, curr_text);
+      if (!suffix.empty()) {
+        if (!EmitDelta(suffix, on_text, error)) {
+          return false;
+        }
+        chunk_emitted_ += suffix;
+      }
+      prev_chunk_text_ = curr_text;
+      return true;
+    }
+
+    std::shared_ptr<Impl> runtime_;
+    std::uint32_t input_rate_{kAudioSampleRate};
+    std::size_t max_new_tokens_{256U};
+    std::size_t chunk_rollover_samples_16k_{kAudioSampleRate * 20U};
+    std::vector<float> raw_audio_;
+    std::size_t samples_since_decode_{0U};
+    std::vector<std::uint32_t> prev_draft_ids_;
+    std::string prev_chunk_text_;
+    std::string chunk_emitted_;
+    std::string full_text_;
+    bool finished_{false};
+  };
 };
 
-TranscriptionHipRuntime::TranscriptionHipRuntime(std::unique_ptr<Impl> impl)
+TranscriptionHipRuntime::TranscriptionHipRuntime(std::shared_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 
 TranscriptionHipRuntime::~TranscriptionHipRuntime() = default;
@@ -362,7 +1415,7 @@ std::unique_ptr<TranscriptionHipRuntime> TranscriptionHipRuntime::Create(
     std::string* error, bool use_npu) {
   try {
     return std::unique_ptr<TranscriptionHipRuntime>(new TranscriptionHipRuntime(
-        std::make_unique<Impl>(model_root, maximum_context_tokens, use_npu)));
+        std::make_shared<Impl>(model_root, maximum_context_tokens, use_npu)));
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     return nullptr;
@@ -376,6 +1429,24 @@ bool TranscriptionHipRuntime::Transcribe(const TranscriptionRequest& request,
   return impl_->Transcribe(request, is_cancelled, result, error);
 }
 
+bool TranscriptionHipRuntime::SupportsLiveTranscription() const noexcept {
+  return impl_ != nullptr && !impl_->npu_runtime;
+}
+
+std::unique_ptr<ext::LiveTranscription>
+TranscriptionHipRuntime::CreateLiveTranscription(std::uint32_t sample_rate,
+                                                 std::string* error) {
+  if (!SupportsLiveTranscription()) {
+    SetError(error, "live transcription is not supported by Qwen3-ASR NPU");
+    return nullptr;
+  }
+  if (sample_rate == 0U || sample_rate > 192000U) {
+    SetError(error, "Qwen3-ASR live sample rate must be 1 to 192000 Hz");
+    return nullptr;
+  }
+  return std::make_unique<Impl::LiveSession>(impl_, sample_rate);
+}
+
 }  // namespace gufo::models::qwen3_asr::hip
 
 #else
@@ -384,7 +1455,7 @@ namespace gufo::models::qwen3_asr::hip {
 
 struct TranscriptionHipRuntime::Impl {};
 
-TranscriptionHipRuntime::TranscriptionHipRuntime(std::unique_ptr<Impl> impl)
+TranscriptionHipRuntime::TranscriptionHipRuntime(std::shared_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 
 TranscriptionHipRuntime::~TranscriptionHipRuntime() = default;
@@ -408,6 +1479,19 @@ bool TranscriptionHipRuntime::Transcribe(const TranscriptionRequest&,
     *error = "Qwen3-ASR native transcription requires a HIP build";
   }
   return false;
+}
+
+bool TranscriptionHipRuntime::SupportsLiveTranscription() const noexcept {
+  return false;
+}
+
+std::unique_ptr<ext::LiveTranscription>
+TranscriptionHipRuntime::CreateLiveTranscription(std::uint32_t,
+                                                 std::string* error) {
+  if (error != nullptr) {
+    *error = "Qwen3-ASR native transcription requires a HIP build";
+  }
+  return nullptr;
 }
 
 }  // namespace gufo::models::qwen3_asr::hip
