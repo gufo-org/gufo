@@ -1645,6 +1645,11 @@ struct TextGenerationScheduler::Impl {
       const auto& request = queue[index];
       const std::size_t chunk =
           request->runner_request.BatchPrefillChunk(budget);
+      // The policy chose the first request: when it cannot join, it runs
+      // alone. Peers that ran instead would requeue behind it and leave it
+      // at the front, skipped again every round.
+      if (chunk == 0 && index == first)
+        return {};
       if (chunk == 0)
         continue;
       // The first share sizes the pass: if it alone does not fit, this unit
