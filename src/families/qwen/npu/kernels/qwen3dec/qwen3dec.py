@@ -13,11 +13,11 @@ The same program also runs the 5 x 1024 stack of Qwen3-TTS's code predictor
 (FFN 3072, 15 heads of 2048 rows, the head chosen by a dispatch-time offset):
 the cores read the token's phases and dimensions from their runtime
 parameters, so only the runtime sequence differs. Its sequence is the second
-dispatch library, qwen3dec_p_dispatch.so, run on qwen3dec.xclbin's hardware
+dispatch library, qwen3dec_p_dispatch.so (.dll on Windows), run on qwen3dec.xclbin's hardware
 context (qwen3dec_p.xclbin is the identical program, kept for checks).
 
 Usage: qwen3dec.py <out dir>: writes qwen3dec{,_p}.xclbin,
-qwen3dec{,_p}_dispatch.so and qwen3dec{,_p}_layout.txt
+qwen3dec{,_p}_dispatch.so (.dll on Windows) and qwen3dec{,_p}_layout.txt
 (gufo::npu::Qwen3Decoder, src/families/qwen/npu/qwen3_decoder.hpp).
 """
 import os
@@ -202,7 +202,8 @@ if __name__ == "__main__":
             continue
         p = fn.specialize()
         p.compile(xclbin_path=os.path.join(out, name + ".xclbin"))
-        shutil.copyfile(p.get_dispatch_lib_path(), os.path.join(out, name + "_dispatch.so"))
+        lib = p.get_dispatch_lib_path()
+        shutil.copyfile(lib, os.path.join(out, name + "_dispatch" + os.path.splitext(lib)[1]))
         with open(os.path.join(out, name + "_layout.txt"), "w") as f:
             for k, v in L.Layout(name).items().items():
                 f.write(f"{k} {v}\n")

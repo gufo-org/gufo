@@ -184,4 +184,5 @@ if __name__ == "__main__":
             continue
         p = design(m_t).specialize()
         p.compile(xclbin_path=os.path.join(out, name + ".xclbin"))
-        shutil.copyfile(p.get_dispatch_lib_path(), os.path.join(out, name + "_dispatch.so"))
+        lib = p.get_dispatch_lib_path()
+        shutil.copyfile(lib, os.path.join(out, name + "_dispatch" + os.path.splitext(lib)[1]))

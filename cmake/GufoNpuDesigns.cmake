@@ -109,8 +109,9 @@ endif()
 # `<python> <kernels>/<name>/<name>.py <dir>` into ${CMAKE_BINARY_DIR}/npu/<name>,
 # rerun when any file in <kernels>/<name> changes, and adds the target
 # npu_design_<name> (built by default, and by npu_designs). The design writes
-# <program>.xclbin and <program>_dispatch.so there for each program (default:
-# just <name>), or the files OUTPUTS names, plus EXTRA_OUTPUTS. VARIANTS
+# <program>.xclbin and <program>_dispatch.so (Windows: <program>_dispatch.dll,
+# IRON's suffix) there for each program (default: just <name>), or the files
+# OUTPUTS names, plus EXTRA_OUTPUTS. VARIANTS
 # get separate build rules passing the variant as the second script argument.
 # All declared files install to
 # share/gufo/npu/<name> (Windows: bin/npu/<name>, beside gufo.exe). Sets
@@ -134,9 +135,15 @@ function(gufo_npu_design name)
   else()
     set(destination "share/gufo/npu/${name}")
   endif()
+  # A DLL keeps its own suffix: antivirus heuristics flag PE files named .so.
+  if(WIN32)
+    set(dispatch_suffix ".dll")
+  else()
+    set(dispatch_suffix ".so")
+  endif()
   set(outputs)
   foreach(program IN LISTS ARG_PROGRAMS)
-    list(APPEND outputs "${program}.xclbin" "${program}_dispatch.so")
+    list(APPEND outputs "${program}.xclbin" "${program}_dispatch${dispatch_suffix}")
   endforeach()
   if(ARG_OUTPUTS)
     set(outputs ${ARG_OUTPUTS})
@@ -193,7 +200,7 @@ function(gufo_npu_design name)
   elseif(NOT ARG_OUTPUTS)
     foreach(program IN LISTS ARG_PROGRAMS)
       set(program_outputs ${outputs})
-      list(FILTER program_outputs INCLUDE REGEX "/${program}([.]|_dispatch[.]so$|_layout[.]txt$)")
+      list(FILTER program_outputs INCLUDE REGEX "/${program}([.]|_dispatch[.](so|dll)$|_layout[.]txt$)")
       add_custom_command(
         OUTPUT ${program_outputs}
         COMMAND ${CMAKE_COMMAND} -E env ${_gufo_npu_env}

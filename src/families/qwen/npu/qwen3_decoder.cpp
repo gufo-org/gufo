@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "src/platform/npu/host_ops.hpp"
+#include "src/platform/os/module.hpp"
 
 // qwen3dec.py's layouts (kernels/qwen3dec/layout.py; offsets from
 // qwen3dec_layout.txt). Weight records are REC bytes per stream s, record r
@@ -190,8 +191,9 @@ Qwen3Decoder::Impl* LoadImpl(Qwen3Decoder::Impl& m,
   m.layers = int(m.At("layers"));
   m.heads = int(m.At("heads"));
   m.groups = 2048 / m.hidden;
-  m.generate =
-      DispatchLibrary::Open(dir / (name + "_dispatch.so"), m.heads > 1 ? 8 : 7);
+  m.generate = DispatchLibrary::Open(
+      dir / (name + "_dispatch" + std::string(platform::ModuleFileSuffix())),
+      m.heads > 1 ? 8 : 7);
   m.s = m.program->Allocate(m.At("s_bytes"), kArgS);
   m.w = m.program->Allocate(m.At("w_bytes"), kArgW);
   std::memset(m.s.data(), 0, m.s.size());

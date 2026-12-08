@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "src/platform/npu/host_ops.hpp"
+#include "src/platform/os/module.hpp"
 
 // bfpgemm.py's layouts. A matrix pads to Kp (a multiple of 512 inputs) by Np
 // (a multiple of 1024 outputs, G groups) and lies in the arena as the eight
@@ -791,8 +792,9 @@ BfpGemm BfpGemm::Open(Device& device, const std::filesystem::path& dir,
       break;
     Impl::Mode& md = m.modes[i];
     md.program = Program::Load(device, dir / (name + ".xclbin"));
-    md.generate =
-        DispatchLibrary::Open(dir / (name + "_dispatch.so"), kScalars);
+    md.generate = DispatchLibrary::Open(
+        dir / (name + "_dispatch" + std::string(platform::ModuleFileSuffix())),
+        kScalars);
     md.band = kBands[i];
     md.strip = std::size_t(kBands[i] / 4) * kKc / 8 * 9 / 4;
     md.loaded = true;

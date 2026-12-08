@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "src/platform/os/module.hpp"
+
 // q8gemm.py's layouts. A matrix splits into groups of at most 32768 codes
 // (K). A group's K splits into kp slices of at most 2048 codes, one per set
 // of 16 / kp consecutive shim streams, and its outputs into `count` equal
@@ -409,7 +411,9 @@ Q8Gemm Q8Gemm::Open(Device& device, const std::filesystem::path& dir,
   g.impl_ = std::make_unique<Impl>();
   auto& m = *g.impl_;
   m.program = Program::Load(device, dir / "q8gemm.xclbin");
-  m.generate = DispatchLibrary::Open(dir / "q8gemm_dispatch.so", 16);
+  m.generate = DispatchLibrary::Open(
+      dir / ("q8gemm_dispatch" + std::string(platform::ModuleFileSuffix())),
+      16);
   m.a = m.program.Allocate(kABytes, kArgA);
   m.c = m.program.Allocate(kCBytes, kArgC);
   m.arena = m.program.Allocate(arena_bytes, kArgW);
