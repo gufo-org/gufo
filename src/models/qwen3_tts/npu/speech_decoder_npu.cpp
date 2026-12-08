@@ -462,7 +462,10 @@ struct SpeechDecoderNpuRuntime::Impl {
                        .kv_heads = heads,
                        .dim = head_dim,
                        .dim_v = head_dim,
-                       .scale = 1.0F / std::sqrt(float(head_dim))},
+                       .scale = 1.0F / std::sqrt(float(head_dim)),
+                       // Streamed and buffered audio cut the frames into
+                       // different chunks and must match.
+                       .row_invariant = true},
                       [&](std::size_t r, std::size_t* b, std::size_t* e) {
                         // Key indices are absolute positions in the cache (or
                         // the chunk when no history is kept).

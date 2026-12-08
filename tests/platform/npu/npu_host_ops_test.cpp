@@ -200,6 +200,44 @@ int main() {
     }
   }
 
+  // Row-invariant attention: rows cut into calls of any size keep their bits.
+  {
+    const std::size_t rows = 16, past = 70, heads = 4, dim = 64;
+    const std::size_t width = heads * dim;
+    std::vector<float> q(rows * width), k((past + rows) * width), v(k.size()),
+        whole(q.size()), cut(q.size());
+    for (auto* t : {&q, &k, &v})
+      for (float& x : *t)
+        x = normal(rng);
+    const auto run = [&](std::size_t first, std::size_t n, float* out) {
+      host::Attention({.q = q.data() + first * width,
+                       .q_stride = width,
+                       .k = k.data(),
+                       .k_stride = width,
+                       .v = v.data(),
+                       .v_stride = width,
+                       .out = out + first * width,
+                       .out_stride = width,
+                       .rows = n,
+                       .heads = heads,
+                       .kv_heads = heads,
+                       .dim = dim,
+                       .dim_v = dim,
+                       .scale = 0.125f,
+                       .row_invariant = true},
+                      [&](std::size_t r, std::size_t* b, std::size_t* e) {
+                        *e = past + first + r + 1;
+                        *b = *e - 72;  // a sliding window
+                      });
+    };
+    run(2, rows - 2, whole.data());
+    for (const std::size_t step : {1, 2, 5, 7}) {
+      for (std::size_t r = 2; r < rows; r += step)
+        run(r, std::min(step, rows - r), cut.data());
+      Check(cut == whole, "row-invariant Attention");
+    }
+  }
+
   // RMS norm and rotary embedding with a row stride.
   {
     const std::size_t rows = 5, heads = 3, dim = 8, stride = 40;

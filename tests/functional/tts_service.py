@@ -10,6 +10,8 @@ from service_http import audio_check, events, pcm_wav, sha256, speech_events, wo
 
 TEXTS = ('The little brown dog ran across the garden.',
          'Please bring a glass of water to the table.')
+MEDIUM = ('Please remember to water the plants on the balcony, feed the cat before eight, '
+          'and leave the spare key with the neighbour on the second floor.')
 
 
 def run(evidence, url, model, voice, variant, audio_root, asr_binary, asr_model):
@@ -70,6 +72,9 @@ def run(evidence, url, model, voice, variant, audio_root, asr_binary, asr_model)
 
     with evidence.case('pcm-equals-wav'):
         assert synth('pcm', response_format='pcm') == first
+        # Long enough for rounding that depends on the chunk size to surface.
+        assert synth('pcm-medium', input=MEDIUM, response_format='pcm') == \
+            synth('wav-medium', input=MEDIUM)
 
     with evidence.case('sse-equals-wav'):
         with evidence.request(endpoint, label='sse', json={**base, 'response_format': 'pcm',

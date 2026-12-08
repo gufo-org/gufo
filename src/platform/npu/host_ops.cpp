@@ -973,7 +973,7 @@ void Attention(const AttentionArgs& p, const KeyRange& keys, bool skip_empty) {
   for (std::size_t r = 0; r < p.rows; ++r)
     keys(r, &kb[r], &ke[r]);
   // Few rows (decode): the tiles' transposition would cost more than it saves.
-  if (p.rows < kBlockRows)
+  if (p.rows < kBlockRows && !p.row_invariant)
     AttentionRows(p, kb.data(), ke.data(), skip_empty);
   else
     AttentionTiled(p, kb.data(), ke.data(), skip_empty);
