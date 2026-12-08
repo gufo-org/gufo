@@ -671,7 +671,9 @@ a five-second socket timeout. Native generation observes close/disconnect;
 no per-server streaming flag or extra model is required.
 
 Models with live transcription stream text deltas while audio is still being
-appended, and `turn_detection: {"type": "server_vad"}` lets the server find
+appended, when the session has no prompt and no language or English; the
+stream receives that language (`LiveTranscriptionOptions`). Other sessions
+transcribe each buffer after its commit. Also, `turn_detection: {"type": "server_vad"}` lets the server find
 turns (`input_audio_buffer.speech_started`/`speech_stopped`, then the
 commit). Without `intent`, models that hear and speak hold an OpenAI Realtime
 conversation on the same path: audio and text input, streamed text and 24 kHz
