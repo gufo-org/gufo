@@ -81,6 +81,13 @@ void LaunchAssembleCausalConvTranspose1d(const float* expanded,
 void LaunchClamp(float* values, std::size_t elements, float minimum,
                  float maximum, hipStream_t stream);
 
+void LaunchFloatToHalf(const float* input, void* output_half,
+                       std::size_t elements, hipStream_t stream);
+
+void LaunchHalfToFloatAddBias(const void* input_half, const float* bias,
+                              float* output, std::size_t rows,
+                              std::size_t columns, hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_tts::hip
 #endif
 

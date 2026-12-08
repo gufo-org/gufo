@@ -1702,6 +1702,179 @@ __launch_bounds__(kQuantWaves* kGemvWavefront) __global__
       inputs, args.outputs[group], row, args.rows[group], groups_per_row, lane);
 }
 
+__device__ __forceinline__ hip_bfloat16 ApplyBfloat16SwiGlu(float gate_val,
+                                                            float up_val) {
+  const float gate_bf16 = static_cast<float>(hip_bfloat16(gate_val));
+  const float up_bf16 = static_cast<float>(hip_bfloat16(up_val));
+  const float activated =
+      static_cast<float>(hip_bfloat16(gate_bf16 / (1.0F + expf(-gate_bf16))));
+  return hip_bfloat16(activated * up_bf16);
+}
+
+template<unsigned int kVectors>
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void SplitQ8_0GemvSwiGluKernel(const uint4* __restrict__ gate_qs,
+                                   const __half* __restrict__ gate_scales,
+                                   const uint4* __restrict__ up_qs,
+                                   const __half* __restrict__ up_scales,
+                                   const uint4* __restrict__ inputs,
+                                   hip_bfloat16* __restrict__ output_bfloat16,
+                                   std::uint32_t rows,
+                                   std::uint32_t packed_halves) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t row = (blockIdx.x * kQuantWaves) + wave;
+  if (row >= rows) {
+    return;
+  }
+  const std::uint32_t groups_per_row = packed_halves >> 1U;
+  const std::uint32_t packed_bf16 = packed_halves * 2U;
+  const uint4* gq_row = gate_qs + (static_cast<std::size_t>(row) * packed_halves);
+  const __half* gs_row =
+      gate_scales + (static_cast<std::size_t>(row) * groups_per_row);
+  const uint4* uq_row = up_qs + (static_cast<std::size_t>(row) * packed_halves);
+  const __half* us_row =
+      up_scales + (static_cast<std::size_t>(row) * groups_per_row);
+
+  float g_sums[kVectors];
+  float u_sums[kVectors];
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    g_sums[v] = 0.0F;
+    u_sums[v] = 0.0F;
+  }
+  for (std::uint32_t p = lane; p < packed_halves; p += kGemvWavefront) {
+    const uint4 gqw = gq_row[p];
+    const uint4 uqw = uq_row[p];
+    const float g_scale = __half2float(gs_row[p >> 1U]);
+    const float u_scale = __half2float(us_row[p >> 1U]);
+#pragma unroll
+    for (unsigned int v = 0; v < kVectors; ++v) {
+      const uint4* xv = inputs + (static_cast<std::size_t>(v) * packed_bf16) +
+                        (static_cast<std::size_t>(p) * 2U);
+      const uint4 x0 = xv[0];
+      const uint4 x1 = xv[1];
+      g_sums[v] = fmaf(g_scale, Q8HalfDot(gqw, x0, x1), g_sums[v]);
+      u_sums[v] = fmaf(u_scale, Q8HalfDot(uqw, x0, x1), u_sums[v]);
+    }
+  }
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    float gs = g_sums[v];
+    float us = u_sums[v];
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      gs += __shfl_down(gs, offset, kGemvWavefront);
+      us += __shfl_down(us, offset, kGemvWavefront);
+    }
+    if (lane == 0U) {
+      output_bfloat16[(static_cast<std::size_t>(v) * rows) + row] =
+          ApplyBfloat16SwiGlu(gs, us);
+    }
+  }
+}
+
+__device__ __forceinline__ void Q4WordDotPair(std::uint32_t gword,
+                                              std::uint32_t uword, uint4 xv,
+                                              float& gdot, float& udot,
+                                              float& xsum) {
+  const float x0 = LowBfloat16(xv.x);
+  const float x1 = HighBfloat16(xv.x);
+  const float x2 = LowBfloat16(xv.y);
+  const float x3 = HighBfloat16(xv.y);
+  const float x4 = LowBfloat16(xv.z);
+  const float x5 = HighBfloat16(xv.z);
+  const float x6 = LowBfloat16(xv.w);
+  const float x7 = HighBfloat16(xv.w);
+  xsum += (x0 + x1) + (x2 + x3) + (x4 + x5) + (x6 + x7);
+  gdot = fmaf(static_cast<float>(gword & 0xFU), x0, gdot);
+  udot = fmaf(static_cast<float>(uword & 0xFU), x0, udot);
+  gdot = fmaf(static_cast<float>((gword >> 4U) & 0xFU), x1, gdot);
+  udot = fmaf(static_cast<float>((uword >> 4U) & 0xFU), x1, udot);
+  gdot = fmaf(static_cast<float>((gword >> 8U) & 0xFU), x2, gdot);
+  udot = fmaf(static_cast<float>((uword >> 8U) & 0xFU), x2, udot);
+  gdot = fmaf(static_cast<float>((gword >> 12U) & 0xFU), x3, gdot);
+  udot = fmaf(static_cast<float>((uword >> 12U) & 0xFU), x3, udot);
+  gdot = fmaf(static_cast<float>((gword >> 16U) & 0xFU), x4, gdot);
+  udot = fmaf(static_cast<float>((uword >> 16U) & 0xFU), x4, udot);
+  gdot = fmaf(static_cast<float>((gword >> 20U) & 0xFU), x5, gdot);
+  udot = fmaf(static_cast<float>((uword >> 20U) & 0xFU), x5, udot);
+  gdot = fmaf(static_cast<float>((gword >> 24U) & 0xFU), x6, gdot);
+  udot = fmaf(static_cast<float>((uword >> 24U) & 0xFU), x6, udot);
+  gdot = fmaf(static_cast<float>((gword >> 28U) & 0xFU), x7, gdot);
+  udot = fmaf(static_cast<float>((uword >> 28U) & 0xFU), x7, udot);
+}
+
+template<unsigned int kVectors>
+__launch_bounds__(kQuantWaves* kGemvWavefront) __global__
+    void SplitQ4_1GemvSwiGluKernel(const uint4* __restrict__ gate_qs,
+                                   const __half2* __restrict__ gate_sm,
+                                   const uint4* __restrict__ up_qs,
+                                   const __half2* __restrict__ up_sm,
+                                   const uint4* __restrict__ inputs,
+                                   hip_bfloat16* __restrict__ output_bfloat16,
+                                   std::uint32_t rows,
+                                   std::uint32_t groups_per_row) {
+  const unsigned int lane = threadIdx.x & 31U;
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::uint32_t row = (blockIdx.x * kQuantWaves) + wave;
+  if (row >= rows) {
+    return;
+  }
+  const std::uint32_t packed_bf16 = groups_per_row * 4U;
+  const std::size_t row_off = static_cast<std::size_t>(row) * groups_per_row;
+  const uint4* gq_row = gate_qs + row_off;
+  const __half2* gsm_row = gate_sm + row_off;
+  const uint4* uq_row = up_qs + row_off;
+  const __half2* usm_row = up_sm + row_off;
+
+  float g_sums[kVectors];
+  float u_sums[kVectors];
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    g_sums[v] = 0.0F;
+    u_sums[v] = 0.0F;
+  }
+  for (std::uint32_t g = lane; g < groups_per_row; g += kGemvWavefront) {
+    const uint4 gqw = gq_row[g];
+    const uint4 uqw = uq_row[g];
+    const __half2 gsm = gsm_row[g];
+    const __half2 usm = usm_row[g];
+    const float g_scale = __low2float(gsm);
+    const float g_min = __high2float(gsm);
+    const float u_scale = __low2float(usm);
+    const float u_min = __high2float(usm);
+#pragma unroll
+    for (unsigned int v = 0; v < kVectors; ++v) {
+      const uint4* xv = inputs + (static_cast<std::size_t>(v) * packed_bf16) +
+                        (static_cast<std::size_t>(g) * 4U);
+      float gdot = 0.0F;
+      float udot = 0.0F;
+      float xsum = 0.0F;
+      Q4WordDotPair(gqw.x, uqw.x, xv[0], gdot, udot, xsum);
+      Q4WordDotPair(gqw.y, uqw.y, xv[1], gdot, udot, xsum);
+      Q4WordDotPair(gqw.z, uqw.z, xv[2], gdot, udot, xsum);
+      Q4WordDotPair(gqw.w, uqw.w, xv[3], gdot, udot, xsum);
+      g_sums[v] = fmaf(g_scale, gdot, fmaf(g_min, xsum, g_sums[v]));
+      u_sums[v] = fmaf(u_scale, udot, fmaf(u_min, xsum, u_sums[v]));
+    }
+  }
+#pragma unroll
+  for (unsigned int v = 0; v < kVectors; ++v) {
+    float gs = g_sums[v];
+    float us = u_sums[v];
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      gs += __shfl_down(gs, offset, kGemvWavefront);
+      us += __shfl_down(us, offset, kGemvWavefront);
+    }
+    if (lane == 0U) {
+      output_bfloat16[(static_cast<std::size_t>(v) * rows) + row] =
+          ApplyBfloat16SwiGlu(gs, us);
+    }
+  }
+}
+
 dim3 Grid(std::size_t count) {
   constexpr unsigned int block_size = 256;
   return dim3(static_cast<unsigned int>((count + block_size - 1) / block_size));
@@ -2652,6 +2825,109 @@ bool LaunchSplitQ4_1GemvGrouped(const SplitQ4_1GemvGroup* groups,
   };
   return group_count == 2 ? dispatch_vectors.template operator()<2>()
                           : dispatch_vectors.template operator()<3>();
+}
+
+bool LaunchSplitQ8_0GemvSwiGlu(const std::int8_t* gate_qs,
+                               const std::uint16_t* gate_scales,
+                               const std::int8_t* up_qs,
+                               const std::uint16_t* up_scales,
+                               const void* inputs_bfloat16,
+                               void* output_bfloat16, std::size_t batch,
+                               std::size_t rows, std::size_t columns,
+                               hipStream_t stream) {
+  if (gate_qs == nullptr || gate_scales == nullptr || up_qs == nullptr ||
+      up_scales == nullptr || inputs_bfloat16 == nullptr ||
+      output_bfloat16 == nullptr || inputs_bfloat16 == output_bfloat16 ||
+      batch == 0 || batch > kGemvMaxBatch || rows == 0 || columns == 0 ||
+      columns % kQuantGroupSize != 0 ||
+      rows > std::numeric_limits<std::uint32_t>::max() ||
+      reinterpret_cast<std::uintptr_t>(gate_qs) % sizeof(uint4) != 0 ||
+      reinterpret_cast<std::uintptr_t>(up_qs) % sizeof(uint4) != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % sizeof(uint4) != 0) {
+    return false;
+  }
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((rows + kQuantWaves - 1) / kQuantWaves);
+  const auto row_count = static_cast<std::uint32_t>(rows);
+  const auto packed_halves = static_cast<std::uint32_t>(columns / 16);
+  const auto launch = [&]<unsigned int kVectors>() {
+    SplitQ8_0GemvSwiGluKernel<kVectors><<<grid, block, 0, stream>>>(
+        reinterpret_cast<const uint4*>(gate_qs),
+        reinterpret_cast<const __half*>(gate_scales),
+        reinterpret_cast<const uint4*>(up_qs),
+        reinterpret_cast<const __half*>(up_scales),
+        static_cast<const uint4*>(inputs_bfloat16),
+        static_cast<hip_bfloat16*>(output_bfloat16), row_count, packed_halves);
+  };
+  switch (batch) {
+    case 1:
+      launch.template operator()<1>();
+      return true;
+    case 2:
+      launch.template operator()<2>();
+      return true;
+    case 3:
+      launch.template operator()<3>();
+      return true;
+    case 4:
+      launch.template operator()<4>();
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool LaunchSplitQ4_1GemvSwiGlu(const std::uint8_t* gate_qs,
+                               const std::uint32_t* gate_scales_mins,
+                               const std::uint8_t* up_qs,
+                               const std::uint32_t* up_scales_mins,
+                               const void* inputs_bfloat16,
+                               void* output_bfloat16, std::size_t batch,
+                               std::size_t rows, std::size_t columns,
+                               hipStream_t stream) {
+  if (gate_qs == nullptr || gate_scales_mins == nullptr || up_qs == nullptr ||
+      up_scales_mins == nullptr || inputs_bfloat16 == nullptr ||
+      output_bfloat16 == nullptr || inputs_bfloat16 == output_bfloat16 ||
+      batch == 0 || batch > kGemvMaxBatch || rows == 0 || columns == 0 ||
+      columns % kQuantGroupSize != 0 ||
+      rows > std::numeric_limits<std::uint32_t>::max() ||
+      reinterpret_cast<std::uintptr_t>(gate_qs) % sizeof(uint4) != 0 ||
+      reinterpret_cast<std::uintptr_t>(up_qs) % sizeof(uint4) != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % sizeof(uint4) != 0) {
+    return false;
+  }
+  const unsigned int block = kQuantWaves * kGemvWavefront;
+  const unsigned int grid =
+      static_cast<unsigned int>((rows + kQuantWaves - 1) / kQuantWaves);
+  const auto row_count = static_cast<std::uint32_t>(rows);
+  const auto groups_per_row =
+      static_cast<std::uint32_t>(columns / kQuantGroupSize);
+  const auto launch = [&]<unsigned int kVectors>() {
+    SplitQ4_1GemvSwiGluKernel<kVectors><<<grid, block, 0, stream>>>(
+        reinterpret_cast<const uint4*>(gate_qs),
+        reinterpret_cast<const __half2*>(gate_scales_mins),
+        reinterpret_cast<const uint4*>(up_qs),
+        reinterpret_cast<const __half2*>(up_scales_mins),
+        static_cast<const uint4*>(inputs_bfloat16),
+        static_cast<hip_bfloat16*>(output_bfloat16), row_count, groups_per_row);
+  };
+  switch (batch) {
+    case 1:
+      launch.template operator()<1>();
+      return true;
+    case 2:
+      launch.template operator()<2>();
+      return true;
+    case 3:
+      launch.template operator()<3>();
+      return true;
+    case 4:
+      launch.template operator()<4>();
+      return true;
+    default:
+      return false;
+  }
 }
 
 }  // namespace gufo::models::qwen3_tts::hip

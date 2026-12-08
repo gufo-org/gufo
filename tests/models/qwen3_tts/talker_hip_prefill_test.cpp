@@ -654,6 +654,32 @@ void CheckBfloat16Operators() {
           "launch split Q4_1 grouped GEMV");
     Check(d_g4_0.Read() == q4_single0 && d_g4_1.Read() == q4_single1,
           "split Q4_1 grouped GEMV must match single GEMV bit-for-bit");
+
+    // Verify fused Q8_0 and Q4_1 Gate+Up+SwiGLU match separate GEMV + SwiGLU
+    // bit-for-bit across all batches.
+    DeviceArray<std::uint16_t> d_swi_ref{
+        std::vector<std::uint16_t>(max_b * r0, 0U)};
+    DeviceArray<std::uint16_t> d_swi_fused{
+        std::vector<std::uint16_t>(max_b * r0, 0U)};
+    qwen3_tts_hip::LaunchBfloat16SwiGlu(d_o8_0.data, d_o8_0.data, nullptr,
+                                        d_swi_ref.data, max_b * r0, nullptr);
+    Check(qwen3_tts_hip::LaunchSplitQ8_0GemvSwiGlu(
+              d_q8_0.data, d_s8_0.data, d_q8_0.data, d_s8_0.data, d_x.data,
+              d_swi_fused.data, max_b, r0, cols, nullptr),
+          "launch fused split Q8_0 SwiGLU");
+    Check(d_swi_fused.Read() == d_swi_ref.Read(),
+          "fused split Q8_0 SwiGLU must match separate GEMV + SwiGLU "
+          "bit-for-bit");
+
+    qwen3_tts_hip::LaunchBfloat16SwiGlu(d_o4_0.data, d_o4_0.data, nullptr,
+                                        d_swi_ref.data, max_b * r0, nullptr);
+    Check(qwen3_tts_hip::LaunchSplitQ4_1GemvSwiGlu(
+              d_q4_0.data, d_sm4_0.data, d_q4_0.data, d_sm4_0.data, d_x.data,
+              d_swi_fused.data, max_b, r0, cols, nullptr),
+          "launch fused split Q4_1 SwiGLU");
+    Check(d_swi_fused.Read() == d_swi_ref.Read(),
+          "fused split Q4_1 SwiGLU must match separate GEMV + SwiGLU "
+          "bit-for-bit");
   }
   std::cout << "PASS independent BF16 operator boundaries\n";
 }

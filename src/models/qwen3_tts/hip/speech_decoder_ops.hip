@@ -2,6 +2,7 @@
 
 #if defined(ENGINE_ENABLE_HIP)
 
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -400,6 +401,54 @@ __global__ void ClampKernel(float* values, std::size_t elements, float minimum,
   }
 }
 
+__global__ void FloatToHalfKernel(const float* __restrict__ input,
+                                  __half* __restrict__ output,
+                                  std::size_t elements) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < elements) {
+    const float clamped = fminf(65504.0F, fmaxf(-65504.0F, input[index]));
+    output[index] = __float2half(clamped);
+  }
+}
+
+__global__ void FloatToHalfVec4Kernel(const float4* __restrict__ input,
+                                      uint2* __restrict__ output,
+                                      std::size_t vec_elements) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < vec_elements) {
+    const float4 v = input[index];
+    const __half2 h0 =
+        __floats2half2_rn(fminf(65504.0F, fmaxf(-65504.0F, v.x)),
+                          fminf(65504.0F, fmaxf(-65504.0F, v.y)));
+    const __half2 h1 =
+        __floats2half2_rn(fminf(65504.0F, fmaxf(-65504.0F, v.z)),
+                          fminf(65504.0F, fmaxf(-65504.0F, v.w)));
+    union {
+      __half2 h;
+      std::uint32_t u;
+    } c0{h0}, c1{h1};
+    output[index] = make_uint2(c0.u, c1.u);
+  }
+}
+
+__global__ void HalfToFloatAddBiasKernel(const __half* __restrict__ input,
+                                         const float* __restrict__ bias,
+                                         float* __restrict__ output,
+                                         std::size_t elements,
+                                         std::size_t columns) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < elements) {
+    float val = __half2float(input[index]);
+    if (bias != nullptr) {
+      val += bias[index % columns];
+    }
+    output[index] = val;
+  }
+}
+
 std::size_t Blocks(std::size_t elements) {
   return (elements + kThreads - 1U) / kThreads;
 }
@@ -551,6 +600,39 @@ void LaunchClamp(float* values, std::size_t elements, float minimum,
                  float maximum, hipStream_t stream) {
   hipLaunchKernelGGL(ClampKernel, dim3(Blocks(elements)), dim3(kThreads), 0,
                      stream, values, elements, minimum, maximum);
+}
+
+void LaunchFloatToHalf(const float* input, void* output_half,
+                       std::size_t elements, hipStream_t stream) {
+  if (elements == 0) {
+    return;
+  }
+  if ((elements & 3U) == 0U &&
+      (reinterpret_cast<std::uintptr_t>(input) & 15U) == 0U &&
+      (reinterpret_cast<std::uintptr_t>(output_half) & 7U) == 0U) {
+    const std::size_t vec_elements = elements >> 2U;
+    hipLaunchKernelGGL(FloatToHalfVec4Kernel, dim3(Blocks(vec_elements)),
+                       dim3(kThreads), 0, stream,
+                       reinterpret_cast<const float4*>(input),
+                       reinterpret_cast<uint2*>(output_half), vec_elements);
+    return;
+  }
+  hipLaunchKernelGGL(FloatToHalfKernel, dim3(Blocks(elements)), dim3(kThreads),
+                     0, stream, input, static_cast<__half*>(output_half),
+                     elements);
+}
+
+void LaunchHalfToFloatAddBias(const void* input_half, const float* bias,
+                              float* output, std::size_t rows,
+                              std::size_t columns, hipStream_t stream) {
+  const std::size_t elements = rows * columns;
+  if (elements == 0) {
+    return;
+  }
+  hipLaunchKernelGGL(HalfToFloatAddBiasKernel, dim3(Blocks(elements)),
+                     dim3(kThreads), 0, stream,
+                     static_cast<const __half*>(input_half), bias, output,
+                     elements, columns);
 }
 
 }  // namespace gufo::models::qwen3_tts::hip

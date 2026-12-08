@@ -354,6 +354,23 @@ struct SplitQ4_1GemvGroup {
                                               std::size_t columns,
                                               hipStream_t stream);
 
+/// Fused split-scale Q8_0 gate+up GEMV + BF16 SwiGLU (`output_bfloat16` must
+/// not alias `inputs_bfloat16`).
+[[nodiscard]] bool LaunchSplitQ8_0GemvSwiGlu(
+    const std::int8_t* gate_qs, const std::uint16_t* gate_scales,
+    const std::int8_t* up_qs, const std::uint16_t* up_scales,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Fused asymmetric split-scale Q4_1 gate+up GEMV + BF16 SwiGLU
+/// (`output_bfloat16` must not alias `inputs_bfloat16`). Shares BF16 input
+/// loads and per-group activation sums across both gate and up rows.
+[[nodiscard]] bool LaunchSplitQ4_1GemvSwiGlu(
+    const std::uint8_t* gate_qs, const std::uint32_t* gate_scales_mins,
+    const std::uint8_t* up_qs, const std::uint32_t* up_scales_mins,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_tts::hip
 #endif
 

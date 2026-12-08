@@ -836,8 +836,8 @@ struct TalkerHipRuntime::Impl {
   void GemvGroupedDecode(std::span<const DecodeGemvGroup> groups,
                          const hip_bfloat16* inputs_bfloat16, std::size_t batch,
                          std::size_t columns) {
-    const bool all_bf16 = std::all_of(
-        groups.begin(), groups.end(), [](const DecodeGemvGroup& g) {
+    const bool all_bf16 =
+        std::all_of(groups.begin(), groups.end(), [](const DecodeGemvGroup& g) {
           return g.matrix->format == TalkerQuantMode::kBf16;
         });
     const std::size_t max_chunk =
@@ -946,20 +946,36 @@ struct TalkerHipRuntime::Impl {
   }
 
   /// Runs gate/up, SwiGLU and down for `tokens` rows of `bfloat16_scratch`.
-  /// The fused GEMV reduces each gate and up row in the same order as
-  /// `GemmGrouped`, so it only removes a launch and the FP32 gate/up round
-  /// trip; shapes it declines (including batch > 4) run the separate kernels.
+  /// Uses fused gate+up+SwiGLU GEMV kernels for Q4_1, Q8_0, and BF16 when
+  /// supported, falling back to grouped gate+up + standalone SwiGLU otherwise.
   void FeedForward(const DecodeMatrix& gate_weights,
                    const DecodeMatrix& up_weights,
                    const DecodeMatrix& down_weights, std::size_t tokens,
                    std::size_t hidden_size, std::size_t intermediate_size) {
     const void* down_input = bfloat16_scratch.get();
-    if (gate_weights.format == TalkerQuantMode::kBf16 &&
-        up_weights.format == TalkerQuantMode::kBf16 &&
-        LaunchBfloat16GemvSwiGlu(gate_weights.bf16, up_weights.bf16,
-                                 bfloat16_scratch.get(), gate.get(), tokens,
-                                 intermediate_size, hidden_size, stream)) {
-      down_input = gate.get();
+    auto* ffn_bf16 = reinterpret_cast<hip_bfloat16*>(gate.get());
+    bool fused = false;
+    if (gate_weights.format == up_weights.format) {
+      if (gate_weights.format == TalkerQuantMode::kQ4_1) {
+        fused = LaunchSplitQ4_1GemvSwiGlu(
+            gate_weights.q4_qs.get(), gate_weights.q4_scales_mins.get(),
+            up_weights.q4_qs.get(), up_weights.q4_scales_mins.get(),
+            bfloat16_scratch.get(), ffn_bf16, tokens, intermediate_size,
+            hidden_size, stream);
+      } else if (gate_weights.format == TalkerQuantMode::kQ8_0) {
+        fused = LaunchSplitQ8_0GemvSwiGlu(
+            gate_weights.q8_qs.get(), gate_weights.q8_scales.get(),
+            up_weights.q8_qs.get(), up_weights.q8_scales.get(),
+            bfloat16_scratch.get(), ffn_bf16, tokens, intermediate_size,
+            hidden_size, stream);
+      } else if (gate_weights.format == TalkerQuantMode::kBf16) {
+        fused = LaunchBfloat16GemvSwiGlu(
+            gate_weights.bf16, up_weights.bf16, bfloat16_scratch.get(),
+            ffn_bf16, tokens, intermediate_size, hidden_size, stream);
+      }
+    }
+    if (fused) {
+      down_input = ffn_bf16;
     } else {
       const std::array<DecodeGemvGroup, 2> gate_up{{
           {&gate_weights, gate.get(), intermediate_size},
@@ -975,21 +991,37 @@ struct TalkerHipRuntime::Impl {
   }
 
   /// Batched-decode variant of `FeedForward` matching `GemvGroupedDecode` /
-  /// `GemvDecode` for `B = 1..8`: uses `LaunchBfloat16GemvSwiGlu` for `B <= 4`
-  /// in BF16 and keeps the grouped decode GEMV for larger batches or quantized
-  /// weights.
+  /// `GemvDecode` for `B = 1..8`: uses fused SwiGLU GEMV for `B <= 4` and
+  /// keeps the grouped decode GEMV for larger batches.
   void FeedForwardDecode(const DecodeMatrix& gate_weights,
                          const DecodeMatrix& up_weights,
                          const DecodeMatrix& down_weights, std::size_t tokens,
                          std::size_t hidden_size,
                          std::size_t intermediate_size) {
     const hip_bfloat16* down_input = bfloat16_scratch.get();
-    if (gate_weights.format == TalkerQuantMode::kBf16 &&
-        up_weights.format == TalkerQuantMode::kBf16 &&
-        LaunchBfloat16GemvSwiGlu(gate_weights.bf16, up_weights.bf16,
-                                 bfloat16_scratch.get(), gate.get(), tokens,
-                                 intermediate_size, hidden_size, stream)) {
-      down_input = reinterpret_cast<const hip_bfloat16*>(gate.get());
+    auto* ffn_bf16 = reinterpret_cast<hip_bfloat16*>(gate.get());
+    bool fused = false;
+    if (gate_weights.format == up_weights.format) {
+      if (gate_weights.format == TalkerQuantMode::kQ4_1) {
+        fused = LaunchSplitQ4_1GemvSwiGlu(
+            gate_weights.q4_qs.get(), gate_weights.q4_scales_mins.get(),
+            up_weights.q4_qs.get(), up_weights.q4_scales_mins.get(),
+            bfloat16_scratch.get(), ffn_bf16, tokens, intermediate_size,
+            hidden_size, stream);
+      } else if (gate_weights.format == TalkerQuantMode::kQ8_0) {
+        fused = LaunchSplitQ8_0GemvSwiGlu(
+            gate_weights.q8_qs.get(), gate_weights.q8_scales.get(),
+            up_weights.q8_qs.get(), up_weights.q8_scales.get(),
+            bfloat16_scratch.get(), ffn_bf16, tokens, intermediate_size,
+            hidden_size, stream);
+      } else if (gate_weights.format == TalkerQuantMode::kBf16) {
+        fused = LaunchBfloat16GemvSwiGlu(
+            gate_weights.bf16, up_weights.bf16, bfloat16_scratch.get(),
+            ffn_bf16, tokens, intermediate_size, hidden_size, stream);
+      }
+    }
+    if (fused) {
+      down_input = ffn_bf16;
     } else {
       const std::array<DecodeGemvGroup, 2> gate_up{{
           {&gate_weights, gate.get(), intermediate_size},

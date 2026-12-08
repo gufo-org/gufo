@@ -260,6 +260,51 @@ public:
   void PrepareColumns(std::size_t columns) {
     if (zero_beta_input_.size() < columns)
       zero_beta_input_.Reset(columns);
+    if (half_zero_beta_input_.size() < columns)
+      half_zero_beta_input_.Reset(columns);
+  }
+
+  void RunHalf(const std::uint16_t* weight_f16, const float* input_f32,
+               float* output_f32, const float* bias_f32, std::size_t rows,
+               std::size_t output_columns, std::size_t reduction,
+               hipStream_t stream) {
+    constexpr std::size_t max_int =
+        static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max());
+    if (rows == 0 || output_columns == 0 || reduction == 0 || rows > max_int ||
+        output_columns > max_int || reduction > max_int ||
+        (rows == 1 && output_columns > half_zero_beta_input_.size())) {
+      throw std::length_error("invalid Qwen3-TTS speech decoder GEMM shape");
+    }
+    const std::size_t input_elems = rows * reduction;
+    const std::size_t output_elems = rows * output_columns;
+    if (half_input_.size() < input_elems) {
+      half_input_.Reset(input_elems);
+    }
+    if (half_output_.size() < output_elems) {
+      half_output_.Reset(output_elems);
+    }
+    LaunchFloatToHalf(input_f32, half_input_.get(), input_elems, stream);
+    RequireRocblas(rocblas_set_stream(handle_, stream), "rocblas_set_stream");
+    constexpr float alpha = 1.0F;
+    constexpr float beta = 0.0F;
+    const void* accumulation =
+        rows == 1 ? static_cast<const void*>(half_zero_beta_input_.get())
+                  : static_cast<const void*>(half_output_.get());
+    RequireRocblas(
+        rocblas_gemm_ex(
+            handle_, rocblas_operation_transpose, rocblas_operation_none,
+            static_cast<rocblas_int>(output_columns),
+            static_cast<rocblas_int>(rows), static_cast<rocblas_int>(reduction),
+            &alpha, weight_f16, rocblas_datatype_f16_r,
+            static_cast<rocblas_int>(reduction), half_input_.get(),
+            rocblas_datatype_f16_r, static_cast<rocblas_int>(reduction), &beta,
+            accumulation, rocblas_datatype_f16_r,
+            static_cast<rocblas_int>(output_columns), half_output_.get(),
+            rocblas_datatype_f16_r, static_cast<rocblas_int>(output_columns),
+            rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0),
+        "Qwen3-TTS speech decoder FP16 WMMA GEMM");
+    LaunchHalfToFloatAddBias(half_output_.get(), bias_f32, output_f32, rows,
+                             output_columns, stream);
   }
 
   void Run(const float* weight, const float* input, float* output,
@@ -301,6 +346,9 @@ public:
 private:
   rocblas_handle handle_{nullptr};
   DeviceBuffer<float> zero_beta_input_;
+  DeviceBuffer<std::uint16_t> half_zero_beta_input_;
+  DeviceBuffer<std::uint16_t> half_input_;
+  DeviceBuffer<std::uint16_t> half_output_;
 };
 
 struct LinearWeights {
@@ -308,6 +356,7 @@ struct LinearWeights {
   const float* bias{nullptr};
   std::size_t input_columns{0};
   std::size_t output_columns{0};
+  DeviceBuffer<std::uint16_t> weight_f16;
 };
 
 struct ConvWeights {
@@ -321,6 +370,7 @@ struct ConvWeights {
   bool depthwise{false};
   bool transpose{false};
   DeviceBuffer<float> transformed_weight;
+  DeviceBuffer<std::uint16_t> weight_f16;
 };
 
 struct SnakeBetaWeights {
@@ -475,7 +525,8 @@ float* FindScratch(Workspace& workspace,
 }  // namespace
 
 struct SpeechDecoderHipRuntime::Impl {
-  explicit Impl(LoadResult loaded) : model(std::move(loaded)) {
+  Impl(LoadResult loaded, SpeechDecoderPrecision gemm_precision)
+      : model(std::move(loaded)), precision(gemm_precision) {
     int device = 0;
     RequireHip(hipGetDevice(&device), "hipGetDevice");
     hipDeviceProp_t properties{};
@@ -510,6 +561,17 @@ struct SpeechDecoderHipRuntime::Impl {
     }
   }
 
+  void MaybeConvertHalf(const float* weight_f32, std::size_t rows,
+                        std::size_t cols,
+                        DeviceBuffer<std::uint16_t>* dst) const {
+    if (precision != SpeechDecoderPrecision::kF16Wmma || rows < 16 ||
+        cols < 16) {
+      return;
+    }
+    dst->Reset(rows * cols);
+    LaunchFloatToHalf(weight_f32, dst->get(), rows * cols, stream);
+  }
+
   LinearWeights LoadLinear(std::string_view prefix, std::size_t input_columns,
                            std::size_t output_columns, bool bias = true) {
     gemm.PrepareColumns(output_columns);
@@ -517,19 +579,19 @@ struct SpeechDecoderHipRuntime::Impl {
     const std::array<std::uint64_t, 2> weight_shape{
         static_cast<std::uint64_t>(output_columns),
         static_cast<std::uint64_t>(input_columns)};
-    LinearWeights result{
-        .weight = ResolveF32(store, speech_weights,
-                             std::string(prefix) + ".weight", weight_shape),
-        .bias = nullptr,
-        .input_columns = input_columns,
-        .output_columns = output_columns,
-    };
+    LinearWeights result;
+    result.weight = ResolveF32(store, speech_weights,
+                               std::string(prefix) + ".weight", weight_shape);
+    result.input_columns = input_columns;
+    result.output_columns = output_columns;
     if (bias) {
       const std::array<std::uint64_t, 1> bias_shape{
           static_cast<std::uint64_t>(output_columns)};
       result.bias = ResolveF32(store, speech_weights,
                                std::string(prefix) + ".bias", bias_shape);
     }
+    MaybeConvertHalf(result.weight, output_columns, input_columns,
+                     &result.weight_f16);
     return result;
   }
 
@@ -545,19 +607,23 @@ struct SpeechDecoderHipRuntime::Impl {
         static_cast<std::uint64_t>(kernel)};
     const std::array<std::uint64_t, 1> bias_shape{
         static_cast<std::uint64_t>(output_channels)};
-    return {
-        .weight = ResolveF32(store, speech_weights,
-                             std::string(prefix) + ".weight", weight_shape),
-        .bias = ResolveF32(store, speech_weights, std::string(prefix) + ".bias",
-                           bias_shape),
-        .input_channels = input_channels,
-        .output_channels = output_channels,
-        .kernel = kernel,
-        .dilation = dilation,
-        .stride = 1,
-        .depthwise = depthwise,
-        .transpose = false,
-    };
+    ConvWeights result;
+    result.weight = ResolveF32(store, speech_weights,
+                               std::string(prefix) + ".weight", weight_shape);
+    result.bias = ResolveF32(store, speech_weights,
+                             std::string(prefix) + ".bias", bias_shape);
+    result.input_channels = input_channels;
+    result.output_channels = output_channels;
+    result.kernel = kernel;
+    result.dilation = dilation;
+    result.stride = 1;
+    result.depthwise = depthwise;
+    result.transpose = false;
+    if (!depthwise) {
+      MaybeConvertHalf(result.weight, output_channels, input_channels * kernel,
+                       &result.weight_f16);
+    }
+    return result;
   }
 
   ConvWeights LoadTransposeConv(std::string_view prefix,
@@ -572,24 +638,24 @@ struct SpeechDecoderHipRuntime::Impl {
         static_cast<std::uint64_t>(kernel)};
     const std::array<std::uint64_t, 1> bias_shape{
         static_cast<std::uint64_t>(output_channels)};
-    ConvWeights result{
-        .weight = nullptr,
-        .bias = ResolveF32(store, speech_weights, std::string(prefix) + ".bias",
-                           bias_shape),
-        .input_channels = input_channels,
-        .output_channels = output_channels,
-        .kernel = kernel,
-        .dilation = 1,
-        .stride = stride,
-        .depthwise = false,
-        .transpose = true,
-    };
+    ConvWeights result;
+    result.bias = ResolveF32(store, speech_weights,
+                             std::string(prefix) + ".bias", bias_shape);
+    result.input_channels = input_channels;
+    result.output_channels = output_channels;
+    result.kernel = kernel;
+    result.dilation = 1;
+    result.stride = stride;
+    result.depthwise = false;
+    result.transpose = true;
     const float* source = ResolveF32(
         store, speech_weights, std::string(prefix) + ".weight", weight_shape);
     result.transformed_weight.Reset(input_channels * output_channels * kernel);
     LaunchTransposeConvWeight(source, result.transformed_weight.get(),
                               input_channels, output_channels, kernel, stream);
     result.weight = result.transformed_weight.get();
+    MaybeConvertHalf(result.weight, output_channels * kernel, input_channels,
+                     &result.weight_f16);
     return result;
   }
 
@@ -728,17 +794,22 @@ struct SpeechDecoderHipRuntime::Impl {
   LinearWeights LoadConvProjection(std::string_view prefix) {
     gemm.PrepareColumns(512);
     const std::array<std::uint64_t, 3> shape{512, 256, 1};
-    return {
-        .weight = ResolveF32(*model.store, speech_weights,
-                             std::string(prefix) + ".weight", shape),
-        .bias = nullptr,
-        .input_columns = 256,
-        .output_columns = 512,
-    };
+    LinearWeights result;
+    result.weight = ResolveF32(*model.store, speech_weights,
+                               std::string(prefix) + ".weight", shape);
+    result.input_columns = 256;
+    result.output_columns = 512;
+    MaybeConvertHalf(result.weight, 512, 256, &result.weight_f16);
+    return result;
   }
 
   void RunLinear(const LinearWeights& weights, const float* input,
                  float* output, std::size_t rows) {
+    if (weights.weight_f16.size() != 0) {
+      gemm.RunHalf(weights.weight_f16.get(), input, output, weights.bias, rows,
+                   weights.output_columns, weights.input_columns, stream);
+      return;
+    }
     gemm.Run(weights.weight, input, output, rows, weights.output_columns,
              weights.input_columns, stream);
     if (weights.bias != nullptr) {
@@ -800,6 +871,12 @@ struct SpeechDecoderHipRuntime::Impl {
       LaunchCausalConv1dIm2Col(
           joined, workspace.columns.get(), rows, weights.input_channels,
           output_length, weights.kernel, weights.dilation, stream, previous);
+      if (weights.weight_f16.size() != 0) {
+        gemm.RunHalf(weights.weight_f16.get(), workspace.columns.get(), output,
+                     weights.bias, output_length, weights.output_channels,
+                     reduction, stream);
+        return;
+      }
       gemm.Run(weights.weight, workspace.columns.get(), output, output_length,
                weights.output_channels, reduction, stream);
       LaunchAddBias(output, weights.bias, output_length,
@@ -840,8 +917,14 @@ struct SpeechDecoderHipRuntime::Impl {
       }
       const std::size_t expanded_columns =
           weights.output_channels * weights.kernel;
-      gemm.Run(weights.weight, input, workspace.columns.get(), input_length,
-               expanded_columns, weights.input_channels, stream);
+      if (weights.weight_f16.size() != 0) {
+        gemm.RunHalf(weights.weight_f16.get(), input, workspace.columns.get(),
+                     nullptr, input_length, expanded_columns,
+                     weights.input_channels, stream);
+      } else {
+        gemm.Run(weights.weight, input, workspace.columns.get(), input_length,
+                 expanded_columns, weights.input_channels, stream);
+      }
       LaunchAssembleCausalConvTranspose1d(
           workspace.columns.get(), weights.bias, output, input_length,
           output_length, weights.output_channels, weights.kernel,
@@ -858,6 +941,11 @@ struct SpeechDecoderHipRuntime::Impl {
                                weights.input_channels, output_length,
                                weights.kernel, weights.dilation, stream);
       gemm_input = workspace.columns.get();
+    }
+    if (weights.weight_f16.size() != 0) {
+      gemm.RunHalf(weights.weight_f16.get(), gemm_input, output, weights.bias,
+                   output_length, weights.output_channels, reduction, stream);
+      return;
     }
     gemm.Run(weights.weight, gemm_input, output, output_length,
              weights.output_channels, reduction, stream);
@@ -1110,6 +1198,7 @@ struct SpeechDecoderHipRuntime::Impl {
   }
 
   LoadResult model;
+  SpeechDecoderPrecision precision{SpeechDecoderPrecision::kF32};
   DeviceRegion speech_weights;
   hipStream_t stream{nullptr};
   F32Gemm gemm;
@@ -1141,15 +1230,16 @@ SpeechDecoderHipRuntime::SpeechDecoderHipRuntime(std::unique_ptr<Impl> impl)
 SpeechDecoderHipRuntime::~SpeechDecoderHipRuntime() = default;
 
 std::unique_ptr<SpeechDecoderHipRuntime> SpeechDecoderHipRuntime::Create(
-    const std::string& model_root, std::string* error) {
+    const std::string& model_root, std::string* error,
+    SpeechDecoderPrecision precision) {
   try {
     LoadResult loaded = LoadModelDirectory(model_root);
     if (!loaded.ok) {
       SetError(error, loaded.error);
       return nullptr;
     }
-    return std::unique_ptr<SpeechDecoderHipRuntime>(
-        new SpeechDecoderHipRuntime(std::make_unique<Impl>(std::move(loaded))));
+    return std::unique_ptr<SpeechDecoderHipRuntime>(new SpeechDecoderHipRuntime(
+        std::make_unique<Impl>(std::move(loaded), precision)));
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     return nullptr;
@@ -1405,7 +1495,7 @@ SpeechDecoderHipRuntime::SpeechDecoderHipRuntime(std::unique_ptr<Impl> impl)
 SpeechDecoderHipRuntime::~SpeechDecoderHipRuntime() = default;
 
 std::unique_ptr<SpeechDecoderHipRuntime> SpeechDecoderHipRuntime::Create(
-    const std::string&, std::string* error) {
+    const std::string&, std::string* error, SpeechDecoderPrecision) {
   if (error != nullptr) {
     *error = "Qwen3-TTS speech decoder requires a HIP-enabled build";
   }

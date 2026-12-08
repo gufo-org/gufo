@@ -52,6 +52,14 @@ public:
       std::string* error = nullptr) = 0;
 };
 
+/// GEMM precision used by `SpeechDecoderHipRuntime`. `kF32` preserves exact
+/// float32 waveform parity; `kF16Wmma` casts linear/convolution GEMMs to FP16
+/// with FP32 accumulation to unlock RDNA 3.5 WMMA matrix cores.
+enum class SpeechDecoderPrecision {
+  kF32,
+  kF16Wmma,
+};
+
 class SpeechDecoderHipRuntime : public SpeechDecoderBackend {
 public:
   ~SpeechDecoderHipRuntime();
@@ -62,7 +70,8 @@ public:
   SpeechDecoderHipRuntime& operator=(SpeechDecoderHipRuntime&&) = delete;
 
   [[nodiscard]] static std::unique_ptr<SpeechDecoderHipRuntime> Create(
-      const std::string& model_root, std::string* error = nullptr);
+      const std::string& model_root, std::string* error = nullptr,
+      SpeechDecoderPrecision precision = SpeechDecoderPrecision::kF32);
 
   [[nodiscard]] bool Decode(std::span<const std::uint32_t> codes,
                             std::size_t frames, SpeechDecoderOutput* output,
