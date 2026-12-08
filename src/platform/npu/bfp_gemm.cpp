@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "src/platform/npu/host_ops.hpp"
+#include "src/platform/os/module.hpp"
 
 // bfpgemm.py's layouts. A matrix pads to Kp (a multiple of 512 inputs) by Np
 // (a multiple of 1024 outputs, G groups) and lies in the arena as the eight
@@ -172,6 +173,12 @@ struct BfpGemm::Impl {
   std::deque<Matrix> matrices;
   std::deque<Region> regions;
   Lane lanes[kLanes];
+  // Gives a lane its staging buffers: the first at Open, the others when they
+  // are first used, since most callers never need them.
+  void Stage(Lane& lane) const {
+    lane.a = modes[0].program.Allocate(kABytes, kArgA);
+    lane.c = modes[0].program.Allocate(kCBytes, kArgC);
+  }
   std::mutex lane_mutex;
   std::condition_variable lane_free;
   bool profile{std::getenv("GUFO_NPU_PROFILE") != nullptr};
@@ -704,6 +711,8 @@ struct BfpGemm::Impl {
         impl->lane_free.notify_all();
       }
     } release{this, lane};
+    if (lane->c.size() == 0)
+      Stage(*lane);
 
     using Clock = std::chrono::steady_clock;
     auto us = [](Clock::time_point t) {
@@ -791,19 +800,19 @@ BfpGemm BfpGemm::Open(Device& device, const std::filesystem::path& dir,
       break;
     Impl::Mode& md = m.modes[i];
     md.program = Program::Load(device, dir / (name + ".xclbin"));
-    md.generate =
-        DispatchLibrary::Open(dir / (name + "_dispatch.so"), kScalars);
+    md.generate = DispatchLibrary::Open(
+        dir / (name + "_dispatch" + std::string(platform::ModuleFileSuffix())),
+        kScalars);
     md.band = kBands[i];
     md.strip = std::size_t(kBands[i] / 4) * kKc / 8 * 9 / 4;
     md.loaded = true;
   }
   for (Lane& lane : m.lanes) {
-    lane.a = m.modes[0].program.Allocate(kABytes, kArgA);
-    lane.c = m.modes[0].program.Allocate(kCBytes, kArgC);
     for (int i = 0; i < 2; ++i)
       if (m.modes[i].loaded)
         lane.ins[i] = m.modes[i].program.AllocateInstructions(kLaneWords);
   }
+  m.Stage(m.lanes[0]);
   if (arena_bytes > kMaxArenaBytes)
     throw Error("BfpGemm: the weight arena exceeds the design's 2 GiB");
   m.arena = m.modes[0].program.Allocate(arena_bytes, kArgW);

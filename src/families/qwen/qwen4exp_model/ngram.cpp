@@ -155,7 +155,7 @@ std::unique_ptr<NgramTable> NgramTable::Open(
 std::unique_ptr<NgramTable> NgramTable::OpenEncoded(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
     std::uint32_t row_dim, std::size_t row_bytes, NgramRowDecoder decode,
-    std::string* error_msg) {
+    std::string* error_msg, NgramRowReader read_row) {
   if (!decode || row_dim == 0 || row_bytes == 0 || row_bytes > kCacheBytes) {
     if (error_msg != nullptr) {
       *error_msg = "unsupported encoded n-gram table";
@@ -166,6 +166,7 @@ std::unique_ptr<NgramTable> NgramTable::OpenEncoded(
                     core::GgmlType::kI32, error_msg);
   if (t != nullptr) {
     t->decode_ = std::move(decode);
+    t->read_row_ = std::move(read_row);
   }
   return t;
 }
@@ -267,7 +268,6 @@ bool NgramTable::ReadOne(std::uint32_t row, float* dst,
       owner->cache_hits_.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
-  const std::uint64_t offset = base_offset_ + row * row_bytes_;
   if (buf.size() < row_bytes_) {
     buf.resize(row_bytes_);
   }
@@ -277,18 +277,25 @@ bool NgramTable::ReadOne(std::uint32_t row, float* dst,
   CacheEntry* entry = cache_count_ != 0 ? &cache_entries_[slot] : nullptr;
   std::uint8_t* cached =
       entry != nullptr ? cache_rows_.data() + slot * row_bytes_ : nullptr;
-  std::size_t got = 0;
-  std::error_code ec;
-  while (got < row_bytes_) {
-    const std::size_t n =
-        platform::ReadAt(file_, offset + got, base + got, row_bytes_ - got, ec);
-    if (n == 0 && ec == std::errc::interrupted) {
-      continue;
-    }
-    if (n == 0) {
+  if (read_row_) {
+    if (!read_row_(file_, row, base, row_bytes_)) {
       return false;
     }
-    got += n;
+  } else {
+    const std::uint64_t offset = base_offset_ + row * row_bytes_;
+    std::size_t got = 0;
+    std::error_code ec;
+    while (got < row_bytes_) {
+      const std::size_t n = platform::ReadAt(file_, offset + got, base + got,
+                                             row_bytes_ - got, ec);
+      if (n == 0 && ec == std::errc::interrupted) {
+        continue;
+      }
+      if (n == 0) {
+        return false;
+      }
+      got += n;
+    }
   }
   if (owner != nullptr)
     owner->disk_reads_.fetch_add(1, std::memory_order_relaxed);

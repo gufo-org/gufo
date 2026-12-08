@@ -171,7 +171,8 @@ struct InferenceBackend::Impl {
       bool cache_prompt = true, std::size_t cache_prefix_tokens = 0,
       const std::vector<std::string>& stop_sequences = {},
       InitialOutputState initial = InitialOutputState::kContent,
-      bool cache_persist = true, bool chat_template = false) const {
+      bool cache_persist = true, bool chat_template = false,
+      bool cache_capture = true) const {
     Result result;
     result.prompt_tokens = prompt_tokens.size();
     result.client_id = client_id.empty() ? "anonymous" : client_id;
@@ -193,6 +194,7 @@ struct InferenceBackend::Impl {
             .prompt_context = std::move(context),
             .cache_prompt = cache_prompt,
             .cache_persist = cache_persist,
+            .cache_capture = cache_capture,
             .cache_prefix_tokens = cache_prefix_tokens,
             .stop_sequences = stop_sequences,
             .chat_template = chat_template,
@@ -587,7 +589,7 @@ InferenceBackend::Result InferenceBackend::complete(
     const sampling::SamplingConfig& sampling_config,
     const CancellationCheck& is_cancelled, const TokenCallback& on_token,
     std::string_view client_id, const std::vector<std::string>& stop_sequences,
-    bool cache_prompt, bool cache_persist) {
+    bool cache_prompt, bool cache_persist, bool cache_capture) {
 #if defined(ENGINE_ENABLE_HIP)
   const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
@@ -599,10 +601,11 @@ InferenceBackend::Result InferenceBackend::complete(
       state, std::move(prompt_tokens), request_start, max_tokens,
       sampling_config, is_cancelled, on_token, std::string(client_id), {},
       cache_prompt, 0, stop_sequences, InitialOutputState::kContent,
-      cache_persist);
+      cache_persist, false, cache_capture);
 #else
   (void)cache_prompt;
   (void)cache_persist;
+  (void)cache_capture;
   (void)client_id;
   (void)stop_sequences;
   (void)prompt;
@@ -644,7 +647,7 @@ InferenceBackend::Result InferenceBackend::chat(
       effective_sampling, is_cancelled, on_token, request.client_id,
       std::move(prompt->context), request.cache_prompt,
       prompt->cache_prefix_tokens, request.stop_sequences, initial,
-      request.cache_persist, true);
+      request.cache_persist, true, request.cache_capture);
 #else
   (void)request;
   (void)max_tokens;
@@ -661,7 +664,8 @@ InferenceBackend::start_complete(
     const sampling::SamplingConfig& sampling_config,
     const CancellationCheck& is_cancelled, bool stream_output, bool ignore_eos,
     std::string_view client_id, const std::vector<std::string>& stop_sequences,
-    bool return_progress, bool cache_prompt, bool cache_persist) {
+    bool return_progress, bool cache_prompt, bool cache_persist,
+    bool cache_capture) {
 #if defined(ENGINE_ENABLE_HIP)
   const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
@@ -669,7 +673,7 @@ InferenceBackend::start_complete(
     return TextGenerationBackend::start_complete(
         prompt, max_tokens, sampling_config, is_cancelled, stream_output,
         ignore_eos, client_id, stop_sequences, return_progress, cache_prompt,
-        cache_persist);
+        cache_persist, cache_capture);
   }
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
   auto scheduled_request = state->scheduler->Submit(
@@ -682,6 +686,7 @@ InferenceBackend::start_complete(
           .prompt_context = {},
           .cache_prompt = cache_prompt,
           .cache_persist = cache_persist,
+          .cache_capture = cache_capture,
           .cache_prefix_tokens = 0,
           .stop_at_eos = !ignore_eos,
           .stop_sequences = stop_sequences,
@@ -693,7 +698,7 @@ InferenceBackend::start_complete(
   return TextGenerationBackend::start_complete(
       prompt, max_tokens, sampling_config, is_cancelled, stream_output,
       ignore_eos, client_id, stop_sequences, return_progress, cache_prompt,
-      cache_persist);
+      cache_persist, cache_capture);
 #endif
 }
 
@@ -742,6 +747,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
           .prompt_context = std::move(prompt->context),
           .cache_prompt = request.cache_prompt,
           .cache_persist = request.cache_persist,
+          .cache_capture = request.cache_capture,
           .cache_prefix_tokens = prompt->cache_prefix_tokens,
           .stop_sequences = request.stop_sequences,
           .return_progress = request.return_progress,

@@ -127,8 +127,9 @@ took 1.8 s, against about 50 s from scratch.
 | --- | --- |
 | `cache_prompt: false` | Don't reuse a checkpoint for this request. Its result can still be kept. |
 | `cache_persist: false` | Keep this request's checkpoints in RAM only, never on disk. |
+| `cache_capture: false` | Reuse matching checkpoints, but keep nothing new from this request in RAM or on disk. When memory is short, it can use up another conversation's in-memory state. |
 
-Both work on `/v1/chat/completions`, `/v1/responses`, `/v1/completions` and
+All three work on `/v1/chat/completions`, `/v1/responses`, `/v1/completions` and
 `/completion`.
 
 ## Checking reuse

@@ -17,8 +17,8 @@ use crate::tool_choice::parse_tool_controls;
 use gufo_json::access::{member_str, non_null};
 use gufo_json::{Numbers, Object, Value};
 
-/// `cache_prompt`, `cache_persist` and `return_progress`: null keeps the
-/// default.
+/// `cache_prompt`, `cache_persist`, `cache_capture` and `return_progress`:
+/// null keeps the default.
 fn flag(body: &Value, key: &str, code: &'static str) -> Outcome<Option<bool>> {
     match non_null(body, key) {
         None => Ok(None),
@@ -55,6 +55,9 @@ pub fn controls(body: &Value, draft: &mut Draft, host: &mut impl Host) -> Outcom
     }
     if let Some(value) = flag(body, "cache_persist", "invalid_cache_persist")? {
         draft.cache_persist = Some(value);
+    }
+    if let Some(value) = flag(body, "cache_capture", "invalid_cache_capture")? {
+        draft.cache_capture = Some(value);
     }
     reasoning::responses(body, &mut draft.reasoning)?;
     reasoning::budget(body, &mut draft.reasoning)?;

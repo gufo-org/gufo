@@ -3693,6 +3693,30 @@ void TestResponseSamplingDefaults() {
            std::string::npos);
     assert(server.backend->calls == calls);
   }
+  body["cache_persist"] = gufo::json::Value();
+  ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+  assert(server.backend->LastCall().chat.cache_capture);
+  for (const bool capture : {false, true}) {
+    body["cache_capture"] = capture;
+    ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+    assert(server.backend->LastCall().chat.cache_capture == capture);
+    assert(server.backend->LastCall().chat.cache_prompt);
+  }
+  body["cache_capture"] = false;
+  ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+  body["cache_capture"] = gufo::json::Value();
+  ExpectStatus(server.Post("/v1/responses", body.dump()), 200);
+  assert(server.backend->LastCall().chat.cache_capture);
+  for (const char* invalid : {"0", "\"false\""}) {
+    body["cache_capture"] = gufo::json::parse(invalid);
+    const int calls = server.backend->calls;
+    const auto rejected = server.Post("/v1/responses", body.dump());
+    ExpectStatus(rejected, 400);
+    assert(rejected.find("'cache_capture' must be a boolean") !=
+           std::string::npos);
+    assert(rejected.find("invalid_cache_capture") != std::string::npos);
+    assert(server.backend->calls == calls);
+  }
 }
 
 void TestStreamingFraming() {
@@ -4069,6 +4093,28 @@ void TestRawCompletionCachePersist() {
              std::string::npos);
     }
     assert(server.backend->calls == before);
+    ExpectStatus(
+        server.Post(path, R"({"prompt":"hello","cache_capture":false})"), 200);
+    assert(!server.backend->last_cache_capture);
+    assert(server.backend->last_cache_prompt);
+    assert(server.backend->last_cache_persist);
+    ExpectStatus(server.Post(path, R"({"prompt":"hello"})"), 200);
+    assert(server.backend->last_cache_capture);
+    ExpectStatus(
+        server.Post(path, R"({"prompt":"hello","cache_capture":false})"), 200);
+    ExpectStatus(
+        server.Post(path, R"({"prompt":"hello","cache_capture":null})"), 200);
+    assert(server.backend->last_cache_capture);
+    const auto before_capture = server.backend->calls.load();
+    for (const auto* value : {"\"false\"", "0"}) {
+      const auto rejected = server.Post(
+          path,
+          std::string(R"({"prompt":"hello","cache_capture":)") + value + "}");
+      ExpectStatus(rejected, 400);
+      assert(rejected.find("'cache_capture' must be a boolean") !=
+             std::string::npos);
+    }
+    assert(server.backend->calls == before_capture);
   }
 }
 

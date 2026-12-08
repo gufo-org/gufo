@@ -1,13 +1,14 @@
 name: Windows build
 
-# Reusable native build for Windows validation and Toolboxes release packaging.
-# Keep caches here so both callers share the SDK, compiler and vcpkg archives.
+# Reusable native build for Windows validation (devlab-windows.yml) and the
+# release ZIP (windows-release.yml). Keep caches here so both callers share the
+# SDK, compiler and vcpkg archives.
 
 on:
   workflow_call:
     inputs:
       release-tag:
-        description: Exact Gufo release tag to build for Toolboxes
+        description: Exact Gufo release tag to build the release ZIP of
         required: false
         default: ''
         type: string
@@ -58,8 +59,10 @@ jobs:
         shell: pwsh
     env:
       # The checks job also builds every object the bundle job does, so of a
-      # split build it alone saves caches.
-      SAVE_CACHES: ${{ inputs.part != 'bundle' }}
+      # split build it alone saves caches. A release build restores main's
+      # caches and saves none: an older tag's objects would become main's
+      # newest compiler cache.
+      SAVE_CACHES: ${{ inputs.part != 'bundle' && !inputs.release-tag }}
       # TheRock 10.1.0, the ROCm release the Linux build uses. The job
       # restores it from the Actions cache and downloads AMD's archive only on
       # a miss.
@@ -86,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A reusable workflow otherwise checks out its caller (Toolboxes).
+          # A release builds its tag, not the calling ref.
           repository: ${{ inputs.release-tag && 'gufo-org/gufo' || github.repository }}
           ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.ref }}
 
@@ -628,6 +631,16 @@ jobs:
           if (Test-Path "$build/npu-artifacts.txt") {
             python tools/ci/npu_artifacts.py "$dist/npu" --manifest "$build/npu-artifacts.txt"
             if ($LASTEXITCODE -ne 0) { throw 'incomplete NPU bundle' }
+            # IRON links the dispatch DLLs without a version resource, and
+            # antivirus heuristics distrust anonymous DLLs (#1804). Stamp the
+            # copies here: the cached designs carry no release version.
+            $dispatch = @(Get-ChildItem "$dist/npu/*/*_dispatch.dll")
+            if ($dispatch) {
+              $version = (Get-Content version.txt -Raw).Trim()
+              python "$env:GUFO_PACKAGING_ROOT/tools/windows/stamp_version.py" --version $version `
+                --description 'Gufo NPU dispatch library' @($dispatch.FullName)
+              if ($LASTEXITCODE -ne 0) { throw 'cannot stamp the NPU dispatch libraries' }
+            }
           }
           if (Test-Path "$build\gufo-video-libraries.txt") {
             Copy-Item "$build\gufo-video-libraries.txt" $dist
@@ -673,6 +686,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cannot install PE inspection tool' }
           python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p windows_bundle_test.py
           if ($LASTEXITCODE -ne 0) { throw 'bundle checker tests failed' }
+          python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p stamp_version_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'version stamp tests failed' }
           $archive = "$env:RUNNER_TEMP/windows-bundle-test.zip"
           $extracted = "$env:RUNNER_TEMP/windows-bundle-test"
           tar -a -cf $archive -C "$env:RUNNER_TEMP/windows-gufo" .
@@ -712,7 +727,7 @@ jobs:
           retention-days: 3
 
       - name: Package Windows release
-        if: inputs.release-tag
+        if: inputs.release-tag && inputs.part != 'checks'
         id: release-package
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
@@ -782,7 +797,7 @@ jobs:
           "archive=$archive" >> $env:GITHUB_OUTPUT
 
       - name: Upload Windows release
-        if: inputs.release-tag
+        if: inputs.release-tag && inputs.part != 'checks'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.release-package.outputs.artifact-name }}
