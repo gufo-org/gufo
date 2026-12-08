@@ -3201,6 +3201,39 @@ void UncapturedRequestReusesWithoutCapturing() {
   assert(ManagedBytes(directory) == persisted_bytes);
   std::filesystem::remove_all(directory);
 }
+void UncapturedRequestSkipsPromptCheckpoints() {
+  // The stable boundary plans a prompt checkpoint: a capturing request ends a
+  // prefill pass there and keeps it in RAM and on disk; a read-only one
+  // prefills in one pass and keeps neither.
+  std::vector<TextRunnerToken> prompt(40);
+  std::iota(prompt.begin(), prompt.end(), 10);
+  auto branch = prompt;
+  branch.back() = 999;
+  for (const bool capture : {true, false}) {
+    const TemporaryDirectory temp("gufo-component-uncaptured-prompt-test");
+    const std::filesystem::path directory = temp.path();
+    const TextRunnerDiskCacheOptions disk{.directory = directory.string(),
+                                          .capacity_bytes = 1 << 20,
+                                          .min_checkpoint_step_tokens = 1};
+    {
+      auto runner = std::make_shared<Runner>();
+      TextRunnerPool pool(runner, 2, disk);
+      auto request = pool.Acquire(prompt, {}, {}, {}, true, 35, true, true,
+                                  nullptr, {}, 0, capture);
+      while (!request.prefill_complete())
+        (void)request.Prefill(64);
+      assert(runner->pass_ends == (capture ? std::vector<std::size_t>{35, 40}
+                                           : std::vector<std::size_t>{40}));
+      (void)Generate(request);
+      const auto commit = request.Commit();
+      assert(capture ||
+             (commit.snapshot_bytes == 0 && commit.disk_queued_bytes == 0));
+      assert(pool.CachedPrefixTokens(branch, nullptr) == (capture ? 35 : 0));
+    }
+    assert(capture == (ManagedBytes(directory) > 0));
+    std::filesystem::remove_all(directory);
+  }
+}
 void UncapturedRequestKeepsAnotherConversationsLiveFrontier() {
   // A read-only side request that replays a conversation must not consume
   // that conversation's idle live frontier: it would end with no frontier,
@@ -7092,6 +7125,7 @@ int main() {
   UnpersistedRequestStaysOffDisk();
   UnpersistedOverRamCaptureIsRefused();
   UncapturedRequestReusesWithoutCapturing();
+  UncapturedRequestSkipsPromptCheckpoints();
   UncapturedRequestKeepsAnotherConversationsLiveFrontier();
   OrphansLeaveBeforeCheckpoints();
   StagingIsInternal();
