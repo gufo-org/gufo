@@ -377,6 +377,95 @@ bool IsPlainByteLevel(const json::Value& value) {
          IsFalse(value.find("use_regex"));
 }
 
+// Modern Qwen tokenizer.json files wrap the byte-level stage in a Sequence:
+// the post-processor is [ByteLevel, TemplateProcessing] and the decoder may
+// also be a Sequence. The engine never applies the template (it encodes
+// without BOS/EOS and decodes with byte-level unescape), so only a
+// TemplateProcessing that merely appends the pooling EOS the runner already
+// appends by hand is inert: single [A, <|endoftext|>], pair
+// [A, B, <|endoftext|>]. Unpatched code rejected Sequence-wrapped pipelines
+// with an explicit "not byte level" error and never produced wrong ids; this
+// change widens which pipelines are accepted to the inert Sequence forms and
+// hardens which rejections occur: every other stage must be a plain
+// ByteLevel, so [ByteLevel, Metaspace] or [ByteLevel,
+// TemplateProcessing-with-BOS] stay rejected instead of loading while the
+// engine ignores the second stage.
+bool IsSequenceId(const json::Value& entry, std::string_view want) {
+  if (!entry.is_object() || entry.size() != 1) {
+    return false;
+  }
+  const json::Value* sequence = entry.find("Sequence");
+  return sequence != nullptr && sequence->is_object() &&
+         sequence->member_str("id") == want;
+}
+
+bool IsEosSpecial(const json::Value& entry) {
+  if (!entry.is_object() || entry.size() != 1) {
+    return false;
+  }
+  const json::Value* special = entry.find("SpecialToken");
+  return special != nullptr && special->is_object() &&
+         special->member_str("id") == "<|endoftext|>";
+}
+
+// A TemplateProcessing the engine can ignore: it only appends the single
+// end-of-sequence token the runner already appends by hand.
+bool IsInertTemplateProcessing(const json::Value& value) {
+  if (!HasType(value, "TemplateProcessing")) {
+    return false;
+  }
+  const json::Value* single = value.find("single");
+  const json::Value* pair = value.find("pair");
+  if (single == nullptr || !single->is_array() || pair == nullptr ||
+      !pair->is_array()) {
+    return false;
+  }
+  if (single->size() != 2 || pair->size() != 3) {
+    return false;
+  }
+  return IsSequenceId(single->items()[0], "A") &&
+         IsEosSpecial(single->items()[1]) &&
+         IsSequenceId(pair->items()[0], "A") &&
+         IsSequenceId(pair->items()[1], "B") && IsEosSpecial(pair->items()[2]);
+}
+
+bool IsByteLevelOrSequence(const json::Value& value) {
+  if (IsPlainByteLevel(value)) {
+    return true;
+  }
+  if (!HasType(value, "Sequence")) {
+    return false;
+  }
+  const char* kLists[] = {"processors", "decoders", "pretokenizers"};
+  bool found_list = false;
+  bool has_byte_level = false;
+  for (const char* key : kLists) {
+    const json::Value* list = value.find(key);
+    if (list == nullptr || !list->is_array()) {
+      continue;
+    }
+    found_list = true;
+    if (list->size() == 0) {
+      return false;
+    }
+    for (const auto& stage : list->items()) {
+      if (IsPlainByteLevel(stage)) {
+        has_byte_level = true;
+        continue;
+      }
+      if (IsInertTemplateProcessing(stage)) {
+        continue;
+      }
+      if (HasType(stage, "Sequence") && IsByteLevelOrSequence(stage)) {
+        has_byte_level = true;
+        continue;
+      }
+      return false;
+    }
+  }
+  return found_list && has_byte_level;
+}
+
 // Only the NFC normalization with the Qwen3.5 or Qwen3 split, and Qwen4's
 // pipeline (no normalization, the Qwen3.5 split, ignore_merges), are
 // implemented; any other would encode differently from the reference
@@ -420,8 +509,8 @@ std::optional<std::string> UnsupportedTokenizerJsonPipeline(
   if (!IsPlainByteLevel(stages->items()[1])) {
     return "tokenizer.json pre-tokenizer does not end in plain byte level";
   }
-  if (!IsNullOr(root.find("decoder"), IsPlainByteLevel) ||
-      !IsNullOr(root.find("post_processor"), IsPlainByteLevel)) {
+  if (!IsNullOr(root.find("decoder"), IsByteLevelOrSequence) ||
+      !IsNullOr(root.find("post_processor"), IsByteLevelOrSequence)) {
     return "tokenizer.json decoder or post-processor is not byte level";
   }
   const auto empty_string = [](const json::Value& v) {
