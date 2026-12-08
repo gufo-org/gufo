@@ -955,6 +955,21 @@ struct TranscriptionHipRuntime::Impl {
           job->submitted_at = wave_submitted;
         }
         EnqueueWave(wave_jobs);
+        // Any exit before the wave completes (a throwing on_text or decode)
+        // stops its jobs so they do not hold decode slots.
+        struct WaveGuard {
+          Impl* impl;
+          const std::vector<std::shared_ptr<ChunkJob>>* jobs;
+          bool completed{false};
+          ~WaveGuard() {
+            if (!completed) {
+              try {
+                impl->CancelWave(*jobs);
+              } catch (...) {
+              }
+            }
+          }
+        } wave_guard{this, &wave_jobs};
 
         bool recorded_wave_queue = false;
         bool has_decode_window = false;
@@ -1070,6 +1085,7 @@ struct TranscriptionHipRuntime::Impl {
             seen_tokens = 0U;
           }
         }
+        wave_guard.completed = true;
         if (has_decode_window) {
           result->timings.text_decoder_ms +=
               Milliseconds(wave_decode_begin, wave_decode_end);
