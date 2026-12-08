@@ -3112,12 +3112,19 @@ void TestSaturatedLivenessMatchesTheAliasListAndReplyCap() {
   held.clear();  // so the second round closes only its own sockets
 
   // The device-lost 503 is the other answer this lane can produce, and the
-  // larger of the two; it has to fit the same cap.
-  server.backend->failure = 7;
-  (void)server.Post("/v1/completions", R"({"prompt":"hello","stream":true})");
-  server.backend->failure = 0;
-  HoldEveryLane(server, held);
-  const auto lost = server.Send("GET /health HTTP/1.1\r\n\r\n");
+  // larger of the two; it has to fit the same cap. It runs on a fresh server:
+  // the lanes closed above are released only once the transport sees each
+  // close, so a request sent right after can still be refused as overloaded,
+  // never reach the backend, and leave the device healthy.
+  RunningServer lost_server;
+  lost_server.backend->failure = 7;
+  const auto stream = lost_server.Post("/v1/completions",
+                                       R"({"prompt":"hello","stream":true})");
+  ExpectStatus(stream, 200);
+  assert(stream.find("\"code\":\"device_lost\"") != std::string::npos);
+  lost_server.backend->failure = 0;
+  HoldEveryLane(lost_server, held);
+  const auto lost = lost_server.Send("GET /health HTTP/1.1\r\n\r\n");
   ExpectStatus(lost, 503);
   assert(lost.find("\"status\":\"device_lost\"") != std::string::npos);
   assert(lost.size() < GUFO_HTTP_LIVENESS_REPLY_MAX);
