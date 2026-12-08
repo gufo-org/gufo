@@ -18,23 +18,28 @@ bool IsContinuation(char c) {
   return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U;
 }
 
-/// True when the code point starting at `at` is written without spaces
-/// between characters (CJK, kana, Hangul, full-width forms).
+/// True when the code point starting at `at` belongs to a script written
+/// without spaces between words: Han, kana, Bopomofo, CJK punctuation and
+/// full-width forms. Hangul is written with spaces and is not one of them.
 bool IsStandaloneCharacter(std::string_view text, std::size_t at) {
   const auto lead = static_cast<unsigned char>(text[at]);
   if (lead < 0xE0U) {
     return false;  // ASCII and two-byte sequences stay below U+0800.
   }
   if (lead >= 0xF0U) {
-    return true;  // Supplementary planes, including CJK extensions.
+    return lead == 0xF0U;  // Planes 1-3: the CJK extension planes and more.
   }
-  if (at + 1U >= text.size()) {
+  if (at + 2U >= text.size()) {
     return false;
   }
   const std::uint32_t point =
       ((lead & 0x0FU) << 12U) |
-      ((static_cast<unsigned char>(text[at + 1U]) & 0x3FU) << 6U);
-  return point >= 0x2E80U;
+      ((static_cast<unsigned char>(text[at + 1U]) & 0x3FU) << 6U) |
+      (static_cast<unsigned char>(text[at + 2U]) & 0x3FU);
+  return (point >= 0x2E80U && point < 0x3130U) ||  // Radicals to Bopomofo
+         (point >= 0x3190U && point < 0xA000U) ||  // Kanbun to Han
+         (point >= 0xF900U && point < 0xFB00U) ||  // Compatibility Han
+         (point >= 0xFF00U && point < 0xFFF0U);    // Full-width forms
 }
 
 /// Returns the end of the unit after any spaces at `at`.
@@ -148,9 +153,8 @@ std::string LiveFinalSuffix(std::string_view emitted,
   // A revision inside text already sent: the sent text stays, and the final
   // text continues after as many units as were sent past the last space both
   // agree on, so nothing is sent twice or cut inside a character. A unit is a
-  // run of characters between spaces, except that each CJK character, kana or
-  // Hangul syllable (U+2E80 and above), written without spaces, is a unit of
-  // its own.
+  // run of characters between spaces, except that each character of a script
+  // written without spaces (Han, kana) is a unit of its own.
   std::size_t common = 0U;
   while (common < emitted.size() && common < final_text.size() &&
          emitted[common] == final_text[common]) {

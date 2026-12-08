@@ -47,6 +47,10 @@ void CheckLiveText() {
       // A CJK run after a space counts by characters too.
       {"Python \u662f\u4e00\u79cd", "Python \u662f\u4e00\u95e8\u7f16\u7a0b",
        "Python \u662f\u4e00\u79cd\u7f16\u7a0b"},
+      // Hangul is written with spaces: whole words, not syllables.
+      {"\uc800\ub294 \ud559\uc0dd\uc785\ub2c8\ub2e4",
+       "\uc800\ub294 \ud559\uc0dd\uc774\uc57c \uadf8\ub9ac\uace0",
+       "\uc800\ub294 \ud559\uc0dd\uc785\ub2c8\ub2e4 \uadf8\ub9ac\uace0"},
       // Accented Latin words stay whole words.
       {"caf\u00e9 ol", "cafe olive oil", "caf\u00e9 ol oil"},
       // The final text is shorter than what was sent.
