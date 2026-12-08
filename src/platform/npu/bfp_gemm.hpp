@@ -70,15 +70,25 @@ public:
   /// As Upload, from bf16 bit patterns.
   int UploadBf16(int n, int k, std::span<const std::uint16_t> weights);
 
-  /// Reserves the arena bytes the next Upload of this shape would fill, and
-  /// writes nothing: for an arena whose packed bytes come from elsewhere, such
-  /// as a file copied from an arena with the same uploads in the same order.
+  /// What the arena's packed bytes are: a digest of how this build packs and
+  /// of the shapes, then each uploaded matrix's shape in order. Save it with
+  /// the first arena_used() bytes of arena(); they mean nothing without it.
+  [[nodiscard]] std::vector<std::uint64_t> ArenaManifest() const;
+  /// Puts the weight arena in the caller's memory, for the bytes saved with
+  /// `manifest`: whole pages, at most 2 GiB, valid until FreeArena or the next
+  /// UseArena. Matrices uploaded or adopted so far must be the manifest's
+  /// first ones and keep their ids; Adopt takes the others. Throws Error and
+  /// changes nothing when they are not, or when this build packs differently.
+  /// The bytes may come later, but a matrix's must be there and flushed before
+  /// it runs. Nothing else may run meanwhile. Not with scratch regions.
+  void UseArena(std::span<std::byte> memory,
+                std::span<const std::uint64_t> manifest);
+  /// The manifest's next matrix, in place of uploading it. Returns its id.
+  /// Throws Error unless it is n x k.
   int Adopt(int n, int k);
-  /// Replaces the weight arena with the caller's memory: whole pages, at most
-  /// 2 GiB, valid until replaced. Matrices keep their ids and places, so it
-  /// must hold their packed bytes before they run. Empty frees the arena.
+  /// Frees the arena until the next UseArena; matrices keep their ids.
   /// Nothing else may run meanwhile. Not with scratch regions.
-  void UseArena(std::span<std::byte> memory);
+  void FreeArena();
   /// The arena's bytes, and how many of them Upload and Adopt have taken.
   [[nodiscard]] std::span<std::byte> arena() const;
   [[nodiscard]] std::size_t arena_used() const;
