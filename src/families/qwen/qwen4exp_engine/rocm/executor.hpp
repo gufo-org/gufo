@@ -538,8 +538,10 @@ public:
   /// once. Shared projections read their weights once for every row, while
   /// attention, recurrent state, PLE and KV stay per session, each on its
   /// own row range. Items take at most `pass_rows()` tokens each, their sum
-  /// at most `max_batch()`, and none may carry MTP, checkpoints or a
-  /// layer hook.
+  /// at most `max_batch()`, and none may carry checkpoints or a layer hook.
+  /// An MTP session joins once its draft block consumed the preceding
+  /// frontier; its draft rows for this pass are run here, after the trunk
+  /// pass, over its own row range.
   [[nodiscard]] bool ForwardPrefillBatch(std::span<const PrefillItem> items,
                                          std::string* error_msg) const;
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,

@@ -1326,16 +1326,28 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
             exec.YarnLevelFor(session.tokens_.size() + share.consumed),
             error_msg))
       return false;
+    // The draft block trails the trunk by one token: before this pass
+    // consumes the share's first token, it replays the drafts that token
+    // makes known, as the serial pass does.
+    if (session.MtpEnabled() && !session.tokens_.empty() &&
+        !session.DraftCatchUp(share.pending[0], false, error_msg))
+      return false;
   }
   std::vector<rocm::Executor::PrefillItem> items;
   items.reserve(shares.size());
   for (auto& share : shares)
     items.push_back({share.session->session_.get(),
-                     share.pending.first(share.consumed), share.logits});
+                     share.pending.first(share.consumed),
+                     share.session->logits_.data()});
   if (!exec.ForwardPrefillBatch(items, error_msg))
     return false;
-  for (auto& share : shares)
-    share.session->EndBatchPrefill(share.pending.first(share.consumed));
+  for (auto& share : shares) {
+    Session& session = *share.session;
+    session.EndBatchPrefill(share.pending.first(share.consumed));
+    // The session keeps its last row, as Sync leaves it: the following
+    // DecodeStep samples its anchor from it.
+    std::copy(session.logits_.begin(), session.logits_.end(), share.logits);
+  }
   return true;
 }
 

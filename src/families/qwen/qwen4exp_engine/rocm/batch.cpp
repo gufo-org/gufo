@@ -1557,7 +1557,8 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
     auto& session = *item.session;
     const auto n = static_cast<std::uint32_t>(item.tokens.size());
     if (session.owner_ != this || n == 0 || n > pass_rows() ||
-        item.logits == nullptr || session.mtp_enabled_ ||
+        item.logits == nullptr ||
+        (session.mtp_enabled_ && session.mtp_.position != session.position_) ||
         session.position_ + n > session.max_context_)
       return Fail(error, "invalid session or span in prefill batch");
     for (std::size_t j = 0; j < i; ++j)
@@ -1770,7 +1771,19 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
     }
     for (std::size_t i = 0; i < items.size(); ++i) {
       const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
+      auto& session = *items[i].session;
       UseScratch(RowScratch(base, offsets[i] + n - 1));
+      if (session.mtp_enabled_) {
+        const auto kept = std::min<std::size_t>(n, options_.max_speculative);
+        if (!Check(
+                hipMemcpyAsync(
+                    session.mtp_.target_hidden,
+                    base.res + std::size_t{offsets[i] + n - kept} * c.HcDim(),
+                    std::size_t{kept} * c.HcDim() * sizeof(float),
+                    hipMemcpyDeviceToDevice, stream_),
+                error))
+          return false;
+      }
       PrefillPhase head_phase(false);
       if (!HcMix(model_->hc_head(), s_.res, false, s_.mixed, nullptr, 1,
                  error) ||
@@ -1802,6 +1815,18 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
     if (sparse[i])
       session.blocks_ = complete[i];
     session.chain_spec_ = false;
+    if (session.mtp_enabled_ && items[i].tokens.size() > 1) {
+      // Each item's draft block is a pass of its own: the narrowed-input
+      // caches describe whichever item last wrote s_.mixed, and equal-sized
+      // items would otherwise reuse the previous item's rows.
+      half_src_ = nullptr;
+      q8t_src_ = nullptr;
+      PrefillPhase draft_phase(false);
+      if (!MtpForward(session, items[i].tokens.subspan(1),
+                      static_cast<std::int32_t>(offsets[i]), {.kv_only = true},
+                      error, base.res))
+        return false;
+    }
   }
   batch_rows_ = rows;
   return true;

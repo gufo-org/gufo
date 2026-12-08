@@ -135,10 +135,10 @@ output projection at 248,320 columns is 2 TB of logits. Batched prefill
 gathers each segment's last `n_logits` rows into a small buffer and runs
 the head on those, as `ForwardBody` already does with its `skipped` tail.
 
-First version constraints: autoregressive only (no MTP catch-up, no
-DFlash2 capture), no in-pass checkpoints, at most eight segments, total
-rows within the wide scratch. Each constraint can be lifted later; none of
-them blocks the short-prompt case, which is where the fee is.
+First version constraints: no DFlash2 capture, no in-pass checkpoints, at
+most eight segments, total rows within the wide scratch. Each constraint can
+be lifted later; none of them blocks the short-prompt case, which is where
+the fee is.
 
 ## Slices
 
@@ -147,11 +147,36 @@ them blocks the short-prompt case, which is where the fee is.
 | 1 | `ForwardPrefillBatch` with one item, AR only | logits and greedy tokens identical to `Forward`, `bench` unchanged |
 | 2 | N items, AR only, probe path | bit-exact against serial prefill (`rmse=0.000000`, matching argmax) at 1 x 96, 1 x 192, 2 x 48, 3 x 33/33/34, 4 x 32, 4 x 64, 5 x 20 and 8 x 32; 4 x 64 at least 1.9x, 4 x 128 at least 1.5x, 2 x 128 at least 1.25x; no gain claimed above 512 rows per chunk, where a pass is already near the single-request plateau |
 | 3 | scheduler coalescing of the prefilling queue | decoder wait stays under its 250 ms target, C1 unchanged, 4 x 64 and 4 x 128 measured through HTTP; the coalescer must prefer short chunks, since a 512-row pass has nothing left to share |
-| 4 | MTP, in-pass checkpoints, DFlash2 per segment | functional suite, greedy parity with serial prefill on both MTP and DFlash2 |
+| 4 | in-pass checkpoints, DFlash2 per segment | functional suite, greedy parity with serial prefill on DFlash2 |
 
 Slice 1 adds the entry point without touching any existing path. Slice 2 is
 the feature.
 Slice 3 decides when it fires. Slice 4 removes the v1 constraints.
+
+`Session::PrefillBatch` (`engine.hpp`) is slice 3's entry point: it sizes each
+share from its own frontier to one pass, runs `ForwardPrefillBatch`, and
+advances every frontier. It matches `Sync` bit for bit
+(`qwen4_35b_a3b_prefill_batch_probe`: 2 x 96, 4 x 128, 4 x 140/141 with
+prefixes in place).
+
+MTP sessions join the pass. The draft block trails the trunk by one token,
+so a share catches up its draft before the pass (`DraftCatchUp` on the
+share's first token) and, after the trunk pass, runs its draft rows over its
+own successors from its own row range (`MtpForward(..., kv_only)` with the
+shared residual as the hidden source) and keeps its last trunk rows in the
+draft window. Two pieces of cross-item state had to be retired per item: the
+narrowed-input caches (`half_src_`, `q8t_src_`), which equal-sized shares
+would otherwise reuse from the previous share, and each share's logits,
+which now go through the session's own buffer as `Sync` leaves them, so the
+following `DecodeStep` samples its anchor from the right row.
+
+`qwen4_35b_a3b_prefill_batch_probe --mtp` checks this: one `Sync`, the same
+chunk fed as a `Sync` extension after its prefix, and the shared pass all
+decode the same greedy steps. The extension and the shared pass must match
+exactly, since they share the prefix and the pass boundaries; the one-shot
+pass may differ by a draft or two because its draft rows ran at another
+width. All of 1 x 32, 2 x 32, 2 x 40, 2 x 96, 3/4/8 x 32, 4 x 64 and one-shot
+cases match, logits bit for bit and draft cycles exactly.
 
 ## Risks
 

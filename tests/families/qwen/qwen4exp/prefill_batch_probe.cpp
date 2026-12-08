@@ -2,11 +2,18 @@
 // the same chunks one at a time through Session::Sync.
 //
 // prefill_batch_probe --model FIRST_SHARD.gguf [--chunks K] [--tokens N]
-//                     [--context C]
+//                     [--context C] [--mtp MTP.gguf]
 //
 // Every chunk starts from its own session. The serial reference fills the
 // chunk with Sync; the batched side fills each chunk's prefix with Sync, then
 // runs one PrefillBatch over all chunks, as the scheduler would.
+//
+// With --mtp, sessions are speculative and three sides decode the same steps
+// greedily after their prefill: one Sync of the whole chunk, the same chunk
+// fed as a Sync extension after its prefix, and the shared pass. The draft
+// block's rows depend on the row count its own forward ran with, so the
+// extension and the shared pass are the pair that must match: same prefix,
+// same pass boundaries.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -17,6 +24,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 #include QWEN4EXP_PROBE_MODEL_OPS
 #include QWEN4EXP_PROBE_MODEL_TRAITS
 
@@ -26,6 +34,7 @@ namespace {
 
 struct Args {
   std::string model;
+  std::string mtp;
   std::string prompt;
   int chunks = 4;
   int tokens = 256;
@@ -44,6 +53,8 @@ bool Parse(int argc, char** argv, Args* args) {
     };
     if (arg == "--model") {
       args->model = next();
+    } else if (arg == "--mtp") {
+      args->mtp = next();
     } else if (arg == "--prompt") {
       args->prompt = next();
     } else if (arg == "--chunks") {
@@ -74,6 +85,35 @@ std::string DefaultPrompt() {
   return text;
 }
 
+struct DraftDelta {
+  std::uint64_t cycles{0};
+  std::uint64_t drafted{0};
+  std::uint64_t accepted{0};
+};
+
+// Greedy decoding after the prefill: identical text and identical draft cycle
+// counts mean the draft block ended the pass where the serial pass left it.
+bool RunDecode(q::Session* session, std::span<const std::int32_t> history,
+               std::vector<std::int32_t>* out, DraftDelta* delta,
+               std::string* error) {
+  std::vector<gufo::sampling::TokenId> prompt(history.begin(), history.end());
+  gufo::sampling::SamplerState sampler(gufo::sampling::SamplingConfig{},
+                                       prompt);
+  const auto before = session->Statistics();
+  q::Session::DecodeResult decoded;
+  for (int step = 0; step < 2; ++step) {
+    if (!session->DecodeStep(8, sampler, &decoded, error))
+      return false;
+    out->insert(out->end(), decoded.tokens.begin(), decoded.tokens.end());
+    if (decoded.stop)
+      break;
+  }
+  const auto after = session->Statistics();
+  *delta = {after.cycles - before.cycles, after.drafted - before.drafted,
+            after.accepted - before.accepted};
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -83,6 +123,7 @@ int main(int argc, char** argv) {
   std::string error;
   q::ModelOptions options;
   options.max_context = args.context;
+  options.mtp_model_path = args.mtp;
   options.traits = &QWEN4EXP_PROBE_MODEL_NS::Traits();
   options.ops = &QWEN4EXP_PROBE_MODEL_NS::rocm::Ops();
   auto model = q::Model::Load(args.model, options, &error);
@@ -102,12 +143,14 @@ int main(int argc, char** argv) {
   for (int k = 1; k <= args.chunks; ++k)
     bounds.push_back(ids.size() * static_cast<std::size_t>(k) / args.chunks);
   const auto vocab = static_cast<std::size_t>(model->VocabSize());
+  const auto mode = args.mtp.empty() ? gufo::core::SessionMode::kAutoregressive
+                                     : gufo::core::SessionMode::kSpeculative;
   const auto make_session = [&]() {
-    return model->CreateSession(gufo::core::SessionMode::kAutoregressive,
-                                args.context, &error);
+    return model->CreateSession(mode, args.context, &error);
   };
 
   // Serial reference: each chunk fills its own session in one Sync.
+  std::vector<std::unique_ptr<q::Session>> reference;
   std::vector<std::vector<float>> want(static_cast<std::size_t>(args.chunks),
                                        std::vector<float>(vocab));
   for (int k = 0; k < args.chunks; ++k) {
@@ -127,6 +170,29 @@ int main(int argc, char** argv) {
       return 1;
     }
     std::copy(logits.begin(), logits.end(), want[k].begin());
+    reference.push_back(std::move(session));
+  }
+
+  // The same chunks fed as an extension after their prefix, one at a time.
+  std::vector<std::unique_ptr<q::Session>> with_prefix;
+  for (int k = 0; k < args.chunks; ++k) {
+    auto session = make_session();
+    if (!session) {
+      std::fprintf(stderr, "session failed: %s\n", error.c_str());
+      return 1;
+    }
+    if (bounds[k] != 0 &&
+        !session->Sync(std::span<const std::int32_t>(ids.data(), bounds[k]),
+                       &error)) {
+      std::fprintf(stderr, "prefix prefill failed: %s\n", error.c_str());
+      return 1;
+    }
+    if (!session->Sync(std::span<const std::int32_t>(ids.data(), bounds[k + 1]),
+                       &error)) {
+      std::fprintf(stderr, "extension prefill failed: %s\n", error.c_str());
+      return 1;
+    }
+    with_prefix.push_back(std::move(session));
   }
 
   // Batched: prefix each session through Sync, then one shared pass.
@@ -194,6 +260,51 @@ int main(int argc, char** argv) {
         amax_want == amax_got && rmse <= 1e-3 ? "ok" : "MISMATCH");
     if (amax_want != amax_got || rmse > 1e-3)
       ++failures;
+  }
+
+  if (!args.mtp.empty()) {
+    for (int k = 0; k < args.chunks; ++k) {
+      const auto history =
+          std::span<const std::int32_t>(ids.data(), bounds[k + 1]);
+      std::vector<std::int32_t> whole_tokens;
+      std::vector<std::int32_t> split_tokens;
+      std::vector<std::int32_t> got_tokens;
+      DraftDelta whole_delta;
+      DraftDelta split_delta;
+      DraftDelta got_delta;
+      if (!RunDecode(reference[k].get(), history, &whole_tokens, &whole_delta,
+                     &error) ||
+          !RunDecode(with_prefix[k].get(), history, &split_tokens, &split_delta,
+                     &error) ||
+          !RunDecode(sessions[k].get(), history, &got_tokens, &got_delta,
+                     &error)) {
+        std::fprintf(stderr, "decode failed: %s\n", error.c_str());
+        return 1;
+      }
+      // The extension and the shared pass differ only in who ran the rows:
+      // their draft cycles must be identical. The one-shot pass may differ
+      // by a draft or two, because its draft rows ran at another width.
+      const bool same = split_tokens == got_tokens &&
+                        split_delta.cycles == got_delta.cycles &&
+                        split_delta.drafted == got_delta.drafted &&
+                        split_delta.accepted == got_delta.accepted;
+      std::printf(
+          "chunk %d decode=%zu/%zu/%zu cycles=%llu/%llu/%llu "
+          "drafted=%llu/%llu/%llu accepted=%llu/%llu/%llu %s\n",
+          k, whole_tokens.size(), split_tokens.size(), got_tokens.size(),
+          static_cast<unsigned long long>(whole_delta.cycles),
+          static_cast<unsigned long long>(split_delta.cycles),
+          static_cast<unsigned long long>(got_delta.cycles),
+          static_cast<unsigned long long>(whole_delta.drafted),
+          static_cast<unsigned long long>(split_delta.drafted),
+          static_cast<unsigned long long>(got_delta.drafted),
+          static_cast<unsigned long long>(whole_delta.accepted),
+          static_cast<unsigned long long>(split_delta.accepted),
+          static_cast<unsigned long long>(got_delta.accepted),
+          same ? "ok" : "MISMATCH");
+      if (!same)
+        ++failures;
+    }
   }
   return failures == 0 ? 0 : 1;
 }
