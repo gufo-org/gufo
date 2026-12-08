@@ -674,6 +674,8 @@ std::size_t RouterFusedStateBytes() {
   return sizeof(RouterFusedState);
 }
 
+constexpr std::uint32_t kExpertCountsSmallMax = 1024;
+
 __global__ void ExpertCountsKernel(const std::int32_t* ids,
                                    std::uint32_t* counts, std::size_t slots) {
   const std::size_t i =
@@ -681,6 +683,24 @@ __global__ void ExpertCountsKernel(const std::int32_t* ids,
   if (i < slots && ids[i] >= 0) {
     atomicAdd(counts + ids[i], 1u);
   }
+}
+
+/// ExpertCountsKernel for a narrow pass in one block, the zeroing included:
+/// a histogram in LDS, then every expert's count written whole.
+__global__ void ExpertCountsSmallKernel(const std::int32_t* ids,
+                                        std::uint32_t* counts,
+                                        std::uint32_t slots,
+                                        std::uint32_t n_experts) {
+  __shared__ std::uint32_t histogram[kExpertCountsSmallMax];
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x)
+    histogram[e] = 0;
+  __syncthreads();
+  for (std::uint32_t i = threadIdx.x; i < slots; i += blockDim.x)
+    if (ids[i] >= 0)
+      atomicAdd(histogram + ids[i], 1u);
+  __syncthreads();
+  for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x)
+    counts[e] = histogram[e];
 }
 
 void RouterTopK(const float* logits, std::uint32_t stride, std::int32_t* ids,
@@ -773,8 +793,15 @@ bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
 void ExpertCounts(const std::int32_t* ids, std::uint32_t* counts,
                   std::uint32_t n_tokens, std::uint32_t n_experts,
                   std::uint32_t k, hipStream_t stream) {
-  (void)hipMemsetAsync(counts, 0, n_experts * sizeof(std::uint32_t), stream);
   const std::size_t slots = static_cast<std::size_t>(n_tokens) * k;
+  if (n_experts <= kExpertCountsSmallMax && slots <= 4 * kThreads) {
+    // A decode pass: one launch instead of a memset and a counting kernel.
+    hipLaunchKernelGGL(ExpertCountsSmallKernel, dim3(1), dim3(kThreads), 0,
+                       stream, ids, counts, static_cast<std::uint32_t>(slots),
+                       n_experts);
+    return;
+  }
+  (void)hipMemsetAsync(counts, 0, n_experts * sizeof(std::uint32_t), stream);
   hipLaunchKernelGGL(ExpertCountsKernel, dim3(Blocks(slots)), dim3(kThreads), 0,
                      stream, ids, counts, slots);
 }
