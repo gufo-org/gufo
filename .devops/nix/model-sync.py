@@ -1,10 +1,13 @@
-"""Reconcile declared IDs through the Gufo CLI without managing extensions."""
+"""Reconcile declared IDs through the Gufo CLI without managing extensions.
+
+With clean, a sync in which every model succeeded then deletes what no declared
+model needs, undeclared installed models included."""
 import json
 import subprocess
 import sys
 
 
-def sync(binary, models):
+def sync(binary, models, clean=False):
     listing = json.loads(subprocess.check_output(
         [binary, "model", "list", "--json"], text=True))
     rows = {row["id"]: row for row in listing["models"]}
@@ -26,12 +29,16 @@ def sync(binary, models):
         command = "update" if "path" in row else "install"
         result = subprocess.run([binary, "model", command, model], check=False)
         failed = result.returncode != 0 or failed
+    # A run with a failure deletes nothing: the store may be mid-change.
+    if clean and not failed:
+        keep = [argument for model in models for argument in ("--keep", model)]
+        failed = subprocess.run([binary, "model", "clean", "--delete", *keep], check=False).returncode != 0
     return int(failed)
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(sync(sys.argv[1], json.loads(sys.argv[2])))
+        sys.exit(sync(sys.argv[1], json.loads(sys.argv[2]), sys.argv[3:] == ["clean"]))
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         print(f"gufo model sync: {error}", file=sys.stderr)
         sys.exit(1)

@@ -194,6 +194,7 @@ gufo model install loom-fun/<name>   # an extension resolves the repository
 gufo transcribe --model qwen3-asr --audio speech.wav
 gufo model update                 # move to the files extensions pin now
 gufo model remove qwen3-asr
+gufo model clean                  # list what no installed model needs
 ```
 
 `gufo model list --registry` adds the models of [registry](extensions.md)
@@ -234,10 +235,10 @@ Import `gufo.nixosModules.model-sync` from your Gufo flake input:
 
 Only the calendar timer starts sync; activation and boot do not start it or
 catch up missed runs. It installs missing models and calls `gufo model update`
-for installed ones, following the files pinned by their local extensions.
-It never installs extensions, deletes undeclared models or starts Gufo.
+for installed ones, following the files pinned by their local extensions. It
+never installs extensions or starts Gufo; `clean = true;` makes a fully
+successful run also [delete what `models` does not need](cli.md#cleaning-model-files).
 llama-swap can launch Gufo independently using `--model <ID>`.
-
 The default account is `gufo` and the model directory is `/var/lib/gufo/models`.
 Set `user`, `group` and `directory` to share readable files with your inference
 process; give that process the same `GUFO_MODELS_DIR`.
@@ -245,6 +246,5 @@ process; give that process the same `GUFO_MODELS_DIR`.
 Evaluation rejects IDs that no extension built into `package` offers. To sync
 an external extension's model, [compile it in](extensions.md#compiling-an-extension-in)
 and pass that package as `package`. Each run still checks `gufo model list --json`
-before downloading. For custom deployment hooks, `gufo.lib.mkModelSync {
-inherit pkgs; models = [ "qwen27-q4" ]; }` returns the same executable without
-configuring a service or timer.
+before downloading. For custom hooks, `gufo.lib.mkModelSync { inherit pkgs;
+models = [ "qwen27-q4" ]; }` returns the same executable without a service or timer.
