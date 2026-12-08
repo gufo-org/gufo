@@ -1135,8 +1135,17 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     (void)hipFree(c.source);
     m->bytes_ -= c.source_bytes + kTailMargin;
   }
-  for (const auto& shard : shards) {
-    platform::ReleaseMappedPages(shard.data, shard.size);
+  for (std::size_t i = 0; i < shards.size(); ++i) {
+    bool duplicate = false;
+    for (std::size_t j = 0; j < i; ++j) {
+      if (shards[j].data == shards[i].data &&
+          shards[j].size == shards[i].size) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate)
+      platform::ReleaseMappedPages(shards[i].data, shards[i].size);
   }
   return m;
 }

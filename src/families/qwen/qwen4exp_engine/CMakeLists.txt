@@ -4,7 +4,10 @@
 add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
-  continuation_layout.cpp)
+  continuation_layout.cpp
+  weight_source.cpp)
+set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
+  POSITION_INDEPENDENT_CODE ON)
 target_include_directories(gufo_qwen_qwen4exp_engine_host PUBLIC
   ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_engine_host PUBLIC
@@ -39,7 +42,6 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   rocm/executor_passes.cpp
   rocm/stages.cpp
   runner.cpp
-  weight_source.cpp
   ${QWEN4EXP_ENGINE_HIP_SOURCES})
 set_source_files_properties(${QWEN4EXP_ENGINE_HIP_SOURCES}
   TARGET_DIRECTORY gufo_qwen_qwen4exp_engine
