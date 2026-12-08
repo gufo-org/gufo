@@ -159,10 +159,13 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
             static_cast<std::uint32_t>(prop.multiProcessorCount);
       }
 
-      // Normalize architecture to gfx1151
+      // Normalize architecture to gfx1151 or gfx1150 (Strix Point).
       const std::string_view raw_view(prop.gcnArchName);
-      if (raw_view.find("gfx1151") != std::string_view::npos) {
-        inv.gpu.architecture = "gfx1151";
+      if (raw_view.find("gfx1151") != std::string_view::npos ||
+          raw_view.find("gfx1150") != std::string_view::npos) {
+        inv.gpu.architecture =
+            raw_view.find("gfx1151") != std::string_view::npos ? "gfx1151"
+                                                               : "gfx1150";
         inv.gpu.availability = "available";
       } else {
         inv.gpu.architecture = prop.gcnArchName;

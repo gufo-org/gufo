@@ -1,8 +1,8 @@
 # Install
 
-Gufo runs on Linux x86-64 with an AMD Strix Halo GPU (`gfx1151`). This page
-covers the container, the Debian package, Nix, a build from source and the
-Windows ZIP.
+Gufo runs on Linux x86-64 with an AMD Strix Halo (`gfx1151`) or Strix Point
+(`gfx1150`) GPU. This page covers the container, the Debian package, Nix, a
+build from source and the Windows ZIP.
 
 ## Prepare the host
 
@@ -127,8 +127,8 @@ extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCt
 
 ## Build from source
 
-From a checkout, `nix build` gives `./result/bin/gufo` with the pinned
-toolchain: GCC 16.2 and ROCm 10.1.0. Without Nix, install these first:
+From a checkout, `nix build` gives `./result/bin/gufo` with GCC 16.2 and ROCm 10.1.0.
+Source builds default to `gfx1151`; set `-DCMAKE_HIP_ARCHITECTURES=gfx1150` for Strix Point. Without Nix:
 
 | Dependency | Used for |
 | --- | --- |
