@@ -1336,6 +1336,9 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
     Session& session = *share.session;
     if (!session.BeginBatchPrefill(error_msg))
       return false;
+    // As in Sync, the context stays invalid until the rows join it: a failure
+    // below can leave its recurrent state and draft block partly advanced.
+    session.valid_ = false;
     if (exec.DynamicYarn() &&
         !exec.SetYarnFactor(
             *session.session_,
