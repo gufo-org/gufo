@@ -1618,8 +1618,9 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
     const auto& item = items[i];
     auto& session = *item.session;
     const auto n = static_cast<std::uint32_t>(item.tokens.size());
-    if (session.Cancelled())
-      return Fail(error, "prefill batch has a cancelled session");
+    // A cancelled share still takes its rows: failing here would fail every
+    // peer in the pass, while the scheduler completes the cancelled request
+    // after it, as DecodeBatch leaves a cancelled peer to its caller.
     if (!EnsureKv(session, session.position_ + n, 0, error) ||
         !MaterializeGdn(session, error))
       return false;
