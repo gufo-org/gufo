@@ -31,6 +31,13 @@ against them.
   keep the old fallback, so existing extensions work unchanged (#1047).
 - **Hook contracts.** Document what a hook returns outside the serve cache, for
   example `prefill_prompt_end() == 0` (#1069).
+- **Collisions with open PRs.** Sibling PRs can claim the same C ABI
+  operation number, struct position or record name. Check open PRs that touch
+  the same headers, and say which one renumbers.
+- **Record quality.** The record carries the same sections as its siblings
+  (what changed, additive or breaking, migration). It warns when a field lands
+  between existing members, because positional initialization shifts
+  silently. Records are immutable, so fix them before merge.
 - **A user in the same stack.** A new API lands with or after its first user.
   State the merge order of stacked PRs, as #1039 did after #1042.
 - **One surface per concern.** No second decoder or reader beside an existing
