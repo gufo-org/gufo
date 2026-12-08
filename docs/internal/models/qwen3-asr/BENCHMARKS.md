@@ -61,10 +61,10 @@ The text equals main's.
 `gufo transcribe --live` on the 10 s clip in 100 ms pieces (three runs): the
 slowest piece adds 235-237 ms, `Finish` takes 153-154 ms, and the text equals
 the offline transcript. Pieces of a long stream end where `SplitAudio` cuts a
-file. The final pass verifies the last hypothesis as drafts with a prefill
-GEMM, so a near tie can still resolve differently than offline decoding (seen
-with a forced German translation of the English test clip). NPU execution
-remains serialized.
+file. The final pass verifies the last hypothesis as drafts with a transformer prefill
+GEMM (and batched decode GEMV for `lm_head`), so a near tie can still resolve
+differently than offline decoding (seen with a forced German translation of the
+English test clip). NPU execution remains serialized.
 
 ## Profile and reproduction
 

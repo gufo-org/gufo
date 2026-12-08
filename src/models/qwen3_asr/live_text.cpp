@@ -27,7 +27,16 @@ bool IsStandaloneCharacter(std::string_view text, std::size_t at) {
     return false;  // ASCII and two-byte sequences stay below U+0800.
   }
   if (lead >= 0xF0U) {
-    return lead == 0xF0U;  // Planes 1-3: the CJK extension planes and more.
+    if (lead > 0xF4U || at + 3U >= text.size()) {
+      return false;
+    }
+    const std::uint32_t point =
+        ((lead & 0x07U) << 18U) |
+        ((static_cast<unsigned char>(text[at + 1U]) & 0x3FU) << 12U) |
+        ((static_cast<unsigned char>(text[at + 2U]) & 0x3FU) << 6U) |
+        (static_cast<unsigned char>(text[at + 3U]) & 0x3FU);
+    return (point >= 0x20000U && point <= 0x2FA1FU) ||  // CJK Ext B-F + Compat
+           (point >= 0x30000U && point <= 0x323AFU);    // CJK Ext G-I
   }
   if (at + 2U >= text.size()) {
     return false;

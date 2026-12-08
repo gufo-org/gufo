@@ -104,10 +104,12 @@ public:
   [[nodiscard]] bool ReserveDecodeSlot(std::size_t slot,
                                        std::string* error = nullptr);
 
-  /// Frees the KV caches of extra batch slots (`slot >= 1`) and the batched
-  /// logits once the worker goes idle, so steady-state device memory matches
-  /// C == 1.
-  void ReleaseExtraSlots();
+  /// Frees the KV caches of extra batch slots (`slot >= 1`), and optionally the
+  /// batched logits buffer once the worker goes idle, so steady-state device
+  /// memory matches C == 1. Passing `release_batched_logits = false` keeps the
+  /// small batched logits scratch across live-session pushes to avoid per-step
+  /// reallocations while a live stream is active.
+  void ReleaseExtraSlots(bool release_batched_logits = true);
 
   [[nodiscard]] std::size_t VocabSize() const noexcept;
 

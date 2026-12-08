@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -206,6 +207,8 @@ int main() {
               (i % 2 == 0 ? result.generated_ids : expected_ctx_ids),
           "8-way concurrent batching must preserve exact token IDs");
   }
+  Check(runtime->PeakDecodeBatchSize() > 1U,
+        "8-way concurrent batching must execute batched decode steps (B > 1)");
 
   // Idle-release + mid-decode KV copy-on-growth parity: wait briefly so the
   // worker frees extra slots on idle, then run two concurrent requests of the
@@ -293,6 +296,60 @@ int main() {
         "a forced language changes the text");
   Check(stream(mono, mono.size(), "de") != result.text,
         "a live stream decodes in the requested language");
+
+  // Live max_new_tokens option limits each live piece's output budget.
+  {
+    auto capped = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate, .max_new_tokens = 8U}, &error);
+    Check(capped != nullptr, "create capped live transcription: " + error);
+    Check(capped->Push(
+              mono, [](std::string_view) { return true; }, &error) &&
+              capped->Finish([](std::string_view) { return true; }, &error),
+          "capped live stream runs cleanly: " + error);
+    Check(!capped->text().empty() && capped->text().size() < result.text.size(),
+          "live max_new_tokens must bound generated output");
+  }
+
+  // Live cancellation aborts promptly and leaves the runtime healthy.
+  {
+    std::atomic<bool> cancel_flag{true};
+    auto cancelled_live = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate,
+         .is_cancelled = [&] { return cancel_flag.load(); }},
+        &error);
+    Check(cancelled_live != nullptr, "create cancellable live session");
+    std::string cancel_error;
+    Check(!cancelled_live->Push(
+              mono, [](std::string_view) { return true; }, &cancel_error),
+          "cancelled live session must abort Push");
+    qwen3_asr::TranscriptionResult after_live_cancel;
+    Check(runtime->Transcribe({.wav = wav, .max_new_tokens = 128}, {},
+                              &after_live_cancel, &error) &&
+              after_live_cancel.generated_ids == result.generated_ids,
+          "runtime remains healthy after live cancellation");
+  }
+
+  // Open live sessions are bounded by kMaxLiveSessions and released on close.
+  {
+    std::vector<std::unique_ptr<gufo::ext::LiveTranscription>> sessions;
+    sessions.reserve(qwen3_asr_hip::TranscriptionHipRuntime::kMaxLiveSessions);
+    for (std::size_t i = 0U;
+         i < qwen3_asr_hip::TranscriptionHipRuntime::kMaxLiveSessions; ++i) {
+      auto session = runtime->CreateLiveTranscription(
+          {.rate = qwen3_asr::kAudioSampleRate}, &error);
+      Check(session != nullptr, "open live session within cap: " + error);
+      sessions.push_back(std::move(session));
+    }
+    std::string cap_error;
+    Check(runtime->CreateLiveTranscription(
+              {.rate = qwen3_asr::kAudioSampleRate}, &cap_error) == nullptr,
+          "opening beyond kMaxLiveSessions must fail");
+    sessions.pop_back();
+    auto reopened = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate}, &error);
+    Check(reopened != nullptr,
+          "closing a live session must release its slot: " + error);
+  }
 
   std::cout << "PASS qwen3_asr_transcription_hip_test"
             << " total_ms=" << result.timings.total_ms

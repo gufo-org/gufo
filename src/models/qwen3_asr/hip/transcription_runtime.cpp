@@ -44,6 +44,7 @@ constexpr std::uint32_t kEndOfTextToken = 151643;
 constexpr std::uint32_t kImEndToken = 151645;
 constexpr std::size_t kLiveMinInitialSamples16k = 8000U;
 constexpr std::size_t kLiveStepSamples16k = 9600U;
+constexpr std::size_t kMaxQueuedAudioBytes = 256U << 20U;
 
 bool IsStopToken(std::uint32_t token) {
   return token == kEndOfTextToken || token == kImEndToken;
@@ -143,7 +144,8 @@ struct ChunkJob {
 }  // namespace
 
 struct TranscriptionHipRuntime::Impl {
-  Impl(std::string model_root, std::size_t token_capacity, bool use_npu) {
+  Impl(std::string model_root, std::size_t token_capacity, bool use_npu)
+      : frontend_gate(use_npu ? 2U : 4U) {
     if (token_capacity < 32U) {
       throw std::invalid_argument(
           "Qwen3-ASR context capacity must be at least 32 tokens");
@@ -204,6 +206,91 @@ struct TranscriptionHipRuntime::Impl {
       }
       worker_cv.notify_all();
       worker_thread.join();
+    }
+  }
+
+  /// RAII reservation against `kMaxQueuedAudioBytes` so concurrent queued
+  /// waveforms and pending mel buffers cannot grow without bound. A single
+  /// lone caller (`current == 0`) is always admitted so valid large recordings
+  /// never fail on their own.
+  class AudioMemoryLease {
+  public:
+    AudioMemoryLease() = default;
+    AudioMemoryLease(Impl* owner, std::size_t bytes)
+        : owner_(owner), bytes_(bytes) {}
+    ~AudioMemoryLease() { Release(); }
+    AudioMemoryLease(const AudioMemoryLease&) = delete;
+    AudioMemoryLease& operator=(const AudioMemoryLease&) = delete;
+    AudioMemoryLease(AudioMemoryLease&& other) noexcept
+        : owner_(std::exchange(other.owner_, nullptr)),
+          bytes_(std::exchange(other.bytes_, 0U)) {}
+    AudioMemoryLease& operator=(AudioMemoryLease&& other) noexcept {
+      if (this != &other) {
+        Release();
+        owner_ = std::exchange(other.owner_, nullptr);
+        bytes_ = std::exchange(other.bytes_, 0U);
+      }
+      return *this;
+    }
+
+  private:
+    void Release() noexcept {
+      if (owner_ != nullptr && bytes_ != 0U) {
+        owner_->queued_audio_bytes.fetch_sub(bytes_, std::memory_order_acq_rel);
+        owner_ = nullptr;
+        bytes_ = 0U;
+      }
+    }
+
+    Impl* owner_{nullptr};
+    std::size_t bytes_{0U};
+  };
+
+  AudioMemoryLease ReserveAudioMemory(std::size_t bytes) {
+    if (bytes == 0U) {
+      return {};
+    }
+    std::size_t current = queued_audio_bytes.load(std::memory_order_acquire);
+    for (;;) {
+      if (current != 0U && (bytes > kMaxQueuedAudioBytes ||
+                            current > kMaxQueuedAudioBytes - bytes)) {
+        throw std::runtime_error(
+            "Qwen3-ASR queued audio memory limit exceeded");
+      }
+      if (queued_audio_bytes.compare_exchange_weak(current, current + bytes,
+                                                   std::memory_order_acq_rel,
+                                                   std::memory_order_acquire)) {
+        return AudioMemoryLease(this, bytes);
+      }
+    }
+  }
+
+  bool TryAcquireLiveSession() noexcept {
+    std::size_t current = active_live_sessions.load(std::memory_order_acquire);
+    while (current < TranscriptionHipRuntime::kMaxLiveSessions) {
+      if (active_live_sessions.compare_exchange_weak(
+              current, current + 1U, std::memory_order_acq_rel,
+              std::memory_order_acquire)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void ReleaseLiveSession() noexcept {
+    const std::size_t prev =
+        active_live_sessions.fetch_sub(1U, std::memory_order_acq_rel);
+    if (prev == 1U) {
+      worker_cv.notify_one();
+    }
+  }
+
+  void RecordDecodeBatchSize(std::size_t batch_size) noexcept {
+    std::size_t current = peak_decode_batch.load(std::memory_order_relaxed);
+    while (batch_size > current &&
+           !peak_decode_batch.compare_exchange_weak(
+               current, batch_size, std::memory_order_relaxed,
+               std::memory_order_relaxed)) {
     }
   }
 
@@ -452,7 +539,8 @@ struct TranscriptionHipRuntime::Impl {
           idle = pending_jobs.empty() && !stopping;
         }
         if (idle) {
-          text_decoder->ReleaseExtraSlots();
+          text_decoder->ReleaseExtraSlots(
+              active_live_sessions.load(std::memory_order_acquire) == 0U);
         }
       }
       {
@@ -510,6 +598,7 @@ struct TranscriptionHipRuntime::Impl {
         continue;
       }
 
+      RecordDecodeBatchSize(step_count);
       std::string step_error;
       const bool stepped = text_decoder->DecodeStepBatch(
           std::span<const std::size_t>(step_slots.data(), step_count),
@@ -609,6 +698,7 @@ struct TranscriptionHipRuntime::Impl {
       result->timings.decode_audio_ms =
           Milliseconds(decode_begin, Clock::now());
       result->audio_samples = waveform.size();
+      auto waveform_lease = ReserveAudioMemory(waveform.size() * sizeof(float));
       CheckCancellation(is_cancelled);
 
       const auto base = BuildPromptLocked(request.context, language, 1U);
@@ -776,6 +866,7 @@ struct TranscriptionHipRuntime::Impl {
             Milliseconds(decode_begin, Clock::now());
       }
       result->audio_samples = waveform.size();
+      auto waveform_lease = ReserveAudioMemory(waveform.size() * sizeof(float));
       CheckCancellation(is_cancelled);
 
       const auto base = BuildPromptLocked(request.context, language, 1U);
@@ -823,6 +914,7 @@ struct TranscriptionHipRuntime::Impl {
         auto sync = std::make_shared<WaveSync>();
         std::vector<std::shared_ptr<ChunkJob>> wave_jobs;
         wave_jobs.reserve(wave_size);
+        std::size_t wave_feature_bytes = 0U;
 
         {
           const auto admission_begin = Clock::now();
@@ -858,6 +950,7 @@ struct TranscriptionHipRuntime::Impl {
                   "Qwen3-ASR audio chunk exceeds context capacity");
             }
             result->prompt_tokens += prompt.size();
+            wave_feature_bytes += features.values.size() * sizeof(float);
             auto job = std::make_shared<ChunkJob>();
             job->features = std::move(features);
             job->prompt = std::move(prompt);
@@ -868,6 +961,7 @@ struct TranscriptionHipRuntime::Impl {
             wave_jobs.push_back(std::move(job));
           }
         }
+        auto wave_feature_lease = ReserveAudioMemory(wave_feature_bytes);
 
         const Clock::time_point wave_submitted = Clock::now();
         for (const auto& job : wave_jobs) {
@@ -1037,18 +1131,34 @@ struct TranscriptionHipRuntime::Impl {
                         const std::optional<std::string>& language,
                         std::span<const std::uint32_t> draft_ids,
                         std::size_t max_new_tokens,
+                        const CancellationCheck& is_cancelled,
                         std::vector<std::uint32_t>* generated_out,
                         std::string* error) {
     try {
-      LogMelFeatures features = ComputeLogMelFeatures(pcm16k);
-      const std::size_t expected = AudioEmbeddingTokenCount(features.frames);
-      auto prompt = BuildPromptLocked(context, language, expected);
+      CheckCancellation(is_cancelled);
+      LogMelFeatures features;
+      std::size_t expected = 0U;
+      std::vector<std::uint32_t> prompt;
+      {
+        auto admission = frontend_gate.Acquire(is_cancelled, error);
+        if (!admission) {
+          return false;
+        }
+        CheckCancellation(is_cancelled);
+        features = ComputeLogMelFeatures(pcm16k);
+        expected = AudioEmbeddingTokenCount(features.frames);
+        prompt = BuildPromptLocked(context, language, expected);
+      }
       if (prompt.size() >= maximum_context_tokens) {
         throw std::length_error(
             "Qwen3-ASR live audio chunk exceeds context capacity");
       }
       const std::size_t allowed_new =
           std::min(max_new_tokens, maximum_context_tokens - prompt.size());
+      auto feature_lease =
+          ReserveAudioMemory(features.values.size() * sizeof(float));
+      CheckCancellation(is_cancelled);
+
       auto sync = std::make_shared<WaveSync>();
       auto job = std::make_shared<ChunkJob>();
       job->features = std::move(features);
@@ -1058,10 +1168,38 @@ struct TranscriptionHipRuntime::Impl {
       job->draft_ids.assign(draft_ids.begin(), draft_ids.end());
       job->sync = sync;
       job->submitted_at = Clock::now();
-      EnqueueWave({job});
+      std::vector<std::shared_ptr<ChunkJob>> single{job};
+      EnqueueWave(single);
+      struct LiveJobGuard {
+        Impl* impl;
+        const std::vector<std::shared_ptr<ChunkJob>>* jobs;
+        bool completed{false};
+        ~LiveJobGuard() {
+          if (!completed) {
+            try {
+              impl->CancelWave(*jobs);
+            } catch (...) {
+            }
+          }
+        }
+      } guard{this, &single};
 
       std::unique_lock lock(sync->mutex);
-      sync->cv.wait(lock, [&] { return job->finished; });
+      while (!job->finished) {
+        if (is_cancelled && is_cancelled()) {
+          lock.unlock();
+          CancelWave(single);
+          SetError(error, "Qwen3-ASR live transcription cancelled");
+          return false;
+        }
+        if (is_cancelled) {
+          sync->cv.wait_for(lock, std::chrono::milliseconds(5),
+                            [&] { return job->finished; });
+        } else {
+          sync->cv.wait(lock, [&] { return job->finished; });
+        }
+      }
+      guard.completed = true;
       if (!job->ok) {
         SetError(error, job->error.empty()
                             ? "Qwen3-ASR live transcription failed"
@@ -1081,7 +1219,7 @@ struct TranscriptionHipRuntime::Impl {
   std::size_t maximum_context_tokens{0};
   Tokenizer tokenizer;
   std::mutex tokenizer_mutex;
-  core::CancellableGate frontend_gate{4};
+  core::CancellableGate frontend_gate;
   core::CancellableGate gpu_gate;
   std::unique_ptr<AudioEncoderHipRuntime> audio_encoder;
   std::unique_ptr<TextDecoderHipRuntime> text_decoder;
@@ -1091,16 +1229,42 @@ struct TranscriptionHipRuntime::Impl {
   std::condition_variable worker_cv;
   std::deque<std::shared_ptr<ChunkJob>> pending_jobs;
   bool stopping{false};
+  std::atomic<std::size_t> queued_audio_bytes{0U};
+  std::atomic<std::size_t> active_live_sessions{0U};
+  std::atomic<std::size_t> peak_decode_batch{0U};
   std::thread worker_thread;
+
+  class LiveSessionLease {
+  public:
+    LiveSessionLease() = default;
+    explicit LiveSessionLease(std::shared_ptr<Impl> runtime)
+        : runtime_(std::move(runtime)) {}
+    ~LiveSessionLease() {
+      if (runtime_ != nullptr) {
+        runtime_->ReleaseLiveSession();
+      }
+    }
+    LiveSessionLease(const LiveSessionLease&) = delete;
+    LiveSessionLease& operator=(const LiveSessionLease&) = delete;
+    LiveSessionLease(LiveSessionLease&& other) noexcept = default;
+    LiveSessionLease& operator=(LiveSessionLease&& other) noexcept = default;
+
+  private:
+    std::shared_ptr<Impl> runtime_;
+  };
 
   class LiveSession final : public ext::LiveTranscription {
   public:
-    LiveSession(std::shared_ptr<Impl> runtime, std::uint32_t sample_rate,
-                std::string context, std::optional<std::string> language)
+    LiveSession(std::shared_ptr<Impl> runtime, LiveSessionLease lease,
+                std::uint32_t sample_rate, std::string context,
+                std::optional<std::string> language, std::size_t max_new_tokens,
+                CancellationCheck is_cancelled)
         : runtime_(std::move(runtime)),
+          lease_(std::move(lease)),
           input_rate_(sample_rate),
           context_(std::move(context)),
-          language_(std::move(language)) {
+          language_(std::move(language)),
+          is_cancelled_(std::move(is_cancelled)) {
       const auto base = runtime_->BuildPromptLocked(context_, language_, 1U);
       const std::size_t overhead = base.size() - 1U;
       const std::size_t capacity = runtime_->maximum_context_tokens;
@@ -1113,8 +1277,10 @@ struct TranscriptionHipRuntime::Impl {
       }
       // A long prompt shortens the output rather than refusing the stream;
       // a piece always holds at least one second of audio.
-      max_new_tokens_ = std::min<std::size_t>(
-          {256U, capacity / 2U, capacity - overhead - one_second});
+      const std::size_t requested =
+          max_new_tokens > 0U ? max_new_tokens
+                              : std::min<std::size_t>(256U, capacity / 2U);
+      max_new_tokens_ = std::min(requested, capacity - overhead - one_second);
       const std::size_t budget = capacity - overhead - max_new_tokens_;
       // The capacity of one piece, as Transcribe computes it, so a stream is
       // cut where a recording of the same audio would be.
@@ -1127,10 +1293,16 @@ struct TranscriptionHipRuntime::Impl {
       stable_samples_16k_ = chunk_samples_16k_ - 2U * search;
     }
 
+    ~LiveSession() override { closed_->store(true, std::memory_order_release); }
+
     bool Push(std::span<const float> samples, const Text& on_text,
               std::string* error) override {
       if (finished_) {
         SetError(error, "Qwen3-ASR live transcription is already finished");
+        return false;
+      }
+      if (IsCancelled()) {
+        SetError(error, "Qwen3-ASR live transcription cancelled");
         return false;
       }
       if (samples.empty()) {
@@ -1182,6 +1354,12 @@ struct TranscriptionHipRuntime::Impl {
         return true;
       }
       finished_ = true;
+      if (IsCancelled()) {
+        raw_audio_.clear();
+        prev_draft_ids_.clear();
+        SetError(error, "Qwen3-ASR live transcription cancelled");
+        return false;
+      }
       if (raw_audio_.empty()) {
         return true;
       }
@@ -1195,6 +1373,11 @@ struct TranscriptionHipRuntime::Impl {
     const std::string& text() const override { return full_text_; }
 
   private:
+    bool IsCancelled() const {
+      return closed_->load(std::memory_order_acquire) ||
+             (is_cancelled_ && is_cancelled_());
+    }
+
     std::size_t To16k(std::size_t samples) const {
       return static_cast<std::size_t>(
           (static_cast<std::uint64_t>(samples) * kAudioSampleRate) /
@@ -1239,10 +1422,15 @@ struct TranscriptionHipRuntime::Impl {
         return true;
       }
 
+      const CancellationCheck cancel_check = [closed = closed_,
+                                              ext_cancel = is_cancelled_] {
+        return closed->load(std::memory_order_acquire) ||
+               (ext_cancel && ext_cancel());
+      };
       std::vector<std::uint32_t> generated;
       if (!runtime_->RunLiveChunkPass(pcm16k, context_, language_,
                                       prev_draft_ids_, max_new_tokens_,
-                                      &generated, error)) {
+                                      cancel_check, &generated, error)) {
         return false;
       }
 
@@ -1292,9 +1480,13 @@ struct TranscriptionHipRuntime::Impl {
     }
 
     std::shared_ptr<Impl> runtime_;
+    LiveSessionLease lease_;
     std::uint32_t input_rate_{kAudioSampleRate};
     std::string context_;
     std::optional<std::string> language_;
+    CancellationCheck is_cancelled_;
+    std::shared_ptr<std::atomic<bool>> closed_{
+        std::make_shared<std::atomic<bool>>(false)};
     std::size_t max_new_tokens_{256U};
     std::size_t chunk_samples_16k_{kAudioSampleRate * 20U};
     std::size_t stable_samples_16k_{kAudioSampleRate * 10U};
@@ -1347,15 +1539,27 @@ TranscriptionHipRuntime::CreateLiveTranscription(
     SetError(error, "Qwen3-ASR live sample rate must be 1 to 192000 Hz");
     return nullptr;
   }
+  if (!impl_->TryAcquireLiveSession()) {
+    SetError(error, "Qwen3-ASR live transcription session limit reached");
+    return nullptr;
+  }
+  Impl::LiveSessionLease lease(impl_);
   try {
     auto language =
         NormalizeLanguage(options.language, impl_->config.supported_languages);
     return std::make_unique<Impl::LiveSession>(
-        impl_, options.rate, options.context, std::move(language));
+        impl_, std::move(lease), options.rate, options.context,
+        std::move(language), options.max_new_tokens, options.is_cancelled);
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     return nullptr;
   }
+}
+
+std::size_t TranscriptionHipRuntime::PeakDecodeBatchSize() const noexcept {
+  return impl_ != nullptr
+             ? impl_->peak_decode_batch.load(std::memory_order_relaxed)
+             : 0U;
 }
 
 }  // namespace gufo::models::qwen3_asr::hip
@@ -1403,6 +1607,10 @@ TranscriptionHipRuntime::CreateLiveTranscription(
     *error = "Qwen3-ASR native transcription requires a HIP build";
   }
   return nullptr;
+}
+
+std::size_t TranscriptionHipRuntime::PeakDecodeBatchSize() const noexcept {
+  return 0U;
 }
 
 }  // namespace gufo::models::qwen3_asr::hip

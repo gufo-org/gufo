@@ -265,7 +265,9 @@ bool IsStopToken(std::uint32_t token) {
   return token == kEndOfTextToken || token == kImEndToken;
 }
 
-constexpr std::size_t kMaxVerifyLogitBatch = 64U;
+static_assert(kTextMaxBatchSlots == TextDecoderHipRuntime::kMaxBatchSlots,
+              "TextDecoderHipRuntime and text_ops batch limits must match");
+
 constexpr std::uint32_t kMaxGraphSharedTokens = 15360U;
 
 constexpr std::size_t kMinExtraSlotCapacity = 128U;
@@ -670,8 +672,8 @@ struct TextDecoderHipRuntime::Impl {
     extra.capacity = new_cap;
   }
 
-  void ReleaseExtraSlotsImpl() {
-    bool any = batched_logits_rows != 0U;
+  void ReleaseExtraSlotsImpl(bool release_batched_logits) {
+    bool any = release_batched_logits && batched_logits_rows != 0U;
     for (const auto& extra : extra_slots) {
       if (extra.capacity != 0U) {
         any = true;
@@ -689,8 +691,10 @@ struct TextDecoderHipRuntime::Impl {
     for (std::size_t s = 1U; s < kMaxBatchSlots; ++s) {
       slot_cache_tokens[s] = 0U;
     }
-    batched_logits.Reset(0U);
-    batched_logits_rows = 0U;
+    if (release_batched_logits) {
+      batched_logits.Reset(0U);
+      batched_logits_rows = 0U;
+    }
   }
 
   float* SlotKeyCache(std::size_t slot) const noexcept {
@@ -853,6 +857,7 @@ struct TextDecoderHipRuntime::Impl {
     const TextConfig& config = model.config.text;
     if (hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal) !=
         hipSuccess) {
+      decode_graphs.emplace(shared_capacity, nullptr);
       return nullptr;
     }
     bool ok = true;
@@ -965,6 +970,7 @@ struct TextDecoderHipRuntime::Impl {
       if (graph != nullptr) {
         (void)hipGraphDestroy(graph);
       }
+      decode_graphs.emplace(shared_capacity, nullptr);
       return nullptr;
     }
     hipGraphExec_t exec = nullptr;
@@ -972,6 +978,7 @@ struct TextDecoderHipRuntime::Impl {
         hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0);
     (void)hipGraphDestroy(graph);
     if (inst_status != hipSuccess || exec == nullptr) {
+      decode_graphs.emplace(shared_capacity, nullptr);
       return nullptr;
     }
     decode_graphs.emplace(shared_capacity, exec);
@@ -1068,51 +1075,33 @@ struct TextDecoderHipRuntime::Impl {
                   audio_tokens, hipMemcpyDeviceToDevice);
     RunTransformerLayersSlot(slot, total_tokens, 0U, nullptr);
 
+    // Project verification logits in chunks of up to kMaxBatchSlots through the
+    // exact batched decode GEMV rather than padded hipBLASLt GEMM, so lm_head
+    // uses the same left-to-right accumulation order as greedy decode and peak
+    // scratch stays bounded to kMaxBatchSlots rows (~4.9 MiB).
     const std::size_t verify_count = valid_draft + 1U;
-    std::size_t max_chunk = std::min(verify_count, kMaxVerifyLogitBatch);
-    if (max_chunk > kMaxBatchSlots) {
-      std::size_t bucket = 16U;
-      while (bucket < max_chunk && bucket < kMaxVerifyLogitBatch) {
-        bucket *= 2U;
-      }
-      max_chunk = std::min(bucket, kMaxVerifyLogitBatch);
+    const std::size_t max_chunk = std::min(verify_count, kMaxBatchSlots);
+    if (max_chunk > 1U) {
+      EnsureBatchedLogits(max_chunk);
     }
-    EnsureBatchedLogits(max_chunk);
     EnsureVerifyTokens(verify_count);
 
     for (std::size_t offset = 0U; offset < verify_count;
-         offset += kMaxVerifyLogitBatch) {
+         offset += kMaxBatchSlots) {
       if (cancellation && cancellation()) {
         throw std::runtime_error("Qwen3-ASR generation cancelled");
       }
-      const std::size_t chunk =
-          std::min(kMaxVerifyLogitBatch, verify_count - offset);
+      const std::size_t chunk = std::min(kMaxBatchSlots, verify_count - offset);
       const std::size_t row_start = prompt_ids.size() - 1U + offset;
       const auto* rows_in =
           bfloat16_scratch.get() + (row_start * config.hidden_size);
-      const GemmProjection lm_proj{.weights = lm_head,
-                                   .output = batched_logits.get(),
-                                   .rows = config.vocab_size};
-      if (chunk <= kMaxBatchSlots) {
-        GemmFusedBatchedDecode(&lm_proj, 1U, rows_in, chunk,
-                               config.hidden_size);
-      } else {
-        std::size_t launch_rows = chunk;
-        for (const std::size_t bucket :
-             {std::size_t{16U}, std::size_t{32U}, kMaxVerifyLogitBatch}) {
-          if (bucket >= chunk && row_start + bucket <= maximum_tokens &&
-              bucket <= batched_logits_rows) {
-            launch_rows = bucket;
-            break;
-          }
-        }
-        Gemm(lm_head, rows_in, batched_logits.get(), launch_rows,
-             config.vocab_size, config.hidden_size);
-      }
-      LaunchTextRoundBfloat16(batched_logits.get(), chunk * config.vocab_size,
-                              stream);
+      float* out_logits = chunk == 1U ? logits.get() : batched_logits.get();
+      const GemmProjection lm_proj{
+          .weights = lm_head, .output = out_logits, .rows = config.vocab_size};
+      GemmFusedBatchedDecode(&lm_proj, 1U, rows_in, chunk, config.hidden_size);
+      LaunchTextRoundBfloat16(out_logits, chunk * config.vocab_size, stream);
       for (std::size_t row = 0U; row < chunk; ++row) {
-        LaunchTextArgmax(batched_logits.get() + (row * config.vocab_size),
+        LaunchTextArgmax(out_logits + (row * config.vocab_size),
                          verify_tokens.get() + offset + row, config.vocab_size,
                          argmax_scratch.get(), stream);
       }
@@ -1668,8 +1657,8 @@ bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t slot,
   }
 }
 
-void TextDecoderHipRuntime::ReleaseExtraSlots() {
-  impl_->ReleaseExtraSlotsImpl();
+void TextDecoderHipRuntime::ReleaseExtraSlots(bool release_batched_logits) {
+  impl_->ReleaseExtraSlotsImpl(release_batched_logits);
 }
 
 std::size_t TextDecoderHipRuntime::VocabSize() const noexcept {
@@ -1759,7 +1748,7 @@ bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t, std::string* error) {
   return false;
 }
 
-void TextDecoderHipRuntime::ReleaseExtraSlots() {}
+void TextDecoderHipRuntime::ReleaseExtraSlots(bool) {}
 
 std::size_t TextDecoderHipRuntime::VocabSize() const noexcept {
   return 0U;

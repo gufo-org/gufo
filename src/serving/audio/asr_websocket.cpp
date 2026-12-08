@@ -143,7 +143,9 @@ GufoRealtimeTranscriptionHost Callbacks(Host* host) {
                          .CreateLiveTranscription(
                              {.rate = 24000,
                               .language = lang.empty() ? std::nullopt
-                                                       : std::optional(lang)},
+                                                       : std::optional(lang),
+                              .is_cancelled =
+                                  [&host] { return host.socket.cancelled(); }},
                              failure)
                          .release();
               return live ? Transcript{""} : Transcript{};

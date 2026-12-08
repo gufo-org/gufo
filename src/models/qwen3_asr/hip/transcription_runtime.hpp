@@ -13,6 +13,8 @@ namespace gufo::models::qwen3_asr::hip {
 /// End-to-end native HIP transcription for Qwen3-ASR-1.7B.
 class TranscriptionHipRuntime {
 public:
+  static constexpr std::size_t kMaxLiveSessions = 16U;
+
   ~TranscriptionHipRuntime();
 
   TranscriptionHipRuntime(const TranscriptionHipRuntime&) = delete;
@@ -34,6 +36,9 @@ public:
   [[nodiscard]] std::unique_ptr<ext::LiveTranscription> CreateLiveTranscription(
       const ext::LiveTranscriptionOptions& options,
       std::string* error = nullptr);
+
+  /// Largest decode batch size executed by the GPU worker on this runtime.
+  [[nodiscard]] std::size_t PeakDecodeBatchSize() const noexcept;
 
 private:
   struct Impl;

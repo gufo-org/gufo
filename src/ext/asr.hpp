@@ -82,6 +82,11 @@ struct LiveTranscriptionOptions {
   std::optional<std::string> language{};
   /// As TranscriptionRequest::context.
   std::string context{};
+  /// Maximum generated tokens per live audio piece; zero uses the runner's
+  /// default budget.
+  std::size_t max_new_tokens{0};
+  /// Optional cancellation predicate polled while a live pass waits or decodes.
+  CancellationCheck is_cancelled{};
 };
 
 /// One spoken conversation with a model that hears and speaks. User audio

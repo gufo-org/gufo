@@ -53,6 +53,11 @@ void CheckLiveText() {
        "\uc800\ub294 \ud559\uc0dd\uc785\ub2c8\ub2e4 \uadf8\ub9ac\uace0"},
       // Accented Latin words stay whole words.
       {"caf\u00e9 ol", "cafe olive oil", "caf\u00e9 ol oil"},
+      // Plane-2 CJK Extension B counts per character, while Plane-1 non-CJK
+      // symbols stay grouped with their word.
+      {"\U00020000\U00020001", "\U00020000\U00020002\U00020003",
+       "\U00020000\U00020001\U00020003"},
+      {"go\U0001F600", "run\U0001F600 fast", "go\U0001F600 fast"},
       // The final text is shorter than what was sent.
       {"Hello there", "Hello", "Hello there"},
   };
