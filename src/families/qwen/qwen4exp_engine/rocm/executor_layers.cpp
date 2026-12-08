@@ -1526,9 +1526,15 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
     RouterTopK(s_.router, c.num_experts + 1, s_.ids, s_.weights, n_tokens,
                c.num_experts, used, stream_);
   }
+  // Keep the counts fresh on device for EVERY pass: narrow passes never
+  // download them, but extension stages (CompactRoutes) still build their
+  // padded bucket maps from s_.expert_counts there. Left at the last wide
+  // pass's values, a stale sum can push pad_total past the map carve and
+  // RoutedPadBoundsKernel's padding blank would write -1 sentinels outside
+  // the maps into adjacent state. The download contract below is unchanged.
+  ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
+               stream_);
   if (ExpertMatrixRows(n_tokens)) {
-    ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
-                 stream_);
     counts_tokens_ = n_tokens;
     if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
                               c.num_experts * sizeof(std::uint32_t),
