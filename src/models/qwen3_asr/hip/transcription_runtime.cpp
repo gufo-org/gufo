@@ -1103,21 +1103,22 @@ struct TranscriptionHipRuntime::Impl {
           language_(std::move(language)) {
       const auto base = runtime_->BuildPromptLocked(context_, language_, 1U);
       const std::size_t overhead = base.size() - 1U;
-      max_new_tokens_ =
-          std::min<std::size_t>(256U, runtime_->maximum_context_tokens / 2U);
-      if (runtime_->maximum_context_tokens <= overhead + max_new_tokens_) {
-        throw std::length_error("Qwen3-ASR context and output exceed capacity");
+      const std::size_t capacity = runtime_->maximum_context_tokens;
+      const std::size_t one_second =
+          AudioEmbeddingTokenCount(kAudioSampleRate / kAudioHopLength);
+      if (capacity <= overhead + one_second) {
+        throw std::length_error(
+            "Qwen3-ASR context capacity leaves no room for one second of live "
+            "audio after the prompt");
       }
-      const std::size_t budget =
-          runtime_->maximum_context_tokens - overhead - max_new_tokens_;
+      // A long prompt shortens the output rather than refusing the stream;
+      // a piece always holds at least one second of audio.
+      max_new_tokens_ = std::min<std::size_t>(
+          {256U, capacity / 2U, capacity - overhead - one_second});
+      const std::size_t budget = capacity - overhead - max_new_tokens_;
       // The capacity of one piece, as Transcribe computes it, so a stream is
       // cut where a recording of the same audio would be.
       chunk_samples_16k_ = AudioSamplesForTokenBudget(budget);
-      if (chunk_samples_16k_ < kAudioSampleRate) {
-        throw std::length_error(
-            "Qwen3-ASR context is too small for live transcription: a piece "
-            "must hold at least one second of audio");
-      }
       // SplitAudio cuts within the last 2 * search samples of a piece. Text
       // of audio there may belong to the next piece, so it is sent only once
       // the piece is cut; earlier text is sent as soon as it is stable.
