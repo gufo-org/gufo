@@ -2055,9 +2055,11 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
 
   std::vector<TextRunnerPrefill> prefills;
   prefills.reserve(requests.size());
+  std::vector<char> reusable(requests.size());
   for (std::size_t index = 0; index < requests.size(); ++index) {
     auto& impl = *requests[index]->impl_;
     impl.CapturePromptSnapshot();
+    reusable[index] = impl.state_reusable;
     impl.state_reusable = false;
     const std::size_t remaining = impl.prompt.size() - impl.prefill_offset;
     impl.lease->PreparePrefill(std::min(remaining, chunks[index]));
@@ -2077,7 +2079,15 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
         prefill.state.get().SetPrefillPromptEnd(0);
     }
   } clear_prompt_end{prefills};
-  auto steps = impl_->validated.runner->PrefillBatch(prefills);
+  std::vector<TextPrefillStep> steps;
+  try {
+    steps = impl_->validated.runner->PrefillBatch(prefills);
+  } catch (const std::invalid_argument&) {
+    // Nothing was fed: every state is where it was, and as reusable.
+    for (std::size_t index = 0; index < requests.size(); ++index)
+      requests[index]->impl_->state_reusable = reusable[index] != 0;
+    throw;
+  }
   if (steps.size() != requests.size())
     throw std::runtime_error(
         "text runner returned an invalid prefill batch size");
