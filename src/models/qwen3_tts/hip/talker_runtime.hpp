@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -159,6 +160,50 @@ public:
       TalkerGenerationOutput* output, std::string* error = nullptr,
       const std::function<bool(const TalkerGenerationOutput&)>& on_codes = {})
       override;
+
+  static constexpr std::size_t kMaxBatchSlots = 8;
+
+  [[nodiscard]] std::size_t TalkerVocabSize() const noexcept;
+  [[nodiscard]] std::size_t TalkerHiddenSize() const noexcept;
+  [[nodiscard]] std::size_t TalkerCodeGroups() const noexcept;
+  [[nodiscard]] std::uint32_t TalkerEosTokenId() const noexcept;
+
+  /// Prefills one request into an independent KV slot (0..kMaxBatchSlots-1).
+  /// Slot 0 aliases the primary KV cache; higher slots allocate lazily up to
+  /// `needed_tokens` (clamped to the runtime's maximum token capacity).
+  [[nodiscard]] bool PrefillSlot(std::size_t slot,
+                                 std::span<const float> input_embeddings,
+                                 std::size_t tokens, std::size_t needed_tokens,
+                                 TalkerPrefillOutput* output,
+                                 std::string* error = nullptr);
+
+  /// Selects the next first-codebook token for one slot using its own history,
+  /// sampling parameters, and RNG state.
+  [[nodiscard]] std::uint32_t SelectMainToken(
+      std::span<const float> logits,
+      std::span<const std::uint8_t> generated_first_codes, std::size_t step,
+      const SamplingOptions& sampling, std::mt19937* rng);
+
+  /// Runs the 15-step code predictor in lockstep across all active slots,
+  /// sharing one weight pass per layer while keeping each slot's KV, sampling
+  /// parameters, and RNG strictly independent and bit-identical to B == 1.
+  [[nodiscard]] bool PredictCodeFramesBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::span<const float>> talker_hiddens,
+      std::span<const std::uint32_t> first_codes,
+      std::span<const SamplingOptions> samplings,
+      std::span<std::mt19937* const> rngs,
+      std::vector<std::vector<std::uint32_t>>* frames_out,
+      std::string* error = nullptr);
+
+  /// Advances the 28-layer talker by one codec frame across all active slots,
+  /// sharing one weight pass per layer while keeping each slot's KV cache and
+  /// floating-point reduction order bit-identical to B == 1.
+  [[nodiscard]] bool DecodeCodeFramesBatch(
+      std::span<const std::size_t> slots,
+      std::span<const std::span<const std::uint32_t>> frames,
+      std::span<const std::span<const float>> text_embeddings,
+      std::vector<TalkerPrefillOutput>* outputs, std::string* error = nullptr);
 
 private:
   struct Impl;

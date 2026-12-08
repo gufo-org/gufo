@@ -1,3 +1,5 @@
+#include <array>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -5,6 +7,8 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <thread>
+#include <vector>
 
 #include "src/models/qwen3_tts/hip/synthesis_runtime.hpp"
 
@@ -102,11 +106,118 @@ int main(int argc, char** argv) {
   assert(!streamed.codes.empty());
   assert(runtime->Generate(request, {}, &replay, &error));
   assert(replay.codes == buffered.codes && replay.samples == buffered.samples);
+
+  // Continuous-batching parity: run 8 diverse concurrent requests (mixed
+  // texts, seeds, frame limits, buffered + streamed, with staggered arrival)
+  // plus 1 mid-stream cancel (9 threads across 8 slots to exercise dynamic
+  // admission and every GEMV batch size 1..8) and verify every surviving
+  // request matches its standalone C=1 output bit-for-bit.
+  constexpr std::size_t kBatchCount = 8;
+  std::array<tts::SynthesisRequest, kBatchCount> batch_reqs{
+      request, request, request, request, request, request, request, request};
+  batch_reqs[0].sampling.seed = 42;
+  batch_reqs[0].max_new_tokens = 24;
+  batch_reqs[1].text =
+      "Good morning from the valley, your service window is confirmed.";
+  batch_reqs[1].sampling.seed = 101;
+  batch_reqs[1].max_new_tokens = 18;
+  batch_reqs[2].text =
+      "Let me check our schedule right away for Friday afternoon.";
+  batch_reqs[2].sampling.seed = 202;
+  batch_reqs[2].max_new_tokens = 28;
+  batch_reqs[3].text = "Thanks for calling, we will see you soon.";
+  batch_reqs[3].sampling.seed = 303;
+  batch_reqs[3].max_new_tokens = 14;
+  batch_reqs[4].text =
+      "The boats are still resting beside the old wooden pier.";
+  batch_reqs[4].sampling.seed = 404;
+  batch_reqs[4].max_new_tokens = 20;
+  batch_reqs[5].text = "Speak gently, with quiet confidence and a warm tone.";
+  batch_reqs[5].sampling.seed = 505;
+  batch_reqs[5].max_new_tokens = 16;
+  batch_reqs[6].text = "The town is slowly waking to another bright morning.";
+  batch_reqs[6].sampling.seed = 606;
+  batch_reqs[6].max_new_tokens = 22;
+  batch_reqs[7].text = "We will walk along the shore and listen to the waves.";
+  batch_reqs[7].sampling.seed = 707;
+  batch_reqs[7].max_new_tokens = 15;
+
+  std::array<tts::SynthesisResult, kBatchCount> c1_refs;
+  for (std::size_t i = 0; i < kBatchCount; ++i) {
+    assert(runtime->Generate(batch_reqs[i], {}, &c1_refs[i], &error));
+    assert(!c1_refs[i].codes.empty() && !c1_refs[i].samples.empty());
+  }
+
+  std::array<tts::SynthesisResult, kBatchCount> c8_results;
+  std::array<std::vector<float>, kBatchCount> c8_stream_pcm;
+  std::array<std::string, kBatchCount> c8_errors;
+  std::array<bool, kBatchCount> c8_ok{};
+  // Requests 2 and 6 exercise concurrent streaming alongside buffered peers.
+  for (const std::size_t stream_idx : {std::size_t{2}, std::size_t{6}}) {
+    batch_reqs[stream_idx].on_audio =
+        [&, stream_idx](std::span<const float> audio) {
+          c8_stream_pcm[stream_idx].insert(c8_stream_pcm[stream_idx].end(),
+                                           audio.begin(), audio.end());
+          return true;
+        };
+  }
+  tts::SynthesisRequest cancelled_req = request;
+  cancelled_req.sampling.seed = 808;
+  cancelled_req.max_new_tokens = 48;
+  cancelled_req.on_audio = [](std::span<const float>) { return false; };
+  tts::SynthesisResult cancelled_res;
+  std::string cancelled_err;
+  bool cancelled_ok = true;
+
+  const auto c8_start = std::chrono::steady_clock::now();
+  std::vector<std::thread> threads;
+  threads.reserve(kBatchCount + 1);
+  for (std::size_t i = 0; i < kBatchCount; ++i) {
+    threads.emplace_back([&, i] {
+      if (i >= 5) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+      }
+      c8_ok[i] =
+          runtime->Generate(batch_reqs[i], {}, &c8_results[i], &c8_errors[i]);
+    });
+  }
+  threads.emplace_back([&] {
+    cancelled_ok =
+        runtime->Generate(cancelled_req, {}, &cancelled_res, &cancelled_err);
+  });
+  for (auto& t : threads) {
+    t.join();
+  }
+  const double c8_ms = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - c8_start)
+                           .count();
+  assert(!cancelled_ok && cancelled_res.codes.empty() &&
+         cancelled_res.samples.empty());
+  for (std::size_t i = 0; i < kBatchCount; ++i) {
+    if (!c8_ok[i]) {
+      std::cerr << "concurrent slot " << i << " failed: " << c8_errors[i]
+                << '\n';
+    }
+    assert(c8_ok[i]);
+    assert(c8_results[i].codes == c1_refs[i].codes);
+    if (i == 2 || i == 6) {
+      assert(c8_stream_pcm[i].size() == c1_refs[i].samples.size());
+      double max_diff = 0.0;
+      for (std::size_t s = 0; s < c8_stream_pcm[i].size(); ++s) {
+        max_diff = std::max(max_diff,
+                            std::abs(static_cast<double>(c8_stream_pcm[i][s]) -
+                                     c1_refs[i].samples[s]));
+      }
+      assert(max_diff < 1e-4);
+    } else {
+      assert(c8_results[i].samples == c1_refs[i].samples);
+    }
+  }
   std::cout
-      << "PASS synthesis replay/stream/cancel frames="
+      << "PASS synthesis replay/stream/cancel/batched-c8 frames="
       << buffered.codes.size() / 16 << " buffered_ms="
       << std::chrono::duration<double, std::milli>(buffered_end - start).count()
-      << " first_audio_ms=" << first_audio_ms
+      << " first_audio_ms=" << first_audio_ms << " c8_ms=" << c8_ms
       << " stream_waveform_mae=" << total_error / chunks.size()
       << " max_error=" << maximum_error << '\n';
 }

@@ -88,6 +88,22 @@ public:
       std::size_t reference_frames, SpeechDecoderOutput* output,
       std::string* error = nullptr) override;
 
+  /// Per-slot incremental decode for concurrent streaming synthesis. Slot 0
+  /// aliases the primary stream history; higher slots allocate lazily.
+  [[nodiscard]] bool DecodeIncrementalSlot(std::size_t slot,
+                                           std::span<const std::uint32_t> codes,
+                                           std::size_t frames,
+                                           std::size_t begin_frame,
+                                           SpeechDecoderOutput* output,
+                                           std::string* error = nullptr);
+
+  [[nodiscard]] bool DecodeAfterReferenceSlot(
+      std::size_t slot, std::span<const std::uint32_t> codes,
+      std::size_t frames, std::size_t reference_frames,
+      SpeechDecoderOutput* output, std::string* error = nullptr);
+
+  void ReleaseSlot(std::size_t slot);
+
 private:
   struct Impl;
   explicit SpeechDecoderHipRuntime(std::unique_ptr<Impl> impl);
