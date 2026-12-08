@@ -110,6 +110,9 @@ struct AttentionArgs {
   std::size_t rows, heads, kv_heads, dim, dim_v;
   float scale;
   float softcap = 0.0f;
+  /// A row gets the same bits however many rows share its call. Otherwise
+  /// calls of fewer than 8 rows take a faster path that rounds differently.
+  bool row_invariant = false;
 };
 /// Rows whose key range is empty get zeros, or keep their output when
 /// `skip_empty` (rows another path computes).
