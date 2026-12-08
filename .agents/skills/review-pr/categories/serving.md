@@ -45,6 +45,11 @@ The functional suites need a model.
     maximum decoder gap on main and the PR (#1776).
   - A new kind of pass must not feed `PrefillRate` with times that mean
     something else (#1776).
+  - A gate that bounds decoder wait from the `PrefillRate` estimate refuses
+    to widen a pass beside decoders until the estimate has samples. A
+    scheduler test that expects the wider pass must warm the estimate first
+    or run without decoders; otherwise it passes without reaching the new
+    path (#1776).
   - Grouping or batching requests needs the serial-against-concurrent greedy
     check in [SKILL.md](../SKILL.md#validation).
 - **Lifecycle.**
