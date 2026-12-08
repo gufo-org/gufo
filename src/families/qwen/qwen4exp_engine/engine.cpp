@@ -394,6 +394,10 @@ std::uint32_t Model::PrefillThroughCapacity() const noexcept {
   return std::min(prefill_chunk_ + kPrefillTailTokens, options_.max_context);
 }
 
+std::uint32_t Model::PrefillBatchCapacity() const noexcept {
+  return executor_->max_batch();
+}
+
 std::size_t Model::StepThrough(std::size_t remaining,
                                std::size_t budget) const {
   const std::size_t narrow = PrefillThroughCapacity();
@@ -1285,12 +1289,14 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
     }
     if (model == nullptr) {
       model = session->model_.get();
-      capacity = model->executor_->pass_rows();
+      // The widest pass the executor can take; a batch that needs more than
+      // the narrow one maps the wide scratch below.
+      capacity = model->executor_->max_batch();
     } else if (session->model_.get() != model) {
       AssignError(error_msg, "shared prefill spans two models");
       return false;
     }
-    if (share.pending.empty() || share.logits == nullptr) {
+    if (share.pending.empty()) {
       AssignError(error_msg, "shared prefill share has no rows or logits");
       return false;
     }
@@ -1315,6 +1321,10 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
   }
   if (rows > model->executor_->narrow_batch())
     (void)model->executor_->AcquireWidePasses();
+  if (rows > model->executor_->pass_rows()) {
+    AssignError(error_msg, "shared prefill exceeds the pass width");
+    return false;
+  }
   rocm::Executor& exec = *model->executor_;
   for (auto& share : shares) {
     Session& session = *share.session;
@@ -1346,7 +1356,8 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
     session.EndBatchPrefill(share.pending.first(share.consumed));
     // The session keeps its last row, as Sync leaves it: the following
     // DecodeStep samples its anchor from it.
-    std::copy(session.logits_.begin(), session.logits_.end(), share.logits);
+    if (share.logits != nullptr)
+      std::copy(session.logits_.begin(), session.logits_.end(), share.logits);
   }
   return true;
 }

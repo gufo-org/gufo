@@ -55,6 +55,7 @@ using ext::TextRunnerDiskCacheOptions;
 using ext::TextRunnerExpertCacheClaim;
 using ext::TextRunnerMeasuredResources;
 using ext::TextRunnerNgramRows;
+using ext::TextRunnerPrefill;
 using ext::TextRunnerRamCacheOptions;
 using ext::TextRunnerResourceClaim;
 using ext::TextRunnerState;
@@ -131,6 +132,13 @@ public:
     [[nodiscard]] TextPrefillStep Prefill(std::size_t max_input_tokens,
                                           std::size_t layer_groups = 1,
                                           const PrefillYield& yield = {});
+    /// The chunk a shared prefill pass would feed this request, or 0 when it
+    /// cannot join one: prefill finished, a pending decode token, a
+    /// checkpoint or prompt-snapshot boundary inside the chunk, or a runner
+    /// without batched prefill. A shared pass cannot capture those in place
+    /// or yield between layer groups.
+    [[nodiscard]] std::size_t BatchPrefillChunk(
+        std::size_t max_input_tokens) const;
     [[nodiscard]] TextDecodeSelection SelectNext();
     void Advance();
     [[nodiscard]] TextDecodeStep DecodeStep(std::size_t max_tokens);
@@ -204,6 +212,15 @@ public:
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<Request*> requests, std::span<const std::size_t> max_tokens,
       const TextExecutionPlan& plan);
+  /// Prefills several requests in one shared pass and returns one step per
+  /// request, in order. Every request must have a nonzero
+  /// `BatchPrefillChunk` under the same budget and none may repeat. The pass
+  /// runs unsplit: it cannot yield between layer groups.
+  [[nodiscard]] std::vector<TextPrefillStep> PrefillBatch(
+      std::span<Request*> requests, std::size_t max_input_tokens);
+  /// Rows one shared prefill pass may take in total, 0 when the runner does
+  /// not batch prefill.
+  [[nodiscard]] std::size_t BatchPrefillRows() const;
   std::vector<std::exception_ptr> AdvanceBatch(std::span<Request*> requests,
                                                const TextExecutionPlan& plan);
   /// State a request reserved ahead of its session (ReserveState).

@@ -210,6 +210,8 @@ struct TextRunnerCapabilities {
   bool incremental_text_is_exact{false};
   bool multi_token_decode{false};
   bool batched_multi_token_decode{false};
+  /// Prefills independent requests in one shared pass (PrefillBatch).
+  bool batched_prefill{false};
   std::size_t batched_multi_token_decode_max_width{0};
   bool prefix_reuse{true};
   bool in_pass_checkpoint{false};
@@ -431,6 +433,16 @@ struct TextRunnerDecode {
   std::reference_wrapper<TextRunnerState> state;
   std::size_t max_tokens{0};
   std::reference_wrapper<sampling::SamplerState> sampler;
+};
+
+struct TextRunnerPrefill {
+  std::reference_wrapper<TextRunnerState> state;
+  /// The request's whole prompt.
+  std::span<const TextRunnerToken> prompt;
+  /// The state's frontier, which must equal this request's last token.
+  std::size_t offset{0};
+  /// Tokens this pass may feed from the frontier, at most the prompt's rest.
+  std::size_t limit{0};
 };
 
 enum class InitialOutputState : std::uint8_t {
@@ -771,6 +783,17 @@ public:
       sampling::SamplerState& sampler) const;
   [[nodiscard]] virtual std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const;
+  /// Prefills several requests in one shared pass, one step per request in
+  /// order. Every request's state must be at its own frontier. A runner that
+  /// does not batch prefill rejects the call.
+  /// Rows one shared prefill pass may take in total, 0 when the runner does
+  /// not batch prefill.
+  [[nodiscard]] virtual std::size_t BatchPrefillRows() const { return 0; }
+  [[nodiscard]] virtual std::vector<TextPrefillStep> PrefillBatch(
+      std::span<const TextRunnerPrefill> prefills) const {
+    (void)prefills;
+    throw std::logic_error("runner does not batch prefill");
+  }
   virtual void AdvanceBatch(std::span<const TextRunnerAdvance> advances) const;
   /// Text the selections' pieces have held back so far (a runner that lets
   /// later tokens decide what earlier ones mean, such as Inkling's block

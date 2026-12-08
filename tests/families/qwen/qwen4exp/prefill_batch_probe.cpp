@@ -216,7 +216,6 @@ int main(int argc, char** argv) {
     shares.push_back({.session = sessions.back().get(),
                       .pending = std::span<const std::int32_t>(
                           ids.data() + bounds[k], bounds[k + 1] - bounds[k]),
-                      .after = {},
                       .logits = got[k].data()});
   }
   if (!q::Session::PrefillBatch(shares, &error)) {

@@ -1193,6 +1193,48 @@ void TextRunnerPool::Request::PrepareBatchExecution() {
       dynamic_cast<TextRunnerState&>(impl_->lease->state()));
 }
 
+std::size_t TextRunnerPool::Request::BatchPrefillChunk(
+    std::size_t max_input_tokens) const {
+  if (!*this)
+    return 0;
+  const auto& impl = *impl_;
+  if (!impl.runner->Descriptor().capabilities.batched_prefill ||
+      impl.decode_ready || impl.stopped || impl.pending_selection.has_value() ||
+      max_input_tokens == 0)
+    return 0;
+  const auto remaining = impl.prompt.size() - impl.prefill_offset;
+  if (remaining == 0)
+    return 0;
+  max_input_tokens = std::min(max_input_tokens, remaining);
+  // The same alignment and indivisible-input clamps Prefill applies.
+  if (const auto end = impl.prefill_offset + max_input_tokens;
+      end < impl.prompt.size() && end % impl.alignment != 0) {
+    const auto over = end % impl.alignment;
+    max_input_tokens =
+        max_input_tokens > over
+            ? max_input_tokens - over
+            : std::min(max_input_tokens + impl.alignment - over, remaining);
+  }
+  if (const auto end = impl.prefill_offset + max_input_tokens;
+      impl.context && end < impl.prompt.size()) {
+    auto stop = impl.Aligned(end);
+    if (stop <= impl.prefill_offset)
+      stop = impl.NextStop(impl.prefill_offset + 1);
+    max_input_tokens = stop - impl.prefill_offset;
+  }
+  if (max_input_tokens == 0)
+    return 0;
+  const auto end = impl.prefill_offset + max_input_tokens;
+  // An intermediate checkpoint would have to be captured in place, which a
+  // shared pass does not do: such a request runs its own chunk. The prompt's
+  // own snapshot target does not end a shared chunk: the pass cannot capture
+  // there either, and stopping just short of the prompt to capture it costs a
+  // whole further pass of weight reads for the last few tokens.
+  if (!impl.checkpoints.empty() && impl.checkpoints.front() < end)
+    return 0;
+  return end - impl.prefill_offset;
+}
+
 TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
                                                  std::size_t layer_groups,
                                                  const PrefillYield& yield) {
@@ -1982,6 +2024,80 @@ std::vector<TextDecodeStep> TextRunnerPool::DecodeBatch(
     }
     request.stopped = step.stop;
     request.state_reusable = true;
+  }
+  return steps;
+}
+
+std::size_t TextRunnerPool::BatchPrefillRows() const {
+  return impl_->validated.runner->BatchPrefillRows();
+}
+
+std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
+    std::span<Request*> requests, std::size_t max_input_tokens) {
+  if (requests.size() < 2 || requests.size() > 8)
+    throw std::invalid_argument("invalid batched text prefill size");
+  std::vector<std::size_t> chunks(requests.size());
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    auto* request = requests[index];
+    if (request == nullptr || !*request ||
+        request->impl_->runner != impl_->validated.runner)
+      throw std::logic_error("invalid request in batched text prefill");
+    const auto previous = requests.first(index);
+    if (std::find(previous.begin(), previous.end(), request) != previous.end())
+      throw std::invalid_argument(
+          "batched text prefill contains a duplicate request");
+    chunks[index] = request->BatchPrefillChunk(max_input_tokens);
+    if (chunks[index] == 0)
+      throw std::invalid_argument("request cannot join a batched text prefill");
+  }
+
+  std::vector<TextRunnerPrefill> prefills;
+  prefills.reserve(requests.size());
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    auto& impl = *requests[index]->impl_;
+    impl.CapturePromptSnapshot();
+    impl.state_reusable = false;
+    const std::size_t remaining = impl.prompt.size() - impl.prefill_offset;
+    impl.lease->PreparePrefill(std::min(remaining, chunks[index]));
+    auto& state = dynamic_cast<TextRunnerState&>(impl.lease->state());
+    state.SetPrefillPromptEnd(impl.prompt.size());
+    prefills.push_back({
+        .state = state,
+        .prompt = std::span<const TextRunnerToken>(impl.prompt),
+        .offset = impl.prefill_offset,
+        .limit = chunks[index],
+    });
+  }
+  struct ClearPromptEnd {
+    std::vector<TextRunnerPrefill>& prefills;
+    ~ClearPromptEnd() {
+      for (auto& prefill : prefills)
+        prefill.state.get().SetPrefillPromptEnd(0);
+    }
+  } clear_prompt_end{prefills};
+  auto steps = impl_->validated.runner->PrefillBatch(prefills);
+  if (steps.size() != requests.size())
+    throw std::runtime_error(
+        "text runner returned an invalid prefill batch size");
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    auto& impl = *requests[index]->impl_;
+    auto& step = steps[index];
+    if (step.interrupted)
+      throw std::runtime_error("shared prefill cannot be interrupted");
+    if (step.consumed_tokens == 0 || step.consumed_tokens > chunks[index])
+      throw std::runtime_error(
+          "text runner returned an invalid prefill token count");
+    impl.prefill_offset += step.consumed_tokens;
+    if (impl.LegalStop(impl.prefill_offset, false) != impl.prefill_offset)
+      throw std::runtime_error(
+          "text runner stopped prefill inside an indivisible input");
+    const bool reached_frontier = impl.prefill_offset == impl.prompt.size();
+    if (step.decode_ready != reached_frontier)
+      throw std::runtime_error(
+          "text runner returned an inconsistent prefill boundary");
+    impl.decode_ready = reached_frontier;
+    impl.state_reusable = true;
+    impl.snapshot_metrics.snapshot_ms += step.checkpoint_ms;
   }
   return steps;
 }

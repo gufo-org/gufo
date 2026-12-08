@@ -124,6 +124,8 @@ public:
   [[nodiscard]] std::uint32_t VocabSize() const noexcept;
   [[nodiscard]] std::uint32_t PrefillCapacity() const noexcept;
   [[nodiscard]] std::uint32_t PrefillThroughCapacity() const noexcept;
+  /// Rows one shared prefill pass may take in total.
+  [[nodiscard]] std::uint32_t PrefillBatchCapacity() const noexcept;
   /// Rows the next prompt step over `remaining` tokens may take under a
   /// scheduler budget of `budget`: a wide pass when the budget allows more
   /// than a narrow one (no session decodes beside it) and the executor can
@@ -306,11 +308,8 @@ public:
     /// Prompt tokens from this session's frontier. A share takes what fits
     /// the pass width; the rest waits for the next pass.
     std::span<const std::int32_t> pending{};
-    /// The tokens the following step appends, read during this pass for the
-    /// n-gram rows they share. Never changes the result.
-    std::span<const std::int32_t> after{};
-    /// Receives the last row's logits, which the session also keeps, as a
-    /// serial pass leaves them for the following decode.
+    /// Receives the last row's logits when non-null. The session keeps them
+    /// either way, as a serial pass leaves them for the following decode.
     float* logits{nullptr};
     /// Rows this share took (written by PrefillBatch).
     std::size_t consumed{0};

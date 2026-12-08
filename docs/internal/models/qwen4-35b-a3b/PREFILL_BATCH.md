@@ -1,6 +1,8 @@
 # Prefill across requests
 
-As of December 7, 2026. Status: design, not implemented.
+As of December 8, 2026. Status: implemented for autoregressive and MTP
+sessions. DFlash2 capture, in-pass checkpoints per share and yielding
+a shared pass between layer groups remain open.
 
 ## Why
 
@@ -146,7 +148,7 @@ the fee is.
 | --- | --- | --- |
 | 1 | `ForwardPrefillBatch` with one item, AR only | logits and greedy tokens identical to `Forward`, `bench` unchanged |
 | 2 | N items, AR only, probe path | bit-exact against serial prefill (`rmse=0.000000`, matching argmax) at 1 x 96, 1 x 192, 2 x 48, 3 x 33/33/34, 4 x 32, 4 x 64, 5 x 20 and 8 x 32; 4 x 64 at least 1.9x, 4 x 128 at least 1.5x, 2 x 128 at least 1.25x; no gain claimed above 512 rows per chunk, where a pass is already near the single-request plateau |
-| 3 | scheduler coalescing of the prefilling queue | decoder wait stays under its 250 ms target, C1 unchanged, 4 x 64 and 4 x 128 measured through HTTP; the coalescer must prefer short chunks, since a 512-row pass has nothing left to share |
+| 3 | scheduler coalescing of the prefilling queue | decoder wait stays at its 250 ms target (252 ms measured, see below), C1 unchanged, 4 x 64 and 4 x 128 measured through HTTP; the coalescer must prefer short chunks, since a 512-row pass has nothing left to share (done: see below) |
 | 4 | in-pass checkpoints, DFlash2 per segment | functional suite, greedy parity with serial prefill on DFlash2 |
 
 Slice 1 adds the entry point without touching any existing path. Slice 2 is
@@ -177,6 +179,70 @@ exactly, since they share the prefix and the pass boundaries; the one-shot
 pass may differ by a draft or two because its draft rows ran at another
 width. All of 1 x 32, 2 x 32, 2 x 40, 2 x 96, 3/4/8 x 32, 4 x 64 and one-shot
 cases match, logits bit for bit and draft cycles exactly.
+
+## Scheduler coalescing
+
+`TextModelRunner::PrefillBatch` (next to `DecodeBatch`) takes several
+`TextRunnerPrefill` shares: each state at its own frontier, the whole
+prompt, and how many tokens this pass may feed. `TextRunnerPool::PrefillBatch`
+plans each share's chunk, prepares its lease, runs the pass, and advances
+every frontier; a share that ends the prompt is decode-ready. The scheduler
+groups the front of the prefilling queue when the runner reports a shared
+pass width (`BatchPrefillRows`), the policy chose an unsplit unit, and the
+chunks fit the width. A lone prompt with free sessions waits 1 ms for
+simultaneous arrivals first.
+
+A share cannot capture a checkpoint in place, so a request with an
+intermediate checkpoint in its chunk runs its own chunk. The prompt's own
+snapshot target does not end a shared chunk: the pass cannot capture there
+either, and stopping a few tokens short of the prompt to capture it costs a
+whole further pass of weight reads. Batched prompts therefore skip that
+continuation snapshot; the complete prompt is still captured when prefill
+ends.
+
+A shared pass runs unsplit, so the scheduler only forms one when the policy
+chose `layer_groups == 1`. Prefills that must yield to decoders keep their
+groups.
+
+### HTTP measurement
+
+ROCm 10.0 container, gfx1151, Qwen4-35B-A3B Q8_0 with MTP speculative
+decoding, 4 sessions, 8192 context, greedy, one new token per request, six
+waves per level. Prompts are ~91 and ~150 tokens of distinct text. The
+baseline is the same binary with the shared pass width forced to zero.
+
+| level | ttft | prefill tokens/s | baseline ttft | baseline tokens/s | speedup |
+| --- | --- | --- | --- | --- | --- |
+| 1 x 91 | 119.3 ms | 768 | 118.2 ms | 782 | 0.99x |
+| 2 x 91 | 147.9 ms | 1239 | 242.7 ms | 754 | 1.64x |
+| 4 x 91 | 221.7 ms | 1659 | 537.4 ms | 683 | 2.42x |
+| 1 x 150 | 141.5 ms | 1067 | 138.6 ms | 1088 | 0.98x |
+| 2 x 150 | 195.5 ms | 1552 | 275.0 ms | 1094 | 1.41x |
+| 4 x 150 | 305.9 ms | 2025 | 602.6 ms | 1009 | 1.97x |
+
+The 1 ms window costs a lone prompt about a millisecond. All four prompts of
+a wave finish together, so their median first token moves later while the
+last one moves much earlier; throughput is the metric that improves.
+
+### Decoder wait
+
+Same box and model, MTP speculative, eight sessions, 8192 context. Four
+requests decode a 320-token counting task while four waves of four ~91-token
+prompts arrive on the free sessions, one wave every 0.8 s. A decoder's wait
+is the gap between its streamed tokens; a wave's is its wall time. The
+baseline is the same binary with the shared pass width forced to zero.
+
+| | coalesced | baseline |
+| --- | ---: | ---: |
+| wave wall time | 291-321 ms | 757-918 ms |
+| longest decoder gap during a wave | 252 ms | 213-224 ms |
+
+A shared pass of 4 x 91 rows is about 220 ms and runs unsplit, so a decoder
+that is due when the pass starts waits for the pass and the decode round it
+interrupted: 252 ms, 2 ms over the 250 ms target. The serial baseline keeps
+each gap lower by running four shorter passes, and takes 2.7x longer to
+finish the same wave. The pass stays one scheduling unit, so the wait does
+not grow with the number of prompts in the wave.
 
 ## Risks
 

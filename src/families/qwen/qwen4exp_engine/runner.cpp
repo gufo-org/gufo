@@ -370,6 +370,7 @@ public:
                 .incremental_text_is_exact = true,
                 .multi_token_decode = speculative_,
                 .batched_multi_token_decode = speculative_,
+                .batched_prefill = true,
                 .batched_multi_token_decode_max_width =
                     speculative_ ? kMaxBatchWidth : 0u,
                 .prefix_reuse = true,
@@ -747,6 +748,44 @@ public:
       auto& state = RequireQwen4expState(advance.state.get());
       state.set_position(state.session().Position());
     }
+  }
+
+  [[nodiscard]] std::size_t BatchPrefillRows() const override {
+    return model_->PrefillBatchCapacity();
+  }
+
+  [[nodiscard]] std::vector<TextPrefillStep> PrefillBatch(
+      std::span<const TextRunnerPrefill> prefills) const override {
+    if (prefills.size() < 2)
+      return TextModelRunner::PrefillBatch(prefills);
+    std::vector<std::vector<std::int32_t>> rows(prefills.size());
+    std::vector<Qwen4expSession::PrefillShare> shares;
+    shares.reserve(prefills.size());
+    for (std::size_t i = 0; i < prefills.size(); ++i) {
+      auto& qfn = RequireQwen4expState(prefills[i].state.get());
+      const auto limit = std::min(
+          prefills[i].limit, prefills[i].prompt.size() - prefills[i].offset);
+      if (prefills[i].offset != qfn.position() ||
+          prefills[i].offset >= prefills[i].prompt.size() || limit == 0) {
+        throw std::logic_error(Named(
+            *model_, "a batched prefill offset does not match its state"));
+      }
+      rows[i] = Qwen4expEngineTokens(
+          prefills[i].prompt.subspan(prefills[i].offset, limit));
+      shares.push_back({.session = &qfn.session(), .pending = rows[i]});
+    }
+    std::string error;
+    if (!Qwen4expSession::PrefillBatch(shares, &error))
+      throw std::runtime_error(Named(*model_, "prefill failed: ") + error);
+    std::vector<TextPrefillStep> steps(prefills.size());
+    for (std::size_t i = 0; i < prefills.size(); ++i) {
+      auto& qfn = RequireQwen4expState(prefills[i].state.get());
+      const auto next = prefills[i].offset + shares[i].consumed;
+      qfn.set_position(next);
+      steps[i].consumed_tokens = shares[i].consumed;
+      steps[i].decode_ready = next == prefills[i].prompt.size();
+    }
+    return steps;
   }
 
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
