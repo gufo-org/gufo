@@ -1,6 +1,7 @@
 #ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DEVICE_MODEL_HPP_
 #define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DEVICE_MODEL_HPP_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <gufo/ext/gguf_reader.hpp>
@@ -242,6 +243,14 @@ public:
 
 private:
   friend struct DeviceModelTestAccess;  // synthetic models in GPU tests
+  /// Test access: runs the production dense upload dispatch on one tensor.
+  static std::optional<DeviceTensor> UploadDenseForTest(const TensorRef& tensor,
+                                                        std::string* error_msg);
+  /// Test access: returns the measured and uploaded bytes of one MTP split
+  /// projection so the accounting assert can be checked independently.
+  static std::optional<std::array<std::uint64_t, 2>>
+  SplitMtpProjectionBytesForTest(const TensorRef& tensor,
+                                 std::string* error_msg);
   DeviceModel() = default;
   /// Uploads the trunk and the optional MTP block from `shards` (the trunk's
   /// first `trunk_shards`, then the draft block's).
