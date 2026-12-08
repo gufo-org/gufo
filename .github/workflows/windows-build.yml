@@ -628,6 +628,16 @@ jobs:
           if (Test-Path "$build/npu-artifacts.txt") {
             python tools/ci/npu_artifacts.py "$dist/npu" --manifest "$build/npu-artifacts.txt"
             if ($LASTEXITCODE -ne 0) { throw 'incomplete NPU bundle' }
+            # IRON links the dispatch DLLs without a version resource, and
+            # antivirus heuristics distrust anonymous DLLs (#1804). Stamp the
+            # copies here: the cached designs carry no release version.
+            $dispatch = @(Get-ChildItem "$dist/npu/*/*_dispatch.dll")
+            if ($dispatch) {
+              $version = (Get-Content version.txt -Raw).Trim()
+              python "$env:GUFO_PACKAGING_ROOT/tools/windows/stamp_version.py" --version $version `
+                --description 'Gufo NPU dispatch library' @($dispatch.FullName)
+              if ($LASTEXITCODE -ne 0) { throw 'cannot stamp the NPU dispatch libraries' }
+            }
           }
           if (Test-Path "$build\gufo-video-libraries.txt") {
             Copy-Item "$build\gufo-video-libraries.txt" $dist
@@ -673,6 +683,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cannot install PE inspection tool' }
           python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p windows_bundle_test.py
           if ($LASTEXITCODE -ne 0) { throw 'bundle checker tests failed' }
+          python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p stamp_version_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'version stamp tests failed' }
           $archive = "$env:RUNNER_TEMP/windows-bundle-test.zip"
           $extracted = "$env:RUNNER_TEMP/windows-bundle-test"
           tar -a -cf $archive -C "$env:RUNNER_TEMP/windows-gufo" .
