@@ -162,10 +162,14 @@ std::string_view StableLivePrefix(std::string_view previous,
   if (last_space != std::string_view::npos) {
     boundary = last_space;
   } else {
+    // An ASCII prefix without a space is one unfinished word: hold it back.
+    if (static_cast<unsigned char>(previous[common - 1U]) < 0x80U) {
+      return {};
+    }
     // Non-whitespace scripts (e.g. CJK): hold back at least one full UTF-8
     // code point before committing.
     boundary = common;
-    while (boundary > 0U &&
+    while (boundary > 0U && boundary < previous.size() &&
            (static_cast<unsigned char>(previous[boundary]) & 0xC0U) == 0x80U) {
       --boundary;
     }
@@ -1293,11 +1297,16 @@ struct TranscriptionHipRuntime::Impl {
           runtime_->maximum_context_tokens > overhead + max_new_tokens_
               ? runtime_->maximum_context_tokens - overhead - max_new_tokens_
               : 13U;
-      const std::size_t hard_samples = AudioSamplesForTokenBudget(budget);
-      // Roll over slightly below the hard context limit so a single live stream
-      // can run indefinitely without ever hitting context overflow.
-      chunk_rollover_samples_16k_ =
-          std::max<std::size_t>(kAudioSampleRate, (hard_samples * 9U) / 10U);
+      // The capacity of one piece, as Transcribe computes it, so a stream is
+      // cut where a recording of the same audio would be.
+      chunk_samples_16k_ = std::max<std::size_t>(
+          kAudioSampleRate, AudioSamplesForTokenBudget(budget));
+      // SplitAudio cuts within the last 2 * search samples of a piece. Text
+      // of audio there may belong to the next piece, so it is sent only once
+      // the piece is cut; earlier text is sent as soon as it is stable.
+      const std::size_t search =
+          std::min<std::size_t>(5U * kAudioSampleRate, chunk_samples_16k_ / 4U);
+      stable_samples_16k_ = chunk_samples_16k_ - 2U * search;
     }
 
     bool Push(std::span<const float> samples, const Text& on_text,
@@ -1318,29 +1327,34 @@ struct TranscriptionHipRuntime::Impl {
       raw_audio_.insert(raw_audio_.end(), samples.begin(), samples.end());
       samples_since_decode_ += samples.size();
 
-      const std::size_t samples_16k = static_cast<std::size_t>(
-          (static_cast<std::uint64_t>(raw_audio_.size()) * kAudioSampleRate) /
-          input_rate_);
-      const std::size_t delta_16k = static_cast<std::size_t>(
-          (static_cast<std::uint64_t>(samples_since_decode_) *
-           kAudioSampleRate) /
-          input_rate_);
-
-      if (samples_16k >= chunk_rollover_samples_16k_) {
-        if (!RunPass(/*is_final=*/true, on_text, error)) {
+      // Finish every piece that is complete: once the audio exceeds one
+      // piece's capacity, cut it at the quietest point, as SplitAudio cuts a
+      // recording, and keep the rest for the next piece. One push may hold
+      // several pieces.
+      while (To16k(raw_audio_.size()) > chunk_samples_16k_) {
+        const std::vector<float> pcm16k = Resampled(raw_audio_.size());
+        const auto pieces = SplitAudio(pcm16k, chunk_samples_16k_);
+        std::size_t cut = pieces.front().samples;
+        if (input_rate_ != kAudioSampleRate) {
+          cut = static_cast<std::size_t>(
+              (static_cast<std::uint64_t>(cut) * input_rate_) /
+              kAudioSampleRate);
+        }
+        cut = std::clamp<std::size_t>(cut, 1U, raw_audio_.size() - 1U);
+        if (!RunPass(/*is_final=*/true, cut, on_text, error)) {
           return false;
         }
-        raw_audio_.clear();
+        raw_audio_.erase(raw_audio_.begin(),
+                         raw_audio_.begin() + static_cast<std::ptrdiff_t>(cut));
         prev_draft_ids_.clear();
         prev_chunk_text_.clear();
         chunk_emitted_.clear();
-        samples_since_decode_ = 0U;
-        return true;
+        samples_since_decode_ = raw_audio_.size();
       }
-      if (samples_16k >= kLiveMinInitialSamples16k &&
-          delta_16k >= kLiveStepSamples16k) {
+      if (To16k(raw_audio_.size()) >= kLiveMinInitialSamples16k &&
+          To16k(samples_since_decode_) >= kLiveStepSamples16k) {
         samples_since_decode_ = 0U;
-        return RunPass(/*is_final=*/false, on_text, error);
+        return RunPass(/*is_final=*/false, raw_audio_.size(), on_text, error);
       }
       return true;
     }
@@ -1353,7 +1367,8 @@ struct TranscriptionHipRuntime::Impl {
       if (raw_audio_.empty()) {
         return true;
       }
-      const bool ok = RunPass(/*is_final=*/true, on_text, error);
+      const bool ok =
+          RunPass(/*is_final=*/true, raw_audio_.size(), on_text, error);
       raw_audio_.clear();
       prev_draft_ids_.clear();
       return ok;
@@ -1362,21 +1377,32 @@ struct TranscriptionHipRuntime::Impl {
     const std::string& text() const override { return full_text_; }
 
   private:
+    std::size_t To16k(std::size_t samples) const {
+      return static_cast<std::size_t>(
+          (static_cast<std::uint64_t>(samples) * kAudioSampleRate) /
+          input_rate_);
+    }
+
+    /// The first `samples` of the buffered audio at 16 kHz.
+    std::vector<float> Resampled(std::size_t samples) const {
+      const std::span<const float> head(raw_audio_.data(), samples);
+      if (input_rate_ == kAudioSampleRate) {
+        return {head.begin(), head.end()};
+      }
+      AudioBuffer buf{.sample_rate = input_rate_,
+                      .channels = 1U,
+                      .samples = {head.begin(), head.end()}};
+      return ResampleMono16k(buf);
+    }
+
+    // Pieces join as Transcribe joins them, with no separator, so the final
+    // text matches a recording of the same audio.
     bool EmitDelta(std::string_view delta, const Text& on_text,
                    std::string* error) {
       if (delta.empty()) {
         return true;
       }
-      std::string piece;
-      if (!full_text_.empty() && chunk_emitted_.empty() &&
-          std::isalnum(static_cast<unsigned char>(full_text_.back())) &&
-          std::isalnum(static_cast<unsigned char>(delta.front()))) {
-        piece.reserve(delta.size() + 1U);
-        piece.push_back(' ');
-        piece.append(delta);
-      } else {
-        piece.assign(delta);
-      }
+      const std::string piece(delta);
       full_text_ += piece;
       if (on_text && !on_text(piece)) {
         SetError(error, "Qwen3-ASR live transcription cancelled");
@@ -1385,17 +1411,10 @@ struct TranscriptionHipRuntime::Impl {
       return true;
     }
 
-    bool RunPass(bool is_final, const Text& on_text, std::string* error) {
-      std::vector<float> resampled;
-      std::span<const float> pcm16k;
-      if (input_rate_ == kAudioSampleRate) {
-        pcm16k = raw_audio_;
-      } else {
-        AudioBuffer buf{
-            .sample_rate = input_rate_, .channels = 1U, .samples = raw_audio_};
-        resampled = ResampleMono16k(buf);
-        pcm16k = resampled;
-      }
+    /// Decodes the first `samples` of the buffered audio.
+    bool RunPass(bool is_final, std::size_t samples, const Text& on_text,
+                 std::string* error) {
+      const std::vector<float> pcm16k = Resampled(samples);
       // Reflected STFT padding requires more than 200 samples (12.5 ms at 16
       // kHz).
       if (pcm16k.size() <= kAudioFftSize / 2U) {
@@ -1422,6 +1441,12 @@ struct TranscriptionHipRuntime::Impl {
         prev_draft_ids_.push_back(tok);
       }
 
+      if (!is_final && To16k(samples) > stable_samples_16k_) {
+        // The piece may still be cut inside this audio: keep the hypothesis
+        // as drafts, send nothing new.
+        prev_chunk_text_ = curr_text;
+        return true;
+      }
       if (!is_final) {
         const std::string_view stable =
             StableLivePrefix(prev_chunk_text_, curr_text);
@@ -1453,7 +1478,8 @@ struct TranscriptionHipRuntime::Impl {
     std::string context_;
     std::optional<std::string> language_;
     std::size_t max_new_tokens_{256U};
-    std::size_t chunk_rollover_samples_16k_{kAudioSampleRate * 20U};
+    std::size_t chunk_samples_16k_{kAudioSampleRate * 20U};
+    std::size_t stable_samples_16k_{kAudioSampleRate * 10U};
     std::vector<float> raw_audio_;
     std::size_t samples_since_decode_{0U};
     std::vector<std::uint32_t> prev_draft_ids_;

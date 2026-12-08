@@ -244,6 +244,56 @@ int main() {
   Check(live->text() == live_concat && !live->text().empty(),
         "live text must equal exact concatenation of emitted deltas");
 
+  // A live stream ends with the text of a recording of the same audio:
+  // pieces are cut where Transcribe cuts them, also when one push holds
+  // several pieces, and a language reaches the stream (#1812).
+  const auto stream = [&](std::span<const float> audio, std::size_t step,
+                          std::optional<std::string> language) {
+    auto session = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate, .language = std::move(language)},
+        &error);
+    Check(session != nullptr, "create live transcription: " + error);
+    std::string deltas;
+    const auto append = [&](std::string_view delta) {
+      deltas += delta;
+      return true;
+    };
+    for (std::size_t offset = 0U; offset < audio.size(); offset += step) {
+      Check(session->Push(
+                audio.subspan(offset, std::min(step, audio.size() - offset)),
+                append, &error),
+            "live push: " + error);
+    }
+    Check(session->Finish(append, &error), "live finish: " + error);
+    Check(session->text() == deltas, "live deltas concatenate to the text");
+    return deltas;
+  };
+  const auto recording = [&](std::span<const float> audio,
+                             std::optional<std::string> language) {
+    qwen3_asr::TranscriptionResult output;
+    Check(runtime->Transcribe({.language = std::move(language),
+                               .max_new_tokens = 256,
+                               .pcm16k = audio},
+                              {}, &output, &error),
+          "recording: " + error);
+    return output;
+  };
+  const auto long_recording = recording(long_audio, std::nullopt);
+  Check(long_recording.chunks > 1, "the long recording spans pieces");
+  Check(stream(long_audio, kLiveStep, std::nullopt) == long_recording.text,
+        "a streamed long recording ends with the recording's text");
+  Check(stream(long_audio, long_audio.size(), std::nullopt) ==
+            long_recording.text,
+        "one push of several pieces ends with the recording's text");
+  // Forcing another language than the speech changes the text, so a stream
+  // that dropped the language would decode the English of `result`. Greedy
+  // ties in the translation may still resolve differently than in the
+  // recording, so only the language is checked.
+  Check(recording(mono, "German").text != result.text,
+        "a forced language changes the text");
+  Check(stream(mono, mono.size(), "de") != result.text,
+        "a live stream decodes in the requested language");
+
   std::cout << "PASS qwen3_asr_transcription_hip_test"
             << " total_ms=" << result.timings.total_ms
             << " features_ms=" << result.timings.feature_extraction_ms
