@@ -183,6 +183,10 @@ public:
   [[nodiscard]] Buffer Allocate(std::size_t bytes, unsigned argument,
                                 Memory memory = Memory::kHostOnly) const;
   /// As Allocate, filled from `file` (its whole size) and flushed.
+  /// A buffer over the caller's memory (whole pages), which must outlive it.
+  /// Unlike an allocated buffer, direct file reads can fill it.
+  [[nodiscard]] Buffer Import(std::span<std::byte> memory,
+                              unsigned argument) const;
   [[nodiscard]] Buffer LoadBuffer(const std::filesystem::path& file,
                                   unsigned argument,
                                   Memory memory = Memory::kHostOnly) const;

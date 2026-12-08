@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -224,6 +226,41 @@ int Run(int argc, char** argv) {
         reps;
     std::printf("time n %d k %d rows %d: %.3f ms, %.2f TFLOPS\n", t.n, t.k,
                 t.rows, s * 1e3, 2.0 * t.n * t.k * t.rows / s / 1e12);
+  }
+  // The arena's bytes in the caller's memory give the same products, and a
+  // gemm without an arena refuses to run.
+  {
+    const int n = 1500, k = 700, rows = 200;
+    std::vector<float> w(std::size_t(n) * k), x(std::size_t(rows) * k),
+        y(std::size_t(rows) * n), moved(y.size());
+    for (float& v : w)
+      v = normal(rng) * 0.05f;
+    for (float& v : x)
+      v = normal(rng);
+    auto source = npu::BfpGemm::Open(device, argv[1], std::size_t(16) << 20);
+    const int id = source.Upload(n, k, w);
+    source.Run(id, x.data(), rows, y.data());
+    const std::size_t bytes = (source.arena_used() + 4095) / 4096 * 4096;
+    const std::unique_ptr<std::byte, decltype(&std::free)> memory(
+        static_cast<std::byte*>(std::aligned_alloc(4096, bytes)), &std::free);
+    auto target = npu::BfpGemm::Open(device, argv[1], 4096);
+    target.UseArena({memory.get(), bytes});
+    const bool same_place =
+        target.Adopt(n, k) == id && target.arena_used() == source.arena_used();
+    std::memcpy(memory.get(), source.arena().data(), source.arena_used());
+    target.FlushArena(0, bytes);
+    target.Run(id, x.data(), rows, moved.data());
+    target.UseArena({});
+    bool refused = false;
+    try {
+      target.Run(id, x.data(), rows, moved.data());
+    } catch (const npu::Error&) {
+      refused = true;
+    }
+    const bool ok = same_place && refused && moved == y;
+    std::printf("imported arena: %s\n", ok ? "identical" : "DIFFERENT");
+    if (!ok)
+      ++failures;
   }
   std::printf("%s\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;

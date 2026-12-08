@@ -311,25 +311,28 @@ struct BfpGemm::Impl {
     arena.ToDevice(m.b_words * 4, Words(m) * 4);
   }
 
-  int Upload(int n, int k, const float* w, std::size_t ld) {
+  // Places an n x k matrix at the arena's cursor.
+  Matrix Reserve(int n, int k, int* id) {
     if (n <= 0 || k <= 0)
       throw Error("BfpGemm: empty matrix");
     Matrix m = Shape(n, k);
     if (m.kp / kKb > kMaxWrap)
       throw Error("BfpGemm: k is too large");
+    std::lock_guard lock(mutex);
+    const std::size_t limit =
+        regions.empty() ? arena.size() / 4 : regions.back().begin;
+    if (arena_used + Words(m) > limit)
+      throw Error("BfpGemm: the weight arena is full");
+    m.b_words = arena_used;
+    arena_used += Words(m);
+    matrices.push_back(m);
+    *id = int(matrices.size()) - 1;
+    return m;
+  }
+
+  int Upload(int n, int k, const float* w, std::size_t ld) {
     int id;
-    {
-      std::lock_guard lock(mutex);
-      const std::size_t limit =
-          regions.empty() ? arena.size() / 4 : regions.back().begin;
-      if (arena_used + Words(m) > limit)
-        throw Error("BfpGemm: the weight arena is full");
-      m.b_words = arena_used;
-      arena_used += Words(m);
-      matrices.push_back(m);
-      id = int(matrices.size()) - 1;
-    }
-    Encode(m, w, ld);
+    Encode(Reserve(n, k, &id), w, ld);
     return id;
   }
 
@@ -704,6 +707,8 @@ struct BfpGemm::Impl {
         impl->lane_free.notify_all();
       }
     } release{this, lane};
+    if (arena.size() == 0)
+      throw Error("BfpGemm: no weight arena");
 
     using Clock = std::chrono::steady_clock;
     auto us = [](Clock::time_point t) {
@@ -831,6 +836,39 @@ int BfpGemm::UploadBf16(int n, int k, std::span<const std::uint16_t> weights) {
                       (hi - lo) * std::size_t(k));
   });
   return impl_->Upload(n, k, rows.data(), std::size_t(k));
+}
+
+int BfpGemm::Adopt(int n, int k) {
+  int id;
+  impl_->Reserve(n, k, &id);
+  return id;
+}
+
+void BfpGemm::UseArena(std::span<std::byte> memory) {
+  auto& m = *impl_;
+  std::lock_guard lock(m.mutex);
+  if (!m.regions.empty())
+    throw Error("BfpGemm: an arena with scratch regions cannot be replaced");
+  if (memory.size() > kMaxArenaBytes)
+    throw Error("BfpGemm: the weight arena exceeds the design's 2 GiB");
+  if (!memory.empty() && memory.size() < m.arena_used * 4)
+    throw Error("BfpGemm: the new weight arena is too small");
+  m.arena = {};
+  if (!memory.empty())
+    m.arena = m.modes[0].program.Import(memory, kArgW);
+}
+
+std::span<std::byte> BfpGemm::arena() const {
+  return {impl_->arena.data(), impl_->arena.size()};
+}
+
+std::size_t BfpGemm::arena_used() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->arena_used * 4;
+}
+
+void BfpGemm::FlushArena(std::size_t offset, std::size_t bytes) {
+  impl_->arena.ToDevice(offset, bytes);
 }
 
 BfpGemm::Scratch BfpGemm::NewScratch(std::size_t bytes) {

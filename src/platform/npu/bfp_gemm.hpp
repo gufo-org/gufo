@@ -70,6 +70,22 @@ public:
   /// As Upload, from bf16 bit patterns.
   int UploadBf16(int n, int k, std::span<const std::uint16_t> weights);
 
+  /// Reserves the arena bytes the next Upload of this shape would fill, and
+  /// writes nothing: for an arena whose packed bytes come from elsewhere, such
+  /// as a file copied from an arena with the same uploads in the same order.
+  int Adopt(int n, int k);
+  /// Replaces the weight arena with the caller's memory: whole pages, at most
+  /// 2 GiB, valid until replaced. Matrices keep their ids and places, so it
+  /// must hold their packed bytes before they run. Empty frees the arena.
+  /// Nothing else may run meanwhile. Not with scratch regions.
+  void UseArena(std::span<std::byte> memory);
+  /// The arena's bytes, and how many of them Upload and Adopt have taken.
+  [[nodiscard]] std::span<std::byte> arena() const;
+  [[nodiscard]] std::size_t arena_used() const;
+  /// Makes bytes written into arena() visible to the NPU. Threads may flush
+  /// different ranges at once.
+  void FlushArena(std::size_t offset, std::size_t bytes);
+
   /// A region of the arena for per-request operands (attention keys and
   /// values), reserved once. Uploads into it are valid until Reset; ids of
   /// different scratches never collide. One thread uses a scratch at a time.
