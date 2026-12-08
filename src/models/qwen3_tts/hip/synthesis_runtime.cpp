@@ -833,7 +833,33 @@ private:
     slot.job->FinishOk();
   }
 
+  /// Runs the batches. An exception that escapes them (an allocation failure,
+  /// for example) fails every request the worker holds instead of ending the
+  /// process, and the worker starts again with every slot free.
   void WorkerLoop() {
+    std::vector<std::shared_ptr<BatchJob>> owned;
+    for (;;) {
+      std::string message;
+      try {
+        RunBatches(&owned);
+        return;
+      } catch (const std::exception& exception) {
+        message = exception.what();
+      } catch (...) {
+        message = "Qwen3-TTS batch worker failed";
+      }
+      for (std::size_t slot = 0; slot < TalkerHipRuntime::kMaxBatchSlots;
+           ++slot) {
+        decoder_hip_->ReleaseSlot(slot);
+      }
+      for (const auto& job : owned) {
+        job->FinishError(message);
+      }
+      owned.clear();
+    }
+  }
+
+  void RunBatches(std::vector<std::shared_ptr<BatchJob>>* owned) {
     constexpr std::size_t kMaxSlots = TalkerHipRuntime::kMaxBatchSlots;
     const std::size_t max_slots = std::min(
         kMaxSlots, std::max<std::size_t>(1, maximum_context_tokens_ / 2));
@@ -886,6 +912,11 @@ private:
           pending_jobs_.pop_front();
         }
       }
+      std::erase_if(*owned, [](const std::shared_ptr<BatchJob>& job) {
+        std::lock_guard<std::mutex> lock(job->mutex);
+        return job->done;
+      });
+      owned->insert(owned->end(), admitted.begin(), admitted.end());
 
       for (auto& job : admitted) {
         if (job->Cancelled()) {
