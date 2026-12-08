@@ -23,6 +23,11 @@ public:
   ContinuationAdapter(std::shared_ptr<Model>, core::SessionMode,
                       std::uint32_t context, cache::Identity);
   ~ContinuationAdapter() override;
+  /// Bytes of one full-context checkpoint for `model` under `mode` and
+  /// `context`, used to budget the automatic prompt cache beside a streamed
+  /// expert cache.
+  [[nodiscard]] static std::size_t FullContextBackingBytes(
+      const Model& model, core::SessionMode mode, std::uint32_t context);
   [[nodiscard]] Session& GetSession(cache::Slot&);
   // Capture synchronously while the coherent boundary is exposed; settle
   // all transfers before the callback returns and the shared arena is reused.

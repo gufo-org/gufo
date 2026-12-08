@@ -148,6 +148,15 @@ enum class HcInjectUpload { kCopy, kExpandQ8_0, kWidenBF16 };
 void WidenBF16(const std::uint16_t* src, float* dst,
                std::size_t count) noexcept;
 
+/// Options controlling DeviceModel::Upload.
+struct DeviceUploadOptions {
+  /// Skip uploading trunk routed experts (ffn_gate_exps / ffn_up_exps /
+  /// ffn_down_exps); their DeviceTensor metadata stays populated with
+  /// data == nullptr so ExpertStore streams them from the open GGUF shards.
+  /// The MTP draft layer stays resident.
+  bool stream_experts{false};
+};
+
 /// The trunk (and optionally the MTP draft block) uploaded to the GPU. The
 /// n-gram table is never uploaded: it is read from disk per token.
 class DeviceModel {
@@ -160,13 +169,21 @@ public:
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const core::GgufReader& reader,
       const MtpWeights* mtp, const core::GgufReader* mtp_reader,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, DeviceUploadOptions options = {});
   /// Streams tensors from `source`'s regions; tensors with format_state go
   /// through WeightSource::Upload.
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const MtpWeights* mtp,
       ext::qwen::qwen4exp::WeightSource& source,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, DeviceUploadOptions options = {});
+
+  /// Total raw GGUF bytes of the trunk's routed experts (gate, up and down).
+  [[nodiscard]] static std::uint64_t RoutedExpertBytes(
+      const ModelWeights& weights) noexcept;
+  /// Approximate resident weight bytes of `weights` (+ optional `mtp`) when
+  /// uploaded without streaming routed experts.
+  [[nodiscard]] static std::uint64_t EstimatedResidentBytes(
+      const ModelWeights& weights, const MtpWeights* mtp) noexcept;
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }
@@ -230,6 +247,9 @@ public:
   const MixerHeads& draft_heads() const noexcept {
     return has_mtp_ ? mtp_.heads : trunk_heads_;
   }
+  [[nodiscard]] bool streamed_experts() const noexcept {
+    return streamed_experts_;
+  }
   [[nodiscard]] std::size_t resident_bytes() const noexcept { return bytes_; }
   /// Widest K among the BF16/F16 matrices (activation staging for hipBLAS).
   [[nodiscard]] std::size_t max_half_cols() const noexcept {
@@ -248,7 +268,8 @@ private:
   static std::unique_ptr<DeviceModel> UploadShards(
       const ModelWeights& weights, const MtpWeights* mtp,
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
-      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg);
+      ext::qwen::qwen4exp::WeightSource* source, DeviceUploadOptions options,
+      std::string* error_msg);
 
   Config config_;
   DeviceTensor token_embd_;
@@ -264,6 +285,7 @@ private:
   std::vector<DeviceLayer> layers_;
   DeviceLayer mtp_;
   bool has_mtp_{false};
+  bool streamed_experts_{false};
   MixerHeads trunk_heads_;
   std::vector<void*> allocations_;
   std::size_t bytes_{0};

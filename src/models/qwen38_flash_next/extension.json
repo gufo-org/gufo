@@ -119,6 +119,32 @@
         "flash-next-q4"
       ],
       "help": "DFlash2 draft model path for speculative decoding"
+    },
+    {
+      "name": "--stream-experts",
+      "type": "boolean",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Keep dense weights resident and stream routed experts from the SSD through a bounded cache; automatic when the model does not fit memory"
+    },
+    {
+      "name": "--expert-cache-bytes",
+      "type": "integer",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "Streamed expert cache bytes; implies --stream-experts (default: what the sessions leave)"
     }
   ],
   "targets": {

@@ -907,34 +907,101 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return false;
   RouterTopK(base.router, c.num_experts + 1, base.ids, base.weights, rows,
              c.num_experts, c.num_experts_used, stream_);
+  const bool streamed = expert_store_ != nullptr && &l != &model_->mtp();
+  if (streamed && routes_ready_ != nullptr &&
+      !Check(hipEventRecord(routes_ready_, stream_), error))
+    return false;
   if (!GatedDenseBatch(l.shexp_up, l.shexp_gate, x, base.shexp_up, rows,
                        error) ||
       !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
     return false;
-  if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
-       l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
-      l.ffn_up_exps.type == l.ffn_gate_exps.type) {
-    const bool reuse_q8 =
-        q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
+  const bool fast_split = (l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
+                           l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
+                          l.ffn_up_exps.type == l.ffn_gate_exps.type;
+  const bool reuse_q8 = fast_split && q8t_src_ == x && q8t_rows_ == rows &&
+                        q8t_cols_ == c.hidden_size;
+  const auto run_fast =
+      [&](const std::int32_t* ids, const void* const* gate_table,
+          const void* const* up_table, const void* const* down_table,
+          bool zero_dropped, std::string* err) -> bool {
     // Share expert weights across request boundaries while retaining the
     // scalar Q8 activation quantization and dot-product reduction.
+    const int zd = zero_dropped ? 1 : 0;
     const int gu_rc =
-        reuse_q8 ? qwen4exp_mmq_moe_gated_vec_preq(
-                       static_cast<int>(l.ffn_gate_exps.type),
-                       l.ffn_gate_exps.data, l.ffn_up_exps.data, base.x_q8t,
-                       base.ids, base.gate_e, c.expert_ff, c.hidden_size, rows,
-                       c.num_experts, c.num_experts_used, stream_)
-                 : qwen4exp_mmq_moe_gated_vec(
-                       static_cast<int>(l.ffn_gate_exps.type),
-                       l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
-                       base.gate_e, c.expert_ff, c.hidden_size, rows,
-                       c.num_experts, c.num_experts_used, stream_);
+        reuse_q8
+            ? qwen4exp_mmq_moe_gated_vec_preq(
+                  static_cast<int>(l.ffn_gate_exps.type), l.ffn_gate_exps.data,
+                  l.ffn_up_exps.data, base.x_q8t, ids, base.gate_e, c.expert_ff,
+                  c.hidden_size, rows, c.num_experts, c.num_experts_used,
+                  stream_, gate_table, up_table, zd)
+            : qwen4exp_mmq_moe_gated_vec(
+                  static_cast<int>(l.ffn_gate_exps.type), l.ffn_gate_exps.data,
+                  l.ffn_up_exps.data, x, ids, base.gate_e, c.expert_ff,
+                  c.hidden_size, rows, c.num_experts, c.num_experts_used,
+                  stream_, gate_table, up_table, zd);
     if (gu_rc != 0 ||
         qwen4exp_mmq_moe_vec(
             static_cast<int>(l.ffn_down_exps.type), l.ffn_down_exps.data,
-            base.gate_e, base.ids, base.down_e, c.hidden_size, c.expert_ff,
-            rows * c.num_experts_used, c.num_experts, 1, stream_) != 0)
-      return Fail(error, "batched routed vector projection failed");
+            base.gate_e, ids, base.down_e, c.hidden_size, c.expert_ff,
+            rows * c.num_experts_used, c.num_experts, 1, stream_, nullptr,
+            nullptr, down_table, nullptr, zd) != 0)
+      return Fail(err, "batched routed vector projection failed");
+    return true;
+  };
+
+  const void* const* gate_table = nullptr;
+  const void* const* up_table = nullptr;
+  const void* const* down_table = nullptr;
+  bool hits_done = false;
+  expert_stream::Overlap overlap_info{};
+  if (streamed) {
+    struct BatchOverlap {
+      const Executor* self;
+      const decltype(run_fast)* run;
+      const float* x;
+      std::uint32_t il;
+      std::uint32_t rows;
+      bool can_split;
+      std::string* err;
+      bool* hits_done;
+      expert_stream::Overlap* info;
+    } ctx{this,       &run_fast, x,          LayerHandle(l).index(), rows,
+          fast_split, error,     &hits_done, &overlap_info};
+    const auto overlap_cb = [](void* raw,
+                               const expert_stream::Overlap* info) -> bool {
+      auto& w = *static_cast<BatchOverlap*>(raw);
+      const bool misses_now = info != nullptr && info->miss_rows > 0;
+      w.self->PredictNextLayer(w.il, w.x, w.rows, misses_now);
+      if (!w.can_split || info == nullptr || info->hit_ids == nullptr ||
+          info->miss_rows == 0 || info->miss_rows == info->rows ||
+          info->table == nullptr) {
+        return true;
+      }
+      *w.info = *info;
+      if (!(*w.run)(info->hit_ids,
+                    static_cast<const void* const*>(info->table[0]),
+                    static_cast<const void* const*>(info->table[1]),
+                    static_cast<const void* const*>(info->table[2]),
+                    /*zero_dropped=*/false, w.err)) {
+        return false;
+      }
+      *w.hits_done = true;
+      return true;
+    };
+    if (!expert_store_->Prepare(LayerHandle(l).index(), base.ids, rows,
+                                &gate_table, &up_table, &down_table, overlap_cb,
+                                &ctx, routes_ready_, stream_)) {
+      return Fail(error, "streamed batched expert prepare failed");
+    }
+  }
+  if (fast_split) {
+    const bool ok = hits_done
+                        ? run_fast(overlap_info.miss_ids, gate_table, up_table,
+                                   down_table, /*zero_dropped=*/false, error)
+                        : run_fast(base.ids, gate_table, up_table, down_table,
+                                   /*zero_dropped=*/true, error);
+    if (!ok)
+      return false;
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
@@ -949,7 +1016,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     UseScratch(RowScratch(base, r));
     const bool ok = MoeExperts(l, x + std::size_t{r} * c.hidden_size,
                                out + std::size_t{r} * c.hidden_size,
-                               std::min(kDecodeRows, rows - r), error);
+                               std::min(kDecodeRows, rows - r), error,
+                               gate_table, up_table, down_table);
     UseScratch(base);
     if (!ok)
       return false;
@@ -1242,6 +1310,10 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     }
     const auto& layers = model_->layers();
     bool normed = false;
+    if (expert_store_ != nullptr) {
+      expert_store_->Expect(0);
+      stream_pass_missed_ = false;
+    }
     for (std::uint32_t il = 0; il < c.num_layers; ++il) {
       if (!AnyActive(items))
         return true;

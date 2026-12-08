@@ -77,6 +77,8 @@ struct Uploader {
   std::uint64_t measured{0};
   /// Mapped GGUF regions indexed by `shard_base + t.shard`.
   std::span<const core::GgufMappedRegion> shards{};
+  /// Skip uploading trunk routed experts; ExpertStore streams them from disk.
+  bool stream_experts{false};
 
   [[nodiscard]] bool Measuring() const noexcept { return weights == nullptr; }
 
@@ -802,7 +804,26 @@ struct Uploader {
     return Halvable({&t}) ? HalfProjection({&t}) : Projection(t, hint);
   }
 
-  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads) {
+  DeviceTensor StreamedDescriptor(const TensorRef& t) {
+    DeviceTensor d;
+    if (t.empty() || !ok) {
+      return d;
+    }
+    if (t.format_state != nullptr) {
+      Fail("cannot stream non-GGUF routed expert tensor " +
+           std::string(t.name));
+      return d;
+    }
+    d.data = nullptr;
+    d.type = t.type;
+    d.cols = static_cast<std::uint32_t>(t.cols);
+    d.rows = static_cast<std::uint32_t>(t.rows);
+    d.experts = static_cast<std::uint32_t>(t.experts);
+    return d;
+  }
+
+  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads,
+                    bool is_mtp = false) {
     DeviceLayer d;
     d.linear = l.linear;
     d.heads = heads;
@@ -865,9 +886,15 @@ struct Uploader {
     d.ple_norm_conv = Copy(l.ple_norm_conv);
     d.ple_conv1d = Widened(l.ple_conv1d);
     d.router = Stack({&l.router, &l.shexp_gate_inp});
-    d.ffn_gate_exps = Projection(l.ffn_gate_exps);
-    d.ffn_up_exps = Projection(l.ffn_up_exps);
-    d.ffn_down_exps = Projection(l.ffn_down_exps);
+    if (stream_experts && !is_mtp) {
+      d.ffn_gate_exps = StreamedDescriptor(l.ffn_gate_exps);
+      d.ffn_up_exps = StreamedDescriptor(l.ffn_up_exps);
+      d.ffn_down_exps = StreamedDescriptor(l.ffn_down_exps);
+    } else {
+      d.ffn_gate_exps = Projection(l.ffn_gate_exps);
+      d.ffn_up_exps = Projection(l.ffn_up_exps);
+      d.ffn_down_exps = Projection(l.ffn_down_exps);
+    }
     constexpr qx::UploadHint kShared{.beside_routed_experts = true};
     d.shexp_gate = DenseProjection(l.shexp_gate, kShared);
     d.shexp_up = DenseProjection(l.shexp_up, kShared);
@@ -907,7 +934,7 @@ struct Uploader {
     }
     if (mtp != nullptr) {
       shard_base = trunk_shards;
-      u.mtp = Layer(mtp->block, MixerHeads::All(w.config));
+      u.mtp = Layer(mtp->block, MixerHeads::All(w.config), /*is_mtp=*/true);
     }
     return u;
   }
@@ -1018,10 +1045,93 @@ void WidenBF16(const std::uint16_t* src, float* dst,
   }
 }
 
+std::uint64_t DeviceModel::RoutedExpertBytes(
+    const ModelWeights& weights) noexcept {
+  std::uint64_t total = 0;
+  for (const auto& l : weights.layers) {
+    total += l.ffn_gate_exps.SizeBytes();
+    total += l.ffn_up_exps.SizeBytes();
+    total += l.ffn_down_exps.SizeBytes();
+  }
+  return total;
+}
+
+std::uint64_t DeviceModel::EstimatedResidentBytes(
+    const ModelWeights& weights, const MtpWeights* mtp) noexcept {
+  auto add = [](std::uint64_t& sum, const TensorRef& t) {
+    if (!t.empty()) {
+      sum += t.SizeBytes();
+    }
+  };
+  auto add_mixer = [&](std::uint64_t& sum, const HcMixer& m) {
+    add(sum, m.norm);
+    add(sum, m.down);
+    add(sum, m.up);
+    add(sum, m.inject);
+  };
+  auto add_layer = [&](std::uint64_t& sum, const LayerWeights& l) {
+    add_mixer(sum, l.hc_attn);
+    add_mixer(sum, l.hc_ffn);
+    add(sum, l.ssm_qkv);
+    add(sum, l.ssm_gate);
+    add(sum, l.ssm_conv1d);
+    add(sum, l.ssm_alpha);
+    add(sum, l.ssm_beta);
+    add(sum, l.ssm_dt);
+    add(sum, l.ssm_a);
+    add(sum, l.ssm_norm);
+    add(sum, l.ssm_out);
+    add(sum, l.attn_q);
+    add(sum, l.attn_k);
+    add(sum, l.attn_v);
+    add(sum, l.attn_out);
+    add(sum, l.attn_q_norm);
+    add(sum, l.attn_k_norm);
+    add(sum, l.indexer_q);
+    add(sum, l.indexer_k);
+    add(sum, l.indexer_q_norm);
+    add(sum, l.indexer_k_norm);
+    add(sum, l.ple_key);
+    add(sum, l.ple_value);
+    add(sum, l.ple_norm_key);
+    add(sum, l.ple_norm_query);
+    add(sum, l.ple_norm_conv);
+    add(sum, l.ple_conv1d);
+    add(sum, l.router);
+    add(sum, l.shexp_gate_inp);
+    add(sum, l.ffn_gate_exps);
+    add(sum, l.ffn_up_exps);
+    add(sum, l.ffn_down_exps);
+    add(sum, l.shexp_gate);
+    add(sum, l.shexp_up);
+    add(sum, l.shexp_down);
+    add(sum, l.nextn_enorm);
+    add(sum, l.nextn_hnorm);
+    add(sum, l.nextn_eh_proj);
+    add(sum, l.nextn_fc_embedding);
+    add(sum, l.nextn_fc_hidden);
+    add_mixer(sum, l.nextn_head);
+  };
+  std::uint64_t total = 0;
+  add(total, weights.token_embd);
+  if (weights.output.data != weights.token_embd.data) {
+    add(total, weights.output);
+  }
+  add_mixer(total, weights.hc_head);
+  for (const auto& l : weights.layers) {
+    add_layer(total, l);
+  }
+  if (mtp != nullptr) {
+    add_layer(total, mtp->block);
+  }
+  return total;
+}
+
 std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
                                                  const MtpWeights* mtp,
                                                  qx::WeightSource& source,
-                                                 std::string* error_msg) {
+                                                 std::string* error_msg,
+                                                 DeviceUploadOptions options) {
   const auto trunk = source.Regions(false);
   std::vector<core::GgufMappedRegion> shards(trunk.begin(), trunk.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1029,14 +1139,14 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
     const auto extra = source.Regions(true);
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
-  return UploadShards(w, mtp, std::move(shards), shard_count, &source,
+  return UploadShards(w, mtp, std::move(shards), shard_count, &source, options,
                       error_msg);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
     const ModelWeights& w, const core::GgufReader& reader,
     const MtpWeights* mtp, const core::GgufReader* mtp_reader,
-    std::string* error_msg) {
+    std::string* error_msg, DeviceUploadOptions options) {
   const auto regions = reader.GetMappedRegions();
   std::vector<core::GgufMappedRegion> shards(regions.begin(), regions.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1049,17 +1159,19 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     const auto extra = mtp_reader->GetMappedRegions();
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
-  return UploadShards(w, mtp, std::move(shards), shard_count, nullptr,
+  return UploadShards(w, mtp, std::move(shards), shard_count, nullptr, options,
                       error_msg);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
-    qx::WeightSource* source, std::string* error_msg) {
+    qx::WeightSource* source, DeviceUploadOptions options,
+    std::string* error_msg) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
   m->trunk_heads_ = MixerHeads::All(w.config);
+  m->streamed_experts_ = options.stream_experts;
   auto stager = hip::WeightUpload::Create(shards, error_msg);
   if (!stager) {
     return nullptr;
@@ -1076,6 +1188,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     Uploader measure{*stager, nullptr,       conversions, allocations,
                      bytes,   max_half_cols, max_q8_cols, error_msg};
     measure.source = source;
+    measure.stream_experts = options.stream_experts;
     (void)measure.Model(w, mtp, shard_count, m->trunk_heads_);
     if (source != nullptr)
       source->UploadDone(true);
@@ -1091,6 +1204,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   up.measured = measured;
   up.source = source;
   up.shards = shards;
+  up.stream_experts = options.stream_experts;
   Uploaded uploaded = up.Model(w, mtp, shard_count, m->trunk_heads_);
   // The source hears of the walk's end only once its queued region reads
   // have landed, so it may free what they read into.

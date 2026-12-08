@@ -238,6 +238,14 @@ set_tests_properties(qwen4exp.dflash2_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 add_dependencies(qwen4exp_tests qwen4exp_dflash2_ops_test)
 
+add_executable(qwen4exp_expert_stream_ops_test expert_stream_ops_test.cpp)
+target_include_directories(qwen4exp_expert_stream_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_expert_stream_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.expert_stream_ops COMMAND qwen4exp_expert_stream_ops_test)
+set_tests_properties(qwen4exp.expert_stream_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151" SKIP_RETURN_CODE 77)
+add_dependencies(qwen4exp_tests qwen4exp_expert_stream_ops_test)
+
 # Reuse the synthetic model fixture, with short prompts around a reduced
 # sparse budget. This exercises actual Executor capture/replay without GGUFs.
 add_test(NAME qwen4exp.decode_graph

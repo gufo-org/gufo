@@ -22,7 +22,8 @@ __launch_bounds__(256) __global__ void RoutedPairQ8F16Kernel(
     const std::int32_t* __restrict__ pad_bounds,
     const std::int32_t* __restrict__ rows_in,
     const std::int32_t* __restrict__ rows_out, __half* __restrict__ out,
-    std::size_t m, std::size_t k) {
+    std::size_t m, std::size_t k, const void* const* __restrict__ gate_table,
+    const void* const* __restrict__ up_table) {
   constexpr int BN = 128;
   constexpr int BK = 2;  // K32 blocks per stage
   constexpr int kTokTiles = BN / 16;
@@ -58,11 +59,19 @@ __launch_bounds__(256) __global__ void RoutedPairQ8F16Kernel(
   const int row = r_block + (wave_id * 8) + (sub_lane % 8);
   const bool row_live = row < m_i;
   const int f_c = half_id ^ (sub_lane & 1);
+  const auto* gate_base =
+      gate_table != nullptr
+          ? static_cast<const std::uint8_t*>(gate_table[expert])
+          : static_cast<const std::uint8_t*>(w_gate) +
+                static_cast<std::size_t>(expert) * m * row_bytes;
+  const auto* up_base =
+      up_table != nullptr
+          ? static_cast<const std::uint8_t*>(up_table[expert])
+          : static_cast<const std::uint8_t*>(w_up) +
+                static_cast<std::size_t>(expert) * m * row_bytes;
   const std::uint8_t* w_row =
-      static_cast<const std::uint8_t*>(sub_lane < 8 ? w_gate : w_up) +
-      (static_cast<std::size_t>(expert) * m +
-       static_cast<std::size_t>(row_live ? row : m_i - 1)) *
-          row_bytes;
+      (sub_lane < 8 ? gate_base : up_base) +
+      static_cast<std::size_t>(row_live ? row : m_i - 1) * row_bytes;
 
   constexpr int kActFetch = BN * BK * 4 / 256;
   const __half* a_src[kActFetch];

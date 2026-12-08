@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 #include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/host.hpp>
+#include <gufo/ext/host_budget.hpp>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -16,6 +18,7 @@
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/expert_store.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
@@ -113,7 +116,12 @@ Model::Model(const ModelOptions& options)
     : batch_policy_(options.traits->mtp_costs()),
       draft_prefix_(options.traits->DraftVocabPrefix()) {}
 
-Model::~Model() = default;
+Model::~Model() {
+  executor_.reset();
+  if (expert_store_) {
+    expert_store_->Log();
+  }
+}
 
 std::shared_ptr<Model> Model::Load(const std::string& model_path,
                                    const ModelOptions& options,
@@ -220,10 +228,68 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
     }
   }
+  const auto trunk_shards = m->source_->Regions(false);
+  bool can_stream_experts =
+      !trunk_shards.empty() && !m->weights_->layers.empty();
+  for (const auto& l : m->weights_->layers) {
+    for (const TensorRef* t :
+         {&l.ffn_gate_exps, &l.ffn_up_exps, &l.ffn_down_exps}) {
+      if (t->empty() || t->format_state != nullptr || t->shard == kHostShard ||
+          t->shard >= trunk_shards.size() ||
+          trunk_shards[t->shard].file_descriptor == platform::kInvalidFile) {
+        can_stream_experts = false;
+        break;
+      }
+    }
+    if (!can_stream_experts) {
+      break;
+    }
+  }
+  bool streaming = options.stream_experts || options.expert_cache_bytes != 0;
+  if (!streaming && can_stream_experts) {
+    const std::uint64_t available = ext::HostAvailableBytes();
+    const std::uint64_t full_bytes = rocm::DeviceModel::EstimatedResidentBytes(
+        *m->weights_, m->mtp_weights_.get());
+    const std::uint64_t needed = full_bytes + (2ULL << 30);
+    if (available != 0 && needed > available) {
+      server::Logger::LogFormatted(
+          server::LogLevel::kInfo, "qwen4exp",
+          "the model needs %.2f GiB (%.2f GiB weights, 2 GiB for sessions) and "
+          "%.2f GiB of memory is available: streaming routed experts",
+          static_cast<double>(needed) / 1073741824.0,
+          static_cast<double>(full_bytes) / 1073741824.0,
+          static_cast<double>(available) / 1073741824.0);
+      streaming = true;
+    }
+  }
+  if (streaming && !can_stream_experts) {
+    AssignError(error_msg,
+                "routed expert streaming requires file-backed GGUF shards");
+    return nullptr;
+  }
   m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
-                                         *m->source_, error_msg);
+                                         *m->source_, error_msg,
+                                         {.stream_experts = streaming});
   if (!m->device_) {
     return nullptr;
+  }
+  if (streaming) {
+    const std::uint64_t routed_bytes =
+        rocm::DeviceModel::RoutedExpertBytes(*m->weights_);
+    server::Logger::LogFormatted(
+        server::LogLevel::kInfo, "qwen4exp",
+        "streaming routed experts: %.2f GiB dense weights resident, %.2f GiB "
+        "routed experts on SSD",
+        static_cast<double>(m->device_->resident_bytes()) / 1073741824.0,
+        static_cast<double>(routed_bytes) / 1073741824.0);
+    m->expert_store_ = rocm::ExpertStore::Create(
+        *m->weights_, trunk_shards, options.expert_cache_bytes,
+        std::max<std::uint32_t>(m->PrefillThroughCapacity(), 64u),
+        model_path + ".expert-histogram", model_path + ".expert-tails",
+        error_msg);
+    if (!m->expert_store_) {
+      return nullptr;
+    }
   }
   if (m->mtp_weights_ && m->device_->output().format_state != nullptr) {
     // Draft tables copy head rows, which only a GGUF matrix addresses.
@@ -280,9 +346,11 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
   }
   rocm::Executor::Options exec;
-  exec.max_batch = std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
-                            options.max_context);
   exec.narrow_batch = m->PrefillThroughCapacity();
+  exec.max_batch = m->expert_store_
+                       ? exec.narrow_batch
+                       : std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
+                                  options.max_context);
   exec.max_logit_rows =
       m->mtp_weights_ || m->dflash_
           ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
@@ -291,6 +359,7 @@ std::shared_ptr<Model> Model::Load(
   exec.max_speculative = exec.max_logit_rows;
   exec.max_context = options.max_context;
   exec.stages = m->stages_.get();
+  exec.expert_store = m->expert_store_.get();
   if (m->dflash_) {
     exec.dflash2_layers = m->dflash_->TargetLayers();
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
@@ -303,6 +372,14 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   return m;
+}
+
+expert_stream::Store* Model::ExpertStore() const noexcept {
+  return expert_store_ ? expert_store_->Handle() : nullptr;
+}
+
+bool Model::FitExpertCache() const {
+  return !expert_store_ || expert_store_->FitAvailable();
 }
 
 std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,

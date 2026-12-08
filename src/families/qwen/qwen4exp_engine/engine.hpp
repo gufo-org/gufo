@@ -33,6 +33,10 @@ namespace gufo::core {
 class GgufReader;
 }
 
+namespace gufo::expert_stream {
+class Store;
+}
+
 namespace gufo::ext::qwen::qwen4exp {
 class Stages;
 class WeightSource;
@@ -46,6 +50,7 @@ class ContinuationHooks;
 namespace rocm {
 class DeviceModel;
 class Executor;
+class ExpertStore;
 class Session;
 class SnapshotState;
 struct PrefillCheckpoint;
@@ -80,6 +85,13 @@ struct ModelOptions {
   /// The model's per-launch operator table (required; rocm/qwen4exp_ops.hpp
   /// in qwen4exp_kernels). Outlives the Model.
   const rocm::Qwen4expOps* ops = nullptr;
+  /// Keep dense weights resident and stream routed experts from SSD through
+  /// a bounded cache. Automatic when the whole model does not fit available
+  /// host memory.
+  bool stream_experts = false;
+  /// Maximum streamed expert cache bytes (0: size automatically from
+  /// available memory). Nonzero implies stream_experts.
+  std::uint64_t expert_cache_bytes = 0;
 };
 
 class Session;
@@ -192,12 +204,20 @@ public:
       const noexcept {
     return vision_;
   }
+  /// The streamed routed-expert store, or null when routed experts stay
+  /// resident in device memory.
+  [[nodiscard]] expert_stream::Store* ExpertStore() const noexcept;
+  /// Sizes and fills the streamed expert cache for non-serving callers
+  /// (`gufo bench`, `gufo prompt`, `gufo chat`). No-op returning true when
+  /// routed experts stay resident.
+  [[nodiscard]] bool FitExpertCache() const;
 
 private:
   explicit Model(const ModelOptions& options);
 
   ModelOptions options_;
-  /// Declared first: the weights, device model and stages borrow from it.
+  /// Declared first: the weights, device model, expert store and stages
+  /// borrow from it.
   std::unique_ptr<ext::qwen::qwen4exp::WeightSource> source_;
   /// Outlives executor_, which calls it.
   std::unique_ptr<ext::qwen::qwen4exp::Stages> stages_;
@@ -214,6 +234,8 @@ private:
   mutable std::vector<std::uint8_t> token_shapes_;
   std::unique_ptr<NgramTable> ngram_;
   std::unique_ptr<rocm::DeviceModel> device_;
+  /// Outlives executor_, destroyed before source_.
+  std::unique_ptr<rocm::ExpertStore> expert_store_;
   std::unique_ptr<rocm::Executor> executor_;
   std::shared_ptr<qwen::vision::Encoder> vision_;
   MtpBatchController batch_policy_;

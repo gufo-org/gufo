@@ -25,19 +25,27 @@ int qwen4exp_mmq_q8_0_dense(
     int           K,
     hipStream_t  stream);
 
-int qwen4exp_mmq_q4_K_moe_pair_unique(const void* W_a, const void* W_b,
-                                 const float* X_f32, const int32_t* ids,
-                                 float* out_a, float* out_b, int M, int K,
-                                 int n_tokens, int n_experts, int n_expert_used,
-                                 hipStream_t stream);
+int qwen4exp_mmq_q4_K_moe_pair_unique(
+    const void* W_a, const void* W_b, const float* X_f32, const int32_t* ids,
+    float* out_a, float* out_b, int M, int K, int n_tokens, int n_experts,
+    int n_expert_used, hipStream_t stream,
+    const void* const* W_a_table = nullptr,
+    const void* const* W_b_table = nullptr);
 
 // Routed vector projection for GGML Q4_K/Q5_K/Q5_1/Q8_0. Optional paired
 // weights use the same shape, routing and quantized input; both outputs are
 // [n_tokens][n_expert_used][M]. W_b and out_b must be supplied together.
+// When W_table is non-null, expert e's weights are read from W_table[e]
+// instead of W + e * expert_bytes. When zero_dropped is 0, negative expert
+// ids leave their output rows untouched (for split hit/miss streaming passes).
 int qwen4exp_mmq_moe_vec(int weight_type, const void* W, const float* X_f32,
-                    const int32_t* ids, float* out, int M, int K, int n_tokens,
-                    int n_experts, int n_expert_used, hipStream_t stream,
-                    const void* W_b = nullptr, float* out_b = nullptr);
+                         const int32_t* ids, float* out, int M, int K,
+                         int n_tokens, int n_experts, int n_expert_used,
+                         hipStream_t stream, const void* W_b = nullptr,
+                         float* out_b = nullptr,
+                         const void* const* W_table = nullptr,
+                         const void* const* W_b_table = nullptr,
+                         int zero_dropped = 1);
 
 // Q4_K dense projection (the MTP draft head) of 1-8 caller-quantized rows.
 int qwen4exp_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8, float* out,
@@ -58,30 +66,38 @@ int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
 
 // Q4_K/Q5_K/Q8_0 gate/up for 1–8 tokens, with the SwiGLU result in out.
 // Q4_K also accepts up to 64 independent rows, grouped by expert.
-int qwen4exp_mmq_moe_gated_vec(int weight_type, const void* gate, const void* up,
-                          const float* x, const int32_t* ids, float* out, int m,
-                          int k, int tokens, int experts, int experts_used,
-                          hipStream_t stream);
+int qwen4exp_mmq_moe_gated_vec(int weight_type, const void* gate,
+                               const void* up, const float* x,
+                               const int32_t* ids, float* out, int m, int k,
+                               int tokens, int experts, int experts_used,
+                               hipStream_t stream,
+                               const void* const* gate_table = nullptr,
+                               const void* const* up_table = nullptr,
+                               int zero_dropped = 1);
 
 // qwen4exp_mmq_moe_gated_vec over x already in qwen4exp_mmq_quantize_q8_1's layout.
 int qwen4exp_mmq_moe_gated_vec_preq(int weight_type, const void* gate,
-                               const void* up, const void* x_q8,
-                               const int32_t* ids, float* out, int m, int k,
-                               int tokens, int experts, int experts_used,
-                               hipStream_t stream);
+                                    const void* up, const void* x_q8,
+                                    const int32_t* ids, float* out, int m,
+                                    int k, int tokens, int experts,
+                                    int experts_used, hipStream_t stream,
+                                    const void* const* gate_table = nullptr,
+                                    const void* const* up_table = nullptr,
+                                    int zero_dropped = 1);
 
 // One token's routed gate/up (qwen4exp_mmq_moe_gated_vec_preq, SwiGLU rows in
 // gate_out) and down projection (qwen4exp_mmq_moe_vec's expert-ordered route
 // over those rows, into down_out) in two launches: the gated launch also
 // quantizes the down input. m must be a multiple of 512; counters holds
 // experts_used * m / 32 zeroed words and is left zero.
-int qwen4exp_mmq_moe_gated_down_vec(int gate_type, const void* gate,
-                               const void* up, const void* x_q8,
-                               const int32_t* ids, float* gate_out,
-                               int down_type, const void* down,
-                               float* down_out, int m, int k, int experts,
-                               int experts_used, uint32_t* counters,
-                               hipStream_t stream);
+int qwen4exp_mmq_moe_gated_down_vec(
+    int gate_type, const void* gate, const void* up, const void* x_q8,
+    const int32_t* ids, float* gate_out, int down_type, const void* down,
+    float* down_out, int m, int k, int experts, int experts_used,
+    uint32_t* counters, hipStream_t stream,
+    const void* const* gate_table = nullptr,
+    const void* const* up_table = nullptr,
+    const void* const* down_table = nullptr, int zero_dropped = 1);
 
 size_t qwen4exp_mmq_q8_1_bytes(int N, int K);
 
@@ -103,26 +119,26 @@ int qwen4exp_mmq_build_ids_maps(
 int qwen4exp_mmq_q8_0_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
-    hipStream_t stream);
+    hipStream_t stream, const void * const * W_table = nullptr);
 
 int qwen4exp_mmq_q4_K_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
-    hipStream_t stream);
+    hipStream_t stream, const void * const * W_table = nullptr);
 
 int qwen4exp_mmq_q5_1_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
-    hipStream_t stream);
+    hipStream_t stream, const void * const * W_table = nullptr);
 
 int qwen4exp_mmq_q6_K_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
-    hipStream_t stream);
+    hipStream_t stream, const void * const * W_table = nullptr);
 
 int qwen4exp_mmq_q5_K_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
-    hipStream_t stream);
+    hipStream_t stream, const void * const * W_table = nullptr);
 
 }

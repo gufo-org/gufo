@@ -42,6 +42,15 @@ predictor. It needs no extra file and is still faster than plain generation.
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
 
+### Streaming routed experts
+
+When the full model does not fit available memory, Gufo automatically keeps
+the dense weights resident (~3.25 GiB for Q4, ~2.84 GiB for Q8) and streams
+routed experts from the SSD through a bounded device cache. You can also opt
+in explicitly with `--stream-experts` or cap the cache with
+`--expert-cache-bytes N` (which implies `--stream-experts`) to leave memory
+for other workloads.
+
 ## Thinking
 
 Thinking is on by default. Requests choose how much the model thinks with

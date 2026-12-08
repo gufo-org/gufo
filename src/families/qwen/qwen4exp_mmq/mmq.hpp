@@ -3520,7 +3520,7 @@ static __global__ void mul_mat_q(
         const uint3 ntx, const char * __restrict__ x_soa, const int64_t soa_blocks,
         const float * __restrict__ epilogue_gate, const float * __restrict__ epilogue_weights,
         float * __restrict__ epilogue_mid, half * __restrict__ epilogue_mid_h,
-        const float epilogue_clamp) {
+        const float epilogue_clamp, const void * const * __restrict__ x_table = nullptr) {
 
     // Skip unused template specializations for faster compilation:
     if (mmq_x > get_mmq_x_max_device() || mmq_x % mmq_get_granularity_device(mmq_x) != 0) {
@@ -3577,7 +3577,7 @@ static __global__ void mul_mat_q(
         }
 
         const int tile_x_max_i = nrows_x  - it*mmq_y - 1;
-        const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*mmq_y*stride_row_x;
+        const int offset_x = (x_table && ids_dst ? 0 : fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x) + it*mmq_y*stride_row_x;
 
         /*
          * ds4: grid-stride over column tiles.
@@ -3627,7 +3627,7 @@ static __global__ void mul_mat_q(
 
             constexpr bool fixup = false;
             mul_mat_q_process_tile<type, mmq_x, need_check, fixup, sanitize_output, iq2_raw_stride16>
-                (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
+                (x_table && ids_dst ? static_cast<const char *>(x_table[zt]) : x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
                  tile_x_max_i, tile_y_max_j, 0, blocks_per_ne00.z, x_soa, soa_blocks,
                  epilogue_gate ? epilogue_gate + offset_dst : nullptr,
                  epilogue_weights,
@@ -3715,11 +3715,11 @@ static __global__ void mul_mat_q(
         const int tile_x_max_i = nrows_x  - it*mmq_y - 1;
         const int tile_y_max_j = col_diff - jt*mmq_x - 1;
 
-        const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*mmq_y*stride_row_x;
+        const int offset_x = (x_table && ids_dst ? 0 : fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x) + it*mmq_y*stride_row_x;
 
         constexpr bool fixup = false; // All but (potentially) the last iterations write their data to dst rather than the fixup buffer.
         mul_mat_q_process_tile<type, mmq_x, need_check, fixup, sanitize_output, iq2_raw_stride16>
-            (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
+            (x_table && ids_dst ? static_cast<const char *>(x_table[zt]) : x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
              tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop, x_soa, soa_blocks,
              epilogue_gate, epilogue_weights, epilogue_mid, epilogue_mid_h,
              epilogue_clamp);
@@ -3786,11 +3786,11 @@ static __global__ void mul_mat_q(
     const int tile_x_max_i = nrows_x  - it*mmq_y - 1;
     const int tile_y_max_j = col_diff - jt*mmq_x - 1;
 
-    const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*mmq_y*stride_row_x;
+    const int offset_x = (x_table && ids_dst ? 0 : fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x) + it*mmq_y*stride_row_x;
 
     constexpr bool fixup = true; // Last index writes its data to fixup buffer to avoid data races with other blocks.
     mul_mat_q_process_tile<type, mmq_x, need_check, fixup, sanitize_output, iq2_raw_stride16>
-        (x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
+        (x_table && ids_dst ? static_cast<const char *>(x_table[zt]) : x, offset_x, y + offset_y, ids_dst_shared, dst + offset_dst, tmp_fixup, stride_row_x, ncols_y, stride_col_dst,
          tile_x_max_i, tile_y_max_j, kb0_start, kb0_stop, x_soa, soa_blocks,
          epilogue_gate, epilogue_weights, epilogue_mid, epilogue_mid_h,
          epilogue_clamp);
@@ -3972,7 +3972,7 @@ struct mmq_args {
     // 3,072 (row, expert) pairs over 256 buckets, so the mean bucket is twelve
     // rows and an 80-column tile spends most of its matrix-core issue on
     // padding. Zero keeps the default rule. See qwen4exp_mmq_set_routed_tile_cols.
-    int mmq_x_request;
+    int mmq_x_request; const void * const * x_table;
 };
 
 template<ggml_type type>
@@ -4070,7 +4070,7 @@ static void launch_mul_mat_q(ggml_backend_hip_context & ctx, const mmq_args & ar
                         args.stride_sample_y, args.stride_sample_dst, ntx_fd,
                         args.x_soa, args.soa_blocks, args.epilogue_gate,
                         args.epilogue_weights, args.epilogue_mid, args.epilogue_mid_h,
-                        args.epilogue_clamp);
+                        args.epilogue_clamp, args.x_table);
                 return;
             }
         }
@@ -4088,7 +4088,7 @@ static void launch_mul_mat_q(ggml_backend_hip_context & ctx, const mmq_args & ar
                         args.stride_sample_y, args.stride_sample_dst, ntx_fd,
                         args.x_soa, args.soa_blocks, args.epilogue_gate,
                         args.epilogue_weights, args.epilogue_mid, args.epilogue_mid_h,
-                        args.epilogue_clamp);
+                        args.epilogue_clamp, args.x_table);
             } else {
                 constexpr bool need_check = true;
                 mul_mat_q<type, mmq_x, need_check, sanitize_output>
@@ -4101,7 +4101,7 @@ static void launch_mul_mat_q(ggml_backend_hip_context & ctx, const mmq_args & ar
                         args.stride_sample_y, args.stride_sample_dst, ntx_fd,
                         args.x_soa, args.soa_blocks, args.epilogue_gate,
                         args.epilogue_weights, args.epilogue_mid, args.epilogue_mid_h,
-                        args.epilogue_clamp);
+                        args.epilogue_clamp, args.x_table);
             }
         };
         if constexpr (type == GGML_TYPE_Q8_0) {
@@ -4150,7 +4150,7 @@ static void launch_mul_mat_q(ggml_backend_hip_context & ctx, const mmq_args & ar
              sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
              ntx_fd, args.x_soa, args.soa_blocks,
              args.epilogue_gate, args.epilogue_weights, args.epilogue_mid,
-             args.epilogue_mid_h, args.epilogue_clamp);
+             args.epilogue_mid_h, args.epilogue_clamp, args.x_table);
 
         if (!fixup_needed) {
             return;
@@ -4170,7 +4170,7 @@ static void launch_mul_mat_q(ggml_backend_hip_context & ctx, const mmq_args & ar
              sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
              ntx_fd, args.x_soa, args.soa_blocks,
              args.epilogue_gate, args.epilogue_weights, args.epilogue_mid,
-             args.epilogue_mid_h, args.epilogue_clamp);
+             args.epilogue_mid_h, args.epilogue_clamp, args.x_table);
 
         if (!fixup_needed) {
             return;

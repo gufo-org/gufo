@@ -18,6 +18,7 @@
 
 #include "gufo/ext/component_cache_resources.hpp"
 #include "gufo/ext/experimental/admission_query.hpp"
+#include "gufo/ext/experimental/expert_stream.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
@@ -26,6 +27,7 @@
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/provider_options.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
@@ -278,6 +280,13 @@ constexpr std::size_t kMaxPrefillLayerGroups = 8;
 // Every batched plan runs inside a layer hook (Executor::kHookParkedRows),
 // so each round decodes all decoders at once rather than one in turn.
 constexpr std::size_t kMaxBatchWidth = 8;
+// Minimum automatic RAM prompt-cache budget when routed experts stream from
+// SSD, leaving room to branch a conversation without re-prefilling while
+// keeping the rest of host memory available for the expert cache.
+constexpr std::size_t kRamFloorBytes = std::size_t{1} << 30;
+// Free host memory kept after sizing a streamed expert cache in serving for
+// transient prefill buffers and margin against swap.
+constexpr std::size_t kExpertHeadroomBytes = std::size_t{2} << 30;
 
 class Qwen4expTextRunner final : public HipTextModelRunner {
 public:
@@ -289,13 +298,15 @@ public:
       bool use_mtp, std::uint32_t max_draft_tokens,
       std::string artifact_fingerprint = {}, std::string mtp_fingerprint = {},
       std::string_view artifact_scheme = ext::kGgufIdentityScheme,
-      std::string_view draft_scheme = ext::kGgufIdentityScheme)
+      std::string_view draft_scheme = ext::kGgufIdentityScheme,
+      std::size_t ram_share_bytes = 0)
       : model_(std::move(model)),
         max_context_(max_context),
         dialect_(model_->traits().chat_dialect()),
         use_mtp_(use_mtp),
         speculative_(use_mtp || model_->HasDflash2()),
-        max_draft_tokens_(max_draft_tokens) {
+        max_draft_tokens_(max_draft_tokens),
+        ram_share_bytes_(ram_share_bytes) {
     // The typed in-process API owns an immutable loaded model but need not
     // supply file fingerprints when disk caching is disabled. Its model
     // lifetime is an exact process-local identity; durable caches still
@@ -404,6 +415,12 @@ public:
     }
     // Admission charges complete snapshot payloads. Flash-Next can retain
     // mutable state and protected K/V rows in private device storage.
+    TextRunnerExpertCacheClaim experts{};
+    if (auto* store = model_->ExpertStore()) {
+      experts.store = store;
+      experts.headroom_bytes = kExpertHeadroomBytes;
+      experts.prompt_cache_share_per_session_bytes = ram_share_bytes_;
+    }
     return {
         .resident_weights_bytes = model_->ResidentBytes(),
         .state_capacity_bytes = capacity,
@@ -412,10 +429,14 @@ public:
         // reserve its remaining lazy buffers once from aggregate capacity.
         .temporary_scratch_bytes = 0,
         .retained_snapshot_capacity_bytes = HostSnapshotBudgetBytes(),
-        .retained_snapshot_ceiling_bytes = HostSnapshotCeilingBytes(),
+        .retained_snapshot_ceiling_bytes =
+            experts.store != nullptr ? std::max(HostSnapshotCeilingBytes(),
+                                                HostSnapshotBudgetBytes())
+                                     : HostSnapshotCeilingBytes(),
         .requires_device_runtime_lock = true,
         .demand_mapped_state_bytes =
             model_->DemandMappedBytes(mode, max_context_),
+        .expert_cache = experts,
     };
   }
 
@@ -851,6 +872,7 @@ private:
   /// MTP or DFlash2 sessions (speculative decoding).
   bool speculative_;
   std::uint32_t max_draft_tokens_;
+  std::size_t ram_share_bytes_;
   cache::Identity component_identity_;
 };
 
@@ -923,22 +945,27 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  ModelOptions model_options{
+      .max_context = max_context,
+      .mtp_model_path = use_mtp ? mtp_path : std::string{},
+      .dflash_model_path =
+          use_dflash ? options.speculative.draft_model_path : std::string{},
+      .vision_model_path = options.vision_model_path,
+      .decode_concurrency = DecodeConcurrencyForSessions(options.session_count),
+      .rope_scaling = rope_scaling,
+      .traits = &traits,
+      .ops = &ops,
+  };
+  try {
+    ApplyProviderOptions(options.provider_options, model_options);
+  } catch (const std::invalid_argument& e) {
+    if (error)
+      *error = e.what();
+    return nullptr;
+  }
   std::string load_error;
-  auto model = Model::Load(
-      options.model_path,
-      ModelOptions{
-          .max_context = max_context,
-          .mtp_model_path = use_mtp ? mtp_path : std::string{},
-          .dflash_model_path =
-              use_dflash ? options.speculative.draft_model_path : std::string{},
-          .vision_model_path = options.vision_model_path,
-          .decode_concurrency =
-              DecodeConcurrencyForSessions(options.session_count),
-          .rope_scaling = rope_scaling,
-          .traits = &traits,
-          .ops = &ops,
-      },
-      std::move(stages), std::move(weights), &load_error);
+  auto model = Model::Load(options.model_path, model_options, std::move(stages),
+                           std::move(weights), &load_error);
   if (!model) {
     if (error)
       *error = "Failed to load " + name + " model: " + load_error;
@@ -1018,9 +1045,35 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     }
     ids.draft_scheme = ext::kGgufIdentityScheme;
   }
-  return CreateQwen4expTextRunner(std::move(model), max_context,
-                                  options.speculative, ids.model, ids.draft,
-                                  ids.model_scheme, ids.draft_scheme);
+  std::size_t ram_share = 0;
+  if (model->ExpertStore() != nullptr) {
+    const auto mode = (use_mtp || use_dflash)
+                          ? gufo::core::SessionMode::kSpeculative
+                          : gufo::core::SessionMode::kAutoregressive;
+    const auto checkpoint =
+        ContinuationAdapter::FullContextBackingBytes(*model, mode, max_context);
+    const std::size_t sessions =
+        std::max<std::size_t>(options.session_count, 1);
+    const bool disk_cache = !options.disk_cache.directory.empty();
+    const auto most = std::numeric_limits<std::size_t>::max();
+    const auto per_session =
+        checkpoint > most / sessions ? most : checkpoint * sessions;
+    const auto total =
+        std::max(disk_cache ? checkpoint : per_session, kRamFloorBytes);
+    ram_share = total / sessions + (total % sessions != 0);
+    server::Logger::Info(
+        "cache",
+        name + " prompt-cache share per session: " + std::to_string(ram_share) +
+            " bytes (" + std::to_string(checkpoint) + " for a " +
+            std::to_string(max_context) + "-token checkpoint, " +
+            (disk_cache ? "one in all with the disk cache"
+                        : "one per session") +
+            ", at least 1 GiB in all)");
+  }
+  return std::make_shared<Qwen4expTextRunner>(
+      std::move(model), max_context, use_mtp,
+      options.speculative.max_draft_tokens, std::move(ids.model),
+      std::move(ids.draft), ids.model_scheme, ids.draft_scheme, ram_share);
 }
 
 }  // namespace

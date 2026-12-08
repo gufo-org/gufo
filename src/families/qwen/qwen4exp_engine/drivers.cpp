@@ -27,6 +27,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/bench_yarn.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/provider_options.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -204,23 +205,34 @@ std::shared_ptr<models::qwen4exp::Model> LoadQwen4expModel(
     std::cerr << "Unsupported " << name << " chat template: " << error << '\n';
     return nullptr;
   }
-  auto model = models::qwen4exp::Model::Load(
-      opt.model_path,
-      {.max_context = kDefaultContext,
-       .mtp_model_path = opt.speculative_backend == "mtp"
-                             ? traits.ResolveMtpPath(reader, opt.model_path,
-                                                     opt.mtp_model_path)
-                             : "",
-       .dflash_model_path =
-           opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
-       .max_draft_tokens = opt.draft_tokens,
-       .vision_model_path = opt.vision_model_path,
-       .traits = &traits,
-       .ops = &ops},
-      &error);
-  PrintModelLoadTime(load_start, model != nullptr);
-  if (!model)
-    std::cerr << name << " load failed: " << error << '\n';
+  models::qwen4exp::ModelOptions model_options{
+      .max_context = kDefaultContext,
+      .mtp_model_path = opt.speculative_backend == "mtp"
+                            ? traits.ResolveMtpPath(reader, opt.model_path,
+                                                    opt.mtp_model_path)
+                            : "",
+      .dflash_model_path =
+          opt.speculative_backend == "dflash2" ? opt.dflash_model_path : "",
+      .max_draft_tokens = opt.draft_tokens,
+      .vision_model_path = opt.vision_model_path,
+      .traits = &traits,
+      .ops = &ops};
+  try {
+    ApplyProviderOptions(opt.provider_options, model_options);
+  } catch (const std::invalid_argument& e) {
+    std::cerr << "Error: " << e.what() << '\n';
+    return nullptr;
+  }
+  auto model =
+      models::qwen4exp::Model::Load(opt.model_path, model_options, &error);
+  if (!model || !model->FitExpertCache()) {
+    PrintModelLoadTime(load_start, false);
+    std::cerr << name << " load failed: "
+              << (model ? "cannot fill the streamed expert cache" : error)
+              << '\n';
+    return nullptr;
+  }
+  PrintModelLoadTime(load_start, true);
   return model;
 }
 
@@ -360,21 +372,27 @@ int RunQwen4expBenchmarkImpl(
     return 1;
   }
 
+  qfn::ModelOptions model_options{
+      .max_context = static_cast<std::uint32_t>(required_context),
+      .mtp_model_path = mtp_path,
+      .dflash_model_path = dflash ? options.dflash_model_path : "",
+      .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
+      .rope_scaling = rope_scaling,
+      .traits = &traits,
+      .ops = &ops,
+  };
+  try {
+    ApplyProviderOptions(options.provider_options, model_options);
+  } catch (const std::invalid_argument& e) {
+    std::cerr << "Error: " << e.what() << '\n';
+    return 1;
+  }
   std::string error;
-  auto model = qfn::Model::Load(
-      options.model_path,
-      qfn::ModelOptions{
-          .max_context = static_cast<std::uint32_t>(required_context),
-          .mtp_model_path = mtp_path,
-          .dflash_model_path = dflash ? options.dflash_model_path : "",
-          .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
-          .rope_scaling = rope_scaling,
-          .traits = &traits,
-          .ops = &ops,
-      },
-      &error);
-  if (model == nullptr) {
-    std::cerr << "Error creating " << name << " model: " << error << '\n';
+  auto model = qfn::Model::Load(options.model_path, model_options, &error);
+  if (model == nullptr || !model->FitExpertCache()) {
+    std::cerr << "Error creating " << name << " model: "
+              << (model ? "cannot fill the streamed expert cache" : error)
+              << '\n';
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }

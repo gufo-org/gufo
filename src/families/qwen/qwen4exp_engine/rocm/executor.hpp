@@ -29,6 +29,7 @@
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/expert_store.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp"
@@ -363,6 +364,9 @@ public:
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
+    /// Optional routed-expert streaming store (owned by Model, must outlive
+    /// Executor). Null when trunk routed experts are resident in device memory.
+    const ExpertStore* expert_store{nullptr};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -821,16 +825,27 @@ private:
   /// Reads the routing of the current batch back and derives the tile
   /// hints for its expert GEMMs (tiled batches only).
   bool RouteHints(std::uint32_t n_tokens, std::string* error_msg) const;
+  /// Builds compacted route counts and tile maps from an explicit `ids` array
+  /// (used by streamed hit/miss overlap passes where negative ids mark
+  /// inactive slots). Sets `*has_tiles` to whether any active tiles exist.
+  bool RouteHintsFromIds(const std::int32_t* ids, std::uint32_t n_tokens,
+                         bool allow_partial, bool* has_tiles,
+                         std::string* error_msg) const;
   /// The host wait of RouteHints alone (expert counts of a wide pass).
   bool WaitCounts(std::uint32_t n_tokens, std::string* error_msg) const;
   /// Routed gate/up projections followed by SwiGLU.
   bool GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                     const float* x, const std::int32_t* ids, float* out,
                     std::uint32_t n_tokens, std::uint32_t n_used,
-                    std::string* error_msg) const;
+                    std::string* error_msg,
+                    const void* const* a_table = nullptr,
+                    const void* const* b_table = nullptr,
+                    bool zero_dropped = true) const;
   bool Experts(const DeviceTensor& w, const float* x, const std::int32_t* ids,
                float* out, std::uint32_t n_rows, std::uint32_t n_used,
-               std::uint32_t n_tokens, std::string* error_msg) const;
+               std::uint32_t n_tokens, std::string* error_msg,
+               const void* const* w_table = nullptr,
+               bool zero_dropped = true) const;
   /// `normed` says the previous Combine already produced m's grouped norm
   /// of res (F32 in s_.xn, or F16 plus tiled Q8 on the wide route).
   /// `half_only` leaves only the F16 copy of `mixed`; `no_f32` keeps its
@@ -941,7 +956,14 @@ private:
   bool WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const;
   /// Runs routed experts after the router and shared expert are ready.
   bool MoeExperts(const DeviceLayer& l, const float* x, float* out,
-                  std::uint32_t n_tokens, std::string* error_msg) const;
+                  std::uint32_t n_tokens, std::string* error_msg,
+                  const void* const* gate_table = nullptr,
+                  const void* const* up_table = nullptr,
+                  const void* const* down_table = nullptr) const;
+  bool MoeExpertsStreamed(const DeviceLayer& l, const float* x, float* out,
+                          std::uint32_t n_tokens, std::string* error_msg) const;
+  void PredictNextLayer(std::uint32_t il, const float* x,
+                        std::uint32_t n_tokens, bool misses_now) const;
   bool MoeBatch(const DeviceLayer& l, const float* x, float* out,
                 std::uint32_t rows, std::string* error) const;
   /// Whether a draft of `session` requesting the small head gets it.
@@ -1466,6 +1488,18 @@ private:
   void* moe_down_q8_state_{nullptr};
   static constexpr std::uint32_t kMoeDownQ8Rows = 1024;
   void* indexer_fused_state_{nullptr};  ///< IndexerDecodeFused's counters
+  /// Routed expert streaming store (non-owning; null in resident mode).
+  const ExpertStore* expert_store_{nullptr};
+  hipEvent_t routes_ready_{nullptr};
+  /// Layer-ahead router prediction staging (allocated only when streaming).
+  float* pred_router_dev_{nullptr};
+  std::int32_t* pred_ids_dev_{nullptr};
+  float* pred_weights_dev_{nullptr};
+  std::int32_t* pred_ids_host_{nullptr};
+  std::uint32_t pred_max_tokens_{0};
+  std::vector<hipEvent_t> pred_events_;
+  mutable bool pred_ok_{true};
+  mutable bool stream_pass_missed_{false};
 };
 
 }  // namespace gufo::models::qwen4exp::rocm

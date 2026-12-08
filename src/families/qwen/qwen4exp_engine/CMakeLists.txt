@@ -40,6 +40,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   rocm/executor.cpp
   rocm/executor_layers.cpp
   rocm/executor_passes.cpp
+  rocm/expert_store.cpp
   rocm/stages.cpp
   runner.cpp
   ${QWEN4EXP_ENGINE_HIP_SOURCES})
@@ -78,6 +79,7 @@ target_link_libraries(gufo_qwen_qwen4exp_engine PUBLIC
   gufo_qwen_hip_common
   gufo_cache_hip
   gufo_compare
+  gufo_expert_stream_hip
   hip::host
   roc::hipblas
   roc::hipblaslt)

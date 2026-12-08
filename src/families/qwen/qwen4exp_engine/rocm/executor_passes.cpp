@@ -594,6 +594,10 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
   UseYarn(session);
   const Config& c = config();
   if (first_layer == 0) {
+    if (expert_store_ != nullptr) {
+      expert_store_->Expect(0);
+      stream_pass_missed_ = false;
+    }
     if (!Check(hipMemcpyAsync(session.control_, control_host_,
                               sizeof(Session::Control), hipMemcpyHostToDevice,
                               stream_),
@@ -784,6 +788,9 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       EnsureRes32(n);
       if (!RunLayerHook(session, error_msg))
         return false;
+      if (expert_store_ != nullptr) {
+        expert_store_->Expect(il + 1);
+      }
     }
   }
   res16_ok_ = false;

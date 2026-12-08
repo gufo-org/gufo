@@ -149,3 +149,26 @@ UD-Q8_K_XL, same runs (branch merged with the UD-Q8_K_XL support):
 | 56,028 | Summary | 58.0 | 61.1 | +5 % |
 
 Four users at 30K tokens: 84.3 against 88.9 tokens/s aggregate (+5 %).
+
+## Streamed routed experts
+
+As of December 8, 2026: release build, Strix Halo 128 GB (ROCm 10.1, ~31 GiB
+host memory available beside another resident workload), `gufo bench
+--stream-experts --expert-cache-bytes N -p 512,2048 -n 128 -r 2 -v` on both
+`UD-Q4_K_XL` (33.75 GiB on disk: 3.25 GiB resident dense weights / 3.82 GiB
+with built-in MTP, 19.92 GiB routed experts on SSD) and `Q8_0` (55.87 GiB on
+disk: 2.84 GiB resident dense weights, 31.88 GiB routed experts on SSD).
+
+| Quant | Mode | Expert cache | Load (s) | pp512 (t/s) | pp2048 (t/s) | tg128 (t/s) | Decode hit % |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UD-Q4_K_XL | AR | 2 GiB | 2.0 | 179.0 | 431.1 | 4.8 | 69.6% |
+| UD-Q4_K_XL | AR | 6 GiB | 3.2 | 313.9 | 945.5 | 13.6 | 93.5% |
+| UD-Q4_K_XL | AR | 10 GiB | 5.8 | 393.9 | 1,115.6 | 31.4 | 97.3% |
+| UD-Q4_K_XL | MTP | 10 GiB | 7.8 | 417.2 | 1,116.9 | 34.0 | 97.9% |
+| Q8_0 | AR | 4 GiB | 2.6 | 131.4 | 423.4 | 4.8 | 69.3% |
+| Q8_0 | AR | 8 GiB | 5.7 | 153.8 | 386.9 | 7.8 | 87.0% |
+
+Greedy `tg128` outputs are bit-identical across all cache sizes and between AR
+and built-in MTP (`output_sha256` `9974b364…4e4` for UD-Q4_K_XL;
+`635e44b2…c76` for Q8_0).
+

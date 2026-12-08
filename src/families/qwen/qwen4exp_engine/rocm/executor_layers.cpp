@@ -366,10 +366,90 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
                                "routed tile map upload", error_msg);
 }
 
+bool Executor::RouteHintsFromIds(const std::int32_t* ids,
+                                 std::uint32_t n_tokens, bool allow_partial,
+                                 bool* has_tiles,
+                                 std::string* error_msg) const {
+  const Config& c = config();
+  routed_max_rows_ = 0;
+  routed_n_tiles_ = 0;
+  routed_wide_tiles_ = 0;
+  routed_down_tiles_ = 0;
+  if (has_tiles != nullptr) {
+    *has_tiles = false;
+  }
+  if (!ExpertMatrixRows(n_tokens)) {
+    if (has_tiles != nullptr) {
+      *has_tiles = true;
+    }
+    return true;
+  }
+  const std::uint32_t used = c.num_experts_used;
+  ExpertCounts(ids, s_.expert_counts, n_tokens, c.num_experts, used, stream_);
+  counts_tokens_ = n_tokens;
+  if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
+                            c.num_experts * sizeof(std::uint32_t),
+                            hipMemcpyDeviceToHost, stream_),
+             "expert counts download", error_msg) ||
+      !Check(hipEventRecord(counts_ready_, stream_), "expert counts event",
+             error_msg) ||
+      !Check(hipEventSynchronize(counts_ready_), "expert counts", error_msg)) {
+    return false;
+  }
+  std::uint32_t max_rows = 0;
+  std::uint32_t n_tiles = 0;
+  routed_tile_rows_ =
+      RoutedTileRows(static_cast<std::size_t>(n_tokens) * used, c);
+  std::uint64_t routed = 0;
+  for (std::uint32_t e = 0; e < c.num_experts; ++e) {
+    max_rows = std::max(max_rows, counts_host_[e]);
+    routed += counts_host_[e];
+  }
+  const std::uint64_t slots = static_cast<std::uint64_t>(n_tokens) * used;
+  if (!allow_partial && routed != slots) {
+    AssignError(error_msg, "router selected no expert for " +
+                               std::to_string(slots - routed) + " of " +
+                               std::to_string(slots) +
+                               " token slots: non-finite router logits");
+    return false;
+  }
+  if (routed == 0) {
+    return true;
+  }
+  routed_max_rows_ = std::max<std::uint32_t>(1, max_rows);
+  const auto append = [&](std::uint32_t tile_rows) {
+    for (std::uint32_t e = 0; e < c.num_experts; ++e) {
+      for (std::uint32_t j = 0;
+           j < (counts_host_[e] + tile_rows - 1) / tile_rows; ++j) {
+        tiles_host_[n_tiles++] = static_cast<std::int32_t>(e | (j << 16));
+      }
+    }
+  };
+  if (WidePrefill(n_tokens)) {
+    append(128);
+    routed_wide_tiles_ = n_tiles;
+  } else {
+    append(routed_tile_rows_);
+    routed_n_tiles_ = n_tiles;
+    append(128);
+    routed_down_tiles_ = n_tiles - routed_n_tiles_;
+  }
+  routed_tile_cols_ = qwen4exp_mmq_routed_tile_cols_for_counts(
+      counts_host_, static_cast<int>(c.num_experts));
+  if (has_tiles != nullptr) {
+    *has_tiles = n_tiles != 0;
+  }
+  return n_tiles == 0 || Check(hipMemcpyAsync(s_.routed_tiles, tiles_host_,
+                                              n_tiles * sizeof(std::int32_t),
+                                              hipMemcpyHostToDevice, stream_),
+                               "routed tile map upload", error_msg);
+}
+
 bool Executor::Experts(const DeviceTensor& w, const float* x,
                        const std::int32_t* ids, float* out,
                        std::uint32_t n_rows, std::uint32_t n_used,
-                       std::uint32_t n_tokens, std::string* error_msg) const {
+                       std::uint32_t n_tokens, std::string* error_msg,
+                       const void* const* w_table, bool zero_dropped) const {
   if (w.format_state != nullptr) [[unlikely]] {
     return StageLinear(w, {x, n_rows, n_used, ids}, out, n_tokens, error_msg);
   }
@@ -390,28 +470,29 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
   int rc = -1;
   if (!tiled) {
     rc = qwen4exp_mmq_moe_vec(static_cast<int>(w.type), w.data, x, ids, out, M,
-                              K, T, E, U, stream_);
+                              K, T, E, U, stream_, nullptr, nullptr, w_table,
+                              nullptr, zero_dropped ? 1 : 0);
   } else {
     switch (w.type) {
       case GgmlType::kQ4_K:
         rc = qwen4exp_mmq_q4_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
-                                       stream_);
+                                       stream_, w_table);
         break;
       case GgmlType::kQ5_K:
         rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
-                                       stream_);
+                                       stream_, w_table);
         break;
       case GgmlType::kQ5_1:
         rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U,
-                                       stream_);
+                                       stream_, w_table);
         break;
       case GgmlType::kQ8_0:
         rc = qwen4exp_mmq_q8_0_moe_raw(w.data, x, ids, out, M, K, T, E, U,
-                                       stream_);
+                                       stream_, w_table);
         break;
       case GgmlType::kQ6_K:
         rc = qwen4exp_mmq_q6_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
-                                       stream_);
+                                       stream_, w_table);
         break;
       default:
         break;
@@ -427,7 +508,9 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
 bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                             const float* x, const std::int32_t* ids, float* out,
                             std::uint32_t n_tokens, std::uint32_t n_used,
-                            std::string* error_msg) const {
+                            std::string* error_msg, const void* const* a_table,
+                            const void* const* b_table,
+                            bool zero_dropped) const {
   if (a.format_state != nullptr || b.format_state != nullptr) [[unlikely]] {
     const ext::qwen::qwen4exp::LinearJob jobs[] = {{ToTensor(a), out},
                                                    {ToTensor(b), s_.up_e}};
@@ -449,23 +532,26 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                    static_cast<int>(a.type), a.data, b.data, ready, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
                    static_cast<int>(n_tokens), static_cast<int>(a.experts),
-                   static_cast<int>(n_used), stream_)
+                   static_cast<int>(n_used), stream_, a_table, b_table,
+                   zero_dropped ? 1 : 0)
              : qwen4exp_mmq_moe_gated_vec(
                    static_cast<int>(a.type), a.data, b.data, x, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
                    static_cast<int>(n_tokens), static_cast<int>(a.experts),
-                   static_cast<int>(n_used), stream_)) != 0) {
+                   static_cast<int>(n_used), stream_, a_table, b_table,
+                   zero_dropped ? 1 : 0)) != 0) {
       AssignError(error_msg, "gated expert vector projection failed");
       return false;
     }
     return true;
   }
   if (!ExpertMatrixRows(n_tokens) && same_shape) {
-    if (qwen4exp_mmq_moe_vec(
-            static_cast<int>(a.type), a.data, x, ids, out,
-            static_cast<int>(a.rows), static_cast<int>(a.cols),
-            static_cast<int>(n_tokens), static_cast<int>(a.experts),
-            static_cast<int>(n_used), stream_, b.data, s_.up_e) != 0) {
+    if (qwen4exp_mmq_moe_vec(static_cast<int>(a.type), a.data, x, ids, out,
+                             static_cast<int>(a.rows), static_cast<int>(a.cols),
+                             static_cast<int>(n_tokens),
+                             static_cast<int>(a.experts),
+                             static_cast<int>(n_used), stream_, b.data, s_.up_e,
+                             a_table, b_table, zero_dropped ? 1 : 0) != 0) {
       AssignError(error_msg, "expert vector pair GEMM failed");
       return false;
     }
@@ -475,14 +561,15 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
     if (qwen4exp_mmq_q4_K_moe_pair_unique(
             a.data, b.data, x, ids, out, s_.up_e, static_cast<int>(a.rows),
             static_cast<int>(a.cols), static_cast<int>(n_tokens),
-            static_cast<int>(a.experts), static_cast<int>(n_used),
-            stream_) != 0) {
+            static_cast<int>(a.experts), static_cast<int>(n_used), stream_,
+            a_table, b_table) != 0) {
       AssignError(error_msg, "expert pair GEMM failed");
       return false;
     }
-  } else if (!Experts(a, x, ids, out, n_tokens, n_used, n_tokens, error_msg) ||
-             !Experts(b, x, ids, s_.up_e, n_tokens, n_used, n_tokens,
-                      error_msg)) {
+  } else if (!Experts(a, x, ids, out, n_tokens, n_used, n_tokens, error_msg,
+                      a_table, zero_dropped) ||
+             !Experts(b, x, ids, s_.up_e, n_tokens, n_used, n_tokens, error_msg,
+                      b_table, zero_dropped)) {
     return false;
   }
   Swiglu(out, s_.up_e, static_cast<std::size_t>(n_tokens) * n_used * a.rows,
@@ -1546,6 +1633,13 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
     RouterTopK(s_.router, c.num_experts + 1, s_.ids, s_.weights, n_tokens,
                c.num_experts, used, stream_);
   }
+  const bool streamed = expert_store_ != nullptr && &l != &model_->mtp();
+  if (streamed && routes_ready_ != nullptr) {
+    if (!Check(hipEventRecord(routes_ready_, stream_),
+               "expert stream routes event", error_msg)) {
+      return false;
+    }
+  }
   // Keep the counts fresh on device for EVERY pass: narrow passes never
   // download them, but extension stages (CompactRoutes) still build their
   // padded bucket maps from s_.expert_counts there. Left at the last wide
@@ -1553,22 +1647,25 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   // RoutedPadBoundsKernel's padding blank would write -1 sentinels outside
   // the maps into adjacent state. The download contract below is unchanged.
   // The fused router counted them already.
-  if (!fused)
-    ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
-                 stream_);
-  if (ExpertMatrixRows(n_tokens)) {
-    counts_tokens_ = n_tokens;
-    if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
-                              c.num_experts * sizeof(std::uint32_t),
-                              hipMemcpyDeviceToHost, stream_),
-               "expert counts download", error_msg) ||
-        !Check(hipEventRecord(counts_ready_, stream_), "expert counts event",
-               error_msg)) {
-      return false;
+  if (!streamed) {
+    if (!fused)
+      ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
+                   stream_);
+    if (ExpertMatrixRows(n_tokens)) {
+      counts_tokens_ = n_tokens;
+      if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
+                                c.num_experts * sizeof(std::uint32_t),
+                                hipMemcpyDeviceToHost, stream_),
+                 "expert counts download", error_msg) ||
+          !Check(hipEventRecord(counts_ready_, stream_), "expert counts event",
+                 error_msg)) {
+        return false;
+      }
     }
   }
   // Only the Q8_0 shared expert overlaps (see DefaultMoeFfn).
-  const bool overlap = (ExpertMatrixRows(n_tokens) ||
+  const bool overlap = !streamed &&
+                       (ExpertMatrixRows(n_tokens) ||
                         (decode_overlap_ && n_tokens <= kVecBatch)) &&
                        !last_only && l.shexp_gate.type == GgmlType::kQ8_0 &&
                        l.shexp_up.type == GgmlType::kQ8_0 &&
@@ -1704,13 +1801,39 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
     }
     ~SharedScope() { (void)Finish(); }
   } shared_scope{this, main, overlap};
-  if (overlap)
-    stream_ = side_stream_;
-  const bool shared_ok = SharedExpertRows(l, x, n_tokens, error_msg);
-  if (!Check(shared_scope.Finish(), "side stream join", error_msg))
-    return false;
-  if (!shared_ok) {
-    return false;
+  const bool streamed = expert_store_ != nullptr && &l != &model_->mtp();
+  const bool defer_shared_to_overlap =
+      streamed && !last_only && MatrixRows(n_tokens);
+  if (!defer_shared_to_overlap) {
+    if (overlap)
+      stream_ = side_stream_;
+    const bool shared_ok = SharedExpertRows(l, x, n_tokens, error_msg);
+    if (!Check(shared_scope.Finish(), "side stream join", error_msg))
+      return false;
+    if (!shared_ok) {
+      return false;
+    }
+  } else {
+    (void)shared_scope.Finish();
+  }
+  if (streamed) {
+    if (last_only) {
+      const auto base = s_;
+      UseScratch(RowScratch(base, n_tokens - 1));
+      PrefillPhase phase(true);
+      try {
+        const std::size_t offset =
+            static_cast<std::size_t>(n_tokens - 1) * c.hidden_size;
+        const bool ok =
+            MoeExpertsStreamed(l, x + offset, out + offset, 1, error_msg);
+        UseScratch(base);
+        return ok;
+      } catch (...) {
+        UseScratch(base);
+        throw;
+      }
+    }
+    return MoeExpertsStreamed(l, x, out, n_tokens, error_msg);
   }
   if (last_only && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
       l.ffn_up_exps.type == GgmlType::kQ8_0 &&
@@ -1827,9 +1950,307 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
          (l.ffn_down_exps.type != GgmlType::kQ6_K || c.expert_ff % 256 == 0);
 }
 
+void Executor::PredictNextLayer(std::uint32_t il, const float* x,
+                                std::uint32_t n_tokens, bool misses_now) const {
+  if (expert_store_ == nullptr || !pred_ok_ || expert_store_->Tracing()) {
+    return;
+  }
+  const Config& c = config();
+  const std::uint32_t target = il + 1;
+  if (target >= c.num_layers || n_tokens == 0 || n_tokens > pred_max_tokens_) {
+    return;
+  }
+  stream_pass_missed_ = stream_pass_missed_ || misses_now;
+  constexpr std::uint32_t kPrefillPredictTokens = 128;
+  // On decode batches, only predict layer il+1 when this pass/layer is
+  // missing: predicting from hit layers floods NVMe with speculative reads
+  // (~2.4x extra read traffic) that starve demand misses.
+  if (n_tokens < kPrefillPredictTokens && !stream_pass_missed_) {
+    return;
+  }
+  if (n_tokens <= 64 && !misses_now) {
+    return;
+  }
+  const DeviceLayer& next = model_->layers()[target];
+  if (next.router.empty() || next.router.format_state != nullptr) {
+    return;
+  }
+  const std::uint32_t used = c.num_experts_used;
+  const bool fused =
+      !MatrixRows(n_tokens) && next.router.rows == c.num_experts + 1 &&
+      (next.router.type == GgmlType::kF32 ||
+       next.router.type == GgmlType::kF16 ||
+       next.router.type == GgmlType::kBF16) &&
+      RouterFused(next.router.data, SmallType(next.router.type), x,
+                  pred_router_dev_, pred_ids_dev_, pred_weights_dev_, n_tokens,
+                  next.router.rows, next.router.cols, c.num_experts, used,
+                  router_fused_state_, stream_);
+  if (!fused) {
+    if (!Dense(next.router, x, pred_router_dev_, n_tokens, nullptr)) {
+      pred_ok_ = false;
+      return;
+    }
+    RouterTopK(pred_router_dev_, c.num_experts + 1, pred_ids_dev_,
+               pred_weights_dev_, n_tokens, c.num_experts, used, stream_);
+  }
+  const std::size_t pred_slots =
+      static_cast<std::size_t>(pred_max_tokens_) * used;
+  std::int32_t* host_ids =
+      pred_ids_host_ + static_cast<std::size_t>(target) * pred_slots;
+  const std::size_t count = static_cast<std::size_t>(n_tokens) * used;
+  if (hipMemcpyAsync(host_ids, pred_ids_dev_, count * sizeof(std::int32_t),
+                     hipMemcpyDeviceToHost, stream_) != hipSuccess ||
+      hipEventRecord(pred_events_[target], stream_) != hipSuccess) {
+    pred_ok_ = false;
+    return;
+  }
+  (void)expert_store_->Predict(target, pred_events_[target], host_ids,
+                               static_cast<std::uint32_t>(count),
+                               n_tokens >= kPrefillPredictTokens);
+}
+
+bool Executor::MoeExpertsStreamed(const DeviceLayer& l, const float* x,
+                                  float* out, std::uint32_t n_tokens,
+                                  std::string* error_msg) const {
+  const Config& c = config();
+  const std::uint32_t used = c.num_experts_used;
+  const std::uint32_t slots = n_tokens * used;
+  const std::uint32_t il = LayerHandle(l).index();
+  const bool wmma_experts = WmmaExperts(l, n_tokens);
+  const void* ready_q8 =
+      !wmma_experts ? ReadyQ8(x, n_tokens, c.hidden_size) : nullptr;
+  const bool fused_single = !wmma_experts && n_tokens == 1 &&
+                            ready_q8 != nullptr && FusedDownInput(l);
+  const auto& g = l.ffn_gate_exps;
+  const auto& u = l.ffn_up_exps;
+  const auto& d = l.ffn_down_exps;
+  const bool fused_gated_vec =
+      !wmma_experts && !fused_single && !MatrixRows(n_tokens) && used <= 32 &&
+      g.format_state == nullptr && u.format_state == nullptr &&
+      g.type == u.type && g.rows == u.rows && g.cols == u.cols &&
+      g.experts == u.experts &&
+      (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
+       g.type == GgmlType::kQ8_0);
+  const bool can_split = wmma_experts || fused_single || fused_gated_vec;
+
+  const auto run_subset =
+      [&](const std::int32_t* ids, const void* const* gate_table,
+          const void* const* up_table, const void* const* down_table,
+          bool allow_partial, bool zero_dropped, std::string* err) -> bool {
+    if (wmma_experts) {
+      bool has_tiles = false;
+      if (!RouteHintsFromIds(ids, n_tokens, allow_partial, &has_tiles, err)) {
+        if (err) {
+          *err += " (layer " + std::to_string(il) + ")";
+        }
+        return false;
+      }
+      if (!has_tiles) {
+        return true;
+      }
+      RoutedCompact(ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
+                    s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts,
+                    stream_);
+      if (!(half_src_ == x && half_rows_ == n_tokens &&
+            half_cols_ == c.hidden_size && !half_bf16_)) {
+        NarrowActivations(x, s_.x_half, false,
+                          static_cast<std::size_t>(n_tokens) * c.hidden_size,
+                          stream_);
+        half_src_ = x;
+        half_rows_ = n_tokens;
+        half_cols_ = c.hidden_size;
+        half_bf16_ = false;
+      }
+      const auto* x_half = static_cast<const __half*>(s_.x_half);
+      auto* up_half = reinterpret_cast<__half*>(s_.up_e);
+      const WeightType gate_type = g.type == GgmlType::kQ8_0 ? WeightType::kQ8_0
+                                   : g.type == GgmlType::kQ5_K
+                                       ? WeightType::kQ5_K
+                                       : WeightType::kQ4_K;
+      const bool gated_ok =
+          routed_wide_tiles_ != 0
+              ? RoutedGatedF16Gemm(g.data, u.data, gate_type, x_half,
+                                   s_.routed_tiles, routed_wide_tiles_,
+                                   s_.routed_bounds, s_.rows_token,
+                                   s_.rows_slot, up_half, c.expert_ff,
+                                   c.hidden_size, stream_, gate_table, up_table)
+              : (RoutedF16Gemm(g.data, gate_type, x_half, s_.routed_tiles,
+                               routed_n_tiles_, routed_tile_rows_,
+                               s_.routed_bounds, s_.rows_token, s_.rows_slot,
+                               nullptr, s_.gate_e, nullptr, c.expert_ff,
+                               c.hidden_size, stream_, gate_table) &&
+                 RoutedF16Gemm(u.data, gate_type, x_half, s_.routed_tiles,
+                               routed_n_tiles_, routed_tile_rows_,
+                               s_.routed_bounds, s_.rows_token, s_.rows_slot,
+                               s_.gate_e, nullptr, up_half, c.expert_ff,
+                               c.hidden_size, stream_, up_table));
+      if (!gated_ok) {
+        AssignError(err, "routed F16 gate/up GEMM failed");
+        return false;
+      }
+      const WeightType down_type =
+          d.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
+          : d.type == GgmlType::kQ5_K ? WeightType::kQ5_K
+          : d.type == GgmlType::kQ6_K ? WeightType::kQ6_K
+                                      : WeightType::kQ5_1;
+      const bool wide_down = routed_wide_tiles_ != 0;
+      const bool q6k_down = !wide_down && down_type == WeightType::kQ6_K;
+      if (!RoutedF16Gemm(
+              d.data, down_type, up_half,
+              q6k_down ? s_.routed_tiles + routed_n_tiles_ : s_.routed_tiles,
+              wide_down  ? routed_wide_tiles_
+              : q6k_down ? routed_down_tiles_
+                         : routed_n_tiles_,
+              wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
+              s_.rows_slot, s_.rows_slot, nullptr, nullptr,
+              reinterpret_cast<__half*>(s_.down_e), c.hidden_size, c.expert_ff,
+              stream_, down_table)) {
+        AssignError(err, "routed F16 down GEMM failed");
+        return false;
+      }
+      return true;
+    }
+    if (fused_single) {
+      if (qwen4exp_mmq_moe_gated_down_vec(
+              static_cast<int>(g.type), g.data, u.data, ready_q8, ids,
+              s_.gate_e, static_cast<int>(d.type), d.data, s_.down_e,
+              static_cast<int>(g.rows), static_cast<int>(g.cols),
+              static_cast<int>(g.experts), static_cast<int>(used),
+              static_cast<std::uint32_t*>(moe_down_q8_state_), stream_,
+              gate_table, up_table, down_table, zero_dropped ? 1 : 0) != 0) {
+        AssignError(err, "routed expert vector projections failed");
+        return false;
+      }
+      return true;
+    }
+    if (ExpertMatrixRows(n_tokens)) {
+      bool has_tiles = false;
+      if (!RouteHintsFromIds(ids, n_tokens, allow_partial, &has_tiles, err)) {
+        return false;
+      }
+      if (!has_tiles) {
+        return true;
+      }
+    }
+    if (!GatedExperts(g, u, x, ids, s_.gate_e, n_tokens, used, err, gate_table,
+                      up_table, zero_dropped)) {
+      return false;
+    }
+    if (!Experts(d, s_.gate_e, ids, s_.down_e, slots, 1, n_tokens, err,
+                 down_table, zero_dropped)) {
+      return false;
+    }
+    return true;
+  };
+
+  const bool run_shared_in_overlap = MatrixRows(n_tokens);
+  struct OverlapContext {
+    const Executor* self;
+    const DeviceLayer* layer;
+    const decltype(run_subset)* run;
+    const float* x;
+    std::uint32_t il;
+    std::uint32_t n_tokens;
+    bool can_split;
+    bool run_shared;
+    std::string* error_msg;
+    bool hits_done{false};
+    bool shared_done{false};
+    expert_stream::Overlap info{};
+  } ctx{this,     &l,        &run_subset,           x,        il,
+        n_tokens, can_split, run_shared_in_overlap, error_msg};
+
+  const auto overlap_cb = [](void* raw,
+                             const expert_stream::Overlap* info) -> bool {
+    auto& w = *static_cast<OverlapContext*>(raw);
+    const bool misses_now = info != nullptr && info->miss_rows > 0;
+    const bool split_now = w.can_split && info != nullptr &&
+                           info->hit_ids != nullptr && info->miss_rows > 0 &&
+                           info->miss_rows < info->rows &&
+                           info->table != nullptr;
+    // Queue next-layer router prefetch first so its event fires before the
+    // hit-expert WMMA and shared expert kernels occupy the GPU, giving the
+    // background NVMe reader maximum lead time into layer il+1.
+    w.self->PredictNextLayer(w.il, w.x, w.n_tokens, misses_now);
+    if (w.run_shared) {
+      if (split_now) {
+        w.info = *info;
+        if (!(*w.run)(
+                info->hit_ids, static_cast<const void* const*>(info->table[0]),
+                static_cast<const void* const*>(info->table[1]),
+                static_cast<const void* const*>(info->table[2]),
+                /*allow_partial=*/true, /*zero_dropped=*/false, w.error_msg)) {
+          return false;
+        }
+        w.hits_done = true;
+      }
+      if (!w.self->SharedExpertRows(*w.layer, w.x, w.n_tokens, w.error_msg)) {
+        return false;
+      }
+      w.shared_done = true;
+      return true;
+    }
+    if (!split_now) {
+      return true;
+    }
+    w.info = *info;
+    if (!(*w.run)(
+            info->hit_ids, static_cast<const void* const*>(info->table[0]),
+            static_cast<const void* const*>(info->table[1]),
+            static_cast<const void* const*>(info->table[2]),
+            /*allow_partial=*/true, /*zero_dropped=*/false, w.error_msg)) {
+      return false;
+    }
+    w.hits_done = true;
+    return true;
+  };
+
+  const void* const* gate_table = nullptr;
+  const void* const* up_table = nullptr;
+  const void* const* down_table = nullptr;
+  // On decode, SharedExpertRows is already queued on stream_ after
+  // routes_ready_, so Prepare downloads routes on its side stream in parallel.
+  // On prefill, SharedExpertRows runs inside overlap_cb, so Prepare waits
+  // directly on stream_ (spin-wait) right after RouterTopK.
+  const hipEvent_t prepare_ready =
+      run_shared_in_overlap ? nullptr : routes_ready_;
+  if (!expert_store_->Prepare(il, s_.ids, n_tokens, &gate_table, &up_table,
+                              &down_table, overlap_cb, &ctx, prepare_ready,
+                              stream_)) {
+    if (error_msg != nullptr && error_msg->empty()) {
+      AssignError(error_msg, "streamed expert prepare failed");
+    }
+    return false;
+  }
+  if (run_shared_in_overlap && !ctx.shared_done &&
+      !SharedExpertRows(l, x, n_tokens, error_msg)) {
+    return false;
+  }
+  if (ctx.hits_done) {
+    if (!run_subset(ctx.info.miss_ids, gate_table, up_table, down_table,
+                    /*allow_partial=*/true, /*zero_dropped=*/false,
+                    error_msg)) {
+      return false;
+    }
+  } else {
+    if (!run_subset(s_.ids, gate_table, up_table, down_table,
+                    /*allow_partial=*/false, /*zero_dropped=*/true,
+                    error_msg)) {
+      return false;
+    }
+  }
+  if (!JoinSide(error_msg)) {
+    return false;
+  }
+  MoeEpilogueRows(out, n_tokens, wmma_experts);
+  return true;
+}
+
 bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
-                          std::uint32_t n_tokens,
-                          std::string* error_msg) const {
+                          std::uint32_t n_tokens, std::string* error_msg,
+                          const void* const* gate_table,
+                          const void* const* up_table,
+                          const void* const* down_table) const {
   const Config& c = config();
   const std::uint32_t used = c.num_experts_used;
   const std::uint32_t slots = n_tokens * used;
@@ -1871,21 +2292,21 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                                                   : WeightType::kQ4_K;
     const bool gated_ok =
         routed_wide_tiles_ != 0
-            ? RoutedGatedF16Gemm(l.ffn_gate_exps.data, l.ffn_up_exps.data,
-                                 gate_type, x_half, s_.routed_tiles,
-                                 routed_wide_tiles_, s_.routed_bounds,
-                                 s_.rows_token, s_.rows_slot, up_half,
-                                 c.expert_ff, c.hidden_size, stream_)
+            ? RoutedGatedF16Gemm(
+                  l.ffn_gate_exps.data, l.ffn_up_exps.data, gate_type, x_half,
+                  s_.routed_tiles, routed_wide_tiles_, s_.routed_bounds,
+                  s_.rows_token, s_.rows_slot, up_half, c.expert_ff,
+                  c.hidden_size, stream_, gate_table, up_table)
             : (RoutedF16Gemm(l.ffn_gate_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, nullptr, s_.gate_e, nullptr,
-                             c.expert_ff, c.hidden_size, stream_) &&
+                             c.expert_ff, c.hidden_size, stream_, gate_table) &&
                RoutedF16Gemm(l.ffn_up_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, s_.gate_e, nullptr, up_half,
-                             c.expert_ff, c.hidden_size, stream_));
+                             c.expert_ff, c.hidden_size, stream_, up_table));
     if (!gated_ok) {
       AssignError(error_msg, "routed F16 gate/up GEMM failed");
       return false;
@@ -1911,7 +2332,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
             s_.rows_slot, s_.rows_slot, nullptr, nullptr,
             reinterpret_cast<__half*>(s_.down_e), c.hidden_size, c.expert_ff,
-            stream_)) {
+            stream_, down_table)) {
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
@@ -1925,18 +2346,19 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             s_.gate_e, static_cast<int>(d.type), d.data, s_.down_e,
             static_cast<int>(g.rows), static_cast<int>(g.cols),
             static_cast<int>(g.experts), static_cast<int>(used),
-            static_cast<std::uint32_t*>(moe_down_q8_state_), stream_) != 0) {
+            static_cast<std::uint32_t*>(moe_down_q8_state_), stream_,
+            gate_table, up_table, down_table) != 0) {
       AssignError(error_msg, "routed expert vector projections failed");
       return false;
     }
   } else {
     if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
-                      n_tokens, used, error_msg)) {
+                      n_tokens, used, error_msg, gate_table, up_table)) {
       return false;
     }
     // The down projection sees one (token, slot) row per expert id.
     if (!Experts(l.ffn_down_exps, s_.gate_e, s_.ids, s_.down_e, slots, 1,
-                 n_tokens, error_msg)) {
+                 n_tokens, error_msg, down_table)) {
       return false;
     }
   }

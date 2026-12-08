@@ -387,7 +387,7 @@ Result Run(q::WeightType type, std::size_t n_tokens, std::size_t used,
   const int rc =
       mmq_raw(d_w, d_x, d_ids, d_mmq, static_cast<int>(m), static_cast<int>(k),
               static_cast<int>(n_tokens), static_cast<int>(experts),
-              static_cast<int>(used), nullptr);
+              static_cast<int>(used), nullptr, nullptr);
   if (rc != 0) {
     throw std::runtime_error("MMQ routed GEMM failed");
   }

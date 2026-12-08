@@ -587,6 +587,11 @@ void Session::Reset(bool reuse_mtp) {
 }
 
 Executor::~Executor() {
+  // Drain lookahead router predictions before freeing pinned prediction ids
+  // and their completion events.
+  if (expert_store_ != nullptr) {
+    expert_store_->PredictFlush();
+  }
   // Readers write pinned staging memory; drain them before freeing it,
   // including when a forward failed before reaching PLE.
   if (ple_pending_ || prefetch_.pending) {
@@ -606,6 +611,13 @@ Executor::~Executor() {
   host_allocations_.Reset();
   if (blas_ != nullptr) {
     (void)hipblasDestroy(blas_);
+  }
+  if (routes_ready_ != nullptr) {
+    (void)hipEventDestroy(routes_ready_);
+  }
+  for (hipEvent_t event : pred_events_) {
+    if (event != nullptr)
+      (void)hipEventDestroy(event);
   }
   if (counts_ready_ != nullptr) {
     (void)hipEventDestroy(counts_ready_);
@@ -638,6 +650,12 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->model_ = &model;
   e->ngram_ = ngram;
   e->options_ = options;
+  e->expert_store_ = options.expert_store;
+  if (model.streamed_experts() && e->expert_store_ == nullptr) {
+    AssignError(error_msg,
+                "executor requires an ExpertStore for a streamed DeviceModel");
+    return nullptr;
+  }
   e->options_.max_batch = std::max<std::uint32_t>(1, options.max_batch);
   e->narrow_batch_ =
       options.narrow_batch == 0
@@ -925,6 +943,39 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       return nullptr;
     }
   }
+  if (e->expert_store_ != nullptr) {
+    if (!Check(
+            hipEventCreateWithFlags(&e->routes_ready_, hipEventDisableTiming),
+            "expert stream routes event", error_msg)) {
+      return nullptr;
+    }
+    e->pred_max_tokens_ = static_cast<std::uint32_t>(T);
+    const std::size_t pred_slots =
+        static_cast<std::size_t>(e->pred_max_tokens_) * c.num_experts_used;
+    e->pred_router_dev_ = Alloc<float>(
+        a, static_cast<std::size_t>(e->pred_max_tokens_) * (c.num_experts + 1),
+        error_msg);
+    e->pred_ids_dev_ = Alloc<std::int32_t>(a, pred_slots, error_msg);
+    e->pred_weights_dev_ = Alloc<float>(a, pred_slots, error_msg);
+    if (e->pred_router_dev_ == nullptr || e->pred_ids_dev_ == nullptr ||
+        e->pred_weights_dev_ == nullptr) {
+      return nullptr;
+    }
+    if (!Check(e->host_allocations_.Allocate(
+                   &e->pred_ids_host_, static_cast<std::size_t>(c.num_layers) *
+                                           pred_slots * sizeof(std::int32_t)),
+               "pinned lookahead routing ids", error_msg)) {
+      return nullptr;
+    }
+    e->pred_events_.resize(c.num_layers, nullptr);
+    for (std::uint32_t il = 0; il < c.num_layers; ++il) {
+      if (!Check(hipEventCreateWithFlags(&e->pred_events_[il],
+                                         hipEventDisableTiming),
+                 "lookahead prediction event", error_msg)) {
+        return nullptr;
+      }
+    }
+  }
   e->narrow_s_ = s;
   e->scratch_rows_ = e->narrow_batch_;
   if (e->scratch_arena_) {
@@ -971,18 +1022,25 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       return nullptr;
     const std::uint32_t hooks = e->stages_->Hooks();
     e->prompt_layer_hook_ = (hooks & fn::kPromptLayers) != 0;
-    e->allow_decode_graphs_ = (hooks & fn::kNoDecodeGraphs) == 0;
-    e->allow_decode_overlap_ = (hooks & fn::kNoDecodeOverlap) == 0;
+    e->allow_decode_graphs_ =
+        (hooks & fn::kNoDecodeGraphs) == 0 && e->expert_store_ == nullptr;
+    e->allow_decode_overlap_ =
+        (hooks & fn::kNoDecodeOverlap) == 0 && e->expert_store_ == nullptr;
     e->reduce_output_hook_ = (hooks & fn::kReduceOutputs) != 0;
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
   }
-  if (!e->CalibrateDecodeOverlap(error_msg))
-    return nullptr;
-  // The weight prefetch adds cross-stream dependencies of the same kind as
-  // the shared-expert overlap; where those cost more than the overlap saves
-  // (issue #1107), the prefetch would too.
-  e->decode_prefetch_ = e->decode_overlap_;
+  if (e->expert_store_ == nullptr) {
+    if (!e->CalibrateDecodeOverlap(error_msg))
+      return nullptr;
+    // The weight prefetch adds cross-stream dependencies of the same kind as
+    // the shared-expert overlap; where those cost more than the overlap saves
+    // (issue #1107), the prefetch would too.
+    e->decode_prefetch_ = e->decode_overlap_;
+  } else {
+    e->decode_overlap_ = false;
+    e->decode_prefetch_ = false;
+  }
   return e;
 }
 

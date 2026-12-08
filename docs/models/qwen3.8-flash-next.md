@@ -31,15 +31,15 @@ DFLASH=~/.local/share/gufo/models/flash-next-q4/Qwen3.8-Flash-Next-DFlash2-Q4_K_
 gufo chat --model flash-next-q4 --dflash-model "$DFLASH"
 gufo serve llm --model flash-next-q4 --speculative dflash2 \
   --dflash-model "$DFLASH" --sessions 2 --context 32768
-```
-
-With the MTP head instead:
-
-```sh
+# Or with the MTP head:
 MTP=~/.local/share/gufo/models/flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
 gufo serve llm --model flash-next-q4 --speculative mtp \
   --mtp-model "$MTP" --sessions 2 --context 32768
 ```
+
+When the model exceeds available memory, Gufo automatically keeps dense weights
+resident and streams routed experts from SSD; pass `--stream-experts` or
+`--expert-cache-bytes N` to opt in or cap the cache explicitly.
 
 ## Decoding modes
 

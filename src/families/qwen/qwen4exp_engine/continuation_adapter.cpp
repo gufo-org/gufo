@@ -285,6 +285,21 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
     (void)hipGetLastError();
 }
 ContinuationAdapter::~ContinuationAdapter() = default;
+
+std::size_t ContinuationAdapter::FullContextBackingBytes(
+    const Model& model, core::SessionMode mode, std::uint32_t context) {
+  const bool mtp = mode == core::SessionMode::kSpeculative && model.HasMtp();
+  const std::size_t draft_window =
+      mode == core::SessionMode::kSpeculative && model.HasDflash2()
+          ? model.dflash_->WindowBytes()
+          : 0;
+  const ContinuationLayout layout(model.config(), mtp, context,
+                                  mtp ? model.executor_->max_speculative() : 0,
+                                  draft_window);
+  const std::uint32_t blocks = context / model.config().compress_ratio;
+  return layout.PrivateBytes() +
+         layout.RowBytes(context, mtp ? context : 0, blocks, mtp ? blocks : 0);
+}
 ContinuationAdapter::State& ContinuationAdapter::As(cache::Slot& slot) const {
   auto& state = dynamic_cast<State&>(slot);
   if (&state.adapter != this)
