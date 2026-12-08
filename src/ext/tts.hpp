@@ -106,6 +106,11 @@ struct TtsAudioBuffer {
   std::vector<float> samples;
 };
 
+struct TtsSpeakerBlendReference {
+  TtsAudioBuffer reference_audio;
+  float weight{1.0F};
+};
+
 struct SynthesisRequest {
   std::string text;
   std::string speaker{"vivian"};
@@ -120,6 +125,12 @@ struct SynthesisRequest {
   /// `SampleRate()`. Returning false cancels generation. Streaming results
   /// retain codes but do not buffer the waveform.
   std::function<bool(std::span<const float>)> on_audio{};
+  /// Relative weight of `reference_audio` when `blend_references` is
+  /// non-empty.
+  float reference_audio_weight{1.0F};
+  /// Additional reference voices blended with `reference_audio` on the speaker
+  /// embedding hypersphere. Empty for single-voice synthesis.
+  std::vector<TtsSpeakerBlendReference> blend_references;
 };
 
 struct SynthesisResult {

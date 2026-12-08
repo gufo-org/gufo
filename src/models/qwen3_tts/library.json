@@ -14,6 +14,7 @@
     "qwen3_tts_npu_encoders_hip_test",
     "qwen3_tts_predictor_cpu_test",
     "qwen3_tts_prompt_test",
+    "qwen3_tts_speaker_blend_test",
     "qwen3_tts_speech_decoder_hip_test",
     "qwen3_tts_synthesis_hip_test",
     "qwen3_tts_talker_hip_prefill_test",

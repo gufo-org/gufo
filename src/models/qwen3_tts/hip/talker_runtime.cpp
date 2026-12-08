@@ -33,6 +33,7 @@
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/models/qwen3_tts/hip/talker_ops.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
+#include "src/models/qwen3_tts/speaker_blend.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
 namespace {
@@ -1906,19 +1907,51 @@ bool TalkerHipRuntime::BuildConditionedPrompt(
     }
 
     std::optional<std::uint32_t> speaker_token;
+    std::vector<std::uint32_t> blend_speaker_ids;
+    std::vector<float> blend_speaker_weights;
     if (include_speaker) {
       const std::string normalized_speaker = AsciiLower(speaker);
       const auto speaker_id = talker.spk_id.find(normalized_speaker);
-      if (speaker_id == talker.spk_id.end()) {
-        throw std::invalid_argument("unsupported Qwen3-TTS speaker: " +
-                                    std::string(speaker));
-      }
-      speaker_token = speaker_id->second;
-      if (normalized_language == "chinese" || normalized_language == "auto") {
-        const auto dialect = talker.spk_dialect.find(normalized_speaker);
-        if (dialect != talker.spk_dialect.end() &&
-            dialect->second.has_value()) {
-          normalized_language = *dialect->second;
+      if (speaker_id != talker.spk_id.end()) {
+        speaker_token = speaker_id->second;
+        if (normalized_language == "chinese" || normalized_language == "auto") {
+          const auto dialect = talker.spk_dialect.find(normalized_speaker);
+          if (dialect != talker.spk_dialect.end() &&
+              dialect->second.has_value()) {
+            normalized_language = *dialect->second;
+          }
+        }
+      } else {
+        std::vector<VoiceBlendTerm> blend_terms;
+        std::string blend_error;
+        if (!ParseVoiceBlend(speaker, &blend_terms, &blend_error)) {
+          throw std::invalid_argument("unsupported Qwen3-TTS speaker: " +
+                                      std::string(speaker));
+        }
+        blend_speaker_ids.reserve(blend_terms.size());
+        blend_speaker_weights.reserve(blend_terms.size());
+        std::size_t dominant = 0;
+        std::string dominant_name;
+        for (std::size_t i = 0; i < blend_terms.size(); ++i) {
+          const std::string comp = AsciiLower(blend_terms[i].name);
+          const auto found = talker.spk_id.find(comp);
+          if (found == talker.spk_id.end()) {
+            throw std::invalid_argument("unsupported Qwen3-TTS speaker: " +
+                                        std::string(speaker));
+          }
+          blend_speaker_ids.push_back(found->second);
+          blend_speaker_weights.push_back(blend_terms[i].weight);
+          if (i == 0 || blend_terms[i].weight > blend_terms[dominant].weight) {
+            dominant = i;
+            dominant_name = comp;
+          }
+        }
+        if (normalized_language == "chinese" || normalized_language == "auto") {
+          const auto dialect = talker.spk_dialect.find(dominant_name);
+          if (dialect != talker.spk_dialect.end() &&
+              dialect->second.has_value()) {
+            normalized_language = *dialect->second;
+          }
         }
       }
     }
@@ -1940,8 +1973,10 @@ bool TalkerHipRuntime::BuildConditionedPrompt(
     if (speaker_token.has_value()) {
       codec_ids.push_back(*speaker_token);
     }
-    codec_ids.push_back(talker.codec_pad_id);
-    codec_ids.push_back(talker.codec_bos_id);
+    if (blend_speaker_ids.empty()) {
+      codec_ids.push_back(talker.codec_pad_id);
+      codec_ids.push_back(talker.codec_bos_id);
+    }
 
     const std::array<std::uint32_t, 3> special_ids{config.tts_bos_token_id,
                                                    config.tts_eos_token_id,
@@ -1957,7 +1992,30 @@ bool TalkerHipRuntime::BuildConditionedPrompt(
       instruction = impl_->ProjectText(instruction_ids);
     }
     const std::vector<float> role = impl_->ProjectText(input_ids.first(3));
-    const std::vector<float> codec = impl_->LookupCodec(codec_ids);
+    std::vector<float> codec = impl_->LookupCodec(codec_ids);
+    if (!blend_speaker_ids.empty()) {
+      const std::vector<float> raw_speakers =
+          impl_->LookupCodec(blend_speaker_ids);
+      std::vector<WeightedSpeakerEmbedding> weighted;
+      weighted.reserve(blend_speaker_ids.size());
+      for (std::size_t i = 0; i < blend_speaker_ids.size(); ++i) {
+        weighted.push_back({
+            .embedding = std::span<const float>(
+                raw_speakers.data() + (i * hidden), hidden),
+            .weight = blend_speaker_weights[i],
+        });
+      }
+      std::vector<float> blended;
+      std::string blend_error;
+      if (!BlendSpeakerEmbeddings(weighted, &blended, &blend_error)) {
+        throw std::invalid_argument(blend_error);
+      }
+      codec.insert(codec.end(), blended.begin(), blended.end());
+      const std::array<std::uint32_t, 2> suffix_ids{talker.codec_pad_id,
+                                                    talker.codec_bos_id};
+      const std::vector<float> suffix = impl_->LookupCodec(suffix_ids);
+      codec.insert(codec.end(), suffix.begin(), suffix.end());
+    }
     const auto text_ids = input_ids.subspan(3, input_ids.size() - 8);
     const std::vector<float> text = impl_->ProjectText(text_ids);
     const std::array<std::uint32_t, 1> codec_pad{talker.codec_pad_id};

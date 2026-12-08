@@ -21,6 +21,42 @@ fn listed(conditioning: &Conditioning<'_>, name: &[u8]) -> bool {
     conditioning.voices.iter().any(|voice| voice == name)
 }
 
+const MAX_BLEND_TERMS: usize = 8;
+
+/// Parses `"name1[:w1]+name2[:w2][+...]"` into component voice names when
+/// `spec` contains `+` and every component has a valid name and positive finite
+/// weight. Returns `None` when `spec` is malformed.
+fn parse_blend_names(spec: &[u8]) -> Option<Vec<&[u8]>> {
+    if !spec.contains(&b'+') {
+        return None;
+    }
+    let mut names = Vec::new();
+    for part in spec.split(|&b| b == b'+') {
+        if part.is_empty() || names.len() >= MAX_BLEND_TERMS {
+            return None;
+        }
+        let (name, weight_bytes) = match part.iter().position(|&b| b == b':') {
+            Some(pos) => (&part[..pos], Some(&part[pos + 1..])),
+            None => (part, None),
+        };
+        if name.is_empty() || name.iter().any(|&b| b <= 0x20 || b == 0x7F || b == b':') {
+            return None;
+        }
+        if let Some(weight_bytes) = weight_bytes {
+            let weight_str = std::str::from_utf8(weight_bytes).ok()?;
+            if weight_str.is_empty() || weight_str.bytes().any(|b| b.is_ascii_whitespace()) {
+                return None;
+            }
+            let weight: f64 = weight_str.parse().ok()?;
+            if !weight.is_finite() || weight <= 0.0 {
+                return None;
+            }
+        }
+        names.push(name);
+    }
+    (names.len() >= 2).then_some(names)
+}
+
 /// The voice named by `voice`, or the default one, with its conditioning.
 pub fn select<'a, 'h: 'a>(
     root: &'a Value,
@@ -38,9 +74,16 @@ pub fn select<'a, 'h: 'a>(
         _ => default_voice,
     };
     let speaker = voice.map_or(fallback, str::as_bytes);
-    if !listed(conditioning, speaker) {
+    let blend_names = if listed(conditioning, speaker) {
+        None
+    } else if let Some(names) = parse_blend_names(speaker) {
+        if !names.iter().all(|name| listed(conditioning, name)) {
+            return bad_request("invalid_voice", "unsupported Qwen3-TTS voice");
+        }
+        Some(names)
+    } else {
         return bad_request("invalid_voice", "unsupported Qwen3-TTS voice");
-    }
+    };
     if mistyped(root, "language") {
         return bad_request("invalid_parameter_type", "'language' must be a string");
     }
@@ -61,7 +104,33 @@ pub fn select<'a, 'h: 'a>(
         .iter()
         .any(|name| root.get(name).is_some());
     let mut voice = Voice { speaker, instruct, reference_text: b"", speaker_embedding_only: false };
-    if host.preset(speaker)? {
+    let is_preset = if let Some(ref names) = blend_names {
+        let mut preset_count = 0usize;
+        for name in names {
+            if host.preset(name)? {
+                preset_count += 1;
+            }
+        }
+        if preset_count > 0 && preset_count != names.len() {
+            return bad_request(
+                "invalid_voice",
+                "cannot blend voice presets with non-preset voices",
+            );
+        }
+        if preset_count == names.len() {
+            // Inform the host of the full blend expression so it resolves all
+            // preset entries and weights.
+            host.preset(speaker)?
+        } else {
+            if !conditioning.unconditioned {
+                return bad_request("invalid_voice", "unsupported Qwen3-TTS voice");
+            }
+            false
+        }
+    } else {
+        host.preset(speaker)?
+    };
+    if is_preset {
         if !conditioning.reference_presets {
             let message = "voice presets are not supported by this TTS model";
             return bad_request("unsupported_field", message);

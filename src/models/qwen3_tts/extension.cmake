@@ -7,6 +7,7 @@ gufo_extension_target(
     config.cpp
     loader.cpp
     prompt.cpp
+    speaker_blend.cpp
     speaker_features.cpp
     sampling.cpp
     tensor.cpp

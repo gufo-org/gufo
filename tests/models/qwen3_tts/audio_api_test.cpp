@@ -756,6 +756,117 @@ void TestConditioningCapabilities() {
         "unsupported instructions field fails closed");
 }
 
+void TestVoiceBlending() {
+  namespace ext = gufo::ext;
+  FakeRunner cv_runner;
+  TtsService custom({
+      .model_root = {},
+      .validate_model = false,
+      .variant = ext::TtsVariant::kCustomVoice,
+      .voices = {"ryan", "vivian", "aiden"},
+      .runner =
+          [&](const ext::SynthesisRequest& request,
+              const ext::CancellationCheck& cancelled,
+              ext::SynthesisResult* result, std::string* error) {
+            return cv_runner.Run(request, cancelled, result, error);
+          },
+  });
+  Check(custom.ready(), "custom voice service for blend test is ready");
+
+  const auto cv_blend = Send(
+      custom, "POST", "/v1/audio/speech",
+      R"({"model":"qwen3-tts","input":"Hello blended world.","voice":"ryan:0.7+vivian:0.3"})");
+  Check(cv_blend.status == 200 && cv_runner.calls == 1 &&
+            cv_runner.latest.speaker == "ryan:0.7+vivian:0.3" &&
+            cv_runner.latest.blend_references.empty(),
+        "CustomVoice forwards weighted speaker blend string");
+
+  Check(Send(custom, "POST", "/v1/audio/speech",
+             R"({"model":"qwen3-tts","input":"x","voice":"ryan:0+vivian:1"})")
+                .status == 400,
+        "zero blend weight rejected");
+  Check(Send(custom, "POST", "/v1/audio/speech",
+             R"({"model":"qwen3-tts","input":"x","voice":"ryan+unknown"})")
+                .status == 400,
+        "unknown component in blend rejected");
+
+  FakeRunner base_runner;
+  TtsService base({
+      .model_root = {},
+      .validate_model = false,
+      .variant = ext::TtsVariant::kBase,
+      .voice_presets =
+          {
+              {"warm",
+               {.reference_audio = {.sample_rate = 24000,
+                                    .channels = 1,
+                                    .samples = {0.1F, 0.2F}},
+                .reference_text = "Warm reference.",
+                .speaker_embedding_only = false,
+                .language = "english"}},
+              {"emp",
+               {.reference_audio = {.sample_rate = 24000,
+                                    .channels = 1,
+                                    .samples = {0.3F, 0.4F, 0.5F}},
+                .reference_text = "Empathetic reference.",
+                .speaker_embedding_only = false,
+                .language = "italian"}},
+          },
+      .runner =
+          [&](const ext::SynthesisRequest& request,
+              const ext::CancellationCheck& cancelled,
+              ext::SynthesisResult* result, std::string* error) {
+            return base_runner.Run(request, cancelled, result, error);
+          },
+  });
+  Check(base.ready(), "base preset service for blend test is ready");
+
+  const auto blend1 = Send(
+      base, "POST", "/v1/audio/speech",
+      R"({"model":"qwen3-tts","input":"Hello.","voice":"warm:0.65+emp:0.35"})");
+  Check(
+      blend1.status == 200 && base_runner.calls == 1 &&
+          base_runner.latest.reference_text == "Warm reference." &&
+          base_runner.latest.reference_audio.samples.size() == 2 &&
+          std::abs(base_runner.latest.reference_audio_weight - 0.65F) < 1e-5F &&
+          base_runner.latest.blend_references.size() == 1 &&
+          base_runner.latest.blend_references[0]
+                  .reference_audio.samples.size() == 3 &&
+          std::abs(base_runner.latest.blend_references[0].weight - 0.35F) <
+              1e-5F &&
+          base_runner.latest.language == "english",
+      "Base preset blend selects dominant preset and populates "
+      "blend_references");
+
+  const auto blend2 = Send(
+      base, "POST", "/v1/audio/speech",
+      R"({"model":"qwen3-tts","input":"Hello.","voice":"warm:0.25+emp:0.75"})");
+  Check(
+      blend2.status == 200 && base_runner.calls == 2 &&
+          base_runner.latest.reference_text == "Empathetic reference." &&
+          base_runner.latest.reference_audio.samples.size() == 3 &&
+          std::abs(base_runner.latest.reference_audio_weight - 0.75F) < 1e-5F &&
+          base_runner.latest.blend_references.size() == 1 &&
+          base_runner.latest.blend_references[0]
+                  .reference_audio.samples.size() == 2 &&
+          std::abs(base_runner.latest.blend_references[0].weight - 0.25F) <
+              1e-5F &&
+          base_runner.latest.language == "italian",
+      "Base preset blend flips primary anchor when secondary weight "
+      "dominates");
+
+  Check(Send(base, "POST", "/v1/audio/speech",
+             R"({"model":"qwen3-tts","input":"x","voice":"warm+voice-clone"})")
+                .status == 400,
+        "mixing preset and non-preset voice fails closed");
+  Check(
+      Send(
+          base, "POST", "/v1/audio/speech",
+          R"({"model":"qwen3-tts","input":"x","voice":"warm+emp","reference_audio":"UklGRg==","reference_text":"hi"})")
+              .status == 400,
+      "preset blend rejects conflicting per-request reference_audio");
+}
+
 }  // namespace
 
 int main() {
@@ -769,6 +880,7 @@ int main() {
   TestInvalidWaveform();
   TestSampleRateAndDuration();
   TestConditioningCapabilities();
+  TestVoiceBlending();
   std::cout << "PASS qwen3_tts_audio_api_test\n";
   return 0;
 }

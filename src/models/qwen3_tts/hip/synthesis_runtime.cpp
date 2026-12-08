@@ -28,6 +28,7 @@
 #include "src/models/qwen3_tts/npu/speech_encoder_npu.hpp"
 #include "src/models/qwen3_tts/npu/talker_npu.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
+#include "src/models/qwen3_tts/speaker_blend.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
@@ -425,13 +426,46 @@ private:
                               &prompt->reference_codes, error)) {
       return false;
     }
+
+    std::vector<float> blended_speaker;
+    std::span<const float> speaker_embedding = features->speaker.embedding;
+    if (!request.blend_references.empty()) {
+      std::vector<std::vector<float>> component_embeddings;
+      component_embeddings.reserve(1 + request.blend_references.size());
+      component_embeddings.push_back(features->speaker.embedding);
+      std::vector<float> component_weights;
+      component_weights.reserve(1 + request.blend_references.size());
+      component_weights.push_back(request.reference_audio_weight);
+      for (const auto& blend_ref : request.blend_references) {
+        BaseAudioFeatures* secondary =
+            PrepareBaseAudio(blend_ref.reference_audio, error);
+        if (secondary == nullptr) {
+          return false;
+        }
+        component_embeddings.push_back(secondary->speaker.embedding);
+        component_weights.push_back(blend_ref.weight);
+      }
+      std::vector<WeightedSpeakerEmbedding> weighted;
+      weighted.reserve(component_embeddings.size());
+      for (std::size_t i = 0; i < component_embeddings.size(); ++i) {
+        weighted.push_back({
+            .embedding = component_embeddings[i],
+            .weight = component_weights[i],
+        });
+      }
+      if (!BlendSpeakerEmbeddings(weighted, &blended_speaker, error)) {
+        return false;
+      }
+      speaker_embedding = blended_speaker;
+    }
+
     prompt->prepend_reference_audio = !request.speaker_embedding_only;
     return talker_->BuildVoiceClonePrompt(
         {
             .input_ids = tokens.input,
             .reference_ids = reference_ids,
             .reference_codes = prompt->reference_codes.codes,
-            .speaker_embedding = features->speaker.embedding,
+            .speaker_embedding = speaker_embedding,
             .reference_frames = prompt->reference_codes.frames,
             .language = request.language,
             .icl_mode = !request.speaker_embedding_only,
@@ -449,18 +483,28 @@ private:
       SetError(error, "Qwen3-TTS Base encoders are not initialized");
       return nullptr;
     }
-    if (base_audio_features_ != nullptr &&
-        SameAudio(base_audio_features_->audio, audio)) {
-      return base_audio_features_.get();
+    for (auto it = base_audio_cache_.begin(); it != base_audio_cache_.end();
+         ++it) {
+      if (SameAudio((*it)->audio, audio)) {
+        if (it != base_audio_cache_.begin()) {
+          std::rotate(base_audio_cache_.begin(), it, it + 1);
+        }
+        return base_audio_cache_.front().get();
+      }
     }
 
     SpeakerEncoderOutput speaker;
     if (!speaker_encoder_->Encode(audio, &speaker, error)) {
       return nullptr;
     }
-    base_audio_features_ = std::make_unique<BaseAudioFeatures>(
-        BaseAudioFeatures{audio, std::move(speaker), nullptr});
-    return base_audio_features_.get();
+    base_audio_cache_.insert(
+        base_audio_cache_.begin(),
+        std::make_unique<BaseAudioFeatures>(
+            BaseAudioFeatures{audio, std::move(speaker), nullptr}));
+    if (base_audio_cache_.size() > kMaxCachedBaseVoices) {
+      base_audio_cache_.pop_back();
+    }
+    return base_audio_cache_.front().get();
   }
 
   [[nodiscard]] bool PrepareBaseReference(
@@ -1146,13 +1190,14 @@ private:
   PromptBuilder prompt_builder_{nullptr};
   Tokenizer tokenizer_;
   SynthesisDevice device_{SynthesisDevice::kGpu};
+  static constexpr std::size_t kMaxCachedBaseVoices = 8;
   std::unique_ptr<TalkerBackend> talker_;
   TalkerHipRuntime* talker_hip_{nullptr};
   std::unique_ptr<SpeechDecoderBackend> decoder_;
   SpeechDecoderHipRuntime* decoder_hip_{nullptr};
   std::unique_ptr<SpeechEncoderBackend> speech_encoder_;
   std::unique_ptr<SpeakerEncoderBackend> speaker_encoder_;
-  std::unique_ptr<BaseAudioFeatures> base_audio_features_;
+  std::vector<std::unique_ptr<BaseAudioFeatures>> base_audio_cache_;
   std::mutex queue_mutex_;
   std::condition_variable queue_cv_;
   static constexpr std::size_t kMaximumQueuedJobs = 16;

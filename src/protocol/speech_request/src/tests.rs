@@ -69,7 +69,7 @@ impl Host<'static> for Log {
     }
     fn preset(&mut self, voice: &[u8]) -> Outcome<'static, bool> {
         self.events.push("preset".into());
-        Ok(matches!(voice, b"it" | b"emb"))
+        Ok(matches!(voice, b"it" | b"emb" | b"it:0.7+emb:0.3" | b"it+emb"))
     }
     fn reference_audio(&mut self, base64: &str) -> Outcome<'static, Result<(), &'static [u8]>> {
         self.events.push("audio".into());
@@ -412,5 +412,46 @@ fn abi_caller_errors_are_internal() {
     assert_eq!(
         (status, calls.calls.as_slice()),
         (GufoSpeechDecode::Internal, &["serves_model", "preset", "reference_audio"][..])
+    );
+}
+
+#[test]
+fn voice_blending_validates_components_and_presets() {
+    assert_eq!(
+        outcome(r#"{"model":"m","input":"hi","voice":"ryan:0.7+vivian:0.3"}"#, &custom()),
+        "hi|ryan:0.7+vivian:0.3|||"
+    );
+    assert_eq!(
+        outcome(r#"{"model":"m","input":"hi","voice":"ryan+vivian"}"#, &custom()),
+        "hi|ryan+vivian|||"
+    );
+    assert_eq!(
+        outcome(r#"{"model":"m","input":"hi","voice":"it:0.7+emb:0.3"}"#, &base()),
+        "hi|it:0.7+emb:0.3|||"
+    );
+    for bad in [
+        r#"{"model":"m","input":"hi","voice":"ryan:0+vivian:1"}"#,
+        r#"{"model":"m","input":"hi","voice":"ryan:-0.5+vivian:1"}"#,
+        r#"{"model":"m","input":"hi","voice":"ryan:nan+vivian:1"}"#,
+        r#"{"model":"m","input":"hi","voice":"ryan:+vivian"}"#,
+        r#"{"model":"m","input":"hi","voice":"ryan+unknown"}"#,
+        r#"{"model":"m","input":"hi","voice":"ryan+"}"#,
+    ] {
+        assert_eq!(outcome(bad, &custom()), "invalid_voice", "{bad}");
+    }
+    // Mixing a preset and non-preset in Base is rejected, as is blending the
+    // unconditioned placeholder "voice-clone".
+    assert_eq!(
+        outcome(r#"{"model":"m","input":"hi","voice":"it+voice-clone"}"#, &base()),
+        "invalid_voice"
+    );
+    assert_eq!(
+        outcome(r#"{"model":"m","input":"hi","voice":"voice-clone+voice-clone"}"#, &base()),
+        "invalid_voice"
+    );
+    // Preset blend rejects per-request reference_audio just like a single preset.
+    assert_eq!(
+        outcome(r#"{"model":"m","input":"hi","voice":"it+emb","reference_audio":"ok"}"#, &base()),
+        "unsupported_field"
     );
 }

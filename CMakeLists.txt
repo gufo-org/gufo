@@ -1885,6 +1885,14 @@ endfunction()
   set_tests_properties(qwen3_tts_prompt_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;prompt;quality;exact")
 
+  add_executable(qwen3_tts_speaker_blend_test
+    tests/models/qwen3_tts/speaker_blend_test.cpp)
+  target_link_libraries(qwen3_tts_speaker_blend_test PRIVATE gufo_qwen3_tts)
+  add_test(NAME qwen3_tts_speaker_blend_test
+    COMMAND qwen3_tts_speaker_blend_test)
+  set_tests_properties(qwen3_tts_speaker_blend_test PROPERTIES
+    LABELS "cpu;models;qwen3-tts;quality")
+
   add_test(NAME qwen3_tts_reference_artifacts_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/qwen3_tts/reference/verify_artifacts.py

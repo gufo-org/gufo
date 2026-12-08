@@ -3,6 +3,8 @@
 #include <gufo/speech_request.h>
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -149,12 +151,87 @@ GufoSpeechText Borrow(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
+struct PresetBlendEntry {
+  const TtsVoicePreset* preset{nullptr};
+  float weight{1.0F};
+};
+
+constexpr std::size_t kMaxPresetBlendTerms = 8;
+
+bool ResolvePresetBlend(std::string_view spec, const TtsService& service,
+                        std::vector<PresetBlendEntry>* entries) {
+  entries->clear();
+  if (spec.find('+') == std::string_view::npos) {
+    return false;
+  }
+  std::vector<PresetBlendEntry> parsed;
+  std::vector<double> raw_weights;
+  double total_weight = 0.0;
+  std::size_t start = 0;
+  while (true) {
+    const std::size_t plus = spec.find('+', start);
+    const std::string_view part = plus == std::string_view::npos
+                                      ? spec.substr(start)
+                                      : spec.substr(start, plus - start);
+    if (part.empty() || parsed.size() >= kMaxPresetBlendTerms) {
+      return false;
+    }
+    const std::size_t colon = part.find(':');
+    const std::string_view name =
+        colon == std::string_view::npos ? part : part.substr(0, colon);
+    if (name.empty()) {
+      return false;
+    }
+    double weight = 1.0;
+    if (colon != std::string_view::npos) {
+      const std::string_view weight_text = part.substr(colon + 1);
+      if (weight_text.empty()) {
+        return false;
+      }
+      for (const unsigned char ch : weight_text) {
+        if (std::isspace(ch) != 0) {
+          return false;
+        }
+      }
+      const char* begin = weight_text.data();
+      const char* end = weight_text.data() + weight_text.size();
+      const auto [ptr, ec] = std::from_chars(begin, end, weight);
+      if (ec != std::errc{} || ptr != end || !std::isfinite(weight) ||
+          weight <= 0.0) {
+        return false;
+      }
+    }
+    const TtsVoicePreset* preset = service.voice_preset(std::string(name));
+    if (preset == nullptr) {
+      return false;
+    }
+    parsed.push_back({.preset = preset, .weight = 0.0F});
+    raw_weights.push_back(weight);
+    total_weight += weight;
+    if (plus == std::string_view::npos) {
+      break;
+    }
+    start = plus + 1;
+  }
+  if (parsed.size() < 2 || !std::isfinite(total_weight) ||
+      total_weight <= 0.0) {
+    return false;
+  }
+  for (std::size_t i = 0; i < parsed.size(); ++i) {
+    parsed[i].weight = static_cast<float>(raw_weights[i] / total_weight);
+  }
+  *entries = std::move(parsed);
+  return true;
+}
+
 /// What the Rust decoder (src/protocol/speech_request) asks and reports.
 struct Decoder {
   explicit Decoder(TtsService& service) : service(service) {}
 
   TtsService& service;
   const TtsVoicePreset* preset{nullptr};
+  std::size_t primary_blend_index{0};
+  std::vector<PresetBlendEntry> blend_presets;
   AudioBuffer reference_audio;
   std::string audio_error;
   std::string text, speaker, language, instruct, reference_text;
@@ -172,9 +249,29 @@ constexpr GufoSpeechHost kHost{
     .preset = [](void* context, const std::uint8_t* voice,
                  std::size_t len) noexcept -> int {
       return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
-        decoder.preset =
-            decoder.service.voice_preset(std::string(View(voice, len)));
-        return decoder.preset != nullptr ? 1 : 0;
+        decoder.preset = nullptr;
+        decoder.primary_blend_index = 0;
+        decoder.blend_presets.clear();
+        const std::string_view spec = View(voice, len);
+        if (const TtsVoicePreset* single =
+                decoder.service.voice_preset(std::string(spec));
+            single != nullptr) {
+          decoder.preset = single;
+          return 1;
+        }
+        if (ResolvePresetBlend(spec, decoder.service, &decoder.blend_presets)) {
+          std::size_t best = 0;
+          for (std::size_t i = 1; i < decoder.blend_presets.size(); ++i) {
+            if (decoder.blend_presets[i].weight >
+                decoder.blend_presets[best].weight) {
+              best = i;
+            }
+          }
+          decoder.primary_blend_index = best;
+          decoder.preset = decoder.blend_presets[best].preset;
+          return 1;
+        }
+        return 0;
       });
     },
     .reference_audio = [](void* context, const std::uint8_t* base64,
@@ -282,6 +379,28 @@ HttpResponse Speech(const HttpRequest& request, TtsService& service,
   AudioBuffer reference_audio = preset != nullptr
                                     ? preset->reference_audio
                                     : std::move(decoder.reference_audio);
+  float reference_audio_weight = 1.0F;
+  std::vector<ext::TtsSpeakerBlendReference> blend_references;
+  if (!decoder.blend_presets.empty()) {
+    reference_audio_weight =
+        decoder.blend_presets[decoder.primary_blend_index].weight;
+    blend_references.reserve(decoder.blend_presets.size() - 1);
+    for (std::size_t i = 0; i < decoder.blend_presets.size(); ++i) {
+      if (i == decoder.primary_blend_index) {
+        continue;
+      }
+      const auto& secondary = decoder.blend_presets[i].preset->reference_audio;
+      blend_references.push_back({
+          .reference_audio =
+              ext::TtsAudioBuffer{
+                  .sample_rate = secondary.sample_rate,
+                  .channels = secondary.channels,
+                  .samples = secondary.samples,
+              },
+          .weight = decoder.blend_presets[i].weight,
+      });
+    }
+  }
   ext::SynthesisRequest synthesis{
       .text = std::move(decoder.text),
       .speaker = std::move(decoder.speaker),
@@ -312,6 +431,8 @@ HttpResponse Speech(const HttpRequest& request, TtsService& service,
               .predictor_top_p = decoded.predictor_top_p,
               .repetition_penalty = decoded.repetition_penalty,
           },
+      .reference_audio_weight = reference_audio_weight,
+      .blend_references = std::move(blend_references),
   };
   if (pcm) {
     auto log = std::make_shared<HttpResponse::StreamLog>();
