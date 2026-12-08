@@ -27,7 +27,7 @@ pub use websocket::GufoWsSession;
 
 use bridge::HeartbeatCallback;
 use connection::{ConnectionOptions, HandlerCallback};
-use listener::DeviceLostCallback;
+use listener::{DeviceLostCallback, LivenessCallback};
 use websocket::WsHandlerCallback;
 
 #[repr(C)]
@@ -65,6 +65,11 @@ pub type GufoHttpBytesSink = Option<extern "C" fn(*mut c_void, *const u8, usize)
 pub type GufoHttpHandlerFn =
     Option<extern "C" fn(*mut c_void, *const GufoHttpRequestView, *mut GufoHttpResponder)>;
 pub type GufoHttpDeviceLostFn = Option<extern "C" fn(*mut c_void) -> c_int>;
+/// Writes a whole health answer - status line, headers and body - into the
+/// transport's buffer and returns its byte count, or 0 having written nothing.
+/// The count is a length rather than a code, so 0 is the only way to say "no
+/// answer"; see `liveness` below.
+pub type GufoHttpLivenessFn = Option<extern "C" fn(*mut c_void, *mut u8, usize) -> usize>;
 pub type GufoWsHandlerFn = Option<extern "C" fn(*mut c_void, *mut GufoWsSession)>;
 
 #[repr(C)]
@@ -82,6 +87,14 @@ pub struct GufoHttpServerConfig {
     pub handler_context: *mut c_void,
     pub device_lost: GufoHttpDeviceLostFn,
     pub device_lost_context: *mut c_void,
+    /// Answers a health poll that arrives with the connection budget spent,
+    /// where no request slot exists to dispatch through. Appended last and
+    /// field-for-field ordered with `GufoHttpServerConfig` in
+    /// `include/gufo/http_server.h`: the two declarations change together.
+    /// Absent is not the same as unanswered - with no callback the transport
+    /// keeps its ordinary refusal byte-identical.
+    pub liveness: GufoHttpLivenessFn,
+    pub liveness_context: *mut c_void,
 }
 
 fn emit_bytes(sink: GufoHttpBytesSink, ctx: *mut c_void, bytes: &[u8]) {
@@ -181,7 +194,9 @@ pub unsafe extern "C" fn gufo_http_server_start(
         let device_lost = cfg
             .device_lost
             .map(|func| DeviceLostCallback { func, ctx: cfg.device_lost_context as usize });
-        match GufoHttpServer::start(host, cfg.port, options, device_lost) {
+        let liveness =
+            cfg.liveness.map(|func| LivenessCallback { func, ctx: cfg.liveness_context as usize });
+        match GufoHttpServer::start(host, cfg.port, options, device_lost, liveness) {
             Ok(server) => Box::into_raw(Box::new(server)),
             Err(err) => {
                 emit_bytes(error_sink, error_context, err.as_bytes());
