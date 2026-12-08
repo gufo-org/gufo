@@ -386,6 +386,19 @@ struct CpuPredictor::Impl {
     return out;
   }
 
+  // Joins the threads started so far.
+  void Stop() noexcept {
+    {
+      std::lock_guard lock(mutex);
+      stop = true;
+    }
+    asleep.store(true);
+    wake.notify_all();
+    for (auto& t : team)
+      t.join();
+    team.clear();
+  }
+
   void Start() {
     cpu_set_t allowed;
     std::vector<cpu_set_t> groups;
@@ -469,18 +482,16 @@ CpuPredictor::CpuPredictor(int layers, int heads, int vocabulary, float eps,
         const double a = p * std::pow(double(theta), -double(i) / kHeadDim);
         m.cos_sin.push_back(float(sine ? std::sin(a) : std::cos(a)));
       }
-  m.Start();
+  try {
+    m.Start();
+  } catch (...) {
+    m.Stop();  // a thread failed to start: joinable threads must not leak
+    throw;
+  }
 }
 
 CpuPredictor::~CpuPredictor() {
-  {
-    std::lock_guard lock(impl_->mutex);
-    impl_->stop = true;
-  }
-  impl_->asleep.store(true);
-  impl_->wake.notify_all();
-  for (auto& t : impl_->team)
-    t.join();
+  impl_->Stop();
 }
 
 void CpuPredictor::SetLayer(int layer, const Layer& s) {
