@@ -177,7 +177,7 @@ public:
   // frontier `prompt` continues when `reuse` is set, and reclaiming other
   // sessions' state when short. A read-only request (`capture` false) keeps
   // that frontier pinned while it first tries to fit beside it, and is
-  // credited with it only when nothing else can be reclaimed.
+  // credited with it only when that reclaim cannot make room now.
   [[nodiscard]] std::optional<StateClaim> ReserveState(
       std::size_t bytes, std::span<const ContinuationToken> prompt,
       const TextPromptContext* context,

@@ -2447,7 +2447,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
         }
         // A read-only lease that takes the frontier it matches cold would
         // discard it anyway: continue it in place instead of recomputing.
-        if (entry && found.selected && found.selected->live &&
+        if (!capture && entry && found.selected && found.selected->live &&
             entry ==
                 impl_->entries.at(found.selected->live->slot.value - 1).get())
           live = *found.selected->live;
@@ -4060,22 +4060,17 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
 
   // A read-only request keeps no frontier when it ends, so continuing the
   // pinned one in place would consume another session's live state. While
-  // the pin protects it, fit the whole claim beside it whenever other state
-  // can be reclaimed, waiting (empty result) when that reclaim cannot finish
-  // now. Only when nothing else could ever make room is the frontier
-  // continued.
+  // the pin protects it, first try to fit the whole claim beside it. When
+  // that reclaim cannot finish now, for example because another session's
+  // disk write is still in flight, continue the frontier as a capturing
+  // request would rather than wait for, or drop, that write.
   if (!capture && claim.pinned_slot) {
     const auto& ledger = mem::StateLedger::Process();
     mem::StateReservation beside(bytes);
     if (!beside.ok() &&
-        ledger.ChargeableBytes() + ReclaimableStateBytes() >= bytes) {
-      if (!ReclaimState(bytes, prompt, context, write_wait, reuse,
-                        lookup_stable))
-        return std::nullopt;
+        ledger.ChargeableBytes() + ReclaimableStateBytes() >= bytes &&
+        ReclaimState(bytes, prompt, context, write_wait, reuse, lookup_stable))
       beside = mem::StateReservation(bytes);
-      if (!beside.ok())
-        return std::nullopt;
-    }
     if (beside.ok()) {
       claim.pinned_slot.reset();
       claim.reservation = std::move(beside);
