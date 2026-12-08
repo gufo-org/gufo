@@ -791,7 +791,28 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
   if (end_layer < c.num_layers) {
     return true;
   }
+  // The checkpoints' last rows and the requested tail share one head pass:
+  // the head is bound by its 400 MB of weights, and each row's logits do
+  // not depend on the batch (HcMix's narrow rows, the 1-8 row Q6_K head).
+  // Tail rows go first, so the logits download reads the same rows.
+  const std::size_t head_rows = checkpoints.size() + n_logits;
+  const bool batched_heads = !checkpoints.empty() && n_logits > 0 &&
+                             head_rows <= kVecBatch &&
+                             head_rows <= HeadRowCapacity() && head_rows <= n;
   for (auto* checkpoint : checkpoints) {
+    if (batched_heads) {
+      if (checkpoint->hidden_rows != 0 &&
+          !Check(hipMemcpyAsync(checkpoint->state->mtp_.target_hidden,
+                                s_.res + std::size_t{checkpoint->tokens -
+                                                     checkpoint->hidden_rows} *
+                                             c.HcDim(),
+                                std::size_t{checkpoint->hidden_rows} *
+                                    c.HcDim() * sizeof(float),
+                                hipMemcpyDeviceToDevice, stream_),
+                 "checkpoint hidden rows", error_msg))
+        return false;
+      continue;
+    }
     if (checkpoint->hidden_rows != 0 &&
         !Check(hipMemcpyAsync(checkpoint->state->mtp_.target_hidden,
                               s_.res + std::size_t{checkpoint->tokens -
@@ -834,10 +855,40 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     // Only the requested tail needs the head's normalization.
     const std::size_t skip = static_cast<std::size_t>(n - n_logits);
     const DeviceMixer& head = model_->hc_head();
-    if (!HcMix(head, s_.res + skip * c.HcDim(), false, s_.mixed, nullptr,
-               n_logits, error_msg) ||
-        !Dense(model_->output(), s_.mixed, s_.logits, n_logits, error_msg)) {
+    const float* head_in = s_.res + skip * c.HcDim();
+    if (batched_heads) {
+      // The pass's projection scratch is free once its last layer ran.
+      head_in = s_.qkvz;
+      if (!Check(
+              hipMemcpyAsync(s_.qkvz, s_.res + skip * c.HcDim(),
+                             std::size_t{n_logits} * c.HcDim() * sizeof(float),
+                             hipMemcpyDeviceToDevice, stream_),
+              "head rows", error_msg))
+        return false;
+      for (std::size_t i = 0; i < checkpoints.size(); ++i) {
+        if (!Check(hipMemcpyAsync(
+                       s_.qkvz + (n_logits + i) * c.HcDim(),
+                       s_.res +
+                           std::size_t{checkpoints[i]->tokens - 1} * c.HcDim(),
+                       c.HcDim() * sizeof(float), hipMemcpyDeviceToDevice,
+                       stream_),
+                   "checkpoint head row", error_msg))
+          return false;
+      }
+    }
+    const auto rows =
+        static_cast<std::uint32_t>(batched_heads ? head_rows : n_logits);
+    if (!HcMix(head, head_in, false, s_.mixed, nullptr, rows, error_msg) ||
+        !Dense(model_->output(), s_.mixed, s_.logits, rows, error_msg)) {
       return false;
+    }
+    for (std::size_t i = 0; batched_heads && i < checkpoints.size(); ++i) {
+      if (!Check(hipMemcpyAsync(checkpoints[i]->logits.data(),
+                                s_.logits + (n_logits + i) * c.vocab_size,
+                                std::size_t{c.vocab_size} * sizeof(float),
+                                hipMemcpyDeviceToHost, stream_),
+                 "checkpoint logits", error_msg))
+        return false;
     }
     if (download_logits &&
         !Check(hipMemcpyAsync(logits_host_, s_.logits,

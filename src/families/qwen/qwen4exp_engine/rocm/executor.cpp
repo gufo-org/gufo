@@ -822,8 +822,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
         return Alloc<std::uint8_t>(a, bytes, error_msg);
       }))
     return nullptr;
-  s.logits =
-      f32(static_cast<std::size_t>(e->options_.max_logit_rows) * c.vocab_size);
+  // A prefill pass's head also takes its checkpoints' last rows.
+  s.logits = f32(static_cast<std::size_t>(e->HeadRowCapacity()) * c.vocab_size);
   {
     void* control = nullptr;
     void* tokens = nullptr;
