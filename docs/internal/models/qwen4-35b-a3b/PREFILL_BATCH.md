@@ -199,8 +199,9 @@ intermediate checkpoint in its chunk runs its own chunk. The prompt's own
 snapshot target does not end a shared chunk: the pass cannot capture there
 either, and stopping a few tokens short of the prompt to capture it costs a
 whole further pass of weight reads. Batched prompts therefore skip that
-continuation snapshot; the complete prompt is still captured when prefill
-ends.
+continuation snapshot. The target then moves to the next one ahead, the
+stable boundary or the complete prompt, so the complete prompt is still
+captured when prefill ends.
 
 A shared pass runs unsplit, so the scheduler only forms one when the policy
 chose `layer_groups == 1`. Prefills that must yield to decoders keep their

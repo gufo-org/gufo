@@ -1136,6 +1136,54 @@ void TestCancelledShareDoesNotFailItsPeers() {
   Expect(cancel.load(), "the shared pass ran");
 }
 
+// A shared pass runs past the prompt's stable boundary, which it cannot
+// capture in place. The complete prompt is still captured: an unchanged
+// retry of a batched prompt reuses as much as after a serial prefill.
+void TestSharedPrefillKeepsCompletePromptSnapshot() {
+  std::vector<std::size_t> retry_cached;
+  std::vector<std::size_t> batches;
+  for (const bool batched : {false, true}) {
+    auto control = std::make_shared<FakeControl>();
+    control->max_context = 4096;
+    control->batched_prefill = batched;
+    control->batch_prefill_rows = 32;
+    control->prefill_capacity = 4;
+    control->snapshots = true;
+    control->block_prefill_label = 2;
+    auto scheduler = MakeScheduler(control, 4);
+    const auto prompt = [](TextRunnerToken label) {
+      std::vector<TextRunnerToken> tokens{label};
+      for (std::size_t index = 1; index < 9; ++index)
+        tokens.push_back(2000 + label * 10 + index);
+      return tokens;
+    };
+    TextGenerationScheduler::RequestMetadata metadata;
+    metadata.cache_prefix_tokens = 5;
+    auto first = scheduler->Submit(prompt(2), 2, 0.0F, {}, false, metadata);
+    control->WaitForPrefill(2);
+    std::vector<TextGenerationScheduler::Request> queued;
+    for (const TextRunnerToken label : {3, 4, 5})
+      queued.push_back(
+          scheduler->Submit(prompt(label), 2, 0.0F, {}, false, metadata));
+    control->ReleasePrefill();
+    (void)first.Wait();
+    for (auto& request : queued)
+      (void)request.Wait();
+    std::size_t shared = 0;
+    for (const auto& event : control->Events())
+      shared += event.kind == EventKind::kPrefillBatch;
+    batches.push_back(shared);
+    const auto retry =
+        scheduler->Submit(prompt(4), 2, 0.0F, {}, false, metadata).Wait();
+    Expect(retry.tokens == ExpectedTokens(4, 2), "the retry keeps its output");
+    retry_cached.push_back(retry.cached_prompt_tokens);
+  }
+  Expect(batches[0] == 0 && batches[1] != 0,
+         "only the batched run shares a prefill pass");
+  Expect(retry_cached[0] > 5 && retry_cached[1] == retry_cached[0],
+         "an unchanged retry of a batched prompt reuses the complete prompt");
+}
+
 // The leader is cancelled while the worker is still inside its first prefill
 // chunk, before the follower can be admitted, so the follower never waits.
 void TestLeaderCancelledBeforeFollowerIsAdmitted() {
@@ -5109,6 +5157,7 @@ int main() {
   TestQueuedPromptsShareOnePrefillPass();
   TestRefusedSharedPrefillFallsBackToSerial();
   TestCancelledShareDoesNotFailItsPeers();
+  TestSharedPrefillKeepsCompletePromptSnapshot();
   TestLeaderCancelledBeforeFollowerIsAdmitted();
   TestParkedFollowerSurvivesLeaderCancellation();
   TestSharedPrefixWaitRequiresPrefixReuse();

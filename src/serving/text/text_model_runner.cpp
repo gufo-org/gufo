@@ -755,6 +755,23 @@ struct TextRunnerPool::Request::Impl {
     prompt_snapshot_attempted = false;
   }
 
+  /// A shared prefill pass ran past the prompt target, which it cannot
+  /// capture in place. Move the target to the next one still ahead, as
+  /// admission does for a frontier already past it, so the stable boundary
+  /// or the complete prompt is still captured.
+  void SkipPassedPromptTarget() noexcept {
+    if (prompt_snapshot_attempted || prefill_offset <= snapshot_tokens.size())
+      return;
+    if (stable_prefix_position > prefill_offset &&
+        stable_prefix_position < prompt.size()) {
+      snapshot_tokens.assign(prompt.begin(),
+                             prompt.begin() + stable_prefix_position);
+    } else {
+      snapshot_tokens = prompt;
+    }
+    stable_prefix_position = 0;
+  }
+
   void StartPromptSnapshot(bool wait) noexcept {
     if (prompt_snapshot_attempted || prefill_offset != snapshot_tokens.size()) {
       return;
@@ -2126,6 +2143,10 @@ std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
     impl.decode_ready = reached_frontier;
     impl.state_reusable = true;
     impl.snapshot_metrics.snapshot_ms += step.checkpoint_ms;
+    impl.SkipPassedPromptTarget();
+    // As after a serial chunk: one that ends on the target captures it.
+    if (!reached_frontier && impl.prefill_offset == impl.snapshot_tokens.size())
+      impl.CapturePromptSnapshot(false);
   }
   return steps;
 }
