@@ -143,6 +143,72 @@ constexpr std::size_t kBfloat16GemvMaxGroups = 3;
                                              std::size_t columns,
                                              hipStream_t stream);
 
+/// Adds a BF16 bias row to each float32 input row and stores the BF16-rounded
+/// result directly as BF16.
+void LaunchBfloat16BiasToBfloat16(const float* input, const void* bias_bfloat16,
+                                  void* output_bfloat16, std::size_t rows,
+                                  std::size_t columns, hipStream_t stream);
+
+/// Precomputes `output[v][r] = bf16(sum_k weights[r][k] * table[v][k] +
+/// bias[r])` using the exact same `PackedDot` and 8-wave reduction order as
+/// `LaunchBfloat16Gemv`, keeping precomputed predictor embeddings bit-identical
+/// to on-the-fly projection. Returns false if alignment/shape is unsupported.
+[[nodiscard]] bool LaunchPrecomputeProjectedEmbeddings(
+    const void* weights_bfloat16, const void* bias_bfloat16,
+    const void* table_bfloat16, void* output_bfloat16, std::size_t vocab_size,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Looks up row `*device_code` from a precomputed BF16 table and writes it as
+/// float32 to `output`. Reading the code from device memory avoids a host sync
+/// between autoregressive code-predictor steps.
+void LaunchProjectedPredictorLookupIndirect(const void* table_bfloat16,
+                                            const std::uint32_t* device_code,
+                                            std::uint32_t vocab_size,
+                                            float* output,
+                                            std::size_t hidden_size,
+                                            hipStream_t stream);
+
+/// Device-readable sampling controls for the code predictor so one captured
+/// HIP graph handles both greedy and sampled decode across parameter changes.
+struct PredictorSampleParams {
+  std::uint32_t top_k{0};
+  float top_p{1.0F};
+  float temperature{1.0F};
+  std::uint32_t sample{0};
+};
+
+/// Selects one code-predictor token on device: exact greedy argmax when
+/// `params->sample == 0`, or temperature + top-k (preserving boundary ties) +
+/// nucleus top-p + canonical uniform draw when `params->sample != 0`.
+/// Sets `*nonfinite_flag = 1` if any logit is NaN or Inf.
+/// Returns false without launching if `vocab_size` is unsupported (> 2048).
+[[nodiscard]] bool LaunchSamplePredictorToken(
+    const float* logits, std::uint32_t vocab_size, bool round_bfloat16,
+    const PredictorSampleParams* params, const double* uniform,
+    std::uint32_t* out_code, std::uint32_t* nonfinite_flag, hipStream_t stream);
+
+/// Single-token QK RMSNorm + RoPE + V rounding + KV cache write reading its
+/// cache position from `*device_position`, enabling HIP graph replay across
+/// decode steps.
+[[nodiscard]] bool LaunchBfloat16QkNormRoPEIndirectPos(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+    const std::uint32_t* device_position, float rope_theta, float epsilon,
+    float* key_cache, float* value_cache, std::uint32_t layer_index,
+    std::uint32_t max_context, hipStream_t stream);
+
+/// Single-token causal BF16 attention reading its cache position from
+/// `*device_position` with fixed shared-memory capacity `shared_capacity`
+/// (must satisfy `*device_position + 1 <= shared_capacity`), enabling HIP
+/// graph replay across decode steps.
+void LaunchBfloat16AttentionIndirectPos(
+    const float* query, const float* key, const float* value, float* key_cache,
+    float* value_cache, void* output_bfloat16, std::size_t layer,
+    const std::uint32_t* device_position, std::size_t shared_capacity,
+    std::size_t capacity, std::size_t heads, std::size_t kv_heads,
+    std::size_t head_dim, hipStream_t stream, bool cache_written);
+
 }  // namespace gufo::models::qwen3_tts::hip
 #endif
 
