@@ -8,8 +8,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <latch>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "src/platform/npu/bfp_gemm.hpp"
@@ -174,6 +176,58 @@ int Run(int argc, char** argv) {
     }
     std::printf("narrow batch of %zu calls: relative error %.2e\n", ns.size(),
                 worst);
+    if (!(worst < 2e-2))
+      ++failures;
+  }
+  // Concurrent Runs: more threads than lanes, so lanes past the first are
+  // staged on first use while others compute.
+  {
+    const int n = 1024, k = 512, threads = 8, reps = 3;
+    std::vector<float> w(std::size_t(n) * k);
+    for (float& v : w)
+      v = normal(rng) * 0.05f;
+    const int id = gemm.Upload(n, k, w);
+    std::vector<int> rows(threads);
+    std::vector<std::vector<float>> xs(threads), ys(threads);
+    for (int t = 0; t < threads; ++t) {
+      rows[t] = 200 + 37 * t;
+      xs[t].resize(std::size_t(rows[t]) * k);
+      for (float& v : xs[t])
+        v = normal(rng);
+      ys[t].assign(std::size_t(rows[t]) * n, -1.0f);
+    }
+    std::latch start(threads);
+    std::vector<std::exception_ptr> errors(threads);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; ++t)
+      pool.emplace_back([&, t] {
+        try {
+          start.arrive_and_wait();
+          for (int rep = 0; rep < reps; ++rep)
+            gemm.Run(id, xs[t].data(), rows[t], ys[t].data());
+        } catch (...) {
+          errors[t] = std::current_exception();
+        }
+      });
+    for (std::thread& th : pool)
+      th.join();
+    for (const std::exception_ptr& e : errors)
+      if (e)
+        std::rethrow_exception(e);
+    double worst = 0;
+    for (int t = 0; t < threads; ++t) {
+      std::vector<double> ref(ys[t].size());
+      for (int r = 0; r < rows[t]; ++r)
+        for (int o = 0; o < n; ++o) {
+          double acc = 0;
+          for (int i = 0; i < k; ++i)
+            acc += double(xs[t][std::size_t(r) * k + i]) *
+                   w[std::size_t(o) * k + i];
+          ref[std::size_t(r) * n + o] = acc;
+        }
+      worst = std::max(worst, RelativeError(ys[t], ref));
+    }
+    std::printf("%d concurrent threads: relative error %.2e\n", threads, worst);
     if (!(worst < 2e-2))
       ++failures;
   }
