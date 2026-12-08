@@ -1459,7 +1459,23 @@ bool Executor::DefaultAttention(
                                 heads.attn_dim, c.compress_ratio, stream_,
                                 last));
   };
-  if (checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens) {
+  // One launch groups the sparse queries in fours from the first one past
+  // the dense rows; a checkpoint there or a multiple of four after it (or
+  // among the dense rows) keeps that grouping in a pass ending at it, so
+  // the segments below are not needed (four launches per layer at 8K cost
+  // their tails).
+  const std::uint32_t sparse_first =
+      mask != nullptr && start_pos < c.indexer_top_k
+          ? std::min(n_tokens, c.indexer_top_k - start_pos)
+          : 0;
+  bool aligned_checkpoints = true;
+  for (std::uint32_t i = 0; i < checkpoints.count; ++i) {
+    const auto t = checkpoints.tokens[i];
+    if (t < n_tokens && t > sparse_first && (t - sparse_first) % 4 != 0)
+      aligned_checkpoints = false;
+  }
+  if (checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens &&
+      !(aligned_checkpoints && MatrixRows(n_tokens))) {
     // Sparse tiles compact the union of their queries' selected keys.
     // Keep each checkpoint's query grouping identical to a pass ending
     // there.
@@ -1477,7 +1493,10 @@ bool Executor::DefaultAttention(
     return !project_output ||
            Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
   }
-  if (MatrixRows(n_tokens) && attend(0, n_tokens, last_only)) {
+  // Checkpoint rows need their attention too.
+  const bool checkpointed =
+      checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens;
+  if (MatrixRows(n_tokens) && attend(0, n_tokens, last_only && !checkpointed)) {
     return !project_output ||
            Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
   }
