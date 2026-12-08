@@ -2,10 +2,88 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace gufo::models::qwen3_asr {
+
+namespace {
+
+bool IsSpace(char c) {
+  return c == ' ' || c == '\t' || c == '\n';
+}
+
+bool IsContinuation(char c) {
+  return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U;
+}
+
+/// True when the code point starting at `at` is written without spaces
+/// between characters (CJK, kana, Hangul, full-width forms).
+bool IsStandaloneCharacter(std::string_view text, std::size_t at) {
+  const auto lead = static_cast<unsigned char>(text[at]);
+  if (lead < 0xE0U) {
+    return false;  // ASCII and two-byte sequences stay below U+0800.
+  }
+  if (lead >= 0xF0U) {
+    return true;  // Supplementary planes, including CJK extensions.
+  }
+  if (at + 1U >= text.size()) {
+    return false;
+  }
+  const std::uint32_t point =
+      ((lead & 0x0FU) << 12U) |
+      ((static_cast<unsigned char>(text[at + 1U]) & 0x3FU) << 6U);
+  return point >= 0x2E80U;
+}
+
+/// Returns the end of the unit after any spaces at `at`.
+std::size_t SkipUnit(std::string_view text, std::size_t at) {
+  while (at < text.size() && IsSpace(text[at])) {
+    ++at;
+  }
+  if (at == text.size()) {
+    return at;
+  }
+  if (IsStandaloneCharacter(text, at)) {
+    ++at;
+    while (at < text.size() && IsContinuation(text[at])) {
+      ++at;
+    }
+    return at;
+  }
+  while (at < text.size() && !IsSpace(text[at]) &&
+         !IsStandaloneCharacter(text, at)) {
+    ++at;
+    while (at < text.size() && IsContinuation(text[at])) {
+      ++at;
+    }
+  }
+  return at;
+}
+
+std::size_t CountUnits(std::string_view text, std::size_t begin,
+                       std::size_t end) {
+  std::size_t units = 0U;
+  const std::string_view range = text.substr(0U, end);
+  for (std::size_t at = begin; at < range.size();) {
+    const std::size_t next = SkipUnit(range, at);
+    if (next == at) {
+      break;
+    }
+    bool blank = true;
+    for (std::size_t i = at; i < next; ++i) {
+      blank = blank && IsSpace(range[i]);
+    }
+    if (!blank) {
+      ++units;
+    }
+    at = next;
+  }
+  return units;
+}
+
+}  // namespace
 
 /// Returns the longest UTF-8-aligned stable prefix shared by two consecutive
 /// live hypotheses (LocalAgreement-2), stopping before the provisional word
@@ -68,62 +146,25 @@ std::string LiveFinalSuffix(std::string_view emitted,
     return std::string(final_text.substr(emitted.size()));
   }
   // A revision inside text already sent: the sent text stays, and the final
-  // text continues after as many words (or, in text without spaces, code
-  // points) as were sent past the last word both agree on, so nothing is sent
-  // twice or cut inside a word or a character.
-  const auto is_space = [](char c) {
-    return c == ' ' || c == '\t' || c == '\n';
-  };
-  const auto is_continuation = [](char c) {
-    return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U;
-  };
+  // text continues after as many units as were sent past the last space both
+  // agree on, so nothing is sent twice or cut inside a character. A unit is a
+  // run of characters between spaces, except that each CJK character, kana or
+  // Hangul syllable (U+2E80 and above), written without spaces, is a unit of
+  // its own.
   std::size_t common = 0U;
   while (common < emitted.size() && common < final_text.size() &&
          emitted[common] == final_text[common]) {
     ++common;
   }
   std::size_t boundary = common;
-  while (boundary > 0U && !is_space(emitted[boundary - 1U])) {
+  while (boundary > 0U && !IsSpace(emitted[boundary - 1U])) {
     --boundary;
   }
-  const bool words = boundary > 0U || std::ranges::any_of(emitted, is_space) ||
-                     std::ranges::all_of(emitted, [](char c) {
-                       return static_cast<unsigned char>(c) < 0x80U;
-                     });
+  const std::size_t sent_units = CountUnits(emitted, boundary, emitted.size());
   std::size_t at = boundary;
-  if (words) {
-    std::size_t sent_words = 0U;
-    for (std::size_t i = boundary; i < emitted.size();) {
-      while (i < emitted.size() && is_space(emitted[i])) {
-        ++i;
-      }
-      if (i == emitted.size()) {
-        break;
-      }
-      ++sent_words;
-      while (i < emitted.size() && !is_space(emitted[i])) {
-        ++i;
-      }
-    }
-    for (std::size_t word = 0U; word < sent_words; ++word) {
-      while (at < final_text.size() && is_space(final_text[at])) {
-        ++at;
-      }
-      while (at < final_text.size() && !is_space(final_text[at])) {
-        ++at;
-      }
-    }
-  } else {
-    const std::size_t sent_points =
-        static_cast<std::size_t>(std::ranges::count_if(
-            emitted, [&](char c) { return !is_continuation(c); }));
-    for (std::size_t point = 0U; point < sent_points && at < final_text.size();
-         ++point) {
-      ++at;
-      while (at < final_text.size() && is_continuation(final_text[at])) {
-        ++at;
-      }
-    }
+  for (std::size_t unit = 0U; unit < sent_units && at < final_text.size();
+       ++unit) {
+    at = SkipUnit(final_text, at);
   }
   return std::string(final_text.substr(at));
 }

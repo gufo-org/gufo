@@ -13,7 +13,9 @@ namespace gufo::models::qwen3_asr {
                                                 std::string_view current);
 
 /// Returns the text to send after `emitted` so the final transcript of a live
-/// piece reads as `final_text` without revising or repeating sent words.
+/// piece reads as `final_text` without revising sent text. Where the final
+/// text differs, it resumes after as many words (or CJK characters) as were
+/// sent, so a revised word stays as sent and the next one follows it.
 [[nodiscard]] std::string LiveFinalSuffix(std::string_view emitted,
                                           std::string_view final_text);
 

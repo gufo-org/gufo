@@ -41,7 +41,14 @@ void CheckLiveText() {
        "listening to him, but in his solo"},
       // Text without spaces advances by characters, never inside one.
       {"\u7b2c1\u4e2a", "\u7b2c\u4e00\u4e2a\u4eba", "\u7b2c1\u4e2a\u4eba"},
+      // The final text resumes after as many characters as were sent, even
+      // when a revision inserted one: two sent, so 2 of the final's 4 follow.
       {"\u4f60\u597d", "\u4f60\u4eec\u597d\u554a", "\u4f60\u597d\u597d\u554a"},
+      // A CJK run after a space counts by characters too.
+      {"Python \u662f\u4e00\u79cd", "Python \u662f\u4e00\u95e8\u7f16\u7a0b",
+       "Python \u662f\u4e00\u79cd\u7f16\u7a0b"},
+      // Accented Latin words stay whole words.
+      {"caf\u00e9 ol", "cafe olive oil", "caf\u00e9 ol oil"},
       // The final text is shorter than what was sent.
       {"Hello there", "Hello", "Hello there"},
   };
