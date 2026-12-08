@@ -1652,6 +1652,22 @@ bool TextDecoderHipRuntime::DecodeStepBatch(
   }
 }
 
+bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t slot,
+                                              std::string* error) {
+  try {
+    const std::size_t pos = impl_->slot_cache_tokens.at(slot);
+    if (slot != 0U && pos < impl_->maximum_tokens &&
+        pos >= impl_->SlotCapacity(slot)) {
+      impl_->GrowSlotForDecode(slot, pos + 1U);
+    }
+    return true;
+  } catch (const std::exception& exception) {
+    (void)hipStreamSynchronize(impl_->stream);
+    SetError(error, exception.what());
+    return false;
+  }
+}
+
 void TextDecoderHipRuntime::ReleaseExtraSlots() {
   impl_->ReleaseExtraSlotsImpl();
 }
@@ -1730,6 +1746,13 @@ bool TextDecoderHipRuntime::DecodeStepBatch(std::span<const std::size_t>,
                                             std::span<std::uint32_t>,
                                             std::string* error,
                                             const CancellationCheck&) {
+  if (error != nullptr) {
+    *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
+  }
+  return false;
+}
+
+bool TextDecoderHipRuntime::ReserveDecodeSlot(std::size_t, std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
   }

@@ -98,6 +98,12 @@ public:
       std::span<std::uint32_t> next_tokens, std::string* error = nullptr,
       const CancellationCheck& is_cancelled = {});
 
+  /// Grows `slot`'s KV cache, when needed, to hold its next decode token.
+  /// `DecodeStepBatch` would grow it too, but there a failed allocation fails
+  /// every slot of the step; calling this first fails only `slot`.
+  [[nodiscard]] bool ReserveDecodeSlot(std::size_t slot,
+                                       std::string* error = nullptr);
+
   /// Frees the KV caches of extra batch slots (`slot >= 1`) and the batched
   /// logits once the worker goes idle, so steady-state device memory matches
   /// C == 1.

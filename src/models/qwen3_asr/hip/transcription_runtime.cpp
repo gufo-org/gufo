@@ -408,7 +408,12 @@ struct TranscriptionHipRuntime::Impl {
         }
       }
       active_count = 0U;
-      text_decoder->ReleaseExtraSlots();
+      try {
+        text_decoder->ReleaseExtraSlots();
+      } catch (...) {
+        // The device failed: leave the slots for the next idle release, and
+        // keep the worker alive to fail the requests that follow.
+      }
     }
   }
 
@@ -598,6 +603,13 @@ struct TranscriptionHipRuntime::Impl {
         }
         if (entry.job->cancel_requested.load(std::memory_order_acquire)) {
           FinishJob(entry.job, false, "Qwen3-ASR transcription cancelled");
+          entry = {};
+          --active_count;
+          continue;
+        }
+        std::string reserve_error;
+        if (!text_decoder->ReserveDecodeSlot(slot, &reserve_error)) {
+          FinishJob(entry.job, false, reserve_error);
           entry = {};
           --active_count;
           continue;
