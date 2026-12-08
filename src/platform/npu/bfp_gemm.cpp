@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <string>
@@ -538,6 +539,9 @@ struct BfpGemm::Impl {
       int band, i0, i1;
     };
     std::vector<Item> items;
+    // Byte offset and size of each block up to its last written core row: a
+    // flush costs time per cache line, so unused rows stay out of it.
+    std::vector<std::pair<std::size_t, std::size_t>> staged;
     for (const Block& b : d.blocks) {
       std::vector<int> rows;
       for (const BandSrc& s : b.bands)
@@ -545,12 +549,17 @@ struct BfpGemm::Impl {
       auto it = lane.a_rows.find(b.a_words);
       const bool known = it != lane.a_rows.end() && it->second.first == b.kc &&
                          it->second.second.size() == rows.size();
+      int written = 0;
       for (std::size_t band = 0; band < rows.size(); ++band) {
         const int end =
             known ? std::max(rows[band], it->second.second[band]) : kBand;
+        written = std::max(written, end);
         for (int i0 = 0; i0 < end; i0 += 32)
           items.push_back({&b, int(band), i0, std::min(end, i0 + 32)});
       }
+      staged.emplace_back(b.a_words * 4,
+                          (std::size_t(written) + core_rows - 1) / core_rows *
+                              rows.size() * std::size_t(b.kc) * md.strip * 4);
       lane.a_rows[b.a_words] = {b.kc, std::move(rows)};
     }
     auto* a8 = reinterpret_cast<std::uint8_t*>(lane.a.data());
@@ -605,11 +614,14 @@ struct BfpGemm::Impl {
         }
       }
     });
+    for (const auto& [offset, bytes] : staged)
+      lane.a.ToDevice(offset, bytes);
   }
 
   // Copies the jobs' output tiles into their calls' rows: one work item per
   // (job, column, tile) and block of 64 rows, read in place (host_only
-  // buffers are cached host memory).
+  // buffers are cached host memory). Each item first invalidates the rows it
+  // reads, so the workers share that cost and unused rows add none.
   void Unpack(const Mode& md, Lane& lane, const Dispatch& d,
               std::span<const Call> calls,
               const std::vector<Matrix>& resolved) {
@@ -636,6 +648,8 @@ struct BfpGemm::Impl {
         }
     }
     const auto* base = reinterpret_cast<const std::uint16_t*>(lane.c.data());
+    std::mutex error_mutex;
+    std::exception_ptr error;  // the pool's workers must not throw
     host::ParallelFor(items.size(), 1, [&](std::size_t lo, std::size_t hi) {
       for (std::size_t t = lo; t < hi; ++t) {
         const Item& it = items[t];
@@ -655,6 +669,13 @@ struct BfpGemm::Impl {
              std::size_t(it.r0)) *
                 128;
         const std::size_t rows = std::size_t(it.r1 - it.r0);
+        try {
+          lane.c.FromDevice(std::size_t(p - base) * 2, rows * 256);
+        } catch (...) {
+          std::lock_guard lock(error_mutex);
+          error = std::current_exception();
+          return;
+        }
         if (call.epilogue) {
           (*call.epilogue)(src.r0 + it.r0, int(rows), n0, w, p);
           continue;
@@ -667,6 +688,8 @@ struct BfpGemm::Impl {
               std::size_t(w));
       }
     });
+    if (error)
+      std::rethrow_exception(error);
   }
 
   void Run(std::span<const Call> calls) {
@@ -758,7 +781,6 @@ struct BfpGemm::Impl {
       Pack(md, *lane, d, calls, resolved);
       Instructions& ins = lane->ins[&md - modes];
       Stream(md, ins, scalars);
-      lane->a.ToDevice(0, d.a_end * 4);
       const double t_pack = us(t);
       t = Clock::now();
       if (profile)
@@ -768,7 +790,6 @@ struct BfpGemm::Impl {
         End();
       const double t_npu = us(t);
       t = Clock::now();
-      lane->c.FromDevice(0, d.c_end * 4);
       Unpack(md, *lane, d, calls, resolved);
       if (profile)
         std::fprintf(stderr,
