@@ -1003,12 +1003,13 @@ idle live frontier in place would discard it on release, so the request takes
 another slot and recomputes whatever no RAM or disk checkpoint covers. With
 shared session state it first reclaims, while that frontier stays pinned, only
 state no disk write reads: it never waits for or drops a write to fit beside
-it. It still takes a slot, so it can evict the coldest idle frontier like any
-other request; when that is the frontier it matched, or that state cannot make
-room, it continues that frontier in place instead of recomputing it. It can
-still wait behind a capturing peer's shared-prefix checkpoint, which that peer
-captures, and restoring a checkpoint refreshes its recency. Decoded images are
-cached as usual. `null` keeps the default, `true`.
+it, though a race with another admission can leave that reclaim short after it
+freed idle frontiers. It still takes a slot, so it can evict the coldest idle
+frontier like any other request; when that is the frontier it matched, or that
+state cannot make room, it continues that frontier in place instead of
+recomputing it. It can still wait behind a capturing peer's shared-prefix
+checkpoint, which that peer captures, and restoring a checkpoint refreshes its
+recency. Decoded images are cached as usual. `null` keeps the default, `true`.
 
 ## Observing it
 

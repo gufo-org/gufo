@@ -4063,7 +4063,9 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
   // the pin protects it, fit the whole claim beside it when state no disk
   // write reads covers it: busy sessions' tails and idle sessions' state.
   // That reclaim is lossless, so it never waits for or drops a write;
-  // otherwise continue the frontier as a capturing request would.
+  // otherwise continue the frontier as a capturing request would. A race
+  // after this estimate (a session committing, another reservation) can
+  // still leave the reclaim short after it freed idle frontiers.
   if (!capture && claim.pinned_slot) {
     const auto& ledger = mem::StateLedger::Process();
     mem::StateReservation beside(bytes);
