@@ -1624,11 +1624,7 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
     if (!EnsureKv(session, session.position_ + n, 0, error) ||
         !MaterializeGdn(session, error))
       return false;
-    try {
-      session.PreserveSnapshots(session.position_, session.mtp_.position);
-    } catch (...) {
-      throw;
-    }
+    session.PreserveSnapshots(session.position_, session.mtp_.position);
     if (session.continuation_hooks_)
       session.continuation_hooks_->BeforeWrite(
           false, session.position_, session.position_ + n, session.blocks_,
