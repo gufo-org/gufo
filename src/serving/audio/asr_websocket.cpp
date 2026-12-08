@@ -134,10 +134,17 @@ GufoRealtimeTranscriptionHost Callbacks(Host* host) {
                 });
           },
       .live_open =
-          [](void* c, const GufoRealtimeRun* run) noexcept {
+          [](void* c, GufoRealtimeVoiceBytes language,
+             const GufoRealtimeRun* run) noexcept {
             void* live = nullptr;
             (void)Run(c, run, [&](Host& host, auto, std::string* failure) {
-              live = host.service.CreateLiveTranscription(24000, failure)
+              const std::string lang(View(language.data, language.len));
+              live = host.service
+                         .CreateLiveTranscription(
+                             {.rate = 24000,
+                              .language = lang.empty() ? std::nullopt
+                                                       : std::optional(lang)},
+                             failure)
                          .release();
               return live ? Transcript{""} : Transcript{};
             });

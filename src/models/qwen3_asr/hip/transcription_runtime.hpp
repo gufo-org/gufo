@@ -32,7 +32,8 @@ public:
   [[nodiscard]] bool SupportsLiveTranscription() const noexcept;
 
   [[nodiscard]] std::unique_ptr<ext::LiveTranscription> CreateLiveTranscription(
-      std::uint32_t sample_rate, std::string* error = nullptr);
+      const ext::LiveTranscriptionOptions& options,
+      std::string* error = nullptr);
 
 private:
   struct Impl;

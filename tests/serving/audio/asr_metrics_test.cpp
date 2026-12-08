@@ -89,7 +89,7 @@ public:
                   result->timings.total_ms = processing_ms.load();
                   return true;
                 },
-            .live = [this](std::uint32_t,
+            .live = [this](const gufo::ext::LiveTranscriptionOptions&,
                            std::string*) -> std::unique_ptr<LiveTranscription> {
               if (refuse_sessions)
                 return nullptr;
@@ -265,7 +265,7 @@ int main() {
   Expect(server.Scrape(), "gufo_asr_queue_seconds_count", "2");
 
   std::string error;
-  auto live = server.service->CreateLiveTranscription(16000, &error);
+  auto live = server.service->CreateLiveTranscription({.rate = 16000}, &error);
   auto voice = server.service->CreateVoiceConversation(24000, &error);
   auto second_voice = server.service->CreateVoiceConversation(24000, &error);
   assert(live && voice && second_voice);
@@ -289,7 +289,7 @@ int main() {
   Expect(server.Scrape(), "gufo_asr_voice_sessions", "0");
 
   server.refuse_sessions = true;
-  assert(!server.service->CreateLiveTranscription(16000, &error));
+  assert(!server.service->CreateLiveTranscription({.rate = 16000}, &error));
   assert(!server.service->CreateVoiceConversation(24000, &error));
   body = server.Scrape();
   Expect(body, "gufo_asr_sessions_total{kind=\"live\"}", "1");
@@ -305,7 +305,7 @@ int main() {
                    const gufo::ext::CancellationCheck&,
                    gufo::ext::TranscriptionResult*,
                    std::string*) { return true; },
-      .live = [](std::uint32_t,
+      .live = [](const gufo::ext::LiveTranscriptionOptions&,
                  std::string*) -> std::unique_ptr<LiveTranscription> {
         return std::make_unique<FakeLive>();
       },
@@ -314,7 +314,7 @@ int main() {
         return std::make_unique<FakeVoice>();
       },
   });
-  auto orphan_live = orphaned->CreateLiveTranscription(16000, &error);
+  auto orphan_live = orphaned->CreateLiveTranscription({.rate = 16000}, &error);
   auto orphan_voice = orphaned->CreateVoiceConversation(24000, &error);
   assert(orphan_live && orphan_voice);
   const auto open = orphaned->RenderMetrics();

@@ -1217,6 +1217,8 @@ struct TranscriptionHipRuntime::Impl {
   /// worker (used by LiveTranscription so live streams share slots cleanly with
   /// concurrent HTTP/WebSocket traffic).
   bool RunLiveChunkPass(std::span<const float> pcm16k,
+                        const std::string& context,
+                        const std::optional<std::string>& language,
                         std::span<const std::uint32_t> draft_ids,
                         std::size_t max_new_tokens,
                         std::vector<std::uint32_t>* generated_out,
@@ -1224,7 +1226,7 @@ struct TranscriptionHipRuntime::Impl {
     try {
       LogMelFeatures features = ComputeLogMelFeatures(pcm16k);
       const std::size_t expected = AudioEmbeddingTokenCount(features.frames);
-      auto prompt = BuildPromptLocked({}, std::nullopt, expected);
+      auto prompt = BuildPromptLocked(context, language, expected);
       if (prompt.size() >= maximum_context_tokens) {
         throw std::length_error(
             "Qwen3-ASR live audio chunk exceeds context capacity");
@@ -1277,9 +1279,13 @@ struct TranscriptionHipRuntime::Impl {
 
   class LiveSession final : public ext::LiveTranscription {
   public:
-    LiveSession(std::shared_ptr<Impl> runtime, std::uint32_t sample_rate)
-        : runtime_(std::move(runtime)), input_rate_(sample_rate) {
-      const auto base = runtime_->BuildPromptLocked({}, std::nullopt, 1U);
+    LiveSession(std::shared_ptr<Impl> runtime, std::uint32_t sample_rate,
+                std::string context, std::optional<std::string> language)
+        : runtime_(std::move(runtime)),
+          input_rate_(sample_rate),
+          context_(std::move(context)),
+          language_(std::move(language)) {
+      const auto base = runtime_->BuildPromptLocked(context_, language_, 1U);
       const std::size_t overhead = base.size() - 1U;
       max_new_tokens_ =
           std::min<std::size_t>(256U, runtime_->maximum_context_tokens / 2U);
@@ -1397,13 +1403,14 @@ struct TranscriptionHipRuntime::Impl {
       }
 
       std::vector<std::uint32_t> generated;
-      if (!runtime_->RunLiveChunkPass(pcm16k, prev_draft_ids_, max_new_tokens_,
+      if (!runtime_->RunLiveChunkPass(pcm16k, context_, language_,
+                                      prev_draft_ids_, max_new_tokens_,
                                       &generated, error)) {
         return false;
       }
 
       const std::string raw = runtime_->DecodeTokensLocked(generated);
-      const auto parsed = ParseTranscription(raw, std::nullopt);
+      const auto parsed = ParseTranscription(raw, language_);
       const std::string curr_text = core::Utf8Decoder{}.Push(parsed.text, true);
 
       prev_draft_ids_.clear();
@@ -1443,6 +1450,8 @@ struct TranscriptionHipRuntime::Impl {
 
     std::shared_ptr<Impl> runtime_;
     std::uint32_t input_rate_{kAudioSampleRate};
+    std::string context_;
+    std::optional<std::string> language_;
     std::size_t max_new_tokens_{256U};
     std::size_t chunk_rollover_samples_16k_{kAudioSampleRate * 20U};
     std::vector<float> raw_audio_;
@@ -1484,17 +1493,25 @@ bool TranscriptionHipRuntime::SupportsLiveTranscription() const noexcept {
 }
 
 std::unique_ptr<ext::LiveTranscription>
-TranscriptionHipRuntime::CreateLiveTranscription(std::uint32_t sample_rate,
-                                                 std::string* error) {
+TranscriptionHipRuntime::CreateLiveTranscription(
+    const ext::LiveTranscriptionOptions& options, std::string* error) {
   if (!SupportsLiveTranscription()) {
     SetError(error, "live transcription is not supported by Qwen3-ASR NPU");
     return nullptr;
   }
-  if (sample_rate == 0U || sample_rate > 192000U) {
+  if (options.rate == 0U || options.rate > 192000U) {
     SetError(error, "Qwen3-ASR live sample rate must be 1 to 192000 Hz");
     return nullptr;
   }
-  return std::make_unique<Impl::LiveSession>(impl_, sample_rate);
+  try {
+    auto language =
+        NormalizeLanguage(options.language, impl_->config.supported_languages);
+    return std::make_unique<Impl::LiveSession>(
+        impl_, options.rate, options.context, std::move(language));
+  } catch (const std::exception& exception) {
+    SetError(error, exception.what());
+    return nullptr;
+  }
 }
 
 }  // namespace gufo::models::qwen3_asr::hip
@@ -1536,8 +1553,8 @@ bool TranscriptionHipRuntime::SupportsLiveTranscription() const noexcept {
 }
 
 std::unique_ptr<ext::LiveTranscription>
-TranscriptionHipRuntime::CreateLiveTranscription(std::uint32_t,
-                                                 std::string* error) {
+TranscriptionHipRuntime::CreateLiveTranscription(
+    const ext::LiveTranscriptionOptions&, std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-ASR native transcription requires a HIP build";
   }

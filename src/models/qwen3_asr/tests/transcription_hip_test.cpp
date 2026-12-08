@@ -225,8 +225,8 @@ int main() {
   // Native LiveTranscription with single-pass speculative prefix verification.
   Check(runtime->SupportsLiveTranscription(),
         "GPU runtime must support live transcription");
-  auto live =
-      runtime->CreateLiveTranscription(qwen3_asr::kAudioSampleRate, &error);
+  auto live = runtime->CreateLiveTranscription(
+      {.rate = qwen3_asr::kAudioSampleRate}, &error);
   Check(live != nullptr, "create live transcription: " + error);
   std::string live_concat;
   const auto on_live = [&](std::string_view delta) {

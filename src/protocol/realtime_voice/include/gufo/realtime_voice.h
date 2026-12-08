@@ -232,8 +232,9 @@ typedef struct GufoRealtimeTranscriptionHost {
                                  size_t len, GufoRealtimeVoiceBytes language,
                                  GufoRealtimeVoiceBytes prompt, size_t* chunks,
                                  size_t* samples, const GufoRealtimeRun* run);
-  /* NULL with the failure to run->on_result. */
-  void* (*live_open)(void* context, const GufoRealtimeRun* run);
+  /* NULL with the failure to run->on_result. language may be empty. */
+  void* (*live_open)(void* context, GufoRealtimeVoiceBytes language,
+                     const GufoRealtimeRun* run);
   GufoRealtimeCall (*live_push)(void* context, void* live, const float* samples,
                                 size_t n, const GufoRealtimeRun* run);
   GufoRealtimeCall (*live_finish)(void* context, void* live,

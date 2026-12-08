@@ -80,6 +80,7 @@ json::Value TimingsJson(const ext::TranscriptionTimings& timings,
 // as fast as the model decodes. A piece's time is the delay it adds after
 // its audio arrives.
 int RunLiveTranscription(ext::AsrRunner& runtime,
+                         ext::LiveTranscriptionOptions options,
                          std::span<const std::byte> wav,
                          const std::string& format) {
   std::string error;
@@ -90,7 +91,8 @@ int RunLiveTranscription(ext::AsrRunner& runtime,
   }
   const auto rate = decoded.sample_rate;
   const auto pcm = server::ResampleMono(decoded, rate);
-  auto stream = runtime.CreateLiveTranscription(rate, &error);
+  options.rate = rate;
+  auto stream = runtime.CreateLiveTranscription(options, &error);
   if (!stream) {
     std::cerr << "Error: " << error << '\n';
     return 1;
@@ -215,7 +217,12 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
       std::cerr << "Error: --live is not supported by this model\n";
       return 2;
     }
-    return RunLiveTranscription(*runtime, wav, format);
+    return RunLiveTranscription(
+        *runtime,
+        {.language = language.empty() ? std::nullopt
+                                      : std::optional<std::string>(language),
+         .context = context},
+        wav, format);
   }
   const double load_ms =
       std::chrono::duration<double, std::milli>(load_end - load_begin).count();

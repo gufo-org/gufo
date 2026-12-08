@@ -84,9 +84,10 @@ impl Host for Fake {
         let outcome = self.0.outcomes.borrow_mut().pop_front();
         (outcome.unwrap_or(Ok("Hello world.".into())), 1, pcm16.len() / 3)
     }
-    fn live_open(&self) -> Result<Handle, String> {
+    fn live_open(&self, language: &str) -> Result<Handle, String> {
         let open = self.0.opens.borrow_mut().pop_front().unwrap_or(Ok(()));
-        open.map(|()| self.handle("live".into()))
+        let what = if language.is_empty() { "live".into() } else { format!("live {language}") };
+        open.map(|()| self.handle(what))
     }
     fn live_push(&self, _: Handle, samples: &[f32], on_text: OnText) -> Call {
         self.0.pushed.borrow_mut().push(samples.len());
@@ -330,6 +331,11 @@ fn live_streams_open_push_finish_and_free_once() {
     let prompt = r#"{"type":"session.update","session":{"audio":{"input":{"transcription":{"prompt":"p"}}}}}"#;
     assert!(s.handle(prompt.as_bytes()) && s.handle(append(4800).as_bytes()));
     assert!(s.live.is_none() && s.audio.len() == 4800);
+    // An English language still streams live and reaches the stream.
+    assert!(s.handle(CLEAR.as_bytes()));
+    let english = r#"{"type":"session.update","session":{"audio":{"input":{"transcription":{"prompt":"","language":"en"}}}}}"#;
+    assert!(s.handle(english.as_bytes()) && s.handle(append(4800).as_bytes()));
+    assert!(s.live.is_some() && log.calls.borrow().iter().any(|(_, w)| w == "live en"));
     // Dropping the session frees what it holds.
     assert!(s.handle(CLEAR.as_bytes()));
     let update = r#"{"type":"session.update","session":{"audio":{"input":{"transcription":{"prompt":""},"turn_detection":{"type":"server_vad"}}}}}"#;
