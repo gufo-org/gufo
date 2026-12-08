@@ -440,6 +440,10 @@ private:
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
                     std::size_t minimum = 1, bool require_resume = false,
                     bool long_match = false);
+  /// Appends lossless grammar-implied literal tokens within `grammar_cap`.
+  bool AppendGrammarDraft(PendingDecode& pending,
+                          const sampling::SamplerState& sampler,
+                          bool stop_at_eos, std::size_t minimum = 1);
   bool FinishDecode(const DecodeRequest& request, const PendingDecode& pending,
                     std::string* error_msg);
 

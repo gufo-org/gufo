@@ -3686,6 +3686,152 @@ void TestRecursiveCombinatorsCompileQuickly() {
   }
 }
 
+void TestForcedPrefixAndTrieTokenization() {
+  const auto schema = parse(R"({
+    "type": "object",
+    "properties": {
+      "act": {"type": "string", "enum": ["schedule", "decline"]},
+      "urgent": {"type": "boolean"},
+      "note": {"type": "string"}
+    },
+    "required": ["act", "urgent", "note"],
+    "additionalProperties": false
+  })");
+  const auto grammar = JsonConstraint::Compile(schema, true);
+  const auto advance_all = [&](std::string_view text) {
+    auto state = grammar->Start();
+    for (unsigned char byte : text) {
+      state = grammar->Advance(state, byte);
+      assert(!state.empty());
+    }
+    return state;
+  };
+
+  // Strict mode (no whitespace bridging) stops at optional whitespace,
+  // while still extracting forced literal key/enum/boolean spans.
+  assert(grammar->ForcedPrefix(advance_all("{\"")) == "act\"");
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"s")) == "chedule\"");
+  assert(grammar->ForcedPrefix(
+             advance_all("{\"act\":\"schedule\",\"urgent\":t")) == "rue");
+  // Choice states return empty.
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"")).empty());
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"schedule\",\"urgent\":"))
+             .empty());
+  // Complete states return empty.
+  assert(grammar
+             ->ForcedPrefix(advance_all(
+                 "{\"act\":\"schedule\",\"urgent\":true,\"note\":\"ok\"}"))
+             .empty());
+
+  // Compact whitespace style bridges across ':' and ',' into subsequent keys.
+  JsonConstraint::WhitespaceStyle compact;
+  compact.has_open = true;
+  compact.has_colon = true;
+  compact.has_comma = true;
+  compact.has_close = true;
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"s"), 128, &compact,
+                               's') == "chedule\",\"urgent\":");
+  assert(
+      grammar->ForcedPrefix(advance_all("{\"act\":\"schedule\",\"urgent\":t"),
+                            128, &compact, 't') == "rue,\"note\":\"");
+  assert(
+      grammar->ForcedPrefix(
+          advance_all("{\"act\":\"schedule\",\"urgent\":true,\"note\":\"ok\""),
+          128, &compact, '"') == "}");
+
+  // Pretty-printed style bridges with observed indentation and colon space.
+  JsonConstraint::WhitespaceStyle pretty;
+  pretty.after_open = "\n  ";
+  pretty.after_colon = " ";
+  pretty.after_comma = "\n  ";
+  pretty.before_close = "\n";
+  pretty.has_open = true;
+  pretty.has_colon = true;
+  pretty.has_comma = true;
+  pretty.has_close = true;
+  assert(grammar->ForcedPrefix(advance_all("{\n  \"act\": \"s"), 128, &pretty,
+                               's') == "chedule\",\n  \"urgent\": ");
+  assert(grammar->ForcedPrefix(
+             advance_all("{\n  \"act\": \"schedule\",\n  \"urgent\": true,\n"
+                         "  \"note\": \"ok\""),
+             128, &pretty, '"') == "\n}");
+
+  // Reasoning phase returns empty until reasoning closes.
+  const auto with_reasoning =
+      JsonConstraint::WithReasoning(grammar, "</think>");
+  assert(with_reasoning->ForcedPrefix(with_reasoning->Start(), 128, &compact)
+             .empty());
+
+  // Native Qwen tool tags have strictly forced bytes (no optional JSON ws).
+  const auto qwen_syntax =
+      JsonConstraint::Syntax(JsonConstraint::ToolFormat::kQwen);
+  const auto tool_schema = parse(R"({"type":"object","properties":{
+    "city":{"type":"string"}},"required":["city"],"additionalProperties":false})");
+  std::vector<JsonConstraint::Tool> tools;
+  tools.emplace_back("book_visit", JsonConstraint::ToolParameters(
+                                       tool_schema, true, qwen_syntax));
+  const auto tool_grammar = JsonConstraint::WithTools(nullptr, std::move(tools),
+                                                      true, false, qwen_syntax);
+  auto tstate = tool_grammar->Start();
+  tstate = tool_grammar->Advance(tstate, '<');
+  const std::string forced_tag = tool_grammar->ForcedPrefix(tstate);
+  assert(forced_tag.starts_with("tool_call>\n<function=book_visit>\n"));
+
+  // Greedy trie tokenization picks longest valid BPE tokens.
+  const std::vector<ConstraintVocabulary::Piece> pieces = {
+      {"", true},          // 0: stop
+      {"c", false},        // 1
+      {"chedule", false},  // 2
+      {"\"", false},       // 3
+      {",", false},        // 4
+      {"\",\"", false},    // 5
+      {"urgent", false},   // 6
+      {":", false},        // 7
+      {"\":", false},      // 8
+  };
+  ConstraintVocabulary vocab(static_cast<std::uint32_t>(pieces.size()),
+                             [&](std::uint32_t id) { return pieces[id]; });
+  const auto state = advance_all("{\"act\":\"s");
+  const std::string literal = grammar->ForcedPrefix(state, 128, &compact, 's');
+  const auto toks = vocab.TokenizeForcedPrefix(*grammar, state, literal, 8);
+  assert((toks == std::vector<std::uint32_t>{2, 5, 6, 8}));
+  // Respects max_tokens cap.
+  const auto capped = vocab.TokenizeForcedPrefix(*grammar, state, literal, 2);
+  assert((capped == std::vector<std::uint32_t>{2, 5}));
+
+  // Viterbi BPE rank prefers lower token IDs among equal-count splits
+  // (`customer` + `_record` over late-merged `customer_r` + `ecord`) and
+  // refuses to cross a JSON quote/letter boundary (`"customer`).
+  const auto bpe_schema = parse(R"({"type":"object","properties":{
+    "customer_record":{"type":"boolean"}},
+    "required":["customer_record"],"additionalProperties":false})");
+  const auto bpe_grammar = JsonConstraint::Compile(bpe_schema, true);
+  const std::vector<ConstraintVocabulary::Piece> bpe_pieces = {
+      {"", true},             // 0: stop
+      {"customer", false},    // 1: low-rank canonical merge
+      {"_record", false},     // 2: low-rank canonical merge
+      {"\":", false},         // 3
+      {"\"", false},          // 4
+      {"ecord", false},       // 5
+      {"customer_r", false},  // 6: high-rank greedy trap
+      {"\"customer", false},  // 7: crosses quote->letter boundary
+  };
+  ConstraintVocabulary bpe_vocab(
+      static_cast<std::uint32_t>(bpe_pieces.size()),
+      [&](std::uint32_t id) { return bpe_pieces[id]; });
+  auto bpe_state = bpe_grammar->Start();
+  bpe_state = bpe_grammar->Advance(bpe_state, '{');
+  JsonConstraint::WhitespaceStyle bpe_compact;
+  bpe_compact.has_open = true;
+  bpe_compact.has_colon = true;
+  const std::string bpe_lit =
+      bpe_grammar->ForcedPrefix(bpe_state, 128, &bpe_compact, '{');
+  assert(bpe_lit == "\"customer_record\":");
+  const auto bpe_toks =
+      bpe_vocab.TokenizeForcedPrefix(*bpe_grammar, bpe_state, bpe_lit, 8);
+  assert((bpe_toks == std::vector<std::uint32_t>{4, 1, 2, 3}));
+}
+
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--write-grammar-digests") {
     TestGrammarDigests(true);
@@ -3764,6 +3910,7 @@ int main(int argc, char** argv) {
   TestProviderReasoningMarkup();
   TestProviderTaggedSyntax();
   TestProviderCallListAndKeywordSyntax();
+  TestForcedPrefixAndTrieTokenization();
   std::cout << "JSON constraints: language, schema, Unicode and sampler checks "
                "passed\n";
 }
