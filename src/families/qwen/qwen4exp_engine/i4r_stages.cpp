@@ -23,7 +23,12 @@ public:
   }
 
   std::size_t ScratchBytes(const Limits& limits) const override {
-    for (const Layer& layer : limits.layers) {
+    // Every I4R128 layer, the MTP draft block's too (its config matches the
+    // trunk's), has the same expert geometry: the first one sizes the region.
+    std::vector<Layer> layers(limits.layers.begin(), limits.layers.end());
+    if (limits.mtp.valid())
+      layers.push_back(limits.mtp);
+    for (const Layer& layer : layers) {
       const Tensor gate = layer.tensor(TensorId::kFfnGateExps);
       if (State(gate) == nullptr)
         continue;
@@ -149,7 +154,8 @@ public:
   }
   bool BindMtp(const Config& trunk, MtpWeights* mtp,
                std::string* error) override {
-    return inner_->BindMtp(trunk, mtp, error);
+    return inner_->BindMtp(trunk, mtp, error) &&
+           TagI4rLayer(mtp->config, mtp->block, i4r_, error);
   }
   std::unique_ptr<::gufo::tokenization::QwenTokenizer> Tokenizer(
       const Config& config, std::string* error) override {
@@ -209,6 +215,27 @@ private:
 
 }  // namespace
 
+bool TagI4rLayer(const Config& c, models::qwen4exp::LayerWeights& l,
+                 std::deque<I4rExperts>& states, std::string* error) {
+  const auto& r = l.rotation;
+  if (!r.rotated)
+    return true;
+  if (!rocm::I4rExpertsSupported(c.hidden_size, c.expert_ff)) {
+    *error = "no I4R128 expert kernels for hidden " +
+             std::to_string(c.hidden_size) + ", expert width " +
+             std::to_string(c.expert_ff);
+    return false;
+  }
+  const std::uint32_t used = c.num_experts_used;
+  l.ffn_gate_exps.format_state =
+      &states.emplace_back(r.su_experts, r.sv_gate, used);
+  l.ffn_up_exps.format_state =
+      &states.emplace_back(r.su_experts, r.sv_up, used);
+  l.ffn_down_exps.format_state =
+      &states.emplace_back(r.su_down, r.sv_down, used);
+  return true;
+}
+
 std::unique_ptr<WeightSource> WithI4rExperts(
     std::unique_ptr<WeightSource> inner) {
   return std::make_unique<I4rWeightSource>(std::move(inner));
@@ -216,24 +243,9 @@ std::unique_ptr<WeightSource> WithI4rExperts(
 
 bool TagI4rExperts(ModelWeights& weights, std::deque<I4rExperts>& states,
                    std::string* error) {
-  const auto& c = weights.config;
   for (auto& l : weights.layers) {
-    const auto& r = l.rotation;
-    if (!r.rotated)
-      continue;
-    if (!rocm::I4rExpertsSupported(c.hidden_size, c.expert_ff)) {
-      *error = "no I4R128 expert kernels for hidden " +
-               std::to_string(c.hidden_size) + ", expert width " +
-               std::to_string(c.expert_ff);
+    if (!TagI4rLayer(weights.config, l, states, error))
       return false;
-    }
-    const std::uint32_t used = c.num_experts_used;
-    l.ffn_gate_exps.format_state =
-        &states.emplace_back(r.su_experts, r.sv_gate, used);
-    l.ffn_up_exps.format_state =
-        &states.emplace_back(r.su_experts, r.sv_up, used);
-    l.ffn_down_exps.format_state =
-        &states.emplace_back(r.su_down, r.sv_down, used);
   }
   return true;
 }

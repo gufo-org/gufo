@@ -22,8 +22,12 @@ struct I4rExperts {
   const void* out{nullptr};  ///< device f16 [rows]
 };
 
-/// Gives the I4R128 expert tensors of `weights` a format_state kept in
-/// `states`; fails for a geometry the kernels are not built for.
+/// Gives the I4R128 expert tensors of layer `l` (a trunk layer or the MTP
+/// draft block, of config `c`) a format_state kept in `states`, which must
+/// outlive them; fails for a geometry the kernels are not built for.
+bool TagI4rLayer(const Config& c, ::gufo::models::qwen4exp::LayerWeights& l,
+                 std::deque<I4rExperts>& states, std::string* error);
+/// TagI4rLayer for every trunk layer of `weights`.
 bool TagI4rExperts(ModelWeights& weights, std::deque<I4rExperts>& states,
                    std::string* error);
 /// Uploads a tensor TagI4rExperts tagged, in the layout the kernels read.
