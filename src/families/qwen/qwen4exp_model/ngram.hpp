@@ -82,15 +82,17 @@ struct NgramGatherOwner {
 using NgramRowDecoder =
     std::function<void(const std::uint8_t* src, std::uint32_t row, float* dst)>;
 
-/// Reads RowBytes() encoded bytes for table row `row` from `file` into `dst`.
+/// Reads RowBytes() encoded bytes of table row `row` from `file`, the
+/// table's own handle, into `dst`, for rows that are not stored contiguously
+/// (split or sharded across the file). Returns false on a failed read.
 /// Called concurrently from the table's reader threads, so it must be
 /// thread-safe and must not throw.
 using NgramRowReader =
     std::function<bool(platform::PlatformFile file, std::uint32_t row,
                        std::uint8_t* dst, std::size_t row_bytes)>;
 
-/// Reads n-gram embedding rows from the GGUF shard through the OS cache, with
-/// a bounded cache of compressed rows.
+/// Reads n-gram embedding rows from the model file through the OS cache, with
+/// a bounded cache of encoded rows.
 /// Rows are dequantized to F32 and laid out [token][head][ple_head_dim].
 class NgramTable {
 public:
@@ -106,17 +108,14 @@ public:
       std::uint64_t rows, std::uint32_t row_dim, core::GgmlType type,
       std::string* error_msg = nullptr);
   /// The same reader over rows of `row_bytes` encoded bytes each, which
-  /// `decoder` turns into row_dim floats.
+  /// `decoder` turns into row_dim floats. Rows lie contiguously from
+  /// `file_offset` unless `read_row` is given; it then fetches each row, and
+  /// `file_offset` only places the idle device warm-up read.
   [[nodiscard]] static std::unique_ptr<NgramTable> OpenEncoded(
       platform::PlatformFile file, std::uint64_t file_offset,
       std::uint64_t rows, std::uint32_t row_dim, std::size_t row_bytes,
-      NgramRowDecoder decode, std::string* error_msg = nullptr);
-  /// Sharded or non-contiguous encoded rows: `read_row` fetches `row_bytes`
-  /// into the row cache and `decode` turns them into `row_dim` floats.
-  [[nodiscard]] static std::unique_ptr<NgramTable> OpenCustom(
-      platform::PlatformFile file, std::uint64_t rows, std::uint32_t row_dim,
-      std::size_t row_bytes, NgramRowReader read_row, NgramRowDecoder decode,
-      std::string* error_msg = nullptr);
+      NgramRowDecoder decode, std::string* error_msg = nullptr,
+      NgramRowReader read_row = {});
 
   /// Gathers `rows.size()` rows into `out` (rows.size() * row_dim floats).
   /// Duplicate ids are read once. Returns false on any failed read.
@@ -185,7 +184,7 @@ private:
   core::GgmlType type_{core::GgmlType::kIQ4_NL};
   /// OpenEncoded's decoder; empty for GGUF rows.
   NgramRowDecoder decode_;
-  /// OpenCustom's row reader; empty for contiguous rows.
+  /// OpenEncoded's row reader; empty for contiguous rows.
   NgramRowReader read_row_;
 
   // A small resident pool keeps decode-time reads from paying thread

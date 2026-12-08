@@ -628,9 +628,9 @@ void TestCounters() {
   std::filesystem::remove(path);
 }
 
-// Sharded / split-part rows read via NgramTable::OpenCustom must decode
+// Split rows fetched by an OpenEncoded row reader must decode
 // identically across cold, duplicate, cached, and error-recovery gathers.
-void TestCustomRows() {
+void TestReaderRows() {
   TemporaryDirectory temp("qwen-ngram-custom");
   const auto path = temp.path() / "split_rows.bin";
   constexpr std::uint32_t dim = 32;
@@ -698,54 +698,56 @@ void TestCustomRows() {
   };
 
   std::string error;
-  Check(q::NgramTable::OpenCustom(file, rows, dim, row_bytes, {}, decoder,
-                                  &error) == nullptr,
-        "OpenCustom rejects empty reader");
-  Check(q::NgramTable::OpenCustom(file, rows, dim, row_bytes, reader, {},
-                                  &error) == nullptr,
-        "OpenCustom rejects empty decoder");
-  Check(q::NgramTable::OpenCustom(file, rows, 0, row_bytes, reader, decoder,
-                                  &error) == nullptr,
-        "OpenCustom rejects zero dim");
-  Check(q::NgramTable::OpenCustom(file, rows, dim, 0, reader, decoder,
-                                  &error) == nullptr,
-        "OpenCustom rejects zero row_bytes");
+  Check(q::NgramTable::OpenEncoded(file, 0, rows, dim, row_bytes, {}, &error,
+                                   reader) == nullptr,
+        "OpenEncoded reader rejects empty decoder");
+  Check(q::NgramTable::OpenEncoded(file, 0, rows, 0, row_bytes, decoder, &error,
+                                   reader) == nullptr,
+        "OpenEncoded reader rejects zero dim");
+  Check(q::NgramTable::OpenEncoded(file, 0, rows, dim, 0, decoder, &error,
+                                   reader) == nullptr,
+        "OpenEncoded reader rejects zero row_bytes");
 
-  auto table = q::NgramTable::OpenCustom(file, rows, dim, row_bytes, reader,
-                                         decoder, &error);
+  auto table = q::NgramTable::OpenEncoded(file, scale_off, rows, dim, row_bytes,
+                                          decoder, &error, reader);
   gufo::platform::CloseFile(file);
   Check(table != nullptr, error.c_str());
   if (table) {
     const auto verify_ids = [&](std::span<const std::uint32_t> ids) {
       std::vector<float> out(ids.size() * dim + 8, -77.0F);
       Check(table->Read(ids, std::span(out).first(ids.size() * dim)),
-            "OpenCustom gather completes");
+            "OpenEncoded reader gather completes");
       for (std::size_t i = 0; i < ids.size(); ++i) {
         const float sc = (ids[i] % 2 == 0) ? 0.5F : -1.25F;
         for (std::uint32_t c = 0; c < dim; ++c) {
           const float expected =
               sc * static_cast<float>(
                        static_cast<int>((ids[i] * 5 + c * 3) % 256) - 128);
-          Check(out[i * dim + c] == expected, "OpenCustom decoded value");
+          Check(out[i * dim + c] == expected,
+                "OpenEncoded reader decoded value");
         }
       }
       for (std::size_t i = ids.size() * dim; i < out.size(); ++i)
-        Check(out[i] == -77.0F, "OpenCustom output guard");
+        Check(out[i] == -77.0F, "OpenEncoded reader output guard");
     };
 
     const std::array<std::uint32_t, 6> warm{0, 17, 63, 17, 0, 5};
     verify_ids(warm);
-    Check(read_calls.load() == 4, "OpenCustom deduplicates cold gather");
+    Check(read_calls.load() == 4,
+          "OpenEncoded reader deduplicates cold gather");
     verify_ids(warm);
-    Check(read_calls.load() == 4, "OpenCustom serves repeat gather from cache");
+    Check(read_calls.load() == 4,
+          "OpenEncoded reader serves repeat gather from cache");
 
     const std::array<std::uint32_t, 1> oob{rows};
     std::vector<float> tmp(dim);
-    Check(!table->Read(oob, tmp), "OpenCustom rejects out-of-range row");
+    Check(!table->Read(oob, tmp),
+          "OpenEncoded reader rejects out-of-range row");
 
     fail_reads.store(true);
     const std::array<std::uint32_t, 1> uncached{33};
-    Check(!table->Read(uncached, tmp), "OpenCustom propagates reader failure");
+    Check(!table->Read(uncached, tmp),
+          "OpenEncoded reader propagates reader failure");
     fail_reads.store(false);
     verify_ids(uncached);
     table.reset();
@@ -763,7 +765,7 @@ int main() {
   TestQ8Rows();
   TestDistantRows();
   TestCounters();
-  TestCustomRows();
+  TestReaderRows();
   if (failures != 0) {
     std::fprintf(stderr, "%d failures\n", failures);
     return 1;
