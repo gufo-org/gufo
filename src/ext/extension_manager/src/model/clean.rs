@@ -2,20 +2,26 @@
 //! with `--delete`.
 //!
 //! The store holds installed.json, blobs/, downloads/ and one directory per
-//! installed model; hidden top-level entries (the store lock, locks of the
-//! tools that drive gufo) are never touched. Everything else is reported:
-//! installed models outside `--keep`, blobs no kept model lists, partial
-//! downloads no kept model pins, and any other file or directory.
+//! installed model. Clean deletes only what gufo model writes there:
+//! installed models outside `--keep`, files in a kept model's directory that
+//! it does not list, `*.staging` directories, installed.json.tmp, blobs no
+//! kept model lists and partial downloads no kept model pins. Any other
+//! top-level entry is listed but never deleted; hidden ones (the store lock,
+//! locks of the tools that drive gufo) are not even listed.
 
 use super::{Locked, bytes, catalog, find_installed, lock, store};
 use crate::config::Config;
 use crate::error::{Error, Result, fail};
 use crate::fs;
-use crate::host::{Host, Stream};
+use crate::host::{Host, Stream, print};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// One thing that can go.
+/// The store's own top-level entries; a model ID equal to one never names
+/// a model directory clean may delete.
+const RESERVED: [&[u8]; 3] = [b"installed.json", b"blobs", b"downloads"];
+
+/// One listed path.
 struct Entry {
     /// Relative to the store.
     path: PathBuf,
@@ -24,8 +30,16 @@ struct Entry {
     /// Bytes deleting it frees; `None` for a directory.
     size: Option<u64>,
     reason: &'static str,
+    /// False for what clean lists but leaves to the user.
+    deletable: bool,
     /// The installed model it removes from installed.json.
     model: Option<String>,
+}
+
+impl Entry {
+    fn new(path: PathBuf, size: Option<u64>, reason: &'static str, deletable: bool) -> Self {
+        Entry { shown: shown(&path), path, size, reason, deletable, model: None }
+    }
 }
 
 /// The installed or offered model IDs of `names`; fails for a name that is
@@ -52,9 +66,14 @@ fn shown(relative: &Path) -> String {
     parts.join("/")
 }
 
+fn size(entry: &std::fs::DirEntry, directory: bool) -> Option<u64> {
+    (!directory).then(|| entry.metadata().map_or(0, |m| m.len()))
+}
+
 /// Entries under `relative` that no kept model accounts for. `files` are the
-/// kept models' files; `walk` the directories holding them, descended into;
-/// `skip` the directories reported otherwise.
+/// kept models' files and `walk` the directories holding them: neither is
+/// listed, whatever its type, and only real directories in `walk` are
+/// descended into. `skip` holds the directories listed otherwise.
 fn strays(
     store: &Path,
     relative: &Path,
@@ -66,31 +85,40 @@ fn strays(
     let Ok(entries) = std::fs::read_dir(store.join(relative)) else {
         return Ok(());
     };
+    let top = relative.as_os_str().is_empty();
     for entry in entries {
         let entry =
             entry.map_err(|_| fail(&[b"cannot list ", fs::bytes(&store.join(relative))]))?;
         let child = relative.join(entry.file_name());
-        let top = relative.as_os_str().is_empty();
         let base = entry.file_name();
         let base = base.as_encoded_bytes();
-        let reserved = matches!(base, b"installed.json" | b"blobs" | b"downloads");
-        if top && (base.starts_with(b".") || reserved) || skip.contains(&child) {
+        let hidden = base.starts_with(b".") || RESERVED.contains(&base);
+        if top && hidden || skip.contains(&child) || files.contains(&child) {
             continue;
         }
-        // Symbolic links are never followed.
+        // Symbolic links are never followed: a kept model's directory may
+        // be one, and it stays.
         let directory = entry.file_type().is_ok_and(|t| t.is_dir());
-        if directory && walk.contains(&child) {
-            strays(store, &child, files, walk, skip, out)?;
-        } else if !files.contains(&child) {
-            let size = (!directory).then(|| entry.metadata().map_or(0, |m| m.len()));
-            let reason = "not part of a kept model";
-            out.push(Entry { shown: shown(&child), path: child, size, reason, model: None });
+        if walk.contains(&child) {
+            if directory {
+                strays(store, &child, files, walk, skip, out)?;
+            }
+            continue;
         }
+        let size = size(&entry, directory);
+        out.push(match top {
+            // Inside a kept model's directory, which materialize replaces.
+            false => Entry::new(child, size, "not part of a kept model", true),
+            true if base.ends_with(b".staging") || base == b"installed.json.tmp" => {
+                Entry::new(child, size, "left by an interrupted install", true)
+            }
+            true => Entry::new(child, size, "not in installed.json; delete it yourself", false),
+        });
     }
     Ok(())
 }
 
-/// The other files of directory `name`, reported for `reason` unless `keep`
+/// The other files of directory `name`, listed for `reason` unless `keep`
 /// says otherwise.
 fn files_in(
     store: &Path,
@@ -107,11 +135,19 @@ fn files_in(
         if keep(&file.to_string_lossy()) {
             continue;
         }
-        let regular = entry.file_type().is_ok_and(|t| t.is_file());
-        let size = regular.then(|| entry.metadata().map_or(0, |m| m.len()));
-        let path = Path::new(name).join(file);
-        out.push(Entry { shown: shown(&path), path, size, reason, model: None });
+        let size = size(&entry, !entry.file_type().is_ok_and(|t| t.is_file()));
+        out.push(Entry::new(Path::new(name).join(file), size, reason, true));
     }
+}
+
+/// `<count> entries, <size>`.
+fn total(entries: &[&Entry]) -> String {
+    let size = entries.iter().filter_map(|e| e.size).fold(0u64, u64::saturating_add);
+    let count = match entries.len() {
+        1 => "1 entry".to_owned(),
+        n => format!("{n} entries"),
+    };
+    format!("{count}, {}", bytes(size))
 }
 
 pub fn clean(host: &mut impl Host, config: &Config, keep: &[&[u8]], delete: bool) -> Result<i32> {
@@ -122,11 +158,10 @@ pub fn clean(host: &mut impl Host, config: &Config, keep: &[&[u8]], delete: bool
     let (kept_models, unwanted): (Vec<_>, Vec<_>) =
         installed.iter().partition(|model| wanted(&model.id));
 
-    let listed = |models: &[&store::Installed]| -> HashSet<String> {
-        let files = models.iter().flat_map(|m| &m.components).flat_map(|c| &c.files);
-        files.map(|f| f.sha256.clone()).collect()
-    };
-    let referenced = listed(&kept_models);
+    let referenced: HashSet<String> = (kept_models.iter().flat_map(|m| &m.components))
+        .flat_map(|c| &c.files)
+        .map(|f| f.sha256.clone())
+        .collect();
     let mut entries = Vec::new();
     let mut freed = HashSet::new();
     for model in &unwanted {
@@ -138,85 +173,95 @@ pub fn clean(host: &mut impl Host, config: &Config, keep: &[&[u8]], delete: bool
             }
         }
         let path = fs::path(model.id.as_bytes());
-        entries.push(Entry {
-            shown: format!("{}/", shown(&path)),
-            path,
-            size: Some(size),
-            reason: "installed, not kept",
-            model: Some(model.id.clone()),
-        });
+        let reserved = RESERVED.contains(&model.id.as_bytes());
+        let reason = match reserved {
+            true => "installed, not kept; its ID is a store entry, so remove it by hand",
+            false => "installed, not kept",
+        };
+        let mut entry = Entry::new(path, Some(size), reason, !reserved);
+        entry.shown.push('/');
+        entry.model = Some(model.id.clone());
+        entries.push(entry);
     }
 
     let mut files = HashSet::new();
     let mut walk = HashSet::new();
     for model in &kept_models {
+        let root = fs::path(model.id.as_bytes());
         for file in model.components.iter().flat_map(|c| &c.files) {
-            let path = fs::path(model.id.as_bytes()).join(fs::path(file.path.as_bytes()));
+            let path = root.join(fs::path(file.path.as_bytes()));
             walk.extend(path.ancestors().skip(1).map(Path::to_path_buf));
             files.insert(path);
         }
-        walk.extend(fs::path(model.id.as_bytes()).ancestors().map(Path::to_path_buf));
+        walk.extend(root.ancestors().map(Path::to_path_buf));
     }
-    let skip: HashSet<PathBuf> = unwanted.iter().map(|m| fs::path(m.id.as_bytes())).collect();
-    // An ID with '/' nests: its parents hold it, they are not strays.
-    walk.extend(skip.iter().flat_map(|path| path.ancestors().skip(1)).map(Path::to_path_buf));
     walk.remove(Path::new(""));
+    let skip: HashSet<PathBuf> = unwanted.iter().map(|m| fs::path(m.id.as_bytes())).collect();
     strays(&directory, Path::new(""), &files, &walk, &skip, &mut entries)?;
 
-    // A blob a reported model frees is counted in that model's line.
+    // A blob a listed model frees is counted in that model's line.
     let listed_or_freed = |blob: &str| referenced.contains(blob) || freed.contains(blob);
     files_in(&directory, "blobs", listed_or_freed, "no kept model lists it", &mut entries);
     let mut pinned = referenced.clone();
     for model in models.models.iter().filter(|m| wanted(&m.id)) {
         pinned.extend(model.components.iter().flat_map(|c| &c.files).map(|f| f.sha256.clone()));
     }
-    let partial = |file: &str| {
-        let sha = file.strip_suffix(".part").or_else(|| file.strip_suffix(".progress"));
-        sha.is_some_and(|sha| pinned.contains(sha))
-    };
-    files_in(&directory, "downloads", partial, "no kept model pins it", &mut entries);
+    // An update of a model installed from a repository downloads files its
+    // record does not list yet; nothing names them, so all partials stay.
+    if !kept_models.iter().any(|m| !m.source.is_empty()) {
+        let partial = |file: &str| {
+            let sha = file.strip_suffix(".part").or_else(|| file.strip_suffix(".progress"));
+            sha.is_some_and(|sha| pinned.contains(sha))
+        };
+        files_in(&directory, "downloads", partial, "no kept model pins it", &mut entries);
+    }
     entries.sort_by(|a, b| a.shown.cmp(&b.shown));
 
     if entries.is_empty() {
         host.write(Stream::Out, b"Nothing to clean\n")?;
         return Ok(0);
     }
-    let total = |entries: &[&Entry]| {
-        let size = entries.iter().filter_map(|e| e.size).fold(0u64, u64::saturating_add);
-        let count = match entries.len() {
-            1 => "1 entry".to_owned(),
-            n => format!("{n} entries"),
-        };
-        format!("{count}, {}", bytes(size))
-    };
+    let (deletable, left): (Vec<&Entry>, Vec<&Entry>) = entries.iter().partition(|e| e.deletable);
     if !delete {
         for entry in &entries {
             let size = entry.size.map_or_else(|| "directory".to_owned(), bytes);
             say!(host, Out, "{}  {size}  {}\n", entry.shown, entry.reason)?;
         }
-        let all: Vec<&Entry> = entries.iter().collect();
-        say!(host, Out, "{} in {}\n", total(&all), directory.display())?;
+        if deletable.is_empty() {
+            host.write(Stream::Out, b"Nothing to delete\n")?;
+            return Ok(0);
+        }
+        say!(host, Out, "{} can be deleted from ", total(&deletable))?;
+        print(host, Stream::Out, &[fs::bytes(&directory), b"\n"])?;
         host.write(Stream::Out, b"Run it again with --delete to delete them.\n")?;
         return Ok(0);
     }
 
+    let left_alone = match left.len() {
+        0 => String::new(),
+        n => format!("Left {n} other {}; delete them yourself.\n", plural(n)),
+    };
+    if deletable.is_empty() {
+        say!(host, Out, "Nothing to delete\n{left_alone}")?;
+        return Ok(0);
+    }
     // installed.json changes first: an interrupted run leaves files the next
-    // clean reports, never a record without its files.
-    let removed: HashSet<&str> = entries.iter().filter_map(|e| e.model.as_deref()).collect();
+    // clean lists, never a record without its files.
+    let removed: HashSet<&str> = deletable.iter().filter_map(|e| e.model.as_deref()).collect();
     if !removed.is_empty() {
         installed.retain(|m| !removed.contains(m.id.as_str()));
         store::write(&directory, &installed)?;
     }
     let mut status = 0;
     let mut deleted = Vec::new();
-    for entry in &entries {
+    for entry in &deletable {
         match fs::remove_all(&directory.join(&entry.path)) {
             Ok(()) => {
                 say!(host, Out, "Deleted {}\n", entry.shown)?;
-                deleted.push(entry);
+                deleted.push(*entry);
             }
             Err(Error::Message(text)) => {
-                host.write(Stream::Err, &[&b"Error: "[..], &text, b"\n"].concat())?;
+                print(host, Stream::Err, &[b"Error: ", &text, b"\n"])?;
                 status = 1;
             }
             Err(error) => return Err(error),
@@ -226,5 +271,10 @@ pub fn clean(host: &mut impl Host, config: &Config, keep: &[&[u8]], delete: bool
     store::collect_garbage(&directory, &installed);
     let text = "Running gufo processes keep open files until they exit.";
     say!(host, Out, "Deleted {}. {text}\n", total(&deleted))?;
+    host.write(Stream::Out, left_alone.as_bytes())?;
     Ok(status)
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "entry" } else { "entries" }
 }

@@ -212,9 +212,9 @@ fn command() -> Command {
             Command::new("clean")
                 .about(
                     "List what in the model directory no kept model needs; \
-                     --delete deletes it",
+                     --delete deletes what gufo model wrote there",
                 )
-                .arg(flag("delete", "Delete what is listed"))
+                .arg(flag("delete", "Delete what is listed, except entries left to you"))
                 .arg(
                     Arg::new("keep")
                         .long("keep")
@@ -222,8 +222,8 @@ fn command() -> Command {
                         .action(ArgAction::Append)
                         .value_parser(clap::value_parser!(OsString))
                         .help(
-                            "Keep this installed model; repeat for several. With it, \
-                             every other installed model is listed too",
+                            "Keep this model, installed or offered; repeat for several. \
+                             With it, every other installed model is listed too",
                         ),
                 ),
         )

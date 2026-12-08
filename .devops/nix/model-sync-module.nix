@@ -35,7 +35,8 @@ in
       description = ''
         After a sync in which every model succeeded, run
         `gufo model clean --delete` keeping only `models`: undeclared installed
-        models and files no declared model needs are deleted.
+        models, and files Gufo wrote that no declared model needs, are deleted.
+        Entries Gufo did not write stay.
       '';
     };
     user = lib.mkOption {

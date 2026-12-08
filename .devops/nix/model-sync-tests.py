@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import sys
@@ -66,7 +67,8 @@ if sys.argv[1:] == ["model", "list", "--json"]:
 else:
     with (root / "calls").open("a") as out:
         out.write(json.dumps(sys.argv[1:]) + "\\n")
-    sys.exit(1 if "broken" in sys.argv[3:4] else 0)
+    failing = sys.argv[2] == "clean" and (root / "fail-clean").exists()
+    sys.exit(1 if "broken" in sys.argv[3:4] or failing else 0)
 ''')
             binary.chmod(0o755)
             rows = [{"id": name, "extension": "fixture", "extensionStatus": "installed",
@@ -85,6 +87,18 @@ else:
                 calls.unlink()
                 self.assertEqual(module.sync(str(binary), ["a"]), 0)
                 self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()], ["update"])
+                calls.unlink()
+                # The wrapper passes clean as a third argument.
+                script = Path(spec.origin)
+                run = subprocess.run([sys.executable, str(script), str(binary), '["a"]', "clean"], check=False)
+                self.assertEqual(run.returncode, 0)
+                self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()],
+                                 ["update", "clean"])
+                calls.unlink()
+                (root / "fail-clean").touch()
+                self.assertEqual(module.sync(str(binary), ["a"], clean=True), 1)
+                self.assertEqual([json.loads(line)[1] for line in calls.read_text().splitlines()],
+                                 ["update", "clean"])
 
 
 if __name__ == "__main__":

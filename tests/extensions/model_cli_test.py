@@ -345,7 +345,7 @@ with tempfile.TemporaryDirectory() as temporary:
     exactly(gufo("model", "clean"), 0, "Nothing to clean\n", "")
     (store / "fixture-model.staging").mkdir()
     listed = gufo("model", "clean", "--keep", "gated-model").stdout.splitlines()
-    assert listed[:2] == ["fixture-model.staging  directory  not part of a kept model",
+    assert listed[:2] == ["fixture-model.staging  directory  left by an interrupted install",
                           "fixture-model/  73 MB  installed, not kept"], listed
     assert directory.exists(), "clean without --delete deletes nothing"
     exactly(gufo("model", "clean", "--delete"), 0, "Deleted fixture-model.staging\nDeleted 1 entry, 0 MB. "

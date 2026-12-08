@@ -36,6 +36,10 @@ assert fails {
   models = [ "qwen27-q4" ];
   clean = "yes";
 };
+assert fails {
+  models = [ ];
+  clean = true;
+};
 assert
   (mk {
     models = [ "qwen27-q4" ];
