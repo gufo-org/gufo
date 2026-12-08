@@ -2668,6 +2668,17 @@ bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
   // Wide batches reuse each staged fragment across twice the rows and
   // tokens (router 0.61 to 0.52 ms, GDN alpha/beta 0.14 to 0.09 ms at 4,096
   // tokens). Every output keeps its two K16 chains in K order.
+  if (batch >= 1024 && (m + 63) / 64 * 64 < (m + 127) / 128 * 128) {
+    // Row counts just past a 128-row tile (the router's 256 experts plus
+    // the shared gate, GDN alpha/beta's 64) take 64-row tiles instead of
+    // padding 257 rows to 384 (router and alpha/beta 834 to 802 us on
+    // average at 8,192 tokens).
+    hipLaunchKernelGGL(
+        (DenseF16GEMMKernel<64, 128, 2, 2, 4, 1, false, false, false, true>),
+        dim3((batch + 127) / 128, (m + 63) / 64), dim3(kThreads), 0, stream, w,
+        x, out, batch, m, k);
+    return true;
+  }
   if (batch >= 1024) {
     hipLaunchKernelGGL(
         (DenseF16GEMMKernel<128, 128, 2, 2, 4, 1, false, false, false, true>),
