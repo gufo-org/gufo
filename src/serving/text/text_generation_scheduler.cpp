@@ -1681,7 +1681,6 @@ struct TextGenerationScheduler::Impl {
     }
     std::vector<TextRunnerPool::Request*> requests;
     requests.reserve(live.size());
-    std::size_t depth = 0;
     for (const auto& member : live) {
       if ((work.beside_decoders || runner_pool->capacity() > 1) &&
           !incremental_prefill_supported) {
@@ -1691,7 +1690,6 @@ struct TextGenerationScheduler::Impl {
       member->phase.store(TextRequestPhase::kPrefilling,
                           std::memory_order_release);
       requests.push_back(&member->runner_request);
-      depth = std::max(depth, member->runner_request.prefill_position());
     }
     const auto start = Clock::now();
     std::vector<TextPrefillStep> steps;
@@ -1715,12 +1713,9 @@ struct TextGenerationScheduler::Impl {
     }
     const double step_ms =
         std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    std::size_t rows = 0;
-    for (const auto& step : steps)
-      rows += step.consumed_tokens;
-    if (!work.beside_decoders && !work.peer_waiting)
-      publication_prefill.Observe(rows, step_ms);
-    publication_prefill.ObserveContext(rows, depth, step_ms);
+    // The rate sizes serial passes (layer groups, publication waits); a
+    // shared pass reads its weights once for several prompts and would make
+    // a serial pass look cheaper than it is.
     for (std::size_t index = 0; index < live.size(); ++index) {
       const auto& member = live[index];
       AccountPrefillStep(member, steps[index], step_ms);
