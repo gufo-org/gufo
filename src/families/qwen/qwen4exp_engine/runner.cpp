@@ -370,7 +370,7 @@ public:
                 .incremental_text_is_exact = true,
                 .multi_token_decode = speculative_,
                 .batched_multi_token_decode = speculative_,
-                .batched_prefill = true,
+                .batched_prefill = SharedPrefill(),
                 .batched_multi_token_decode_max_width =
                     speculative_ ? kMaxBatchWidth : 0u,
                 .prefix_reuse = true,
@@ -751,7 +751,7 @@ public:
   }
 
   [[nodiscard]] std::size_t BatchPrefillRows() const override {
-    return model_->PrefillBatchCapacity();
+    return SharedPrefill() ? model_->PrefillBatchCapacity() : 0;
   }
 
   [[nodiscard]] std::vector<TextPrefillStep> PrefillBatch(
@@ -888,6 +888,13 @@ private:
         count < remaining && count > over)
       count -= over;
     return count;
+  }
+
+  /// DFlash2 sessions never join a shared prefill pass
+  /// (Session::BatchPrefillEligible), so a DFlash2 runner does not offer one:
+  /// the scheduler would hold each lone prompt for arrivals it cannot share.
+  [[nodiscard]] bool SharedPrefill() const noexcept {
+    return use_mtp_ || !model_->HasDflash2();
   }
 
   mutable models::qwen::vision::ImageCache image_cache_;
