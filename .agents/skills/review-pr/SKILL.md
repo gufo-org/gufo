@@ -7,132 +7,229 @@ metadata:
 
 # Review a pull request
 
-This skill encodes how maintainers reviewed the ~900 merged Gufo PRs, plus the
-standing review instructions the owner has given. Read the repository's
-`AGENTS.md` first. This skill does not repeat its rules on testing, timing,
+This skill encodes how maintainers reviewed the ~900 merged Gufo PRs. Read the repository's
+`AGENTS.md` first, unless it is already in context as the project
+instructions. This skill does not repeat its rules on testing, timing,
 ext-api, Windows layout or commits; it applies them.
 
 ## Default flow
 
 Run these in order unless the request says otherwise. "Validate" or "check
-this PR" alone means steps 1-5 and a report, with no approval or merge.
+this PR" alone means steps 1-6 and a report, with no approval or merge.
 
-1. **Read and triage.** Run `gh pr view <n> --json
-   title,author,body,labels,files,commits,headRepository,headRepositoryOwner,
-   headRefName,isCrossRepository,maintainerCanModify,mergeable,reviews,comments`.
-   Read the linked issue, the earlier review rounds and the **Review guide**
-   comment (`.github/workflows/review-guide.yml`). That comment is the risk
-   ranking, the blast radius and the checks from `tools/ci/review-risk.py` and
-   `tools/ci/review-checks.json`. A first-time fork contributor's workflows
-   wait in `action_required`, so there is no comment yet. In that case
-   generate the guide locally with `python3 tools/ci/review-risk.py --base
-   <main> --head <sha>`. Check whether another open PR overlaps, including
-   change-record names and C ABI operation numbers it also claims; if so, say
-   which one should own the overlap. If another maintainer is already on it,
-   ask before continuing. Then [triage](#triage) the PR, pass the [scope
-   gate](#scope-gate), and read the category files triage selects.
-2. **Claim.** Post `I'm reviewing this PR (<categories>, <depth>).`, then
-   `gh pr edit <n> --add-reviewer <me> --add-assignee <me>`, where `<me>` is
-   `gh api user -q .login`. If the PR is your own, skip the reviewer request:
-   GitHub refuses self-review and self-approval. In that case the final step is
-   a comment, not an approval.
-3. **Rebase on main and push.** Work in a separate workspace under the
-   scratchpad or `../gufo-pr<n>`, never in the user's checkout:
-   `jj workspace add` plus `jj duplicate <head> --onto main@origin` (fork
-   commits are immutable remote bookmarks), or a git worktree. jj does not
-   import `pull/<n>/head`; fetch the fork branch as a remote branch instead:
-   `git fetch https://github.com/<owner>/<repo>.git
-   <branch>:refs/remotes/<owner>/<branch>`, then `jj git import`. Keep the
-   author's commits and authorship. If replaying commit by commit conflicts but
-   a merge with main is clean, squash to one commit and say so. Push with
-   `--force-with-lease=refs/heads/<branch>:<old-sha>`. For a fork, push over
-   HTTPS with the gh credential and skip the leftover LFS lock hook:
-   `git -c lfs.locksverify=false -c credential.helper= -c
-   credential.helper='!gh auth git-credential' push
-   --force-with-lease=refs/heads/<branch>:<old-sha>
-   https://github.com/<owner>/<repo>.git "${sha}:refs/heads/<branch>"`.
-   Quote the refspec, because zsh reads `$sha:r` as a modifier. Whether you
-   may push is `maintainerCanModify` from `gh pr view`; the fork's own
-   `.permissions.push` reads `false` for maintainers and does not apply to PR
-   branches. For a fork of a fork, or on a 403, use
-   `gh pr update-branch <n> --rebase`. Pushes that touch `.github/workflows/`
-   need SSH or the `workflow` token scope. Fix the title in the same pass when it
-   is not a Conventional Commit, names the wrong scope after code moved, or
-   misses `!` for a CLI/HTTP/flake break (`tools/ci/check-pr-title.py`).
-4. **Validate the claims.** Treat every number, "no behavior change",
+1. **Read and triage.**
+   - Run `gh pr view <n> -R gufo-org/gufo --json
+     title,author,body,labels,files,commits,headRefOid,headRepository,headRepositoryOwner,headRefName,isCrossRepository,maintainerCanModify,mergeable,reviews,comments`.
+     `-R` is needed outside a git directory, for example in a jj workspace.
+   - Read the linked issue, the earlier review rounds and the **Review guide**
+     comment (`.github/workflows/review-guide.yml`). That comment holds the
+     risk ranking, the blast radius and the checks from
+     `tools/ci/review-risk.py` and `tools/ci/review-checks.json`.
+   - A first-time fork contributor's workflows wait in `action_required`, so
+     there is no comment yet. Generate the guide locally with
+     `python3 tools/ci/review-risk.py --base <main> --head <sha>`.
+   - [Check for overlap](#overlap-check) with other open PRs. If another
+     maintainer is already on it, ask before continuing.
+   - Then [triage](#triage) the PR and pass the [scope gate](#scope-gate).
+2. **Read the category files** that triage selected, before touching code.
+   Each file has a "Check in the diff" list and an "Evidence" list. Skip the
+   sections that do not apply; for example, model.md has separate sections
+   for new models and for features in an existing model.
+3. **Claim.**
+   - Post `I'm reviewing this PR (<categories>, <depth>).`
+   - Run `gh pr edit <n> --add-reviewer <login> --add-assignee <login>`, where
+     `<login>` is the authenticated account (`gh api user -q .login`).
+   - If the PR is your own, skip the reviewer request: GitHub refuses
+     self-review and self-approval. In that case the final step is a comment,
+     not an approval.
+4. **Rebase on main and push.** See [Workspace and push](#workspace-and-push).
+   Fix the title in the same pass when it:
+   - is not a Conventional Commit;
+   - names the wrong scope after code moved;
+   - misses `!` for a CLI/HTTP/flake break (`tools/ci/check-pr-title.py`).
+5. **Validate the claims.** Treat every number, "no behavior change",
    "bit-exact" and "fixes #N" in the description as a claim to check (see
    [Validation](#validation)). Read the whole diff line by line against the
-   [shared checklist](#shared-checklist) and the "Check in the diff" section
-   of each category file. Produce the evidence those files list.
-5. **Fix and push.** Fix real problems yourself on the branch, one focused
-   commit per fix with a Conventional single-line message and no AI
-   attribution trailers. If the branch cannot be pushed, leave the fix as a
-   `suggestion` block or a branch to cherry-pick. Run `check-format.py` on a
-   checkout of the exact commit you push, not on a working copy that holds
-   extra local changes.
-6. **Approve, label, auto-merge.** Only when nothing blocking remains.
-   Problems in a change record (`include/gufo/ext/changes/`) are fixed on the
-   branch before approval, because records are immutable after merge. If the
-   PR's workflow runs are `action_required`, approve them after your push
-   (`gh api -X POST repos/gufo-org/gufo/actions/runs/<id>/approve`), but only
-   once you have read every change to `.github/`, `tools/ci/`, the test
-   harness and build scripts: approving runs the fork's code on Devlab's
-   self-hosted runners. Otherwise auto-merge waits forever on
-   `devlab/functional`. Then:
-   `gh pr review <n> --approve --body-file review.md`,
-   `gh pr edit <n> --add-label waiting-ci-to-prod --add-label devlab`, then
-   `gh pr merge <n> --auto --squash`. Add `ext-api` when the PR touches the
-   public extension surface (see `AGENTS.md`). Confirm afterwards with
-   `gh pr view <n> --json reviewDecision,labels,autoMergeRequest`.
-7. **Clean up.** Remove temporary workspaces, worktrees and refs.
+   [shared checklist](#shared-checklist) and the category files. Produce the
+   evidence those files list.
+6. **Fix and push.** Fix real problems yourself on the branch, one focused
+   commit per fix, following the commit rules in `AGENTS.md`.
+   - **Fixes:** bugs, missing bounds, broken contracts, incomplete change
+     records, missing tests.
+   - **Decisions:** trade-offs the author argued for, changed defaults,
+     dropped features. These go to the user, not into a fix commit.
+   - If the branch cannot be pushed, leave the fix as a `suggestion` block or
+     a branch to cherry-pick.
+   - Run `check-format.py` on a checkout of the exact commit you push, not on
+     a working copy that holds extra local changes.
+7. **Close the review** with one of three [outcomes](#outcomes).
+8. **Clean up.** Remove temporary workspaces, worktrees, refs and `/tmp`
+   leftovers from aborted tests.
 
-If something blocks, do not approve. Post the findings as a review comment
-(`gh pr review --comment` or `--request-changes`) and report back to the user.
-Product or design decisions go to the user before you push: dropping a
-feature, changing a default, a numerical trade-off, or accepting a regression.
+### Outcomes
+
+- **Approve.** Nothing blocking or should-fix remains, and every claim is
+  verified or marked unverified with your reason.
+  1. Fix change-record problems (`include/gufo/ext/changes/`) on the branch
+     first, because records are immutable after merge.
+  2. If the PR's runs are `action_required`, approve the runs created by your
+     push (look up their IDs after pushing), with
+     `gh api -X POST repos/gufo-org/gufo/actions/runs/<id>/approve`. Only do
+     this after reading every change to `.github/`, `tools/ci/`, the test
+     harness and build scripts: approving runs the fork's code on Devlab's
+     self-hosted runners. Without approved runs, auto-merge waits forever on
+     `devlab/functional`.
+  3. Run `gh pr review <n> --approve --body-file review.md`.
+  4. Run `gh pr edit <n> --add-label waiting-ci-to-prod --add-label devlab`,
+     plus `ext-api` when the PR touches the promised extension surface.
+  5. Run `gh pr merge <n> --auto --squash`.
+  6. Confirm with `gh pr view <n> --json reviewDecision,labels,autoMergeRequest`.
+- **Comment.** You fixed and pushed the blockers, but a should-fix item stays
+  with the author, a decision belongs to the user, or a performance or quality
+  claim is unverified.
+  - Post `gh pr review <n> --comment --body-file review.md`.
+  - Add `ext-api` if it applies. Leave out the CI labels and auto-merge.
+- **Request changes.** A blocker remains that you cannot or should not fix
+  yourself. Post `gh pr review <n> --request-changes`.
+
+The review body is the report of the whole review, in the shape of
+[Writing the review](#writing-the-review). It goes on the PR whatever the
+outcome, once every fix is pushed. On your own PR, where GitHub refuses a review, post it
+as a comment. When the scope gate stopped the review, nothing goes on the PR
+until the user decides. Always report back to the user as well. Product or
+design decisions go to the user
+before you push: dropping a feature, changing a default, a numerical
+trade-off, or accepting a regression.
+
+## Workspace and push
+
+Never touch the user's checkout. Use jj when it is available (`jj version`),
+otherwise Git, as `AGENTS.md` says. The steps are the same; only the commands
+differ.
+
+| Step | jj | Git |
+| --- | --- | --- |
+| Fetch | `jj git fetch`, run inside the review workspace, or elsewhere with `--ignore-working-copy` | `git fetch origin` |
+| Create the workspace | `jj workspace add <dir> -r main@origin` | `git worktree add --detach <dir> origin/main` |
+| Bring in the PR | fetch the fork branch (below), then `jj duplicate <head> --onto main@origin` | `git fetch origin pull/<n>/head:refs/pr/<n>`, then in the worktree `git switch -c review/pr<n> refs/pr/<n>` and `git rebase origin/main` |
+| Work on the PR | `jj new <duplicated head>`, or the workspace still builds main | the worktree is on the rebased branch |
+| Remove | `jj workspace forget` and delete the directory | `git worktree remove` |
+
+Notes on the jj path:
+
+- jj does not import `pull/<n>/head`. Fetch the fork branch as a remote branch
+  instead: `git fetch https://github.com/<owner>/<repo>.git
+  <branch>:refs/remotes/<owner>/<branch>`. Run `jj git import` if the repo is
+  not colocated.
+- Fork commits arrive as immutable remote bookmarks, which is why the PR is
+  duplicated rather than rebased.
+- A fetch in the main checkout rebases its working copy when a bookmark under
+  it was deleted upstream. That is why the fetch runs in the review workspace.
+
+`gh` infers the repository from a git directory. Pass `-R gufo-org/gufo`
+whenever you run it elsewhere, for example inside a jj workspace that is not
+colocated.
+
+- **History.** Keep the author's commits and authorship. If replaying commit
+  by commit conflicts but a merge with main is clean, squash to one commit
+  and say so.
+- **Main control.** Give the main control build its own workspace or
+  worktree at the same main commit. Both legs use one toolchain and build
+  environment. With Nix, pin the dev shell to the main revision
+  (`nix develop 'git+file://<repo>?rev=<main sha>'`); a plain `nix develop`
+  in a directory that is not a git checkout copies the whole tree, build
+  directories included, into the store. Without Nix, use the same installed
+  compilers and dependencies for both legs.
+- **Push.**
+  - Use `--force-with-lease=refs/heads/<branch>:<old-sha>`, where the old sha
+    is `headRefOid`.
+  - For a fork, push to the fork's URL:
+    `git push --force-with-lease=refs/heads/<branch>:<old-sha>
+    https://github.com/<owner>/<repo>.git "<sha>:refs/heads/<branch>"`.
+    Quote the refspec; some shells treat `:` after a variable specially.
+  - Whether you may push is `maintainerCanModify`. The fork's own
+    `.permissions.push` reads `false` for maintainers and does not apply to PR
+    branches.
+  - For a fork of a fork, or on a 403, use `gh pr update-branch <n> --rebase`.
+  - Pushes that touch `.github/workflows/` need SSH or the `workflow` token
+    scope.
 
 ## Triage
 
 Give the PR one or more categories, then read `categories/<name>.md` for each
 one. Of the merged PRs, about half had one category and most of the rest had
 two. Common pairs are kernel-perf + model, serving + rust-port, and
-serving + cache. A category counts when it holds roughly 15% or more of the
-changed lines, not counting `CMakeLists.txt`, READMEs, `AGENTS.md` and release
-files.
+serving + cache.
+
+A category counts when it holds roughly 15% or more of the changed lines.
+Leave out `CMakeLists.txt`, READMEs, `AGENTS.md` and release files. Count
+test lines toward the category of the code they test.
 
 | Category | Paths (current layout) | Title hints | Share of merged PRs |
 | --- | --- | --- | ---: |
 | [model](categories/model.md) | `src/models/`, `src/families/`, `tests/models/`, `docs/models/`, `docs/internal/models/`, `src/runtime/speculative/` | `feat(<model>)`, drafters | 36% |
 | [serving](categories/serving.md) | `src/protocol/`, `src/serving/`, `src/cli/serve`, `src/runtime/constraint/`, `src/runtime/sampling/`, tool and template parsing, `docs/server.md` | `serve`, `server`, `tools`, `json`, `cli` | 35% |
-| [kernel-perf](categories/kernel-perf.md) | `*.hip`, `src/runtime/{hip,quant,sched}/`, kernels inside models, `tools/{bench,prof}/` | `perf(...)` | 23% |
+| [kernel-perf](categories/kernel-perf.md) | `*.hip`, `src/runtime/{hip,quant,sched}/`, kernels and executors inside models, `tools/{bench,prof}/` | `perf(...)` | 23% |
 | [infra](categories/infra.md) | `.github/`, `tools/ci/`, the `tests/functional/` harness, `cmake/`, `flake.*`, `src/cli/bench`, `tools/gufo/`, docs only | `ci`, `build`, `test`, `bench`, `docs` | 18% |
-| [cache](categories/cache.md) | `src/runtime/{cache,mem}/`, cache tests, `docs/internal/cache.md`, checkpoints, continuation adapters | `cache`, `mem` | 18% |
+| [cache](categories/cache.md) | `src/runtime/{cache,mem}/`, `src/serving/text/component_text_cache.*`, cache tests, `docs/internal/cache.md`, checkpoints, continuation adapters | `cache`, `mem` | 18% |
 | [rust-port](categories/rust-port.md) | `*.rs`, `Cargo.*`, `src/platform/ffi/rust_bundle/` | `refactor(...)` into Rust | 8% |
 | [ext-api](categories/ext-api.md) | `include/gufo/ext/`, `src/ext/`, `tests/extensions/`, `extensions.lock` | `ext`, `extensions` | 8% |
 | [platform](categories/platform.md) | `src/platform/{os,npu}/`, `*_windows.*`, Windows workflows, `src/core/xdna2/`, ROCm/toolchain inputs | `windows`, `npu`, `hip` | 5% |
 | [formats](categories/formats.md) | `src/formats/` (gguf, safetensors, tokenizer, image and audio decoders, json) | `gguf`, `json`, `png`, `audio` | 4% |
 
-ext-api applies by rule, not by share: any change to the promised surface
-reads `categories/ext-api.md`, but it does not count toward the depth rule
-below.
+Rules beyond the table:
 
-A PR that matches none (about 2%, mostly small CLI or bench fixes) gets the
-shared checklist only. Paths move over time (for example the `src/core`
-split), so trust what the files do over this table. If the diff touches a new
-area, say so in the review.
+- **ext-api applies by rule, not by share.** Any change to the promised
+  surface reads `categories/ext-api.md`, but ext-api does not count toward
+  the depth rule below.
+- **Read cache.md by effect.** Read it whenever a change decides when
+  checkpoints or snapshots are captured, restored or retained, even when no
+  cache path changed. Scheduler and serving changes often do.
+- **Kernel files inside a model** count as model, but read kernel-perf.md for
+  its A/B and precision rules whenever the PR claims speed.
+- **No category.** A PR that matches none (about 2%, mostly small CLI or bench
+  fixes) gets the shared checklist only.
+- **Paths move over time** (for example the `src/core` split), so trust what
+  the files do over this table. If the diff touches a new area, say so in the
+  review.
 
-Size the effort by risk:
+Size the effort by risk. Line counts mean the whole PR, without tests.
 
-- **Light.** Docs, CI-only changes, or under ~100 lines in one category with
-  low Review-guide risk. Read the diff, run the gates, approve.
-- **Standard.** The default flow with the category evidence.
-- **Deep.** High Review-guide risk; cache changes over ~300 lines;
-  concurrency or kernel changes over ~500 lines; three or more categories; or
-  any `!` title. Use [deep
-  mode](#deep-mode).
+- **Light:** docs, CI-only changes, or under ~100 lines in one category with
+  low Review-guide risk. Read the diff and run the gates. Still remove each
+  new gate and run the negative controls; skip only the extra runs (A/B,
+  functional suites) that the diff cannot affect.
+- **Standard:** the default flow with the category evidence.
+- **Deep:** use [deep mode](#deep-mode) for any of:
+  - high Review-guide risk;
+  - more than ~300 lines that touch cache code;
+  - more than ~500 lines that touch concurrency (threads, locks, the
+    scheduler, request grouping) or kernels;
+  - three or more categories;
+  - any `!` title.
 
 State the categories and the depth in the claim comment, for example
 `I'm reviewing this PR (cache + serving, deep).`
+
+### Overlap check
+
+List the open PRs and intersect their file lists with this one:
+
+```sh
+gh pr list -R gufo-org/gufo --state open --limit 200 --json number,title,files \
+  --jq '.[] | select([.files[].path] | any(. == "<path>")) | "\(.number) \(.title)"'
+```
+
+Then check what file lists miss:
+
+- **Claims on shared identifiers.** Grep the candidates' diffs
+  (`gh pr diff <m>`) for C ABI operation numbers (`GUFO_CHAT_OP_* = N`), new
+  struct fields and `include/gufo/ext/changes/` record names.
+- **Semantic overlap.** Look for features in flight that the new path must
+  respect, e.g. per-request LoRA adapters against a new shared batch path,
+  or a session-retention PR against a new capture switch.
+
+Say which PR should own each overlap, and which one renumbers or adapts.
 
 ### Scope gate
 
@@ -140,88 +237,146 @@ Before claiming, ask whether Gufo wants the change at all. Stop and ask the
 user when the PR adds something users or extension authors will depend on, and
 no maintainer has endorsed it yet:
 
-- a CLI option, request field, endpoint, response field or environment
-  variable;
-- an addition to the extension API;
-- a new model, quant, dependency, crate or subsystem;
-- a changed default or a removed feature.
+- **New surface:** a CLI option, request field, endpoint, response field or
+  environment variable.
+- **Extension hooks:** an addition to the extension API, including hooks
+  behind the no-promise `families/` and `experimental/` headers when an
+  out-of-tree extension will depend on them.
+- **New pieces:** a new model, quant, dependency, crate or subsystem.
+- **Changed behavior:** a changed default or a removed feature, including
+  behavior that changes without any switch, such as a new wait or a skipped
+  snapshot.
 
-It counts as endorsed when a maintainer opened or approved the linked issue,
-agreed in the PR or a discussion, or the user said so in the request. Bug
-fixes, performance work without new switches, refactors, tests and docs pass
-the gate.
+What counts as endorsement:
+
+- A maintainer opened or approved the linked issue, or agreed in the PR or a
+  discussion, or the user said so in the request.
+- A contributor's own rationale in the PR is not endorsement.
+- Bug fixes, performance work without new switches or behavior changes,
+  refactors, tests and docs pass the gate.
 
 When it stops, post nothing on the PR and hand the user a short brief:
 
 - what the PR adds and who asked for it;
-- the overlap with existing options;
+- the overlap with existing options and open PRs;
 - the alternatives: an automatic default instead of a switch (see `AGENTS.md`
   on defaults and canonical options), extending an existing option, or an
   extension instead of core;
 - the maintenance cost: surface area, test matrix and docs;
 - your recommendation.
 
-Continue only after the user decides. A subagent returns the brief to its
-parent instead of continuing.
+The brief is preliminary: if the code review later finds something that
+changes it, update the brief and tell the user. Continue only after the user
+decides. An agent working for another agent returns the brief to it instead
+of continuing.
 
 ### Deep mode
 
-When asked for a deep review, or after a large fix round: spawn three
-independent reviewer subagents on the pushed head. Give each the PR number,
-the diff range, this file and the selected category files, and not your
-own conclusions. Fix what they confirm, push, and repeat until a round
-returns nothing or only nits. Report each round. When a contributor answers an earlier review, the next
-round re-lists only the points still open, keeping their original numbers.
+When asked for a deep review, or after a large fix round:
+
+- Run three independent review passes on the pushed head. Use separate
+  reviewer agents when your tool supports them; otherwise run three passes
+  yourself, each starting again from the diff and these files rather than
+  from your earlier notes. Give each pass the PR number, the diff range, this
+  file and the selected category files, but not your own conclusions.
+- Fix what they confirm, push, and repeat until a round returns nothing or
+  only nits. Report each round.
+- When a contributor answers an earlier review, the next round re-lists only
+  the points still open, keeping their original numbers.
 
 ## Validation
 
-Measure only what the diff can affect. Use `tests/functional/impact.py
---base main --head <sha>` and the Review guide to pick the targets. The guide
-lists every component that includes a touched file. Build only the test
-binaries whose code paths the diff reaches. Some CTest names are aliases
-without a build target of the same name.
+Measure only what the diff can affect.
 
-**No model on the host.** Check what is installed first (`gufo` model
-directories and the model lock). If the category asks for GPU functional
-suites that cannot run locally, correctness may rest on the required
-`devlab/functional` check, which auto-merge waits for. Say so under "Not
-run". Performance or quality claims cannot rest on Devlab, because its timing
-is advisory. Mark them unverified and leave the merge decision to the user.
+- **Pick targets.** Use `tests/functional/impact.py --repo . --base main
+  --head <sha>` and the Review guide. The guide lists every component that
+  includes a touched file; build only the test binaries whose code paths the
+  diff reaches.
+- **Find build targets.** Some CTest names are aliases. Find the real target
+  with `ctest --preset <preset> -N -V -R '^<name>$' | grep 'Test command'`.
+- **Smoke-test harnesses first.** Before a long GPU run, send one request
+  through every harness you wrote: check served model names, prompt lengths
+  and token caps. Wrap servers in try/finally so an aborted run leaves no
+  model loaded.
 
-- **Bug fixes and new gates.** Reproduce the bug on main, then show it gone on
-  the PR. The new test must fail with the fix reverted; a test that cannot
-  fail does not count. For a PR that adds flags or gates, remove each gate in
-  turn and show a test fails. Overlapping gates can mask each other, and
-  short fixtures can skip the path a gate guards. Fixture gaps that hid this before: periodic data that also passes
-  wrong offsets, and an assertion placed where it no longer runs.
-- **Exactness and performance claims.** The method depends on the category.
-  kernel-perf.md has the precision gate and the A/B protocol; cache.md and
+**No GPU, no model, or not the PR's quant on the host.** Check the hardware
+and what is installed first (`gufo` model directories and the model lock).
+Without a gfx1151 GPU, run the CPU tests and gates, and treat every GPU check
+like a missing model below.
+
+- If the category asks for GPU functional suites that cannot run locally,
+  correctness may rest on the required `devlab/functional` check, which
+  auto-merge waits for. First check that Devlab actually exercises the new
+  path, e.g. concurrency, the PR's model row and mode. If it does not, its
+  green check is no evidence for the feature.
+- Measure on the quant you have and say which one.
+- Performance or quality claims cannot rest on Devlab, because its timing is
+  advisory. Mark them unverified, and close with the Comment outcome.
+
+The checks:
+
+- **Bug fixes and new gates.**
+  - Reproduce the bug on main, then show it gone on the PR.
+  - The new test must fail with the fix reverted; a test that cannot fail does
+    not count.
+  - For a PR that adds flags or gates, remove each gate in turn and show a
+    test fails. Overlapping gates can mask each other, and short fixtures can
+    skip the path a gate guards.
+  - Fixture gaps that hid bugs before: periodic data that also passes wrong
+    offsets, and an assertion placed where it no longer runs.
+  - A finding from code reading may stand without a reproducer when the test
+    fakes cannot reach the path. Timebox the attempt (about 15 minutes), then
+    label it "from reading the code".
+- **Exactness and performance claims.** The method depends on the category:
+  kernel-perf.md has the precision gate and the A/B protocol, and cache.md and
   serving.md add per-request timing. Whatever the category:
   - Compare against main at stated SHAs, with release builds and the same
     toolchain.
   - Alternate the order between legs and show every leg.
   - Never accept a lowered quality gate; find the root cause (#1216).
   - If a gain does not reproduce, say so and judge the PR on safety.
-- **Functional suites.** Run the affected model and modes from
-  `tests/functional/` and confirm drafts actually ran. Do not rerun a suite
-  that Devlab already passed on this head. For agent-loop or tool-call
-  changes, run a short Pi smoke test (`tests/functional/pi_agent.py`) and
-  read the tool results.
-- **Repository gates.** Run the ones the diff touches. They need no GPU: `check-format.py`,
-  `check-source-layout.py`, `check-extension-api.py` (with `--write` after
-  header changes), `check-docs.py`, `check-rust-workspace.py`,
-  `check-rust-abi.py`, `cargo clippy --all-targets -D warnings`,
-  `cargo fmt --check`, and `cmake --build --preset pr` for the focused CTest
-  subset.
-- **Host safety.** Run only one model process at a time. Check
-  `pgrep -x .gufo-wrapped` and free memory first. Wrap experiments in
-  `systemd-run --user --scope -p MemoryMax=… -p TasksMax=…`. Never start
-  `nix develop` or a build beside a loaded model.
-- **CI failures.** Separate the PR's failures from existing ones. Reproduce on
-  main or cite a main run that fails the same way, then open an issue and state
-  that it does not block. If you cannot show it is noise, keep the timing flag
-  inconclusive; do not explain it away. Skip a job only when the user names it
-  as known-flaky.
+  - Check that a reference is fair. A reference with different split points,
+    chunking or batching can differ for reasons unrelated to the PR. Match the
+    boundaries before calling a difference a bug or noise.
+- **Request grouping.** For any change to how requests are batched, grouped or
+  scheduled:
+  - Send the same prompts serially and concurrently through `serve`, on main
+    and on the PR, and compare the greedy output.
+  - Model-level probes are not enough: in #1776 they passed while end-to-end
+    greedy output diverged.
+- **Functional suites.**
+  - Run the affected model and modes from `tests/functional/` and confirm
+    drafts actually ran.
+  - Do not rerun a suite that Devlab already passed on this head.
+  - For agent-loop or tool-call changes, run a short smoke test with
+    `tests/functional/pi_agent.py` and read the tool results. It needs the
+    `pi` agent installed; if it is missing, say so under "Not run".
+- **Repository gates.** Run the ones the diff touches. They need no GPU:
+  - `check-format.py`, `check-source-layout.py`, `check-docs.py`;
+  - `check-extension-api.py`, with `--write` after header changes;
+  - `check-rust-workspace.py`, `check-rust-abi.py`;
+  - `cargo clippy --all-targets -D warnings`, `cargo fmt --check`;
+  - `cmake --build --preset pr` for the focused CTest subset.
+- **Sanitizers.** `cpu-sanitizer` is ASan and UBSan. There is no TSan preset.
+  For lock or thread changes, configure TSan by hand
+  (`-DCMAKE_CXX_FLAGS=-fsanitize=thread`) or say it was not run.
+- **Host safety.** A large model can fill most of the host's memory.
+  - Run only one model-loading process at a time. Check for a running `gufo`
+    process and free memory first.
+  - Cap the memory and process count of experiments with what the OS offers,
+    for example `systemd-run --user --scope -p MemoryMax=…` on Linux.
+  - Never start a build, or a dev-shell setup that may build, beside a loaded
+    model.
+- **CI failures.**
+  - Separate the PR's failures from existing ones. Reproduce on main or cite a
+    main run that fails the same way, then open an issue and state that it
+    does not block.
+  - If you cannot show it is noise, keep the timing flag inconclusive; do not
+    explain it away.
+  - Skip a job only when the user names it as known-flaky.
+- **Numbers about other code.** Throughput or quality figures for code outside
+  the PR, such as an out-of-tree extension, are not evidence about Gufo. Do
+  not reproduce them. Say so.
 
 ## Shared checklist
 
@@ -233,6 +388,10 @@ most often, most frequent first.
   GPU still reads, double release, locks held across callbacks, lock order,
   threads joined while still running, and state left half-updated after a
   failure (#688, #738, #1285, #1318, #1549, #1596).
+- **Shared and batched work.** One member's failure or cancellation must not
+  fail its peers, the way `DecodeBatch` isolates them. A new kind of pass must
+  not feed shared estimators (prefill rate, timing models) with numbers that
+  mean something else (#1776).
 - **Arithmetic.** Check unsigned underflow, narrowing, overflow on large sizes
   and timestamps, and mixed units such as capacity versus bytes used (#752,
   #877, #1549).
@@ -269,16 +428,32 @@ most often, most frequent first.
 
 ## Writing the review
 
-Keep the review in the PR, not only in chat. Write plain prose with short
-sections, and state each verified fact once. A finding the author has to act
+Keep the review in the PR, not only in chat: it records what was checked,
+what was pushed, what was measured and what was not run. Write plain prose
+with short sections, and state each verified fact once. A finding the author has to act
 on goes inline at `file:line` on the head SHA.
 
-Approval body template:
+Post the review once, after every fix is pushed and every check has
+finished, as the closing step of the flow. It opens with a one-paragraph
+summary and puts the full report in a collapsed section:
 
 ```md
-Rebased onto main <sha> (<clean | conflicts in X resolved | squashed: per-commit replay conflicted>) and checked on gfx1151.
+<One paragraph: the outcome and why, the blockers found and fixed (with
+commit SHAs), what is left to the author or to maintainers, and what was not
+verified.>
+
+<details>
+<summary>Full review</summary>
+
+Rebased onto main <sha> (<clean | conflicts in X resolved | squashed: per-commit replay conflicted>) and checked on <hardware, OS, ROCm version>.
 
 **Code.** <What you traced and why it holds: invariants, ownership, lock order, parity with the reference.>
+
+**Blocking (fixed on the branch).** <Each finding with location, failure scenario and fix.>
+
+**Should fix (left to the author).** <Each with location, failure scenario and suggested fix.>
+
+**Nits (non-blocking).**
 
 **Tests.** <Targets and suites run, with the preset. Whether the new test fails with the fix reverted.>
 
@@ -286,8 +461,16 @@ Rebased onto main <sha> (<clean | conflicts in X resolved | squashed: per-commit
 
 I pushed <sha> (<title>): <what changed and why, one bullet per fix>.
 
+**Decisions for maintainers.** <Trade-offs the PR makes that are not review fixes.>
+
 Not changed: <smaller notes, each with a reason>. Not run: <anything not measured, and why>.
+
+</details>
 ```
+
+Leave a blank line after `<summary>` and before `</details>`, or GitHub
+does not render the Markdown inside.
+Drop the sections that are empty.
 
 - **Findings.** Lead with the blocking ones, tagged `[P1]`/`[P2]` or
   Blocking / Should fix / Nit. Each finding gives the location, a concrete
@@ -297,12 +480,30 @@ Not changed: <smaller notes, each with a reason>. Not run: <anything not measure
   timing a pass.
 - **Corrections.** If an earlier comment of yours was wrong, correct it openly
   in a new comment.
+- **Redact before posting.** The PR is public. Leave out:
+  - local paths, home directories, workspace and scratch locations;
+  - host names, user names, IP addresses and machine inventories;
+  - tokens, credentials, environment variables and config file contents;
+  - private repositories, issues, notes or chats, and anything from the
+    reviewer's tool memory;
+  - raw logs; summarize them and quote only the shortest decisive line.
+
+  Keep what others need to check the work: commit SHAs, test and target
+  names, presets, hardware and ROCm version, model and quant names, settings
+  and numbers. Model paths become model names, e.g. `Qwen4-35B-A3B
+  UD-Q4_K_XL`.
 - **Tone.** Thank contributors and keep it brief. Credit co-authors at squash
   when a maintainer rewrote much of the PR.
 
 ## Report back
 
-Give the user: the verdict (approved with auto-merge, comments posted, or
-blocked), the commits you pushed, the evidence with numbers, what you did not
-run, and any decision you left for them. Record durable lessons in memory,
-for example a new fork-push quirk or a new known flake.
+Give the user:
+
+- the outcome: approved with auto-merge, commented, or changes requested;
+- the commits you pushed;
+- the evidence, with numbers;
+- what you did not run;
+- any decision you left for them.
+
+Point out durable lessons, such as a new push quirk or a new known flake, so
+they can be recorded in `AGENTS.md`, an issue, or this skill.

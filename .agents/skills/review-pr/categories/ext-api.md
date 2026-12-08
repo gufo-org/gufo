@@ -39,7 +39,13 @@ against them.
   between existing members, because positional initialization shifts
   silently. Records are immutable, so fix them before merge.
 - **A user in the same stack.** A new API lands with or after its first user.
-  State the merge order of stacked PRs, as #1039 did after #1042.
+  State the merge order of stacked PRs, as #1039 did after #1042. A hook whose
+  only user is out of tree by design is the exception. The scope gate decides
+  it, and the PR must link that user.
+- **No-promise headers.** Changes reachable only through `families/` or
+  `experimental/` need no label or record. A comment-only edit to a promised
+  header needs neither. Hooks there still go through the scope gate when an
+  extension will depend on them.
 - **One surface per concern.** No second decoder or reader beside an existing
   one (#1118).
 - **Packaging.**
