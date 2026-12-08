@@ -200,27 +200,46 @@ std::string ComputeFinalSuffix(std::string_view emitted,
   if (final_text.starts_with(emitted)) {
     return std::string(final_text.substr(emitted.size()));
   }
-  // Rare acoustic revision inside an already-emitted prefix: anchor on the
-  // last emitted word near the boundary so words are never duplicated.
-  std::size_t word_end = emitted.size();
-  while (word_end > 0U &&
-         (emitted[word_end - 1U] == ' ' || emitted[word_end - 1U] == '\t' ||
-          emitted[word_end - 1U] == '\n')) {
-    --word_end;
+  // A revision inside text already sent: the sent words stay, and the final
+  // text continues after as many words as were sent past the last word both
+  // agree on, so no word is sent twice. A substring search for the last sent
+  // word could match inside an earlier word and repeat everything after it.
+  const auto is_space = [](char c) {
+    return c == ' ' || c == '\t' || c == '\n';
+  };
+  std::size_t common = 0U;
+  while (common < emitted.size() && common < final_text.size() &&
+         emitted[common] == final_text[common]) {
+    ++common;
   }
-  std::size_t word_start = word_end;
-  while (word_start > 0U && emitted[word_start - 1U] != ' ' &&
-         emitted[word_start - 1U] != '\t' && emitted[word_start - 1U] != '\n') {
-    --word_start;
+  std::size_t boundary = common;
+  while (boundary > 0U && !is_space(emitted[boundary - 1U])) {
+    --boundary;
   }
-  const std::string_view anchor =
-      emitted.substr(word_start, word_end - word_start);
-  if (!anchor.empty()) {
-    const std::size_t search_from = word_start > 16U ? word_start - 16U : 0U;
-    const std::size_t found = final_text.find(anchor, search_from);
-    if (found != std::string_view::npos) {
-      return std::string(final_text.substr(found + anchor.size()));
+  if (boundary > 0U) {
+    std::size_t sent_words = 0U;
+    for (std::size_t i = boundary; i < emitted.size();) {
+      while (i < emitted.size() && is_space(emitted[i])) {
+        ++i;
+      }
+      if (i == emitted.size()) {
+        break;
+      }
+      ++sent_words;
+      while (i < emitted.size() && !is_space(emitted[i])) {
+        ++i;
+      }
     }
+    std::size_t at = boundary;
+    for (std::size_t word = 0U; word < sent_words; ++word) {
+      while (at < final_text.size() && is_space(final_text[at])) {
+        ++at;
+      }
+      while (at < final_text.size() && !is_space(final_text[at])) {
+        ++at;
+      }
+    }
+    return std::string(final_text.substr(at));
   }
   if (final_text.size() > emitted.size()) {
     std::size_t offset = emitted.size();
