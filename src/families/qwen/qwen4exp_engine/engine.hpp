@@ -325,9 +325,12 @@ public:
   /// Runs one eager prefill pass over several sessions' rows, then advances
   /// each frontier by the rows it took. This is the scheduler's entry point
   /// for prefilling requests together; every share must be eligible and the
-  /// rows must fit one pass. Nothing is fed unless every share fits.
+  /// rows must fit one pass. Nothing is fed unless every share fits, and
+  /// `started` (when given) reports whether this call began touching session
+  /// state: a caller may retry serially only when it did not.
   [[nodiscard]] static bool PrefillBatch(std::span<PrefillShare> shares,
-                                         std::string* error_msg = nullptr);
+                                         std::string* error_msg = nullptr,
+                                         bool* started = nullptr);
   struct AdvanceRequest {
     Session* session;
     std::int32_t token;

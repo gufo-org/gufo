@@ -253,6 +253,9 @@ struct FakeControl {
   bool batched_multi_token_decode{false};
   bool batched_prefill{false};
   std::size_t batch_prefill_rows{16};
+  // Shared passes to refuse before the first one runs, as an engine that
+  // cannot map its wide scratch does.
+  std::atomic<int> refuse_batched_prefill{0};
   std::size_t actual_batch_width{4};
   bool prefix_reuse{true};
   bool preview_first_token{false};
@@ -658,6 +661,10 @@ public:
       std::span<const TextRunnerPrefill> prefills) const override {
     if (!control_->batched_prefill || prefills.size() < 2)
       return TextModelRunner::PrefillBatch(prefills);
+    if (control_->refuse_batched_prefill > 0) {
+      --control_->refuse_batched_prefill;
+      throw std::invalid_argument("injected shared prefill refusal");
+    }
     control_->Log({.kind = EventKind::kPrefillBatch,
                    .label = 0,
                    .index = 0,
@@ -1029,6 +1036,47 @@ void TestQueuedPromptsShareOnePrefillPass() {
   }
   Expect(batches >= 2 && widest == 4,
          "the queued prompts share their prefill passes");
+}
+
+// A shared pass the engine refuses before feeding anything leaves every
+// session where it was, so the scheduler retries the front request alone and
+// the rest keep their places.
+void TestRefusedSharedPrefillFallsBackToSerial() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->prefill_capacity = 4;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->refuse_batched_prefill = 1;
+  control->block_prefill_label = 2;
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label) {
+    std::vector<TextRunnerToken> tokens{label};
+    for (std::size_t index = 1; index < 9; ++index)
+      tokens.push_back(2000 + label * 10 + index);
+    return tokens;
+  };
+  auto first = scheduler->Submit(prompt(2), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto second = scheduler->Submit(prompt(3), 2, 0.0F);
+  auto third = scheduler->Submit(prompt(4), 2, 0.0F);
+  auto fourth = scheduler->Submit(prompt(5), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(first.Wait().tokens == ExpectedTokens(2, 2),
+         "the gated prompt keeps its output across a refused shared pass");
+  for (const auto [request, label] : {std::pair{&second, TextRunnerToken{3}},
+                                      std::pair{&third, TextRunnerToken{4}},
+                                      std::pair{&fourth, TextRunnerToken{5}}}) {
+    const auto result = request->Wait();
+    Expect(result.tokens == ExpectedTokens(label, 2),
+           "a prompt behind a refused shared pass keeps its output");
+    Expect(result.prefill_tokens == 9,
+           "a prompt behind a refused shared pass prefills once");
+    Expect(result.prefill_fallback_reason == "shared_prefill_unavailable",
+           "a refused shared pass records why it degraded");
+  }
+  Expect(control->refuse_batched_prefill == 0,
+         "the refused pass was attempted once");
 }
 
 // The leader is cancelled while the worker is still inside its first prefill
@@ -5002,6 +5050,7 @@ int main() {
   TestIdlePrefillUsesBulkWorkUnit();
   TestConcurrentSharedPrefixesPrefillOnce();
   TestQueuedPromptsShareOnePrefillPass();
+  TestRefusedSharedPrefillFallsBackToSerial();
   TestLeaderCancelledBeforeFollowerIsAdmitted();
   TestParkedFollowerSurvivesLeaderCancellation();
   TestSharedPrefixWaitRequiresPrefixReuse();

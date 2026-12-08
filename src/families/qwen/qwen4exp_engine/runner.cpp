@@ -775,8 +775,16 @@ public:
       shares.push_back({.session = &qfn.session(), .pending = rows[i]});
     }
     std::string error;
-    if (!Qwen4expSession::PrefillBatch(shares, &error))
-      throw std::runtime_error(Named(*model_, "prefill failed: ") + error);
+    bool started = false;
+    if (!Qwen4expSession::PrefillBatch(shares, &error, &started)) {
+      const auto message = Named(*model_, "prefill failed: ") + error;
+      // A pass that never began (too wide for the mapped scratch, say) leaves
+      // every session where it was, so the caller may retry the front
+      // request alone; one that began may have mutated them.
+      if (started)
+        throw std::runtime_error(message);
+      throw std::invalid_argument(message);
+    }
     std::vector<TextPrefillStep> steps(prefills.size());
     for (std::size_t i = 0; i < prefills.size(); ++i) {
       auto& qfn = RequireQwen4expState(prefills[i].state.get());

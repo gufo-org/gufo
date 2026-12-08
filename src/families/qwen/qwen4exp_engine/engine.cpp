@@ -1273,8 +1273,10 @@ void Session::EndBatchPrefill(std::span<const std::int32_t> rows) {
 }
 
 bool Session::PrefillBatch(std::span<PrefillShare> shares,
-                           std::string* error_msg) {
+                           std::string* error_msg, bool* started) {
   constexpr std::size_t kMaxShares = 8;
+  if (started != nullptr)
+    *started = false;
   if (shares.empty() || shares.size() > kMaxShares) {
     AssignError(error_msg, "a shared prefill pass takes 1..8 sessions");
     return false;
@@ -1326,6 +1328,10 @@ bool Session::PrefillBatch(std::span<PrefillShare> shares,
     return false;
   }
   rocm::Executor& exec = *model->executor_;
+  // Everything above left the sessions alone; from here a failure can have
+  // reset or reshaped them, so the pass is no longer safe to retry serially.
+  if (started != nullptr)
+    *started = true;
   for (auto& share : shares) {
     Session& session = *share.session;
     if (!session.BeginBatchPrefill(error_msg))

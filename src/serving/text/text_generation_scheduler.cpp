@@ -1692,6 +1692,9 @@ struct TextGenerationScheduler::Impl {
     } catch (const std::invalid_argument&) {
       // The group no longer fits one pass (nothing was fed): run the front
       // request alone and let the rest keep their queue places.
+      for (const auto& member : live)
+        if (member->result.prefill_fallback_reason.empty())
+          member->result.prefill_fallback_reason = "shared_prefill_unavailable";
       StepPrefill(live.front(), work);
       return;
     } catch (...) {
