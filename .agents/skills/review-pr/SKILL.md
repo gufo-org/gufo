@@ -344,6 +344,9 @@ The checks:
     and on the PR, and compare the greedy output.
   - Model-level probes are not enough: in #1776 they passed while end-to-end
     greedy output diverged.
+  - Start a cold server for each phase. A warm prompt cache serves the
+    repeated prompts from cache, so the concurrent phase never runs the
+    grouped pass it is meant to check (#1776).
 - **Functional suites.**
   - Run the affected model and modes from `tests/functional/` and confirm
     drafts actually ran.
