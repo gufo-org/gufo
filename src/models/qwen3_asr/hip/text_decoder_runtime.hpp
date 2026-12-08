@@ -79,24 +79,6 @@ public:
       std::uint32_t* first_token, std::string* error = nullptr,
       const CancellationCheck& is_cancelled = {});
 
-  /// Begins staging multiple slots for a packed multi-slot prefill pass.
-  void BeginPackedPrefill();
-
-  /// Stages `slot`'s prompt and device-resident audio embeddings for packed
-  /// prefill, copying `audio_embeddings_device` immediately on the GPU so the
-  /// audio encoder output buffer can be reused for the next slot.
-  [[nodiscard]] bool StageSlotPrefillDevice(
-      std::size_t slot, std::span<const std::uint32_t> prompt_ids,
-      const float* audio_embeddings_device, std::size_t audio_tokens,
-      std::string* error = nullptr);
-
-  /// Executes packed multi-slot prefill over all staged slots (sharing one
-  /// pass over all decoder and lm_head weights per wave) and returns each
-  /// slot's first greedy token in staging order.
-  [[nodiscard]] bool ExecutePackedPrefill(
-      std::vector<std::uint32_t>* first_tokens, std::string* error = nullptr,
-      const CancellationCheck& is_cancelled = {});
-
   /// Single-pass exact greedy verification of `draft_ids` after `prompt_ids`
   /// into `slot`. Rewinds `slot`'s KV position to `prompt_ids.size() +
   /// result->accepted` so subsequent `DecodeStepBatch` calls continue from
@@ -116,9 +98,9 @@ public:
       std::span<std::uint32_t> next_tokens, std::string* error = nullptr,
       const CancellationCheck& is_cancelled = {});
 
-  /// Frees lazy KV caches and staging buffers allocated for extra batch slots
-  /// (`slot >= 1`) and packed prefill once the worker goes idle so steady-state
-  /// device memory matches C == 1.
+  /// Frees the KV caches of extra batch slots (`slot >= 1`) and the batched
+  /// logits once the worker goes idle, so steady-state device memory matches
+  /// C == 1.
   void ReleaseExtraSlots();
 
   [[nodiscard]] std::size_t VocabSize() const noexcept;

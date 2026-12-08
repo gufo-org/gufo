@@ -422,18 +422,9 @@ struct TranscriptionHipRuntime::Impl {
           admitted.emplace_back(slot, std::move(job));
         }
       }
-      std::vector<std::pair<std::size_t, std::shared_ptr<ChunkJob>>> plain_jobs;
-      std::vector<std::pair<std::size_t, std::shared_ptr<ChunkJob>>> draft_jobs;
-      for (auto& pair : admitted) {
-        if (pair.second->draft_ids.empty()) {
-          plain_jobs.push_back(std::move(pair));
-        } else {
-          draft_jobs.push_back(std::move(pair));
-        }
-      }
-
-      // Single plain job or prefix-verified live jobs prefill directly with
-      // zero staging overhead; 2+ plain jobs pack into a shared WMMA prefill.
+      // Each admitted job prefills its own slot. Prefilling several prompts in
+      // one pass changes the GEMM shapes and with them the rounding, so a
+      // chunk's text would depend on its batch peers.
       auto run_direct = [&](std::size_t slot, std::shared_ptr<ChunkJob>& job) {
         if (job->cancel_requested.load(std::memory_order_acquire)) {
           FinishJob(job, false, "Qwen3-ASR transcription cancelled");
@@ -535,122 +526,8 @@ struct TranscriptionHipRuntime::Impl {
         }
       };
 
-      for (auto& [slot, job] : draft_jobs) {
+      for (auto& [slot, job] : admitted) {
         run_direct(slot, job);
-      }
-
-      if (plain_jobs.size() == 1U) {
-        run_direct(plain_jobs.front().first, plain_jobs.front().second);
-      } else if (plain_jobs.size() >= 2U) {
-        struct StagedInfo {
-          std::size_t slot{0U};
-          std::shared_ptr<ChunkJob> job;
-          std::size_t audio_tokens{0U};
-          double encoder_ms{0.0};
-        };
-        std::vector<StagedInfo> staged;
-        staged.reserve(plain_jobs.size());
-        text_decoder->BeginPackedPrefill();
-        for (auto& [slot, job] : plain_jobs) {
-          if (job->cancel_requested.load(std::memory_order_acquire)) {
-            FinishJob(job, false, "Qwen3-ASR transcription cancelled");
-            active[slot] = {};
-            --active_count;
-            continue;
-          }
-          const auto cancel_fn = [raw = job.get()] {
-            return raw->cancel_requested.load(std::memory_order_acquire);
-          };
-          const Clock::time_point started_at = Clock::now();
-          {
-            const std::lock_guard lock(job->sync->mutex);
-            job->started = true;
-            job->started_at = started_at;
-          }
-          AudioEncoderDeviceOutput encoded;
-          std::string phase_error;
-          const Clock::time_point enc_begin = Clock::now();
-          if (!audio_encoder->EncodeDevice(job->features.values,
-                                           job->features.frames, &encoded,
-                                           &phase_error, cancel_fn)) {
-            FinishJob(job, false, std::move(phase_error));
-            active[slot] = {};
-            --active_count;
-            continue;
-          }
-          const double enc_ms = Milliseconds(enc_begin, Clock::now());
-          if (encoded.tokens != job->expected_audio_tokens) {
-            FinishJob(job, false,
-                      "Qwen3-ASR audio frontend token count is inconsistent");
-            active[slot] = {};
-            --active_count;
-            continue;
-          }
-          if (cancel_fn()) {
-            FinishJob(job, false, "Qwen3-ASR transcription cancelled");
-            active[slot] = {};
-            --active_count;
-            continue;
-          }
-          if (!text_decoder->StageSlotPrefillDevice(
-                  slot, job->prompt, encoded.values, encoded.tokens,
-                  &phase_error)) {
-            FinishJob(job, false, std::move(phase_error));
-            active[slot] = {};
-            --active_count;
-            continue;
-          }
-          staged.push_back({.slot = slot,
-                            .job = job,
-                            .audio_tokens = encoded.tokens,
-                            .encoder_ms = enc_ms});
-        }
-
-        if (!staged.empty()) {
-          const Clock::time_point dec_begin = Clock::now();
-          std::vector<std::uint32_t> first_tokens;
-          std::string prefill_error;
-          const bool ok =
-              text_decoder->ExecutePackedPrefill(&first_tokens, &prefill_error);
-          if (!ok || first_tokens.size() != staged.size()) {
-            for (auto& info : staged) {
-              FinishJob(info.job, false,
-                        prefill_error.empty()
-                            ? "Qwen3-ASR packed prefill failed"
-                            : prefill_error);
-              active[info.slot] = {};
-              --active_count;
-            }
-          } else {
-            for (std::size_t i = 0U; i < staged.size(); ++i) {
-              auto& info = staged[i];
-              const std::uint32_t first_token = first_tokens[i];
-              const bool done =
-                  IsStopToken(first_token) || info.job->max_new_tokens <= 1U;
-              {
-                const std::lock_guard lock(info.job->sync->mutex);
-                info.job->audio_tokens = info.audio_tokens;
-                info.job->encoder_ms = info.encoder_ms;
-                info.job->decode_started_at = dec_begin;
-                info.job->generated_ids.push_back(first_token);
-                if (done) {
-                  info.job->finished = true;
-                  info.job->ok = true;
-                  info.job->finished_at = Clock::now();
-                }
-              }
-              if (done || info.job->notify_on_token) {
-                info.job->sync->cv.notify_one();
-              }
-              if (done) {
-                active[info.slot] = {};
-                --active_count;
-              } else {
-                active[info.slot].last_token = first_token;
-              }
-            }
-          }
-        }
       }
       return !admitted.empty();
     };
