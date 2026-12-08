@@ -238,12 +238,13 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   return RelErr(y, ref);
 }
 
-// GemvK of 8 rows in one pass, then in passes of 1, 3 + 5 and 2 + 6 rows:
-// every row's outputs must match bitwise (Dflash2's context passes,
-// kInjectRows, rely on it). Returns the mismatched outputs.
+// GemvK of 64 rows in passes of 8, then in narrower passes and in wider
+// row-invariant ones: every row's outputs must match bitwise (Dflash2's
+// context passes, kInjectRows, and its batches with a sampled session rely on
+// it). Returns the mismatched outputs.
 int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
                     const Scratch& sc) {
-  constexpr int kRows = 8;
+  constexpr int kRows = 64;
   auto w = RandomBlocks(type, m, k, rng);
   if (type == 10)
     w = TileQ2K(w, m, k, false);
@@ -261,23 +262,25 @@ int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
   Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
   Hip(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
   const void* wp = dw;
+  // repeats `passes` until every row is done
   const auto run = [&](std::initializer_list<int> passes) {
     int row = 0;
-    for (const int n : passes) {
-      float* y = dy + static_cast<std::size_t>(row) * m;
-      d2::GemvK(nullptr, type, 1, &wp, &m, k,
-                dx + static_cast<std::size_t>(row) * k, &y, n, sc.qa, sc.qs,
-                sc.xs, sc.xs16);
-      row += n;
-    }
+    while (row < kRows)
+      for (const int n : passes) {
+        float* y = dy + static_cast<std::size_t>(row) * m;
+        d2::GemvK(nullptr, type, 1, &wp, &m, k,
+                  dx + static_cast<std::size_t>(row) * k, &y, n, sc.qa, sc.qs,
+                  sc.xs, sc.xs16, false, n > 8);
+        row += n;
+      }
     std::vector<float> y(static_cast<std::size_t>(kRows) * m);
     Hip(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
     return y;
   };
   const auto whole = run({8});
   int bad = 0;
-  for (const auto& passes :
-       {run({1, 1, 1, 1, 1, 1, 1, 1}), run({3, 5}), run({2, 6})})
+  for (const auto& passes : {run({1}), run({3, 5}), run({2, 6}), run({14, 18}),
+                             run({21, 43}), run({7, 57}), run({16}), run({64})})
     for (std::size_t i = 0; i < whole.size(); ++i)
       bad += std::memcmp(&passes[i], &whole[i], sizeof(float)) != 0;
   (void)hipFree(dw);
@@ -733,7 +736,7 @@ int main() {
         REQUIRE(e < 2e-2, "type %d %dx%d rows %d: %.3e", type, s.m, s.k, rows,
                 e);
       }
-  // Context passes of up to 8 rows round each row alike.
+  // Passes of up to 8 rows and row-invariant ones round each row alike.
   for (const int type : {12, 14, 10})
     for (const auto& s : shapes) {
       const int bad = CheckGemvPasses(type, s.m, s.k, rng, sc);

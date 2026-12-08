@@ -251,7 +251,7 @@ inline constexpr int kMaxGemvMats = 12;
 /// floats / 32, xs16 twice that), int8 WMMA products. `quantized`: qa, qs and
 /// xs already hold x (a GemvK of the same input just before, or a producer's
 /// KqOut; Q2_K also needs its xs16). `row_invariant`: every row rounds as
-/// in a launch of at most eight rows (Q4_K and Q6_K, up to 64 rows).
+/// in a launch of at most eight rows.
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
            float* qs, float* xs, float* xs16, bool quantized = false,
