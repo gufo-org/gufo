@@ -1815,12 +1815,13 @@ endfunction()
   set_tests_properties(qwen3_tts_audio_api_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;server;api;audio;quality")
 
-  if(NOT WIN32)
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   add_executable(qwen3_tts_predictor_cpu_test
     tests/models/qwen3_tts/predictor_cpu_test.cpp
     src/models/qwen3_tts/npu/predictor_cpu.cpp)
-  target_include_directories(qwen3_tts_predictor_cpu_test PRIVATE ${PROJECT_SOURCE_DIR})
-  target_link_libraries(qwen3_tts_predictor_cpu_test PRIVATE Threads::Threads)
+  target_include_directories(qwen3_tts_predictor_cpu_test PRIVATE
+    ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+  target_link_libraries(qwen3_tts_predictor_cpu_test PRIVATE gufo_platform Threads::Threads)
   set_source_files_properties(src/models/qwen3_tts/npu/predictor_cpu.cpp PROPERTIES COMPILE_OPTIONS
     "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512vnni;-O3")
   add_test(NAME qwen3_tts_predictor_cpu_test COMMAND qwen3_tts_predictor_cpu_test)

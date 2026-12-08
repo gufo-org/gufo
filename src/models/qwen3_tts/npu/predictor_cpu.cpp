@@ -1,26 +1,25 @@
 #include "src/models/qwen3_tts/npu/predictor_cpu.hpp"
 
-#if defined(__linux__) && defined(__x86_64__)
+// Built with AVX-512 only where CMake enables it; the stub below elsewhere.
+#if defined(__AVX512VNNI__) && defined(__AVX512BW__)
 
 #include <immintrin.h>
-#include <sched.h>
-#include <sys/mman.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <mutex>
 #include <new>
 #include <stdexcept>
-#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "gufo/ext/experimental/cpu_topology.hpp"
 
 namespace gufo::models::qwen3_tts::npu {
 namespace {
@@ -34,27 +33,26 @@ float FromBf16(std::uint16_t h) {
   return f;
 }
 
-// 2 MiB pages where the kernel allows them: a step touches every weight.
+// Cache-line aligned, for 512-bit loads. Huge-page advice measured no faster.
 template<typename T>
-struct HugeArray {
+struct AlignedArray {
   T* data{};
-  explicit HugeArray(std::size_t n) {
-    constexpr std::size_t kPage = std::size_t(2) << 20;
-    const std::size_t bytes = (n * sizeof(T) + kPage - 1) / kPage * kPage;
-    data = static_cast<T*>(std::aligned_alloc(kPage, bytes));
+  explicit AlignedArray(std::size_t n) {
+    constexpr std::size_t kLine = 64;
+    const std::size_t bytes = (n * sizeof(T) + kLine - 1) / kLine * kLine;
+    data = static_cast<T*>(std::aligned_alloc(kLine, bytes));
     if (!data)
       throw std::bad_alloc();
-    madvise(data, bytes, MADV_HUGEPAGE);
   }
-  ~HugeArray() { std::free(data); }
-  HugeArray(const HugeArray&) = delete;
-  HugeArray& operator=(const HugeArray&) = delete;
+  ~AlignedArray() { std::free(data); }
+  AlignedArray(const AlignedArray&) = delete;
+  AlignedArray& operator=(const AlignedArray&) = delete;
 };
 
 // int8 rows, one scale per 64 weights.
 struct Matrix {
   int n, k;
-  HugeArray<std::int8_t> codes;
+  AlignedArray<std::int8_t> codes;
   std::vector<float> scales;
   Matrix(int outputs, int inputs)
       : n(outputs),
@@ -361,31 +359,6 @@ struct CpuPredictor::Impl {
     Barrier();
   }
 
-  // The CPUs that share a last-level cache with CPU `cpu`, of those allowed.
-  static cpu_set_t CacheGroup(int cpu, const cpu_set_t& allowed) {
-    cpu_set_t out;
-    CPU_ZERO(&out);
-    const std::string path = "/sys/devices/system/cpu/cpu" +
-                             std::to_string(cpu) +
-                             "/cache/index3/shared_cpu_list";
-    if (std::FILE* f = std::fopen(path.c_str(), "r")) {
-      int a, b;
-      while (std::fscanf(f, "%d", &a) == 1) {
-        b = a;
-        int c = std::fgetc(f);
-        if (c == '-' && std::fscanf(f, "%d", &b) == 1)
-          c = std::fgetc(f);
-        for (int i = a; i <= b && i < CPU_SETSIZE; ++i)
-          if (CPU_ISSET(i, &allowed))
-            CPU_SET(i, &out);
-        if (c != ',')
-          break;
-      }
-      std::fclose(f);
-    }
-    return out;
-  }
-
   // Joins the threads started so far.
   void Stop() noexcept {
     {
@@ -400,22 +373,14 @@ struct CpuPredictor::Impl {
   }
 
   void Start() {
-    cpu_set_t allowed;
-    std::vector<cpu_set_t> groups;
-    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
-      for (int c = 0; c < CPU_SETSIZE; ++c)
-        if (CPU_ISSET(c, &allowed) &&
-            std::none_of(groups.begin(), groups.end(),
-                         [&](const cpu_set_t& g) { return CPU_ISSET(c, &g); }))
-          groups.push_back(CacheGroup(c, allowed));
+    const std::vector<std::vector<int>> groups =
+        gufo::platform::LastLevelCacheGroups();
     for (int t = 0; t < threads; ++t)
       team.emplace_back([this, t, groups] {
         // Half of the threads on each CCD: each has its own path to memory.
-        if (!groups.empty()) {
-          const cpu_set_t& g = groups[std::size_t(t) * groups.size() / threads];
-          if (CPU_COUNT(&g) > 0)
-            sched_setaffinity(0, sizeof(g), &g);
-        }
+        if (!groups.empty())
+          gufo::platform::PinCurrentThread(
+              groups[std::size_t(t) * groups.size() / threads]);
         std::uint64_t seen = 0, done = 0;
         for (;;) {
           {
@@ -454,11 +419,12 @@ struct CpuPredictor::Impl {
 };
 
 bool CpuPredictor::Supported() {
-  cpu_set_t allowed;
-  return __builtin_cpu_supports("avx512vnni") &&
+  return __builtin_cpu_supports("avx512f") &&
          __builtin_cpu_supports("avx512bw") &&
-         sched_getaffinity(0, sizeof(allowed), &allowed) == 0 &&
-         CPU_COUNT(&allowed) >= kThreads;
+         __builtin_cpu_supports("avx512dq") &&
+         __builtin_cpu_supports("avx512vl") &&
+         __builtin_cpu_supports("avx512vnni") &&
+         gufo::platform::AllowedCpus().size() >= std::size_t(kThreads);
 }
 
 CpuPredictor::CpuPredictor(int layers, int heads, int vocabulary, float eps,
@@ -542,9 +508,8 @@ void CpuPredictor::Run(const float* x, int rows, int position, int head,
   Impl& m = *impl_;
   // Checked before the other threads see the job, so a throw leaves them
   // waiting for the next one.
-  if ((rows != 1 && rows != 2) || position < 0 ||
-      position + rows > kCapacity || head < 0 ||
-      head >= int(m.heads.size()))
+  if ((rows != 1 && rows != 2) || position < 0 || position + rows > kCapacity ||
+      head < 0 || head >= int(m.heads.size()))
     throw std::out_of_range("CpuPredictor::Run: rows, position or head");
   m.x = x;
   m.rows = rows;

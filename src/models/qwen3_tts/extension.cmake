@@ -68,8 +68,8 @@ if(TARGET gufo_qwen3_tts_hip)
     TARGET_DIRECTORY gufo_qwen3_tts_hip
     PROPERTIES COMPILE_OPTIONS
       "$<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-mavx2;-mfma;-O3>")
-  # AVX-512, checked at run time; Linux only.
-  if(NOT WIN32)
+  # AVX-512, checked at run time; x86-64 Linux only (a stub elsewhere).
+  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/npu/predictor_cpu.cpp
       TARGET_DIRECTORY gufo_qwen3_tts_hip
       PROPERTIES COMPILE_OPTIONS
