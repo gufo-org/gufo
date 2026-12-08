@@ -105,6 +105,7 @@ bool BuildNonIclPrompt(const NonIclPromptInput& input, PromptOutput* output,
     }
 
     output->tts_pad.assign(input.tts_pad.begin(), input.tts_pad.end());
+    output->tts_eos.assign(input.tts_eos.begin(), input.tts_eos.end());
     output->trailing_text = output->tts_pad;
     BuildPrefix(input.instruction, input.role, input.codec, input.tts_bos,
                 input.tts_pad, input.hidden_size, output);
@@ -117,6 +118,62 @@ bool BuildNonIclPrompt(const NonIclPromptInput& input, PromptOutput* output,
     const std::size_t codec_rows = input.codec.size() / input.hidden_size;
     AppendAddedRow(&output->embeddings, input.tts_pad,
                    Row(input.codec, codec_rows - 1, input.hidden_size));
+    Finish(output, input.hidden_size);
+    return true;
+  } catch (const std::exception& exception) {
+    SetError(error, exception.what());
+    *output = {};
+    return false;
+  }
+}
+
+bool BuildNonIclDualTrackPrompt(const NonIclPromptInput& input,
+                                bool end_of_text, PromptOutput* output,
+                                std::string* error) {
+  if (output == nullptr) {
+    SetError(error, "Qwen3-TTS prompt output must not be null");
+    return false;
+  }
+  *output = {};
+  try {
+    RequireRows(input.instruction, input.hidden_size, "instruction", true);
+    RequireRows(input.role, input.hidden_size, "role");
+    RequireRows(input.codec, input.hidden_size, "codec");
+    RequireRows(input.text, input.hidden_size, "text", true);
+    RequireRows(input.tts_bos, input.hidden_size, "TTS BOS");
+    RequireRows(input.tts_eos, input.hidden_size, "TTS EOS");
+    RequireRows(input.tts_pad, input.hidden_size, "TTS pad");
+    RequireRows(input.codec_pad, input.hidden_size, "codec pad");
+    if (input.tts_bos.size() != input.hidden_size ||
+        input.tts_eos.size() != input.hidden_size ||
+        input.tts_pad.size() != input.hidden_size ||
+        input.codec_pad.size() != input.hidden_size) {
+      throw std::invalid_argument(
+          "Qwen3-TTS special embedding must contain one row");
+    }
+
+    output->tts_pad.assign(input.tts_pad.begin(), input.tts_pad.end());
+    output->tts_eos.assign(input.tts_eos.begin(), input.tts_eos.end());
+    BuildPrefix(input.instruction, input.role, input.codec, input.tts_bos,
+                input.tts_pad, input.hidden_size, output);
+    const std::size_t codec_rows = input.codec.size() / input.hidden_size;
+    const std::span<const float> codec_bos =
+        Row(input.codec, codec_rows - 1, input.hidden_size);
+    const std::size_t text_rows = input.text.size() / input.hidden_size;
+    if (text_rows == 0) {
+      AppendAddedRow(&output->embeddings, input.tts_eos, codec_bos);
+      output->trailing_text = output->tts_pad;
+    } else {
+      AppendAddedRow(&output->embeddings, Row(input.text, 0, input.hidden_size),
+                     codec_bos);
+      if (text_rows > 1) {
+        const auto remaining = input.text.subspan(input.hidden_size);
+        output->trailing_text.assign(remaining.begin(), remaining.end());
+      }
+      if (end_of_text) {
+        AppendRows(&output->trailing_text, input.tts_eos);
+      }
+    }
     Finish(output, input.hidden_size);
     return true;
   } catch (const std::exception& exception) {
@@ -149,12 +206,15 @@ bool BuildIclPrompt(const IclPromptInput& input, PromptOutput* output,
     }
 
     output->tts_pad.assign(input.tts_pad.begin(), input.tts_pad.end());
+    output->tts_eos.assign(input.tts_eos.begin(), input.tts_eos.end());
     BuildPrefix({}, input.role, input.codec, input.tts_bos, input.tts_pad,
                 input.hidden_size, output);
 
     std::vector<float> text(input.combined_text.begin(),
                             input.combined_text.end());
-    AppendRows(&text, input.tts_eos);
+    if (input.append_eos) {
+      AppendRows(&text, input.tts_eos);
+    }
     const std::size_t text_rows = text.size() / input.hidden_size;
     const std::size_t codec_rows =
         input.reference_codec.size() / input.hidden_size;
@@ -172,7 +232,9 @@ bool BuildIclPrompt(const IclPromptInput& input, PromptOutput* output,
         AppendAddedRow(&output->embeddings, input.tts_pad,
                        Row(input.reference_codec, row, input.hidden_size));
       }
-      output->trailing_text = output->tts_pad;
+      if (input.append_eos) {
+        output->trailing_text = output->tts_pad;
+      }
     }
     Finish(output, input.hidden_size);
     return true;

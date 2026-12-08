@@ -30,6 +30,8 @@ typedef struct GufoSpeechStreamService {
   bool task_base;
   bool task_voice_design;
   bool task_custom_voice;
+  /* Whether the runner supports live dual-track text streaming. */
+  bool supports_text_streaming;
 } GufoSpeechStreamService;
 
 /* Stored by the session; context outlives it. Callbacks never re-enter it.
@@ -52,6 +54,19 @@ typedef struct GufoSpeechStreamHost {
                                GufoSpeechSinkFn on_audio, void* audio_ctx,
                                bool* chunked, GufoSpeechBytesFn on_error,
                                void* error_ctx);
+  /* Starts one live dual-track utterance using a /v1/audio/speech config
+     body; PCM chunks stream directly via the socket while text arrives. */
+  GufoSpeechCall (*dual_track_start)(void* context, const uint8_t* body,
+                                     size_t len, GufoSpeechBytesFn on_error,
+                                     void* error_ctx);
+  /* Appends one UTF-8 input.text delta to the active dual-track utterance. */
+  GufoSpeechCall (*dual_track_push)(void* context, const uint8_t* text,
+                                    size_t len, GufoSpeechBytesFn on_error,
+                                    void* error_ctx);
+  /* Signals end-of-text and waits for the active dual-track utterance to
+     finish streaming audio. */
+  GufoSpeechCall (*dual_track_finish)(void* context, GufoSpeechBytesFn on_error,
+                                      void* error_ctx);
 } GufoSpeechStreamHost;
 
 /* NULL on invalid input. */

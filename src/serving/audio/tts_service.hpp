@@ -60,6 +60,9 @@ struct TtsServiceOptions {
   /// The runner admits concurrent requests itself (for example by batching
   /// them); requests then skip the service's one-at-a-time gate.
   bool concurrent{false};
+  /// Whether the runner honors `SynthesisRequest::next_text` for live
+  /// dual-track text-to-audio streaming.
+  bool supports_text_streaming{false};
 };
 
 /// Synchronous, bounded native HIP Qwen3-TTS service.
@@ -88,6 +91,7 @@ public:
   [[nodiscard]] ext::TtsVariant variant() const noexcept;
   [[nodiscard]] const ext::TtsConditioningCapabilities& conditioning()
       const noexcept;
+  [[nodiscard]] bool supports_text_streaming() const noexcept;
 
   [[nodiscard]] bool Synthesize(const ext::SynthesisRequest& request,
                                 const ext::CancellationCheck& is_cancelled,

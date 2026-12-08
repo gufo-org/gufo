@@ -120,6 +120,11 @@ struct SynthesisRequest {
   /// `SampleRate()`. Returning false cancels generation. Streaming results
   /// retain codes but do not buffer the waveform.
   std::function<bool(std::span<const float>)> on_audio{};
+  /// Optional live UTF-8 text-delta stream for dual-track synthesis. When set,
+  /// the runner pulls text chunks on demand while generating audio: returning
+  /// true with a non-empty `chunk` supplies more text; returning true with an
+  /// empty `chunk` signals end-of-text; returning false cancels generation.
+  std::function<bool(std::string* chunk)> next_text{};
 };
 
 struct SynthesisResult {
@@ -163,6 +168,9 @@ public:
   /// The runner admits concurrent Synthesize calls itself (for example by
   /// batching them), so the service does not serialize requests.
   [[nodiscard]] virtual bool Concurrent() const { return false; }
+  /// Whether this runner supports live `SynthesisRequest::next_text`
+  /// dual-track text-to-audio streaming.
+  [[nodiscard]] virtual bool SupportsTextStreaming() const { return false; }
 };
 
 /// Model artifacts and capacity for a TTS runner. projector_path is an

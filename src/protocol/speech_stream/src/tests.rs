@@ -16,6 +16,8 @@ enum Outcome {
 struct Fake {
     out: RefCell<Vec<String>>,
     bodies: RefCell<Vec<String>>,
+    dual_chunks: RefCell<Vec<String>>,
+    dual_finished: Cell<usize>,
     logs: RefCell<Vec<String>>,
     validation: RefCell<VecDeque<Call>>,
     outcomes: RefCell<VecDeque<Outcome>>,
@@ -86,6 +88,19 @@ impl Host for Fake {
             Outcome::Throw(message) => Call::Threw(message.into()),
         }
     }
+    fn dual_track_start(&self, body: &str) -> Call {
+        self.bodies.borrow_mut().push(body.to_string());
+        Call::Ok
+    }
+    fn dual_track_push(&self, text: &str) -> Call {
+        self.dual_chunks.borrow_mut().push(text.to_string());
+        let _ = self.send_binary(b"pcm");
+        Call::Ok
+    }
+    fn dual_track_finish(&self) -> Call {
+        self.dual_finished.set(self.dual_finished.get() + 1);
+        Call::Ok
+    }
 }
 
 fn session() -> Session {
@@ -95,6 +110,7 @@ fn session() -> Session {
         task_base: true,
         task_voice_design: false,
         task_custom_voice: true,
+        supports_text_streaming: true,
     })
 }
 
@@ -285,4 +301,66 @@ fn utterance_byte_cap() {
     s.handle(&host, br#"{"type":"input.done"}"#);
     assert_eq!(host.take().len(), 4);
     assert_eq!(*host.logs.borrow(), ["event=utterance_complete segments=1 input_bytes=16384"]);
+}
+
+#[test]
+fn dual_track_streams_text_deltas_and_validates_config() {
+    let host = Fake::new();
+    let mut s = session();
+    // Invalid config combinations fail closed.
+    for (msg, expected) in [
+        (r#"{"type":"session.config","dual_track":"yes"}"#, "dual_track must be boolean"),
+        (
+            r#"{"type":"session.config","response_format":"pcm","dual_track":true}"#,
+            "dual_track requires stream_audio true",
+        ),
+        (
+            r#"{"type":"session.config","response_format":"pcm","stream_audio":true,"split_granularity":"sentence","dual_track":true}"#,
+            "dual_track cannot be combined with split_granularity",
+        ),
+    ] {
+        assert_eq!(s.handle(&host, msg.as_bytes()), KEEP_READING);
+        assert_eq!(host.take(), [error(expected)], "{msg}");
+    }
+
+    // Unsupported service rejects dual_track.
+    let mut unsupported = Session::new(Service {
+        model_id: "tts".into(),
+        sample_rate: 24000,
+        task_base: true,
+        task_voice_design: false,
+        task_custom_voice: true,
+        supports_text_streaming: false,
+    });
+    assert_eq!(
+        unsupported.handle(
+            &host,
+            br#"{"type":"session.config","response_format":"pcm","stream_audio":true,"dual_track":true}"#,
+        ),
+        KEEP_READING
+    );
+    assert_eq!(host.take(), [error("dual_track is not supported by this TTS model")]);
+
+    // Valid dual-track utterance streams audio immediately on input.text deltas.
+    assert_eq!(
+        s.handle(
+            &host,
+            br#"{"type":"session.config","response_format":"pcm","stream_audio":true,"dual_track":true}"#,
+        ),
+        KEEP_READING
+    );
+    assert!(host.take().is_empty());
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"   "}"#), KEEP_READING);
+    assert!(host.take().is_empty());
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#), KEEP_READING);
+    assert_eq!(host.take(), [start(0, "", "pcm"), "<pcm>".into()]);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"world!"}"#), KEEP_READING);
+    assert_eq!(host.take(), ["<pcm>".to_string()]);
+    assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), KEEP_READING);
+    assert_eq!(
+        host.take(),
+        [done(0), r#"{"type":"session.done","utterance_index":0,"total_sentences":1}"#.into()]
+    );
+    assert_eq!(*host.dual_chunks.borrow(), ["   Hello ", "world!"]);
+    assert_eq!(host.dual_finished.get(), 1);
 }
