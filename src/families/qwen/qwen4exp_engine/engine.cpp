@@ -200,6 +200,10 @@ std::shared_ptr<Model> Model::Load(
   // The token-shape table decodes the vocabulary once: at load, not inside
   // the first request's prompt lookup.
   (void)m->TokenShape(0);
+  if (const auto think_end = m->tokenizer_->FindSpecialToken("</think>");
+      think_end.has_value()) {
+    m->think_end_token_ = *think_end;
+  }
   if (c.ple_layer >= 0) {
     m->ngram_ = m->source_->Ngram(*m->weights_, error_msg);
     if (!m->ngram_) {
@@ -572,6 +576,7 @@ void Session::ResetDraftPolicy() {
   // A fully reused prompt can start decoding without SyncImpl. It still
   // starts a new request: do not inherit a copy cursor or widen its first step.
   lookup_.BeginRequest();
+  ResetThinkCloseCache();
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
@@ -599,6 +604,7 @@ void Session::ResetImpl(bool reuse_mtp) {
   tokens_.clear();
   ForgetDraftVocab();
   lookup_.Clear();
+  ResetThinkCloseCache();
   hidden_base_ = 0;
   draft_length_.Reset();
   d2_.first = d2_.valid = d2_.pending = 0;
@@ -824,6 +830,7 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   tokens_ = std::move(tokens);
   ForgetDraftVocab();
   lookup_.Restore(header.lookup);
+  ResetThinkCloseCache();
   logits_ = std::move(logits);
   hidden_base_ = info.position - info.hidden_rows;
   // (session snapshots carry no drafter context: it restarts at the end)
@@ -1194,6 +1201,7 @@ bool Session::SyncImpl(
     return false;
   }
   lookup_.BeginRequest();
+  ResetThinkCloseCache();
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
@@ -1298,6 +1306,37 @@ void Session::AppendDraft(PendingDecode& pending) {
     pending.draft_sampler->Accept(pending.proposals.back().token);
   }
   pending.chain.push_back(pending.draft);
+}
+
+std::size_t Session::SampledLookupSourceEnd() {
+  const std::uint32_t request_start = lookup_.Save().request_start;
+  if (request_start == speculative::PromptLookup<>::kNoState ||
+      request_start > tokens_.size()) {
+    return tokens_.size();
+  }
+  const std::int32_t think_end = model_->ThinkEndToken();
+  if (think_end < 0) {
+    return request_start;
+  }
+  if (think_scan_request_start_ != request_start ||
+      think_scan_pos_ > tokens_.size()) {
+    think_scan_request_start_ = request_start;
+    think_scan_pos_ = request_start;
+    think_close_pos_ = std::numeric_limits<std::size_t>::max();
+  }
+  if (think_close_pos_ == std::numeric_limits<std::size_t>::max()) {
+    for (; think_scan_pos_ < tokens_.size(); ++think_scan_pos_) {
+      if (tokens_[think_scan_pos_] == think_end) {
+        think_close_pos_ = think_scan_pos_;
+        break;
+      }
+    }
+  }
+  if (think_close_pos_ != std::numeric_limits<std::size_t>::max() &&
+      think_close_pos_ > request_start) {
+    return think_close_pos_;
+  }
+  return request_start;
 }
 
 bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
@@ -1754,7 +1793,24 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   // speculative::PromptLookup<>).
   pending->lookup_cap = lookup_.Step(base) ? cap : 0;
   if (pending->lookup_cap != 0) {
-    lookup_.Extend(tokens_, sampled);
+    if (sampled) {
+      // Sampled requests normally index only their starting prompt. Once the
+      // current request closes its `<think>...</think>` block, that reasoning
+      // span is also immutable and frequently contains verbatim code/JSON/text
+      // emitted in the final answer; index strictly before `</think>` while
+      // keeping the live answer excluded.
+      const std::size_t source_end = SampledLookupSourceEnd();
+      const std::uint32_t request_start = lookup_.Save().request_start;
+      if (request_start != speculative::PromptLookup<>::kNoState &&
+          source_end > request_start) {
+        lookup_.Extend(std::span<const std::int32_t>(tokens_).first(source_end),
+                       false);
+      } else {
+        lookup_.Extend(tokens_, true);
+      }
+    } else {
+      lookup_.Extend(tokens_, false);
+    }
   }
   // A session decoding alone may verify a copy wider than the MTP
   // chain (Executor::ForwardWide): the shared projections read their

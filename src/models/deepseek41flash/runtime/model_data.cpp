@@ -2055,6 +2055,10 @@ int ds41_engine_vocab_size(const ds41_engine* e) {
   return e ? ds41_vocab_size(e->vocab) : 0;
 }
 
+int ds41_engine_think_end_token(const ds41_engine* e) {
+  return e ? ds41_vocab_think_end(e->vocab) : -1;
+}
+
 const char* ds41_engine_model_name(const ds41_engine* e) {
   (void)e;
   return DS41_MODEL_SHAPE_NAME;

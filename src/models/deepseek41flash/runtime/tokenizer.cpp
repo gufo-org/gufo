@@ -803,6 +803,10 @@ int ds41_vocab_eos(const ds41_vocab *vocab) {
     return vocab ? vocab->eos_id : -1;
 }
 
+int ds41_vocab_think_end(const ds41_vocab *vocab) {
+    return vocab ? vocab->think_end_id : -1;
+}
+
 bool ds41_vocab_is_stop(const ds41_vocab *vocab, int token) {
     return vocab && token == vocab->eos_id;
 }

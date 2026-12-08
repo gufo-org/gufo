@@ -67,6 +67,7 @@ void ds41_vocab_tokenize_rendered_chat(const ds41_vocab* vocab,
 char* ds41_vocab_token_text(const ds41_vocab* vocab, int token, size_t* length);
 int ds41_vocab_size(const ds41_vocab* vocab);
 int ds41_vocab_eos(const ds41_vocab* vocab);
+int ds41_vocab_think_end(const ds41_vocab* vocab);
 bool ds41_vocab_is_stop(const ds41_vocab* vocab, int token);
 
 void ds41_tokens_push(ds41_tokens* tokens, int token);
