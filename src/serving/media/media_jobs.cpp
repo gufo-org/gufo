@@ -79,7 +79,35 @@ void RemoveScratch(
   }
 }
 
+// Creates `root` and takes its single-server lock.
+bool LockRoot(const std::filesystem::path& root, platform::FileLock* lock,
+              std::string* error) {
+  std::error_code created;
+  std::filesystem::create_directories(root, created);
+  if (created) {
+    *error = "cannot create media job root " + root.string() + ": " +
+             created.message();
+    return false;
+  }
+  bool contended = false;
+  std::string holder;
+  *lock = platform::FileLock::TryAcquireProcessLock(root / ".lock", &contended,
+                                                    &holder);
+  if (lock->valid())
+    return true;
+  *error = contended
+               ? "media job root " + root.string() + " is in use by process " +
+                     holder + "; give each server its own --root"
+               : "cannot lock media job root " + root.string();
+  return false;
+}
+
 }  // namespace
+
+bool CheckMediaJobRoot(const std::filesystem::path& root, std::string* error) {
+  platform::FileLock lock;
+  return LockRoot(root, &lock, error);
+}
 
 std::string_view ToString(MediaJobStatus status) noexcept {
   switch (status) {
@@ -257,27 +285,10 @@ struct MediaJobStore::Impl {
 MediaJobStore::MediaJobStore(MediaJobStoreOptions options)
     : impl_(std::make_unique<Impl>()) {
   impl_->options = std::move(options);
+  if (!LockRoot(impl_->options.root, &impl_->root_lock,
+                &impl_->initialization_error))
+    return;
   std::error_code error;
-  std::filesystem::create_directories(impl_->options.root, error);
-  if (error) {
-    impl_->initialization_error = "cannot create media job root " +
-                                  impl_->options.root.string() + ": " +
-                                  error.message();
-    return;
-  }
-  bool contended = false;
-  std::string holder;
-  impl_->root_lock = platform::FileLock::TryAcquireProcessLock(
-      impl_->options.root / ".lock", &contended, &holder);
-  if (!impl_->root_lock.valid()) {
-    impl_->initialization_error =
-        contended
-            ? "media job root " + impl_->options.root.string() +
-                  " is in use by process " + holder +
-                  "; give each server its own --root"
-            : "cannot lock media job root " + impl_->options.root.string();
-    return;
-  }
   // Jobs are not recovered across restarts: remove what an earlier process
   // left, and only directories this store marked.
   for (const auto& entry :

@@ -112,6 +112,12 @@ std::optional<ServeResult> LaunchMediaServer(ServeLaunchContext& context,
               << " seconds\n";
     return ServeResult{.exit_code = 2};
   }
+  // Refuse a root another server holds before spending minutes loading.
+  if (std::string root_error; !CheckMediaJobRoot(config.root, &root_error)) {
+    std::cerr << "Error enabling the " << subcommand
+              << " service: " << root_error << '\n';
+    return ServeResult{.exit_code = 1};
+  }
   const auto& registry = context.registry();
   const auto& names = config.served_model_names;
   MediaServiceOptions options{

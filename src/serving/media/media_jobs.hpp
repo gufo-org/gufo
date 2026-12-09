@@ -30,6 +30,12 @@ enum class MediaJobStatus : std::uint8_t {
 };
 
 [[nodiscard]] std::string_view ToString(MediaJobStatus status) noexcept;
+
+/// Whether a store could take `root` now: it can be created and no live
+/// store holds it. Launchers call this before loading a model; the store
+/// itself still takes the lock.
+[[nodiscard]] bool CheckMediaJobRoot(const std::filesystem::path& root,
+                                     std::string* error);
 [[nodiscard]] bool IsTerminal(MediaJobStatus status) noexcept;
 
 /// A job as clients see it.

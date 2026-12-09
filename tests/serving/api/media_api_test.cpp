@@ -603,8 +603,15 @@ void TestRootLock() {
   // Startup removes every marked job directory under the root, so a second
   // live store on the same root must refuse to start instead.
   const auto root = TempRoot("root-lock");
+  std::string free_error;
+  Check(gufo::server::CheckMediaJobRoot(root, &free_error),
+        "a free root passes the launch check: " + free_error);
   gufo::server::MediaJobStore first({.root = root});
   Check(first.ready(), "first store starts: " + first.initialization_error());
+  std::string busy;
+  Check(!gufo::server::CheckMediaJobRoot(root, &busy) &&
+            busy.find("in use") != std::string::npos,
+        "launchers see a held root before loading: " + busy);
   gufo::server::MediaJobStore second({.root = root});
   Check(!second.ready() &&
             second.initialization_error().find("in use") != std::string::npos,
