@@ -214,12 +214,20 @@ std::unique_ptr<WeightUpload> WeightUpload::Create(
     shard.size = info.size;
     shard.mapping = region.data;
   }
-  for (auto& slot : s.slots) {
-    if (s.host_allocations.Allocate(&slot.buffer, kChunkBytes + kAlignment) !=
-            hipSuccess ||
-        hipStreamCreateWithFlags(&slot.stream, hipStreamNonBlocking) !=
-            hipSuccess) {
-      s.Fail("weight upload staging allocation failed");
+  for (std::size_t i = 0; i < s.slots.size(); ++i) {
+    auto& slot = s.slots[i];
+    constexpr std::size_t bytes = kChunkBytes + kAlignment;
+    std::string what = "host buffer of " + std::to_string(bytes) + " bytes";
+    auto status = s.host_allocations.Allocate(&slot.buffer, bytes);
+    if (status == hipSuccess) {
+      what = "stream";
+      status = hipStreamCreateWithFlags(&slot.stream, hipStreamNonBlocking);
+    }
+    if (status != hipSuccess) {
+      s.Fail("weight upload staging allocation failed: slot " +
+             std::to_string(i) + " of " + std::to_string(s.slots.size()) +
+             ", " + what + ": " + hipGetErrorName(status) + " (" +
+             hipGetErrorString(status) + ")");
       s.Status(error);
       return nullptr;
     }
