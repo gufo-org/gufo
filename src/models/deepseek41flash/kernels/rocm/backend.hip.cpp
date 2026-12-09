@@ -325,19 +325,18 @@ extern "C" int ds41_gpu_init(void) {
   int dev = 0;
   if (!hip_ok(hipSetDevice(dev), "set device"))
     return 0;
-  int strix_halo = 0;
+  int rdna35 = 0;
   hipDeviceProp_t prop;
   if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
-    /* The tuned routes below were scored on gfx1151 only, so key them on the
-     * driver's architecture string rather than on the compute capability.
-     * gfx1150 (Strix Point) also reports 11.5, and a capability test would
-     * silently enable Strix Halo launch geometry on a 16-CU part. */
-    strix_halo = gufo::hip::IsStrixHalo(prop.gcnArchName);
+    /* Native MMQ runs on both RDNA 3.5 parts and sizes its grids from the
+     * device's CU count; this only selects the device-info initialisation
+     * and the log line. */
+    rdna35 = gufo::hip::IsRdna35(prop.gcnArchName);
     gufo::server::Logger::LogFormatted(gufo::server::LogLevel::kInfo, "ds4",
                                        "backend initialized on %s (%s)",
                                        prop.name, prop.gcnArchName);
   }
-  const bool mmq_ready = strix_halo && ds41_mmq_init(dev) == 0;
+  const bool mmq_ready = rdna35 && ds41_mmq_init(dev) == 0;
   gufo::server::Logger::LogFormatted(gufo::server::LogLevel::kInfo, "ds4",
                                      "native MMQ %s",
                                      mmq_ready ? "enabled" : "unavailable");
