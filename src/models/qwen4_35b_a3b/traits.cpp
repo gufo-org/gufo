@@ -66,12 +66,16 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
 // Several sessions' passes were not measured on Qwen4: Flash-Next's, scaled
 // by the one-row ratio (the drafter's by the drafter's). Priors measured with
 // every draft verified: 12 prompts (English and Korean chat, code, math,
-// translation) x 384 tokens, thinking off, greedy (3,909 drafts) and at
-// temperature 0.7, top-p 0.8, top-k 20 (3,458), smoothed to rise with the
-// bin; bins without data interpolated. At that top-p most sampled positions
-// are a single candidate (the last bin, 79% kept). The long-run rate rule
-// replayed traces of every position's acceptance (6 prompts, greedy) at
-// 95.7 -> 96.8 tokens/s; measured, 95.5 -> 96.7 greedy and 94.4 -> 95.9
+// translation) x 384 tokens, thinking off, greedy (3,909 drafts), smoothed to
+// rise with the bin; bins without data interpolated. The sampled prior is
+// measured at the default sampling (temperature 1, top-k 20, top-p 0.95;
+// 2026-12-09): 12 other prompts, 512 tokens thinking on and 384 off (10,027
+// observed drafts, the kept ones and the first rejected), pooled where a
+// later bin fell below an earlier one. The former prior, measured at
+// temperature 0.7 and top-p 0.8, was 0.34 where 0.50-0.72 are kept and 0.79
+// in the last bin (91% kept), so sampled widths stayed too short. The long-run
+// rate rule replayed traces of every position's acceptance (6 prompts, greedy)
+// at 95.7 -> 96.8 tokens/s; measured, 95.5 -> 96.7 greedy and 94.4 -> 95.9
 // sampled (5 seeds).
 constexpr double kFromFlashNext = 17.52 / 31.6;
 constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
@@ -86,8 +90,8 @@ constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
     .draft_per_session = 0.49,
     .greedy_prior = {0.05, 0.08, 0.08, 0.21, 0.26, 0.35, 0.46, 0.55, 0.66, 0.80,
                      0.84, 0.92, 0.97, 0.994},
-    .sampled_prior = {0.03, 0.03, 0.03, 0.08, 0.18, 0.27, 0.30, 0.34, 0.34,
-                      0.34, 0.45, 0.55, 0.65, 0.79},
+    .sampled_prior = {0.20, 0.20, 0.20, 0.30, 0.33, 0.41, 0.46, 0.50, 0.61,
+                      0.72, 0.81, 0.81, 0.86, 0.91},
     .long_run_rate = true,
 };
 
