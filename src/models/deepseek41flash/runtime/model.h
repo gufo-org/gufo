@@ -165,6 +165,7 @@ gufo::expert_stream::Store* ds41_engine_expert_store(ds41_engine* engine);
  * the sessions. True for a resident engine. */
 bool ds41_engine_fit_expert_cache(ds41_engine* engine);
 int ds41_engine_vocab_size(const ds41_engine* engine);
+int ds41_engine_think_end_token(const ds41_engine* engine);
 const char* ds41_engine_model_name(const ds41_engine* engine);
 
 void ds41_tokens_free(ds41_tokens* tokens);

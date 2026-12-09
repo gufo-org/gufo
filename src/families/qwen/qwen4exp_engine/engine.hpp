@@ -7,6 +7,7 @@
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <gufo/ext/session_mode.hpp>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -120,6 +121,9 @@ public:
   /// Whether the token's text is only spaces and tabs.
   [[nodiscard]] bool IsBlankToken(std::int32_t token) const;
   [[nodiscard]] std::int32_t EosToken() const noexcept;
+  [[nodiscard]] std::int32_t ThinkEndToken() const noexcept {
+    return think_end_token_;
+  }
   [[nodiscard]] bool IsStopToken(std::int32_t token) const noexcept;
   [[nodiscard]] std::uint32_t VocabSize() const noexcept;
   [[nodiscard]] std::uint32_t PrefillCapacity() const noexcept;
@@ -203,6 +207,7 @@ private:
   std::unique_ptr<MtpWeights> mtp_weights_;
   std::unique_ptr<Dflash2> dflash_;
   std::unique_ptr<tokenization::QwenTokenizer> tokenizer_;
+  std::int32_t think_end_token_{-1};
   // Per token: bit 0 line break, bit 1 blank (filled on first use).
   [[nodiscard]] std::uint8_t TokenShape(std::int32_t token) const;
   mutable std::once_flag token_shapes_once_;
@@ -462,6 +467,19 @@ private:
   MtpLengthController draft_length_;
   /// Index of tokens_ for prompt lookup (single-session MTP drafts).
   speculative::PromptLookup<> lookup_;
+  /// Cached position of the first `</think>` committed in the current request
+  /// (at or after `lookup_`'s `request_start`), recomputed lazily from
+  /// `tokens_` so snapshots need no extra state.
+  [[nodiscard]] std::size_t SampledLookupSourceEnd();
+  void ResetThinkCloseCache() noexcept {
+    think_scan_request_start_ = speculative::PromptLookup<>::kNoState;
+    think_scan_pos_ = 0;
+    think_close_pos_ = std::numeric_limits<std::size_t>::max();
+  }
+  std::size_t think_close_pos_{std::numeric_limits<std::size_t>::max()};
+  std::size_t think_scan_pos_{0};
+  std::uint32_t think_scan_request_start_{
+      speculative::PromptLookup<>::kNoState};
   /// Verification rows (anchor included) the next copy-only cycle of a
   /// greedy session decoding alone may use; 0 before the first. A copy
   /// accepted whole at this width doubles it up to max_copy_rows(); any

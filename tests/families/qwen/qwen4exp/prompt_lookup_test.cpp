@@ -397,6 +397,69 @@ void CheckSampledSources() {
       "a new request could not copy the preceding answer");
 }
 
+// Once a sampled thinking request closes its `<think>...</think>` block,
+// promoting the span strictly before `</think>` lets the final answer copy
+// drafted code/text from reasoning while keeping `</think>` and the live
+// answer excluded, and replays identically across snapshot restore.
+void CheckClosedReasoningSources() {
+  constexpr std::int32_t kThinkEnd = 99999;
+  auto committed = Range(1000, 32);  // prompt ending with <think>
+  const std::size_t request_start = committed.size();
+  Lookup sampled;
+  Require(!sampled.Step(request_start), "first step copied");
+
+  // Drafted code inside `<think>...</think>`.
+  const auto draft_code = Range(6000, 48);
+  committed.insert(committed.end(), draft_code.begin(), draft_code.end());
+  // Still inside reasoning: sampled lookup must stay at prompt_only.
+  sampled.Extend(committed, true);
+  Require(sampled.IndexedTokens() == request_start,
+          "open reasoning block leaked into sampled lookup");
+
+  // Close reasoning block with `</think>`, then begin emitting the drafted code
+  // in the final answer.
+  const std::size_t think_close = committed.size();
+  committed.push_back(kThinkEnd);
+  committed.insert(committed.end(), draft_code.begin(),
+                   draft_code.begin() + 23);
+  const std::vector<std::int32_t> tail{6023};
+
+  // Promote `[0 .. think_close)` into the sampled index.
+  sampled.Extend(std::span<const std::int32_t>(committed).first(think_close),
+                 false);
+  Require(sampled.IndexedTokens() == think_close,
+          "closed reasoning span was not indexed up to </think>");
+  const auto match = sampled.Find(committed, tail, Lookup::kSampledMinMatch);
+  Require(match.length == 24 && match.start == request_start + 24 &&
+              committed[match.start] == 6024,
+          "sampled answer could not copy from closed reasoning block");
+  // Available copy must stop strictly before `</think>`.
+  Require(sampled.IndexedTokens() - match.start == 24 &&
+              committed[sampled.IndexedTokens()] == kThinkEnd,
+          "closed reasoning copy crossed </think>");
+
+  // Fresh text generated only after `</think>` must remain unindexed.
+  const auto live_answer = Range(8000, 32);
+  committed.insert(committed.end(), live_answer.begin(), live_answer.end());
+  committed.insert(committed.end(), live_answer.begin(),
+                   live_answer.begin() + 23);
+  sampled.Extend(std::span<const std::int32_t>(committed).first(think_close),
+                 false);
+  Require(sampled.IndexedTokens() == think_close &&
+              sampled.Find(committed, std::vector<std::int32_t>{8023},
+                           Lookup::kSampledMinMatch)
+                      .length == 0,
+          "live sampled answer leaked into closed-reasoning lookup");
+
+  // Restoring a snapshot mid-answer reconstructs the exact same indexed span.
+  Lookup restored;
+  restored.Restore(sampled.Save());
+  restored.Extend(std::span<const std::int32_t>(committed).first(think_close),
+                  false);
+  Require(restored.IndexedTokens() == think_close,
+          "restored sampled lookup lost closed reasoning boundary");
+}
+
 // Structured copy: the prompt lists entries U P1..P6 X_i S <break>; the answer
 // writes T.. Q P1..P6 X_i S E1 E2 <break> per entry (Q differs from U, as a
 // quote fused with the path's first segment does). A copy of the answer's
@@ -504,6 +567,7 @@ int main() {
     CheckFirstStep();
     CheckRequestBoundary();
     CheckSampledSources();
+    CheckClosedReasoningSources();
     CheckNoMatch();
     CheckSplice();
     CheckSpliceLongLine();
