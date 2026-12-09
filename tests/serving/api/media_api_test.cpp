@@ -260,6 +260,12 @@ public:
       *error = "the fake refuses this prompt";
       return false;
     }
+    if (request.video && !request.video->frames.empty() &&
+        request.duration_seconds.value_or(0.0) > 2.5) {
+      *field = "video";
+      *error = "the fake scores at most 2.5 s of video";
+      return false;
+    }
     return true;
   }
   std::uint32_t SampleRate() const override { return 1000; }
@@ -654,7 +660,7 @@ void TestMusicMapping() {
   Check(float_wav.body.size() > 44 && float_wav.body[20] == 3 &&
             float_wav.body[34] == 32,
         "IEEE float format tag and 32-bit samples");
-  Check(fixture.runner->seen->size() == 2, "one generation");
+  Check(fixture.runner->seen->size() == 2, "two generations");
   const auto& seen = fixture.runner->seen->front();
   Check(seen.kind == experimental::AudioGenerationKind::kMusic, "music kind");
   Check(seen.prompt == "indie pop" && seen.lyrics == "[Verse]\nla",
@@ -971,6 +977,22 @@ void TestFoley() {
             seen.video->fps == 4.0,
         "video frames decoded for the runner");
   Check(seen.duration_seconds == 2.0, "exact duration follows the video");
+  // The runner checks a duration taken from the video, too.
+  const auto runner_refused = Post(
+      service, "/v1/audio/sound-effects",
+      R"({"prompt":"wind","video":")" +
+          DataUrl(
+              "video/mp4",
+              FakeVideo(1, 1, 4.0, std::vector<std::uint8_t>(12, 1), false)) +
+          R"("})",
+      true);
+  Check(
+      runner_refused.status == 400 &&
+          Json(runner_refused)
+                  .find("error")
+                  ->member_str("message")
+                  .find("2.5 s") != std::string::npos,
+      "the runner refuses a 3 s video: " + runner_refused.body.substr(0, 200));
   // A duration taken from the video meets the same bound as a requested one.
   const auto long_video = Post(
       service, "/v1/audio/sound-effects",

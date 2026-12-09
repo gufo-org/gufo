@@ -326,7 +326,8 @@ bool RunAudioJob(MediaService& service, AudioJob job, MediaJobContext& context,
       std::string field;
       std::string message;
       if (!experimental::ValidateAudioGenerationRequest(
-              capabilities, job.request, &field, &message)) {
+              capabilities, job.request, &field, &message) ||
+          !runner.ValidateRequest(job.request, &field, &message)) {
         context.SetErrorCode("invalid_input");
         return Fail("the video is " +
                         std::to_string(*job.request.duration_seconds) +

@@ -160,7 +160,9 @@ public:
   /// before the job is queued. Returning false answers HTTP 400; set `field`
   /// to the offending request field when there is one. The host decodes a
   /// video only once the job runs, so here a sent video is an empty
-  /// `request.video` (no frames, fps 0).
+  /// `request.video` (no frames, fps 0). When the host then takes an exact
+  /// duration from the decoded video, it calls this again with the frames
+  /// and that duration; a refusal fails the job with `invalid_input`.
   [[nodiscard]] virtual bool ValidateRequest(
       const AudioGenerationRequest& request, std::string* field,
       std::string* error) const {
