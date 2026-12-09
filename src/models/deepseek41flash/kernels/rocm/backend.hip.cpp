@@ -16,6 +16,7 @@
 #include "mmq/ds41_mmq.h"
 #include "resident_api.h"
 #include <gufo/ext/host.hpp>
+#include <gufo/ext/experimental/arch.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/platform/os_info.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
@@ -324,15 +325,19 @@ extern "C" int ds41_gpu_init(void) {
   int dev = 0;
   if (!hip_ok(hipSetDevice(dev), "set device"))
     return 0;
-  int gfx1151 = 0;
+  int strix_halo = 0;
   hipDeviceProp_t prop;
   if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
-    gfx1151 = prop.major == 11 && prop.minor == 5;
+    /* The tuned routes below were scored on gfx1151 only, so key them on the
+     * driver's architecture string rather than on the compute capability.
+     * gfx1150 (Strix Point) also reports 11.5, and a capability test would
+     * silently enable Strix Halo launch geometry on a 16-CU part. */
+    strix_halo = gufo::hip::IsStrixHalo(prop.gcnArchName);
     gufo::server::Logger::LogFormatted(gufo::server::LogLevel::kInfo, "ds4",
-                                       "backend initialized on %s (sm_%d%d)",
-                                       prop.name, prop.major, prop.minor);
+                                       "backend initialized on %s (%s)",
+                                       prop.name, prop.gcnArchName);
   }
-  const bool mmq_ready = gfx1151 && ds41_mmq_init(dev) == 0;
+  const bool mmq_ready = strix_halo && ds41_mmq_init(dev) == 0;
   gufo::server::Logger::LogFormatted(gufo::server::LogLevel::kInfo, "ds4",
                                      "native MMQ %s",
                                      mmq_ready ? "enabled" : "unavailable");
