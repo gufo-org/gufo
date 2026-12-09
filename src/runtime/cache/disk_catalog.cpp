@@ -420,10 +420,12 @@ struct DiskCatalog::Impl {
       return;
     auto& references = bucket->second.checkpoints;
     auto& charges = bucket->second.charges;
+    // Released last, after an emptied bucket frees the arrays below.
+    ResourceCharge released;
     if (auto it = std::ranges::lower_bound(references, id);
         it != references.end() && *it == id) {
       const auto was = references.size();
-      auto charge = std::move(charges.back());
+      released = std::move(charges.back());
       charges.pop_back();
       references.erase(it);
       metadata_bytes -= kReferenceBytes;
