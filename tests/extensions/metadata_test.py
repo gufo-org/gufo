@@ -262,13 +262,22 @@ class ConfigureTests(unittest.TestCase):
             current[0]["api_version"] = f">= {major}.{minor}.{floor}"
             with self.subTest(accepted_api=current[0]["api_version"]):
                 self.configure(current)
+        current = copy.deepcopy(BASE)
+        current[0]["api_version"] = f">= {major}.{minor}.0, < {major}.{minor}.{revision + 1}"
+        with self.subTest(accepted_api=current[0]["api_version"]):
+            self.configure(current)
         self.invalid(lambda m: m[0].update(depends=["absent"]), "missing dependency absent")
         self.invalid(lambda m: m[2].update(depends=["alpha"]), "cyclic dependency")
         self.invalid(lambda m: m[2].update(platforms=["linux"]), "unsatisfiable dependency platforms")
         for api in (f">= {major}.{minor + 1}.0", f">= {major}.{minor}.{revision + 1}",
-                    f">= {major + 1}.0.0", "0.1", ">= 0.01.0"):
+                    f">= {major + 1}.0.0", f">= {major}.{minor}.0, < {major}.{minor}.{revision}",
+                    "0.1", ">= 0.01.0"):
             with self.subTest(api=api):
                 self.invalid(lambda m: m[0].update(api_version=api), "API" if api.startswith(">= ") else "api_version")
+        for api in (f">= {major}.{minor}.0, < {major}.{minor + 1}.0", f">= {major}.{minor}.1, < {major}.{minor}.1",
+                    f">= {major}.{minor}.0, <{major}.{minor}.9", f">= {major}.{minor}.0, <= {major}.{minor}.9"):
+            with self.subTest(api=api):
+                self.invalid(lambda m: m[0].update(api_version=api), "api_version")
 
     def test_target_conditions(self):
         self.invalid(lambda m: m[0]["targets"]["alpha_hip"].update(requires=["unknown"]), "unknown target condition")

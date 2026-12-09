@@ -79,7 +79,7 @@ anything:
 
 - `name` and `version`: your extension's identity and version.
 - `api_version`: the lowest [extension API](extension-api.md#versions) you need,
-  such as `">= 0.1.12"`.
+  such as `">= 0.1.12"`, or `">= 0.1.12, < 0.1.20"` to exclude later revisions.
 - `registration_target` and `entry`: the library and function that register
   the extension.
 - `providers`: each provider's ID, capability, keys, model IDs, library

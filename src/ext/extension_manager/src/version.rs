@@ -45,18 +45,26 @@ pub fn newer(candidate: &[u8], installed: &[u8]) -> bool {
     parse(candidate) > parse(installed)
 }
 
-/// `">= MAJOR.MINOR.REVISION"` against the host's API version: the same
-/// series, at most the host's revision.
+/// `">= MAJOR.MINOR.REVISION"`, optionally followed by
+/// `", < MAJOR.MINOR.REVISION"`, against the host's API version: the same
+/// series, at most the host's revision and, when bounded, above it. A bound
+/// outside the floor's series, or not above the floor, never matches.
 pub fn compatible(requirement: &[u8], host: &[u8]) -> bool {
     let Some(requested) = requirement.strip_prefix(b">= ") else {
         return false;
     };
-    let requested = parse(requested);
+    const BOUND: &[u8] = b", < ";
+    let (floor, bound) = match requested.windows(BOUND.len()).position(|w| w == BOUND) {
+        Some(at) => (&requested[..at], Some(parse(&requested[at + BOUND.len()..]))),
+        None => (requested, None),
+    };
+    let floor = parse(floor);
     let host = parse(host);
-    requested.major >= 0
-        && requested.major == host.major
-        && requested.minor == host.minor
-        && requested.revision <= host.revision
+    let same_series = |v: Version| v.major >= 0 && v.major == floor.major && v.minor == floor.minor;
+    same_series(floor)
+        && same_series(host)
+        && floor.revision <= host.revision
+        && bound.is_none_or(|bound| same_series(bound) && host.revision < bound.revision)
 }
 
 #[cfg(test)]
@@ -121,5 +129,29 @@ mod tests {
         assert!(!compatible(b">= 0.3", host));
         assert!(compatible(b">= 00.03.00", host));
         assert!(!compatible(b">= x", b"x"), "a malformed requirement never matches");
+    }
+
+    #[test]
+    fn compatible_below_an_upper_bound() {
+        let host = b"0.3.2";
+        assert!(compatible(b">= 0.3.0, < 0.3.3", host));
+        assert!(compatible(b">= 0.3.2, < 0.3.9", host));
+        assert!(!compatible(b">= 0.3.0, < 0.3.2", host), "the bound is exclusive");
+        assert!(!compatible(b">= 0.3.0, < 0.3.1", host));
+        assert!(!compatible(b">= 0.3.3, < 0.3.9", host));
+        assert!(!compatible(b">= 0.3.0, < 0.4.0", host), "a bound outside the series");
+        assert!(!compatible(b">= 0.3.0, < 1.3.9", host));
+        assert!(!compatible(b">= 0.3.2, < 0.3.2", b"0.3.2"));
+        for malformed in [
+            &b">= 0.3.0, <0.3.9"[..],
+            b">= 0.3.0,< 0.3.9",
+            b">= 0.3.0, <= 0.3.9",
+            b">= 0.3.0, < 0.3",
+            b">= 0.3.0, < 0.3.9, < 0.3.9",
+            b">= 0.3.0, < ",
+            b">= 0.3.0 < 0.3.9",
+        ] {
+            assert!(!compatible(malformed, host), "{malformed:?}");
+        }
     }
 }

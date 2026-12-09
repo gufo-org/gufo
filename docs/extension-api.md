@@ -14,7 +14,8 @@ prints the exact version.
 - A **revision** only adds things. An extension built for 0.2.10 builds against
   any later 0.2 revision.
 - A **minor** bump may break extensions. The minor in your `api_version` must
-  equal the host's, so `">= 0.1.12"` doesn't build against 0.2.
+  equal the host's, so `">= 0.1.12"` doesn't build against 0.2. An optional
+  exclusive bound in that series, `">= 0.1.12, < 0.1.20"`, refuses later hosts.
 - Headers under `include/gufo/ext/experimental/` and `families/`, and what only
   they include, carry no promise and change without a record; check them when
   you update. Family headers reach no model and models no other model; a model
