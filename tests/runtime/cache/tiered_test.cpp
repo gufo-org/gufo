@@ -1653,9 +1653,9 @@ struct OracleCheckpoint {
 };
 using OracleModel = std::map<std::uint64_t, OracleCheckpoint>;
 // Verbatim copy of DiskCatalog's token-list ranking (Below, branch counting
-// and Order) as #1471 left it, over the model. Clocks and unique payload
-// bytes come from the catalog's records; they read no tokens. Returns the
-// records with the model's validity and the oracle's branch and order.
+// and Order) as #1471 and #1828 left it, over the model. Clocks and unique
+// payload bytes come from the catalog's records; they read no tokens. Returns
+// the records with the model's validity and the oracle's branch and order.
 bool OracleBelow(const OracleCheckpoint& a, const OracleCheckpoint& b) {
   return a.digest == b.digest &&
          (a.input == b.input || a.lineage == b.lineage) &&
@@ -1696,8 +1696,10 @@ std::vector<DiskCatalogRankForTesting> OracleRank(
     const auto& manifest = *checkpoints[i];
     auto recency = record.used;
     bool reused = record.reused_at && admitted - *record.reused_at < turnover;
-    bool covered = false, rooted = false,
-         fork = manifest.purpose == CheckpointPurpose::kLearned;
+    const bool deep = manifest.tokens.size() >= 8192;
+    const bool learned = manifest.purpose == CheckpointPurpose::kLearned;
+    std::size_t fresh_deep = 0;
+    bool covered = false, rooted = false, fork = learned;
     std::optional<Token> next;
     std::size_t newer = 0;
     for (std::size_t j = 0; j < ranks.size(); ++j) {
@@ -1714,6 +1716,9 @@ std::vector<DiskCatalogRankForTesting> OracleRank(
       if (!OracleBelow(manifest, peer_manifest))
         continue;
       covered = true;
+      fresh_deep += peer_manifest.lineage == manifest.lineage &&
+                    peer_manifest.purpose != CheckpointPurpose::kLearned &&
+                    !peer.reused_at && peer_manifest.tokens.size() >= 8192;
       recency = std::max(recency, peer.used);
       reused |= peer.reused_at && admitted - *peer.reused_at < turnover;
       const auto token = peer_manifest.tokens[manifest.tokens.size()];
@@ -1725,9 +1730,12 @@ std::vector<DiskCatalogRankForTesting> OracleRank(
     const bool superseded = manifest.purpose == CheckpointPurpose::kGenerated &&
                             !fork && newer >= 3;
     const bool shared = fork || (covered && !rooted);
+    const bool fresh =
+        deep && !record.reused_at && (learned || fresh_deep < 3);
     record.order = {
         superseded ? 0U
         : reused   ? 2U
+        : fresh    ? 2U
                    : 1U,
         superseded ? 0 : recency,
         shared    ? 2U
@@ -2116,6 +2124,23 @@ void EvictionOrderMatchesTokenOracle(DiskTokenStorage storage) {
   // Some full-ledger retirement left an unmerged node; later erasures and
   // the live frontiers' own leave the index as registration left it.
   assert(s.unmerged > 0);
+  // A deep conversation on the emptied store: its shallowest rung has three
+  // unreused deep successors past a learned branch point and is demoted to
+  // the ordinary tier; the branch point and the newer rungs keep the reused
+  // tier as fresh publications.
+  std::vector<Token> deep(8192);
+  std::iota(deep.begin(), deep.end(), Token{1});
+  std::vector<std::uint64_t> deep_ids;
+  for (int i = 0; i < 5; ++i) {
+    deep.push_back(static_cast<Token>(60000 + i));
+    deep_ids.push_back(
+        s.Publish({deep, 16, {4}, 42, i == 1 ? P::kLearned : P::kPrompt}));
+  }
+  for (const auto& rank : s.Check())
+    assert(rank.order[0] == (rank.id == deep_ids[0] ? 1U : 2U));
+  while (!s.model.empty())
+    s.Evict();
+  assert(s.catalog->Size() == 0 && s.catalog->MetadataBytes() == 0);
   for (const auto& frontier : s.live)
     s.index->Erase(frontier.entry);
   assert(s.index->MetadataBytes() == s.index_baseline);
