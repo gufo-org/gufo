@@ -407,6 +407,40 @@ int main(int argc, char** argv) {
     assert(stalled_result.codes == whole_result.codes);
     assert(stalled_pcm.size() == whole_pcm.size());
 
+    // Live requests leave one slot for the rest: eight that stall cannot
+    // hold back a regular request, and each still speaks the whole text.
+    {
+      constexpr std::size_t kLive = 8;
+      std::vector<tts::SynthesisResult> live_results(kLive);
+      std::vector<std::vector<float>> live_pcm(kLive);
+      std::vector<std::string> live_errors(kLive);
+      std::vector<Clock::time_point> live_end(kLive);
+      std::array<bool, kLive> live_ok{};
+      std::vector<std::thread> threads;
+      for (std::size_t i = 0; i < kLive; ++i) {
+        threads.emplace_back([&, i] {
+          live_ok[i] =
+              run(stalled, &live_pcm[i], &live_results[i], &live_errors[i]);
+          live_end[i] = Clock::now();
+        });
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      tts::SynthesisResult reserved_result;
+      std::string reserved_error;
+      tts::SynthesisRequest reserved = batch_reqs[1];
+      reserved.on_audio = {};
+      assert(
+          runtime->Generate(reserved, {}, &reserved_result, &reserved_error));
+      const auto reserved_end = Clock::now();
+      for (auto& thread : threads)
+        thread.join();
+      assert(reserved_result.codes == c1_refs[1].codes);
+      for (std::size_t i = 0; i < kLive; ++i) {
+        assert(live_ok[i] && live_results[i].codes == whole_result.codes);
+        assert(reserved_end < live_end[i]);
+      }
+    }
+
     // A cancelled text input ends the request.
     tts::SynthesisRequest cancelled_live = live;
     cancelled_live.next_text = [](std::string* chunk,

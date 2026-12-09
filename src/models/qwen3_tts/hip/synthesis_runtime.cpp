@@ -118,8 +118,9 @@ public:
       : request_(request), pending_(request.text), text_(request.text) {}
 
   /// Waits at most `wait` for text and appends the text that can no longer
-  /// change tokens to `stable`. `received` reports whether text other than
-  /// whitespace, or the end, arrived.
+  /// change tokens to `stable`. `received` reports progress: a stable piece,
+  /// the end, or other than whitespace while little text is held back (a
+  /// word still arriving), but not an unbounded run without a cut.
   [[nodiscard]] bool Poll(std::chrono::milliseconds wait, std::string* stable,
                           bool* received, std::string* error) {
     *received = false;
@@ -153,6 +154,8 @@ public:
         ended_ ? pending_.size() : StableTextPrefix(pending_);
     stable->append(pending_, 0, length);
     pending_.erase(0, length);
+    *received = (*received && pending_.size() <= kMaximumHeldBytes) ||
+                length != 0 || ended_;
     return true;
   }
 
@@ -166,6 +169,8 @@ public:
 
 private:
   static constexpr std::size_t kMaximumChunksPerPoll = 64;
+  /// A word longer than this does not count as progress while it arrives.
+  static constexpr std::size_t kMaximumHeldBytes = 64;
   const SynthesisRequest& request_;
   std::string pending_;
   std::string text_;
@@ -300,7 +305,7 @@ private:
         return false;
       }
     }
-    // Every live token is projected alone (see AppendTextRows), so the
+    // Every live token is projected alone (see ProjectTextRow), so the
     // prompt takes just the first and the audio does not depend on which
     // tokens arrived together.
     const auto text_begin =
@@ -314,24 +319,20 @@ private:
     return true;
   }
 
-  /// Appends one projected text embedding row per token. Each token is
-  /// projected alone: the projection's rows depend on how many are computed
-  /// together, and live text arrives in arbitrary groups.
-  [[nodiscard]] bool AppendTextRows(std::span<const std::uint32_t> ids,
-                                    std::size_t hidden,
-                                    std::deque<std::vector<float>>* rows,
+  /// Projects one live text token into its embedding row. Each token is
+  /// projected alone, when its frame needs it: the projection's rows depend
+  /// on how many are computed together, live text arrives in arbitrary
+  /// groups, and a burst of text must not stall the batch.
+  [[nodiscard]] bool ProjectTextRow(std::uint32_t id, std::size_t hidden,
+                                    std::vector<float>* row,
                                     std::string* error) {
-    for (std::size_t token = 0; token < ids.size(); ++token) {
-      std::vector<float> projected;
-      if (!talker_hip_->ProjectTextTokens(ids.subspan(token, 1), &projected,
-                                          error)) {
-        return false;
-      }
-      if (projected.size() != hidden) {
-        SetError(error, "Qwen3-TTS text projection has the wrong shape");
-        return false;
-      }
-      rows->push_back(std::move(projected));
+    if (!talker_hip_->ProjectTextTokens(std::span<const std::uint32_t>(&id, 1),
+                                        row, error)) {
+      return false;
+    }
+    if (row->size() != hidden) {
+      SetError(error, "Qwen3-TTS text projection has the wrong shape");
+      return false;
     }
     return true;
   }
@@ -830,7 +831,7 @@ private:
     // Live text: projected rows not yet fed, whether the text ended (tts_eos
     // follows the rows) and whether tts_eos was fed.
     bool dual_track{false};
-    std::deque<std::vector<float>> text_rows;
+    std::deque<std::uint32_t> text_tokens;
     bool text_eos_queued{false};
     bool text_eos_fed{false};
     std::vector<float> text_row;
@@ -845,7 +846,7 @@ private:
   /// tts_eos once the text ends, then tts_pad.
   [[nodiscard]] TextRow NextTextRow(ActiveSlot& slot, std::size_t hidden,
                                     std::string* error) {
-    if (slot.text_rows.empty() && !slot.text_eos_queued) {
+    if (slot.text_tokens.empty() && !slot.text_eos_queued) {
       std::vector<std::uint32_t> ids;
       bool end = false;
       {
@@ -853,14 +854,15 @@ private:
         ids.swap(slot.job->text_ids);
         end = slot.job->text_end;
       }
-      if (!AppendTextRows(ids, hidden, &slot.text_rows, error)) {
-        return TextRow::kFailed;
-      }
+      slot.text_tokens.insert(slot.text_tokens.end(), ids.begin(), ids.end());
       slot.text_eos_queued = end;
     }
-    if (!slot.text_rows.empty()) {
-      slot.text_row = std::move(slot.text_rows.front());
-      slot.text_rows.pop_front();
+    if (!slot.text_tokens.empty()) {
+      if (!ProjectTextRow(slot.text_tokens.front(), hidden, &slot.text_row,
+                          error)) {
+        return TextRow::kFailed;
+      }
+      slot.text_tokens.pop_front();
       return TextRow::kReady;
     }
     if (slot.text_eos_queued) {
@@ -931,7 +933,7 @@ private:
           if (!request.on_audio(std::span<const float>(samples))) {
             caller_stream_error = "Qwen3-TTS audio stream cancelled";
             job->stream_aborted.store(true, std::memory_order_release);
-            queue_cv_.notify_one();
+            NotifyTextEvent();
             break;
           }
           result->sample_count += samples.size();
@@ -1012,6 +1014,13 @@ private:
       *result = {};
       return false;
     }
+    if (job->ok && feed != nullptr && text_error.empty()) {
+      // IDs the worker never took were never spoken.
+      std::lock_guard<std::mutex> lock(job->mutex);
+      if (!job->text_ids.empty()) {
+        text_error = kTextUnspokenError;
+      }
+    }
     if (job->ok && text_open && text_error.empty()) {
       // The speech ended (EOS or max_new_tokens) while text was open: text
       // already sent but not spoken fails instead of being dropped.
@@ -1023,13 +1032,8 @@ private:
            feed->holds_text())) {
         text_error = kTextUnspokenError;
       }
-      if (!text_error.empty()) {
-        SetError(error, text_error);
-        *result = {};
-        return false;
-      }
     }
-    if (!text_error.empty() && !job->ok) {
+    if (!text_error.empty()) {
       SetError(error, text_error);
       *result = {};
       return false;
@@ -1092,7 +1096,7 @@ private:
     if (slot.dual_track && !slot.text_eos_fed) {
       // The speech ended (EOS or max_new_tokens) before live text it already
       // has: fail instead of dropping that text.
-      bool dropped = !slot.text_rows.empty();
+      bool dropped = !slot.text_tokens.empty();
       if (!dropped) {
         std::lock_guard<std::mutex> lock(slot.job->mutex);
         dropped = !slot.job->text_ids.empty();
@@ -1201,6 +1205,39 @@ private:
     // but sit out of every batch, so they never hold back the others.
     std::vector<ActiveSlot> waiting;
     std::uint64_t seen_text_events = 0;
+    // Live jobs can hold a slot for as long as their text keeps coming, so
+    // they leave one for the rest: a slow client never blocks every request.
+    const std::size_t max_live = max_slots > 1 ? max_slots - 1 : max_slots;
+    // Takes the queued jobs that fit, in order, skipping live jobs while the
+    // live share is full. Call with `queue_mutex_` held.
+    const auto admit = [&](std::deque<std::shared_ptr<BatchJob>>* admitted,
+                           bool dry_run) {
+      std::size_t live = waiting.size();
+      for (const ActiveSlot& slot : active) {
+        live += slot.dual_track ? 1 : 0;
+      }
+      std::size_t used = active.size() + waiting.size();
+      bool any = false;
+      for (auto it = pending_jobs_.begin();
+           it != pending_jobs_.end() && used < max_slots;) {
+        if ((*it)->tokens.dual_track) {
+          if (live >= max_live) {
+            ++it;
+            continue;
+          }
+          ++live;
+        }
+        ++used;
+        any = true;
+        if (dry_run) {
+          ++it;
+          continue;
+        }
+        admitted->push_back(std::move(*it));
+        it = pending_jobs_.erase(it);
+      }
+      return any;
+    };
 
     const std::size_t vocab_size = talker_hip_->TalkerVocabSize();
     const std::size_t hidden_size = talker_hip_->TalkerHiddenSize();
@@ -1257,17 +1294,13 @@ private:
           // Every slot waits for text: sleep until some arrives, a job is
           // queued or cancelled, or the next stall check is due.
           queue_cv_.wait_for(lock, kTextPollWait * 10, [&] {
-            return stopping_ || !pending_jobs_.empty() ||
+            return stopping_ || admit(nullptr, /*dry_run=*/true) ||
                    text_events_ != seen_text_events;
           });
         }
         seen_text_events = text_events_;
         stopping = stopping_;
-        while (active.size() + waiting.size() + admitted.size() < max_slots &&
-               !pending_jobs_.empty()) {
-          admitted.push_back(std::move(pending_jobs_.front()));
-          pending_jobs_.pop_front();
-        }
+        admit(&admitted, /*dry_run=*/false);
       }
       std::erase_if(*owned, [](const std::shared_ptr<BatchJob>& job) {
         std::lock_guard<std::mutex> lock(job->mutex);
@@ -1485,7 +1518,11 @@ private:
           if (row == TextRow::kWaiting) {
             slot.pending_frame = std::move(frame);
             slot.waiting_since = std::chrono::steady_clock::now();
-            slot.job->wants_text.store(true, std::memory_order_release);
+            {
+              // Under the mutex, so the caller cannot miss the wakeup.
+              std::lock_guard<std::mutex> lock(slot.job->mutex);
+              slot.job->wants_text.store(true, std::memory_order_release);
+            }
             slot.job->cv.notify_one();
             waiting.push_back(std::move(slot));
             continue;
