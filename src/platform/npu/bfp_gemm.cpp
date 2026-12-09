@@ -639,6 +639,10 @@ struct BfpGemm::Impl {
       int col, tile, r0, r1;
     };
     std::vector<Item> items;
+    // Where a buffer takes one sync at a time: byte offset and size of the
+    // rows to invalidate. A tile that starts where the one before ends joins
+    // its range, so full tiles, which lie end to end, take one call.
+    std::vector<std::pair<std::size_t, std::size_t>> used;
     // The bf16 offset of row `row` of a job's tile; a row has 128 outputs.
     const auto offset = [&](const Job& j, int col, int tile, int row) {
       return j.c_words * 2 +
@@ -659,13 +663,20 @@ struct BfpGemm::Impl {
           if (n0 >= resolved[src.call].n)
             continue;
           const int rows = src.nr;
-          if constexpr (!Buffer::kConcurrentSync)
-            lane.c.FromDevice(offset(j, col, t, 0) * 2,
-                              std::size_t(rows) * 256);
+          if constexpr (!Buffer::kConcurrentSync) {
+            const std::size_t at = offset(j, col, t, 0) * 2,
+                              bytes = std::size_t(rows) * 256;
+            if (!used.empty() && used.back().first + used.back().second == at)
+              used.back().second += bytes;
+            else
+              used.emplace_back(at, bytes);
+          }
           for (int r0 = 0; r0 < rows; r0 += 64)
             items.push_back({&j, col, t, r0, std::min(rows, r0 + 64)});
         }
     }
+    for (const auto& [at, bytes] : used)
+      lane.c.FromDevice(at, bytes);
     const auto* base = reinterpret_cast<const std::uint16_t*>(lane.c.data());
     std::mutex error_mutex;
     std::exception_ptr error;  // the pool's workers must not throw
