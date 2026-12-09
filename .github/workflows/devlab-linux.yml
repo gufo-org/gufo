@@ -367,7 +367,7 @@ jobs:
           if [[ -n "$rocminfo_bin" ]]; then
             "$rocminfo_bin" > "$RUNNER_TEMP/devlab-rocminfo.txt"
             cat "$RUNNER_TEMP/devlab-rocminfo.txt"
-            arch=$(grep -Eo 'Name:[[:space:]]+gfx115[01]([[:space:]]|$)' "$RUNNER_TEMP/devlab-rocminfo.txt" | head -1 | awk '{print $2}')
+            arch=$(grep -Eo 'Name:[[:space:]]+gfx115[01]([[:space:]]|$)' "$RUNNER_TEMP/devlab-rocminfo.txt" | head -1 | awk '{print $2}' || true)
             if [[ -z "$arch" ]]; then
               echo "::error::ROCm did not enumerate an RDNA 3.5 agent (gfx1151 or gfx1150)."
               exit 1
