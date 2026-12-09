@@ -624,6 +624,15 @@ void TestUnreadableRootEntry() {
   const auto root = TempRoot("root-unreadable");
   std::filesystem::create_directories(root / "locked");
   std::filesystem::permissions(root / "locked", std::filesystem::perms::none);
+  // Root, and Windows, can still look inside: nothing to check there.
+  std::error_code unreadable;
+  std::filesystem::directory_iterator probe(root / "locked", unreadable);
+  if (!unreadable) {
+    std::filesystem::permissions(root / "locked",
+                                 std::filesystem::perms::owner_all);
+    std::cout << "media_api_test: unreadable entry not enforced; skipped\n";
+    return;
+  }
   bool ready = false;
   std::string message;
   try {

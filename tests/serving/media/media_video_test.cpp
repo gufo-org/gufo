@@ -139,7 +139,7 @@ int main() {
                    &error) &&
             clip.frames == 10,
         "audio length does not count as video length: " + error);
-  // Matroska reports the longest track as the video stream's duration.
+  // Matroska has no stream duration; its file duration is the longest track.
   const auto long_audio_mkv = root / "long-audio.mkv";
   Check(Run(ffmpeg, {"-v", "error", "-y", "-i", long_audio.string(), "-c",
                      "copy", long_audio_mkv.string()}),
