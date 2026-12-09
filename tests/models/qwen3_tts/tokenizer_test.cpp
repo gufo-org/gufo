@@ -31,6 +31,15 @@ void Check(bool condition, const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Needs no model. Unspaced text still starts early: a cut before
+  // punctuation that follows a letter.
+  Check(gufo::models::qwen3_tts::StableTextPrefix("\u4f60\u597d\uff0c\u4e16") ==
+            6,
+        "CJK punctuation does not start a stable piece");
+  Check(gufo::models::qwen3_tts::StableTextPrefix("hello") == 0 &&
+            gufo::models::qwen3_tts::StableTextPrefix("hi there") == 2 &&
+            gufo::models::qwen3_tts::StableTextPrefix("hi\nthere") == 0,
+        "stable prefix cuts only before a space after text");
   const std::filesystem::path model_root =
       argc > 1 ? argv[1]
                : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
@@ -127,14 +136,6 @@ int main(int argc, char** argv) {
     }
     check_pieces(bytes);
   }
-  // Unspaced text still starts early: a cut before punctuation after a letter.
-  Check(gufo::models::qwen3_tts::StableTextPrefix("\u4f60\u597d\uff0c\u4e16") ==
-            6,
-        "CJK punctuation does not start a stable piece");
-  Check(gufo::models::qwen3_tts::StableTextPrefix("hello") == 0 &&
-            gufo::models::qwen3_tts::StableTextPrefix("hi there") == 2 &&
-            gufo::models::qwen3_tts::StableTextPrefix("hi\nthere") == 0,
-        "stable prefix cuts only before a space after text");
   std::cout << "PASS qwen3_tts_tokenizer_test live_cases=" << live_cases
             << '\n';
   std::cout << "PASS qwen3_tts_tokenizer_test tokens=" << ids.size() << '\n';
