@@ -929,6 +929,7 @@ private:
     std::string caller_stream_error;
     std::string text_error;
     bool text_open = feed != nullptr && !feed->ended();
+    auto last_text = std::chrono::steady_clock::now();
     for (;;) {
       std::deque<std::vector<float>> chunks;
       bool finished = false;
@@ -977,10 +978,26 @@ private:
           text_open = !feed->ended();
           NotifyTextEvent();
         }
+        const auto now = std::chrono::steady_clock::now();
         if (received) {
-          job->text_seen.store(
-              std::chrono::steady_clock::now().time_since_epoch().count(),
-              std::memory_order_release);
+          last_text = now;
+          job->text_seen.store(now.time_since_epoch().count(),
+                               std::memory_order_release);
+        } else if (now - last_text >= kTextStallTimeout) {
+          // A queued live job has no slot to time it out.
+          bool dequeued = false;
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            const auto queued =
+                std::find(pending_jobs_.begin(), pending_jobs_.end(), job);
+            if (queued != pending_jobs_.end()) {
+              pending_jobs_.erase(queued);
+              dequeued = true;
+            }
+          }
+          if (dequeued) {
+            job->FinishError(std::string(kTextStalledError));
+          }
         }
       }
       if (!finished &&
