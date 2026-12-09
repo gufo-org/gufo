@@ -255,11 +255,13 @@ impl Session {
                 r#"{{"type":"audio.start","utterance_index":{utterance},"sentence_index":0,"sentence_text":"","format":{format},"sample_rate":{}}}"#,
                 self.service.sample_rate
             );
+            // Started first, so a refused start sends only the error; no
+            // audio comes before the first text is pushed.
+            checked(host.dual_track_start(&body))?;
+            self.dual_track_active = true;
             if !host.send_text(&start) {
                 return Err(Stop::Close(FAILED));
             }
-            checked(host.dual_track_start(&body))?;
-            self.dual_track_active = true;
             self.sentence = 1;
             let initial = std::mem::take(&mut self.dual_track_pending);
             return checked(host.dual_track_push(&initial));

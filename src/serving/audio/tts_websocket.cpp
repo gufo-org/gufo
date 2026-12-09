@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "gufo/ext/tts.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
@@ -92,13 +93,19 @@ struct Host {
   std::mutex send_mutex{};
   std::shared_ptr<DualTrackQueue> dual_queue{};
   std::thread dual_worker{};
+  // Set while the session ends the utterance itself, whose failure it does
+  // not report.
+  std::atomic<bool> dual_stopping{false};
   std::atomic<bool> dual_failed{false};
+  // Set when the live utterance's speech ended without an error.
+  std::atomic<bool> dual_done{false};
   std::mutex dual_error_mutex{};
   std::string dual_error{};
 
   ~Host() { StopDualTrack(); }
 
   void StopDualTrack() {
+    dual_stopping.store(true, std::memory_order_release);
     if (dual_queue)
       dual_queue->Cancel();
     if (dual_worker.joinable())
@@ -114,6 +121,19 @@ struct Host {
   bool SendBinary(std::string_view bytes) {
     std::lock_guard<std::mutex> lock(send_mutex);
     return socket.SendBinary(bytes);
+  }
+
+  // Reports a failed live utterance at once, as the session would on its
+  // next call, and closes the socket, which ends the session's wait for a
+  // message. The session's own report then finds the socket closed.
+  void ReportDualFailure(const std::string& message) {
+    if (dual_stopping.load(std::memory_order_acquire) || socket.cancelled())
+      return;
+    json::Value event = json::Value::object();
+    event["type"] = "error";
+    event["message"] = message;
+    (void)SendText(event.dump());
+    socket.Close(1011);
   }
 
   std::string TakeDualError() {
@@ -229,6 +249,8 @@ GufoSpeechStreamHost Callbacks(Host* host) {
              GufoSpeechBytesFn on_error, void* error_ctx) noexcept {
             return Run(c, on_error, error_ctx, [&](Host& host) {
               host.StopDualTrack();
+              host.dual_stopping.store(false, std::memory_order_release);
+              host.dual_done.store(false, std::memory_order_release);
               ext::SynthesisRequest synthesis;
               if (auto rejection = DecodeAudioTtsRequest(
                       Speech(host, body, len), host.service, &synthesis)) {
@@ -243,59 +265,67 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                 std::lock_guard<std::mutex> lock(host.dual_error_mutex);
                 host.dual_error.clear();
               }
-              host.dual_worker = std::thread(
-                  [&host, queue, synthesis = std::move(synthesis)]() mutable {
-                    bool disconnected = false;
-                    bool invalid_audio = false;
-                    synthesis.next_text = [&host, queue](
-                                              std::string* chunk,
-                                              std::chrono::milliseconds wait) {
-                      if (host.socket.cancelled())
-                        return ext::TtsTextInput::kCancelled;
-                      return queue->Pull(chunk, wait);
-                    };
-                    synthesis.on_audio = [&](std::span<const float> chunk) {
-                      if (host.socket.cancelled())
-                        return false;
-                      const std::string bytes = EncodePcm16(chunk);
-                      if (!chunk.empty() && bytes.empty()) {
-                        invalid_audio = true;
-                        return false;
-                      }
-                      if (!host.SendBinary(bytes)) {
-                        disconnected = true;
-                        return false;
-                      }
-                      return true;
-                    };
-                    const auto check_cancel = [&] {
-                      return disconnected || invalid_audio ||
-                             host.socket.cancelled();
-                    };
-                    ext::SynthesisResult result;
-                    std::string error;
-                    bool ok = false;
-                    // An exception must not leave this thread.
-                    try {
-                      ok = host.service.Synthesize(synthesis, check_cancel,
-                                                   &result, &error);
-                    } catch (const std::exception& exception) {
-                      error = exception.what();
-                    } catch (...) {
-                      error.clear();
+              host.dual_worker = std::thread([&host, queue,
+                                              synthesis = std::move(
+                                                  synthesis)]() mutable {
+                // An exception must not leave this thread.
+                try {
+                  bool disconnected = false;
+                  bool invalid_audio = false;
+                  synthesis.next_text = [&host, queue](
+                                            std::string* chunk,
+                                            std::chrono::milliseconds wait) {
+                    if (host.socket.cancelled())
+                      return ext::TtsTextInput::kCancelled;
+                    return queue->Pull(chunk, wait);
+                  };
+                  synthesis.on_audio = [&](std::span<const float> chunk) {
+                    if (host.socket.cancelled())
+                      return false;
+                    const std::string bytes = EncodePcm16(chunk);
+                    if (!chunk.empty() && bytes.empty()) {
+                      invalid_audio = true;
+                      return false;
                     }
-                    if (!ok) {
-                      const bool invalid =
-                          invalid_audio ||
-                          error == kInvalidSynthesisResultError;
+                    if (!host.SendBinary(bytes)) {
+                      disconnected = true;
+                      return false;
+                    }
+                    return true;
+                  };
+                  const auto check_cancel = [&] {
+                    return disconnected || invalid_audio ||
+                           host.socket.cancelled();
+                  };
+                  ext::SynthesisResult result;
+                  std::string error;
+                  bool ok = false;
+                  try {
+                    ok = host.service.Synthesize(synthesis, check_cancel,
+                                                 &result, &error);
+                  } catch (const std::exception& exception) {
+                    error = exception.what();
+                  }
+                  if (!ok) {
+                    const bool invalid =
+                        invalid_audio || error == kInvalidSynthesisResultError;
+                    std::string message = invalid          ? "invalid_audio"
+                                          : check_cancel() ? "cancelled"
+                                          : error.empty()  ? "generation_failed"
+                                                           : error;
+                    {
                       std::lock_guard<std::mutex> lock(host.dual_error_mutex);
-                      host.dual_error = invalid          ? "invalid_audio"
-                                        : check_cancel() ? "cancelled"
-                                        : error.empty()  ? "generation_failed"
-                                                         : error;
-                      host.dual_failed.store(true, std::memory_order_release);
+                      host.dual_error = message;
                     }
-                  });
+                    host.ReportDualFailure(message);
+                    host.dual_failed.store(true, std::memory_order_release);
+                  } else {
+                    host.dual_done.store(true, std::memory_order_release);
+                  }
+                } catch (...) {
+                  host.dual_failed.store(true, std::memory_order_release);
+                }
+              });
               return GUFO_SPEECH_CALL_OK;
             });
           },
@@ -311,6 +341,15 @@ GufoSpeechStreamHost Callbacks(Host* host) {
               if (!host.dual_queue) {
                 return Report(on_error, error_ctx,
                               "dual-track session inactive",
+                              GUFO_SPEECH_CALL_FAILED);
+              }
+              // Text after the speech ended would be dropped.
+              if (host.dual_done.load(std::memory_order_acquire) &&
+                  View(text, len).find_first_not_of(" \t\r\n") !=
+                      std::string_view::npos) {
+                host.StopDualTrack();
+                return Report(on_error, error_ctx,
+                              "speech ended before its text input",
                               GUFO_SPEECH_CALL_FAILED);
               }
               host.dual_queue->Push(View(text, len));

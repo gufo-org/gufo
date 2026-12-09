@@ -135,8 +135,10 @@ struct SynthesisRequest {
   /// it generates audio. A call waits at most `wait` for more text and
   /// returns `TtsTextInput::kText` with the next UTF-8 chunk in `chunk`,
   /// `kWaiting` when none arrived, `kEnd` once the text is complete, or
-  /// `kCancelled` to stop generation. A runner may fail a request whose text
-  /// stops arriving while generation needs it.
+  /// `kCancelled` to stop generation. Only the thread running `Synthesize`
+  /// calls it, possibly while `on_audio` is also called from that thread,
+  /// and never after `Synthesize` returns. A runner may fail a request whose
+  /// text stops arriving while generation needs it.
   std::function<TtsTextInput(std::string* chunk,
                              std::chrono::milliseconds wait)>
       next_text{};
@@ -184,7 +186,8 @@ public:
   /// batching them), so the service does not serialize requests.
   [[nodiscard]] virtual bool Concurrent() const { return false; }
   /// Whether this runner honors `SynthesisRequest::next_text`, starting audio
-  /// before the whole text has arrived.
+  /// before the whole text has arrived. A runner that is not `Concurrent()`
+  /// should not: the service holds every other request while it waits.
   [[nodiscard]] virtual bool SupportsTextStreaming() const { return false; }
 };
 
