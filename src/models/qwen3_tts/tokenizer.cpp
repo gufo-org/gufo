@@ -574,4 +574,52 @@ bool Tokenizer::EncodeReferencePrompt(std::string_view text,
   return Encode(prompt, ids, error);
 }
 
+std::size_t StableTextPrefix(std::string_view text) {
+  // Code points up to the first incomplete or invalid sequence.
+  struct Point {
+    std::size_t offset;
+    std::uint32_t value;
+  };
+  std::vector<Point> points;
+  for (std::size_t index = 0; index < text.size();) {
+    const auto lead = static_cast<unsigned char>(text[index]);
+    const std::size_t length = lead < 0x80U              ? 1
+                               : (lead & 0xE0U) == 0xC0U ? 2
+                               : (lead & 0xF0U) == 0xE0U ? 3
+                               : (lead & 0xF8U) == 0xF0U ? 4
+                                                         : 0;
+    if (length == 0 || length > text.size() - index) {
+      break;
+    }
+    std::uint32_t value = length == 1 ? lead : lead & (0xFFU >> (length + 1));
+    bool valid = true;
+    for (std::size_t offset = 1; offset < length; ++offset) {
+      const auto byte = static_cast<unsigned char>(text[index + offset]);
+      valid = valid && (byte & 0xC0U) == 0x80U;
+      value = (value << 6) | (byte & 0x3FU);
+    }
+    if (!valid) {
+      break;
+    }
+    points.push_back({index, value});
+    index += length;
+  }
+  for (std::size_t index = points.size(); index > 1; --index) {
+    const std::uint32_t current = points[index - 1].value;
+    const std::uint32_t previous = points[index - 2].value;
+    // No pre-token continues past either boundary: whitespace runs, letter
+    // runs and punctuation runs all stop there, and NFC composes only
+    // combining marks. Added tokens are ASCII and contain neither.
+    const bool before_space =
+        (current == ' ' || current == '\t') && !IsSpace(previous);
+    const bool before_punctuation =
+        current >= 0x80U && !IsLetterOrMark(current) && !IsNumber(current) &&
+        !IsSpace(current) && IsLetterOrMark(previous);
+    if (before_space || before_punctuation) {
+      return points[index - 1].offset;
+    }
+  }
+  return 0;
+}
+
 }  // namespace gufo::models::qwen3_tts

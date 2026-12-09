@@ -41,16 +41,12 @@ public:
   [[nodiscard]] bool BuildVoiceClonePrompt(
       const hip::VoiceClonePromptInput& input, hip::TalkerPromptOutput* output,
       std::string* error = nullptr) override;
-  [[nodiscard]] bool ProjectTextTokens(std::span<const std::uint32_t> token_ids,
-                                       std::vector<float>* embeddings,
-                                       std::string* error = nullptr) override;
   [[nodiscard]] bool Generate(
       const hip::TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
       const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
       hip::TalkerGenerationOutput* output, std::string* error = nullptr,
       const std::function<bool(const hip::TalkerGenerationOutput&)>& on_codes =
-          {},
-      const hip::NextTextEmbedding& next_text = {}) override;
+          {}) override;
 
   struct Impl;
 
