@@ -481,6 +481,7 @@ add_library(gufo_core STATIC
   src/serving/metrics/cpp/metrics.cpp
   src/formats/image/image.cpp
   src/formats/png/cpp/png.cpp
+  src/platform/crypto/hmac.cpp
   src/platform/crypto/sha256.cpp
   src/formats/gguf/cpp/gguf_reader.cpp
   src/formats/gguf/cpp/gguf_identity.cpp
@@ -613,6 +614,16 @@ add_subdirectory(src/ext)
 # src/ext on its own stay free of Rust.
 target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
+# TP=2 rank control (Linux only, like TP=2 itself): the authenticated control
+# channel between the two ranks and the bulk connection that mirrors rank 0's
+# disk cache on rank 1.
+if(NOT WIN32)
+add_library(gufo_tp_control STATIC src/serving/text/tp_control.cpp
+  src/serving/text/tp_bulk.cpp)
+target_include_directories(gufo_tp_control PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(gufo_tp_control PUBLIC cxx_std_20)
+target_link_libraries(gufo_tp_control PUBLIC gufo_core Threads::Threads)
+endif()
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
@@ -629,6 +640,11 @@ add_library(gufo_serving STATIC
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
+# Rank 1's store of rank 0's cache entries, mirrored over the bulk connection.
+if(NOT WIN32)
+  target_sources(gufo_serving PRIVATE src/serving/text/tp_peer_store.cpp)
+  target_link_libraries(gufo_serving PUBLIC gufo_tp_control)
+endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
 # re-compiled these sources forced assertions on. One library can only pick
 # one: test builds keep assertions, so a test-preset `gufo` now asserts where it
@@ -1112,6 +1128,28 @@ endfunction()
 
   add_test(NAME strix_prompt_smoke COMMAND gufo prompt "Hello world")
   set_tests_properties(strix_prompt_smoke PROPERTIES LABELS "cpu;server;cli")
+
+  if(NOT WIN32)
+  add_executable(tp_control_test tests/serving/text/tp_control_test.cpp)
+  target_link_libraries(tp_control_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_control_test COMMAND tp_control_test)
+  set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 10)
+
+  # A measurement, not a gate: it asserts no threshold and never fails on a
+  # slow result, so it is labelled `perf` and kept out of the correctness run.
+  add_executable(tp_instruction_latency_test
+    tests/serving/text/tp_instruction_latency_test.cpp)
+  target_link_libraries(tp_instruction_latency_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_instruction_latency_test
+    COMMAND tp_instruction_latency_test)
+  set_tests_properties(tp_instruction_latency_test PROPERTIES
+    LABELS "cpu;tp2;perf" TIMEOUT 300)
+
+  add_executable(tp_peer_store_test tests/serving/text/tp_peer_store_test.cpp)
+  target_link_libraries(tp_peer_store_test PRIVATE gufo_serving)
+  add_test(NAME tp_peer_store_test COMMAND tp_peer_store_test)
+  set_tests_properties(tp_peer_store_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 60)
+  endif()
 
   add_executable(transcribe_cli_test
     tests/cli/transcribe/transcribe_test.cpp
@@ -1894,6 +1932,11 @@ endfunction()
   target_link_libraries(sha256_test PRIVATE gufo_core OpenSSL::Crypto)
   add_test(NAME sha256_test COMMAND sha256_test)
   set_tests_properties(sha256_test PROPERTIES LABELS "cpu;core")
+
+  add_executable(hmac_test tests/platform/crypto/hmac_test.cpp)
+  target_link_libraries(hmac_test PRIVATE gufo_core OpenSSL::Crypto)
+  add_test(NAME hmac_test COMMAND hmac_test)
+  set_tests_properties(hmac_test PROPERTIES LABELS "cpu;core")
 
   # the digest-cache case restores mtimes with utimensat
   if (NOT WIN32)
