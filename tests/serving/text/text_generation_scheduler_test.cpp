@@ -1224,6 +1224,71 @@ void TestSharedPrefillKeepsCompletePromptSnapshot() {
          "an unchanged retry of a batched prompt reuses the complete prompt");
 }
 
+// A shared pass ends at the prompt's stable boundary and captures it, as a
+// serial prefill does. A next turn that rewrites everything after the
+// boundary, as a client dropping reasoning sends, reuses it either way. A
+// tail under the runner's minimum width keeps its request out of the shared
+// pass, since the serial pass captures the boundary in place.
+void TestSharedPrefillCapturesStableBoundary() {
+  struct Case {
+    std::size_t min_rows;
+    std::size_t prompt_tokens;
+    std::size_t boundary;
+    bool shared;
+  };
+  for (const auto& test :
+       {Case{0, 9, 5, true}, Case{9, 20, 10, true}, Case{9, 20, 15, false}}) {
+    std::vector<std::size_t> next_cached;
+    std::vector<std::size_t> batches;
+    for (const bool batched : {false, true}) {
+      auto control = std::make_shared<FakeControl>();
+      control->max_context = 4096;
+      control->batched_prefill = batched;
+      control->batched_prefill_min_rows = test.min_rows;
+      control->batch_prefill_rows = 64;
+      control->prefill_capacity = 4;
+      control->snapshots = true;
+      control->block_prefill_label = 2;
+      auto scheduler = MakeScheduler(control, 4);
+      const auto prompt = [&](TextRunnerToken label) {
+        std::vector<TextRunnerToken> tokens{label};
+        for (std::size_t index = 1; index < test.prompt_tokens; ++index)
+          tokens.push_back(2000 + label * 100 + index);
+        return tokens;
+      };
+      TextGenerationScheduler::RequestMetadata metadata;
+      metadata.cache_prefix_tokens = test.boundary;
+      auto first = scheduler->Submit(prompt(2), 2, 0.0F, {}, false, metadata);
+      control->WaitForPrefill(2);
+      std::vector<TextGenerationScheduler::Request> queued;
+      for (const TextRunnerToken label : {3, 4, 5})
+        queued.push_back(
+            scheduler->Submit(prompt(label), 2, 0.0F, {}, false, metadata));
+      control->ReleasePrefill();
+      (void)first.Wait();
+      for (auto& request : queued)
+        (void)request.Wait();
+      std::size_t shared = 0;
+      for (const auto& event : control->Events())
+        shared += event.kind == EventKind::kPrefillBatch;
+      batches.push_back(shared);
+      auto next = prompt(4);
+      next.resize(test.boundary);
+      for (const TextRunnerToken token : {7001, 7002, 7003, 7004})
+        next.push_back(token);
+      const auto result =
+          scheduler->Submit(next, 2, 0.0F, {}, false, metadata).Wait();
+      Expect(result.tokens == ExpectedTokens(4, 2),
+             "the rewritten turn keeps its output");
+      next_cached.push_back(result.cached_prompt_tokens);
+    }
+    Expect(batches[0] == 0 && (batches[1] != 0) == test.shared,
+           "a shared pass forms unless the boundary leaves a narrow tail");
+    Expect(next_cached[0] == test.boundary && next_cached[1] == next_cached[0],
+           "a rewritten turn after a shared pass reuses the stable boundary");
+  }
+}
+
 // The leader is cancelled while the worker is still inside its first prefill
 // chunk, before the follower can be admitted, so the follower never waits.
 void TestLeaderCancelledBeforeFollowerIsAdmitted() {
@@ -5249,6 +5314,7 @@ int main() {
   TestRefusedSharedPrefillFallsBackToSerial();
   TestCancelledShareDoesNotFailItsPeers();
   TestSharedPrefillKeepsCompletePromptSnapshot();
+  TestSharedPrefillCapturesStableBoundary();
   TestLeaderCancelledBeforeFollowerIsAdmitted();
   TestParkedFollowerSurvivesLeaderCancellation();
   TestSharedPrefixWaitRequiresPrefixReuse();

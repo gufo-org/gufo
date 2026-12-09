@@ -196,12 +196,15 @@ simultaneous arrivals first.
 
 A share cannot capture a checkpoint in place, so a request with an
 intermediate checkpoint in its chunk runs its own chunk. The prompt's own
-snapshot target does not end a shared chunk: the pass cannot capture there
-either, and stopping a few tokens short of the prompt to capture it costs a
-whole further pass of weight reads. Batched prompts therefore skip that
-continuation snapshot. The target then moves to the next one ahead, the
-stable boundary or the complete prompt, so the complete prompt is still
-captured when prefill ends.
+snapshot targets, the fallback and the stable boundary, end a shared chunk,
+and the target is captured after the pass, as on a runner without in-pass
+capture. A client that rewrites the assistant turn, as one that drops
+reasoning does, reuses only the stable boundary on its next turn. The tail
+after the boundary costs one more pass of weight reads. A tail narrower than
+`batched_prefill_min_rows` would run through the vector route, unlike the one
+pass a serial prefill captures in place, so such a request keeps its own pass.
+Chat templates usually leave such a tail, so short single-chunk chat prompts
+mostly prefill serially.
 
 A shared pass runs unsplit, so the scheduler only forms one when the policy
 chose `layer_groups == 1`. Prefills that must yield to decoders keep their

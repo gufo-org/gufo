@@ -1245,22 +1245,39 @@ std::size_t TextRunnerPool::Request::BatchPrefillChunk(
   }
   if (max_input_tokens == 0)
     return 0;
-  const auto end = impl.prefill_offset + max_input_tokens;
+  auto end = impl.prefill_offset + max_input_tokens;
+  const std::size_t min_rows =
+      impl.runner->Descriptor().capabilities.batched_prefill_min_rows;
+  // The prompt's own snapshot targets end a shared chunk, as they end a
+  // serial chunk on a runner that cannot capture in place: PrefillBatch
+  // captures the target after the pass. Running past the stable boundary
+  // would leave only the complete prompt, and a client that rewrites the
+  // assistant turn, as one dropping reasoning does, reuses only that
+  // boundary on its next turn. The tail costs one more pass. A tail under
+  // the runner's minimum would take a narrower route than the one pass a
+  // serial prefill captures in, so such a request keeps its own pass.
+  std::size_t target = 0;
+  for (const auto candidate :
+       {impl.prompt_snapshot_attempted ? 0 : impl.snapshot_tokens.size(),
+        impl.stable_prefix_position})
+    if (candidate > impl.prefill_offset && candidate < end &&
+        (target == 0 || candidate < target))
+      target = candidate;
+  if (target != 0) {
+    if (impl.prompt.size() - target < min_rows)
+      return 0;
+    end = target;
+  }
   // An intermediate checkpoint would have to be captured in place, which a
   // shared pass does not do: such a request runs its own chunk. So does one
   // whose chunk ends on a checkpoint, which Prefill captures after its pass
-  // and the shared pass would skip. The prompt's
-  // own snapshot target does not end a shared chunk: the pass cannot capture
-  // there either, and stopping just short of the prompt to capture it costs a
-  // whole further pass of weight reads for the last few tokens.
+  // and the shared pass would skip.
   if (!impl.checkpoints.empty() && impl.checkpoints.front() <= end)
     return 0;
   // Below the runner's own minimum, a shared pass would route the chunk like
   // a pass of the whole group instead of like a pass of this chunk alone:
   // the request keeps its own pass and its serial rows.
-  if (const std::size_t min_rows =
-          impl_->runner->Descriptor().capabilities.batched_prefill_min_rows;
-      min_rows != 0 && end - impl.prefill_offset < min_rows)
+  if (end - impl.prefill_offset < min_rows)
     return 0;
   return end - impl.prefill_offset;
 }
