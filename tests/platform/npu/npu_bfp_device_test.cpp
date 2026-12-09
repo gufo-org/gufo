@@ -7,9 +7,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <latch>
+#include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -278,6 +281,90 @@ int Run(int argc, char** argv) {
         reps;
     std::printf("time n %d k %d rows %d: %.3f ms, %.2f TFLOPS\n", t.n, t.k,
                 t.rows, s * 1e3, 2.0 * t.n * t.k * t.rows / s / 1e12);
+  }
+  // A saved arena: its bytes in the caller's memory give the same products,
+  // also after the arena was freed, and whatever does not match is refused.
+  {
+    const int n = 1500, k = 700, rows = 200, n2 = 300, k2 = 64;
+    std::vector<float> w(std::size_t(n) * k), w2(std::size_t(n2) * k2),
+        x(std::size_t(rows) * k);
+    for (auto* values : {&w, &w2, &x})
+      for (float& v : *values)
+        v = normal(rng) * 0.05f;
+    auto source = npu::BfpGemm::Open(device, argv[1], std::size_t(16) << 20);
+    const auto product = [&](npu::BfpGemm& gemm, int id, int outputs) {
+      std::vector<float> y(std::size_t(rows) * outputs);
+      gemm.Run(id, x.data(), rows, y.data());
+      return y;
+    };
+    const auto refusal = [](auto&& call) -> std::string {
+      try {
+        call();
+      } catch (const npu::Error& e) {
+        return e.what();
+      }
+      return "";
+    };
+    const auto check = [&](const char* what, bool ok) {
+      std::printf("saved arena, %s: %s\n", what, ok ? "ok" : "WRONG");
+      if (!ok)
+        ++failures;
+    };
+    const int id = source.Upload(n, k, w);
+    const auto first = source.ArenaManifest();
+    const int id2 = source.Upload(n2, k2, w2);
+    const auto manifest = source.ArenaManifest();
+    const auto y = product(source, id, n), y2 = product(source, id2, n2);
+    const std::size_t bytes = (source.arena_used() + 4095) / 4096 * 4096;
+    std::vector<std::byte> storage(bytes + 4096);
+    void* aligned = storage.data();
+    std::size_t space = storage.size();
+    auto* memory =
+        static_cast<std::byte*>(std::align(4096, bytes, aligned, space));
+
+    auto target = npu::BfpGemm::Open(device, argv[1], 4096);
+    auto damaged = manifest;
+    damaged.back() ^= 1;
+    check(
+        "damaged or cut manifest refused",
+        !refusal([&] { target.UseArena({memory, bytes}, damaged); }).empty() &&
+            !refusal([&] {
+               target.UseArena({memory, bytes}, std::span(manifest).first(2));
+             }).empty() &&
+            !refusal([&] { target.UseArena({memory, bytes}, {}); }).empty());
+    check("too little memory refused", !refusal([&] {
+                                          target.UseArena(
+                                              {memory, bytes - 4096}, manifest);
+                                        }).empty());
+    target.UseArena({memory, bytes}, manifest);
+    check("another shape or an upload refused before Adopt",
+          !refusal([&] { (void)target.Adopt(n2, k2); }).empty() &&
+              !refusal([&] { (void)target.Upload(n, k, w); }).empty());
+    const bool same_ids =
+        target.Adopt(n, k) == id && target.Adopt(n2, k2) == id2;
+    check("same places, nothing left to adopt",
+          same_ids && target.arena_used() == source.arena_used() &&
+              target.ArenaManifest() == manifest &&
+              !refusal([&] { (void)target.Adopt(n2, k2); }).empty());
+    std::memcpy(memory, source.arena().data(), source.arena_used());
+    target.FlushArena(0, bytes);
+    check("same products",
+          product(target, id, n) == y && product(target, id2, n2) == y2);
+    check("a refused UseArena keeps the arena",
+          !refusal([&] {
+             target.UseArena({memory + 1, bytes}, manifest);
+           }).empty() &&
+              !refusal([&] {
+                 target.UseArena({memory, bytes}, first);
+               }).empty() &&
+              product(target, id, n) == y);
+    target.FreeArena();
+    check("no products without an arena", refusal([&] {
+                                            (void)product(target, id, n);
+                                          }) == "BfpGemm: no weight arena");
+    target.UseArena({memory, bytes}, manifest);
+    check("same products after FreeArena",
+          product(target, id, n) == y && product(target, id2, n2) == y2);
   }
   std::printf("%s\n", failures ? "FAIL" : "PASS");
   return failures ? 1 : 0;

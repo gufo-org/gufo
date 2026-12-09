@@ -215,6 +215,24 @@ Buffer Program::Allocate(std::size_t bytes, unsigned argument,
   return out;
 }
 
+Buffer Program::Import(std::span<std::byte> memory, unsigned argument) const {
+  if (!impl_)
+    throw Error("NPU program is not loaded");
+  constexpr std::size_t kPage = 4096;
+  if (memory.empty() || memory.size() % kPage != 0 ||
+      reinterpret_cast<std::uintptr_t>(memory.data()) % kPage != 0)
+    throw Error("imported NPU memory must be whole pages");
+  Buffer out;
+  out.impl_ = std::make_unique<Buffer::Impl>();
+  out.impl_->xrt = impl_->xrt;
+  Check("NPU memory import",
+        impl_->xrt->buffer_import(impl_->program, memory.data(), memory.size(),
+                                  argument, &out.impl_->bo));
+  out.impl_->map = memory.data();
+  out.impl_->size = memory.size();
+  return out;
+}
+
 Buffer Program::LoadBuffer(const std::filesystem::path& file, unsigned argument,
                            Memory memory) const {
   Buffer out = Allocate(FileBytes(file), argument, memory);
