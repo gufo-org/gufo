@@ -1,6 +1,7 @@
 #include "src/serving/api/media_api.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -583,12 +584,19 @@ std::optional<std::chrono::seconds> PreferWait(const HttpRequest& request) {
     if (lower == "wait") {
       wait = std::chrono::hours(24);
     } else if (lower.starts_with("wait=")) {
-      // Longer waits than a day are a day; the deadline must not overflow.
-      try {
+      // Longer waits than a day, ones too long for an integer included, are
+      // a day; the deadline must not overflow. A malformed value is ignored,
+      // as RFC 7240 asks, and keeps any earlier wait.
+      const std::string value = lower.substr(5);
+      if (!value.empty() && std::ranges::all_of(value, [](unsigned char c) {
+            return std::isdigit(c) != 0;
+          })) {
+        const auto digits = value.find_first_not_of('0');
         wait = std::chrono::seconds(
-            std::clamp(std::stoll(lower.substr(5)), 0LL, 86400LL));
-      } catch (const std::exception&) {
-        wait.reset();
+            digits == std::string::npos ? 0
+            : value.size() - digits > 5
+                ? 86400
+                : std::min(std::stoll(value.substr(digits)), 86400LL));
       }
     }
     start = end + 1;

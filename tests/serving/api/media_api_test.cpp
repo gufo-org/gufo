@@ -996,6 +996,12 @@ void TestFoley() {
                      {{"Prefer", "wait=99999999999"}}),
              service);
   Check(long_wait.status == 200, "clamped wait still waits");
+  const auto overflowing_wait =
+      Handle(Request("POST", "/v1/audio/sound-effects",
+                     R"({"prompt":"rain","duration":1})", "application/json",
+                     {{"Prefer", "wait=99999999999999999999999"}}),
+             service);
+  Check(overflowing_wait.status == 200, "a wait past int64 is a day");
   // Text only, then an undeclared conditioning field.
   const auto wav = Post(service, "/v1/audio/sound-effects",
                         R"({"prompt":"rain","duration":1})", true);
