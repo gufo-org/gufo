@@ -66,6 +66,14 @@ class Program;
 class Buffer {
 public:
   static constexpr std::size_t kWhole = static_cast<std::size_t>(-1);
+  /// Whether threads may sync ranges of one buffer at the same time. On Linux
+  /// each call flushes its own cache lines. With the Windows driver,
+  /// overlapping calls left stale lines: sync from one thread at a time there.
+#if defined(_WIN32)
+  static constexpr bool kConcurrentSync = false;
+#else
+  static constexpr bool kConcurrentSync = true;
+#endif
 
   Buffer();
   ~Buffer();
