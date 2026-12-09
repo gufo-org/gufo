@@ -293,6 +293,7 @@ private:
     std::vector<std::uint32_t> framed;
     constexpr std::size_t kFrame =
         kAssistantPrefixTokens + kAssistantSuffixTokens;
+    auto last_text = std::chrono::steady_clock::now();
     while (framed.size() <= kFrame) {
       if (feed.ended()) {
         SetError(error, "Qwen3-TTS text input is empty");
@@ -302,6 +303,14 @@ private:
       if (IsCancelled(is_cancelled, error) ||
           !feed.Poll(kTextPollWait, &first, &received, error) ||
           !tokenizer_.EncodeAssistantPrompt(first, &framed, error)) {
+        return false;
+      }
+      // The same stall bound as a waiting slot, for the first word.
+      const auto now = std::chrono::steady_clock::now();
+      if (received) {
+        last_text = now;
+      } else if (now - last_text >= kTextStallTimeout) {
+        SetError(error, kTextStalledError);
         return false;
       }
     }
@@ -899,9 +908,16 @@ private:
     job->text_end = feed != nullptr && feed->ended();
     {
       // The same bound and refusal as the service's gate, which a concurrent
-      // runner bypasses.
+      // runner bypasses. Live and other jobs are bounded apart, so live jobs
+      // waiting for their share of slots never fill the queue for the rest.
       std::lock_guard<std::mutex> lock(queue_mutex_);
-      if (pending_jobs_.size() >= kMaximumQueuedJobs) {
+      const bool live = job->tokens.dual_track;
+      const auto same_kind =
+          std::count_if(pending_jobs_.begin(), pending_jobs_.end(),
+                        [live](const auto& queued) {
+                          return queued->tokens.dual_track == live;
+                        });
+      if (static_cast<std::size_t>(same_kind) >= kMaximumQueuedJobs) {
         SetError(error, "audio request queue is full");
         *result = {};
         return false;
@@ -1206,7 +1222,8 @@ private:
     std::vector<ActiveSlot> waiting;
     std::uint64_t seen_text_events = 0;
     // Live jobs can hold a slot for as long as their text keeps coming, so
-    // they leave one for the rest: a slow client never blocks every request.
+    // they leave one for the rest (when there is more than one): a slow
+    // client never blocks every request.
     const std::size_t max_live = max_slots > 1 ? max_slots - 1 : max_slots;
     // Takes the queued jobs that fit, in order, skipping live jobs while the
     // live share is full. Call with `queue_mutex_` held.
