@@ -171,7 +171,10 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
   }
   try {
     opt.provider_options = provider_options.Select(provider->id);
-    // The driver reads the draft model from the command line.
+    // The driver reads the draft model from the command line; a checkpoint
+    // with its own MTP block drafts from itself, as under `gufo serve`.
+    opt.mtp_model_path = server::DefaultMtpModelPath(
+        opt.speculative_backend, *reader, opt.model_path, opt.mtp_model_path);
     server::RequireDraftModel(opt.speculative_backend, opt.mtp_model_path,
                               opt.dflash_model_path, opt.dspark_model_path);
     const auto settings = server::ResolveSpeculativeSettings(

@@ -9,6 +9,10 @@
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/text.hpp"
 
+namespace gufo::core {
+class GgufReader;
+}  // namespace gufo::core
+
 namespace gufo::server {
 
 /// The draft settings given on the command line; unset ones take the selected
@@ -46,6 +50,21 @@ std::string ImpliedSpeculativeBackend(const std::string& dflash_model_path,
 ext::TextSpeculativeConfig SpeculativeConfigFor(
     std::string_view backend, const std::string& mtp_model_path,
     const std::string& dflash_model_path, const std::string& dspark_model_path);
+
+/// The `--mtp-model` a provider's own drivers get for `backend`: the one given,
+/// or, for "mtp" without one, `model_path` itself when its GGUF carries its own
+/// MTP block (`<arch>.nextn_predict_layers` set and the first `nextn.eh_proj`
+/// tensor present), as `gufo serve` binds it. Otherwise the given (empty) path.
+std::string DefaultMtpModelPath(std::string_view backend,
+                                const core::GgufReader& reader,
+                                const std::string& model_path,
+                                const std::string& mtp_model_path);
+
+// The same default for a model given by path, as `gufo serve` has no reader
+// open yet: a path that is not a readable GGUF file keeps `mtp_model_path`.
+std::string DefaultMtpModelPathForFile(std::string_view backend,
+                                       const std::string& model_path,
+                                       const std::string& mtp_model_path);
 
 /// Throws std::invalid_argument when `backend` has no draft model. A provider's
 /// own drivers read the draft model from the command line, so they require it.

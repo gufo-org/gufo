@@ -8,8 +8,8 @@ use crate::values::{GufoCliString, GufoCliUnsigned, string, unsigned};
 
 pub(crate) const MTP_MODEL_HELP: &[u8] =
     b"Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). \
-For Qwen4-35B-A3B with embedded MTP weights, pass the same GGUF as --model \
-(the first shard if split).";
+Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B \
+does: the model then drafts from itself.";
 
 /// `speculative` is set when `--speculative` was given, with its backend
 /// (empty for `none` and `off`); without it the draft models imply one. The
