@@ -1032,8 +1032,9 @@ struct MetadataStore {
       : ledger({ram_bytes * 2, ram_bytes, 16, 1 << 20}),
         disk(ledger, directory.path, 1 << 24, storage) {}
   void Publish(std::uint64_t id, std::span<const Token> tokens,
-               std::uint64_t lineage = 1) {
-    PublishMetadataCheckpoint(disk, id, tokens, lineage, 42);
+               std::uint64_t lineage = 1,
+               CheckpointPurpose purpose = CheckpointPurpose::kPrompt) {
+    PublishMetadataCheckpoint(disk, id, tokens, lineage, 42, purpose);
   }
   // Tracks a publication and releases the store's tokens, as serving does.
   void Track(DiskCatalog& catalog, std::uint64_t id,
@@ -1189,6 +1190,63 @@ void MetadataAllowanceKeepsTheNewPublication() {
   s.Track(catalog, 7, record);
   assert((evicted == std::vector<std::uint64_t>{1, 2, 5, 6}));
   assert(catalog.Find({3}) && catalog.Find({4}) && catalog.Find({7}));
+}
+void CatalogMetadataRanksFreshDeepPublicationsLikeRestored() {
+  // A deep, unrecovered publication shares the reused tier with restored
+  // rungs: a ranking triggered by another conversation's traffic must not
+  // retire a conversation's only fallback before it has been restored once.
+  // Within a branch the protection ends past the newest three unreused deep
+  // rungs, and learned branch points are exempt.
+  MetadataStore s(1 << 24);
+  std::vector<Token> base(12000);
+  std::iota(base.begin(), base.end(), 7);
+  // Three shallow conversations that have been restored (touched).
+  for (std::uint64_t id = 1; id <= 3; ++id) {
+    std::vector<Token> tokens(base.begin(), base.begin() + 1024);
+    tokens[0] = static_cast<Token>(id);
+    s.Publish(id, tokens, 10 + id);
+  }
+  // A fresh conversation's deep publication, and a fresh shallow one.
+  std::vector<Token> deep(base.begin(), base.begin() + 9000);
+  deep[0] = 42;
+  s.Publish(4, deep, 14);
+  std::vector<Token> shallow(base.begin(), base.begin() + 1024);
+  shallow[0] = 43;
+  s.Publish(5, shallow, 15);
+  DiskCatalog catalog(s.ledger, s.disk, s.index);
+  s.disk.ReleaseTokens();
+  for (std::uint64_t id = 1; id <= 3; ++id)
+    catalog.Touch({id});
+  const auto tier = [&](std::uint64_t id) {
+    for (const auto& record : catalog.RankForTesting())
+      if (record.id == id)
+        return record.order[0];
+    assert(false);
+    return std::uint64_t{};
+  };
+  assert(tier(1) == 2 && tier(2) == 2 && tier(3) == 2);  // restored
+  assert(tier(4) == 2);  // fresh deep: above the shallow ordinary rank
+  assert(tier(5) == 1);  // fresh shallow: cheap to re-prefill
+  // The same branch advances: each newer rung is a deeper prefix. Only the
+  // newest three unreused deep rungs keep the protection; the fourth-deepest
+  // is demoted to ordinary rank, and a learned branch point on that path is
+  // exempt at any depth behind the bound.
+  std::vector<Token> branch = base;  // same tokens[0] as the rung 4 path
+  branch[0] = 42;
+  s.Publish(6, std::span(branch).first(9500), 14);
+  catalog.Track({6});
+  s.Publish(7, std::span(branch).first(10000), 14);
+  catalog.Track({7});
+  s.Publish(8, std::span(branch).first(10500), 14);
+  catalog.Track({8});
+  assert(tier(4) == 1);  // three deeper unreused successors: demoted
+  assert(tier(6) == 2 && tier(7) == 2 && tier(8) == 2);
+  s.Publish(9, std::span(branch).first(9200), 14, CheckpointPurpose::kLearned);
+  catalog.Track({9});
+  assert(tier(9) == 2);  // learned fork point past the bound: still exempt
+  // Restoring the fresh deep rung hands protection back to the reused rule.
+  catalog.Touch({4});
+  assert(tier(4) == 2);
 }
 void MetadataAllowancePassFailures() {
   MetadataStore s(1 << 24);
@@ -2527,6 +2585,7 @@ int main(int argc, char** argv) {
   CatalogMetadataTracksAdmissionAndRetirement();
   MetadataAllowanceEvictsInsteadOfFillingTheLedger();
   MetadataAllowanceKeepsTheNewPublication();
+  CatalogMetadataRanksFreshDeepPublicationsLikeRestored();
   MetadataAllowancePassFailures();
   StartupFitsRecoveredMetadata();
   CatalogTrackRequiresTokens();

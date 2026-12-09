@@ -521,8 +521,21 @@ struct DiskCatalog::Impl {
     auto recency = record.used;
     bool reused =
         record.reused_at && admitted_bytes - *record.reused_at < turnover_bytes;
-    bool covered = false, rooted = false,
-         fork = manifest.purpose == CheckpointPurpose::kLearned;
+    // Losing a rung costs re-prefilling its depth. At the ~1.6k tok/s this
+    // class of hardware sustains, 8192 tokens is a five-second floor: an
+    // unreused publication at or past that depth shares the reused tier, so
+    // a ranking driven by another conversation's traffic cannot retire a
+    // live conversation's only fallback before it has been restored once.
+    // The protection is bounded per conversation (see fresh below): deep
+    // rungs re-prefill in seconds or minutes, but a branch's newest ones are
+    // what a delete or preemption pays for. Superseded intermediates still
+    // leave first.
+    constexpr std::uint64_t kFreshProtectedTokens = 8192;
+    constexpr std::size_t kFreshProtectedPerBranch = 3;
+    const bool deep = record.tokens >= kFreshProtectedTokens;
+    const bool learned = manifest.purpose == CheckpointPurpose::kLearned;
+    std::size_t fresh_deep = 0;
+    bool covered = false, rooted = false, fork = learned;
     std::optional<Token> next;
     std::size_t newer = 0;
     for (const auto& [id, peer] : records) {
@@ -548,6 +561,12 @@ struct DiskCatalog::Impl {
       if (!Below(record, peer))
         continue;
       covered = true;
+      // The conversation's own newer fallbacks: same lineage, unreused,
+      // deep, and not another learned fork point. Each one that exists past
+      // this record's depth has taken its turn as the resume point.
+      fresh_deep += peer_manifest.lineage == manifest.lineage &&
+                    peer_manifest.purpose != CheckpointPurpose::kLearned &&
+                    !peer.reused_at && peer.tokens >= kFreshProtectedTokens;
       recency = std::max(recency, peer.used);
       reused |=
           peer.reused_at && admitted_bytes - *peer.reused_at < turnover_bytes;
@@ -560,12 +579,22 @@ struct DiskCatalog::Impl {
     const bool superseded = manifest.purpose == CheckpointPurpose::kGenerated &&
                             !fork && newer >= 3;
     const bool shared = fork || (covered && !rooted);
+    // A deep unreused publication keeps the reused tier only while it is
+    // among the newest kFreshProtectedPerBranch fallbacks of its own
+    // conversation: once deeper ones exist, this one has had its turn. Past
+    // the bound it is demoted, not forced out; the role term below still
+    // retires covered prefixes before the conversation's leaf. Learned
+    // branch points are exempt: they are the delete-resume points, rare by
+    // publication, and losing one costs a full re-prefill.
+    const bool fresh = deep && !record.reused_at &&
+                       (learned || fresh_deep < kFreshProtectedPerBranch);
     // Superseded intermediates leave before any conversation's last frontier.
     // Within each conversation keep its leaves, then learned/shared forks.
     // Prefer a retirement that actually releases more unique payload when
     // recency and role tie; shared chunks are never credited twice.
     return {superseded ? 0U
             : reused   ? 2U
+            : fresh    ? 2U
                        : 1U,
             superseded ? 0 : recency,
             shared    ? 2U
