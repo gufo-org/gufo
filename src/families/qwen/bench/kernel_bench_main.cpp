@@ -26,6 +26,7 @@
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/runtime/diagnostics/fingerprint.hpp"
 #include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/hip/arch.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/runtime/model/model_config.hpp"
 
@@ -1029,9 +1030,9 @@ int Run(std::span<const char* const> args) {
   HIP_CHECK(hipGetDevice(&device));
   hipDeviceProp_t properties{};
   HIP_CHECK(hipGetDeviceProperties(&properties, device));
-  if (std::string_view(properties.gcnArchName).find("gfx1151") ==
-      std::string_view::npos) {
-    throw std::runtime_error("gufo-kernel-bench requires gfx1151");
+  if (!gufo::hip::IsRdna35(properties.gcnArchName)) {
+    throw std::runtime_error(
+        "gufo-kernel-bench requires an RDNA 3.5 GPU (gfx1151 or gfx1150)");
   }
 
   const auto inventory = gufo::diagnostics::CollectSystemInventory();
