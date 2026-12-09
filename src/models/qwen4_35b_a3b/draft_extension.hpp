@@ -18,9 +18,11 @@ namespace gufo::models::qwen4_35b_a3b {
 /// or Slovak accented letter, plus the most frequent unaccented tokens above
 /// the prefix in Qwen4's own Czech prose, chat and reasoning (kCzechTokens).
 /// `triggers` are the ones that move a request's table to the extension: the
-/// accented tokens and the unaccented ones made of Latin letters only. Common
-/// markdown, emoji and other-script tokens of the list (".**", "✅") stay out
-/// of `triggers`, so English text that uses them keeps its 1,024-row table.
+/// tokens holding a letter Czech and Slovak use but Spanish, French,
+/// Portuguese, Polish and German do not (č, ě, ř, ů, ž and the like). Text in
+/// those languages shares the acute vowels and some word pieces, but under
+/// seeded sampling it decoded no faster with the Czech rows, so it keeps its
+/// 1,024-row table; so does English that uses the list's markdown or emoji.
 /// Tokens are matched by their text, so a vocabulary without them just gets
 /// a smaller extension.
 ///

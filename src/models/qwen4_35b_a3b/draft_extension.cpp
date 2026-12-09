@@ -394,16 +394,24 @@ bool HasCzechAccent(std::string_view text) {
   return false;
 }
 
-/// A Latin word or word piece, optionally after one space: " nebo", "ovat".
-bool LatinWord(std::string_view text) {
-  if (!text.empty() && text.front() == ' ')
-    text.remove_prefix(1);
-  if (text.empty())
-    return false;
-  for (const char c : text)
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
-      return false;
-  return true;
+/// Whether the text holds a letter that Czech and Slovak use and Spanish,
+/// French, Portuguese, Polish and German do not (no a/e/i/o/u acute, ä or ô).
+/// Only these start the extension: text in those other languages shares the
+/// acute vowels but gains nothing from the Czech rows.
+bool HasCzechOnlyLetter(std::string_view text) {
+  static const std::u32string_view kLetters = U"čďěňřšťůžČĎĚŇŘŠŤŮŽľĺŕĽĹŔ";
+  for (std::size_t i = 0; i + 1 < text.size(); ++i) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    if ((c & 0xE0) != 0xC0)
+      continue;
+    const char32_t cp =
+        (char32_t{c} & 0x1F) << 6 |
+        (char32_t{static_cast<unsigned char>(text[i + 1])} & 0x3F);
+    if (kLetters.find(cp) != std::u32string_view::npos)
+      return true;
+    ++i;
+  }
+  return false;
 }
 
 }  // namespace
@@ -423,7 +431,7 @@ qwen4exp::DraftExtensionTokens DraftExtension(
     if (!accented && !words.contains(text))
       continue;
     out.ids.push_back(static_cast<std::int32_t>(id));
-    if (accented || LatinWord(text))
+    if (HasCzechOnlyLetter(text))
       out.triggers.push_back(static_cast<std::int32_t>(id));
   }
   return out;

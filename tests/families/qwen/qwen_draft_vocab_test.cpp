@@ -108,6 +108,10 @@ void CheckExtension() {
   added.clear();
   vocab.CatchUp(tokens, Common, extension, &added);
   Require(vocab.extended() && added.empty(), "a trigger was tabled");
+  // A token tabled before the trigger stays in the table; the engine empties
+  // its slot when it extends the table (Session::SyncDraftVocab).
+  Require(vocab.rare().size() == 1 && vocab.rare()[0] == 1600,
+          "the table lost a token tabled before the trigger");
   tokens.insert(tokens.end(), {1700, 1800, 1});
   vocab.CatchUp(tokens, Common, extension, &added);
   Require(added.empty() && vocab.Fits(1800, Common, extension),

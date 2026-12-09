@@ -176,8 +176,17 @@ output:
    share of draft cycles that may use the small head is 30.1% without an
    extension, 61.5% with the accented tokens alone and 98.7% with both.
 
-Accented tokens and Latin-letter word pieces trigger the extension;
-markdown, emoji and other-script tokens of the list do not, so English text
-that uses them keeps its table. Tokens are matched by their decoded text, so
-another vocabulary gets a smaller set rather than a wrong one. Another
-language would follow the same steps with its own letters and replies.
+Only tokens holding a letter that Czech and Slovak use and Spanish, French,
+Portuguese, Polish and German do not (č, ď, ě, ň, ř, š, ť, ů, ž, ľ, ĺ, ŕ)
+trigger the extension. Those languages share the acute vowels and some word
+pieces with the set, but under seeded sampling they decoded no faster with
+it, so they keep their table and decode exactly as without the extension;
+so does English that uses the list's markdown or emoji. Tokens are matched
+by their decoded text, so another vocabulary gets a smaller set rather than
+a wrong one. Another language would follow the same steps with its own
+letters and replies.
+
+A request's table takes rare tokens until its first trigger, so it can
+already hold tokens the extension also scores. Extending the table empties
+those slots: a token proposed from two rows would carry two candidate
+masses, which sampled verification rejects as malformed.
