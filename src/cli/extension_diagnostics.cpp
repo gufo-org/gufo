@@ -45,6 +45,12 @@ std::string_view CapabilityName(ext::Capability capability) {
       return "decision";
     case ext::Capability::kRerank:
       return "rerank";
+    case ext::Capability::kAudioGeneration:
+      return "audio_generation";
+    case ext::Capability::kFramePostprocess:
+      return "frame_postprocess";
+    case ext::Capability::kObjectGeneration:
+      return "object_generation";
   }
   return "unknown";
 }

@@ -190,6 +190,22 @@ server::RerankServeConfig RerankOf(const GufoCliServeRerank& options) {
   return rerank;
 }
 
+server::MediaServeConfig MediaOf(const GufoCliServeMedia& options) {
+  server::MediaServeConfig media;
+  const std::string_view modality = View(options.modality);
+  media.capability = modality == "frame-postprocess"
+                         ? server::MediaCapability::kFramePostprocess
+                     : modality == "object-generation"
+                         ? server::MediaCapability::kObjectGeneration
+                         : server::MediaCapability::kAudioGeneration;
+  media.model = PathOf(options.model);
+  Set(options.root, &media.root);
+  Set(options.ttl_seconds, &media.ttl_seconds);
+  media.served_model_names =
+      Strings(options.served_model_names, options.served_model_name_count);
+  return media;
+}
+
 server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
   if (request.video != nullptr)
     return VideoOf(*request.video);
@@ -203,6 +219,8 @@ server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
     return DecisionOf(*request.decision);
   if (request.rerank != nullptr)
     return RerankOf(*request.rerank);
+  if (request.media != nullptr)
+    return MediaOf(*request.media);
   return TextOf(*request.llm);
 }
 

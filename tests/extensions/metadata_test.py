@@ -71,6 +71,13 @@ class ConfigureTests(unittest.TestCase):
         manifests[0]["providers"][0]["capability"] = "rerank"
         self.configure(manifests)
 
+    def test_media_capabilities(self):
+        for capability in ("audio_generation", "frame_postprocess", "object_generation"):
+            with self.subTest(capability=capability):
+                manifests = copy.deepcopy(BASE)
+                manifests[0]["providers"][0]["capability"] = capability
+                self.configure(manifests)
+
     def test_serving_metadata(self):
         manifests = copy.deepcopy(BASE)
         provider = manifests[0]["providers"][0]
@@ -358,6 +365,15 @@ class SchemaTests(unittest.TestCase):
         rerank["providers"][0]["capability"] = "rerank"
         schema = json.loads((ROOT / "schemas/extension.schema.json").read_text())
         jsonschema.Draft202012Validator(schema).validate(rerank)
+
+    def test_media_capabilities(self):
+        import jsonschema
+        schema = json.loads((ROOT / "schemas/extension.schema.json").read_text())
+        for capability in ("audio_generation", "frame_postprocess", "object_generation"):
+            with self.subTest(capability=capability):
+                media = copy.deepcopy(BASE[0])
+                media["providers"][0]["capability"] = capability
+                jsonschema.Draft202012Validator(schema).validate(media)
 
     def test_full_schema(self):
         import jsonschema

@@ -1683,6 +1683,100 @@ Run the server under a supervisor that restarts on failure, such as systemd
 `Restart=on-failure` or a container `restart: always`/`on-failure` policy;
 a restart is the only recovery.
 
+## Experimental media routes
+
+`gufo serve audio-generation`, `gufo serve frame-postprocess` and
+`gufo serve object-generation` serve providers of the `audio_generation`,
+`frame_postprocess` and `object_generation` capabilities. Only the capability
+names are stable; the runner contracts live in
+`gufo/ext/experimental/{audio_generation,frame_postprocess,object_generation}.hpp`
+and the routes, fields and job objects may change in any release. The
+launcher (`src/serving/media/media_serve_launch.cpp`) picks the first built,
+available provider of the capability whose probe claims `--model`, and fails
+with exit status 2 when none does. `HandleMediaApiRequest`
+(`src/serving/api/media_api.cpp`) runs before the H3 video routes, so a media
+server answers `/v1/videos/upscale` and `/v1/videos/interpolate` while
+`/v1/videos` and `/v1/videos/{id}` stay with `gufo serve video`.
+
+| Capability | Route | Kind | Result |
+| --- | --- | --- | --- |
+| `audio_generation` | `POST /v1/audio/music` | Job `audio_...`, object `audio.music` | WAV, or MP4 with the input video |
+| `audio_generation` | `POST /v1/audio/sound-effects` | Job `audio_...`, object `audio.sound_effects` | WAV, or MP4 with the input video |
+| `frame_postprocess` | `POST /v1/images/upscale` | Synchronous | `{"data":[{"b64_json": PNG}]}` |
+| `frame_postprocess` | `POST /v1/videos/upscale` | Job `video_...`, object `video.upscale` | MP4 (H.264, source audio copied) |
+| `frame_postprocess` | `POST /v1/videos/interpolate` | Job `video_...`, object `video.interpolation` | MP4 at the target rate |
+| `object_generation` | `POST /v1/3d/generations` | Job `object_...`, object `3d.generation` | GLB (`model/gltf-binary`) or another declared format |
+
+**Requests** are a JSON object or `multipart/form-data`. Media fields (`image`,
+`video`, `reference_audio`) are a `data:` URL in JSON or a file part in
+multipart; Gufo fetches no remote URL. Multipart numbers and booleans are
+parsed from their text, and a `gufo` part holds JSON. `video_id` names a
+completed MP4 job of the same server instead of `video`; giving both is 400.
+Fields:
+
+- Music: `prompt`, `negative_prompt`, `lyrics`, `language`, `bpm`, `key`,
+  `beats_per_bar` (all three or none), `duration` (seconds), `reference_audio`,
+  `video`/`video_id`, `image`, `score`, `score_format` (default the model's
+  first declared format), `plan_only`,
+  `guidance`, `steps`, `seed`, `response_format` (`wav` for PCM16,
+  `wav_float` for 32-bit float, or `mp4`).
+- Sound effects: the music fields without `lyrics`, `language`, `bpm`, `key`,
+  `beats_per_bar`, `score`, `score_format` and `plan_only`.
+- Upscaling: `image` or `video`/`video_id`, `scale` (a declared factor,
+  default the first declared), `response_format` (`b64_json`, images only).
+- Interpolation: `video`/`video_id` and exactly one of `fps` (above the source
+  rate, at most 240) or `multiplier` (above 1, at most 16, for a rate of at
+  most 240).
+- 3D: `prompt`, `image`, `seed`, `steps`, `guidance`, `response_format`.
+- Every route: `model` and `gufo`, an object of the provider's declared request
+  options.
+
+The provider's capabilities mark each field `required`, `optional` or
+unsupported, and `GET /v1/models` lists them under `gufo.fields` with the
+routes, duration control, score formats, scales, input limits, output formats
+and request options. A field the route does not know returns 400
+`unknown_parameter`; a known field the model does not declare returns 400
+`unsupported_parameter`; both name the field in `param`. Missing required
+fields, bad types and values, an undeclared route for the model (`param`
+`model`), undecodable media and the runner's `ValidateRequest` also answer 400
+before any job is queued; when an exact duration is taken from a video, the
+job checks it, and asks `ValidateRequest` again, once the video is decoded. An unknown `model` returns 404 `model_not_found`; a
+route of another capability returns 503 `media_service_unavailable`.
+
+**Jobs** run one at a time on a worker thread, behind a queue of 4 (429
+`queue_full` when full). `POST` answers 202 with the job object and a
+`Location` header; `GET {route}/{id}` returns it with `status` (`queued`,
+`in_progress`, `completed`, `failed`, `cancelled`), `progress` (0-100), the
+runner's `gufo.phase`, `gufo.completed` and `gufo.total`, its result metadata
+(`finish`, `seed`, `telemetry`, sizes) and `gufo.files`.
+`GET {route}/{id}/content` returns the result with its media type, and
+`/score` the score of a music job; both answer 409 `job_not_ready` until the
+job completes. Range requests are not supported. `DELETE {route}/{id}` cancels
+a queued or running job through the runner's cancellation check and removes
+its files; a running FFmpeg step finishes before they go. `Prefer: wait` (24
+hours) or `wait=N` (seconds, at most 24 hours) holds the `POST` until the job
+ends and returns the content with `Preference-Applied: wait`, 400 when the job
+found its input invalid (`invalid_input`: an unreadable or oversized video, a
+target rate not above the source or above 240 fps, a duration taken from the
+video that the model refuses), 500 for other failures, 409
+`job_cancelled` when it was cancelled, or the job object with 202 when the
+wait expires. Content downloads stream from the job file.
+
+Job files live under `--root` (default `media-jobs` in the working directory)
+and expire `--ttl` seconds (default 3600, 1 to one year) after the job ends.
+Startup removes job directories a previous process left, so jobs don't survive
+a restart, and a server refuses to start on a root another live server holds:
+give each server its own `--root`. When a job ends, its directory keeps only
+the published result; staged inputs and raw frames go at once.
+Videos are decoded with `ffprobe` and `ffmpeg` from `PATH` into raw RGBA files
+of at most 3,600 frames, 3840x2160 pixels per frame and 2^31 pixels in all,
+at 0.1 to 1,000 fps, resampled to a constant rate (a variable-rate source to
+the average rate its container reports), and encoded the same way; the runner
+sees one frame or one frame pair at a time, except an audio runner, which
+receives the whole decoded clip, at most 2^28 pixels, at the rate and size its
+capabilities ask for. A `duration`, given or taken from the video, is at most the model's
+`max_seconds` and never above an hour.
+
 ## Reranking
 
 `gufo serve rerank` scores documents against a query. `POST /v1/rerank`,

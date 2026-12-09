@@ -40,6 +40,9 @@ gufo serve [server options] <modality> [model options]
 | `video` | Video generation | `/v1/videos` |
 | `decision` | Decision models | `/v1/systemone` |
 | `rerank` | Reranking models | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking`, `/v2/rerank` |
+| `audio-generation` | Music and sound effects (experimental) | `/v1/audio/music`, `/v1/audio/sound-effects` |
+| `frame-postprocess` | Upscaling and frame interpolation (experimental) | `/v1/images/upscale`, `/v1/videos/upscale`, `/v1/videos/interpolate` |
+| `object-generation` | 3D objects (experimental) | `/v1/3d/generations` |
 
 One process serves one model. To offer several models under one URL, put
 them behind [llama-swap](server.md#llama-swap).

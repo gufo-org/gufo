@@ -581,6 +581,10 @@ add_library(gufo_http STATIC
   src/serving/embed/embedding_service.cpp
   src/serving/api/rerank_api.cpp
   src/serving/embed/rerank_service.cpp
+  src/serving/api/media_api.cpp
+  src/serving/media/media_jobs.cpp
+  src/serving/media/media_service.cpp
+  src/serving/media/media_video.cpp
   src/serving/api/audio_tts_api.cpp
   src/serving/audio/tts_service.cpp
   src/serving/api/video_api.cpp
@@ -611,6 +615,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/audio/speech_serve_launch.cpp
   src/serving/vision/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
+  src/serving/media/media_serve_launch.cpp
   src/serving/embed/embedding_serve_launch.cpp
   src/serving/embed/rerank_serve_launch.cpp
   src/serving/decision/decision_serve_launch.cpp)
@@ -1264,6 +1269,18 @@ endfunction()
   add_test(NAME multipart_test COMMAND multipart_test)
   set_tests_properties(multipart_test PROPERTIES
     LABELS "cpu;server;http;correctness")
+
+  add_executable(media_api_test tests/serving/api/media_api_test.cpp)
+  target_link_libraries(media_api_test PRIVATE gufo_http)
+  add_test(NAME media_api_test COMMAND media_api_test)
+  set_tests_properties(media_api_test PROPERTIES
+    LABELS "cpu;server;http;api;correctness" TIMEOUT 60)
+
+  add_executable(media_video_test tests/serving/media/media_video_test.cpp)
+  target_link_libraries(media_video_test PRIVATE gufo_http)
+  add_test(NAME media_video_test COMMAND media_video_test)
+  set_tests_properties(media_video_test PROPERTIES
+    LABELS "cpu;server;correctness" TIMEOUT 60 SKIP_RETURN_CODE 77)
 
   add_executable(rerank_api_test tests/serving/api/rerank_api_test.cpp)
   target_link_libraries(rerank_api_test PRIVATE gufo_http)

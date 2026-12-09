@@ -321,6 +321,17 @@ typedef struct GufoCliServeRerank {
   size_t served_model_name_count;
 } GufoCliServeRerank;
 
+/* An experimental media modality: `modality` is the subcommand,
+   "audio-generation", "frame-postprocess" or "object-generation". */
+typedef struct GufoCliServeMedia {
+  GufoCliBytes modality;
+  GufoCliBytes model;
+  GufoCliString root;
+  GufoCliUnsigned ttl_seconds;
+  const GufoCliBytes* served_model_names;
+  size_t served_model_name_count;
+} GufoCliServeMedia;
+
 /* The parsed `gufo serve` command line: exactly one modality is non-null.
    `provider_options` were declared for `provider_command`, which is empty
    for video. */
@@ -336,6 +347,7 @@ typedef struct GufoCliServeRequest {
   const GufoCliServeEmbedding* embedding;
   const GufoCliServeDecision* decision;
   const GufoCliServeRerank* rerank;
+  const GufoCliServeMedia* media;
 } GufoCliServeRequest;
 /* Validates the request, loads the model and serves until shutdown, over
    the registry the command opened; sets `print_usage` when the usage

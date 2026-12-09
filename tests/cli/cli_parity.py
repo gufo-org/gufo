@@ -36,7 +36,8 @@ RERECORD = ("If the change is intended, re-run cli_parity.py --record and "
 COMMANDS = ["prompt", "chat", "bench", "eval", "video", "transcribe", "speak",
             "decide", "probe", "diagnose"]
 MODALITIES = ["llm", "video", "tts", "asr", "image", "embedding", "decision",
-              "rerank"]
+              "rerank", "audio-generation", "frame-postprocess",
+              "object-generation"]
 PARSERS = {name: [name] for name in COMMANDS}
 PARSERS["serve"] = ["serve"]
 PARSERS.update({f"serve-{m}": ["serve", m] for m in MODALITIES})

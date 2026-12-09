@@ -105,6 +105,7 @@ fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
     assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");
     assert!(text.contains("--log-level <LEVEL>"), "{text}");
-    assert!(text.contains("\n  embedding  Serve EmbeddingGemma 2"), "{text}");
+    assert!(text.contains("\n  embedding          Serve EmbeddingGemma 2"), "{text}");
+    assert!(text.contains("\n  frame-postprocess  Serve upscaling"), "{text}");
     assert!(text.contains("-h, --help"), "{text}");
 }
