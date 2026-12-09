@@ -950,10 +950,9 @@ std::size_t BfpGemm::arena_used() const {
 }
 
 void BfpGemm::FlushArena(std::size_t offset, std::size_t bytes) {
-#if defined(_WIN32)
-  // Overlapping syncs of one buffer left stale lines with the Windows driver.
+  // One sync at a time: overlapping syncs of one buffer left stale lines with
+  // the Windows driver.
   std::lock_guard lock(impl_->mutex);
-#endif
   impl_->arena.ToDevice(offset, bytes);
 }
 
