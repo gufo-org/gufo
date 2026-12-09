@@ -44,7 +44,6 @@ struct IclPromptInput {
   std::span<const float> tts_bos;
   std::span<const float> tts_eos;
   std::span<const float> tts_pad;
-  bool append_eos{true};
 };
 
 [[nodiscard]] bool BuildNonIclPrompt(const NonIclPromptInput& input,

@@ -1086,7 +1086,6 @@ bool TalkerNpuRuntime::BuildVoiceClonePrompt(
           .tts_bos = tts_bos,
           .tts_eos = tts_eos,
           .tts_pad = tts_pad,
-          .append_eos = input.end_of_text,
       };
       if (!BuildIclPrompt(prompt_input, output, error))
         return false;
