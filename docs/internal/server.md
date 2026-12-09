@@ -1512,7 +1512,11 @@ never executes tools, shell commands, URLs, or generated code.
 The HTTP transport uses a wildcard CORS origin on the answers its request
 pipeline and its health path produce; the two immediate refusals - the
 connection-limit 503 and the loading responder's 503 - carry none, because
-they are written outside the shared header builder. One listener serves
+they are written outside the shared header builder. Every `OPTIONS`
+preflight answers 204 and allows the headers its
+`Access-Control-Request-Headers` names when each is a valid token (browser
+OpenAI SDKs send `x-stainless-*`), with `Vary: Access-Control-Request-Headers`;
+otherwise it allows `Content-Type, Authorization, Range`. One listener serves
 inference and metrics.
 
 `gufo eval` sends `OPENAI_API_KEY` as a bearer credential to remote

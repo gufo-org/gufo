@@ -140,6 +140,66 @@ bool IsEventStream(const HttpResponse& response) {
   });
 }
 
+// Headers a browser may send cross-origin when its preflight names none.
+// Authorization is accepted (and ignored) so browser SDKs that always send it
+// still pass their CORS preflight.
+constexpr std::string_view kDefaultCorsAllowHeaders =
+    "Content-Type, Authorization, Range";
+
+// RFC 9110 5.6.2 tchar.
+bool IsTokenChar(char c) {
+  const auto u = static_cast<unsigned char>(c);
+  return std::isalnum(u) != 0 ||
+         std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
+}
+
+// The header names a preflight asks for (`Access-Control-Request-Headers`,
+// every field joined), normalised to "a, b, c", or nullopt when the request
+// names none or any entry is not an RFC 9110 token. Browser SDKs add their
+// own headers (the OpenAI SDK sends `x-stainless-*`), so echoing the checked
+// names lets every such client through without a list to keep current; the
+// wildcard `*` would not do, because it never covers Authorization.
+std::optional<std::string> RequestedCorsHeaders(const HttpRequest& req) {
+  std::string joined;
+  bool present = false;
+  for (const auto& [name, value] : req.headers) {
+    if (ToLower(name) == "access-control-request-headers") {
+      if (present)
+        joined += ',';
+      joined += value;
+      present = true;
+    }
+  }
+  if (!present)
+    return std::nullopt;
+  std::string out;
+  for (const auto part : std::views::split(joined, ',')) {
+    std::string_view entry(part.begin(), part.end());
+    const auto first = entry.find_first_not_of(" \t");
+    if (first == std::string_view::npos)
+      return std::nullopt;
+    entry = entry.substr(first, entry.find_last_not_of(" \t") - first + 1);
+    if (!std::ranges::all_of(entry, IsTokenChar))
+      return std::nullopt;
+    if (!out.empty())
+      out += ", ";
+    out += entry;
+  }
+  return out;
+}
+
+// The reply to a CORS preflight: 204 for every path, so each route a browser
+// calls (models, chat, audio, images, ...) passes without a route list here.
+HttpResponse PreflightResponse(const HttpRequest& req) {
+  HttpResponse resp{.status = 204, .reason = "No Content"};
+  resp.headers.emplace_back("Access-Control-Allow-Headers",
+                            RequestedCorsHeaders(req).value_or(
+                                std::string(kDefaultCorsAllowHeaders)));
+  // The allowed headers follow the request; the origin is always `*`.
+  resp.headers.emplace_back("Vary", "Access-Control-Request-Headers");
+  return resp;
+}
+
 std::vector<std::pair<std::string, std::string>> BuildResponseHeaders(
     const HttpResponse& resp) {
   std::vector<std::pair<std::string, std::string>> out;
@@ -150,10 +210,10 @@ std::vector<std::pair<std::string, std::string>> BuildResponseHeaders(
   out.emplace_back("Access-Control-Allow-Origin", "*");
   out.emplace_back("Access-Control-Allow-Methods",
                    "GET, POST, DELETE, OPTIONS");
-  // Authorization is accepted (and ignored) so browser SDKs that always send
-  // it still pass their CORS preflight.
-  out.emplace_back("Access-Control-Allow-Headers",
-                   "Content-Type, Authorization, Range");
+  if (!HasHeader(resp, "access-control-allow-headers")) {
+    out.emplace_back("Access-Control-Allow-Headers",
+                     std::string(kDefaultCorsAllowHeaders));
+  }
   for (const auto& header : resp.headers) {
     out.push_back(header);
   }
@@ -1894,7 +1954,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
       resp = Err(500, "Internal Server Error", "internal server error",
                  "internal_error", "server_exception");
     } else if (req.method == "OPTIONS") {
-      resp = {.status = 204, .reason = "No Content"};
+      resp = PreflightResponse(req);
     } else {
       traced = Trace::Enabled() && IsTracedRoute(req);
       if (traced) {
