@@ -10,6 +10,7 @@ gufo_extension_target(
     speaker_features.cpp
     sampling.cpp
     tensor.cpp
+    text_stream.cpp
     tokenizer.cpp
     extension.cpp
   LINK_LIBRARIES

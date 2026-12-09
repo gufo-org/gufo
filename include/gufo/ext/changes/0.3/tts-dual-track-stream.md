@@ -1,12 +1,18 @@
-# Dual-track live text streaming for TTS
+# Live text input for TTS
 
 Additive (`src/ext/tts.hpp`):
-- `SynthesisRequest::next_text` supplies incremental UTF-8 text chunks while
-  synthesis runs, enabling native dual-track text-to-audio streaming without
-  waiting for sentence boundaries. Returning true with an empty chunk signals
-  end-of-text; returning false cancels generation.
+- `SynthesisRequest::next_text` supplies text while synthesis runs, so a
+  runner can start audio before the whole text has arrived. Each call waits
+  at most the given time and returns a `TtsTextInput`: `kText` with the next
+  UTF-8 chunk, `kWaiting` when none arrived, `kEnd` once the text is
+  complete, or `kCancelled` to stop generation. `SynthesisRequest::text`
+  holds the text known at the start.
 - `TtsRunner::SupportsTextStreaming()` reports whether a runner honors
-  `SynthesisRequest::next_text` (default `false`).
+  `next_text` (default `false`). Callers set `next_text` only for such
+  runners.
+- `TtsTextInput` is a new enum.
 
-Existing runners ignore `next_text` and continue unchanged; rebuild against the
-new header.
+Both new `SynthesisRequest` and `TtsRunner` members are appended after the
+existing ones, so designated and positional initializers keep compiling.
+Existing runners keep their behavior. They must be rebuilt against the new
+header.

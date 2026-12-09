@@ -1,6 +1,7 @@
 #include <gufo/speech_stream.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -24,6 +25,9 @@
 namespace gufo::server {
 namespace {
 
+// Text deltas of the live utterance, from the session's thread to the
+// synthesis thread. The session caps an utterance at 16 KiB of text, which
+// bounds the queue.
 class DualTrackQueue {
 public:
   void Push(std::string_view text) {
@@ -54,18 +58,18 @@ public:
     cv_.notify_all();
   }
 
-  bool Pull(std::string* out) {
+  ext::TtsTextInput Pull(std::string* out, std::chrono::milliseconds wait) {
     std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait(lock, [&] { return !chunks_.empty() || eof_ || cancelled_; });
+    cv_.wait_for(lock, wait,
+                 [&] { return !chunks_.empty() || eof_ || cancelled_; });
     if (cancelled_)
-      return false;
+      return ext::TtsTextInput::kCancelled;
     if (!chunks_.empty()) {
       *out = std::move(chunks_.front());
       chunks_.pop_front();
-      return true;
+      return ext::TtsTextInput::kText;
     }
-    out->clear();
-    return true;
+    return eof_ ? ext::TtsTextInput::kEnd : ext::TtsTextInput::kWaiting;
   }
 
 private:
@@ -83,12 +87,14 @@ struct Host {
   TtsService& service;
   const std::string& request_id;
   core::ffi::CallbackFailure failure;
-  std::mutex send_mutex;
-  std::shared_ptr<DualTrackQueue> dual_queue;
-  std::thread dual_worker;
+  // The synthesis thread of a live utterance sends audio while the session's
+  // thread sends events.
+  std::mutex send_mutex{};
+  std::shared_ptr<DualTrackQueue> dual_queue{};
+  std::thread dual_worker{};
   std::atomic<bool> dual_failed{false};
-  std::mutex dual_error_mutex;
-  std::string dual_error;
+  std::mutex dual_error_mutex{};
+  std::string dual_error{};
 
   ~Host() { StopDualTrack(); }
 
@@ -241,10 +247,12 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                   [&host, queue, synthesis = std::move(synthesis)]() mutable {
                     bool disconnected = false;
                     bool invalid_audio = false;
-                    synthesis.next_text = [&host, queue](std::string* chunk) {
+                    synthesis.next_text = [&host, queue](
+                                              std::string* chunk,
+                                              std::chrono::milliseconds wait) {
                       if (host.socket.cancelled())
-                        return false;
-                      return queue->Pull(chunk);
+                        return ext::TtsTextInput::kCancelled;
+                      return queue->Pull(chunk, wait);
                     };
                     synthesis.on_audio = [&](std::span<const float> chunk) {
                       if (host.socket.cancelled())
@@ -266,8 +274,17 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                     };
                     ext::SynthesisResult result;
                     std::string error;
-                    if (!host.service.Synthesize(synthesis, check_cancel,
-                                                 &result, &error)) {
+                    bool ok = false;
+                    // An exception must not leave this thread.
+                    try {
+                      ok = host.service.Synthesize(synthesis, check_cancel,
+                                                   &result, &error);
+                    } catch (const std::exception& exception) {
+                      error = exception.what();
+                    } catch (...) {
+                      error.clear();
+                    }
+                    if (!ok) {
                       const bool invalid =
                           invalid_audio ||
                           error == kInvalidSynthesisResultError;
