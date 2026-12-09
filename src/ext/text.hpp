@@ -222,6 +222,12 @@ struct TextRunnerCapabilities {
   std::size_t prefill_alignment{1};
   /// Boundaries one PrefillThrough call may capture in place.
   std::size_t max_in_pass_checkpoints{1};
+  /// Without multi_token_decode, the host still decodes a request through
+  /// DecodeStep when its sampler has a constraint and draws no random
+  /// numbers (greedy), unless other requests decode beside it: the runner
+  /// may then return several tokens per step, for example grammar-forced
+  /// tokens verified in one pass. Its other requests keep one-token steps.
+  bool constrained_multi_token_decode{false};
 };
 
 struct TextRunnerDescriptor {

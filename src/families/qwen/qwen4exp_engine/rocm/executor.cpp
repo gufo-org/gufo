@@ -655,6 +655,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       options.max_logit_rows, 1, e->options_.max_batch);
   e->options_.max_speculative = std::clamp<std::uint32_t>(
       options.max_speculative, 1, e->options_.max_logit_rows);
+  e->options_.max_verify = std::clamp<std::uint32_t>(
+      options.max_verify == 0 ? e->options_.max_speculative
+                              : options.max_verify,
+      e->options_.max_speculative, e->options_.max_logit_rows);
   if (qwen4exp_mmq_init(0) != 0) {
     AssignError(error_msg, "quantized GEMM tier initialization failed");
     return nullptr;
@@ -1442,7 +1446,7 @@ bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
                               std::string* error_msg) const {
   if (depth <= session.rollback_depth_)
     return true;
-  if (depth >= options_.max_speculative ||
+  if (depth >= options_.max_verify ||
       depth > std::size(session.ple_snapshots_.rows) ||
       session.spec_tokens_ != 0) {
     AssignError(error_msg, "invalid rollback allocation depth");
@@ -1763,7 +1767,7 @@ std::size_t Executor::DeferredScratchBytes() const {
   const auto& heads = model_->trunk_heads();
   std::size_t bytes = batch_logits_ == nullptr
                           ? std::size_t{8} *
-                                std::min(8U, options_.max_logit_rows) *
+                                std::min(8U, options_.max_speculative) *
                                 c.vocab_size * sizeof(float)
                           : 0;
   const auto linear = c.num_layers - c.num_layers / c.full_attention_interval;

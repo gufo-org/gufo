@@ -141,11 +141,13 @@ void Executor::UseScratch(const Scratch& scratch) const {
 }
 
 bool Executor::AllocateBatch(std::string* error) const {
+  // Batched passes verify at most max_speculative rows per session; an
+  // autoregressive session's grammar rows (max_verify) run alone.
   return batch_logits_ != nullptr ||
          Check(hip::AllocateDevice(
                    &batch_logits_,
                    static_cast<std::size_t>(kBatchSessions) *
-                       std::min(kDecodeRows, options_.max_logit_rows) *
+                       std::min(kDecodeRows, options_.max_speculative) *
                        config().vocab_size * sizeof(float)),
                error);
 }
@@ -1011,9 +1013,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         item.tokens.empty() ||
         (wide ? item.tokens.size() > max_copy_rows() || !item.speculative
               : item.tokens.size() > kDecodeRows ||
-                    item.tokens.size() > options_.max_logit_rows ||
-                    (item.speculative &&
-                     item.tokens.size() > options_.max_speculative)) ||
+                    item.tokens.size() > options_.max_speculative) ||
         item.session->position_ + item.tokens.size() >
             item.session->max_context_) {
       return Fail(error, "invalid session or chain in decode batch");

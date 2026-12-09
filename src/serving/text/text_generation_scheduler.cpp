@@ -657,29 +657,21 @@ struct TextGenerationScheduler::Impl {
         scheduler_policy.stall_timeout.count() < 0) {
       throw std::invalid_argument("invalid text scheduler limits");
     }
-    incremental_prefill_supported =
-        runner_pool->runner().Descriptor().capabilities.incremental_prefill;
+    const auto capabilities = runner_pool->runner().Descriptor().capabilities;
+    incremental_prefill_supported = capabilities.incremental_prefill;
     // Leaving the final selected token unexecuted saves a decode step only
     // when no state outlives the request. A retained frontier covers every
     // generated token, as after EOS or a multi-token step, so the next turn
     // continues the same history whether or not this one ran speculatively.
-    skip_final_advance =
-        !runner_pool->runner()
-             .Descriptor()
-             .capabilities.final_token_advance_required &&
-        !runner_pool->runner().Descriptor().capabilities.prefix_reuse;
-    incremental_text_is_exact = runner_pool->runner()
-                                    .Descriptor()
-                                    .capabilities.incremental_text_is_exact;
-    multi_token_decode =
-        runner_pool->runner().Descriptor().capabilities.multi_token_decode;
-    batched_multi_token_decode = runner_pool->runner()
-                                     .Descriptor()
-                                     .capabilities.batched_multi_token_decode;
+    skip_final_advance = !capabilities.final_token_advance_required &&
+                         !capabilities.prefix_reuse;
+    incremental_text_is_exact = capabilities.incremental_text_is_exact;
+    multi_token_decode = capabilities.multi_token_decode;
+    constrained_multi_token_decode =
+        capabilities.constrained_multi_token_decode;
+    batched_multi_token_decode = capabilities.batched_multi_token_decode;
     batched_multi_token_decode_max_width =
-        runner_pool->runner()
-            .Descriptor()
-            .capabilities.batched_multi_token_decode_max_width;
+        capabilities.batched_multi_token_decode_max_width;
     device_lost_requests.reserve(runner_pool->capacity());
     PrepareStructuredOutput(runner_pool->runner());
     worker = std::jthread(
@@ -1846,6 +1838,10 @@ struct TextGenerationScheduler::Impl {
                          std::memory_order_release);
     const auto decode_start = Clock::now();
     const auto selection = request->runner_request.SelectNext();
+    // A multi-token step that then waited for its prompt snapshot may have
+    // published this token already (PrepareFirstSnapshot).
+    if (request->preview_token && request->preview_token != selection.token)
+      throw std::runtime_error("first-token preview disagrees with decoding");
     if (selection.stop) {
       PublishTerminalLogprobs(request, selection.logprobs);
       request->result.decode_ms +=
@@ -1855,7 +1851,7 @@ struct TextGenerationScheduler::Impl {
       return std::nullopt;
     }
 
-    if (!PublishSelection(request, selection)) {
+    if (!PublishDecodedSelection(request, selection)) {
       return std::nullopt;
     }
     request->result.decode_ms +=
@@ -1989,7 +1985,8 @@ struct TextGenerationScheduler::Impl {
 
   void StepDecode(const std::shared_ptr<ScheduledRequest>& request) {
     consecutive_active_prefill_chunks = 0;
-    if (multi_token_decode) {
+    if (multi_token_decode || (constrained_multi_token_decode &&
+                               request->runner_request.greedy_constrained())) {
       // A batched plain advance can defer a published token for snapshot
       // capture. The multi-token step rejects a pending token, so advance it
       // first, as the plain path below does through PrepareDecode.
@@ -2818,6 +2815,7 @@ struct TextGenerationScheduler::Impl {
   bool skip_final_advance{false};
   bool incremental_text_is_exact{false};
   bool multi_token_decode{false};
+  bool constrained_multi_token_decode{false};
   bool batched_multi_token_decode{false};
   std::size_t batched_multi_token_decode_max_width{0};
   mutable std::mutex queue_mutex;

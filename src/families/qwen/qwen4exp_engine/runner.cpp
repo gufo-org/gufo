@@ -380,6 +380,7 @@ public:
                 .prefill_alignment =
                     std::max<std::size_t>(1, model_->config().compress_ratio),
                 .max_in_pass_checkpoints = rocm::kMaxPassCheckpoints,
+                .constrained_multi_token_decode = !speculative_,
             },
         .sampling_defaults = model_->traits().SamplingDefaults(),
         .scheduling =
@@ -677,7 +678,11 @@ public:
   [[nodiscard]] TextDecodeStep DecodeStep(
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler) const override {
-    if (!speculative_ || max_tokens == 1) {
+    // Without a drafter, a greedy constrained step still verifies the
+    // grammar's forced tokens in one pass (Session::PrepareDecode).
+    if ((!speculative_ && !(sampler.HasConstraint() &&
+                            !sampler.config().uses_random_sampling())) ||
+        max_tokens == 1) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     if (max_tokens == 0) {

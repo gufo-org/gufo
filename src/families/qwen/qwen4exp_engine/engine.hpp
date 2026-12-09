@@ -445,6 +445,11 @@ private:
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
                     std::size_t minimum = 1, bool require_resume = false,
                     bool long_match = false);
+  /// A greedy drafterless step: verifies the grammar's forced tokens after
+  /// the anchor, at most `cap` rows in all.
+  void AppendForcedSpan(PendingDecode& pending,
+                        const sampling::SamplerState& sampler, bool stop_at_eos,
+                        std::size_t cap);
   /// Appends lossless grammar-implied literal tokens within `grammar_cap`.
   bool AppendGrammarDraft(PendingDecode& pending,
                           const sampling::SamplerState& sampler,

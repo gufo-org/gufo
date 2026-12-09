@@ -233,6 +233,8 @@ struct FakeControl {
   std::atomic<std::size_t> invalidations{0};
   std::atomic<std::size_t> states_created{0};
   bool structured_output{false};
+  // Constraint vocabulary pieces replacing a token's one-byte default.
+  std::map<std::uint32_t, std::string> constraint_pieces;
   bool vocabulary_failure{false};
   std::atomic<std::size_t> vocabulary_builds{0};
   std::atomic<std::size_t> decode_calls{0};
@@ -248,10 +250,12 @@ struct FakeControl {
   bool incremental_text_is_exact{false};
   bool accepts_prompt_context{false};
   bool multi_token_decode{false};
+  bool constrained_multi_token_decode{false};
   bool batched_multi_token_decode{false};
   std::size_t actual_batch_width{4};
   bool prefix_reuse{true};
   bool preview_first_token{false};
+  std::atomic<unsigned> previews{0};
   std::optional<gufo::ext::TextSchedulingProfile> scheduling;
   // Without `scheduling`, an unsplit profile of this many pass tokens, the
   // scheduler's prompt unit: passes beside decoders take one unit.
@@ -449,6 +453,8 @@ public:
                     control_->batched_multi_token_decode,
                 .batched_multi_token_decode_max_width = 4,
                 .prefix_reuse = control_->prefix_reuse && control_->Retains(),
+                .constrained_multi_token_decode =
+                    control_->constrained_multi_token_decode,
             },
         .sampling_defaults = control_->sampling_defaults,
         .sampling_preset = control_->sampling_preset,
@@ -518,9 +524,12 @@ public:
       throw std::runtime_error("vocabulary build failed");
     control_->vocabulary_builds.fetch_add(1, std::memory_order_relaxed);
     return std::make_shared<gufo::sampling::ConstraintVocabulary>(
-        256, [](std::uint32_t id) {
+        256, [&pieces = control_->constraint_pieces](std::uint32_t id) {
+          const auto found = pieces.find(id);
           return gufo::sampling::ConstraintVocabulary::Piece{
-              std::string(1, static_cast<char>(id)), false};
+              found != pieces.end() ? found->second
+                                    : std::string(1, static_cast<char>(id)),
+              false};
         });
   }
 
@@ -693,6 +702,7 @@ public:
       gufo::sampling::SamplerState& sampler) const override {
     if (!control_->preview_first_token)
       return std::nullopt;
+    control_->previews.fetch_add(1);
     return SelectNext(state, sampler);
   }
 
@@ -748,13 +758,18 @@ public:
   [[nodiscard]] TextDecodeStep DecodeStep(
       TextRunnerState& state, std::size_t max_tokens,
       gufo::sampling::SamplerState& sampler) const override {
-    if (!control_->multi_token_decode) {
+    if (!control_->multi_token_decode &&
+        !control_->constrained_multi_token_decode) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     auto& fake = RequireFakeState(state);
     if (!fake.frontier.has_value()) {
       throw std::logic_error("scheduler fake has no multi-token frontier");
     }
+    if (!control_->multi_token_decode &&
+        (!sampler.HasConstraint() || sampler.config().uses_random_sampling()))
+      throw std::logic_error(
+          "host sent an unconstrained request to DecodeStep");
     const std::size_t count = std::min<std::size_t>(max_tokens, 3);
     TextDecodeStep step;
     step.selections.reserve(count);
@@ -1359,6 +1374,80 @@ void TestMultiTokenDecodePublishesDraftMetricsAndDisablesPrefixReuse() {
   const auto second = scheduler->Submit({7, 70}, 2, 0.0F).Wait();
   Expect(!second.cache_hit,
          "runner-disabled prefix reuse cannot retain speculative state");
+}
+
+// #1774: a runner without multi-token decode takes multi-token steps only for
+// greedy constrained requests decoding alone; others keep one-token steps.
+void TestConstrainedMultiTokenDecodeRoutesGreedyConstrainedRequests() {
+  auto control = std::make_shared<FakeControl>();
+  control->structured_output = true;
+  control->constrained_multi_token_decode = true;
+  // The fake decodes 100, 101, ... after prompt {1}: spell "{}".
+  control->constraint_pieces = {{100, "{"}, {101, "}"}};
+  auto scheduler = MakeScheduler(control, 1);
+  gufo::sampling::SamplingConfig constrained;
+  constrained.constraint = scheduler->runner().BindConstraint(
+      gufo::sampling::JsonConstraint::Compile(
+          gufo::json::parse(
+              R"({"type":"object","properties":{},"additionalProperties":false})"),
+          false));
+
+  const auto greedy = scheduler->Submit({1}, 2, constrained).Wait();
+  Expect(greedy.tokens == ExpectedTokens(1, 2),
+         "constrained multi-token steps keep the trajectory");
+  Expect(greedy.draft_rounds == 1,
+         "a greedy constrained request decodes through DecodeStep");
+
+  const auto plain = scheduler->Submit({1}, 2, 0.0F).Wait();
+  Expect(plain.tokens == ExpectedTokens(1, 2) && plain.draft_rounds == 0,
+         "an unconstrained request keeps one-token steps");
+
+  auto sampled = constrained;
+  sampled.temperature = 0.7F;
+  sampled.seed = 3;
+  const auto drawn = scheduler->Submit({1}, 2, sampled).Wait();
+  Expect(drawn.tokens == ExpectedTokens(1, 2) && drawn.draft_rounds == 0,
+         "a sampled constrained request keeps one-token steps");
+}
+
+// Constrained requests' multi-token steps publish their previewed first
+// tokens, then wait for their prompt snapshots; the plain batched step that
+// resumes them together advances those tokens without publishing them again.
+void TestPreviewedTokensJoinPlainBatch() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->structured_output = true;
+  control->constrained_multi_token_decode = true;
+  control->preview_first_token = true;
+  control->supports_batched_advance = true;
+  control->constraint_pieces = {{100, "{"}, {101, "}"}, {200, "{"}, {201, "}"}};
+  // Both complete-prompt captures (after the previews) wait for the test.
+  std::counting_semaphore<2> entered(0), release(0);
+  std::atomic<unsigned> held{0};
+  control->snapshot_callback = [&] {
+    if (control->previews.load() != 0 && held.fetch_add(1) < 2) {
+      entered.release();
+      release.acquire();
+    }
+  };
+  auto scheduler = MakeScheduler(control, 2, 2);
+  gufo::sampling::SamplingConfig constrained;
+  constrained.constraint = scheduler->runner().BindConstraint(
+      gufo::sampling::JsonConstraint::Compile(
+          gufo::json::parse(
+              R"({"type":"object","properties":{},"additionalProperties":false})"),
+          false));
+
+  auto a = scheduler->Submit({1, 10}, 2, constrained);
+  auto b = scheduler->Submit({2, 20}, 2, constrained);
+  Expect(entered.try_acquire_for(kTestTimeout) &&
+             entered.try_acquire_for(kTestTimeout),
+         "both captures start after their previews");
+  release.release(2);
+  const auto ra = a.Wait();
+  const auto rb = b.Wait();
+  Expect(ra.tokens == ExpectedTokens(1, 2) && rb.tokens == ExpectedTokens(2, 2),
+         "each previewed token is published once");
 }
 
 void TestRequestTotalsDoNotNeedAConsumer() {
@@ -4970,6 +5059,8 @@ int main() {
   TestHeldTextEndsTheReply();
   TestGenerationTraceRecordsPromptAndOutput();
   TestMultiTokenDecodePublishesDraftMetricsAndDisablesPrefixReuse();
+  TestConstrainedMultiTokenDecodeRoutesGreedyConstrainedRequests();
+  TestPreviewedTokensJoinPlainBatch();
   TestRequestTotalsDoNotNeedAConsumer();
   TestMultiTokenRunnerCanSwitchToBatchedExecution();
   TestModelOwnedBatchMetrics();

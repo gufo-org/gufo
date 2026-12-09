@@ -142,8 +142,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       return false;
     }
   }
-  if (n == 0 || n > pass_rows() ||
-      (speculative && n > options_.max_speculative)) {
+  if (n == 0 || n > pass_rows() || (speculative && n > options_.max_verify)) {
     AssignError(error_msg, "token batch is empty or exceeds the batch limit");
     return false;
   }

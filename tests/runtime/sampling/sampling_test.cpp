@@ -818,6 +818,7 @@ void TestDraftGrammarTokensStylesAndGuards() {
       {"\"", false},         // 19
       {":", false},          // 20
       {",", false},          // 21
+      {"\", \"", false},     // 22
   };
   auto vocab = std::make_shared<ConstraintVocabulary>(
       static_cast<std::uint32_t>(pieces.size()),
@@ -848,6 +849,22 @@ void TestDraftGrammarTokensStylesAndGuards() {
   Expect(
       compact.DraftGrammarTokens(8) == (std::vector<TokenId>{21, 19, 13, 14}),
       "compact style stays intact after string containing ': ' and ', '");
+
+  // 1b. One-line JSON with ": " drafts ", " before its first comma (#1774).
+  SamplerState spaced(config);
+  spaced.Accept(1);  // {"
+  spaced.Accept(4);  // act
+  spaced.Accept(6);  // ": "
+  spaced.Accept(7);  // s
+  Expect(spaced.DraftGrammarTokens(8) == (std::vector<TokenId>{8, 22, 11, 6}),
+         "one-line style infers \", \" from \": \"");
+  SamplingConfig sampled_config = config;
+  sampled_config.temperature = 0.7F;
+  SamplerState sampled(sampled_config);
+  for (TokenId t : {TokenId{1}, TokenId{4}, TokenId{6}, TokenId{7}})
+    sampled.Accept(t);
+  Expect(sampled.DraftGrammarTokens(8) == (std::vector<TokenId>{8, 9, 11, 6}),
+         "sampled requests keep their drafts: no inferred comma spacing");
 
   // 2. Pretty 2-space JSON auto-learns "\n  " and ": ".
   SamplerState pretty(config);

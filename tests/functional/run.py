@@ -144,7 +144,8 @@ def execution_coverage(directory, requested):
             p, a = metrics.get("draft_tokens"), metrics.get("draft_tokens_accepted")
             if type(p) is not int or type(a) is not int or not 0 <= a <= p:
                 raise ValueError(f"{path.name}: missing/invalid speculative counters")
-            if requested == "off" and p:
+            # Without a drafter, only grammar forced tokens are verified.
+            if requested == "off" and p and not row.get("constrained"):
                 raise ValueError(f"{path.name}: AR request executed speculative drafts")
             proposed += p
             accepted += a

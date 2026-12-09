@@ -2885,8 +2885,13 @@ def check_server_metrics(client, model, checks, width, context, speculative, ser
     accepted = final[ACCEPTED] - initial[ACCEPTED]
     assert 0 <= accepted <= proposed, final
     rounds = final[DRAFT_ROUNDS] - initial[DRAFT_ROUNDS]
-    assert rounds > 0 if speculative != "off" else rounds == 0, final
-    assert proposed > 0 if speculative != "off" else proposed == 0, final
+    if speculative != "off":
+        assert rounds > 0 and proposed > 0, final
+    else:
+        # Without a drafter, only a constrained request's forced tokens are
+        # verified as drafts (#1774); the unconstrained replay drafts none.
+        assert final[DRAFT_ROUNDS] == after[DRAFT_ROUNDS], (after, final)
+        assert final[DRAFTS] == after[DRAFTS], (after, final)
 
 
 

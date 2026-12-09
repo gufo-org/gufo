@@ -385,6 +385,18 @@ def summarize(parts, streaming, ended, contract=None):
     return measured, digest(output if output is not None else choices) if completed else None
 
 
+def constrained(body):
+    """Whether a grammar can force this request's output: a JSON response
+    format or tools, whose calls are grammar constrained. Without a drafter
+    the server still verifies those forced tokens as drafts (#1774)."""
+    if not isinstance(body, dict):
+        return False
+    formats = (body.get("response_format"), (body.get("text") or {}).get("format"))
+    return bool(body.get("tools")) or any(
+        isinstance(f, dict) and f.get("type") in ("json_schema", "json_object", "json")
+        for f in formats)
+
+
 class Recorder:
     def __init__(self, path, through_case=None):
         self.path = path
@@ -406,6 +418,7 @@ class Recorder:
             row = {"index": len(self.rows), "endpoint": path,
                    "request_sha256": digest({"endpoint": path, "body": body}),
                    "stream": bool(body.get("stream")) and path not in COUNT_ENDPOINTS,
+                   "constrained": constrained(body),
                    "status": "running"}
             self.rows.append(row)
         return Measurement(self, row, body)
