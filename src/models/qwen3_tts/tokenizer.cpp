@@ -607,9 +607,10 @@ std::size_t StableTextPrefix(std::string_view text) {
   for (std::size_t index = points.size(); index > 1; --index) {
     const std::uint32_t current = points[index - 1].value;
     const std::uint32_t previous = points[index - 2].value;
-    // No pre-token continues past either boundary: whitespace runs, letter
-    // runs and punctuation runs all stop there, and NFC composes only
-    // combining marks. Added tokens are ASCII and contain neither.
+    // No pre-token continues past any of these boundaries: whitespace runs,
+    // letter runs, number groups and punctuation runs all stop there, and
+    // NFC composes only combining marks. Added tokens are ASCII without
+    // spaces, tabs or line breaks.
     const bool before_space =
         (current == ' ' || current == '\t') && !IsSpace(previous);
     const bool before_punctuation =
