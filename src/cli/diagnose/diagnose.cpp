@@ -153,7 +153,14 @@ diagnostics::DiagnosticReport CollectDiagnostics(
       // Inference opens HIP device 0. When the RDNA 3.5 part is enumerable but
       // sits at another index — a discrete AMD GPU in the same machine is
       // first in ROCr order — the run would land on the wrong device.
-      if (inventory.gpu.hip_device_index > 0) {
+      if (inventory.gpu.availability.starts_with("available (no HIP device")) {
+        // HIP enumerates devices but none is this card, so inference would
+        // run on another GPU.
+        check.status = diagnostics::DiagnosticStatus::kWarn;
+        check.message = std::string(gufo::hip::Rdna35MarketingName(
+                            inventory.gpu.architecture)) +
+                        " is " + inventory.gpu.availability;
+      } else if (inventory.gpu.hip_device_index > 0) {
         check.status = diagnostics::DiagnosticStatus::kWarn;
         check.message =
             std::string(

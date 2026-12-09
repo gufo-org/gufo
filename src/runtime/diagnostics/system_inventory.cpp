@@ -175,7 +175,7 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
   int dev_count = 0;
   const hipError_t err = hipGetDeviceCount(&dev_count);
   const int chosen = [&] {
-    if (selected == nullptr) {
+    if (selected == nullptr || selected->pci_slot.empty()) {
       return 0;
     }
     std::string want = selected->pci_slot;
