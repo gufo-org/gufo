@@ -375,4 +375,17 @@ fn failed_live_utterance_reports_only_the_error() {
     assert_eq!(host.take(), [start(0, "", "pcm"), "<pcm>".into()]);
     assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), FAILED);
     assert_eq!(host.take(), [error("stalled")]);
+
+    // Whitespace alone never starts a live utterance, so input.done ends it
+    // with no audio events and no finish.
+    let host = Fake::new();
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":" \n "}"#), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), KEEP_READING);
+    assert_eq!(
+        host.take(),
+        [r#"{"type":"session.done","utterance_index":0,"total_sentences":0}"#.to_string()]
+    );
+    assert_eq!(host.dual_finished.get(), 0);
 }
