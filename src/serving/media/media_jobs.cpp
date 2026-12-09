@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/platform/os/publish.hpp"
 #include "src/runtime/logging/logging.hpp"
 
 namespace gufo::server {
@@ -154,6 +155,9 @@ struct MediaJobStore::Impl {
 
   MediaJobStoreOptions options;
   std::string initialization_error;
+  /// Held for the store's life: startup removes every marked job directory
+  /// under the root, so two live stores must not share one.
+  platform::FileLock root_lock;
   std::mutex mutex;
   std::condition_variable changed;
   std::map<std::string, std::shared_ptr<Job>, std::less<>> jobs;
@@ -259,6 +263,19 @@ MediaJobStore::MediaJobStore(MediaJobStoreOptions options)
     impl_->initialization_error = "cannot create media job root " +
                                   impl_->options.root.string() + ": " +
                                   error.message();
+    return;
+  }
+  bool contended = false;
+  std::string holder;
+  impl_->root_lock = platform::FileLock::TryAcquireProcessLock(
+      impl_->options.root / ".lock", &contended, &holder);
+  if (!impl_->root_lock.valid()) {
+    impl_->initialization_error =
+        contended
+            ? "media job root " + impl_->options.root.string() +
+                  " is in use by process " + holder +
+                  "; give each server its own --root"
+            : "cannot lock media job root " + impl_->options.root.string();
     return;
   }
   // Jobs are not recovered across restarts: remove what an earlier process

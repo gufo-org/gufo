@@ -31,6 +31,7 @@
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
+#include "src/serving/media/media_jobs.hpp"
 #include "src/serving/media/media_service.hpp"
 
 namespace {
@@ -590,6 +591,19 @@ void TestPaths() {
   Check(!IsMediaApiPath("/v1/audio/musical"), "prefix is not a route");
   Check(!IsMediaApiPath("/v1/videos"), "H3 videos stay H3");
   Check(!IsMediaApiPath("/v1/videos/video_1"), "H3 jobs stay H3");
+}
+
+void TestRootLock() {
+  // Startup removes every marked job directory under the root, so a second
+  // live store on the same root must refuse to start instead.
+  const auto root = TempRoot("root-lock");
+  gufo::server::MediaJobStore first({.root = root});
+  Check(first.ready(), "first store starts: " + first.initialization_error());
+  gufo::server::MediaJobStore second({.root = root});
+  Check(!second.ready() &&
+            second.initialization_error().find("in use") != std::string::npos,
+        "second store on the same root refuses: " +
+            second.initialization_error());
 }
 
 void TestMusicModelJson() {
@@ -1169,6 +1183,7 @@ void TestObjects() {
 int main() {
   TestSchedule();
   TestPaths();
+  TestRootLock();
   TestMusicModelJson();
   TestMusicMapping();
   TestMusicPlanOnlyAndScore();
