@@ -113,7 +113,20 @@ passes for every variant.
 | --- | ---: | ---: | ---: |
 | CustomVoice | 0.396 | 0.72 | 55% |
 
-The talker decodes on the fused Qwen3 decoder (about 31 ms per frame), the
-code predictor on the CPU (about 23 ms per frame), the prompt and the speech
-decoder's linear layers on `BfpGemm`, and the codec convolutions on the CPU,
-overlapped with generation. See [the NPU notes](../../npu.md).
+The talker decodes on the fused Qwen3 decoder (about 31 ms per 80 ms frame),
+the code predictor on four CPU threads (`CpuPredictor`, about 10 ms), and the
+prompt and the speech decoder's matrix products on `BfpGemm`. The predictor
+moved there from the NPU (38 ms per frame) on December 8, 2026, measured with
+the 1.7B Base model and a cloned voice, streamed PCM, six requests (two
+English texts and one Korean, two seeds each) over three alternating rounds:
+
+| `--npu` | Real time | First audio | CPU seconds per audio second |
+| --- | ---: | ---: | ---: |
+| Predictor on the NPU | 1.02x | 511 ms | 0.56 |
+| Predictor on four CPU threads | 1.53x | 459 ms | 1.01 |
+
+The four predictor threads spin while a frame's predictor runs (about 9 ms of
+each 80 ms frame) and sleep between frames; that is the added CPU time. With
+32 busy processes beside the server, the NPU predictor ran at 0.47x real time
+and the CPU predictor at 0.58x, using 1.65 CPU seconds per audio second.
+See [the NPU notes](../../npu.md).

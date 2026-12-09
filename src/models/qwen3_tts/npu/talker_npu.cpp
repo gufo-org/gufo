@@ -18,6 +18,7 @@
 #include "gufo/ext/families/qwen/npu/qwen3_decoder.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/npu_common.hpp"
+#include "src/models/qwen3_tts/npu/predictor_cpu.hpp"
 #include "src/models/qwen3_tts/prompt.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
 #include "src/models/qwen3_tts/tensor.hpp"
@@ -286,8 +287,11 @@ struct TalkerNpuRuntime::Impl {
   // The talker's decode steps on the fused NPU program (one dispatch per
   // token) when its shape fits; CPU products otherwise.
   gufo::npu::Qwen3Decoder fused;
-  // The code predictor on the same program (no context switch per frame);
-  // empty when the design or the model shape does not fit (CPU fallback).
+  // The code predictor on four CPU threads, four times as fast as on the
+  // NPU; empty without AVX-512 VNNI.
+  std::unique_ptr<CpuPredictor> cpu_predictor;
+  // Otherwise on the same program (no context switch per frame); empty when
+  // the design or the model shape does not fit (slower CPU fallback).
   gufo::npu::Qwen3Decoder fused_predictor;
   bool skip_talker_decode{};
 
@@ -396,6 +400,47 @@ struct TalkerNpuRuntime::Impl {
     fused.SetRopeTheta(tc.rope_theta);
   }
 
+  // The code predictor's layers and heads in cpu_predictor, when it fits.
+  template<typename Config>
+  void LoadCpuPredictor(const Config& pc, std::size_t code_groups) {
+    using Cpu = CpuPredictor;
+    if (!Cpu::Supported() || pc.hidden_size != std::uint32_t(Cpu::kHidden) ||
+        pc.intermediate_size != std::uint32_t(Cpu::kInner) ||
+        pc.num_attention_heads != std::uint32_t(Cpu::kHeads) ||
+        pc.num_key_value_heads != std::uint32_t(Cpu::kKvHeads) ||
+        pc.head_dim != std::uint32_t(Cpu::kHeadDim) ||
+        pc.vocab_size % 16 != 0 || code_groups < 2 ||
+        code_groups > std::size_t(Cpu::kCapacity))
+      return;
+    auto bf = [&](const std::string& n) {
+      return reinterpret_cast<const std::uint16_t*>(Find(n).data);
+    };
+    auto out = std::make_unique<Cpu>(
+        int(pc.num_hidden_layers), int(code_groups) - 1, int(pc.vocab_size),
+        pc.rms_norm_eps, pc.rope_theta, Cpu::kThreads);
+    for (std::uint32_t l = 0; l < pc.num_hidden_layers; ++l) {
+      const std::string p =
+          "talker.code_predictor.model.layers." + std::to_string(l) + ".";
+      const std::vector<float> n1 = Vector(p + "input_layernorm.weight"),
+                               n2 = Vector(p +
+                                           "post_attention_layernorm.weight"),
+                               qn = Vector(p + "self_attn.q_norm.weight"),
+                               kn = Vector(p + "self_attn.k_norm.weight");
+      out->SetLayer(
+          int(l),
+          {bf(p + "self_attn.q_proj.weight"), bf(p + "self_attn.k_proj.weight"),
+           bf(p + "self_attn.v_proj.weight"), bf(p + "self_attn.o_proj.weight"),
+           bf(p + "mlp.gate_proj.weight"), bf(p + "mlp.up_proj.weight"),
+           bf(p + "mlp.down_proj.weight"), n1.data(), n2.data(), qn.data(),
+           kn.data()});
+    }
+    for (std::size_t h = 0; h + 1 < code_groups; ++h)
+      out->SetHead(int(h), bf("talker.code_predictor.lm_head." +
+                              std::to_string(h) + ".weight"));
+    out->SetFinalNorm(Vector("talker.code_predictor.model.norm.weight").data());
+    cpu_predictor = std::move(out);
+  }
+
   // The code predictor's 5 layers and 15 heads on the talker's program.
   template<typename Config>
   void LoadFusedPredictor(const Config& pc, std::size_t code_groups) {
@@ -494,9 +539,11 @@ struct TalkerNpuRuntime::Impl {
     skip_talker_decode = bool(fused);
     LoadStack(&talker, "talker.model.layers.", tc.num_hidden_layers, true);
     skip_talker_decode = false;
+    LoadCpuPredictor(pc, tc.num_code_groups);
     if (fused) {
       LoadFused(tc);
-      LoadFusedPredictor(pc, tc.num_code_groups);
+      if (!cpu_predictor)
+        LoadFusedPredictor(pc, tc.num_code_groups);
     }
     predictor.hidden = pc.hidden_size;
     predictor.inner = pc.intermediate_size;
@@ -507,7 +554,7 @@ struct TalkerNpuRuntime::Impl {
     predictor.eps = pc.rms_norm_eps;
     predictor.theta = pc.rope_theta;
     predictor.final_norm = Vector("talker.code_predictor.model.norm.weight");
-    if (!fused_predictor)
+    if (!cpu_predictor && !fused_predictor)
       LoadStack(&predictor, "talker.code_predictor.model.layers.",
                 pc.num_hidden_layers, false);
     head = MakeCpuQ8(
@@ -521,7 +568,7 @@ struct TalkerNpuRuntime::Impl {
                          Parts({"talker.text_projection.linear_fc2.weight"}));
     text_fc1_bias = Vector("talker.text_projection.linear_fc1.bias");
     text_fc2_bias = Vector("talker.text_projection.linear_fc2.bias");
-    if (!fused_predictor)
+    if (!cpu_predictor && !fused_predictor)
       for (std::uint32_t g = 0; g + 1 < tc.num_code_groups; ++g)
         predictor_heads.push_back(
             MakeCpuQ8(Parts({"talker.code_predictor.lm_head." +
@@ -699,6 +746,34 @@ struct TalkerNpuRuntime::Impl {
     std::copy_n(projected.data() + std::size_t(first_code) * ph, ph,
                 x.begin() + std::ptrdiff_t(ph));
     std::vector<float> logits(codes);
+    if (cpu_predictor) {
+      // The projected talker hidden and the first code's embedding together,
+      // then one code at a time; head g gives code g + 1.
+      const std::size_t steps = model.config.talker.num_code_groups - 1;
+      cpu_predictor->Frame([&] {
+        const float* row = x.data();
+        for (std::size_t g = 0; g < steps; ++g) {
+          cpu_predictor->Run(row, g == 0 ? 2 : 1, g == 0 ? 0 : int(g) + 1,
+                             int(g), logits.data());
+          candidate_scratch.clear();
+          for (std::uint32_t t = 0; t < codes; ++t)
+            candidate_scratch.push_back({t, Bf16(logits[t])});
+          const std::uint32_t code =
+              sampling_rng != nullptr
+                  ? SampleCodec(candidate_scratch, predictor_top_k,
+                                predictor_top_p, predictor_temperature,
+                                sampling_rng)
+                  : SampleCodec(candidate_scratch, 0, 1.0F, 1.0F, nullptr);
+          frame.push_back(code);
+          if (g + 1 < steps)
+            row = projected.data() + ((g + 1) * codes + code) * ph;
+        }
+      });
+      predictor_ms += std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+      return frame;
+    }
     if (fused_predictor) {
       // One dispatch per position on the NPU: the projected talker hidden at
       // 0, then each code's projected embedding; head g gives code g + 1.
