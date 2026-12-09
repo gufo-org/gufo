@@ -63,12 +63,14 @@ void FreeSessionBoundsLonePasses() {
   // Every session taken: nobody can join, so the runner's widest pass.
   work = Prefill(policy.Next({.prefilling = prefilling}));
   assert(!work.max_tokens);
-  // A waiting short peer still bounds it to one unit.
-  const std::vector<PrefillingRequest> short_peer{{.remaining_tokens = 12000},
-                                                  {.remaining_tokens = 25}};
+  // A short prompt goes first; another one waiting bounds it to one unit.
+  const std::vector<PrefillingRequest> short_peers{{.remaining_tokens = 12000},
+                                                   {.remaining_tokens = 25},
+                                                   {.remaining_tokens = 30}};
   work =
-      Prefill(policy.Next({.prefilling = short_peer, .admission_open = true}));
-  assert(work.peer_waiting && work.max_tokens == kPrefillUnitTokens);
+      Prefill(policy.Next({.prefilling = short_peers, .admission_open = true}));
+  assert(work.request == 1 && work.peer_waiting &&
+         work.max_tokens == kPrefillUnitTokens);
   // A runner that prefills whole prompts is not bounded.
   const Policy whole({.profile = TextSchedulingProfile{.pass_tokens = 4096}});
   work =
@@ -77,11 +79,17 @@ void FreeSessionBoundsLonePasses() {
 }
 
 void WaitingPeersBoundPrefill() {
-  // A short prompt behind a long one bounds the long one's unit.
+  // A short prompt goes before a long one, which does not bound its unit.
   const std::vector<PrefillingRequest> short_peer{{.remaining_tokens = 9000},
                                                   {.remaining_tokens = 512}};
   auto work = Prefill(kIncremental.Next({.prefilling = short_peer}));
-  assert(work.peer_waiting && work.max_tokens == 512u);
+  assert(work.request == 1 && !work.peer_waiting && !work.max_tokens);
+  // A second short prompt waiting for it does.
+  const std::vector<PrefillingRequest> short_peers{{.remaining_tokens = 9000},
+                                                   {.remaining_tokens = 512},
+                                                   {.remaining_tokens = 400}};
+  work = Prefill(kIncremental.Next({.prefilling = short_peers}));
+  assert(work.request == 2 && work.peer_waiting && work.max_tokens == 512u);
 
   // A long peer does not; the front request is not its own peer.
   const std::vector<PrefillingRequest> long_peer{{.remaining_tokens = 100},
@@ -157,18 +165,20 @@ void WholePromptRunners() {
   const std::vector<DecodingRequest> decoding{{.started = true}};
   const auto beside =
       Prefill(whole.Next({.prefilling = prefilling, .decoding = decoding}));
-  assert(beside.beside_decoders && !beside.max_tokens &&
+  assert(beside.request == 1 && beside.beside_decoders && !beside.max_tokens &&
          beside.layer_groups == 1);
   const auto work = Prefill(whole.Next({.prefilling = prefilling}));
-  assert(work.peer_waiting && !work.max_tokens);
+  assert(work.request == 1 && !work.max_tokens);
 }
 
 void CustomUnit() {
   const Policy policy(
       {.profile = kUnit, .incremental_prefill = true, .unit_tokens = 2048});
   const std::vector<PrefillingRequest> prefilling{{.remaining_tokens = 9000},
-                                                  {.remaining_tokens = 2048}};
-  assert(Prefill(policy.Next({.prefilling = prefilling})).max_tokens == 2048u);
+                                                  {.remaining_tokens = 2048},
+                                                  {.remaining_tokens = 2000}};
+  const auto work = Prefill(policy.Next({.prefilling = prefilling}));
+  assert(work.request == 2 && work.max_tokens == 2048u);
 }
 
 void PrefillRateTracksRecentWork() {
@@ -327,47 +337,70 @@ void ProfiledPassesSplitByLayers() {
       Prefill(policy.Next({.prefilling = continuation, .decoding = decoding}))
           .layer_groups == 1);
 
-  // Alone, or beside a waiting short peer, the profile does not apply: a
-  // short peer bounds the long prompt to one unit.
+  // Without decoders the profile does not apply: passes run unsplit, and a
+  // short peer goes first.
   work = Prefill(policy.Next({.prefilling = prefilling}, fast));
   assert(!work.max_tokens && work.layer_groups == 1);
   const std::vector<PrefillingRequest> short_peer{{.remaining_tokens = 9000},
                                                   {.remaining_tokens = 100}};
   work = Prefill(policy.Next({.prefilling = short_peer}, fast));
-  assert(work.max_tokens == 512u && work.layer_groups == 1);
+  assert(work.request == 1 && !work.max_tokens && work.layer_groups == 1);
 }
 
-void OnePassPeersGoFirst() {
+void ShortestRemainingGoesFirst() {
   const Policy policy({.profile = TextSchedulingProfile{.pass_tokens = 4096,
                                                         .max_layer_groups = 8},
                        .incremental_prefill = true});
   const std::vector<DecodingRequest> decoding{{.started = true}};
   PrefillRate rate;
   rate.Observe(4096, 2100);
-  // A 12K prompt ahead of two that one pass finishes: the first of those
-  // goes, with groups sized for its own 800 tokens (about 410 ms, two).
-  const std::vector<PrefillingRequest> burst{{.remaining_tokens = 12000},
-                                             {.remaining_tokens = 800},
-                                             {.remaining_tokens = 3000}};
+  // The shortest remaining prompt goes, beside decoders with groups sized
+  // for its own 800 tokens (about 410 ms, two), and without them.
+  const std::vector<PrefillingRequest> burst{
+      {.remaining_tokens = 12000, .arrival = 1},
+      {.remaining_tokens = 3000, .arrival = 2},
+      {.remaining_tokens = 800, .arrival = 3}};
   auto work =
       Prefill(policy.Next({.prefilling = burst, .decoding = decoding}, rate));
-  assert(work.request == 1 && work.beside_decoders &&
+  assert(work.request == 2 && work.beside_decoders &&
          work.max_tokens == 4096u && work.layer_groups == 2);
-  // Exactly one pass still fits; only longer peers keep queue order.
-  const std::vector<PrefillingRequest> full{{.remaining_tokens = 9000},
-                                            {.remaining_tokens = 4097},
-                                            {.remaining_tokens = 4096}};
-  assert(Prefill(policy.Next({.prefilling = full, .decoding = decoding}, rate))
-             .request == 2);
-  const std::vector<PrefillingRequest> longer{{.remaining_tokens = 9000},
-                                              {.remaining_tokens = 5000}};
-  assert(
-      Prefill(policy.Next({.prefilling = longer, .decoding = decoding}, rate))
-          .request == 0);
-  // Without decoders, or when no peer fits one pass, the front runs.
-  assert(Prefill(policy.Next({.prefilling = burst}, rate)).request == 0);
-  assert(Prefill(kIncremental.Next({.prefilling = burst, .decoding = decoding}))
-             .request == 0);
+  assert(Prefill(policy.Next({.prefilling = burst}, rate)).request == 2);
+  assert(policy.NextPrefill(burst) == 2);
+  // Longer than a pass, too: equal prompts go in arrival order, whatever
+  // their queue order, so the first finishes first.
+  const std::vector<PrefillingRequest> equal{
+      {.remaining_tokens = 9000, .arrival = 5},
+      {.remaining_tokens = 9000, .arrival = 4},
+      {.remaining_tokens = 9001, .arrival = 3}};
+  assert(policy.NextPrefill(equal) == 1);
+  assert(Prefill(policy.Next({.prefilling = equal, .decoding = decoding}, rate))
+             .request == 1);
+}
+
+void WaitingPromptsAge() {
+  const Policy policy({.profile = TextSchedulingProfile{.pass_tokens = 4096,
+                                                        .max_layer_groups = 8},
+                       .incremental_prefill = true});
+  // A long prompt goes before a shorter one once others prefilled twice its
+  // remaining tokens while it waited.
+  std::vector<PrefillingRequest> queue{
+      {.remaining_tokens = 9000, .waited_tokens = 17999, .arrival = 1},
+      {.remaining_tokens = 3000, .arrival = 2}};
+  assert(policy.NextPrefill(queue) == 1);
+  queue[0].waited_tokens = 18000;
+  assert(policy.NextPrefill(queue) == 0);
+  // Aged, it keeps its turn as it progresses and runs whole passes.
+  queue[0].remaining_tokens = 4904;
+  auto work = Prefill(policy.Next({.prefilling = queue}));
+  assert(work.request == 0 && !work.peer_waiting && !work.max_tokens);
+  // A prompt one unit finishes still goes first, and two aged prompts go in
+  // arrival order, not by length.
+  queue.push_back({.remaining_tokens = 300, .arrival = 3});
+  assert(policy.NextPrefill(queue) == 2);
+  queue.pop_back();
+  queue.push_back(
+      {.remaining_tokens = 600, .waited_tokens = 1200, .arrival = 0});
+  assert(policy.NextPrefill(queue) == 2);
 }
 
 void RoundsBetweenGroups() {
@@ -418,7 +451,8 @@ int main() {
   PrefillRateTracksRecentWork();
   ShortPassesFollowTheirContext();
   ProfiledPassesSplitByLayers();
-  OnePassPeersGoFirst();
+  ShortestRemainingGoesFirst();
+  WaitingPromptsAge();
   RoundsBetweenGroups();
   InvalidProfiles();
 }

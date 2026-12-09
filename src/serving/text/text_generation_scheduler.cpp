@@ -157,6 +157,8 @@ struct ScheduledRequest {
   std::size_t last_decode_progress_tokens{0};
   double last_decode_progress_ms{0.0};
   std::optional<TextGenerationScheduler::Clock::time_point> prefill_start;
+  // The scheduler's prefilled token count when it was admitted (aging).
+  std::size_t prefill_mark{0};
   bool decode_due{false};
   bool decode_waits_for_capture{false};
   std::optional<TextRunnerToken> preview_token;
@@ -1729,15 +1731,9 @@ struct TextGenerationScheduler::Impl {
           request->decode_due = true;
           decoding.push_back(std::move(request));
         } else {
-          // The last-served prefill just moved to the back of its round.
-          // Give an arrival its first turn before repeating that work, while
-          // retaining the order of peers that have already been waiting.
-          auto next = prefilling.end();
-          if (!prefilling.empty() &&
-              prefilling.back()->id == last_prefill_request_id) {
-            --next;
-          }
-          prefilling.insert(next, std::move(request));
+          // The policy picks the order; it ages from here.
+          request->prefill_mark = prefilled_tokens;
+          prefilling.push_back(std::move(request));
         }
       } catch (...) {
         CompleteFailure(request, std::current_exception());
@@ -1757,7 +1753,6 @@ struct TextGenerationScheduler::Impl {
 
       request->phase.store(TextRequestPhase::kPrefilling,
                            std::memory_order_release);
-      last_prefill_request_id = request->id;
       const std::size_t budget =
           work.max_tokens.value_or(request->runner_request.prompt_tokens());
       if ((decoder_runnable || runner_pool->capacity() > 1) &&
@@ -1791,6 +1786,7 @@ struct TextGenerationScheduler::Impl {
       request->live_prefill_tokens.store(request->result.prefill_tokens,
                                          std::memory_order_relaxed);
       Metrics().prompt_tokens.Add(step.consumed_tokens);
+      prefilled_tokens += step.consumed_tokens;
       ++request->result.prefill_chunks;
       request->result.max_prefill_chunk_tokens = std::max(
           request->result.max_prefill_chunk_tokens, step.consumed_tokens);
@@ -2489,14 +2485,7 @@ struct TextGenerationScheduler::Impl {
           request->decode_due = true;
           decoding.push_back(std::move(request));
         } else {
-          // A ready capture has already waited through its peer's turn.
-          // Preserve older waiters, but resume before the last peer repeats.
-          auto next = prefilling->end();
-          if (!prefilling->empty() &&
-              prefilling->back()->id == last_prefill_request_id) {
-            --next;
-          }
-          prefilling->insert(next, std::move(request));
+          prefilling->push_back(std::move(request));
         }
       }
     }
@@ -2745,7 +2734,10 @@ struct TextGenerationScheduler::Impl {
         prefilling_view.push_back(
             {.remaining_tokens = request->runner_request.prompt_tokens() -
                                  request->runner_request.prefill_position(),
-             .position = request->runner_request.prefill_position()});
+             .position = request->runner_request.prefill_position(),
+             .waited_tokens = prefilled_tokens - request->prefill_mark -
+                              request->result.prefill_tokens,
+             .arrival = request->id});
       decoding_view.clear();
       for (const auto& request : decoding)
         decoding_view.push_back({.due = request->decode_due,
@@ -2831,7 +2823,8 @@ struct TextGenerationScheduler::Impl {
           TextGenerationErrorCode::kDeviceLost, kDeviceLostMessage));
   std::vector<std::shared_ptr<ScheduledRequest>> device_lost_requests;
   std::size_t consecutive_active_prefill_chunks{0};
-  std::uint64_t last_prefill_request_id{0};
+  // Prompt tokens prefilled since startup; prompts age by others' share.
+  std::size_t prefilled_tokens{0};
   std::atomic<std::uint64_t> next_request_id{1};
   // Written by the scheduler thread and read by the stall monitor. `progress`
   // advances when a request is admitted, a work unit starts, a pending
