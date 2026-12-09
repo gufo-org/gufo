@@ -56,7 +56,8 @@ void LaunchCausalConv1dIm2Col(const float* input, float* columns,
                               std::size_t input_length,
                               std::size_t input_channels,
                               std::size_t output_length, std::size_t kernel,
-                              std::size_t dilation, hipStream_t stream);
+                              std::size_t dilation, hipStream_t stream,
+                              std::size_t output_offset = 0);
 
 void LaunchCausalDepthwiseConv1d(const float* input, const float* weight,
                                  const float* bias, float* output,

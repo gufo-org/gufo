@@ -92,6 +92,11 @@ __device__ __forceinline__ void Bfloat16AttentionBody(
   const auto* q =
       reinterpret_cast<const float4*>(query + (row * heads + head) * head_dim);
   const float scale = 1.0F / sqrtf(static_cast<float>(head_dim));
+  constexpr unsigned int kWaves = Threads / 32U;
+  const unsigned int lane = static_cast<unsigned int>(tid & 31U);
+  const unsigned int wave = static_cast<unsigned int>(tid >> 5U);
+  __shared__ float wave_max[kWaves];
+  __shared__ float s_max;
   const auto dot_at = [&](std::size_t token, std::size_t begin,
                           std::size_t step) {
     const auto* key = reinterpret_cast<const float4*>(key_cache + cache_base +
@@ -104,12 +109,12 @@ __device__ __forceinline__ void Bfloat16AttentionBody(
     return dot;
   };
   if (visible >= 64) {
-    const std::size_t lane = tid & 31;
-    for (std::size_t p = tid / 32; p < visible; p += blockDim.x / 32) {
+    for (std::size_t p = wave; p < visible; p += kWaves) {
       float dot = dot_at(p, lane, 32);
-      for (int offset = 16; offset > 0; offset /= 2)
-        dot += __shfl_xor(dot, offset);
-      if (lane == 0)
+#pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1)
+        dot += __shfl_xor(dot, offset, 32);
+      if (lane == 0U)
         scores[p] = static_cast<float>(
             hip_bfloat16(static_cast<float>(hip_bfloat16(dot)) * scale));
     }
@@ -119,22 +124,33 @@ __device__ __forceinline__ void Bfloat16AttentionBody(
           static_cast<float>(hip_bfloat16(dot_at(p, 0, 1))) * scale));
   }
   __syncthreads();
+  // fmaxf is associative and commutative, so wave-shuffle max reduction
+  // replaces the per-step workgroup barriers while remaining bit-identical.
   float maximum = -std::numeric_limits<float>::infinity();
   for (std::size_t p = tid; p < visible; p += blockDim.x)
     maximum = fmaxf(maximum, scores[p]);
-  reduction[tid] = maximum;
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1)
+    maximum = fmaxf(maximum, __shfl_xor(maximum, offset, 32));
+  if (lane == 0U)
+    wave_max[wave] = maximum;
   __syncthreads();
-  for (std::size_t stride = blockDim.x / 2; stride != 0; stride /= 2) {
-    if (tid < stride)
-      reduction[tid] = fmaxf(reduction[tid], reduction[tid + stride]);
-    __syncthreads();
+  if (wave == 0U) {
+    float m = lane < kWaves ? wave_max[lane]
+                            : -std::numeric_limits<float>::infinity();
+#pragma unroll
+    for (unsigned int offset = kWaves / 2; offset > 0; offset >>= 1)
+      m = fmaxf(m, __shfl_xor(m, static_cast<int>(offset), 32));
+    if (lane == 0U)
+      s_max = m;
   }
-  maximum = reduction[0];
   __syncthreads();
+  maximum = s_max;
   float total = 0;
   for (std::size_t p = tid; p < visible; p += blockDim.x) {
-    scores[p] = expf(scores[p] - maximum);
-    total += scores[p];
+    const float w = expf(scores[p] - maximum);
+    scores[p] = w;
+    total += w;
   }
   reduction[tid] = total;
   __syncthreads();
@@ -144,7 +160,6 @@ __device__ __forceinline__ void Bfloat16AttentionBody(
     __syncthreads();
   }
   const float inverse = 1.0F / reduction[0];
-  __syncthreads();
   // PyTorch eager attention casts the FP32 softmax back to BF16 before P @ V.
   for (std::size_t p = tid; p < visible; p += blockDim.x)
     scores[p] = static_cast<float>(hip_bfloat16(scores[p] * inverse));
@@ -212,6 +227,11 @@ __launch_bounds__(Threads) __global__
   const auto* q =
       reinterpret_cast<const float4*>(query + (row * heads + head) * head_dim);
   const float scale = 1.0F / sqrtf(static_cast<float>(head_dim));
+  constexpr unsigned int kWaves = Threads / 32U;
+  const unsigned int lane = static_cast<unsigned int>(tid & 31U);
+  const unsigned int wave = static_cast<unsigned int>(tid >> 5U);
+  __shared__ float wave_max[kWaves];
+  __shared__ float s_max;
   __shared__ float reduction[Threads];
   extern __shared__ float scores[];
   const auto dot_at = [&](std::size_t token, std::size_t begin,
@@ -226,12 +246,12 @@ __launch_bounds__(Threads) __global__
     return dot;
   };
   if (visible >= 64) {
-    const std::size_t lane = tid & 31;
-    for (std::size_t p = tid / 32; p < visible; p += blockDim.x / 32) {
+    for (std::size_t p = wave; p < visible; p += kWaves) {
       float dot = dot_at(p, lane, 32);
-      for (int offset = 16; offset > 0; offset /= 2)
-        dot += __shfl_xor(dot, offset);
-      if (lane == 0)
+#pragma unroll
+      for (int offset = 16; offset > 0; offset >>= 1)
+        dot += __shfl_xor(dot, offset, 32);
+      if (lane == 0U)
         scores[p] = static_cast<float>(
             hip_bfloat16(static_cast<float>(hip_bfloat16(dot)) * scale));
     }
@@ -244,19 +264,28 @@ __launch_bounds__(Threads) __global__
   float maximum = -std::numeric_limits<float>::infinity();
   for (std::size_t p = tid; p < visible; p += blockDim.x)
     maximum = fmaxf(maximum, scores[p]);
-  reduction[tid] = maximum;
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1)
+    maximum = fmaxf(maximum, __shfl_xor(maximum, offset, 32));
+  if (lane == 0U)
+    wave_max[wave] = maximum;
   __syncthreads();
-  for (std::size_t stride = blockDim.x / 2; stride != 0; stride /= 2) {
-    if (tid < stride)
-      reduction[tid] = fmaxf(reduction[tid], reduction[tid + stride]);
-    __syncthreads();
+  if (wave == 0U) {
+    float m = lane < kWaves ? wave_max[lane]
+                            : -std::numeric_limits<float>::infinity();
+#pragma unroll
+    for (unsigned int offset = kWaves / 2; offset > 0; offset >>= 1)
+      m = fmaxf(m, __shfl_xor(m, static_cast<int>(offset), 32));
+    if (lane == 0U)
+      s_max = m;
   }
-  maximum = reduction[0];
   __syncthreads();
+  maximum = s_max;
   float total = 0;
   for (std::size_t p = tid; p < visible; p += blockDim.x) {
-    scores[p] = expf(scores[p] - maximum);
-    total += scores[p];
+    const float w = expf(scores[p] - maximum);
+    scores[p] = w;
+    total += w;
   }
   reduction[tid] = total;
   __syncthreads();
@@ -266,7 +295,6 @@ __launch_bounds__(Threads) __global__
     __syncthreads();
   }
   const float inverse = 1.0F / reduction[0];
-  __syncthreads();
   for (std::size_t p = tid; p < visible; p += blockDim.x)
     scores[p] = static_cast<float>(hip_bfloat16(scores[p] * inverse));
   __syncthreads();
@@ -1304,6 +1332,73 @@ __launch_bounds__(kSampleThreads) __global__ void SamplePredictorTokenKernel(
   }
 }
 
+template<typename Packed, unsigned int kVectors>
+__launch_bounds__(kGemvWaves* kGemvWavefront) __global__
+    void Bfloat16GemvSwiGluKernel(const Packed* __restrict__ gate_weights,
+                                  const Packed* __restrict__ up_weights,
+                                  const Packed* __restrict__ inputs,
+                                  hip_bfloat16* __restrict__ output_bfloat16,
+                                  std::uint32_t packed_columns,
+                                  std::uint32_t rows) {
+  __shared__ float gate_wave_sums[kVectors][kGemvWaves];
+  __shared__ float up_wave_sums[kVectors][kGemvWaves];
+  const unsigned int lane = threadIdx.x & (kGemvWavefront - 1U);
+  const unsigned int wave = threadIdx.x >> 5U;
+  const std::size_t row_offset =
+      static_cast<std::size_t>(blockIdx.x) * packed_columns;
+  const Packed* gate_row = gate_weights + row_offset;
+  const Packed* up_row = up_weights + row_offset;
+
+  float gate_sums[kVectors];
+  float up_sums[kVectors];
+#pragma unroll
+  for (unsigned int vector = 0; vector < kVectors; ++vector) {
+    gate_sums[vector] = 0.0F;
+    up_sums[vector] = 0.0F;
+  }
+  for (std::uint32_t index = (wave * kGemvWavefront) + lane;
+       index < packed_columns; index += kGemvWaves * kGemvWavefront) {
+    const Packed gw = gate_row[index];
+    const Packed uw = up_row[index];
+#pragma unroll
+    for (unsigned int vector = 0; vector < kVectors; ++vector) {
+      const Packed xv = inputs[(vector * packed_columns) + index];
+      gate_sums[vector] += PackedDot(gw, xv);
+      up_sums[vector] += PackedDot(uw, xv);
+    }
+  }
+#pragma unroll
+  for (unsigned int vector = 0; vector < kVectors; ++vector) {
+    float gs = gate_sums[vector];
+    float us = up_sums[vector];
+#pragma unroll
+    for (int offset = kGemvWavefront / 2; offset > 0; offset >>= 1) {
+      gs += __shfl_down(gs, offset, kGemvWavefront);
+      us += __shfl_down(us, offset, kGemvWavefront);
+    }
+    if (lane == 0U) {
+      gate_wave_sums[vector][wave] = gs;
+      up_wave_sums[vector][wave] = us;
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x < kVectors) {
+    float g_total = 0.0F;
+    float u_total = 0.0F;
+#pragma unroll
+    for (unsigned int index = 0; index < kGemvWaves; ++index) {
+      g_total += gate_wave_sums[threadIdx.x][index];
+      u_total += up_wave_sums[threadIdx.x][index];
+    }
+    const float gate_bfloat16 = static_cast<float>(hip_bfloat16(g_total));
+    const float up_bfloat16 = static_cast<float>(hip_bfloat16(u_total));
+    const float activated = static_cast<float>(
+        hip_bfloat16(gate_bfloat16 / (1.0F + expf(-gate_bfloat16))));
+    output_bfloat16[(threadIdx.x * rows) + blockIdx.x] =
+        hip_bfloat16(activated * up_bfloat16);
+  }
+}
+
 dim3 Grid(std::size_t count) {
   constexpr unsigned int block_size = 256;
   return dim3(static_cast<unsigned int>((count + block_size - 1) / block_size));
@@ -1935,6 +2030,70 @@ void LaunchBfloat16AttentionIndirectPos(
     launch.template operator()<128>();
   } else {
     launch.template operator()<256>();
+  }
+}
+
+bool LaunchBfloat16GemvSwiGlu(const void* gate_weights_bfloat16,
+                              const void* up_weights_bfloat16,
+                              const void* inputs_bfloat16,
+                              void* output_bfloat16, std::size_t batch,
+                              std::size_t rows, std::size_t columns,
+                              hipStream_t stream) {
+  if (gate_weights_bfloat16 == nullptr || up_weights_bfloat16 == nullptr ||
+      inputs_bfloat16 == nullptr || output_bfloat16 == nullptr ||
+      inputs_bfloat16 == output_bfloat16 || batch == 0 ||
+      batch > kGemvMaxBatch || rows == 0 || columns == 0 ||
+      rows > std::numeric_limits<std::uint32_t>::max()) {
+    return false;
+  }
+  const auto aligned = [&](std::size_t bytes) {
+    return reinterpret_cast<std::uintptr_t>(gate_weights_bfloat16) % bytes ==
+               0 &&
+           reinterpret_cast<std::uintptr_t>(up_weights_bfloat16) % bytes == 0 &&
+           reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % bytes == 0 &&
+           (columns * sizeof(std::uint16_t)) % bytes == 0;
+  };
+  const std::size_t lanes = aligned(sizeof(uint4))   ? 8
+                            : aligned(sizeof(uint2)) ? 4
+                                                     : 0;
+  if (lanes == 0) {
+    return false;
+  }
+  const unsigned int block = kGemvWaves * kGemvWavefront;
+  const auto grid = static_cast<unsigned int>(rows);
+  const auto row_count = static_cast<std::uint32_t>(rows);
+  const auto packed = static_cast<std::uint32_t>(columns / lanes);
+
+  const auto launch = [&]<unsigned int kVectors>() {
+    if (lanes == 8) {
+      Bfloat16GemvSwiGluKernel<uint4, kVectors><<<grid, block, 0, stream>>>(
+          static_cast<const uint4*>(gate_weights_bfloat16),
+          static_cast<const uint4*>(up_weights_bfloat16),
+          static_cast<const uint4*>(inputs_bfloat16),
+          static_cast<hip_bfloat16*>(output_bfloat16), packed, row_count);
+    } else {
+      Bfloat16GemvSwiGluKernel<uint2, kVectors><<<grid, block, 0, stream>>>(
+          static_cast<const uint2*>(gate_weights_bfloat16),
+          static_cast<const uint2*>(up_weights_bfloat16),
+          static_cast<const uint2*>(inputs_bfloat16),
+          static_cast<hip_bfloat16*>(output_bfloat16), packed, row_count);
+    }
+  };
+  switch (batch) {
+    case 1:
+      launch.operator()<1>();
+      return true;
+    case 2:
+      launch.operator()<2>();
+      return true;
+    case 3:
+      launch.operator()<3>();
+      return true;
+    case 4:
+      launch.operator()<4>();
+      return true;
+    default:
+      return false;
   }
 }
 

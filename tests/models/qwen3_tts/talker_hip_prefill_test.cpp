@@ -334,6 +334,62 @@ void CheckBfloat16Operators() {
             "precomputed projected embedding must match GEMV+bias bit-for-bit");
       }
     }
+
+    // The fused gate/up GEMV with SwiGLU must equal the grouped GEMV followed
+    // by the SwiGLU kernel bit-for-bit, for every batch width and both load
+    // widths. The BF16 output rounding hides most last-bit FP32 differences,
+    // so this guards indexing, gate/up roles and the activation; the exact
+    // waveform replay covers the summation order.
+    std::uint32_t state = 0x9e3779b9U;
+    const auto next_value = [&] {
+      state = state * 1664525U + 1013904223U;
+      const float unit = static_cast<float>(state >> 8U) / 16777216.0F;
+      const float scale = std::ldexp(1.0F, static_cast<int>(state % 9U) - 4);
+      return Bf16Bits((unit - 0.5F) * scale);
+    };
+    // 2048 columns take 16-byte loads; 2044 only divide into 8-byte loads.
+    for (const std::size_t ffn_cols : {2048UL, 2044UL}) {
+      constexpr std::size_t ffn_rows = 96;
+      std::vector<std::uint16_t> gate_w(ffn_rows * ffn_cols);
+      std::vector<std::uint16_t> up_w(ffn_rows * ffn_cols);
+      std::vector<std::uint16_t> ffn_in(4 * ffn_cols);
+      for (auto& value : gate_w)
+        value = next_value();
+      for (auto& value : up_w)
+        value = next_value();
+      for (auto& value : ffn_in)
+        value = next_value();
+      DeviceArray<std::uint16_t> d_gate_w(gate_w), d_up_w(up_w), d_in(ffn_in);
+      for (std::size_t batch = 1; batch <= 4; ++batch) {
+        const std::size_t count = batch * ffn_rows;
+        DeviceArray<float> d_gate{std::vector<float>(count, 0.0F)};
+        DeviceArray<float> d_up{std::vector<float>(count, 0.0F)};
+        DeviceArray<std::uint16_t> d_reference{
+            std::vector<std::uint16_t>(count, 0)};
+        DeviceArray<std::uint16_t> d_fused{
+            std::vector<std::uint16_t>(count, 0)};
+        const std::array<qwen3_tts_hip::Bfloat16GemvGroup, 2> gate_up{{
+            {d_gate_w.data, d_gate.data, ffn_rows},
+            {d_up_w.data, d_up.data, ffn_rows},
+        }};
+        Check(qwen3_tts_hip::LaunchBfloat16GemvGrouped(
+                  gate_up.data(), gate_up.size(), d_in.data, batch, ffn_cols,
+                  nullptr),
+              "launch reference grouped gate/up GEMV");
+        qwen3_tts_hip::LaunchBfloat16SwiGlu(d_gate.data, d_up.data, nullptr,
+                                            d_reference.data, count, nullptr);
+        Check(qwen3_tts_hip::LaunchBfloat16GemvSwiGlu(
+                  d_gate_w.data, d_up_w.data, d_in.data, d_fused.data, batch,
+                  ffn_rows, ffn_cols, nullptr),
+              "launch fused gate/up GEMV with SwiGLU");
+        Check(d_fused.Read() == d_reference.Read(),
+              "fused SwiGLU GEMV must match grouped GEMV+SwiGLU bit-for-bit");
+      }
+    }
+    Check(!qwen3_tts_hip::LaunchBfloat16GemvSwiGlu(
+              d_pw.data, d_pw.data, d_pt.data, d_pt.data, 1, proj_rows,
+              proj_cols, nullptr),
+          "fused SwiGLU GEMV must reject an output aliasing its input");
   }
 
   // GPU predictor sampler: greedy tie-breaking, top-k with boundary ties,
