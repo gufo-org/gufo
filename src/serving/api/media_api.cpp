@@ -155,14 +155,16 @@ Form ReadForm(const HttpRequest& request) {
       content_type, request.body, {.max_fields = 64, .unique_names = true},
       [&form](const MultipartField& field) {
         const std::string name(field.name);
-        if (field.has_filename) {
-          form.uploads.emplace(name, std::string(field.content));
-        } else if (name == "gufo") {
+        // `gufo` is JSON whether sent as text or as a file part
+        // (`curl -F gufo=@options.json`); an upload would never be read.
+        if (name == "gufo") {
           try {
             form.fields[name] = json::parse(field.content);
           } catch (const std::exception&) {
             Reject("gufo", "gufo must be a JSON object", "invalid_type");
           }
+        } else if (field.has_filename) {
+          form.uploads.emplace(name, std::string(field.content));
         } else {
           form.fields[name] = std::string(field.content);
         }

@@ -828,6 +828,24 @@ void TestMultipart() {
                              "multipart/form-data; boundary=XyZ"),
                      service),
               400, "reference_audio", "undecodable audio");
+  // Options sent as a file part are read, not dropped.
+  ExpectError(Handle(Request("POST", "/v1/audio/music",
+                             Multipart({{"prompt", "p"}, {"duration", "1"}},
+                                       {{"gufo", R"({"top_k":5})"}}),
+                             "multipart/form-data; boundary=XyZ"),
+                     service),
+              400, "gufo.top_k", "undeclared option in a gufo file part");
+  const auto file_options =
+      Handle(Request("POST", "/v1/audio/music",
+                     Multipart({{"prompt", "p"}, {"duration", "1"}},
+                               {{"gufo", R"({"temperature":0.25})"}}),
+                     "multipart/form-data; boundary=XyZ", {{"Prefer", "wait"}}),
+             service);
+  Check(
+      file_options.status == 200 &&
+          *gufo::ext::FindOption<double>(fixture.runner->seen->back().options,
+                                         "temperature") == 0.25,
+      "gufo file part reaches the runner: " + file_options.body.substr(0, 200));
 }
 
 void TestJobLifecycle() {
