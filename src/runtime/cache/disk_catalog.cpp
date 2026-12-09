@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <functional>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -1016,6 +1017,16 @@ std::vector<DiskCatalogRankForTesting> DiskCatalog::RankForTesting() {
   return RecordsForTesting();
 }
 std::vector<DiskCatalogRankForTesting> DiskCatalog::RecordsForTesting() const {
+  for (const auto& [key, bucket] : impl_->reverse) {
+    (void)key;
+    // One charge per reference, and the ids sorted for the binary search.
+    assert(
+        !bucket.checkpoints.empty() &&
+        bucket.charges.size() == bucket.checkpoints.size() &&
+        std::ranges::adjacent_find(bucket.checkpoints, std::greater_equal{}) ==
+            bucket.checkpoints.end() &&
+        "catalog bucket diverged from its references");
+  }
   std::vector<DiskCatalogRankForTesting> ranks;
   for (const auto& [id, record] : impl_->records) {
     // Prototype invariant: the cached score equals the full recomputation.

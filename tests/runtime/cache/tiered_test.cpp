@@ -19,9 +19,13 @@
 namespace {
 bool watch_allocations{};
 std::size_t watched_allocations{};
+// Fails the allocation this many allocations ahead; negative never fails.
+thread_local std::int64_t fail_allocation_after{-1};
 }  // namespace
 // Observe physical allocation before a rejected ledger admission.
 void* operator new(std::size_t bytes) {
+  if (fail_allocation_after >= 0 && fail_allocation_after-- == 0)
+    throw std::bad_alloc();
   if (watch_allocations)
     ++watched_allocations;
   if (void* pointer = std::malloc(bytes ? bytes : 1))
@@ -990,6 +994,44 @@ void CatalogAdmissionFailures() {
     assert(f.catalog.EvictOne());
     assert(f.catalog.Size() == 0 && f.catalog.MetadataBytes() == 0);
   }
+}
+// A reference joining a file another record already holds grows that file's
+// arrays. An allocation failure anywhere in tracking leaves the first record's
+// references, their charges and the ledger as they were.
+void CatalogSharedReferenceAllocationFailures() {
+  TieredFixture f;
+  f.Append(8, 4);
+  auto first = f.Capture();
+  auto a = f.Publish(*first);
+  f.Append(8, 8);
+  auto second = f.Capture();
+  auto b = f.Publish(*second, false);
+  assert(a->Manifest().components[0].chunks[0] ==
+         b->Manifest().components[0].chunks[0]);
+  const auto baseline = f.ledger.Snapshot().total_bytes;
+  const auto metadata = f.catalog.MetadataBytes();
+  bool completed{};
+  for (std::int64_t failure = 0; failure < 512 && !completed; ++failure) {
+    fail_allocation_after = failure;
+    try {
+      f.catalog.Track(second->Id());
+      completed = true;
+    } catch (const std::bad_alloc&) {
+    }
+    fail_allocation_after = -1;
+    if (!completed) {
+      assert(f.catalog.Size() == 1 && f.catalog.MetadataBytes() == metadata);
+      assert(f.ledger.Snapshot().total_bytes == baseline);
+      (void)f.catalog.RecordsForTesting();
+    }
+  }
+  assert(completed && f.catalog.Size() == 2);
+  (void)f.catalog.RecordsForTesting();
+  // Retiring the leaf releases its charge on the shared file; the prefix
+  // keeps its own.
+  assert(f.catalog.EvictOne());
+  assert(f.catalog.Size() == 1 && f.catalog.MetadataBytes() == metadata);
+  (void)f.catalog.RecordsForTesting();
 }
 // Publishes a checkpoint that holds only its token list and one private file
 // of its own, TieredFile(3, id), so metadata dominates the way a long
@@ -2523,6 +2565,7 @@ int main(int argc, char** argv) {
   InvalidUnusedRAMComponentStillSelectsMixed();
   DurableAvailabilityAdmissionOrder();
   CatalogAdmissionFailures();
+  CatalogSharedReferenceAllocationFailures();
   DiskMetadataAllowanceRule();
   CatalogMetadataTracksAdmissionAndRetirement();
   MetadataAllowanceEvictsInsteadOfFillingTheLedger();
