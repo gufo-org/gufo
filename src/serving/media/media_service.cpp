@@ -313,12 +313,25 @@ bool RunAudioJob(MediaService& service, AudioJob job, MediaJobContext& context,
       video.frames.push_back(std::move(frame));
     std::error_code ignored;
     std::filesystem::remove(raw, ignored);
+    job.request.video = std::move(video);
     // An exact-length model follows the video when no duration was asked.
+    // The request was validated before the length was known, so the derived
+    // duration meets the same bounds now.
     if (!job.request.duration_seconds &&
-        capabilities.duration == experimental::AudioDurationControl::kExact)
+        capabilities.duration == experimental::AudioDurationControl::kExact) {
       job.request.duration_seconds =
           static_cast<double>(info.frames) / info.fps;
-    job.request.video = std::move(video);
+      std::string field;
+      std::string message;
+      if (!experimental::ValidateAudioGenerationRequest(
+              capabilities, job.request, &field, &message)) {
+        context.SetErrorCode("invalid_input");
+        return Fail("the video is " +
+                        std::to_string(*job.request.duration_seconds) +
+                        " seconds long: " + message,
+                    error);
+      }
+    }
   }
   experimental::AudioGenerationResult result;
   {

@@ -936,6 +936,20 @@ void TestFoley() {
             seen.video->fps == 4.0,
         "video frames decoded for the runner");
   Check(seen.duration_seconds == 2.0, "exact duration follows the video");
+  // A duration taken from the video meets the same bound as a requested one.
+  const auto long_video = Post(
+      service, "/v1/audio/sound-effects",
+      R"({"prompt":"wind","video":")" +
+          DataUrl(
+              "video/mp4",
+              FakeVideo(1, 1, 0.1, std::vector<std::uint8_t>(361, 1), false)) +
+          R"("})",
+      true);
+  Check(
+      long_video.status == 400 &&
+          Json(long_video).find("error")->member_str("code") == "invalid_input",
+      "a 3610 s video exceeds the host bound: " +
+          long_video.body.substr(0, 200));
   // No declared bound still leaves the host's hour.
   ExpectError(Post(service, "/v1/audio/sound-effects",
                    R"({"prompt":"rain","duration":3601})"),
