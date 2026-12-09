@@ -4,6 +4,7 @@
 // `Prefer: wait` and content types.
 #include "src/serving/api/media_api.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -513,6 +514,7 @@ experimental::AudioGenerationCapabilities FoleyCapabilities() {
 struct AudioFixture {
   FakeAudioRunner* runner{nullptr};
   std::shared_ptr<FakeVideoIo> io = std::make_shared<FakeVideoIo>();
+  std::filesystem::path root;
   std::unique_ptr<MediaService> service;
 };
 
@@ -521,8 +523,9 @@ AudioFixture MakeAudio(experimental::AudioGenerationCapabilities caps,
   AudioFixture fixture;
   auto runner = std::make_unique<FakeAudioRunner>(std::move(caps));
   fixture.runner = runner.get();
+  fixture.root = TempRoot(name);
   fixture.service = std::make_unique<MediaService>(
-      std::move(runner), MediaServiceOptions{.storage_root = TempRoot(name),
+      std::move(runner), MediaServiceOptions{.storage_root = fixture.root,
                                              .ttl = std::chrono::seconds(60),
                                              .queue_capacity = queue,
                                              .model_id = {},
@@ -537,6 +540,7 @@ AudioFixture MakeAudio(experimental::AudioGenerationCapabilities caps,
 struct FrameFixture {
   FakeFrameRunner* runner{nullptr};
   std::shared_ptr<FakeVideoIo> io = std::make_shared<FakeVideoIo>();
+  std::filesystem::path root;
   std::unique_ptr<MediaService> service;
 };
 
@@ -544,8 +548,9 @@ FrameFixture MakeFrames(std::string_view name) {
   FrameFixture fixture;
   auto runner = std::make_unique<FakeFrameRunner>();
   fixture.runner = runner.get();
+  fixture.root = TempRoot(name);
   fixture.service = std::make_unique<MediaService>(
-      std::move(runner), MediaServiceOptions{.storage_root = TempRoot(name),
+      std::move(runner), MediaServiceOptions{.storage_root = fixture.root,
                                              .ttl = std::chrono::seconds(60),
                                              .queue_capacity = 4,
                                              .model_id = "frames",
@@ -1087,6 +1092,26 @@ void TestVideoUpscaleAndInterpolate() {
             Json(large).find("error")->member_str("message").find(
                 "at most 64x64") != std::string::npos,
         "video over the input limit: " + large.body);
+  // A failed job keeps no staged input or raw frames until it expires.
+  const auto failed_directory =
+      fixture.root / Header(large, "Location")
+                         .substr(std::string("/v1/videos/upscale/").size());
+  std::vector<std::string> left;
+  for (const auto& entry :
+       std::filesystem::directory_iterator(failed_directory))
+    left.push_back(entry.path().filename().string());
+  Check(left == std::vector<std::string>{".gufo-media-job"},
+        "failed job directory holds only its marker, " +
+            std::to_string(left.size()) + " entries");
+  // A completed job keeps only what it published.
+  std::vector<std::string> kept;
+  for (const auto& entry :
+       std::filesystem::directory_iterator(fixture.root / upscale_id))
+    kept.push_back(entry.path().filename().string());
+  std::sort(kept.begin(), kept.end());
+  Check(kept == std::vector<std::string>{".gufo-media-job", "content"},
+        "completed job directory holds its marker and content, " +
+            std::to_string(kept.size()) + " entries");
 }
 
 void TestObjects() {

@@ -6,6 +6,7 @@
 #include <deque>
 #include <exception>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <random>
 #include <system_error>
@@ -52,6 +53,29 @@ void RemoveDirectory(const std::filesystem::path& directory) {
   if (error)
     Logger::Warn("media", "event=remove_failed path=" + directory.string() +
                               " error=" + error.message());
+}
+
+// Removes everything in a finished job's directory but the marker and the
+// files in `keep`. Raw frames, staged inputs and partial outputs can each be
+// gigabytes and would otherwise stay until the job expires.
+void RemoveScratch(
+    const std::filesystem::path& directory,
+    const std::map<std::string, std::string, std::less<>>& keep) {
+  std::vector<std::filesystem::path> scratch;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(directory, error), end;
+       !error && it != end; it.increment(error)) {
+    const std::string name = it->path().filename().string();
+    if (name != kMarker && !keep.contains(name))
+      scratch.push_back(it->path());
+  }
+  for (const auto& path : scratch) {
+    std::error_code removed;
+    std::filesystem::remove_all(path, removed);
+    if (removed)
+      Logger::Warn("media", "event=remove_failed path=" + path.string() +
+                                " error=" + removed.message());
+  }
 }
 
 }  // namespace
@@ -200,6 +224,10 @@ struct MediaJobStore::Impl {
         error = "unknown failure";
       }
       work = {};
+      RemoveScratch(job->directory,
+                    ok && !job->cancel.load()
+                        ? context.published()
+                        : std::map<std::string, std::string, std::less<>>{});
       lock.lock();
       if (job->deleted) {
         RemoveDirectory(job->directory);
