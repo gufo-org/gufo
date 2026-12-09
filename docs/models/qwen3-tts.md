@@ -96,12 +96,12 @@ Each segment returns `audio.start`, binary PCM frames and `audio.done`.
 Base, `ref_audio`, `ref_text` and `x_vector_only_mode` pick the voice.
 
 `split_granularity` decides when speech starts. With the default, `none`, and
-`stream_audio`, speech starts at the first word and the model reads the rest
-as it arrives, the way Qwen3-TTS streams natively; `audio.start` then has an
-empty `sentence_text`. A Base voice cloned with a transcript, or `none` without
-`stream_audio`, waits for `input.done`. `sentence` and `clause` speak each
-piece on its own, which can change the intonation. A client that stops reading
-cancels the generation; one whose text stalls for 10 seconds gets an error.
+`stream_audio` on the GPU, speech starts at the first word and reads the rest
+as it arrives (`audio.start` has an empty `sentence_text`); `--npu`, a Base
+clone with a transcript, or no `stream_audio` waits for `input.done`.
+`sentence` and `clause` speak each piece alone, which can change intonation.
+A client that stops reading cancels the generation; live speech fails after
+10 s without text or when it ends before text already sent.
 
 ## Serving
 

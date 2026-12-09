@@ -636,13 +636,17 @@ model's output sample rate (24 kHz for Qwen3-TTS).
 `GET /v1/audio/speech/stream` upgrades to the vLLM-Omni incremental-text
 WebSocket protocol. [TTS streaming examples](../models/qwen3-tts.md#sampling)
 cover per-session configuration, audio events and optional sentence/clause
-segmentation. Without segmentation, a streamed utterance on a runner that
-reports `SupportsTextStreaming()` passes the text deltas to one running
-synthesis (`SynthesisRequest::next_text`) instead of waiting for
-`input.done`; Qwen3-TTS then uses the dual-track prompt and projects each
-text token alone, so the audio does not depend on how the text arrived. The
-session's 16384-byte utterance cap bounds the queued text, and Qwen3-TTS
-fails a request that waits 10 seconds for text. Otherwise output streaming
+segmentation. Without segmentation, a streamed utterance on a concurrent
+runner that reports `SupportsTextStreaming()` passes the text deltas to one
+running synthesis (`SynthesisRequest::next_text`) instead of waiting for
+`input.done`; behind the one-at-a-time gate that wait would hold every other
+request. Qwen3-TTS then uses the dual-track prompt, cuts the text only where
+no token can span the cut and projects each text token alone, so the codes do
+not depend on how the text arrived. A slot waiting for text sits out of the
+batch. The session's 16384-byte utterance cap bounds the queued text, and
+Qwen3-TTS fails a request whose slot gets no text for 10 seconds, or whose
+speech ends before text it has received. The synthesis thread reports such
+an error itself and closes the socket (1011). Otherwise output streaming
 does not change model prompt construction.
 HTTP/1.1 streams use chunked transfer encoding; failed generation omits the
 terminal chunk so clients can detect truncated audio. SSE also reports an error
