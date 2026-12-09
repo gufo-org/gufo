@@ -56,7 +56,6 @@ struct Probed {
   int width{0};
   int height{0};
   double fps{0.0};
-  double duration{0.0};
   bool has_audio{false};
 };
 
@@ -66,8 +65,8 @@ bool Probe(const std::filesystem::path& input, Probed* probed,
       "-v",
       "error",
       "-show_entries",
-      "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,duration:"
-      "stream_side_data=rotation:format=duration",
+      "stream=codec_type,width,height,avg_frame_rate,r_frame_rate:"
+      "stream_side_data=rotation",
       "-of",
       "json",
       input.string(),
@@ -99,9 +98,6 @@ bool Probe(const std::filesystem::path& input, Probed* probed,
         video = true;
         probed->width = static_cast<int>(stream.member_size("width"));
         probed->height = static_cast<int>(stream.member_size("height"));
-        // The video stream's own length: a longer audio track must not make
-        // a short clip look too long.
-        probed->duration = ParseRate(stream.member_str("duration", "0"));
         probed->fps = ParseRate(stream.member_str("avg_frame_rate", ""));
         if (!(probed->fps > 0.0))
           probed->fps = ParseRate(stream.member_str("r_frame_rate", ""));
@@ -117,9 +113,6 @@ bool Probe(const std::filesystem::path& input, Probed* probed,
       }
     }
   }
-  if (const auto* format = root.find("format");
-      format && !(probed->duration > 0.0))
-    probed->duration = ParseRate(format->member_str("duration", "0"));
   if (!video || probed->width <= 0 || probed->height <= 0 ||
       !(probed->fps > 0.0)) {
     if (error)
@@ -173,13 +166,10 @@ public:
         *error = "the video frames are too large";
       return false;
     }
-    if (probed.duration > 0.0 &&
-        probed.duration * fps > static_cast<double>(max_frames) + 1) {
-      if (error)
-        *error = "the video has more than " + std::to_string(max_frames) +
-                 " frames at this size";
-      return false;
-    }
+    // No estimate from the probed length: containers disagree on it (MKV
+    // and WebM report the longest track, or none), so a short clip with a
+    // long audio track would be refused. `-frames:v` and the check after
+    // decoding bound the work instead.
     // Always resample to `fps`: without the filter a variable-rate source
     // comes out at its nominal rate, with duplicated frames that no longer
     // match `info.fps` or the audio track.

@@ -1768,7 +1768,7 @@ the published result; staged inputs and raw frames go at once.
 Videos are decoded with `ffprobe` and `ffmpeg` from `PATH` into raw RGBA files
 of at most 3,600 frames, 3840x2160 pixels per frame and 2^31 pixels in all,
 at 0.1 to 1,000 fps, resampled to a constant rate (a variable-rate source to
-its average rate), and encoded the same way; the runner sees one frame or
+the average rate its container reports), and encoded the same way; the runner sees one frame or
 one frame pair at a time, except an audio runner, which receives the whole
 decoded clip, at most 2^28 pixels, at the rate and size its capabilities ask
 for. A `duration`, given or taken from the video, is at most the model's

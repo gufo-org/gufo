@@ -139,6 +139,16 @@ int main() {
                    &error) &&
             clip.frames == 10,
         "audio length does not count as video length: " + error);
+  // Matroska reports the longest track as the video stream's duration.
+  const auto long_audio_mkv = root / "long-audio.mkv";
+  Check(Run(ffmpeg, {"-v", "error", "-y", "-i", long_audio.string(), "-c",
+                     "copy", long_audio_mkv.string()}),
+        "remux the long-audio clip");
+  MediaVideoInfo mkv_clip;
+  Check(io->Decode(long_audio_mkv, short_limit, root / "long-audio-mkv.rgba",
+                   &mkv_clip, &error) &&
+            mkv_clip.frames == 10,
+        "audio length does not count as video length in MKV: " + error);
 
   const auto encoded = root / "encoded.mp4";
   Check(io->Encode(raw, 64, 32, 20.0, source, encoded, &error),
