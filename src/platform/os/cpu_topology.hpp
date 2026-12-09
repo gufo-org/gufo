@@ -1,6 +1,7 @@
 #ifndef GUFO_CORE_PLATFORM_CPU_TOPOLOGY_HPP_
 #define GUFO_CORE_PLATFORM_CPU_TOPOLOGY_HPP_
 
+#include <string>
 #include <vector>
 
 namespace gufo::platform {
@@ -13,6 +14,11 @@ std::vector<int> AllowedCpus();
 /// CCD on Strix Halo), ordered by their lowest CPU; empty when the topology
 /// is unknown.
 std::vector<std::vector<int>> LastLevelCacheGroups();
+
+/// LastLevelCacheGroups for `allowed` (ascending), read from a sysfs CPU
+/// directory such as "/sys/devices/system/cpu"; tests pass a fake one.
+std::vector<std::vector<int>> LastLevelCacheGroups(
+    const std::vector<int>& allowed, const std::string& root);
 
 /// Restricts the calling thread to `cpus`. Returns false when that is
 /// unsupported or fails; the thread then keeps its affinity.

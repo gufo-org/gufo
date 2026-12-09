@@ -14,6 +14,11 @@ add_executable(platform_fs_test
   src/platform/os/mapped_file.cpp)
 add_test(NAME platform_fs_test COMMAND platform_fs_test)
 set_tests_properties(platform_fs_test PROPERTIES LABELS "cpu;platform")
+add_executable(platform_cpu_topology_test
+  tests/platform/os/platform_cpu_topology_test.cpp src/platform/os/cpu_topology.cpp)
+add_test(NAME platform_cpu_topology_test COMMAND platform_cpu_topology_test)
+set_tests_properties(platform_cpu_topology_test PROPERTIES
+  LABELS "cpu;platform" SKIP_RETURN_CODE 77)
 add_executable(platform_pages_test
   tests/platform/os/platform_pages_test.cpp
   "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/pages_posix.cpp>"
