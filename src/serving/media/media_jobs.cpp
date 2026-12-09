@@ -261,10 +261,8 @@ struct MediaJobStore::Impl {
         static const std::map<std::string, std::string, std::less<>> kNone;
         RemoveScratch(job->directory,
                       ok && !job->cancel.load() ? context.published() : kNone);
-      } catch (const std::exception& exception) {
-        Logger::Warn("media", "job=" + job->snapshot.id +
-                                  " event=scratch_cleanup_failed error=" +
-                                  exception.what());
+      } catch (...) {
+        // Logging allocates too; a failed cleanup leaves files to expiry.
       }
       lock.lock();
       if (job->deleted) {
@@ -306,6 +304,10 @@ MediaJobStore::MediaJobStore(MediaJobStoreOptions options)
         std::filesystem::exists(it->path() / kMarker, probe))
       stale.push_back(it->path());
   }
+  if (error)
+    Logger::Warn("media", "event=startup_sweep_incomplete root=" +
+                              impl_->options.root.string() +
+                              " error=" + error.message());
   for (const auto& path : stale)
     RemoveDirectory(path);
   impl_->worker = std::thread([impl = impl_.get()] { impl->Run(); });
