@@ -1080,6 +1080,11 @@ private:
   hipStream_t side_stream_{nullptr};
   hipEvent_t side_start_{nullptr};
   hipEvent_t side_done_{nullptr};
+  /// Rows of s_.logits: the speculative rows, or a pass's tail row plus its
+  /// in-pass checkpoints, whichever is more.
+  [[nodiscard]] std::uint32_t HeadRowCapacity() const {
+    return std::max(options_.max_logit_rows, 1 + kMaxPassCheckpoints);
+  }
   mutable bool side_pending_{false};  ///< side_done_ not yet waited on
   /// The weights the kernel after the next fused decode mixer reads.
   mutable const DeviceTensor* mix_next_{nullptr};

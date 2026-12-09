@@ -4,7 +4,10 @@
 // runs them. Each graph holds `mixers` consecutive mixers whose weights
 // rotate through `copies` sets (~7 MB each), well past the 32 MiB MALL.
 //
-// hc_mix_bench [mixers] [copies] [replays]
+// hc_mix_bench [mixers] [copies] [replays] [hidden]
+//
+// `hidden` picks the geometry: 2560 (Flash-Next, rank 320, the default) or
+// 2048 (Qwen4-35B-A3B, rank 256).
 //
 // Prints the median over alternating rounds of each graph's median
 // microseconds per mixer for 1, 2, 4 and 8 tokens.
@@ -29,10 +32,7 @@ namespace {
 
 namespace q = gufo::models::qwen4exp::rocm;
 
-constexpr std::uint32_t kHidden = 2560;
 constexpr std::uint32_t kStreams = 4;
-constexpr std::uint32_t kRank = 320;
-constexpr std::uint32_t kDim = kHidden * kStreams;
 constexpr std::uint32_t kMaxTokens = 8;
 
 void CheckHip(hipError_t error, const char* operation) {
@@ -129,6 +129,9 @@ int main(int argc, char** argv) {
     const int mixers = argc > 1 ? std::atoi(argv[1]) : 48;
     const int copies = argc > 2 ? std::atoi(argv[2]) : 16;
     const int replays = argc > 3 ? std::atoi(argv[3]) : 21;
+    const std::uint32_t kHidden = argc > 4 ? std::atoi(argv[4]) : 2560;
+    const std::uint32_t kRank = kHidden == 2048 ? 256 : 320;
+    const std::uint32_t kDim = kHidden * kStreams;
     hipStream_t stream = nullptr;
     CheckHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
     std::vector<void*> down(copies), up(copies);
@@ -155,7 +158,7 @@ int main(int argc, char** argv) {
     // The mixers chain through one inject buffer, as a decode step does;
     // block_out stays tiny so the residual stays bounded across replays.
     void* state =
-        Device(q::testing::OpsForHidden(2560).hc_mix_q8_fused_state_bytes());
+        Device(q::testing::OpsForHidden(kHidden).hc_mix_q8_fused_state_bytes());
     std::printf("tokens  five-launch_us  fused_us  speedup\n");
     for (const std::uint32_t n : {1U, 2U, 4U, 8U}) {
       const auto old_exec = Capture(stream, [&] {
@@ -182,8 +185,8 @@ int main(int argc, char** argv) {
                                   inject_w,       mixed,    mixed_q8, inject,
                                   kHidden,        kStreams, kRank,    1e-6F,
                                   1.0F / kStreams};
-          if (!q::testing::OpsForHidden(2560).hc_mix_q8_fused(state, mix, n,
-                                                              stream))
+          if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(state, mix, n,
+                                                                 stream))
             throw std::runtime_error("fused mixer rejected");
         }
       });
@@ -198,8 +201,17 @@ int main(int argc, char** argv) {
       std::sort(fused_rounds.begin(), fused_rounds.end());
       const double old_us = old_rounds[old_rounds.size() / 2];
       const double fused_us = fused_rounds[fused_rounds.size() / 2];
-      std::printf("%6u  %14.2f  %8.2f  %7.3f\n", n, old_us, fused_us,
-                  old_us / fused_us);
+      // The fused graph ran last: its mixer outputs, for rewrites that must
+      // keep them.
+      std::vector<std::uint8_t> out(sizeof(float) * n * kHidden);
+      CheckHip(hipMemcpy(out.data(), mixed, out.size(), hipMemcpyDeviceToHost),
+               "mixed");
+      std::uint64_t hash = 1469598103934665603ULL;
+      for (std::uint8_t c : out)
+        hash = (hash ^ c) * 1099511628211ULL;
+      std::printf("%6u  %14.2f  %8.2f  %7.3f  hash %016llx\n", n, old_us,
+                  fused_us, old_us / fused_us,
+                  static_cast<unsigned long long>(hash));
       (void)hipGraphExecDestroy(old_exec);
       (void)hipGraphExecDestroy(fused_exec);
     }
