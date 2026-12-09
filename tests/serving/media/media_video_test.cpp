@@ -109,6 +109,37 @@ int main() {
                     &error),
         "not a video");
 
+  // Variable rate: 5 frames in the first second, 50 in the next, nominally
+  // 50 fps. Decoding resamples to the average rate, keeping the clip's 2 s,
+  // instead of duplicating frames up to the nominal rate.
+  const auto variable = root / "variable.mp4";
+  Check(Run(ffmpeg,
+            {"-v", "error", "-y", "-f", "lavfi", "-i",
+             "testsrc=size=64x32:rate=50:duration=2", "-vf",
+             "select=lt(mod(n\\,10)\\,1)+gte(n\\,50)", "-fps_mode", "vfr",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", variable.string()}),
+        "make the variable-rate clip");
+  MediaVideoInfo vfr;
+  Check(io->Decode(variable, {}, root / "variable.rgba", &vfr, &error),
+        "decode variable rate: " + error);
+  Check(std::abs(static_cast<double>(vfr.frames) / vfr.fps - 2.0) < 0.25,
+        "variable rate keeps its length: " + std::to_string(vfr.frames) +
+            " frames at " + std::to_string(vfr.fps) + " fps");
+  // A 1 s clip with a 30 s audio track is a 1 s clip.
+  const auto long_audio = root / "long-audio.mp4";
+  Check(Run(ffmpeg, {"-v", "error", "-y", "-f", "lavfi", "-i",
+                     "testsrc=size=64x32:rate=10:duration=1", "-f", "lavfi",
+                     "-i", "sine=duration=30", "-c:v", "libx264", "-pix_fmt",
+                     "yuv420p", "-c:a", "aac", long_audio.string()}),
+        "make the long-audio clip");
+  MediaVideoDecodeOptions short_limit;
+  short_limit.limits.max_frames = 20;
+  MediaVideoInfo clip;
+  Check(io->Decode(long_audio, short_limit, root / "long-audio.rgba", &clip,
+                   &error) &&
+            clip.frames == 10,
+        "audio length does not count as video length: " + error);
+
   const auto encoded = root / "encoded.mp4";
   Check(io->Encode(raw, 64, 32, 20.0, source, encoded, &error),
         "encode: " + error);

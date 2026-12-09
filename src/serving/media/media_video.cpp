@@ -66,7 +66,7 @@ bool Probe(const std::filesystem::path& input, Probed* probed,
       "-v",
       "error",
       "-show_entries",
-      "stream=codec_type,width,height,avg_frame_rate,r_frame_rate:"
+      "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,duration:"
       "stream_side_data=rotation:format=duration",
       "-of",
       "json",
@@ -99,6 +99,9 @@ bool Probe(const std::filesystem::path& input, Probed* probed,
         video = true;
         probed->width = static_cast<int>(stream.member_size("width"));
         probed->height = static_cast<int>(stream.member_size("height"));
+        // The video stream's own length: a longer audio track must not make
+        // a short clip look too long.
+        probed->duration = ParseRate(stream.member_str("duration", "0"));
         probed->fps = ParseRate(stream.member_str("avg_frame_rate", ""));
         if (!(probed->fps > 0.0))
           probed->fps = ParseRate(stream.member_str("r_frame_rate", ""));
@@ -114,7 +117,8 @@ bool Probe(const std::filesystem::path& input, Probed* probed,
       }
     }
   }
-  if (const auto* format = root.find("format"))
+  if (const auto* format = root.find("format");
+      format && !(probed->duration > 0.0))
     probed->duration = ParseRate(format->member_str("duration", "0"));
   if (!video || probed->width <= 0 || probed->height <= 0 ||
       !(probed->fps > 0.0)) {
@@ -176,9 +180,10 @@ public:
                  " frames at this size";
       return false;
     }
-    std::string filters;
-    if (options.fps > 0.0)
-      filters = "fps=" + Number(options.fps) + ",";
+    // Always resample to `fps`: without the filter a variable-rate source
+    // comes out at its nominal rate, with duplicated frames that no longer
+    // match `info.fps` or the audio track.
+    std::string filters = "fps=" + Number(fps) + ",";
     filters += "scale=" + std::to_string(width) + ":" + std::to_string(height) +
                ":flags=lanczos";
     if (!RunFfmpeg({"-nostdin", "-v", "error", "-y", "-i", input.string(),
