@@ -51,12 +51,11 @@ Scheduling:
       --max-buffered-output-total <N>  Maximum queued stream bytes across requests (default: 262144)
 
 Cache:
-      --cache-ram-bytes <N|off>        Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 GiB; explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen and Flash-Next then use up to 512 MiB of backing for disk captures)
-      --cache-ram-reserve-bytes <N>    RAM the cache leaves to the OS and other processes (default: 4294967296). When set, the automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB cap; the cache gives memory back when other processes push free RAM below it
-      --cache-disk <DIR>               Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
-      --cache-disk-bytes <N>           Retained disk-cache byte budget (default: 8589934592)
-      --cache-disk-staging-bytes <N>   Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
-      --cache-disk-metadata-bytes <N>  RAM the disk checkpoint metadata index may hold (default: 0 = one 32nd of the RAM-cache budget, at least 16 MiB; unbounded when --cache-ram-bytes is off). Raising it retains deep checkpoints' resume points under long conversations
+      --cache-ram-bytes <N|off>       Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 GiB; explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen and Flash-Next then use up to 512 MiB of backing for disk captures)
+      --cache-ram-reserve-bytes <N>   RAM the cache leaves to the OS and other processes (default: 4294967296). When set, the automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB cap; the cache gives memory back when other processes push free RAM below it
+      --cache-disk <DIR>              Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
+      --cache-disk-bytes <N>          Retained disk-cache byte budget (default: 8589934592)
+      --cache-disk-staging-bytes <N>  Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
 
 Logging:
       --log-progress       Log live prefill and decode progress (needs --log-level=info or debug)

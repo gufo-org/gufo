@@ -33,22 +33,28 @@ struct DiskCatalogRankForTesting {
 };
 #endif
 // The allowance for the RAM that tracked disk checkpoints' metadata holds in
-// a RAM cache budget of `ram_budget` bytes; 0 (RAM cache off, no aggregate
-// limit) gives no allowance. The catalog holds tracked checkpoints' tokens
-// once per compatibility digest, in a token trie, so they grow linearly with
-// a conversation; what still grows with each checkpoint is its chunk
-// references (manifest chunks and the dependency map), which without the
-// allowance would fill the ledger until RAM captures are refused (#1329).
-// Backing takes about 90% of the budget. The allowance takes 1/32 of it; the
-// rest of the metadata room covers RAM-tier metadata, index nodes and the
-// in-flight persistence manifests the allowance does not count: up to 16
-// captures held for the persistence queue (twice its depth), each holding its
-// tokens twice, in DurableCapture::manifest and the PersistenceJob's copy
-// (32 MiB at 262144 tokens).
-// A 16 MiB floor leaves small budgets to the ledger's own refusals. Typical
-// automatic budgets give hundreds of MiB, which a full default disk of the
-// measured agent workload (about 62 MB) does not reach.
-[[nodiscard]] std::size_t DiskMetadataAllowance(std::size_t ram_budget);
+// a RAM cache budget of `ram_budget` bytes, of which committed payload
+// backing may take `backing_bytes`; 0 (RAM cache off, no aggregate limit)
+// gives no allowance. The catalog holds tracked checkpoints' tokens once per
+// compatibility digest, in a token trie, so they grow linearly with a
+// conversation; what still grows with each checkpoint is its chunk
+// references (manifest chunks and the dependency map), about 120 bytes per
+// chunk of every checkpoint, which without the allowance would fill the
+// ledger until RAM captures are refused (#1329).
+// The metadata room is what the backing leaves of the budget (about 10% of
+// it with pinned backing). The allowance takes half of that room, and never
+// leaves less than 32 MiB of it; the rest covers what the allowance does not
+// count: RAM-tier checkpoints' tokens and histories, the prefix index's
+// records and tries for indexed disk checkpoints, and the in-flight
+// persistence manifests: up to 16 captures held for the persistence queue
+// (twice its depth), each holding its tokens twice, in
+// DurableCapture::manifest and the PersistenceJob's copy (32 MiB at 262144
+// tokens). Without backing (`backing_bytes` 0) payloads share the budget with
+// metadata, so the allowance keeps 1/32 of it, which is also its least in
+// every case, even where it exceeds the room. A 16 MiB floor leaves small
+// budgets to the ledger's own refusals.
+[[nodiscard]] std::size_t DiskMetadataAllowance(std::size_t ram_budget,
+                                                std::size_t backing_bytes = 0);
 // Tokens a kSeparate DiskStore recovers, placed straight into the catalog's
 // tries as the store decodes each manifest, so startup never holds every
 // checkpoint's token list. Pass Sink() to the store's constructor, then this

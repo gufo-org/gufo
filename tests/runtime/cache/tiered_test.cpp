@@ -1054,6 +1054,16 @@ void DiskMetadataAllowanceRule() {
   assert(DiskMetadataAllowance(1024 * kMiB) == 32 * kMiB);
   assert(DiskMetadataAllowance(2048 * kMiB) == 64 * kMiB);
   assert(DiskMetadataAllowance(32768 * kMiB) == 1024 * kMiB);
+  // Pinned backing leaves the rest of the budget to metadata; the allowance
+  // takes half of that room, never less than without backing, and leaves at
+  // least 32 MiB of it to the rest.
+  assert(DiskMetadataAllowance(3072 * kMiB, 2760 * kMiB) == 156 * kMiB);
+  assert(DiskMetadataAllowance(32768 * kMiB, 29488 * kMiB) == 1640 * kMiB);
+  assert(DiskMetadataAllowance(1024 * kMiB, 1000 * kMiB) == 32 * kMiB);
+  assert(DiskMetadataAllowance(1024 * kMiB, 944 * kMiB) == 40 * kMiB);
+  assert(DiskMetadataAllowance(512 * kMiB, 458 * kMiB) == 22 * kMiB);
+  assert(DiskMetadataAllowance(256 * kMiB, 300 * kMiB) == 16 * kMiB);
+  assert(DiskMetadataAllowance(0, 1 * kMiB) == SIZE_MAX);
 }
 void CatalogMetadataTracksAdmissionAndRetirement() {
   MetadataStore s(1 << 24);

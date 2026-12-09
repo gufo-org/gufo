@@ -189,9 +189,6 @@ struct TextRunnerDiskCacheOptions {
   std::size_t shared_prefix_min_tokens{128};
   std::size_t shared_prefix_max_boundaries{4};
   std::size_t min_checkpoint_step_tokens{2048};
-  /// RAM the disk checkpoint metadata index may hold. 0 derives it from the
-  /// RAM-cache budget (cache::DiskMetadataAllowance). Appended last.
-  std::size_t metadata_capacity_bytes{0};
 };
 
 enum class TextExecutionPlanKind : std::uint8_t {

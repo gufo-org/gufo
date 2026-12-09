@@ -497,9 +497,14 @@ The RAM cache budget includes the cache's own metadata, including disk-tier
 metadata: the in-RAM manifests, catalog records, dependency maps, token
 tries and the store's per-file claim rows of every disk checkpoint,
 including checkpoints recovered at startup.
-The **disk metadata allowance** bounds that disk share at
-`max(budget / 32, 16 MiB)`, so a 1 GiB budget allows 32 MiB and a 16 GiB
-budget 512 MiB.
+The **disk metadata allowance** bounds that disk share. Pinned backing
+grows to its plan, about 90% of the budget; the allowance is half of the
+room the plan leaves, never leaving less than 32 MiB of that room to the
+rest, and at least `max(budget / 32, 16 MiB)`. A 3 GiB budget with the Qwen
+backing plan allows about 155 MiB; the rest covers RAM-tier metadata, the
+prefix index's records and tries, and in-flight persistence manifests. Without
+pinned backing, payloads share the budget with metadata and the allowance
+stays `max(budget / 32, 16 MiB)`: a 1 GiB budget allows 32 MiB.
 Disk checkpoint tokens live only in **token tries**, compressed prefix trees
 that store a shared prefix once: the catalog keeps one per compatibility
 digest, and the prefix index keeps one for the loaded model. The serving
@@ -519,8 +524,8 @@ until the publication fits with an eighth of the allowance to spare, and at
 most 16 per publication. The new checkpoint is never a candidate. Startup
 retires recovered checkpoints over the allowance before indexing them, to the
 same mark. The allowance leaves the rest of the roughly 10% metadata room for
-RAM-tier metadata, index nodes and in-flight persistence, which it does not
-count: up to 16 captures held for the persistence queue (twice its depth),
+RAM-tier metadata, index records and nodes and in-flight persistence, which
+it does not count: up to 16 captures held for the persistence queue (twice its depth),
 each holding its tokens in its capture and in its write job, or 32 MiB at
 262144 tokens. One ranking compares every pair of records under the serving
 lock, each pair without comparing tokens, from a depth-first numbering of
@@ -529,8 +534,8 @@ eighth lets several later publications fit without ranking. As of November
 2026 on Strix Halo (`cache_tiered_bench`), 299 recovered checkpoints of one
 conversation of 500-token turns hold 1.0 MB of metadata instead of 90 MB, one
 eviction among them takes 6 ms instead of 0.69 s, and one conversation of 500
-such turns stays under 5% of the 32 MiB allowance of a 1 GiB budget, so it
-never ranks.
+such turns stays under 5% of the 32 MiB allowance of a 1 GiB budget without
+pinned backing, so it never ranks.
 Disk checkpoints restored within one `--cache-disk-bytes` turnover rank above
 every unrestored one, so a new or RAM-served conversation's disk checkpoints
 retire first; the allowance now binds only on chunk-reference growth, so this

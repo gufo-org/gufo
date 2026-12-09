@@ -120,6 +120,15 @@ public:
   }
   // Prefill and restore costs the cache may plan with; none by default.
   std::optional<CostEstimate> cost;
+  // Pinned backing classes this adapter reports; none by default. The last
+  // budget asked for is kept in backing_plan_budget.
+  std::vector<BackingClass> backing_plan;
+  mutable std::size_t backing_plan_budget{};
+  [[nodiscard]] std::vector<BackingClass> BackingPlan(
+      std::size_t budget) const override {
+    backing_plan_budget = budget;
+    return backing_plan;
+  }
   [[nodiscard]] std::optional<CostEstimate> Cost() const override {
     return cost;
   }

@@ -3383,29 +3383,46 @@ void DiskMetadataAllowanceRetiresOlderConversations() {
          std::string::npos);
   assert(ManagedBytes(directory) == 0);
 }
-void DiskMetadataBytesReplacesDerivedAllowance() {
-  // --cache-disk-metadata-bytes replaces the RAM-budget-derived allowance in
-  // both RAM-cache modes; 0 derives it, which is unbounded with the RAM cache
-  // off.
-  const TemporaryDirectory temp("gufo-component-metadata-bytes-test");
-  const auto configured = [&](std::size_t bytes, bool ram_enabled) {
+void DiskMetadataAllowanceSharesBackingRoom() {
+  // With pinned backing, the disk metadata allowance takes half of what the
+  // adapter's backing plan leaves of the RAM budget, above 1/32 of it.
+  class BackingRunner final : public Runner {
+  public:
+    std::size_t plan_blocks{};
+    TextRunnerResourceClaim ResourceClaim() const override {
+      auto claim = Runner::ResourceClaim();
+      claim.retained_snapshot_capacity_bytes = std::size_t{2} << 30;
+      claim.retained_snapshot_ceiling_bytes = std::size_t{4} << 30;
+      return claim;
+    }
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+      adapter->backing_plan = {{.block_bytes = std::size_t{1} << 20,
+                                .blocks = plan_blocks,
+                                .metadata_bytes = std::size_t{4} << 20}};
+      resources->commit_backing = [](std::size_t) {};
+      return resources;
+    }
+  };
+  const TemporaryDirectory temp("gufo-component-metadata-room-test");
+  const auto allowance = [&](std::size_t plan_blocks) {
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
-                                          .capacity_bytes = 1 << 20,
-                                          .metadata_capacity_bytes = bytes};
+                                          .capacity_bytes = 1 << 20};
     return CaptureCacheLog([&] {
-      auto runner = std::make_shared<Runner>();
-      ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, ram_enabled);
+      auto runner = std::make_shared<BackingRunner>();
+      runner->plan_blocks = plan_blocks;
+      ComponentTextCache cache(runner, 1, std::size_t{1} << 30, disk);
+      // The plan is the one for the budget the backing commits.
+      assert(runner->adapter->backing_plan_budget == std::size_t{1} << 30);
     });
   };
-  for (const bool ram_enabled : {true, false})
-    assert(configured(1 << 20, ram_enabled)
-               .find("disk_metadata_allowance_bytes=1048576 ") !=
-           std::string::npos);
-  // Derived: max(4 MiB / 32, 16 MiB) with the RAM cache on; unbounded off,
-  // which the configured event reports as 0 (no allowance).
-  assert(configured(0, true).find("disk_metadata_allowance_bytes=16777216 ") !=
+  // 1 GiB budget, 900 MiB of blocks plus 4 MiB of their metadata: half of
+  // the 120 MiB left.
+  assert(allowance(900).find("disk_metadata_allowance_bytes=62914560 ") !=
          std::string::npos);
-  assert(configured(0, false).find("disk_metadata_allowance_bytes=0 ") !=
+  // A plan that leaves less than 1/16 of the budget keeps 1/32 of it.
+  assert(allowance(1000).find("disk_metadata_allowance_bytes=33554432 ") !=
          std::string::npos);
 }
 void LoweredDiskBudgetEvictsOldestAtStartup() {
@@ -7226,7 +7243,7 @@ int main() {
   FragmentedBackingKeepsCompletePrompt();
   DiskBudgetEvictsAnUnpinnedConversation();
   DiskMetadataAllowanceRetiresOlderConversations();
-  DiskMetadataBytesReplacesDerivedAllowance();
+  DiskMetadataAllowanceSharesBackingRoom();
   LoweredDiskBudgetEvictsOldestAtStartup();
   UnpersistedRequestStaysOffDisk();
   UnpersistedOverRamCaptureIsRefused();

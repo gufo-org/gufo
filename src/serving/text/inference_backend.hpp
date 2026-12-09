@@ -94,16 +94,14 @@ public:
             TextRunnerRamCacheOptions ram_cache_config = {},
             bool enable_yarn = false,
             const PrepareRunnerOptions& prepare_runner_options = {},
-            const LoadProgress& on_progress = {},
-            std::size_t disk_cache_metadata_bytes = 0);
+            const LoadProgress& on_progress = {});
 
   /// Installs a previously prepared runner with request-owned sessions.
   bool load(std::shared_ptr<ext::TextModelRunner> runner, std::string* error,
             std::size_t session_count = 1,
             TextSchedulerPolicy scheduler_policy = {},
             const TextDiskCacheConfig& disk_cache_config = {},
-            TextRunnerRamCacheOptions ram_cache_config = {},
-            std::size_t disk_cache_metadata_bytes = 0);
+            TextRunnerRamCacheOptions ram_cache_config = {});
 
   /// Stable model identifier used in API responses.
   [[nodiscard]] std::string model_id() const override;

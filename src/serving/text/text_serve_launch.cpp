@@ -273,8 +273,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
       },
       [&loading](double progress, std::string_view message) {
         loading.SetProgress(progress, message);
-      },
-      config.cache_disk_metadata_bytes);
+      });
   loading.stop();
   if (!load_ok) {
     std::cerr << "Error loading model '" << config.model << "': " << err

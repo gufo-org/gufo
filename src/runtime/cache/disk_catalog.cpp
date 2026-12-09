@@ -223,10 +223,17 @@ std::size_t StoreBytes(const DiskManifest& manifest) {
   return bytes;
 }
 }  // namespace
-std::size_t DiskMetadataAllowance(std::size_t ram_budget) {
+std::size_t DiskMetadataAllowance(std::size_t ram_budget,
+                                  std::size_t backing_bytes) {
   if (!ram_budget)
     return SIZE_MAX;
-  return std::max(ram_budget / 32, std::size_t{16} << 20);
+  const auto least = std::max(ram_budget / 32, std::size_t{16} << 20);
+  if (!backing_bytes || backing_bytes >= ram_budget)
+    return least;
+  // The rest of the room keeps at least the in-flight persistence bound.
+  const auto room = ram_budget - backing_bytes;
+  const auto rest = std::max(room / 2, std::size_t{32} << 20);
+  return std::max(room > rest ? room - rest : 0, least);
 }
 struct DiskCatalog::Impl {
   using Key = std::pair<bool, DiskFileId>;
