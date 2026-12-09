@@ -181,7 +181,7 @@ _deepseek41flash_test(checkpoint_size "cpu;cache"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
                       hc_state_pass mmq_typed)
-  _deepseek41flash_test(${name} "hip;gpu;gfx1151;quality"
+  _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 endforeach()
 if(TARGET deepseek41flash_mmq_typed_test)

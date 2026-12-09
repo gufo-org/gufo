@@ -2331,7 +2331,7 @@ endfunction()
     target_link_libraries(expert_stream_test PRIVATE gufo_expert_stream_hip)
     add_test(NAME expert_stream_test COMMAND expert_stream_test)
     set_tests_properties(expert_stream_test PROPERTIES
-      LABELS "hip;gpu;gfx1151" SKIP_RETURN_CODE 77)
+      LABELS "hip;gpu;rdna35" SKIP_RETURN_CODE 77)
 
     add_executable(hipblaslt_runtime_cache_test
       tests/runtime/hip/hipblaslt_runtime_cache_test.cpp)

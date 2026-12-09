@@ -164,7 +164,7 @@ def pack(package, revision, destination):
     libraries += [path for path in directories if path not in libraries]
     environment = {}
     for dependency in closure:
-        # HIPBLASLT_TENSILE_LIBPATH stays unset. hipBLASLt finds its gfx1151
+        # HIPBLASLT_TENSILE_LIBPATH stays unset. hipBLASLt finds its RDNA 3.5
         # library beside libhipblaslt.so, as in the Nix package.
         if (dependency / 'lib/rocblas/library').is_dir():
             environment['ROCBLAS_TENSILE_LIBPATH'] = runtime_path(
@@ -211,7 +211,7 @@ def pack(package, revision, destination):
         manifest['npu_artifacts'] = read_manifest(npu / 'npu-artifacts.txt')
         check_artifacts(npu, manifest['npu_artifacts'])
     (destination / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print(f'{version}: portable executable and gfx1151 runtime prepared', flush=True)
+    print(f'{version}: portable executable and RDNA 3.5 runtime prepared', flush=True)
 
 
 def verify(source, revision):
