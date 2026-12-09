@@ -60,7 +60,7 @@ impl Request {
 fn parser() -> (Parser, [usize; 11]) {
     let mut parser = Parser::new(
         b"gufo diagnose",
-        b"Run non-interactive system, hardware, and benchmark diagnostics for Strix Halo.",
+        b"Run non-interactive system, hardware, and benchmark diagnostics for AMD RDNA 3.5 APUs.",
     );
     let mut add = |long: &[u8], hint: &[u8], description: &[u8], kind| {
         parser.add(b"", long, hint, description, b"", kind)

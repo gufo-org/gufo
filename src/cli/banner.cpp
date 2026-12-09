@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 namespace gufo::cli {
 
@@ -82,7 +83,7 @@ void PrintStartupBanner(std::string_view version,
   std::clog << "  " << tint << ",___," << reset << "   " << bold << "gufo"
             << reset << ' ' << version << '\n'
             << "  " << tint << eyes << reset << "   Fast LLM & DiT inference"
-            << separator << "gfx1151\n"
+            << separator << gufo::hip::DeviceDescription() << '\n'
             << std::flush;
 }
 
