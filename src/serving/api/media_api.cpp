@@ -717,6 +717,10 @@ HttpResponse CreateAudio(const HttpRequest& request, MediaService& service,
   generation.score_format = String(form, "score_format").value_or("");
   if (!generation.score_format.empty() && generation.score.empty())
     Reject("score_format", "score_format needs a score", "invalid_value");
+  // A score without a format is in the model's first declared format.
+  if (!generation.score.empty() && generation.score_format.empty() &&
+      !capabilities.score_formats.empty())
+    generation.score_format = capabilities.score_formats.front();
   generation.plan_only = Boolean(form, "plan_only").value_or(false);
   if (const auto guidance = Number(form, "guidance"))
     generation.guidance = static_cast<float>(*guidance);

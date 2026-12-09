@@ -732,6 +732,14 @@ void TestMusicPlanOnlyAndScore() {
            true);
   Check(played.status == 200, "score accepted");
   Check(fixture.runner->seen->back().score == "X:1\nCDE", "score mapped");
+  const auto defaulted = Post(service, "/v1/audio/music",
+                              R"({"prompt":"folk","score":"X:1\nEDC",
+                                  "duration":1})",
+                              true);
+  Check(defaulted.status == 200 &&
+            fixture.runner->seen->back().score_format == "abc",
+        "a score without a format takes the first declared one: " +
+            defaulted.body.substr(0, 200));
 }
 
 void TestMusicRejections() {
