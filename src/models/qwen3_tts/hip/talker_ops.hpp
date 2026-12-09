@@ -279,6 +279,16 @@ void LaunchBfloat16AttentionIndirectPos(
     std::size_t capacity, std::size_t heads, std::size_t kv_heads,
     std::size_t head_dim, hipStream_t stream, bool cache_written);
 
+/// Fuses the gate and up projections with the BF16 SwiGLU activation into one
+/// dispatch. Each workgroup reduces one output row of both matrices in the
+/// same fixed order as `LaunchBfloat16Gemv`, shares the input loads between
+/// gate and up, and writes the BF16 result directly to `output_bfloat16` (which
+/// must not alias `inputs_bfloat16`).
+[[nodiscard]] bool LaunchBfloat16GemvSwiGlu(
+    const void* gate_weights_bfloat16, const void* up_weights_bfloat16,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_tts::hip
 #endif
 
