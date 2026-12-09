@@ -44,6 +44,12 @@ constexpr std::uint32_t kEndOfTextToken = 151643;
 constexpr std::uint32_t kImEndToken = 151645;
 constexpr std::size_t kLiveMinInitialSamples16k = 8000U;
 constexpr std::size_t kLiveStepSamples16k = 9600U;
+// Waveform bytes that concurrent requests may hold while they wait for and use
+// decode slots. Each request's log-mel features stay below its waveform (128
+// floats per 160 samples), so the cap also bounds their mel buffers. A request
+// reserves once, before its first wave, so a request that already streams text
+// never fails because peers arrived; live pieces are bounded by
+// kMaxLiveSessions instead.
 constexpr std::size_t kMaxQueuedAudioBytes = 256U << 20U;
 
 bool IsStopToken(std::uint32_t token) {
@@ -210,7 +216,7 @@ struct TranscriptionHipRuntime::Impl {
   }
 
   /// RAII reservation against `kMaxQueuedAudioBytes` so concurrent queued
-  /// waveforms and pending mel buffers cannot grow without bound. A single
+  /// waveforms and their mel buffers cannot grow without bound. A single
   /// lone caller (`current == 0`) is always admitted so valid large recordings
   /// never fail on their own.
   class AudioMemoryLease {
@@ -914,7 +920,6 @@ struct TranscriptionHipRuntime::Impl {
         auto sync = std::make_shared<WaveSync>();
         std::vector<std::shared_ptr<ChunkJob>> wave_jobs;
         wave_jobs.reserve(wave_size);
-        std::size_t wave_feature_bytes = 0U;
 
         {
           const auto admission_begin = Clock::now();
@@ -950,7 +955,6 @@ struct TranscriptionHipRuntime::Impl {
                   "Qwen3-ASR audio chunk exceeds context capacity");
             }
             result->prompt_tokens += prompt.size();
-            wave_feature_bytes += features.values.size() * sizeof(float);
             auto job = std::make_shared<ChunkJob>();
             job->features = std::move(features);
             job->prompt = std::move(prompt);
@@ -961,7 +965,6 @@ struct TranscriptionHipRuntime::Impl {
             wave_jobs.push_back(std::move(job));
           }
         }
-        auto wave_feature_lease = ReserveAudioMemory(wave_feature_bytes);
 
         const Clock::time_point wave_submitted = Clock::now();
         for (const auto& job : wave_jobs) {
@@ -1155,8 +1158,6 @@ struct TranscriptionHipRuntime::Impl {
       }
       const std::size_t allowed_new =
           std::min(max_new_tokens, maximum_context_tokens - prompt.size());
-      auto feature_lease =
-          ReserveAudioMemory(features.values.size() * sizeof(float));
       CheckCancellation(is_cancelled);
 
       auto sync = std::make_shared<WaveSync>();
