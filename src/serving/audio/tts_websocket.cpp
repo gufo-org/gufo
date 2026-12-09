@@ -59,6 +59,15 @@ public:
     cv_.notify_all();
   }
 
+  // Whether text other than whitespace is queued and not yet read.
+  bool HoldsText() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& chunk : chunks_)
+      if (chunk.find_first_not_of(" \t\r\n") != std::string::npos)
+        return true;
+    return false;
+  }
+
   ext::TtsTextInput Pull(std::string* out, std::chrono::milliseconds wait) {
     std::unique_lock<std::mutex> lock(mutex_);
     cv_.wait_for(lock, wait,
@@ -132,7 +141,9 @@ struct Host {
     json::Value event = json::Value::object();
     event["type"] = "error";
     event["message"] = message;
-    (void)SendText(event.dump());
+    // One lock, so no event from the session's thread lands in between.
+    std::lock_guard<std::mutex> lock(send_mutex);
+    (void)socket.SendText(event.dump());
     socket.Close(1011);
   }
 
@@ -323,6 +334,10 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                     host.dual_done.store(true, std::memory_order_release);
                   }
                 } catch (...) {
+                  try {
+                    host.ReportDualFailure("generation_failed");
+                  } catch (...) {
+                  }
                   host.dual_failed.store(true, std::memory_order_release);
                 }
               });
@@ -363,7 +378,17 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                 host.dual_queue->Finish();
               if (host.dual_worker.joinable())
                 host.dual_worker.join();
+              // Text pushed after the speech ended was never read.
+              const bool unread =
+                  host.dual_queue &&
+                  host.dual_done.load(std::memory_order_acquire) &&
+                  host.dual_queue->HoldsText();
               host.dual_queue.reset();
+              if (unread) {
+                return Report(on_error, error_ctx,
+                              "speech ended before its text input",
+                              GUFO_SPEECH_CALL_FAILED);
+              }
               if (host.dual_failed.load(std::memory_order_acquire)) {
                 return Report(on_error, error_ctx, host.TakeDualError(),
                               GUFO_SPEECH_CALL_FAILED);
