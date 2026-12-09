@@ -124,20 +124,27 @@ const ObjectGenerationProvider* ProbeObjectGenerationProvider(
 bool ValidateAudioGenerationRequest(
     const AudioGenerationCapabilities& capabilities,
     const AudioGenerationRequest& request, std::string* field,
-    std::string* error) {
+    std::string* error, std::string* code) {
+  const auto fail = [&](std::string_view name, std::string message,
+                        std::string_view kind = "invalid_value") {
+    if (code)
+      *code = std::string(kind);
+    return Fail(name, std::move(message), field, error);
+  };
   const bool music = request.kind == AudioGenerationKind::kMusic;
   if (music ? !capabilities.music : !capabilities.sound_effects) {
-    return Fail("model",
+    return fail("model",
                 std::string("this model does not generate ") +
                     (music ? "music" : "sound effects"),
-                field, error);
+                "unsupported_parameter");
   }
   const auto check = [&](MediaSupport support, bool present,
                          std::string_view name) {
     std::string message;
     if (CheckMediaSupport(support, present, name, &message))
       return true;
-    return Fail(name, std::move(message), field, error);
+    return fail(name, std::move(message),
+                present ? "unsupported_parameter" : "missing_parameter");
   };
   if (!check(capabilities.prompt, !request.prompt.empty(), "prompt") ||
       !check(capabilities.negative_prompt, !request.negative_prompt.empty(),
@@ -165,26 +172,24 @@ bool ValidateAudioGenerationRequest(
     } else if (bpm || key || meter ||
                capabilities.tempo_key_meter == MediaSupport::kRequired) {
       if (!bpm)
-        return Fail("bpm", "bpm, key and beats_per_bar go together", field,
-                    error);
+        return fail("bpm", "bpm, key and beats_per_bar go together",
+                    "missing_parameter");
       if (!key)
-        return Fail("key", "bpm, key and beats_per_bar go together", field,
-                    error);
+        return fail("key", "bpm, key and beats_per_bar go together",
+                    "missing_parameter");
       if (!meter)
-        return Fail("beats_per_bar", "bpm, key and beats_per_bar go together",
-                    field, error);
+        return fail("beats_per_bar", "bpm, key and beats_per_bar go together",
+                    "missing_parameter");
     }
     if (bpm && !(*request.bpm > 0.0 && std::isfinite(*request.bpm)))
-      return Fail("bpm", "bpm must be positive", field, error);
+      return fail("bpm", "bpm must be positive");
     if (meter && *request.beats_per_bar <= 0)
-      return Fail("beats_per_bar", "beats_per_bar must be positive", field,
-                  error);
+      return fail("beats_per_bar", "beats_per_bar must be positive");
     if (!request.score.empty() &&
         std::ranges::find(capabilities.score_formats, request.score_format) ==
             capabilities.score_formats.end())
-      return Fail("score_format",
-                  "unsupported score_format '" + request.score_format + "'",
-                  field, error);
+      return fail("score_format",
+                  "unsupported score_format '" + request.score_format + "'");
     if (request.plan_only && !capabilities.plan_only)
       return check(MediaSupport::kUnsupported, true, "plan_only");
   } else {
@@ -197,15 +202,15 @@ bool ValidateAudioGenerationRequest(
                           : request.plan_only      ? "plan_only"
                                                    : nullptr;
     if (musical != nullptr)
-      return Fail(musical, "musical fields belong to /v1/audio/music", field,
-                  error);
+      return fail(musical, "musical fields belong to /v1/audio/music",
+                  "unsupported_parameter");
   }
   if (request.guidance && !capabilities.guidance)
     return check(MediaSupport::kUnsupported, true, "guidance");
   if (request.steps && !capabilities.steps)
     return check(MediaSupport::kUnsupported, true, "steps");
   if (request.steps && *request.steps <= 0)
-    return Fail("steps", "steps must be positive", field, error);
+    return fail("steps", "steps must be positive");
   if (request.seed && !capabilities.seed)
     return check(MediaSupport::kUnsupported, true, "seed");
   if (request.duration_seconds) {
@@ -213,7 +218,7 @@ bool ValidateAudioGenerationRequest(
     if (capabilities.duration == AudioDurationControl::kNone)
       return check(MediaSupport::kUnsupported, true, "duration");
     if (!(seconds > 0.0) || !std::isfinite(seconds))
-      return Fail("duration", "duration must be positive", field, error);
+      return fail("duration", "duration must be positive");
     // Without a declared bound the host still caps what a client can ask
     // the runner to allocate.
     constexpr double kHostMaxSeconds = 3600.0;
@@ -222,13 +227,12 @@ bool ValidateAudioGenerationRequest(
             ? std::min(capabilities.max_seconds, kHostMaxSeconds)
             : kHostMaxSeconds;
     if (seconds > limit)
-      return Fail(
-          "duration",
-          "duration must be at most " + std::to_string(limit) + " seconds",
-          field, error);
+      return fail("duration", "duration must be at most " +
+                                  std::to_string(limit) + " seconds");
   } else if (capabilities.duration == AudioDurationControl::kExact &&
              !request.video && !request.plan_only) {
-    return Fail("duration", "this model requires 'duration'", field, error);
+    return fail("duration", "this model requires 'duration'",
+                "missing_parameter");
   }
   return true;
 }

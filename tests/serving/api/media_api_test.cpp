@@ -724,6 +724,23 @@ void TestMusicRejections() {
   ExpectError(post(R"({"prompt":"p"})"), 400, "duration", "exact duration");
   ExpectError(post(R"({"prompt":"p","duration":-1})"), 400, "duration",
               "negative duration");
+  // The error code says what the client must change.
+  const auto code = [&](const std::string& body) {
+    return Json(post(body)).find("error")->member_str("code");
+  };
+  Check(code(R"({"prompt":"p","duration":1,"guidance":3})") ==
+            "unsupported_parameter",
+        "undeclared field code");
+  Check(code(R"({"duration":1})") == "missing_parameter",
+        "required field code");
+  Check(code(R"({"prompt":"p","duration":1,"bpm":120})") == "missing_parameter",
+        "incomplete tempo code");
+  Check(code(R"({"prompt":"p"})") == "missing_parameter",
+        "exact duration code");
+  Check(code(R"({"prompt":"p","duration":-1})") == "invalid_value",
+        "negative duration code");
+  Check(code(R"({"prompt":"p","duration":31})") == "invalid_value",
+        "duration over max code");
   ExpectError(post(R"({"prompt":"p","duration":1,"seed":-1})"), 400, "seed",
               "negative seed");
   ExpectError(post(R"({"prompt":"p","duration":1,"seed":1.5})"), 400, "seed",

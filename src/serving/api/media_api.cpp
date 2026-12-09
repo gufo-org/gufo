@@ -740,12 +740,10 @@ HttpResponse CreateAudio(const HttpRequest& request, MediaService& service,
   generation.options = RequestOptions(form, capabilities.request_options);
   std::string field;
   std::string message;
+  std::string code;
   if (!experimental::ValidateAudioGenerationRequest(capabilities, generation,
-                                                    &field, &message))
-    Reject(field, message,
-           message.find("requires") != std::string::npos
-               ? "missing_parameter"
-               : "unsupported_parameter");
+                                                    &field, &message, &code))
+    Reject(field, message, code);
   if (!service.audio()->ValidateRequest(generation, &field, &message))
     Reject(field, message.empty() ? "the model rejected the request" : message);
   generation.video.reset();

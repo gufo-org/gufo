@@ -208,11 +208,12 @@ const AudioGenerationProvider* ProbeAudioGenerationProvider(
 
 /// The host's check of a request against declared capabilities, before
 /// inference. Returns false with the offending request field in `field` (for
-/// example "bpm") and a message in `error`. Request options are checked when
-/// the host parses them, not here.
+/// example "bpm"), a message in `error` and the API error code in `code`:
+/// "unsupported_parameter", "missing_parameter" or "invalid_value". Request
+/// options are checked when the host parses them, not here.
 [[nodiscard]] bool ValidateAudioGenerationRequest(
     const AudioGenerationCapabilities& capabilities,
     const AudioGenerationRequest& request, std::string* field,
-    std::string* error);
+    std::string* error, std::string* code = nullptr);
 
 }  // namespace gufo::ext::experimental
