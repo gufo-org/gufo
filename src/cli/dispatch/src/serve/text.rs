@@ -54,6 +54,9 @@ pub struct GufoCliServeLlm {
     pub cache_ram_reserve_bytes: GufoCliUnsigned,
     pub cache_disk_bytes: GufoCliUnsigned,
     pub cache_disk_staging_bytes: GufoCliUnsigned,
+    /// `--cache-disk-metadata-bytes`: RAM the disk checkpoint metadata index
+    /// may hold; 0 derives it from the RAM-cache budget.
+    pub cache_disk_metadata_bytes: GufoCliUnsigned,
     pub log_progress: bool,
     pub trace_path: GufoCliBytes,
 }
@@ -92,6 +95,7 @@ pub(crate) struct Config {
     pub cache_ram_reserve_bytes: Option<u64>,
     pub cache_disk_bytes: Option<u64>,
     pub cache_disk_staging_bytes: Option<u64>,
+    pub cache_disk_metadata_bytes: Option<u64>,
     pub log_progress: bool,
     pub trace_path: Vec<u8>,
 }
@@ -139,6 +143,7 @@ impl Config {
             cache_ram_reserve_bytes: unsigned(self.cache_ram_reserve_bytes),
             cache_disk_bytes: unsigned(self.cache_disk_bytes),
             cache_disk_staging_bytes: unsigned(self.cache_disk_staging_bytes),
+            cache_disk_metadata_bytes: unsigned(self.cache_disk_metadata_bytes),
             log_progress: self.log_progress,
             trace_path: bytes(&self.trace_path),
         };
@@ -184,6 +189,7 @@ pub(crate) struct Options {
     cache_ram_reserve_bytes: usize,
     cache_disk_bytes: usize,
     cache_disk_staging_bytes: usize,
+    cache_disk_metadata_bytes: usize,
     log_progress: usize,
     trace: usize,
 }
@@ -428,6 +434,16 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             b"Cache",
             Kind::Unsigned,
         );
+        let cache_disk_metadata_bytes = add(
+            b"",
+            b"--cache-disk-metadata-bytes",
+            b"N",
+            b"RAM the disk checkpoint metadata index may hold (default: 0 = one 32nd of the \
+RAM-cache budget, at least 16 MiB; unbounded when --cache-ram-bytes is off). Raising it retains \
+deep checkpoints' resume points under long conversations",
+            b"Cache",
+            Kind::Unsigned,
+        );
         let log_progress = add(
             b"",
             b"--log-progress",
@@ -470,6 +486,7 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             cache_disk,
             cache_disk_bytes,
             cache_disk_staging_bytes,
+            cache_disk_metadata_bytes,
             log_progress,
             trace,
         }
@@ -523,6 +540,7 @@ impl Options {
             cache_ram_reserve_bytes: parsed.unsigned(self.cache_ram_reserve_bytes),
             cache_disk_bytes: parsed.unsigned(self.cache_disk_bytes),
             cache_disk_staging_bytes: parsed.unsigned(self.cache_disk_staging_bytes),
+            cache_disk_metadata_bytes: parsed.unsigned(self.cache_disk_metadata_bytes),
             log_progress: parsed.flag(self.log_progress),
             trace_path: bytes(self.trace),
         }

@@ -53,6 +53,9 @@ struct TextServeConfig {
   std::size_t cache_disk_bytes =
       TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
   std::size_t cache_disk_staging_bytes = 0;
+  /// --cache-disk-metadata-bytes: RAM the disk checkpoint metadata index may
+  /// hold. 0 keeps the allowance derived from the RAM-cache budget.
+  std::size_t cache_disk_metadata_bytes = 0;
   bool log_progress = false;
   bool enable_yarn = false;
   std::string trace_path;

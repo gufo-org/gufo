@@ -927,8 +927,13 @@ struct ComponentTextCache::Impl {
     FitExpertCache(experts, ram);
     if (options) {
       const auto* testing = disk_metadata_testing;
+      // An explicit --cache-disk-metadata-bytes overrides the budget-derived
+      // allowance in both RAM-cache modes; the derived default stays in force
+      // when it is 0.
       disk_metadata_allowance = testing ? testing->allowance_bytes
-                                        : cache::DiskMetadataAllowance(budget);
+                                : options->metadata_capacity_bytes
+                                    ? options->metadata_capacity_bytes
+                                    : cache::DiskMetadataAllowance(budget);
       catalog = std::make_unique<cache::DiskCatalog>(
           ledger, *disk, index, options->capacity_bytes,
           disk_metadata_allowance, &*recovered_tokens);

@@ -3383,6 +3383,31 @@ void DiskMetadataAllowanceRetiresOlderConversations() {
          std::string::npos);
   assert(ManagedBytes(directory) == 0);
 }
+void DiskMetadataBytesReplacesDerivedAllowance() {
+  // --cache-disk-metadata-bytes replaces the RAM-budget-derived allowance in
+  // both RAM-cache modes; 0 derives it, which is unbounded with the RAM cache
+  // off.
+  const TemporaryDirectory temp("gufo-component-metadata-bytes-test");
+  const auto configured = [&](std::size_t bytes, bool ram_enabled) {
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 20,
+                                          .metadata_capacity_bytes = bytes};
+    return CaptureCacheLog([&] {
+      auto runner = std::make_shared<Runner>();
+      ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, ram_enabled);
+    });
+  };
+  for (const bool ram_enabled : {true, false})
+    assert(configured(1 << 20, ram_enabled)
+               .find("disk_metadata_allowance_bytes=1048576 ") !=
+           std::string::npos);
+  // Derived: max(4 MiB / 32, 16 MiB) with the RAM cache on; unbounded off,
+  // which the configured event reports as 0 (no allowance).
+  assert(configured(0, true).find("disk_metadata_allowance_bytes=16777216 ") !=
+         std::string::npos);
+  assert(configured(0, false).find("disk_metadata_allowance_bytes=0 ") !=
+         std::string::npos);
+}
 void LoweredDiskBudgetEvictsOldestAtStartup() {
   const TemporaryDirectory temp("gufo-component-lowered-budget-test");
   const std::filesystem::path directory = temp.path();
@@ -7201,6 +7226,7 @@ int main() {
   FragmentedBackingKeepsCompletePrompt();
   DiskBudgetEvictsAnUnpinnedConversation();
   DiskMetadataAllowanceRetiresOlderConversations();
+  DiskMetadataBytesReplacesDerivedAllowance();
   LoweredDiskBudgetEvictsOldestAtStartup();
   UnpersistedRequestStaysOffDisk();
   UnpersistedOverRamCaptureIsRefused();
