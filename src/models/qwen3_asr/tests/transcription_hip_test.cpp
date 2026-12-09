@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -9,6 +11,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "src/models/qwen3_asr/audio.hpp"
@@ -176,7 +179,9 @@ int main() {
       "concurrent frontend/chunk scheduling preserves independent transcripts");
   // Each call reports its gate waits, within its wall time; the two contend
   // for the one GPU turn, so one of them waits longer than a lone call.
-  for (const auto* output : {&result, &first_output, &second_output}) {
+  for (const auto* output :
+       {static_cast<const qwen3_asr::TranscriptionResult*>(&result),
+        &first_output, &second_output}) {
     Check(output->timings.queue_ms >= 0.0 &&
               output->timings.queue_ms <= output->timings.total_ms,
           "queue wait is reported and part of the total");
@@ -187,6 +192,167 @@ int main() {
   Check(std::max(first_output.timings.queue_ms,
                  second_output.timings.queue_ms) > result.timings.queue_ms,
         "concurrent calls wait for the GPU turn");
+
+  // 8-way concurrent batching must preserve bit-identical generated tokens.
+  std::vector<std::future<qwen3_asr::TranscriptionResult>> batch_futures;
+  batch_futures.reserve(8U);
+  for (int i = 0; i < 8; ++i) {
+    batch_futures.push_back(std::async(std::launch::async, concurrent,
+                                       i % 2 == 0 ? "" : "Names: Gufo."));
+  }
+  const auto expected_ctx_ids = concurrent("Names: Gufo.").generated_ids;
+  for (int i = 0; i < 8; ++i) {
+    const auto out = batch_futures[i].get();
+    Check(out.generated_ids ==
+              (i % 2 == 0 ? result.generated_ids : expected_ctx_ids),
+          "8-way concurrent batching must preserve exact token IDs");
+  }
+  Check(runtime->PeakDecodeBatchSize() > 1U,
+        "8-way concurrent batching must execute batched decode steps (B > 1)");
+
+  // Idle-release + mid-decode KV copy-on-growth parity: wait briefly so the
+  // worker frees extra slots on idle, then run two concurrent requests of the
+  // 15.05 s clip (211 prompt tokens -> starts at 256-token extra slot and grows
+  // to 512 mid-decode at token 45 of 49).
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto g0 = std::async(std::launch::async, concurrent, "");
+    auto g1 = std::async(std::launch::async, concurrent, "");
+    const auto out0 = g0.get();
+    const auto out1 = g1.get();
+    Check(out0.generated_ids == result.generated_ids &&
+              out1.generated_ids == result.generated_ids,
+          "idle-release and mid-decode KV growth must preserve exact tokens");
+  }
+
+  // Native LiveTranscription with single-pass speculative prefix verification.
+  Check(runtime->SupportsLiveTranscription(),
+        "GPU runtime must support live transcription");
+  auto live = runtime->CreateLiveTranscription(
+      {.rate = qwen3_asr::kAudioSampleRate}, &error);
+  Check(live != nullptr, "create live transcription: " + error);
+  std::string live_concat;
+  const auto on_live = [&](std::string_view delta) {
+    live_concat += delta;
+    return true;
+  };
+  constexpr std::size_t kLiveStep = qwen3_asr::kAudioSampleRate / 10U;
+  for (std::size_t offset = 0U; offset < mono.size(); offset += kLiveStep) {
+    const std::size_t count = std::min(kLiveStep, mono.size() - offset);
+    Check(live->Push(std::span<const float>(mono.data() + offset, count),
+                     on_live, &error),
+          "live push: " + error);
+  }
+  Check(live->Finish(on_live, &error), "live finish: " + error);
+  Check(live->text() == live_concat && !live->text().empty(),
+        "live text must equal exact concatenation of emitted deltas");
+
+  // A live stream ends with the text of a recording of the same audio:
+  // pieces are cut where Transcribe cuts them, also when one push holds
+  // several pieces, and a language reaches the stream (#1812).
+  const auto stream = [&](std::span<const float> audio, std::size_t step,
+                          std::optional<std::string> language) {
+    auto session = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate, .language = std::move(language)},
+        &error);
+    Check(session != nullptr, "create live transcription: " + error);
+    std::string deltas;
+    const auto append = [&](std::string_view delta) {
+      deltas += delta;
+      return true;
+    };
+    for (std::size_t offset = 0U; offset < audio.size(); offset += step) {
+      Check(session->Push(
+                audio.subspan(offset, std::min(step, audio.size() - offset)),
+                append, &error),
+            "live push: " + error);
+    }
+    Check(session->Finish(append, &error), "live finish: " + error);
+    Check(session->text() == deltas, "live deltas concatenate to the text");
+    return deltas;
+  };
+  const auto recording = [&](std::span<const float> audio,
+                             std::optional<std::string> language) {
+    qwen3_asr::TranscriptionResult output;
+    Check(runtime->Transcribe({.language = std::move(language),
+                               .max_new_tokens = 256,
+                               .pcm16k = audio},
+                              {}, &output, &error),
+          "recording: " + error);
+    return output;
+  };
+  const auto long_recording = recording(long_audio, std::nullopt);
+  Check(long_recording.chunks > 1, "the long recording spans pieces");
+  Check(stream(long_audio, kLiveStep, std::nullopt) == long_recording.text,
+        "a streamed long recording ends with the recording's text");
+  Check(stream(long_audio, long_audio.size(), std::nullopt) ==
+            long_recording.text,
+        "one push of several pieces ends with the recording's text");
+  // Forcing another language than the speech changes the text, so a stream
+  // that dropped the language would decode the English of `result`. Greedy
+  // ties in the translation may still resolve differently than in the
+  // recording, so only the language is checked.
+  Check(recording(mono, "German").text != result.text,
+        "a forced language changes the text");
+  Check(stream(mono, mono.size(), "de") != result.text,
+        "a live stream decodes in the requested language");
+
+  // Live max_new_tokens option limits each live piece's output budget.
+  {
+    auto capped = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate, .max_new_tokens = 8U}, &error);
+    Check(capped != nullptr, "create capped live transcription: " + error);
+    Check(capped->Push(
+              mono, [](std::string_view) { return true; }, &error) &&
+              capped->Finish([](std::string_view) { return true; }, &error),
+          "capped live stream runs cleanly: " + error);
+    Check(!capped->text().empty() && capped->text().size() < result.text.size(),
+          "live max_new_tokens must bound generated output");
+  }
+
+  // Live cancellation aborts promptly and leaves the runtime healthy.
+  {
+    std::atomic<bool> cancel_flag{true};
+    auto cancelled_live = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate,
+         .is_cancelled = [&] { return cancel_flag.load(); }},
+        &error);
+    Check(cancelled_live != nullptr, "create cancellable live session");
+    std::string cancel_error;
+    Check(!cancelled_live->Push(
+              mono, [](std::string_view) { return true; }, &cancel_error),
+          "cancelled live session must abort Push");
+    qwen3_asr::TranscriptionResult after_live_cancel;
+    Check(runtime->Transcribe({.wav = wav, .max_new_tokens = 128}, {},
+                              &after_live_cancel, &error) &&
+              after_live_cancel.generated_ids == result.generated_ids,
+          "runtime remains healthy after live cancellation");
+  }
+
+  // Open live sessions are bounded by kMaxLiveSessions and released on close.
+  // Close the stream from the parity check first so the cap starts empty.
+  live.reset();
+  {
+    std::vector<std::unique_ptr<gufo::ext::LiveTranscription>> sessions;
+    sessions.reserve(qwen3_asr_hip::TranscriptionHipRuntime::kMaxLiveSessions);
+    for (std::size_t i = 0U;
+         i < qwen3_asr_hip::TranscriptionHipRuntime::kMaxLiveSessions; ++i) {
+      auto session = runtime->CreateLiveTranscription(
+          {.rate = qwen3_asr::kAudioSampleRate}, &error);
+      Check(session != nullptr, "open live session within cap: " + error);
+      sessions.push_back(std::move(session));
+    }
+    std::string cap_error;
+    Check(runtime->CreateLiveTranscription(
+              {.rate = qwen3_asr::kAudioSampleRate}, &cap_error) == nullptr,
+          "opening beyond kMaxLiveSessions must fail");
+    sessions.pop_back();
+    auto reopened = runtime->CreateLiveTranscription(
+        {.rate = qwen3_asr::kAudioSampleRate}, &error);
+    Check(reopened != nullptr,
+          "closing a live session must release its slot: " + error);
+  }
+
   std::cout << "PASS qwen3_asr_transcription_hip_test"
             << " total_ms=" << result.timings.total_ms
             << " features_ms=" << result.timings.feature_extraction_ms

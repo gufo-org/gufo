@@ -54,21 +54,29 @@ For microphone input, open a WebSocket to
 ```
 
 Send 16-bit mono PCM at 24 kHz, appending as audio arrives. Commit each
-utterance when it is complete. The server answers with
-`input_audio_buffer.committed`, a conversation item, and
-`conversation.item.input_audio_transcription.delta` and `.completed` events.
-`input_audio_buffer.clear` drops audio not yet committed. An utterance must be
-between 100 ms and 120 seconds long, and one connection can carry many.
+utterance when it is complete. `input_audio_buffer.clear` drops audio not yet
+committed. An utterance must be between 100 ms and 120 seconds long, and one
+connection can carry many.
 
-Shorter utterances return text sooner, but each is transcribed on its own, so
-the joined text can differ from transcribing the whole recording at once.
-Gufo doesn't detect speech turns itself, revise earlier text, or return
+Text arrives while you speak: `conversation.item.input_audio_transcription.delta`
+events carry each word once two decodes of the growing utterance agree on it,
+so they can come before `input_audio_buffer.committed` and the conversation
+item. The rest follows the commit, then `.completed` with the whole
+transcript. Gufo splits an utterance longer than one piece where it would
+split a file, and sends the text near a split once the split is made. A word
+already sent isn't revised, so the transcript can differ slightly from
+transcribing the same audio as a file. With a `prompt`, or a `language` other
+than English, Gufo transcribes each utterance after its commit instead.
+`gufo transcribe --live` streams a file the same way. Gufo doesn't return
 timestamps.
 
 ## Serving
 
-Two requests can prepare audio at the same time; the GPU work runs one piece at
-a time in arrival order, and cancelling a request removes its queued pieces.
+Up to four requests prepare audio at the same time. The GPU decodes up to eight
+pieces together, from different requests or from one long recording, and each
+piece's text is the same as when it runs alone. Each extra piece decoded at
+once holds up to 224 MiB of GPU memory at the default `--context` (1024), freed
+when the server goes idle. Cancelling a request removes its queued pieces.
 `--served-model-name` sets the model ID clients send; repeat it to accept
 aliases. Speech synthesis runs as a separate server, `gufo serve tts`.
 
@@ -79,7 +87,8 @@ flight and open live sessions. See [Metrics](../server.md#metrics).
 ## Performance
 
 As of September 21, 2026, on Strix Halo, transcription runs at **15.27×
-real time** once the model is loaded. See the
+real time** once the model is loaded. As of December 2026, eight 10-second
+requests at once finish in 1.56 s, 3.0× faster than one after another. See the
 [full benchmarks](../internal/models/qwen3-asr/BENCHMARKS.md) and the
 [quality report](../internal/models/qwen3-asr/QUALITY.md).
 

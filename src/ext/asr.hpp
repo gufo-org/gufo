@@ -74,6 +74,21 @@ public:
   virtual const std::string& text() const = 0;
 };
 
+/// How a live transcription stream is opened.
+struct LiveTranscriptionOptions {
+  /// Sample rate of the pushed audio, in Hz.
+  std::uint32_t rate{16000};
+  /// As TranscriptionRequest::language; empty lets the model detect it.
+  std::optional<std::string> language{};
+  /// As TranscriptionRequest::context.
+  std::string context{};
+  /// Maximum generated tokens per live audio piece; zero uses the runner's
+  /// default budget.
+  std::size_t max_new_tokens{0};
+  /// Optional cancellation predicate polled while a live pass waits or decodes.
+  CancellationCheck is_cancelled{};
+};
+
 /// One spoken conversation with a model that hears and speaks. User audio
 /// is consumed as it arrives (prefilling the model while the user speaks),
 /// replies stream text and speech, and the context keeps every turn.
@@ -175,6 +190,14 @@ public:
     if (error != nullptr)
       *error = "live transcription is not supported by this model";
     return nullptr;
+  }
+  /// Live transcription with a language and context. The default ignores
+  /// both and opens CreateLiveTranscription(options.rate); override it to
+  /// honour them.
+  [[nodiscard]] virtual std::unique_ptr<LiveTranscription>
+  CreateLiveTranscription(const LiveTranscriptionOptions& options,
+                          std::string* error) {
+    return CreateLiveTranscription(options.rate, error);
   }
   [[nodiscard]] virtual bool SupportsLiveTranscription() const { return false; }
   /// A spoken conversation whose user audio arrives at rate Hz.

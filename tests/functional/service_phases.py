@@ -144,11 +144,13 @@ def websocket_row(model, root, audio_root, output):
         while not replies or replies[-1]['type'] != ASR_COMPLETED:
             replies.append(stream.receive()[0])
         types = [event['type'] for event in replies]
-        assert types[:2] == ['input_audio_buffer.committed', 'conversation.item.created'], types
-        assert len(types) > 3 and set(types[2:-1]) == {ASR_DELTA}, types
-        text = ''.join(event['event']['delta'] for event in replies[2:-1])
+        committed = types.index('input_audio_buffer.committed')
+        assert types[committed:committed + 2] == ['input_audio_buffer.committed', 'conversation.item.created'], types
+        deltas = [event for event in replies if event['type'] == ASR_DELTA]
+        assert deltas and set(types[:committed]) <= {ASR_DELTA} and set(types[committed + 2:-1]) <= {ASR_DELTA}, types
+        text = ''.join(event['event']['delta'] for event in deltas)
         assert text.strip() and text == replies[-1]['event']['transcript'], replies[-1]
-        work = {'deltas': len(types) - 3, 'text_sha256': hashlib.sha256(text.encode()).hexdigest()}
+        work = {'deltas': len(deltas), 'text_sha256': hashlib.sha256(text.encode()).hexdigest()}
     else:
         stream = Stream(root, '/v1/audio/speech/stream')
         config = {'type': 'session.config', 'model': 'phases', 'voice': TTS_VOICES[model['variant']],

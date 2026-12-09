@@ -59,7 +59,7 @@ pub struct GufoRealtimeTranscriptionHost {
     pub serves_model: Option<unsafe extern "C" fn(Ctx, *const u8, usize) -> bool>,
     pub log_info: Option<unsafe extern "C" fn(Ctx, *const u8, usize)>,
     pub transcribe: Option<Transcribe>,
-    pub live_open: Option<unsafe extern "C" fn(Ctx, Run) -> Ctx>,
+    pub live_open: Option<unsafe extern "C" fn(Ctx, Bytes, Run) -> Ctx>,
     pub live_push: Option<unsafe extern "C" fn(Ctx, Ctx, *const f32, usize, Run) -> Code>,
     pub live_finish: Option<unsafe extern "C" fn(Ctx, Ctx, Run) -> Code>,
     pub live_free: Option<unsafe extern "C" fn(Ctx, Ctx)>,
@@ -186,10 +186,11 @@ impl Host for CHost {
         (outcome(result), chunks, samples)
     }
 
-    fn live_open(&self) -> Result<Handle, String> {
+    fn live_open(&self, language: &str) -> Result<Handle, String> {
         let (live_open, context) = (self.0.live_open.expect("validated"), self.0.context);
+        let language = GufoRealtimeVoiceBytes::new(language.as_bytes());
         // SAFETY: as above.
-        open(|run| unsafe { live_open(context, run) })
+        open(|run| unsafe { live_open(context, language, run) })
     }
 
     fn live_push(&self, live: Handle, samples: &[f32], on_text: OnText) -> Call {

@@ -29,16 +29,42 @@ dominates; no substantial whole-model gain is claimed.
 See [quality](QUALITY.md) and the
 [measurement record](artifacts/native-convolution.json).
 
-## Concurrent HTTP
+## Concurrent HTTP and live transcription
 
-| C | Current latency / throughput |
-| ---: | --- |
-| 1 | See the resident control above; HTTP adds transport overhead. |
-| 2 / 4 / 6 / 8 | TODO: refresh after chunk-level admission changes. |
+2026-12-08, Linux gfx1151, ROCm 10.1, BF16 `release` builds of main `3f661654`
+and PR #1812 after review, one toolchain. `gufo serve asr` at its defaults
+(`--context 1024`, 256 tokens per piece) with the 10 s
+`clear-english-voice.wav`, C identical requests per burst. One warmup, three
+bursts per C, two alternating legs per binary; medians, both legs agreed within
+1%. GTT is the device's `mem_info_gtt_used` over the warm server.
 
-GPU work remains serialized between chunks. CPU frontend preparation can overlap
-for two requests, and long recordings yield device admission between chunks.
-File SSE and committed Realtime utterances preserve buffered transcript output.
+| C | main | PR | Speedup | Extra GTT peak / idle |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 589 ms | 590 ms | 1.00x | +0 / +0 MiB |
+| 2 | 1,172 ms | 696 ms | 1.68x | +58 / +2 MiB |
+| 4 | 2,331 ms | 896 ms | 2.60x | +174 / +2 MiB |
+| 8 | 4,651 ms | 1,558 ms | 2.98x | +400 / +2 MiB |
+
+Every transcript equals main's. Up to eight pieces decode together in batched
+GEMV steps; each admitted piece is prefilled alone, because a shared prefill
+changes the GEMM shapes and with them the rounding (see
+[experiments](EXPERIMENTS.md)). Extra slots grow their FP32 KV cache with the
+piece, up to 224 MiB each at `--context 1024`, and free it when the worker is
+idle: eight concurrent 200 s uploads peak at +1,574 MiB and return to +0 MiB,
+107.9 s on main and 40.7 s on the PR (2.65x).
+
+One long recording batches its own pieces (`gufo transcribe`, defaults, one
+warmup and three runs, two legs): 100 s in 2 pieces takes 6.78-6.97 s on main
+and 4.11-4.32 s on the PR; 200 s in 4 pieces takes 13.5-14.1 s and 5.47-5.54 s.
+The text equals main's.
+
+`gufo transcribe --live` on the 10 s clip in 100 ms pieces (three runs): the
+slowest piece adds 235-237 ms, `Finish` takes 153-154 ms, and the text equals
+the offline transcript. Pieces of a long stream end where `SplitAudio` cuts a
+file. The final pass verifies the last hypothesis as drafts with a transformer prefill
+GEMM (and batched decode GEMV for `lm_head`), so a near tie can still resolve
+differently than offline decoding (seen with a forced German translation of the
+English test clip). NPU execution remains serialized.
 
 ## Profile and reproduction
 
@@ -57,7 +83,7 @@ nix develop -c python3 src/models/qwen3_asr/tools/benchmark.py \
 The benchmark uses the CLI's decoded sample count and supports float WAV.
 Record fixture/model/binary identities. Profile separately with
 `tools/prof/prof.py --stages qwen-asr`; raw traces stay outside Git.
-Long-form corpus accuracy and current concurrent throughput remain **TODO**.
+Long-form corpus accuracy remains **TODO**.
 
 ## NPU
 

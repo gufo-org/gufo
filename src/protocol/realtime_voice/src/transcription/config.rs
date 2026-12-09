@@ -105,7 +105,8 @@ pub(super) fn set_at(config: &mut Value, path: &[&str], key: &str, value: Value)
     }
 }
 
-/// Live transcription models are English-only.
+/// Live streams open only without a prompt and for no language or English,
+/// which every live model transcribes.
 pub(super) fn english(language: &str) -> bool {
     language.is_empty() || ["en", "english"].contains(&language.to_ascii_lowercase().as_str())
 }

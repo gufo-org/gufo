@@ -428,8 +428,8 @@ void RealtimeStreams() {
       .model_id = "voice",
       .runner = [](const auto&, const auto&, auto*, auto*) { return false; },
       .live =
-          [](std::uint32_t rate, std::string*) {
-            assert(rate == 24000);
+          [](const gufo::ext::LiveTranscriptionOptions& options, std::string*) {
+            assert(options.rate == 24000);
             return std::unique_ptr<LiveTranscription>(new FakeLive);
           },
       .voice =
@@ -1214,10 +1214,10 @@ void GoldenSequences() {
   auto live_asr = std::make_shared<AsrService>(AsrServiceOptions{
       .validate_model = false,
       .runner = golden::ScriptedTranscriber(),
-      .live = [](std::uint32_t rate,
+      .live = [](const gufo::ext::LiveTranscriptionOptions& options,
                  std::string* error) -> std::unique_ptr<LiveTranscription> {
         auto call = golden::CallRecord("live.open");
-        call["rate"] = static_cast<std::int64_t>(rate);
+        call["rate"] = static_cast<std::int64_t>(options.rate);
         golden::Fakes().Call(std::move(call));
         const auto outcome = golden::Fakes().Next("live.open");
         if (outcome == "fail") {
