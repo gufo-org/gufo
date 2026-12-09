@@ -38,12 +38,6 @@ struct VoiceClonePromptInput {
   bool end_of_text{true};
 };
 
-/// Live text-token embedding provider for dual-track streaming. Writes one
-/// projected `[hidden_size]` text embedding row (or `tts_eos` / `tts_pad`)
-/// into `row`, or returns false on cancellation/error.
-using NextTextEmbedding =
-    std::function<bool(std::vector<float>* row, std::string* error)>;
-
 struct TalkerGenerationOutput {
   std::vector<std::uint32_t> codes;
   std::size_t frames{0};
@@ -78,15 +72,12 @@ public:
   [[nodiscard]] virtual bool BuildVoiceClonePrompt(
       const VoiceClonePromptInput& input, TalkerPromptOutput* output,
       std::string* error = nullptr) = 0;
-  [[nodiscard]] virtual bool ProjectTextTokens(
-      std::span<const std::uint32_t> token_ids, std::vector<float>* embeddings,
-      std::string* error = nullptr) = 0;
   [[nodiscard]] virtual bool Generate(
       const TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
       const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
       TalkerGenerationOutput* output, std::string* error = nullptr,
-      const std::function<bool(const TalkerGenerationOutput&)>& on_codes = {},
-      const NextTextEmbedding& next_text = {}) = 0;
+      const std::function<bool(const TalkerGenerationOutput&)>& on_codes =
+          {}) = 0;
 };
 
 class TalkerHipRuntime : public TalkerBackend {
@@ -134,7 +125,7 @@ public:
   /// BF16-rounded talker text embeddings for live dual-track streaming.
   [[nodiscard]] bool ProjectTextTokens(std::span<const std::uint32_t> token_ids,
                                        std::vector<float>* embeddings,
-                                       std::string* error = nullptr) override;
+                                       std::string* error = nullptr);
 
   /// Greedily expands one first-codebook token into all codec groups.
   [[nodiscard]] bool PredictCodeFrame(std::span<const float> talker_hidden,
@@ -180,8 +171,8 @@ public:
       const TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
       const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
       TalkerGenerationOutput* output, std::string* error = nullptr,
-      const std::function<bool(const TalkerGenerationOutput&)>& on_codes = {},
-      const NextTextEmbedding& next_text = {}) override;
+      const std::function<bool(const TalkerGenerationOutput&)>& on_codes = {})
+      override;
 
   static constexpr std::size_t kMaxBatchSlots = 8;
 

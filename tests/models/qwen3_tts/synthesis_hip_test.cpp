@@ -423,17 +423,39 @@ int main(int argc, char** argv) {
         !runtime->Generate(cancelled_live, {}, &cancelled_live_result, &error));
     assert(cancelled_live_result.codes.empty());
 
-    // Text that stops arriving fails the request after the stall timeout.
+    // Speech that ends (here at max_new_tokens) while text is still open
+    // fails instead of dropping the rest.
+    {
+      std::vector<Piece> late{words.begin(), words.begin() + 3};
+      late.push_back({" end.", std::chrono::milliseconds(3000)});
+      tts::SynthesisRequest short_live = live;
+      short_live.max_new_tokens = 4;
+      short_live.next_text = feed(std::move(late));
+      tts::SynthesisResult short_result;
+      std::string short_error;
+      assert(!runtime->Generate(short_live, {}, &short_result, &short_error));
+      assert(short_error.find("ended before its text") != std::string::npos);
+    }
+
+    // Text that stops arriving fails the request after the stall timeout,
+    // counted from the last text: a word still arriving byte by byte (4 s
+    // here) is not a stall.
+    std::vector<Piece> dripped{words.begin(), words.begin() + 3};
+    const std::string unfinished = " Supercalif";
+    for (std::size_t i = 0; i < 8; ++i)
+      dripped.push_back(
+          {unfinished.substr(i, 1),
+           dripped[2].at + std::chrono::milliseconds(500 * (i + 1))});
     tts::SynthesisResult timeout_result;
     std::vector<float> timeout_pcm;
     std::string timeout_error;
     const auto timeout_start = Clock::now();
-    assert(!run({words.begin(), words.begin() + 3}, &timeout_pcm,
-                &timeout_result, &timeout_error, /*end=*/false));
+    assert(!run(dripped, &timeout_pcm, &timeout_result, &timeout_error,
+                /*end=*/false));
     const auto timeout_s =
         std::chrono::duration<double>(Clock::now() - timeout_start).count();
     assert(timeout_error.find("stalled") != std::string::npos);
-    assert(timeout_s >= 10.0 && timeout_s < 13.0);
+    assert(timeout_s >= 14.0 && timeout_s < 17.0);
     assert(!timeout_pcm.empty());
 
     // Voice cloning with a transcript (full ICL) reads the whole text first,

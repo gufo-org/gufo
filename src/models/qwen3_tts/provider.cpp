@@ -41,7 +41,9 @@ public:
   }
 
   ext::TtsVariant Variant() const override { return variant_; }
-  bool SupportsTextStreaming() const override { return true; }
+  // Live text waits inside Synthesize; only the batch worker lets other
+  // requests run meanwhile, so a serialized (NPU) runner reads whole text.
+  bool SupportsTextStreaming() const override { return concurrent_; }
 
 private:
   std::unique_ptr<hip::SynthesisHipRuntime> runtime_;

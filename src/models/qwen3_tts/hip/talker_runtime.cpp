@@ -2354,8 +2354,7 @@ bool TalkerHipRuntime::Generate(
     const CustomVoicePromptOutput& prompt, std::size_t maximum_new_tokens,
     const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
     TalkerGenerationOutput* output, std::string* error,
-    const std::function<bool(const TalkerGenerationOutput&)>& on_codes,
-    const NextTextEmbedding& next_text) {
+    const std::function<bool(const TalkerGenerationOutput&)>& on_codes) {
   if (output == nullptr) {
     SetError(error, "Qwen3-TTS generation output must not be null");
     return false;
@@ -2365,7 +2364,7 @@ bool TalkerHipRuntime::Generate(
   if (prompt.tokens == 0 ||
       prompt.embeddings.size() != prompt.tokens * config.hidden_size ||
       prompt.tts_pad.size() != config.hidden_size ||
-      (!next_text && prompt.trailing_text.empty()) ||
+      prompt.trailing_text.empty() ||
       prompt.trailing_text.size() % config.hidden_size != 0 ||
       maximum_new_tokens == 0) {
     SetError(error, "Qwen3-TTS generation prompt is invalid");
@@ -2441,27 +2440,12 @@ bool TalkerHipRuntime::Generate(
       if (step + 1 == maximum_new_tokens) {
         break;
       }
-      std::vector<float> dynamic_text_row;
-      std::span<const float> text_embedding;
-      if (next_text) {
-        if (!next_text(&dynamic_text_row, error)) {
-          *output = {};
-          return false;
-        }
-        if (dynamic_text_row.size() != config.hidden_size) {
-          SetError(error, "Qwen3-TTS dual-track text embedding shape mismatch");
-          *output = {};
-          return false;
-        }
-        text_embedding = dynamic_text_row;
-      } else {
-        text_embedding =
-            step < trailing_rows
-                ? std::span<const float>(
-                      prompt.trailing_text.data() + (step * config.hidden_size),
-                      config.hidden_size)
-                : std::span<const float>(prompt.tts_pad);
-      }
+      const std::span<const float> text_embedding =
+          step < trailing_rows
+              ? std::span<const float>(
+                    prompt.trailing_text.data() + (step * config.hidden_size),
+                    config.hidden_size)
+              : std::span<const float>(prompt.tts_pad);
       TalkerPrefillOutput next;
       if (fast_predictor) {
         impl_->PrepareCodeFrameEmbeddingFromDeviceCodes(text_embedding);
@@ -3362,8 +3346,7 @@ bool TalkerHipRuntime::Generate(const CustomVoicePromptOutput&, std::size_t,
 bool TalkerHipRuntime::Generate(
     const CustomVoicePromptOutput&, std::size_t, const SamplingOptions&,
     const CancellationCheck&, TalkerGenerationOutput*, std::string* error,
-    const std::function<bool(const TalkerGenerationOutput&)>&,
-    const NextTextEmbedding&) {
+    const std::function<bool(const TalkerGenerationOutput&)>&) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }

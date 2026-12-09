@@ -1101,31 +1101,12 @@ bool TalkerNpuRuntime::BuildVoiceClonePrompt(
   }
 }
 
-bool TalkerNpuRuntime::ProjectTextTokens(
-    std::span<const std::uint32_t> token_ids, std::vector<float>* embeddings,
-    std::string* error) {
-  if (embeddings == nullptr) {
-    SetError(error, "Qwen3-TTS text projection output must not be null");
-    return false;
-  }
-  embeddings->clear();
-  try {
-    *embeddings = impl_->ProjectText(token_ids);
-    return true;
-  } catch (const std::exception& exception) {
-    SetError(error, exception.what());
-    embeddings->clear();
-    return false;
-  }
-}
-
 // As TalkerHipRuntime::Generate.
 bool TalkerNpuRuntime::Generate(
     const hip::TalkerPromptOutput& prompt, std::size_t maximum_new_tokens,
     const SamplingOptions& sampling, const CancellationCheck& is_cancelled,
     hip::TalkerGenerationOutput* output, std::string* error,
-    const std::function<bool(const hip::TalkerGenerationOutput&)>& on_codes,
-    const hip::NextTextEmbedding& next_text) {
+    const std::function<bool(const hip::TalkerGenerationOutput&)>& on_codes) {
   if (output == nullptr) {
     SetError(error, "Qwen3-TTS generation output must not be null");
     return false;
@@ -1136,7 +1117,7 @@ bool TalkerNpuRuntime::Generate(
   if (prompt.tokens == 0 ||
       prompt.embeddings.size() != prompt.tokens * config.hidden_size ||
       prompt.tts_pad.size() != config.hidden_size ||
-      (!next_text && prompt.trailing_text.empty()) ||
+      prompt.trailing_text.empty() ||
       prompt.trailing_text.size() % config.hidden_size != 0 ||
       maximum_new_tokens == 0) {
     SetError(error, "Qwen3-TTS generation prompt is invalid");
@@ -1204,24 +1185,9 @@ bool TalkerNpuRuntime::Generate(
       }
       if (step + 1 == maximum_new_tokens)
         break;
-      std::vector<float> dynamic_text_row;
-      const float* text = nullptr;
-      if (next_text) {
-        if (!next_text(&dynamic_text_row, error)) {
-          *output = {};
-          return false;
-        }
-        if (dynamic_text_row.size() != config.hidden_size) {
-          SetError(error, "Qwen3-TTS dual-track text embedding shape mismatch");
-          *output = {};
-          return false;
-        }
-        text = dynamic_text_row.data();
-      } else {
-        text = step < trailing_rows
-                   ? prompt.trailing_text.data() + step * config.hidden_size
-                   : prompt.tts_pad.data();
-      }
+      const float* text = step < trailing_rows ? prompt.trailing_text.data() +
+                                                     step * config.hidden_size
+                                               : prompt.tts_pad.data();
       m.FrameEmbedding(frame, text, embedding.data());
       m.TalkerStep(embedding, 1, &logits, &last_hidden, &projected0);
     }

@@ -29,7 +29,6 @@
 #include "src/models/qwen3_tts/npu/speech_encoder_npu.hpp"
 #include "src/models/qwen3_tts/npu/talker_npu.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
-#include "src/models/qwen3_tts/text_stream.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
@@ -98,9 +97,11 @@ struct BaseAudioFeatures {
 /// how late a generation that needs text notices it, a cancellation or a
 /// stall.
 constexpr auto kTextPollWait = std::chrono::milliseconds(10);
-/// A generation that needs text and receives none for this long fails, so a
-/// stalled client frees its batch slot, or the runner when it is serialized.
+/// A batch slot that waits for text and receives none (other than
+/// whitespace) for this long fails, so a stalled client frees its slot.
 constexpr auto kTextStallTimeout = std::chrono::seconds(10);
+constexpr std::string_view kTextUnspokenError =
+    "Qwen3-TTS speech ended before its text input";
 constexpr std::string_view kTextStalledError =
     "Qwen3-TTS text input stalled for 10 seconds";
 /// The empty assistant prompt: text goes between its first three and last
@@ -108,21 +109,23 @@ constexpr std::string_view kTextStalledError =
 constexpr std::size_t kAssistantPrefixTokens = 3;
 constexpr std::size_t kAssistantSuffixTokens = 5;
 
-/// The caller's live text (`SynthesisRequest::next_text`) as token IDs.
-/// Used by one thread at a time.
+/// The caller's live text (`SynthesisRequest::next_text`). Hands it out in
+/// pieces that end where a pre-token must start (`StableTextPrefix`), so the
+/// pieces encode to the IDs of the whole text. Used by one thread at a time.
 class TextFeed {
 public:
-  TextFeed(const Tokenizer& tokenizer, const SynthesisRequest& request)
-      : request_(request), tokens_(tokenizer) {
-    tokens_.Append(request.text);
-  }
+  explicit TextFeed(const SynthesisRequest& request)
+      : request_(request), pending_(request.text), text_(request.text) {}
 
-  /// Waits at most `wait` for text and appends the IDs of the words that are
-  /// complete. `received` reports whether any text, or its end, arrived.
-  [[nodiscard]] bool Poll(std::chrono::milliseconds wait,
-                          std::vector<std::uint32_t>* ids, bool* received,
-                          std::string* error) {
+  /// Waits at most `wait` for text and appends the text that can no longer
+  /// change tokens to `stable`. `received` reports whether text other than
+  /// whitespace, or the end, arrived.
+  [[nodiscard]] bool Poll(std::chrono::milliseconds wait, std::string* stable,
+                          bool* received, std::string* error) {
     *received = false;
+    if (StableTextPrefix(pending_) != 0) {
+      wait = std::chrono::milliseconds(0);
+    }
     // Take what is already queued, without waiting again.
     for (std::size_t call = 0; !ended_ && call < kMaximumChunksPerPoll;
          ++call) {
@@ -136,22 +139,36 @@ public:
       if (input == ext::TtsTextInput::kWaiting) {
         break;
       }
-      *received = true;
       if (input == ext::TtsTextInput::kEnd) {
         ended_ = true;
-      } else {
-        tokens_.Append(chunk);
+        *received = true;
+        break;
       }
+      *received =
+          *received || chunk.find_first_not_of(" \t\r\n") != std::string::npos;
+      pending_ += chunk;
+      text_ += chunk;
     }
-    return tokens_.Drain(ended_, ids, error);
+    const std::size_t length =
+        ended_ ? pending_.size() : StableTextPrefix(pending_);
+    stable->append(pending_, 0, length);
+    pending_.erase(0, length);
+    return true;
   }
 
   [[nodiscard]] bool ended() const noexcept { return ended_; }
+  /// Whether text other than whitespace is held back for later pieces.
+  [[nodiscard]] bool holds_text() const noexcept {
+    return pending_.find_first_not_of(" \t\r\n") != std::string::npos;
+  }
+  /// All text so far.
+  [[nodiscard]] const std::string& text() const noexcept { return text_; }
 
 private:
   static constexpr std::size_t kMaximumChunksPerPoll = 64;
   const SynthesisRequest& request_;
-  IncrementalTextTokenizer tokens_;
+  std::string pending_;
+  std::string text_;
   bool ended_{false};
 };
 
@@ -192,11 +209,14 @@ struct SynthesisHipRuntime::Impl {
       return false;
     }
 
+    const bool batched = device_ == SynthesisDevice::kGpu &&
+                         talker_hip_ != nullptr && decoder_hip_ != nullptr;
     PromptTokens tokens;
     std::optional<TextFeed> feed;
     if (request.next_text) {
-      feed.emplace(tokenizer_, request);
-      if (!TokenizeLive(request, *feed, is_cancelled, &tokens, error)) {
+      feed.emplace(request);
+      if (!TokenizeLive(request, batched, *feed, is_cancelled, &tokens,
+                        error)) {
         return false;
       }
       if (!tokens.dual_track) {
@@ -206,8 +226,7 @@ struct SynthesisHipRuntime::Impl {
       return false;
     }
 
-    if (device_ == SynthesisDevice::kGpu && talker_hip_ != nullptr &&
-        decoder_hip_ != nullptr) {
+    if (batched) {
       return GenerateBatchedGpu(request, std::move(tokens), is_cancelled,
                                 result, error, feed ? &*feed : nullptr);
     }
@@ -216,10 +235,6 @@ struct SynthesisHipRuntime::Impl {
     if (!(this->*prompt_builder_)(request, tokens, &prompt, error) ||
         !FitsContext(prompt.talker, request.max_new_tokens, error)) {
       return false;
-    }
-    if (feed) {
-      return GenerateLiveSerial(request, prompt, tokens.live_text, *feed,
-                                is_cancelled, result, error);
     }
 
     if (request.on_audio) {
@@ -238,74 +253,64 @@ struct SynthesisHipRuntime::Impl {
   }
 
 private:
-  /// Tokenizes live text: the dual-track layout starts from the first word.
-  /// Full ICL pairs each text token with a reference codec frame, so its
-  /// prompt waits for the whole text instead.
-  [[nodiscard]] bool TokenizeLive(const SynthesisRequest& request,
+  /// Tokenizes live text. In the batch worker the dual-track layout starts
+  /// from the first word; a waiting slot sits out of the batch. Full ICL
+  /// pairs each text token with a reference codec frame, and a serialized
+  /// runner would hold every other request while it waits, so those read the
+  /// whole text first and run as if it had been given at once.
+  [[nodiscard]] bool TokenizeLive(const SynthesisRequest& request, bool batched,
                                   TextFeed& feed,
                                   const CancellationCheck& is_cancelled,
                                   PromptTokens* tokens, std::string* error) {
-    std::vector<std::uint32_t> frame;
-    if (!tokenizer_.EncodeAssistantPrompt("", &frame, error)) {
-      return false;
-    }
-    if (frame.size() != kAssistantPrefixTokens + kAssistantSuffixTokens) {
-      SetError(error, "Qwen3-TTS assistant prompt template is invalid");
-      return false;
+    tokens->dual_track = batched && (variant_ != ModelVariant::kBase ||
+                                     request.speaker_embedding_only);
+    if (!tokens->dual_track) {
+      std::string ignored;
+      while (!feed.ended()) {
+        bool received = false;
+        if (IsCancelled(is_cancelled, error) ||
+            !feed.Poll(kTextPollWait, &ignored, &received, error)) {
+          return false;
+        }
+      }
+      SynthesisRequest whole = request;
+      whole.text = feed.text();
+      return Tokenize(whole, tokens, error);
     }
     if (!request.instruct.empty() &&
         !tokenizer_.EncodeInstructionPrompt(request.instruct,
                                             &tokens->instruction, error)) {
       return false;
     }
-    tokens->dual_track =
-        variant_ != ModelVariant::kBase || request.speaker_embedding_only;
-    std::vector<std::uint32_t> text;
-    if (!WaitForText(feed, tokens->dual_track ? 1 : SIZE_MAX, is_cancelled,
-                     &text, error)) {
-      return false;
-    }
-    if (text.empty()) {
-      SetError(error, "Qwen3-TTS text input is empty");
-      return false;
+    // The first piece is encoded inside the assistant prompt, as the whole
+    // text would be, so a leading line break joins the template's.
+    std::string first;
+    std::vector<std::uint32_t> framed;
+    constexpr std::size_t kFrame =
+        kAssistantPrefixTokens + kAssistantSuffixTokens;
+    while (framed.size() <= kFrame) {
+      if (feed.ended()) {
+        SetError(error, "Qwen3-TTS text input is empty");
+        return false;
+      }
+      bool received = false;
+      if (IsCancelled(is_cancelled, error) ||
+          !feed.Poll(kTextPollWait, &first, &received, error) ||
+          !tokenizer_.EncodeAssistantPrompt(first, &framed, error)) {
+        return false;
+      }
     }
     // Every live token is projected alone (see AppendTextRows), so the
     // prompt takes just the first and the audio does not depend on which
     // tokens arrived together.
-    const std::size_t in_prompt = tokens->dual_track ? 1 : text.size();
-    tokens->end_of_text = !tokens->dual_track;
-    tokens->input.assign(frame.begin(), frame.begin() + kAssistantPrefixTokens);
-    tokens->input.insert(tokens->input.end(), text.begin(),
-                         text.begin() + static_cast<std::ptrdiff_t>(in_prompt));
-    tokens->input.insert(tokens->input.end(),
-                         frame.end() - kAssistantSuffixTokens, frame.end());
-    tokens->live_text.assign(
-        text.begin() + static_cast<std::ptrdiff_t>(in_prompt), text.end());
-    return true;
-  }
-
-  /// Reads live text until `ids` holds `minimum` IDs or the text ends.
-  [[nodiscard]] bool WaitForText(TextFeed& feed, std::size_t minimum,
-                                 const CancellationCheck& is_cancelled,
-                                 std::vector<std::uint32_t>* ids,
-                                 std::string* error) const {
-    auto last_text = std::chrono::steady_clock::now();
-    while (ids->size() < minimum && !feed.ended()) {
-      if (IsCancelled(is_cancelled, error)) {
-        return false;
-      }
-      bool received = false;
-      if (!feed.Poll(kTextPollWait, ids, &received, error)) {
-        return false;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      if (received) {
-        last_text = now;
-      } else if (now - last_text >= kTextStallTimeout) {
-        SetError(error, kTextStalledError);
-        return false;
-      }
-    }
+    const auto text_begin =
+        framed.begin() + static_cast<std::ptrdiff_t>(kAssistantPrefixTokens);
+    const auto text_end =
+        framed.end() - static_cast<std::ptrdiff_t>(kAssistantSuffixTokens);
+    tokens->end_of_text = false;
+    tokens->input.assign(framed.begin(), text_begin + 1);
+    tokens->input.insert(tokens->input.end(), text_end, framed.end());
+    tokens->live_text.assign(text_begin + 1, text_end);
     return true;
   }
 
@@ -318,8 +323,8 @@ private:
                                     std::string* error) {
     for (std::size_t token = 0; token < ids.size(); ++token) {
       std::vector<float> projected;
-      if (!talker_->ProjectTextTokens(ids.subspan(token, 1), &projected,
-                                      error)) {
+      if (!talker_hip_->ProjectTextTokens(ids.subspan(token, 1), &projected,
+                                          error)) {
         return false;
       }
       if (projected.size() != hidden) {
@@ -331,73 +336,11 @@ private:
     return true;
   }
 
-  /// Live text on a serialized backend (the NPU): each frame takes the next
-  /// text row, waiting for it as long as the text has not ended, then
-  /// `tts_eos` and `tts_pad`, as if the whole text had been known.
-  [[nodiscard]] bool GenerateLiveSerial(
-      const SynthesisRequest& request, const NativePrompt& prompt,
-      std::span<const std::uint32_t> live_text, TextFeed& feed,
-      const CancellationCheck& is_cancelled, SynthesisResult* result,
-      std::string* error) {
-    const std::size_t hidden = prompt.talker.tts_pad.size();
-    std::deque<std::vector<float>> rows;
-    if (!AppendTextRows(live_text, hidden, &rows, error)) {
-      return false;
-    }
-    bool eos_queued = feed.ended();
-    if (eos_queued) {
-      rows.push_back(prompt.talker.tts_eos);
-    }
-    const NextTextEmbedding next_text = [&](std::vector<float>* row,
-                                            std::string* row_error) {
-      auto last_text = std::chrono::steady_clock::now();
-      while (rows.empty() && !eos_queued) {
-        if (IsCancelled(is_cancelled, row_error)) {
-          return false;
-        }
-        std::vector<std::uint32_t> ids;
-        bool received = false;
-        if (!feed.Poll(kTextPollWait, &ids, &received, row_error) ||
-            !AppendTextRows(ids, hidden, &rows, row_error)) {
-          return false;
-        }
-        if (feed.ended()) {
-          rows.push_back(prompt.talker.tts_eos);
-          eos_queued = true;
-        }
-        const auto now = std::chrono::steady_clock::now();
-        if (received) {
-          last_text = now;
-        } else if (rows.empty() && now - last_text >= kTextStallTimeout) {
-          SetError(row_error, kTextStalledError);
-          return false;
-        }
-      }
-      if (rows.empty()) {
-        *row = prompt.talker.tts_pad;
-        return true;
-      }
-      *row = std::move(rows.front());
-      rows.pop_front();
-      return true;
-    };
-    if (request.on_audio) {
-      return GenerateStreaming(request, prompt, is_cancelled, result, error,
-                               next_text);
-    }
-    TalkerGenerationOutput generated;
-    if (!GenerateCodecFrames(request, prompt.talker, is_cancelled, &generated,
-                             error, next_text) ||
-        IsCancelled(is_cancelled, error)) {
-      return false;
-    }
-    return Decode(prompt, generated, result, error);
-  }
-
-  [[nodiscard]] bool GenerateStreaming(
-      const SynthesisRequest& request, const NativePrompt& prompt,
-      const CancellationCheck& is_cancelled, SynthesisResult* result,
-      std::string* error, const NextTextEmbedding& next_text = {}) {
+  [[nodiscard]] bool GenerateStreaming(const SynthesisRequest& request,
+                                       const NativePrompt& prompt,
+                                       const CancellationCheck& is_cancelled,
+                                       SynthesisResult* result,
+                                       std::string* error) {
     std::vector<std::uint32_t> codes;
     const std::size_t reference_frames =
         prompt.prepend_reference_audio ? prompt.reference_codes.frames : 0;
@@ -438,8 +381,7 @@ private:
     if (!talker_->Generate(
             prompt.talker, request.max_new_tokens, request.sampling,
             is_cancelled, &generated, error,
-            [&](const auto& progress) { return emit(progress, false); },
-            next_text) ||
+            [&](const auto& progress) { return emit(progress, false); }) ||
         !emit(generated, true) || generated.frames == 0) {
       if (!stream_error.empty())
         SetError(error, stream_error);
@@ -745,13 +687,14 @@ private:
     return false;
   }
 
-  [[nodiscard]] bool GenerateCodecFrames(
-      const SynthesisRequest& request, const TalkerPromptOutput& prompt,
-      const CancellationCheck& is_cancelled, TalkerGenerationOutput* generated,
-      std::string* error, const NextTextEmbedding& next_text = {}) {
+  [[nodiscard]] bool GenerateCodecFrames(const SynthesisRequest& request,
+                                         const TalkerPromptOutput& prompt,
+                                         const CancellationCheck& is_cancelled,
+                                         TalkerGenerationOutput* generated,
+                                         std::string* error) {
     const SamplingOptions& sampling = request.sampling;
     if (!talker_->Generate(prompt, request.max_new_tokens, sampling,
-                           is_cancelled, generated, error, {}, next_text)) {
+                           is_cancelled, generated, error)) {
       return false;
     }
     if (generated->frames != 0 && generated->code_groups == 16 &&
@@ -827,6 +770,9 @@ private:
     bool text_end{false};
     // Set by the worker while the job's slot waits for text.
     std::atomic<bool> wants_text{false};
+    // When text other than whitespace last arrived (steady clock ticks), so
+    // a client still writing a word does not count as stalled.
+    std::atomic<std::chrono::steady_clock::rep> text_seen{0};
 
     [[nodiscard]] bool Cancelled() const {
       return stream_aborted.load(std::memory_order_acquire) ||
@@ -881,11 +827,12 @@ private:
     std::size_t reference_frames{0};
     std::size_t decoded_frames{0};
     std::size_t emitted_frames{0};
-    // Live text: projected rows not yet fed, and whether tts_eos is among
-    // them (or already fed).
+    // Live text: projected rows not yet fed, whether the text ended (tts_eos
+    // follows the rows) and whether tts_eos was fed.
     bool dual_track{false};
     std::deque<std::vector<float>> text_rows;
     bool text_eos_queued{false};
+    bool text_eos_fed{false};
     std::vector<float> text_row;
     // A slot waiting for text keeps the frame it has yet to decode.
     std::vector<std::uint32_t> pending_frame;
@@ -909,10 +856,7 @@ private:
       if (!AppendTextRows(ids, hidden, &slot.text_rows, error)) {
         return TextRow::kFailed;
       }
-      if (end) {
-        slot.text_rows.push_back(slot.prompt.talker.tts_eos);
-        slot.text_eos_queued = true;
-      }
+      slot.text_eos_queued = end;
     }
     if (!slot.text_rows.empty()) {
       slot.text_row = std::move(slot.text_rows.front());
@@ -920,7 +864,9 @@ private:
       return TextRow::kReady;
     }
     if (slot.text_eos_queued) {
-      slot.text_row = slot.prompt.talker.tts_pad;
+      slot.text_row = slot.text_eos_fed ? slot.prompt.talker.tts_pad
+                                        : slot.prompt.talker.tts_eos;
+      slot.text_eos_fed = true;
       return TextRow::kReady;
     }
     return TextRow::kWaiting;
@@ -997,9 +943,12 @@ private:
         const auto wait = job->wants_text.load(std::memory_order_acquire)
                               ? kTextPollWait
                               : std::chrono::milliseconds(0);
+        std::string stable;
         std::vector<std::uint32_t> ids;
         bool received = false;
-        if (!feed->Poll(wait, &ids, &received, &text_error)) {
+        if (!feed->Poll(wait, &stable, &received, &text_error) ||
+            (!stable.empty() &&
+             !tokenizer_.Encode(stable, &ids, &text_error))) {
           text_open = false;
         } else if (!ids.empty() || feed->ended()) {
           {
@@ -1009,6 +958,11 @@ private:
           }
           text_open = !feed->ended();
           NotifyTextEvent();
+        }
+        if (received) {
+          job->text_seen.store(
+              std::chrono::steady_clock::now().time_since_epoch().count(),
+              std::memory_order_release);
         }
       }
       if (!finished &&
@@ -1057,6 +1011,23 @@ private:
       SetError(error, caller_stream_error);
       *result = {};
       return false;
+    }
+    if (job->ok && text_open && text_error.empty()) {
+      // The speech ended (EOS or max_new_tokens) while text was open: text
+      // already sent but not spoken fails instead of being dropped.
+      std::string rest;
+      bool received = false;
+      if (feed->Poll(std::chrono::milliseconds(0), &rest, &received,
+                     &text_error) &&
+          (rest.find_first_not_of(" \t\r\n") != std::string::npos ||
+           feed->holds_text())) {
+        text_error = kTextUnspokenError;
+      }
+      if (!text_error.empty()) {
+        SetError(error, text_error);
+        *result = {};
+        return false;
+      }
     }
     if (!text_error.empty() && !job->ok) {
       SetError(error, text_error);
@@ -1117,6 +1088,20 @@ private:
               ? "Qwen3-TTS audio stream cancelled"
               : "Qwen3-TTS native generation cancelled");
       return;
+    }
+    if (slot.dual_track && !slot.text_eos_fed) {
+      // The speech ended (EOS or max_new_tokens) before live text it already
+      // has: fail instead of dropping that text.
+      bool dropped = !slot.text_rows.empty();
+      if (!dropped) {
+        std::lock_guard<std::mutex> lock(slot.job->mutex);
+        dropped = !slot.job->text_ids.empty();
+      }
+      if (dropped) {
+        decoder_hip_->ReleaseSlot(slot.slot_idx);
+        slot.job->FinishError(std::string(kTextUnspokenError));
+        return;
+      }
     }
     if (slot.generated.frames == 0 || slot.generated.code_groups != 16 ||
         slot.generated.codes.size() !=
@@ -1259,6 +1244,7 @@ private:
         }
       }
       std::deque<std::shared_ptr<BatchJob>> admitted;
+      bool stopping = false;
       {
         std::unique_lock<std::mutex> lock(queue_mutex_);
         if (active.empty() && waiting.empty()) {
@@ -1276,6 +1262,7 @@ private:
           });
         }
         seen_text_events = text_events_;
+        stopping = stopping_;
         while (active.size() + waiting.size() + admitted.size() < max_slots &&
                !pending_jobs_.empty()) {
           admitted.push_back(std::move(pending_jobs_.front()));
@@ -1347,7 +1334,7 @@ private:
         const auto now = std::chrono::steady_clock::now();
         for (auto& slot : waiting) {
           std::string err;
-          const TextRow row = slot.job->Cancelled()
+          const TextRow row = slot.job->Cancelled() || stopping
                                   ? TextRow::kFailed
                                   : NextTextRow(slot, hidden_size, &err);
           if (row == TextRow::kReady) {
@@ -1355,8 +1342,12 @@ private:
             resumed.push_back(std::move(slot));
             continue;
           }
+          const auto text_seen = std::chrono::steady_clock::time_point(
+              std::chrono::steady_clock::duration(
+                  slot.job->text_seen.load(std::memory_order_acquire)));
           if (row == TextRow::kWaiting &&
-              now - slot.waiting_since < kTextStallTimeout) {
+              now - std::max(slot.waiting_since, text_seen) <
+                  kTextStallTimeout) {
             still_waiting.push_back(std::move(slot));
             continue;
           }
@@ -1364,6 +1355,8 @@ private:
             err = slot.job->stream_aborted.load(std::memory_order_acquire)
                       ? "Qwen3-TTS audio stream cancelled"
                       : "Qwen3-TTS native generation cancelled";
+          } else if (stopping) {
+            err = "Qwen3-TTS runtime stopped";
           } else if (row == TextRow::kWaiting) {
             err = kTextStalledError;
           }

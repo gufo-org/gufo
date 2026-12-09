@@ -9,8 +9,6 @@
 #include <string_view>
 #include <vector>
 
-#include "src/models/qwen3_tts/text_stream.hpp"
-
 namespace {
 
 constexpr std::string_view kText =
@@ -61,50 +59,63 @@ int main(int argc, char** argv) {
   };
   Check(ids == expected, "assistant prompt differs from official tokenizer");
 
-  // Live text: tokenizing pieces as they arrive must give the IDs of the
-  // whole text, wherever the pieces split it, and the text must sit between
-  // the empty assistant prompt's first three and last five tokens.
-  constexpr std::array<std::string_view, 12> kLive = {
+  // Live text: pieces cut at StableTextPrefix, the first encoded inside the
+  // assistant prompt and the rest alone (as the runtime does), must give the
+  // prompt of the whole text wherever the arriving chunks split it.
+  constexpr std::array<std::string_view, 16> kLive = {
       kText,
       "Wait.\n\nThen go.\r\nNow: 3.14, $5.00 -- done!\n",
       "Tabs\tand  double  spaces,\t\tand trailing   ",
       "  leading spaces and it's, we'll, they'd",
+      "\n\nleading line breaks, as LLM output often starts",
       "Hello\u2014world \u2014 em\u2014dashes...?! (quoted) \"yes\"",
-      "\u4f60\u597d\uff0c\u4e16\u754c\u3002 \u6211\u4eec\u8d70\u5427\uff01",
-      "Caf\u00e9 vs cafe\u0301 and \u00a0nbsp \u3000ideographic",
+      "\u4f60\u597d\uff0c\u4e16\u754c\u3002\u6211\u4eec\u8d70\u5427\uff01"
+      "\u597d",
+      "Qwen3 TTS \u662f\u4e00\u4e2a\u6a21\u578b\uff0c\u5f88\u597d\u3002"
+      "\u300c\u5f15\u7528\u300d\u7ee7\u7eed",
+      "Caf\u00e9 vs cafe\u0301\uff0c and \u00a0nbsp \u3000ideographic",
+      "a\u3000  b\u3000\u3000 c",
       "emoji \U0001F600 then words",
       "x",
       "a\n b\n\tc. d!\n\ne",
       "Numbers 12345 and 1,000,000 and 0.5",
       "ends with punctuation.\n",
+      "\u0928\u092e\u0938\u094d\u0924\u0947\u0964 \u0915\u0948\u0938\u0947",
   };
-  std::vector<std::uint32_t> frame;
-  Check(tokenizer.EncodeAssistantPrompt("", &frame, &error), error);
-  Check(frame.size() == 8, "empty assistant prompt has 8 tokens");
   std::size_t live_cases = 0;
   for (const std::string_view text : kLive) {
     std::vector<std::uint32_t> whole;
-    Check(tokenizer.Encode(text, &whole, &error), error);
-    std::vector<std::uint32_t> wrapped(frame.begin(), frame.begin() + 3);
-    wrapped.insert(wrapped.end(), whole.begin(), whole.end());
-    wrapped.insert(wrapped.end(), frame.end() - 5, frame.end());
-    std::vector<std::uint32_t> prompt;
-    Check(tokenizer.EncodeAssistantPrompt(text, &prompt, &error), error);
-    Check(prompt == wrapped,
-          "assistant prompt wraps the text tokens: " + std::string(text));
+    Check(tokenizer.EncodeAssistantPrompt(text, &whole, &error), error);
     const auto check_pieces = [&](const std::vector<std::size_t>& cuts) {
-      gufo::models::qwen3_tts::IncrementalTextTokenizer live(tokenizer);
-      std::vector<std::uint32_t> got;
+      std::string pending;
+      std::vector<std::string> pieces;
       std::size_t begin = 0;
       for (const std::size_t cut : cuts) {
-        live.Append(text.substr(begin, cut - begin));
-        Check(live.Drain(false, &got, &error), error);
+        pending.append(text.substr(begin, cut - begin));
+        const std::size_t stable =
+            gufo::models::qwen3_tts::StableTextPrefix(pending);
+        if (stable != 0) {
+          pieces.push_back(pending.substr(0, stable));
+          pending.erase(0, stable);
+        }
         begin = cut;
       }
-      live.Append(text.substr(begin));
-      Check(live.Drain(true, &got, &error), error);
-      Check(got == whole && live.empty(),
-            "live tokens differ for: " + std::string(text));
+      pending.append(text.substr(begin));
+      pieces.push_back(pending);
+      std::vector<std::uint32_t> got;
+      Check(tokenizer.EncodeAssistantPrompt(pieces.front(), &got, &error),
+            error);
+      std::vector<std::uint32_t> rest;
+      for (std::size_t piece = 1; piece < pieces.size(); ++piece) {
+        if (pieces[piece].empty()) {
+          continue;
+        }
+        std::vector<std::uint32_t> ids;
+        Check(tokenizer.Encode(pieces[piece], &ids, &error), error);
+        rest.insert(rest.end(), ids.begin(), ids.end());
+      }
+      got.insert(got.end() - 5, rest.begin(), rest.end());
+      Check(got == whole, "live tokens differ for: " + std::string(text));
       ++live_cases;
     };
     for (std::size_t cut = 0; cut <= text.size(); ++cut) {
@@ -116,6 +127,14 @@ int main(int argc, char** argv) {
     }
     check_pieces(bytes);
   }
+  // Unspaced text still starts early: a cut before punctuation after a letter.
+  Check(gufo::models::qwen3_tts::StableTextPrefix("\u4f60\u597d\uff0c\u4e16") ==
+            6,
+        "CJK punctuation does not start a stable piece");
+  Check(gufo::models::qwen3_tts::StableTextPrefix("hello") == 0 &&
+            gufo::models::qwen3_tts::StableTextPrefix("hi there") == 2 &&
+            gufo::models::qwen3_tts::StableTextPrefix("hi\nthere") == 0,
+        "stable prefix cuts only before a space after text");
   std::cout << "PASS qwen3_tts_tokenizer_test live_cases=" << live_cases
             << '\n';
   std::cout << "PASS qwen3_tts_tokenizer_test tokens=" << ids.size() << '\n';

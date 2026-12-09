@@ -61,6 +61,14 @@ private:
   std::array<std::string, 256> byte_encoder_;
 };
 
+/// The length of the longest prefix of `text` whose token IDs cannot change
+/// when more text is appended, so live text can be encoded in pieces with the
+/// IDs of the whole. A prefix ends where a pre-token must start: before an
+/// ASCII space or tab that follows non-whitespace, or before non-ASCII
+/// punctuation (such as `，` or `。`) that follows a letter. Returns zero when
+/// there is none; an incomplete UTF-8 sequence at the end stays outside.
+[[nodiscard]] std::size_t StableTextPrefix(std::string_view text);
+
 }  // namespace gufo::models::qwen3_tts
 
 #endif  // GUFO_MODELS_QWEN3_TTS_TOKENIZER_HPP_
