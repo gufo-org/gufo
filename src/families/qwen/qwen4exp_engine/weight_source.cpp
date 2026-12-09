@@ -1,11 +1,9 @@
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 
-#include <deque>
 #include <filesystem>
 #include <optional>
 #include <utility>
 
-#include "src/families/qwen/qwen4exp_engine/i4r_stages.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -54,7 +52,7 @@ public:
     if (!bound)
       return false;
     *weights = std::move(*bound);
-    return TagI4rExperts(*weights, i4r_, error);
+    return true;
   }
 
   bool BindMtp(const Config& trunk, MtpWeights* mtp,
@@ -95,11 +93,6 @@ public:
     return reader_->GetMappedRegions();
   }
 
-  Tensor Upload(const TensorRef& tensor, const UploadHint& hint,
-                UploadContext& upload) override {
-    (void)hint;
-    return UploadI4rExperts(tensor, upload);
-  }
   [[nodiscard]] std::string ModelName() const override {
     return std::string(
         reader_->GetMetadataString("general.name").value_or(fallback_name_));
@@ -109,7 +102,6 @@ private:
   std::string fallback_name_;
   std::unique_ptr<core::GgufReader> reader_;
   std::unique_ptr<core::GgufReader> mtp_reader_;
-  std::deque<I4rExperts> i4r_;
   bool same_file_mtp_{false};
 };
 

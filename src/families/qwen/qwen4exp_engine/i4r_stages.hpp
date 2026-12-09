@@ -28,6 +28,10 @@ bool TagI4rExperts(ModelWeights& weights, std::deque<I4rExperts>& states,
                    std::string* error);
 /// Uploads a tensor TagI4rExperts tagged, in the layout the kernels read.
 Tensor UploadI4rExperts(const TensorRef& tensor, UploadContext& upload);
+/// `inner` with its I4R128 expert tensors tagged on BindTrunk and uploaded by
+/// UploadI4rExperts; everything else is forwarded.
+std::unique_ptr<WeightSource> WithI4rExperts(
+    std::unique_ptr<WeightSource> inner);
 /// The GGUF stages, which also run the MoE FFN of I4R128 expert layers.
 std::unique_ptr<Stages> CreateI4rStages();
 

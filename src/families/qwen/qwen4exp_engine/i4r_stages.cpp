@@ -2,6 +2,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <utility>
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/i4r_experts.hpp"
@@ -125,7 +126,89 @@ private:
   unsigned* counters_{nullptr};
 };
 
+/// Tags and uploads I4R128 experts in front of another source.
+class I4rWeightSource final : public WeightSource {
+public:
+  explicit I4rWeightSource(std::unique_ptr<WeightSource> inner)
+      : inner_(std::move(inner)) {}
+
+  [[nodiscard]] bool Probe(const std::string& model_path) const override {
+    return inner_->Probe(model_path);
+  }
+  bool Open(const std::string& model_path, const std::string& mtp_path,
+            std::string* error) override {
+    return inner_->Open(model_path, mtp_path, error);
+  }
+  bool BindTrunk(ModelWeights* weights, std::string* error) override {
+    return inner_->BindTrunk(weights, error) &&
+           TagI4rExperts(*weights, i4r_, error);
+  }
+  bool BindMtp(const Config& trunk, MtpWeights* mtp,
+               std::string* error) override {
+    return inner_->BindMtp(trunk, mtp, error);
+  }
+  std::unique_ptr<::gufo::tokenization::QwenTokenizer> Tokenizer(
+      const Config& config, std::string* error) override {
+    return inner_->Tokenizer(config, error);
+  }
+  std::unique_ptr<NgramTable> Ngram(const ModelWeights& weights,
+                                    std::string* error) override {
+    return inner_->Ngram(weights, error);
+  }
+  [[nodiscard]] std::span<const ::gufo::core::GgufMappedRegion> Regions(
+      bool mtp) const override {
+    return inner_->Regions(mtp);
+  }
+  void UploadDone(bool measuring) override { inner_->UploadDone(measuring); }
+  Tensor Upload(const TensorRef& tensor, const UploadHint& hint,
+                UploadContext& upload) override {
+    for (const I4rExperts& s : i4r_) {
+      if (tensor.format_state == &s)
+        return UploadI4rExperts(tensor, upload);
+    }
+    return inner_->Upload(tensor, hint, upload);
+  }
+  bool DraftHead(const Tensor& output, Tensor* head,
+                 std::string* error) override {
+    return inner_->DraftHead(output, head, error);
+  }
+  [[nodiscard]] std::string Identity() const override {
+    return inner_->Identity();
+  }
+  [[nodiscard]] std::string DraftIdentity() const override {
+    return inner_->DraftIdentity();
+  }
+  [[nodiscard]] std::uint32_t NativeContextLength(
+      const std::string& model_path) const override {
+    return inner_->NativeContextLength(model_path);
+  }
+  [[nodiscard]] std::string MtpPath(
+      const std::string& model_path,
+      const std::string& requested) const override {
+    return inner_->MtpPath(model_path, requested);
+  }
+  [[nodiscard]] std::string ModelName() const override {
+    return inner_->ModelName();
+  }
+  [[nodiscard]] std::string VisionPath(
+      const std::string& model_path) const override {
+    return inner_->VisionPath(model_path);
+  }
+  [[nodiscard]] std::uint32_t PreferredPrefillChunk() const override {
+    return inner_->PreferredPrefillChunk();
+  }
+
+private:
+  std::unique_ptr<WeightSource> inner_;
+  std::deque<I4rExperts> i4r_;
+};
+
 }  // namespace
+
+std::unique_ptr<WeightSource> WithI4rExperts(
+    std::unique_ptr<WeightSource> inner) {
+  return std::make_unique<I4rWeightSource>(std::move(inner));
+}
 
 bool TagI4rExperts(ModelWeights& weights, std::deque<I4rExperts>& states,
                    std::string* error) {
