@@ -1247,6 +1247,12 @@ void CatalogMetadataRanksFreshDeepPublicationsLikeRestored() {
   // Restoring the fresh deep rung hands protection back to the reused rule.
   catalog.Touch({4});
   assert(tier(4) == 2);
+  // Retirements report reuse, not the tier: fresh rungs leave unreused.
+  while (const auto eviction = catalog.EvictOne()) {
+    const auto id = eviction.description->Manifest().checkpoint.value;
+    assert(eviction.reused == (id <= 4));
+  }
+  assert(catalog.Size() == 0);
 }
 void CatalogMetadataFreshProtectionEndsAfterOneTurnover() {
   // Fresh protection lasts as long as reuse does: one disk turnover of
@@ -1759,6 +1765,7 @@ std::vector<DiskCatalogRankForTesting> OracleRank(
     const bool fresh = deep && !record.reused_at &&
                        admitted - record.admitted < turnover &&
                        (learned || fresh_deep < 3);
+    record.reused = !superseded && reused;
     record.order = {
         superseded ? 0U
         : reused   ? 2U
@@ -1875,6 +1882,7 @@ struct OracleStore {
       assert(ranks[i].invalid == expected[i].invalid);
       assert(ranks[i].branch == expected[i].branch);
       assert(ranks[i].order == expected[i].order);
+      assert(ranks[i].reused == expected[i].reused);
     }
     return ranks;
   }
@@ -1993,7 +2001,7 @@ struct OracleStore {
     assert(eviction);
     assert(eviction.description->Manifest().checkpoint.value == expected->id);
     assert(eviction.superseded == (expected->order[0] == 0));
-    assert(eviction.reused == (expected->order[0] == 2));
+    assert(eviction.reused == expected->reused);
     model.erase(expected->id);
     Check();
   }

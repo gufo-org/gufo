@@ -32,6 +32,8 @@ struct DiskCatalogRankForTesting {
   std::uint64_t unique_bytes{};
   // The byte clock at admission, which bounds fresh protection.
   std::uint64_t admitted{};
+  // The ranking found it reused within one turnover.
+  bool reused{};
 };
 #endif
 // The allowance for the RAM that tracked disk checkpoints' metadata holds in

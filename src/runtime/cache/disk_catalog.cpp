@@ -272,6 +272,9 @@ struct DiskCatalog::Impl {
     // reused_at came from the restore this publication continued (LendReuse),
     // not from reading this checkpoint.
     bool lent{};
+    // The last ranking found it reused within one turnover. Fresh deep
+    // publications share that tier but are not reported as reused.
+    bool ranked_reused{};
   };
   struct Bucket {
     ResourceCharge metadata;
@@ -519,7 +522,8 @@ struct DiskCatalog::Impl {
       return;
     }
   }
-  std::array<std::uint64_t, 5> Order(const Record& record) const {
+  std::array<std::uint64_t, 5> Order(const Record& record,
+                                     bool& ranked_reused) const {
     const auto& manifest = record.description->Manifest();
     auto recency = record.used;
     bool reused =
@@ -594,6 +598,7 @@ struct DiskCatalog::Impl {
     const bool fresh = deep && !record.reused_at &&
                        admitted_bytes - record.admitted < turnover_bytes &&
                        (learned || fresh_deep < kFreshProtectedPerBranch);
+    ranked_reused = !superseded && reused;
     // Superseded intermediates leave before any conversation's last frontier.
     // Within each conversation keep its leaves, then learned/shared forks.
     // Prefer a retirement that actually releases more unique payload when
@@ -675,7 +680,7 @@ struct DiskCatalog::Impl {
     }
     for (auto& [id, record] : records) {
       (void)id;
-      record.eviction_order = Order(record);
+      record.eviction_order = Order(record, record.ranked_reused);
     }
   }
   // Retire the best ranked untried record. Later calls continue along the
@@ -693,6 +698,7 @@ struct DiskCatalog::Impl {
       if (record == records.end())
         return {};
       const auto tier = record->second.eviction_order[0];
+      const bool reused = record->second.ranked_reused;
       // Mark reader-pinned or protected candidates as tried without allocating
       // a side table.
       record->second.eviction_order.fill(UINT64_MAX);
@@ -723,7 +729,7 @@ struct DiskCatalog::Impl {
       index->RemoveDurable(*description);
       Erase(record);
       if (result == DiskRetireResult::kRetired)
-        return {std::move(description), tier == 0, tier == 2};
+        return {std::move(description), tier == 0, reused};
     }
   }
   bool Fits(std::size_t incoming) const {
@@ -1046,7 +1052,7 @@ std::vector<DiskCatalogRankForTesting> DiskCatalog::RecordsForTesting() const {
            "cached unique bytes diverged from recomputation");
     ranks.push_back({id, record.used, record.published, record.reused_at,
                      record.invalid, record.branch, record.eviction_order,
-                     recomputed, record.admitted});
+                     recomputed, record.admitted, record.ranked_reused});
   }
   return ranks;
 }
