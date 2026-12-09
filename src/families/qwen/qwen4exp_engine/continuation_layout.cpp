@@ -17,6 +17,24 @@ bool IsPool(ContinuationPart part) {
   return part == ContinuationPart::kPooledKeys ||
          part == ContinuationPart::kDraftPooledKeys;
 }
+// One append-row chunk holds about 1 MiB. The disk catalog charges about 120
+// bytes of RAM per chunk of every checkpoint, so chunk rows, not the rows
+// themselves, decide what a checkpoint costs to keep indexed: with 256-row
+// chunks a 200k-token checkpoint publishes ~23,000 of them and pays ~2.8 MB of
+// the disk-metadata allowance, which then retires its deep rungs while the
+// disk tier is still two thirds empty. A byte target rather than a fixed row
+// count because this geometry's rows span 4 B to 1 KiB: it makes every chunk
+// exactly 1 MiB, which is also cache::kDiskStagingPieceBytes, so a chunk is one
+// staging piece and one read-ahead unit. DeepSeek V4.1 Flash uses 2048-row
+// chunks for its 4-256 B rows for the same kind of reason
+// (models/deepseek41flash/continuation_adapter.cpp:27).
+constexpr std::size_t kChunkTargetBytes = std::size_t{1} << 20;
+
+// Rows that carry the target chunk of data, at least one.
+[[nodiscard]] cache::Rows ChunkRows(std::size_t row_bytes) noexcept {
+  return row_bytes ? std::max<cache::Rows>(kChunkTargetBytes / row_bytes, 1)
+                   : 0;
+}
 }  // namespace
 
 ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
@@ -39,7 +57,7 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
                             row ? cache::ComponentKind::kAppendRows
                                 : cache::ComponentKind::kPrivateState,
                             row,
-                            row ? cache::Rows{256} : 0,
+                            row ? ChunkRows(row) : 0,
                             state},
                            part,
                            layer});

@@ -183,6 +183,43 @@ void CheckBacking(bool mtp, std::uint32_t context, std::uint32_t concurrency,
   Reject([&] { (void)layout.BackingPlan(ram, 0); });
   Reject([&] { (void)layout.BackingPlan(ram, 9); });
 }
+// Chunk rows decide what the disk catalog pays to keep a checkpoint indexed:
+// it charges about 120 bytes of RAM per chunk of every checkpoint, so chunk
+// count, not row count, is the metadata cost (#1329). This is the target one
+// chunk aims at, stated independently of the layout's own constant.
+constexpr std::size_t kChunkTargetBytes = std::size_t{1} << 20;
+
+void CheckChunkRows() {
+  const auto c = ProductionGeometry();
+  const qfn::ContinuationLayout layout(c, true, 200000, 8);
+  for (const auto& component : layout.Components()) {
+    const auto& d = component.descriptor;
+    if (d.kind == cache::ComponentKind::kPrivateState) {
+      Require(!d.rows_per_chunk, "private state declares chunk rows");
+      continue;
+    }
+    const auto chunk = d.rows_per_chunk * d.row_bytes;
+    Require(chunk >= kChunkTargetBytes / 2 && chunk <= 2 * kChunkTargetBytes,
+            "append chunks left the target size band");
+  }
+  // The inventory a deep checkpoint publishes. At the 256-row geometry this
+  // was ~20,000 chunk references, about 2.4 MB of catalog index for a single
+  // checkpoint; the allowance on a 3 GiB RAM cache is ~155 MB in total.
+  constexpr std::uint32_t target = 198000;
+  const auto positions =
+      layout.Positions(target, target - 1, target / c.compress_ratio,
+                       (target - 1) / c.compress_ratio);
+  std::uint64_t chunks{}, rows{};
+  for (std::size_t i = 0; i < positions.size(); ++i) {
+    const auto& d = layout.Components()[i].descriptor;
+    if (d.kind == cache::ComponentKind::kPrivateState)
+      continue;
+    chunks += positions[i].valid_rows / d.rows_per_chunk;
+    rows += positions[i].valid_rows * d.row_bytes;
+  }
+  Require(chunks && chunks <= rows / (kChunkTargetBytes / 2),
+          "chunk inventory regressed the catalog's per-checkpoint index cost");
+}
 }  // namespace
 
 int main() {
@@ -196,6 +233,7 @@ int main() {
       CheckBacking(mtp, 4096, 8, 8ULL << 30, 8, 8 * 4096);
       CheckBacking(mtp, 133760, 1, 8ULL << 30, 8, 2 * 100000);
     }
+    CheckChunkRows();
     const auto c = ProductionGeometry();
     Reject([&] { qfn::ContinuationLayout layout(c, false, 0, 8); });
     Reject([&] { qfn::ContinuationLayout layout(c, true, 100000, 0); });
