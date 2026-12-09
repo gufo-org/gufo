@@ -38,8 +38,9 @@ int main(int argc, char** argv) {
         "CJK punctuation does not start a stable piece");
   Check(gufo::models::qwen3_tts::StableTextPrefix("hello") == 0 &&
             gufo::models::qwen3_tts::StableTextPrefix("hi there") == 2 &&
-            gufo::models::qwen3_tts::StableTextPrefix("hi\nthere") == 0,
-        "stable prefix cuts only before a space after text");
+            gufo::models::qwen3_tts::StableTextPrefix("hi\nthere") == 2 &&
+            gufo::models::qwen3_tts::StableTextPrefix("hi.\nthere") == 0,
+        "stable prefix cuts only where no pre-token spans the cut");
   const std::filesystem::path model_root =
       argc > 1 ? argv[1]
                : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
@@ -71,7 +72,7 @@ int main(int argc, char** argv) {
   // Live text: pieces cut at StableTextPrefix, the first encoded inside the
   // assistant prompt and the rest alone (as the runtime does), must give the
   // prompt of the whole text wherever the arriving chunks split it.
-  constexpr std::array<std::string_view, 16> kLive = {
+  constexpr std::array<std::string_view, 17> kLive = {
       kText,
       "Wait.\n\nThen go.\r\nNow: 3.14, $5.00 -- done!\n",
       "Tabs\tand  double  spaces,\t\tand trailing   ",
@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
       "emoji \U0001F600 then words",
       "x",
       "a\n b\n\tc. d!\n\ne",
+      "\u4f60\u597d\n\u4e16\u754c\r\n42\n\n7\u3002x\n",
       "Numbers 12345 and 1,000,000 and 0.5",
       "ends with punctuation.\n",
       "\u0928\u092e\u0938\u094d\u0924\u0947\u0964 \u0915\u0948\u0938\u0947",

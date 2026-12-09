@@ -615,7 +615,12 @@ std::size_t StableTextPrefix(std::string_view text) {
     const bool before_punctuation =
         current >= 0x80U && !IsLetterOrMark(current) && !IsNumber(current) &&
         !IsSpace(current) && IsLetterOrMark(previous);
-    if (before_space || before_punctuation) {
+    // A line break after a letter or digit: punctuation would take it in,
+    // but letter and number runs stop there.
+    const bool before_line_break =
+        (current == '\n' || current == '\r') &&
+        (IsLetterOrMark(previous) || IsNumber(previous));
+    if (before_space || before_punctuation || before_line_break) {
       return points[index - 1].offset;
     }
   }
