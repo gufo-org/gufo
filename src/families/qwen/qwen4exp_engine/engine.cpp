@@ -1293,6 +1293,7 @@ struct Session::PendingDecode {
   /// DFlash2 proposes this cycle's drafts (D2Append); their positions'
   /// top-candidate probabilities feed the acceptance calibration.
   bool d2{false};
+  bool d2_proposed{false};
   std::uint32_t d2_drafts{0};
   std::array<float, Dflash2::kMaxDraft> d2_top{};
   /// The session's first row in a batched pass (DecodeBatchImpl).
@@ -1665,6 +1666,7 @@ Dflash2::Request Session::D2Request(const PendingDecode& pending,
 
 void Session::D2Append(PendingDecode& pending, const Dflash2::Request& rq,
                        int width, bool stop_at_eos) {
+  pending.d2_proposed = true;
   pending.d2_drafts = 0;
   for (int j = 0; j < width && j < rq.n; ++j) {
     const std::int32_t token = rq.tokens[j];
@@ -2090,6 +2092,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
   };
   if (!pending.speculative) {
     draft_length_.ObserveArToken();
+    // Account for completed DFlash2 cycles with no verified drafts.
+    if (pending.d2_proposed) {
+      (sampled ? d2_rate_sampled_ : d2_rate_).Observe(1, 0, base);
+    }
     D2Commit(false, base, 1, pending.batch_offset);
     hidden_base_ = base;
     tokens_.push_back(anchor);

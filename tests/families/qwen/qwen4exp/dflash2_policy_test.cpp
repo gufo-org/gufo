@@ -176,6 +176,25 @@ int main() {
     rate.Observe(4, 3, 0);
   const double want = 4.0 / (costs.Draft(1) + costs.Verify(4, 0));
   REQUIRE(std::fabs(rate.rate() - want) < 1e-3 * want);
+  // observing w = 0 cycles (1 token emitted, 0 drafts verified) pulls the
+  // long-run rate down toward the AR cycle rate instead of keeping the
+  // survivorship-biased w >= 1 rate
+  {
+    const double r_ar = 1.0 / (costs.Draft(1) + costs.Verify(1, 0));
+    qfn::Dflash2Rate ar_rate(costs);
+    for (int i = 0; i < 400; ++i)
+      ar_rate.Observe(1, 0, 0);
+    REQUIRE(std::fabs(ar_rate.rate() - r_ar) < 1e-3 * r_ar);
+
+    qfn::Dflash2Rate mixed_rate(costs);
+    for (int i = 0; i < 400; ++i) {
+      mixed_rate.Observe(4, 3, 0);
+      mixed_rate.Observe(1, 0, 0);
+    }
+    const double want_mixed = (r_ar + 0.95 * want) / 1.95;
+    REQUIRE(std::fabs(mixed_rate.rate() - want_mixed) < 1e-3 * want_mixed);
+    REQUIRE(mixed_rate.rate() < want);
+  }
   // a session's width takes the model's rule
   {
     qfn::Dflash2PolicyTable by_rate = kTable;
