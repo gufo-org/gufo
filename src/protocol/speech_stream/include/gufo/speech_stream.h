@@ -55,7 +55,10 @@ typedef struct GufoSpeechStreamHost {
                                bool* chunked, GufoSpeechBytesFn on_error,
                                void* error_ctx);
   /* Starts one live dual-track utterance using a /v1/audio/speech config
-     body; PCM chunks stream directly via the socket while text arrives. */
+     body. Until finish returns, the host itself sends the utterance's PCM
+     from another thread, between the session's audio.start and audio.done,
+     so send_text and send_binary must be thread-safe. Required, with push
+     and finish, when the service supports text streaming. */
   GufoSpeechCall (*dual_track_start)(void* context, const uint8_t* body,
                                      size_t len, GufoSpeechBytesFn on_error,
                                      void* error_ctx);
@@ -69,7 +72,8 @@ typedef struct GufoSpeechStreamHost {
                                       void* error_ctx);
 } GufoSpeechStreamHost;
 
-/* NULL on invalid input. */
+/* NULL on invalid input, including a service that supports text streaming
+   with a host that lacks the dual_track callbacks. */
 GufoSpeechStream* gufo_speech_stream_new(const GufoSpeechStreamService* service,
                                          const GufoSpeechStreamHost* host);
 void gufo_speech_stream_free(GufoSpeechStream* stream);

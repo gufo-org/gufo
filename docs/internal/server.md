@@ -644,10 +644,12 @@ request. Qwen3-TTS then uses the dual-track prompt, cuts the text only where
 no token can span the cut and projects each text token alone, so the codes do
 not depend on how the text arrived (they differ from the HTTP prompt's). A
 slot waiting for text sits out of the batch, and live requests leave one slot
-for the rest, so slow clients never block every request. The session's 16384-byte utterance cap bounds the queued text, and
-Qwen3-TTS fails a request whose slot gets no text for 10 seconds, or whose
-speech ends before text it has received. The synthesis thread reports such
-an error itself and closes the socket (1011). Otherwise output streaming
+for the rest, so slow clients never block every request; live and other
+requests also have separate queue bounds. The session's 16384-byte utterance
+cap bounds the queued text. Qwen3-TTS fails a live request that gets no text
+for 10 seconds before its first word or while its slot waits, or whose speech
+ends (EOS or `max_new_tokens`) before text it has received; the synthesis
+thread then reports the error itself and closes the socket (1011). Otherwise output streaming
 does not change model prompt construction.
 HTTP/1.1 streams use chunked transfer encoding; failed generation omits the
 terminal chunk so clients can detect truncated audio. SSE also reports an error

@@ -132,12 +132,13 @@ struct SynthesisRequest {
   /// Optional live text input, set only for a runner whose
   /// `SupportsTextStreaming()` is true. `text` then holds the text known when
   /// synthesis starts, possibly none, and the runner asks for the rest while
-  /// it generates audio. A call waits at most `wait` for more text and
+  /// it generates audio. A call blocks until text, the end or a cancellation
+  /// arrives, or for `wait` (callers rely on it to pace their polling), and
   /// returns `TtsTextInput::kText` with the next UTF-8 chunk in `chunk`,
   /// `kWaiting` when none arrived, `kEnd` once the text is complete, or
   /// `kCancelled` to stop generation. Only the thread running `Synthesize`
-  /// calls it, possibly while `on_audio` is also called from that thread,
-  /// and never after `Synthesize` returns. A runner may fail a request whose
+  /// calls it, interleaved with `on_audio` there, and never after
+  /// `Synthesize` returns. A runner may fail a request whose
   /// text stops arriving while generation needs it.
   std::function<TtsTextInput(std::string* chunk,
                              std::chrono::milliseconds wait)>

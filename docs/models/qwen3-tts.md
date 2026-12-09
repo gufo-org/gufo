@@ -100,8 +100,8 @@ Base, `ref_audio`, `ref_text` and `x_vector_only_mode` pick the voice.
 start at the first word as the rest arrives; a Base clone with a transcript
 speaks after `input.done`. `--npu` or no `stream_audio` waits for `input.done`.
 `sentence` and `clause` speak each piece alone, which can change intonation.
-A client that stops reading cancels the generation; live speech fails after
-10 s without text or when it ends before text already sent.
+A client that stops reading cancels generation; live speech closes with 1011
+after 10 s without text or when it ends before text already sent.
 
 ## Serving
 

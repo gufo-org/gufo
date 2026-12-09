@@ -3,7 +3,8 @@
 Additive (`src/ext/tts.hpp`):
 - `SynthesisRequest::next_text` supplies text while synthesis runs, so a
   runner can start audio before the whole text has arrived. Each call waits
-  at most the given time and returns a `TtsTextInput`: `kText` with the next
+  until text, the end or a cancellation arrives, or for the given time, and
+  returns a `TtsTextInput`: `kText` with the next
   UTF-8 chunk, `kWaiting` when none arrived, `kEnd` once the text is
   complete, or `kCancelled` to stop generation. `SynthesisRequest::text`
   holds the text known at the start. Only the thread running `Synthesize`
