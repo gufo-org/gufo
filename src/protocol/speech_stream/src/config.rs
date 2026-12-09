@@ -23,6 +23,7 @@ pub struct Config {
     pub body: Object,
     pub granularity: Granularity,
     pub streaming: bool,
+    /// Text deltas feed one running synthesis (`dual_track_*` host calls).
     pub dual_track: bool,
 }
 
@@ -42,7 +43,6 @@ pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str
     let mut body = Object::new();
     let mut granularity = Granularity::None;
     let mut streaming = false;
-    let mut dual_track = false;
     for (name, value) in message.members() {
         match name.as_str() {
             "type" => {}
@@ -56,9 +56,6 @@ pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str
             }
             "stream_audio" => {
                 streaming = value.as_bool().ok_or("stream_audio must be boolean")?;
-            }
-            "dual_track" => {
-                dual_track = value.as_bool().ok_or("dual_track must be boolean")?;
             }
             "word_timestamps" => {
                 if value.as_bool() != Some(false) {
@@ -97,17 +94,10 @@ pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str
     if streaming && member_str(&body, "response_format") != "pcm" {
         return Err("stream_audio requires response_format pcm");
     }
-    if dual_track {
-        if !service.supports_text_streaming {
-            return Err("dual_track is not supported by this TTS model");
-        }
-        if !streaming {
-            return Err("dual_track requires stream_audio true");
-        }
-        if granularity != Granularity::None {
-            return Err("dual_track cannot be combined with split_granularity");
-        }
-    }
+    // Streamed audio of an unsplit utterance starts at its first word when
+    // the model can read text while it speaks.
+    let dual_track =
+        service.supports_text_streaming && streaming && granularity == Granularity::None;
     set_member(&mut body, "input", Value::String("validate".into()));
     Ok(Config { body, granularity, streaming, dual_track })
 }
