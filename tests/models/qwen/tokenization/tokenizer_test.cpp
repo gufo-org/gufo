@@ -684,6 +684,22 @@ void TestTokenizerJsonSequenceByteLevel() {
       "post_processor", "Sequence with a prefix space");
   rejected(R"json({"type":"Sequence","decoders":[{"type":"Metaspace"}]})json",
            "decoder", "Sequence decoder without ByteLevel");
+  rejected(
+      R"json({"type":"Sequence","decoders":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]})json",
+      "decoder", "Sequence decoder that unescapes twice");
+  rejected(R"json({"type":"Sequence","decoders":[]})json", "decoder",
+           "empty Sequence decoder");
+  const std::string kEosTemplate =
+      R"json({"type":"TemplateProcessing","single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"pair":[{"Sequence":{"id":"A","type_id":0}},{"Sequence":{"id":"B","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"special_tokens":{}})json";
+  const std::string kTwoTemplates =
+      R"json({"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},)json" +
+      kEosTemplate + "," + kEosTemplate + "]}";
+  rejected(kTwoTemplates, "post_processor",
+           "Sequence post-processor that appends EOS twice");
+  const std::string kNested =
+      R"json({"type":"Sequence","processors":[{"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]},)json" +
+      kEosTemplate + "]}";
+  rejected(kNested, "post_processor", "nested Sequence post-processor");
 }
 
 void TestEmptyAndSpecialEdgeCases() {
