@@ -415,9 +415,19 @@ struct TalkerNpuRuntime::Impl {
     auto bf = [&](const std::string& n) {
       return reinterpret_cast<const std::uint16_t*>(Find(n).data);
     };
-    auto out = std::make_unique<Cpu>(
-        int(pc.num_hidden_layers), int(code_groups) - 1, int(pc.vocab_size),
-        pc.rms_norm_eps, pc.rope_theta, Cpu::kThreads);
+    std::unique_ptr<Cpu> out;
+    try {
+      out = std::make_unique<Cpu>(
+          int(pc.num_hidden_layers), int(code_groups) - 1, int(pc.vocab_size),
+          pc.rms_norm_eps, pc.rope_theta, Cpu::kThreads);
+    } catch (const std::exception& e) {
+      // Usually a thread that could not start; the NPU predictor takes over.
+      std::fprintf(stderr,
+                   "qwen3-tts npu: CPU code predictor unavailable (%s); "
+                   "decoding it on the NPU\n",
+                   e.what());
+      return;
+    }
     for (std::uint32_t l = 0; l < pc.num_hidden_layers; ++l) {
       const std::string p =
           "talker.code_predictor.model.layers." + std::to_string(l) + ".";
