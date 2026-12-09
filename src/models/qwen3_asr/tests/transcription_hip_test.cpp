@@ -330,6 +330,8 @@ int main() {
   }
 
   // Open live sessions are bounded by kMaxLiveSessions and released on close.
+  // Close the stream from the parity check first so the cap starts empty.
+  live.reset();
   {
     std::vector<std::unique_ptr<gufo::ext::LiveTranscription>> sessions;
     sessions.reserve(qwen3_asr_hip::TranscriptionHipRuntime::kMaxLiveSessions);
