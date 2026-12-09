@@ -21,6 +21,7 @@
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
 #include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/reasoning_loop_guard.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 
@@ -174,6 +175,12 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   if (config.reasoning_budget >= 0)
     reasoning_defaults->budget_tokens =
         static_cast<std::size_t>(config.reasoning_budget);
+  const auto reasoning_loop_recovery =
+      ParseReasoningLoopRecovery(config.reasoning_loop_recovery);
+  if (!reasoning_loop_recovery.has_value()) {
+    std::cerr << "Error: --reasoning-loop-recovery must be off or wrap\n";
+    return ServeResult{.exit_code = 2};
+  }
 
   TextSpeculativeConfig speculative_config;
   std::string speculative_backend = config.speculative_backend;
@@ -242,6 +249,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                   static_cast<std::chrono::milliseconds::rep>(
                       config.stall_timeout_ms)},
           .log_progress = config.log_progress,
+          .reasoning_loop_recovery = *reasoning_loop_recovery,
       },
       speculative_config,
       TextDiskCacheConfig{
@@ -307,7 +315,9 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                << " repeat_penalty=" << effective_sampling.repeat_penalty
                << " repeat_last_n=" << effective_sampling.repeat_last_n
                << " frequency_penalty=" << effective_sampling.frequency_penalty
-               << " presence_penalty=" << effective_sampling.presence_penalty;
+               << " presence_penalty=" << effective_sampling.presence_penalty
+               << " reasoning_loop_recovery="
+               << ReasoningLoopRecoveryName(*reasoning_loop_recovery);
   Logger::Info("sampling", sampling_log.str());
   const char* speculation =
       speculative_config.backend == TextSpeculativeBackend::kDFlash ? "dflash2"

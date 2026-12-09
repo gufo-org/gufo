@@ -672,6 +672,7 @@ void SamplerState::ResetHistory(std::span<const TokenId> tokens) {
   constraint_mask_.reset();
   grammar_style_ = {};
   pending_sample_.reset();
+  last_accepted_token_.reset();
   StartReasoning();
   penalty_counts_.clear();
   history_.assign(tokens.begin(), tokens.end());
@@ -687,6 +688,41 @@ std::optional<TokenId> SamplerState::ForcedToken() const noexcept {
   if (reasoning_phase_ == ReasoningPhase::kForcing)
     return config_.reasoning_budget->forced[reasoning_forced_];
   return std::nullopt;
+}
+
+bool SamplerState::ForceReasoningEnd(
+    std::shared_ptr<const ReasoningBudget> budget) {
+  if (!budget || budget->forced.empty())
+    return false;
+  if (config_.constraint &&
+      !config_.constraint->grammar->InReasoning(constraint_state_))
+    return false;
+  switch (reasoning_phase_) {
+    case ReasoningPhase::kOff:
+      if (config_.reasoning_budget != nullptr)
+        return false;
+      break;
+    case ReasoningPhase::kCounting:
+      break;
+    case ReasoningPhase::kWaitingOpen:
+    case ReasoningPhase::kWaitingUtf8:
+    case ReasoningPhase::kForcing:
+      return false;
+  }
+  config_.reasoning_budget = std::move(budget);
+  reasoning_remaining_ = 0;
+  reasoning_forced_ = 0;
+  const auto& partial = config_.reasoning_budget->partial_utf8;
+  const bool complete = !last_accepted_token_ || !partial ||
+                        *last_accepted_token_ >= partial->size() ||
+                        !(*partial)[*last_accepted_token_];
+  if (complete) {
+    reasoning_phase_ = ReasoningPhase::kForcing;
+    pending_sample_.reset();
+  } else {
+    reasoning_phase_ = ReasoningPhase::kWaitingUtf8;
+  }
+  return true;
 }
 
 void SamplerState::StartReasoning() {
@@ -755,6 +791,7 @@ void SamplerState::AdvanceReasoning(TokenId token) {
 void SamplerState::Accept(std::span<const TokenId> tokens) {
   auto next = constraint_state_;
   for (const auto token : tokens) {
+    last_accepted_token_ = token;
     if (config_.constraint) {
       const bool was_reasoning = config_.constraint->grammar->InReasoning(next);
       next = config_.constraint->vocabulary->Accept(

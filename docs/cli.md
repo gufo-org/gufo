@@ -99,6 +99,9 @@ Each value is a default; requests can override it.
 - `--reasoning-effort`: `auto`, `minimal`, `low`, `medium`, `high`, `xhigh`
   or `max`. Effort is an instruction to the model, not a token limit.
 - `--reasoning-budget N` (server only): stop thinking after N tokens.
+- `--reasoning-loop-recovery off|wrap` (server only): `wrap` detects runaway
+  passage repetition inside thinking and forces reasoning to close so the model
+  continues into its final answer or tool call (default: `off`).
 - `--preserve-thinking on|off|auto`: keep earlier turns' reasoning in the
   conversation, at the cost of context.
 

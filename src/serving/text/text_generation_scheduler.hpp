@@ -68,6 +68,7 @@ struct TextSchedulerPolicy {
   std::chrono::microseconds restore_beside_decoders_after{
       std::chrono::milliseconds(10)};
   double restore_beside_rounds{1.0};
+  ReasoningLoopRecovery reasoning_loop_recovery{ReasoningLoopRecovery::kOff};
 };
 
 /// Single-owner scheduler for opaque text-model runner states.

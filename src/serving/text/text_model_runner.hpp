@@ -21,6 +21,7 @@
 #include "src/ext/host_budget.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/serving/text/continuation_types.hpp"
+#include "src/serving/text/reasoning_loop_guard.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/text/text_publication_wait.hpp"
 
@@ -155,6 +156,8 @@ public:
     void Invalidate() noexcept;
     /// The session's shared-state account (#715), or null.
     [[nodiscard]] std::shared_ptr<mem::StateAccount> state_account() const;
+    /// True once the reasoning loop guard forced reasoning closed on this turn.
+    [[nodiscard]] bool reasoning_loop_wrapped() const noexcept;
 
   private:
     friend class TextRunnerPool;
@@ -167,7 +170,9 @@ public:
   TextRunnerPool(
       std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
       std::optional<TextRunnerDiskCacheOptions> disk_cache = std::nullopt,
-      TextRunnerRamCacheOptions ram_cache = {});
+      TextRunnerRamCacheOptions ram_cache = {},
+      ReasoningLoopRecovery reasoning_loop_recovery =
+          ReasoningLoopRecovery::kOff);
   ~TextRunnerPool();
 
   TextRunnerPool(const TextRunnerPool&) = delete;
@@ -233,7 +238,9 @@ public:
       bool reuse_prompt = true, std::size_t cache_prefix_tokens = 0,
       bool stop_at_eos = true, bool persist = true,
       StateTicket* state = nullptr, const RestoreCopyRunner& run_copies = {},
-      std::uint64_t waited_checkpoint = 0, bool capture = true);
+      std::uint64_t waited_checkpoint = 0, bool capture = true,
+      std::optional<ext::InitialOutputState> initial_output_state =
+          std::nullopt);
 
   /// Whether sessions share their demand-mapped state (#715): more sessions
   /// are configured at full context than fit at once. Each request then

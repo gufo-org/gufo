@@ -548,6 +548,7 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 add_library(gufo_serving STATIC
   src/serving/text/component_text_cache.cpp
   src/serving/text/frontier_text.cpp
+  src/serving/text/reasoning_loop_guard.cpp
   src/serving/text/text_model_runner.cpp
   src/serving/text/text_generation_scheduler.cpp
   src/serving/text/inference_backend.cpp
@@ -1508,6 +1509,14 @@ endfunction()
   add_test(NAME text_model_runner_test COMMAND text_model_runner_test)
   set_tests_properties(text_model_runner_test PROPERTIES
     LABELS "cpu;server;runner;cache;state;lifecycle")
+
+  add_executable(reasoning_loop_guard_test
+    tests/serving/text/reasoning_loop_guard_test.cpp)
+  target_link_libraries(reasoning_loop_guard_test PRIVATE gufo_cache_fake
+    gufo_serving)
+  add_test(NAME reasoning_loop_guard_test COMMAND reasoning_loop_guard_test)
+  set_tests_properties(reasoning_loop_guard_test PROPERTIES
+    LABELS "cpu;server;runner;sampling")
 
   add_executable(layered_prefill_conformance_test
     tests/serving/text/layered_prefill_conformance_test.cpp)

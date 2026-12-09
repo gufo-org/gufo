@@ -429,6 +429,15 @@ must also be positive. The server does not automatically reserve part of
 `max_tokens` for the answer: clients must set a smaller reasoning budget when
 they need that room.
 
+`--reasoning-loop-recovery wrap` (default `off`) monitors active reasoning
+blocks every 512 generated reasoning tokens. If the trailing 2,048 characters
+repeat with period 1..64, or 12-word passages seen at least three times in the
+last 30,000 words cover at least 25% of the last 2,000 reasoning words, the
+server forces a short wrap-up cue plus the runner's closing reasoning tag once
+per request without changing sampling parameters or resetting KV state, then
+resumes generation into the final answer or tool call. Raw completions and
+thinking-off requests are unaffected.
+
 Keep `reasoning_effort` (Chat) or `output_config.effort` (Messages) consistent
 across turns while thinking is enabled: Qwen and DeepSeek render the effort
 instruction into the prompt, so changing it changes the prompt prefix and can

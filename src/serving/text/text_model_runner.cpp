@@ -358,10 +358,12 @@ private:
 struct TextRunnerPool::Impl {
   Impl(std::shared_ptr<TextModelRunner> model_runner, std::size_t state_count,
        std::optional<TextRunnerDiskCacheOptions> disk_cache_options,
-       TextRunnerRamCacheOptions ram_cache_options)
+       TextRunnerRamCacheOptions ram_cache_options,
+       ReasoningLoopRecovery loop_recovery)
       : validated(ValidateRunner(std::move(model_runner), state_count)),
         shared_state_cap(validated.shared_state, state_count,
-                         validated.descriptor.max_context) {
+                         validated.descriptor.max_context),
+        reasoning_loop_recovery(loop_recovery) {
     {
       const auto resources = validated.runner->ResourceClaim();
       // State sessions were promised but have not written can hold cache
@@ -532,6 +534,7 @@ struct TextRunnerPool::Impl {
   std::timed_mutex admission_mutex;
   std::size_t shared_prefix_min_tokens{0};
   std::size_t shared_prefix_max_boundaries{0};
+  ReasoningLoopRecovery reasoning_loop_recovery{ReasoningLoopRecovery::kOff};
 };
 
 struct TextRunnerPool::Request::Impl {
@@ -991,6 +994,7 @@ struct TextRunnerPool::Request::Impl {
   bool stopped{false};
   std::optional<TextDecodeSelection> pending_selection;
   sampling::SamplerState sampler;
+  ReasoningLoopGuard loop_guard;
   std::shared_ptr<const TextPromptContext> context;
   bool retain_fallback{false};
   bool overlap_snapshots{false};
@@ -1562,6 +1566,8 @@ TextDecodeSelection TextRunnerPool::Request::SelectNext() {
     return selection;
   }
   impl_->sampler.Accept(selection.token);
+  impl_->loop_guard.Observe(selection.token, selection.piece);
+  (void)impl_->loop_guard.MaybeTrigger(impl_->sampler);
   impl_->generated.push_back(selection.token);
   impl_->pending_selection = selection;
   return selection;
@@ -1618,8 +1624,11 @@ TextDecodeStep TextRunnerPool::Request::DecodeStep(std::size_t max_tokens) {
           "text runner decode step contains an embedded stop selection");
     }
     impl_->sampler.Accept(selection.token);
+    impl_->loop_guard.Observe(selection.token, selection.piece);
     impl_->generated.push_back(selection.token);
   }
+  if (!step.stop)
+    (void)impl_->loop_guard.MaybeTrigger(impl_->sampler);
   impl_->stopped = step.stop;
   impl_->state_reusable = true;
   return step;
@@ -1769,6 +1778,10 @@ std::shared_ptr<mem::StateAccount> TextRunnerPool::Request::state_account()
   return dynamic_cast<TextRunnerState&>(impl_->lease->state()).state_account();
 }
 
+bool TextRunnerPool::Request::reasoning_loop_wrapped() const noexcept {
+  return impl_ != nullptr && impl_->loop_guard.triggered();
+}
+
 void TextRunnerPool::Request::Invalidate() noexcept {
   if (impl_ != nullptr) {
     if (impl_->snapshot_future.valid())
@@ -1783,9 +1796,11 @@ void TextRunnerPool::Request::Invalidate() noexcept {
 TextRunnerPool::TextRunnerPool(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::optional<TextRunnerDiskCacheOptions> disk_cache,
-    TextRunnerRamCacheOptions ram_cache)
+    TextRunnerRamCacheOptions ram_cache,
+    ReasoningLoopRecovery reasoning_loop_recovery)
     : impl_(std::make_unique<Impl>(std::move(runner), state_count,
-                                   std::move(disk_cache), ram_cache)) {}
+                                   std::move(disk_cache), ram_cache,
+                                   reasoning_loop_recovery)) {}
 
 TextRunnerPool::~TextRunnerPool() = default;
 
@@ -1995,8 +2010,11 @@ std::vector<TextDecodeStep> TextRunnerPool::DecodeBatch(
             "text runner batched decode contains an embedded stop selection");
       }
       request.sampler.Accept(selection.token);
+      request.loop_guard.Observe(selection.token, selection.piece);
       request.generated.push_back(selection.token);
     }
+    if (!step.stop)
+      (void)request.loop_guard.MaybeTrigger(request.sampler);
     request.stopped = step.stop;
     request.state_reusable = true;
   }
@@ -2010,7 +2028,8 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse_prompt,
     std::size_t cache_prefix_tokens, bool stop_at_eos, bool persist,
     StateTicket* state, const RestoreCopyRunner& run_copies,
-    std::uint64_t waited_checkpoint, bool capture) {
+    std::uint64_t waited_checkpoint, bool capture,
+    std::optional<ext::InitialOutputState> initial_output_state) {
   sampling_config.Validate();
   if (prompt.empty()) {
     throw std::invalid_argument("text runner prompt must not be empty");
@@ -2040,6 +2059,9 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
         sampling_config, std::move(context), cache_prefix_tokens,
         capacity() > 1));
     request.impl_->cancelled = is_cancelled;
+    request.impl_->loop_guard = ReasoningLoopGuard::Create(
+        impl_->reasoning_loop_recovery, *impl_->validated.runner,
+        initial_output_state);
     if (reuse_prompt && capture) {
       const auto common = impl_->component_cache->CachedPrefixTokens(
           request.prompt(), request.impl_->context.get(), true);

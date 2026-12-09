@@ -35,6 +35,13 @@ fn text_options_keep_defaults_unless_given() {
     assert_eq!(config.sampling.top_p, None);
     assert_eq!(config.served_model_names, [b"x".to_vec()]);
     assert_eq!(config.max_pending_requests_per_client, None);
+    assert_eq!(config.reasoning_loop_recovery, None);
+
+    let (_, _, wrapped) =
+        text::parse(&args(&["-m", "a.gguf", "--reasoning-loop-recovery", "wrap"]), &[], &float)
+            .unwrap()
+            .unwrap();
+    assert_eq!(wrapped.reasoning_loop_recovery, Some(b"wrap".to_vec()));
 }
 
 /// The first line of clap's message, after `error: `.

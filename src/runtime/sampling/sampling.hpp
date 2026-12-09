@@ -172,6 +172,11 @@ public:
   /// The token every sampling path returns next, if any: an exhausted
   /// reasoning budget forces its end sequence.
   [[nodiscard]] std::optional<TokenId> ForcedToken() const noexcept;
+  /// Forces reasoning to close using `budget->forced` after the next complete
+  /// UTF-8 token, without altering prior sampling parameters or history.
+  /// Returns false if reasoning is not open, already closing, or has already
+  /// been closed by a budget or grammar.
+  bool ForceReasoningEnd(std::shared_ptr<const ReasoningBudget> budget);
   [[nodiscard]] std::span<const TokenPenalty> penalties() const noexcept {
     return penalty_counts_;
   }
@@ -276,6 +281,7 @@ private:
   ReasoningPhase reasoning_phase_{ReasoningPhase::kOff};
   std::size_t reasoning_remaining_{0};
   std::size_t reasoning_forced_{0};
+  std::optional<TokenId> last_accepted_token_;
 };
 
 [[nodiscard]] std::uint64_t NextRandom(std::uint64_t* state);

@@ -198,6 +198,7 @@ struct InferenceBackend::Impl {
             .cache_prefix_tokens = cache_prefix_tokens,
             .stop_sequences = stop_sequences,
             .chat_template = chat_template,
+            .initial_output_state = initial,
         });
     ScheduledGenerationRequest generation(std::move(current),
                                           std::move(request), initial);
@@ -258,7 +259,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
                  "event=load_phase phase=sessions " + Logger::MemoryStatus());
     auto runner_pool = std::make_shared<TextRunnerPool>(
         std::move(runner), session_count, std::move(runner_disk_cache),
-        ram_cache_config);
+        ram_cache_config, scheduler_policy.reasoning_loop_recovery);
     new_state->scheduler = std::make_shared<TextGenerationScheduler>(
         std::move(runner_pool), scheduler_policy);
     {

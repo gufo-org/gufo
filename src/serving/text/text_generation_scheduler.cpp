@@ -126,6 +126,7 @@ struct ScheduledRequest {
   bool cache_persist{true};
   bool cache_capture{true};
   std::size_t cache_prefix_tokens{0};
+  std::optional<TextGenerationBackend::InitialOutputState> initial_output_state;
   // Align the prompt to a live frontier when admitted (#1154); the value
   // says whether a chat template trimmed reply whitespace.
   std::optional<bool> align_frontier;
@@ -1673,7 +1674,7 @@ struct TextGenerationScheduler::Impl {
             request->publication_wait_exhausted
                 ? request->publication.checkpoint_id
                 : 0,
-            request->cache_capture);
+            request->cache_capture, request->initial_output_state);
         // What the session did not claim returns to the budget.
         request->state_ticket.reset();
         // Each admission may restore or capture a checkpoint of its own.
@@ -3173,6 +3174,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
         std::min(request->token_limit, max_prompt + 1 - request->prompt.size());
   }
   request->sampling = sampling;
+  request->initial_output_state = metadata.initial_output_state;
   request->external_cancellation = is_cancelled;
   request->publish_token_pieces = publish_token_pieces;
   request->publish_prompt_progress =
@@ -3182,10 +3184,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
       request->request_start + impl_->scheduler_policy.stream_start_delay;
   request->deadline = metadata.deadline;
   if (!request->deadline.has_value() &&
-      impl_->scheduler_policy.request_timeout.count() > 0) {
+      impl_->scheduler_policy.request_timeout.count() > 0)
     request->deadline =
         request->request_start + impl_->scheduler_policy.request_timeout;
-  }
   request->max_output_bytes =
       impl_->scheduler_policy.max_output_bytes_per_request;
   request->max_buffered_output_bytes =
@@ -3195,10 +3196,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
 
   // Decoded before the enqueue below hands the prompt to the scheduler thread.
   std::optional<GenerationTrace> trace;
-  if (Trace::Enabled()) {
+  if (Trace::Enabled())
     trace = StartGenerationTrace(*request, impl_->runner_pool->runner(),
                                  metadata.initial_output_state);
-  }
 
   // A refusal is reported and thrown after the lock below is released.
   // Admission-line inputs are snapshotted under the queue mutex and the

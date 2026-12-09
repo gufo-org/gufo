@@ -87,6 +87,9 @@ instruction to the model, not a limit. Some models can't switch thinking off
 (Inkling 2 Mini): for them, thinking off selects the lowest effort, and a short
 thought may still come back. The budget forces the end of reasoning
 after that many tokens; `--reasoning-budget` sets the server default.
+`--reasoning-loop-recovery wrap` (default `off`) monitors open reasoning blocks
+for repeated passages or periodic tails and closes reasoning cleanly without
+altering sampling or capping non-looping thoughts.
 
 Reasoning comes back separately from the answer: as `reasoning_content` in
 Chat Completions, `reasoning` items in Responses and `thinking` blocks in

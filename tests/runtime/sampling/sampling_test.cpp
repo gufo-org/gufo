@@ -324,6 +324,87 @@ void TestReasoningBudgetFollowsGrammarEnd() {
          "a native call header ends the budget too, got " + called);
 }
 
+void TestForceReasoningEnd() {
+  // Forcing mid-turn with no initial reasoning budget clears pending_sample_
+  // and emits the multi-token wrap sequence without disturbing RNG state.
+  SamplingConfig config;
+  config.temperature = 0.7F;
+  config.seed = 42;
+  SamplerState sampler(config);
+  const auto rng_before = sampler.rng_state();
+  sampler.Accept(std::vector<TokenId>{1, 2});
+  sampler.DeferSample(5);
+  auto wrap = std::make_shared<ReasoningBudget>();
+  wrap->forced = {4, 3};
+  wrap->ends = {3};
+  Expect(sampler.ForceReasoningEnd(wrap), "force-close arms on open turn");
+  Expect(!sampler.ForceReasoningEnd(wrap), "second force-close is a no-op");
+  Expect(sampler.ForcedToken() == TokenId{4}, "first forced wrap token");
+  Expect(sampler.Sample(Logits(1)) == TokenId{4},
+         "Sample returns forced token over cleared pending_sample_");
+  Expect(sampler.rng_state() == rng_before, "forced token leaves RNG intact");
+  sampler.Accept(4);
+  Expect(sampler.ForcedToken() == TokenId{3}, "second forced wrap token");
+  sampler.Accept(3);
+  Expect(!sampler.ForcedToken(), "forcing ends after closing token");
+  Expect(!sampler.ForceReasoningEnd(wrap),
+         "cannot re-arm after reasoning already closed");
+
+  // Delayed forcing across an incomplete UTF-8 token.
+  SamplerState split(SamplingConfig{});
+  split.Accept(5);  // token 5 ends inside a UTF-8 character
+  auto utf8_wrap = std::make_shared<ReasoningBudget>();
+  utf8_wrap->forced = {4, 3};
+  utf8_wrap->ends = {3};
+  utf8_wrap->partial_utf8 = std::make_shared<std::vector<bool>>(
+      std::vector<bool>{false, false, false, false, false, true, false, false});
+  Expect(split.ForceReasoningEnd(utf8_wrap), "arms in kWaitingUtf8");
+  Expect(!split.ForcedToken(), "waits for UTF-8 completion before forcing");
+  split.Accept(6);  // completes the UTF-8 character
+  Expect(split.ForcedToken() == TokenId{4},
+         "forces immediately after UTF-8 completes");
+
+  // Overrides an active counting budget before it expires.
+  SamplingConfig budgeted;
+  budgeted.reasoning_budget = Budget(100, {3});
+  SamplerState counting(budgeted);
+  counting.Accept(1);
+  Expect(!counting.ForcedToken(), "budget still counting");
+  Expect(counting.ForceReasoningEnd(wrap),
+         "force-close overrides active counting budget");
+  Expect(counting.ForcedToken() == TokenId{4}, "forced wrap sequence active");
+
+  // Respects constraint grammar reasoning phase.
+  const std::vector<std::string> pieces{"thinking", " wrap.", "</think>",
+                                        "{\"x\":",  "true}",  ""};
+  auto binding = std::make_shared<TokenConstraint>();
+  binding->grammar = JsonConstraint::WithReasoning(JsonConstraint::Object());
+  binding->vocabulary = std::make_shared<ConstraintVocabulary>(
+      pieces.size(), [&](std::uint32_t i) {
+        return ConstraintVocabulary::Piece{pieces[i], i == 5};
+      });
+  SamplingConfig constrained;
+  constrained.constraint = binding;
+  SamplerState grammar_open(constrained);
+  grammar_open.Accept(0);
+  auto grammar_wrap = std::make_shared<ReasoningBudget>();
+  grammar_wrap->forced = {1, 2};
+  grammar_wrap->ends = {2};
+  Expect(grammar_open.ForceReasoningEnd(grammar_wrap),
+         "arms while constraint grammar is in reasoning");
+  Expect(grammar_open.Sample(std::vector<float>{5, 0, 0, 0, 0, 0}) == 1,
+         "emits wrap cue inside reasoning grammar");
+  grammar_open.Accept(1);
+  Expect(grammar_open.Sample(std::vector<float>{5, 0, 0, 0, 0, 0}) == 2,
+         "emits </think> closing token");
+  grammar_open.Accept(2);
+  Expect(!grammar_open.ForcedToken() &&
+             grammar_open.Sample(std::vector<float>{5, 0, 0, 1, 0, 0}) == 3,
+         "answer after forced close stays constrained by JSON grammar");
+  Expect(!grammar_open.ForceReasoningEnd(grammar_wrap),
+         "no-op once constraint grammar left reasoning");
+}
+
 void TestCompactTargetContract() {
   using gufo::sampling::LogitCandidate;
   const std::vector<float> logits{0.0F, 0.75F, -1.0F, 0.75F, 3.0F, 0.1F};
@@ -902,6 +983,7 @@ int main() {
   TestReasoningBudgetKeepsLiteralAnswer();
   TestReasoningBudgetWithGrammar();
   TestReasoningBudgetFollowsGrammarEnd();
+  TestForceReasoningEnd();
   TestCompactTargetContract();
   TestTopPOverLargeVocabularyMatchesDefinition();
   TestDraftGrammarTokensStylesAndGuards();
