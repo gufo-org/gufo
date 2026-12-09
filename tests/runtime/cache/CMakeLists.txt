@@ -158,3 +158,9 @@ if (NOT WIN32)
   set_tests_properties(cache_disk_perf_test PROPERTIES
     LABELS "cpu;cache;performance" TIMEOUT 300)
 endif()
+
+add_executable(cache_device_arch_test device_arch_test.cpp)
+target_link_libraries(cache_device_arch_test PRIVATE gufo_cache)
+target_compile_options(cache_device_arch_test PRIVATE -UNDEBUG)
+add_test(NAME cache_device_arch_test COMMAND cache_device_arch_test)
+set_tests_properties(cache_device_arch_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
