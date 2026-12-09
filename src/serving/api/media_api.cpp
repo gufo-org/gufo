@@ -772,9 +772,12 @@ HttpResponse CreateAudio(const HttpRequest& request, MediaService& service,
                .float32 = format == "wav_float"};
   return CreateJob(request, service, route, std::move(metadata),
                    StageVideo(std::move(video)),
-                   [&service, job = std::move(job)](MediaJobContext& context,
-                                                    std::string* error) {
-                     return RunAudioJob(service, job, context, error);
+                   // The store runs the work once: hand the request, with
+                   // its decoded audio and image, to the job without a copy.
+                   [&service, job = std::move(job)](
+                       MediaJobContext& context, std::string* error) mutable {
+                     return RunAudioJob(service, std::move(job), context,
+                                        error);
                    });
 }
 
