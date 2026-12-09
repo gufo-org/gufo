@@ -440,6 +440,7 @@ add_library(gufo_core STATIC
   src/formats/gguf/cpp/gguf_reader.cpp
   src/formats/gguf/cpp/gguf_identity.cpp
   src/runtime/constraint/json_constraint.cpp
+  src/runtime/constraint/json_constraint_forced.cpp
   src/runtime/constraint/json_tool_syntax.cpp
   src/runtime/constraint/json_schema_lexeme.cpp
   src/runtime/constraint/json_schema_regex.cpp

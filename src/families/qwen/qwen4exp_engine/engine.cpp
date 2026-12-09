@@ -1265,6 +1265,15 @@ struct Session::PendingDecode {
   bool planned_greedy{false};
   /// Trailing chain tokens copied by prompt lookup (after the MTP drafts).
   std::uint32_t lookup{0};
+  /// Trailing chain tokens drafted from deterministic grammar prefixes.
+  std::uint32_t grammar_draft{0};
+  /// Grammar draft row budget (identical in isolated and batched execution).
+  std::size_t grammar_cap{0};
+  /// Calibrated estimate that every DFlash2 draft survives, when grammar
+  /// tokens follow them, and whether the last draft was the drafter's own
+  /// choice rather than a grammar literal.
+  float d2_chain{1.0F};
+  bool d2_free_last{false};
   /// Committed index the copied tokens were taken from.
   std::size_t lookup_start{0};
   /// Identical copy budget in isolated and batched execution; zero on the
@@ -1372,6 +1381,120 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   pending.lookup_start = match.start;
   pending.width = pending.chain.size();
   return count != 0;
+}
+
+std::size_t Session::D2GrammarRows(PendingDecode& pending,
+                                   const sampling::SamplerState& sampler,
+                                   std::size_t available) const {
+  // Grammar tokens survive only with every DFlash2 draft before them, and
+  // each adds a verification row: verify them as the width policy would a
+  // draft of that survival, learned from the cycles that verified grammar
+  // tokens. A last draft of the drafter's own choice (ending a string or
+  // picking a value) succeeds by request: code strings rarely end where
+  // guessed, enum values usually do. Its estimate follows recent outcomes.
+  {
+    auto walk = sampler;
+    for (std::uint32_t j = 0; j < pending.d2_drafts; ++j)
+      walk.Accept(static_cast<sampling::TokenId>(pending.chain[j]));
+    const auto forced = walk.DraftGrammarTokens(1);
+    pending.d2_free_last =
+        forced.empty() || static_cast<std::int32_t>(forced.front()) !=
+                              pending.chain[pending.d2_drafts];
+  }
+  const auto& cal = pending.sampled ? d2_cal_sampled_ : d2_cal_;
+  double estimate = 1, expect = 1;
+  for (std::uint32_t j = 0; j < pending.d2_drafts; ++j) {
+    estimate *= cal.Estimate(pending.d2_top[j]);
+    expect += estimate;
+  }
+  pending.d2_chain = static_cast<float>(estimate);
+  double survive = (pending.sampled ? d2_chain_cal_sampled_ : d2_chain_cal_)
+                       .Estimate(pending.d2_chain);
+  if (pending.d2_free_last)
+    survive *= (pending.sampled ? d2_free_sampled_ : d2_free_).Ratio();
+  const int rows = static_cast<int>(pending.chain.size());
+  const auto context = static_cast<std::uint32_t>(pending.base);
+  const double verify = d2_costs_.Verify(rows, context);
+  std::size_t best = 0;
+  if (d2_costs_.long_run_rate()) {
+    const double rate = (pending.sampled ? d2_rate_sampled_ : d2_rate_).rate();
+    double best_gain = 0;
+    for (std::size_t k = 1; k <= available; ++k) {
+      const double gain =
+          static_cast<double>(k) * survive -
+          rate *
+              (d2_costs_.Verify(rows + static_cast<int>(k), context) - verify);
+      if (gain > best_gain) {
+        best_gain = gain;
+        best = k;
+      }
+    }
+  } else {
+    const double draft = d2_costs_.Draft(1);
+    double best_rate = expect / (draft + verify);
+    for (std::size_t k = 1; k <= available; ++k) {
+      const double rate =
+          (expect + static_cast<double>(k) * survive) /
+          (draft + d2_costs_.Verify(rows + static_cast<int>(k), context));
+      if (rate > best_rate) {
+        best_rate = rate;
+        best = k;
+      }
+    }
+  }
+  return best;
+}
+
+bool Session::AppendGrammarDraft(PendingDecode& pending,
+                                 const sampling::SamplerState& sampler,
+                                 bool stop_at_eos, std::size_t minimum) {
+  if (!sampler.HasConstraint() || pending.chain.empty() ||
+      pending.chain.size() >= pending.grammar_cap) {
+    return false;
+  }
+  if (stop_at_eos && model_->IsStopToken(pending.chain.back()))
+    return false;
+  const std::size_t room = pending.grammar_cap - pending.chain.size();
+  if (room < minimum)
+    return false;
+  auto tentative = sampler;
+  for (const auto token : pending.chain) {
+    if (token < 0 ||
+        !tentative.AllowsToken(static_cast<sampling::TokenId>(token))) {
+      return false;
+    }
+    tentative.Accept(static_cast<sampling::TokenId>(token));
+  }
+  auto drafted = tentative.DraftGrammarTokens(room);
+  if (pending.d2 && pending.d2_drafts != 0 && !drafted.empty())
+    drafted.resize(D2GrammarRows(pending, sampler, drafted.size()));
+  if (drafted.size() < minimum)
+    return false;
+  std::uint32_t count = 0;
+  for (const auto token : drafted) {
+    if (token >= model_->VocabSize())
+      break;
+    pending.chain.push_back(static_cast<std::int32_t>(token));
+    if (pending.sampled) {
+      MtpProposal proposal;
+      proposal.ids[0] = token;
+      proposal.probabilities[0] = 1.0F;
+      proposal.size = 1;
+      proposal.token = token;
+      proposal.probability = 1.0F;
+      pending.proposals.push_back(proposal);
+      pending.draft_sampler->Accept(token);
+    }
+    ++count;
+    if (stop_at_eos && model_->IsStopToken(static_cast<std::int32_t>(token)))
+      break;
+  }
+  if (count == 0)
+    return false;
+  pending.grammar_draft += count;
+  pending.width = pending.chain.size();
+  pending.speculative = pending.chain.size() > 1;
+  return true;
 }
 
 void Session::D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,
@@ -1630,9 +1753,14 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
     for (int j = 0; j < joint; ++j)
       widths[greedy[j]] = joint_widths[j];
   }
-  for (int g = 0; g < n; ++g)
-    requests[who[g]].session->D2Append(pending[who[g]], rq[g], widths[g],
-                                       requests[who[g]].stop_at_eos);
+  for (int g = 0; g < n; ++g) {
+    auto& session = *requests[who[g]].session;
+    auto& p = pending[who[g]];
+    session.D2Append(p, rq[g], widths[g], requests[who[g]].stop_at_eos);
+    if (p.lookup == 0 && requests[who[g]].sampler->HasConstraint())
+      (void)session.AppendGrammarDraft(p, *requests[who[g]].sampler,
+                                       requests[who[g]].stop_at_eos, 1);
+  }
 }
 
 bool Session::PrepareDecode(const DecodeRequest& request,
@@ -1740,6 +1868,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->gate =
       pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
   pending->base = base;
+  pending->grammar_cap = cap;
   pending->speculative = true;
   pending->sampled = sampled;
   pending->gpu_greedy = gpu_greedy;
@@ -1803,6 +1932,8 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     const int w = ChooseDflash2SessionWidth(rq.top.data(), rq.n, cal, d2_costs_,
                                             rate, base, !sampled);
     D2Append(*pending, rq, w, stop_at_eos);
+    if (pending->lookup == 0 && sampler.HasConstraint())
+      (void)AppendGrammarDraft(*pending, sampler, stop_at_eos, 1);
     return true;
   }
   if (allow_subset && !SyncDraftVocab(error_msg))
@@ -1829,6 +1960,27 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->draft_confidence = draft_confidence_;
   if (!defer_head) {
     while (pending->chain.size() < pending->width) {
+      if (!sampled && sampler.HasConstraint()) {
+        auto tentative = sampler;
+        bool valid = true;
+        for (const auto token : pending->chain) {
+          if (token < 0 ||
+              !tentative.AllowsToken(static_cast<sampling::TokenId>(token))) {
+            valid = false;
+            break;
+          }
+          tentative.Accept(static_cast<sampling::TokenId>(token));
+        }
+        if (valid && (pending->draft < 0 ||
+                      !tentative.AllowsToken(
+                          static_cast<sampling::TokenId>(pending->draft)))) {
+          if (AppendGrammarDraft(*pending, sampler, stop_at_eos, 1))
+            break;
+          pending->width = pending->chain.size();
+          pending->speculative = pending->chain.size() > 1;
+          break;
+        }
+      }
       AppendDraft(*pending);
       if (stop_at_eos && model_->IsStopToken(pending->chain.back())) {
         pending->width = pending->chain.size();
@@ -1842,6 +1994,8 @@ bool Session::PrepareDecode(const DecodeRequest& request,
             pending->draft_confidence <
                 model_->traits().MtpAloneDropProbability())
           pending->chain.pop_back();
+        if (sampler.HasConstraint())
+          (void)AppendGrammarDraft(*pending, sampler, stop_at_eos, 1);
         pending->width = pending->chain.size();
         break;
       }
@@ -2042,8 +2196,18 @@ bool Session::FinishDecode(const DecodeRequest& request,
         std::min(pending.d2_drafts, keep - 1 + (result->stop ? 0 : 1));
     for (std::uint32_t j = 0; j < seen; ++j)
       cal.Observe(pending.d2_top[j], j + 1 < keep);
+    if (pending.grammar_draft != 0 && pending.d2_drafts != 0) {
+      const bool survived = keep > pending.d2_drafts;
+      if (pending.d2_free_last)
+        (sampled ? d2_free_sampled_ : d2_free_)
+            .Observe(pending.d2_chain, survived);
+      else
+        (sampled ? d2_chain_cal_sampled_ : d2_chain_cal_)
+            .Observe(pending.d2_chain, survived);
+    }
     (sampled ? d2_rate_sampled_ : d2_rate_)
-        .Observe(keep, pending.d2_drafts, base);
+        .Observe(std::min(keep, 1 + pending.d2_drafts), pending.d2_drafts,
+                 base);
   }
   if (!gpu_verification || cpu_rows) {
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
@@ -2061,10 +2225,11 @@ bool Session::FinishDecode(const DecodeRequest& request,
   // drafts: a copy that ended drafting early would otherwise make a perfect
   // chain look short, and the controller would probe shallower afterwards. A
   // rejected copy says nothing about the MTP head, so it is not a failure.
-  const std::uint32_t mtp_drafts = k - 1 - pending.lookup;
+  const std::uint32_t mtp_drafts =
+      k - 1 - pending.lookup - pending.grammar_draft;
   const std::uint32_t mtp_accepted = std::min(keep - 1, mtp_drafts);
   stats_.lookup += pending.lookup;
-  stats_.lookup_accepted += keep - 1 - mtp_accepted;
+  stats_.lookup_accepted += pending.lookup != 0 ? keep - 1 - mtp_accepted : 0;
   if (pending.lookup != 0) {
     lookup_.Observe(pending.lookup_start, pending.lookup,
                     keep - 1 - mtp_accepted);
@@ -2091,10 +2256,12 @@ bool Session::FinishDecode(const DecodeRequest& request,
   const std::uint32_t observed = mtp_all ? keep - 1 : mtp_accepted;
   // A target stop ends the request; it does not classify the remaining
   // proposals as failed predictions.
-  draft_length_.Observe(observed,
-                        result->stop || mtp_all ? observed : mtp_drafts, base,
-                        pending.policy_concurrency, pending.sampled_subset_cost,
-                        pending.planned_greedy);
+  if (pending.grammar_draft == 0 || mtp_drafts != 0) {
+    draft_length_.Observe(observed,
+                          result->stop || mtp_all ? observed : mtp_drafts, base,
+                          pending.policy_concurrency,
+                          pending.sampled_subset_cost, pending.planned_greedy);
+  }
 
   // The next call knows the next sampled anchor. Defer draft catch-up until
   // then, retaining this session's target hidden rows across interleaving.
@@ -2144,7 +2311,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
     valid_ = true;
     return true;
   }
-  if (pending.lookup != 0)
+  if (pending.lookup != 0 || pending.grammar_draft != 0)
     model_->batch_policy_.SkipCycle();
   float* logits = !pending.speculative       ? logits_.data()
                   : pending.gpu_verification ? nullptr
@@ -2392,8 +2559,30 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       if (requests[i].session->session_->Cancelled() || !p.speculative ||
           p.chain.size() >= p.width)
         continue;
-      AppendDraft(p);
       auto& session = *requests[i].session;
+      if (!p.sampled && requests[i].sampler->HasConstraint()) {
+        auto tentative = *requests[i].sampler;
+        bool valid = true;
+        for (const auto token : p.chain) {
+          if (token < 0 ||
+              !tentative.AllowsToken(static_cast<sampling::TokenId>(token))) {
+            valid = false;
+            break;
+          }
+          tentative.Accept(static_cast<sampling::TokenId>(token));
+        }
+        if (valid &&
+            (p.draft < 0 ||
+             !tentative.AllowsToken(static_cast<sampling::TokenId>(p.draft)))) {
+          if (!session.AppendGrammarDraft(p, *requests[i].sampler,
+                                          requests[i].stop_at_eos, 1)) {
+            p.width = p.chain.size();
+            p.speculative = p.chain.size() > 1;
+          }
+          continue;
+        }
+      }
+      AppendDraft(p);
       if (requests[i].stop_at_eos &&
           session.model_->IsStopToken(p.chain.back())) {
         p.width = p.chain.size();
@@ -2409,6 +2598,9 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
           p.chain.pop_back();
           p.speculative = p.chain.size() > 1;
         }
+        if (requests[i].sampler->HasConstraint())
+          (void)session.AppendGrammarDraft(p, *requests[i].sampler,
+                                           requests[i].stop_at_eos, 1);
         p.width = p.chain.size();
         continue;
       }

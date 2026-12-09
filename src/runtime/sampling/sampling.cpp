@@ -441,6 +441,7 @@ SamplerState SamplerState::WithoutConstraint() const {
   copy.config_.constraint.reset();
   copy.constraint_state_.clear();
   copy.constraint_mask_.reset();
+  copy.grammar_style_ = {};
   return copy;
 }
 
@@ -476,6 +477,152 @@ std::shared_ptr<const TokenBitmask> SamplerState::CachedConstraintBitmask()
   if (!config_.constraint || ForcedToken())
     return nullptr;
   return config_.constraint->LookupCachedBitmask(constraint_state_);
+}
+
+namespace {
+constexpr std::uint16_t kStyleInString = 1U << 0;
+constexpr std::uint16_t kStyleEscaped = 1U << 1;
+constexpr std::uint16_t kStyleWsNewline = 1U << 2;
+constexpr std::uint16_t kStyleOpenSeen = 1U << 3;
+constexpr std::uint16_t kStyleOpenNewline = 1U << 4;
+constexpr std::uint16_t kStyleColonSeen = 1U << 5;
+constexpr std::uint16_t kStyleColonSpace = 1U << 6;
+constexpr std::uint16_t kStyleCommaSeen = 1U << 7;
+constexpr std::uint16_t kStyleCommaNewline = 1U << 8;
+}  // namespace
+
+void SamplerState::ObserveGrammarBytes(std::string_view bytes) noexcept {
+  auto& s = grammar_style_;
+  for (const char c : bytes) {
+    if (s.flags & kStyleInString) {
+      if (s.flags & kStyleEscaped) {
+        s.flags &= ~kStyleEscaped;
+      } else if (c == '\\') {
+        s.flags |= kStyleEscaped;
+      } else if (c == '"') {
+        s.flags &= ~kStyleInString;
+        s.last_byte = '"';
+      }
+      continue;
+    }
+    if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+      s.last_byte = c;
+      if (s.ws_anchor != '\0') {
+        if (c == '\n') {
+          s.flags |= kStyleWsNewline;
+          s.ws_indent = 0;
+        } else if (c == ' ' || c == '\t') {
+          if (s.ws_indent < 32)
+            ++s.ws_indent;
+        }
+      }
+      continue;
+    }
+    if (s.ws_anchor != '\0') {
+      const bool ws_nl = (s.flags & kStyleWsNewline) != 0;
+      if ((s.ws_anchor == '{' || s.ws_anchor == '[') && c != '}' && c != ']') {
+        s.flags |= kStyleOpenSeen;
+        if (ws_nl) {
+          s.flags |= kStyleOpenNewline;
+          if (s.brace_depth > 0) {
+            const auto step = static_cast<std::uint8_t>(
+                s.ws_indent / static_cast<unsigned>(s.brace_depth));
+            if (step > 0)
+              s.indent_step = step;
+          }
+        } else {
+          s.flags &= ~kStyleOpenNewline;
+          s.open_indent = s.ws_indent;
+        }
+      } else if (s.ws_anchor == ':') {
+        s.flags |= kStyleColonSeen;
+        if (!ws_nl && s.ws_indent > 0)
+          s.flags |= kStyleColonSpace;
+        else
+          s.flags &= ~kStyleColonSpace;
+      } else if (s.ws_anchor == ',') {
+        s.flags |= kStyleCommaSeen;
+        if (ws_nl)
+          s.flags |= kStyleCommaNewline;
+        else
+          s.flags &= ~kStyleCommaNewline;
+        s.comma_indent = s.ws_indent;
+      }
+      s.ws_anchor = '\0';
+      s.ws_indent = 0;
+      s.flags &= ~kStyleWsNewline;
+    }
+    if (c == '"') {
+      s.flags |= kStyleInString;
+      s.flags &= ~kStyleEscaped;
+    } else if (c == '{' || c == '[') {
+      if (s.brace_depth < 64)
+        ++s.brace_depth;
+      s.ws_anchor = c;
+      s.ws_indent = 0;
+      s.flags &= ~kStyleWsNewline;
+    } else if (c == '}' || c == ']') {
+      if (s.brace_depth > 0)
+        --s.brace_depth;
+    } else if (c == ':' || c == ',') {
+      s.ws_anchor = c;
+      s.ws_indent = 0;
+      s.flags &= ~kStyleWsNewline;
+    }
+    s.last_byte = c;
+  }
+}
+
+JsonConstraint::WhitespaceStyle SamplerState::CurrentWhitespaceStyle() const {
+  const auto& s = grammar_style_;
+  JsonConstraint::WhitespaceStyle style;
+  if (s.flags & kStyleOpenSeen) {
+    style.has_open = true;
+    style.has_close = true;
+    if (s.flags & kStyleOpenNewline) {
+      const auto depth_spaces = static_cast<std::size_t>(s.indent_step) *
+                                static_cast<std::size_t>(s.brace_depth);
+      style.after_open.push_back('\n');
+      style.after_open.append(std::min<std::size_t>(depth_spaces, 32), ' ');
+      const auto close_spaces =
+          static_cast<std::size_t>(s.indent_step) *
+          static_cast<std::size_t>(s.brace_depth > 0 ? s.brace_depth - 1 : 0);
+      style.before_close.push_back('\n');
+      style.before_close.append(std::min<std::size_t>(close_spaces, 32), ' ');
+    } else if (s.open_indent > 0) {
+      style.after_open.assign(std::min<std::size_t>(s.open_indent, 4), ' ');
+      style.before_close.assign(std::min<std::size_t>(s.open_indent, 4), ' ');
+    }
+  }
+  if (s.flags & kStyleColonSeen) {
+    style.has_colon = true;
+    if (s.flags & kStyleColonSpace)
+      style.after_colon = " ";
+  }
+  if (s.flags & kStyleCommaSeen) {
+    style.has_comma = true;
+    if (s.flags & kStyleCommaNewline) {
+      style.after_comma.push_back('\n');
+      style.after_comma.append(std::min<std::size_t>(s.comma_indent, 32), ' ');
+    } else if (s.comma_indent > 0) {
+      style.after_comma.assign(std::min<std::size_t>(s.comma_indent, 4), ' ');
+    }
+  }
+  return style;
+}
+
+std::vector<TokenId> SamplerState::DraftGrammarTokens(
+    std::size_t max_tokens) const {
+  if (!config_.constraint || ForcedToken() || max_tokens == 0)
+    return {};
+  const auto style = CurrentWhitespaceStyle();
+  const auto max_bytes = std::min<std::size_t>(max_tokens * 16, 256);
+  const std::string forced = config_.constraint->grammar->ForcedPrefix(
+      constraint_state_, max_bytes, &style, grammar_style_.last_byte);
+  if (forced.empty())
+    return {};
+  return config_.constraint->vocabulary->TokenizeForcedPrefix(
+      *config_.constraint->grammar, constraint_state_, forced, max_tokens);
 }
 
 std::vector<float> SamplerState::ConstrainedLogits(
@@ -523,6 +670,7 @@ void SamplerState::ResetHistory(std::span<const TokenId> tokens) {
   if (config_.constraint)
     constraint_state_ = config_.constraint->grammar->Start();
   constraint_mask_.reset();
+  grammar_style_ = {};
   pending_sample_.reset();
   StartReasoning();
   penalty_counts_.clear();
@@ -607,9 +755,13 @@ void SamplerState::AdvanceReasoning(TokenId token) {
 void SamplerState::Accept(std::span<const TokenId> tokens) {
   auto next = constraint_state_;
   for (const auto token : tokens) {
-    if (config_.constraint)
+    if (config_.constraint) {
+      const bool was_reasoning = config_.constraint->grammar->InReasoning(next);
       next = config_.constraint->vocabulary->Accept(
           *config_.constraint->grammar, next, token);
+      if (!was_reasoning && !config_.constraint->grammar->InReasoning(next))
+        ObserveGrammarBytes(config_.constraint->vocabulary->PieceText(token));
+    }
     if (reasoning_phase_ == ReasoningPhase::kOff)
       continue;
     AdvanceReasoning(token);

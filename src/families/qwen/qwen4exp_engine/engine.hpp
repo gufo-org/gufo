@@ -440,6 +440,14 @@ private:
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
                     std::size_t minimum = 1, bool require_resume = false,
                     bool long_match = false);
+  /// Appends lossless grammar-implied literal tokens within `grammar_cap`.
+  bool AppendGrammarDraft(PendingDecode& pending,
+                          const sampling::SamplerState& sampler,
+                          bool stop_at_eos, std::size_t minimum = 1);
+  /// Grammar tokens (0 .. available) worth verifying after DFlash2 drafts.
+  [[nodiscard]] std::size_t D2GrammarRows(PendingDecode& pending,
+                                          const sampling::SamplerState& sampler,
+                                          std::size_t available) const;
   bool FinishDecode(const DecodeRequest& request, const PendingDecode& pending,
                     std::string* error_msg);
 
@@ -492,11 +500,23 @@ private:
   Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_policy(), true};
   Dflash2Rate d2_rate_{d2_costs_};
   Dflash2Rate d2_rate_sampled_{d2_costs_};
+  /// P(every DFlash2 draft survives | its calibrated estimate), observed on
+  /// cycles that verify grammar tokens after the drafts.
+  Dflash2Calibration d2_chain_cal_{Dflash2ChainPrior()};
+  Dflash2Calibration d2_chain_cal_sampled_{Dflash2ChainPrior()};
+  /// The same when the last draft is the drafter's own choice (ending a
+  /// string, picking a value): observed over / estimated survivals, recent
+  /// cycles weighing most, since such guesses succeed or fail by context.
+  Dflash2ChainRatio d2_free_{}, d2_free_sampled_{};
   /// Sampled widths learn within the request only.
   void ResetSampledDraftPolicy() {
     d2_cal_sampled_ =
         Dflash2Calibration{model_->traits().dflash2_policy(), true};
     d2_rate_sampled_ = Dflash2Rate{d2_costs_};
+    d2_chain_cal_sampled_ = Dflash2Calibration{Dflash2ChainPrior()};
+    d2_free_sampled_ = Dflash2ChainRatio{};
+    // Whether the drafter guesses where a value ends depends on the request.
+    d2_free_ = Dflash2ChainRatio{};
   }
   [[nodiscard]] bool D2Enabled() const noexcept {
     return d2_.memory != nullptr;
