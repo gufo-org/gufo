@@ -377,6 +377,82 @@ bool IsPlainByteLevel(const json::Value& value) {
          IsFalse(value.find("use_regex"));
 }
 
+// Qwen3-Embedding's tokenizer.json wraps the byte-level stages in a
+// Sequence: the post-processor is [ByteLevel, TemplateProcessing], and a
+// decoder may be a one-stage Sequence. The engine never applies the template,
+// so only one that appends nothing but <|endoftext|> (single
+// [A, <|endoftext|>], pair [A, B, <|endoftext|>]) can be ignored; the caller
+// appends that token itself where the model needs it.
+bool IsSequenceId(const json::Value& entry, std::string_view want) {
+  if (!entry.is_object() || entry.size() != 1) {
+    return false;
+  }
+  const json::Value* sequence = entry.find("Sequence");
+  return sequence != nullptr && sequence->is_object() &&
+         sequence->member_str("id") == want;
+}
+
+bool IsEosSpecial(const json::Value& entry) {
+  if (!entry.is_object() || entry.size() != 1) {
+    return false;
+  }
+  const json::Value* special = entry.find("SpecialToken");
+  return special != nullptr && special->is_object() &&
+         special->member_str("id") == "<|endoftext|>";
+}
+
+bool IsInertTemplateProcessing(const json::Value& value) {
+  if (!HasType(value, "TemplateProcessing")) {
+    return false;
+  }
+  const json::Value* single = value.find("single");
+  const json::Value* pair = value.find("pair");
+  if (single == nullptr || !single->is_array() || single->size() != 2 ||
+      pair == nullptr || !pair->is_array() || pair->size() != 3) {
+    return false;
+  }
+  return IsSequenceId(single->items()[0], "A") &&
+         IsEosSpecial(single->items()[1]) &&
+         IsSequenceId(pair->items()[0], "A") &&
+         IsSequenceId(pair->items()[1], "B") && IsEosSpecial(pair->items()[2]);
+}
+
+// A decoder that is a plain ByteLevel, or a Sequence of exactly that one
+// stage. Two ByteLevel decoders would unescape twice.
+bool IsByteLevelDecoder(const json::Value& value) {
+  if (IsPlainByteLevel(value)) {
+    return true;
+  }
+  const json::Value* stages = value.find("decoders");
+  return HasType(value, "Sequence") && stages != nullptr &&
+         stages->is_array() && stages->size() == 1 &&
+         IsPlainByteLevel(stages->items()[0]);
+}
+
+// A post-processor that is a plain ByteLevel, or a Sequence of one plain
+// ByteLevel and at most one inert TemplateProcessing, in either order.
+bool IsByteLevelPostProcessor(const json::Value& value) {
+  if (IsPlainByteLevel(value)) {
+    return true;
+  }
+  const json::Value* stages = value.find("processors");
+  if (!HasType(value, "Sequence") || stages == nullptr || !stages->is_array()) {
+    return false;
+  }
+  int byte_level = 0;
+  int templates = 0;
+  for (const auto& stage : stages->items()) {
+    if (IsPlainByteLevel(stage)) {
+      ++byte_level;
+    } else if (IsInertTemplateProcessing(stage)) {
+      ++templates;
+    } else {
+      return false;
+    }
+  }
+  return byte_level == 1 && templates <= 1;
+}
+
 // Only the NFC normalization with the Qwen3.5 or Qwen3 split, and Qwen4's
 // pipeline (no normalization, the Qwen3.5 split, ignore_merges), are
 // implemented; any other would encode differently from the reference
@@ -420,8 +496,8 @@ std::optional<std::string> UnsupportedTokenizerJsonPipeline(
   if (!IsPlainByteLevel(stages->items()[1])) {
     return "tokenizer.json pre-tokenizer does not end in plain byte level";
   }
-  if (!IsNullOr(root.find("decoder"), IsPlainByteLevel) ||
-      !IsNullOr(root.find("post_processor"), IsPlainByteLevel)) {
+  if (!IsNullOr(root.find("decoder"), IsByteLevelDecoder) ||
+      !IsNullOr(root.find("post_processor"), IsByteLevelPostProcessor)) {
     return "tokenizer.json decoder or post-processor is not byte level";
   }
   const auto empty_string = [](const json::Value& v) {
