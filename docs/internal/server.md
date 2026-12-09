@@ -1739,7 +1739,8 @@ and request options. A field the route does not know returns 400
 `unsupported_parameter`; both name the field in `param`. Missing required
 fields, bad types and values, an undeclared route for the model (`param`
 `model`), undecodable media and the runner's `ValidateRequest` also answer 400
-before any job is queued. An unknown `model` returns 404 `model_not_found`; a
+before any job is queued; when an exact duration is taken from a video, the
+job checks it, and asks `ValidateRequest` again, once the video is decoded. An unknown `model` returns 404 `model_not_found`; a
 route of another capability returns 503 `media_service_unavailable`.
 
 **Jobs** run one at a time on a worker thread, behind a queue of 4 (429
@@ -1756,7 +1757,8 @@ its files; a running FFmpeg step finishes before they go. `Prefer: wait` (24
 hours) or `wait=N` (seconds, at most 24 hours) holds the `POST` until the job
 ends and returns the content with `Preference-Applied: wait`, 400 when the job
 found its input invalid (`invalid_input`: an unreadable or oversized video, a
-target rate not above the source), 500 for other failures, 409
+target rate not above the source or above 240 fps, a duration taken from the
+video that the model refuses), 500 for other failures, 409
 `job_cancelled` when it was cancelled, or the job object with 202 when the
 wait expires. Content downloads stream from the job file.
 
@@ -1769,10 +1771,10 @@ the published result; staged inputs and raw frames go at once.
 Videos are decoded with `ffprobe` and `ffmpeg` from `PATH` into raw RGBA files
 of at most 3,600 frames, 3840x2160 pixels per frame and 2^31 pixels in all,
 at 0.1 to 1,000 fps, resampled to a constant rate (a variable-rate source to
-the average rate its container reports), and encoded the same way; the runner sees one frame or
-one frame pair at a time, except an audio runner, which receives the whole
-decoded clip, at most 2^28 pixels, at the rate and size its capabilities ask
-for. A `duration`, given or taken from the video, is at most the model's
+the average rate its container reports), and encoded the same way; the runner
+sees one frame or one frame pair at a time, except an audio runner, which
+receives the whole decoded clip, at most 2^28 pixels, at the rate and size its
+capabilities ask for. A `duration`, given or taken from the video, is at most the model's
 `max_seconds` and never above an hour.
 
 ## Reranking
