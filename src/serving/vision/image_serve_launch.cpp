@@ -56,7 +56,7 @@ std::optional<ServeResult> LaunchImageServer(ServeLaunchContext& context,
                              ? "Qwen-Image-2.1"
                              : provider->id)
                       : names.front(),
-        ModelAliases(names), config.loras);
+        ModelAliases(names), config.loras, config.steps_default);
   } catch (const std::exception& error) {
     std::cerr << "Error loading image model " << provider->id << ": "
               << error.what() << '\n';

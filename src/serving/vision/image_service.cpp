@@ -179,10 +179,11 @@ std::shared_ptr<ext::ImageRunner> CreateImageRunner(
 ImageService::ImageService(std::shared_ptr<ext::ImageRunner> runner,
                            std::string model_id,
                            std::vector<std::string> model_aliases,
-                           ImageLoraOptions loras)
+                           ImageLoraOptions loras, int steps_default)
     : model_id_(std::move(model_id)),
       model_aliases_(std::move(model_aliases)),
       loras_(std::move(loras)),
+      steps_default_(steps_default),
       model_(std::move(runner)) {
   if (model_id_.empty())
     throw std::invalid_argument("image model ID must not be empty");
@@ -489,7 +490,8 @@ std::variant<DecodedImageRequest, ImageRequestRejection> DecodeImageRequest(
   auto& generation = decoder.request;
   generation.width = options.width;
   generation.height = options.height;
-  generation.steps = options.steps;
+  generation.steps =
+      options.steps != 0 ? options.steps : service.steps_default();
   generation.strength = options.strength;
   if (options.has_guidance)
     generation.guidance_scale = static_cast<float>(options.guidance_scale);

@@ -767,7 +767,7 @@ processing defaults; `null` counts as omitted.
 | `prompt` | Required; empty answers `400 {"error": "prompt required"}`. `<lora:...>` tags stay literal text |
 | `negative_prompt` | Default `""`; forwarded |
 | `cfg_scale` | Forwarded as given (A1111 clients send 7), 0 to 100. Omitted uses the model default (1, unguided, for Qwen-Image-2.1 and Turbo, so a negative prompt alone has no effect) |
-| `steps` | 2 to 100; omitted uses the checkpoint default (40; Turbo accepts only 8) |
+| `steps` | 2 to 100; omitted uses `--steps-default`, else the checkpoint default (40; Turbo accepts only 8) |
 | `seed` | Integer; negative or omitted is random. Batch images use consecutive seeds |
 | `width`, `height` | Positive; multiples of 32, at most 4096 per side and 4.5 megapixels. `txt2img` default 1024 × 1024 |
 | `batch_size` | Image count, 1 to 10 (default 1). `n_iter` is ignored |
@@ -791,8 +791,9 @@ The response is `{"images": [base64 PNG, ...], "parameters": <request echo>,
 `all_prompts`, `all_negative_prompts`, `all_seeds` and `generation_info`
 (`seed`, `steps_run`, `loras`, `total_ms`). An omitted `cfg_scale` reports the
 scale the runner applied (`ImageMetrics::guidance_scale`), or `null` if the
-runner does not report it; an omitted `steps` is `null` below full strength,
-where the schedule length is not visible to the host.
+runner does not report it; an omitted `steps` reports `--steps-default` if
+set, else `null` below full strength, where the schedule length is not visible
+to the host.
 
 `lora` follows sd.cpp: `[{"path": ..., "multiplier": 1, "is_high_noise":
 false}]`, where `path` is a `path` from `GET /sdapi/v1/loras`. An array

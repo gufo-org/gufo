@@ -78,6 +78,10 @@ def main():
     for spec in ("x", "x:", ":1", "x:1y"):
         check(["serve", "image", "--model", "x", "--lora-default", spec], 2,
               "--lora-default expects NAME:SCALE")
+    assert "--steps-default <N>" in text
+    for steps in ("1", "101", "x"):
+        check(["serve", "image", "--model", "x", "--steps-default", steps], 2,
+              "--steps-default must be an integer from 2 to 100")
     # Adapter names and defaults are usage errors, checked before any file
     # is opened.
     check(["serve", "image", "--model", "/missing", "--lora", "a b=/x"], 2,
