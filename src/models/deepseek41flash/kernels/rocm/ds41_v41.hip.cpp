@@ -1803,8 +1803,15 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
       b.u[1] = swap ? lo : hi;
       c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b.f, c);
     }
-    if (token < n) {
-      const float wh = w[(uint64_t)token * heads + h] * w_scale;
+    // The accumulation must stay warp-uniform: the wmma builtin above is a
+    // warp-collective operation, and guarding this block with `token < n` lets
+    // the compiler sink the WMMA loop into a divergent branch. Lanes of a
+    // partial tile then execute the collective with a subset of the wave and
+    // produce garbage for every component beyond the first. Fold the bound
+    // into the weight instead.
+    {
+      const float wh =
+          (token < n) ? w[(uint64_t)token * heads + h] * w_scale : 0.0f;
 #pragma unroll
       for (uint32_t e = 0; e < 8; e++)
         acc[e] += fmaxf(c[e], 0.0f) * wh;
