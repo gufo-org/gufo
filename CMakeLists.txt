@@ -132,17 +132,30 @@ endif()
 
 # CPU-only builds exist for host checks; production targets RDNA 3.5 APUs.
 # gfx1151 is Strix Halo (Radeon 8060S/8050S), gfx1150 is Strix Point
-# (Radeon 890M). Both are Wave32 and share the instruction set, so the same
-# kernels serve either part; only the CU count and memory bandwidth differ.
+# (Radeon 890M). Both are Wave32 with the same instructions, but gfx1151 has
+# 1536 VGPRs per SIMD and gfx1150 1024, so each part needs its own code
+# object. A list of both builds one binary that runs on either: the HIP
+# runtime loads the code object of the GPU it finds.
 option(ENGINE_ENABLE_HIP "Build the RDNA 3.5 HIP backend" ON)
 include(cmake/GufoExtensionDiscovery.cmake)
 gufo_discover_extensions()
 set(CMAKE_HIP_ARCHITECTURES gfx1151 CACHE STRING
-  "HIP architecture: gfx1151 (Strix Halo) or gfx1150 (Strix Point)")
-if (ENGINE_ENABLE_HIP AND NOT CMAKE_HIP_ARCHITECTURES MATCHES "^gfx115[01]$")
-  message(FATAL_ERROR
-    "Gufo kernels require CMAKE_HIP_ARCHITECTURES=gfx1151 (Strix Halo) or "
-    "gfx1150 (Strix Point); got '${CMAKE_HIP_ARCHITECTURES}'")
+  "HIP architectures: gfx1151 (Strix Halo), gfx1150 (Strix Point), or both")
+if (ENGINE_ENABLE_HIP)
+  set(gufo_hip_architectures_ok TRUE)
+  if (CMAKE_HIP_ARCHITECTURES STREQUAL "")
+    set(gufo_hip_architectures_ok FALSE)
+  endif()
+  foreach(gufo_hip_architecture IN LISTS CMAKE_HIP_ARCHITECTURES)
+    if (NOT gufo_hip_architecture MATCHES "^gfx115[01]$")
+      set(gufo_hip_architectures_ok FALSE)
+    endif()
+  endforeach()
+  if (NOT gufo_hip_architectures_ok)
+    message(FATAL_ERROR
+      "Gufo kernels require CMAKE_HIP_ARCHITECTURES to list gfx1151 (Strix "
+      "Halo), gfx1150 (Strix Point) or both; got '${CMAKE_HIP_ARCHITECTURES}'")
+  endif()
 endif()
 # Standard ROCm installations; custom prefixes use CMAKE_PREFIX_PATH. As a
 # system prefix /opt/rocm is searched after CMAKE_PREFIX_PATH in the
@@ -2261,7 +2274,7 @@ endfunction()
     add_test(NAME minimax_h3_video_vae_encoder_real
       COMMAND minimax_h3_video_vae_encoder_hip_test)
     set_tests_properties(minimax_h3_video_vae_encoder_real PROPERTIES
-      LABELS "gpu;hip;gfx1151;minimax-h3;video;vae;encoder;quality;external-model;slow"
+      LABELS "gpu;hip;rdna35;minimax-h3;video;vae;encoder;quality;external-model;slow"
       SKIP_RETURN_CODE 77)
 
     add_executable(minimax_h3_vision_tower_hip_test
@@ -2274,7 +2287,7 @@ endfunction()
     add_test(NAME minimax_h3_vision_tower_real
       COMMAND minimax_h3_vision_tower_hip_test)
     set_tests_properties(minimax_h3_vision_tower_real PROPERTIES
-      LABELS "gpu;hip;gfx1151;minimax-h3;vision;tower;quality;external-model;slow"
+      LABELS "gpu;hip;rdna35;minimax-h3;vision;tower;quality;external-model;slow"
       SKIP_RETURN_CODE 77)
 
     add_executable(minimax_h3_audio_vae_hip_test

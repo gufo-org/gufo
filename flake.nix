@@ -1,5 +1,5 @@
 {
-  description = "gufo - Gufo Engine for AMD Strix Halo (gfx1151 GPU)";
+  description = "gufo - Gufo Engine for AMD RDNA 3.5 APUs (gfx1151 Strix Halo, gfx1150 Strix Point)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -7,7 +7,8 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # ROCm 10.1.0 / HIP Clang 24, with gfx1151 binaries on gufo.cachix.org.
+    # ROCm 10.1.0 / HIP Clang 24. gufo.cachix.org serves the math libraries
+    # for the targets the package builds (gfx1150 and gfx1151).
     nixpkgs-rocm10.url = "github:gufo-org/nixpkgs/1a6ba8bc6f744f7a843d025e46bc9911b4b6c37d";
     # Reference ASR/TTS runtime for benchmark comparisons; exposes a
     # ROCm gfx1151 package tuned for Strix Halo.
@@ -55,12 +56,24 @@
         pkgs.${system}.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml
       );
 
+      # The package runs on both RDNA 3.5 parts: Gufo's kernels and the ROCm
+      # math libraries carry gfx1150 (Strix Point) and gfx1151 (Strix Halo)
+      # code objects, and the HIP runtime loads those of the GPU it finds.
+      # Each part's code is compiled exactly as a single-target build would.
+      gpuTargets = [ "gfx1150" "gfx1151" ];
+      rocmRdna35 = forAllSystems (
+        system:
+        pkgs.${system}.rocmPackages.overrideScope (
+          _final: prev: { clr = prev.clr.override { localGpuTargets = gpuTargets; }; }
+        )
+      );
+
       gufoPackages = forAllSystems (
         system:
         pkgs.${system}.callPackage ./.devops/nix/scope.nix {
-          inherit revision;
+          inherit revision gpuTargets;
           rustToolchain = rustToolchains.${system};
-          rocmPackages = pkgs.${system}.rocmPackages.gfx1151;
+          rocmPackages = rocmRdna35.${system};
         }
       );
 

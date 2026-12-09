@@ -7,4 +7,9 @@ let
   selected = builtins.filter (label: label != "") (
     builtins.filter builtins.isString (builtins.split "," labels));
 in
-package.override { ctestLabels = selected; }
+# Devlab's GPU runners are gfx1151, so the checked build carries only that
+# target's code; the release package carries both RDNA 3.5 parts.
+package.override {
+  ctestLabels = selected;
+  gpuTargets = [ "gfx1151" ];
+}
