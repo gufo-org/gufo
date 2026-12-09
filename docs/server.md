@@ -157,8 +157,8 @@ fields and limits are on the [MiniMax H3](models/minimax-h3.md) page.
 | `gufo serve object-generation` | `POST /v1/3d/generations` | Experimental |
 
 **Experimental** routes serve extension models and may change in any release. All but image
-upscaling create [jobs](#videos) under the route's path that a restart drops; `Prefer: wait`
-returns the result at once. `GET /v1/models` lists each model's fields; others return 400 ([reference](internal/server.md#experimental-media-routes)).
+upscaling create [jobs](#videos) that a restart drops; `Prefer: wait` holds the request until the
+job ends. `GET /v1/models` lists the fields each model accepts, and any other field is 400 ([reference](internal/server.md#experimental-media-routes)).
 
 ## Model names
 

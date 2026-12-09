@@ -1759,15 +1759,19 @@ target rate not above the source), 500 for other failures, 409
 wait expires. Content downloads stream from the job file.
 
 Job files live under `--root` (default `media-jobs` in the working directory)
-and expire `--ttl` seconds (default 3600, 1 to one year) after the job ends. Startup removes
-job directories a previous process left, so jobs don't survive a restart.
+and expire `--ttl` seconds (default 3600, 1 to one year) after the job ends.
+Startup removes job directories a previous process left, so jobs don't survive
+a restart, and a server refuses to start on a root another live server holds:
+give each server its own `--root`. When a job ends, its directory keeps only
+the published result; staged inputs and raw frames go at once.
 Videos are decoded with `ffprobe` and `ffmpeg` from `PATH` into raw RGBA files
 of at most 3,600 frames, 3840x2160 pixels per frame and 2^31 pixels in all,
-at 0.1 to 1,000 fps, and encoded the same way; the runner sees one frame or
+at 0.1 to 1,000 fps, resampled to a constant rate (a variable-rate source to
+its average rate), and encoded the same way; the runner sees one frame or
 one frame pair at a time, except an audio runner, which receives the whole
 decoded clip, at most 2^28 pixels, at the rate and size its capabilities ask
-for. A `duration` is at most the model's `max_seconds` and never above an
-hour.
+for. A `duration`, given or taken from the video, is at most the model's
+`max_seconds` and never above an hour.
 
 ## Reranking
 
