@@ -61,7 +61,7 @@ struct TtsServiceOptions {
   /// them); requests then skip the service's one-at-a-time gate.
   bool concurrent{false};
   /// Whether the runner honors `SynthesisRequest::next_text` for live
-  /// dual-track text-to-audio streaming.
+  /// dual-track text-to-audio streaming. Used only with `concurrent`.
   bool supports_text_streaming{false};
 };
 

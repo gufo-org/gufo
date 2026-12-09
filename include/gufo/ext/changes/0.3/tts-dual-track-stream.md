@@ -6,10 +6,12 @@ Additive (`src/ext/tts.hpp`):
   at most the given time and returns a `TtsTextInput`: `kText` with the next
   UTF-8 chunk, `kWaiting` when none arrived, `kEnd` once the text is
   complete, or `kCancelled` to stop generation. `SynthesisRequest::text`
-  holds the text known at the start.
+  holds the text known at the start. Only the thread running `Synthesize`
+  calls it, never after `Synthesize` returns.
 - `TtsRunner::SupportsTextStreaming()` reports whether a runner honors
-  `next_text` (default `false`). Callers set `next_text` only for such
-  runners.
+  `next_text` (default `false`). The service sets `next_text` only for such
+  runners that are also `Concurrent()`, since a serialized runner would hold
+  every other request while it waits for text.
 - `TtsTextInput` is a new enum.
 
 Both new `SynthesisRequest` and `TtsRunner` members are appended after the

@@ -217,7 +217,9 @@ const ext::TtsConditioningCapabilities& TtsService::conditioning()
 }
 
 bool TtsService::supports_text_streaming() const noexcept {
-  return impl_->options.supports_text_streaming;
+  // A live request waits for text inside Synthesize; behind the
+  // one-at-a-time gate that wait would hold every other request.
+  return impl_->options.supports_text_streaming && impl_->options.concurrent;
 }
 
 bool TtsService::Synthesize(const ext::SynthesisRequest& request,
