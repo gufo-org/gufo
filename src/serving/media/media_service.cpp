@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -9,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "src/formats/json/cpp/json.hpp"
@@ -414,7 +416,15 @@ ext::ImageBuffer UpscaleImage(MediaService& service,
   auto& runner = *service.frames();
   ext::ImageBuffer output;
   std::string error;
-  const std::lock_guard lock(service.runner_mutex());
+  // A video job holds the runner for its whole clip. Wait for it, but stop
+  // when the client goes away or the server stops, so a waiting request
+  // never holds a connection or shutdown for the rest of that job.
+  std::unique_lock lock(service.runner_mutex(), std::defer_lock);
+  while (!lock.try_lock()) {
+    if (is_cancelled && is_cancelled())
+      throw std::runtime_error("the request was cancelled");
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
   if (!runner.Prepare(input.width, input.height, options, &error) ||
       !runner.Upscale(input, factor, options, is_cancelled, &output, &error))
     throw std::runtime_error(error.empty() ? "upscaling failed" : error);

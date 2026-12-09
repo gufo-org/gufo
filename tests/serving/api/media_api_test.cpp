@@ -1072,6 +1072,28 @@ void TestImageUpscale() {
               "audio route on a frame model");
 }
 
+void TestImageUpscaleWaitIsCancellable() {
+  // A video job holds the runner for its whole clip; an image request waiting
+  // behind it must still end when its client goes away or the server stops.
+  auto fixture = MakeFrames("image-wait");
+  auto& service = *fixture.service;
+  ImageBuffer input{
+      .width = 2, .height = 2, .rgba = std::vector<std::uint8_t>(16)};
+  const std::unique_lock held(service.runner_mutex());
+  auto finished = std::make_shared<std::atomic<bool>>(false);
+  std::thread([&service, input, finished] {
+    try {
+      (void)gufo::server::UpscaleImage(service, input, 2, {},
+                                       [] { return true; });
+    } catch (const std::runtime_error&) {
+    }
+    finished->store(true);
+  }).detach();
+  for (int i = 0; i < 400 && !finished->load(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  Check(finished->load(), "a cancelled image request stops waiting");
+}
+
 void TestVideoUpscaleAndInterpolate() {
   auto fixture = MakeFrames("video");
   auto& service = *fixture.service;
@@ -1249,6 +1271,7 @@ int main() {
   TestFailure();
   TestFoley();
   TestImageUpscale();
+  TestImageUpscaleWaitIsCancellable();
   TestVideoUpscaleAndInterpolate();
   TestObjects();
   for (const auto& root : g_roots) {
