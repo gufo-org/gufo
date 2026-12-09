@@ -18,6 +18,9 @@ struct Fake {
     bodies: RefCell<Vec<String>>,
     dual_chunks: RefCell<Vec<String>>,
     dual_finished: Cell<usize>,
+    /// What the next live start and finish return (default `Ok`).
+    dual_start: RefCell<VecDeque<Call>>,
+    dual_finish: RefCell<VecDeque<Call>>,
     logs: RefCell<Vec<String>>,
     validation: RefCell<VecDeque<Call>>,
     outcomes: RefCell<VecDeque<Outcome>>,
@@ -90,7 +93,7 @@ impl Host for Fake {
     }
     fn dual_track_start(&self, body: &str) -> Call {
         self.bodies.borrow_mut().push(body.to_string());
-        Call::Ok
+        self.dual_start.borrow_mut().pop_front().unwrap_or(Call::Ok)
     }
     fn dual_track_push(&self, text: &str) -> Call {
         self.dual_chunks.borrow_mut().push(text.to_string());
@@ -99,7 +102,7 @@ impl Host for Fake {
     }
     fn dual_track_finish(&self) -> Call {
         self.dual_finished.set(self.dual_finished.get() + 1);
-        Call::Ok
+        self.dual_finish.borrow_mut().pop_front().unwrap_or(Call::Ok)
     }
 }
 
@@ -348,4 +351,28 @@ fn unsplit_streamed_audio_starts_at_the_first_word() {
         assert!(host.dual_chunks.borrow().is_empty());
         assert_eq!(host.dual_finished.get(), 0);
     }
+}
+
+#[test]
+fn failed_live_utterance_reports_only_the_error() {
+    const UNSPLIT: &[u8] =
+        br#"{"type":"session.config","response_format":"pcm","stream_audio":true}"#;
+    // A refused start sends the error without audio.start.
+    let host = Fake::new();
+    host.dual_start.borrow_mut().push_back(Call::Failed("busy".into()));
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#), FAILED);
+    assert_eq!(host.take(), [error("busy")]);
+    assert!(host.dual_chunks.borrow().is_empty());
+
+    // A failed finish sends the error instead of audio.done.
+    let host = Fake::new();
+    host.dual_finish.borrow_mut().push_back(Call::Failed("stalled".into()));
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#), KEEP_READING);
+    assert_eq!(host.take(), [start(0, "", "pcm"), "<pcm>".into()]);
+    assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), FAILED);
+    assert_eq!(host.take(), [error("stalled")]);
 }

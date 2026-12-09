@@ -1924,8 +1924,19 @@ void LiveTextStreams() {
     client.Text(R"({"type":"input.done"})");
     client.Event("audio.done");
     client.Event("session.done");
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      assert(spoken == "Hello world");
+    }
+    // A second live utterance on the same socket starts a new synthesis.
+    client.Text(R"({"type":"input.text","text":"Again "})");
+    assert(client.Event("audio.start").member_size("utterance_index") == 1);
+    assert(client.Receive().first == 2);
+    client.Text(R"({"type":"input.done"})");
+    client.Event("audio.done");
+    assert(client.Event("session.done").member_size("total_sentences") == 1);
     std::lock_guard<std::mutex> lock(mutex);
-    assert(spoken == "Hello world");
+    assert(spoken == "Again ");
   }
   {
     Client client(server.port(), "/v1/audio/speech/stream");
