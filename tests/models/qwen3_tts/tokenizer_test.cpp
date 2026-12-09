@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
   // Live text: pieces cut at StableTextPrefix, the first encoded inside the
   // assistant prompt and the rest alone (as the runtime does), must give the
   // prompt of the whole text wherever the arriving chunks split it.
-  constexpr std::array<std::string_view, 17> kLive = {
+  constexpr std::array<std::string_view, 19> kLive = {
       kText,
       "Wait.\n\nThen go.\r\nNow: 3.14, $5.00 -- done!\n",
       "Tabs\tand  double  spaces,\t\tand trailing   ",
@@ -89,6 +89,8 @@ int main(int argc, char** argv) {
       "x",
       "a\n b\n\tc. d!\n\ne",
       "\u4f60\u597d\n\u4e16\u754c\r\n42\n\n7\u3002x\n",
+      "\u0928\u092e\u0938\u094d\u0924\u0947\n\u0915\u0948\u0938\u0947",
+      "\u00b2\nx \u2163\ny",
       "Numbers 12345 and 1,000,000 and 0.5",
       "ends with punctuation.\n",
       "\u0928\u092e\u0938\u094d\u0924\u0947\u0964 \u0915\u0948\u0938\u0947",
