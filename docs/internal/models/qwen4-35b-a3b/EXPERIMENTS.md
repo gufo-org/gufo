@@ -1,9 +1,12 @@
 # Qwen4 35B-A3B experiments
 
-As of December 8, 2026.
+As of December 9, 2026.
 
 | Change | Outcome |
 | --- | --- |
+| DFlash2 sampled prior measured at the default sampling (temperature 1, top-k 20, top-p 0.95), December 9 | **Retained**: the former prior, measured at temperature 0.7 and top-p 0.8, said 0.34 where 0.50–0.72 of drafts are kept and 0.79 in the last bin (91% kept), so sampled widths stayed too short. 12 evaluation prompts × 3 seeds × 768 tokens, alternating builds: C1 decode 101.3 → 109.3 tok/s (+7.9%, 32 of 36 requests faster), C4 173.7 → 174.5 tok/s. Greedy is unchanged: only sampled widths read this prior. |
+| DFlash2 sampled proposals at half the request's temperature | Rejected: exact, and +6.8% on Qwen4, but only because sharper proposals hid the miscalibrated prior; Flash-Next −4.0%. With the prior fixed, it brings nothing. Identical-row replay: +1.0% expected tokens per cycle. |
+| Loom's Gumbel-coupled MTP proposals (loom-skills#2220) | Rejected: Gufo verifies sampled drafts by rejection sampling, already the maximal coupling. Identical-row replay of 2,342 MTP cycles: −0.6% to −1.3% tokens per cycle at alpha 0.4–1.2; tempering or retruncating the MTP proposal ±0.1%; two drafts at the first position +2.0% for one more verify row. |
 | WMMA causal attention for 16 heads (packed sparse rows: 4 queries × 8 heads) | pp2048 +10%, +18% at d8192 |
 | Fused attention, SSM+conv, HC down and HC mix prefill GEMMs at Qwen4 widths | pp +7% |
 | Q5_K in the 128-row routed down kernel (layers 0–15 left MMQ) | pp +15%; KL to F32 0.0348 → 0.0289 |
