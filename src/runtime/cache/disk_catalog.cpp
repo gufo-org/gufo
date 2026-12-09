@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "src/runtime/cache/token_trie.hpp"
 
@@ -272,7 +273,15 @@ struct DiskCatalog::Impl {
   };
   struct Bucket {
     ResourceCharge metadata;
-    std::map<std::uint64_t, ResourceCharge> checkpoints;
+    // The referencing checkpoints, sorted. Flat arrays instead of a tree: the
+    // bucket is probed and changed once per reference during recovery,
+    // publication and every retirement, and a node per reference made each
+    // of those an allocation and a cache miss.
+    std::vector<std::uint64_t> checkpoints;
+    // One admission per reference, in no order: every one is kReferenceBytes
+    // of metadata, so releasing any of them releases the same charge, and
+    // removing a reference pops the last instead of shifting the rest.
+    std::vector<ResourceCharge> charges;
     // Payload bytes of the file, recorded with the first reference. The
     // store's shared-geometry rule pins every reference's declared bytes
     // across manifests, and recovery compares a declared size against the
@@ -301,8 +310,10 @@ struct DiskCatalog::Impl {
       sizeof(decltype(lru)::value_type) + 128;
   static constexpr std::size_t kBucketBytes =
       sizeof(decltype(reverse)::value_type) + 64;
+  // The admission per reference keeps the value it had when each reference
+  // was a std::map node of an id and its charge, plus 64 bytes of overhead.
   static constexpr std::size_t kReferenceBytes =
-      sizeof(decltype(Bucket::checkpoints)::value_type) + 64;
+      sizeof(std::pair<const std::uint64_t, ResourceCharge>) + 64;
   Impl(ResourceLedger& resources, DiskStore& disk, PrefixIndex& prefixes,
        ResourceReservation reservation, std::uint64_t turnover,
        std::size_t allowance)
@@ -377,17 +388,19 @@ struct DiskCatalog::Impl {
       metadata_bytes += kBucketBytes;
     }
     auto& references = bucket->second.checkpoints;
-    if (references.contains(id))
+    auto& charges = bucket->second.charges;
+    const auto position = std::ranges::lower_bound(references, id);
+    if (position != references.end() && *position == id)
       return;
     // A bucket left empty by a failure here is released by the caller's
     // Erase, which RemoveDependency handles for a missing reference.
     auto admission =
         ledger->Reserve(ResourceCategory::kMetadata, kReferenceBytes);
-    auto reference = references.emplace(id, ResourceCharge{}).first;
+    charges.push_back(admission.Convert());
     try {
-      reference->second = admission.Convert();
+      references.insert(position, id);
     } catch (...) {
-      references.erase(reference);
+      charges.pop_back();
       throw;
     }
     metadata_bytes += kReferenceBytes;
@@ -396,9 +409,8 @@ struct DiskCatalog::Impl {
       sole.bytes = payload_bytes;
       records.at(id).unique_bytes += payload_bytes;
     } else if (sole.checkpoints.size() == 2) {
-      const auto first = sole.checkpoints.begin()->first;
-      const auto other =
-          first == id ? std::next(sole.checkpoints.begin())->first : first;
+      const auto first = sole.checkpoints.front();
+      const auto other = first == id ? sole.checkpoints.back() : first;
       records.at(other).unique_bytes -= sole.bytes;
     }
   }
@@ -407,16 +419,18 @@ struct DiskCatalog::Impl {
     if (bucket == reverse.end())
       return;
     auto& references = bucket->second.checkpoints;
-    if (auto it = references.find(id); it != references.end()) {
+    auto& charges = bucket->second.charges;
+    if (auto it = std::ranges::lower_bound(references, id);
+        it != references.end() && *it == id) {
       const auto was = references.size();
-      auto charge = std::move(it->second);
-      auto node = references.extract(it);
+      auto charge = std::move(charges.back());
+      charges.pop_back();
+      references.erase(it);
       metadata_bytes -= kReferenceBytes;
       if (was == 1)
         records.at(id).unique_bytes -= bucket->second.bytes;
       else if (was == 2)
-        records.at(references.begin()->first).unique_bytes +=
-            bucket->second.bytes;
+        records.at(references.front()).unique_bytes += bucket->second.bytes;
     }
     if (references.empty()) {
       auto charge = std::move(bucket->second.metadata);
@@ -938,9 +952,8 @@ void DiskCatalog::Invalidate(bool private_file, DiskFileId file) {
   auto it = impl_->reverse.find({private_file, file});
   if (it == impl_->reverse.end())
     return;
-  for (const auto& [id, charge] : it->second.checkpoints) {
-    (void)charge;
-    auto& record = impl_->records.at(id);
+  for (const auto checkpoint : it->second.checkpoints) {
+    auto& record = impl_->records.at(checkpoint);
     record.invalid = true;
     const auto& description = *record.description;
     impl_->store->Invalidate(description.Manifest().checkpoint,
