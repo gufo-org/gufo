@@ -256,10 +256,16 @@ struct MediaJobStore::Impl {
         error = "unknown failure";
       }
       work = {};
-      RemoveScratch(job->directory,
-                    ok && !job->cancel.load()
-                        ? context.published()
-                        : std::map<std::string, std::string, std::less<>>{});
+      // Nothing may escape the worker thread: it would terminate the server.
+      try {
+        static const std::map<std::string, std::string, std::less<>> kNone;
+        RemoveScratch(job->directory,
+                      ok && !job->cancel.load() ? context.published() : kNone);
+      } catch (const std::exception& exception) {
+        Logger::Warn("media", "job=" + job->snapshot.id +
+                                  " event=scratch_cleanup_failed error=" +
+                                  exception.what());
+      }
       lock.lock();
       if (job->deleted) {
         RemoveDirectory(job->directory);
@@ -291,11 +297,17 @@ MediaJobStore::MediaJobStore(MediaJobStoreOptions options)
   std::error_code error;
   // Jobs are not recovered across restarts: remove what an earlier process
   // left, and only directories this store marked.
-  for (const auto& entry :
-       std::filesystem::directory_iterator(impl_->options.root, error)) {
-    if (entry.is_directory() && std::filesystem::exists(entry.path() / kMarker))
-      RemoveDirectory(entry.path());
+  // One unreadable entry must not fail startup: use the error_code forms.
+  std::vector<std::filesystem::path> stale;
+  for (std::filesystem::directory_iterator it(impl_->options.root, error), end;
+       !error && it != end; it.increment(error)) {
+    std::error_code probe;
+    if (it->is_directory(probe) &&
+        std::filesystem::exists(it->path() / kMarker, probe))
+      stale.push_back(it->path());
   }
+  for (const auto& path : stale)
+    RemoveDirectory(path);
   impl_->worker = std::thread([impl = impl_.get()] { impl->Run(); });
 }
 

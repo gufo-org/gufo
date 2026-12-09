@@ -619,6 +619,25 @@ void TestRootLock() {
             second.initialization_error());
 }
 
+void TestUnreadableRootEntry() {
+  // An entry the server cannot look into is left alone, not a startup error.
+  const auto root = TempRoot("root-unreadable");
+  std::filesystem::create_directories(root / "locked");
+  std::filesystem::permissions(root / "locked", std::filesystem::perms::none);
+  bool ready = false;
+  std::string message;
+  try {
+    gufo::server::MediaJobStore store({.root = root});
+    ready = store.ready();
+    message = store.initialization_error();
+  } catch (const std::exception& exception) {
+    message = exception.what();
+  }
+  std::filesystem::permissions(root / "locked",
+                               std::filesystem::perms::owner_all);
+  Check(ready, "a store starts beside an unreadable entry: " + message);
+}
+
 void TestMusicModelJson() {
   auto fixture = MakeAudio(MusicCapabilities(), "model-json");
   auto& service = *fixture.service;
@@ -1298,6 +1317,7 @@ int main() {
   TestSchedule();
   TestPaths();
   TestRootLock();
+  TestUnreadableRootEntry();
   TestMusicModelJson();
   TestMusicMapping();
   TestMusicPlanOnlyAndScore();
