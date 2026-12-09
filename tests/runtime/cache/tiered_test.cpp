@@ -1248,6 +1248,32 @@ void CatalogMetadataRanksFreshDeepPublicationsLikeRestored() {
   catalog.Touch({4});
   assert(tier(4) == 2);
 }
+void CatalogMetadataFreshProtectionEndsAfterOneTurnover() {
+  // Fresh protection lasts as long as reuse does: one disk turnover of
+  // admitted payload after the publication. A conversation left longer
+  // ranks like one restored before the turnover.
+  MetadataStore s(1 << 24);
+  // Each publication admits 32 unique payload bytes.
+  DiskCatalog catalog(s.ledger, s.disk, s.index, 2 * 32);
+  const auto tier = [&](std::uint64_t id) {
+    for (const auto& record : catalog.RankForTesting())
+      if (record.id == id)
+        return record.order[0];
+    assert(false);
+    return std::uint64_t{};
+  };
+  std::vector<Token> deep(9000);
+  std::iota(deep.begin(), deep.end(), 7);
+  s.Publish(1, deep, 1);
+  s.Track(catalog, 1);
+  assert(tier(1) == 2);
+  for (std::uint64_t id = 2; id <= 3; ++id) {
+    const std::vector<Token> other(16, static_cast<Token>(id));
+    s.Publish(id, other, id);
+    s.Track(catalog, id);
+    assert(tier(1) == (id == 2 ? 2U : 1U));
+  }
+}
 void MetadataAllowancePassFailures() {
   MetadataStore s(1 << 24);
   const auto allowance = PublishConversations(s, 4);
@@ -1730,8 +1756,9 @@ std::vector<DiskCatalogRankForTesting> OracleRank(
     const bool superseded = manifest.purpose == CheckpointPurpose::kGenerated &&
                             !fork && newer >= 3;
     const bool shared = fork || (covered && !rooted);
-    const bool fresh =
-        deep && !record.reused_at && (learned || fresh_deep < 3);
+    const bool fresh = deep && !record.reused_at &&
+                       admitted - record.admitted < turnover &&
+                       (learned || fresh_deep < 3);
     record.order = {
         superseded ? 0U
         : reused   ? 2U
@@ -2611,6 +2638,7 @@ int main(int argc, char** argv) {
   MetadataAllowanceEvictsInsteadOfFillingTheLedger();
   MetadataAllowanceKeepsTheNewPublication();
   CatalogMetadataRanksFreshDeepPublicationsLikeRestored();
+  CatalogMetadataFreshProtectionEndsAfterOneTurnover();
   MetadataAllowancePassFailures();
   StartupFitsRecoveredMetadata();
   CatalogTrackRequiresTokens();

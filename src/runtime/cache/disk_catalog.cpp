@@ -257,6 +257,9 @@ struct DiskCatalog::Impl {
     std::size_t branch{};
     // Admission tick; startup discovery uses the persisted last use.
     std::uint64_t published{};
+    // admitted_bytes once this record's own payload was admitted; startup
+    // uses the byte clock the store last flushed for it.
+    std::uint64_t admitted{};
     // MetadataBytes share: store terms and this record's admission.
     std::size_t footprint{};
     // Payload bytes of the files this record references alone. Maintained
@@ -586,7 +589,10 @@ struct DiskCatalog::Impl {
     // retires covered prefixes before the conversation's leaf. Learned
     // branch points are exempt: they are the delete-resume points, rare by
     // publication, and losing one costs a full re-prefill.
+    // Like reuse, the protection lasts one disk turnover after admission:
+    // a conversation left past that ranks with one restored before it.
     const bool fresh = deep && !record.reused_at &&
+                       admitted_bytes - record.admitted < turnover_bytes &&
                        (learned || fresh_deep < kFreshProtectedPerBranch);
     // Superseded intermediates leave before any conversation's last frontier.
     // Within each conversation keep its leaves, then learned/shared forks.
@@ -870,6 +876,7 @@ void DiskCatalog::Track(CheckpointId id, const DiskEvictionVisitor& retired) {
                   {}, std::move(description), used, history.reused_at, false})
           .first;
   record->second.published = used;
+  record->second.admitted = history.admitted_bytes;
   record->second.tokens = record->second.description->TokenCount();
   record->second.footprint =
       StoreBytes(record->second.description->Manifest()) + Impl::kRecordBytes;
@@ -893,6 +900,7 @@ void DiskCatalog::Track(CheckpointId id, const DiskEvictionVisitor& retired) {
       if (bytes > UINT64_MAX - impl_->admitted_bytes)
         throw std::overflow_error("disk admission clock exhausted");
       impl_->admitted_bytes += bytes;
+      record->second.admitted = impl_->admitted_bytes;
       impl_->LendReuse(record->second);
       // Every surviving record must carry the newest byte clock at flush;
       // otherwise retiring the newest admission could revive old reuse on
@@ -1038,7 +1046,7 @@ std::vector<DiskCatalogRankForTesting> DiskCatalog::RecordsForTesting() const {
            "cached unique bytes diverged from recomputation");
     ranks.push_back({id, record.used, record.published, record.reused_at,
                      record.invalid, record.branch, record.eviction_order,
-                     recomputed});
+                     recomputed, record.admitted});
   }
   return ranks;
 }
