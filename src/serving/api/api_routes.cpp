@@ -155,29 +155,25 @@ bool IsTokenChar(char c) {
 
 // The header names a preflight asks for (`Access-Control-Request-Headers`,
 // every field joined), normalised to "a, b, c", or nullopt when the request
-// names none or any entry is not an RFC 9110 token. Browser SDKs add their
+// names none or any entry is not an RFC 9110 token. Empty list elements are
+// skipped, as RFC 9110 5.6.1.2 requires of a recipient. Browser SDKs add their
 // own headers (the OpenAI SDK sends `x-stainless-*`), so echoing the checked
 // names lets every such client through without a list to keep current; the
 // wildcard `*` would not do, because it never covers Authorization.
 std::optional<std::string> RequestedCorsHeaders(const HttpRequest& req) {
   std::string joined;
-  bool present = false;
   for (const auto& [name, value] : req.headers) {
     if (ToLower(name) == "access-control-request-headers") {
-      if (present)
-        joined += ',';
       joined += value;
-      present = true;
+      joined += ',';
     }
   }
-  if (!present)
-    return std::nullopt;
   std::string out;
   for (const auto part : std::views::split(joined, ',')) {
     std::string_view entry(part.begin(), part.end());
     const auto first = entry.find_first_not_of(" \t");
     if (first == std::string_view::npos)
-      return std::nullopt;
+      continue;
     entry = entry.substr(first, entry.find_last_not_of(" \t") - first + 1);
     if (!std::ranges::all_of(entry, IsTokenChar))
       return std::nullopt;
@@ -185,6 +181,8 @@ std::optional<std::string> RequestedCorsHeaders(const HttpRequest& req) {
       out += ", ";
     out += entry;
   }
+  if (out.empty())
+    return std::nullopt;
   return out;
 }
 

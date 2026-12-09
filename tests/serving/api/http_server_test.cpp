@@ -420,13 +420,23 @@ void TestCorsPreflight() {
     assert(HeaderField(response, "Access-Control-Allow-Methods").find("POST") !=
            std::string::npos);
   }
-  // Optional whitespace is trimmed.
+  // Optional whitespace is trimmed, and empty list elements are skipped.
   assert(HeaderField(preflight("/v1/models", " Content-Type ,\tX-Foo "),
                      "Access-Control-Allow-Headers") == "Content-Type, X-Foo");
-  // A malformed list falls back to the fixed list, and so does no list.
+  assert(HeaderField(preflight("/v1/models", ",authorization,,x-a, "),
+                     "Access-Control-Allow-Headers") == "authorization, x-a");
+  // Repeated fields form one list, in order.
+  const auto repeated = server.Send(
+      "OPTIONS /v1/models HTTP/1.1\r\nHost: x\r\n"
+      "Access-Control-Request-Headers: authorization\r\n"
+      "Access-Control-Request-Headers: x-a, x-b\r\n\r\n");
+  ExpectStatus(repeated, 204);
+  assert(HeaderField(repeated, "Access-Control-Allow-Headers") ==
+         "authorization, x-a, x-b");
+  // A malformed list falls back to the fixed list, and so does a list with no
+  // names or no list at all.
   for (const std::string_view bad :
-       {"authorization, bad header", "authorization,,x-a", "x-a, ", "x-a;b",
-        "\"x-a\""}) {
+       {"authorization, bad header", "x-a;b", "\"x-a\"", "x-\xc3\xa9", ", ,"}) {
     const auto response = preflight("/v1/models", bad);
     assert(HeaderField(response, "Access-Control-Allow-Headers") ==
            "Content-Type, Authorization, Range");
