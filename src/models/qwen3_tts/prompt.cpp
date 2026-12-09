@@ -212,9 +212,7 @@ bool BuildIclPrompt(const IclPromptInput& input, PromptOutput* output,
 
     std::vector<float> text(input.combined_text.begin(),
                             input.combined_text.end());
-    if (input.append_eos) {
-      AppendRows(&text, input.tts_eos);
-    }
+    AppendRows(&text, input.tts_eos);
     const std::size_t text_rows = text.size() / input.hidden_size;
     const std::size_t codec_rows =
         input.reference_codec.size() / input.hidden_size;
@@ -232,9 +230,7 @@ bool BuildIclPrompt(const IclPromptInput& input, PromptOutput* output,
         AppendAddedRow(&output->embeddings, input.tts_pad,
                        Row(input.reference_codec, row, input.hidden_size));
       }
-      if (input.append_eos) {
-        output->trailing_text = output->tts_pad;
-      }
+      output->trailing_text = output->tts_pad;
     }
     Finish(output, input.hidden_size);
     return true;
