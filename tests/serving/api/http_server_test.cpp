@@ -366,6 +366,99 @@ void TestLogLevelNames() {
   assert(LogLevelName(LogLevel::kError) == "error");
 }
 
+// #1737: browser OpenAI clients (the OpenAI JS SDK, ONLYOFFICE's AI plugin)
+// preflight with their own `x-stainless-*` headers. The preflight echoes the
+// requested names once each is a valid token, and keeps the fixed list
+// otherwise.
+void TestCorsPreflight() {
+  RunningServer server;
+  const auto preflight = [&](std::string_view path,
+                             std::string_view request_headers) {
+    std::string request = "OPTIONS " + std::string(path) +
+                          " HTTP/1.1\r\nHost: x\r\n"
+                          "Origin: onlyoffice://plugin\r\n"
+                          "Access-Control-Request-Method: POST\r\n";
+    if (!request_headers.empty()) {
+      request +=
+          "Access-Control-Request-Headers: " + std::string(request_headers) +
+          "\r\n";
+    }
+    const auto response = server.Send(request + "\r\n");
+    ExpectStatus(response, 204);
+    return response;
+  };
+  const auto allow_headers_count = [](const std::string& response) {
+    std::string head = response.substr(0, response.find("\r\n\r\n"));
+    for (char& c : head)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::size_t count = 0;
+    for (auto at = head.find("\r\naccess-control-allow-headers:");
+         at != std::string::npos;
+         at = head.find("\r\naccess-control-allow-headers:", at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+  constexpr std::string_view kStainless =
+      "authorization,x-stainless-arch,x-stainless-lang,x-stainless-os,"
+      "x-stainless-package-version,x-stainless-retry-count,x-stainless-"
+      "runtime,x-stainless-runtime-version";
+  constexpr std::string_view kEchoed =
+      "authorization, x-stainless-arch, x-stainless-lang, x-stainless-os, "
+      "x-stainless-package-version, x-stainless-retry-count, x-stainless-"
+      "runtime, x-stainless-runtime-version";
+  for (const std::string_view path :
+       {"/v1/models", "/v1/chat/completions", "/v1/completions",
+        "/v1/responses", "/v1/messages", "/v1/embeddings",
+        "/v1/audio/transcriptions", "/v1/audio/speech",
+        "/v1/images/generations", "/v1/files/abc/content"}) {
+    const auto response = preflight(path, kStainless);
+    assert(HeaderField(response, "Access-Control-Allow-Origin") == "*");
+    assert(HeaderField(response, "Access-Control-Allow-Headers") == kEchoed);
+    assert(allow_headers_count(response) == 1);
+    assert(HeaderField(response, "Vary") == "Access-Control-Request-Headers");
+    assert(HeaderField(response, "Access-Control-Allow-Methods").find("POST") !=
+           std::string::npos);
+  }
+  // Optional whitespace is trimmed, and empty list elements are skipped.
+  assert(HeaderField(preflight("/v1/models", " Content-Type ,\tX-Foo "),
+                     "Access-Control-Allow-Headers") == "Content-Type, X-Foo");
+  assert(HeaderField(preflight("/v1/models", ",authorization,,x-a, "),
+                     "Access-Control-Allow-Headers") == "authorization, x-a");
+  // Repeated fields form one list, in order.
+  const auto repeated = server.Send(
+      "OPTIONS /v1/models HTTP/1.1\r\nHost: x\r\n"
+      "Access-Control-Request-Headers: authorization\r\n"
+      "Access-Control-Request-Headers: x-a, x-b\r\n\r\n");
+  ExpectStatus(repeated, 204);
+  assert(HeaderField(repeated, "Access-Control-Allow-Headers") ==
+         "authorization, x-a, x-b");
+  // A malformed list falls back to the fixed list, and so does a list with no
+  // names or no list at all.
+  for (const std::string_view bad :
+       {"authorization, bad header", "x-a;b", "\"x-a\"", "x-\xc3\xa9", ", ,"}) {
+    const auto response = preflight("/v1/models", bad);
+    assert(HeaderField(response, "Access-Control-Allow-Headers") ==
+           "Content-Type, Authorization, Range");
+    assert(allow_headers_count(response) == 1);
+  }
+  const auto plain = preflight("/v1/models", "");
+  assert(HeaderField(plain, "Access-Control-Allow-Headers") ==
+         "Content-Type, Authorization, Range");
+  assert(HeaderField(plain, "Vary") == "Access-Control-Request-Headers");
+  // The actual requests still carry the allowed origin.
+  const auto models = server.Send(
+      "GET /v1/models HTTP/1.1\r\nOrigin: onlyoffice://plugin\r\n\r\n");
+  ExpectStatus(models, 200);
+  assert(HeaderField(models, "Access-Control-Allow-Origin") == "*");
+  assert(HeaderField(models, "Access-Control-Allow-Headers") ==
+         "Content-Type, Authorization, Range");
+  const auto chat = server.Send(
+      "POST /v1/chat/completions HTTP/1.1\r\nOrigin: onlyoffice://plugin\r\n"
+      "Content-Length: 1\r\n\r\n{");
+  assert(HeaderField(chat, "Access-Control-Allow-Origin") == "*");
+}
+
 void TestFramingAndMetrics() {
   RunningServer server({.max_request_body_bytes = 8192});
   const auto lowercase_head = [](const std::string& response) {
@@ -4721,6 +4814,7 @@ int main() {
   TestForwardedClientPerRequest();
   TestLoadingResponder();
   TestQueryParameters();
+  TestCorsPreflight();
   TestFramingAndMetrics();
   TestExpectContinue();
   TestFallbackBackendMetrics();
