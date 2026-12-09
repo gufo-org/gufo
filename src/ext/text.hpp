@@ -441,6 +441,9 @@ struct TextRunnerDecode {
   std::reference_wrapper<TextRunnerState> state;
   std::size_t max_tokens{0};
   std::reference_wrapper<sampling::SamplerState> sampler;
+  /// This member's forced draft count (a TP2 peer's choice), overriding the
+  /// batch's shared plan; none lets the runner choose.
+  std::optional<std::uint32_t> drafts{};
 };
 
 enum class InitialOutputState : std::uint8_t {
@@ -624,6 +627,11 @@ struct ChatRequest {
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
   std::vector<TextLoraScale> lora{};
+  /// The response_format object as the request carried it (in the Responses
+  /// form when `response_format_responses`), so a TP2 worker can rebuild the
+  /// same constraint.
+  std::string response_format_json;
+  bool response_format_responses{false};
 };
 
 class TextModelRunner {
@@ -729,6 +737,17 @@ public:
     if (context != nullptr) {
       throw std::invalid_argument("model does not support this prompt context");
     }
+  }
+  /// Serializes a context `PreparePrompt` made, for another process running
+  /// the same model to rebuild with `DecodePromptContext`: a TP2 peer, which
+  /// must configure its states exactly as this rank does.
+  [[nodiscard]] virtual std::vector<std::uint8_t> EncodePromptContext(
+      const TextPromptContext&) const {
+    throw std::invalid_argument("model cannot transfer this prompt context");
+  }
+  [[nodiscard]] virtual std::shared_ptr<const TextPromptContext>
+  DecodePromptContext(std::span<const std::uint8_t>) const {
+    throw std::invalid_argument("model cannot transfer this prompt context");
   }
   [[nodiscard]] virtual ext::InitialOutputState InitialOutputState(
       const ChatRequest&) const {
@@ -839,8 +858,37 @@ public:
   [[nodiscard]] virtual TextDecodeStep DecodeStep(
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler) const;
+  /// The plan of one multi-token decode step: the draft count the step would
+  /// use, when the runner chooses one (it may depend on acceptance history),
+  /// else none. `occupancy` is the requests decoding with it: one alone, or
+  /// the members of a batch without a shared plan. A TP2 peer runs the step
+  /// with the same plan, so both ranks agree on its cycle width.
+  [[nodiscard]] virtual std::optional<std::uint32_t> PlanDecodeStep(
+      TextRunnerState&, std::size_t, const sampling::SamplerState&,
+      std::size_t /*occupancy*/ = 1) const {
+    return std::nullopt;
+  }
+  /// DecodeStep with a plan from PlanDecodeStep, possibly made by a peer.
+  [[nodiscard]] virtual TextDecodeStep DecodeStepPlanned(
+      TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler, std::optional<std::uint32_t>) const {
+    return DecodeStep(state, max_tokens, sampler);
+  }
   [[nodiscard]] virtual std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const;
+  /// The plan of a batched multi-token step: the draft count the whole batch
+  /// would use, when the runner chooses one (it may depend on timing), else
+  /// none. A TP2 peer runs the same batch with the same plan.
+  [[nodiscard]] virtual std::optional<std::uint32_t> PlanDecodeBatch(
+      std::span<const TextRunnerDecode>) const {
+    return std::nullopt;
+  }
+  /// DecodeBatch with a plan from PlanDecodeBatch, possibly made by a peer.
+  [[nodiscard]] virtual std::vector<TextDecodeStep> DecodeBatchPlanned(
+      std::span<const TextRunnerDecode> decodes,
+      std::optional<std::uint32_t>) const {
+    return DecodeBatch(decodes);
+  }
   virtual void AdvanceBatch(std::span<const TextRunnerAdvance> advances) const;
   /// Text the selections' pieces have held back so far (a runner that lets
   /// later tokens decide what earlier ones mean, such as Inkling's block
@@ -855,6 +903,16 @@ public:
   [[nodiscard]] virtual std::size_t CheckpointPosition(
       const TextRunnerState& state) const = 0;
   virtual void PrepareCancellation(TextRunnerState&) const {}
+  /// Bind and release the collective scope of one TP2 model call, named by
+  /// its channel-wide instruction index, so its exchanges pair only with the
+  /// same call on the peer. Runners without collectives need nothing.
+  [[nodiscard]] virtual bool BeginTpOperation(std::uint64_t,
+                                              std::string*) const {
+    return true;
+  }
+  [[nodiscard]] virtual bool EndTpOperation(std::uint64_t, std::string*) const {
+    return true;
+  }
   /// Called on the scheduler thread when it goes idle (no request runs, is
   /// queued or waits) and about once a second while it stays idle. Release
   /// memory held only while work runs, such as scratch a prefill kept for
@@ -954,6 +1012,19 @@ struct TextDiskCacheConfig {
   std::size_t min_checkpoint_step_tokens{2048};
 };
 
+/// Tensor parallelism across two hosts. The provider builds its own collective
+/// transport from these; a single host leaves the default.
+struct TextRunnerTpOptions {
+  std::uint32_t rank{0};
+  std::uint32_t world_size{1};
+  std::uint32_t hip_device{0};
+  std::string bootstrap_host;
+  std::uint16_t bootstrap_port{0};
+  std::string rdma_device;
+  std::uint32_t rdma_port{1};
+  std::optional<std::uint32_t> gid_index;
+};
+
 struct TextRunnerOptions {
   std::string model_path;
   std::shared_ptr<const core::GgufReader> reader;
@@ -969,6 +1040,7 @@ struct TextRunnerOptions {
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
   TextLoraOptions lora{};
+  TextRunnerTpOptions tp{};
 };
 
 struct TextBenchOptions {

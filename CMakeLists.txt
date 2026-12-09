@@ -642,8 +642,11 @@ add_library(gufo_serving STATIC
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
-# Rank 1's store of rank 0's cache entries, mirrored over the bulk connection.
+# Rank 1's store of rank 0's cache entries, mirrored over the bulk connection,
+# and the executor that replays rank 0's model calls on rank 1's runner.
 if(NOT WIN32)
+  target_sources(gufo_serving PRIVATE src/serving/text/tp_executor.cpp
+    src/serving/text/tp_executor_worker.cpp)
   target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -1154,6 +1157,15 @@ endfunction()
   set_tests_properties(tp_instruction_latency_test PROPERTIES
     LABELS "cpu;tp2;performance" TIMEOUT 300)
 
+  add_executable(tp_executor_test tests/serving/text/tp_executor_test.cpp)
+  target_link_libraries(tp_executor_test PRIVATE gufo_cache_fake gufo_serving)
+  add_test(NAME tp_executor_test COMMAND tp_executor_test)
+  set_tests_properties(tp_executor_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 60)
+  # The same cases with rank 1 reading its stored loads ahead (the default
+  # with a disk tier, which these toy runs do not configure).
+  add_test(NAME tp_executor_read_ahead_test COMMAND tp_executor_test)
+  set_tests_properties(tp_executor_read_ahead_test PROPERTIES
+    LABELS "cpu;tp2" TIMEOUT 60 ENVIRONMENT "GUFO_TP_LOAD_READAHEAD=8")
   endif()
 
   add_executable(transcribe_cli_test

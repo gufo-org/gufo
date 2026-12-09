@@ -1032,6 +1032,8 @@ struct ComponentTextCache::Impl {
                                   resources->restore_stream);
       disk_capacity = options->capacity_bytes;
       disk_step = options->min_checkpoint_step_tokens;
+      if (resources->disk_removed)
+        disk->SetRemovalObserver(resources->disk_removed);
       disk->ReclaimOrphans();
       if (disk->Stats().managed_bytes > disk_capacity) {
         // A lowered --cache-disk-bytes keeps its meaning: reclaim orphans and
@@ -1055,6 +1057,8 @@ struct ComponentTextCache::Impl {
               "cache",
               "schema=component-cache-v1 event=disk_over_budget" + fields);
       }
+      if (resources->disk_opened)
+        resources->disk_opened(*disk);
       queue = std::make_unique<cache::PersistenceQueue>(
           ledger, *streaming, kPersistenceDepth, ram,
           // The writer does not yield to a slot that is busy only because
@@ -1076,6 +1080,13 @@ struct ComponentTextCache::Impl {
             });
           },
           [this](cache::CheckpointId id, bool success) {
+            // The job still holds its sources here.
+            if (success && resources->disk_published) {
+              try {
+                resources->disk_published(*disk, id);
+              } catch (...) {
+              }
+            }
             // The job releases its staged backing as it completes; waiting
             // captures also poll, so this only shortens their wait.
             staging_released.notify_all();

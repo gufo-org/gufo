@@ -121,5 +121,14 @@ struct ComponentCacheResources {
   // a hardware queue with decode, a 15K-token DeepSeek restore beside decode
   // waited ~1 s behind it instead of finishing in ~0.1 s.
   bool restore_beside_decode{false};
+  // Optional disk-tier observers, for an adapter whose payloads are references
+  // to bytes kept elsewhere that must follow the disk tier's contents. Opened
+  // runs once after startup discovery, while Entries() is quiescent.
+  // Published runs once a checkpoint is durable, before its persistence
+  // sources (and so its payloads) are released, and not under cache locks.
+  // Removed is DiskStore::SetRemovalObserver's.
+  std::function<void(DiskStore&)> disk_opened;
+  std::function<void(DiskStore&, CheckpointId)> disk_published;
+  std::function<void(bool private_file, DiskFileId)> disk_removed;
 };
 }  // namespace gufo::cache

@@ -237,6 +237,7 @@ struct Decoder {
         try {
           chat.response_format = ParseResponseFormat(found);
           if (chat.response_format) {
+            chat.response_format_json = found->dump();
             if (const auto* specification = found->find("json_schema"))
               chat.response_format_description =
                   specification->member_str("description");
@@ -291,8 +292,11 @@ struct Decoder {
       case GUFO_CHAT_FIELD_TEXT_FORMAT:
         try {
           chat.response_format = ParseResponseFormat(found, true);
-          if (chat.response_format)
+          if (chat.response_format) {
             chat.response_format_description = found->member_str("description");
+            chat.response_format_json = found->dump();
+            chat.response_format_responses = true;
+          }
         } catch (const std::exception& error) {
           return Reject(
               ChatRejection(400, error.what(), "invalid_response_format"));
