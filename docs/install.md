@@ -1,8 +1,7 @@
 # Install
 
-Gufo runs on Linux x86-64 with an AMD Strix Halo GPU (`gfx1151`). This page
-covers the container, the Debian package, Nix, a build from source and the
-Windows ZIP.
+Gufo runs on Linux x86-64 with an AMD RDNA 3.5 GPU: `gfx1151` (Strix Halo) or `gfx1150` (Strix Point).
+This page covers the container, the Debian package, Nix, a build from source and the Windows ZIP.
 
 ## Prepare the host
 
@@ -159,6 +158,7 @@ cmake --install build/release
 - Add `-DGUFO_EXTENSIONS_FROM_LOCK=ON` to build only the official extensions,
   as releases do, or `-DGUFO_EXTENSIONS=<list>` to choose; each extension
   needs only its own libraries.
+- On Strix Point (`gfx1150`), add `-DCMAKE_HIP_ARCHITECTURES=gfx1150`; the default targets Strix Halo.
 - XRT has no distribution package. Build it with its plugin from
   [xdna-driver](https://github.com/amd/xdna-driver), which installs to
   `/opt/xilinx/xrt`; for another prefix, set `XILINX_XRT` to it. The Nix
