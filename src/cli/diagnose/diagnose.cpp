@@ -19,6 +19,7 @@
 #include "src/runtime/diagnostics/fingerprint.hpp"
 #include "src/runtime/diagnostics/linux_sysfs.hpp"
 #include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
@@ -140,14 +141,32 @@ diagnostics::DiagnosticReport CollectDiagnostics(
     check.details["driverName"] = inventory.gpu.driver_name;
     check.details["pciId"] = inventory.gpu.pci_id;
     check.details["powerMode"] = inventory.gpu.power_mode;
+    if (inventory.gpu.hip_device_index >= 0) {
+      check.details["hipDeviceIndex"] =
+          std::to_string(inventory.gpu.hip_device_index);
+    }
 
-    if (inventory.gpu.architecture == "gfx1151") {
+    if (gufo::hip::IsRdna35(inventory.gpu.architecture)) {
       check.status = diagnostics::DiagnosticStatus::kPass;
-      check.message = "Detected AMD Strix Halo GPU (gfx1151)";
+      check.message = std::string(
+          gufo::hip::Rdna35MarketingName(inventory.gpu.architecture));
+      // Inference opens HIP device 0. When the RDNA 3.5 part is enumerable but
+      // sits at another index — a discrete AMD GPU in the same machine is
+      // first in ROCr order — the run would land on the wrong device.
+      if (inventory.gpu.hip_device_index > 0) {
+        check.status = diagnostics::DiagnosticStatus::kWarn;
+        check.message =
+            std::string(
+                gufo::hip::Rdna35MarketingName(inventory.gpu.architecture)) +
+            " is HIP device " + std::to_string(inventory.gpu.hip_device_index) +
+            "; inference uses device 0, run with ROCR_VISIBLE_DEVICES=" +
+            std::to_string(inventory.gpu.hip_device_index);
+      }
     } else {
       check.status = diagnostics::DiagnosticStatus::kFail;
       check.message =
-          "Unsupported GPU architecture: expected gfx1151, detected " +
+          "Unsupported GPU architecture: expected gfx1151 (Strix Halo) or "
+          "gfx1150 (Strix Point), detected " +
           inventory.gpu.architecture;
       report.AddError("Unsupported GPU architecture: " +
                       inventory.gpu.architecture);

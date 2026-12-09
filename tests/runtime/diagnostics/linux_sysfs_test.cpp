@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/diagnostics/system_inventory.hpp"
 
 namespace {
 
@@ -90,6 +91,53 @@ int main() {
   static_assert(!gufo::diagnostics::GttBelowRecommended(
       123977 * kMiB - 1000 * kMiB, ram));
   static_assert(gufo::diagnostics::RecommendedGttBytes(1ull << 30) == 0);
+
+  // A laptop that also carries a discrete AMD GPU (an eGPU dock, or a Strix
+  // Point gaming laptop): the discrete card is enumerated first, so the
+  // lowest-numbered card is not the iGPU Gufo runs on. SelectRdna35Device must
+  // follow the PCI device id, otherwise the inventory reports the discrete
+  // card's id, compute units and GTT for an RDNA 3.5 machine.
+  {
+    const auto multi = root / "multi";
+    const auto drm = multi / "sys" / "class" / "drm";
+    const auto nodes =
+        multi / "sys" / "class" / "kfd" / "kfd" / "topology" / "nodes";
+    // location_id = bus << 8 | device << 3 | function, so 03:00.0 -> 768 and
+    // c4:00.0 -> 50176.
+    Write(nodes / "0" / "properties",
+          "cpu_cores_count 0\nsimd_count 128\nsimd_per_cu 2\n"
+          "location_id 768\ndomain 0\n");
+    Write(nodes / "1" / "properties",
+          "cpu_cores_count 0\nsimd_count 32\nsimd_per_cu 2\n"
+          "location_id 50176\ndomain 0\n");
+    // card0: Radeon 7600M XT (RDNA 3, gfx1102), not a supported part.
+    Write(drm / "card0" / "device" / "uevent",
+          "DRIVER=amdgpu\nPCI_ID=1002:7480\n"
+          "PCI_SLOT_NAME=0000:03:00.0\n");
+    Write(drm / "card0" / "device" / "mem_info_gtt_total", "1\n");
+    // card1: the Strix Point iGPU. amdgpu reports the ids in upper case, so
+    // this also pins the normalisation: an un-normalised "150E" matches none
+    // of the RDNA 3.5 device ids and the card would be treated as foreign.
+    Write(drm / "card1" / "device" / "uevent",
+          "DRIVER=amdgpu\nPCI_ID=1002:150E\n"
+          "PCI_SLOT_NAME=0000:c4:00.0\n");
+    Write(drm / "card1" / "device" / "mem_info_gtt_total", "51539607552\n");
+    Write(drm / "card1" / "device" / "mem_info_gtt_used", "25833472\n");
+
+    const gufo::diagnostics::LinuxSysfs both(multi / "sys", multi / "proc");
+    const auto cards = both.QueryDrmGpuDevices();
+    Expect(cards.size() == 2, "both DRM cards are enumerated");
+    const auto* rdna = gufo::diagnostics::SelectRdna35Device(cards);
+    Expect(rdna != nullptr && rdna->card_name == "card1",
+           "the RDNA 3.5 card is selected over the discrete GPU listed first");
+    Expect(rdna != nullptr && rdna->pci_id == "1002:150e",
+           "the PCI id is normalised to lower case as HIP reports it");
+    Expect(rdna != nullptr && rdna->compute_units == 16,
+           "the selected card carries the Strix Point compute units");
+    Expect(rdna != nullptr && rdna->gtt &&
+               rdna->gtt->total_bytes == 51539607552ull,
+           "the selected card carries the Strix Point GTT counters");
+  }
 
   std::filesystem::remove_all(root);
   std::cout << "linux_sysfs_test: all checks passed\n";

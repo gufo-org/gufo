@@ -1,10 +1,13 @@
 #include "src/runtime/diagnostics/system_inventory.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <iomanip>
 #include <sstream>
 
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
@@ -50,6 +53,16 @@ std::string BuildRevision() {
 #else
   return "unknown";
 #endif
+}
+
+const SysfsGpuDevice* SelectRdna35Device(
+    const std::vector<SysfsGpuDevice>& gpus) noexcept {
+  for (const auto& gpu : gpus) {
+    if (!gufo::hip::Rdna35PciArch(gpu.pci_id).empty()) {
+      return &gpu;
+    }
+  }
+  return nullptr;
 }
 
 SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
@@ -113,6 +126,11 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
   // 4. GPU (Sysfs + HIP query). Without DRM sysfs (Windows) only HIP
   // describes the device.
   const auto gpus = sysfs.QueryDrmGpuDevices();
+  // Prefer the card that is the RDNA 3.5 iGPU. A discrete AMD GPU in the same
+  // machine is a different device and must not supply the PCI id, the
+  // compute-unit count or the GTT counters of the part Gufo runs on; nor may
+  // HIP's device 0 be assumed to be it.
+  [[maybe_unused]] const SysfsGpuDevice* selected = SelectRdna35Device(gpus);
   if (gpus.empty() && !linux_host) {
     inv.gpu.driver_name = "AMD display driver";
     inv.gpu.pci_id = "unavailable";
@@ -120,7 +138,7 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
     inv.gpu.source = "HIP";
   }
   if (!gpus.empty()) {
-    const auto& primary_gpu = gpus[0];
+    const SysfsGpuDevice& primary_gpu = selected ? *selected : gpus[0];
     inv.gpu.driver_name =
         primary_gpu.driver.empty() ? "amdgpu" : primary_gpu.driver;
     inv.gpu.pci_id = primary_gpu.pci_id;
@@ -132,10 +150,9 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
       inv.gpu.compute_units = primary_gpu.compute_units;
 
     const std::string_view pci_view = primary_gpu.pci_id;
-    if (pci_view.find("1002:1586") != std::string_view::npos ||
-        pci_view.find("1002:1587") != std::string_view::npos ||
-        pci_view.find("1002:1588") != std::string_view::npos) {
-      inv.gpu.architecture = "gfx1151";
+    if (const std::string_view pci_arch = gufo::hip::Rdna35PciArch(pci_view);
+        !pci_arch.empty()) {
+      inv.gpu.architecture = std::string(pci_arch);
       inv.gpu.availability = "available";
     } else {
       inv.gpu.architecture = primary_gpu.pci_id;
@@ -144,31 +161,74 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
   }
 
 #if defined(ENGINE_ENABLE_HIP)
+  // HIP numbers its devices independently of `/sys/class/drm`: the order
+  // follows the ROCr topology, not the card index, so on a machine with a
+  // discrete AMD GPU the iGPU can be any index or hidden altogether. Match the
+  // selected card against the HIP devices by PCI slot, so that the name,
+  // architecture and compute-unit count describe one part. When sysfs knows an
+  // RDNA 3.5 card that HIP does not expose, the sysfs inventory already
+  // identifies it; the HIP numbers would come from another device, so they are
+  // not merged in, and the availability line says how to point the runtime at
+  // the right one.
   int dev_count = 0;
   const hipError_t err = hipGetDeviceCount(&dev_count);
-  if (err == hipSuccess && dev_count > 0) {
+  const int chosen = [&] {
+    if (selected == nullptr) {
+      return 0;
+    }
+    std::string want = selected->pci_slot;
+    std::transform(want.begin(), want.end(), want.begin(), [](unsigned char c) {
+      return static_cast<char>(std::tolower(c));
+    });
+    for (int device = 0; device < dev_count; ++device) {
+      char bus_id[32] = {0};
+      if (hipDeviceGetPCIBusId(bus_id, sizeof(bus_id), device) != hipSuccess) {
+        continue;
+      }
+      std::string have(bus_id);
+      std::transform(
+          have.begin(), have.end(), have.begin(),
+          [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (have == want) {
+        return device;
+      }
+    }
+    return -1;
+  }();
+  if (err == hipSuccess && dev_count > 0 && chosen >= 0) {
+    inv.gpu.hip_device_index = chosen;
     hipDeviceProp_t prop{};
-    if (hipGetDeviceProperties(&prop, 0) == hipSuccess) {
+    if (hipGetDeviceProperties(&prop, chosen) == hipSuccess) {
       inv.gpu.name = prop.name;
       inv.gpu.raw_arch_name = prop.gcnArchName;
       inv.gpu.total_memory_bytes = prop.totalGlobalMem;
       // multiProcessorCount counts WGPs (two CUs each) when HIP runs in WGP
       // mode, the RDNA default; prefer the KFD CU count rocminfo reports.
-      if (gpus.empty() || gpus[0].compute_units == 0) {
+      if (selected == nullptr || selected->compute_units == 0) {
         inv.gpu.compute_units =
             static_cast<std::uint32_t>(prop.multiProcessorCount);
       }
 
-      // Normalize architecture to gfx1151
+      // Keep the driver's architecture string. gfx1150 and gfx1151 are
+      // distinct machines and must not share a fingerprint or a disk-cache
+      // identity.
       const std::string_view raw_view(prop.gcnArchName);
-      if (raw_view.find("gfx1151") != std::string_view::npos) {
-        inv.gpu.architecture = "gfx1151";
+      if (gufo::hip::IsRdna35(raw_view)) {
+        inv.gpu.architecture = std::string(gufo::hip::IsStrixPoint(raw_view)
+                                               ? gufo::hip::kGfx1150
+                                               : gufo::hip::kGfx1151);
         inv.gpu.availability = "available";
+        inv.memory.memory_type =
+            std::string(gufo::hip::Rdna35MemoryType(inv.gpu.architecture));
       } else {
         inv.gpu.architecture = prop.gcnArchName;
         inv.gpu.availability = "unsupported architecture";
       }
     }
+  } else if (err == hipSuccess && dev_count > 0) {
+    inv.gpu.availability =
+        "available (no HIP device matches the RDNA 3.5 card " +
+        selected->pci_slot + "; run with ROCR_VISIBLE_DEVICES=<index>)";
   } else {
     inv.gpu.availability =
         "unavailable (" + std::string(hipGetErrorName(err)) + ")";
