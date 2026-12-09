@@ -626,7 +626,16 @@ void TestMusicMapping() {
       response.body.starts_with("RIFF") && response.body.substr(8, 4) == "WAVE",
       "RIFF WAVE");
   Check(response.body.size() == 44 + 2000 * 2 * 2, "2 s stereo PCM16 at 1 kHz");
-  Check(fixture.runner->seen->size() == 1, "one generation");
+  const auto float_wav = Post(service, "/v1/audio/music",
+                              R"({"prompt":"indie pop","duration":2,
+                                  "response_format":"wav_float"})",
+                              /*wait=*/true);
+  Check(float_wav.status == 200 && float_wav.body.size() == 44 + 2000 * 2 * 4,
+        "2 s stereo float32 at 1 kHz: " + float_wav.body.substr(0, 200));
+  Check(float_wav.body.size() > 44 && float_wav.body[20] == 3 &&
+            float_wav.body[34] == 32,
+        "IEEE float format tag and 32-bit samples");
+  Check(fixture.runner->seen->size() == 2, "one generation");
   const auto& seen = fixture.runner->seen->front();
   Check(seen.kind == experimental::AudioGenerationKind::kMusic, "music kind");
   Check(seen.prompt == "indie pop" && seen.lyrics == "[Verse]\nla",

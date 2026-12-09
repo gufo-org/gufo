@@ -132,11 +132,13 @@ inline constexpr std::string_view kScoreFile = "score";
 inline constexpr std::string_view kInputVideoFile = "input-video";
 
 /// An audio job: `video_input` says whether `kInputVideoFile` was staged;
-/// `mp4` mixes the audio into that video instead of returning WAV.
+/// `mp4` mixes the audio into that video instead of returning WAV;
+/// `float32` returns IEEE float WAV instead of PCM16.
 struct AudioJob {
   ext::experimental::AudioGenerationRequest request;
   bool video_input{false};
   bool mp4{false};
+  bool float32{false};
 };
 [[nodiscard]] bool RunAudioJob(MediaService& service, AudioJob job,
                                MediaJobContext& context, std::string* error);
@@ -175,10 +177,11 @@ struct VideoInterpolateJob {
 /// The media type of an object format, for example "model/gltf-binary".
 [[nodiscard]] std::string ObjectMediaType(std::string_view format);
 
-/// PCM16 RIFF WAVE of frame-interleaved samples, clamped to [-1, 1]. Empty
-/// for a non-finite sample.
+/// RIFF WAVE of frame-interleaved samples clamped to [-1, 1], as PCM16 or,
+/// with `float32`, IEEE float. Empty for a non-finite sample, a channel count
+/// outside [1, 8] or data larger than a 32-bit RIFF size.
 [[nodiscard]] std::string EncodeMediaWav(
-    const ext::experimental::MediaAudio& audio);
+    const ext::experimental::MediaAudio& audio, bool float32 = false);
 
 }  // namespace gufo::server
 

@@ -1717,7 +1717,8 @@ Fields:
 - Music: `prompt`, `negative_prompt`, `lyrics`, `language`, `bpm`, `key`,
   `beats_per_bar` (all three or none), `duration` (seconds), `reference_audio`,
   `video`/`video_id`, `image`, `score`, `score_format`, `plan_only`,
-  `guidance`, `steps`, `seed`, `response_format` (`wav` or `mp4`).
+  `guidance`, `steps`, `seed`, `response_format` (`wav` for PCM16,
+  `wav_float` for 32-bit float, or `mp4`).
 - Sound effects: the music fields without `lyrics`, `language`, `bpm`, `key`,
   `beats_per_bar`, `score`, `score_format` and `plan_only`.
 - Upscaling: `image` or `video`/`video_id`, `scale` (a declared factor,

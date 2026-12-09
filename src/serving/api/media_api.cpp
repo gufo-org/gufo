@@ -713,8 +713,8 @@ HttpResponse CreateAudio(const HttpRequest& request, MediaService& service,
   generation.steps = Steps(form);
   generation.seed = Seed(form);
   const std::string format = String(form, "response_format").value_or("wav");
-  if (format != "wav" && format != "mp4")
-    Reject("response_format", "response_format must be wav or mp4",
+  if (format != "wav" && format != "wav_float" && format != "mp4")
+    Reject("response_format", "response_format must be wav, wav_float or mp4",
            "invalid_value");
   VideoInput video = ReadVideo(form, service);
   if (format == "mp4" && (!video.present() || generation.plan_only))
@@ -756,7 +756,8 @@ HttpResponse CreateAudio(const HttpRequest& request, MediaService& service,
   const bool video_input = video.present();
   AudioJob job{.request = std::move(generation),
                .video_input = video_input,
-               .mp4 = format == "mp4"};
+               .mp4 = format == "mp4",
+               .float32 = format == "wav_float"};
   return CreateJob(request, service, route, std::move(metadata),
                    StageVideo(std::move(video)),
                    [&service, job = std::move(job)](MediaJobContext& context,

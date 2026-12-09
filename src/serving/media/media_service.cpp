@@ -1,10 +1,12 @@
 #include "src/serving/media/media_service.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <exception>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -235,31 +237,44 @@ bool MediaService::device_lost() const {
          (objects_ && objects_->DeviceLost());
 }
 
-std::string EncodeMediaWav(const experimental::MediaAudio& audio) {
+std::string EncodeMediaWav(const experimental::MediaAudio& audio,
+                           bool float32) {
   const std::uint32_t channels = audio.channels;
-  const std::uint32_t block_align = channels * 2;
+  const std::uint32_t width = float32 ? 4 : 2;
+  // RIFF sizes are 32-bit: an 8-channel hour at 192 kHz does not fit.
+  if (channels == 0 || channels > 8 || audio.sample_rate == 0 ||
+      audio.samples.size() % channels != 0 ||
+      audio.samples.size() >
+          (std::numeric_limits<std::uint32_t>::max() - 64U) / width)
+    return {};
+  const std::uint32_t block_align = channels * width;
   const auto data_bytes =
-      static_cast<std::uint32_t>(audio.samples.size() * sizeof(std::int16_t));
+      static_cast<std::uint32_t>(audio.samples.size() * width);
   std::string output;
   output.reserve(44U + data_bytes);
   output.append("RIFF", 4);
   AppendU32(&output, 36U + data_bytes);
   output.append("WAVEfmt ", 8);
   AppendU32(&output, 16);
-  AppendU16(&output, 1);
+  // 1 is integer PCM, 3 is IEEE float.
+  AppendU16(&output, float32 ? 3 : 1);
   AppendU16(&output, static_cast<std::uint16_t>(channels));
   AppendU32(&output, audio.sample_rate);
   AppendU32(&output, audio.sample_rate * block_align);
   AppendU16(&output, static_cast<std::uint16_t>(block_align));
-  AppendU16(&output, 16);
+  AppendU16(&output, static_cast<std::uint16_t>(width * 8));
   output.append("data", 4);
   AppendU32(&output, data_bytes);
   for (const float sample : audio.samples) {
     if (!std::isfinite(sample))
       return {};
     const float bounded = std::clamp(sample, -1.0F, 1.0F);
-    AppendU16(&output, static_cast<std::uint16_t>(static_cast<std::int16_t>(
-                           std::lround(bounded * 32767.0F))));
+    if (float32) {
+      AppendU32(&output, std::bit_cast<std::uint32_t>(bounded));
+    } else {
+      AppendU16(&output, static_cast<std::uint16_t>(static_cast<std::int16_t>(
+                             std::lround(bounded * 32767.0F))));
+    }
   }
   return output;
 }
@@ -353,9 +368,10 @@ bool RunAudioJob(MediaService& service, AudioJob job, MediaJobContext& context,
   if (audio.channels != service.channels() || audio.samples.empty() ||
       audio.samples.size() % audio.channels != 0 || audio.sample_rate > 192000)
     return Fail("the model returned invalid audio", error);
-  const std::string wav = EncodeMediaWav(audio);
+  const std::string wav = EncodeMediaWav(audio, job.float32);
   if (wav.empty())
-    return Fail("the model returned non-finite audio", error);
+    return Fail("the model returned non-finite audio or audio too long for WAV",
+                error);
   metadata["sample_rate"] = static_cast<double>(audio.sample_rate);
   metadata["channels"] = static_cast<double>(audio.channels);
   metadata["seconds"] = static_cast<double>(audio.samples.size()) /
