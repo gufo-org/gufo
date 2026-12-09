@@ -154,6 +154,8 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
         !pci_arch.empty()) {
       inv.gpu.architecture = std::string(pci_arch);
       inv.gpu.availability = "available";
+      inv.memory.memory_type =
+          std::string(gufo::hip::Rdna35MemoryType(pci_arch));
     } else {
       inv.gpu.architecture = primary_gpu.pci_id;
       inv.gpu.availability = "unsupported GPU (" + primary_gpu.pci_id + ")";
