@@ -1400,7 +1400,13 @@ bool Executor::ClearDraftRows(Session& session, std::uint32_t first,
                "draft table clear", error_msg);
 }
 
+bool Executor::DraftTableExtended(const Session& session) const noexcept {
+  return model_->draft_extension().count != 0 &&
+         session.mtp_.draft_table_rows == model_->draft_table_capacity();
+}
+
 bool Executor::ExtendDraftTable(Session& session,
+                                std::span<const std::uint32_t> covered,
                                 std::string* error_msg) const {
   const auto& extension = model_->draft_extension();
   if (session.owner_ != this || session.mtp_.draft_rows == nullptr) {
@@ -1410,6 +1416,18 @@ bool Executor::ExtendDraftTable(Session& session,
   if (extension.count == 0 ||
       session.mtp_.draft_table_rows == model_->draft_table_capacity())
     return true;
+  for (const auto slot : covered) {
+    if (slot >= model_->draft_table_rows()) {
+      AssignError(error_msg, "invalid draft table slot");
+      return false;
+    }
+    // An ID of -1 masks the slot (MaskDraftLogits).
+    if (!Check(hipMemsetD32Async(reinterpret_cast<hipDeviceptr_t>(
+                                     session.mtp_.draft_ids + slot),
+                                 -1, 1, stream_),
+               "draft table slot", error_msg))
+      return false;
+  }
   // The rows stay shared (DraftTableLogits); the IDs remap the argmax.
   if (!Check(
           hipMemcpyAsync(session.mtp_.draft_ids + model_->draft_table_rows(),

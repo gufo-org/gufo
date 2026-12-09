@@ -524,6 +524,8 @@ private:
   speculative::DraftVocab draft_vocab_;
   bool draft_vocab_stale_{false};
   std::vector<std::int32_t> draft_added_;
+  /// Table slots the draft extension duplicates (SyncDraftVocab).
+  std::vector<std::uint32_t> draft_covered_;
   /// After the token history is replaced: the table restarts from it.
   void ForgetDraftVocab() noexcept { draft_vocab_stale_ = true; }
   /// Brings the draft table up to the committed tokens.

@@ -630,10 +630,16 @@ public:
   [[nodiscard]] bool ClearDraftRows(Session& session, std::uint32_t first,
                                     std::string* error_msg) const;
   /// Extends the session's draft table by the shared
-  /// DeviceModel::draft_extension() rows; a no-op once it has them.
-  /// Enqueued on stream(); never during graph capture.
+  /// DeviceModel::draft_extension() rows; a no-op once it has them. The
+  /// table slots in `covered` hold tokens the extension also scores; they are
+  /// emptied, so no token is proposed from two rows (a sampled proposal's
+  /// candidates must be distinct). Enqueued on stream(); never during graph
+  /// capture.
   [[nodiscard]] bool ExtendDraftTable(Session& session,
+                                      std::span<const std::uint32_t> covered,
                                       std::string* error_msg) const;
+  /// Whether the session's draft table holds the extension.
+  [[nodiscard]] bool DraftTableExtended(const Session& session) const noexcept;
   /// Runs independent short predictor chains with shared projections and
   /// private attention caches, positions and carried hidden states.
   [[nodiscard]] bool MtpForwardBatch(std::span<const MtpBatchItem> items,

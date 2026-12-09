@@ -571,10 +571,18 @@ bool Session::SyncDraftVocab(std::string* error_msg) {
   draft_vocab_.CatchUp(
       tokens_, [&](std::int32_t token) { return model_->InDraftSubset(token); },
       model_->draft_extension(), &draft_added_);
-  return exec.AppendDraftRows(*session_, first + tabled, draft_added_,
-                              error_msg) &&
-         (!draft_vocab_.extended() ||
-          exec.ExtendDraftTable(*session_, error_msg));
+  if (!exec.AppendDraftRows(*session_, first + tabled, draft_added_, error_msg))
+    return false;
+  if (!draft_vocab_.extended() || exec.DraftTableExtended(*session_))
+    return true;
+  // Tokens the table took before the trigger may also be extension rows.
+  // Empty their slots: a sampled proposal must not see a token twice.
+  draft_covered_.clear();
+  const auto rare = draft_vocab_.rare();
+  for (std::size_t i = 0; i < rare.size(); ++i)
+    if (model_->draft_extension().Contains(rare[i]))
+      draft_covered_.push_back(first + static_cast<std::uint32_t>(i));
+  return exec.ExtendDraftTable(*session_, draft_covered_, error_msg);
 }
 
 Session::~Session() {
