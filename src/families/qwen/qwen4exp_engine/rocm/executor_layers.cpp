@@ -441,7 +441,7 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                           a.cols == b.cols && a.experts == b.experts;
   if (!MatrixRows(n_tokens) && n_used <= 32 && same_shape &&
       (a.type == GgmlType::kQ4_K || a.type == GgmlType::kQ5_K ||
-       a.type == GgmlType::kQ8_0)) {
+       a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0)) {
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
     if ((ready != nullptr
@@ -502,7 +502,7 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
          g.rows <= kMoeDownQ8Rows && c.num_experts_used > 1 &&
          c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
-          g.type == GgmlType::kQ8_0) &&
+          g.type == GgmlType::kQ6_K || g.type == GgmlType::kQ8_0) &&
          (d.type == GgmlType::kQ5_1 || d.type == GgmlType::kQ5_K ||
           d.type == GgmlType::kQ6_K || d.type == GgmlType::kQ8_0);
 }

@@ -584,15 +584,17 @@ struct Uploader {
                           DeviceTensor& hidden) {
     if (t.empty() || !ok || RejectFormat(t))
       return;
-    // A Q5_K block (the model file's own) is re-encoded as Q8_0 first.
-    const bool reencode = t.type == core::GgmlType::kQ5_K;
+    // A Q5_K or Q6_K block (the model file's own) is re-encoded as Q8_0 first.
+    const bool reencode =
+        t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kQ6_K;
     const auto combined = reencode ? CopyAsQ8_0(t) : Copy(t);
     if (!ok || (!Measuring() && !stager.Finish(error))) {
       Fail("MTP projection upload failed");
       return;
     }
-    const std::size_t row_bytes =
-        (reencode ? t.cols / 32 * 34 : t.SizeBytes() / t.rows) / 2;
+    const std::size_t combined_bytes =
+        reencode ? t.rows * (t.cols / 32) * 34 : t.SizeBytes();
+    const std::size_t row_bytes = (combined_bytes / t.rows) / 2;
     const std::size_t part_bytes = row_bytes * t.rows;
     for (std::uint32_t part = 0; part < 2; ++part) {
       auto& dst = part == 0 ? embedding : hidden;
@@ -622,7 +624,7 @@ struct Uploader {
     }
     std::erase(allocations, combined.data);
     (void)hipFree(combined.data);
-    bytes -= t.SizeBytes() + kTailMargin;
+    bytes -= combined_bytes + kTailMargin;
   }
 
   /// Uploads matrices of one type stacked along rows; every input shares
@@ -643,27 +645,28 @@ struct Uploader {
     std::size_t size = 0;
     const core::GgmlType type = (*parts.begin())->type;
     const bool widen = type == core::GgmlType::kBF16;
-    // A Q5_K stack (the draft block's query, key and value rows of the
-    // UD-Q4_K_XL file) is re-encoded as one Q8_0 tensor, which is what each
-    // part takes on its own. Stacking them lets the draft block keep the
-    // fused projection and its cache-only catch-up.
-    const bool q5_stack = type == core::GgmlType::kQ5_K;
+    // A Q5_K or Q6_K stack (the draft block's query, key and value rows) is
+    // re-encoded as one Q8_0 tensor, which is what each part takes on its own.
+    // Stacking them lets the draft block keep the fused projection and its
+    // cache-only catch-up.
+    const bool k_stack =
+        type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
     for (const TensorRef* t : parts) {
       if (RejectFormat(*t))
         return d;
       if (t->empty() || t->type != type || t->cols != (*parts.begin())->cols ||
           (type != core::GgmlType::kF32 && type != core::GgmlType::kQ8_0 &&
-           !q5_stack && !widen) ||
-          (q5_stack && t->experts != 1)) {
+           !k_stack && !widen) ||
+          (k_stack && t->experts != 1)) {
         Fail(
-            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K "
+            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K/Q6_K "
             "tensors of one shape");
         return d;
       }
       rows += t->rows;
-      size += widen      ? t->rows * t->cols * sizeof(float)
-              : q5_stack ? t->rows * (t->cols / 32) * 34
-                         : t->SizeBytes();
+      size += widen     ? t->rows * t->cols * sizeof(float)
+              : k_stack ? t->rows * (t->cols / 32) * 34
+                        : t->SizeBytes();
     }
     void* ptr = nullptr;
     if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
@@ -675,7 +678,7 @@ struct Uploader {
       bytes += size + kTailMargin;
       std::size_t offset = 0;
       for (const TensorRef* t : parts) {
-        if (q5_stack) {
+        if (k_stack) {
           std::vector<std::uint8_t> host(t->rows * (t->cols / 32) * 34);
           EncodeRowsAsQ8(*t, host.data());
           ReleaseTensorPages(*t);
@@ -710,7 +713,7 @@ struct Uploader {
         offset += t->SizeBytes();
       }
     }
-    if ((type == core::GgmlType::kQ8_0 && !expand_q8) || q5_stack) {
+    if ((type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack) {
       if (Measuring()) {
         return d;
       }
@@ -806,17 +809,18 @@ struct Uploader {
     d.hc_attn = Mixer(l.hc_attn);
     d.hc_ffn = Mixer(l.hc_ffn);
     // Projections of one input are stacked into one Q8_0 GEMV where the
-    // quantization allows; otherwise they stay separate. Q5_K parts (the
-    // UD-Q4_K_XL draft block) are re-encoded as one Q8_0 stack.
+    // quantization allows; otherwise they stay separate. Q5_K / Q6_K parts
+    // (the draft block) are re-encoded as one Q8_0 stack.
     const auto stackable = [](std::initializer_list<const TensorRef*> parts) {
       const core::GgmlType type = (*parts.begin())->type;
-      if (type != core::GgmlType::kQ8_0 && type != core::GgmlType::kQ5_K) {
+      const bool k_quant =
+          type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+      if (type != core::GgmlType::kQ8_0 && !k_quant) {
         return false;
       }
       for (const TensorRef* t : parts) {
         if (t->empty() || t->format_state != nullptr || t->type != type ||
-            t->cols != (*parts.begin())->cols ||
-            (type == core::GgmlType::kQ5_K && t->experts != 1)) {
+            t->cols != (*parts.begin())->cols || (k_quant && t->experts != 1)) {
           return false;
         }
       }
@@ -854,8 +858,8 @@ struct Uploader {
     d.indexer_k = Projection(l.indexer_k);
     d.indexer_q_norm = Copy(l.indexer_q_norm);
     d.indexer_k_norm = Copy(l.indexer_k_norm);
-    d.ple_key = Copy(l.ple_key);
-    d.ple_value = Copy(l.ple_value);
+    d.ple_key = Projection(l.ple_key);
+    d.ple_value = Projection(l.ple_value);
     d.ple_norm_key = Copy(l.ple_norm_key);
     d.ple_norm_query = Copy(l.ple_norm_query);
     d.ple_norm_conv = Copy(l.ple_norm_conv);
