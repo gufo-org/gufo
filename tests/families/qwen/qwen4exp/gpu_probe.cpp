@@ -283,8 +283,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "bind failed: %s\n", error.c_str());
     return 1;
   }
-  // I4R128 experts load as the engine loads them: tagged by the GGUF weight
-  // source and run by the I4R stages.
+  // I4R128 experts load as the engine loads them: tagged and uploaded by the
+  // wrapping weight source (WithI4rExperts) and run by the I4R stages.
   namespace ext = gufo::ext::qwen::qwen4exp;
   std::unique_ptr<ext::WeightSource> source;
   std::unique_ptr<ext::Stages> stages;
@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "--mtp is not supported with I4R128 experts\n");
       return 2;
     }
-    source = ext::CreateGgufWeightSource("probe");
+    source = ext::WithI4rExperts(ext::CreateGgufWeightSource("probe"));
     if (!source->Open(model_path, "", &error) ||
         !source->BindTrunk(&*weights, &error)) {
       std::fprintf(stderr, "weight source failed: %s\n", error.c_str());
