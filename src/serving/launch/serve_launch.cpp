@@ -20,6 +20,7 @@
 #include "src/serving/embed/rerank_service.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
+#include "src/serving/media/media_service.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "src/serving/vision/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
@@ -55,6 +56,10 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
 std::optional<ServeResult> Launch(ServeLaunchContext& context,
                                   RerankServeConfig& config) {
   return LaunchRerankServer(context, config);
+}
+std::optional<ServeResult> Launch(ServeLaunchContext& context,
+                                  MediaServeConfig& config) {
+  return LaunchMediaServer(context, config);
 }
 
 }  // namespace
@@ -158,7 +163,7 @@ ServeResult ServeLaunchContext::Serve() {
               },
       },
       services_.images, services_.embeddings, services_.decisions,
-      services_.rerank);
+      services_.rerank, services_.media);
   std::string err;
   if (!server.start(&err)) {
     std::cerr << "Error starting HTTP server: " << err << "\n";

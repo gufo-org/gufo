@@ -94,6 +94,9 @@ let
         embeddings = "embedding";
         decision = "decision";
         rerank = "rerank";
+        audio_generation = "audio-generation";
+        frame_postprocess = "frame-postprocess";
+        object_generation = "object-generation";
         image_generation = "image";
         video_generation = "video";
         speech_synthesis = "tts";
@@ -274,6 +277,9 @@ let
                 "embedding"
                 "decision"
                 "rerank"
+                "audio-generation"
+                "frame-postprocess"
+                "object-generation"
               ]
             )
             [
@@ -499,6 +505,9 @@ let
         "embedding"
         "decision"
         "rerank"
+        "audio-generation"
+        "frame-postprocess"
+        "object-generation"
       ]
       || sessions == null
     ) "gufo.mkServe: image and speech requests are queued; 'sessions' is an LLM/video option";

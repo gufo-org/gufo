@@ -42,6 +42,7 @@
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/embeddings_api.hpp"
 #include "src/serving/api/image_api.hpp"
+#include "src/serving/api/media_api.hpp"
 #include "src/serving/api/openai_chat.hpp"
 #include "src/serving/api/rerank_api.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
@@ -54,6 +55,7 @@
 #include "src/serving/decision/decision_service.hpp"
 #include "src/serving/embed/embedding_service.hpp"
 #include "src/serving/embed/rerank_service.hpp"
+#include "src/serving/media/media_service.hpp"
 #include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/stop_sequences.hpp"
@@ -443,13 +445,11 @@ std::vector<std::string> ServedIds(const std::string& primary,
   return ids;
 }
 
-HttpResponse ListModels(TextGenerationBackend* backend,
-                        const VideoJobService* video_jobs,
-                        const TtsService* tts, const AsrService* asr,
-                        const ImageService* images,
-                        const EmbeddingService* embeddings,
-                        const DecisionService* decisions,
-                        const RerankService* rerank) {
+HttpResponse ListModels(
+    TextGenerationBackend* backend, const VideoJobService* video_jobs,
+    const TtsService* tts, const AsrService* asr, const ImageService* images,
+    const EmbeddingService* embeddings, const DecisionService* decisions,
+    const RerankService* rerank, const MediaService* media) {
   json::Value resp = json::Value::object();
   resp["object"] = "list";
   json::Value data = json::Value::array();
@@ -559,6 +559,19 @@ HttpResponse ListModels(TextGenerationBackend* backend,
       model["created"] = Now();
       model["owned_by"] = "gufo";
       model["capability"] = "rerank";
+      data.push_back(std::move(model));
+    }
+  }
+  if (media != nullptr && media->ready()) {
+    for (const auto& id :
+         ServedIds(media->model_id(), media->model_aliases())) {
+      auto model = json::Value::object();
+      model["id"] = id;
+      model["object"] = "model";
+      model["created"] = Now();
+      model["owned_by"] = "gufo";
+      model["capability"] = std::string(CapabilityName(media->capability()));
+      model["gufo"] = MediaModelJson(*media);
       data.push_back(std::move(model));
     }
   }
@@ -1325,16 +1338,14 @@ std::string HttpRequest::query_param(const std::string& key) const {
 // HttpServer
 // ---------------------------------------------------------------------------
 
-HttpServer::HttpServer(std::string host, int port,
-                       std::shared_ptr<TextGenerationBackend> backend,
-                       std::shared_ptr<VideoJobService> video_jobs,
-                       std::shared_ptr<TtsService> tts,
-                       std::shared_ptr<AsrService> asr,
-                       HttpServerOptions options,
-                       std::shared_ptr<ImageService> images,
-                       std::shared_ptr<EmbeddingService> embeddings,
-                       std::shared_ptr<DecisionService> decisions,
-                       std::shared_ptr<RerankService> rerank)
+HttpServer::HttpServer(
+    std::string host, int port, std::shared_ptr<TextGenerationBackend> backend,
+    std::shared_ptr<VideoJobService> video_jobs,
+    std::shared_ptr<TtsService> tts, std::shared_ptr<AsrService> asr,
+    HttpServerOptions options, std::shared_ptr<ImageService> images,
+    std::shared_ptr<EmbeddingService> embeddings,
+    std::shared_ptr<DecisionService> decisions,
+    std::shared_ptr<RerankService> rerank, std::shared_ptr<MediaService> media)
     : host_(std::move(host)),
       port_(port),
       backend_(std::move(backend)),
@@ -1345,6 +1356,7 @@ HttpServer::HttpServer(std::string host, int port,
       embeddings_(std::move(embeddings)),
       decisions_(std::move(decisions)),
       rerank_(std::move(rerank)),
+      media_(std::move(media)),
       options_(std::move(options)),
       metrics_(MetricsEndpoint(backend_, embeddings_, asr_, rerank_)) {
   if (options_.max_request_body_bytes == 0 || options_.max_connections == 0) {
@@ -1572,6 +1584,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
                        (asr_ != nullptr && asr_->ready()) ||
                        (embeddings_ != nullptr && embeddings_->ready()) ||
                        (rerank_ != nullptr && rerank_->ready()) ||
+                       (media_ != nullptr && media_->ready()) ||
                        images_ != nullptr || decisions_ != nullptr;
     if (!ready) {
       return Err(503, "Service Unavailable", "model service is not ready",
@@ -1589,6 +1602,8 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       body["model"] = embeddings_->model_id();
     } else if (rerank_ != nullptr && rerank_->ready()) {
       body["model"] = rerank_->model_id();
+    } else if (media_ != nullptr && media_->ready()) {
+      body["model"] = media_->model_id();
     } else if (decisions_ != nullptr) {
       body["model"] = decisions_->model_id;
     } else if (images_ != nullptr) {
@@ -1602,7 +1617,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       (req.path == "/v1/models" || req.path == "/models")) {
     return ListModels(backend_.get(), video_jobs_.get(), tts_.get(), asr_.get(),
                       images_.get(), embeddings_.get(), decisions_.get(),
-                      rerank_.get());
+                      rerank_.get(), media_.get());
   }
   if (req.path == "/v1/systemone") {
     if (req.method != "POST")
@@ -1657,6 +1672,19 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       return Err(503, "Service Unavailable", "ASR is not configured",
                  "server_error", "asr_service_unavailable");
     return HandleAsrWebSocket(req, *asr_);
+  }
+  // Before the video routes: /v1/videos/upscale and /v1/videos/interpolate
+  // belong to a media server.
+  if (media_ != nullptr && IsMediaApiPath(req.path)) {
+    if (device_lost())
+      return DeviceLost();
+    if (!media_->ready())
+      return Err(503, "Service Unavailable", "media service is not ready",
+                 "server_error", "media_service_unavailable");
+    auto response = HandleMediaApiRequest(req, *media_);
+    if (device_lost())
+      return DeviceLost();
+    return response;
   }
   if (IsVideoApiPath(req.path)) {
     if (video_jobs_ == nullptr || !video_jobs_->ready()) {
@@ -1743,6 +1771,7 @@ bool HttpServer::device_lost() {
   const bool lost = (backend_ != nullptr && backend_->device_lost()) ||
                     (embeddings_ != nullptr && embeddings_->device_lost()) ||
                     (rerank_ != nullptr && rerank_->device_lost()) ||
+                    (media_ != nullptr && media_->device_lost()) ||
                     (images_ != nullptr && images_->device_lost());
   if (!lost)
     return false;

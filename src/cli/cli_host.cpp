@@ -53,6 +53,12 @@ void ListProviderOptions(GufoCliRegistry* registry, GufoCliBytes command,
     capability = Capability::kImageGeneration;
   else if (name == "serve tts")
     capability = Capability::kSpeechSynthesis;
+  else if (name == "serve audio-generation")
+    capability = Capability::kAudioGeneration;
+  else if (name == "serve frame-postprocess")
+    capability = Capability::kFramePostprocess;
+  else if (name == "serve object-generation")
+    capability = Capability::kObjectGeneration;
   const ProviderOptions declared(registry->registry, name, capability);
   for (const auto& option : declared.Describe()) {
     const auto bytes = [](const std::string& text) {

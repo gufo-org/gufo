@@ -3,14 +3,17 @@ Start the OpenAI-compatible HTTP server for a specific model modality.
 Usage: gufo serve [OPTIONS] [COMMAND]
 
 Commands:
-  llm        Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]
-  video      Serve MiniMax H3 video generation endpoint (/v1/video/generations)
-  image      Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)
-  tts        Serve Qwen3-TTS speech synthesis (/v1/audio/speech)
-  asr        Serve Qwen3-ASR transcription (/v1/audio/transcriptions)
-  embedding  Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)
-  decision   Serve decision models (/v1/systemone)
-  rerank     Serve reranking models (/v1/rerank, /v1/reranking, /rerank)
+  llm                Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]
+  video              Serve MiniMax H3 video generation endpoint (/v1/video/generations)
+  image              Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)
+  tts                Serve Qwen3-TTS speech synthesis (/v1/audio/speech)
+  asr                Serve Qwen3-ASR transcription (/v1/audio/transcriptions)
+  embedding          Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)
+  decision           Serve decision models (/v1/systemone)
+  rerank             Serve reranking models (/v1/rerank, /v1/reranking, /rerank)
+  audio-generation   Serve music and sound effects (experimental: /v1/audio/music)
+  frame-postprocess  Serve upscaling and frame interpolation (experimental)
+  object-generation  Serve 3D object generation (experimental: /v1/3d/generations)
 
 Options:
   -h, --help  Print help

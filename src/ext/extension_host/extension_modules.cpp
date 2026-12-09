@@ -68,6 +68,9 @@ ext::Capability ParseCapability(const std::string& name) {
           {"video_generation", ext::Capability::kVideoGeneration},
           {"decision", ext::Capability::kDecision},
           {"rerank", ext::Capability::kRerank},
+          {"audio_generation", ext::Capability::kAudioGeneration},
+          {"frame_postprocess", ext::Capability::kFramePostprocess},
+          {"object_generation", ext::Capability::kObjectGeneration},
       };
   const auto found = kCapabilities.find(name);
   if (found == kCapabilities.end())

@@ -35,7 +35,7 @@ set(gufo_pr_targets
   component_text_cache_test text_model_runner_test
   bench_cli_test prompt_cli_test text_cli_dispatch_test
   http_client_parity model_download_driver
-  extension_diagnostics_test rerank_api_test
+  extension_diagnostics_test rerank_api_test media_api_test
   # BEGIN GENERATED MODEL PR TARGETS
   deepseek41flash_chat_template_test deepseek41flash_text_contract_test embedding_gemma2_batch_scheduler_test
   embedding_gemma2_config_test embedding_gemma2_embeddings_api_test embedding_gemma2_image_processor_test

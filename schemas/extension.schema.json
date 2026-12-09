@@ -156,7 +156,10 @@
               "image_generation",
               "video_generation",
               "decision",
-              "rerank"
+              "rerank",
+              "audio_generation",
+              "frame_postprocess",
+              "object_generation"
             ]
           },
           "keys": {

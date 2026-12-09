@@ -7,6 +7,7 @@ target_compile_features(gufo_logging PUBLIC cxx_std_20)
 target_link_libraries(gufo_logging PUBLIC gufo_platform)
 
 add_library(gufo_ext_runtime STATIC runtime.cpp options.cpp host_budget.cpp
+  media_runtime.cpp
   device_probe.cpp text.cpp)
 # Forwarding public headers still use repository-relative includes. Publish
 # only their audited transitive closure, never the repository root.
