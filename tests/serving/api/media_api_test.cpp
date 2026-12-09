@@ -1147,6 +1147,14 @@ void TestVideoUpscaleAndInterpolate() {
         "four frames at 3 fps");
   Check(fixture.runner->times->size() == 2,
         "split into max_interpolation_times");
+  const auto too_fast = Post(
+      service, "/v1/videos/interpolate",
+      R"({"multiplier":16,"video":")" +
+          DataUrl("video/mp4", FakeVideo(1, 1, 30.0, {0, 90}, false)) + R"("})",
+      true);
+  Check(too_fast.status == 400 &&
+            Json(too_fast).find("error")->member_str("code") == "invalid_input",
+        "a multiplied rate above 240 fps: " + too_fast.body.substr(0, 200));
   ExpectError(
       Post(service, "/v1/videos/interpolate",
            R"({"fps":20,"multiplier":2,"video_id":")" + upscale_id + R"("})"),

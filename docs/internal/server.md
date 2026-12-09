@@ -1724,7 +1724,8 @@ Fields:
 - Upscaling: `image` or `video`/`video_id`, `scale` (a declared factor,
   default the first declared), `response_format` (`b64_json`, images only).
 - Interpolation: `video`/`video_id` and exactly one of `fps` (above the source
-  rate, at most 240) or `multiplier` (above 1, at most 16).
+  rate, at most 240) or `multiplier` (above 1, at most 16, for a rate of at
+  most 240).
 - 3D: `prompt`, `image`, `seed`, `steps`, `guidance`, `response_format`.
 - Every route: `model` and `gufo`, an object of the provider's declared request
   options.

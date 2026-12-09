@@ -518,6 +518,14 @@ bool RunVideoInterpolateJob(MediaService& service,
                     std::to_string(info.fps) + " fps",
                 error);
   }
+  // A multiplier meets the same ceiling as a requested `fps`.
+  constexpr double kMaxTargetFps = 240.0;
+  if (target > kMaxTargetFps) {
+    context.SetErrorCode("invalid_input");
+    return Fail("the target frame rate " + std::to_string(target) +
+                    " fps is above 240 fps",
+                error);
+  }
   // Bound the output before building the schedule, which holds one entry
   // per output frame.
   const double estimate =
