@@ -11,7 +11,6 @@
 #include "gufo/ext/options.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
-#include "src/runtime/hip/arch.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/audio/asr_service.hpp"
@@ -131,13 +130,6 @@ bool ServeLaunchContext::PrepareServerOptions(
   if (plan.may_exceed_budget) {
     Logger::Warn("gpu", diagnostics::DescribeQueuePressure(plan));
   }
-  // Which part this process is actually driving. The queue plan above and
-  // the text cache identity below both key on the architecture, so the
-  // resolved device belongs in the boot log next to them, before any model
-  // opens. gfx1150 and gfx1151 share an instruction set but not a memory
-  // subsystem, and printing only the family would hide that distinction
-  // from the one record an operator reads when a run looks unexpectedly slow.
-  Logger::Info("gpu", "event=device arch=" + hip::DeviceDescription());
   // Deliberately emitted before the model opens: a load that fails or hangs
   // never reaches the INFO `event=listening` banner in HttpServer::run, so
   // this is the only record of the resolved options and the armed threshold.
