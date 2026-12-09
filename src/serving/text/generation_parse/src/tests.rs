@@ -605,20 +605,25 @@ fn a_held_envelope_rest_is_searched_once() {
     let mut plain = config(Initial::Content, ToolChoice::Auto, false);
     plain.reasoning.repeats = true;
     for config in [&tool_only, &repeating, &plain] {
-        let mut filter = Filter::new(config);
-        let mut sink = |_: Event<'_>| true;
-        let head = r#"See <invoke name="weather"><parameter name="city">"#;
-        let rest = "a <b> `c` ".repeat(10_000);
-        filter.push(head.as_bytes(), false, config, &mut sink).unwrap();
-        filter.push(rest.as_bytes(), false, config, &mut sink).unwrap();
-        let searched = filter.searched();
-        for _ in 0..1000 {
-            filter.push(b"ab", false, config, &mut sink).unwrap();
+        // A piece that ends on a span's close with a `<` in it makes the
+        // envelope before that span wait too.
+        for piece in [b"ab".as_slice(), b" `<b>`"] {
+            let mut filter = Filter::new(config);
+            let mut sink = |_: Event<'_>| true;
+            let head = r#"See <invoke name="weather"><parameter name="city">"#;
+            let rest = "a <b> `c` ".repeat(10_000);
+            filter.push(head.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(rest.as_bytes(), false, config, &mut sink).unwrap();
+            let searched = filter.searched();
+            for _ in 0..1000 {
+                filter.push(piece, false, config, &mut sink).unwrap();
+            }
+            // A few searches per piece, each over the piece and at most a
+            // pattern's length before it.
+            let more = filter.searched() - searched;
+            assert!(more < 1000 * 3 * (piece.len() + 16), "{more}");
+            assert_eq!(filter.raw().len(), head.len() + rest.len() + 1000 * piece.len());
         }
-        // Three searches per piece, each over the piece and at most a
-        // pattern's length before it.
-        assert!(filter.searched() - searched < 1000 * 3 * 16, "{}", filter.searched() - searched);
-        assert_eq!(filter.raw().len(), head.len() + rest.len() + 2000);
     }
 }
 

@@ -164,6 +164,17 @@ impl HeadScan {
         self.bytes
     }
 
+    /// This scan, to continue for a search that stops at `end`, when the
+    /// last head it found ends there or earlier. Every head before it was
+    /// searched already. Otherwise None: a search must start again.
+    pub fn until(&self, full: &[u8], end: usize, heads: &[Vec<u8>]) -> Option<Self> {
+        let fits = self.last == NPOS
+            || heads
+                .iter()
+                .any(|head| self.last + head.len() <= end && full[self.last..].starts_with(head));
+        fits.then_some(*self)
+    }
+
     /// `last_unquoted_tag(full, end, floor, heads, quotes)`. `end` and
     /// `floor` never fall between calls, and the bytes before `end` never
     /// change.

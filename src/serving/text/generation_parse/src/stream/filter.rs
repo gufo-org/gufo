@@ -112,6 +112,9 @@ pub struct Filter {
     /// tests; `HeadScan` counts its own.
     #[cfg(test)]
     searched: usize,
+    /// Bytes `provisional_extent` searched for envelope heads, for the tests.
+    #[cfg(test)]
+    extent_searched: std::cell::Cell<usize>,
 }
 
 /// Positions in `raw` where the content passes resume their searches. Before
@@ -170,6 +173,8 @@ impl Filter {
             passes: 0,
             #[cfg(test)]
             searched: 0,
+            #[cfg(test)]
+            extent_searched: std::cell::Cell::new(0),
             scanned: Scanned::default(),
         };
         match config.initial {
@@ -203,7 +208,7 @@ impl Filter {
 
     #[cfg(test)]
     pub fn searched(&self) -> usize {
-        self.searched + self.scanned.heads.bytes()
+        self.searched + self.scanned.heads.bytes() + self.extent_searched.get()
     }
 
     /// `pending` always holds a suffix of what the model generated, so the
@@ -249,16 +254,26 @@ impl Filter {
             return 0;
         }
         let markup = &config.markup;
+        let end = self.raw.len() - extent;
+        // The heads the content passes found serve unless one reaches into
+        // the span; otherwise every piece that ends on such a close would
+        // search a held envelope's rest again.
+        let mut scan =
+            self.scanned.heads.until(&self.raw, end, &markup.envelope.heads).unwrap_or_default();
+        #[cfg(test)]
+        let before = scan.bytes();
         let more = hold(
             &self.raw,
-            self.raw.len() - extent,
+            end,
             self.pending_offset(),
             &markup.closers,
             &markup.envelope,
             &self.quotes,
             &config.tools,
-            &mut HeadScan::default(),
+            &mut scan,
         );
+        #[cfg(test)]
+        self.extent_searched.set(self.extent_searched.get() + scan.bytes() - before);
         (extent + more).min(self.pending.len())
     }
 
