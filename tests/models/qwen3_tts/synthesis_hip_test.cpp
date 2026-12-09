@@ -7,7 +7,10 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/models/qwen3_tts/hip/synthesis_runtime.hpp"
@@ -298,6 +301,157 @@ int main(int argc, char** argv) {
       assert(grow_results[i].codes == grow_reference.codes);
       assert(grow_results[i].samples == grow_reference.samples);
     }
+  }
+
+  // Live text (dual-track). Audio must not depend on when the text arrives:
+  // all at once, word by word with pauses, or in pieces that split words.
+  // A request whose text stalls must not hold back a concurrent one, must
+  // resume exactly where it stopped, and fails once it stalls too long.
+  {
+    using Clock = std::chrono::steady_clock;
+    using gufo::ext::TtsTextInput;
+    struct Piece {
+      std::string text;
+      std::chrono::milliseconds at;
+    };
+    // Serves `pieces`, each once its time has come, then the end.
+    const auto feed = [](std::vector<Piece> pieces, bool end = true) {
+      auto next = std::make_shared<std::size_t>(0);
+      auto start = std::make_shared<Clock::time_point>();
+      return [pieces = std::move(pieces), next, start, end](
+                 std::string* chunk, std::chrono::milliseconds wait) {
+        if (*start == Clock::time_point{})
+          *start = Clock::now();
+        if (*next == pieces.size()) {
+          if (end)
+            return TtsTextInput::kEnd;
+          std::this_thread::sleep_for(wait);
+          return TtsTextInput::kWaiting;
+        }
+        const auto due = *start + pieces[*next].at;
+        if (Clock::now() < due) {
+          std::this_thread::sleep_until(std::min(due, Clock::now() + wait));
+          if (Clock::now() < due)
+            return TtsTextInput::kWaiting;
+        }
+        *chunk = pieces[(*next)++].text;
+        return TtsTextInput::kText;
+      };
+    };
+    const std::string text =
+        "Good afternoon. Your table for four is ready,\nand the chef "
+        "recommends the soup -- it costs $4.50 today!";
+    std::vector<Piece> words;
+    std::size_t begin = 0;
+    for (std::size_t i = 1; i <= text.size(); ++i) {
+      if (i == text.size() || text[i] == ' ') {
+        words.push_back({text.substr(begin, i - begin),
+                         std::chrono::milliseconds(25 * words.size())});
+        begin = i;
+      }
+    }
+    std::vector<Piece> splits;
+    for (std::size_t i = 0; i < text.size(); i += 7)
+      splits.push_back({text.substr(i, 7), std::chrono::milliseconds(0)});
+
+    tts::SynthesisRequest live = request;
+    live.text.clear();
+    live.max_new_tokens = 160;
+    if (config->variant == tts::ModelVariant::kBase)
+      live.speaker_embedding_only = true;
+    const auto run = [&](std::vector<Piece> pieces, std::vector<float>* pcm,
+                         tts::SynthesisResult* out, std::string* run_error,
+                         bool end = true) {
+      tts::SynthesisRequest r = live;
+      r.next_text = feed(std::move(pieces), end);
+      r.on_audio = [pcm](std::span<const float> audio) {
+        pcm->insert(pcm->end(), audio.begin(), audio.end());
+        return true;
+      };
+      return runtime->Generate(r, {}, out, run_error);
+    };
+    tts::SynthesisResult whole_result, word_result, split_result;
+    std::vector<float> whole_pcm, word_pcm, split_pcm;
+    assert(run({{text, std::chrono::milliseconds(0)}}, &whole_pcm,
+               &whole_result, &error));
+    assert(whole_result.codes.size() / 16 > 20);
+    assert(run(words, &word_pcm, &word_result, &error));
+    assert(run(splits, &split_pcm, &split_result, &error));
+    assert(word_result.codes == whole_result.codes);
+    assert(split_result.codes == whole_result.codes);
+    assert(word_pcm == whole_pcm && split_pcm == whole_pcm);
+
+    // Stall after two words for 1.5 s beside a regular request.
+    std::vector<Piece> stalled{words.begin(), words.begin() + 2};
+    for (auto it = words.begin() + 2; it != words.end(); ++it)
+      stalled.push_back({it->text, it->at + std::chrono::milliseconds(1500)});
+    tts::SynthesisResult stalled_result, peer_result;
+    std::vector<float> stalled_pcm;
+    std::string stalled_error, peer_error;
+    bool stalled_ok = false;
+    Clock::time_point stalled_end, peer_end;
+    std::thread stalled_thread([&] {
+      stalled_ok = run(stalled, &stalled_pcm, &stalled_result, &stalled_error);
+      stalled_end = Clock::now();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    tts::SynthesisRequest peer = batch_reqs[1];
+    peer.on_audio = {};
+    const bool peer_ok = runtime->Generate(peer, {}, &peer_result, &peer_error);
+    peer_end = Clock::now();
+    stalled_thread.join();
+    assert(peer_ok && stalled_ok);
+    assert(peer_result.codes == c1_refs[1].codes &&
+           peer_result.samples == c1_refs[1].samples);
+    assert(peer_end < stalled_end);
+    assert(stalled_result.codes == whole_result.codes);
+    assert(stalled_pcm.size() == whole_pcm.size());
+
+    // A cancelled text input ends the request.
+    tts::SynthesisRequest cancelled_live = live;
+    cancelled_live.next_text = [](std::string* chunk,
+                                  std::chrono::milliseconds) {
+      static bool first = true;
+      if (!std::exchange(first, false)) {
+        return TtsTextInput::kCancelled;
+      }
+      *chunk = "Hello there ";
+      return TtsTextInput::kText;
+    };
+    tts::SynthesisResult cancelled_live_result;
+    assert(
+        !runtime->Generate(cancelled_live, {}, &cancelled_live_result, &error));
+    assert(cancelled_live_result.codes.empty());
+
+    // Text that stops arriving fails the request after the stall timeout.
+    tts::SynthesisResult timeout_result;
+    std::vector<float> timeout_pcm;
+    std::string timeout_error;
+    const auto timeout_start = Clock::now();
+    assert(!run({words.begin(), words.begin() + 3}, &timeout_pcm,
+                &timeout_result, &timeout_error, /*end=*/false));
+    const auto timeout_s =
+        std::chrono::duration<double>(Clock::now() - timeout_start).count();
+    assert(timeout_error.find("stalled") != std::string::npos);
+    assert(timeout_s >= 10.0 && timeout_s < 13.0);
+    assert(!timeout_pcm.empty());
+
+    // Voice cloning with a transcript (full ICL) reads the whole text first,
+    // then speaks as if it had been given at once.
+    if (config->variant == tts::ModelVariant::kBase) {
+      tts::SynthesisRequest icl = request;
+      icl.text = text;
+      icl.max_new_tokens = 96;
+      tts::SynthesisResult icl_whole, icl_live;
+      assert(runtime->Generate(icl, {}, &icl_whole, &error));
+      icl.text.clear();
+      icl.next_text = feed(words);
+      assert(runtime->Generate(icl, {}, &icl_live, &error));
+      assert(icl_live.codes == icl_whole.codes &&
+             icl_live.samples == icl_whole.samples);
+    }
+    std::cout << "PASS live text frames=" << whole_result.codes.size() / 16
+              << " stall_timeout_s=" << timeout_s << '\n';
   }
 
   std::cout
