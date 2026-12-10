@@ -2,6 +2,8 @@
 #include <hipblaslt/hipblaslt.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -10,6 +12,7 @@
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -20,10 +23,11 @@
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/runtime/hip/detail/hipblaslt_plan_database.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
-#include "src/families/qwen/kernels/ops/gemm.hpp"
+#include "src/runtime/logging/logging.hpp"
 
 namespace gufo::hip {
 
@@ -36,6 +40,53 @@ constexpr std::size_t kHipblasLtLargeWideRank = 4;
 constexpr std::size_t kHipblasLtTallRank = 5;
 constexpr std::size_t kMaxPersistedWorkspaceBytes = 256ULL * 1024 * 1024;
 constexpr double kTuningPromotionRatio = 0.98;
+
+// Process-wide plan-cache counters, read back through HipblasLtPlanResolutions
+// and HipblasLtPlanCacheHits. Relaxed: they exist so a test can assert each
+// distinct shape resolves exactly once, not to order anything.
+std::atomic<std::uint64_t> g_plan_resolutions{0};
+std::atomic<std::uint64_t> g_plan_cache_hits{0};
+
+// The plan vector and Tensile resolution are process-wide critical sections,
+// not per-object ones. A running server can hold several HipblasLtGemm
+// instances at once - the arena's, the DFlash executor's, a vision encoder's -
+// and a lock owned by one Impl cannot exclude the others from shared state. `plans`
+// needs this for the same reason it needed a lock at all: an unsynchronized
+// scan raced a push_back reallocation and handed a reader a plan the vector was
+// moving. rocBLASLt keeps a single lazy Tensile plan map for the whole process,
+// so two instances that resolve at the same instant enter that map, and the
+// host allocations under it, concurrently: that is the `free(): unaligned chunk
+// detected in tcache 2` / `malloc(): unaligned tcache chunk` abort, reached
+// from TensileLite::ContractionProblemGemm::normalize. Lock order, never
+// inverted: g_resolve_mutex, then g_plans_mutex. A resolution holds
+// g_resolve_mutex across the algorithm search and takes g_plans_mutex only to
+// install the finished plan; readers (FindPlan, SavePlans) take g_plans_mutex
+// alone and never acquire g_resolve_mutex, so no path can hold the two in the
+// opposite order. Resolution must stay off the dispatch path of an
+// already-cached shape: holding the plan lock across an algorithm search made
+// every concurrent request queue behind it.
+std::mutex g_resolve_mutex;
+std::mutex g_plans_mutex;
+// Refusals, per reason, for the whole process: relaxed like the plan counters,
+// they exist so a test can assert a bad dispatch is refused exactly once and so
+// the operator sees the first of each reason in the log.
+std::array<std::atomic<std::uint64_t>,
+           static_cast<std::size_t>(HipblasGemmRefusal::kCount)>
+    g_gemm_refusals{};
+
+[[nodiscard]] const char* HipblasGemmRefusalName(HipblasGemmRefusal reason) {
+  switch (reason) {
+    case HipblasGemmRefusal::kNullInput:
+      return "null_input";
+    case HipblasGemmRefusal::kWorkspaceTooSmall:
+      return "workspace_too_small";
+    case HipblasGemmRefusal::kNullWorkspace:
+      return "null_workspace";
+    case HipblasGemmRefusal::kCount:
+      break;
+  }
+  return "unknown";
+}
 
 struct HipblasLtPlan {
   std::size_t batch_size{0};
@@ -166,22 +217,20 @@ struct HipblasLtPlan {
   return "invalid";
 }
 
+/// Installs the algorithm one persisted record names, validated against
+/// `plan`'s descriptors. `hipblasLtMatmulAlgo_t` is trivially copyable but not
+/// process-stable: its opaque bytes carry solution-library state established by
+/// the process that wrote the database, so a raw blob replayed into a second
+/// process can segfault during prewarm. The record is therefore reconstructed
+/// from the stable solution index and re-validated here rather than copied.
 [[nodiscard]] bool RestorePersistedAlgorithm(
     hipblasLtHandle_t handle, HipblasLtPlan& plan,
-    const detail::HipblasLtPlanRecord& record, std::size_t workspace_capacity,
-    bool* solution_library_ready) {
+    const detail::HipblasLtPlanRecord& record, std::size_t workspace_capacity) {
   static_assert(std::is_trivially_copyable_v<hipblasLtMatmulAlgo_t>);
   if (record.algorithm_blob.size() != sizeof(hipblasLtMatmulAlgo_t)) {
     plan.persistent_cache_status = "invalid_descriptor";
     return false;
   }
-
-  // hipblasLtMatmulAlgo_t is trivially copyable but not process-stable: its
-  // opaque bytes can contain solution-library state established by the
-  // process that wrote the database. Replaying one raw descriptor happened to
-  // work after the first library lookup, but a database containing a second
-  // algorithm ID could segfault during prewarm. Reconstruct every descriptor
-  // from the stable solution index, then validate it below.
   std::vector<int> indices{record.algorithm_id};
   std::vector<hipblasLtMatmulHeuristicResult_t> results;
   if (hipblaslt_ext::getAlgosFromIndex(handle, indices, results) !=
@@ -191,7 +240,6 @@ struct HipblasLtPlan {
     return false;
   }
   hipblasLtMatmulAlgo_t algorithm = results.front().algo;
-  *solution_library_ready = true;
   if (hipblaslt_ext::getIndexFromAlgo(algorithm) != record.algorithm_id) {
     plan.persistent_cache_status = "algorithm_changed";
     return false;
@@ -285,8 +333,7 @@ struct HipblasLtPlan {
 [[nodiscard]] std::unique_ptr<HipblasLtPlan> CreateHipblasLtPlan(
     hipblasLtHandle_t handle, std::size_t batch_size, std::size_t m,
     std::size_t k, const detail::HipblasLtPlanDatabase* database,
-    std::string_view database_status, std::size_t workspace_capacity,
-    bool* solution_library_ready) {
+    std::string_view database_status, std::size_t workspace_capacity) {
   const auto start = std::chrono::steady_clock::now();
   auto plan = CreateHipblasLtDescriptorPlan(batch_size, m, k);
   if (plan == nullptr) {
@@ -298,8 +345,7 @@ struct HipblasLtPlan {
     const auto* record = detail::FindHipblasLtPlanRecord(
         *database, batch_size, m, k, detail::HipblasLtPlanDataType::kBfloat16);
     if (record != nullptr &&
-        RestorePersistedAlgorithm(handle, *plan, *record, workspace_capacity,
-                                  solution_library_ready)) {
+        RestorePersistedAlgorithm(handle, *plan, *record, workspace_capacity)) {
       plan->resolution_us = std::chrono::duration<double, std::micro>(
                                 std::chrono::steady_clock::now() - start)
                                 .count();
@@ -313,7 +359,6 @@ struct HipblasLtPlan {
   if (!SelectHeuristicAlgorithm(handle, *plan, workspace_capacity)) {
     return nullptr;
   }
-  *solution_library_ready = true;
   plan->solution_name =
       hipblaslt_ext::getSolutionNameFromAlgo(handle, plan->algorithm);
   plan->kernel_name =
@@ -326,23 +371,80 @@ struct HipblasLtPlan {
 
 }  // namespace
 
+std::uint64_t HipblasLtPlanResolutions() {
+  return g_plan_resolutions.load(std::memory_order_relaxed);
+}
+
+std::uint64_t HipblasLtPlanCacheHits() {
+  return g_plan_cache_hits.load(std::memory_order_relaxed);
+}
+
+void ResetHipblasLtPlanCounters() {
+  g_plan_resolutions.store(0, std::memory_order_relaxed);
+  g_plan_cache_hits.store(0, std::memory_order_relaxed);
+  for (auto& counter : g_gemm_refusals) {
+    counter.store(0, std::memory_order_relaxed);
+  }
+}
+
+std::uint64_t HipblasGemmRefusals(HipblasGemmRefusal reason) {
+  return g_gemm_refusals[static_cast<std::size_t>(reason)].load(
+      std::memory_order_relaxed);
+}
+
+void NoteHipblasGemmRefusal(HipblasGemmRefusal reason,
+                            const std::string& instance, std::size_t rows,
+                            std::size_t m, std::size_t k,
+                            std::int64_t algorithm_id) {
+  // The first refusal of each reason only: once the condition is real it
+  // repeats on every projection of every forward, so the counter carries the
+  // total and the log names the event once.
+  const std::uint64_t count =
+      g_gemm_refusals[static_cast<std::size_t>(reason)].fetch_add(
+          1, std::memory_order_relaxed) +
+      1;
+  if (count != 1) {
+    return;
+  }
+  if (!server::Logger::Enabled(server::LogLevel::kWarn)) {
+    return;
+  }
+  server::Logger::LogFormatted(
+      server::LogLevel::kWarn, "gufo.dispatch",
+      "event=hipblaslt refused instance=%s reason=%s rows=%llu m=%llu k=%llu "
+      "algorithmId=%lld",
+      instance.c_str(), HipblasGemmRefusalName(reason),
+      static_cast<unsigned long long>(rows), static_cast<unsigned long long>(m),
+      static_cast<unsigned long long>(k), static_cast<long long>(algorithm_id));
+}
+
 struct HipblasLtGemm::Impl {
+  // Shared ownership, so a reader that resolved a plan keeps it alive while
+  // hipblasLtMatmul is still running against its descriptors even if tuning
+  // replaces that shape's entry in the vector.
   struct PlanLookup {
-    HipblasLtPlan* plan{nullptr};
+    std::shared_ptr<HipblasLtPlan> plan;
     bool cache_hit{false};
   };
 
   hipblasLtHandle_t handle{nullptr};
+  // Which object this is, for the refusal log: `arena` for the executor's, and
+  // the default `global` for any instance that does not name itself.
+  std::string instance{"global"};
   void* workspace{nullptr};
   std::size_t workspace_capacity{0};
   detail::HipblasLtPlanDatabaseKey database_key;
   detail::HipblasLtPlanDatabase database;
   bool database_loaded{false};
-  bool solution_library_ready{false};
   std::string database_status{"disabled"};
-  std::vector<std::unique_ptr<HipblasLtPlan>> plans;
 
-  explicit Impl(const HipblasLtGemmOptions& options) {
+  // `plans` is guarded by the process-wide `g_plans_mutex`, and its resolution
+  // path by `g_resolve_mutex`; both are declared with the reason they are not
+  // per-Impl, above.
+  std::vector<std::shared_ptr<HipblasLtPlan>> plans;
+
+  explicit Impl(const HipblasLtGemmOptions& options)
+      : instance(options.instance) {
     if (hipblasLtCreate(&handle) != HIPBLAS_STATUS_SUCCESS) {
       handle = nullptr;
       return;
@@ -388,23 +490,51 @@ struct HipblasLtGemm::Impl {
     }
   }
 
-  [[nodiscard]] PlanLookup GetPlan(std::size_t batch_size, std::size_t m,
-                                   std::size_t k) {
+  /// The installed plan for one shape, or null. The map lock covers only the
+  /// scan; the returned shared_ptr keeps the plan - and the descriptor handles
+  /// hipblasLtMatmul is about to read - alive even if tuning replaces the
+  /// entry.
+  [[nodiscard]] std::shared_ptr<HipblasLtPlan> FindPlan(std::size_t batch_size,
+                                                        std::size_t m,
+                                                        std::size_t k) {
+    const std::lock_guard<std::mutex> guard(g_plans_mutex);
     const auto existing = std::ranges::find_if(plans, [&](const auto& plan) {
       return plan->batch_size == batch_size && plan->m == m && plan->k == k;
     });
-    if (existing != plans.end()) {
-      return {.plan = existing->get(), .cache_hit = true};
+    return existing == plans.end() ? nullptr : *existing;
+  }
+
+  [[nodiscard]] PlanLookup GetPlan(std::size_t batch_size, std::size_t m,
+                                   std::size_t k) {
+    const auto serve = [](std::shared_ptr<HipblasLtPlan> plan) {
+      g_plan_cache_hits.fetch_add(1, std::memory_order_relaxed);
+      return PlanLookup{.plan = std::move(plan), .cache_hit = true};
+    };
+    if (auto plan = FindPlan(batch_size, m, k); plan != nullptr) {
+      return serve(std::move(plan));
     }
-    auto plan = CreateHipblasLtPlan(
-        handle, batch_size, m, k, database_loaded ? &database : nullptr,
-        database_status, workspace_capacity, &solution_library_ready);
-    if (plan == nullptr) {
+    // Resolution runs here, outside `g_plans_mutex`: it needs no map state
+    // (`handle`, `database`, `database_status` and `workspace_capacity` are all
+    // fixed by the constructor), so a peer dispatching a cached shape never
+    // waits for it.
+    const std::lock_guard<std::mutex> resolving(g_resolve_mutex);
+    // A peer that resolved this same shape while this thread waited on
+    // `g_resolve_mutex` has installed it already: adopt theirs rather than
+    // resolve the shape twice.
+    if (auto plan = FindPlan(batch_size, m, k); plan != nullptr) {
+      return serve(std::move(plan));
+    }
+    auto resolved = CreateHipblasLtPlan(handle, batch_size, m, k,
+                                        database_loaded ? &database : nullptr,
+                                        database_status, workspace_capacity);
+    if (resolved == nullptr) {
       return {};
     }
-    auto* result = plan.get();
-    plans.push_back(std::move(plan));
-    return {.plan = result, .cache_hit = false};
+    g_plan_resolutions.fetch_add(1, std::memory_order_relaxed);
+    std::shared_ptr<HipblasLtPlan> plan(std::move(resolved));
+    const std::lock_guard<std::mutex> guard(g_plans_mutex);
+    plans.push_back(plan);
+    return {.plan = std::move(plan), .cache_hit = false};
   }
 };
 
@@ -425,8 +555,32 @@ bool HipblasLtGemm::RunBf16(const void* a_bf16, const void* x_bf16, float* y,
       m == 0 || k == 0) {
     return false;
   }
+  // Refuse rather than launch when the kernel would dereference a pointer it
+  // was never given, or scratch this instance does not own: hipBLASLt hands the
+  // addresses straight to Tensile, and the resulting HSA memory fault takes the
+  // process (`exit_status=75 device_lost_shutdown`) where a false return costs
+  // only the hipBLAS fall-through.
+  if (a_bf16 == nullptr || x_bf16 == nullptr || y == nullptr) {
+    NoteHipblasGemmRefusal(HipblasGemmRefusal::kNullInput, impl_->instance,
+                           batch_size, m, k, -1);
+    return false;
+  }
   const auto lookup = impl_->GetPlan(batch_size, m, k);
   if (lookup.plan == nullptr) {
+    return false;
+  }
+  // The algorithm id is read only on the refusal path; a dispatch that clears
+  // the guard must not pay for it twice.
+  if (lookup.plan->workspace_bytes > 0 && impl_->workspace == nullptr) {
+    NoteHipblasGemmRefusal(
+        HipblasGemmRefusal::kNullWorkspace, impl_->instance, batch_size, m, k,
+        hipblaslt_ext::getIndexFromAlgo(lookup.plan->algorithm));
+    return false;
+  }
+  if (lookup.plan->workspace_bytes > impl_->workspace_capacity) {
+    NoteHipblasGemmRefusal(
+        HipblasGemmRefusal::kWorkspaceTooSmall, impl_->instance, batch_size, m,
+        k, hipblaslt_ext::getIndexFromAlgo(lookup.plan->algorithm));
     return false;
   }
 
@@ -479,6 +633,13 @@ bool HipblasLtGemm::TuneBf16(const void* a_bf16, const void* x_bf16, float* y,
     return false;
   }
 
+  // Tuning enumerates and measures algorithms, which touches the same lazy
+  // Tensile host state `GetPlan` resolves under, so it holds the resolution
+  // lock too. Lock order is g_resolve_mutex then g_plans_mutex, matching
+  // GetPlan.
+  // Dispatches of cached shapes take neither, so tuning never stalls traffic.
+  const std::lock_guard<std::mutex> resolving(g_resolve_mutex);
+
   auto plan = CreateHipblasLtDescriptorPlan(batch_size, m, k);
   if (plan == nullptr) {
     return false;
@@ -490,7 +651,6 @@ bool HipblasLtGemm::TuneBf16(const void* a_bf16, const void* x_bf16, float* y,
           HIPBLAS_COMPUTE_32F, algorithms) != HIPBLAS_STATUS_SUCCESS) {
     return false;
   }
-  impl_->solution_library_ready = true;
 
   hipEvent_t start_event = nullptr;
   hipEvent_t stop_event = nullptr;
@@ -676,17 +836,23 @@ bool HipblasLtGemm::TuneBf16(const void* a_bf16, const void* x_bf16, float* y,
   plan->source = "tuned";
   plan->persistent_cache_status = "tuned";
 
-  const auto existing =
-      std::ranges::find_if(impl_->plans, [&](const auto& candidate) {
-        return candidate->batch_size == batch_size && candidate->m == m &&
-               candidate->k == k;
-      });
-  HipblasLtPlan* installed = plan.get();
-  if (existing == impl_->plans.end()) {
-    impl_->plans.push_back(std::move(plan));
-  } else {
-    *existing = std::move(plan);
-    installed = existing->get();
+  // Installed under the same lock as GetPlan, and held here by shared ownership
+  // so the fields read below stay valid even if another shape's tuning or a
+  // concurrent RunBf16 replaces this entry.
+  std::shared_ptr<HipblasLtPlan> installed;
+  {
+    const std::lock_guard<std::mutex> guard(g_plans_mutex);
+    const auto existing =
+        std::ranges::find_if(impl_->plans, [&](const auto& candidate) {
+          return candidate->batch_size == batch_size && candidate->m == m &&
+                 candidate->k == k;
+        });
+    installed = std::shared_ptr<HipblasLtPlan>(std::move(plan));
+    if (existing == impl_->plans.end()) {
+      impl_->plans.push_back(installed);
+    } else {
+      *existing = installed;
+    }
   }
 
   if (result != nullptr) {
@@ -722,6 +888,7 @@ bool HipblasLtGemm::SavePlans(const std::string& path,
       .key = impl_->database_key,
       .records = {},
   };
+  const std::lock_guard<std::mutex> guard(g_plans_mutex);
   database.records.reserve(impl_->plans.size());
   for (const auto& plan : impl_->plans) {
     const int algorithm_id = hipblaslt_ext::getIndexFromAlgo(plan->algorithm);
