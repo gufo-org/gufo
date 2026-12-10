@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
 
 namespace {
@@ -213,6 +214,11 @@ void EmptyOperatorValueIsIgnored() {
   const auto plan = PlanQueues(QueueProfile::kText, empty, "");
   Expect(!plan.operator_supplied, "an empty value is not an operator setting");
   Expect(plan.cap == 2, "an empty value falls back to the measured cap");
+  Expect(gufo::platform::SetEnv("GPU_MAX_HW_QUEUES", ""), "set empty cap");
+  gufo::diagnostics::ApplyQueuePlan(plan);
+  const char* cap = std::getenv("GPU_MAX_HW_QUEUES");
+  Expect(cap && std::string_view(cap) == "2", "export the planned cap");
+  gufo::platform::UnsetEnv("GPU_MAX_HW_QUEUES");
 }
 
 void PlanIsDescribedForTheLog() {
