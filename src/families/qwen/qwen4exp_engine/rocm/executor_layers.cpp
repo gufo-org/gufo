@@ -2029,7 +2029,7 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                               std::string* error_msg) const {
   const std::uint32_t prefix = model_->draft_output().rows;
   const std::uint32_t rows = draft != nullptr
-                                 ? prefix + speculative::kDraftVocabExtraRows
+                                 ? prefix + draft->mtp_.draft_table_rows
                                  : model_->output().rows;
   if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
       !(draft != nullptr
@@ -2044,14 +2044,14 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                      rows, stream_);
     if (draft != nullptr)
       RemapDraftIds(s_.mtp_ids, count, prefix, draft->mtp_.draft_ids,
-                    speculative::kDraftVocabExtraRows, stream_);
+                    draft->mtp_.draft_table_rows, stream_);
   }
   if (token) {
     Argmax(s_.logits, s_.mtp_argmax, s_.mtp_token, 1, rows, stream_);
     ArgmaxConfidence(s_.logits, s_.mtp_token, rows, stream_);
     if (draft != nullptr)
       RemapDraftIds(reinterpret_cast<std::uint32_t*>(s_.mtp_token), 1, prefix,
-                    draft->mtp_.draft_ids, speculative::kDraftVocabExtraRows,
+                    draft->mtp_.draft_ids, draft->mtp_.draft_table_rows,
                     stream_);
     if (!Check(hipMemcpyAsync(mtp_token_host_, s_.mtp_token,
                               2 * sizeof(std::int32_t), hipMemcpyDeviceToHost,

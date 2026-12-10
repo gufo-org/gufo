@@ -921,9 +921,9 @@ DeviceModel::~DeviceModel() {
   }
 }
 
-bool DeviceModel::SetDraftVocab(std::uint32_t prefix_rows,
-                                std::vector<std::int32_t> specials,
-                                std::string* error_msg) {
+bool DeviceModel::SetDraftVocab(
+    std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
+    std::vector<std::vector<std::int32_t>> extension, std::string* error_msg) {
   const auto fail = [&](const std::string& message) {
     if (error_msg != nullptr)
       *error_msg = message;
@@ -935,11 +935,85 @@ bool DeviceModel::SetDraftVocab(std::uint32_t prefix_rows,
     return fail("draft vocabulary needs a row-addressable output head");
   if (prefix_rows == 0 || prefix_rows >= head.rows)
     return fail("draft vocabulary prefix must leave rows out");
+  if (specials.size() >= draft_table_rows())
+    return fail("draft table must leave rows after its special tokens");
   for (const auto id : specials) {
     if (id < static_cast<std::int32_t>(prefix_rows) ||
         static_cast<std::uint32_t>(id) >= head.rows)
       return fail("draft special tokens must lie above the prefix");
   }
+  std::vector<std::int32_t> ids_host;
+  std::vector<std::uint32_t> offsets{0};
+  for (const auto& group : extension) {
+    for (const auto id : group) {
+      if (id < static_cast<std::int32_t>(prefix_rows) ||
+          static_cast<std::uint32_t>(id) >= head.rows)
+        return fail("draft extension tokens must lie above the prefix");
+      ids_host.push_back(id);
+    }
+    offsets.push_back(static_cast<std::uint32_t>(ids_host.size()));
+  }
+  if (!ids_host.empty()) {
+    // Extended tables score these rows in place (Executor::DraftTableLogits).
+    // Like the prefix below, a Q8_0 head's rows are requantized to Q4_K:
+    // half the bytes per draft step, and only acceptance can change.
+    const std::size_t count = ids_host.size();
+    const std::size_t row_bytes = output_row_bytes();
+    const bool q4k = head.type == core::GgmlType::kQ8_0 && head.cols % 256 == 0;
+    const std::size_t stored_row_bytes =
+        q4k ? std::size_t{head.cols / 256} * 144 : row_bytes;
+    const std::size_t rows_bytes = count * stored_row_bytes + kTailMargin;
+    const std::size_t ids_bytes = count * sizeof(std::int32_t);
+    void* rows = nullptr;
+    void* ids = nullptr;
+    if (hipMalloc(&rows, rows_bytes) != hipSuccess)
+      return fail("device allocation failed for the draft extension");
+    allocations_.push_back(rows);
+    if (hipMalloc(&ids, ids_bytes) != hipSuccess)
+      return fail("device allocation failed for the draft extension");
+    allocations_.push_back(ids);
+    bytes_ += rows_bytes + ids_bytes;
+    void* gathered = rows;
+    if (q4k && hipMalloc(&gathered, count * row_bytes) != hipSuccess)
+      return fail("device allocation failed for the draft extension");
+    // One copy per run of consecutive IDs.
+    for (std::size_t i = 0; i < count;) {
+      std::size_t run = 1;
+      while (i + run < count &&
+             ids_host[i + run] == ids_host[i] + static_cast<std::int32_t>(run))
+        ++run;
+      if (hipMemcpyAsync(static_cast<std::uint8_t*>(gathered) + i * row_bytes,
+                         static_cast<const std::uint8_t*>(head.data) +
+                             static_cast<std::size_t>(ids_host[i]) * row_bytes,
+                         run * row_bytes, hipMemcpyDeviceToDevice,
+                         nullptr) != hipSuccess) {
+        if (gathered != rows)
+          (void)hipFree(gathered);
+        return fail("draft extension row copy failed");
+      }
+      i += run;
+    }
+    if (q4k)
+      QuantizeQ8_0ToQ4K(gathered, rows, static_cast<std::uint32_t>(count),
+                        head.cols, nullptr);
+    auto* tail = static_cast<std::uint8_t*>(rows) + rows_bytes - kTailMargin;
+    const bool uploaded =
+        hipMemsetAsync(tail, 0, kTailMargin, nullptr) == hipSuccess &&
+        hipMemcpyAsync(ids, ids_host.data(), ids_bytes, hipMemcpyHostToDevice,
+                       nullptr) == hipSuccess &&
+        hipStreamSynchronize(nullptr) == hipSuccess;
+    if (gathered != rows)
+      (void)hipFree(gathered);
+    if (!uploaded)
+      return fail("draft extension upload failed");
+    draft_extension_.rows = static_cast<std::uint8_t*>(rows);
+    draft_extension_.ids = static_cast<const std::int32_t*>(ids);
+    draft_extension_.count = static_cast<std::uint32_t>(count);
+    draft_extension_.type = q4k ? core::GgmlType::kQ4_K : head.type;
+    draft_extension_.row_bytes = stored_row_bytes;
+  }
+  draft_extension_.offsets = std::move(offsets);
+
   draft_output_ = head;
   draft_output_.rows = prefix_rows;
   if (head.type == core::GgmlType::kQ8_0 && head.cols % 256 == 0) {

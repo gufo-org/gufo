@@ -148,3 +148,55 @@ The goldens in `tests/fixtures/chat_template_hf_goldens.json` (`qwen4`) come
 from the official encoder and `tiktoken.model` through
 `tools/qwen-flash/qwen4_chat_goldens.py`. They pin rendered bytes, and the
 token ids too when `GUFO_QWEN4_GGUF` points at the GGUF.
+
+## MTP draft vocabulary extension
+
+The small MTP head scores the first 98,304 output rows plus a 1,024-row
+table of each request's own rare tokens (`draft_vocab.hpp`). The prefix
+covers English and code. Text in most other languages lies largely above
+it: in Qwen4-35B-A3B's own replies, 10-22% of the tokens in languages
+written in Latin script and 34-64% in Cyrillic, Greek, Arabic, Han and Kana.
+Such a reply fills the table within a sentence or two, and 80-100% of its
+draft steps fall back to the full head.
+
+`ModelTraits::DraftExtension` lets a model give the table up to 16 disjoint
+token groups. A request's table takes a group in whole once the request
+commits one of the group's trigger tokens. The rows are held once on the
+device, in Q4_K for a Q8_0 head like the prefix copy, and every extended
+table scores them in place. Qwen4-35B-A3B uses `ScriptDraftExtension`
+(`script_extension.cpp`), one group per writing system:
+
+- **Groups.** Latin holds every non-special token above the prefix that is
+  a Latin word or word piece, with an optional leading space. Each other
+  script (Greek, Cyrillic, Armenian, Hebrew, Arabic, the Indic scripts,
+  Thai, Georgian, Hangul, Kana, Han) holds the tokens above the prefix with
+  one of its letters. A token with letters of two scripts joins the first
+  group in that order, so Kana takes mixed Kana-Han tokens.
+- **Triggers.** Any token, in the prefix or above it, holding a letter of
+  the group's script. For Latin, the letter has to be outside ASCII ("é",
+  "ř"), so English and code keep their table until they write one.
+- **Size.** In Qwen4-35B-A3B's vocabulary the groups hold 148,649 tokens:
+  Latin 48,313, Han 51,158, Cyrillic 18,064, Arabic 8,718, Hangul 6,541,
+  Thai 5,683, Kana 5,303 and fewer than 2,600 for each of the others. The
+  shared rows take about 163 MiB.
+
+The rule reads only token text, so it needs no corpus. I also tried two
+data-driven alternatives offline: k-means clusters of the `output.weight`
+rows (256-1,024 clusters) and per-language lists from the model's own
+replies. I replayed `DraftVocab` over 408 traced requests in 17 languages.
+Neither came close: the clusters group tokens by meaning across languages,
+not by language, and the lists from 16 replies per language were too small.
+
+Only proposals change: the target verifies every drafted token over the
+full vocabulary, so greedy output is unchanged. A batch spaces small-head
+rows by its widest table; the batch logits buffer fits every group, so a
+request keeps the head it chose whatever shares its batch.
+
+As of December 2026, against `main` at 8 sessions, 22 languages with
+2 prompts each, the A/B legs alternated `main`, branch, branch, `main`:
+- Greedy decode at one session rose 8.2% [7.3, 9.2] over the 20 languages
+  that are not English. Every language gained, from +3% to +14%. English and
+  code were unchanged, and every greedy reply was byte-identical.
+- Seeded sampling at one session rose 3.3% [2.6, 4.0] (400 request pairs).
+- Eight concurrent seeded requests in mixed languages rose 3.3% [2.7, 3.9].
+  Each request's text was the same alone and in the batch.

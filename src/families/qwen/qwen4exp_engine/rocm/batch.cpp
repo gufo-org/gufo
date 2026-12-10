@@ -624,16 +624,26 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   const auto& full_head = model_->output();
   const std::size_t vocab = full_head.rows;
   const std::size_t prefix = prefix_head.rows;
-  const std::size_t kSmall = prefix + speculative::kDraftVocabExtraRows;
   std::array<std::uint32_t, kBatchSessions> slot{};
   std::uint32_t subset_rows = 0;
+  std::uint32_t widest_table = 0;
   for (std::uint32_t i = 0; i < n; ++i)
-    subset_rows +=
-        UseDraftSubset(*items[i].session, items[i].output.draft_subset);
+    if (UseDraftSubset(*items[i].session, items[i].output.draft_subset)) {
+      ++subset_rows;
+      widest_table =
+          std::max(widest_table, items[i].session->mtp_.draft_table_rows);
+    }
+  // Rows are kSmall apart; each scores its own table's width.
+  const std::size_t kSmall = prefix + widest_table;
   // The prefix projection lands in the buffer's tail, then moves to its rows.
+  // The buffer (AllocateBatch) holds max_logit_rows vocabulary rows per
+  // session, at least two with MTP: room for tables that hold every draft
+  // extension group, so a request keeps its head whatever shares the batch.
+  const std::size_t capacity = std::size_t{kBatchSessions} *
+                               std::min(kDecodeRows, options_.max_logit_rows) *
+                               vocab;
   if (subset_rows != 0 &&
-      subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab >
-          kBatchSessions * vocab)
+      subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab > capacity)
     subset_rows = 0;
   for (std::uint32_t i = 0, a = 0, b = subset_rows; i < n; ++i)
     slot[i] = subset_rows != 0 && UseDraftSubset(*items[i].session,
@@ -641,7 +651,9 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                   ? a++
                   : b++;
   const auto rows_of = [&](std::uint32_t i) {
-    return static_cast<std::uint32_t>(slot[i] < subset_rows ? kSmall : vocab);
+    return static_cast<std::uint32_t>(
+        slot[i] < subset_rows ? prefix + items[i].session->mtp_.draft_table_rows
+                              : vocab);
   };
   const auto logits_of = [&](std::uint32_t i) {
     return slot[i] < subset_rows ? batch_logits_ + slot[i] * kSmall
@@ -664,8 +676,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     if (!AnyActive(items))
       return true;
     if (subset_rows != 0) {
-      float* staged = batch_logits_ + kBatchSessions * vocab -
-                      std::size_t{subset_rows} * prefix;
+      float* staged =
+          batch_logits_ + capacity - std::size_t{subset_rows} * prefix;
       if (!DenseBatch(prefix_head, base.mixed, staged, subset_rows, error) ||
           !Check(
               hipMemcpy2DAsync(batch_logits_, kSmall * sizeof(float), staged,
@@ -677,12 +689,10 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
         if (slot[i] >= subset_rows)
           continue;
         const Session& session = *items[i].session;
-        if (!Dense(DraftTable(session),
-                   base.mixed + std::size_t{slot[i]} * full_head.cols,
-                   logits_of(i) + prefix, 1, error))
+        if (!DraftTableLogits(
+                session, base.mixed + std::size_t{slot[i]} * full_head.cols,
+                logits_of(i) + prefix, error))
           return false;
-        MaskDraftLogits(logits_of(i) + prefix, session.mtp_.draft_ids,
-                        speculative::kDraftVocabExtraRows, stream_);
       }
     }
     if (subset_rows != n &&
@@ -697,6 +707,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       const auto rows = rows_of(i);
       const std::int32_t* table =
           slot[i] < subset_rows ? items[i].session->mtp_.draft_ids : nullptr;
+      const std::uint32_t table_rows = items[i].session->mtp_.draft_table_rows;
       const auto count = std::min<std::size_t>(rows, kMtpCandidates);
       if (items[i].output.candidates == nullptr) {
         // The token and its confidence (float bits) land in ids[0..1].
@@ -704,8 +715,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
         ArgmaxConfidence(logits_of(i), s_.mtp_token, rows, stream_);
         if (table != nullptr)
           RemapDraftIds(reinterpret_cast<std::uint32_t*>(s_.mtp_token), 1,
-                        static_cast<std::uint32_t>(prefix), table,
-                        speculative::kDraftVocabExtraRows, stream_);
+                        static_cast<std::uint32_t>(prefix), table, table_rows,
+                        stream_);
         if (!Check(hipMemcpyAsync(batch_candidates_host_[i].ids.data(),
                                   s_.mtp_token, 2 * sizeof(std::int32_t),
                                   hipMemcpyDeviceToHost, stream_),
@@ -717,8 +728,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                        s_.mtp_scores, rows, stream_);
       if (table != nullptr)
         RemapDraftIds(s_.mtp_ids, static_cast<std::uint32_t>(count),
-                      static_cast<std::uint32_t>(prefix), table,
-                      speculative::kDraftVocabExtraRows, stream_);
+                      static_cast<std::uint32_t>(prefix), table, table_rows,
+                      stream_);
       if (!Check(hipMemcpyAsync(batch_candidates_host_ + i, s_.mtp_ids,
                                 offsetof(MtpCandidateLogits, logits) +
                                     count * sizeof(float),

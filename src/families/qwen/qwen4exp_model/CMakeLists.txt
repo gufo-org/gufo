@@ -4,6 +4,7 @@
 add_library(gufo_qwen_qwen4exp_model STATIC
   config.cpp
   model_traits.cpp
+  script_extension.cpp
   ngram.cpp
   rope_scaling.cpp
   weights.cpp)
