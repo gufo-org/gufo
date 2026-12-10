@@ -1309,13 +1309,6 @@ endfunction()
   set_tests_properties(rerank_api_test PROPERTIES
     LABELS "cpu;server;http;api;correctness" TIMEOUT 30)
 
-  # These HTTP/WebSocket suites drive raw POSIX sockets or fork() directly.
-  if (NOT WIN32)
-  add_executable(http_server_test tests/serving/api/http_server_test.cpp)
-  target_link_libraries(http_server_test PRIVATE gufo_http)
-  add_test(NAME http_server_test COMMAND http_server_test)
-  set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
-
   add_executable(audio_asr_result_test
     tests/serving/api/audio_asr_result_test.cpp)
   target_link_libraries(audio_asr_result_test PRIVATE gufo_http)
@@ -1328,6 +1321,13 @@ endfunction()
   add_test(NAME audio_buffer_test COMMAND audio_buffer_test)
   set_tests_properties(audio_buffer_test PROPERTIES
     LABELS "cpu;server;audio;asr" TIMEOUT 15)
+
+  # These HTTP/WebSocket suites drive raw POSIX sockets or fork() directly.
+  if (NOT WIN32)
+  add_executable(http_server_test tests/serving/api/http_server_test.cpp)
+  target_link_libraries(http_server_test PRIVATE gufo_http)
+  add_test(NAME http_server_test COMMAND http_server_test)
+  set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
 
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
   target_link_libraries(asr_metrics_test PRIVATE gufo_http)
