@@ -1012,6 +1012,10 @@ struct DiskStore::Impl {
           // Abort recovery and relinquish ownership; do not discard owners.
           if (!observed.regular && ec == std::errc::not_enough_memory)
             throw std::bad_alloc();
+          // Only a missing dependency is evidence against the manifest.
+          if (ec && ec != std::errc::no_such_file_or_directory &&
+              ec != std::errc::not_a_directory)
+            IoError("stat cache dependency", ec);
           observed.observed_bytes = st.size;
         }
         // Compare each reference with the actual size, not with whether a
