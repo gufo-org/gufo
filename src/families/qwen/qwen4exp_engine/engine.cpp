@@ -250,9 +250,40 @@ std::shared_ptr<Model> Model::Load(
       m->d2_specials_ = std::move(specials);
       m->d2_subset_ = true;
     } else if (specials.size() < speculative::kDraftVocabExtraRows) {
+      // MTP: a request's table also takes each draft vocabulary extension
+      // group (ModelTraits::DraftExtension) once the request commits one of
+      // the group's triggers.
+      auto extension = options.traits->DraftExtension(
+          *m->tokenizer_, m->draft_prefix_, m->device_->output().rows);
+      if (extension.groups.size() > speculative::kDraftExtensionGroups) {
+        if (error_msg != nullptr)
+          *error_msg = "too many draft extension groups";
+        return nullptr;
+      }
+      const auto vocab = static_cast<std::size_t>(m->device_->output().rows);
+      m->draft_extension_group_.assign(vocab, 0);
+      m->draft_extension_widens_.assign(vocab, 0);
+      std::vector<std::vector<std::int32_t>> groups;
+      for (std::size_t g = 0; g < extension.groups.size(); ++g) {
+        const auto bit = static_cast<std::uint16_t>(1U << g);
+        auto& group = extension.groups[g];
+        for (const auto id : group.triggers)
+          if (id >= 0 && static_cast<std::size_t>(id) < vocab)
+            m->draft_extension_widens_[static_cast<std::size_t>(id)] |= bit;
+        for (const auto id : group.ids) {
+          if (id < 0 || static_cast<std::size_t>(id) >= vocab ||
+              m->draft_extension_group_[static_cast<std::size_t>(id)] != 0) {
+            if (error_msg != nullptr)
+              *error_msg = "draft extension groups must be disjoint";
+            return nullptr;
+          }
+          m->draft_extension_group_[static_cast<std::size_t>(id)] = bit;
+        }
+        groups.push_back(std::move(group.ids));
+      }
       m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
       if (!m->device_->SetDraftVocab(m->draft_prefix_, std::move(specials),
-                                     error_msg))
+                                     std::move(groups), error_msg))
         return nullptr;
       m->draft_subset_ = true;
     }
@@ -560,9 +591,20 @@ bool Session::SyncDraftVocab(std::string* error_msg) {
   draft_added_.clear();
   draft_vocab_.CatchUp(
       tokens_, [&](std::int32_t token) { return model_->InDraftSubset(token); },
-      &draft_added_);
-  return exec.AppendDraftRows(*session_, first + tabled, draft_added_,
-                              error_msg);
+      model_->draft_extension(), &draft_added_);
+  if (!exec.AppendDraftRows(*session_, first + tabled, draft_added_, error_msg))
+    return false;
+  const auto groups = draft_vocab_.extended();
+  if (groups == exec.DraftTableExtension(*session_))
+    return true;
+  // Tokens the table took before a group's trigger may be that group's rows.
+  // Empty their slots: a sampled proposal must not see a token twice.
+  draft_covered_.clear();
+  const auto rare = draft_vocab_.rare();
+  for (std::size_t i = 0; i < rare.size(); ++i)
+    if ((model_->draft_extension().Group(rare[i]) & groups) != 0)
+      draft_covered_.push_back(first + static_cast<std::uint32_t>(i));
+  return exec.ExtendDraftTable(*session_, groups, draft_covered_, error_msg);
 }
 
 Session::~Session() {
@@ -1996,10 +2038,12 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   }
   if (allow_subset && !SyncDraftVocab(error_msg))
     return false;
-  pending->draft_subset = allow_subset && model_->draft_subset_ &&
-                          draft_vocab_.Fits(anchor, [&](std::int32_t token) {
-                            return model_->InDraftSubset(token);
-                          });
+  pending->draft_subset =
+      allow_subset && model_->draft_subset_ &&
+      draft_vocab_.Fits(
+          anchor,
+          [&](std::int32_t token) { return model_->InDraftSubset(token); },
+          model_->draft_extension());
   // Wider verification slowed short resumed replies in matched controls.
   // Keep the established costs within two blocks of the remaining budget.
   // Full target rows (for example, active tool constraints) also keep their
