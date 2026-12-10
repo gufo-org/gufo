@@ -140,6 +140,7 @@ int main() {
   Require(upload != nullptr, error);
   // These addresses identify file offsets; their contents must never supply
   // upload bytes or enter HIP's pageable host-registration cache.
+  const auto expected_source = source;
   for (auto& buffer : source)
     std::fill(buffer.begin(), buffer.end(), 0);
   for (const auto& s : slices) {
@@ -170,6 +171,159 @@ int main() {
           "reject overflowing file offset");
   Require(!upload->Finish(&error), "failed upload reports failure after drain");
   upload.reset();
+
+  {
+    // CopyDual streams one read to two destinations; CopyColumns packs column
+    // byte ranges of each row, for this device and a peer, from one read. Rows
+    // span several staging chunks and do not divide them evenly.
+    upload = WeightUpload::Create(regions, &error);
+    Require(upload != nullptr, error);
+    constexpr std::size_t kRowBytes = 6151;
+    constexpr std::size_t kRows = 5000;
+    constexpr std::size_t kOffset = 4099;
+    const std::array<WeightUpload::ColumnRange, 2> own{{{0, 1000}, {3000, 17}}};
+    const std::array<WeightUpload::ColumnRange, 1> peer{{{1000, 2000}}};
+    const auto packed = [&](std::span<const WeightUpload::ColumnRange> ranges) {
+      std::vector<std::uint8_t> out;
+      for (std::size_t row = 0; row < kRows; ++row) {
+        const std::size_t base = kOffset + row * kRowBytes;
+        for (const auto& range : ranges) {
+          const auto first =
+              expected_source[0].begin() + base + range.src_offset;
+          out.insert(out.end(), first, first + range.bytes);
+        }
+      }
+      return out;
+    };
+    const auto own_expected = packed(own);
+    const auto peer_expected = packed(peer);
+    const std::size_t dual_bytes = (17U << 20) + 333;
+    Device dual_a(dual_bytes), dual_b(dual_bytes),
+        columns_own(own_expected.size()), columns_peer(peer_expected.size());
+    Require(
+        upload->CopyDual(0, 5, dual_bytes, dual_a.data, dual_b.data, &error),
+        error);
+    Require(
+        upload->CopyColumns(0, kOffset, kRows, kRowBytes, own, columns_own.data,
+                            &error, peer, columns_peer.data),
+        error);
+    Require(upload->Finish(&error), error);
+    const auto download = [](const Device& device, std::size_t size) {
+      std::vector<std::uint8_t> bytes(size);
+      Require(hipMemcpy(bytes.data(), device.data, size,
+                        hipMemcpyDeviceToHost) == hipSuccess,
+              "download");
+      return bytes;
+    };
+    const std::vector<std::uint8_t> dual_expected(
+        expected_source[0].begin() + 5,
+        expected_source[0].begin() + 5 + dual_bytes);
+    Require(download(dual_a, dual_bytes) == dual_expected &&
+                download(dual_b, dual_bytes) == dual_expected,
+            "CopyDual writes the same bytes to both destinations");
+    Require(download(columns_own, own_expected.size()) == own_expected,
+            "CopyColumns packs this device's columns");
+    Require(download(columns_peer, peer_expected.size()) == peer_expected,
+            "CopyColumns packs the peer's columns from the same read");
+    // Ranges past the row and rows past the shard are refused.
+    const std::array<WeightUpload::ColumnRange, 1> outside{{{6000, 200}}};
+    Require(!upload->CopyColumns(0, kOffset, kRows, kRowBytes, outside,
+                                 columns_own.data, &error),
+            "reject a column range past the row");
+    upload.reset();
+    upload = WeightUpload::Create(regions, &error);
+    Require(upload != nullptr, error);
+    Require(!upload->CopyColumns(0, 0, source[0].size() / kRowBytes + 1,
+                                 kRowBytes, own, columns_own.data, &error),
+            "reject rows past the shard");
+    upload.reset();
+
+    // Either destination alone: CopyDual with only the peer, CopyColumns with
+    // only peer ranges.
+    {
+      upload = WeightUpload::Create(regions, &error);
+      Require(upload != nullptr, error);
+      Device peer_only(dual_bytes), columns_peer_only(peer_expected.size());
+      Require(
+          upload->CopyDual(0, 5, dual_bytes, nullptr, peer_only.data, &error),
+          error);
+      Require(upload->CopyColumns(0, kOffset, kRows, kRowBytes, {}, nullptr,
+                                  &error, peer, columns_peer_only.data),
+              error);
+      Require(upload->Finish(&error), error);
+      Require(download(peer_only, dual_bytes) == dual_expected,
+              "CopyDual writes the peer alone");
+      Require(
+          download(columns_peer_only, peer_expected.size()) == peer_expected,
+          "CopyColumns packs the peer's columns alone");
+      upload.reset();
+    }
+
+    // Each invalid request fails its upload before queueing any work.
+    const auto rejects = [&](const auto& request, const char* message) {
+      upload = WeightUpload::Create(regions, &error);
+      Require(upload != nullptr, error);
+      Require(!request(*upload), message);
+      upload.reset();
+    };
+    std::array<WeightUpload::ColumnRange, 17> too_many{};
+    for (std::size_t i = 0; i < too_many.size(); ++i)
+      too_many[i] = {i, 1};
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, kOffset, kRows, kRowBytes, too_many,
+                               columns_own.data, &error);
+        },
+        "reject more than 16 column ranges");
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, kOffset, kRows, kRowBytes, own,
+                               columns_own.data, &error, too_many,
+                               columns_peer.data);
+        },
+        "reject more than 16 peer column ranges");
+    const std::array<WeightUpload::ColumnRange, 1> wide{{{0, 1}}};
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, 0, 1, (16U << 20) + 1, wide, columns_own.data,
+                               &error);
+        },
+        "reject a row wider than a staging chunk");
+    // Overlapping ranges can pack a row wider than the row itself.
+    std::array<WeightUpload::ColumnRange, 9> repeated{};
+    repeated.fill({0, 2U << 20});
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, 0, 1, 2U << 20, repeated, columns_own.data,
+                               &error);
+        },
+        "reject a packed row wider than a staging chunk");
+    const std::array<WeightUpload::ColumnRange, 1> empty_range{{{10, 0}}};
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, kOffset, kRows, kRowBytes, empty_range,
+                               columns_own.data, &error);
+        },
+        "reject an empty column range");
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, kOffset, kRows, kRowBytes, own, nullptr,
+                               &error);
+        },
+        "reject column ranges without a destination");
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyColumns(0, kOffset, kRows, kRowBytes, own,
+                               columns_own.data, &error, peer, nullptr);
+        },
+        "reject peer ranges without a peer destination");
+    rejects(
+        [&](WeightUpload& u) {
+          return u.CopyDual(0, 5, dual_bytes, nullptr, nullptr, &error);
+        },
+        "reject a dual copy without destinations");
+    std::puts("PASS: dual-destination and packed-column uploads");
+  }
 
   upload = WeightUpload::Create(regions, &error);
   Require(upload != nullptr, "reopen shards");
