@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -986,6 +988,37 @@ void SharedSegments() {
   assert(pool->Stats().pages_in_use == used_before);
 }
 
+// Reclaim stops once the host reads back the cache it evicted, and goes on
+// while no one does. The pool sees no free blocks, plenty of MemAvailable and
+// a fake workingset_refault_file counter.
+void RefaultBrake() {
+  for (const bool read_back : {false, true}) {
+    auto refaulted = std::make_shared<std::atomic<std::uint64_t>>(1000);
+    PagePool pool(
+        0, [](std::uint64_t) { return false; },
+        [] { return std::uint64_t{1} << 40; }, 0,
+        [refaulted] {
+          return std::optional<std::uint64_t>(refaulted->load());
+        });
+    std::vector<hipMemGenericAllocationHandle_t> pages(2);
+    assert(pool.AcquireForLender(&pages[0], true));
+    assert(pool.Stats().created_by_reclaim == 1);
+    if (read_back)
+      *refaulted += PagePool::kRefaultMinBytes;
+    // Two checks of the window.
+    std::this_thread::sleep_for(3 * PagePool::kRefaultCheck);
+    assert(pool.Stats().reclaim_brakes == (read_back ? 1u : 0u));
+    // Paused, reclaim makes no page; without free blocks, none comes
+    // without reclaim either.
+    assert(pool.AcquireForLender(&pages[1], true) == !read_back);
+    hipMemGenericAllocationHandle_t spare{};
+    assert(!pool.AcquireForLender(&spare, false));
+    for (std::size_t i = 0; i < (read_back ? 1u : 2u); ++i)
+      Check(hipMemRelease(pages[i]), "release lender page");
+    pool.Stop();
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1013,6 +1046,7 @@ int main() {
   SharedPages();
   SharedSegments();
   Lending();
+  RefaultBrake();
   const auto stats =
       PagePool::ForDevice(0)->Stats();  // after Stop: counters only
   std::printf(

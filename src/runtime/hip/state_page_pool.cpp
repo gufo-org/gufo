@@ -358,8 +358,17 @@ bool PagePool::AcquireForLender(hipMemGenericAllocationHandle_t* handle,
   }
   if (!CreatePage(handle))
     return false;
-  std::lock_guard lock(mutex_);
-  NoteReclaimed(Clock::now());
+  bool opened = false;
+  {
+    std::lock_guard lock(mutex_);
+    opened = window_reclaimed_ == 0;
+    NoteReclaimed(Clock::now());
+    opened = opened && window_reclaimed_ > 0;
+  }
+  // The pool thread may sleep a whole idle second: the new window is
+  // checked at its own pace.
+  if (opened)
+    wake_.notify_one();
   return true;
 }
 
@@ -1307,9 +1316,11 @@ void PagePool::Run() {
     }
     idle_.notify_all();
     // Regions notify when they reserve or release; the timeout covers
-    // mapped bytes that change the target without a notification.
-    wake_.wait_for(lock, std::chrono::seconds(1), [&] {
-      return stop_ || !jobs_.empty() ||
+    // mapped bytes that change the target without a notification, and an
+    // open refault window is checked at its own pace (CheckRefaults).
+    const bool window = window_reclaimed_ > 0;
+    wake_.wait_for(lock, window ? kRefaultCheck : std::chrono::seconds(1), [&] {
+      return stop_ || !jobs_.empty() || (!window && window_reclaimed_ > 0) ||
              free_.size() + recycled_.size() < TargetFreePages();
     });
   }
