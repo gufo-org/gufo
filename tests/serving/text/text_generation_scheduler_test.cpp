@@ -1450,6 +1450,51 @@ void TestPreviewedTokensJoinPlainBatch() {
          "each previewed token is published once");
 }
 
+// As above, with a previewed stop: the preview already published its terminal
+// logprobs, so the plain batch completes the request without publishing them
+// again.
+void TestPreviewedStopsJoinPlainBatch() {
+  using Finish = gufo::server::TextGenerationBackend::FinishReason;
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->structured_output = true;
+  control->constrained_multi_token_decode = true;
+  control->preview_first_token = true;
+  control->supports_batched_advance = true;
+  control->stop_after = 0;
+  std::counting_semaphore<2> entered(0), release(0);
+  std::atomic<unsigned> held{0};
+  control->snapshot_callback = [&] {
+    if (control->previews.load() != 0 && held.fetch_add(1) < 2) {
+      entered.release();
+      release.acquire();
+    }
+  };
+  auto scheduler = MakeScheduler(control, 2, 2);
+  gufo::sampling::SamplingConfig constrained;
+  constrained.logprobs = 2;
+  constrained.constraint = scheduler->runner().BindConstraint(
+      gufo::sampling::JsonConstraint::Compile(
+          gufo::json::parse(
+              R"({"type":"object","properties":{},"additionalProperties":false})"),
+          false));
+
+  auto a = scheduler->Submit({1, 10}, 2, constrained);
+  auto b = scheduler->Submit({2, 20}, 2, constrained);
+  Expect(entered.try_acquire_for(kTestTimeout) &&
+             entered.try_acquire_for(kTestTimeout),
+         "both captures start after their previewed stops");
+  release.release(2);
+  const auto ra = a.Wait();
+  const auto rb = b.Wait();
+  Expect(ra.tokens.empty() && rb.tokens.empty() &&
+             ra.finish_reason == Finish::kStop &&
+             rb.finish_reason == Finish::kStop,
+         "previewed stops end their requests");
+  Expect(ra.logprobs.size() == 1 && rb.logprobs.size() == 1,
+         "each previewed stop publishes its terminal logprobs once");
+}
+
 void TestRequestTotalsDoNotNeedAConsumer() {
   namespace metrics = gufo::server::testing;
   const auto wait_terminal =
@@ -5061,6 +5106,7 @@ int main() {
   TestMultiTokenDecodePublishesDraftMetricsAndDisablesPrefixReuse();
   TestConstrainedMultiTokenDecodeRoutesGreedyConstrainedRequests();
   TestPreviewedTokensJoinPlainBatch();
+  TestPreviewedStopsJoinPlainBatch();
   TestRequestTotalsDoNotNeedAConsumer();
   TestMultiTokenRunnerCanSwitchToBatchedExecution();
   TestModelOwnedBatchMetrics();

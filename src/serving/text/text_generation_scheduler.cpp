@@ -1834,12 +1834,14 @@ struct TextGenerationScheduler::Impl {
       // Snapshot capture and work for other requests are outside this step.
       return Clock::now();
     }
+    // A multi-token step that then waited for its prompt snapshot may have
+    // published a previewed token or stop already (PrepareFirstSnapshot).
+    if (request->preview_stops && !PrepareFirstSnapshot(request))
+      return std::nullopt;
     request->phase.store(TextRequestPhase::kDecoding,
                          std::memory_order_release);
     const auto decode_start = Clock::now();
     const auto selection = request->runner_request.SelectNext();
-    // A multi-token step that then waited for its prompt snapshot may have
-    // published this token already (PrepareFirstSnapshot).
     if (request->preview_token && request->preview_token != selection.token)
       throw std::runtime_error("first-token preview disagrees with decoding");
     if (selection.stop) {
