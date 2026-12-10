@@ -1121,6 +1121,498 @@ __global__ void CopyKernel(const float* src, float* dst, std::size_t count) {
   }
 }
 
+// Chunked gated delta rule for prompt passes: the prompt in chunks of 16
+// positions, one workgroup per value head, 8 waves each owning 16 of the 128
+// value columns of the f32 state (registers, scaled by 256). Per chunk:
+//  1 bf16 q and k to shared memory with their norms; the running decay G;
+//  2 A = strictly lower k k^T and P = lower q k^T (bf16 matrix products),
+//    norms, betas and decays applied per entry;
+//  3 T = (I + A)^-1 in f32, stored as two scaled half-precision parts each;
+//  4 W = T diag(beta e r_k) k and T diag(beta) v;
+//  5 per 16-key state tile W S and q S, then U = T beta v - W S, the outputs
+//    and the state update.
+// Half-precision operands are 16 x value; products carry 256.
+constexpr int kGdnChunk = 16;
+
+__device__ __forceinline__ v8f GdnWmmaBf16(v16h a, v16h b, v8f c) {
+  using v16bf = __attribute__((ext_vector_type(16))) short;
+  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
+      __builtin_bit_cast(v16bf, a), __builtin_bit_cast(v16bf, b), c);
+}
+
+/// B fragment (K = accumulator rows, N = this lane's column) of a 16 x 16
+/// accumulator, scaled: lanes l and l ^ 16 hold the even and odd rows.
+__device__ __forceinline__ v16h GdnAccToB(const v8f& x, float scale) {
+  v16h f;
+  const bool hi = (threadIdx.x & 16u) != 0;
+#pragma unroll
+  for (int e = 0; e < 8; ++e) {
+    const float own = x[e] * scale;
+    const float oth = XorLane(own, 16);
+    f[2 * e] = static_cast<_Float16>(hi ? oth : own);
+    f[2 * e + 1] = static_cast<_Float16>(hi ? own : oth);
+  }
+  return f;
+}
+
+/// 16 consecutive 16-bit values (32 bytes, 16-byte aligned) as one fragment.
+__device__ __forceinline__ v16h GdnLoad16(const void* p) {
+  v16h f;
+  const uint4* s = reinterpret_cast<const uint4*>(p);
+  const uint4 a = s[0], b = s[1];
+  __builtin_memcpy(&f, &a, 16);
+  __builtin_memcpy(reinterpret_cast<char*>(&f) + 16, &b, 16);
+  return f;
+}
+
+__device__ __forceinline__ float GdnBf16Value(std::uint16_t bits) {
+  return __uint_as_float(static_cast<std::uint32_t>(bits) << 16);
+}
+/// bf16 bits of x, rounded to nearest even.
+__device__ __forceinline__ std::uint16_t GdnBf16Bits(float x) {
+  const std::uint32_t u = __float_as_uint(x);
+  return static_cast<std::uint16_t>((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
+}
+
+// Buffer view of a whole array (gfx11 descriptor, no range limit): a load's
+// address is the scalar base plus a uniform byte offset (SGPR) plus a 32-bit
+// per-lane byte offset, so per-chunk addresses need no 64-bit lane pointers.
+__device__ __forceinline__ __amdgpu_buffer_rsrc_t GdnRsrc(const void* p) {
+  return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(p), 0, -1,
+                                           0x31004000);
+}
+__device__ __forceinline__ float GdnBufF32(__amdgpu_buffer_rsrc_t r,
+                                           std::uint32_t voff,
+                                           std::uint32_t soff) {
+  return __uint_as_float(
+      __builtin_amdgcn_raw_buffer_load_b32(r, voff, soff, 0));
+}
+__device__ __forceinline__ float4 GdnBufF32x4(__amdgpu_buffer_rsrc_t r,
+                                              std::uint32_t voff,
+                                              std::uint32_t soff) {
+  const auto v = __builtin_amdgcn_raw_buffer_load_b128(r, voff, soff, 0);
+  return make_float4(__uint_as_float(v[0]), __uint_as_float(v[1]),
+                     __uint_as_float(v[2]), __uint_as_float(v[3]));
+}
+
+// End of the chunk walk starting at pass position `lo`: the next 16-position
+// chunk edge, the pass end, or an in-pass checkpoint before them. Uniform.
+__device__ __forceinline__ int GdnWalkEnd(const GdnCheckpoint& c, int lo,
+                                          int n) {
+  int e = min((lo / kGdnChunk + 1) * kGdnChunk, n);
+  for (std::uint32_t i = 0; i < c.count; ++i) {
+    const int t = static_cast<int>(c.tokens[i]);
+    if (t > lo && t < e)
+      e = t;
+  }
+  return e;
+}
+
+// Register budget: the state tile (64 per lane) plus phase 5's products is
+// the peak, so nothing else may live across phase 5 (the next chunk's q and
+// k are parked in shared memory first). Shared memory (33 KB per workgroup)
+// then limits a WGP to three workgroups, which still runs all 48 heads at
+// once on 20 WGPs; the 192 cap is not binding at that occupancy.
+template<GdnOutput kOutput>
+__launch_bounds__(256) __attribute__((amdgpu_num_vgpr(192))) __global__
+    void GdnChunkKernel(const float* conv_out, const float* alpha_beta,
+                        const float* a, const float* dt, const float* z,
+                        std::uint32_t z_stride, const float* norm_w,
+                        float* state, float* out, void* out_q8,
+                        __half* out_half, void* out_q8_1,
+                        std::uint32_t out_half_stride, std::uint32_t n_tokens,
+                        std::uint32_t k_heads, std::uint32_t v_heads, float eps,
+                        GdnCheckpoint checkpoint) {
+  constexpr int d = kGdnDim;
+  constexpr int C = kGdnChunk;
+  constexpr int LD = d + 8;  // 272-byte rows of 128 16-bit values
+  constexpr int LT = C + 8;  // 48-byte rows of 16 16-bit values
+  const int h = blockIdx.x;
+  // The wave index is uniform: in a scalar register, wave-indexed rows and
+  // branches stay scalar instead of costing lane registers.
+  const int tid = threadIdx.x, lane = tid & 31,
+            wave = __builtin_amdgcn_readfirstlane(tid >> 5);
+  const int half = lane >> 4, l16 = lane & 15;
+  const int kh = h % static_cast<int>(k_heads);
+  const int channels =
+      2 * static_cast<int>(k_heads) * d + static_cast<int>(v_heads) * d;
+  const int n = static_cast<int>(n_tokens);
+  // Shared memory: 28,864 bytes.
+  __shared__
+      __attribute__((aligned(16))) std::uint16_t s_k[C][LD];  // keys, bf16
+  // Queries, two buffers by chunk parity: bf16, then half 16 r_q q. The
+  // next chunk's are parked in the other buffer during phase 5.
+  __shared__ __attribute__((aligned(16))) std::uint16_t s_qb[2][C][LD];
+  __shared__ float s_b[C], s_G[C], s_d[C], s_e[C], s_rk[C], s_fw[C], s_rq[C];
+  __shared__ float s_pg[C],
+      s_pb[C];  // raw gates of the chunk in phase 1 (0 past the end)
+  __shared__ float s_A[C][C];
+  __shared__ __attribute__((aligned(16))) _Float16 s_P[C][LT];
+  __shared__ __attribute__((aligned(16))) _Float16 s_kdT[d][LT];
+  __shared__ __attribute__((aligned(16))) _Float16 s_T[4][C][LT];
+  __shared__ __attribute__((aligned(16))) _Float16 s_w[C][LD];
+  __shared__
+      __attribute__((aligned(16))) std::uint16_t s_o[C][LD];  // outputs, bf16
+
+  // State tile t (keys 16t..16t+15) x this wave's 16 value columns, as 256 x
+  // value: element e of lane l is key 16t + 2e + half, column 16 wave + l16.
+  v8f S[8];
+  const int col = 16 * wave + l16;
+#pragma unroll
+  for (int t = 0; t < 8; ++t)
+#pragma unroll
+    for (int e = 0; e < 8; ++e)
+      S[t][e] = 256.0f * state[(static_cast<std::size_t>(h) * d + col) * d +
+                               16 * t + 2 * e + half];
+  const auto store_state = [&](float* dst, int col, int half) {
+#pragma unroll
+    for (int t = 0; t < 8; ++t)
+#pragma unroll
+      for (int e = 0; e < 8; ++e)
+        dst[(static_cast<std::size_t>(h) * d + col) * d + 16 * t + 2 * e +
+            half] = S[t][e] * (1.0f / 256.0f);
+  };
+  const float a_h = a[h], dt_h = dt[h];
+  const __amdgpu_buffer_rsrc_t conv_rsrc = GdnRsrc(conv_out);
+  const __amdgpu_buffer_rsrc_t gate_rsrc = GdnRsrc(alpha_beta);
+
+  // Next chunk's q and k: position tid / 16, values 8 (tid % 16) .. + 7.
+  // Held as bf16 pairs (rounding at fetch is the rounding phase 1 applies).
+  std::uint32_t pq[4], pk[4];
+  const auto pack2 = [](float x, float y) {
+    return static_cast<std::uint32_t>(GdnBf16Bits(x)) |
+           (static_cast<std::uint32_t>(GdnBf16Bits(y)) << 16);
+  };
+  const auto fetch_qk = [&](int cc, int lo, int hi, int pi, int pj) {
+    const int tok = cc * C + pi;
+    const bool live = tok >= lo && tok < hi;
+    // Row min(tok, n - 1): uniform chunk offset plus this lane's row in it.
+    const std::uint32_t soff =
+        static_cast<std::uint32_t>(cc * C * channels) * 4u;
+    const std::uint32_t qoff =
+        static_cast<std::uint32_t>(min(pi, n - 1 - cc * C) * channels + kh * d +
+                                   pj) *
+        4u;
+    const std::uint32_t koff =
+        qoff + static_cast<std::uint32_t>(k_heads) * d * 4u;
+    const float4 qa = GdnBufF32x4(conv_rsrc, qoff, soff),
+                 qb = GdnBufF32x4(conv_rsrc, qoff + 16u, soff);
+    const float4 ka = GdnBufF32x4(conv_rsrc, koff, soff),
+                 kb = GdnBufF32x4(conv_rsrc, koff + 16u, soff);
+    const float qv[8] = {qa.x, qa.y, qa.z, qa.w, qb.x, qb.y, qb.z, qb.w};
+    const float kv[8] = {ka.x, ka.y, ka.z, ka.w, kb.x, kb.y, kb.z, kb.w};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      pq[j] = live ? pack2(qv[2 * j], qv[2 * j + 1]) : 0u;
+      pk[j] = live ? pack2(kv[2 * j], kv[2 * j + 1]) : 0u;
+    }
+  };
+  // Next chunk's raw gates: wave 7 (idle in phase 2), lane = position;
+  // requested in phase 1, parked in shared memory in phase 2.
+  constexpr int kGateWave = 7;
+  float pg = 0.0f, pb = 0.0f;
+  bool plive = false;
+  // `l` is the caller's lane (the loop keeps its own opaque copy).
+  const auto park_gates = [&](int l) {
+    if (wave == kGateWave && l < C) {
+      s_pg[l] = plive ? pg : 0.0f;
+      s_pb[l] = plive ? pb : 0.0f;
+    }
+  };
+  const auto fetch_gates = [&](int cc, int lo, int hi) {
+    if (wave == kGateWave && lane < C) {
+      const int tok = cc * C + lane;
+      plive = tok >= lo && tok < hi;
+      const std::uint32_t soff =
+          static_cast<std::uint32_t>(cc * C) * 2u * v_heads * 4u;
+      const std::uint32_t goff =
+          (static_cast<std::uint32_t>(min(lane, n - 1 - cc * C)) * 2u *
+               v_heads +
+           h) *
+          4u;
+      pg = GdnBufF32(gate_rsrc, goff, soff);
+      pb = GdnBufF32(gate_rsrc, goff + v_heads * 4u, soff);
+    }
+  };
+  // This chunk's values, this lane's column, positions 0..15.
+  std::uint32_t pv[C / 2];
+  const auto fetch_v = [&](int cc, int col) {
+    const std::uint32_t voff =
+        static_cast<std::uint32_t>((2 * static_cast<int>(k_heads) + h) * d +
+                                   col) *
+        4u;
+#pragma unroll
+    for (int i = 0; i < C; i += 2) {
+      const int tok = cc * C + i;
+      const std::uint32_t s0 = static_cast<std::uint32_t>(tok * channels) * 4u;
+      const std::uint32_t s1 = s0 + static_cast<std::uint32_t>(channels) * 4u;
+      const float x = tok < n ? GdnBufF32(conv_rsrc, voff, s0) : 0.0f;
+      const float y = tok + 1 < n ? GdnBufF32(conv_rsrc, voff, s1) : 0.0f;
+      pv[i / 2] = pack2(x, y);
+    }
+  };
+  // Output norm and gate of chunk cc's rows (s_o), waves first.. first+waves-1.
+  const auto finish = [&](int cc, int lo, int hi, int first_wave, int waves,
+                          int lane) {
+    float nw[d / 32];
+#pragma unroll
+    for (int r = 0; r < d / 32; ++r)
+      nw[r] = norm_w[r * 32 + lane];
+    for (int i = wave - first_wave; i < C; i += waves) {
+      if (i < 0)
+        break;
+      const int t = cc * C + i;
+      if (t >= hi)
+        break;
+      if (t < lo)
+        continue;
+      float v[d / 32], zv[d / 32];
+      const float* zr = z + static_cast<std::size_t>(t) * z_stride + h * d;
+#pragma unroll
+      for (int rr = 0; rr < d / 32; ++rr) {
+        v[rr] = GdnBf16Value(s_o[i][rr * 32 + lane]);
+        zv[rr] = zr[rr * 32 + lane];
+      }
+      GdnEpilogueRow(
+          v, zv, nw, static_cast<std::size_t>(t) * v_heads + h, lane, v_heads,
+          eps, out, kOutput == GdnOutput::kQ8 ? out_q8 : nullptr,
+          kOutput == GdnOutput::kHalf ? out_half : nullptr,
+          kOutput == GdnOutput::kF32Q8_1 ? out_q8_1 : nullptr, out_half_stride);
+    }
+  };
+
+  // Parks the fetched q and k rows (bf16) and their inverse norms in shared
+  // memory: q into buffer qbuf, k into s_k.
+  const auto park_qk = [&](std::uint16_t (*qbuf)[LD], int pi, int pj) {
+    float qs = 0.0f, ks = 0.0f;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+      const std::uint16_t qbits =
+          static_cast<std::uint16_t>(pq[j / 2] >> (16 * (j & 1)));
+      const std::uint16_t kbits =
+          static_cast<std::uint16_t>(pk[j / 2] >> (16 * (j & 1)));
+      const float qb = GdnBf16Value(qbits), kb = GdnBf16Value(kbits);
+      qbuf[pi][pj + j] = qbits;
+      s_k[pi][pj + j] = kbits;
+      qs = j == 0 ? qb * qb : __builtin_fmaf(qb, qb, qs);
+      ks = j == 0 ? kb * kb : __builtin_fmaf(kb, kb, ks);
+    }
+#pragma unroll
+    for (int m = 1; m < 16; m <<= 1) {
+      qs += XorLane(qs, m);
+      ks += XorLane(ks, m);
+    }
+    if ((pj >> 3) == 0) {
+      s_rk[pi] = rsqrtf(ks + eps);
+      s_rq[pi] = rsqrtf(qs + eps) * rsqrtf(static_cast<float>(d));
+    }
+  };
+  // Walks: one per 16-position chunk, except that a chunk with a checkpoint
+  // inside it is walked in parts, each with the positions outside it dead
+  // (zero keys and gates: no write, no decay, no output), so the state at
+  // the checkpoint is captured. [wlo, whi) is the current walk's positions.
+  int wlo = 0, whi = GdnWalkEnd(checkpoint, 0, n);
+  int pc = 0, plo = 0, phi = 0;  // the previous walk, finished one walk late
+  fetch_qk(0, wlo, whi, tid >> 4, (tid & 15) * 8);
+  park_qk(s_qb[0], tid >> 4, (tid & 15) * 8);
+  fetch_gates(0, wlo, whi);
+  park_gates(lane);
+  __syncthreads();
+  for (int c = 0; wlo < n; ++c) {
+    const int cc = wlo / C, t0 = cc * C;
+    const int nlo = whi, nhi = nlo < n ? GdnWalkEnd(checkpoint, nlo, n) : n;
+    const bool more = nlo < n;
+    // Lane indices made opaque per chunk: shared-memory addresses are then
+    // recomputed in each phase instead of being held (and spilled) as
+    // loop-invariant registers for the whole walk.
+    int tid_o = tid;
+    asm volatile("" : "+v"(tid_o));
+    const int lane = tid_o & 31, half = lane >> 4, l16 = lane & 15;
+    const int col = 16 * wave + l16, pi = tid_o >> 4, pj = (tid_o & 15) * 8;
+    std::uint16_t (*const s_q)[LD] = s_qb[c & 1];
+    // ---- Phase 1 ----
+    if (more)
+      fetch_gates(nlo / C, nlo, nhi);
+    fetch_v(cc, col);
+    if (wave == 0) {
+      const bool live = lane < C && t0 + lane >= wlo && t0 + lane < whi;
+      const float g = live ? a_h * SoftplusF(s_pg[lane] + dt_h) : 0.0f;
+      float G = 0.0f, mine = 0.0f;
+#pragma unroll
+      for (int m = 0; m < C; ++m) {
+        const float gm = __shfl(g, m, 32);
+        G = m == 0 ? gm : G + gm;
+        if (lane == m)
+          mine = G;
+      }
+      if (lane < C) {
+        s_G[lane] = mine;
+        s_b[lane] = live ? SigmoidF(s_pb[lane]) : 0.0f;
+      }
+    }
+    __syncthreads();
+    // ---- Phase 2 ----
+    if (more) {
+      fetch_qk(nlo / C, nlo, nhi, pi, pj);
+      park_gates(lane);
+    }
+    if (wave < 2) {
+      // k k^T (wave 0) and q k^T (wave 1) from the unscaled bf16 rows.
+      v8f acc = {};
+#pragma unroll
+      for (int t = 0; t < 8; ++t) {
+        const v16h kb = GdnLoad16(&s_k[l16][16 * t]);
+        const v16h xa = wave == 0 ? kb : GdnLoad16(&s_q[l16][16 * t]);
+        acc = GdnWmmaBf16(xa, kb, acc);
+      }
+#pragma unroll
+      for (int e = 0; e < 8; ++e) {
+        const int i = 2 * e + half, j = l16;
+        const float eij = __expf(s_G[i] - s_G[j]);
+        if (wave == 0)
+          s_A[i][j] = j < i ? acc[e] * s_rk[i] * s_rk[j] * s_b[i] * eij : 0.0f;
+        else
+          s_P[i][j] = static_cast<_Float16>(
+              j <= i ? 16.0f * (acc[e] * s_rq[i] * s_rk[j] * eij) : 0.0f);
+      }
+    } else if (wave == 2 && lane < C) {
+      const float e = __expf(s_G[lane]);
+      s_e[lane] = e;
+      s_d[lane] = __expf(s_G[C - 1] - s_G[lane]);
+      s_fw[lane] = 16.0f * s_b[lane] * e * s_rk[lane];
+    }
+    __syncthreads();
+    // ---- Phase 3 ----
+    if (wave == 0) {
+      if (lane < C) {
+        // Column j of T = (I + A)^-1 in 32-bit registers.
+        const int j = lane;
+        float tc[C];
+#pragma unroll
+        for (int i = 0; i < C; ++i) {
+          float acc = i == j ? 1.0f : 0.0f;
+#pragma unroll
+          for (int m = 0; m < i; ++m)
+            acc = __builtin_fmaf(-s_A[i][m], tc[m], acc);
+          tc[i] = i < j ? 0.0f : acc;
+          asm volatile("" ::: "memory");  // one row of A in flight
+        }
+        const float fw = s_fw[j], bj = s_b[j];
+#pragma unroll
+        for (int i = 0; i < C; ++i) {
+          const float x = tc[i] * fw, y = tc[i] * bj;
+          const _Float16 xh = static_cast<_Float16>(x),
+                         yh = static_cast<_Float16>(y);
+          s_T[0][i][j] = xh;
+          s_T[1][i][j] = static_cast<_Float16>(x - static_cast<float>(xh));
+          s_T[2][i][j] = yh;
+          s_T[3][i][j] = static_cast<_Float16>(y - static_cast<float>(yh));
+        }
+      }
+    } else {
+      const int u = tid - 32;  // 0..223
+      if (u < d) {
+        // Update keys, transposed: k(i) 16 r_k(i) d(i), one key row per lane.
+        const int m = u;
+        _Float16 kd[C];
+#pragma unroll
+        for (int i = 0; i < C; ++i)
+          kd[i] = static_cast<_Float16>(GdnBf16Value(s_k[i][m]) *
+                                        (16.0f * s_rk[i] * s_d[i]));
+        uint4 lo, hi;
+        __builtin_memcpy(&lo, &kd[0], 16);
+        __builtin_memcpy(&hi, &kd[8], 16);
+        uint4* dst = reinterpret_cast<uint4*>(&s_kdT[m][0]);
+        dst[0] = lo;
+        dst[1] = hi;
+      }
+      // Queries for q S, in place: q(i) 16 r_q(i) / sqrt(d).
+      for (int idx = u; idx < C * d; idx += 224) {
+        const int i = idx >> 7, m = idx & (d - 1);
+        s_q[i][m] = __builtin_bit_cast(
+            std::uint16_t,
+            static_cast<_Float16>(GdnBf16Value(s_q[i][m]) * (16.0f * s_rq[i])));
+      }
+      if (c > 0 && wave >= 2)
+        finish(pc, plo, phi, 2, 6, lane);
+    }
+    __syncthreads();
+    // ---- Phase 4 ----
+    v8f TBV = {};
+    {
+      // W tile: this wave's 16 key columns.
+      v16h kb;
+#pragma unroll
+      for (int i = 0; i < C; ++i)
+        kb[i] = static_cast<_Float16>(GdnBf16Value(s_k[i][col]));
+      v8f acc = {};
+      acc = Wmma(GdnLoad16(&s_T[0][l16][0]), kb, acc);
+      acc = Wmma(GdnLoad16(&s_T[1][l16][0]), kb, acc);
+#pragma unroll
+      for (int e = 0; e < 8; ++e)
+        s_w[2 * e + half][col] = static_cast<_Float16>(acc[e]);
+      // T b v for this wave's value columns, from the registers of phase 1.
+      v16h vb;
+#pragma unroll
+      for (int i = 0; i < C; ++i)
+        vb[i] = static_cast<_Float16>(GdnBf16Value(
+            static_cast<std::uint16_t>(pv[i / 2] >> (16 * (i & 1)))));
+      TBV = Wmma(GdnLoad16(&s_T[2][l16][0]), vb, TBV);
+      TBV = Wmma(GdnLoad16(&s_T[3][l16][0]), vb, TBV);
+    }
+    __syncthreads();
+    // ---- Phase 5 ----
+    // s_k, s_rk and s_rq are not read again this chunk: park the next
+    // chunk's q and k now, so their registers are free for the products.
+    if (more)
+      park_qk(s_qb[(c + 1) & 1], pi, pj);
+    {
+      v8f WS = {}, QS = {};
+#pragma unroll
+      for (int t = 0; t < 8; ++t) {
+        const v16h sb = GdnAccToB(S[t], 1.0f / 16.0f);
+        WS = Wmma(GdnLoad16(&s_w[l16][16 * t]), sb, WS);
+        QS = Wmma(GdnLoad16(&s_q[l16][16 * t]), sb, QS);
+        asm volatile("" ::: "memory");  // one tile of operands in flight
+      }
+      v8f U;
+#pragma unroll
+      for (int e = 0; e < 8; ++e)
+        U[e] = TBV[e] - WS[e] * (1.0f / 256.0f);
+      const v16h ub = GdnAccToB(U, 16.0f);
+      v8f PU = {};
+      PU = Wmma(GdnLoad16(&s_P[l16][0]), ub, PU);
+#pragma unroll
+      for (int e = 0; e < 8; ++e) {
+        const int i = 2 * e + half;
+        const float o = (s_e[i] * QS[e] + PU[e]) * (1.0f / 256.0f);
+        s_o[i][col] = GdnBf16Bits(o);
+      }
+      const float e16 = __expf(s_G[C - 1]);
+#pragma unroll
+      for (int t = 0; t < 8; ++t) {
+        v8f D = {};
+        D = Wmma(GdnLoad16(&s_kdT[16 * t + l16][0]), ub, D);
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          S[t][e] = __builtin_fmaf(e16, S[t][e], D[e]);
+        asm volatile("" ::: "memory");
+      }
+    }
+    if (float* const captured =
+            CheckpointState(checkpoint, static_cast<std::uint32_t>(whi)))
+      store_state(captured, col, half);
+    __syncthreads();
+    pc = cc;
+    plo = wlo;
+    phi = whi;
+    wlo = nlo;
+    whi = nhi;
+  }
+  store_state(state, col, half);
+  finish(pc, plo, phi, 0, 8, lane);
+}
+
 }  // namespace
 
 /// Most value heads whose decays and betas GdnDecodeFusedKernel stages.
@@ -1693,14 +2185,17 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                          out_half_stride, n_tokens, k_heads, v_heads, eps,
                          checkpoint);
     };
+    // Prompt passes run the chunked gated delta rule (GdnChunkKernel). Its
+    // chunks start at each pass, so a row's bytes can depend on how a prompt
+    // is split into passes, within tolerance (gdn_ops_test CheckSplitPasses).
     if (out_q8 != nullptr) {
-      launch(GdnPrefillKernel<GdnOutput::kQ8>);
+      launch(GdnChunkKernel<GdnOutput::kQ8>);
     } else if (out_half != nullptr) {
-      launch(GdnPrefillKernel<GdnOutput::kHalf>);
+      launch(GdnChunkKernel<GdnOutput::kHalf>);
     } else if (out_q8_1_rows != nullptr) {
-      launch(GdnPrefillKernel<GdnOutput::kF32Q8_1>);
+      launch(GdnChunkKernel<GdnOutput::kF32Q8_1>);
     } else {
-      launch(GdnPrefillKernel<GdnOutput::kF32>);
+      launch(GdnChunkKernel<GdnOutput::kF32>);
     }
     return true;
   }
