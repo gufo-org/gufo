@@ -2433,6 +2433,7 @@ cache::Identity BuildIdentity(const ext::TextRunnerOptions& options,
      << "numerics=ubatch:" << engine.ubatch() << " softcap:" << c.logit_softcap
      << " log_scale:" << c.log_scale_floor << '/' << c.log_scale_alpha
      << " rms_eps:" << c.rms_eps << '\n'
+     << (engine.uses_generic_loop_messages() ? "generic_loop_messages=2\n" : "")
      << "adapters=none\n";
   // A drafter's context rows are part of the checkpoints.
   if (engine.has_drafter())
