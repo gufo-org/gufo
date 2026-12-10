@@ -41,6 +41,17 @@ thread_local const ComponentTextCache::WriteWaitTesting* write_wait_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
+// The backing a refused capture had and what stopped it growing: a refusal
+// far below the budget is the host's reserve, not the budget (#1898).
+std::string BackingFields(const cache::ComponentCacheResources& resources) {
+  if (!resources.committed_backing_bytes)
+    return {};
+  const char* limit =
+      resources.backing_limit ? resources.backing_limit() : nullptr;
+  return " backing_committed_bytes=" +
+         std::to_string(resources.committed_backing_bytes()) +
+         " backing_limited=" + (limit ? limit : "none");
+}
 }  // namespace
 struct ComponentTextCache::Impl {
   struct Entry {
@@ -3431,7 +3442,8 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
               std::to_string(cache.budget) + " site=" + site +
               " requested_bytes=" + std::to_string(requested) +
               " ledger_ram_bytes=" +
-              std::to_string(cache.ledger.Snapshot().ram_bytes));
+              std::to_string(cache.ledger.Snapshot().ram_bytes) +
+              BackingFields(*cache.resources));
     } catch (...) {
     }
     return CaptureRefused(reason, site);

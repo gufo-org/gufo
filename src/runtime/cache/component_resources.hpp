@@ -88,6 +88,10 @@ struct ComponentCacheResources {
   // it can be refused (host or device-heap reserves), so serving logs it
   // beside the budget.
   std::function<std::size_t()> committed_backing_bytes;
+  // Optional: the reserve that stops the backing from growing now
+  // ("host_reserve", "own_share", "device_heap_reserve"), or null. A capture
+  // refused below the budget names it.
+  std::function<const char*()> backing_limit;
   // Optional host bytes the slots pinned and charged to the ledger as they
   // allocated. Serving charges them on top of the cache's budget, and adds
   // them back to the runner's claim, which measures the host after them.
