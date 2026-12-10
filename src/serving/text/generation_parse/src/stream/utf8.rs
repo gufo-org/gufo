@@ -16,59 +16,74 @@ impl Decoder {
     /// Appends the complete scalars of `pending + bytes` to `output`; with
     /// `last`, an incomplete tail becomes U+FFFD.
     pub fn push(&mut self, bytes: &[u8], last: bool, output: &mut Vec<u8>) -> Result<(), Error> {
-        self.pending.try_reserve(bytes.len())?;
-        self.pending.extend_from_slice(bytes);
-        output.try_reserve(self.pending.len() + self.pending.len() / 2 + 3)?;
-        let pending = &self.pending;
-        let mut offset = 0;
-        while offset < pending.len() {
-            let lead = pending[offset];
-            if lead < 0x80 {
-                output.push(lead);
-                offset += 1;
-                continue;
+        if self.pending.is_empty() {
+            if bytes.is_ascii() {
+                output.try_reserve(bytes.len())?;
+                output.extend_from_slice(bytes);
+                return Ok(());
             }
-            let length = match lead {
-                0xC2..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                0xF0..=0xF4 => 4,
-                _ => 0,
-            };
-            if length == 0 {
-                output.try_reserve(REPLACEMENT.len())?;
-                output.extend_from_slice(REPLACEMENT);
-                offset += 1;
-                continue;
+            let used = decode(bytes, last, output)?;
+            if used < bytes.len() {
+                let tail = &bytes[used..];
+                self.pending.try_reserve(tail.len())?;
+                self.pending.extend_from_slice(tail);
             }
-            let mut prefix = 1;
-            while prefix < length && offset + prefix < pending.len() {
-                let byte = pending[offset + prefix];
-                if !(0x80..=0xBF).contains(&byte)
-                    || (prefix == 1
-                        && ((lead == 0xE0 && byte < 0xA0)
-                            || (lead == 0xED && byte > 0x9F)
-                            || (lead == 0xF0 && byte < 0x90)
-                            || (lead == 0xF4 && byte > 0x8F)))
-                {
-                    break;
-                }
-                prefix += 1;
-            }
-            if prefix == length {
-                output.try_reserve(length)?;
-                output.extend_from_slice(&pending[offset..offset + length]);
-                offset += length;
-            } else if offset + prefix == pending.len() && !last {
-                break;
-            } else {
-                output.try_reserve(REPLACEMENT.len())?;
-                output.extend_from_slice(REPLACEMENT);
-                offset += prefix;
-            }
+        } else {
+            self.pending.try_reserve(bytes.len())?;
+            self.pending.extend_from_slice(bytes);
+            let used = decode(&self.pending, last, output)?;
+            self.pending.drain(..used);
         }
-        self.pending.drain(..offset);
         Ok(())
     }
+}
+
+/// Append valid runs and replacements, leaving any incomplete final scalar for the next piece.
+fn decode(bytes: &[u8], last: bool, output: &mut Vec<u8>) -> Result<usize, Error> {
+    let mut offset = 0;
+    let mut valid_start = 0;
+    while offset < bytes.len() {
+        let lead = bytes[offset];
+        if lead < 0x80 {
+            offset += 1;
+            continue;
+        }
+        let length = match lead {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 0,
+        };
+        let mut prefix = 1;
+        while prefix < length && offset + prefix < bytes.len() {
+            let byte = bytes[offset + prefix];
+            if !(0x80..=0xBF).contains(&byte)
+                || (prefix == 1
+                    && ((lead == 0xE0 && byte < 0xA0)
+                        || (lead == 0xED && byte > 0x9F)
+                        || (lead == 0xF0 && byte < 0x90)
+                        || (lead == 0xF4 && byte > 0x8F)))
+            {
+                break;
+            }
+            prefix += 1;
+        }
+        if prefix == length {
+            offset += length;
+        } else if length != 0 && offset + prefix == bytes.len() && !last {
+            break;
+        } else {
+            let valid = &bytes[valid_start..offset];
+            output.try_reserve(valid.len() + REPLACEMENT.len())?;
+            output.extend_from_slice(valid);
+            output.extend_from_slice(REPLACEMENT);
+            offset += prefix;
+            valid_start = offset;
+        }
+    }
+    output.try_reserve(offset - valid_start)?;
+    output.extend_from_slice(&bytes[valid_start..offset]);
+    Ok(offset)
 }
 
 #[cfg(test)]

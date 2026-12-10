@@ -80,7 +80,6 @@ fn append(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Error> {
 #[derive(Debug)]
 pub struct Filter {
     decoder: Decoder,
-    piece: Vec<u8>,
     raw: Vec<u8>,
     pending: Vec<u8>,
     hidden: Vec<u8>,
@@ -144,7 +143,6 @@ impl Filter {
     pub fn new(config: &Config) -> Self {
         let mut filter = Self {
             decoder: Decoder::default(),
-            piece: Vec::new(),
             raw: Vec::new(),
             pending: Vec::new(),
             hidden: Vec::new(),
@@ -345,45 +343,20 @@ impl Filter {
         config: &Config,
         sink: &mut dyn Sink,
     ) -> Result<(), Error> {
-        let mut piece = std::mem::take(&mut self.piece);
-        piece.clear();
-        let result = self.push_decoded(bytes, last, config, sink, &mut piece);
-        self.piece = piece;
-        result
-    }
-
-    fn push_decoded(
-        &mut self,
-        bytes: &[u8],
-        last: bool,
-        config: &Config,
-        sink: &mut dyn Sink,
-        piece: &mut Vec<u8>,
-    ) -> Result<(), Error> {
-        self.decoder.push(bytes, last, piece)?;
+        let start = self.raw.len();
+        self.decoder.push(bytes, last, &mut self.raw)?;
         self.ended = last;
-        append(&mut self.raw, piece)?;
+        let piece = &self.raw[start..];
         self.quotes.append(piece);
         if self.tool_mode {
             return append(&mut self.hidden, piece);
         }
         append(&mut self.pending, piece)?;
-        // Spaces or tabs after a closing fence leave its span undecided and
-        // change no position's quoting, and no '<' arrives with them. A pass
-        // would find nothing the last one did not: a match that takes in
-        // these bytes would end in a blank, and no searched pattern does. So
-        // the span, with what waits with it, holds all of `pending` again;
-        // keep it without searching it once more per piece.
-        let held_by = self.held_by.take();
-        if held_by.is_some()
-            && !last
-            && !piece.is_empty()
-            && !self.blank_patterns
-            && piece.iter().all(|&byte| byte == b' ' || byte == b'\t')
-            && self.quotes.provisional_state() == held_by
-        {
-            self.held_by = held_by;
-            return Ok(());
+        if let Some(previous) = &self.held_by {
+            if !last && self.can_extend_hold(previous, start, config) {
+                return Ok(());
+            }
+            self.held_by = None;
         }
         let open = &config.reasoning.open;
         if self.reasoning_start {
@@ -403,6 +376,33 @@ impl Filter {
         while self.process(config, sink)? {}
         self.held_by = self.held_span(config);
         Ok(())
+    }
+
+    /// Reuse a hold only while the same provisional closing line still
+    /// decides the entire pending region. Extending it adds fence bytes
+    /// or whitespace. A marker spanning the boundary can still start
+    /// in the tail of the previous piece.
+    fn can_extend_hold(&self, previous: &Provisional, start: usize, config: &Config) -> bool {
+        let (prior, piece) = self.raw.split_at(start);
+        if self.blank_patterns
+            || piece.is_empty()
+            || self.quotes.provisional_state().as_ref() != Some(previous)
+        {
+            return false;
+        }
+        if piece.iter().all(|&b| b == b' ' || b == b'\t') {
+            return true;
+        }
+        if self.state != State::Content || self.tool_only || self.raw_content {
+            return false;
+        }
+        let open = &config.reasoning.open;
+        if !open.is_empty() && !open.contains(&b'<') {
+            return false;
+        }
+        let from =
+            resume(prior, &config.markup.markers).min((prior.len() + 1).saturating_sub(open.len()));
+        find_byte(&self.raw, b'<', from) == NPOS
     }
 
     /// The span that only the last bytes close, when it holds all of
