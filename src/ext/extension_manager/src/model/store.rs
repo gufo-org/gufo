@@ -44,7 +44,9 @@ fn each<T>(value: &Value, key: &str, read: impl Fn(&Value) -> T) -> Vec<T> {
 fn file(file: &Value) -> File {
     // `static_cast<std::uint64_t>(member_double)`, saturating.
     let size = file.get("size").and_then(Value::as_number);
-    let size = size.map_or(0, |n| n.value() as u64);
+    let size = size.map_or(0, |n| {
+        n.token().and_then(super::catalog::byte_count).unwrap_or_else(|| n.value() as u64)
+    });
     File { path: text(file, "path"), size, sha256: text(file, "sha256") }
 }
 
@@ -83,7 +85,11 @@ fn record(model: &Installed) -> Result<Value> {
     for c in &model.components {
         let mut files = Vec::new();
         for f in &c.files {
-            let size = number(f.size)?;
+            let size = if f.size <= 1 << 53 {
+                number(f.size)?
+            } else {
+                crate::error::parse(f.size.to_string().as_bytes())?
+            };
             files.push(object([
                 ("path", string(&f.path)),
                 ("size", size),

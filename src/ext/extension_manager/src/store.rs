@@ -9,7 +9,7 @@
 //! mirrors of this layout for modules.cpp and catalog.cpp.
 
 use crate::config::Config;
-use crate::error::{Result, dump, fail, parse};
+use crate::error::{Result, fail, parse};
 use crate::fields::{array, member_size, member_str, number, object, string};
 use crate::fs;
 use crate::host::Host;
@@ -68,7 +68,7 @@ pub fn read_state(store: &Path) -> Result<Option<Value>> {
 /// Writes `state`, compact and with a newline, to installed.json.tmp, then
 /// renames it over installed.json.
 pub fn write_state(store: &Path, state: &Value) -> Result<()> {
-    let text = dump(state)? + "\n";
+    let text = gufo_json::dump(state, gufo_json::Numbers::AsParsed)? + "\n";
     fs::create_directories(store)?;
     let temporary = store.join("installed.json.tmp");
     if std::fs::write(&temporary, text.as_bytes()).is_err() {
