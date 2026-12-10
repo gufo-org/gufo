@@ -49,6 +49,7 @@ struct Conversion {
 /// The trunk and the optional MTP block as one traversal's output.
 struct Uploaded {
   DeviceTensor token_embd;
+  DeviceTensor q8_token_embd;
   DeviceTensor output;
   DeviceTensor output_q6k;
   DeviceMixer hc_head;
@@ -77,6 +78,8 @@ struct Uploader {
   std::uint64_t measured{0};
   /// Mapped GGUF regions indexed by `shard_base + t.shard`.
   std::span<const core::GgufMappedRegion> shards{};
+  /// Also encodes a BF16 token embedding as Q8_0 (Uploaded::q8_token_embd).
+  bool q8_token_embd{false};
 
   [[nodiscard]] bool Measuring() const noexcept { return weights == nullptr; }
 
@@ -887,6 +890,10 @@ struct Uploader {
   Uploaded Model(const ModelWeights& w, const MtpWeights* mtp,
                  std::uint32_t trunk_shards, const MixerHeads& heads) {
     Uploaded u;
+    // The DFlash2 drafter embeds Q8_0 rows; the trunk keeps its BF16 rows.
+    if (q8_token_embd && w.token_embd.type == core::GgmlType::kBF16 &&
+        w.token_embd.experts == 1 && w.token_embd.cols % 32 == 0)
+      u.q8_token_embd = CopyAsQ8_0(w.token_embd, /*bf16=*/true);
     u.token_embd = CopyAsQ8_0(w.token_embd);
     const bool tied =
         w.output.format_state == nullptr && w.output.data == w.token_embd.data;
@@ -1095,7 +1102,8 @@ void WidenBF16(const std::uint16_t* src, float* dst,
 std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
                                                  const MtpWeights* mtp,
                                                  qx::WeightSource& source,
-                                                 std::string* error_msg) {
+                                                 std::string* error_msg,
+                                                 bool q8_token_embd) {
   const auto trunk = source.Regions(false);
   std::vector<core::GgufMappedRegion> shards(trunk.begin(), trunk.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1104,7 +1112,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, &source,
-                      error_msg);
+                      error_msg, q8_token_embd);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
@@ -1124,13 +1132,13 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, nullptr,
-                      error_msg);
+                      error_msg, /*q8_token_embd=*/false);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
-    qx::WeightSource* source, std::string* error_msg) {
+    qx::WeightSource* source, std::string* error_msg, bool q8_token_embd) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
   m->trunk_heads_ = MixerHeads::All(w.config);
@@ -1150,6 +1158,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     Uploader measure{*stager, nullptr,       conversions, allocations,
                      bytes,   max_half_cols, max_q8_cols, error_msg};
     measure.source = source;
+    measure.q8_token_embd = q8_token_embd;
     (void)measure.Model(w, mtp, shard_count, m->trunk_heads_);
     if (source != nullptr)
       source->UploadDone(true);
@@ -1165,6 +1174,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   up.measured = measured;
   up.source = source;
   up.shards = shards;
+  up.q8_token_embd = q8_token_embd;
   Uploaded uploaded = up.Model(w, mtp, shard_count, m->trunk_heads_);
   // The source hears of the walk's end only once its queued region reads
   // have landed, so it may free what they read into.
@@ -1180,6 +1190,7 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   }
   assert(up.requested == measured);
   m->token_embd_ = uploaded.token_embd;
+  m->q8_token_embd_ = uploaded.q8_token_embd;
   m->output_ = uploaded.output;
   m->output_q6k_ = uploaded.output_q6k;
   // The head may be re-encoded at upload (CopyAsQ8_0); count device bytes.

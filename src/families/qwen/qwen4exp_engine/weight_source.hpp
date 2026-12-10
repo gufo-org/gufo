@@ -114,8 +114,9 @@ public:
     return {};
   }
   /// After the upload: a row-addressable GGUF copy of the output head that
-  /// draft tables copy rows from, when `output` has format_state. Empty
-  /// keeps `output` itself. The source owns that memory.
+  /// draft tables copy rows from and the DFlash2 drafter scores (Q8_0), when
+  /// `output` has format_state. Empty keeps `output` itself. The source owns
+  /// that memory.
   virtual bool DraftHead(const Tensor& output, Tensor* head,
                          std::string* error) {
     (void)output;

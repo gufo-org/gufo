@@ -224,8 +224,9 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
     }
   }
+  const bool dflash = !options.dflash_model_path.empty();
   m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
-                                         *m->source_, error_msg);
+                                         *m->source_, error_msg, dflash);
   if (!m->device_) {
     return nullptr;
   }
@@ -292,9 +293,18 @@ std::shared_ptr<Model> Model::Load(
       m->draft_subset_ = true;
     }
   }
-  if (!options.dflash_model_path.empty()) {
-    const auto& embd = m->device_->token_embd();
-    const auto& head = m->device_->output();
+  if (dflash) {
+    const auto& embd = m->device_->q8_token_embd();
+    rocm::DeviceTensor head = m->device_->output();
+    if (head.format_state != nullptr) {
+      // The drafter scores Q8_0 head rows: the source's GGUF copy of a head
+      // the kernels read in its own format.
+      ext::qwen::qwen4exp::Tensor copy;
+      if (!m->source_->DraftHead(rocm::ToTensor(head), &copy, error_msg))
+        return nullptr;
+      if (!copy.empty())
+        head = rocm::FromTensor(copy);
+    }
     if (embd.type != core::GgmlType::kQ8_0 ||
         head.type != core::GgmlType::kQ8_0 || head.format_state != nullptr ||
         embd.cols != c.hidden_size || head.cols != c.hidden_size) {
