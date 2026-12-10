@@ -48,8 +48,12 @@ target_include_directories(gufo_qwen_kernels PUBLIC ${PROJECT_SOURCE_DIR})
 target_include_directories(gufo_qwen_kernels SYSTEM PUBLIC
   ${HIPCUB_INCLUDE_DIR}
   ${ROCPRIM_INCLUDE_DIR})
+# The hipBLASLt kernel unit reports plan-cache and refusal notices through the
+# process logger, so the edge is declared here rather than left to whichever
+# model library a consumer happens to link beside these kernels.
 target_link_libraries(gufo_qwen_kernels PUBLIC
   gufo_core
+  gufo_logging
   gufo_qwen_hip_common)
 
 # HIP helpers must share the kernel's wave size, so compile this unit
