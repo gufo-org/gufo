@@ -45,6 +45,10 @@ namespace {
 // the tail rows, the widest pass plus the indexer's top-k rows fills a
 // 16,384-row ring.
 constexpr std::uint32_t kWidePrefillChunkTokens = 14208;
+/// Rows an autoregressive session verifies at once: the anchor and the
+/// grammar's forced tokens after it (Session::PrepareDecode). Eight rows
+/// keep the decode-sized graph shapes and the seven rollback rows.
+constexpr std::uint32_t kGrammarVerifyRows = 8;
 // A prompt ending this close past a chunk finishes in that chunk: a separate
 // tail pass costs about as much as this many more chunk rows.
 constexpr std::uint32_t kPrefillTailTokens = 128;
@@ -320,6 +324,12 @@ std::shared_ptr<Model> Model::Load(
                 exec.max_batch, std::uint64_t{options.max_draft_tokens} + 1))
           : 1;
   exec.max_speculative = exec.max_logit_rows;
+  // Without a drafter, sessions still verify grammar forced tokens. Their
+  // snapshots, cache identity and hidden rows keep max_speculative == 1.
+  if (exec.max_logit_rows == 1) {
+    exec.max_logit_rows = std::min(exec.max_batch, kGrammarVerifyRows);
+    exec.max_verify = exec.max_logit_rows;
+  }
   exec.max_context = options.max_context;
   exec.stages = m->stages_.get();
   if (m->dflash_) {
@@ -515,10 +525,9 @@ std::size_t Model::SessionBytes(core::SessionMode mode,
                                         3 * sizeof(std::int32_t)) +
                     64
               : 0;
-  return executor_->SessionBytes(mode, context,
-                                 mode == core::SessionMode::kSpeculative
-                                     ? executor_->max_speculative() - 1
-                                     : 0) +
+  // Rollback rows for the longest verification: drafts in a speculative
+  // session, grammar forced tokens in an autoregressive one.
+  return executor_->SessionBytes(mode, context, executor_->max_verify() - 1) +
          vision +
          (mode == core::SessionMode::kSpeculative && dflash_
               ? dflash_->StateBytes()
@@ -1319,6 +1328,9 @@ struct Session::PendingDecode {
   std::uint32_t grammar_draft{0};
   /// Grammar draft row budget (identical in isolated and batched execution).
   std::size_t grammar_cap{0};
+  /// An MTP session's backoff step that verifies grammar forced tokens: its
+  /// kept tokens count as AR tokens toward the length controller's retry.
+  bool backoff{false};
   /// Calibrated estimate that every DFlash2 draft survives, when grammar
   /// tokens follow them, and whether the last draft was the drafter's own
   /// choice rather than a grammar literal.
@@ -1525,6 +1537,34 @@ std::size_t Session::D2GrammarRows(PendingDecode& pending,
     }
   }
   return best;
+}
+
+void Session::AppendForcedSpan(PendingDecode& pending,
+                               const sampling::SamplerState& sampler,
+                               bool stop_at_eos, std::size_t cap) {
+  // A step without drafts (an autoregressive session, or MTP backing off)
+  // still verifies the grammar's forced tokens after the anchor in the same
+  // pass. Greedy verification takes the target's own choice at every row,
+  // so the kept tokens are those one-token steps would select; a sampled
+  // request keeps its one-token steps and their draws.
+  // PrepareDecode set the level for one row past a one-row pass (cap 1):
+  // the forced rows stop where one-token decode would take another level.
+  if (!MtpEnabled() && !D2Enabled())
+    cap = model_->executor_->YarnLevelRows(pending.base + 2, cap);
+  if (cap < 2 || !sampler.HasConstraint() ||
+      sampler.config().uses_random_sampling()) {
+    return;
+  }
+  pending.grammar_cap = cap;
+  if (!AppendGrammarDraft(pending, sampler, stop_at_eos, 1))
+    return;
+  // Rows are checked on the host with the sampler's own selection.
+  pending.gpu_greedy = false;
+  pending.gpu_verification = false;
+  pending.backoff = MtpEnabled();
+  const auto rows = pending.chain.size() * model_->VocabSize();
+  if (verify_logits_.size() < rows)
+    verify_logits_.resize(rows);
 }
 
 bool Session::AppendGrammarDraft(PendingDecode& pending,
@@ -1929,6 +1969,13 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     }
     pending->chain = {anchor};
     pending->base = static_cast<std::uint32_t>(tokens_.size());
+    // A jointly planned batch (batch_drafts) keeps one-row steps where it
+    // chose no drafts. A request without a plan, alone or beside a sampled
+    // peer, may still verify forced tokens, within max_speculative with MTP.
+    if (!batch_drafts)
+      AppendForcedSpan(
+          *pending, sampler, stop_at_eos,
+          std::min<std::size_t>({max_tokens, room, exec.max_verify()}));
     return true;
   }
 
@@ -2319,7 +2366,9 @@ bool Session::FinishDecode(const DecodeRequest& request,
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
                 logits_.begin());
   }
-  hidden_base_ = base;
+  // A drafterless session's base follows its last row, as one-token steps
+  // leave it.
+  hidden_base_ = MtpEnabled() || D2Enabled() ? base : base + keep - 1;
   tokens_.insert(tokens_.end(), chain.begin(), chain.begin() + keep);
   result->tokens.assign(chain.begin(), chain.begin() + keep);
   stats_.cycles += 1;
@@ -2358,6 +2407,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
       }
     }
   }
+  for (std::uint32_t i = 0; pending.backoff && i < keep; ++i)
+    draft_length_.ObserveArToken();
   const bool mtp_all = mtp_accepted == mtp_drafts;
   const std::uint32_t observed = mtp_all ? keep - 1 : mtp_accepted;
   // A target stop ends the request; it does not classify the remaining
@@ -2425,7 +2476,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
   auto& exec = *model_->executor_;
   if (D2Enabled())
     exec.ClearDflashFeatures(false);
-  if (pending.chain.size() > exec.max_speculative()) {
+  if (pending.chain.size() > exec.max_verify()) {
     // A wide copy (PrepareDecode).
     if (!pending.gpu_verification)
       verify_logits_.resize(std::max(

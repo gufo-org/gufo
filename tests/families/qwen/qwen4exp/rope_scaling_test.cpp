@@ -8,6 +8,7 @@
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -266,6 +267,40 @@ void CheckEnableYarnRule() {
                "and keeps factor = context / native\n";
 }
 
+// Dynamic YaRN: a drafterless pass that verifies grammar forced tokens
+// (Session::AppendForcedSpan) stops at the level boundary, so each row keeps
+// the level a pass of its own would take (DynamicYarnLevel(end + i)).
+void CheckDynamicYarnLevelRows() {
+  constexpr std::size_t n = 262144;
+  constexpr float max = 4.0F;
+  Require(qfn::DynamicYarnLevel(n, n, max) == 1.0F &&
+              qfn::DynamicYarnLevel(n + 1, n, max) == 2.0F &&
+              qfn::DynamicYarnLevel(2 * n, n, max) == 2.0F &&
+              qfn::DynamicYarnLevel(2 * n + 1, n, max) == 3.0F &&
+              qfn::DynamicYarnLevel(10 * n, n, max) == max &&
+              qfn::DynamicYarnLevel(10 * n, 0, max) == 1.0F,
+          "dynamic YaRN levels");
+  Require(qfn::DynamicYarnLevelRows(n - 2, 8, n, max) == 3 &&
+              qfn::DynamicYarnLevelRows(n, 8, n, max) == 1 &&
+              qfn::DynamicYarnLevelRows(n + 1, 8, n, max) == 8 &&
+              qfn::DynamicYarnLevelRows(2 * n - 4, 8, n, max) == 5 &&
+              qfn::DynamicYarnLevelRows(4 * n - 1, 8, n, max) == 8 &&
+              qfn::DynamicYarnLevelRows(n - 2, 0, n, max) == 0 &&
+              qfn::DynamicYarnLevelRows(n - 2, 8, 0, max) == 8,
+          "forced spans stop at the level boundary");
+  for (std::size_t base : {std::size_t{0}, n, 2 * n, 3 * n}) {
+    for (std::size_t end = base + n - 10; end < base + n + 10; ++end) {
+      const float level = qfn::DynamicYarnLevel(end, n, max);
+      const std::size_t rows = qfn::DynamicYarnLevelRows(end, 8, n, max);
+      for (std::size_t i = 0; i < rows; ++i)
+        Require(qfn::DynamicYarnLevel(end + i, n, max) == level,
+                "every row keeps its own pass's level");
+      Require(rows == 8 || qfn::DynamicYarnLevel(end + rows, n, max) != level,
+              "a span stops only at the boundary");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -277,6 +312,7 @@ int main() {
     CheckPositionPolicy();
     CheckContextDerivation();
     CheckEnableYarnRule();
+    CheckDynamicYarnLevelRows();
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;

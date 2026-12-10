@@ -608,6 +608,21 @@ JsonConstraint::WhitespaceStyle SamplerState::CurrentWhitespaceStyle() const {
       style.after_comma.assign(std::min<std::size_t>(s.comma_indent, 4), ' ');
     }
   }
+  // On one line, output spaces both separators alike (", " with ": ", or
+  // neither): before the first of a kind, take the other's spacing. Only
+  // drafts follow this guess; verification keeps the model's own choice. A
+  // sampled request's draws depend on its drafts: its seeded output stays
+  // as before.
+  if (!(s.flags & kStyleOpenNewline) && !config_.uses_random_sampling()) {
+    if (!style.has_comma && style.has_colon) {
+      style.has_comma = true;
+      style.after_comma = style.after_colon;
+    } else if (!style.has_colon && style.has_comma &&
+               !(s.flags & kStyleCommaNewline)) {
+      style.has_colon = true;
+      style.after_colon = style.after_comma.empty() ? "" : " ";
+    }
+  }
   return style;
 }
 

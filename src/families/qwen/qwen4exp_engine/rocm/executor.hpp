@@ -321,6 +321,10 @@ public:
   /// keys are re-rotated when the factor changes.
   [[nodiscard]] bool DynamicYarn() const noexcept { return dynamic_yarn_; }
   [[nodiscard]] float YarnLevelFor(std::size_t end_position) const noexcept;
+  /// Rows, at most `cap`, from YarnLevelFor(end) on that keep its level
+  /// (DynamicYarnLevelRows); `cap` without dynamic YaRN.
+  [[nodiscard]] std::size_t YarnLevelRows(std::size_t end,
+                                          std::size_t cap) const noexcept;
   [[nodiscard]] float YarnFactor(const Session& s) const noexcept {
     return s.yarn_factor_;
   }
@@ -349,6 +353,11 @@ public:
     std::uint32_t max_logit_rows{1};
     /// Longest speculative batch; bounds the recurrent snapshot storage.
     std::uint32_t max_speculative{1};
+    /// Longest kVerify batch, at least max_speculative and at most
+    /// max_logit_rows; zero means max_speculative. An autoregressive session
+    /// verifies grammar forced tokens (Session::PrepareDecode) in batches of
+    /// up to this many rows; its snapshots keep no hidden rows for them.
+    std::uint32_t max_verify{0};
     /// Largest session context. Zero selects the native context; values
     /// above it require YaRN (Config::MaxContextLength()).
     std::uint32_t max_context{0};
@@ -749,6 +758,9 @@ public:
   void ReleaseWidePasses() const;
   [[nodiscard]] std::uint32_t max_speculative() const noexcept {
     return options_.max_speculative;
+  }
+  [[nodiscard]] std::uint32_t max_verify() const noexcept {
+    return options_.max_verify;
   }
   [[nodiscard]] bool has_mtp() const noexcept { return model_->has_mtp(); }
   /// The heads of every trunk layer (see DeviceModel).

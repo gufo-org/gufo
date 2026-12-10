@@ -1583,6 +1583,11 @@ void TextRunnerPool::Request::Advance() {
   impl_->state_reusable = true;
 }
 
+bool TextRunnerPool::Request::greedy_constrained() const noexcept {
+  return impl_ && impl_->sampler.HasConstraint() &&
+         !impl_->sampler.config().uses_random_sampling();
+}
+
 TextDecodeStep TextRunnerPool::Request::DecodeStep(std::size_t max_tokens) {
   if (!*this) {
     throw std::logic_error("text runner request is empty");

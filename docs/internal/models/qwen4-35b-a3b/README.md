@@ -135,6 +135,33 @@ read the same K/V rows.
   VGPRs and 24 spilled; it now rolls them like wider batches (no drafter
   kernel uses scratch).
 
+## Grammar forced tokens
+
+A `json_schema` or tool grammar often fixes the next bytes: keys,
+separators, closing braces, a single enum value. `SamplerState::DraftGrammarTokens`
+tokenizes those **forced tokens**, and every mode verifies them in the pass
+that checks the next token (#1774):
+
+- MTP and DFlash2 append them after the drafter's tokens (#1780). An MTP step
+  that backs off to AR verifies them too.
+- AR (`--speculative off`) sessions verify up to 8 rows per pass
+  (`Executor::Options::max_verify`, checked on the host with the sampler's
+  own selection) for a greedy constrained request decoding alone. The runner
+  sets `constrained_multi_token_decode`, so the scheduler sends only those
+  requests through `DecodeStep`. Snapshots, hidden rows and the cache
+  identity keep `max_speculative == 1`; admission counts the 7 rollback rows.
+- Before the first `,` of a one-line object, drafts space it like the `:`
+  already seen. Sampled requests keep their drafts, so their seeded draws
+  don't change.
+
+Verification keeps the target's own choice at every row, and verification rows
+are byte-identical to one-token decode rows (MTP output matches AR). Output
+tokens therefore match one-token steps; a forced byte string that the model
+tokenizes differently is a rejected draft, not a different output. As of
+December 2026, UD-Q8_K_XL, greedy, `reasoning_effort: "none"`: a 34-token
+router reply decodes in 447 ms instead of 969 (AR) and 337 ms instead of
+393 (MTP); DFlash2 is unchanged.
+
 ## Chat protocol
 
 Qwen4 is trained on `encoding_qwen4.py`, not the Qwen3.8 template.
