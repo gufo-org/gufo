@@ -48,9 +48,9 @@ std::atomic<std::uint64_t> g_plan_resolutions{0};
 std::atomic<std::uint64_t> g_plan_cache_hits{0};
 
 // The plan vector and Tensile resolution are process-wide critical sections,
-// not per-object ones. A running server holds two HipblasLtGemm instances at
-// once - the arena's (executor) and the hipBLAS fall-through singleton - and a
-// lock owned by one Impl cannot exclude the other from shared state. `plans`
+// not per-object ones. A running server can hold several HipblasLtGemm
+// instances at once - the arena's, the DFlash executor's, a vision encoder's -
+// and a lock owned by one Impl cannot exclude the others from shared state. `plans`
 // needs this for the same reason it needed a lock at all: an unsynchronized
 // scan raced a push_back reallocation and handed a reader a plan the vector was
 // moving. rocBLASLt keeps a single lazy Tensile plan map for the whole process,
@@ -429,7 +429,7 @@ struct HipblasLtGemm::Impl {
 
   hipblasLtHandle_t handle{nullptr};
   // Which object this is, for the refusal log: `arena` for the executor's, and
-  // the default `global` for the fall-through singleton.
+  // the default `global` for any instance that does not name itself.
   std::string instance{"global"};
   void* workspace{nullptr};
   std::size_t workspace_capacity{0};

@@ -31,9 +31,9 @@ struct HipblasLtGemmOptions {
   std::string plan_database_path;
   std::size_t tuning_workspace_bytes{0};
   bool ignore_environment{false};
-  /// Names this instance in a dispatch-refusal log line. A rerank server runs
-  /// two of them (the arena's, and the hipBLAS fall-through singleton), so the
-  /// refusing object has to be identifiable in the log.
+  /// Names this instance in a dispatch-refusal log line. A server can hold
+  /// several of them (the arena's, the DFlash executor's, a vision encoder's),
+  /// so the refusing object has to be identifiable in the log.
   std::string instance{"global"};
 };
 
@@ -49,8 +49,8 @@ enum class HipblasGemmRefusal : int {
 };
 
 /// Counts one refusal and logs the first of each reason. Process-wide, because
-/// the fall-through singleton re-enters `RunBf16` with the same arguments and
-/// both refusals belong to one request.
+/// a null operand refused by a hipBLASLt instance is refused again by
+/// `LaunchHipblasGEMMBF16` behind it, and both refusals belong to one request.
 void NoteHipblasGemmRefusal(HipblasGemmRefusal reason,
                             const std::string& instance, std::size_t rows,
                             std::size_t m, std::size_t k,

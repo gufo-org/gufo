@@ -2330,16 +2330,14 @@ endfunction()
     set_tests_properties(hipblaslt_dispatch_guard_test PROPERTIES
       LABELS "hip;gpu;hipblaslt;guard" TIMEOUT 120)
 
-    add_executable(hipblas_gemm_fallthrough_test
-      tests/runtime/hip/hipblas_gemm_fallthrough_test.cpp)
-    target_link_libraries(hipblas_gemm_fallthrough_test PRIVATE
+    add_executable(hipblas_gemm_null_operand_test
+      tests/runtime/hip/hipblas_gemm_null_operand_test.cpp)
+    target_link_libraries(hipblas_gemm_null_operand_test PRIVATE
       gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host)
-    target_compile_definitions(hipblas_gemm_fallthrough_test PRIVATE
-      GUFO_HIPBLAS_GEMM_SOURCE="${CMAKE_SOURCE_DIR}/src/families/qwen/kernels/hipblas_gemm.hip")
-    add_test(NAME hipblas_gemm_fallthrough_test
-      COMMAND hipblas_gemm_fallthrough_test)
-    set_tests_properties(hipblas_gemm_fallthrough_test PROPERTIES
-      LABELS "hip;gpu;hipblaslt;route" TIMEOUT 120)
+    add_test(NAME hipblas_gemm_null_operand_test
+      COMMAND hipblas_gemm_null_operand_test)
+    set_tests_properties(hipblas_gemm_null_operand_test PROPERTIES
+      LABELS "hip;gpu;hipblas;route" TIMEOUT 120)
 
     add_executable(hipblaslt_plan_cache_concurrency_test
       tests/runtime/hip/hipblaslt_plan_cache_concurrency_test.cpp)

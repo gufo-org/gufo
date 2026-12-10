@@ -1,16 +1,15 @@
-// Route test for the hipBLAS BF16 GEMM entry point, LaunchHipblasGEMMBF16.
+// Null-operand test for the hipBLAS BF16 GEMM entry point,
+// LaunchHipblasGEMMBF16.
 //
 // That function is the shared fall-through behind three shipped models (the
-// qwen3_tts talker, the dflash verifier and qwen prefill), and it decides in
-// process which library computes the projection: hipBLASLt when it serves the
-// shape, hipBLAS otherwise. Three behaviours are pinned here.
+// qwen3_tts talker, the dflash verifier and qwen prefill): each tries its own
+// hipBLASLt instance first, if any, and lands here when it declines. Two
+// behaviours are pinned here.
 //
-//  1. Fast route: an eligible dispatch is attempted on hipBLASLt (the plan
-//     counters move) and produces the correct product.
-//  2. Fall-through: the hipBLAS call stays reachable behind the hipBLASLt
-//     attempt. A decline depends on what Tensile resolves on the box, which a
-//     test cannot force, so this is pinned on the source wiring.
-//  3. Loud refusal: a null pointer is terminal. It throws instead of returning
+//  1. Route: a valid dispatch runs on hipBLAS alone (no hipBLASLt plan is
+//     resolved or read, so callers keep the output they had) and produces the
+//     correct product.
+//  2. Loud refusal: a null pointer is terminal. It throws instead of returning
 //     with Y unwritten, so a caller can never read a stale buffer as a result.
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
@@ -19,9 +18,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -111,13 +108,6 @@ double ExpectedProduct(const std::vector<float>& weights,
   return sum;
 }
 
-std::string ReadRouteSource() {
-  std::ifstream file(GUFO_HIPBLAS_GEMM_SOURCE);
-  std::ostringstream buffer;
-  buffer << file.rdbuf();
-  return buffer.str();
-}
-
 }  // namespace
 
 int main() {
@@ -149,8 +139,8 @@ int main() {
 
   const std::uint64_t plans_after = gufo::hip::HipblasLtPlanResolutions() +
                                     gufo::hip::HipblasLtPlanCacheHits();
-  Expect(plans_after > plans_before,
-         "the eligible dispatch never attempted hipBLASLt");
+  Expect(plans_after == plans_before,
+         "the hipBLAS entry point resolved or read a hipBLASLt plan");
   Expect(gufo::hip::HipblasGemmRefusals(HipblasGemmRefusal::kNullInput) == 0,
          "an eligible dispatch was refused for pointers it had");
 
@@ -192,11 +182,9 @@ int main() {
            "the refusal message does not say Y was left unwritten: " + what);
   }
   Expect(threw, "a null weight pointer returned instead of throwing");
-  // Both layers refuse: hipBLASLt declines the null pointer and this entry
-  // point declines it too, so the count moves by one or more.
-  Expect(gufo::hip::HipblasGemmRefusals(HipblasGemmRefusal::kNullInput) >
-             refusals_before,
-         "the thrown refusal was not counted");
+  Expect(gufo::hip::HipblasGemmRefusals(HipblasGemmRefusal::kNullInput) ==
+             refusals_before + 1,
+         "the thrown refusal was not counted exactly once");
 
   const std::vector<float> after_refusal = buffers.ReadY();
   std::size_t untouched = 0;
@@ -206,24 +194,6 @@ int main() {
   Expect(untouched == after_refusal.size(),
          "the refused dispatch modified Y before refusing");
 
-  // Wiring: hipBLASLt is attempted first and the hipBLAS call remains behind
-  // it, so a decline still produces a product rather than a silent return.
-  const std::string source = ReadRouteSource();
-  Expect(!source.empty(), "route source is readable for the wiring check");
-  const std::size_t attempt = source.find("lt->RunBf16(");
-  const std::size_t fallthrough = source.find("hipblasGemmEx(", attempt);
-  Expect(attempt != std::string::npos,
-         "LaunchHipblasGEMMBF16 does not attempt hipBLASLt");
-  Expect(
-      fallthrough != std::string::npos,
-      "LaunchHipblasGEMMBF16 has no hipBLAS fall-through behind the attempt");
-  const std::size_t refusal = source.find(
-      "throw std::runtime_error(std::string(\"LaunchHipblasGEMMBF16: null \")");
-  Expect(refusal != std::string::npos, "the null-input refusal does not throw");
-  Expect(refusal > attempt && refusal < fallthrough,
-         "the null-input refusal is not between the hipBLASLt attempt and the "
-         "hipBLAS fall-through");
-
-  std::cout << "hipblas_gemm_fallthrough_test passed on gfx1151.\n";
+  std::cout << "hipblas_gemm_null_operand_test passed on gfx1151.\n";
   return 0;
 }
