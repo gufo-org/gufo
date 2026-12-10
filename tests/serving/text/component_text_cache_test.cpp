@@ -5632,6 +5632,11 @@ public:
         throw cache::ResourceExhausted();
       return stream();
     };
+    // A backing that cannot grow: the refusal names it (#1898).
+    resources->committed_backing_bytes = [] { return std::size_t{4096}; };
+    resources->backing_limit = [this]() -> const char* {
+      return refuse_allocations ? "host_reserve" : nullptr;
+    };
     return resources;
   }
 };
@@ -5749,6 +5754,9 @@ void RamRefusalNamesRamOrDiskStep() {
             (disk_on ? " site=disk_step requested_bytes=0"
                      : " site=ram requested_bytes=" + std::to_string(bytes)) +
             " ledger_ram_bytes=") != std::string::npos);
+    assert(refused[0].find(" backing_committed_bytes=4096 "
+                           "backing_limited=host_reserve") !=
+           std::string::npos);
   }
 }
 // With the RAM cache off a capture is queued for disk as it is taken, and
