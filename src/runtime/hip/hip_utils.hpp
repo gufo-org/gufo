@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "src/runtime/hip/device_error.hpp"
+
 namespace gufo::hip {
 // Cleanup must not throw while another GPU failure is unwinding the request.
 inline void LogCleanupError(hipError_t error) noexcept {
@@ -22,15 +24,15 @@ inline void LogCleanupError(hipblasStatus_t error) noexcept {
 }
 }  // namespace gufo::hip
 
-#define HIP_CHECK(call)                                                 \
-  do {                                                                  \
-    hipError_t err = (call);                                            \
-    if (err != hipSuccess) {                                            \
-      std::string msg = std::string("HIP error in ") + __FILE__ + ":" + \
-                        std::to_string(__LINE__) +                      \
-                        " (" #call "): " + hipGetErrorString(err);      \
-      throw std::runtime_error(msg);                                    \
-    }                                                                   \
+#define HIP_CHECK(call)                                                    \
+  do {                                                                     \
+    hipError_t err = (call);                                               \
+    if (err != hipSuccess) {                                               \
+      std::string msg = std::string("HIP error in ") + __FILE__ + ":" +    \
+                        std::to_string(__LINE__) +                         \
+                        " (" #call "): " + hipGetErrorString(err);         \
+      throw ::gufo::hip::DeviceError(msg, ::gufo::hip::IsDeviceLoss(err)); \
+    }                                                                      \
   } while (0)
 
 #define HIPBLAS_CHECK(call)                                                 \
@@ -40,7 +42,7 @@ inline void LogCleanupError(hipblasStatus_t error) noexcept {
       std::string msg = std::string("hipBLAS error in ") + __FILE__ + ":" + \
                         std::to_string(__LINE__) +                          \
                         " (" #call "): " + std::to_string(status);          \
-      throw std::runtime_error(msg);                                        \
+      throw ::gufo::hip::DeviceError(msg, false);                           \
     }                                                                       \
   } while (0)
 
