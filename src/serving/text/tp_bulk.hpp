@@ -7,6 +7,9 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <vector>
+
+#include "src/serving/text/tp_link.hpp"
 
 namespace gufo::server {
 
@@ -39,22 +42,24 @@ struct TpBulkHeader {
   std::uint64_t bytes{0};
 };
 
-/// The second TCP connection of a TP2 pair, next to the control channel.
+/// The second connection of a TP2 pair, next to the control channel.
 ///
 /// Rank 0's cache retains rank 1's half of each checkpoint only as keys into
 /// rank 1's own store; this connection carries the completions of stashes and
 /// loads, and rank 0's releases, which its cache issues from destructors and
-/// so cannot wait behind the control channel's instructions. Connections prove
-/// the control token as the control channel does. One thread may send and
-/// another receive at once; sends are serialized.
+/// so cannot wait behind the control channel's instructions. It pairs and
+/// tags its frames as the control channel does, under its own keys. One
+/// thread may send and another receive at once; sends are serialized.
 class TpBulkSocket final {
 public:
   [[nodiscard]] static std::shared_ptr<TpBulkSocket> Listen(
-      std::uint16_t port, const std::string& token, std::string* error);
+      const TpLinkOptions& options, std::string* error);
+  /// Rank 0 on a listener from TpBind, which this closes.
+  [[nodiscard]] static std::shared_ptr<TpBulkSocket> Accept(
+      net::Socket listener, const TpLinkOptions& options, std::string* error);
   [[nodiscard]] static std::shared_ptr<TpBulkSocket> Connect(
-      const std::string& host, std::uint16_t port, const std::string& token,
-      std::string* error);
-  /// A connected pair within one process, for tests.
+      const TpLinkOptions& options, std::string* error);
+  /// A connected pair within one process over loopback TCP, for tests.
   [[nodiscard]] static bool Pair(std::shared_ptr<TpBulkSocket>* rank0,
                                  std::shared_ptr<TpBulkSocket>* rank1,
                                  std::string* error);
@@ -62,24 +67,31 @@ public:
   TpBulkSocket(const TpBulkSocket&) = delete;
   TpBulkSocket& operator=(const TpBulkSocket&) = delete;
 
-  /// Sends a header and its `bytes`-sized payload as one frame.
+  /// Sends a header and its `bytes`-sized payload as one frame. A send that
+  /// fails part way closes the connection.
   [[nodiscard]] bool Send(const TpBulkHeader& header,
                           std::span<const std::byte> payload,
                           std::string* error);
-  /// Blocks for the next frame. An idle connection is normal, so only a lost
-  /// peer or `Shutdown` ends the wait.
+  /// Blocks for the next frame and checks its tag before reporting it. An
+  /// idle connection is normal, so only a lost peer or `Shutdown` ends the
+  /// wait.
   [[nodiscard]] bool ReceiveHeader(TpBulkHeader* header, std::string* error);
-  /// Receives the frame's payload, all of it in one or several calls.
+  /// Hands out the frame's payload, all of it in one or several calls.
   [[nodiscard]] bool ReceivePayload(std::span<std::byte> payload,
                                     std::string* error);
   /// Wakes both directions; every later call fails.
   void Shutdown() noexcept;
 
 private:
-  explicit TpBulkSocket(int fd);
+  explicit TpBulkSocket(TpPairing pairing);
 
-  const int fd_;
+  std::unique_ptr<TpLink> link_;
+  TpSession session_;
   std::mutex send_mutex_;
+  // Receive side: the verified payload of the current frame.
+  std::vector<std::uint8_t> body_;
+  std::vector<std::uint8_t> payload_;
+  std::size_t payload_offset_{0};
 };
 
 }  // namespace gufo::server

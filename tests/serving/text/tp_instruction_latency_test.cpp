@@ -15,11 +15,6 @@
 // so the metric that matters is sustained instructions per second; the latency
 // percentiles say where that ceiling comes from.
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -41,20 +36,6 @@ using gufo::server::TpControlCommand;
 using gufo::server::TpControlCommandKind;
 using gufo::server::TpControlConfig;
 using gufo::server::TpInstructionOp;
-
-std::uint16_t FreePort() {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
-  socklen_t length = sizeof(address);
-  ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length);
-  const auto port = ntohs(address.sin_port);
-  ::close(fd);
-  return port;
-}
 
 struct Samples {
   std::vector<double> micros;
@@ -137,14 +118,18 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  const auto port = FreePort();
   std::string server_error;
   std::string client_error;
+  gufo::server::TpLinkOptions options;
+  options.bind_address = "127.0.0.1";
+  options.host = "127.0.0.1";
+  options.token.assign(32, 'l');
+  const auto listener = gufo::server::TpBind(options, &server_error);
+  options.port = gufo::net::LocalPort(listener);
   std::shared_ptr<TpControlChannel> client;
-  std::thread connector([&] {
-    client = TpControlChannel::Connect("127.0.0.1", port, &client_error);
-  });
-  auto server = TpControlChannel::Listen(port, &server_error);
+  std::thread connector(
+      [&] { client = TpControlChannel::Connect(options, &client_error); });
+  auto server = TpControlChannel::Accept(listener, options, &server_error);
   connector.join();
   if (server == nullptr || client == nullptr) {
     std::fprintf(stderr, "pair failed: %s / %s\n", server_error.c_str(),
@@ -157,7 +142,6 @@ int main(int argc, char** argv) {
                               .max_context = 4096,
                               .max_draft_tokens = 7,
                               .use_mtp = false,
-                              .auth_token = "latency",
                               .prefill_chunk_tokens = 512};
   TpControlConfig rank1 = rank0;
   rank1.rank = 1;

@@ -15,7 +15,9 @@
 #include <utility>
 #include <vector>
 
+#include "src/platform/os/net.hpp"
 #include "src/runtime/sampling/sampling.hpp"
+#include "src/serving/text/tp_link.hpp"
 
 namespace gufo::server {
 
@@ -25,7 +27,6 @@ struct TpControlConfig {
   std::uint32_t max_context{4096};
   std::uint32_t max_draft_tokens{7};
   bool use_mtp{false};
-  std::string auth_token;
   std::uint32_t prefill_chunk_tokens{512};
   /// Model states per rank: both ranks create the same number, in the same
   /// order, so an instruction's state id names corresponding states.
@@ -262,29 +263,28 @@ struct TpControlResponse {
 [[nodiscard]] bool ValidateTpControlResponse(const TpControlResponse& response,
                                              std::string* error);
 
-/// Default bound on a blocking control-channel send, and on a receive before
-/// the handshake completes. It is generous because a rank waits in the
-/// handshake while its peer is still loading the model.
-inline constexpr std::chrono::milliseconds kTpControlIoTimeout =
-    std::chrono::hours(24);
-
-/// Ordered, versioned TCP control channel between the TP=2 ranks. Tensor
-/// payload uses the RDMA communicator; this channel carries only requests,
-/// instructions, responses, and lifecycle handshakes.
+/// The ordered control channel between the TP=2 ranks: requests and
+/// instructions from rank 0, responses from rank 1. Tensor payloads use the
+/// RDMA communicator and checkpoint halves the bulk channel.
 ///
-/// `io_timeout` bounds every blocking send, and every receive until the
-/// handshake succeeds. After the handshake receives have no timeout: a worker
-/// waits for its next command, and rank 0's reader for its next response, for
-/// as long as the server stays idle. TCP keepalive still reports a peer whose
-/// host died.
+/// The ranks pair first (TpListen/TpConnect: each proves the shared token,
+/// and every later frame carries a tag under keys derived from it and both
+/// ranks' nonces), then exchange their configurations in Handshake. After
+/// pairing receives have no timeout: a worker waits for its next command, and
+/// rank 0's reader for its next response, for as long as the server stays
+/// idle. TCP keepalive still reports a peer whose host died; sends are
+/// bounded by the link's send timeout.
 class TpControlChannel final {
 public:
+  /// Rank 0: waits up to `options.pair_timeout` for rank 1 to pair.
   [[nodiscard]] static std::shared_ptr<TpControlChannel> Listen(
-      std::uint16_t port, std::string* error,
-      std::chrono::milliseconds io_timeout = kTpControlIoTimeout);
+      const TpLinkOptions& options, std::string* error);
+  /// Rank 0 on a listener from TpBind, which this closes.
+  [[nodiscard]] static std::shared_ptr<TpControlChannel> Accept(
+      net::Socket listener, const TpLinkOptions& options, std::string* error);
+  /// Rank 1.
   [[nodiscard]] static std::shared_ptr<TpControlChannel> Connect(
-      const std::string& host, std::uint16_t port, std::string* error,
-      std::chrono::milliseconds io_timeout = kTpControlIoTimeout);
+      const TpLinkOptions& options, std::string* error);
 
   ~TpControlChannel();
 
@@ -316,22 +316,17 @@ public:
   [[nodiscard]] std::uint32_t world_size() const noexcept;
 
 private:
-  TpControlChannel(int fd, std::uint32_t rank, std::uint16_t port);
+  TpControlChannel(std::uint32_t rank, TpPairing pairing);
 
-  [[nodiscard]] bool SendFrame(std::uint16_t type, std::uint64_t sequence,
-                               const std::vector<std::uint8_t>& payload,
-                               std::string* error);
-  [[nodiscard]] bool ReceiveFrame(std::uint16_t type, std::uint64_t* sequence,
-                                  std::vector<std::uint8_t>* payload,
-                                  std::string* error);
-  [[nodiscard]] bool SendAll(const void* data, std::size_t bytes,
-                             std::string* error);
-  [[nodiscard]] bool RecvAll(void* data, std::size_t bytes, std::string* error);
+  [[nodiscard]] bool Usable(std::string* error) const;
+  /// Closes the channel after a send that failed part way.
+  [[nodiscard]] bool Sent(bool ok, std::string* error);
   void StopPeerWatch() noexcept;
 
-  int fd_{-1};
-  std::uint16_t port_{0};
-  std::uint32_t rank_{0};
+  const std::uint32_t rank_;
+  const std::uint16_t port_;
+  std::unique_ptr<TpLink> link_;
+  TpSession session_;
   std::uint32_t world_size_{1};
   std::uint32_t max_context_{0};
   bool handshaken_{false};
@@ -340,8 +335,7 @@ private:
   std::atomic<bool> interrupted_{false};
   std::atomic<bool> stop_peer_watch_{false};
   std::thread peer_watch_;
-  std::vector<std::uint8_t> command_prompt_;
-  std::vector<std::uint8_t> response_payload_;
+  std::vector<std::uint8_t> receive_body_;
 };
 
 /// Rank-zero response owner. The dedicated reader routes final responses by
@@ -380,7 +374,7 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
-/// Fills `bytes` from the kernel's random source, for handshake nonces.
+/// Fills `bytes` from the operating system's random source.
 [[nodiscard]] bool TpRandomBytes(std::span<std::uint8_t> bytes);
 
 }  // namespace gufo::server

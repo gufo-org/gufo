@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #if defined(_WIN32)
 // clang-format off
@@ -80,6 +81,53 @@ bool ShutdownSocket(Socket socket, ShutdownHow how) noexcept;
 
 /// Set receive/send timeouts in milliseconds; returns false on failure.
 bool SetSocketTimeouts(Socket socket, int timeout_ms) noexcept;
+
+/// Set only the receive timeout; 0 waits without a limit.
+bool SetReceiveTimeout(Socket socket, int timeout_ms) noexcept;
+
+// Long-lived TCP connections between processes (the TP=2 rank pair).
+
+/// The last socket call's error as text.
+std::string SocketErrorText(const char* operation);
+
+/// What the last failed socket call on this thread ran into.
+enum class SocketFailure { kInterrupted, kTimedOut, kOther };
+SocketFailure LastSocketFailure() noexcept;
+
+/// A listening TCP socket bound to `address` (a numeric IPv4 or IPv6
+/// address, or a host name resolving to this host's address) and `port` (0
+/// picks a free one), with SO_REUSEADDR. kInvalidSocket and `error` on
+/// failure.
+Socket ListenTcp(const std::string& address, std::uint16_t port, int backlog,
+                 std::string* error);
+
+/// The local port of a bound socket, or 0.
+std::uint16_t LocalPort(Socket socket) noexcept;
+
+enum class WaitResult { kReady, kTimeout, kError };
+
+/// Waits until `socket` is readable (a listener: has a connection to
+/// accept), up to `timeout_ms`; negative waits without a limit.
+WaitResult WaitReadable(Socket socket, int timeout_ms) noexcept;
+
+/// Accepts one pending connection, close-on-exec; kInvalidSocket on failure.
+Socket AcceptConnection(Socket listener) noexcept;
+
+/// Connects to `host`:`port` within `timeout_ms`, trying each address it
+/// resolves to. kInvalidSocket and `error` on failure.
+Socket ConnectTcp(const std::string& host, std::uint16_t port, int timeout_ms,
+                  std::string* error);
+
+/// Disables Nagle's algorithm, sets both buffer sizes when `buffer_bytes` is
+/// positive, and turns on keepalive probes after `keepalive_idle_seconds` of
+/// silence, every `keepalive_interval_seconds`, `keepalive_probes` times.
+void ConfigureStream(Socket socket, int buffer_bytes,
+                     int keepalive_idle_seconds, int keepalive_interval_seconds,
+                     int keepalive_probes) noexcept;
+
+/// Whether the peer closed or reset the connection, polling up to
+/// `timeout_ms` without consuming data that is waiting. `reason` names it.
+bool PeerClosed(Socket socket, int timeout_ms, std::string* reason) noexcept;
 
 }  // namespace gufo::net
 

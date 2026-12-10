@@ -50,6 +50,8 @@
      "check": "HTTP API: response shapes match the OpenAI and Anthropic references; check error codes and streaming events."},
     {"paths": ["src/serving/text/**"],
      "check": "Text generation: continuation, streaming and cancellation; reuse an existing functional case before adding a suite."},
+    {"paths": ["src/serving/text/tp_*", "src/runtime/cache/tp_peer_store.*", "src/protocol/tp_wire/**", "src/platform/os/rdma*"],
+     "check": "TP=2 pairing: CTest `tp_control_test` and `tp_peer_store_test` and `cargo test -p gufo-tp-wire` pass; a transport change also pairs two hosts over TCP and over RDMA."},
     {"paths": ["src/serving/launch/**", "src/serving/*/*_serve_launch.*"],
      "check": "`gufo serve` startup: CTest `serve_launch_test` and `cli_parity_test` pass; error messages, exit statuses and the startup and shutdown log lines keep their order for every modality."},
     {"paths": ["src/serving/audio/**", "src/serving/embed/**", "src/serving/vision/**", "src/serving/decision/**", "src/serving/metrics/**"]},

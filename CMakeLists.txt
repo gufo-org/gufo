@@ -481,7 +481,6 @@ add_library(gufo_core STATIC
   src/serving/metrics/cpp/metrics.cpp
   src/formats/image/image.cpp
   src/formats/png/cpp/png.cpp
-  src/platform/crypto/hmac.cpp
   src/platform/crypto/sha256.cpp
   src/formats/gguf/cpp/gguf_reader.cpp
   src/formats/gguf/cpp/gguf_identity.cpp
@@ -616,13 +615,16 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
 # TP=2 rank control (Linux only, like TP=2 itself): the authenticated control
 # channel between the two ranks and the bulk connection that mirrors rank 0's
-# disk cache on rank 1.
+# disk cache on rank 1, over TCP or an RDMA queue pair. The wire protocol is
+# the Rust tp_wire component in gufo_rust.
 if(NOT WIN32)
 add_library(gufo_tp_control STATIC src/serving/text/tp_control.cpp
-  src/serving/text/tp_bulk.cpp)
+  src/serving/text/tp_bulk.cpp
+  src/serving/text/tp_link.cpp)
 target_include_directories(gufo_tp_control PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(gufo_tp_control PUBLIC cxx_std_20)
-target_link_libraries(gufo_tp_control PUBLIC gufo_core Threads::Threads)
+target_link_libraries(gufo_tp_control PUBLIC gufo_core gufo_platform
+  gufo_logging gufo_rust Threads::Threads)
 endif()
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
@@ -1132,7 +1134,14 @@ endfunction()
   add_executable(tp_control_test tests/serving/text/tp_control_test.cpp)
   target_link_libraries(tp_control_test PRIVATE gufo_tp_control)
   add_test(NAME tp_control_test COMMAND tp_control_test)
-  set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 10)
+  set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
+
+  # Two hosts, so never run by CTest: pairing, control latency and bulk
+  # throughput of a TP=2 pair over TCP or RDMA.
+  if (GUFO_BUILD_TOOLS)
+    add_executable(tp_link_bench tests/serving/text/tp_link_bench.cpp)
+    target_link_libraries(tp_link_bench PRIVATE gufo_tp_control)
+  endif()
 
   # A measurement, not a gate: it asserts no threshold and never fails on a
   # slow result, so it is labelled `perf` and kept out of the correctness run.
@@ -1927,11 +1936,6 @@ endfunction()
   target_link_libraries(sha256_test PRIVATE gufo_core OpenSSL::Crypto)
   add_test(NAME sha256_test COMMAND sha256_test)
   set_tests_properties(sha256_test PROPERTIES LABELS "cpu;core")
-
-  add_executable(hmac_test tests/platform/crypto/hmac_test.cpp)
-  target_link_libraries(hmac_test PRIVATE gufo_core OpenSSL::Crypto)
-  add_test(NAME hmac_test COMMAND hmac_test)
-  set_tests_properties(hmac_test PROPERTIES LABELS "cpu;core")
 
   # the digest-cache case restores mtimes with utimensat
   if (NOT WIN32)

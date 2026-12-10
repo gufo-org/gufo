@@ -1,16 +1,15 @@
 #include "src/serving/text/tp_control.hpp"
 
-#include <arpa/inet.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
+#include <gufo/tp_wire.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,8 +17,11 @@
 #include <utility>
 #include <vector>
 
+#include "src/serving/text/tp_bulk.hpp"
+
 namespace {
 
+using gufo::server::TpBind;
 using gufo::server::TpControlChannel;
 using gufo::server::TpControlCommand;
 using gufo::server::TpControlCommandKind;
@@ -27,6 +29,7 @@ using gufo::server::TpControlConfig;
 using gufo::server::TpControlResponse;
 using gufo::server::TpControlResponseKind;
 using gufo::server::TpInstructionOp;
+using gufo::server::TpLinkOptions;
 using gufo::server::TpResponseBroker;
 using gufo::server::ValidateTpControlCommand;
 using gufo::server::ValidateTpControlResponse;
@@ -38,30 +41,37 @@ void Require(bool condition, const std::string& message) {
   }
 }
 
-std::uint16_t FreePort() {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) {
-    std::perror("socket");
-    std::exit(1);
-  }
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-    std::perror("bind");
-    ::close(fd);
-    std::exit(1);
-  }
-  socklen_t length = sizeof(address);
-  if (::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
-    std::perror("getsockname");
-    ::close(fd);
-    std::exit(1);
-  }
-  const auto port = ntohs(address.sin_port);
-  ::close(fd);
-  return port;
+constexpr std::chrono::milliseconds kShortIoTimeout{300};
+const std::string kToken(32, 't');
+
+TpLinkOptions Options(std::string token = kToken) {
+  TpLinkOptions options;
+  options.bind_address = "127.0.0.1";
+  options.host = "127.0.0.1";
+  options.token = std::move(token);
+  options.pair_timeout = std::chrono::seconds(5);
+  options.proof_timeout = std::chrono::seconds(2);
+  return options;
+}
+
+/// Pairs rank 0 and rank 1 over loopback.
+void MakePair(
+    std::shared_ptr<TpControlChannel>* rank0,
+    std::shared_ptr<TpControlChannel>* rank1,
+    std::chrono::milliseconds send_timeout = std::chrono::minutes(2)) {
+  auto options = Options();
+  options.send_timeout = send_timeout;
+  std::string error;
+  const auto listener = TpBind(options, &error);
+  Require(listener != gufo::net::kInvalidSocket, "TP bind: " + error);
+  options.port = gufo::net::LocalPort(listener);
+  std::string connect_error;
+  std::thread connector(
+      [&] { *rank1 = TpControlChannel::Connect(options, &connect_error); });
+  *rank0 = TpControlChannel::Accept(listener, options, &error);
+  connector.join();
+  Require(*rank0 != nullptr, "TP rank 0 pairs: " + error);
+  Require(*rank1 != nullptr, "TP rank 1 pairs: " + connect_error);
 }
 
 void RequireInvalidCommand(const TpControlCommand& command,
@@ -78,19 +88,408 @@ void RequireInvalidResponse(const TpControlResponse& response,
           message);
 }
 
+/// Sends all of `bytes` on a raw socket.
+void SendRaw(gufo::net::Socket socket, const void* data, std::size_t bytes) {
+  const auto* at = static_cast<const std::uint8_t*>(data);
+  while (bytes > 0) {
+    const auto sent = gufo::net::SendNoSignal(socket, at, bytes);
+    Require(sent > 0, "raw send");
+    at += sent;
+    bytes -= static_cast<std::size_t>(sent);
+  }
+}
+
+/// Every byte the peer sends until it closes or `timeout_ms` passes.
+std::vector<std::uint8_t> ReadUntilClosed(gufo::net::Socket socket,
+                                          int timeout_ms) {
+  (void)gufo::net::SetSocketTimeouts(socket, timeout_ms);
+  std::vector<std::uint8_t> out;
+  std::uint8_t buffer[4096];
+  for (;;) {
+    const auto received = gufo::net::Receive(socket, buffer, sizeof(buffer));
+    if (received <= 0) {
+      return out;
+    }
+    out.insert(out.end(), buffer, buffer + received);
+  }
+}
+
+/// Rank 0 pairs `options` while `before` runs against its port first.
+template<typename Before>
+std::shared_ptr<TpControlChannel> PairAfter(TpLinkOptions options,
+                                            Before before, std::string* error) {
+  const auto listener = TpBind(options, error);
+  Require(listener != gufo::net::kInvalidSocket, "TP bind: " + *error);
+  options.port = gufo::net::LocalPort(listener);
+  std::shared_ptr<TpControlChannel> rank0;
+  std::thread acceptor(
+      [&] { rank0 = TpControlChannel::Accept(listener, options, error); });
+  before(options);
+  acceptor.join();
+  return rank0;
+}
+
+/// The pairing refuses what it must, and a stranger cannot hold rank 0.
+void PairingGuards() {
+  std::string error;
+  {
+    auto options = Options();
+    options.bind_address.clear();
+    const bool refused = TpControlChannel::Listen(options, &error) == nullptr;
+    Require(refused && error.find("address") != std::string::npos,
+            "TP rank 0 needs an explicit bind address: " + error);
+  }
+  {
+    auto options = Options(std::string(31, 't'));
+    options.port = 1;
+    const bool refused = TpControlChannel::Connect(options, &error) == nullptr;
+    Require(refused && error.find("token") != std::string::npos,
+            "TP refuses a token shorter than 32 bytes: " + error);
+    options.bind_address = "127.0.0.1";
+    const bool listen_refused =
+        TpControlChannel::Listen(options, &error) == nullptr;
+    Require(listen_refused && error.find("token") != std::string::npos,
+            "TP rank 0 refuses a short token too: " + error);
+  }
+  // A stranger that connects first and says nothing holds the listener only
+  // for the proof timeout; rank 1 still pairs well inside the pair timeout.
+  {
+    auto options = Options();
+    options.proof_timeout = std::chrono::milliseconds(300);
+    options.pair_timeout = std::chrono::seconds(4);
+    gufo::net::Socket silent = gufo::net::kInvalidSocket;
+    std::shared_ptr<TpControlChannel> rank1;
+    std::string rank1_error;
+    const auto started = std::chrono::steady_clock::now();
+    auto rank0 = PairAfter(
+        options,
+        [&](const TpLinkOptions& at) {
+          silent = gufo::net::ConnectTcp("127.0.0.1", at.port, 1000, &error);
+          Require(silent != gufo::net::kInvalidSocket, "stranger connects");
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          rank1 = TpControlChannel::Connect(at, &rank1_error);
+        },
+        &error);
+    Require(rank0 != nullptr && rank1 != nullptr,
+            "TP rank 1 pairs after a silent stranger: " + error + " / " +
+                rank1_error);
+    Require(
+        std::chrono::steady_clock::now() - started < std::chrono::seconds(2),
+        "a silent stranger holds rank 0 only for the proof timeout");
+    gufo::net::CloseSocket(silent);
+  }
+  // A stranger without the token sends a well-formed hello and a guessed
+  // proof: rank 0 answers with its hello only, never its own proof, then
+  // closes; the real rank 1 pairs afterwards.
+  {
+    auto options = Options();
+    options.proof_timeout = std::chrono::milliseconds(500);
+    std::vector<std::uint8_t> stranger_saw;
+    std::shared_ptr<TpControlChannel> rank1;
+    std::string rank1_error;
+    auto rank0 = PairAfter(
+        options,
+        [&](const TpLinkOptions& at) {
+          const std::string wrong(32, 'w');
+          std::array<std::uint8_t, GUFO_TP_NONCE_BYTES> nonce{};
+          nonce.fill(7);
+          auto* handshake = gufo_tp_handshake_new(
+              GUFO_TP_CHANNEL_CONTROL, 1,
+              reinterpret_cast<const std::uint8_t*>(wrong.data()), wrong.size(),
+              nonce.data(), gufo::server::TpErrorSink(&error));
+          Require(handshake != nullptr, "stranger handshake: " + error);
+          std::array<std::uint8_t, GUFO_TP_HELLO_BYTES> hello{};
+          (void)gufo_tp_handshake_hello(handshake, hello.data());
+          gufo_tp_handshake_free(handshake);
+          const auto socket =
+              gufo::net::ConnectTcp("127.0.0.1", at.port, 1000, &error);
+          Require(socket != gufo::net::kInvalidSocket, "stranger connects");
+          std::array<std::uint8_t, GUFO_TP_PROOF_BYTES> guess{};
+          guess.fill(0x5a);
+          SendRaw(socket, hello.data(), hello.size());
+          SendRaw(socket, guess.data(), guess.size());
+          stranger_saw = ReadUntilClosed(socket, 2000);
+          gufo::net::CloseSocket(socket);
+          rank1 = TpControlChannel::Connect(at, &rank1_error);
+        },
+        &error);
+    Require(stranger_saw.size() == GUFO_TP_HELLO_BYTES,
+            "rank 0 sends a stranger its hello and no proof (" +
+                std::to_string(stranger_saw.size()) + " bytes)");
+    Require(rank0 != nullptr && rank1 != nullptr,
+            "TP rank 1 pairs after a refused stranger: " + error + " / " +
+                rank1_error);
+  }
+  // Ranks started with different tokens never pair, and rank 1 says why.
+  {
+    auto options = Options();
+    options.pair_timeout = std::chrono::milliseconds(800);
+    std::shared_ptr<TpControlChannel> rank1;
+    std::string rank1_error;
+    auto rank0 = PairAfter(
+        options,
+        [&](const TpLinkOptions& at) {
+          auto other = at;
+          other.token.assign(32, 'o');
+          other.pair_timeout = std::chrono::milliseconds(200);
+          rank1 = TpControlChannel::Connect(other, &rank1_error);
+        },
+        &error);
+    Require(rank0 == nullptr && rank1 == nullptr &&
+                rank1_error.find("token") != std::string::npos,
+            "TP ranks with different tokens do not pair: " + rank1_error);
+  }
+}
+
+/// Forwards rank 1's connection to rank 0, flipping one byte of what rank 0
+/// sends at `flip_at`.
+class Tamperer {
+public:
+  Tamperer(std::uint16_t upstream, std::size_t flip_at) : flip_at_(flip_at) {
+    TpLinkOptions options = Options();
+    std::string error;
+    listener_ = TpBind(options, &error);
+    Require(listener_ != gufo::net::kInvalidSocket, "tamperer bind");
+    port_ = gufo::net::LocalPort(listener_);
+    thread_ = std::thread([this, upstream] {
+      std::string error;
+      const auto down = gufo::net::AcceptConnection(listener_);
+      const auto up =
+          gufo::net::ConnectTcp("127.0.0.1", upstream, 1000, &error);
+      std::thread to_rank0([&] { Pump(down, up, false); });
+      Pump(up, down, true);
+      to_rank0.join();
+      gufo::net::CloseSocket(down);
+      gufo::net::CloseSocket(up);
+    });
+  }
+  ~Tamperer() {
+    thread_.join();
+    gufo::net::CloseSocket(listener_);
+  }
+  [[nodiscard]] std::uint16_t port() const { return port_; }
+
+private:
+  void Pump(gufo::net::Socket from, gufo::net::Socket to, bool flip) {
+    std::uint8_t buffer[4096];
+    std::size_t seen = 0;
+    for (;;) {
+      const auto received = gufo::net::Receive(from, buffer, sizeof(buffer));
+      if (received <= 0) {
+        (void)gufo::net::ShutdownSocket(to, gufo::net::ShutdownHow::kWrite);
+        return;
+      }
+      const auto count = static_cast<std::size_t>(received);
+      if (flip && flip_at_ >= seen && flip_at_ < seen + count) {
+        buffer[flip_at_ - seen] ^= 0x01;
+      }
+      seen += count;
+      if (gufo::net::SendNoSignal(to, buffer, count) !=
+          static_cast<std::intptr_t>(count)) {
+        return;
+      }
+    }
+  }
+
+  std::size_t flip_at_;
+  gufo::net::Socket listener_{gufo::net::kInvalidSocket};
+  std::uint16_t port_{0};
+  std::thread thread_;
+};
+
+/// Pairs bulk sockets with `send_timeout`, rank 1 through `via` when set.
+void PairBulk(std::shared_ptr<gufo::server::TpBulkSocket>* rank0,
+              std::shared_ptr<gufo::server::TpBulkSocket>* rank1,
+              std::chrono::milliseconds send_timeout,
+              std::uint16_t* port = nullptr,
+              const std::function<std::uint16_t(std::uint16_t)>& via = {}) {
+  using gufo::server::TpBulkSocket;
+  auto options = Options();
+  options.send_timeout = send_timeout;
+  std::string error;
+  const auto listener = TpBind(options, &error);
+  Require(listener != gufo::net::kInvalidSocket, "TP bind: " + error);
+  options.port = gufo::net::LocalPort(listener);
+  if (port != nullptr) {
+    *port = options.port;
+  }
+  auto connect = options;
+  if (via) {
+    connect.port = via(options.port);
+  }
+  std::string connect_error;
+  std::thread connector(
+      [&] { *rank1 = TpBulkSocket::Connect(connect, &connect_error); });
+  *rank0 = TpBulkSocket::Accept(listener, options, &error);
+  connector.join();
+  Require(*rank0 && *rank1, "TP bulk pairs: " + error + " / " + connect_error);
+}
+
+/// The bulk connection carries every kind, hands a payload out in parts,
+/// refuses a frame changed in flight before any of its payload, and fails a
+/// sender whose peer stopped reading instead of blocking it.
+void BulkConnection() {
+  using gufo::server::TpBulkHeader;
+  using gufo::server::TpBulkKind;
+  using gufo::server::TpBulkSocket;
+  std::string error;
+  {
+    std::shared_ptr<TpBulkSocket> rank0, rank1;
+    Require(TpBulkSocket::Pair(&rank0, &rank1, &error), "bulk pair: " + error);
+    std::vector<std::byte> payload(3 << 20);
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+      payload[i] = static_cast<std::byte>((i * 7) & 0xff);
+    }
+    const TpBulkHeader header{.kind = TpBulkKind::kPublished,
+                              .is_private = 1,
+                              .transfer = 5,
+                              .bytes = payload.size()};
+    std::thread sender([&] {
+      std::string send_error;
+      Require(rank0->Send(header, payload, &send_error), send_error);
+      Require(rank0->Send({.kind = TpBulkKind::kRelease, .transfer = 9}, {},
+                          &send_error),
+              send_error);
+    });
+    TpBulkHeader received;
+    Require(rank1->ReceiveHeader(&received, &error), error);
+    std::vector<std::byte> back(payload.size());
+    const auto half = back.size() / 2;
+    Require(rank1->ReceivePayload(std::span(back).first(half), &error) &&
+                rank1->ReceivePayload(std::span(back).subspan(half), &error),
+            error);
+    Require(received.kind == header.kind && received.transfer == 5 &&
+                received.is_private == 1 && received.bytes == payload.size() &&
+                back == payload,
+            "TP bulk frame round trip");
+    Require(rank1->ReceiveHeader(&received, &error) &&
+                received.kind == TpBulkKind::kRelease && received.transfer == 9,
+            "TP bulk release round trip: " + error);
+    sender.join();
+    std::vector<std::byte> extra(1);
+    Require(!rank1->ReceivePayload(extra, &error),
+            "TP bulk refuses a read past the frame");
+    Require(
+        !rank0->Send({.kind = TpBulkKind::kRelease, .bytes = 1}, {}, &error),
+        "TP bulk refuses a header whose size is not its payload's");
+  }
+  {
+    // Rank 0's bytes on the bulk connection: hello and proof, then the first
+    // frame; flip a byte of its payload.
+    std::unique_ptr<Tamperer> tamperer;
+    std::shared_ptr<TpBulkSocket> rank0, rank1;
+    PairBulk(&rank0, &rank1, std::chrono::minutes(2), nullptr,
+             [&](std::uint16_t upstream) {
+               tamperer = std::make_unique<Tamperer>(
+                   upstream, GUFO_TP_HELLO_BYTES + GUFO_TP_PROOF_BYTES +
+                                 GUFO_TP_HEADER_BYTES + 48 + 100);
+               return tamperer->port();
+             });
+    std::vector<std::byte> payload(4096, std::byte{1});
+    Require(rank0->Send({.kind = TpBulkKind::kLive, .bytes = payload.size()},
+                        payload, &error),
+            error);
+    TpBulkHeader received;
+    const bool refused = !rank1->ReceiveHeader(&received, &error);
+    Require(refused && error.find("integrity") != std::string::npos,
+            "TP bulk refuses a frame changed in flight: " + error);
+    std::vector<std::byte> none(1);
+    Require(!rank1->ReceivePayload(none, &error),
+            "a refused TP bulk frame hands out no payload");
+    rank0.reset();
+    rank1.reset();
+  }
+  {
+    // Rank 1 stops reading: rank 0's send fails within its timeout, and the
+    // connection, cut inside a frame, refuses every later send.
+    std::shared_ptr<TpBulkSocket> rank0, rank1;
+    PairBulk(&rank0, &rank1, std::chrono::milliseconds(300));
+    std::vector<std::byte> payload(60 << 20);
+    const auto started = std::chrono::steady_clock::now();
+    const bool sent = rank0->Send(
+        {.kind = TpBulkKind::kLive, .bytes = payload.size()}, payload, &error);
+    // Well under the 2 s pairing proof timeout, which also bounds sends
+    // until the link applies its own.
+    Require(!sent && std::chrono::steady_clock::now() - started <
+                         std::chrono::milliseconds(1500),
+            "a TP bulk send to a peer that stopped reading times out");
+    const bool later = rank0->Send({.kind = TpBulkKind::kRelease}, {}, &error);
+    Require(!later && error.find("shut down") != std::string::npos,
+            "a TP bulk connection cut inside a frame refuses later sends: " +
+                error);
+  }
+}
+
+/// A control send to a rank that stopped reading fails within the send
+/// timeout and closes the channel.
+void StalledControlSend(const TpControlConfig& rank0_config,
+                        const TpControlConfig& rank1_config,
+                        const TpControlCommand& command) {
+  std::shared_ptr<TpControlChannel> rank0, rank1;
+  MakePair(&rank0, &rank1, std::chrono::milliseconds(300));
+  std::string error, rank1_error;
+  bool handshake1 = false;
+  std::thread handshaker(
+      [&] { handshake1 = rank1->Handshake(rank1_config, &rank1_error); });
+  Require(rank0->Handshake(rank0_config, &error), error);
+  handshaker.join();
+  Require(handshake1, rank1_error);
+  auto large = command;
+  large.prompt_context.assign(60 << 20, 0x11);
+  const bool sent = rank0->SendCommand(large, &error);
+  Require(!sent, "a TP control send to a rank that stopped reading fails");
+  const bool later = rank0->SendCommand(command, &error);
+  Require(
+      !later && error.find("channel is closed") != std::string::npos,
+      "a TP control channel cut inside a frame refuses later sends: " + error);
+}
+
+/// A frame changed in flight is refused, and the channel refuses every
+/// later one.
+void TamperedFrame(const TpControlConfig& rank0_config,
+                   const TpControlConfig& rank1_config,
+                   const TpControlCommand& command) {
+  auto options = Options();
+  std::string error;
+  const auto listener = TpBind(options, &error);
+  Require(listener != gufo::net::kInvalidSocket, "TP bind");
+  options.port = gufo::net::LocalPort(listener);
+  // Rank 0's hello and proof, its configuration frame (header, payload and
+  // tag), then the command frame: flip a byte inside the command's payload.
+  constexpr std::size_t kConfigFrame = GUFO_TP_HEADER_BYTES + 36 + 32;
+  Tamperer tamperer(options.port, GUFO_TP_HELLO_BYTES + GUFO_TP_PROOF_BYTES +
+                                      kConfigFrame + GUFO_TP_HEADER_BYTES + 4);
+  auto through = options;
+  through.port = tamperer.port();
+  std::shared_ptr<TpControlChannel> rank1;
+  std::string rank1_error;
+  std::thread connector(
+      [&] { rank1 = TpControlChannel::Connect(through, &rank1_error); });
+  auto rank0 = TpControlChannel::Accept(listener, options, &error);
+  connector.join();
+  Require(rank0 && rank1,
+          "TP pair through the tamperer: " + error + " / " + rank1_error);
+  bool handshake1 = false;
+  std::thread handshaker(
+      [&] { handshake1 = rank1->Handshake(rank1_config, &rank1_error); });
+  Require(rank0->Handshake(rank0_config, &error), error);
+  handshaker.join();
+  Require(handshake1, rank1_error);
+  Require(rank0->SendCommand(command, &error), error);
+  TpControlCommand received;
+  const bool refused = !rank1->ReceiveCommand(&received, &rank1_error);
+  Require(refused && rank1_error.find("integrity") != std::string::npos,
+          "TP rank 1 refuses a command changed in flight: " + rank1_error);
+  rank0.reset();
+  rank1.reset();
+}
 }  // namespace
 
 int main() {
-  const auto port = FreePort();
   std::string client_error;
-  std::shared_ptr<TpControlChannel> client;
-  std::thread connector([&] {
-    client = TpControlChannel::Connect("127.0.0.1", port, &client_error);
-  });
-
   std::string server_error;
-  auto server = TpControlChannel::Listen(port, &server_error);
-  connector.join();
+  std::shared_ptr<TpControlChannel> server, client;
+  MakePair(&server, &client);
   Require(server != nullptr, server_error);
   Require(client != nullptr, client_error);
 
@@ -99,7 +498,6 @@ int main() {
                         .max_context = 4096,
                         .max_draft_tokens = 7,
                         .use_mtp = true,
-                        .auth_token = "test-token",
                         .prefill_chunk_tokens = 512};
   TpControlConfig rank1 = rank0;
   rank1.rank = 1;
@@ -687,15 +1085,8 @@ int main() {
 
   // Both ranks must agree on every shape the instruction stream depends on.
   const auto refuses_mismatch = [&](const std::string& what, auto change) {
-    const auto mismatch_port = FreePort();
-    std::shared_ptr<TpControlChannel> mismatch_client;
-    std::thread mismatch_connector([&] {
-      mismatch_client =
-          TpControlChannel::Connect("127.0.0.1", mismatch_port, &client_error);
-    });
-    auto mismatch_server =
-        TpControlChannel::Listen(mismatch_port, &server_error);
-    mismatch_connector.join();
+    std::shared_ptr<TpControlChannel> mismatch_server, mismatch_client;
+    MakePair(&mismatch_server, &mismatch_client);
     Require(mismatch_server != nullptr && mismatch_client != nullptr,
             "TP control mismatch pair connects");
     TpControlConfig mismatch_rank0 = rank0;
@@ -732,58 +1123,11 @@ int main() {
   refuses_mismatch("YaRN", [](TpControlConfig& config) { config.yarn = true; });
   refuses_mismatch("context",
                    [](TpControlConfig& config) { config.max_context = 8192; });
-  refuses_mismatch("control token", [](TpControlConfig& config) {
-    config.auth_token = "other-token";
-  });
 
-  // Rank 0 accepts whoever connects first, so its hello must not carry the
-  // token: a stranger reads the hello, sends nothing and learns nothing.
-  {
-    const auto stranger_port = FreePort();
-    std::thread stranger([&] {
-      const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-      sockaddr_in address{};
-      address.sin_family = AF_INET;
-      address.sin_port = htons(stranger_port);
-      address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      for (int attempt = 0; attempt < 200; ++attempt) {
-        if (::connect(fd, reinterpret_cast<sockaddr*>(&address),
-                      sizeof(address)) == 0) {
-          break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      }
-      std::string received;
-      char buffer[4096];
-      // The hello is one frame: header and payload well under one buffer.
-      timeval timeout{.tv_sec = 2, .tv_usec = 0};
-      (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
-                         sizeof(timeout));
-      const auto bytes = ::recv(fd, buffer, sizeof(buffer), 0);
-      if (bytes > 0) {
-        received.assign(buffer, static_cast<std::size_t>(bytes));
-      }
-      ::close(fd);
-      Require(!received.empty(), "TP control stranger reads rank 0's hello");
-      Require(received.find(rank0.auth_token) == std::string::npos,
-              "TP control hello does not carry the control token");
-    });
-    auto stranger_server =
-        TpControlChannel::Listen(stranger_port, &server_error);
-    Require(stranger_server != nullptr, "TP control accepts the stranger");
-    Require(!stranger_server->Handshake(rank0, &server_error),
-            "TP control refuses a peer that never proves the token");
-    stranger.join();
-  }
+  PairingGuards();
 
-  const auto broker_port = FreePort();
-  std::shared_ptr<TpControlChannel> broker_client;
-  std::thread broker_connector([&] {
-    broker_client =
-        TpControlChannel::Connect("127.0.0.1", broker_port, &client_error);
-  });
-  auto broker_server = TpControlChannel::Listen(broker_port, &server_error);
-  broker_connector.join();
+  std::shared_ptr<TpControlChannel> broker_server, broker_client;
+  MakePair(&broker_server, &broker_client);
   Require(broker_server != nullptr && broker_client != nullptr,
           "TP broker pair connects");
   bool broker_server_handshake = false;
@@ -861,15 +1205,8 @@ int main() {
   Require(broker.Failure().find("unknown or duplicate") != std::string::npos,
           "a poisoned TP broker reports why");
 
-  const auto interrupt_port = FreePort();
-  std::shared_ptr<TpControlChannel> interrupt_client;
-  std::thread interrupt_connector([&] {
-    interrupt_client =
-        TpControlChannel::Connect("127.0.0.1", interrupt_port, &client_error);
-  });
-  auto interrupt_server =
-      TpControlChannel::Listen(interrupt_port, &server_error);
-  interrupt_connector.join();
+  std::shared_ptr<TpControlChannel> interrupt_server, interrupt_client;
+  MakePair(&interrupt_server, &interrupt_client);
   Require(interrupt_server != nullptr && interrupt_client != nullptr,
           "TP interrupt pair connects");
   bool interrupt_server_handshake = false;
@@ -910,16 +1247,8 @@ int main() {
   // waits for its next command, and rank 0's broker for its next response, for
   // as long as the server is idle. A short timeout stands in for the
   // production default, which used to end an idle pair after 24 hours.
-  constexpr std::chrono::milliseconds kShortIoTimeout{300};
-  const auto idle_port = FreePort();
-  std::shared_ptr<TpControlChannel> idle_client;
-  std::thread idle_connector([&] {
-    idle_client = TpControlChannel::Connect("127.0.0.1", idle_port,
-                                            &client_error, kShortIoTimeout);
-  });
-  auto idle_server =
-      TpControlChannel::Listen(idle_port, &server_error, kShortIoTimeout);
-  idle_connector.join();
+  std::shared_ptr<TpControlChannel> idle_server, idle_client;
+  MakePair(&idle_server, &idle_client, kShortIoTimeout);
   Require(idle_server != nullptr && idle_client != nullptr,
           "TP idle pair connects");
   bool idle_server_handshake = false;
@@ -981,14 +1310,8 @@ int main() {
   // The ranks pair, then each loads its model for about a minute before the
   // handshake. A peer that sends its hello first is not a lost peer: the hello
   // stays queued for the handshake.
-  const auto load_port = FreePort();
-  std::shared_ptr<TpControlChannel> loading_worker;
-  std::thread load_connector([&] {
-    loading_worker =
-        TpControlChannel::Connect("127.0.0.1", load_port, &client_error);
-  });
-  auto loaded_server = TpControlChannel::Listen(load_port, &server_error);
-  load_connector.join();
+  std::shared_ptr<TpControlChannel> loaded_server, loading_worker;
+  MakePair(&loaded_server, &loading_worker);
   Require(loaded_server != nullptr && loading_worker != nullptr,
           "TP loading pair connects");
   std::atomic<bool> worker_saw_loss{false};
@@ -1008,14 +1331,8 @@ int main() {
 
   // Rank 0 exiting while rank 1 loads is reported at once, not after the
   // load at the handshake, so rank 1 can restart into rank 0's next pairing.
-  const auto lost_port = FreePort();
-  std::shared_ptr<TpControlChannel> orphan_worker;
-  std::thread lost_connector([&] {
-    orphan_worker =
-        TpControlChannel::Connect("127.0.0.1", lost_port, &client_error);
-  });
-  auto exiting_server = TpControlChannel::Listen(lost_port, &server_error);
-  lost_connector.join();
+  std::shared_ptr<TpControlChannel> exiting_server, orphan_worker;
+  MakePair(&exiting_server, &orphan_worker);
   Require(exiting_server != nullptr && orphan_worker != nullptr,
           "TP orphan pair connects");
   std::mutex loss_mutex;
@@ -1037,21 +1354,15 @@ int main() {
   {
     const std::lock_guard<std::mutex> lock(loss_mutex);
     Require(loss_reports.load() == 1 &&
-                loss_reason.find("closed the channel before the handshake") !=
+                loss_reason.find("went away before the handshake") !=
                     std::string::npos,
             "a peer lost during the load is reported once: " + loss_reason);
   }
   orphan_worker.reset();
 
   // A watch the handshake already ended stays silent when the pair ends.
-  const auto ended_port = FreePort();
-  std::shared_ptr<TpControlChannel> ended_worker;
-  std::thread ended_connector([&] {
-    ended_worker =
-        TpControlChannel::Connect("127.0.0.1", ended_port, &client_error);
-  });
-  auto ended_server = TpControlChannel::Listen(ended_port, &server_error);
-  ended_connector.join();
+  std::shared_ptr<TpControlChannel> ended_server, ended_worker;
+  MakePair(&ended_server, &ended_worker);
   Require(ended_server != nullptr && ended_worker != nullptr,
           "TP ended pair connects");
   std::atomic<bool> ended_saw_loss{false};
@@ -1069,8 +1380,12 @@ int main() {
   Require(!ended_saw_loss.load(),
           "the handshake ends the watch; later losses go to the worker loop");
 
-  Require(server->port() == port && client->port() == port,
-          "TP control service port");
+  TamperedFrame(rank0, rank1, command);
+  StalledControlSend(rank0, rank1, command);
+  BulkConnection();
+
+  Require(server->port() != 0 && server->rank() == 0 && client->rank() == 1,
+          "TP control reports its port and ranks");
 
   std::puts(
       "PASS: TP control handshake, requests, instructions, and broker "
