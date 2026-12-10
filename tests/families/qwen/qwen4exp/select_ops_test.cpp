@@ -82,9 +82,10 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
          bool zero_queries = false, std::uint32_t tied_high_blocks = 0,
          bool sample_scores = false, ScoreLayout layout = ScoreLayout::kTight,
          TiedBlocks tied_blocks = TiedBlocks::kPrefix) {
-  // Prompt passes (more than 8 rows) score on the matrix cores: close to the
-  // F32 sums but not bit-identical, so their scores are held to the F64
-  // tolerance, and a split prompt may swap a few blocks at the top-k boundary
+  // Prompt passes (more than 8 rows) score on the matrix cores from one f16
+  // query product, within about 5e-3 of the F32 sums, so their scores are held
+  // to a looser F64 tolerance, and a split prompt may swap a few blocks at the
+  // top-k boundary
   // where a ragged tail of 8 rows or fewer scores exactly. Decode-sized
   // passes keep the exact SelectScoreKernel contract.
   const bool wmma = n_tokens > 8;
@@ -247,7 +248,7 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
   (void)hipFree(d_mask);
   (void)hipFree(d_scores);
   // F32 queries against the stored F16 keys, independently scored in F64.
-  return worst_score < 1e-5 && mismatches == 0;
+  return worst_score < (wmma ? 5e-3 : 1e-5) && mismatches == 0;
 }
 
 void CheckQueryPrecisionBoundary() {
