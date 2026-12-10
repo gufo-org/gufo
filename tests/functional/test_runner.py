@@ -1365,8 +1365,12 @@ class FunctionalRunnerTest(unittest.TestCase):
             root = Path(directory)
             log = root / "server.log"
             records = root / "state-edges.requests.json"
-            def prepare(mode, proposed, accepted, constrained=False, greedy=True):
-                log.write_text(f"[loader] event=load_completed kind=text speculative={mode}\n")
+            capability = ("[loader] event=runner_capability "
+                          "constrained_multi_token_decode=on\n")
+            def prepare(mode, proposed, accepted, constrained=False, greedy=True,
+                        forced_spans=True):
+                log.write_text((capability if forced_spans else "")
+                               + f"[loader] event=load_completed kind=text speculative={mode}\n")
                 records.write_text(json.dumps({"requests": [{
                     "constrained": constrained, "greedy": greedy, "metrics": {
                         "completion_tokens": 32, "draft_tokens": proposed,
@@ -1393,6 +1397,20 @@ class FunctionalRunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "AR request"):
                 functional.execution_coverage(root, "off")
             functional.execution_coverage(root, "off", {"temperature": 0.0})
+            # Other drafterless runners keep one-token steps for every request.
+            prepare("off", 7, 4, constrained=True, forced_spans=False)
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            # A restart must load a runner with the capability too.
+            prepare("off", 7, 4, constrained=True)
+            (root / "server-restarted.log").write_text(
+                "[loader] event=load_completed kind=text speculative=off\n")
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            (root / "server-restarted.log").write_text(
+                capability + "[loader] event=load_completed kind=text speculative=off\n")
+            functional.execution_coverage(root, "off")
+            (root / "server-restarted.log").unlink()
             prepare("mtp", 4, 7)
             with self.assertRaisesRegex(ValueError, "counters"):
                 functional.execution_coverage(root, "mtp")

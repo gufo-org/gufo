@@ -256,6 +256,12 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
     }
     Logger::Info("loader",
                  "event=load_phase phase=sessions " + Logger::MemoryStatus());
+    // Functional checks accept drafts in a drafterless mode only from a
+    // runner that verifies grammar forced tokens (tests/functional/run.py).
+    if (desc.capabilities.constrained_multi_token_decode)
+      Logger::Info("loader",
+                   "event=runner_capability "
+                   "constrained_multi_token_decode=on");
     auto runner_pool = std::make_shared<TextRunnerPool>(
         std::move(runner), session_count, std::move(runner_disk_cache),
         ram_cache_config);

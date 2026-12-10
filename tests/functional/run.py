@@ -132,12 +132,19 @@ def execution_coverage(directory, requested, defaults=None):
     logs = [directory / "server.log"]
     if (directory / "server-restarted.log").is_file():
         logs.append(directory / "server-restarted.log")
+    # A runner that verifies grammar forced tokens without a drafter says so
+    # at load (event=runner_capability, #1774); every load must say it.
+    forced_spans = True
     for path in logs:
-        modes = [match.group(1) for line in path.read_text().splitlines()
+        lines = path.read_text().splitlines()
+        modes = [match.group(1) for line in lines
                  if "event=load_completed" in line and "kind=text" in line
                  for match in [re.search(r"\bspeculative=(\w+)", line)] if match]
         if modes != [requested]:
             raise ValueError(f"{path.name}: requested {requested}, loaded modes {modes}")
+        forced_spans = forced_spans and any(
+            "event=runner_capability" in line
+            and "constrained_multi_token_decode=on" in line for line in lines)
     proposed, accepted = 0, 0
     for path in directory.glob("*.requests.json"):
         for row in json.loads(path.read_text())["requests"]:
@@ -150,7 +157,7 @@ def execution_coverage(directory, requested, defaults=None):
             # Without a drafter, only a greedy constrained request's grammar
             # forced tokens are verified (#1774).
             greedy = row.get("greedy")
-            forced = row.get("constrained") and (
+            forced = forced_spans and row.get("constrained") and (
                 greedy if greedy is not None else greedy_default)
             if requested == "off" and p and not forced:
                 raise ValueError(f"{path.name}: AR request executed speculative drafts")
