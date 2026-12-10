@@ -60,6 +60,7 @@ public:
   [[nodiscard]] std::string backend_name() const;
   [[nodiscard]] std::size_t maximum_new_tokens() const;
   [[nodiscard]] std::uint64_t maximum_audio_seconds() const;
+  [[nodiscard]] std::uint32_t input_sample_rate() const;
 
   [[nodiscard]] std::string RenderMetrics() const;
 

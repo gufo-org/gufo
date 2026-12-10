@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -191,10 +192,14 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
                  "invalid_max_tokens");
   }
 
-  // Every provider gets 16 kHz mono PCM, whatever the client uploaded:
-  // Open WebUI sends MP3, browsers record WebM/Opus (#1418).
+  // Every provider gets mono audio at its declared rate, whatever the client
+  // uploaded: Open WebUI sends MP3, browsers record WebM/Opus (#1418). The
+  // upload is resampled once, straight to that rate; 16 kHz goes in pcm16k,
+  // any other rate in a mono float32 WAV.
   const auto decode_begin = std::chrono::steady_clock::now();
+  const std::uint32_t input_rate = service.input_sample_rate();
   std::vector<float> pcm;
+  std::vector<std::byte> wav;
   {
     AudioBuffer audio;
     std::string audio_error;
@@ -209,7 +214,16 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
       return Error(400, "Bad Request", std::move(audio_error),
                    "invalid_audio_input");
     }
-    pcm = ResampleMono16k(audio);
+    pcm = ResampleMono(audio, input_rate);
+    if (input_rate != 16000) {
+      try {
+        wav = EncodeMonoFloatWav(pcm, input_rate);
+      } catch (const std::invalid_argument& failure) {
+        // Out-of-range float samples can resample past the float range.
+        return Error(400, "Bad Request", failure.what(), "invalid_audio_input");
+      }
+      pcm = {};
+    }
   }
   const double decode_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - decode_begin)
@@ -223,7 +237,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
                         {"X-Gufo-ASR-Backend", service.backend_name()}};
     response.stream_log = std::make_shared<HttpResponse::StreamLog>();
     response.streaming_body =
-        [&service, pcm = std::move(pcm),
+        [&service, pcm = std::move(pcm), wav = std::move(wav),
          context = prompt == nullptr ? std::string{} : prompt->body,
          language = language == nullptr || language->body.empty()
                         ? std::optional<std::string>{}
@@ -254,6 +268,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             return send(std::move(event));
           };
           ext::TranscriptionRequest input{
+              .wav = wav,
               .context = context,
               .language = language,
               .max_new_tokens = maximum_tokens,
@@ -319,6 +334,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   std::string error;
   if (!service.Transcribe(
           ext::TranscriptionRequest{
+              .wav = wav,
               .context = prompt == nullptr ? std::string{} : prompt->body,
               .language = language == nullptr || language->body.empty()
                               ? std::nullopt

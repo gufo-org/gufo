@@ -248,6 +248,11 @@ public:
   [[nodiscard]] virtual std::uint64_t MaximumAudioSeconds() const {
     return 1800;
   }
+  /// Sample rate, 8000 to 192000 Hz, that POST /v1/audio/transcriptions
+  /// resamples the decoded upload to. At 16000 the request carries `pcm16k`;
+  /// any other rate arrives as mono IEEE float32 WAV in `wav`, with no 16 kHz
+  /// step in between. Other callers may still pass `pcm16k`.
+  [[nodiscard]] virtual std::uint32_t InputSampleRate() const { return 16000; }
   /// Execution backend reported by the provider, not a dispatch qualification.
   [[nodiscard]] virtual std::string BackendName() const { return "native-hip"; }
   /// Live transcription of a stream at rate Hz; null with an error when the

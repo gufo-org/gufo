@@ -40,6 +40,13 @@ struct AudioBuffer {
 [[nodiscard]] std::vector<float> ResampleMono(const AudioBuffer& audio,
                                               std::uint32_t output_sample_rate);
 
+// Mono IEEE float32 WAV of samples at sample_rate (8000..192000 Hz). Every
+// sample is stored bit for bit; DecodeWav returns the same values. Throws
+// std::invalid_argument for an empty or oversized input, another rate, or a
+// non-finite sample.
+[[nodiscard]] std::vector<std::byte> EncodeMonoFloatWav(
+    std::span<const float> samples, std::uint32_t sample_rate);
+
 [[nodiscard]] std::vector<float> ResampleMono16k(const AudioBuffer& audio);
 
 }  // namespace gufo::server

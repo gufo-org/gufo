@@ -659,8 +659,12 @@ provider's `MaximumNewTokens()` (512 by default). Timestamp
 unknown fields are ignored.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or
 Opus; up to 8 channels, 192 kHz and the provider's `MaximumAudioSeconds()`,
-30 minutes by default) and passes every provider
-16 kHz mono PCM, so extensions take the same formats as Qwen3-ASR. A `file`
+30 minutes by default) and passes every provider mono audio at its
+`InputSampleRate()`, so extensions take the same formats as Qwen3-ASR. The
+upload is resampled once, straight from its own rate. At the default 16 kHz the
+provider gets `pcm16k`. At any other rate, from 8 to 192 kHz, it gets a mono
+float32 WAV in `wav`. A 48 kHz upload sent to a 24 kHz provider thus keeps its
+8–12 kHz band, which a 16 kHz step would remove. A `file`
 that cannot be decoded returns 400 `invalid_audio_input` before the provider
 runs; a provider that rejects its audio does too (an `invalid_audio_input`
 error event when streaming). Other failures return 500 `transcription_failed`.

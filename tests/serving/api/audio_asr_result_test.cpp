@@ -1,14 +1,18 @@
 #include "src/serving/api/audio_asr_result.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "src/serving/api/audio_asr_api.hpp"
+#include "src/serving/audio/audio_buffer.hpp"
 
 namespace {
 
@@ -190,6 +194,7 @@ void TestProviderCapabilities() {
   assert(legacy.MaximumNewTokens() == 512);
   assert(legacy.MaximumAudioSeconds() == 1800);
   assert(legacy.BackendName() == "native-hip");
+  assert(legacy.InputSampleRate() == 16000);
   const gufo::ext::AsrRunner& provider = long_recording;
   assert(provider.MaximumNewTokens() == 65536);
   assert(provider.MaximumAudioSeconds() == 3600);
@@ -265,6 +270,8 @@ void TestSseResult(SseMode mode) {
        .runner = [&](const gufo::ext::TranscriptionRequest& request,
                      const gufo::ext::CancellationCheck& stopped,
                      TranscriptionResult* result, std::string* error) {
+         // A default-rate service keeps the 16 kHz PCM path.
+         assert(request.wav.empty() && request.pcm16k.size() == 32000);
          if (!request.on_text("Hello") || !request.on_text("Hello Yes")) {
            cancellation_observed = stopped();
            *error = "transcription cancelled";
@@ -357,9 +364,93 @@ void TestSseResult(SseMode mode) {
   }
 }
 
+std::uint32_t rate_under_test = 24000;
+bool native_rate_received = false;
+
+class NativeRateRunner final : public DefaultRunner {
+public:
+  std::uint32_t InputSampleRate() const override { return rate_under_test; }
+  bool Transcribe(const gufo::ext::TranscriptionRequest& request,
+                  const gufo::ext::CancellationCheck&,
+                  TranscriptionResult* result, std::string* error) override {
+    assert(request.pcm16k.empty());
+    gufo::server::AudioBuffer audio;
+    assert(gufo::server::DecodeWav(request.wav, &audio, error));
+    assert(audio.sample_rate == 24000 && audio.channels == 1);
+    assert(audio.samples.size() == 24000);
+    double power = 0.0;
+    for (const float sample : audio.samples)
+      power += static_cast<double>(sample) * sample;
+    // A 10 kHz tone survives 48 kHz -> 24 kHz (RMS 0.7 / sqrt(2) = 0.49).
+    // A 16 kHz step in between would remove it.
+    assert(std::sqrt(power / static_cast<double>(audio.samples.size())) > 0.3);
+    native_rate_received = true;
+    result->text = "heard";
+    result->sample_rate = audio.sample_rate;
+    result->audio_samples = audio.samples.size();
+    if (request.on_text)
+      assert(request.on_text("heard"));
+    return true;
+  }
+};
+
+std::unique_ptr<gufo::ext::AsrRunner> MakeNativeRateRunner(const std::string&,
+                                                           std::size_t,
+                                                           std::string*) {
+  return std::make_unique<NativeRateRunner>();
+}
+
+void TestNativeInputRate() {
+  gufo::ext::RegisterAsrProvider(
+      {.id = "native-rate-test", .create = MakeNativeRateRunner});
+  for (const std::uint32_t bad : {0U, 7999U, 192001U}) {
+    rate_under_test = bad;
+    gufo::server::AsrService service(
+        {.validate_model = false, .model_id = "native-rate-test"});
+    assert(!service.ready());
+    assert(service.initialization_error().find("sample rate") !=
+           std::string::npos);
+  }
+  rate_under_test = 24000;
+  std::vector<float> tone(48000);
+  for (std::size_t i = 0; i < tone.size(); ++i)
+    tone[i] =
+        0.7F * static_cast<float>(std::sin(2.0 * std::numbers::pi * 10000.0 *
+                                           static_cast<double>(i) / 48000.0));
+  const auto wav = gufo::server::EncodeMonoFloatWav(tone, 48000);
+  for (const bool stream : {false, true}) {
+    native_rate_received = false;
+    gufo::server::AsrService service(
+        {.validate_model = false, .model_id = "native-rate-test"});
+    assert(service.ready() && service.input_sample_rate() == 24000);
+    std::string body =
+        "--native-rate-test\r\nContent-Disposition: form-data; name=\"file\"; "
+        "filename=\"audio.wav\"\r\n\r\n";
+    body.append(reinterpret_cast<const char*>(wav.data()), wav.size());
+    if (stream)
+      body +=
+          "\r\n--native-rate-test\r\nContent-Disposition: form-data; "
+          "name=\"stream\"\r\n\r\ntrue";
+    body += "\r\n--native-rate-test--\r\n";
+    const gufo::server::HttpRequest request{
+        .method = "POST",
+        .path = "/v1/audio/transcriptions",
+        .query = {},
+        .body = body,
+        .headers = {{"Content-Type",
+                     "multipart/form-data; boundary=native-rate-test"}}};
+    auto response = gufo::server::HandleAudioAsrApiRequest(request, service);
+    assert(response.status == 200);
+    if (stream)
+      response.streaming_body([](std::string_view) { return true; });
+    assert(native_rate_received);
+  }
+}
+
 }  // namespace
 
 int main() {
+  TestNativeInputRate();
   TestTimedResult();
   TestTextOnlyAndOptionalSpeakers();
   TestRawModelText();
