@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -327,6 +328,18 @@ bool SaveHipblasLtPlanDatabase(const std::filesystem::path& path,
     return false;
   }
   return true;
+}
+
+std::string ResolveHipblasLtPlanDatabasePath(
+    const std::string& configured_path, bool ignore_environment) {
+  if (!configured_path.empty()) {
+    return configured_path;
+  }
+  if (ignore_environment) {
+    return {};
+  }
+  const char* const from_environment = std::getenv("GUFO_HIPBLASLT_PLAN_CACHE");
+  return from_environment == nullptr ? std::string{} : from_environment;
 }
 
 const HipblasLtPlanRecord* FindHipblasLtPlanRecord(
