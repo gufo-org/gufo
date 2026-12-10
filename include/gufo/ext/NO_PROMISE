@@ -35,6 +35,7 @@ include/gufo/ext/families/qwen/models/flash_next/ngram.hpp
 include/gufo/ext/families/qwen/models/flash_next/primitives.hpp
 include/gufo/ext/families/qwen/models/flash_next/runner.hpp
 include/gufo/ext/families/qwen/models/flash_next/stages.hpp
+include/gufo/ext/families/qwen/models/flash_next/traits.hpp
 include/gufo/ext/families/qwen/models/flash_next/weight_source.hpp
 include/gufo/ext/families/qwen/models/flash_next/weights.hpp
 include/gufo/ext/families/qwen/npu/qwen3_decoder.hpp
@@ -73,6 +74,8 @@ src/families/qwen/qwen4exp_engine/primitives.hpp
 src/families/qwen/qwen4exp_engine/runner.hpp
 src/families/qwen/qwen4exp_engine/stages.hpp
 src/families/qwen/qwen4exp_engine/weight_source.hpp
+src/families/qwen/qwen4exp_kernels/hc_mix.hpp
+src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp
 src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
 src/families/qwen/qwen4exp_model/config.hpp
 src/families/qwen/qwen4exp_model/model_traits.hpp
@@ -85,7 +88,9 @@ src/families/qwen/vision/device_input.hpp
 src/families/qwen/vision/encoder.hpp
 src/families/qwen/vision/image_cache.hpp
 src/families/qwen/vision/prompt.hpp
+src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp
 src/models/qwen38_flash_next/runner.hpp
+src/models/qwen38_flash_next/traits.hpp
 src/platform/npu/bfp_gemm.hpp
 src/platform/npu/host_ops.hpp
 src/platform/npu/npu.hpp
