@@ -321,6 +321,43 @@ std::vector<float> ResampleMono(const AudioBuffer& audio,
   return result;
 }
 
+std::vector<std::byte> EncodeMonoFloatWav(std::span<const float> samples,
+                                          std::uint32_t sample_rate) {
+  if (sample_rate < 8000 || sample_rate > 192000 || samples.empty() ||
+      samples.size() > (std::numeric_limits<std::uint32_t>::max() - 36U) / 4U) {
+    throw std::invalid_argument("invalid mono float WAV dimensions");
+  }
+  std::vector<std::byte> bytes(44U + samples.size() * 4U);
+  const auto tag = [&](std::size_t offset, std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i)
+      bytes[offset + i] = static_cast<std::byte>(text[i]);
+  };
+  const auto put = [&](std::size_t offset, std::uint32_t value,
+                       unsigned width) {
+    for (unsigned i = 0; i < width; ++i)
+      bytes[offset + i] = static_cast<std::byte>((value >> (8U * i)) & 0xFFU);
+  };
+  const auto payload = static_cast<std::uint32_t>(samples.size() * 4U);
+  tag(0, "RIFF");
+  put(4, 36U + payload, 4);
+  tag(8, "WAVEfmt ");
+  put(16, 16, 4);
+  put(20, 3, 2);  // WAVE_FORMAT_IEEE_FLOAT
+  put(22, 1, 2);
+  put(24, sample_rate, 4);
+  put(28, sample_rate * 4U, 4);
+  put(32, 4, 2);
+  put(34, 32, 2);
+  tag(36, "data");
+  put(40, payload, 4);
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+    if (!std::isfinite(samples[i]))
+      throw std::invalid_argument("mono float WAV sample is not finite");
+    put(44U + i * 4U, std::bit_cast<std::uint32_t>(samples[i]), 4);
+  }
+  return bytes;
+}
+
 std::vector<float> ResampleMono16k(const AudioBuffer& audio) {
   return ResampleMono(audio, 16000);
 }
