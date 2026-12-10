@@ -449,9 +449,10 @@ public:
                           std::size_t token_bytes) const override {
     if (encoded.empty())
       return;
-    auto state = StringLexeme::Load(std::string_view(encoded).substr(1));
+    auto state =
+        StringLexeme::Load(std::string_view(encoded).substr(MatchBytes()));
     string_.Canonicalize(state, token_bytes);
-    StringLexeme::Store(encoded.data() + 1, state);
+    StringLexeme::Store(encoded.data() + MatchBytes(), state);
   }
   Match Check(std::string_view bytes) const override {
     std::string state;
@@ -466,14 +467,14 @@ public:
   Match Advance(std::string& encoded, unsigned char byte) const override {
     if (delimiter_.empty())
       return {};
-    const auto matched = AdvanceDelimiter(
-        encoded.empty() ? 0 : static_cast<unsigned char>(encoded.front()),
-        byte);
+    const auto matched =
+        AdvanceDelimiter(encoded.empty() ? 0 : LoadMatched(encoded), byte);
     if (matched == delimiter_.size())
       return {};
     auto state = encoded.empty()
                      ? string_.Start()
-                     : StringLexeme::Load(std::string_view(encoded).substr(1));
+                     : StringLexeme::Load(
+                           std::string_view(encoded).substr(MatchBytes()));
     Match result;
     if (byte == '"' || byte == '\\') {
       result = string_.AdvanceState(state, '\\');
@@ -492,15 +493,33 @@ public:
     }
     if (!result.prefix)
       return {};
-    encoded.resize(1 + sizeof(state));
-    encoded.front() = static_cast<char>(matched);
-    StringLexeme::Store(encoded.data() + 1, state);
+    encoded.resize(MatchBytes() + sizeof(state));
+    StoreMatched(encoded.data(), matched);
+    StringLexeme::Store(encoded.data() + MatchBytes(), state);
     // The first delimiter must begin after the value, not inside a trailing
     // prefix. A value ending in a partial closer must not admit two closers.
     return {true, can_close_[matched] && string_.CanClose(state)};
   }
 
 private:
+  // Keep the compact representation for the usual short grammar tags.
+  std::size_t MatchBytes() const {
+    return delimiter_.size() <= 256 ? 1 : sizeof(std::size_t);
+  }
+  std::size_t LoadMatched(std::string_view encoded) const {
+    if (MatchBytes() == 1)
+      return static_cast<unsigned char>(encoded.front());
+    std::size_t matched;
+    std::memcpy(&matched, encoded.data(), sizeof(matched));
+    return matched;
+  }
+  void StoreMatched(char* encoded, std::size_t matched) const {
+    if (MatchBytes() == 1)
+      *encoded = static_cast<char>(matched);
+    else
+      std::memcpy(encoded, &matched, sizeof(matched));
+  }
+
   std::size_t AdvanceDelimiter(std::size_t matched, unsigned char byte) const {
     while (matched && static_cast<unsigned char>(delimiter_[matched]) != byte)
       matched = failure_[matched - 1];

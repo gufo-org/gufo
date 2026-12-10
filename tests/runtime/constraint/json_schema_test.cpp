@@ -866,6 +866,14 @@ void Formats() {
 }  // namespace
 
 int main() {
+  for (const auto length : {255, 256, 257, 513}) {
+    const std::string delimiter(length, 'x');
+    const auto lexeme =
+        JsonSchemaLexeme::RawString(gufo::json::parse("{}"), delimiter);
+    if (!lexeme->Check(delimiter.substr(1)).prefix ||
+        lexeme->Check(delimiter).prefix)
+      Fail("raw string must stop at its complete delimiter");
+  }
   Classes();
   Fixtures();
   StringProperties();
