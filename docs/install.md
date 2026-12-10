@@ -103,11 +103,11 @@ sudo apt install /tmp/gufo-keyring.deb && sudo apt update && sudo apt install gu
 ## Arch Linux
 
 The community-maintained [`gufo` AUR package](https://aur.archlinux.org/packages/gufo)
-builds each release from source for Strix Halo (`gfx1151`), with ROCm from
-Arch's repositories, and is updated after each release is published. Install it
-with an AUR helper (`paru -S gufo`), or clone `https://aur.archlinux.org/gufo.git`
-and run `makepkg -si` in it. For NPU features, also install the optional `xrt`
-and `xrt-plugin-amdxdna`; without them, Gufo runs on the GPU.
+is updated after each release is published and builds it from source, with
+ROCm from Arch's repositories, for Strix Halo (`gfx1151`) only; on Strix Point,
+use the container or Nix. Install it with an AUR helper (`paru -S gufo`), or
+clone `https://aur.archlinux.org/gufo.git` and run `makepkg -si`. For NPU features,
+also install `xrt` and `xrt-plugin-amdxdna`; without them, Gufo runs on the GPU.
 
 ## Nix
 
