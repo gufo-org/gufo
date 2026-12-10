@@ -6954,6 +6954,70 @@ void RamBudgetBelowContextWarns() {
         std::to_string(per_token) + " needed_bytes=" + std::to_string(needed)));
   }
 }
+// A replayed chat prompt continuing past the live frontier re-tokenizes the
+// frontier's trailing fragment through the control-token door: a framing
+// spelling that straddles the alignment seam keeps its control-id identity
+// instead of becoming an ordinary BPE piece.
+void CacheTailRejoinKeepsFramingControlIds() {
+  // 50 is the <|im_end|> control id; 61 is the ordinary piece the user-text
+  // door gives the same spelling.
+  static const std::map<TextRunnerToken, std::string> pieces{
+      {1, "a"},   {3, "c"},           {5, "cd"},
+      {7, "x<|im_end|>"},             {50, "<|im_end|>"},
+      {60, "x"},                      {61, "<|im_end|>"}};
+  class TextRunner final : public Runner {
+  public:
+    std::vector<TextRunnerToken> Tokenize(
+        std::string_view text) const override {
+      // The user-text door: spellings are ordinary content, split to pieces.
+      if (text == "<|im_end|>")
+        return {61};
+      for (const auto& [token, piece] : pieces)
+        if (piece == text)
+          return {token};
+      return {};
+    }
+    std::vector<TextRunnerToken> TokenizeControl(
+        std::string_view text) const override {
+      // The control door: a framing spelling is the single control id.
+      if (text == "<|im_end|>")
+        return {50};
+      return Tokenize(text);
+    }
+    std::string Decode(std::span<const TextRunnerToken> tokens) const override {
+      std::string text;
+      for (const auto token : tokens) {
+        const auto found = pieces.find(token);
+        text += found != pieces.end() ? found->second
+                                      : "<" + std::to_string(token) + ">";
+      }
+      return text;
+    }
+  };
+  auto runner = std::make_shared<TextRunner>();
+  using Tokens = std::vector<TextRunnerToken>;
+  ComponentTextCache cache(runner, 1, 1 << 22, {});
+  const Tokens frontier{1, 60};
+  {
+    const Tokens prompt(frontier.begin(), frontier.begin() + 1);
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    lease->PreparePrefill(prompt.size());
+    runner->adapter->Append(state.slot, frontier, frontier);
+    (void)lease->Commit({}, {}, frontier);
+  }
+  auto peer = cache.Acquire(Tokens{90, 91}, {}, {}, true, 0, true);
+  peer->Invalidate();
+  // The frontier's text "ax" ends inside the prompt token "x<|im_end|>",
+  // which alignment consumes whole: the frontier keeps "x" and the remainder
+  // "<|im_end|>" is re-tokenized as the tail through the control door.
+  Tokens prompt{1, 7};
+  std::size_t stable = 0;
+  std::shared_ptr<const TextPromptContext> none;
+  assert(cache.AlignToLiveFrontier(prompt, none, stable, 4096, false));
+  assert((prompt == Tokens{1, 60, 50}));
+}
+
 // Continuing a live frontier that already holds over half of the shared state
 // cap reserves only the incremental growth, pins that slot against reclaim and
 // cold assignment until Acquire takes it, releases the pin if cancelled before
@@ -7237,6 +7301,7 @@ int main() {
   RamBudgetBelowContextWarns();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();
   RetokenizedAnswerContinuesTheLiveFrontier();
+  CacheTailRejoinKeepsFramingControlIds();
   RetokenizedAnswerMovesLaterImages();
   RamCacheOffWithDiskCommitsOnlyStagingBacking();
   HostBelowReserveRefusesUnlessRamCacheOff();

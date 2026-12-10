@@ -837,4 +837,17 @@ std::optional<std::vector<std::uint32_t>> InferenceBackend::tokenize(
 #endif
 }
 
+std::vector<std::pair<std::string, std::uint32_t>>
+InferenceBackend::SpecialTokenVocabulary() const {
+#if defined(ENGINE_ENABLE_HIP)
+  const auto state = impl_->Snapshot();
+  if (state == nullptr) {
+    return {};
+  }
+  return state->scheduler->runner().SpecialTokenVocabulary();
+#else
+  return {};
+#endif
+}
+
 }  // namespace gufo::server

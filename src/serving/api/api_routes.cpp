@@ -1038,8 +1038,8 @@ HttpResponse AnthropicCountTokens(const HttpRequest& req,
 }
 
 // llama-server's /tokenize at its defaults: raw text, control-token spellings
-// parsed and nothing prepended, as /completion tokenizes a prompt. The options
-// that would change that are refused rather than ignored.
+// ordinary BPE content and nothing prepended, as /completion tokenizes a
+// prompt. The options that would change that are refused rather than ignored.
 HttpResponse LlamaTokenize(const HttpRequest& req, TextGenerationBackend& b) {
   json::Value body;
   try {

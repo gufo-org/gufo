@@ -197,7 +197,7 @@ fn run_with(
     };
     let mut result = Ok(());
     for piece in pieces {
-        result = stream.feed(piece, host, &mut sink);
+        result = stream.feed(piece, -1, host, &mut sink);
         if result.is_err() {
             break;
         }
@@ -688,14 +688,14 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
             let body = format!("{lead}{fence}\n{}{call}\n{fence}", "<a>".repeat(1000));
             let mut filter = Filter::new(config);
             let mut sink = |_: Event<'_>| true;
-            filter.push(body.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(body.as_bytes(), false, -1, config, &mut sink).unwrap();
             let passes = filter.passes();
             for _ in 0..100 {
-                filter.push(b" ", false, config, &mut sink).unwrap();
-                filter.push(b"\t", false, config, &mut sink).unwrap();
+                filter.push(b" ", false, -1, config, &mut sink).unwrap();
+                filter.push(b"\t", false, -1, config, &mut sink).unwrap();
             }
             assert_eq!(filter.passes(), passes, "{lead:?}{fence}{end:?}");
-            filter.push(end.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(end.as_bytes(), false, -1, config, &mut sink).unwrap();
             assert!(filter.passes() > passes, "{lead:?}{fence}{end:?}");
 
             let blanks = " \t".repeat(100);
@@ -712,9 +712,9 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
         // After an inline span the next byte decides, a blank too.
         let mut filter = Filter::new(config);
         let mut sink = |_: Event<'_>| true;
-        filter.push(format!("x `{call}`").as_bytes(), false, config, &mut sink).unwrap();
+        filter.push(format!("x `{call}`").as_bytes(), false, -1, config, &mut sink).unwrap();
         let passes = filter.passes();
-        filter.push(b" ", false, config, &mut sink).unwrap();
+        filter.push(b" ", false, -1, config, &mut sink).unwrap();
         assert!(filter.passes() > passes);
     }
 
@@ -723,9 +723,9 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
     config.reasoning.close = b"</think> ".to_vec();
     let mut filter = Filter::new(&config);
     let mut sink = |_: Event<'_>| true;
-    filter.push(format!("```\n{call}\n```").as_bytes(), false, &config, &mut sink).unwrap();
+    filter.push(format!("```\n{call}\n```").as_bytes(), false, -1, &config, &mut sink).unwrap();
     let passes = filter.passes();
-    filter.push(b" ", false, &config, &mut sink).unwrap();
+    filter.push(b" ", false, -1, &config, &mut sink).unwrap();
     assert!(filter.passes() > passes);
 }
 
@@ -810,7 +810,7 @@ fn a_retracted_streamed_call_ends_the_stream_unsafely() {
 fn a_stopping_sink_stops_the_stream() {
     let mut stream = Stream::new(config(Initial::Content, ToolChoice::None, false));
     let mut sink = |_: Event<'_>| false;
-    assert_eq!(stream.feed(b"text", &mut Stub, &mut sink), Err(Error::Stopped));
+    assert_eq!(stream.feed(b"text", -1, &mut Stub, &mut sink), Err(Error::Stopped));
     assert_eq!(stream.finish(true, false, &mut Stub, &mut sink), Err(Error::Internal));
 }
 
@@ -841,10 +841,10 @@ fn a_panic_inside_feed_leaves_the_stream_refusing_input() {
     let mut stream = Stream::new(config);
     let mut sink = |_: Event<'_>| true;
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        stream.feed(b"<tool_call>{", &mut Panicking, &mut sink)
+        stream.feed(b"<tool_call>{", -1, &mut Panicking, &mut sink)
     }));
     assert!(panicked.is_err());
-    assert_eq!(stream.feed(b"x", &mut Stub, &mut sink), Err(Error::Internal));
+    assert_eq!(stream.feed(b"x", -1, &mut Stub, &mut sink), Err(Error::Internal));
     assert_eq!(stream.finish(true, false, &mut Stub, &mut sink), Err(Error::Internal));
 }
 

@@ -503,14 +503,30 @@ HttpResponse NonStreamingResponse(
     const ParsedChatRequest& request, TextGenerationBackend& backend,
     const std::shared_ptr<TextGenerationBackend::GenerationRequest>& generation,
     TextGenerationBackend::InitialOutputState initial_output_state) {
-  (void)backend;
   const auto result = generation->Wait();
+  // Map the emitted control tokens to byte ranges of the whole text, so the
+  // buffered parser treats only those spellings as structural. No identities
+  // reported (or no per-piece boundaries) keeps legacy detection.
+  std::optional<std::vector<std::pair<std::size_t, std::size_t>>> spans;
+  std::unordered_set<std::uint32_t> vocab_ids;
+  for (const auto& [spelling, vocab_id] : backend.SpecialTokenVocabulary())
+    vocab_ids.insert(vocab_id);
+  if (!vocab_ids.empty() && result.piece_ends.size() == result.tokens.size()) {
+    spans = std::vector<std::pair<std::size_t, std::size_t>>{};
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < result.piece_ends.size(); ++i) {
+      if (vocab_ids.count(result.tokens[i]))
+        spans->push_back({start, result.piece_ends[i]});
+      start = result.piece_ends[i];
+    }
+  }
   const auto generated = ParseGeneratedText(
       ParseSetup(request.chat, initial_output_state,
                  generation->ReasoningDelimiters(),
                  SelectGenerationMarkup(generation->ToolDialectId())),
       result.text,
-      result.finish_reason == TextGenerationBackend::FinishReason::kStop);
+      result.finish_reason == TextGenerationBackend::FinishReason::kStop,
+      spans);
 
   const std::string id = RandomId("chatcmpl-");
   std::vector<std::string> call_ids;
@@ -564,7 +580,11 @@ HttpResponse StreamingResponse(
     const ParsedChatRequest& request, TextGenerationBackend& backend,
     std::shared_ptr<TextGenerationBackend::GenerationRequest> generation,
     TextGenerationBackend::InitialOutputState initial_output_state) {
-  (void)backend;
+  // The ids the model emits as single control tokens; a non-empty set turns
+  // on provenance gating, an empty one keeps legacy spelling detection.
+  std::unordered_set<std::uint32_t> vocab_ids;
+  for (const auto& [spelling, id] : backend.SpecialTokenVocabulary())
+    vocab_ids.insert(id);
   const std::string id = RandomId("chatcmpl-");
   const long long created = Now();
   const std::string model = request.model;
@@ -583,7 +603,7 @@ HttpResponse StreamingResponse(
           },
       .streaming_body =
           [request, generation = std::move(generation), id, created, model,
-           initial_output_state, reasoning, markup,
+           initial_output_state, reasoning, markup, vocab_ids,
            stream_log](const HttpResponse::BodyWriter& writer) {
             std::unique_ptr<GufoChatStream, void (*)(GufoChatStream*)> stream(
                 gufo_chat_stream_new(CBytes(id), created, CBytes(model)),
@@ -682,7 +702,13 @@ HttpResponse StreamingResponse(
                                        *request.sampling.logprobs)
                               .dump();
                     }
-                    if (!begin() || !parser.Feed(piece.text, on_event))
+                    const int structural = vocab_ids.empty()
+                                               ? -1
+                                               : (piece.token_id &&
+                                                          vocab_ids.count(*piece.token_id)
+                                                      ? 1
+                                                      : 0);
+                    if (!begin() || !parser.Feed(piece.text, on_event, structural))
                       return false;
                     if (!pending_logprobs.empty()) {
                       const auto lp = take_logprobs();

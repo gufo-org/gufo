@@ -15,6 +15,10 @@ pub fn parse(
     raw: &[u8],
     initial: Initial,
     config: &Config,
+    // Byte ranges of `raw` the runner emitted as single control tokens; a
+    // delimiter spelling is structural only inside one of them. None means
+    // the backend reports no token identities (legacy detection).
+    spans: Option<&[(usize, usize)]>,
     enforce_required: bool,
     quotes: &mut QuoteTracker,
     partial: bool,
@@ -73,9 +77,13 @@ pub fn parse(
             // tag inside an argument (or quoted ordinary text) must never be
             // stripped.
             let leading = find_first_not_of(content, LEADING);
+            // Only an emitted opener token starts a reasoning phase; a
+            // spelled one assembled from ordinary pieces is prose.
             let think_start = if !reasoning.open.is_empty()
                 && leading != NPOS
                 && content[leading..].starts_with(&reasoning.open)
+                && crate::text::find_delimiter(content, &reasoning.open, leading, spans)
+                    == leading
             {
                 leading
             } else {
@@ -83,7 +91,11 @@ pub fn parse(
             };
             if think_start != NPOS {
                 let think_content_start = think_start + reasoning.open.len();
-                let mut think_end = find(content, &reasoning.close, think_content_start);
+                // A close ends reasoning only where the model emitted the
+                // token; a spelled close is prose.
+                let mut think_end = crate::text::find_delimiter(
+                    content, &reasoning.close, think_content_start, spans,
+                );
                 let marker = tool_marker(&content[think_content_start..], quotes);
                 if marker != NPOS && think_content_start + marker < think_end {
                     think_end = NPOS;
@@ -185,6 +197,8 @@ pub fn parse(
                     &reasoning_call_context[after..],
                     Initial::Content,
                     config,
+                    // Content-initial parses run no delimiter detection.
+                    None,
                     enforce_required,
                     quotes,
                     partial,

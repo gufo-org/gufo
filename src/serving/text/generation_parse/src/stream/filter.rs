@@ -94,6 +94,12 @@ pub struct Filter {
     emitted: Emitted,
     trim_reasoning_separator: bool,
     reasoning_start: bool,
+    /// Byte ranges of `raw` the runner emitted as single control tokens; a
+    /// delimiter spelling is structural only inside one of them.
+    structural: Vec<(usize, usize)>,
+    /// True once the backend has reported token identities for this response;
+    /// false means legacy spelling-based detection.
+    gating: bool,
     /// The last piece arrived: no later byte can reopen a span.
     ended: bool,
     /// The span that only the last bytes close, when it held all of
@@ -158,6 +164,8 @@ impl Filter {
             emitted: Emitted::default(),
             trim_reasoning_separator: false,
             reasoning_start: false,
+            structural: Vec::new(),
+            gating: false,
             ended: false,
             held_by: None,
             blank_patterns: ends_blank(&config.reasoning.open)
@@ -193,6 +201,29 @@ impl Filter {
     }
 
     /// The decoded response so far.
+    /// The structural byte ranges recorded so far, addressing `raw`; None
+    /// while the backend reports no token identities (legacy detection).
+    pub fn structural(&self) -> Option<&[(usize, usize)]> {
+        if self.gating {
+            Some(&self.structural)
+        } else {
+            None
+        }
+    }
+
+    /// True when the reasoning opener at `skipped` bytes into the pending
+    /// window is an emitted control token rather than prose spelling. With no
+    /// token identities reported, every opener counts (legacy detection).
+    fn opener_is_structural(&self, open: &[u8], skipped: usize) -> bool {
+        match self.structural() {
+            None => true,
+            Some(spans) => {
+                let at = self.pending_offset() + skipped;
+                crate::text::find_structural(&self.raw, open, at, spans) == at
+            }
+        }
+    }
+
     pub fn raw(&self) -> &[u8] {
         &self.raw
     }
@@ -338,16 +369,20 @@ impl Filter {
         from < limit && find_byte(&self.raw, b'<', from) < limit
     }
 
+    /// `structural`: -1 when the backend reports no token identities (legacy
+    /// detection), 0 for an ordinary piece, 1 for a piece emitted as a single
+    /// control token.
     pub fn push(
         &mut self,
         bytes: &[u8],
         last: bool,
+        structural: i32,
         config: &Config,
         sink: &mut dyn Sink,
     ) -> Result<(), Error> {
         let mut piece = std::mem::take(&mut self.piece);
         piece.clear();
-        let result = self.push_decoded(bytes, last, config, sink, &mut piece);
+        let result = self.push_decoded(bytes, last, structural, config, sink, &mut piece);
         self.piece = piece;
         result
     }
@@ -356,12 +391,20 @@ impl Filter {
         &mut self,
         bytes: &[u8],
         last: bool,
+        structural: i32,
         config: &Config,
         sink: &mut dyn Sink,
         piece: &mut Vec<u8>,
     ) -> Result<(), Error> {
+        if structural >= 0 {
+            self.gating = true;
+        }
         self.decoder.push(bytes, last, piece)?;
         self.ended = last;
+        if structural == 1 && !piece.is_empty() {
+            self.structural
+                .push((self.raw.len(), self.raw.len() + piece.len()));
+        }
         append(&mut self.raw, piece)?;
         self.quotes.append(piece);
         if self.tool_mode {
@@ -447,16 +490,26 @@ impl Filter {
             }
             if !open.is_empty() && open.starts_with(view) {
                 if view == open.as_slice() {
-                    self.state = State::Thinking;
-                    self.pending.clear();
+                    // Only an emitted opener token opens reasoning; a spelled
+                    // one assembled from ordinary pieces stays prose.
+                    if self.opener_is_structural(open, skipped) {
+                        self.state = State::Thinking;
+                        self.pending.clear();
+                    } else {
+                        self.state = State::Content;
+                    }
                 }
                 return Ok(false);
             }
             if !open.is_empty() && view.starts_with(open) {
                 // A buffered result arrives as one piece: the opening tag
                 // together with the reasoning after it.
-                self.state = State::Thinking;
-                self.pending.drain(..skipped + open.len());
+                if self.opener_is_structural(open, skipped) {
+                    self.state = State::Thinking;
+                    self.pending.drain(..skipped + open.len());
+                } else {
+                    self.state = State::Content;
+                }
             } else {
                 self.state = State::Content;
             }
@@ -464,7 +517,12 @@ impl Filter {
 
         if self.state == State::Thinking {
             let offset = self.pending_offset();
-            let mut think_found = find(&self.raw, close, offset);
+            // A close ends reasoning only where the model emitted the token;
+            // a spelled close from ordinary pieces is prose. A structural
+            // close still waits when it lands in a span the last bytes may
+            // reopen, because streamed bytes cannot be taken back.
+            let mut think_found =
+                crate::text::find_delimiter(&self.raw, close, offset, self.structural());
             if think_found != NPOS && self.recognize_tools && self.undecided_before(think_found) {
                 think_found = NPOS;
             }

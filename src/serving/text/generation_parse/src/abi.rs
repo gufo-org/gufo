@@ -655,6 +655,10 @@ pub unsafe extern "C" fn gufo_generation_feed(
     handle: *mut GufoGeneration,
     bytes: *const u8,
     len: usize,
+    // -1 when the backend reports no token identities (legacy detection),
+    // 0 for an ordinary piece, 1 for a piece emitted as a single control
+    // token.
+    structural: c_int,
     event: Option<GufoGenerationEventFn>,
     context: *mut c_void,
 ) -> GufoGenerationStatus {
@@ -666,7 +670,8 @@ pub unsafe extern "C" fn gufo_generation_feed(
         // SAFETY: the caller guarantees `len` readable bytes.
         let bytes = unsafe { gufo_ffi::input(bytes, len) }?;
         let mut sink = CSink { event, context };
-        let result = generation.stream.feed(bytes, &mut generation.host, &mut sink);
+        let result =
+            generation.stream.feed(bytes, structural, &mut generation.host, &mut sink);
         Some(status(result, &mut sink))
     })
 }
@@ -714,6 +719,10 @@ pub unsafe extern "C" fn gufo_generation_parse(
     config: *const GufoGenerationConfig,
     bytes: *const u8,
     len: usize,
+    // Byte ranges the runner emitted as single control tokens; NULL means the
+    // backend reports no token identities (legacy detection).
+    spans: *const GufoGenerationRange,
+    span_count: usize,
     enforce_required: c_int,
     event: Option<GufoGenerationEventFn>,
     context: *mut c_void,
@@ -733,9 +742,22 @@ pub unsafe extern "C" fn gufo_generation_parse(
             let mut host = CHost::new(raw);
             let mut decoded = Vec::new();
             Decoder::default().push(bytes, true, &mut decoded)?;
+            // SAFETY: the caller guarantees `span_count` readable ranges when
+            // `spans` is non-null.
+            let spans: Option<Vec<(usize, usize)>> = if spans.is_null() {
+                None
+            } else {
+                Some(
+                    unsafe { std::slice::from_raw_parts(spans, span_count) }
+                        .iter()
+                        .map(|range| (range.begin, range.end))
+                        .collect(),
+                )
+            };
             let parsed = parse(
                 &decoded,
                 &config,
+                spans.as_deref(),
                 enforce_required != 0,
                 false,
                 config.track_spans,

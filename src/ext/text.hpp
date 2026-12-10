@@ -617,6 +617,13 @@ public:
     return std::nullopt;
   }
   [[nodiscard]] virtual std::uint32_t VocabularySize() const { return 0; }
+  /// The (spelling, id) pairs the model's tokenizer matches before BPE. The
+  /// transport gates emitted spellings against this table; empty means the
+  /// runner reports no token identities.
+  [[nodiscard]] virtual std::vector<std::pair<std::string, std::uint32_t>>
+  SpecialTokenVocabulary() const {
+    return {};
+  }
   [[nodiscard]] std::shared_ptr<const sampling::ReasoningBudget>
   BuildReasoningBudget(std::size_t tokens,
                        std::span<const TextRunnerToken> prompt,

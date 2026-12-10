@@ -246,6 +246,9 @@ struct FakeControl {
   bool supports_batched_advance{false};
   bool final_token_advance_required{true};
   bool incremental_text_is_exact{false};
+  // The (spelling, id) pairs the fake runner reports as intrinsic control
+  // tokens; the scheduler must read this table when filtering client stops.
+  std::vector<std::pair<std::string, std::uint32_t>> special_token_vocabulary;
   bool accepts_prompt_context{false};
   bool multi_token_decode{false};
   bool batched_multi_token_decode{false};
@@ -456,6 +459,11 @@ public:
             control_->scheduling.value_or(gufo::ext::TextSchedulingProfile{
                 .pass_tokens = control_->unit_tokens}),
     };
+  }
+
+  [[nodiscard]] std::vector<std::pair<std::string, std::uint32_t>>
+  SpecialTokenVocabulary() const override {
+    return control_->special_token_vocabulary;
   }
 
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
@@ -3287,6 +3295,59 @@ void TestStopSequenceChunkBoundaries() {
   check({"STOP"}, "STOP", "", "STOP");
 }
 
+void TestIntrinsicControlTokensNeverEnterTheTextFilter() {
+  using Finish = gufo::server::TextGenerationBackend::FinishReason;
+  // The runner's special-token vocabulary is the single source of truth for
+  // which spellings are intrinsic. The deployed Qwen ids appear alongside one
+  // synthetic entry: a hardcoded exclusion list would miss it, so the test
+  // only passes when the scheduler reads the table.
+  const std::vector<std::pair<std::string, std::uint32_t>> vocabulary = {
+      {"<|endoftext|>", 248044},
+      {"<|im_start|>", 248045},
+      {"<|im_end|>", 248046},
+      {"<tool_call>", 248058},
+      {"</tool_call>", 248059},
+      {"<tool_response>", 248066},
+      {"</tool_response>", 248067},
+      {"<think>", 248068},
+      {"</think>", 248069},
+      {"<|lane_probe|>", 249000},
+  };
+  for (const auto& [token, unused_id] : vocabulary) {
+    auto control = std::make_shared<FakeControl>();
+    control->incremental_text_is_exact = true;
+    control->special_token_vocabulary = vocabulary;
+    control->output_pieces = {"alpha", token, "omega"};
+    auto scheduler = MakeScheduler(control, 1);
+    TextGenerationScheduler::RequestMetadata metadata;
+    metadata.stop_sequences = {token};
+    const auto result =
+        scheduler->Submit({1}, 16, 0.0F, {}, true, metadata).Wait();
+    Expect(result.finish_reason != Finish::kStopSequence &&
+               result.stop_sequence.empty(),
+           "a client stop naming a vocabulary special never stops the turn");
+    // The scheduler hands the transport the reply with the token's characters
+    // intact: output text is never mutated to dodge the filter.
+    Expect(result.text == "alpha" + token + "omega",
+           "an intrinsic control spelling stays byte-identical in the text");
+  }
+
+  // An intrinsic token mixed with a genuine marker keeps the genuine marker.
+  auto control = std::make_shared<FakeControl>();
+  control->incremental_text_is_exact = true;
+  control->special_token_vocabulary = vocabulary;
+  control->output_pieces = {"body<|im_end|><STOP>tail"};
+  auto scheduler = MakeScheduler(control, 1);
+  TextGenerationScheduler::RequestMetadata metadata;
+  metadata.stop_sequences = {"<|im_end|>", "<STOP>"};
+  const auto mixed =
+      scheduler->Submit({1}, 16, 0.0F, {}, true, metadata).Wait();
+  Expect(mixed.finish_reason == Finish::kStopSequence &&
+             mixed.stop_sequence == "<STOP>" &&
+             mixed.text == "body<|im_end|>",
+         "excluding intrinsic stops retains the client's genuine stop");
+}
+
 void TestStopSequencesPreserveExecutedState() {
   using Finish = gufo::server::TextGenerationBackend::FinishReason;
   for (const bool multi : {false, true}) {
@@ -4931,6 +4992,7 @@ int main() {
   TestIgnoreEosIsRequestScoped();
   TestEmptyTokenIsPublished();
   TestStopSequenceChunkBoundaries();
+  TestIntrinsicControlTokensNeverEnterTheTextFilter();
   TestStopSequencesPreserveExecutedState();
   TestStopPrefixFlushAndBatchIsolation();
   TestCancellationWithBufferedStopPrefix();

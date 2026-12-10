@@ -89,6 +89,8 @@ pub fn parse(
             content,
             Initial::Content,
             config,
+            // Content-initial parses run no delimiter detection.
+            None,
             enforce_required,
             quotes,
             partial,

@@ -3215,8 +3215,10 @@ bool ComponentTextCache::AlignToLiveFrontier(
     if (!end->partial.empty()) {
       // A fragment that does not tokenize back to its own bytes (a split
       // UTF-8 sequence, say) cannot follow the frontier.
+      // The fragment continues replayed chat text, whose framing spellings
+      // must keep their control-id identity, so it takes the control door.
       try {
-        tail = impl_->runner->Tokenize(end->partial);
+        tail = impl_->runner->TokenizeControl(end->partial);
       } catch (const std::exception&) {
         return;
       }

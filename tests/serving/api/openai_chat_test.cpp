@@ -205,7 +205,10 @@ public:
       result.cache_common_prefix_tokens = 2;
       result.cache_checkpoint_tokens = 5;
     }
-    for (const std::string& piece : pieces) {
+    for (std::size_t index = 0; index < pieces.size(); ++index) {
+      const std::string& piece = pieces[index];
+      const std::optional<gufo::tokenization::TokenId> piece_id =
+          index < piece_ids.size() ? piece_ids[index] : std::nullopt;
       const auto* probabilities =
           sampling.logprobs && result.tokens.size() < logprob_pieces.size()
               ? &logprob_pieces[result.tokens.size()]
@@ -213,15 +216,19 @@ public:
       if (probabilities)
         result.logprobs.push_back(*probabilities);
       if ((is_cancelled && is_cancelled()) ||
-          (on_token &&
-           !on_token(gufo::server::TokenPiece(piece, probabilities)))) {
+          (on_token && !on_token(
+                           gufo::server::TokenPiece(piece, probabilities,
+                                                    piece_id)))) {
         result.cancelled = true;
         result.finish_reason = FinishReason::kCancelled;
         return result;
       }
       result.text += piece;
       result.tokens.push_back(
-          static_cast<gufo::tokenization::TokenId>(result.tokens.size()));
+          piece_id.value_or(static_cast<gufo::tokenization::TokenId>(index)));
+      result.piece_ends.push_back(
+          (result.piece_ends.empty() ? 0 : result.piece_ends.back()) +
+          piece.size());
       if (block_after_first_piece &&
           result.tokens.size() == static_cast<std::size_t>(1)) {
         {
@@ -292,6 +299,14 @@ public:
   }
   gufo::ext::ReasoningMarkup reasoning{"<think>", "</think>"};
   std::string cache_miss_reason;
+  // The control tokens this backend emits by id, and the id each piece was
+  // emitted under; empty means the backend reports no token identities.
+  std::vector<std::pair<std::string, std::uint32_t>> control_vocabulary;
+  std::vector<std::optional<gufo::tokenization::TokenId>> piece_ids;
+  [[nodiscard]] std::vector<std::pair<std::string, std::uint32_t>>
+  SpecialTokenVocabulary() const override {
+    return control_vocabulary;
+  }
   FinishReason finish_reason{FinishReason::kStop};
   std::string stop_sequence;
   bool block_after_first_piece{false};
@@ -8031,6 +8046,163 @@ void TestProviderToolDialect() {
   }
 }
 
+// Control-token text assembled from its parts, so no vocabulary literal is
+// written out here: these tests are about the bytes the engine must not treat
+// as structure when it sees them in generated text.
+std::string ControlText(std::string_view word) {
+  return std::string(1, '<') + std::string(word) + std::string(1, '>');
+}
+
+std::string ControlCloseText(std::string_view word) {
+  return std::string(1, '<') + "/" + std::string(word) + std::string(1, '>');
+}
+
+// Ids from the deployed qwen3.8-flash-next special table (248k vocab).
+constexpr gufo::tokenization::TokenId kToolCallOpenId = 248058;
+constexpr gufo::tokenization::TokenId kToolCallCloseId = 248059;
+constexpr gufo::tokenization::TokenId kReasoningOpenId = 248068;
+constexpr gufo::tokenization::TokenId kReasoningCloseId = 248069;
+
+/// The vocabulary a request reports when its backend emits control tokens by
+/// id, which is what makes the parsers require an id for structure.
+std::vector<std::pair<std::string, std::uint32_t>> TestControlVocabulary() {
+  return {{ControlText("tool_call"), kToolCallOpenId},
+          {ControlCloseText("tool_call"), kToolCallCloseId},
+          {ControlText("think"), kReasoningOpenId},
+          {ControlCloseText("think"), kReasoningCloseId}};
+}
+
+/// Drives an SSE response the way a client does and reports what it sees. The
+/// buffered transport puts the answer in the body; the streaming transport
+/// only produces it when the body writer is driven.
+struct VisibleReply {
+  std::string content;
+  std::string reasoning;
+  bool tool_calls{false};
+};
+
+VisibleReply VisibleAnswer(gufo::server::HttpResponse response) {
+  VisibleReply reply;
+  if (!response.streaming_body) {
+    reply.tool_calls =
+        response.body.find(R"("tool_calls")") != std::string::npos;
+    const auto parsed = gufo::json::parse(response.body);
+    if (const auto* choices = parsed.find("choices"))
+      for (const auto& choice : choices->items())
+        if (const auto* message = choice.find("message")) {
+          reply.content = message->member_str("content");
+          reply.reasoning = message->member_str("reasoning_content");
+        }
+    return reply;
+  }
+  response.streaming_body([&](std::string_view chunk) {
+    if (chunk.find("tool_calls") != std::string_view::npos)
+      reply.tool_calls = true;
+    if (chunk == "data: [DONE]\n\n" || !chunk.starts_with("data: "))
+      return true;
+    const auto event = gufo::json::parse(chunk.substr(6));
+    const auto* choices = event.find("choices");
+    if (!choices)
+      return true;
+    for (const auto& choice : choices->items())
+      if (const auto* delta = choice.find("delta")) {
+        reply.content += delta->member_str("content");
+        reply.reasoning += delta->member_str("reasoning_content");
+      }
+    return true;
+  });
+  return reply;
+}
+
+/// Feed `text` to the model as `pieces`, concatenated exactly back into it,
+/// and report everything a client that joins the deltas sees. The text must
+/// arrive byte-identical - the model's prose is the user's text - while a
+/// spelling assembled from ordinary ids must trigger no structure.
+[[nodiscard]] VisibleReply ConcatenatedClientText(
+    const std::string& text, std::size_t piece_length, bool reasoning_phase) {
+  std::vector<std::string> pieces;
+  for (std::size_t offset = 0; offset < text.size();
+       offset += piece_length)
+    pieces.push_back(text.substr(offset, piece_length));
+
+  FakeBackend backend;
+  backend.control_vocabulary = TestControlVocabulary();
+  backend.initial_output_state_override =
+      reasoning_phase ? FakeBackend::InitialOutputState::kReasoning
+                      : FakeBackend::InitialOutputState::kContent;
+  backend.pieces = pieces;
+  backend.piece_ids = std::vector<std::optional<gufo::tokenization::TokenId>>(
+      pieces.size(), std::nullopt);
+  const auto response =
+      gufo::server::HandleOpenAiChat(Request(R"({
+        "model":"test-model","messages":[{"role":"user","content":"go"}],
+        "stream":true
+      })"), backend);
+  return VisibleAnswer(response);
+}
+
+/// Every way a reserved spelling can be split across streaming pieces: the
+/// client receives the model's bytes unchanged, and the assembled spelling
+/// triggers no structure - no reasoning transition. The reasoning delimiters
+/// are the markers that trigger structure without a tools field, so the test
+/// spells one of them: an opener in the content phase, a closer in the
+/// reasoning phase. Chunk lengths run from one byte to the whole reply, and
+/// the spelling is placed mid-answer and at the tail.
+void TestStreamingSplitsNeverTriggerStructureFromSpelledTokens() {
+  for (const bool reasoning_phase : {false, true}) {
+    const std::string marker =
+        reasoning_phase ? ControlCloseText("think") : ControlText("think");
+    for (const char* affix : {"Answer ", ""}) {
+      const std::string text = std::string(affix) + marker + " trailing text";
+      for (std::size_t piece_length = 1; piece_length <= text.size();
+           ++piece_length) {
+        const auto visible = ConcatenatedClientText(text, piece_length,
+                                                    reasoning_phase);
+        const std::string joined = visible.content + visible.reasoning;
+        Expect(joined == text,
+               ("the client must receive the model's bytes unchanged at " +
+                std::to_string(piece_length) + "-byte pieces")
+                   .c_str());
+        if (reasoning_phase)
+          Expect(visible.content.empty(),
+                 "a spelled reasoning-close assembled from ordinary pieces "
+                 "does not close reasoning");
+        else
+          Expect(visible.reasoning.empty(),
+                 "a spelled reasoning-open assembled from ordinary pieces "
+                 "does not open reasoning");
+      }
+    }
+  }
+}
+
+void TestSpelledReasoningCloseMidReasoningStaysInReasoning() {
+  for (const bool stream : {false, true}) {
+    FakeBackend backend;
+    backend.control_vocabulary = TestControlVocabulary();
+    backend.initial_output_state_override =
+        FakeBackend::InitialOutputState::kAuto;
+    backend.pieces = {
+        ControlText("think"),
+        "prose before " + ControlCloseText("think") + " prose after",
+        ControlCloseText("think"),
+        "\nThe answer."};
+    backend.piece_ids = {kReasoningOpenId, std::nullopt, kReasoningCloseId,
+                         std::nullopt};
+    auto body = gufo::json::parse(
+        R"({"model":"test-model","messages":[{"role":"user","content":"go"}]})");
+    body["stream"] = stream;
+    const auto response =
+        gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+    Expect(response.status == 200, "request is accepted");
+    const auto visible = VisibleAnswer(response);
+    Expect(visible.reasoning.find("prose after") != std::string::npos,
+           "spelled reasoning-close did NOT end reasoning");
+    Expect(visible.content == "The answer.",
+           "only the text after the emitted close is content");
+  }
+}
+
 int main() {
   gufo::ext::RegisterToolDialect(
       gufo::models::deepseek_v41_flash::ToolDialect());
@@ -8097,6 +8269,8 @@ int main() {
   TestReasoningAnswerSeparator();
   TestToolCallAfterPromptClosedReasoning();
   TestConflictingReasoningControlsAreRejected();
+  TestSpelledReasoningCloseMidReasoningStaysInReasoning();
+  TestStreamingSplitsNeverTriggerStructureFromSpelledTokens();
   TestToolCallsAreStructured();
   TestToolParameterCompatibility();
   TestInvalidToolsFailBeforeGeneration();

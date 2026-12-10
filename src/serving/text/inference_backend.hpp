@@ -180,6 +180,11 @@ public:
   [[nodiscard]] std::optional<std::vector<std::uint32_t>> tokenize(
       std::string_view text) const override;
 
+  /// The model's special-token vocabulary, for the transport's provenance
+  /// gating; empty before load or without a runner.
+  [[nodiscard]] std::vector<std::pair<std::string, std::uint32_t>>
+  SpecialTokenVocabulary() const override;
+
 private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

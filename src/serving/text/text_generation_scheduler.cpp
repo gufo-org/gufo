@@ -115,6 +115,9 @@ struct SessionTable {
 struct OutputPiece {
   std::string text;
   std::optional<DecodedLogprobs> logprobs;
+  /// The token id the runner emitted this piece under, so consumers that
+  /// distinguish real control tokens from spelled prose keep the provenance.
+  std::optional<std::uint32_t> token_id;
 };
 
 struct ScheduledRequest {
@@ -349,12 +352,14 @@ void LogBackpressure(const std::shared_ptr<ScheduledRequest>& request,
 
 [[nodiscard]] bool PublishPiece(
     const std::shared_ptr<ScheduledRequest>& request, std::string text,
-    const DecodedLogprobs* logprobs = nullptr) {
+    const DecodedLogprobs* logprobs = nullptr,
+    std::optional<std::uint32_t> token_id = std::nullopt) {
   if (!request->publish_token_pieces) {
     return true;
   }
   OutputPiece piece{std::move(text),
-                    logprobs ? std::optional(*logprobs) : std::nullopt};
+                    logprobs ? std::optional(*logprobs) : std::nullopt,
+                    token_id};
   const std::size_t piece_bytes = QueuedPieceCost(piece);
   std::string_view reason;
   std::size_t buffered = 0;
@@ -1932,7 +1937,7 @@ struct TextGenerationScheduler::Impl {
                            ? request->stop_filter.Push(selection.piece)
                            : selection.piece;
     if ((!piece.empty() || !request->stop_filter.enabled() || logprobs) &&
-        !PublishPiece(request, piece, logprobs)) {
+        !PublishPiece(request, piece, logprobs, selection.token)) {
       CompleteFailure(request,
                       std::make_exception_ptr(TextGenerationError(
                           TextGenerationErrorCode::kOutputBackpressure,
@@ -2973,8 +2978,10 @@ TextGenerationScheduler::Result TextGenerationScheduler::Request::Wait(
                  ? 0
                  : impl_->trace->piece_ends.back()) +
             piece.text.size());
-      deliver(on_token, TokenPiece(piece.text, piece.logprobs ? &*piece.logprobs
-                                                              : nullptr));
+      deliver(on_token,
+              TokenPiece(piece.text,
+                         piece.logprobs ? &*piece.logprobs : nullptr,
+                         piece.token_id));
     }
     if (terminal) {
       break;
@@ -3120,6 +3127,25 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   }
   sampling.Validate();
   ValidateStopSequences(metadata.stop_sequences);
+  // A client stop string that spells an intrinsic control token never reaches
+  // the text filter: the spelling is the model's own structural output, and
+  // text-matching it would truncate every turn that contains it. The runner's
+  // special-token vocabulary is the single source of truth; genuine client
+  // stops pass through untouched and output text is never mutated.
+  if (!metadata.stop_sequences.empty()) {
+    const auto vocabulary =
+        impl_->runner_pool->runner().SpecialTokenVocabulary();
+    std::vector<std::string> genuine;
+    genuine.reserve(metadata.stop_sequences.size());
+    for (const auto& stop : metadata.stop_sequences) {
+      const auto intrinsic = std::any_of(
+          vocabulary.begin(), vocabulary.end(),
+          [&stop](const auto& entry) { return entry.first == stop; });
+      if (!intrinsic)
+        genuine.push_back(stop);
+    }
+    metadata.stop_sequences = std::move(genuine);
+  }
   if (!metadata.stop_sequences.empty() && !impl_->incremental_text_is_exact)
     throw std::invalid_argument(
         "stop sequences require exact incremental token decoding");
