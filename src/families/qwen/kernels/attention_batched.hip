@@ -234,7 +234,9 @@ __global__ void BatchedAttentionKernel(
     const std::size_t out_index = (t * num_heads * head_dim) +
                                   (static_cast<std::size_t>(h) * head_dim) +
                                   tid;
-    out_context[out_index] = ctx;
+    if (out_context != nullptr) {
+      out_context[out_index] = ctx;
+    }
     if (out_context_bf16 != nullptr) {
       out_context_bf16[out_index] = hip_bfloat16(ctx);
     }
@@ -252,6 +254,9 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             void* out_context_bf16) {
   const std::size_t max_seq_len =
       static_cast<std::size_t>(start_pos) + batch_size;
+  if (out_context == nullptr && out_context_bf16 == nullptr)
+    throw std::invalid_argument(
+        "batched attention requires a FP32 or BF16 context output");
   const bool online = !detail::BatchedAttentionScoresFitLds(max_seq_len);
   if (online && (head_dim != 256 || num_heads == 0 || num_kv_heads == 0 ||
                  num_heads % num_kv_heads != 0))
@@ -266,15 +271,29 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
   }
 
   if (online) {
+    const std::size_t context_elements = batch_size * num_heads * head_dim;
+    // Online arithmetic accumulates in FP32, so a caller that asked for a BF16
+    // context only still needs an FP32 destination. Stage it in stream-ordered
+    // memory and convert from the stage instead of dereferencing a null buffer.
+    float* fp32_context = out_context;
+    void* staged_context = nullptr;
+    if (fp32_context == nullptr) {
+      HIP_CHECK(hipMallocAsync(&staged_context,
+                               context_elements * sizeof(float), stream));
+      fp32_context = static_cast<float*>(staged_context);
+    }
     // The FP32 reference layout cannot use the FP16 tiled kernels. Reuse
     // scalar online arithmetic without context-sized LDS or new scratch.
     LaunchCausalDecodeAttention(q, gate, k_cache, v_cache, k_cache_f16,
-                                v_cache_f16, out_context, layer_idx, start_pos,
-                                batch_size, max_context, num_heads,
+                                v_cache_f16, fp32_context, layer_idx,
+                                start_pos, batch_size, max_context, num_heads,
                                 num_kv_heads, head_dim, stream);
-    if (out_context_bf16 != nullptr)
-      LaunchFloatToBfloat16(out_context, out_context_bf16,
-                            batch_size * num_heads * head_dim, stream);
+    if (out_context_bf16 != nullptr) {
+      LaunchFloatToBfloat16(fp32_context, out_context_bf16, context_elements,
+                            stream);
+      if (staged_context != nullptr)
+        HIP_CHECK(hipFreeAsync(staged_context, stream));
+    }
     return;
   }
   const dim3 attn_grid(num_heads, static_cast<unsigned int>(batch_size));

@@ -78,10 +78,12 @@ void LaunchFusedQKNormRoPEKvWrite(
 
 /// Batched Causal Attention for B tokens with KV Cache. When skip_kv_write is
 /// true the KV cache is assumed already written by the fused prefill kernel
-/// (opt-c010-qk-rope-kv). When out_context_bf16 is non-null the context is also
-/// written as BF16, which saves the caller a conversion launch when the next
-/// projection consumes BF16. Score rows exceeding the gfx1151 LDS budget
-/// use bounded online attention for supported 256-element GQA heads.
+/// (opt-c010-qk-rope-kv). Each context representation is written only when
+/// non-null, so a caller may take FP32 alone, BF16 alone, or both; a BF16-only
+/// call saves the caller a conversion launch when the next projection consumes
+/// BF16. A call with both null throws std::invalid_argument. Score rows
+/// exceeding the gfx1151 LDS budget use bounded online attention for supported
+/// 256-element GQA heads.
 void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             const float* gate, float* k_cache, float* v_cache,
                             void* k_cache_f16, void* v_cache_f16,
