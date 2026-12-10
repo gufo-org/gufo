@@ -374,10 +374,10 @@ __global__ void SelectScoreKernel(const float* q, const __half* blocks,
 }
 
 // Indexer scores on the matrix cores, for prompt passes (SelectBlocks picks it
-// above 8 rows; decode and draft verification keep SelectScoreKernel). A workgroup
-// takes 32 rows (8 waves x 16 query rows: 4 rows x 4 heads) and sweeps up to
-// kSelChunks x 128 key blocks staged through LDS. Queries enter as one f16
-// product, accumulated in f32: within about 5e-3 (relative) of
+// above 8 rows; decode and draft verification keep SelectScoreKernel). A
+// workgroup takes 32 rows (8 waves x 16 query rows: 4 rows x 4 heads) and
+// sweeps up to kSelChunks x 128 key blocks staged through LDS. Queries enter as
+// one f16 product, accumulated in f32: within about 5e-3 (relative) of
 // SelectScoreKernel's F32 sums, not bit-identical (blocks at the top-k boundary
 // can swap). Each row's arithmetic is the same however rows are grouped into
 // launches.
