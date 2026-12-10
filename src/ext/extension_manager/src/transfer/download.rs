@@ -461,6 +461,11 @@ impl<'a, D: Disk> Downloader<'a, D> {
         if !std::fs::metadata(&cached).is_ok_and(|m| m.is_file() && m.len() == job.item.size) {
             return Ok(false);
         }
+        // A blob may be a symlink into a shared store, often relative: link
+        // its target, since a link to the symlink dangles once moved.
+        let Ok(cached) = std::fs::canonicalize(&cached) else {
+            return Ok(false);
+        };
         let (part, progress, size) = (job.part.clone(), job.progress.clone(), job.item.size);
         // Stage beside the resumable file. Only replace it once the
         // complete cached candidate is available for verification.

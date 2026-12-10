@@ -307,7 +307,21 @@ with tempfile.TemporaryDirectory() as temporary:
     partials = {p.name.split(".")[0] for p in (store / "downloads").iterdir()}
     assert partials <= {hashlib.sha256(FILES["gated.bin"]).hexdigest()}, partials
 
+    # A Hugging Face cache whose blob is a relative symlink into a shared
+    # store (as deduplicating tools leave it) is reused through its target.
+    extra_sha = hashlib.sha256(FILES["extra.json"]).hexdigest()
+    shared = root / "hf" / "hub" / "blobs" / extra_sha[:2] / extra_sha
+    shared.parent.mkdir(parents=True)
+    shared.write_bytes(FILES["extra.json"])
+    cached = root / "hf" / "hub" / "models--owner--repo" / "blobs" / extra_sha
+    cached.parent.mkdir(parents=True)
+    cached.symlink_to(Path("..", "..", "blobs", extra_sha[:2], extra_sha))
+    requests.clear()
     extra = gufo("model", "install", "fixture-model", "--component", "extra")
+    assert "Reusing 1 files" in extra.stderr, extra.stderr
+    assert not any("extra.json" in path or extra_sha in path for path, _ in requests), requests
+    assert (directory / "extra.json").read_bytes() == FILES["extra.json"]
+    assert cached.is_symlink() and shared.read_bytes() == FILES["extra.json"]
     assert extra.stdout == ("Installing fixture-model from fixture_models 1.0.0, license mit: weights, extra "
                             f"(73 MB)\nInstalled fixture-model in {directory}\nUse it with --model fixture-model\n"
                             f"  --extra-model {directory / 'extra.json'}\n"), extra.stdout
