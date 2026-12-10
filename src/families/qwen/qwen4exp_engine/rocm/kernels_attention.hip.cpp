@@ -376,11 +376,11 @@ __global__ void SelectScoreKernel(const float* q, const __half* blocks,
 // Indexer scores on the matrix cores, for prompt passes (SelectBlocks picks it
 // above 8 rows; decode and draft verification keep SelectScoreKernel). A workgroup
 // takes 32 rows (8 waves x 16 query rows: 4 rows x 4 heads) and sweeps up to
-// kSelChunks x 128 key blocks staged through LDS. Queries enter as an f16 high
-// part plus an f16 remainder, accumulated in f32: close to SelectScoreKernel's
-// F32 sums, not bit-identical (blocks at the top-k boundary can swap, about 1
-// in 500,000 selected). Each row's arithmetic is the same however rows are
-// grouped into launches.
+// kSelChunks x 128 key blocks staged through LDS. Queries enter as one f16
+// product, accumulated in f32: within about 5e-3 (relative) of
+// SelectScoreKernel's F32 sums, not bit-identical (blocks at the top-k boundary
+// can swap). Each row's arithmetic is the same however rows are grouped into
+// launches.
 constexpr std::uint32_t kSelTok = 32;
 constexpr std::uint32_t kSelKeys = 128;
 constexpr std::uint32_t kSelKStride = kSelectDim + 8;
@@ -407,7 +407,6 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
            (sub % 4U)) *
               kSelectDim;
   v16h qh[kSelectDim / 16];
-  v16h ql[kSelectDim / 16];
 #pragma unroll
   for (std::uint32_t ks = 0; ks < kSelectDim / 16; ++ks) {
 #pragma unroll
@@ -418,9 +417,7 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
       const float f[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
       for (std::uint32_t u = 0; u < 4; ++u) {
-        const auto h = static_cast<_Float16>(f[u]);
-        qh[ks][j + u] = h;
-        ql[ks][j + u] = static_cast<_Float16>(f[u] - static_cast<float>(h));
+        qh[ks][j + u] = static_cast<_Float16>(f[u]);
       }
     }
   }
@@ -451,7 +448,6 @@ __global__ __launch_bounds__(256) void SelectScoreWmmaKernel(
       for (std::uint32_t ks = 0; ks < kSelectDim / 16; ++ks) {
         const v16h kf = LoadFrag(kr + (ks * 16));
         acc = Wmma(qh[ks], kf, acc);
-        acc = Wmma(ql[ks], kf, acc);
       }
       // D fragment: acc[i] is row 2i + half_id, column sub. Token t holds
       // rows 4t..4t+3 (its four heads): two in each half of the wave.
