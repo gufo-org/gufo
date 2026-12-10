@@ -83,6 +83,23 @@ set_tests_properties(qwen4exp.prompt_lookup PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_prompt_lookup_test)
 
+# TP=2 weight partition and RDMA GID selection (HIP-free).
+add_executable(qwen4exp_tp_partition_test tp_partition_test.cpp)
+target_include_directories(qwen4exp_tp_partition_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_tp_partition_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.tp_partition COMMAND qwen4exp_tp_partition_test)
+set_tests_properties(qwen4exp.tp_partition PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_tp_partition_test)
+
+add_executable(qwen4exp_rdma_gid_test rdma_gid_test.cpp)
+target_include_directories(qwen4exp_rdma_gid_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_rdma_gid_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.rdma_gid COMMAND qwen4exp_rdma_gid_test)
+set_tests_properties(qwen4exp.rdma_gid PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_rdma_gid_test)
+
 # The F32 oracle alone, under each model's name (reference_probe).
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
