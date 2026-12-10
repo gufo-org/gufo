@@ -1,15 +1,18 @@
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
 using gufo::core::GgmlType;
 using gufo::models::qwen4exp::ModelWeights;
+using gufo::models::qwen4exp::MtpWeights;
 using gufo::models::qwen4exp::TensorRef;
 using gufo::models::qwen4exp::distributed::PlanRoutedBytes;
 using gufo::models::qwen4exp::distributed::TpPartition;
@@ -85,11 +88,57 @@ int main() {
   Require(!PlanRoutedBytes(narrow, *narrow_split, nullptr, &error).has_value(),
           "reject a share that splits a quantization block");
 
+  // Tensors that match the split while the config does not: only the
+  // geometry check can reject this.
+  const TensorRef half_gate{data, GgmlType::kQ4_K, 2560, 320, 4, 0, 0, "gate"};
+  const TensorRef half_down{data, GgmlType::kQ8_0, 320, 2560, 4, 0, 0, "down"};
   Require(
-      !PlanRoutedBytes(OneLayer(gate, gate, down_q8),
+      !PlanRoutedBytes(OneLayer(half_gate, half_gate, half_down),
                        *TpPartition::Create(320, 0, 2, &error), nullptr, &error)
            .has_value(),
       "reject a split that does not match the model");
+
+  // Each routed tensor must span the whole intermediate size.
+  Require(!PlanRoutedBytes(OneLayer(half_gate, gate, down_q8), *second, nullptr,
+                           &error)
+               .has_value(),
+          "reject a gate projection that does not match the split");
+  Require(!PlanRoutedBytes(OneLayer(gate, half_gate, down_q8), *second, nullptr,
+                           &error)
+               .has_value(),
+          "reject an up projection that does not match the split");
+  const TensorRef wide_down{data, GgmlType::kQ8_0, 1280, 2560, 4, 0, 0, "down"};
+  Require(!PlanRoutedBytes(OneLayer(gate, gate, wide_down), *second, nullptr,
+                           &error)
+               .has_value(),
+          "reject a down projection that does not match the split");
+
+  // The MTP block's experts count toward both totals, and its geometry must
+  // match the trunk's.
+  {
+    const ModelWeights trunk = OneLayer(gate, gate, down_q8);
+    MtpWeights mtp;
+    mtp.config.expert_ff = 640;
+    mtp.block = trunk.layers[0];
+    const auto alone = PlanRoutedBytes(trunk, *second, nullptr, &error);
+    const auto with_mtp = PlanRoutedBytes(trunk, *second, &mtp, &error);
+    Require(alone.has_value() && with_mtp.has_value(), error.c_str());
+    Require(with_mtp->full_encoded_bytes == 2 * alone->full_encoded_bytes &&
+                with_mtp->local_encoded_bytes == 2 * alone->local_encoded_bytes,
+            "the MTP block's routed experts are counted");
+    mtp.config.expert_ff = 320;
+    Require(!PlanRoutedBytes(trunk, *second, &mtp, &error).has_value(),
+            "reject an MTP block whose intermediate size differs");
+  }
+
+  // Byte totals that do not fit size_t fail instead of wrapping.
+  const TensorRef huge_gate{
+      data, GgmlType::kQ4_K, 2560, 640, std::uint64_t{1} << 50, 0, 0, "gate"};
+  Require(!PlanRoutedBytes(OneLayer(huge_gate, gate, down_q8), *second, nullptr,
+                           &error)
+                  .has_value() &&
+              error.find("overflows") != std::string::npos,
+          "reject a plan whose byte total overflows");
   auto invalid = *first;
   invalid.ff_begin = 1;
   Require(!invalid.Valid(), "reject a misplaced share");
