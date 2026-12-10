@@ -128,7 +128,9 @@ mustn't fall in a longer extension name's namespace. Only the extension's own
 `extension.cmake` can export its targets. For Flash-Next, include only the
 experimental `<gufo/ext/families/qwen/models/flash_next/...>` headers; a new
 format serves through `CreateQwenFlashNextTextRunner(options, stages, weights,
-error)`. Your targets then link the alias:
+error)`. Code that loads `qwen4exp::Model` directly sets
+`ModelOptions::traits` and `::ops` from `flash_next/traits.hpp`. Your targets
+then link the alias:
 
 ```cmake
 gufo_extension_target(
