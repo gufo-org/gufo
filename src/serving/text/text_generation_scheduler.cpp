@@ -3183,8 +3183,13 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   request->deadline = metadata.deadline;
   if (!request->deadline.has_value() &&
       impl_->scheduler_policy.request_timeout.count() > 0) {
+    const auto timeout = impl_->scheduler_policy.request_timeout;
+    const auto remaining = Clock::time_point::max() - request->request_start;
     request->deadline =
-        request->request_start + impl_->scheduler_policy.request_timeout;
+        timeout >
+                std::chrono::duration_cast<std::chrono::milliseconds>(remaining)
+            ? Clock::time_point::max()
+            : request->request_start + timeout;
   }
   request->max_output_bytes =
       impl_->scheduler_policy.max_output_bytes_per_request;

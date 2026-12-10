@@ -5014,6 +5014,13 @@ int main() {
   TestPromptAdmissionTracksLiveHeadroom();
   TestPromptAdmissionRollsBackFailedEnqueue();
   TestPendingClientsAreRoundRobinAndIndividuallyBounded();
+  {
+    TextSchedulerPolicy policy;
+    policy.request_timeout = std::chrono::milliseconds::max();
+    auto scheduler =
+        MakeScheduler(std::make_shared<FakeControl>(), 1, 0, policy);
+    (void)scheduler->Submit({1}, 1, 0.0F).Wait();
+  }
   TestExpiredQueuedRequestNeverConsumesState();
   TestSlowConsumerOutputIsBoundedAndReclaimed();
   TestCompletedAbandonedStreamReleasesOutputBudget();
