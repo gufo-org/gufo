@@ -95,6 +95,8 @@ jobs:
             "Run CPU and repository checks"
             # The full functional suite on Strix Halo; only releases require it.
             "devlab/functional"
+            # The AUR recipe from Toolboxes, built in a clean Arch Linux container.
+            "Arch Linux package / Build AUR recipe"
           )
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           block() {

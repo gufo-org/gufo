@@ -60,10 +60,11 @@ manifest; release automation owns them. Tags are `vX.Y.Z` and never move.
    from the Actions tab; it has no schedule.
 2. It opens or updates the release pull request, which bumps `version.txt`,
    `CHANGELOG.md` and the release manifest from the Conventional Commit history.
-   That pull request runs the normal CI plus the full Devlab functional tier.
-3. The workflow waits up to 160 minutes for the title check, repository checks
-   and `devlab/functional`. On any failure, error or timeout it leaves the pull
-   request open and comments on it.
+   That pull request runs the normal CI plus the full Devlab functional tier
+   and the Arch Linux package build.
+3. The workflow waits up to 160 minutes for the title check, repository checks,
+   `devlab/functional` and the Arch Linux package. On any failure, error or
+   timeout it leaves the pull request open and comments on it.
 4. When everything passes, it squash-merges, creates the tag and a draft
    GitHub Release, and sends the tag as a `gufo-release` dispatch to Toolboxes
    and to the [website](https://github.com/gufo-org/website).
@@ -94,6 +95,15 @@ Toolboxes' `publish_release.yml` handles the dispatch:
   doesn't run the Windows Devlab GPU checks.
 - **Debian package:** builds `gufo_<version>-1_amd64.deb` for Debian 13,
   verifies it in a fresh container, and attaches it with its checksum.
+- **AUR recipe:** the Arch Linux package is maintained in the AUR by a
+  community maintainer, from a recipe on Codeberg. Toolboxes keeps a copy in
+  `aur/gufo`; `arch-package.yml` builds it against every release pull request
+  in a clean Arch Linux container, with namcap, through Toolboxes'
+  `aur_build.yml`, and the release waits for it. After publication, Toolboxes
+  opens a pull request on the maintainer's Codeberg repository that bumps the
+  version, checksum and `.SRCINFO`; the maintainer merges it and pushes to the
+  AUR. Toolboxes' `aur/README.md` describes the recipe copy, its sync with
+  Codeberg and the token.
 - **Publication:** once the images are pushed and all four assets are attached,
   publishes the draft release. A Windows-only or Debian-only manual run doesn't
   publish: publish that draft by hand.
