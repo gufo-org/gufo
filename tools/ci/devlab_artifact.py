@@ -59,13 +59,16 @@ def rate_limit_delay(error, retries=0):
 
     GitHub answers both primary and secondary rate limits with 403 or 429; only
     responses that carry a rate-limit signal are retried, so authorization
-    failures still fail immediately. `retries` counts earlier rate-limited
-    responses to the same request.
+    failures still fail immediately. Gateway errors (502, 503, 504) are
+    transient outages and back off a few times. `retries` counts earlier
+    retried responses to the same request.
     """
+    jitter = random.uniform(1, 10)
+    if error.code in (502, 503, 504):
+        return min(15 * 2 ** retries, 300) + jitter if retries < 6 else None
     if error.code not in (403, 429):
         return None
     headers = error.headers or {}
-    jitter = random.uniform(1, 10)
     retry_after = headers.get('retry-after')
     if retry_after and retry_after.strip().isdigit():
         return min(int(retry_after), 3600) + jitter
@@ -90,11 +93,12 @@ def rate_limit_delay(error, retries=0):
 
 
 def wait_out_rate_limit(error, retries, deadline):
-    """Sleep through a rate limit and return True, or return False to fail now."""
+    """Sleep through a rate limit or outage and return True, or return False to fail now."""
     delay = rate_limit_delay(error, retries)
     if delay is None or time.monotonic() + delay > deadline:
         return False
-    print(f"GitHub API rate limited (HTTP {error.code}); retrying in {delay:.0f}s", flush=True)
+    reason = "unavailable" if error.code >= 500 else "rate limited"
+    print(f"GitHub API {reason} (HTTP {error.code}); retrying in {delay:.0f}s", flush=True)
     time.sleep(delay)
     return True
 

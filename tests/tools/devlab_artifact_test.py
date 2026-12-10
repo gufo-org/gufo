@@ -225,6 +225,23 @@ class RateLimitTest(unittest.TestCase):
                 self.call(error)
         self.assertEqual(self.clock.sleeps, [])
 
+    def test_gateway_errors_back_off_then_succeed(self):
+        errors = [http_error(code) for code in (503, 502, 504)]
+        result, calls = self.call(*errors, Response(b'{"ok": true}'))
+        self.assertEqual(result, {'ok': True})
+        self.assertEqual((calls, self.clock.sleeps), (4, [17.0, 32.0, 62.0]))
+
+    def test_persistent_outage_gives_up(self):
+        errors = [http_error(503) for _ in range(7)]
+        with self.assertRaises(HTTPError):
+            self.call(*errors)
+        self.assertEqual(self.clock.sleeps, [17.0, 32.0, 62.0, 122.0, 242.0, 302.0])
+
+    def test_outage_retry_never_outlasts_the_deadline(self):
+        with self.assertRaises(HTTPError):
+            self.call(http_error(503), deadline=self.clock.now + 10)
+        self.assertEqual(self.clock.sleeps, [])
+
     def test_wait_never_outlasts_the_deadline(self):
         error = http_error(403, x_ratelimit_remaining='0', x_ratelimit_reset=str(int(self.clock.now) + 900))
         with self.assertRaises(HTTPError):
