@@ -1837,15 +1837,18 @@ bool Executor::Quantize(const float* x, std::uint32_t n_tokens, std::uint32_t k,
 }
 
 float Executor::YarnLevelFor(std::size_t end_position) const noexcept {
-  if (!dynamic_yarn_ || yarn_max_.original_context == 0) {
-    return 1.0F;
-  }
-  if (end_position <= yarn_max_.original_context) {
-    return 1.0F;
-  }
-  const std::size_t native = yarn_max_.original_context;
-  const float level = static_cast<float>((end_position + native - 1) / native);
-  return std::min(level, yarn_max_.factor);
+  return dynamic_yarn_
+             ? DynamicYarnLevel(end_position, yarn_max_.original_context,
+                                yarn_max_.factor)
+             : 1.0F;
+}
+
+std::size_t Executor::YarnLevelRows(std::size_t end,
+                                    std::size_t cap) const noexcept {
+  return dynamic_yarn_
+             ? DynamicYarnLevelRows(end, cap, yarn_max_.original_context,
+                                    yarn_max_.factor)
+             : cap;
 }
 
 bool Executor::SetYarnFactor(Session& s, float factor, std::string* error_msg) {

@@ -316,6 +316,10 @@ public:
   /// keys are re-rotated when the factor changes.
   [[nodiscard]] bool DynamicYarn() const noexcept { return dynamic_yarn_; }
   [[nodiscard]] float YarnLevelFor(std::size_t end_position) const noexcept;
+  /// Rows, at most `cap`, from YarnLevelFor(end) on that keep its level
+  /// (DynamicYarnLevelRows); `cap` without dynamic YaRN.
+  [[nodiscard]] std::size_t YarnLevelRows(std::size_t end,
+                                          std::size_t cap) const noexcept;
   [[nodiscard]] float YarnFactor(const Session& s) const noexcept {
     return s.yarn_factor_;
   }

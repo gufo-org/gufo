@@ -1505,6 +1505,10 @@ void Session::AppendForcedSpan(PendingDecode& pending,
   // pass. Greedy verification takes the target's own choice at every row,
   // so the kept tokens are those one-token steps would select; a sampled
   // request keeps its one-token steps and their draws.
+  // PrepareDecode set the level for one row past a one-row pass (cap 1):
+  // the forced rows stop where one-token decode would take another level.
+  if (!MtpEnabled() && !D2Enabled())
+    cap = model_->executor_->YarnLevelRows(pending.base + 2, cap);
   if (cap < 2 || !sampler.HasConstraint() ||
       sampler.config().uses_random_sampling()) {
     return;
@@ -1923,7 +1927,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     }
     pending->chain = {anchor};
     pending->base = static_cast<std::uint32_t>(tokens_.size());
-    // A batch that chose no drafts keeps its one-row steps.
+    // A jointly planned batch (batch_drafts) keeps one-row steps where it
+    // chose no drafts. A request without a plan, alone or beside a sampled
+    // peer, may still verify forced tokens, within max_speculative with MTP.
     if (!batch_drafts)
       AppendForcedSpan(
           *pending, sampler, stop_at_eos,
