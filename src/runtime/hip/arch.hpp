@@ -4,10 +4,6 @@
 #include <string>
 #include <string_view>
 
-#if defined(ENGINE_ENABLE_HIP)
-#include <hip/hip_runtime.h>
-#endif
-
 namespace gufo::hip {
 
 // RDNA 3.5 integrated APUs.
@@ -87,45 +83,6 @@ inline constexpr std::string_view kGfx1151 = "gfx1151";
   }
   return {};
 }
-
-#if defined(ENGINE_ENABLE_HIP)
-// Architecture of the active HIP device, as the driver reports it. Returns an
-// empty string when the query fails. Disk-cache identities include this value
-// so that a gfx1150 host never reuses a gfx1151 snapshot: the two parts share
-// an instruction set but not a memory subsystem, and nothing guarantees that
-// a numerically-sensitive reduction splits identically on both.
-[[nodiscard]] inline std::string_view CurrentDeviceArch() {
-  static const std::string arch = [] {
-    hipDeviceProp_t properties{};
-    if (hipGetDeviceProperties(&properties, 0) != hipSuccess) {
-      return std::string{};
-    }
-    return std::string(properties.gcnArchName);
-  }();
-  return arch;
-}
-
-// Human-facing device line for the banner and the startup log: the exact part
-// when the driver answers, the family name when the query fails. Reuses the
-// marketing names above so the two can never drift. The two parts share an
-// instruction set but not a memory subsystem, and the cache identity keys on
-// the architecture, so a gfx1150 host and a gfx1151 host should not print the
-// same line.
-[[nodiscard]] inline std::string DeviceDescription() {
-  const std::string_view arch = CurrentDeviceArch();
-  if (!arch.empty()) {
-    if (IsRdna35(arch)) {
-      return std::string(Rdna35MarketingName(arch));
-    }
-    return std::string(arch);
-  }
-  return "AMD RDNA 3.5 APU";
-}
-#else
-[[nodiscard]] inline std::string DeviceDescription() {
-  return "AMD RDNA 3.5 APU";
-}
-#endif
 
 }  // namespace gufo::hip
 
