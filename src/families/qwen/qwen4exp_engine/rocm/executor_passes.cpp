@@ -1866,7 +1866,8 @@ bool Executor::RestoreSnapshot(Session& session,
 bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,
                                     std::string* error_msg) const {
   const auto vocab = config().vocab_size;
-  const auto rows = std::max(options_.max_speculative, wide_rows_);
+  // A drafterless session's grammar verification has up to max_verify rows.
+  const auto rows = std::max(options_.max_verify, wide_rows_);
   if (row >= rows || logits.empty() || logits.size() % vocab != 0 ||
       logits.size() / vocab > rows - row) {
     AssignError(error_msg, "invalid verification row");
