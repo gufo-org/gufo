@@ -374,13 +374,13 @@ __global__ void SelectScoreKernel(const float* q, const __half* blocks,
 }
 
 // Indexer scores on the matrix cores, for prompt passes (SelectBlocks picks it
-// above 8 rows; decode and draft verification keep SelectScoreKernel). A workgroup
-// takes 32 rows (8 waves x 16 query rows: 4 rows x 4 heads) and sweeps up to
-// kSelChunks x 128 key blocks staged through LDS. Queries enter as an f16 high
-// part plus an f16 remainder, accumulated in f32: close to SelectScoreKernel's
-// F32 sums, not bit-identical (blocks at the top-k boundary can swap, about 1
-// in 500,000 selected). Each row's arithmetic is the same however rows are
-// grouped into launches.
+// above 8 rows; decode and draft verification keep SelectScoreKernel). A
+// workgroup takes 32 rows (8 waves x 16 query rows: 4 rows x 4 heads) and
+// sweeps up to kSelChunks x 128 key blocks staged through LDS. Queries enter as
+// an f16 high part plus an f16 remainder, accumulated in f32: close to
+// SelectScoreKernel's F32 sums, not bit-identical (blocks at the top-k boundary
+// can swap, about 1 in 500,000 selected). Each row's arithmetic is the same
+// however rows are grouped into launches.
 constexpr std::uint32_t kSelTok = 32;
 constexpr std::uint32_t kSelKeys = 128;
 constexpr std::uint32_t kSelKStride = kSelectDim + 8;
