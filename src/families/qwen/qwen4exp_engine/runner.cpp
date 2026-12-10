@@ -702,7 +702,10 @@ public:
     // remaining request budget so its policy can recognize a short tail.
     if (!qfn.session().DecodeStep(max_tokens, working_sampler, &decoded, &error,
                                   qfn.stop_at_eos())) {
-      throw std::runtime_error(Named(*model_, "MTP decode failed: ") + error);
+      throw std::runtime_error(Named(*model_, speculative_
+                                                  ? "MTP decode failed: "
+                                                  : "decode failed: ") +
+                               error);
     }
     // The pool accepts the returned tokens once. Publish the RNG and residual
     // draw so the next batch retains the rejection-conditioned distribution.
