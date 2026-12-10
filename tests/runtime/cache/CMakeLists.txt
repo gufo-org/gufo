@@ -164,3 +164,12 @@ target_link_libraries(cache_device_arch_test PRIVATE gufo_cache)
 target_compile_options(cache_device_arch_test PRIVATE -UNDEBUG)
 add_test(NAME cache_device_arch_test COMMAND cache_device_arch_test)
 set_tests_properties(cache_device_arch_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+
+if (NOT WIN32)
+  add_executable(tp_peer_store_test tp_peer_store_test.cpp)
+  target_link_libraries(tp_peer_store_test PRIVATE gufo_tp_peer_store)
+  target_compile_options(tp_peer_store_test PRIVATE -UNDEBUG)
+  add_test(NAME tp_peer_store_test COMMAND tp_peer_store_test)
+  set_tests_properties(tp_peer_store_test PROPERTIES LABELS "cpu;tp2;cache"
+    TIMEOUT 60)
+endif()

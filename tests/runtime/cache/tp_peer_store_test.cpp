@@ -2,12 +2,14 @@
 // load, the disk tier mirroring rank 0's published and removed files across a
 // restart, notices before their stash, corrupt entries, and pool pressure.
 
-#include "src/serving/text/tp_peer_store.hpp"
+#include "src/runtime/cache/tp_peer_store.hpp"
 
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -26,8 +28,8 @@ namespace {
 using gufo::cache::ComponentId;
 using gufo::cache::PayloadRequest;
 using gufo::cache::ResourceCategory;
-using gufo::server::TpPeerStore;
-using gufo::server::TpPeerStoreOptions;
+using gufo::cache::TpPeerStore;
+using gufo::cache::TpPeerStoreOptions;
 
 void Require(bool condition, const std::string& what) {
   if (!condition) {
@@ -95,6 +97,7 @@ private:
 };
 
 constexpr std::size_t kRowBytes = 8;
+constexpr std::uint64_t kDisk = std::uint64_t{1} << 30;
 
 [[nodiscard]] PayloadRequest Rows(std::size_t rows) {
   return {ComponentId{3}, ResourceCategory::kBackingAssigned, 0, rows,
@@ -143,9 +146,9 @@ void Stash(TpPeerStore& store, std::uint64_t key, std::size_t rows) {
 }
 
 /// One of rank 0's disk files.
-[[nodiscard]] gufo::server::TpDiskFile File(std::uint8_t id,
-                                            bool is_private = false) {
-  gufo::server::TpDiskFile file{is_private, {}};
+[[nodiscard]] gufo::cache::TpDiskFile File(std::uint8_t id,
+                                           bool is_private = false) {
+  gufo::cache::TpDiskFile file{is_private, {}};
   file.second[0] = id;
   return file;
 }
@@ -191,7 +194,7 @@ void TestRamOnly() {
 
 void TestMirror() {
   const auto root = TemporaryRoot("mirror");
-  const TpPeerStoreOptions options{.disk_directory = root};
+  const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
   {
     Pool pool(4, 256);
     TpPeerStore store(pool.Allocator(), options);
@@ -226,7 +229,7 @@ void TestMirror() {
 
 void TestSharedAndLive() {
   const auto root = TemporaryRoot("live");
-  const TpPeerStoreOptions options{.disk_directory = root};
+  const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
   {
     Pool pool(4, 256);
     TpPeerStore store(pool.Allocator(), options);
@@ -276,7 +279,8 @@ void TestEarlyNotices() {
   {
     const auto root = TemporaryRoot("early");
     Pool pool(4, 256);
-    TpPeerStore store(pool.Allocator(), {.disk_directory = root});
+    TpPeerStore store(pool.Allocator(),
+                      {.disk_directory = root, .disk_bytes = kDisk});
     Publish(store, 7, {72});
     store.Release(72);
     Stash(store, 72, 4);
@@ -290,7 +294,8 @@ void TestEarlyNotices() {
 void TestCorruptEntry() {
   const auto root = TemporaryRoot("corrupt");
   Pool pool(4, 256);
-  TpPeerStore store(pool.Allocator(), {.disk_directory = root});
+  TpPeerStore store(pool.Allocator(),
+                    {.disk_directory = root, .disk_bytes = kDisk});
   Stash(store, 61, 8);
   Publish(store, 6, {61});
   store.Release(61);
@@ -326,21 +331,129 @@ void TestPressure() {
     Require(store.Snapshot().dropped == 1, "the drop is counted");
   }
   {
-    // With one, a held half spills to disk, loads, and goes on release.
+    // With one, unwritten RAM copies past half the RAM bound are written
+    // ahead of need; under pressure the written one gives up its RAM, still
+    // loads from disk, and goes on release.
     const auto root = TemporaryRoot("pressure");
     Pool pool(2, 256);
-    TpPeerStore store(pool.Allocator(), {.disk_directory = root});
+    TpPeerStore store(
+        pool.Allocator(),
+        {.ram_bytes = 2 * 32, .disk_directory = root, .disk_bytes = kDisk});
     Stash(store, 51, 4);
     Stash(store, 52, 4);
+    Settle(store);
+    Require(Halves(root) == 1, "the older half is written ahead of pressure");
     Stash(store, 53, 4);
     Require(Loads(store, 51, 0, 4) && Loads(store, 52, 0, 4) &&
-                Loads(store, 53, 0, 4) && store.Snapshot().spilled == 1,
-            "pressure spills a held half to disk, where it still loads");
+                Loads(store, 53, 0, 4) && store.Snapshot().spilled == 1 &&
+                store.Snapshot().dropped == 0,
+            "pressure takes a written half's RAM, and it still loads");
+    Settle(store);
     store.Release(51);
-    Require(Halves(root) == 0 && !Loads(store, 51, 0, 4),
+    Require(Halves(root) == 1 && !Loads(store, 51, 0, 4),
             "a spilled half no file names goes on release");
     std::filesystem::remove_all(root);
   }
+  {
+    // A stash never writes to disk itself: with nothing written to give up
+    // its RAM, the least recently used entry is dropped instead.
+    const auto root = TemporaryRoot("no-sync-write");
+    Pool pool(2, 256);
+    TpPeerStore store(pool.Allocator(),
+                      {.disk_directory = root, .disk_bytes = kDisk});
+    Stash(store, 54, 4);
+    Stash(store, 55, 4);
+    Stash(store, 56, 4);
+    Settle(store);
+    Require(!Loads(store, 54, 0, 4) && Loads(store, 56, 0, 4) &&
+                store.Snapshot().dropped == 1 && Halves(root) == 0,
+            "pressure without a written half drops instead of writing");
+    std::filesystem::remove_all(root);
+  }
+  {
+    // The RAM bound holds even when the pool has room.
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(), {.ram_bytes = 2 * 32});
+    Stash(store, 57, 4);
+    Stash(store, 58, 4);
+    Stash(store, 59, 4);
+    Require(pool.Free() == 2 && store.Snapshot().ram_bytes == 64 &&
+                !Loads(store, 57, 0, 4) && Loads(store, 59, 0, 4),
+            "the store keeps its RAM copies within ram_bytes");
+  }
+}
+
+void TestDiskBound() {
+  const auto root = TemporaryRoot("disk-bound");
+  {
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(),
+                      {.disk_directory = root, .disk_bytes = 2 * 32});
+    for (std::uint64_t key = 71; key <= 73; ++key) {
+      Stash(store, key, 4);
+      Publish(store, static_cast<std::uint8_t>(key), {key});
+      Settle(store);
+    }
+    Require(Halves(root) == 2 && store.Snapshot().disk_full >= 1 &&
+                store.Snapshot().disk_bytes == 64,
+            "the disk tier stays within disk_bytes");
+    for (std::uint64_t key = 71; key <= 73; ++key) {
+      store.Release(key);
+    }
+    Settle(store);
+  }
+  {
+    // A smaller bound at the next start drops the oldest halves.
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(),
+                      {.disk_directory = root, .disk_bytes = 32});
+    Require(Halves(root) == 1 && store.Snapshot().disk_bytes == 32 &&
+                Loads(store, 72, 0, 4) && !Loads(store, 71, 0, 4),
+            "a restart under a smaller bound keeps the newest halves");
+  }
+  bool refused = false;
+  try {
+    Pool pool(1, 256);
+    TpPeerStore store(pool.Allocator(), {.disk_directory = root});
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Require(refused, "a disk tier needs a size");
+  std::filesystem::remove_all(root);
+}
+
+void TestTornIndexRecord() {
+  // An index append that fails part way is cut back, so the records after
+  // it survive a restart.
+  const auto root = TemporaryRoot("torn-index");
+  const auto index = root / "tp2-peer" / "files.idx";
+  {
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(),
+                      {.disk_directory = root, .disk_bytes = kDisk});
+    Stash(store, 81, 4);
+    Stash(store, 82, 4);
+    Settle(store);
+    // Let the next record write only a few bytes.
+    std::signal(SIGXFSZ, SIG_IGN);
+    rlimit original{};
+    Require(::getrlimit(RLIMIT_FSIZE, &original) == 0, "getrlimit");
+    rlimit limited = original;
+    limited.rlim_cur = std::filesystem::file_size(index) + 5;
+    Require(::setrlimit(RLIMIT_FSIZE, &limited) == 0, "setrlimit");
+    Publish(store, 8, {81});
+    Require(::setrlimit(RLIMIT_FSIZE, &original) == 0, "restore rlimit");
+    Publish(store, 9, {82});
+    store.Release(81);
+    store.Release(82);
+    Settle(store);
+  }
+  Pool pool(4, 256);
+  TpPeerStore store(pool.Allocator(),
+                    {.disk_directory = root, .disk_bytes = kDisk});
+  Require(Loads(store, 82, 0, 4),
+          "the record after a failed append survives a restart");
+  std::filesystem::remove_all(root);
 }
 
 void TestRecoverMany() {
@@ -348,7 +461,7 @@ void TestRecoverMany() {
   // corrupt half and a stray file, which the scan removes.
   constexpr std::uint64_t kHalves = 1200;
   const auto root = TemporaryRoot("many");
-  const TpPeerStoreOptions options{.disk_directory = root};
+  const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
   {
     Pool pool(kHalves, 64);
     TpPeerStore store(pool.Allocator(), options);
@@ -388,7 +501,7 @@ void TestWarmDisk() {
   // reads, so the store opened afterwards recovers exactly as without it.
   constexpr std::uint64_t kHalves = 600;
   const auto root = TemporaryRoot("warm");
-  const TpPeerStoreOptions options{.disk_directory = root};
+  const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
   Require(TpPeerStore::WarmDisk(root, {}) == 0,
           "warming a missing directory reads nothing");
   {
@@ -436,6 +549,8 @@ int main() {
   TestEarlyNotices();
   TestCorruptEntry();
   TestPressure();
+  TestDiskBound();
+  TestTornIndexRecord();
   TestRecoverMany();
   TestWarmDisk();
   std::cout << "PASS: TP peer store keeps rank 1's checkpoint halves\n";

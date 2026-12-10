@@ -642,8 +642,7 @@ target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
 # Rank 1's store of rank 0's cache entries, mirrored over the bulk connection.
 if(NOT WIN32)
-  target_sources(gufo_serving PRIVATE src/serving/text/tp_peer_store.cpp)
-  target_link_libraries(gufo_serving PUBLIC gufo_tp_control)
+  target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
 # re-compiled these sources forced assertions on. One library can only pick
@@ -1145,10 +1144,6 @@ endfunction()
   set_tests_properties(tp_instruction_latency_test PROPERTIES
     LABELS "cpu;tp2;perf" TIMEOUT 300)
 
-  add_executable(tp_peer_store_test tests/serving/text/tp_peer_store_test.cpp)
-  target_link_libraries(tp_peer_store_test PRIVATE gufo_serving)
-  add_test(NAME tp_peer_store_test COMMAND tp_peer_store_test)
-  set_tests_properties(tp_peer_store_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 60)
   endif()
 
   add_executable(transcribe_cli_test

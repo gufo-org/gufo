@@ -1,4 +1,4 @@
-#include "src/serving/text/tp_peer_store.hpp"
+#include "src/runtime/cache/tp_peer_store.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -16,10 +16,12 @@
 #include <unordered_set>
 #include <utility>
 
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/publish.hpp"
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/logging/logging.hpp"
 
-namespace gufo::server {
+namespace gufo::cache {
 namespace {
 
 constexpr std::uint32_t kFileMagic = 0x31535054U;  // "TPS1"
@@ -55,7 +57,7 @@ static_assert(sizeof(FileHeader) == 64);
 }
 
 [[nodiscard]] std::uint64_t Checksum(std::span<const std::byte> bytes) {
-  return cache::DiskChecksum(std::span<const std::uint8_t>(
+  return DiskChecksum(std::span<const std::uint8_t>(
       reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
 }
 
@@ -86,6 +88,9 @@ TpPeerStore::TpPeerStore(Allocate allocate, TpPeerStoreOptions options)
     throw std::invalid_argument("TP peer store needs an allocator");
   }
   if (!options_.disk_directory.empty()) {
+    if (options_.disk_bytes == 0) {
+      throw std::invalid_argument("TP peer store disk tier needs a size");
+    }
     options_.disk_directory /= "tp2-peer";
     Recover();
     writer_ = std::thread([this] { Writer(); });
@@ -102,8 +107,8 @@ TpPeerStore::~TpPeerStore() {
   if (writer_.joinable()) {
     writer_.join();
   }
-  if (index_ != nullptr) {
-    std::fclose(index_);
+  if (index_ != platform::kInvalidFile) {
+    platform::CloseFile(index_);
   }
 }
 
@@ -111,23 +116,52 @@ std::filesystem::path TpPeerStore::PathOf(std::uint64_t key) const {
   return options_.disk_directory / (Hex(key) + std::string(kFileSuffix));
 }
 
-void TpPeerStore::Stash(std::uint64_t key, const cache::PayloadRequest& request,
+void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
                         std::size_t rows, const Fill& fill) {
   if (key == 0 || rows == 0 || request.bytes == 0 ||
       request.bytes % rows != 0) {
     throw std::invalid_argument("TP stash request is invalid");
   }
+  // Admit the bytes under the RAM bound first; room comes from RAM copies,
+  // never from a disk write on this thread.
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (options_.ram_bytes != 0) {
+      if (request.bytes > options_.ram_bytes) {
+        throw std::runtime_error("TP stash of " +
+                                 std::to_string(request.bytes) +
+                                 " bytes exceeds the peer store's RAM");
+      }
+      while (ram_bytes_ + reserved_bytes_ + request.bytes >
+             options_.ram_bytes) {
+        if (!MakeRoomLocked()) {
+          throw std::runtime_error("TP peer store RAM is full");
+        }
+      }
+    }
+    reserved_bytes_ += request.bytes;
+  }
+  struct Reservation {
+    TpPeerStore& store;
+    std::size_t bytes;
+    ~Reservation() {
+      const std::lock_guard<std::mutex> lock(store.mutex_);
+      store.reserved_bytes_ -= bytes;
+    }
+  } reservation{*this, request.bytes};
   for (;;) {
-    cache::ComponentCaptureBuffer buffer;
+    ComponentCaptureBuffer buffer;
     try {
       buffer = allocate_(request);
-    } catch (const cache::ResourceExhausted&) {
-      if (!MakeRoom()) {
+    } catch (const ResourceExhausted&) {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      if (!MakeRoomLocked()) {
         throw;
       }
       continue;
     } catch (const std::bad_alloc&) {
-      if (!MakeRoom()) {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      if (!MakeRoomLocked()) {
         throw;
       }
       continue;
@@ -142,13 +176,13 @@ void TpPeerStore::Stash(std::uint64_t key, const cache::PayloadRequest& request,
     if (entries_.contains(key)) {
       throw std::logic_error("TP stash key " + Hex(key) + " is already held");
     }
-    Entry entry{.component = request.component.value,
-                .is_private =
-                    request.category == cache::ResourceCategory::kPrivateState,
-                .rows = rows,
-                .bytes = request.bytes,
-                .ram = std::move(ram),
-                .used = ++tick_};
+    Entry entry{
+        .component = request.component.value,
+        .is_private = request.category == ResourceCategory::kPrivateState,
+        .rows = rows,
+        .bytes = request.bytes,
+        .ram = std::move(ram),
+        .used = ++tick_};
     // Notices travel on another connection and may have come first.
     if (const auto early = early_.find(key); early != early_.end()) {
       entry.released = early->second.released;
@@ -158,7 +192,50 @@ void TpPeerStore::Stash(std::uint64_t key, const cache::PayloadRequest& request,
     ram_bytes_ += request.bytes;
     entries_.emplace(key, std::move(entry));
     SettleLocked(key);
+    QueueSpillsLocked();
     return;
+  }
+}
+
+bool TpPeerStore::QueueWriteLocked(std::uint64_t key, Entry& entry) {
+  if (disk_bytes_ + pending_disk_bytes_ + entry.bytes > options_.disk_bytes) {
+    ++counters_.disk_full;
+    return false;
+  }
+  entry.writing = true;
+  pending_disk_bytes_ += entry.bytes;
+  writes_.emplace_back(key, entry.bytes);
+  wake_.notify_one();
+  return true;
+}
+
+void TpPeerStore::QueueSpillsLocked() {
+  if (options_.disk_directory.empty() || options_.ram_bytes == 0 ||
+      ram_bytes_ <= options_.ram_bytes / 2) {
+    return;
+  }
+  std::size_t unwritten = 0;
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> candidates;
+  for (const auto& [key, entry] : entries_) {
+    if (entry.ram != nullptr && !entry.on_disk && !entry.writing) {
+      unwritten += entry.bytes;
+      candidates.emplace_back(entry.used, key);
+    }
+  }
+  if (unwritten <= options_.ram_bytes / 2) {
+    return;
+  }
+  std::ranges::sort(candidates);
+  for (const auto& [used, key] : candidates) {
+    auto& entry = entries_.at(key);
+    if (!QueueWriteLocked(key, entry)) {
+      return;
+    }
+    entry.spill = true;
+    unwritten -= entry.bytes;
+    if (unwritten <= options_.ram_bytes / 2) {
+      return;
+    }
   }
 }
 
@@ -184,17 +261,17 @@ void TpPeerStore::SettleLocked(std::uint64_t key) noexcept {
     entries_.erase(found);
     return;
   }
-  // A file refers to it, or its RAM copy spilled under pool pressure.
-  const bool wants_disk = disk && (entry.files != 0 || entry.ram == nullptr);
+  // A file refers to it, or its disk copy stands in for its RAM copy.
+  const bool wants_disk =
+      disk && (entry.files != 0 || entry.ram == nullptr || entry.spill);
   if (wants_disk && !entry.on_disk) {
     if (entry.ram == nullptr) {
       entries_.erase(found);  // lost: its loads will miss
       ++counters_.dropped;
       return;
     }
-    entry.writing = true;
-    writes_.push_back(key);
-    wake_.notify_one();
+    // A full disk tier keeps the RAM copy as long as that lasts.
+    (void)QueueWriteLocked(key, entry);
     return;
   }
   if (!wants_disk && entry.on_disk) {
@@ -213,19 +290,14 @@ void TpPeerStore::UnlinkLocked(std::uint64_t key, Entry& entry) noexcept {
   entry.on_disk = false;
 }
 
-bool TpPeerStore::MakeRoom() {
-  std::unique_lock<std::mutex> lock(mutex_);
+bool TpPeerStore::MakeRoomLocked() {
   std::uint64_t victim = 0;
   std::uint64_t oldest = std::numeric_limits<std::uint64_t>::max();
   bool written = false;
-  bool writing = false;
-  // Written entries' RAM copies first, then the least recently used.
+  // Written entries' RAM copies first, then the least recently used. A copy
+  // being written is skipped: the writer still reads it.
   for (const auto& [key, entry] : entries_) {
-    if (entry.ram == nullptr) {
-      continue;
-    }
-    if (entry.writing) {
-      writing = true;
+    if (entry.ram == nullptr || entry.writing) {
       continue;
     }
     if (std::pair{!entry.on_disk, entry.used} < std::pair{!written, oldest}) {
@@ -235,46 +307,31 @@ bool TpPeerStore::MakeRoom() {
     }
   }
   if (victim == 0) {
-    if (!writing || stopping_) {
-      return false;
-    }
-    written_.wait(lock);
-    return true;
+    return false;
   }
   auto& entry = entries_.at(victim);
+  ram_bytes_ -= entry.bytes;
   if (entry.on_disk) {
-    ram_bytes_ -= entry.bytes;
     entry.ram.reset();
     ++counters_.spilled;
     return true;
   }
-  if (options_.disk_directory.empty()) {
-    ram_bytes_ -= entry.bytes;
-    entries_.erase(victim);
-    ++counters_.dropped;
-    return true;
-  }
-  entry.writing = true;
-  ++active_;
-  ++counters_.spilled;
-  auto ram = entry.ram;
-  auto header = entry;
-  lock.unlock();
-  Write(victim, std::move(ram), std::move(header), true);
+  entries_.erase(victim);
+  ++counters_.dropped;
   return true;
 }
 
 void TpPeerStore::Write(std::uint64_t key, std::shared_ptr<Ram> ram,
-                        Entry header, bool drop_ram) {
+                        Entry header) {
   // Only `ram` holds the bytes while they are written: a copy in the header
-  // (moved in by both callers) would keep the block allocated after Flush
-  // reports the write done.
+  // would keep the block allocated after Flush reports the write done.
   header.ram.reset();
   const bool written = WriteFile(key, header, ram->bytes);
   ram.reset();
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     --active_;
+    pending_disk_bytes_ -= header.bytes;
     const auto found = entries_.find(key);
     if (found == entries_.end()) {
       if (written) {
@@ -287,18 +344,16 @@ void TpPeerStore::Write(std::uint64_t key, std::shared_ptr<Ram> ram,
       if (written) {
         entry.on_disk = true;
         disk_bytes_ += entry.bytes;
-        if (drop_ram && entry.ram != nullptr) {
-          ram_bytes_ -= entry.bytes;
-          entry.ram.reset();
-        }
         SettleLocked(key);
-      } else if (entry.released || drop_ram) {
+      } else if (entry.ram == nullptr || entry.released) {
         // Nothing more to try: a later load of it misses.
         if (entry.ram != nullptr) {
           ram_bytes_ -= entry.bytes;
         }
         entries_.erase(found);
         ++counters_.dropped;
+      } else {
+        entry.spill = false;
       }
     }
   }
@@ -308,38 +363,27 @@ void TpPeerStore::Write(std::uint64_t key, std::shared_ptr<Ram> ram,
 bool TpPeerStore::WriteFile(std::uint64_t key, const Entry& entry,
                             std::span<const std::byte> bytes) const {
   const auto path = PathOf(key);
-  auto temporary = path;
-  temporary += ".tmp";
   FileHeader header{.key = key,
                     .component = entry.component,
                     .is_private = entry.is_private ? 1U : 0U,
                     .rows = entry.rows,
                     .bytes = entry.bytes,
                     .checksum = Checksum(bytes)};
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    out.write(reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
-    out.close();
-    if (!out) {
-      std::error_code ignored;
-      std::filesystem::remove(temporary, ignored);
-      Logger::Warn("tp", "event=tp_peer_store_write_failed key=" + Hex(key));
-      return false;
-    }
-  }
-  std::error_code error;
-  std::filesystem::rename(temporary, path, error);
-  if (error) {
-    std::filesystem::remove(temporary, error);
-    Logger::Warn("tp", "event=tp_peer_store_write_failed key=" + Hex(key));
+  // Flushed and renamed into place, with the directory flushed after: a
+  // crash leaves the whole entry or none of it.
+  std::string error;
+  auto file = platform::AtomicPublishedFile::Create(path, &error);
+  if (!file.valid() || !file.Write(&header, sizeof(header), &error) ||
+      !file.Write(bytes.data(), bytes.size(), &error) ||
+      !file.Commit(path, &error)) {
+    server::Logger::Warn("tp", "event=tp_peer_store_write_failed key=" +
+                                   Hex(key) + " error=\"" + error + "\"");
     return false;
   }
   return true;
 }
 
-void TpPeerStore::Load(std::uint64_t key, cache::ComponentId component,
+void TpPeerStore::Load(std::uint64_t key, ComponentId component,
                        bool is_private, std::size_t first, std::size_t end,
                        const Scratch& scratch, const Consume& consume) {
   std::shared_ptr<Ram> ram;
@@ -507,24 +551,81 @@ void TpPeerStore::Live(std::span<const TpDiskFile> files) {
     AppendIndexLocked('R', file, {});
     RemoveFileLocked(file);
   }
-  Logger::Info("tp", "event=tp_peer_store_reconciled live_files=" +
-                         std::to_string(live.size()) +
-                         " dropped_files=" + std::to_string(gone.size()) +
-                         " entries=" + std::to_string(entries_.size()));
+  server::Logger::Info("tp",
+                       "event=tp_peer_store_reconciled live_files=" +
+                           std::to_string(live.size()) +
+                           " dropped_files=" + std::to_string(gone.size()) +
+                           " entries=" + std::to_string(entries_.size()));
 }
 
 void TpPeerStore::AppendIndexLocked(char op, const TpDiskFile& file,
                                     std::span<const std::uint64_t> keys) {
-  if (index_ == nullptr) {
-    return;
-  }
-  const auto record = IndexRecord(op, file, keys);
   // A lost record costs a miss after a crash, never a wrong restore: the
   // halves carry their own checksums and rank 0 validates what it restores.
-  if (std::fwrite(record.data(), 1, record.size(), index_) != record.size() ||
-      std::fflush(index_) != 0) {
-    Logger::Warn("tp", "event=tp_peer_store_index_write_failed");
+  // A torn one would end the index at recovery and lose every later record,
+  // so a failed append is cut back, or the index rewritten whole.
+  std::string error;
+  if (index_ == platform::kInvalidFile) {
+    if (!RewriteIndexLocked(&error)) {
+      server::Logger::Warn(
+          "tp",
+          "event=tp_peer_store_index_write_failed error=\"" + error + "\"");
+    }
+    return;  // the rewrite holds every live file, this one included next
   }
+  const auto record = IndexRecord(op, file, keys);
+  std::error_code code;
+  std::size_t written = 0;
+  while (written < record.size()) {
+    const auto count = platform::Write(index_, record.data() + written,
+                                       record.size() - written, code);
+    if (count == 0) {
+      break;
+    }
+    written += count;
+  }
+  if (written == record.size() && platform::SyncFile(index_, code)) {
+    index_size_ += record.size();
+    return;
+  }
+  const std::string reason = code ? code.message() : std::string("short write");
+  if (!platform::Truncate(index_, index_size_, code)) {
+    platform::CloseFile(index_);
+    index_ = platform::kInvalidFile;
+  }
+  server::Logger::Warn(
+      "tp", "event=tp_peer_store_index_write_failed error=\"" + reason + "\"");
+}
+
+bool TpPeerStore::RewriteIndexLocked(std::string* error) {
+  const auto path = options_.disk_directory / kIndexName;
+  if (index_ != platform::kInvalidFile) {
+    platform::CloseFile(index_);
+    index_ = platform::kInvalidFile;
+  }
+  auto file = platform::AtomicPublishedFile::Create(path, error);
+  if (!file.valid()) {
+    return false;
+  }
+  std::uint64_t size = 0;
+  for (const auto& [live, keys] : files_) {
+    const auto record = IndexRecord('P', live, keys);
+    if (!file.Write(record.data(), record.size(), error)) {
+      return false;
+    }
+    size += record.size();
+  }
+  if (!file.Commit(path, error)) {
+    return false;
+  }
+  std::error_code code;
+  index_ = platform::OpenForAppend(path, code);
+  if (index_ == platform::kInvalidFile) {
+    *error = code.message();
+    return false;
+  }
+  index_size_ = size;
+  return true;
 }
 
 bool TpPeerStore::Flush(std::chrono::milliseconds timeout) {
@@ -546,23 +647,25 @@ void TpPeerStore::Writer() {
       if (writes_.empty()) {
         return;
       }
-      key = writes_.front();
+      const auto [next, bytes] = writes_.front();
       writes_.pop_front();
+      key = next;
       const auto found = entries_.find(key);
-      if (found == entries_.end()) {
-        continue;
-      }
-      if (found->second.ram == nullptr) {
-        found->second.writing = false;
-        SettleLocked(key);
+      if (found == entries_.end() || found->second.ram == nullptr) {
+        pending_disk_bytes_ -= bytes;
+        if (found != entries_.end()) {
+          found->second.writing = false;
+          SettleLocked(key);
+        }
         written_.notify_all();
         continue;
       }
       ram = found->second.ram;
       header = found->second;
+      header.bytes = bytes;
       ++active_;
     }
-    Write(key, std::move(ram), std::move(header), false);
+    Write(key, std::move(ram), std::move(header));
   }
 }
 
@@ -760,43 +863,36 @@ void TpPeerStore::Recover() {
     }
   }
   std::ranges::sort(found, {}, &Found::time);
+  // A smaller disk bound than the last run's: the oldest halves go.
+  std::uint64_t total = 0;
+  for (const auto& item : found) {
+    total += item.entry.bytes;
+  }
+  std::size_t over = 0;
+  while (over < found.size() && total > options_.disk_bytes) {
+    total -= found[over].entry.bytes;
+    std::filesystem::remove(PathOf(found[over].key), error);
+    ++over;
+  }
+  discarded += over;
+  found.erase(found.begin(), found.begin() + static_cast<std::ptrdiff_t>(over));
   for (auto& item : found) {
     item.entry.used = ++tick_;
     disk_bytes_ += item.entry.bytes;
     entries_.emplace(item.key, std::move(item.entry));
   }
   // Rewrite the index whole, then append to it.
-  auto temporary = index_path;
-  temporary += ".tmp";
-  {
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    for (const auto& [file, keys] : files_) {
-      const auto record = IndexRecord('P', file, keys);
-      out.write(reinterpret_cast<const char*>(record.data()),
-                static_cast<std::streamsize>(record.size()));
-    }
-    out.close();
-    if (!out) {
-      throw std::runtime_error("cannot write TP peer store index " +
-                               temporary.string());
-    }
-  }
-  std::filesystem::rename(temporary, index_path, error);
-  if (error) {
+  std::string index_error;
+  if (!RewriteIndexLocked(&index_error)) {
     throw std::runtime_error("cannot write TP peer store index " +
-                             index_path.string() + ": " + error.message());
+                             index_path.string() + ": " + index_error);
   }
-  index_ = std::fopen(index_path.c_str(), "ab");
-  if (index_ == nullptr) {
-    throw std::runtime_error("cannot open TP peer store index " +
-                             index_path.string());
-  }
-  Logger::Info("tp", "event=tp_peer_store_recovered entries=" +
-                         std::to_string(entries_.size()) +
-                         " bytes=" + std::to_string(disk_bytes_) +
-                         " files=" + std::to_string(files_.size()) +
-                         " records=" + std::to_string(records) +
-                         " discarded=" + std::to_string(discarded));
+  server::Logger::Info("tp", "event=tp_peer_store_recovered entries=" +
+                                 std::to_string(entries_.size()) +
+                                 " bytes=" + std::to_string(disk_bytes_) +
+                                 " files=" + std::to_string(files_.size()) +
+                                 " records=" + std::to_string(records) +
+                                 " discarded=" + std::to_string(discarded));
 }
 
 TpPeerStore::Stats TpPeerStore::Snapshot() const {
@@ -816,4 +912,4 @@ TpPeerStore::Stats TpPeerStore::Snapshot() const {
   return stats;
 }
 
-}  // namespace gufo::server
+}  // namespace gufo::cache

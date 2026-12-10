@@ -1,12 +1,11 @@
-#ifndef GUFO_SERVER_TP_PEER_STORE_HPP_
-#define GUFO_SERVER_TP_PEER_STORE_HPP_
+#ifndef GUFO_CACHE_TP_PEER_STORE_HPP_
+#define GUFO_CACHE_TP_PEER_STORE_HPP_
 
 #include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -19,20 +18,27 @@
 #include <utility>
 #include <vector>
 
+#include "src/platform/os/mapped_file.hpp"
 #include "src/runtime/cache/component_resources.hpp"
 #include "src/runtime/cache/disk.hpp"
 
-namespace gufo::server {
+namespace gufo::cache {
 
 struct TpPeerStoreOptions {
-  /// Rank 1's pinned backing for checkpoint halves rank 0's cache still holds:
-  /// at most this much, and with `automatic_ram` no more than the runner's
-  /// measured snapshot capacity, as rank 0's cache sizes its own RAM.
+  /// Rank 1's pinned backing for checkpoint halves rank 0's cache still holds.
+  /// The store keeps its RAM copies within this many bytes; zero leaves the
+  /// bound to the allocator alone. The runner that commits the backing sizes
+  /// it: with `automatic_ram`, no more than its measured snapshot capacity,
+  /// as rank 0's cache sizes its own RAM.
   std::size_t ram_bytes{0};
   bool automatic_ram{false};
   /// Empty keeps no disk tier: halves live only while rank 0 holds them in
   /// RAM, and rank 0's disk entries cannot be restored on rank 1.
   std::filesystem::path disk_directory;
+  /// Required with a disk tier: the store's files stay within this many
+  /// bytes, as rank 0's disk tier does. A half that does not fit is not
+  /// written, and a load of it misses.
+  std::uint64_t disk_bytes{0};
 };
 
 /// One of rank 0's disk-tier files: whether it is a private file, and its id.
@@ -53,14 +59,18 @@ using TpDiskFile = std::pair<bool, std::array<std::uint8_t, 16>>;
 /// it no longer has. The tier therefore needs no eviction policy of its own.
 ///
 /// Notices travel apart from stashes, so one may arrive before its stash; it
-/// applies once the stash does. When the pool is exhausted, the least recently
-/// used RAM copies of written entries go first, then other entries spill to
-/// disk (or, without a disk tier, are dropped). A load of a key the store no
-/// longer has fails, and rank 0's cache then drops its own copy and computes
-/// the state again, so a lost half costs time, never correctness.
+/// applies once the stash does. A stash never waits for the disk: once
+/// unwritten RAM copies pass half of `ram_bytes`, the writer copies the least
+/// recently used ones to disk ahead of need, and when RAM is full the least
+/// recently used written copy gives up its RAM, or, if none is written, the
+/// least recently used entry is dropped. A load of a key the store no longer
+/// has fails, and rank 0's cache then drops its own copy and computes the
+/// state again, so a lost half costs time, never correctness.
 ///
-/// Thread safe. Disk writes run on one background thread; destruction
-/// finishes the writes already queued.
+/// Entry files are flushed and published whole; each index record is
+/// flushed, and one that fails to write is cut back, so a crash loses at most
+/// the last record. Thread safe. Disk writes run on one background thread;
+/// destruction finishes the writes already queued.
 class TpPeerStore final {
 public:
   using Allocate = std::function<cache::ComponentCaptureBuffer(
@@ -111,6 +121,8 @@ public:
   struct Stats {
     std::size_t ram_entries{0}, ram_bytes{0}, disk_entries{0}, disk_bytes{0};
     std::size_t files{0}, spilled{0}, dropped{0}, missed{0};
+    /// Halves not written because the disk tier was full.
+    std::size_t disk_full{0};
   };
   [[nodiscard]] Stats Snapshot() const;
 
@@ -128,6 +140,9 @@ private:
     std::shared_ptr<Ram> ram;
     bool on_disk{false};
     bool writing{false};
+    /// Written ahead of RAM pressure: the disk copy stands in for the RAM
+    /// copy once that goes.
+    bool spill{false};
     /// Rank 0 dropped its RAM copy.
     bool released{false};
     /// Rank 0's published files referring to the key.
@@ -141,12 +156,17 @@ private:
   };
 
   [[nodiscard]] std::filesystem::path PathOf(std::uint64_t key) const;
-  /// Frees the least recently used RAM copy; false when there is none.
-  [[nodiscard]] bool MakeRoom();
-  /// Writes an entry to disk on the caller's thread, which counted itself in
+  /// Frees the least recently used RAM copy without touching the disk;
+  /// false when there is none.
+  [[nodiscard]] bool MakeRoomLocked();
+  /// Queues writes of the least recently used unwritten RAM copies once they
+  /// pass half of the RAM bound, so MakeRoomLocked finds written ones.
+  void QueueSpillsLocked();
+  /// Queues `key`'s write if the disk tier has room for it.
+  [[nodiscard]] bool QueueWriteLocked(std::uint64_t key, Entry& entry);
+  /// Writes an entry to disk on the writer thread, which counted itself in
   /// `active_`, then settles what the entry still needs.
-  void Write(std::uint64_t key, std::shared_ptr<Ram> ram, Entry header,
-             bool drop_ram);
+  void Write(std::uint64_t key, std::shared_ptr<Ram> ram, Entry header);
   [[nodiscard]] bool WriteFile(std::uint64_t key, const Entry& entry,
                                std::span<const std::byte> bytes) const;
   /// Brings an entry in line with its references and RAM copy: queues the
@@ -157,6 +177,8 @@ private:
   void RemoveFileLocked(const TpDiskFile& file);
   void AppendIndexLocked(char op, const TpDiskFile& file,
                          std::span<const std::uint64_t> keys);
+  /// Replaces the index with one record per live file and reopens it.
+  [[nodiscard]] bool RewriteIndexLocked(std::string* error);
   [[nodiscard]] Early& EarlyLocked(std::uint64_t key);
   void Recover();
   void Writer();
@@ -176,24 +198,31 @@ private:
   /// Rank 0's published files that refer to keys, and those keys.
   std::unordered_map<TpDiskFile, std::vector<std::uint64_t>, TpDiskFileHash>
       files_;
-  /// Appended file records; rewritten whole at startup.
-  std::FILE* index_{nullptr};
+  /// Appended file records; rewritten whole at startup and after a record
+  /// that could not be cut back.
+  platform::PlatformFile index_{platform::kInvalidFile};
+  std::uint64_t index_size_{0};
   std::unordered_map<std::uint64_t, Early> early_;
   std::deque<std::uint64_t> early_order_;
   static constexpr std::size_t kEarly = 1U << 16;
   std::uint64_t tick_{0};
   std::size_t ram_bytes_{0};
+  /// Bytes of stashes between their admission and their insertion.
+  std::size_t reserved_bytes_{0};
   std::size_t disk_bytes_{0};
+  /// Bytes of queued and running writes.
+  std::size_t pending_disk_bytes_{0};
   Stats counters_;
   std::condition_variable wake_;
   std::condition_variable written_;
-  std::deque<std::uint64_t> writes_;
+  /// Queued writes: key and bytes.
+  std::deque<std::pair<std::uint64_t, std::size_t>> writes_;
   /// Writes in progress, on the writer or a stash's thread.
   std::size_t active_{0};
   bool stopping_{false};
   std::thread writer_;
 };
 
-}  // namespace gufo::server
+}  // namespace gufo::cache
 
-#endif  // GUFO_SERVER_TP_PEER_STORE_HPP_
+#endif  // GUFO_CACHE_TP_PEER_STORE_HPP_
