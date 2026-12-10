@@ -660,6 +660,45 @@ fn before_a_reopened_span_only_the_last_envelope_is_framing() {
     }
 }
 
+#[test]
+fn streamed_content_spans_follow_decoded_offsets_across_pieces() {
+    use crate::events::Span;
+    let config = config(Initial::Content, ToolChoice::Auto, false);
+    let mut stream = Stream::new(config);
+    let expected = "a€b�c�".as_bytes();
+    let mut offset = 0;
+    let mut sink = |event: Event<'_>| {
+        if let Event::ContentDelta { text, spans } = event {
+            assert_eq!(spans, &[Span { begin: offset, size: text.len() }]);
+            assert_eq!(&expected[offset..offset + text.len()], text);
+            offset += text.len();
+        }
+        true
+    };
+    for bytes in [b"a\xe2".as_slice(), b"\x82", b"\xacb\xf0", b"c", b"\xe2"] {
+        stream.feed(bytes, &mut Stub, &mut sink).unwrap();
+    }
+    stream.finish(false, false, &mut Stub, &mut sink).unwrap();
+    assert_eq!(offset, expected.len());
+}
+
+#[test]
+fn a_long_closing_fence_keeps_its_provisional_hold() {
+    use crate::stream::filter::Filter;
+    let config = config(Initial::Content, ToolChoice::Auto, false);
+    let mut filter = Filter::new(&config);
+    let mut sink = |_: Event<'_>| true;
+    filter.push(b"```js\na<b;\n```", false, &config, &mut sink).unwrap();
+    // Move the possible tag out of the suffix a split marker could occupy.
+    filter.push(&[b'`'; 64], false, &config, &mut sink).unwrap();
+    let passes = filter.passes();
+    for _ in 0..8 {
+        filter.push(&[b'`'; 64], false, &config, &mut sink).unwrap();
+    }
+    assert_eq!(filter.passes(), passes);
+    filter.push(b"\n", true, &config, &mut sink).unwrap();
+}
+
 // Spaces or tabs after a closing fence keep its span undecided. They wait
 // with it without another pass over the held span, which would cost its
 // length once per piece; the next other byte decides, as in one piece. That
