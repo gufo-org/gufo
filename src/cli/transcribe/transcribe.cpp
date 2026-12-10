@@ -85,7 +85,7 @@ int RunLiveTranscription(ext::AsrRunner& runtime,
                          const std::string& format) {
   std::string error;
   server::AudioBuffer decoded;
-  if (!server::DecodeWav(wav, &decoded, &error)) {
+  if (!server::DecodeTranscriptionAudio(wav, {}, &decoded, &error)) {
     std::cerr << "Error: " << error << '\n';
     return 1;
   }
