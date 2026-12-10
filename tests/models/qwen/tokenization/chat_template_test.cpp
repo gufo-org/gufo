@@ -597,6 +597,15 @@ void TestToolReplayArgumentsAreContent() {
     const auto rendered = gufo::tokenization::QwenChatTemplate::Render(
         messages, {}, opts, &err, nullptr, nullptr, &spans);
     Expect(rendered.has_value(), "Tool replay renders: " + err);
+    for (const std::string_view name : {"write", "content"}) {
+      const auto offset = rendered->find(name, rendered->find("<tool_call>"));
+      Expect(std::ranges::any_of(spans,
+                                 [&](const auto& span) {
+                                   return span.offset == offset &&
+                                          span.size == name.size();
+                                 }),
+             "replayed function and parameter names are content");
+    }
     const auto argument_offset = rendered->find(value);
     const auto result_offset =
         rendered->find(value, argument_offset + value.size());
