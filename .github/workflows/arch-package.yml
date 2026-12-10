@@ -20,7 +20,11 @@ concurrency:
 jobs:
   aur:
     name: Arch Linux package
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--') }}
+    # Release Please pushes its branch here; a fork can pick any branch name.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (startsWith(github.head_ref, 'release-please--') &&
+           github.event.pull_request.head.repo.full_name == github.repository) }}
     uses: gufo-org/toolboxes/.github/workflows/aur_build.yml@main
     with:
       gufo-ref: ${{ github.event.pull_request.head.sha || github.sha }}
