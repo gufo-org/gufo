@@ -17,6 +17,7 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/continuation_types.hpp"
+#include "src/serving/text/device_identity.hpp"
 #include "src/serving/text/text_publication_wait.hpp"
 
 namespace gufo::server {

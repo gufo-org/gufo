@@ -547,6 +547,7 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 # side of the boundary, while models reach execution through gufo_ext_runtime.
 add_library(gufo_serving STATIC
   src/serving/text/component_text_cache.cpp
+  src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
   src/serving/text/text_model_runner.cpp
   src/serving/text/text_generation_scheduler.cpp

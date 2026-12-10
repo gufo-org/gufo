@@ -716,7 +716,7 @@ struct ComponentTextCache::Impl {
         }()),
         resources(this->runner->CreateComponentCacheResourcesForSessions(
             ledger, ram, count)),
-        identity(resources->adapter->CompatibilityIdentity()),
+        identity(OnThisDevice(*resources->adapter)),
         index(ledger),
         retention(ledger, index, &events),
         ram_enabled(ram_on) {

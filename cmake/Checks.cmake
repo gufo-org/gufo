@@ -5,6 +5,7 @@ set(gufo_pr_targets
   cache_adapter_lifecycle_test
   cache_transfer_pool_test
   cache_ledger_test
+  cache_device_arch_test
   cache_checkpoint_test
   cache_prefix_index_test
   cache_slot_test
