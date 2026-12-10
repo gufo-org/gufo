@@ -293,11 +293,9 @@ public:
   /// this file, or empty when every tensor is sized.
   [[nodiscard]] std::string UnsizedTensorError() const;
 
-  /// Names the weight format this file was produced in, for benchmark and
-  /// diagnostic output. Prefers the `general.file_type` the quantizer recorded
-  /// (llama.cpp's ftype, so the label matches `llama-bench` on the same
-  /// artifact) and otherwise falls back to whichever tensor type holds the most
-  /// bytes. Never empty.
+  /// Labels the type holding the most tensor elements. Appends " mixed"
+  /// below an 80% share and returns "unknown" when there are no tensor
+  /// elements. general.file_type can be stale on requantized models.
   [[nodiscard]] std::string GetQuantizationLabel() const;
 
   /// Inspects presence of MTP speculative tensors
