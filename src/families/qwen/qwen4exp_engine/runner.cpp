@@ -829,6 +829,12 @@ public:
 
   [[nodiscard]] TextRunnerNgramRows NgramRows(
       const TextRunnerState& state) const override {
+    if (model_->NgramResident()) {
+      // A resident table serves every gather from memory, so the per-request
+      // accounting would only report memory hits; leave it out of the
+      // request metrics.
+      return {};
+    }
     const auto totals = RequireQwen4expState(state).session().NgramRowTotals();
     return {totals.rows, totals.dedup_rows, totals.cache_hits,
             totals.disk_reads};

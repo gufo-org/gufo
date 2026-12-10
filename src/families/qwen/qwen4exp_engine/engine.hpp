@@ -165,6 +165,10 @@ public:
   [[nodiscard]] std::uint32_t DecodeConcurrency() const noexcept {
     return options_.decode_concurrency;
   }
+  /// Whether the n-gram table was loaded fully into host memory at load.
+  [[nodiscard]] bool NgramResident() const noexcept {
+    return options_.ngram_resident;
+  }
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.
