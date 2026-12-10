@@ -610,6 +610,10 @@ void TestReasoningDelimitersFollowTheRunner() {
   Expect(opened && !opened->opener &&
              opened->prompt == std::vector<TextRunnerToken>{2},
          "a prompt-opened budget counts the prompt's open block");
+  const std::vector<TextRunnerToken> history{7, 2, 8, 1};
+  const auto closed = budget_runner.BuildReasoningBudget(4, history);
+  Expect(closed && closed->prompt.empty(),
+         "a closed history block consumes no budget");
 }
 
 void TestResourceClaimsAreValidatedBeforeAllocation() {
