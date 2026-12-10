@@ -459,6 +459,7 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
     }
 
     let run = |request: Request| {
+        host.print_banner(&[]);
         let (code, print_usage) = host.run_server(registry, &request);
         if print_usage {
             print_help(host, subcommand);
