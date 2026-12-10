@@ -1447,37 +1447,65 @@ void CheckChainedPasses() {
 }  // namespace
 
 int main() {
-  try {
-    // Short batches cover every rollback prefix and the no-snapshot case.
-    // Longer batches exercise full and ragged recurrence windows.
-    for (std::uint32_t n : {1u, 8u, 37u, 99u}) {
-      std::cout << "n=" << n << '\n';
-      if (RunCase(n) != 0) {
-        return 1;
+  // Every check runs and reports, so one run shows all gaps (the chunked
+  // prompt route moved several checks from bytes to tolerances).
+  int failed = 0;
+  const auto check = [&](const std::string& name, const auto& fn) {
+    try {
+      if (fn() != 0) {
+        std::cerr << "FAILED " << name << '\n';
+        ++failed;
       }
+    } catch (const std::exception& error) {
+      std::cerr << "FAILED " << name << ": " << error.what() << '\n';
+      ++failed;
     }
-    if (RunCase(1, true) != 0 || RunCase(8, true) != 0)
-      return 1;
-    for (std::uint32_t n = 1; n <= 8; ++n) {
+  };
+  // Short batches cover every rollback prefix and the no-snapshot case.
+  // Longer batches exercise full and ragged recurrence windows.
+  for (std::uint32_t n : {1u, 8u, 37u, 99u}) {
+    std::cout << "n=" << n << '\n';
+    check("RunCase n=" + std::to_string(n), [&] { return RunCase(n); });
+  }
+  check("RunCase n=1 snapshots", [] { return RunCase(1, true); });
+  check("RunCase n=8 snapshots", [] { return RunCase(8, true); });
+  for (std::uint32_t n = 1; n <= 8; ++n)
+    check("CheckFusedDecode n=" + std::to_string(n), [&] {
       CheckFusedDecode(n, false);
       CheckFusedDecode(n, true);
-    }
-    // Every kept prefix of a full verification, before a one-row pass and
-    // before another full verification, fused and separate.
-    for (const bool fused : {true, false})
-      for (std::uint32_t keep = 1; keep < 8; ++keep)
-        for (std::uint32_t second : {1u, 3u, 8u})
-          CheckPendingRollback(8, keep, second, fused);
+      return 0;
+    });
+  // Every kept prefix of a full verification, before a one-row pass and
+  // before another full verification, fused and separate.
+  for (const bool fused : {true, false})
+    for (std::uint32_t keep = 1; keep < 8; ++keep)
+      for (std::uint32_t second : {1u, 3u, 8u})
+        check("CheckPendingRollback keep=" + std::to_string(keep) + " second=" +
+                  std::to_string(second) + (fused ? " fused" : " separate"),
+              [&] {
+                CheckPendingRollback(8, keep, second, fused);
+                return 0;
+              });
+  check("CheckPendingRollback 3/2/2", [] {
     CheckPendingRollback(3, 2, 2, true);
+    return 0;
+  });
+  check("CheckChainedPasses", [] {
     CheckChainedPasses();
-    for (const auto mode :
-         {SplitOutput::kF32, SplitOutput::kHalf, SplitOutput::kQ8})
+    return 0;
+  });
+  for (const auto mode :
+       {SplitOutput::kF32, SplitOutput::kHalf, SplitOutput::kQ8})
+    check("CheckSplitPasses 99", [&] {
       CheckSplitPasses(99, mode, {1U, 7U, 8U, 9U, 40U});
-    // Several hundred windows; prefixes end at every position of a window.
+      return 0;
+    });
+  // Several hundred windows; prefixes end at every position of a window.
+  check("CheckSplitPasses 1031", [] {
     CheckSplitPasses(1031, SplitOutput::kHalf, {1U, 2U, 3U, 4U, 5U, 515U});
     return 0;
-  } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
-    return 1;
-  }
+  });
+  std::cout << (failed == 0 ? "all GDN checks passed\n"
+                            : std::to_string(failed) + " GDN checks failed\n");
+  return failed == 0 ? 0 : 1;
 }
