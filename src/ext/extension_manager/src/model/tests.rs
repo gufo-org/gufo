@@ -94,6 +94,23 @@ fn parse_one(text: &str) -> crate::error::Result<Vec<catalog::Model>> {
 fn catalog_validation_messages() {
     let good = builtin("e", "m", &[("a.bin", 1, 3)]);
     assert_eq!(parse_one(&good).unwrap()[0].components[0].files[0].size, 3);
+    for (token, expected) in [
+        ("9007199254740993", Some(9007199254740993)),
+        ("18446744073709551615", Some(u64::MAX)),
+        ("18446744073709551616", None),
+        ("9007199254740993.1", None),
+        ("3.0000000000000001", None),
+        ("184467440737095516150e-1", Some(u64::MAX)),
+        ("0.3e1", Some(3)),
+        ("-0.00", Some(0)),
+    ] {
+        let input = good.replace(r#""size":3"#, &format!(r#""size":{token}"#));
+        assert_eq!(
+            parse_one(&input).ok().map(|m| m[0].components[0].files[0].size),
+            expected,
+            "{token}"
+        );
+    }
     for (from, to, expected) in [
         (r#""id":"m""#, r#""id":"M""#, "invalid model id 'M'"),
         (r#""id":"m""#, r#""id":"a..b""#, "invalid model id 'a..b'"),
@@ -345,7 +362,10 @@ fn store_round_trip_and_checks() {
     let text = std::fs::read_to_string(store.join("installed.json")).unwrap();
     assert!(text.starts_with(r#"{"schema":1,"models":[{"id":"m","extension":"","extension_version":"","source":"o/m","components":[{"role":"weights","option":"--model","repo":"","revision":"","entry":"a/b","files":[{"path":"a/b","size":1,"#));
     assert!(text.ends_with("}\n"));
-    assert_eq!(store::read(&store).unwrap(), [model, installed_model("n", &[])]);
+    assert_eq!(store::read(&store).unwrap(), [model.clone(), installed_model("n", &[])]);
+    model.components[0].files[0].size = u64::MAX - 2;
+    store::write(&store, &[model.clone()]).unwrap();
+    assert_eq!(store::read(&store).unwrap(), [model]);
     let path = store.join("installed.json");
     for (text, expected) in [
         (r#"{"schema":2}"#, ": unsupported schema"),
