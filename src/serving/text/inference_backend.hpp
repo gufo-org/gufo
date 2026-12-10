@@ -83,8 +83,10 @@ public:
   /// claims. Returns false and sets *error on failure.
   /// `enable_yarn` opts Flash-Next into YaRN, required for (and only accepted
   /// with) a `max_context` above its native context; each session scales only
-  /// past the native context. `prepare_runner_options` runs after the
-  /// provider is selected. `on_progress`, when set, receives the stages.
+  /// past the native context. `ngram_resident` loads the model's n-gram table
+  /// fully into host memory at load instead of reading rows on demand.
+  /// `prepare_runner_options` runs after the provider is selected.
+  /// `on_progress`, when set, receives the stages.
   bool load(const std::string& model_path, std::string* error,
             std::uint32_t max_context = 0, std::size_t session_count = 1,
             TextSchedulerPolicy scheduler_policy = {},
@@ -92,7 +94,7 @@ public:
             const TextDiskCacheConfig& disk_cache_config = {},
             const std::string& vision_model_path = {},
             TextRunnerRamCacheOptions ram_cache_config = {},
-            bool enable_yarn = false,
+            bool enable_yarn = false, bool ngram_resident = false,
             const PrepareRunnerOptions& prepare_runner_options = {},
             const LoadProgress& on_progress = {});
 

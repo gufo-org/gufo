@@ -134,7 +134,8 @@ NgramTable::~NgramTable() {
 
 std::unique_ptr<NgramTable> NgramTable::Open(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
-    std::uint32_t row_dim, core::GgmlType type, std::string* error_msg) {
+    std::uint32_t row_dim, core::GgmlType type, std::string* error_msg,
+    bool resident) {
   const bool blocked =
       type == core::GgmlType::kIQ4_NL || type == core::GgmlType::kQ8_0;
   const std::size_t block = blocked ? 32 : 1;
@@ -149,39 +150,43 @@ std::unique_ptr<NgramTable> NgramTable::Open(
     return nullptr;
   }
   return OpenRows(file, file_offset, rows, row_dim,
-                  row_dim / block * block_bytes, type, error_msg);
+                  row_dim / block * block_bytes, type, {}, {}, resident,
+                  error_msg);
 }
 
 std::unique_ptr<NgramTable> NgramTable::OpenEncoded(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
     std::uint32_t row_dim, std::size_t row_bytes, NgramRowDecoder decode,
-    std::string* error_msg, NgramRowReader read_row) {
-  if (!decode || row_dim == 0 || row_bytes == 0 || row_bytes > kCacheBytes) {
+    std::string* error_msg, NgramRowReader read_row, bool resident) {
+  if (!decode || row_dim == 0 || row_bytes == 0 ||
+      (!resident && row_bytes > kCacheBytes)) {
     if (error_msg != nullptr) {
       *error_msg = "unsupported encoded n-gram table";
     }
     return nullptr;
   }
-  auto t = OpenRows(file, file_offset, rows, row_dim, row_bytes,
-                    core::GgmlType::kI32, error_msg);
-  if (t != nullptr) {
-    t->decode_ = std::move(decode);
-    t->read_row_ = std::move(read_row);
-  }
-  return t;
+  return OpenRows(file, file_offset, rows, row_dim, row_bytes,
+                  core::GgmlType::kI32, std::move(decode), std::move(read_row),
+                  resident, error_msg);
 }
 
 std::unique_ptr<NgramTable> NgramTable::OpenRows(
     platform::PlatformFile file, std::uint64_t file_offset, std::uint64_t rows,
     std::uint32_t row_dim, std::size_t row_bytes, core::GgmlType type,
+    NgramRowDecoder decode, NgramRowReader read_row, bool resident,
     std::string* error_msg) {
   std::unique_ptr<NgramTable> t(new NgramTable());
   t->type_ = type;
   t->row_dim_ = row_dim;
   t->row_bytes_ = row_bytes;
-  t->cache_count_ = std::bit_floor(kCacheBytes / t->row_bytes_);
-  t->cache_entries_ = std::make_unique<CacheEntry[]>(t->cache_count_);
-  t->cache_rows_.resize(t->cache_count_ * t->row_bytes_);
+  // Set before the resident load, which reads split rows through read_row.
+  t->decode_ = std::move(decode);
+  t->read_row_ = std::move(read_row);
+  if (!resident) {
+    t->cache_count_ = std::bit_floor(kCacheBytes / t->row_bytes_);
+    t->cache_entries_ = std::make_unique<CacheEntry[]>(t->cache_count_);
+    t->cache_rows_.resize(t->cache_count_ * t->row_bytes_);
+  }
   t->rows_ = rows;
   t->base_offset_ = file_offset;
   // Rows read through the OS cache, so rows earlier prompts read cost no
@@ -200,6 +205,17 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
   for (std::size_t i = 0; i < kWorkers; ++i) {
     t->workers_.emplace_back([raw = t.get()] { raw->Worker(); });
   }
+  if (resident) {
+    // Every later gather decodes from memory; the table needs no handle,
+    // no row cache and no device warm-up.
+    if (!t->LoadResidentRows(error_msg)) {
+      return nullptr;
+    }
+    platform::CloseFile(t->file_);
+    t->file_ = platform::kInvalidFile;
+    t->resident_ = true;
+    return t;
+  }
   // Only a direct-I/O handle (Linux) has a device wake-up for KeepWarm to
   // hide; elsewhere rows keep their cached reads and no warmer runs.
   bool direct = false;
@@ -212,6 +228,48 @@ std::unique_ptr<NgramTable> NgramTable::OpenRows(
     t->warmer_ = std::thread([raw = t.get()] { raw->KeepWarm(); });
   }
   return t;
+}
+
+bool NgramTable::LoadResidentRows(std::string* error_msg) {
+  const auto fail = [error_msg]() {
+    if (error_msg != nullptr) {
+      *error_msg = "cannot load the n-gram table into memory";
+    }
+    return false;
+  };
+  if (rows_ > std::numeric_limits<std::size_t>::max() / row_bytes_) {
+    return fail();
+  }
+  const std::size_t total = static_cast<std::size_t>(rows_) * row_bytes_;
+  resident_rows_.resize(total);
+  if (read_row_) {
+    // Rows split or sharded across the file: fetch each through the
+    // source's own reader.
+    for (std::uint64_t row = 0; row < rows_; ++row) {
+      if (!read_row_(file_, static_cast<std::uint32_t>(row),
+                     resident_rows_.data() +
+                         static_cast<std::size_t>(row) * row_bytes_,
+                     row_bytes_)) {
+        return fail();
+      }
+    }
+  } else {
+    std::size_t got = 0;
+    std::error_code ec;
+    while (got < total) {
+      const std::size_t n =
+          platform::ReadAt(file_, base_offset_ + got,
+                           resident_rows_.data() + got, total - got, ec);
+      if (n == 0 && ec == std::errc::interrupted) {
+        continue;
+      }
+      if (n == 0) {
+        return fail();
+      }
+      got += n;
+    }
+  }
+  return true;
 }
 
 void NgramTable::DecodeRow(const std::uint8_t* src, float* dst,
@@ -242,6 +300,15 @@ void NgramTable::DecodeRow(const std::uint8_t* src, float* dst,
 }
 
 bool NgramTable::ReadCached(std::uint32_t row, float* dst) {
+  if (resident_) {
+    if (row >= rows_) {
+      return false;
+    }
+    DecodeRow(
+        resident_rows_.data() + static_cast<std::size_t>(row) * row_bytes_, dst,
+        row);
+    return true;
+  }
   if (cache_count_ == 0) {
     return false;
   }

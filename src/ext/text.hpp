@@ -894,6 +894,10 @@ struct TextRunnerOptions {
   TextDiskCacheConfig disk_cache{};
   TextRunnerRamCacheOptions ram_cache{};
   bool enable_yarn{false};
+  /// Load the model's n-gram table (when it has one) fully into host memory
+  /// at load, instead of reading its rows from disk on demand. Providers
+  /// without an n-gram table ignore it.
+  bool ngram_resident{false};
   /// Explicit command-line values of the options the selected provider
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.

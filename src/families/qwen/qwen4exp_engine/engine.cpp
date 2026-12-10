@@ -209,7 +209,8 @@ std::shared_ptr<Model> Model::Load(
     m->think_end_token_ = *think_end;
   }
   if (c.ple_layer >= 0) {
-    m->ngram_ = m->source_->Ngram(*m->weights_, error_msg);
+    m->ngram_ =
+        m->source_->Ngram(*m->weights_, options.ngram_resident, error_msg);
     if (!m->ngram_) {
       return nullptr;
     }

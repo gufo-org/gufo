@@ -74,6 +74,7 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
       Strings(options.served_model_names, options.served_model_name_count);
   Set(options.max_context, &text.max_context);
   text.enable_yarn = options.enable_yarn;
+  text.ngram_resident = options.ngram_resident;
   Set(options.max_tokens, &text.max_tokens);
   SetSampling(options.sampling, &text.sampling, &text.sampling_supplied);
   Set(options.reasoning_mode, &text.reasoning_mode);

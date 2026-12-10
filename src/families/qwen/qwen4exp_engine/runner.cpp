@@ -940,6 +940,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .dflash_model_path =
               use_dflash ? options.speculative.draft_model_path : std::string{},
           .vision_model_path = options.vision_model_path,
+          .ngram_resident = options.ngram_resident,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
           .rope_scaling = rope_scaling,

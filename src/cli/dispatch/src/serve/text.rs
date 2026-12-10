@@ -22,6 +22,8 @@ pub struct GufoCliServeLlm {
     pub served_model_name_count: usize,
     pub max_context: GufoCliUnsigned,
     pub enable_yarn: bool,
+    /// `--ngram-resident`.
+    pub ngram_resident: bool,
     pub max_tokens: GufoCliSigned,
     pub sampling: GufoCliSampling,
     /// `--think`.
@@ -66,6 +68,7 @@ pub(crate) struct Config {
     pub served_model_names: Vec<Vec<u8>>,
     pub max_context: Option<u64>,
     pub enable_yarn: bool,
+    pub ngram_resident: bool,
     pub max_tokens: Option<i64>,
     pub sampling: Sampling,
     pub reasoning_mode: Option<Vec<u8>>,
@@ -113,6 +116,7 @@ impl Config {
             served_model_name_count: names.len(),
             max_context: unsigned(self.max_context),
             enable_yarn: self.enable_yarn,
+            ngram_resident: self.ngram_resident,
             max_tokens: signed(self.max_tokens),
             sampling: self.sampling.ffi(),
             reasoning_mode: string(&self.reasoning_mode),
@@ -158,6 +162,7 @@ pub(crate) struct Options {
     names: usize,
     context: usize,
     enable_yarn: usize,
+    ngram_resident: usize,
     max_tokens: usize,
     sampling: SamplingOptions,
     think: usize,
@@ -239,6 +244,16 @@ impl Command for Options {
             b"",
             b"Flash-Next: YaRN for --context above the native 262144; each session stays \
 native until it holds more than 262144 tokens",
+            b"Model",
+            Kind::Flag,
+        );
+        let ngram_resident = add(
+            b"",
+            b"--ngram-resident",
+            b"",
+            b"Load the whole PLE n-gram table into RAM at startup instead of \
+reading its rows from disk on demand (default: on-demand reads through the \
+OS cache)",
             b"Model",
             Kind::Flag,
         );
@@ -444,6 +459,7 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             names,
             context,
             enable_yarn,
+            ngram_resident,
             max_tokens,
             sampling,
             think,
@@ -497,6 +513,7 @@ impl Options {
             served_model_names: names,
             max_context: parsed.unsigned(self.context),
             enable_yarn: parsed.flag(self.enable_yarn),
+            ngram_resident: parsed.flag(self.ngram_resident),
             max_tokens: parsed.int64(self.max_tokens),
             sampling: self.sampling.values(parsed),
             reasoning_mode: parsed.bytes(self.think),
