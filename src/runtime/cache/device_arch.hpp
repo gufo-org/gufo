@@ -21,10 +21,13 @@ namespace gufo::cache {
 // but not the device, and gfx1150 and gfx1151 share an instruction set but not
 // a CU count or memory subsystem: nothing guarantees bit-identical accumulation
 // across the two, so a snapshot written on one must never restore on the
-// other.
+// other. gfx1151 keeps the bare adapter identity: builds before this line
+// existed targeted only gfx1151, so their checkpoints keep restoring there.
 [[nodiscard]] inline Identity WithDeviceArch(Identity identity,
                                              std::string_view device_arch) {
   const std::string_view arch = DeviceArchLabel(device_arch);
+  if (arch == "gfx1151")
+    return identity;
   constexpr std::string_view kKey = "device_arch=";
   identity.reserve(identity.size() + kKey.size() + arch.size() + 1);
   identity.insert(identity.end(), kKey.begin(), kKey.end());
